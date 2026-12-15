@@ -35,7 +35,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version: '1.26.x'
+          go-version: '1.26.12'
           cache-dependency-path: go.sum
       - uses: ./.github/actions/setup-bazel
       - id: select
@@ -73,7 +73,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version: '1.26.x'
+          go-version: '1.26.12'
           cache-dependency-path: go.sum
       - uses: ./.github/actions/setup-bazel
         with:
@@ -180,7 +180,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version: '1.26.x'
+          go-version: '1.26.12'
           cache-dependency-path: go.sum
       - uses: ./.github/actions/setup-bazel
         with:
@@ -272,7 +272,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version: '1.26.x'
+          go-version: '1.26.12'
           cache-dependency-path: go.sum
       - uses: ./.github/actions/setup-bazel
         with:
