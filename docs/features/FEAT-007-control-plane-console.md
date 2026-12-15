@@ -777,9 +777,9 @@ tenant 或 endpoint 视为可信；适配器也不能根据存在的目录或网
   平台权限、并发删除保护、默认目录、控制台和签名交付不由这份适配器报告证明。
   Logstash 已验收的私有候选与对应固定源码仍归上节，不把旧报告改写为本轮结论。
 
-运行门禁由 [Product onboarding](../../.github/workflows/product-onboarding.yml)拥有，
-全仓生成、架构、vet/race、权限和既有产品回归由
-[Verification](../../.github/workflows/verification.yml)负责；后续独立检查见
+[重型验收](../../.github/workflows/heavy-acceptance.yml)在全仓回归通过后执行
+产品接入、权限和真实运行门禁。产品接入报告由 `managed-product-contract` 生成。
+该切片的独立检查见
 [PR #14 检查](https://github.com/xiak/matrix/pull/14/checks)。交接须同时检查测试退出码、
 报告结论与源码，不将跳过或部分子测试生成的 `INCOMPLETE` 解释为通过。
 

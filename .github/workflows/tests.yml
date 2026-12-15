@@ -1,0 +1,283 @@
+name: Matrix checks
+
+on:
+  workflow_call:
+    inputs:
+      full:
+        description: Run the complete regression for heavy acceptance
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  GOMAXPROCS: '2'
+  GOMEMLIMIT: '512MiB'
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    outputs:
+      base: ${{ steps.select.outputs.base }}
+      packages: ${{ steps.select.outputs.packages }}
+      api: ${{ steps.select.outputs.api }}
+      console: ${{ steps.select.outputs.console }}
+      export: ${{ steps.select.outputs.export }}
+      node: ${{ steps.select.outputs.node }}
+      ha: ${{ steps.select.outputs.ha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: go.sum
+      - id: select
+        name: Select affected tests
+        env:
+          FULL: ${{ inputs.full }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$FULL" == true ]]; then
+            base=''
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            base="$PR_BASE"
+          elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            base="$BEFORE"
+          else
+            base=$(git merge-base origin/main HEAD || true)
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          python3 .github/scripts/select_tests.py "$base"
+      - name: Test selection, release acceptance and publication
+        if: steps.select.outputs.ci == 'true'
+        run: |
+          python3 -m unittest discover -s .github/scripts
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck="" -pyflakes=""
+
+  go:
+    needs: changes
+    if: needs.changes.outputs.packages != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: go.sum
+      - name: Verify API generation
+        if: needs.changes.outputs.api == 'true'
+        run: |
+          go generate ./api/...
+          git diff --exit-code -- api
+      - name: Test affected packages and importers
+        env:
+          PACKAGES: ${{ needs.changes.outputs.packages }}
+          INTEGRATION: ${{ inputs.full || github.ref == 'refs/heads/main' }}
+        run: |
+          read -r -a packages <<< "$PACKAGES"
+          test "${#packages[@]}" -gt 0
+          if [[ "$INTEGRATION" == true ]]; then
+            go mod download
+            go mod verify
+            go vet -p 2 "${packages[@]}"
+            go test -race -p 2 "${packages[@]}"
+          else
+            go test -p 2 "${packages[@]}"
+          fi
+
+  console:
+    needs: changes
+    if: needs.changes.outputs.console != 'none'
+    # Keep jsdom files serial on each runner. Only a complete regression
+    # needs multiple runners, and only the first builds the static console.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.console == 'full' && '[1,2,3]' || '[1]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: app/ui/paas/_frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.22.2'
+          cache: npm
+          cache-dependency-path: app/ui/paas/_frontend/package-lock.json
+      - name: Install console dependencies
+        run: |
+          npm install --global npm@11.6.4 --ignore-scripts --no-audit --no-fund
+          test "$(npm --version)" = 11.6.4
+          npm ci --no-audit --no-fund
+      - name: Verify console boundaries
+        if: matrix.shard == 1 && needs.changes.outputs.console != 'export'
+        run: |
+          npm run typecheck
+          npm run check:architecture
+          npm run check:styles
+      - name: Test affected console code
+        if: needs.changes.outputs.console == 'related'
+        env:
+          BASE: ${{ needs.changes.outputs.base }}
+        run: |
+          node node_modules/vitest/vitest.mjs list --changed "$BASE" --filesOnly --json > "$RUNNER_TEMP/related.json"
+          python3 - "$RUNNER_TEMP/related.json" <<'PY'
+          import json, os, pathlib, subprocess, sys
+          files = [str(pathlib.Path(item['file']).relative_to(pathlib.Path.cwd())) for item in json.load(open(sys.argv[1]))]
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              print('### Vitest dependencies', *files or ['No match. Run the full console suite.'], sep='\n\n', file=summary)
+          subprocess.run(['node', 'node_modules/vitest/vitest.mjs', 'run', *files], check=True)
+          PY
+      - name: Run console regression shard
+        if: needs.changes.outputs.console == 'full'
+        run: node node_modules/vitest/vitest.mjs run --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+      - name: Test static export tooling
+        if: matrix.shard == 1
+        run: node --test scripts/*.test.mjs
+      - name: Lint and check deterministic production exports
+        if: matrix.shard == 1 && (inputs.full || github.ref == 'refs/heads/main')
+        run: |
+          npm run lint
+          npm run check:embedded
+      - name: Check the embedded console before merge
+        if: ${{ matrix.shard == 1 && !inputs.full && github.ref != 'refs/heads/main' && needs.changes.outputs.export == 'true' }}
+        run: |
+          npm run build
+          node scripts/check-embedded-export.mjs
+      - name: Reject generated drift
+        run: git diff --exit-code -- . ../internal/web/assets
+
+  installation-postgres-ha:
+    needs: changes
+    if: inputs.full || (github.ref == 'refs/heads/main' && needs.changes.outputs.ha == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: go.sum
+      - name: Verify task-local PostgreSQL replication and controlled failover
+        env:
+          POSTGRES_IMAGE: postgres@sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a
+          POSTGRES_HA_TASK: matrix-pg-ha-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          sudo timeout 30s systemctl start docker
+          timeout 30s docker info --format '{{.ServerVersion}}'
+
+          cleanup_task() {
+            local task="$1"
+            local identity actual slice
+            mapfile -t containers < <(docker container ls --all --quiet --no-trunc --filter "label=matrix.task=$task")
+            for identity in "${containers[@]}"; do
+              actual="$(docker inspect --format '{{ index .Config.Labels "matrix.task" }}' "$identity")"
+              slice="$(docker inspect --format '{{ index .Config.Labels "matrix.slice" }}' "$identity")"
+              test "$actual" = "$task" && test "$slice" = postgres-ha-acceptance
+              docker rm --force "$identity"
+            done
+            mapfile -t volumes < <(docker volume ls --quiet --filter "label=matrix.task=$task")
+            for identity in "${volumes[@]}"; do
+              actual="$(docker volume inspect --format '{{ index .Labels "matrix.task" }}' "$identity")"
+              slice="$(docker volume inspect --format '{{ index .Labels "matrix.slice" }}' "$identity")"
+              test "$actual" = "$task" && test "$slice" = postgres-ha-acceptance
+              docker volume rm "$identity"
+            done
+            mapfile -t networks < <(docker network ls --quiet --no-trunc --filter "label=matrix.task=$task")
+            for identity in "${networks[@]}"; do
+              actual="$(docker network inspect --format '{{ index .Labels "matrix.task" }}' "$identity")"
+              slice="$(docker network inspect --format '{{ index .Labels "matrix.slice" }}' "$identity")"
+              test "$actual" = "$task" && test "$slice" = postgres-ha-acceptance
+              docker network rm "$identity"
+            done
+          }
+          cleanup() {
+            cleanup_task "$POSTGRES_HA_TASK-lifecycle"
+            cleanup_task "$POSTGRES_HA_TASK-failclosed"
+            cleanup_task "$POSTGRES_HA_TASK-authority"
+            if test -n "${postgres_image_id:-}" && docker image inspect "$postgres_image_id" >/dev/null 2>&1; then
+              docker image rm "$postgres_image_id"
+            fi
+          }
+          postgres_image_id=''
+          trap cleanup EXIT INT TERM
+
+          docker pull "$POSTGRES_IMAGE"
+          postgres_image_id="$(docker image inspect --format '{{.Id}}' "$POSTGRES_IMAGE")"
+          test "${#postgres_image_id}" = 71
+          MATRIX_POSTGRES_HA_ACCEPTANCE=1 \
+            MATRIX_POSTGRES_HA_IMAGE_ID="$postgres_image_id" \
+            MATRIX_POSTGRES_HA_TASK="$POSTGRES_HA_TASK" \
+            go test -v -race -p 1 -count=1 -timeout 6m \
+              ./app/service/installation/test/postgresqlha
+          MATRIX_POSTGRES_HA_AUTHORITY_ACCEPTANCE=1 \
+            MATRIX_POSTGRES_HA_IMAGE_ID="$postgres_image_id" \
+            MATRIX_POSTGRES_HA_TASK="$POSTGRES_HA_TASK" \
+            go test -v -race -p 1 -count=1 -timeout 6m \
+              ./test/authorityprocess -run '^TestIAMPostgreSQLFailoverProcesses$'
+          cleanup
+          trap - EXIT INT TERM
+          test -z "$(docker container ls --all --quiet --filter 'label=matrix.slice=postgres-ha-acceptance')"
+          test -z "$(docker volume ls --quiet --filter 'label=matrix.slice=postgres-ha-acceptance')"
+          test -z "$(docker network ls --quiet --filter 'label=matrix.slice=postgres-ha-acceptance')"
+
+  node-process:
+    needs: changes
+    if: inputs.full || (github.ref == 'refs/heads/main' && needs.changes.outputs.node == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      NODE_EXPORTER_VERSION: '1.12.1'
+      NODE_EXPORTER_SHA256: b51d8a76aa2a9156a55d501aca6276fae09e262259a5e4e831d2c2222f084e63
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: go.sum
+      - name: Prepare the isolated runner's local Docker prerequisites
+        run: |
+          sudo timeout 30s systemctl start docker
+          sudo env -u DOCKER_CONTEXT DOCKER_HOST=unix:///var/run/docker.sock \
+            timeout 30s docker info --format '{{.ServerVersion}}'
+          sudo timeout 10s docker compose version --short
+      - name: Fetch authenticated collector fixture
+        run: |
+          curl --fail --location --proto '=https' --tlsv1.3 --max-time 90 \
+            -o "$RUNNER_TEMP/node_exporter.tar.gz" \
+            "https://github.com/prometheus/node_exporter/releases/download/v$NODE_EXPORTER_VERSION/node_exporter-$NODE_EXPORTER_VERSION.linux-amd64.tar.gz"
+          echo "$NODE_EXPORTER_SHA256  $RUNNER_TEMP/node_exporter.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/node_exporter.tar.gz" -C "$RUNNER_TEMP" --no-same-owner \
+            "node_exporter-$NODE_EXPORTER_VERSION.linux-amd64/node_exporter" \
+            "node_exporter-$NODE_EXPORTER_VERSION.linux-amd64/LICENSE" \
+            "node_exporter-$NODE_EXPORTER_VERSION.linux-amd64/NOTICE"
+      - name: Build and verify the real Linux node and collector processes
+        env:
+          MATRIX_NODE_AGENT_REAL_RUNTIME: '1'
+          MATRIX_NODE_AGENT_BINARY: ${{ runner.temp }}/matrix-node-agent
+        run: |
+          go build -p 2 -trimpath -o "$MATRIX_NODE_AGENT_BINARY" ./app/service/nodeagent/cmd/matrix-node-agent
+          go test -c -p 2 -o "$RUNNER_TEMP/node-runtime.test" ./app/service/nodeagent/internal/service/nethttp
+          sudo env GOMAXPROCS=2 MATRIX_NODE_AGENT_REAL_RUNTIME=1 \
+            "MATRIX_NODE_AGENT_BINARY=$MATRIX_NODE_AGENT_BINARY" \
+            "MATRIX_NODE_EXPORTER_BINARY=$RUNNER_TEMP/node_exporter-$NODE_EXPORTER_VERSION.linux-amd64/node_exporter" \
+            "$RUNNER_TEMP/node-runtime.test" -test.v -test.count=1 -test.timeout=90s -test.run='^TestLinuxNodeProcessObservation$'

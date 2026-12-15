@@ -29,7 +29,7 @@ class AcceptedSourceTests(unittest.TestCase):
         self.runs = {name: [{'head_sha': self.source, 'head_branch': 'main',
                             'event': event, 'status': 'completed', 'conclusion': 'success'}]
                      for name, event in (('verification.yml', 'push'),
-                                         ('product-onboarding.yml', 'workflow_dispatch'))}
+                                         ('heavy-acceptance.yml', 'workflow_dispatch'))}
         self.observed_workflows = []
 
     def api(self, request, **_kwargs):
@@ -51,6 +51,12 @@ class AcceptedSourceTests(unittest.TestCase):
     def test_both_exact_main_workflows_must_complete_successfully(self):
         self.accept()
         self.assertEqual(set(self.observed_workflows), set(self.runs))
+
+    def test_integration_and_heavy_acceptance_are_not_interchangeable(self):
+        for workflow, event in (('verification.yml', 'workflow_dispatch'), ('heavy-acceptance.yml', 'push')):
+            with self.subTest(workflow=workflow), mock.patch.dict(self.runs[workflow][0], event=event):
+                with self.assertRaisesRegex(SystemExit, 'exact-source main acceptance'):
+                    self.accept()
 
     def test_pr_other_branch_or_other_source_cannot_accept_a_release(self):
         for workflow in self.runs:
@@ -248,10 +254,10 @@ class ReleaseDeliveryTests(unittest.TestCase):
                 'digest': 'sha256:' + hashlib.sha256(self.recovery_zip_bytes).hexdigest(),
                 'workflow_run': {'id': 123, 'head_sha': self.source, 'head_branch': 'main'}}]},
         }
-        for name in ('verification.yml', 'product-onboarding.yml'):
+        for name, event in (('verification.yml', 'push'), ('heavy-acceptance.yml', 'workflow_dispatch')):
             route = f'actions/workflows/{name}/runs?head_sha={self.source}&branch=main&per_page=1'
             self.recovery_routes[route] = {'workflow_runs': [{'head_sha': self.source, 'head_branch': 'main',
-                'event': 'push', 'status': 'completed', 'conclusion': 'success'}]}
+                'event': event, 'status': 'completed', 'conclusion': 'success'}]}
 
     def test_recovery_uses_original_signed_source_and_acceptance_run(self):
         self.recovery()

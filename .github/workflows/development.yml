@@ -1,0 +1,50 @@
+name: Development
+
+on:
+  push:
+    branches: ['feat/**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: development-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  branch:
+    if: github.event_name == 'push' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      open: ${{ steps.pr.outputs.open }}
+    steps:
+      - id: pr
+        name: Let an open PR own the checks for this push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f base=main \
+            -f head="$GITHUB_REPOSITORY_OWNER:$GITHUB_REF_NAME" --jq length)
+          echo "open=$count" >> "$GITHUB_OUTPUT"
+
+  tests:
+    needs: branch
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.branch.outputs.open == '0') }}
+    uses: ./.github/workflows/tests.yml
+
+  required:
+    # Only the PR merge ref can produce the required check, even on failure.
+    name: ${{ github.event_name == 'pull_request' && 'PR checks' || 'Branch checks' }}
+    if: always() && github.event_name == 'pull_request'
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require successful selection and every selected test
+        env:
+          RESULT: ${{ needs.tests.result }}
+        run: test "$RESULT" = success

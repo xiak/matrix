@@ -23,16 +23,6 @@ on:
         description: Exercise local HTTPS proxy ingress, first-use browser and lifecycle recovery
         type: boolean
         default: false
-  push:
-    branches: ['feat/product-onboarding-release']
-    # Publication recovery has its own Verification gate. Runtime changes below
-    # run cold acceptance automatically; production assembly always runs it.
-    paths:
-      - 'app/service/installation/test/phase1e2e/**'
-      - 'app/service/installation/internal/localmachine/**'
-      - 'deploy/cmd/matrix-offline-fixture/**'
-      - 'deploy/cmd/matrix-release/**'
-      - 'deploy/releasebuild/**'
 
 permissions:
   contents: read

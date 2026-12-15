@@ -5,7 +5,7 @@
 def require_accepted_source(repo, source, token):
     import json, urllib.parse, urllib.request
     query = urllib.parse.urlencode({'head_sha': source, 'branch': 'main', 'per_page': 1})
-    for workflow in ('verification.yml', 'product-onboarding.yml'):
+    for workflow, event in (('verification.yml', 'push'), ('heavy-acceptance.yml', 'workflow_dispatch')):
         url = f'https://api.github.com/repos/{repo}/actions/workflows/{workflow}/runs?{query}'
         request = urllib.request.Request(url, headers={
             'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json'})
@@ -24,7 +24,7 @@ def require_accepted_source(repo, source, token):
         # merge commit. Only direct main-branch executions accept release source.
         if (not isinstance(runs, list) or len(runs) != 1 or not isinstance(runs[0], dict)
                 or runs[0].get('head_sha') != source or runs[0].get('head_branch') != 'main'
-                or runs[0].get('event') not in ('push', 'workflow_dispatch')
+                or runs[0].get('event') != event
                 or runs[0].get('status') != 'completed' or runs[0].get('conclusion') != 'success'):
             raise SystemExit('exact-source main acceptance is required: ' + workflow)
 

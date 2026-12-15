@@ -130,7 +130,8 @@ docker volume rm $taskVolume
 
 ## CI 复核
 
-[Product onboarding 工作流](../../.github/workflows/product-onboarding.yml)在相关 PR 上执行独立的
-Linux 契约和真实运行门禁，使用宿主机 Docker，并保存非秘密报告。
-全仓生成、架构、vet/race 等通用检查继续由既有 Verification 工作流负责。
+[开发流水线](../../.github/workflows/development.yml)按 PR 变更选择契约和单元测试。
+合入 `main` 后，[集成流水线](../../.github/workflows/verification.yml)复核受影响的包。
+准备交付时，在目标 `main` 提交上手动运行[重型验收](../../.github/workflows/heavy-acceptance.yml)。
+其中的 `managed-product-contract` 使用宿主机 Docker 验证真实产品并保存非秘密报告。
 本机报告和 CI 报告都应对应交付源码；平台正式上架还需完成 owning FEAT 的 P1/P2。
