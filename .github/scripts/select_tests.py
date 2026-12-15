@@ -61,7 +61,7 @@ def affected_packages(files):
     return selected
 
 
-def select(files):
+def scope(files):
     full = files is None
     go, ui = set(), set()
     ci = False
@@ -78,11 +78,6 @@ def select(files):
         else:
             full = True  # dependency graph, checkout settings or unknown input
 
-    packages = set()
-    if full:
-        packages = None
-    elif go:
-        packages = affected_packages(go)
     production = {path for path in go if not path.endswith('_test.go')}
     # API consumers also read schemas directly, outside the TS import graph.
     api = full or any(path.startswith('api/') for path in production)
@@ -97,19 +92,33 @@ def select(files):
     elif export:
         console = 'export'
 
+    # Let the console start without waiting for a Go toolchain or Bazel server.
+    # Recompute from the identical checkout and base on the Go runner. Never
+    # transport untrusted filenames through workflow outputs.
+    return {
+        'go': full or bool(go),
+        'api': api,
+        'console': console,
+        'export': export,
+        'ci': full or ci,
+    }, None if full else go
+
+
+def select(files):
+    plan, go = scope(files)
+    packages = None if go is None else affected_packages(go) if go else set()
+    production = any(not p.endswith('_test.go') for p in go or ())
+
     def affects(process, fixture):
         # Test-only edits need a real process only in the fixture that runs it.
         return packages is None or any(p.startswith(fixture) or
             (production and p.startswith(process)) for p in packages)
 
     return {
+        **plan,
         'packages': './...' if packages is None else ' '.join('./' + p for p in sorted(packages)),
         'targets': '//api/... //app/... //deploy/... //test/...' if packages is None else
                    ' '.join('//' + p + ':all' for p in sorted(packages)),
-        'api': api,
-        'console': console,
-        'export': export,
-        'ci': full or ci,
         'node': affects(('app/service/nodeagent', 'app/adapter/infrastructure', 'api/adapter/infrastructure'),
                         'app/service/nodeagent/internal/service/nethttp'),
         'ha': affects(('app/service/installation', 'app/service/iam', 'app/service/internal/postgresmigration'),
@@ -120,7 +129,7 @@ def select(files):
 def main():
     base = sys.argv[1]
     files = changed_files(base)
-    plan = select(files)
+    plan = scope(files)[0] if sys.argv[2:] == ['--scope'] else select(files)
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
         for key, value in plan.items():
             print(key, str(value).lower() if isinstance(value, bool) else value, sep='=', file=output)
@@ -130,8 +139,10 @@ def main():
             print('Full regression requested or diff base unavailable.', file=summary)
         else:
             print(f'{len(files)} changed paths relative to `{base}`.', file=summary)
-        print('Bazel selects reverse dependencies of Go rules, plus architecture checks.', file=summary)
-        print('Console selection uses Vitest dependencies for source edits.', file=summary)
+        if 'targets' in plan:
+            print('Bazel selects reverse dependencies of Go rules, plus architecture checks.', file=summary)
+        else:
+            print('Console selection uses Vitest dependencies for source edits.', file=summary)
         print('\n```', file=summary)
         for key, value in plan.items():
             print(key, 'none' if value == '' else value, file=summary)
