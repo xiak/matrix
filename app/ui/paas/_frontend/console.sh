@@ -6,20 +6,29 @@ mode="${1:-full}"
 shard="${2:-1/1}"
 stage="${3:-integration}"
 base="${4:-}"
+task="${5:-all}"
 if [[ $mode == build ]]; then
   exec npm run build:embedded
 fi
 [[ $stage == integration || $stage == development ]]
 [[ $shard == 1/1 || ( $mode == full && $shard =~ ^[123]/3$ ) ]]
+[[ $mode == full || $mode == related || $mode == export ]]
+case "$task" in
+  all) ;;
+  checks|export) [[ $shard == 1/1 ]] ;;
+  vitest) [[ $mode != export ]] ;;
+  *) exit 2 ;;
+esac
 
-if [[ $shard == 1/* && $mode != export ]]; then
+if [[ $task == checks || ( $task == all && $shard == 1/* && $mode != export ) ]]; then
   npm run typecheck
-  npm run check:architecture
-  npm run check:styles
+  if [[ $mode != export ]]; then
+    npm run check:architecture
+    npm run check:styles
+  fi
 fi
-case "$mode" in
-  related|full)
-    node --input-type=module - "$mode" "$base" "$shard" <<'JS'
+if [[ $task == vitest || ( $task == all && $mode != export ) ]]; then
+  node --input-type=module - "$mode" "$base" "$shard" <<'JS'
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -59,14 +68,18 @@ try {
   rmSync(temp, {recursive: true, force: true});
 }
 JS
-    ;;
-  export) ;;
-  *) exit 2 ;;
-esac
-if [[ $shard == 1/* ]]; then
+fi
+if [[ $task == checks && $stage == integration ]]; then
+  npm run lint
+fi
+if [[ $task == export || ( $task == all && $shard == 1/* ) ]]; then
   node --test scripts/*.test.mjs
-  if [[ $stage == integration ]]; then
+  if [[ $task == export ]]; then
+    export MATRIX_CONSOLE_PARALLEL_TYPECHECK=1
+  elif [[ $stage == integration ]]; then
     npm run lint
+  fi
+  if [[ $stage == integration ]]; then
     npm run check:embedded
   else
     npm run build

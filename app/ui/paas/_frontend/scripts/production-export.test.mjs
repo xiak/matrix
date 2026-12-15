@@ -6,11 +6,28 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
 const configURL = new URL("../next.config.mjs", import.meta.url).href;
-function configuration(mode, nodeEnv = "production", beforeImport = "") {
-  const env = { ...process.env, NODE_ENV: nodeEnv };
+
+test("only a CI export with a separate type check may omit the built-in check", () => {
+  for (const [actions, parallel, expected] of [
+    ["false", "0", false], ["false", "1", false], ["true", "0", false], ["true", "1", true]
+  ]) {
+    const config = configuration(undefined, "production", "", {
+      GITHUB_ACTIONS: actions, MATRIX_CONSOLE_PARALLEL_TYPECHECK: parallel
+    });
+    assert.equal(config.skipTypes, expected);
+  }
+});
+
+function configuration(mode, nodeEnv = "production", beforeImport = "", extra = {}) {
+  const env = { ...process.env, NODE_ENV: nodeEnv, ...extra };
   if (mode === undefined) delete env.NEXT_PUBLIC_MATRIX_UX_PREVIEW;
   else env.NEXT_PUBLIC_MATRIX_UX_PREVIEW = mode;
-  const source = `${beforeImport}\nconst {default: config} = await import(${JSON.stringify(configURL)}); console.log(JSON.stringify({env:config.env,id:await config.generateBuildId(),nodeEnv:process.env.NODE_ENV,original:process.env.NEXT_PUBLIC_MATRIX_UX_PREVIEW??null}));`;
+  const source = `${beforeImport}
+    const {default: config} = await import(${JSON.stringify(configURL)});
+    console.log(JSON.stringify({
+      env: config.env, id: await config.generateBuildId(), skipTypes: config.typescript.ignoreBuildErrors,
+      nodeEnv: process.env.NODE_ENV, original: process.env.NEXT_PUBLIC_MATRIX_UX_PREVIEW ?? null
+    }));`;
   return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "--eval", source], { env, encoding: "utf8" }));
 }
 

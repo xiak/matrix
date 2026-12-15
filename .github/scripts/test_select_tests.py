@@ -96,6 +96,16 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(ci.select({ci.UI + path})['console'], 'full')
 
+    def test_console_export_always_requires_types_and_each_selected_shard_once(self):
+        self.assertEqual(ci.console_jobs('none'), [])
+        for mode, shards in [('export', []), ('related', ['1/1']), ('full', ['1/3', '2/3', '3/3'])]:
+            with self.subTest(mode=mode):
+                jobs = ci.console_jobs(mode)
+                self.assertCountEqual([job['task'] for job in jobs], ['checks', 'export'] + ['vitest'] * len(shards))
+                self.assertCountEqual([j['shard'] for j in jobs if j['task'] == 'vitest'], shards)
+        with self.assertRaises(KeyError):
+            ci.console_jobs('unknown')
+
     def test_docs_and_ci_scripts_do_not_require_application_tests(self):
         for path, expected in [('docs/guide.md', False), ('.github/scripts/prepare-release.py', True)]:
             with self.subTest(path=path):

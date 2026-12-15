@@ -1,4 +1,5 @@
 """Select CI from the complete Git diff. Run at the repository root."""
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -104,6 +105,16 @@ def scope(files):
     }, None if full else go
 
 
+def console_jobs(mode):
+    if mode == 'none':
+        return []
+    # Export checks rely on a mandatory full-project type check even when
+    # the diff only touches embedded files. Keep jsdom serial per runner.
+    jobs = [{'task': task, 'shard': '1/1'} for task in ('checks', 'export')]
+    count = {'export': 0, 'related': 1, 'full': 3}[mode]
+    return jobs + [{'task': 'vitest', 'shard': f'{i}/{count}'} for i in range(1, count + 1)]
+
+
 def select(files):
     plan, go = scope(files)
     packages = None if go is None else affected_packages(go) if go else set()
@@ -129,7 +140,11 @@ def select(files):
 def main():
     base = sys.argv[1]
     files = changed_files(base)
-    plan = scope(files)[0] if sys.argv[2:] == ['--scope'] else select(files)
+    if sys.argv[2:] == ['--scope']:
+        plan = scope(files)[0]
+        plan['console_jobs'] = json.dumps(console_jobs(plan['console']), separators=(',', ':'))
+    else:
+        plan = select(files)
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
         for key, value in plan.items():
             print(key, str(value).lower() if isinstance(value, bool) else value, sep='=', file=output)
