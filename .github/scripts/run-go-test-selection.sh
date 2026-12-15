@@ -29,10 +29,16 @@ for test_name in "${expected_tests[@]}"; do
   fi
   if grep -F '"Action":"skip"' "$log_file" | grep -F "\"Test\":\"${test_name}\"" >/dev/null; then
     echo "expected top-level test skipped: $test_name" >&2
+    if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+      printf -- '- SKIPPED (required) `%s.%s`\n' "$package" "$test_name" >> "$GITHUB_STEP_SUMMARY"
+    fi
     exit 1
   fi
   if ! grep -F '"Action":"pass"' "$log_file" | grep -F "\"Test\":\"${test_name}\"" >/dev/null; then
     echo "expected top-level test did not pass: $test_name" >&2
     exit 1
+  fi
+  if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+    printf -- '- PASS (live) `%s.%s`\n' "$package" "$test_name" >> "$GITHUB_STEP_SUMMARY"
   fi
 done

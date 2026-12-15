@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import select_tests as ci
+from report_tests import report
 
 
 class SelectionTests(unittest.TestCase):
@@ -37,6 +38,20 @@ class SelectionTests(unittest.TestCase):
         self.assertIn('//app/identity:all', self.query.call_args.args[0][-1])
         self.assertEqual(set(plan['targets'].split()), {
             '//app/identity:all', '//app/portal:all', '//app/other:all', '//test/architecture:all'})
+
+    def test_early_routing_matches_detailed_selection_without_bazel(self):
+        for files in (None, {'docs/a.md'}, {'.github/scripts/report_tests.py'},
+                      {'app/identity/source.go'}, {'api/iam/v1/check_test.go'},
+                      {ci.UI + 'package-lock.json', ci.ASSETS + 'app.js'}):
+            with self.subTest(files=files):
+                self.query.reset_mock()
+                early, _ = ci.scope(files)
+                self.query.assert_not_called()
+                self.query.return_value = 'app/identity\napp/ui/paas/internal/web\n'
+                detailed = ci.select(files)
+                self.assertEqual(early['go'], bool(detailed['packages']))
+                self.assertEqual(early['console'], detailed['console'])
+                self.assertEqual(early['ci'], detailed['ci'])
 
     def test_unresolved_root_never_reduces_selection_to_architecture(self):
         self.query.return_value = 'app/portal'
@@ -102,6 +117,36 @@ class SelectionTests(unittest.TestCase):
                 self.assertEqual(plan['packages'], './...')
                 self.assertEqual(plan['console'], 'full')
                 self.assertTrue(plan['api'] and plan['ha'] and plan['node'] and plan['ci'])
+
+
+class ResultTests(unittest.TestCase):
+    def test_cached_database_skips_are_not_reported_as_live_passes(self):
+        label = '//app/db:postgres_test'
+        with tempfile.TemporaryDirectory() as root:
+            xml = Path(root, 'test.xml')
+            xml.write_text('<testsuites><testsuite><testcase name="TestLive">'
+                           '<skipped>private diagnostic</skipped></testcase></testsuite></testsuites>')
+            events = [
+                {'started': {'startTimeMillis': '1000'}},
+                {'id': {'testResult': {'label': label}}, 'testResult': {'testActionOutput': [
+                    {'name': 'test.xml', 'uri': xml.as_uri()}]}},
+                {'id': {'testSummary': {'label': label}},
+                 'testSummary': {'totalNumCached': 1, 'overallStatus': 'PASSED'}},
+                {'buildMetrics': {'actionSummary': {
+                    'actionCacheStatistics': {'hits': 1},
+                    'runnerCount': [{'name': 'disk cache hit', 'count': 2},
+                                    {'name': 'internal', 'count': 3}, {'name': 'total', 'count': 6}]}}},
+                {'finished': {'finishTimeMillis': '2200'}},
+            ]
+            summary = report(events, {label, '//app/other:test'})
+            self.assertIn('all skipped (cached)', summary)
+            self.assertIn('TestLive', summary)
+            self.assertNotIn('private diagnostic', summary)
+            self.assertIn('3/4 (75.0%)', summary)
+            self.assertIn('2/3 (66.7%)', summary)
+            self.assertIn('1/2 (50.0%)', summary)
+            with self.assertRaises(ValueError):
+                report(events, set())
 
 
 class RepositorySelectionTests(unittest.TestCase):
