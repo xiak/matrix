@@ -24,6 +24,7 @@ jobs:
       go: ${{ steps.select.outputs.go }}
       ci: ${{ steps.select.outputs.ci }}
       console: ${{ steps.select.outputs.console }}
+      console_jobs: ${{ steps.select.outputs.console_jobs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -166,14 +167,16 @@ jobs:
   console:
     needs: changes
     if: needs.changes.outputs.console != 'none'
-    # Keep jsdom files serial on each runner. Only a complete regression
-    # needs multiple runners, and only the first builds the static console.
+    # Isolate the two writers of .next (typegen and export) from each other
+    # and keep jsdom serial within each independent Vitest shard.
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.changes.outputs.console == 'full' && '[1,2,3]' || '[1]') }}
+        include: ${{ fromJSON(needs.changes.outputs.console_jobs) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      NODE_VERSION: '22.22.2'
     defaults:
       run:
         working-directory: app/ui/paas/_frontend
@@ -181,26 +184,69 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: ${{ matrix.task == 'vitest' && needs.changes.outputs.console == 'related' && '0' || '1' }}
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: '22.22.2'
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: app/ui/paas/_frontend/package-lock.json
+      - name: Identify incremental compiler state
+        id: compiler
+        if: ${{ !inputs.full && matrix.task != 'vitest' }}
+        env:
+          TOOLCHAIN: ${{ hashFiles('app/ui/paas/_frontend/package*.json', 'app/ui/paas/_frontend/next.config.mjs', 'app/ui/paas/_frontend/tsconfig.json') }}
+          SOURCES: ${{ hashFiles('app/ui/paas/_frontend/src/**', 'app/ui/paas/_frontend/public/**', 'app/ui/paas/_frontend/scripts/**') }}
+          STATE: ${{ matrix.task == 'export' && '.next/cache/turbopack' || 'tsconfig.tsbuildinfo' }}
+        run: |
+          test -n "$TOOLCHAIN"
+          test -n "$SOURCES"
+          prefix="console-${{ matrix.task }}-$RUNNER_OS-$RUNNER_ARCH-$NODE_VERSION-$TOOLCHAIN-"
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+          echo "key=$prefix$SOURCES" >> "$GITHUB_OUTPUT"
+          echo "path=app/ui/paas/_frontend/$STATE" >> "$GITHUB_OUTPUT"
+      - name: Restore compiler state from main
+        id: incremental
+        if: steps.compiler.outputs.key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.compiler.outputs.path }}
+          key: ${{ steps.compiler.outputs.key }}
+          restore-keys: ${{ steps.compiler.outputs.prefix }}
+      - name: Report compiler cache match
+        if: steps.compiler.outputs.key != ''
+        env:
+          EXACT: ${{ steps.incremental.outputs.cache-hit }}
+          MATCH: ${{ steps.incremental.outputs.cache-matched-key }}
+          STATE: ${{ steps.compiler.outputs.path }}
+        working-directory: .
+        run: |
+          match=miss
+          if [[ -n "$MATCH" && -e "$STATE" ]]; then
+            match=prefix
+            if [[ "$EXACT" == true ]]; then match=exact; fi
+          fi
+          echo "Compiler cache ($STATE): $match" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Install console dependencies
         run: |
           npm install --global npm@11.6.4 --ignore-scripts --no-audit --no-fund
           test "$(npm --version)" = 11.6.4
           npm ci --no-audit --no-fund
       - uses: ./.github/actions/setup-bazel
-      - name: Run the selected console tests and check embedded assets
+      - name: Run the selected console checks
         working-directory: .
         env:
           BASE: ${{ needs.changes.outputs.base }}
           MODE: ${{ needs.changes.outputs.console }}
-          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          SHARD: ${{ matrix.shard }}
+          TASK: ${{ matrix.task }}
           STAGE: ${{ (inputs.full || github.ref == 'refs/heads/main') && 'integration' || 'development' }}
-        run: bazel run --config=ci //app/ui/paas/_frontend:check -- "$MODE" "$SHARD" "$STAGE" "$BASE"
+        run: bazel run --config=ci //app/ui/paas/_frontend:check -- "$MODE" "$SHARD" "$STAGE" "$BASE" "$TASK"
+      - name: Publish compiler state after a successful main check
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.compiler.outputs.key != '' && steps.incremental.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.compiler.outputs.path }}
+          key: ${{ steps.compiler.outputs.key }}
 
   installation-postgres-ha:
     needs: go

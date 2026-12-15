@@ -53,6 +53,12 @@ const nextConfig = {
   allowedDevOrigins: ["127.0.0.1"],
   env: { NEXT_PUBLIC_MATRIX_UX_PREVIEW: uxPreviewMode },
   generateBuildId: async () => staticBuildId(),
+  // Only the CI export lane has a mandatory sibling running next typegen
+  // and tsc over the whole project, including test files.
+  typescript: {
+    ignoreBuildErrors: process.env.GITHUB_ACTIONS === "true" &&
+      process.env.MATRIX_CONSOLE_PARALLEL_TYPECHECK === "1",
+  },
   output: "export",
   reactStrictMode: true,
   trailingSlash: true,
