@@ -47,7 +47,14 @@ func (planner *Planner) Plan(input Input) (Result, error) {
 		return targets[left].Metadata.ID < targets[right].Metadata.ID
 	})
 	evaluations := make([]candidateEvaluation, 0, len(targets))
+	// Both lists are ordered by target ID. Validation guarantees that every
+	// consuming claim belongs to a target in this snapshot.
+	nextClaim := 0
 	for _, target := range targets {
+		firstClaim := nextClaim
+		for nextClaim < len(planningClaims) && planningClaims[nextClaim].ExecutionTargetID == target.Metadata.ID {
+			nextClaim++
+		}
 		pool := pools[target.Spec.ExecutionPoolID]
 		reserved := reservedByTarget[target.Metadata.ID]
 		evaluation := candidateEvaluation{
@@ -61,7 +68,7 @@ func (planner *Planner) Plan(input Input) (Result, error) {
 			target,
 			pool,
 			reserved,
-			capacityClaimsForTarget(planningClaims, target.Metadata.ID),
+			planningClaims[firstClaim:nextClaim],
 			requirements,
 		)
 		evaluations = append(evaluations, evaluation)
@@ -247,19 +254,6 @@ func aggregateCapacityClaims(values []CapacityClaim) (map[paasv1.ResourceID]Reso
 		result[claim.ExecutionTargetID] = current
 	}
 	return result, nil
-}
-
-func capacityClaimsForTarget(
-	values []CapacityClaim,
-	targetID paasv1.ResourceID,
-) []CapacityClaim {
-	result := make([]CapacityClaim, 0)
-	for _, claim := range values {
-		if claim.ExecutionTargetID == targetID {
-			result = append(result, claim)
-		}
-	}
-	return result
 }
 
 func effectiveAvailability(allocatable paasv1.Capacity, reserved Resources) Resources {

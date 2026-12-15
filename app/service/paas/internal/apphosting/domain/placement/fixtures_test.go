@@ -9,10 +9,11 @@ import (
 )
 
 type testIsolationPolicy struct {
-	class   paasv1.IsolationGuarantee
-	version string
-	admit   bool
-	mutate  bool
+	class       paasv1.IsolationGuarantee
+	version     string
+	admit       bool
+	mutate      bool
+	checkClaims func(IsolationContext)
 }
 
 func (policy testIsolationPolicy) IsolationGuarantee() paasv1.IsolationGuarantee {
@@ -24,6 +25,9 @@ func (policy testIsolationPolicy) Version() string {
 }
 
 func (policy testIsolationPolicy) Admit(context IsolationContext) bool {
+	if policy.checkClaims != nil {
+		policy.checkClaims(context)
+	}
 	if policy.mutate {
 		context.TargetLabels["runtime"] = "mutated"
 		if len(context.CapacityClaims) > 0 {
