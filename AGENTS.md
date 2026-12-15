@@ -99,6 +99,11 @@ to these files instead of restating them.
 
 ## GitHub workflow
 
+Develop on `feat/**` and merge to `main` only through a pull request.
+Keep `PR checks` required. Development and main integration select tests
+from the diff. Before release, run Heavy acceptance on the same `main`
+commit that passed Integration.
+
 Use GitHub's free repository capabilities when they protect a real delivery
 boundary: Actions for independent gates, Issues for actionable FEAT work,
 Milestones for phase releases, and Releases for accepted artifacts/notes.
