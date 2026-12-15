@@ -23,7 +23,7 @@ func TestHandlerServesNextControlPlane(t *testing.T) {
 	body := response.Body.String()
 	// Static HTML must show an accessible restoration state. The browser checks
 	// its existing session before exposing a password form or protected content.
-	for _, required := range []string{`role="status"`, "Matrix Control Plane", "/_next/static/"} {
+	for _, required := range []string{`role="status"`, `data-theme="dark"`, "Matrix Control Plane", "/_next/static/"} {
 		if !strings.Contains(body, required) {
 			t.Fatalf("control plane is missing %q", required)
 		}
@@ -31,6 +31,9 @@ func TestHandlerServesNextControlPlane(t *testing.T) {
 	forbiddenRemoteAsset := regexp.MustCompile(`(?i)(?:src|href)=["']https?://`)
 	if forbiddenRemoteAsset.MatchString(body) {
 		t.Fatal("offline control plane references an external asset")
+	}
+	if regexp.MustCompile(`(?i)<[^>]+\sstyle\s*=`).MatchString(body) {
+		t.Fatal("static login contains a CSP-blocked inline style attribute")
 	}
 }
 
@@ -83,34 +86,9 @@ func TestHandlerServesClientNavigationPrefetch(t *testing.T) {
 	}
 }
 
-func TestContentSecurityPolicyAllowsOnlyExactInlineScripts(t *testing.T) {
-	response := httptest.NewRecorder()
-	NewHandler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
-	policy := response.Header().Get("Content-Security-Policy")
-	if regexp.MustCompile(`(?i)<[^>]+\sstyle\s*=`).MatchString(response.Body.String()) {
-		t.Fatal("static login contains a CSP-blocked inline style attribute")
-	}
-	if !strings.Contains(response.Body.String(), `data-theme="dark"`) {
-		t.Fatal("static login is missing the default dark theme before hydration")
-	}
-	if strings.Contains(policy, "'unsafe-inline'") || strings.Contains(policy, "'unsafe-eval'") {
-		t.Fatalf("control-plane CSP is unsafe: %s", policy)
-	}
-	for _, match := range inlineScript.FindAllStringSubmatch(response.Body.String(), -1) {
-		if len(match) != 2 || match[1] == "" {
-			continue
-		}
-		digest := sha256.Sum256([]byte(match[1]))
-		hash := "'sha256-" + base64.StdEncoding.EncodeToString(digest[:]) + "'"
-		if !strings.Contains(policy, hash) {
-			t.Fatalf("CSP does not allow an exact embedded Next script: %s", hash)
-		}
-	}
-}
-
 func TestDocumentCSPRemainsScopedAndFitsTheReleaseGateway(t *testing.T) {
 	handler := NewHandler()
-	targets := []string{"/missing-document/", "/ready", "/_next/static/missing.js"}
+	targets := []string{"/", "/missing-document/", "/ready", "/_next/static/missing.js"}
 	err := fs.WalkDir(content, "assets", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
