@@ -3,6 +3,7 @@ package placement
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -225,6 +226,47 @@ func TestUnsupportedIsolationNeverDowngradesToCompose(t *testing.T) {
 				t.Fatalf("unsupported isolation selected a target: %#v", result.Decision)
 			}
 		})
+	}
+}
+
+func TestIsolationPolicySeesOnlyConsumingClaimsForEachTarget(t *testing.T) {
+	input := baseInput()
+	input.Snapshot.Targets = append(input.Snapshot.Targets, testTarget("target-c", "pool-a", 5))
+	slots := Resources{WorkloadSlots: 1}
+	pending := testCapacityClaim("claim-a-2", "target-a", slots)
+	pending.State = CapacityClaimPending
+	pending.LeaseExpiresAt = input.DecidedAt.Add(time.Minute)
+	expired := testCapacityClaim("claim-b", "target-b", slots)
+	expired.State = CapacityClaimPending
+	expired.LeaseExpiresAt = input.DecidedAt
+	input.Snapshot.CapacityClaims = []CapacityClaim{
+		pending, testCapacityClaim("claim-c", "target-c", slots),
+		expired, testCapacityClaim("claim-a-1", "target-a", slots),
+	}
+
+	seen := make(map[paasv1.ResourceID][]paasv1.ResourceID)
+	planner := mustPlanner(t)
+	planner.policies[paasv1.IsolationWorkload] = testIsolationPolicy{
+		class: paasv1.IsolationWorkload, version: "claim-scope-v1", admit: true,
+		checkClaims: func(context IsolationContext) {
+			ids := make([]paasv1.ResourceID, 0, len(context.CapacityClaims))
+			for _, claim := range context.CapacityClaims {
+				ids = append(ids, claim.ID)
+			}
+			slices.Sort(ids)
+			seen[context.ExecutionTargetID] = ids
+		},
+	}
+	if _, err := planner.Plan(input); err != nil {
+		t.Fatal(err)
+	}
+	want := map[paasv1.ResourceID][]paasv1.ResourceID{
+		"target-a": {"claim-a-1", "claim-a-2"},
+		"target-b": {},
+		"target-c": {"claim-c"},
+	}
+	if !reflect.DeepEqual(seen, want) {
+		t.Fatalf("claims presented to isolation policy = %v, want %v", seen, want)
 	}
 }
 
