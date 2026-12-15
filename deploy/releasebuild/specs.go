@@ -62,40 +62,40 @@ var baseImageSpecifications = []baseImageSpecification{
 }
 
 type binarySpecification struct {
-	name        string
-	packagePath string
+	name   string
+	target string
 }
 
 var binarySpecifications = []binarySpecification{
-	{name: "matrix-audit", packagePath: "./app/service/audit/cmd/matrix-audit"},
-	{name: "matrix-audit-migrate", packagePath: "./app/service/audit/cmd/matrix-audit-migrate"},
-	{name: "matrix-health", packagePath: "./app/service/installation/cmd/matrix-health"},
-	{name: "matrix-devops", packagePath: "./app/service/devops/cmd/matrix-devops"},
-	{name: "matrix-devops-audit-dispatcher", packagePath: "./app/service/devops/cmd/matrix-devops-audit-dispatcher"},
-	{name: "matrix-devops-build-worker", packagePath: "./app/service/devops/cmd/matrix-devops-build-worker"},
-	{name: "matrix-devops-check-reporter", packagePath: "./app/service/devops/cmd/matrix-devops-check-reporter"},
-	{name: "matrix-devops-executor-gateway", packagePath: "./app/service/devops/cmd/matrix-devops-executor-gateway"},
-	{name: "matrix-devops-migrate", packagePath: "./app/service/devops/cmd/matrix-devops-migrate"},
-	{name: "matrix-devops-runner", packagePath: "./app/service/devops/cmd/matrix-devops-runner"},
-	{name: "matrix-devops-source-fetcher", packagePath: "./app/service/devops/cmd/matrix-devops-source-fetcher"},
-	{name: "matrix-devops-source-observer", packagePath: "./app/service/devops/cmd/matrix-devops-source-observer"},
-	{name: "matrix-iam", packagePath: "./app/service/iam/cmd/matrix-iam"},
-	{name: "matrix-iam-access-analysis-worker", packagePath: "./app/service/iam/cmd/matrix-iam-access-analysis-worker"},
-	{name: "matrix-iam-authentication-recovery", packagePath: "./app/service/iam/cmd/matrix-iam-authentication-recovery"},
-	{name: "matrix-iam-audit-dispatcher", packagePath: "./app/service/iam/cmd/matrix-iam-audit-dispatcher"},
-	{name: "matrix-iam-backup-custody", packagePath: "./app/service/iam/cmd/matrix-iam-backup-custody"},
-	{name: "matrix-iam-migrate", packagePath: "./app/service/iam/cmd/matrix-iam-migrate"},
-	{name: "matrix-iam-notification-dispatcher", packagePath: "./app/service/iam/cmd/matrix-iam-notification-dispatcher"},
-	{name: "matrix-ui", packagePath: "./app/ui/paas/cmd/matrix-paas-ui"},
-	{name: "matrix-paas", packagePath: "./app/service/paas/cmd/matrix-paas"},
-	{name: "matrix-paas-audit-dispatcher", packagePath: "./app/service/paas/cmd/matrix-paas-audit-dispatcher"},
-	{name: "matrix-paas-migrate", packagePath: "./app/service/paas/cmd/matrix-paas-migrate"},
-	{name: "matrix-paas-worker", packagePath: "./app/service/paas/cmd/matrix-paas-worker"},
-	{name: "matrix-mysql-endpoint", packagePath: "./app/service/paas/cmd/matrix-mysql-endpoint"},
-	{name: "matrix-product-endpoint", packagePath: "./app/service/paas/cmd/matrix-product-endpoint"},
-	{name: "matrix-platform", packagePath: "./app/service/installation/cmd/matrix-platform"},
-	{name: "matrix-verification", packagePath: "./app/service/installation/cmd/matrix-verification"},
-	{name: "mx", packagePath: "./app/service/installation/cmd/mx"},
+	{name: "matrix-audit", target: "//app/service/audit/cmd/matrix-audit"},
+	{name: "matrix-audit-migrate", target: "//app/service/audit/cmd/matrix-audit-migrate"},
+	{name: "matrix-health", target: "//app/service/installation/cmd/matrix-health"},
+	{name: "matrix-devops", target: "//app/service/devops/cmd/matrix-devops"},
+	{name: "matrix-devops-audit-dispatcher", target: "//app/service/devops/cmd/matrix-devops-audit-dispatcher"},
+	{name: "matrix-devops-build-worker", target: "//app/service/devops/cmd/matrix-devops-build-worker"},
+	{name: "matrix-devops-check-reporter", target: "//app/service/devops/cmd/matrix-devops-check-reporter"},
+	{name: "matrix-devops-executor-gateway", target: "//app/service/devops/cmd/matrix-devops-executor-gateway"},
+	{name: "matrix-devops-migrate", target: "//app/service/devops/cmd/matrix-devops-migrate"},
+	{name: "matrix-devops-runner", target: "//app/service/devops/cmd/matrix-devops-runner"},
+	{name: "matrix-devops-source-fetcher", target: "//app/service/devops/cmd/matrix-devops-source-fetcher"},
+	{name: "matrix-devops-source-observer", target: "//app/service/devops/cmd/matrix-devops-source-observer"},
+	{name: "matrix-iam", target: "//app/service/iam/cmd/matrix-iam"},
+	{name: "matrix-iam-access-analysis-worker", target: "//app/service/iam/cmd/matrix-iam-access-analysis-worker"},
+	{name: "matrix-iam-authentication-recovery", target: "//app/service/iam/cmd/matrix-iam-authentication-recovery"},
+	{name: "matrix-iam-audit-dispatcher", target: "//app/service/iam/cmd/matrix-iam-audit-dispatcher"},
+	{name: "matrix-iam-backup-custody", target: "//app/service/iam/cmd/matrix-iam-backup-custody"},
+	{name: "matrix-iam-migrate", target: "//app/service/iam/cmd/matrix-iam-migrate"},
+	{name: "matrix-iam-notification-dispatcher", target: "//app/service/iam/cmd/matrix-iam-notification-dispatcher"},
+	{name: "matrix-ui", target: "//app/ui/paas/cmd/matrix-paas-ui"},
+	{name: "matrix-paas", target: "//app/service/paas/cmd/matrix-paas"},
+	{name: "matrix-paas-audit-dispatcher", target: "//app/service/paas/cmd/matrix-paas-audit-dispatcher"},
+	{name: "matrix-paas-migrate", target: "//app/service/paas/cmd/matrix-paas-migrate"},
+	{name: "matrix-paas-worker", target: "//app/service/paas/cmd/matrix-paas-worker"},
+	{name: "matrix-mysql-endpoint", target: "//app/service/paas/cmd/matrix-mysql-endpoint"},
+	{name: "matrix-product-endpoint", target: "//app/service/paas/cmd/matrix-product-endpoint"},
+	{name: "matrix-platform", target: "//app/service/installation/cmd/matrix-platform"},
+	{name: "matrix-verification", target: "//app/service/installation/cmd/matrix-verification"},
+	{name: "mx", target: "//app/service/installation/cmd/mx"},
 }
 
 type imageRecipe struct {

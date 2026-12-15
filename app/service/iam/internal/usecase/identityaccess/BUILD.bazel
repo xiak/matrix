@@ -38,6 +38,7 @@ matrix_go_library(
 
 go_test(
     name = "identityaccess_test",
+    size = "large",
     srcs = ["service_test.go"],
     embed = [":identityaccess"],
     deps = [

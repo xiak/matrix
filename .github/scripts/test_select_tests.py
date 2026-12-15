@@ -11,26 +11,39 @@ import select_tests as ci
 
 class SelectionTests(unittest.TestCase):
     def setUp(self):
-        graph = {
-            'api/iam/v1': (set(), set()),
-            'app/identity': ({'api/iam/v1'}, set()),
-            'app/portal': ({'app/identity'}, set()),
-            'app/other': (set(), {'app/portal'}),
-            'app/unrelated': ({'app/other'}, set()),
-            'app/ui/paas/internal/web': (set(), set()),
-            'app/service/nodeagent': (set(), set()),
-            'app/service/installation': (set(), set()),
+        self.packages = {
+            'api/iam/v1', 'app/identity', 'app/portal', 'app/other', 'app/unrelated',
+            'app/ui/paas/internal/web', 'app/service/nodeagent', 'app/service/installation',
+            'test/authorityprocess', 'app/service/nodeagent/internal/service/nethttp',
         }
-        mock = patch.object(ci, 'go_graph', return_value=graph)
-        self.graph = mock.start()
-        self.addCleanup(mock.stop)
+
+        def is_file(path):
+            return path.name == 'BUILD.bazel' and path.parent.as_posix() in self.packages
+
+        files = patch.object(Path, 'is_file', is_file)
+        files.start()
+        self.addCleanup(files.stop)
+        query = patch.object(ci.subprocess, 'check_output')
+        self.query = query.start()
+        self.addCleanup(query.stop)
 
     def test_go_selects_transitive_production_and_direct_test_importers(self):
+        self.query.return_value = 'app/identity\napp/portal\napp/other\n'
         plan = ci.select({'app/identity/migrations/v1/up.sql'})
         self.assertEqual(set(plan['packages'].split()), {
             './app/identity', './app/portal', './app/other', './test/architecture'})
         self.assertEqual(plan['console'], 'none')
         self.assertFalse(plan['node'] or plan['ha'])
+        self.assertIn('//app/identity:all', self.query.call_args.args[0][-1])
+        self.assertEqual(set(plan['targets'].split()), {
+            '//app/identity:all', '//app/portal:all', '//app/other:all', '//test/architecture:all'})
+
+    def test_unresolved_root_never_reduces_selection_to_architecture(self):
+        self.query.return_value = 'app/portal'
+        self.assertEqual(ci.select({'app/identity/main.go'})['packages'], './...')
+        self.query.side_effect = subprocess.CalledProcessError(1, 'bazel')
+        with self.assertRaises(subprocess.CalledProcessError):
+            ci.select({'app/identity/main.go'})
 
     def test_test_edits_do_not_propagate_to_production_consumers(self):
         plan = ci.select({'api/iam/v1/contract_test.go'})
@@ -39,8 +52,6 @@ class SelectionTests(unittest.TestCase):
         self.assertFalse(plan['api'] or plan['ha'] or plan['node'])
 
     def test_runtime_fixtures_are_selected_even_for_test_only_changes(self):
-        self.graph.return_value['test/authorityprocess'] = (set(), set())
-        self.graph.return_value['app/service/nodeagent/internal/service/nethttp'] = (set(), set())
         plan = ci.select({'test/authorityprocess/process_test.go'})
         self.assertTrue(plan['ha'])
         self.assertFalse(plan['node'])
@@ -49,6 +60,7 @@ class SelectionTests(unittest.TestCase):
         self.assertFalse(plan['ha'])
 
     def test_mixed_change_unions_go_runtime_and_browser_contracts(self):
+        self.query.return_value = 'api/iam/v1\napp/service/nodeagent\napp/service/installation\napp/other'
         plan = ci.select({'api/iam/v1/openapi.json', 'app/service/nodeagent/a.go',
                           'app/service/installation/b.go', 'docs/guide.md'})
         self.assertIn('./app/other', plan['packages'].split())
@@ -56,7 +68,9 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(plan['console'], 'full')
 
     def test_source_and_its_embedded_export_keep_related_selection(self):
-        with patch.object(Path, 'is_file', return_value=True):
+        self.query.return_value = 'app/ui/paas/internal/web'
+        with patch.object(Path, 'is_file', lambda path: (
+                path.name == 'page.tsx' or path.as_posix() == 'app/ui/paas/internal/web/BUILD.bazel')):
             plan = ci.select({ci.UI + 'src/page.tsx', ci.ASSETS + 'index.html'})
         self.assertEqual(plan['console'], 'related')
         self.assertTrue(plan['export'])
@@ -74,7 +88,7 @@ class SelectionTests(unittest.TestCase):
                 self.assertEqual(plan['packages'], '')
                 self.assertEqual(plan['console'], 'none')
                 self.assertEqual(plan['ci'], expected)
-        self.graph.assert_not_called()
+        self.query.assert_not_called()
 
     def test_missing_package_falls_back_to_go_without_forcing_browser_tests(self):
         plan = ci.select({'app/identity/deleted/old.go'})
@@ -82,12 +96,27 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(plan['console'], 'none')
 
     def test_uncertain_scope_cannot_become_an_empty_green_run(self):
-        for files in (None, {'go.mod'}, {'go.sum'}, {'new-build-input'}):
+        for files in (None, {'go.mod'}, {'go.sum'}, {'MODULE.bazel.lock'}, {'.bazelrc'}, {'new-build-input'}):
             with self.subTest(files=files):
                 plan = ci.select(files)
                 self.assertEqual(plan['packages'], './...')
                 self.assertEqual(plan['console'], 'full')
                 self.assertTrue(plan['api'] and plan['ha'] and plan['node'] and plan['ci'])
+
+
+class RepositorySelectionTests(unittest.TestCase):
+    def test_real_bazel_queries_for_catalog_and_console(self):
+        catalog = ci.select({'app/service/paas/internal/managedservice/domain/catalog.go'})
+        self.assertIn('//test/authorityprocess:all', catalog['targets'].split())
+        self.assertIn('//app/service/paas/cmd/matrix-paas:all', catalog['targets'].split())
+        self.assertNotIn('//app/service/iam/cmd/matrix-iam:all', catalog['targets'].split())
+        self.assertTrue(catalog['ha'])
+        self.assertEqual(catalog['console'], 'none')
+        console = ci.select({ci.ASSETS + 'index.html'})
+        self.assertEqual(set(console['targets'].split()), {
+            '//app/ui/paas/internal/web:all', '//app/ui/paas/cmd/matrix-paas-ui:all',
+            '//test/architecture:all'})
+        self.assertEqual(console['console'], 'export')
 
     def test_rename_across_boundaries_and_unavailable_base(self):
         with tempfile.TemporaryDirectory() as directory:

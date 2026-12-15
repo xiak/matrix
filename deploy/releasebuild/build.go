@@ -72,7 +72,7 @@ type RunnerSandboxMetadata struct {
 }
 
 type Effects interface {
-	BuildGoBinary(context.Context, string, string, string) error
+	BuildBinaries(context.Context, string, []binarySpecification, string) error
 	InspectImage(context.Context, string) (ImageMetadata, error)
 	BuildImage(context.Context, string, string) error
 	SaveImage(context.Context, string, string) (ImageMetadata, error)
@@ -272,13 +272,13 @@ func buildBinaries(ctx context.Context, config Config, effects Effects, workspac
 	if err := os.Mkdir(root, 0o700); err != nil {
 		return nil, errors.New("create release binary workspace failed")
 	}
+	reportBuildStage(config, "build-binaries")
+	if err := effects.BuildBinaries(ctx, config.RepositoryRoot, binarySpecifications, root); err != nil {
+		return nil, errors.New("build fixed release executables failed")
+	}
 	result := make(map[string]string, len(binarySpecifications))
 	for _, specification := range binarySpecifications {
-		reportBuildStage(config, "build-binary-"+specification.name)
 		target := filepath.Join(root, specification.name)
-		if err := effects.BuildGoBinary(ctx, config.RepositoryRoot, specification.packagePath, target); err != nil {
-			return nil, errors.New("build fixed release executable failed")
-		}
 		info, err := os.Lstat(target)
 		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Mode()&os.ModeSymlink != 0 {
 			return nil, errors.New("built release executable is invalid")
