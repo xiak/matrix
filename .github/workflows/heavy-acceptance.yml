@@ -68,10 +68,6 @@ jobs:
     # separately observes two real ten-minute windows, and step-up owns OTP
     # windows plus original proof expiry. Moving a fixture does not duplicate
     # it, raise per-lane database concurrency, or weaken its own deadline.
-    # Eight lanes keep the fourteen independent runners within GitHub's normal
-    # hosted-runner concurrency while reducing the previous four-wave queue to
-    # two waves. This changes orchestration latency only: each lane still owns
-    # one bounded PostgreSQL service and remains internally serial.
     strategy:
       fail-fast: false
       max-parallel: 8
@@ -121,6 +117,12 @@ jobs:
             # against one retained database. Keep it independent from the
             # already near-budget full runtime lane.
             minutes: 10
+          # These gates require different passwords for the same cluster-wide
+          # login roles. Separate databases on a single server cannot isolate them.
+          - lane: authority-migrations
+            minutes: 10
+          - lane: authority-paas-upgrades
+            minutes: 15
     timeout-minutes: ${{ matrix.minutes }}
     services:
       postgres:
@@ -179,6 +181,12 @@ jobs:
               ;;
             authority-predecessor)
               databases=(matrix_iam_user_management_upgrade_ci)
+              ;;
+            authority-migrations)
+              databases=(matrix_migration_ci)
+              ;;
+            authority-paas-upgrades)
+              databases=(matrix_paas_upgrade_ci matrix_paas_runtime_compat_ci)
               ;;
             authority-managed-products)
               databases=(matrix_managedservice_predecessor_ci matrix_managedservice_ci matrix_managedservice_dependency_ci
@@ -267,7 +275,27 @@ jobs:
             'TestIAMUserPolicyAttachmentSessionPostgres,TestIAMGroupPolicyAttachmentSessionPostgres,TestIAMPlatformPolicyAttachmentSessionPostgres' \
             -race -p 1 -count=1 ./app/service/iam/internal/integration \
             -run '^TestIAM(User|Group|Platform)PolicyAttachmentSessionPostgres$'
-          time go test -race -p 1 -count=1 ./app/service/paas/internal/apphosting/data/postgres
+          time bash .github/scripts/run-go-test-selection.sh TestPostgresIntegration \
+            -race -p 1 -count=1 ./app/service/paas/internal/apphosting/data/postgres -run '^TestPostgresIntegration$'
+
+      - name: Platform migration and service enrollment
+        if: matrix.lane == 'authority-migrations'
+        env:
+          MATRIX_POSTGRES_MIGRATION_TEST_DSN: postgresql://postgres:matrix-authority-ci-test-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/matrix_migration_ci_${{ github.run_id }}_${{ github.run_attempt }}?sslmode=disable
+        run: |
+          time bash .github/scripts/run-go-test-selection.sh TestPlatformMigrationIntegration \
+            -race -p 1 -count=1 ./app/service/internal/postgresmigration -run '^TestPlatformMigrationIntegration$'
+
+      - name: PaaS partition upgrade and predecessor rollback rejection
+        if: matrix.lane == 'authority-paas-upgrades'
+        env:
+          MATRIX_PAAS_UPGRADE_POSTGRES_TEST_DSN: postgresql://postgres:matrix-authority-ci-test-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/matrix_paas_upgrade_ci_${{ github.run_id }}_${{ github.run_attempt }}?sslmode=disable
+          MATRIX_PAAS_RUNTIME_COMPAT_POSTGRES_TEST_DSN: postgresql://postgres:matrix-authority-ci-test-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/matrix_paas_runtime_compat_ci_${{ github.run_id }}_${{ github.run_attempt }}?sslmode=disable
+        run: |
+          time bash .github/scripts/run-go-test-selection.sh \
+            'TestInstallationPartitionUpgradePreservesTenantWork,TestEnrollmentCompletionExactPredecessorUpgradeAndRollbackRejection' \
+            -race -p 1 -count=1 ./app/service/paas/internal/apphosting/data/postgres \
+            -run '^(TestInstallationPartitionUpgradePreservesTenantWork|TestEnrollmentCompletionExactPredecessorUpgradeAndRollbackRejection)$'
       # Move, rather than duplicate, the four recovery storage fixtures. They
       # keep independent databases, their existing contexts and the same
       # single-PostgreSQL lane limit without consuming generic storage's 20m.
