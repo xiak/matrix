@@ -18,27 +18,48 @@ if [[ $shard == 1/* && $mode != export ]]; then
   npm run check:styles
 fi
 case "$mode" in
-  related)
-    [[ $base =~ ^[0-9a-f]{40}$ ]]
-    node --input-type=module - "$base" <<'JS'
+  related|full)
+    node --input-type=module - "$mode" "$base" "$shard" <<'JS'
 import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
-import { relative } from "node:path";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
 
+const [mode, base, shard] = process.argv.slice(2);
 const vitest = "node_modules/vitest/vitest.mjs";
-const listing = execFileSync(process.execPath,
-  [vitest, "list", "--changed", process.argv[2], "--filesOnly", "--json"], {encoding: "utf8"});
-const files = JSON.parse(listing).map(({file}) => relative(process.cwd(), file));
-if (files.some(file => !file || file.startsWith("..") || file.startsWith("-"))) {
-  throw new Error("Invalid console test path");
+const list = (...args) => JSON.parse(execFileSync(process.execPath,
+  [vitest, "list", "--filesOnly", "--json", ...args], {encoding: "utf8"}));
+const total = list().length;
+let filters = [`--shard=${shard}`];
+if (mode === "related") {
+  if (!/^[0-9a-f]{40}$/.test(base)) throw new Error("Invalid diff base");
+  filters = list("--changed", base).map(({file}) => relative(process.cwd(), file));
+  if (filters.some(file => !file || file.startsWith("..") || file.startsWith("-"))) {
+    throw new Error("Invalid console test path");
+  }
 }
-const summary = ["### Vitest dependencies", ...(files.length ? files : ["No match. Run the full console suite."])].join("\n\n");
-console.log(summary);
-if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + "\n");
-execFileSync(process.execPath, [vitest, "run", ...files], {stdio: "inherit"});
+const fallback = filters.length === 0;
+const temp = mkdtempSync(join(tmpdir(), "matrix-vitest-"));
+try {
+  const report = join(temp, "results.json");
+  const start = performance.now();
+  execFileSync(process.execPath, [vitest, "run", ...filters, "--reporter=default",
+    "--reporter=json", `--outputFile.json=${report}`], {stdio: "inherit"});
+  const elapsed = ((performance.now() - start) / 1000).toFixed(2);
+  const {testResults, numTotalTests, numPassedTests, numPendingTests, numTodoTests} =
+    JSON.parse(readFileSync(report, "utf8"));
+  const summary = [
+    `### Vitest · ${fallback ? "no match, full fallback" : mode} · ${shard}`,
+    `Selected ${testResults.length}/${total} files. ${numPassedTests}/${numTotalTests} passed, ${numPendingTests} skipped, ${numTodoTests} todo. Elapsed ${elapsed}s.`,
+    ...testResults.map(result => `- \`${relative(process.cwd(), result.name).replace(/[^a-zA-Z0-9_./-]/g, "_")}\` (${result.assertionResults.length})`),
+  ].join("\n");
+  console.log(summary);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + "\n");
+} finally {
+  rmSync(temp, {recursive: true, force: true});
+}
 JS
     ;;
-  full) node node_modules/vitest/vitest.mjs run "--shard=$shard" ;;
   export) ;;
   *) exit 2 ;;
 esac
