@@ -1,0 +1,32 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-iam_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/iam/cmd/matrix-iam",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//app/service/iam/internal/data/postgres",
+        "//app/service/iam/internal/service/nethttp",
+        "//app/service/iam/internal/usecase/identityaccess",
+        "//app/service/internal/processconfig",
+        "//app/service/internal/processhttp",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_binary(
+    name = "matrix-iam",
+    embed = [":matrix-iam_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "matrix-iam_test",
+    srcs = ["main_test.go"],
+    data = ["//api/iam/v1:examples/bootstrap-document.json"],
+    embed = [":matrix-iam_lib"],
+    deps = ["//api/iam/v1:iam"],
+)

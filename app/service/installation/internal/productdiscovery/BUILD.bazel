@@ -1,0 +1,23 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "productdiscovery",
+    srcs = ["service.go"],
+    importpath = "github.com/xiak/matrix/app/service/installation/internal/productdiscovery",
+    visibility = ["//app/service/installation:__subpackages__"],
+    deps = [
+        "//api/installation/v1:installation",
+        "//app/service/installation/release",
+    ],
+)
+
+go_test(
+    name = "productdiscovery_test",
+    srcs = ["service_test.go"],
+    embed = [":productdiscovery"],
+    deps = [
+        "//api/installation/v1:installation",
+        "//app/service/installation/internal/releasetest",
+    ],
+)

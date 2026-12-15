@@ -1,0 +1,24 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "nodeexporter",
+    srcs = ["collector.go"],
+    importpath = "github.com/xiak/matrix/app/adapter/infrastructure/nodeexporter",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/paas/v1:paas",
+        "//app/adapter/node/https",
+        "@com_github_prometheus_client_model//go",
+        "@com_github_prometheus_common//expfmt",
+        "@com_github_prometheus_common//model",
+    ],
+)
+
+go_test(
+    name = "nodeexporter_test",
+    srcs = ["collector_test.go"],
+    embed = [":nodeexporter"],
+    deps = ["//api/paas/v1:paas"],
+)

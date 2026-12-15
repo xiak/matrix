@@ -1,0 +1,17 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "postgres",
+    srcs = ["outbox.go"],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/audit/data/postgres",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//api/paas/v1:paas",
+        "//app/service/paas/internal/audit",
+        "//app/service/paas/internal/audit/usecase/auditdispatch",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

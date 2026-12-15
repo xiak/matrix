@@ -1,0 +1,17 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "websocketclient",
+    srcs = ["client.go"],
+    importpath = "github.com/xiak/matrix/test/websocketclient",
+    visibility = ["//visibility:public"],
+    deps = ["@com_github_coder_websocket//:websocket"],
+)
+
+go_test(
+    name = "websocketclient_test",
+    srcs = ["client_test.go"],
+    embed = [":websocketclient"],
+    deps = ["@com_github_coder_websocket//:websocket"],
+)

@@ -1,0 +1,23 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "observehost",
+    srcs = ["service.go"],
+    importpath = "github.com/xiak/matrix/app/service/nodeagent/internal/usecase/observehost",
+    visibility = ["//app/service/nodeagent:__subpackages__"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/paas/v1:paas",
+    ],
+)
+
+go_test(
+    name = "observehost_test",
+    srcs = ["service_test.go"],
+    embed = [":observehost"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/paas/v1:paas",
+    ],
+)

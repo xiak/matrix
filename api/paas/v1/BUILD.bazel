@@ -1,0 +1,39 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "paas",
+    srcs = [
+        "adapter_error.go",
+        "digest.go",
+        "doc.go",
+        "enums.go",
+        "types.go",
+        "validation.go",
+    ],
+    importpath = "github.com/xiak/matrix/api/paas/v1",
+    visibility = ["//visibility:public"],
+    deps = ["//api/contractjson"],
+)
+
+go_test(
+    name = "paas_test",
+    srcs = [
+        "contract_test.go",
+        "deployment_runtime_test.go",
+        "execution_test.go",
+        "installation_verification_test.go",
+        "node_enrollment_test.go",
+        "schema_validation_test.go",
+        "terminal_session_test.go",
+        "validation_test.go",
+    ],
+    data = glob([
+        "examples/*.json",
+        "openapi.json",
+    ]),
+    embed = [":paas"],
+    deps = ["@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema"],
+)
+
+exports_files(["openapi.json"])

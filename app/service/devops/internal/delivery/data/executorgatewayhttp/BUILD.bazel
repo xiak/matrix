@@ -1,0 +1,55 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "executorgatewayhttp",
+    srcs = [
+        "admin_client.go",
+        "admin_handler.go",
+        "identity.go",
+        "runner_client.go",
+        "runner_handler.go",
+        "tls.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp",
+    visibility = ["//app/service/devops:__subpackages__"],
+    deps = [
+        "//api/adapter/devopsbuild/v1:devopsbuild",
+        "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/data/executorspoolfile",
+        "//app/service/devops/internal/delivery/port",
+        "//app/service/devops/internal/delivery/runnerlog",
+    ],
+)
+
+go_test(
+    name = "executorgatewayhttp_test",
+    srcs = [
+        "admin_integration_test.go",
+        "logs_integration_test.go",
+        "runner_docker_integration_test.go",
+        "runner_integration_test.go",
+    ],
+    embed = [":executorgatewayhttp"],
+    deps = [
+        "//api/adapter/devopsbuild/v1:devopsbuild",
+        "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/data/executorspoolfile",
+        "//app/service/devops/internal/delivery/data/runnerjournalfile",
+        "//app/service/devops/internal/delivery/port",
+        "//app/service/devops/internal/delivery/runnerlog",
+        "//app/service/devops/internal/delivery/sourcearchive",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//app/service/devops/internal/delivery/data/runnersandboxdocker",
+            "//app/service/devops/internal/delivery/data/runnerworkspacefile",
+            "//app/service/devops/internal/delivery/usecase/runnerexecution",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//app/service/devops/internal/delivery/data/runnersandboxdocker",
+            "//app/service/devops/internal/delivery/data/runnerworkspacefile",
+            "//app/service/devops/internal/delivery/usecase/runnerexecution",
+        ],
+        "//conditions:default": [],
+    }),
+)

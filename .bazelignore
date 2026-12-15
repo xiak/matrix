@@ -1,0 +1,5 @@
+tmp
+app/ui/paas/_frontend/.next
+app/ui/paas/_frontend/node_modules
+app/ui/paas/_frontend/out
+app/ui/paas/_frontend/coverage

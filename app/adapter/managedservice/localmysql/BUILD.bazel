@@ -1,0 +1,35 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "localmysql",
+    srcs = [
+        "network_upgrade.go",
+        "provisioner.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/adapter/managedservice/localmysql",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/adapter/managedservice/v1:managedservice",
+        "//api/managedservice/v1:managedservice",
+        "//app/adapter/apphosting/compose",
+        "//app/adapter/managedservice/localcontainer",
+    ],
+)
+
+go_test(
+    name = "localmysql_test",
+    srcs = [
+        "network_upgrade_test.go",
+        "provisioner_e2e_test.go",
+        "provisioner_test.go",
+    ],
+    embed = [":localmysql"],
+    deps = [
+        "//api/adapter/managedservice/v1:managedservice",
+        "//api/managedservice/v1:managedservice",
+        "//app/adapter/apphosting/compose",
+        "//app/adapter/managedservice/localcontainer",
+        "@com_github_go_sql_driver_mysql//:mysql",
+    ],
+)

@@ -1,0 +1,68 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "phase1e2e",
+    srcs = [
+        "command.go",
+        "devops.go",
+        "edge.go",
+        "gate.go",
+        "native_nodes.go",
+        "native_terminal.go",
+        "security_mail.go",
+        "security_mfa.go",
+        "types.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/installation/test/phase1e2e",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/adapter/installation/v1:installation",
+        "//api/adapter/node/v1:node",
+        "//api/audit/v1:audit",
+        "//api/devops/v1:devops",
+        "//api/iam/v1:iam",
+        "//api/installation/v1:installation",
+        "//api/managedservice/v1:managedservice",
+        "//api/paas/v1:paas",
+        "//app/service/devops/sourcecredential",
+        "//app/service/devops/sourcetrust",
+        "//app/service/installation/internal/cli",
+        "//app/service/installation/internal/journal",
+        "//app/service/installation/internal/layout",
+        "//app/service/installation/internal/lifecycle",
+        "//app/service/installation/internal/nodecommand",
+        "//app/service/installation/nodeconfig",
+        "//app/service/installation/release",
+        "//app/service/installation/topology",
+        "//test/managedserviceonboarding",
+        "//test/totpauthenticator",
+        "//test/websocketclient",
+        "@com_github_go_sql_driver_mysql//:mysql",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_rabbitmq_amqp091_go//:amqp091-go",
+    ],
+)
+
+go_test(
+    name = "phase1e2e_test",
+    srcs = [
+        "native_nodes_test.go",
+        "phase1e2e_test.go",
+    ],
+    embed = [":phase1e2e"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/audit/v1:audit",
+        "//api/devops/v1:devops",
+        "//api/iam/v1:iam",
+        "//api/installation/v1:installation",
+        "//api/managedservice/v1:managedservice",
+        "//api/paas/v1:paas",
+        "//app/adapter/infrastructure/localmachine",
+        "//app/service/installation/internal/cli",
+        "//app/service/installation/internal/releasetest",
+        "//app/service/installation/nodeconfig",
+        "//app/service/installation/release",
+    ],
+)

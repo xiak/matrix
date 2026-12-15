@@ -1,0 +1,30 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "localelasticsearch",
+    srcs = ["provisioner.go"],
+    importpath = "github.com/xiak/matrix/app/adapter/managedservice/localelasticsearch",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/adapter/managedservice/v1:managedservice",
+        "//api/managedservice/v1:managedservice",
+        "//app/adapter/apphosting/compose",
+        "//app/adapter/managedservice/localcontainer",
+    ],
+)
+
+go_test(
+    name = "localelasticsearch_test",
+    srcs = [
+        "network_upgrade_test.go",
+        "provisioner_test.go",
+    ],
+    embed = [":localelasticsearch"],
+    deps = [
+        "//api/adapter/managedservice/v1:managedservice",
+        "//api/managedservice/v1:managedservice",
+        "//app/adapter/apphosting/compose",
+        "//app/adapter/managedservice/localcontainer",
+    ],
+)

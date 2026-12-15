@@ -1,0 +1,26 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "enrollmentissuer",
+    srcs = ["issuer.go"],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/apphosting/data/enrollmentissuer",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/contractjson",
+        "//api/paas/v1:paas",
+        "//app/service/paas/internal/apphosting/usecase/nodeenrollment",
+        "@org_golang_x_crypto//hkdf",
+    ],
+)
+
+go_test(
+    name = "enrollmentissuer_test",
+    srcs = ["issuer_test.go"],
+    embed = [":enrollmentissuer"],
+    deps = [
+        "//api/paas/v1:paas",
+        "//app/service/paas/internal/apphosting/usecase/nodeenrollment",
+    ],
+)

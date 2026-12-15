@@ -1,0 +1,30 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "usecase",
+    srcs = ["service.go"],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/managedservice/usecase",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//api/managedservice/v1:managedservice",
+        "//app/service/paas/internal/audit",
+        "//app/service/paas/internal/managedservice/domain",
+        "//app/service/paas/internal/managedservice/port",
+    ],
+)
+
+go_test(
+    name = "usecase_test",
+    srcs = ["service_test.go"],
+    embed = [":usecase"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//api/managedservice/v1:managedservice",
+        "//api/paas/v1:paas",
+        "//app/service/paas/internal/audit",
+        "//app/service/paas/internal/managedservice/domain",
+        "//app/service/paas/internal/managedservice/port",
+    ],
+)

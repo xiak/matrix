@@ -1,0 +1,15 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "releasetest",
+    srcs = ["fixture.go"],
+    importpath = "github.com/xiak/matrix/app/service/installation/internal/releasetest",
+    visibility = ["//app/service/installation:__subpackages__"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/iam/v1:iam",
+        "//app/service/installation/nodeconfig",
+        "//app/service/installation/release",
+        "//app/service/installation/topology",
+    ],
+)

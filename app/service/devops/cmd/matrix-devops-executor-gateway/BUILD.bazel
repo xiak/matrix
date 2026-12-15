@@ -1,0 +1,33 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-devops-executor-gateway_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/devops/cmd/matrix-devops-executor-gateway",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//app/service/devops/internal/delivery/data/executorgatewayhttp",
+        "//app/service/devops/internal/delivery/data/executorspoolfile",
+        "//app/service/internal/processconfig",
+        "//app/service/internal/processhttp",
+    ],
+)
+
+go_binary(
+    name = "matrix-devops-executor-gateway",
+    embed = [":matrix-devops-executor-gateway_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "matrix-devops-executor-gateway_test",
+    srcs = ["main_test.go"],
+    embed = [":matrix-devops-executor-gateway_lib"],
+    deps = [
+        "//api/adapter/devopsbuild/v1:devopsbuild",
+        "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/data/executorgatewayhttp",
+        "//app/service/devops/internal/delivery/sourcearchive",
+    ],
+)

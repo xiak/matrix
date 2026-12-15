@@ -1,0 +1,17 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "externalrequest",
+    srcs = ["access_key.go"],
+    importpath = "github.com/xiak/matrix/app/service/internal/externalrequest",
+    visibility = ["//app/service:__subpackages__"],
+    deps = ["//api/iam/v1:iam"],
+)
+
+go_test(
+    name = "externalrequest_test",
+    srcs = ["access_key_test.go"],
+    embed = [":externalrequest"],
+    deps = ["//api/iam/v1:iam"],
+)

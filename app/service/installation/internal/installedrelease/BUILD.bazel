@@ -1,0 +1,14 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "installedrelease",
+    srcs = ["authentication.go"],
+    importpath = "github.com/xiak/matrix/app/service/installation/internal/installedrelease",
+    visibility = ["//app/service/installation:__subpackages__"],
+    deps = [
+        "//app/service/installation/internal/layout",
+        "//app/service/installation/internal/lifecycle",
+        "//app/service/installation/release",
+        "//app/service/installation/topology",
+    ],
+)

@@ -1,0 +1,15 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "contractjson",
+    srcs = ["decode.go"],
+    importpath = "github.com/xiak/matrix/api/contractjson",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "contractjson_test",
+    srcs = ["decode_test.go"],
+    embed = [":contractjson"],
+)

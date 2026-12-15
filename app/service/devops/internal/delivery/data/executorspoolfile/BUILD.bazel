@@ -1,0 +1,44 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "executorspoolfile",
+    srcs = [
+        "filesystem.go",
+        "logs.go",
+        "ownership.go",
+        "ownership_linux.go",
+        "ownership_unsupported.go",
+        "ownership_windows.go",
+        "spool.go",
+        "state.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorspoolfile",
+    visibility = ["//app/service/devops:__subpackages__"],
+    deps = [
+        "//api/adapter/devopsbuild/v1:devopsbuild",
+        "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/sourcearchive",
+    ] + select({
+        "@rules_go//go/platform:windows": [
+            "@org_golang_x_sys//windows",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "executorspoolfile_test",
+    srcs = [
+        "logs_test.go",
+        "ownership_test.go",
+        "security_test.go",
+        "spool_test.go",
+    ],
+    embed = [":executorspoolfile"],
+    deps = [
+        "//api/adapter/devopsbuild/v1:devopsbuild",
+        "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/sourcearchive",
+    ],
+)

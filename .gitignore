@@ -42,3 +42,6 @@ tmp/
 state/
 test-results/
 playwright-report/
+
+# Bazel output symlinks
+/bazel-*

@@ -1,0 +1,40 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "devops",
+    srcs = [
+        "baseline.go",
+        "digest.go",
+        "doc.go",
+        "encoding.go",
+        "enums.go",
+        "types.go",
+        "validation.go",
+    ],
+    importpath = "github.com/xiak/matrix/api/devops/v1",
+    visibility = ["//visibility:public"],
+    deps = ["//api/contractjson"],
+)
+
+go_test(
+    name = "devops_test",
+    srcs = [
+        "contract_test.go",
+        "digest_fuzz_test.go",
+        "log_test.go",
+        "schema_validation_test.go",
+        "test_helpers_test.go",
+    ],
+    data = glob([
+        "examples/*.json",
+        "openapi.json",
+    ]),
+    embed = [":devops"],
+    deps = [
+        "//api/contractjson",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+    ],
+)
+
+exports_files(["openapi.json"])

@@ -1,0 +1,16 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+# Next.js writes into the checkout and Vitest needs the actual Git history.
+# These workspace operations must execute even on a Bazel cache hit.
+sh_binary(
+    name = "check",
+    srcs = ["console.sh"],
+    tags = ["manual"],
+)
+
+sh_binary(
+    name = "build",
+    srcs = ["console.sh"],
+    args = ["build"],
+    tags = ["manual"],
+)

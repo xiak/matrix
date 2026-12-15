@@ -1,0 +1,35 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "auditlog",
+    srcs = [
+        "ingestion.go",
+        "installation.go",
+        "query.go",
+        "readiness.go",
+        "service.go",
+        "types.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/audit/internal/usecase/auditlog",
+    visibility = ["//app/service/audit:__subpackages__"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//api/iam/v1:iam",
+        "//app/service/audit/internal/authority",
+    ],
+)
+
+go_test(
+    name = "auditlog_test",
+    srcs = [
+        "installation_test.go",
+        "service_test.go",
+    ],
+    embed = [":auditlog"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//api/iam/v1:iam",
+        "//app/service/audit/internal/authority",
+    ],
+)

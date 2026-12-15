@@ -1,0 +1,23 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "notificationdispatch",
+    srcs = ["service.go"],
+    importpath = "github.com/xiak/matrix/app/service/iam/internal/usecase/notificationdispatch",
+    visibility = ["//app/service/iam:__subpackages__"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//app/service/iam/internal/authority",
+    ],
+)
+
+go_test(
+    name = "notificationdispatch_test",
+    srcs = ["service_test.go"],
+    embed = [":notificationdispatch"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//app/service/iam/internal/authority",
+    ],
+)

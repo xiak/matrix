@@ -1,0 +1,29 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "nethttp",
+    srcs = ["handler.go"],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/managedservice/service/nethttp",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//api/managedservice/v1:managedservice",
+        "//app/service/paas/internal/managedservice/port",
+        "//app/service/paas/internal/managedservice/usecase",
+    ],
+)
+
+go_test(
+    name = "nethttp_test",
+    srcs = ["handler_test.go"],
+    embed = [":nethttp"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//api/managedservice/v1:managedservice",
+        "//api/paas/v1:paas",
+        "//app/service/paas/internal/managedservice/domain",
+        "//app/service/paas/internal/managedservice/port",
+        "//app/service/paas/internal/managedservice/usecase",
+    ],
+)

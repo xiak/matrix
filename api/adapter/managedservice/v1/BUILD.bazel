@@ -1,0 +1,13 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "managedservice",
+    srcs = [
+        "doc.go",
+        "types.go",
+        "validation.go",
+    ],
+    importpath = "github.com/xiak/matrix/api/adapter/managedservice/v1",
+    visibility = ["//visibility:public"],
+    deps = ["//api/managedservice/v1:managedservice"],
+)

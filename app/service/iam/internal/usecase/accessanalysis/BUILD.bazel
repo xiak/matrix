@@ -1,0 +1,29 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "accessanalysis",
+    srcs = [
+        "planner.go",
+        "service.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/iam/internal/usecase/accessanalysis",
+    visibility = ["//app/service/iam:__subpackages__"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//api/iam/v1:iam",
+    ],
+)
+
+go_test(
+    name = "accessanalysis_test",
+    srcs = [
+        "planner_test.go",
+        "service_test.go",
+    ],
+    embed = [":accessanalysis"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//api/iam/v1:iam",
+    ],
+)

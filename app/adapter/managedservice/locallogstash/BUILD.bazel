@@ -1,0 +1,14 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "locallogstash",
+    srcs = ["provisioner.go"],
+    importpath = "github.com/xiak/matrix/app/adapter/managedservice/locallogstash",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/adapter/managedservice/v1:managedservice",
+        "//api/managedservice/v1:managedservice",
+        "//app/adapter/apphosting/compose",
+        "//app/adapter/managedservice/localcontainer",
+    ],
+)

@@ -1,0 +1,32 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "managedserviceonboarding",
+    srcs = [
+        "artifacts.go",
+        "redis.go",
+    ],
+    embedsrcs = ["artifacts.json"],
+    importpath = "github.com/xiak/matrix/test/managedserviceonboarding",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "managedserviceonboarding_test",
+    srcs = [
+        "configuration_test.go",
+        "runtime_test.go",
+    ],
+    embed = [":managedserviceonboarding"],
+    deps = [
+        "//api/adapter/managedservice/v1:managedservice",
+        "//api/managedservice/v1:managedservice",
+        "//app/adapter/apphosting/compose",
+        "//app/adapter/managedservice/localcontainer",
+        "//app/adapter/managedservice/localelasticsearch",
+        "//app/adapter/managedservice/localkibana",
+        "//app/adapter/managedservice/locallogstash",
+        "//app/adapter/managedservice/localredis",
+    ],
+)

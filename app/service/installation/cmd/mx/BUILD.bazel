@@ -1,0 +1,33 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "mx_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/installation/cmd/mx",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/paas/v1:paas",
+        "//app/adapter/apphosting/compose",
+        "//app/adapter/infrastructure/localmachine",
+        "//app/adapter/infrastructure/nodeexporter",
+        "//app/adapter/managedservice/localcontainer",
+        "//app/adapter/node/https",
+        "//app/service/installation/internal/cli",
+        "//app/service/installation/internal/enrollmenthttps",
+        "//app/service/installation/internal/localmachine",
+        "//app/service/installation/internal/nodecommand",
+        "//app/service/installation/internal/platformcommand",
+        "//app/service/installation/internal/runnernodecommand",
+        "//app/service/installation/internal/sourcecredentialcommand",
+        "//app/service/installation/internal/sourcetrustcommand",
+        "//app/service/installation/nodeconfig",
+    ],
+)
+
+go_binary(
+    name = "mx",
+    embed = [":mx_lib"],
+    visibility = ["//visibility:public"],
+)

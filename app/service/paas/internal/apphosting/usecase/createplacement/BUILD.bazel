@@ -1,0 +1,33 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "createplacement",
+    srcs = [
+        "doc.go",
+        "service.go",
+        "types.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/createplacement",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = [
+        "//api/paas/v1:paas",
+        "//app/service/paas/internal/apphosting/domain",
+        "//app/service/paas/internal/apphosting/domain/placement",
+        "//app/service/paas/internal/apphosting/usecase/operationqueue",
+    ],
+)
+
+go_test(
+    name = "createplacement_test",
+    srcs = [
+        "fixtures_test.go",
+        "service_test.go",
+    ],
+    embed = [":createplacement"],
+    deps = [
+        "//api/paas/v1:paas",
+        "//app/service/paas/internal/apphosting/domain/placement",
+        "//app/service/paas/internal/apphosting/usecase/operationqueue",
+    ],
+)

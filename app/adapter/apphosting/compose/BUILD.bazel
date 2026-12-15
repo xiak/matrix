@@ -1,0 +1,95 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "compose",
+    srcs = [
+        "artifact.go",
+        "compiler.go",
+        "executor.go",
+        "filesystem.go",
+        "filesystem_unix.go",
+        "filesystem_windows.go",
+        "lock.go",
+        "resource_runtime.go",
+        "runtime.go",
+        "secret.go",
+        "state.go",
+        "terminal.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/adapter/apphosting/compose",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/adapter/apphosting/v1:apphosting",
+        "//api/paas/v1:paas",
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:ios": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:js": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:osx": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:plan9": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:qnx": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:windows": [
+            "@org_golang_x_sys//windows",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "compose_test",
+    srcs = [
+        "artifact_test.go",
+        "compiler_test.go",
+        "executor_e2e_test.go",
+        "executor_test.go",
+        "lock_test.go",
+        "resource_runtime_test.go",
+        "runtime_test.go",
+    ],
+    embed = [":compose"],
+    deps = [
+        "//api/adapter/apphosting/v1:apphosting",
+        "//api/paas/v1:paas",
+        "//test/composefixture",
+    ],
+)

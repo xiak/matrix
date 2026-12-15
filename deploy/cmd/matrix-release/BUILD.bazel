@@ -1,0 +1,29 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-release_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/deploy/cmd/matrix-release",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//app/service/installation/release",
+        "//deploy/releasebuild",
+    ],
+)
+
+go_binary(
+    name = "matrix-release",
+    embed = [":matrix-release_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "matrix-release_test",
+    srcs = ["main_test.go"],
+    embed = [":matrix-release_lib"],
+    deps = [
+        "//app/service/installation/release",
+        "//deploy/releasebuild",
+    ],
+)
