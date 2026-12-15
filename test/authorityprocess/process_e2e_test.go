@@ -29015,11 +29015,11 @@ func processSecret(t *testing.T, plaintext string) iamv1.Secret {
 
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
-	_, currentFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("resolve authority process test source")
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return filepath.Clean(filepath.Join(filepath.Dir(currentFile), "..", ".."))
+	return root
 }
 
 func assertPostgres18(t *testing.T, ctx context.Context, admin *pgx.Conn) {

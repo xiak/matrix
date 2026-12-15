@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -36,26 +37,60 @@ func NewLocalEffects() *LocalEffects {
 	return &LocalEffects{run: runLocalCommand}
 }
 
-func (effects *LocalEffects) BuildGoBinary(
+// Build a complete release profile in one Bazel invocation. Only the two
+// fixed specifications can choose executable labels and destination names.
+func (effects *LocalEffects) BuildBinaries(
 	ctx context.Context,
 	repositoryRoot string,
-	packagePath string,
+	specs []binarySpecification,
 	output string,
 ) error {
-	if effects == nil || effects.run == nil || !allowedBinaryPackage(packagePath) ||
-		!filepath.IsAbs(repositoryRoot) || !filepath.IsAbs(output) {
-		return errors.New("Go release build effect is invalid")
+	if effects == nil || effects.run == nil || !filepath.IsAbs(repositoryRoot) || !filepath.IsAbs(output) ||
+		(!slices.Equal(specs, binarySpecifications) && !slices.Equal(specs, nodeBinarySpecifications)) {
+		return errors.New("release build profile is invalid")
 	}
-	_, err := effects.run(ctx, localCommand{
-		program: "go", dir: repositoryRoot,
-		args: []string{
-			"build", "-mod=readonly", "-buildvcs=true", "-trimpath",
-			"-ldflags=-s -w", "-o", output, packagePath,
-		},
-		env: []string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64"},
+	targets := make([]string, 0, len(specs))
+	pending := make(map[string]string, len(specs))
+	for _, spec := range specs {
+		targets = append(targets, spec.target)
+		pending[spec.target] = spec.name
+	}
+	if _, err := effects.run(ctx, localCommand{
+		program: "bazel", dir: repositoryRoot,
+		args: append([]string{"build", "--config=release", "--lockfile_mode=error"}, targets...),
+	}); err != nil {
+		return errors.New("Bazel release build failed")
+	}
+	// Resolve the configured files instead of assuming rules_go's output
+	// directory layout. Never accept extra, duplicate or missing artifacts.
+	listing, err := effects.run(ctx, localCommand{
+		program: "bazel", dir: repositoryRoot, capture: true,
+		args: []string{"cquery", "--config=release", "--lockfile_mode=error",
+			"set(" + strings.Join(targets, " ") + ")", "--output=starlark",
+			`--starlark:expr="//" + target.label.package + " " + target.files.to_list()[0].path`},
 	})
 	if err != nil {
-		return errors.New("Go release build effect failed")
+		return errors.New("resolve Bazel release outputs failed")
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(listing)), "\n") {
+		target, file, _ := strings.Cut(strings.TrimSpace(line), " ")
+		name, ok := pending[target]
+		if !ok || !strings.HasPrefix(file, "bazel-out/") || !filepath.IsLocal(file) ||
+			filepath.ToSlash(filepath.Clean(file)) != file || filepath.Base(file) != filepath.Base(target) {
+			return errors.New("unexpected Bazel release output")
+		}
+		source := filepath.Join(repositoryRoot, filepath.FromSlash(file))
+		info, err := os.Lstat(source)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return errors.New("invalid Bazel release executable")
+		}
+		if err := copyRegularFile(source, filepath.Join(output, name), 0o700); err != nil {
+			return err
+		}
+		delete(pending, target)
+	}
+	if len(pending) != 0 {
+		return errors.New("incomplete Bazel release outputs")
 	}
 	return nil
 }
@@ -283,15 +318,6 @@ func commandEnvironment(overrides []string) []string {
 		}
 	}
 	return append(result, overrides...)
-}
-
-func allowedBinaryPackage(value string) bool {
-	for _, specification := range binarySpecifications {
-		if specification.packagePath == value {
-			return true
-		}
-	}
-	return false
 }
 
 func allowedImageReference(value string) bool {

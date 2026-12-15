@@ -84,6 +84,7 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a') as output:
               output.write(f'MATRIX_RELEASE_A_VERSION={a}\nMATRIX_RELEASE_B_VERSION={b}\n')
           PY
+      - uses: ./.github/actions/setup-bazel
       - name: Prepare disposable signed release inputs
         shell: bash
         run: |
@@ -93,17 +94,24 @@ jobs:
           mkdir "$work/evidence"
           echo "MATRIX_OFFLINE_WORK=$work" >> "$GITHUB_ENV"
           python3 .github/scripts/test_prepare_release.py
-          go test -count=1 ./app/service/installation/test/phase1e2e ./deploy/cmd/matrix-offline-fixture
-          go build -o "$work/matrix-release" ./deploy/cmd/matrix-release
-          go test -c -o "$work/phase1.test" ./app/service/installation/test/phase1e2e
-          go test -c -o "$work/releasebuild.test" ./deploy/releasebuild
-          go run ./deploy/cmd/matrix-offline-fixture "$work/private"
+          bazel test --config=ci --config=release --nocache_test_results \
+            //app/service/installation/test/phase1e2e:phase1e2e_test //deploy/cmd/matrix-offline-fixture:all
+          bash tools/bazel/stage.sh release "$work/programs" \
+            //deploy/cmd/matrix-release:matrix-release \
+            //deploy/cmd/matrix-offline-fixture:matrix-offline-fixture \
+            //app/service/installation/test/phase1e2e:phase1e2e_test \
+            //app/service/installation/internal/localmachine:localmachine_test \
+            //deploy/releasebuild:releasebuild_test
+          install "$work/programs/deploy/cmd/matrix-release/matrix-release" "$work/matrix-release"
+          install "$work/programs/app/service/installation/test/phase1e2e/phase1e2e_test" "$work/phase1.test"
+          install "$work/programs/deploy/releasebuild/releasebuild_test" "$work/releasebuild.test"
+          "$work/programs/deploy/cmd/matrix-offline-fixture/matrix-offline-fixture" "$work/private"
           docker info --format '{{.ServerVersion}} {{.Driver}} {{json .DriverStatus}}'
           curl --fail --location --retry 3 --output "$work/gvisor.tar.zstd" \
             https://github.com/google/gvisor/releases/download/release-20260831.0/gvisor-x86_64.tar.zstd
           printf '%s  %s\n' b9ccc6e14ca4eb2c2e65ff66e011f3b7e79d3275fb12eab747b19f95caf8e891 "$work/gvisor.tar.zstd" | sha256sum --check
-          MATRIX_TEST_RUNNER_TOOLCHAIN=1 go test -count=1 -v \
-            -run '^TestLocalRunnerToolchainStagesPinnedOfflineImage$' ./deploy/releasebuild
+          (cd deploy/releasebuild && MATRIX_TEST_RUNNER_TOOLCHAIN=1 "$work/releasebuild.test" \
+            -test.count=1 -test.v -test.timeout=10m -test.run '^TestLocalRunnerToolchainStagesPinnedOfflineImage$')
           sudo sysctl -w vm.max_map_count=1048576
       - name: Create a disposable acceptance signer
         if: ${{ !inputs.prepare_release }}
@@ -238,9 +246,9 @@ jobs:
             fi
           done
           test -n "$apisix_identity"
-          MATRIX_APISIX_TLS_TEST_IMAGE="$apisix_identity" go test -count=1 -v \
-            -run '^TestAPISIXServesInstallationAuthenticatedEnrollmentTLS$' \
-            ./app/service/installation/internal/localmachine
+          (cd app/service/installation/internal/localmachine && MATRIX_APISIX_TLS_TEST_IMAGE="$apisix_identity" \
+            "$work/programs/app/service/installation/internal/localmachine/localmachine_test" \
+            -test.count=1 -test.v -test.timeout=10m -test.run '^TestAPISIXServesInstallationAuthenticatedEnrollmentTLS$')
       - name: Verify every signed image on a cold native containerd store
         shell: bash
         run: |

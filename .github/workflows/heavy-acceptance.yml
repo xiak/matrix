@@ -15,7 +15,24 @@ env:
   GOMEMLIMIT: '512MiB'
 
 jobs:
+  integrated:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 2
+    steps:
+      - name: Require successful Integration on this main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/verification.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1" \
+            --jq '.workflow_runs[0].conclusion')
+          test "$result" = success
+
   regression:
+    needs: integrated
     uses: ./.github/workflows/tests.yml
     with:
       full: true
@@ -37,16 +54,24 @@ jobs:
         with:
           go-version: '1.26.x'
           cache-dependency-path: go.sum
+      - uses: ./.github/actions/setup-bazel
+      - name: Compile the onboarding fixture
+        run: |
+          bash tools/bazel/stage.sh normal "$RUNNER_TEMP/product" \
+            //test/managedserviceonboarding/cmd/prepare:prepare \
+            //test/managedserviceonboarding:managedserviceonboarding_test
       - name: Prepare exact local artifacts on host Docker
         run: |
           sudo sysctl -w vm.max_map_count=1048576
           docker info --format '{{.ServerVersion}}'
           mkdir -m 700 "$MATRIX_ONBOARDING_ROOT"
-          go run ./test/managedserviceonboarding/cmd/prepare -pull
+          "$RUNNER_TEMP/product/test/managedserviceonboarding/cmd/prepare/prepare" -pull
       - name: Run real ELK and Redis product-team acceptance
         env:
           MATRIX_ONBOARDING_RUNTIME: '1'
-        run: go test -count=1 -timeout=40m -v ./test/managedserviceonboarding
+        working-directory: test/managedserviceonboarding
+        run: |
+          "$RUNNER_TEMP/product/test/managedserviceonboarding/managedserviceonboarding_test" -test.count=1 -test.timeout=40m -test.v
       - name: Preserve non-secret acceptance result
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -61,7 +86,7 @@ jobs:
     needs: regression
     runs-on: ubuntu-24.04
     # Every database lane stays internally serial with its own runner, bounded
-    # PostgreSQL service, -race -p 1 execution, deadline, and cleanup. At most
+    # PostgreSQL service, serial race-instrumented execution, deadline, and cleanup. At most
     # eight isolated lanes may run concurrently so an unrelated long natural-time
     # window does not queue the entire authority suite. Backup/authentication/
     # local recovery storage has a separate bounded lane; recovery exhaustion
@@ -146,6 +171,15 @@ jobs:
         with:
           go-version: '1.26.x'
           cache-dependency-path: go.sum
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: authority-tests-${{ github.run_id }}
+          path: ${{ runner.temp }}
+      - name: Unpack the exact race binaries from regression
+        run: |
+          mkdir "$RUNNER_TEMP/authority"
+          tar -xf "$RUNNER_TEMP/authority.tar" -C "$RUNNER_TEMP/authority"
+          echo "MATRIX_TEST_BINARIES=$RUNNER_TEMP/authority" >> "$GITHUB_ENV"
       - name: Create independent gate databases
         env:
           POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
@@ -242,12 +276,13 @@ jobs:
           MATRIX_IAM_PRODUCT_PROFILE_POSTGRES_TEST_DSN: postgres://postgres:matrix-authority-ci-test-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/matrix_iam_product_profile_ci_${{ github.run_id }}_${{ github.run_attempt }}?sslmode=disable
           MATRIX_PAAS_POSTGRES_TEST_DSN: postgres://postgres:matrix-authority-ci-test-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/matrix_paas_ci_${{ github.run_id }}_${{ github.run_attempt }}?sslmode=disable
         run: |
-          time go test -race -p 1 -count=1 ./app/service/audit/internal/data/postgres \
-            ./app/service/audit/internal/integration
+          for package in app/service/audit/internal/data/postgres app/service/audit/internal/integration; do
+            (cd "$package" && "$MATRIX_TEST_BINARIES/$package/${package##*/}_test" -test.count=1 -test.timeout=10m)
+          done
           # Discover compiled tests so a new storage fixture is not silently
           # omitted. Each runs serially with its original context/lock deadline
           # and Go's default timer; unrelated fixtures do not share that timer.
-          iam_tests="$(go test -race -p 1 -list '^Test' ./app/service/iam/internal/integration)"
+          iam_tests="$("$MATRIX_TEST_BINARIES/app/service/iam/internal/integration/integration_test" -test.list '^Test')"
           iam_storage_count=0
           while IFS= read -r iam_test; do
             [[ "$iam_test" =~ ^Test[A-Za-z0-9_]+$ ]] || continue
@@ -262,8 +297,7 @@ jobs:
             esac
             printf 'IAM fixture: %s\n' "$iam_test"
             time bash .github/scripts/run-go-test-selection.sh "$iam_test" \
-              -race -p 1 -count=1 ./app/service/iam/internal/integration \
-              -run "^${iam_test}$"
+              app/service/iam/internal/integration
             iam_storage_count=$((iam_storage_count + 1))
           done <<< "$iam_tests"
           test "$iam_storage_count" -gt 0
@@ -273,10 +307,9 @@ jobs:
           # an explicit non-skipped PASS for every top-level test.
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMUserPolicyAttachmentSessionPostgres,TestIAMGroupPolicyAttachmentSessionPostgres,TestIAMPlatformPolicyAttachmentSessionPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAM(User|Group|Platform)PolicyAttachmentSessionPostgres$'
+            app/service/iam/internal/integration
           time bash .github/scripts/run-go-test-selection.sh TestPostgresIntegration \
-            -race -p 1 -count=1 ./app/service/paas/internal/apphosting/data/postgres -run '^TestPostgresIntegration$'
+            app/service/paas/internal/apphosting/data/postgres
 
       - name: Platform migration and service enrollment
         if: matrix.lane == 'authority-migrations'
@@ -284,7 +317,7 @@ jobs:
           MATRIX_POSTGRES_MIGRATION_TEST_DSN: postgresql://postgres:matrix-authority-ci-test-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/matrix_migration_ci_${{ github.run_id }}_${{ github.run_attempt }}?sslmode=disable
         run: |
           time bash .github/scripts/run-go-test-selection.sh TestPlatformMigrationIntegration \
-            -race -p 1 -count=1 ./app/service/internal/postgresmigration -run '^TestPlatformMigrationIntegration$'
+            app/service/internal/postgresmigration
 
       - name: PaaS partition upgrade and predecessor rollback rejection
         if: matrix.lane == 'authority-paas-upgrades'
@@ -294,8 +327,7 @@ jobs:
         run: |
           time bash .github/scripts/run-go-test-selection.sh \
             'TestInstallationPartitionUpgradePreservesTenantWork,TestEnrollmentCompletionExactPredecessorUpgradeAndRollbackRejection' \
-            -race -p 1 -count=1 ./app/service/paas/internal/apphosting/data/postgres \
-            -run '^(TestInstallationPartitionUpgradePreservesTenantWork|TestEnrollmentCompletionExactPredecessorUpgradeAndRollbackRejection)$'
+            app/service/paas/internal/apphosting/data/postgres
       # Move, rather than duplicate, the four recovery storage fixtures. They
       # keep independent databases, their existing contexts and the same
       # single-PostgreSQL lane limit without consuming generic storage's 20m.
@@ -315,8 +347,7 @@ jobs:
         run: |
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMAuthenticationRecoveryClosePostgres,TestIAMAuthenticationRecoveryCapacityPostgres,TestIAMAuthenticationRecoveryPostgres,TestIAMLocalCredentialRecoveryPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAM(AuthenticationRecovery(Close|Capacity)?|LocalCredentialRecovery)Postgres$'
+            app/service/iam/internal/integration
       # Move, rather than duplicate, the existing seven Role/STS fixtures.
       # Storage's measured 19m25s test step exhausted its 20m job at cleanup.
       # Original per-test deadlines and the serial database limits stay fixed.
@@ -333,8 +364,7 @@ jobs:
         run: |
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMRoleAndManagementReferencesPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAMRoleAndManagementReferencesPostgres$'
+            app/service/iam/internal/integration
       - name: Own login sessions and post-lock expiry
         if: matrix.lane == 'authority-runtime'
         env:
@@ -354,12 +384,10 @@ jobs:
         run: |
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMOwnSessionPostgres,TestIAMOwnSessionExpiryPostgres,TestIAMOwnSessionBulkPostgres,TestIAMSessionIdlePostgres,TestIAMPasswordAttemptsPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAM(OwnSession(Postgres|ExpiryPostgres|BulkPostgres)|SessionIdlePostgres|PasswordAttemptsPostgres)$'
+            app/service/iam/internal/integration
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMTOTPCustodyPostgres,TestIAMTOTPEnrollmentPostgres,TestIAMTOTPBackupSnapshotPostgres,TestIAMNotificationContactPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAM(TOTPCustodyPostgres|TOTPEnrollmentPostgres|TOTPBackupSnapshotPostgres|NotificationContactPostgres)$'
+            app/service/iam/internal/integration
       - name: Current profile and actual authority processes
         if: matrix.lane == 'authority-runtime'
         env:
@@ -376,8 +404,7 @@ jobs:
           # skipped or failed roots.
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMAuthorizationProfileAdvanceProcess,TestIndependentIAMAuditAndPaaSProcesses,TestIAMTOTPBackupProcesses' \
-            -race -p 1 -count=1 ./test/authorityprocess \
-            -run '^(TestIAMAuthorizationProfileAdvanceProcess|TestIndependentIAMAuditAndPaaSProcesses|TestIAMTOTPBackupProcesses)$'
+            test/authorityprocess
 
       - name: Direct predecessor user management completion gate
         if: matrix.lane == 'authority-predecessor'
@@ -386,8 +413,7 @@ jobs:
         run: |
           time bash .github/scripts/run-go-test-selection.sh \
             TestIAMUserManagementCompletionPredecessorProcess \
-            -race -p 1 -count=1 ./test/authorityprocess \
-            -run '^TestIAMUserManagementCompletionPredecessorProcess$'
+            test/authorityprocess
 
       - name: Real managed product providers and IAM gate
         if: matrix.lane == 'authority-managed-products'
@@ -399,8 +425,7 @@ jobs:
         run: |
           time bash .github/scripts/run-go-test-selection.sh \
             'TestManagedServiceDirectPredecessorUpgradeAndTermination,TestManagedServicePostgresJourneyAndTenantIsolation,TestManagedServiceElasticsearchDependencyCustodyAndRaces' \
-            -race -p 1 -count=1 ./app/service/paas/internal/managedservice/data/postgres \
-            -run '^TestManagedService(DirectPredecessorUpgradeAndTermination|PostgresJourneyAndTenantIsolation|ElasticsearchDependencyCustodyAndRaces)$'
+            app/service/paas/internal/managedservice/data/postgres
           postgres_image='postgres:18@sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a'
           mysql_image='mysql:8.4@sha256:6ea90827b1100f8f2ae306a539f86d2c264a26ed435a2a9f75551dd5c3aeb242'
           elasticsearch_image='docker.elastic.co/elasticsearch/elasticsearch:8.19.23@sha256:4d0724bb8d78d7a2330693623e26ca4d621079d062ecc8a30b3e1fc180ec14c1'
@@ -427,8 +452,7 @@ jobs:
           docker pull --platform linux/amd64 "$worker_image"
           MATRIX_IAM_MANAGED_WORKER_INPUT_TEST=1 bash .github/scripts/run-go-test-selection.sh \
             'TestManagedWorkerPrivateInputsContainer' \
-            -race -p 1 -count=1 ./test/authorityprocess \
-            -run '^TestManagedWorkerPrivateInputsContainer$'
+            test/authorityprocess
           MATRIX_IAM_MANAGED_POSTGRES_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$postgres_image")"
           MATRIX_IAM_MANAGED_MYSQL_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$mysql_image")"
           MATRIX_IAM_MANAGED_ELASTICSEARCH_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$elasticsearch_image")"
@@ -448,18 +472,17 @@ jobs:
           mysql_endpoint_directory="$(mktemp -d)"
           mysql_endpoint_tag="matrix-mysql-network-gate:${{ github.run_id }}-${{ github.run_attempt }}"
           trap 'docker image rm "$mysql_endpoint_tag" >/dev/null 2>&1 || true; rm -rf "$mysql_endpoint_directory"' EXIT
-          CGO_ENABLED=0 go build -trimpath -o "$mysql_endpoint_directory/matrix-mysql-endpoint" ./app/service/paas/cmd/matrix-mysql-endpoint
+          install "$MATRIX_TEST_BINARIES/app/service/paas/cmd/matrix-mysql-endpoint/matrix-mysql-endpoint" "$mysql_endpoint_directory/matrix-mysql-endpoint"
           printf 'FROM scratch\nCOPY --chmod=0555 matrix-mysql-endpoint /matrix/bin/matrix-mysql-endpoint\n' > "$mysql_endpoint_directory/Dockerfile"
           docker build --network none --pull=false --tag "$mysql_endpoint_tag" "$mysql_endpoint_directory"
           MATRIX_LOCAL_MYSQL_E2E_IMAGE_ID="$MATRIX_IAM_MANAGED_MYSQL_IMAGE_ID" \
           MATRIX_LOCAL_MYSQL_E2E_ENDPOINT_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$mysql_endpoint_tag")" \
             bash .github/scripts/run-go-test-selection.sh \
             'TestLocalMySQLRealRuntime' \
-            -race -p 1 -count=1 ./app/adapter/managedservice/localmysql -run '^TestLocalMySQLRealRuntime$'
+            app/adapter/managedservice/localmysql
           time bash .github/scripts/run-go-test-selection.sh \
             'TestManagedProductProviderProcesses' \
-            -race -p 1 -count=1 -timeout 18m ./test/authorityprocess \
-            -run '^TestManagedProductProviderProcesses$'
+            test/authorityprocess 18m
 
       - name: Natural minimum session idle expiry
         if: matrix.lane == 'authority-session-idle'
@@ -468,8 +491,7 @@ jobs:
         run: |
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMSessionIdleNaturalPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAMSessionIdleNaturalPostgres$'
+            app/service/iam/internal/integration
 
       - name: Operation-bound proof, saved-code regeneration and account requirements
         if: matrix.lane == 'authority-step-up'
@@ -481,21 +503,18 @@ jobs:
         run: |
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMStepUpPostgres,TestIAMSecuritySettingsPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAM(StepUp|SecuritySettings)Postgres$'
+            app/service/iam/internal/integration
           # Real boundary rejection belongs to the existing 3m race fixture,
           # not the 7m proof fixture's shared Go package timer. Keep both
           # serial, selected once, and inside this unchanged 20m lane.
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMSecuritySettingsRacesPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAMSecuritySettingsRacesPostgres$'
+            app/service/iam/internal/integration
           # The new real-window fixture keeps its own 3m context and does
           # not extend the existing fixtures or share their Go 10m timer.
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMSecuritySettingsLooseningPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAMSecuritySettingsLooseningPostgres$'
+            app/service/iam/internal/integration
 
       - name: Normal authenticator replacement and ordered security mutations
         if: matrix.lane == 'authority-replacement'
@@ -507,16 +526,13 @@ jobs:
         run: |
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMTOTPReplacementPostgres,TestIAMTOTPReplacementSecurityPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAMTOTPReplacement(Security)?Postgres$'
+            app/service/iam/internal/integration
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMTOTPReplacementSettingsPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAMTOTPReplacementSettingsPostgres$'
+            app/service/iam/internal/integration
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMTOTPReplacementMutationsPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAMTOTPReplacementMutationsPostgres$'
+            app/service/iam/internal/integration
 
       - name: Replacement login, original deadline, and identity qualifications
         if: matrix.lane == 'authority-replacement-qualification'
@@ -527,16 +543,13 @@ jobs:
         run: |
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMTOTPReplacementLoginPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAMTOTPReplacementLoginPostgres$'
+            app/service/iam/internal/integration
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMTOTPReplacementExpiryPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAMTOTPReplacementExpiryPostgres$'
+            app/service/iam/internal/integration
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMTOTPReplacementQualificationsPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAMTOTPReplacementQualificationsPostgres$'
+            app/service/iam/internal/integration
 
       - name: Voluntary removal, proved re-enrollment and original proof deadline
         if: matrix.lane == 'authority-removal'
@@ -548,8 +561,7 @@ jobs:
         run: |
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMTOTPRemovalPostgres,TestIAMTOTPRemovalRequiredEnrollmentPostgres,TestIAMTOTPRemovalSettingsPostgres,TestIAMTOTPRemovalExpiryPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAMTOTPRemoval(Postgres|RequiredEnrollmentPostgres|SettingsPostgres|ExpiryPostgres)$'
+            app/service/iam/internal/integration
 
       - name: Voluntary removal and ordered authority, credential and factor mutations
         if: matrix.lane == 'authority-removal-security'
@@ -565,12 +577,10 @@ jobs:
           # deadlines; six real-window fixtures cannot share one Go 10m timer.
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMTOTPRemovalAuthorityPostgres,TestIAMTOTPRemovalSessionsPostgres,TestIAMTOTPRemovalMutationsPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAMTOTPRemoval(Authority|Sessions|Mutations)Postgres$'
+            app/service/iam/internal/integration
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMTOTPRemovalFactorsPostgres,TestIAMTOTPRemovalRecoveryPostgres,TestIAMTOTPRemovalAccountPostgres' \
-            -race -p 1 -count=1 ./app/service/iam/internal/integration \
-            -run '^TestIAMTOTPRemoval(Factors|Recovery|Account)Postgres$'
+            app/service/iam/internal/integration
 
       - name: Saved-code exhaustion across actual authentication windows
         if: matrix.lane == 'authority-recovery-window'
@@ -581,8 +591,7 @@ jobs:
           # production windows. No counter/time mutation or lowered cost.
           time bash .github/scripts/run-go-test-selection.sh \
             'TestIAMTOTPRecoveryExhaustionPostgres' \
-            -race -p 1 -count=1 -timeout 27m ./app/service/iam/internal/integration \
-            -run '^TestIAMTOTPRecoveryExhaustionPostgres$'
+            app/service/iam/internal/integration 27m
 
       - name: Bounded IAM HTTP and PostgreSQL capacity observation
         if: matrix.lane == 'authority-capacity'
@@ -628,13 +637,14 @@ jobs:
             docker run --rm --name "$capacity_name" --label "matrix.task=$AUTHORITY_LABEL" --label matrix.slice=iam-capacity \
               --cpus 2 --memory 1536m --memory-swap 1536m --pids-limit 256 --cgroupns private --network "${networks[0]}" \
               --mount "type=bind,source=$capacity_source,target=/source.tar,readonly" \
+              --mount "type=bind,source=$MATRIX_TEST_BINARIES,target=/binaries,readonly" -e MATRIX_TEST_BINARIES=/binaries \
               --mount "type=bind,source=$(go env GOMODCACHE),target=/modules,readonly" \
               --mount "type=volume,source=$capacity_cache,target=/cache" \
               -e GOMAXPROCS=2 -e GOMEMLIMIT=512MiB -e GOCACHE=/cache -e GOMODCACHE=/modules \
               -e MATRIX_IAM_CAPACITY_POSTGRES_TEST_DSN -e MATRIX_IAM_PASSWORD_HISTORY_CAPACITY_POSTGRES_TEST_DSN \
               -e "MATRIX_CAPACITY_TEST=$capacity_test" \
               golang@sha256:1ecb7edf62a0408027bd5729dfd6b1b8766e578e8df93995b225dfd0944eb651 \
-              bash -c 'mkdir /work && tar -xf /source.tar -C /work && cd /work && bash .github/scripts/run-go-test-selection.sh "${MATRIX_CAPACITY_TEST}" -race -p 1 -count=1 ./test/authorityprocess -run "^${MATRIX_CAPACITY_TEST}$"'
+              bash -c 'mkdir /work && tar -xf /source.tar -C /work && cd /work && bash .github/scripts/run-go-test-selection.sh "${MATRIX_CAPACITY_TEST}" test/authorityprocess'
           done
 
   authority-process:

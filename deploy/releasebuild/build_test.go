@@ -68,9 +68,14 @@ func newFakeEffects() *fakeEffects {
 	}
 }
 
-func (fake *fakeEffects) BuildGoBinary(_ context.Context, _ string, packagePath, output string) error {
-	fake.binaries[packagePath] = struct{}{}
-	return os.WriteFile(output, []byte("linux-amd64:"+packagePath), 0o700)
+func (fake *fakeEffects) BuildBinaries(_ context.Context, _ string, specs []binarySpecification, output string) error {
+	for _, spec := range specs {
+		fake.binaries[spec.target] = struct{}{}
+		if err := os.WriteFile(filepath.Join(output, spec.name), []byte("linux-amd64:"+spec.target), 0o700); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (fake *fakeEffects) InspectImage(_ context.Context, reference string) (ImageMetadata, error) {
