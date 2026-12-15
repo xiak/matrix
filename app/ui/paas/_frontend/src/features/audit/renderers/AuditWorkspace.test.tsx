@@ -203,6 +203,32 @@ describe("AuditWorkspace", () => {
     expect(screen.queryByText("已校验到当前链尾")).toBeNull();
   });
 
+  it("keeps pasted audit IDs intact and never broadens an invalid filter", async () => {
+    const { user, fetchMock } = await renderLiveEvidence({}, [evidencePage({}), evidencePage({})]);
+    await screen.findByRole("table");
+    await user.click(screen.getByRole("button", { name: "查询条件" }));
+    const actor = screen.getByLabelText("操作者 ID");
+    const submit = screen.getByRole("button", { name: "查询" });
+    for (const invalid of ["   ", "principal auditor", "a".repeat(129)]) {
+      await user.clear(actor);
+      await user.click(actor);
+      await user.paste(invalid);
+      await user.click(submit);
+      expect(screen.getByRole("alert").textContent).toContain("操作者 ID");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+    await user.clear(actor);
+    await user.paste("  principal-auditor  ");
+    const key = "k".repeat(128);
+    await user.click(screen.getByLabelText("AccessKey ID（可选）"));
+    await user.paste(` ${key} `);
+    await user.click(submit);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body).actor).toEqual({
+      type: "USER", id: "principal-auditor", accessKeyId: key
+    });
+  });
+
   it("collects complete role-session lineage before querying", async () => {
     const user = userEvent.setup();
     render(<LocaleProvider><AuditWorkspace preview /></LocaleProvider>);
@@ -220,9 +246,9 @@ describe("AuditWorkspace", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("请检查时间范围、操作者 ID 和分页参数");
 
     await user.click(screen.getByLabelText("角色会话 ID"));
-    await user.paste("role-session-preview");
+    await user.paste(" role-session-preview ");
     await user.click(screen.getByLabelText("角色来源 ID"));
-    await user.paste("principal-developer");
+    await user.paste(" principal-developer ");
     await user.click(screen.getByRole("button", { name: "查询" }));
     await waitFor(() => expect(screen.getByText("第 1 页 · 1 条记录")).toBeTruthy());
     expect(screen.getByText("role-deployer")).toBeTruthy();

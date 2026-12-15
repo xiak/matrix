@@ -114,16 +114,25 @@ function AuditFilterPanel({ initialFilters, loading, onApply, onReset }: {
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    // Validate the whole paste before applying the ID limit. Truncating at
+    // the input could silently query a different actor or credential.
+    const filters = {
+      ...draft,
+      actorId: draft.actorId.trim(),
+      accessKeyId: draft.accessKeyId.trim(),
+      roleSessionId: draft.roleSessionId.trim(),
+      roleSourceId: draft.roleSourceId.trim()
+    };
     if ((draft.from && Number.isNaN(Date.parse(draft.from))) || (draft.to && Number.isNaN(Date.parse(draft.to))) ||
       (draft.from && draft.to && Date.parse(draft.from) > Date.parse(draft.to)) ||
-      (draft.actorId && !actorIdPattern.test(draft.actorId)) ||
-      (draft.actorType === "USER" && draft.accessKeyId && (!draft.actorId || !actorIdPattern.test(draft.accessKeyId))) ||
-      (draft.actorType === "ROLE" && ((!draft.actorId && (draft.roleSessionId || draft.roleSourceId)) || (draft.actorId && (!actorIdPattern.test(draft.roleSessionId) || !actorIdPattern.test(draft.roleSourceId)))))) {
+      (draft.actorId && !actorIdPattern.test(filters.actorId)) ||
+      (draft.actorType === "USER" && draft.accessKeyId && (!draft.actorId || !actorIdPattern.test(filters.accessKeyId))) ||
+      (draft.actorType === "ROLE" && ((!draft.actorId && (draft.roleSessionId || draft.roleSourceId)) || (draft.actorId && (!actorIdPattern.test(filters.roleSessionId) || !actorIdPattern.test(filters.roleSourceId)))))) {
       setValidation(t("filters.invalid"));
       return;
     }
     setValidation(null);
-    onApply(draft);
+    onApply(filters);
   };
 
   return <>
@@ -132,12 +141,12 @@ function AuditFilterPanel({ initialFilters, loading, onApply, onReset }: {
       <FormField id="audit-to" label={t("filters.to")}><Input id="audit-to" type="datetime-local" value={draft.to} onChange={(event) => setDraft((current) => ({ ...current, to: event.target.value }))} /></FormField>
       <FormField label={t("filters.action")}><Select aria-label={t("filters.action")} options={actionOptions} value={draft.action} onValueChange={(action) => setDraft((current) => ({ ...current, action }))} /></FormField>
       <FormField label={t("filters.actorType")}><Select aria-label={t("filters.actorType")} options={actorTypeOptions} value={draft.actorType} onValueChange={(actorType) => setDraft((current) => ({ ...current, actorType: actorType as AuditActorType }))} /></FormField>
-      <FormField id="audit-actor-id" label={t("filters.actorId")} hint={t("filters.actorHint")}><Input id="audit-actor-id" maxLength={128} value={draft.actorId} onChange={(event) => setDraft((current) => ({ ...current, actorId: event.target.value }))} /></FormField>
-      {draft.actorType === "USER" ? <FormField id="audit-access-key-id" label={t("filters.accessKeyId")} hint={t("filters.accessKeyHint")}><Input id="audit-access-key-id" maxLength={128} value={draft.accessKeyId} onChange={(event) => setDraft((current) => ({ ...current, accessKeyId: event.target.value }))} /></FormField> : null}
+      <FormField id="audit-actor-id" label={t("filters.actorId")} hint={t("filters.actorHint")}><Input id="audit-actor-id" value={draft.actorId} onChange={(event) => setDraft((current) => ({ ...current, actorId: event.target.value }))} /></FormField>
+      {draft.actorType === "USER" ? <FormField id="audit-access-key-id" label={t("filters.accessKeyId")} hint={t("filters.accessKeyHint")}><Input id="audit-access-key-id" value={draft.accessKeyId} onChange={(event) => setDraft((current) => ({ ...current, accessKeyId: event.target.value }))} /></FormField> : null}
       {draft.actorType === "ROLE" ? <>
-        <FormField id="audit-role-session-id" label={t("filters.roleSessionId")} hint={t("filters.roleSessionHint")}><Input id="audit-role-session-id" maxLength={128} value={draft.roleSessionId} onChange={(event) => setDraft((current) => ({ ...current, roleSessionId: event.target.value }))} /></FormField>
+        <FormField id="audit-role-session-id" label={t("filters.roleSessionId")} hint={t("filters.roleSessionHint")}><Input id="audit-role-session-id" value={draft.roleSessionId} onChange={(event) => setDraft((current) => ({ ...current, roleSessionId: event.target.value }))} /></FormField>
         <FormField label={t("filters.roleSourceType")}><Select aria-label={t("filters.roleSourceType")} options={roleSourceOptions} value={draft.roleSourceType} onValueChange={(roleSourceType) => setDraft((current) => ({ ...current, roleSourceType: roleSourceType as DraftFilters["roleSourceType"] }))} /></FormField>
-        <FormField id="audit-role-source-id" label={t("filters.roleSourceId")} hint={t("filters.roleSourceHint")}><Input id="audit-role-source-id" maxLength={128} value={draft.roleSourceId} onChange={(event) => setDraft((current) => ({ ...current, roleSourceId: event.target.value }))} /></FormField>
+        <FormField id="audit-role-source-id" label={t("filters.roleSourceId")} hint={t("filters.roleSourceHint")}><Input id="audit-role-source-id" value={draft.roleSourceId} onChange={(event) => setDraft((current) => ({ ...current, roleSourceId: event.target.value }))} /></FormField>
       </> : null}
       <FormField label={t("filters.pageSize")}><Select aria-label={t("filters.pageSize")} options={[10, 25, 50, 100, AUDIT_MAX_PAGE_SIZE].map((size) => ({ value: String(size), label: String(size) }))} value={String(draft.pageSize)} onValueChange={(size) => setDraft((current) => ({ ...current, pageSize: Number(size) }))} /></FormField>
       <div className={styles.filterActions}><Button disabled={loading} type="submit">{t("actions.query")}</Button><Button disabled={loading} type="button" variant="secondary" onClick={() => { setDraft(emptyFilters); setValidation(null); onReset(); }}>{t("actions.reset")}</Button></div>
