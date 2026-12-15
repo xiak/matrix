@@ -79,7 +79,8 @@ jobs:
           lookup-only: ${{ github.ref == 'refs/heads/main' }}
       - name: Use the ordinary compilation cache for development
         if: ${{ !inputs.full && github.ref != 'refs/heads/main' }}
-        run: echo "build --disk_cache=$HOME/.cache/matrix-development" >> "$HOME/.bazelrc"
+        # setup-bazel can leave its repository_cache line unterminated.
+        run: printf '\nbuild --disk_cache=%s\n' "$HOME/.cache/matrix-development" >> "$HOME/.bazelrc"
       - id: select
         name: Select affected Go targets
         env:
@@ -88,6 +89,7 @@ jobs:
       - name: Test selection, release acceptance and publication
         if: needs.changes.outputs.ci == 'true'
         run: |
+          bazel info repository_cache
           python3 -m unittest discover -s .github/scripts
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck="" -pyflakes=""
       - name: Prime ordinary Go libraries once per build graph without running tests
