@@ -34,6 +34,11 @@ jobs:
   tests:
     needs: branch
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.branch.outputs.open == '0') }}
+    # A PR opened just after the branch lookup supersedes an in-flight push.
+    # A push must never cancel the required merge-ref check.
+    concurrency:
+      group: tests-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     uses: ./.github/workflows/tests.yml
 
   required:
