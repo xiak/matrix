@@ -1,0 +1,13 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "migration",
+    srcs = ["migration.go"],
+    importpath = "github.com/xiak/matrix/app/service/paas/migration",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//app/service/internal/postgresmigration",
+        "//app/service/paas/internal/apphosting/data/postgres/migrations",
+        "//app/service/paas/internal/managedservice/data/postgres/migrations",
+    ],
+)

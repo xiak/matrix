@@ -1,0 +1,9 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "architecture_sources")
+
+go_test(
+    name = "delivery_test",
+    srcs = ["architecture_test.go"],
+)
+
+architecture_sources()

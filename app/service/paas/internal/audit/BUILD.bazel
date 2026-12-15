@@ -1,0 +1,23 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "audit",
+    srcs = ["event.go"],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/audit",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//api/paas/v1:paas",
+    ],
+)
+
+go_test(
+    name = "audit_test",
+    srcs = ["event_test.go"],
+    embed = [":audit"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//api/paas/v1:paas",
+    ],
+)

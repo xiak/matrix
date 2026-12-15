@@ -1,0 +1,32 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-node-agent_lib",
+    srcs = [
+        "main.go",
+        "terminal.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/nodeagent/cmd/matrix-node-agent",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/paas/v1:paas",
+        "//app/adapter/apphosting/compose",
+        "//app/adapter/infrastructure/localmachine",
+        "//app/adapter/infrastructure/nodeexporter",
+        "//app/adapter/node/deployment",
+        "//app/adapter/node/https",
+        "//app/service/installation/nodeconfig",
+        "//app/service/internal/processconfig",
+        "//app/service/internal/processhttp",
+        "//app/service/nodeagent/internal/service/nethttp",
+        "//app/service/nodeagent/internal/usecase/observehost",
+    ],
+)
+
+go_binary(
+    name = "matrix-node-agent",
+    embed = [":matrix-node-agent_lib"],
+    visibility = ["//visibility:public"],
+)

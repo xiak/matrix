@@ -1,0 +1,9 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "authorityhttp",
+    srcs = ["client.go"],
+    importpath = "github.com/xiak/matrix/app/service/internal/authorityhttp",
+    visibility = ["//app/service:__subpackages__"],
+    deps = ["//api/iam/v1:iam"],
+)

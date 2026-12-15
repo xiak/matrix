@@ -1,0 +1,32 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "managedservice",
+    srcs = [
+        "doc.go",
+        "encoding.go",
+        "enums.go",
+        "types.go",
+        "validation.go",
+    ],
+    importpath = "github.com/xiak/matrix/api/managedservice/v1",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/contractjson",
+        "//api/iam/v1:iam",
+    ],
+)
+
+go_test(
+    name = "managedservice_test",
+    srcs = [
+        "contract_test.go",
+        "validation_test.go",
+    ],
+    data = ["openapi.json"],
+    embed = [":managedservice"],
+    deps = ["//api/iam/v1:iam"],
+)
+
+exports_files(["openapi.json"])

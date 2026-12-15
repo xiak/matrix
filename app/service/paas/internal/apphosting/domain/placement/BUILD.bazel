@@ -1,0 +1,32 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "placement",
+    srcs = [
+        "digest.go",
+        "doc.go",
+        "planner.go",
+        "policy.go",
+        "score.go",
+        "types.go",
+        "validation.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/apphosting/domain/placement",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = ["//api/paas/v1:paas"],
+)
+
+go_test(
+    name = "placement_test",
+    srcs = [
+        "digest_test.go",
+        "fixtures_test.go",
+        "planner_fuzz_test.go",
+        "planner_test.go",
+        "reservation_test.go",
+        "validation_test.go",
+    ],
+    embed = [":placement"],
+    deps = ["//api/paas/v1:paas"],
+)

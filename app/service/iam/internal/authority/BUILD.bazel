@@ -1,0 +1,46 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "authority",
+    srcs = [
+        "access_diagnosis.go",
+        "authorization.go",
+        "bootstrap.go",
+        "credential.go",
+        "cursor.go",
+        "password.go",
+        "policy.go",
+        "security_mail.go",
+        "service_role.go",
+        "totp.go",
+    ],
+    embedsrcs = ["password_blocklist.txt"],
+    importpath = "github.com/xiak/matrix/app/service/iam/internal/authority",
+    visibility = ["//app/service/iam:__subpackages__"],
+    deps = [
+        "//api/iam/v1:iam",
+        "@com_github_pquerna_otp//:otp",
+        "@com_github_pquerna_otp//hotp",
+        "@org_golang_x_crypto//argon2",
+    ],
+)
+
+go_test(
+    name = "authority_test",
+    srcs = [
+        "authorization_test.go",
+        "bootstrap_test.go",
+        "credential_test.go",
+        "cursor_test.go",
+        "password_test.go",
+        "security_mail_test.go",
+        "service_role_test.go",
+        "totp_test.go",
+    ],
+    embed = [":authority"],
+    deps = [
+        "//api/iam/v1:iam",
+        "@org_golang_x_crypto//argon2",
+    ],
+)

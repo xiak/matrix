@@ -1,0 +1,21 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "architecture_sources")
+
+go_test(
+    name = "integration_test",
+    srcs = ["http_postgres_test.go"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//api/iam/v1:iam",
+        "//app/service/audit/internal/authority",
+        "//app/service/audit/internal/data/postgres",
+        "//app/service/audit/internal/service/nethttp",
+        "//app/service/audit/internal/usecase/auditlog",
+        "//app/service/audit/migration",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+architecture_sources()

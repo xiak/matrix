@@ -1,0 +1,25 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "enrollmenthttps",
+    srcs = ["client.go"],
+    importpath = "github.com/xiak/matrix/app/service/installation/internal/enrollmenthttps",
+    visibility = ["//app/service/installation:__subpackages__"],
+    deps = [
+        "//api/contractjson",
+        "//api/paas/v1:paas",
+        "//app/service/installation/internal/nodecommand",
+    ],
+)
+
+go_test(
+    name = "enrollmenthttps_test",
+    srcs = ["client_test.go"],
+    embed = [":enrollmenthttps"],
+    deps = [
+        "//api/paas/v1:paas",
+        "//app/service/installation/internal/nodecommand",
+        "//app/service/installation/nodeconfig",
+    ],
+)

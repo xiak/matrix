@@ -1,0 +1,15 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "composefixture",
+    srcs = ["fixture.go"],
+    importpath = "github.com/xiak/matrix/test/composefixture",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "composefixture_test",
+    srcs = ["fixture_test.go"],
+    embed = [":composefixture"],
+)

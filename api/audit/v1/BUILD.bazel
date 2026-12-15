@@ -1,0 +1,42 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "audit",
+    srcs = [
+        "doc.go",
+        "encoding.go",
+        "enums.go",
+        "types.go",
+        "validation.go",
+    ],
+    importpath = "github.com/xiak/matrix/api/audit/v1",
+    visibility = ["//visibility:public"],
+    deps = ["//api/contractjson"],
+)
+
+go_test(
+    name = "audit_test",
+    srcs = [
+        "contract_test.go",
+        "installation_verification_test.go",
+        "schema_validation_test.go",
+        "test_helpers_test.go",
+    ],
+    data = glob([
+        "examples/*.json",
+        "openapi.json",
+    ]),
+    embed = [":audit"],
+    deps = [
+        "//api/contractjson",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+    ],
+)
+
+exports_files(["openapi.json"])
+
+exports_files(
+    ["examples/event-paas.json"],
+    visibility = ["//api/iam/v1:__pkg__"],
+)

@@ -1,0 +1,47 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "runnerjournalfile",
+    srcs = [
+        "filesystem.go",
+        "journal.go",
+        "ownership.go",
+        "ownership_linux.go",
+        "ownership_unsupported.go",
+        "ownership_windows.go",
+        "state.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/data/runnerjournalfile",
+    visibility = ["//app/service/devops:__subpackages__"],
+    deps = [
+        "//api/adapter/devopsbuild/v1:devopsbuild",
+        "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/port",
+        "//app/service/devops/internal/delivery/runnerlog",
+        "//app/service/devops/internal/delivery/sourcearchive",
+    ] + select({
+        "@rules_go//go/platform:windows": [
+            "@org_golang_x_sys//windows",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "runnerjournalfile_test",
+    srcs = [
+        "architecture_test.go",
+        "journal_test.go",
+        "ownership_test.go",
+        "security_test.go",
+    ],
+    embed = [":runnerjournalfile"],
+    deps = [
+        "//api/adapter/devopsbuild/v1:devopsbuild",
+        "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/port",
+        "//app/service/devops/internal/delivery/runnerlog",
+        "//app/service/devops/internal/delivery/sourcearchive",
+    ],
+)

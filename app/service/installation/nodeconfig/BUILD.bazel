@@ -1,0 +1,27 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "nodeconfig",
+    srcs = [
+        "configuration.go",
+        "controller.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/installation/nodeconfig",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/contractjson",
+        "//api/paas/v1:paas",
+    ],
+)
+
+go_test(
+    name = "nodeconfig_test",
+    srcs = ["configuration_test.go"],
+    embed = [":nodeconfig"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/paas/v1:paas",
+    ],
+)

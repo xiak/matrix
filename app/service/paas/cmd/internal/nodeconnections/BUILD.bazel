@@ -1,0 +1,19 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "nodeconnections",
+    srcs = [
+        "dynamic.go",
+        "loader.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/paas/cmd/internal/nodeconnections",
+    visibility = ["//app/service/paas/cmd:__subpackages__"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/paas/v1:paas",
+        "//app/adapter/node/https",
+        "//app/service/installation/nodeconfig",
+        "//app/service/internal/processconfig",
+        "//app/service/paas/internal/apphosting/port",
+    ],
+)

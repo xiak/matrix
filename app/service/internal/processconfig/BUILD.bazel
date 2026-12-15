@@ -1,0 +1,15 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "processconfig",
+    srcs = ["file.go"],
+    importpath = "github.com/xiak/matrix/app/service/internal/processconfig",
+    visibility = ["//app/service:__subpackages__"],
+)
+
+go_test(
+    name = "processconfig_test",
+    srcs = ["file_test.go"],
+    embed = [":processconfig"],
+)

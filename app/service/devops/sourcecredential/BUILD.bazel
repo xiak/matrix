@@ -1,0 +1,17 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "sourcecredential",
+    srcs = ["material.go"],
+    importpath = "github.com/xiak/matrix/app/service/devops/sourcecredential",
+    visibility = ["//visibility:public"],
+    deps = ["//api/devops/v1:devops"],
+)
+
+go_test(
+    name = "sourcecredential_test",
+    srcs = ["material_test.go"],
+    embed = [":sourcecredential"],
+    deps = ["//api/devops/v1:devops"],
+)

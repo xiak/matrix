@@ -1,0 +1,29 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "installation",
+    srcs = [
+        "authentication_recovery.go",
+        "iam_product_authorization.go",
+        "security_mail.go",
+        "totp_backup_custody.go",
+    ],
+    importpath = "github.com/xiak/matrix/api/adapter/installation/v1",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/contractjson",
+        "//api/iam/v1:iam",
+    ],
+)
+
+go_test(
+    name = "installation_test",
+    srcs = [
+        "authentication_recovery_test.go",
+        "security_mail_test.go",
+        "totp_backup_custody_test.go",
+    ],
+    embed = [":installation"],
+    deps = ["//api/iam/v1:iam"],
+)

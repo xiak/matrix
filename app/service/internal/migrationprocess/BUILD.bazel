@@ -1,0 +1,16 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "migrationprocess",
+    srcs = ["process.go"],
+    importpath = "github.com/xiak/matrix/app/service/internal/migrationprocess",
+    visibility = ["//app/service:__subpackages__"],
+    deps = ["//app/service/internal/processconfig"],
+)
+
+go_test(
+    name = "migrationprocess_test",
+    srcs = ["process_test.go"],
+    embed = [":migrationprocess"],
+)

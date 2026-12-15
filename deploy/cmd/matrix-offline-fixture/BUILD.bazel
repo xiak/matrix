@@ -1,0 +1,20 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-offline-fixture_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/deploy/cmd/matrix-offline-fixture",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/adapter/installation/v1:installation",
+        "//api/iam/v1:iam",
+        "//deploy/releasebuild",
+    ],
+)
+
+go_binary(
+    name = "matrix-offline-fixture",
+    embed = [":matrix-offline-fixture_lib"],
+    visibility = ["//visibility:public"],
+)

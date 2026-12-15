@@ -1,0 +1,8 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "layout",
+    srcs = ["layout.go"],
+    importpath = "github.com/xiak/matrix/app/service/installation/internal/layout",
+    visibility = ["//app/service/installation:__subpackages__"],
+)

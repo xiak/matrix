@@ -1,0 +1,32 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-devops_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/devops/cmd/matrix-devops",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/devops/v1:devops",
+        "//api/iam/v1:iam",
+        "//app/service/devops/internal/delivery/data/gitea",
+        "//app/service/devops/internal/delivery/data/iamhttp",
+        "//app/service/devops/internal/delivery/data/postgres",
+        "//app/service/devops/internal/delivery/data/sourcecredentialfile",
+        "//app/service/devops/internal/delivery/service/nethttp",
+        "//app/service/devops/internal/delivery/usecase/pipelineconfiguration",
+        "//app/service/devops/internal/delivery/usecase/runadmission",
+        "//app/service/devops/internal/delivery/usecase/runcontrol",
+        "//app/service/devops/internal/delivery/usecase/sourceingress",
+        "//app/service/devops/sourcecredential",
+        "//app/service/internal/processconfig",
+        "//app/service/internal/processhttp",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_binary(
+    name = "matrix-devops",
+    embed = [":matrix-devops_lib"],
+    visibility = ["//visibility:public"],
+)

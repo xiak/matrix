@@ -1,0 +1,22 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "deployment",
+    srcs = ["service.go"],
+    importpath = "github.com/xiak/matrix/app/adapter/node/deployment",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/adapter/apphosting/v1:apphosting",
+        "//api/adapter/node/v1:node",
+        "//api/paas/v1:paas",
+        "//app/adapter/apphosting/compose",
+    ],
+)
+
+go_test(
+    name = "deployment_test",
+    srcs = ["service_test.go"],
+    embed = [":deployment"],
+    deps = ["//app/adapter/apphosting/compose"],
+)

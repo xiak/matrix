@@ -1,0 +1,19 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-audit-migrate_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/audit/cmd/matrix-audit-migrate",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//app/service/audit/migration",
+        "//app/service/internal/migrationprocess",
+    ],
+)
+
+go_binary(
+    name = "matrix-audit-migrate",
+    embed = [":matrix-audit-migrate_lib"],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,28 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "terminalsession",
+    srcs = [
+        "service.go",
+        "types.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/terminalsession",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = [
+        "//api/paas/v1:paas",
+        "//app/service/paas/internal/apphosting/port",
+        "//app/service/paas/internal/audit",
+    ],
+)
+
+go_test(
+    name = "terminalsession_test",
+    srcs = ["service_test.go"],
+    embed = [":terminalsession"],
+    deps = [
+        "//api/paas/v1:paas",
+        "//app/service/paas/internal/apphosting/port",
+        "//app/service/paas/internal/audit",
+    ],
+)

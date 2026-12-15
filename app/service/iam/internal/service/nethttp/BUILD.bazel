@@ -1,0 +1,38 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "nethttp",
+    srcs = [
+        "access_keys.go",
+        "browser_session.go",
+        "handler.go",
+        "notification_contact.go",
+        "roles.go",
+        "step_up.go",
+        "totp_enrollment.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/iam/internal/service/nethttp",
+    visibility = ["//app/service/iam:__subpackages__"],
+    deps = [
+        "//api/contractjson",
+        "//api/iam/v1:iam",
+        "//app/service/iam/internal/usecase/identityaccess",
+        "//app/service/internal/processhttp",
+    ],
+)
+
+go_test(
+    name = "nethttp_test",
+    srcs = [
+        "browser_session_test.go",
+        "handler_test.go",
+    ],
+    embed = [":nethttp"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//app/service/iam/internal/authority",
+        "//app/service/iam/internal/usecase/identityaccess",
+        "//app/service/internal/processhttp",
+    ],
+)

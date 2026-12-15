@@ -1,0 +1,21 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "processhttp",
+    srcs = [
+        "browser_session.go",
+        "server.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/internal/processhttp",
+    visibility = ["//app/service:__subpackages__"],
+)
+
+go_test(
+    name = "processhttp_test",
+    srcs = [
+        "browser_session_test.go",
+        "server_test.go",
+    ],
+    embed = [":processhttp"],
+)

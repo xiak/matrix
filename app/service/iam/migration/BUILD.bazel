@@ -1,0 +1,23 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "migration",
+    srcs = ["migration.go"],
+    importpath = "github.com/xiak/matrix/app/service/iam/migration",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//app/service/iam/internal/authority",
+        "//app/service/iam/internal/data/postgres/migrations",
+        "//app/service/internal/postgresmigration",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "migration_test",
+    srcs = ["migration_test.go"],
+    embed = [":migration"],
+    deps = ["//api/iam/v1:iam"],
+)

@@ -1,0 +1,32 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-iam-backup-custody_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/iam/cmd/matrix-iam-backup-custody",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/adapter/installation/v1:installation",
+        "//app/service/iam/internal/data/postgres",
+        "//app/service/internal/processconfig",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_binary(
+    name = "matrix-iam-backup-custody",
+    embed = [":matrix-iam-backup-custody_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "matrix-iam-backup-custody_test",
+    srcs = ["main_test.go"],
+    embed = [":matrix-iam-backup-custody_lib"],
+    deps = [
+        "//api/adapter/installation/v1:installation",
+        "//app/service/iam/internal/data/postgres",
+    ],
+)

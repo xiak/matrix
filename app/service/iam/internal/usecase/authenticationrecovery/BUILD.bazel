@@ -1,0 +1,23 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "authenticationrecovery",
+    srcs = ["service.go"],
+    importpath = "github.com/xiak/matrix/app/service/iam/internal/usecase/authenticationrecovery",
+    visibility = ["//app/service/iam:__subpackages__"],
+    deps = [
+        "//api/adapter/installation/v1:installation",
+        "//api/audit/v1:audit",
+    ],
+)
+
+go_test(
+    name = "authenticationrecovery_test",
+    srcs = ["service_test.go"],
+    embed = [":authenticationrecovery"],
+    deps = [
+        "//api/adapter/installation/v1:installation",
+        "//api/audit/v1:audit",
+    ],
+)

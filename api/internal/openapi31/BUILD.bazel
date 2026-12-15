@@ -1,0 +1,15 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "openapi31",
+    srcs = ["generator.go"],
+    importpath = "github.com/xiak/matrix/api/internal/openapi31",
+    visibility = ["//api:__subpackages__"],
+)
+
+go_test(
+    name = "openapi31_test",
+    srcs = ["generator_test.go"],
+    embed = [":openapi31"],
+)

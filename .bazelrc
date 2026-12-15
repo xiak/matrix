@@ -1,0 +1,12 @@
+common --enable_bzlmod
+common --noenable_workspace
+build --jobs=4
+build --enable_runfiles
+test --test_output=errors
+build:ci --jobs=2
+build:ci --show_progress_rate_limit=10
+build:race --@rules_go//go/config:race
+build:release --@rules_go//go/config:pure
+build:release --platforms=@rules_go//go/toolchain:linux_amd64
+build:release -c opt
+build:release --strip=always

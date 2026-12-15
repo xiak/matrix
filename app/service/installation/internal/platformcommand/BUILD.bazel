@@ -1,0 +1,42 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "platformcommand",
+    srcs = [
+        "backend.go",
+        "node_connections.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/installation/internal/platformcommand",
+    visibility = ["//app/service/installation:__subpackages__"],
+    deps = [
+        "//api/adapter/installation/v1:installation",
+        "//api/contractjson",
+        "//api/iam/v1:iam",
+        "//api/paas/v1:paas",
+        "//app/service/installation/internal/cli",
+        "//app/service/installation/internal/installedrelease",
+        "//app/service/installation/internal/journal",
+        "//app/service/installation/internal/layout",
+        "//app/service/installation/internal/lifecycle",
+        "//app/service/installation/release",
+        "//app/service/installation/topology",
+        "//app/service/internal/externalrequest",
+    ],
+)
+
+go_test(
+    name = "platformcommand_test",
+    srcs = ["backend_test.go"],
+    embed = [":platformcommand"],
+    deps = [
+        "//api/adapter/installation/v1:installation",
+        "//api/iam/v1:iam",
+        "//app/service/installation/internal/cli",
+        "//app/service/installation/internal/journal",
+        "//app/service/installation/internal/layout",
+        "//app/service/installation/internal/lifecycle",
+        "//app/service/installation/internal/releasetest",
+        "//app/service/installation/release",
+    ],
+)

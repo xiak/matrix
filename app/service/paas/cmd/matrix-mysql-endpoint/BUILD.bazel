@@ -1,0 +1,16 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-mysql-endpoint_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/paas/cmd/matrix-mysql-endpoint",
+    visibility = ["//visibility:private"],
+    deps = ["//app/adapter/managedservice/localcontainer"],
+)
+
+go_binary(
+    name = "matrix-mysql-endpoint",
+    embed = [":matrix-mysql-endpoint_lib"],
+    visibility = ["//visibility:public"],
+)
