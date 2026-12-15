@@ -274,8 +274,8 @@ func assertLegacyIAMDatabaseReplay(
 		)`,
 		installationID,
 		contentDigest,
-		"organization-legacy-upgrade",
-		"Legacy Organization",
+		"account-legacy-upgrade",
+		"Legacy Account",
 		"principal-admin",
 		"admin",
 		"Legacy Administrator",
@@ -322,16 +322,16 @@ func seedLegacyIAMAuthority(
 		}
 	}
 	now := time.Date(2026, 9, 7, 9, 10, 11, 123000, time.UTC)
-	organizationID := "organization-legacy-upgrade"
+	accountID := "account-legacy-upgrade"
 	if _, err := tx.Exec(
 		ctx,
-		`INSERT INTO iam.organizations (
+		`INSERT INTO iam.accounts (
 		    id, display_name, status, resource_version, created_at, updated_at
-		 ) VALUES ($1, 'Legacy Organization', 'ACTIVE', 1, $2, $2)`,
-		organizationID,
+		 ) VALUES ($1, 'Legacy Account', 'ACTIVE', 1, $2, $2)`,
+		accountID,
 		now,
 	); err != nil {
-		t.Fatalf("seed legacy IAM organization: %v", err)
+		t.Fatalf("seed legacy IAM account: %v", err)
 	}
 	if _, err := tx.Exec(
 		ctx,
@@ -340,7 +340,7 @@ func seedLegacyIAMAuthority(
 		    must_change_password, resource_version, created_at, updated_at
 		 ) VALUES ($1, 'principal-admin', 'USER', 'admin', 'Legacy Administrator',
 		           'ACTIVE', true, 1, $2, $2)`,
-		organizationID,
+		accountID,
 		now,
 	); err != nil {
 		t.Fatalf("seed legacy IAM administrator: %v", err)
@@ -351,7 +351,7 @@ func seedLegacyIAMAuthority(
 		`INSERT INTO iam.user_credentials (
 		    tenant_id, principal_id, password_hash, changed_at
 		 ) VALUES ($1, 'principal-admin', $2, $3)`,
-		organizationID,
+		accountID,
 		passwordHash,
 		now,
 	); err != nil {
@@ -361,18 +361,39 @@ func seedLegacyIAMAuthority(
 		ctx,
 		`INSERT INTO iam.login_index (login_name, tenant_id, principal_id)
 		 VALUES ('admin', $1, 'principal-admin')`,
-		organizationID,
+		accountID,
 	); err != nil {
 		t.Fatalf("seed legacy IAM login index: %v", err)
 	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO iam.account_roots (account_id, principal_id, login_name)
+		 VALUES ($1, 'principal-admin', 'admin')`, accountID,
+	); err != nil {
+		t.Fatalf("seed legacy IAM account root: %v", err)
+	}
 	if _, err := tx.Exec(
 		ctx,
-		`INSERT INTO iam.role_bindings (
-		    tenant_id, id, principal_id, role_name, resource_version,
+		`INSERT INTO iam.bootstrap_receipts (
+		    installation_id, content_digest, organization_id,
+		    administrator_principal_id, applied_at
+		 ) VALUES ($1, $2, $3, 'principal-admin', $4)`,
+		installationID,
+		"sha256:"+strings.Repeat("4", 64),
+		accountID,
+		now,
+	); err != nil {
+		t.Fatalf("seed legacy IAM bootstrap receipt: %v", err)
+	}
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO iam.policy_attachments (
+		    tenant_id, id, target_id, policy_id, resource_version,
 		    created_at, updated_at
 		 ) VALUES ($1, 'bootstrap-admin-binding', 'principal-admin',
-		           'ORGANIZATION_ADMIN', 1, $2, $2)`,
-		organizationID,
+		           'system.account-administrator', 1, $2, $2),
+		          ($1, 'bootstrap-platform-operator-binding', 'principal-admin',
+		           'system.platform-operator', 1, $2, $2)`,
+		accountID,
 		now,
 	); err != nil {
 		t.Fatalf("seed legacy IAM administrator binding: %v", err)
@@ -389,17 +410,14 @@ func seedLegacyIAMAuthority(
 	}
 	for _, service := range services {
 		lookupDigest := "sha256:" + strings.Repeat(service.digit, 64)
-		verificationDigest := "sha256:" + strings.Repeat(strings.ToUpper(service.digit), 64)
-		if service.digit == strings.ToUpper(service.digit) {
-			verificationDigest = "sha256:" + strings.Repeat("a", 63) + service.digit
-		}
+		verificationDigest := "sha256:" + strings.Repeat("a", 63) + service.digit
 		if _, err := tx.Exec(
 			ctx,
 			`INSERT INTO iam.principals (
 			    tenant_id, id, principal_type, display_name, status,
 			    must_change_password, resource_version, created_at, updated_at
 			 ) VALUES ($1, $2, 'SERVICE_ACCOUNT', $3, 'ACTIVE', false, 1, $4, $4)`,
-			organizationID,
+			accountID,
 			service.principalID,
 			service.purpose,
 			now,
@@ -412,7 +430,7 @@ func seedLegacyIAMAuthority(
 			    tenant_id, principal_id, purpose, lookup_digest,
 			    verification_digest, created_at
 			 ) VALUES ($1, $2, $3, $4, $5, $6)`,
-			organizationID,
+			accountID,
 			service.principalID,
 			service.purpose,
 			lookupDigest,
@@ -427,7 +445,7 @@ func seedLegacyIAMAuthority(
 			    lookup_digest, tenant_id, principal_id
 			 ) VALUES ($1, $2, $3)`,
 			lookupDigest,
-			organizationID,
+			accountID,
 			service.principalID,
 		); err != nil {
 			t.Fatalf("seed legacy IAM %s credential index: %v", service.purpose, err)
@@ -435,31 +453,18 @@ func seedLegacyIAMAuthority(
 		if service.purpose == "INSTALLATION_VERIFIER" {
 			if _, err := tx.Exec(
 				ctx,
-				`INSERT INTO iam.role_bindings (
-				    tenant_id, id, principal_id, role_name, resource_version,
+				`INSERT INTO iam.policy_attachments (
+				    tenant_id, id, target_id, policy_id, resource_version,
 				    created_at, updated_at
 				 ) VALUES ($1, 'bootstrap-verifier-binding', $2,
-				           'INSTALLATION_VERIFIER', 1, $3, $3)`,
-				organizationID,
+				           'system.installation-verifier', 1, $3, $3)`,
+				accountID,
 				service.principalID,
 				now,
 			); err != nil {
 				t.Fatalf("seed legacy IAM verifier binding: %v", err)
 			}
 		}
-	}
-	if _, err := tx.Exec(
-		ctx,
-		`INSERT INTO iam.bootstrap_receipts (
-		    installation_id, content_digest, organization_id,
-		    administrator_principal_id, applied_at
-		 ) VALUES ($1, $2, $3, 'principal-admin', $4)`,
-		installationID,
-		"sha256:"+strings.Repeat("4", 64),
-		organizationID,
-		now,
-	); err != nil {
-		t.Fatalf("seed legacy IAM bootstrap receipt: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit legacy IAM fixture: %v", err)
