@@ -227,6 +227,7 @@ function IntegrityWorkspace({ repository, credential, tenantId, expireCredential
   const [busy, setBusy] = useState(false);
 
   async function verify() {
+    setResult(null);
     const from = Number(fromSequence);
     const maximum = Number(maximumRecords);
     if (!credential || !tenantId || !Number.isSafeInteger(from) || from < 1 || !Number.isSafeInteger(maximum) || maximum < 1 || maximum > AUDIT_MAX_VERIFY_RECORDS) {
@@ -238,7 +239,6 @@ function IntegrityWorkspace({ repository, credential, tenantId, expireCredential
     try {
       setResult(await repository.verify(credential, { fromSequence: from, maximumRecords: maximum }, tenantId));
     } catch (reason) {
-      setResult(null);
       if (credential && reason instanceof HttpProblem && reason.status === 401) expireCredential(credential);
       setError(loadError(reason));
     } finally {
@@ -253,12 +253,12 @@ function IntegrityWorkspace({ repository, credential, tenantId, expireCredential
       <Card.Body className={styles.stack}>
         <Alert status="info">{t("verification.auditNotice")}</Alert>
         {error ? <Alert status="danger" role="alert">{t(`errors.${error}`)}</Alert> : null}
-        <form className={styles.verifyForm} onSubmit={(event) => { event.preventDefault(); void verify(); }}>
+        <form className={styles.verifyForm} onChange={() => setResult(null)} onSubmit={(event) => { event.preventDefault(); void verify(); }}>
           <FormField id="audit-from-sequence" label={t("verification.fromSequence")} hint={t("verification.fromSequenceHint")}>
-            <Input id="audit-from-sequence" inputMode="numeric" min={1} step={1} type="number" value={fromSequence} onChange={(event) => setFromSequence(event.target.value)} />
+            <Input id="audit-from-sequence" disabled={busy} inputMode="numeric" min={1} step={1} type="number" value={fromSequence} onChange={(event) => setFromSequence(event.target.value)} />
           </FormField>
           <FormField id="audit-maximum-records" label={t("verification.maximumRecords")} hint={t("verification.maximumRecordsHint", { maximum: AUDIT_MAX_VERIFY_RECORDS })}>
-            <Input id="audit-maximum-records" inputMode="numeric" min={1} max={AUDIT_MAX_VERIFY_RECORDS} step={1} type="number" value={maximumRecords} onChange={(event) => setMaximumRecords(event.target.value)} />
+            <Input id="audit-maximum-records" disabled={busy} inputMode="numeric" min={1} max={AUDIT_MAX_VERIFY_RECORDS} step={1} type="number" value={maximumRecords} onChange={(event) => setMaximumRecords(event.target.value)} />
           </FormField>
           <Button disabled={busy} type="submit"><ShieldCheck aria-hidden="true" />{t(busy ? "verification.verifying" : "verification.verify")}</Button>
         </form>

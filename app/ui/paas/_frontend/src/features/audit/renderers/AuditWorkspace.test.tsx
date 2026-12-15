@@ -169,6 +169,48 @@ describe("AuditWorkspace", () => {
     expect(screen.getByText("1–114")).toBeTruthy();
   });
 
+  it("clears the verified range when either verification input changes", async () => {
+    const user = userEvent.setup();
+    render(<LocaleProvider><AuditWorkspace preview /></LocaleProvider>);
+    await screen.findByRole("table", { name: "审计记录" });
+    await user.click(screen.getByRole("button", { name: "校验完整性" }));
+    const verify = screen.getByRole("button", { name: "开始校验" });
+    await user.click(verify);
+    expect(await screen.findByText("1–114")).toBeTruthy();
+
+    const start = screen.getByRole("spinbutton", { name: "起始序列" });
+    await user.clear(start);
+    expect(screen.queryByText("已校验到当前链尾")).toBeNull();
+    expect(screen.queryByText("1–114")).toBeNull();
+    await user.type(start, "2");
+    await user.click(verify);
+    expect(await screen.findByText("2–114")).toBeTruthy();
+
+    const limit = screen.getByRole("spinbutton", { name: "最大校验记录数" });
+    await user.clear(limit);
+    await user.type(limit, "2");
+    expect(screen.queryByText("已校验到当前链尾")).toBeNull();
+    expect(screen.queryByText("2–114")).toBeNull();
+    await user.click(verify);
+    expect(await screen.findByText("2–3")).toBeTruthy();
+  });
+
+  it("keeps the requested range fixed until the audit service replies", async () => {
+    const { user, fetchMock } = await renderLiveEvidence({});
+    await screen.findByRole("table", { name: "审计记录" });
+    await user.click(screen.getByRole("button", { name: "校验完整性" }));
+    let respond!: (response: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => { respond = resolve; }));
+    await user.click(screen.getByRole("button", { name: "开始校验" }));
+    const inputs = screen.getAllByRole<HTMLInputElement>("spinbutton");
+    expect(inputs).toHaveLength(2);
+    expect(inputs.every((input) => input.disabled)).toBe(true);
+    respond(new Response("{}", { status: 503 }));
+    await screen.findByRole("alert");
+    expect(inputs.every((input) => !input.disabled)).toBe(true);
+    expect(screen.queryByText("已校验到当前链尾")).toBeNull();
+  });
+
   it("explains every audit result without turning evidence into a business outcome", async () => {
     const user = userEvent.setup();
     render(<LocaleProvider><AuditWorkspace preview /></LocaleProvider>);
