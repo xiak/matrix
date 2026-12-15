@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   type ComponentProps,
+  type ComponentType,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent
 } from "react";
@@ -81,7 +82,7 @@ import type {
   ConsoleWorkspaceScene,
   NavigationIconKind
 } from "../scenes/consoleScene";
-import { ConsoleHeader } from "./ConsoleHeader";
+import type { ConsoleHeaderProps } from "./ConsoleHeader";
 import { ConsoleContentLoadingRenderer } from "./ConsoleContentLoadingRenderer";
 import { ConsoleContentRenderer } from "./ConsoleContentRenderer";
 import { ManagedProductActivation } from "./ManagedProductActivation";
@@ -264,11 +265,11 @@ function loopOverlayFocus(
 
 type ProductActivationController = ReturnType<typeof usePreviewServiceActivation> | ReturnType<typeof useLiveServiceActivation>;
 
-function ConsoleShell({ activation, activationAccountId, experience }: {
+function ConsoleShell({ activation, activationAccountId, auditWorkspace, experience, header: Header }: {
   activation: ProductActivationController;
   activationAccountId?: string;
   experience?: ExperienceSnapshot;
-}) {
+} & Pick<ConsoleShellProps, "auditWorkspace" | "header">) {
   const t = useTranslations("Console");
   const collection = useTranslations("Collection");
   const authErrors = useTranslations("Auth.errors");
@@ -506,7 +507,7 @@ function ConsoleShell({ activation, activationAccountId, experience }: {
   const loadingLabel = pendingSelection || !scene ? t("openingPage", { name: pageTitle }) : t("refreshingPage");
   const contentLoading = <ConsoleContentLoadingRenderer experience={Boolean(experience)} label={loadingLabel} selection={pendingSelection ?? navigation.selection} />;
   const pageContent = content ? <Suspense fallback={contentLoading}><DirectoryQueryProvider pendingHref={pendingContent ? navigation.pendingHref : null} regions={frame.scope?.regions} selectRegion={setRegionId}>
-    <ConsoleContentRenderer accountId={activationAccountId} pendingHref={pendingContent ? navigation.pendingHref : null} preview={frame.preview} scene={content} scope={{ regionId }} />
+    <ConsoleContentRenderer accountId={activationAccountId} auditWorkspace={auditWorkspace} pendingHref={pendingContent ? navigation.pendingHref : null} preview={frame.preview} scene={content} scope={{ regionId }} />
   </DirectoryQueryProvider></Suspense> : !controlPlane.error ? contentLoading : null;
   const resourceContent = <Fragment key={dataOwnerKey}>
     {controlPlane.error && !(content?.kind === "installations" && controlPlane.error.kind === "unavailable")
@@ -565,7 +566,7 @@ function ConsoleShell({ activation, activationAccountId, experience }: {
     <ShellFrame>
       <App>
         <App.Base className={styles.shellBase} data-sidebar-overlay-open={sidebarOverlayOpen ? "true" : "false"} data-workspace-overlay-open={workspaceVisible ? "true" : "false"}>
-          <ConsoleHeader
+          <Header
             identity={headerIdentity}
             onLogout={headerLogout}
             revoking={session.phase === "revoking" || roleSession.busy === "exit" || roleSession.busy === "restore" || roleSession.mode === "BLOCKED"}
@@ -698,12 +699,16 @@ function ConsoleSignIn({ returnTo }: { returnTo: string }) {
   return <LoginRenderer returnTo={returnTo + (query ? "?" + query : "")} />;
 }
 
-function ConsoleProviders({ accountRepository, experience, repository, selection }: {
+type ConsoleShellProps = {
   accountRepository?: AccountRepository;
   experience?: ExperienceSnapshot;
+  auditWorkspace: ComponentProps<typeof ConsoleContentRenderer>["auditWorkspace"];
+  header: ComponentType<ConsoleHeaderProps>;
   repository?: ControlPlaneRepository;
   selection: ControlPlaneRouteSelection;
-}) {
+};
+
+function ConsoleProviders({ accountRepository, auditWorkspace, experience, header, repository, selection }: ConsoleShellProps) {
   const navigation = useConsoleNavigation();
   const session = useSession();
   const roleSession = useRoleSession();
@@ -733,24 +738,19 @@ function ConsoleProviders({ accountRepository, experience, repository, selection
   const productAccess = useMemo(() => product ? { product, ready } : null, [product, ready]);
   return <AccountAccessProvider active={roleSession.mode === "USER" && selection.section === "access" && selection.view !== "sessions" && selection.view !== "role-access"} repository={accountRepository}>
     <ControlPlaneProvider experience={experience} productAccess={productAccess} repository={effectiveRepository} selection={selection}>
-      <ConsoleShell activation={activation} activationAccountId={activationAccountId} experience={experience} />
+      <ConsoleShell activation={activation} activationAccountId={activationAccountId} auditWorkspace={auditWorkspace} experience={experience} header={header} />
     </ControlPlaneProvider>
   </AccountAccessProvider>;
 }
 
-export function ConsoleShellRenderer({ accountRepository, experience, repository, selection }: {
-  accountRepository?: AccountRepository;
-  experience?: ExperienceSnapshot;
-  repository?: ControlPlaneRepository;
-  selection: ControlPlaneRouteSelection;
-}) {
+export function ConsoleShellRenderer(props: ConsoleShellProps) {
   const session = useSession();
   const t = useTranslations("Auth");
-  const returnTo = consoleRouteHref(selection);
+  const returnTo = consoleRouteHref(props.selection);
   if (!session.current || (session.phase !== "authenticated" && session.phase !== "revoking")) return <Suspense fallback={<ShellFrame><PageSkeleton label={t("welcome")} layout="access" /></ShellFrame>}><ConsoleSignIn returnTo={returnTo} /></Suspense>;
   return (
-    <ConsoleNavigationProvider selection={selection}>
-      <ConsoleProviders accountRepository={accountRepository} experience={experience} repository={repository} selection={selection} />
+    <ConsoleNavigationProvider selection={props.selection}>
+      <ConsoleProviders {...props} />
     </ConsoleNavigationProvider>
   );
 }
