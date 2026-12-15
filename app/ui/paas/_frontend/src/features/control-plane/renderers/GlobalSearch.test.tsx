@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GlobalSearchResultScene } from "../scenes/consoleScene";
@@ -23,6 +23,23 @@ function SearchFixture() {
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); });
 
 describe("GlobalSearch", () => {
+  it("leaves IME candidate selection to the input method until composition ends", async () => {
+    const user = userEvent.setup();
+    render(<LocaleProvider><SearchFixture /></LocaleProvider>);
+    const input = screen.getByRole("combobox");
+    expect(fireEvent.keyDown(window, { key: "k", ctrlKey: true, isComposing: true })).toBe(true);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await user.click(input);
+    const first = screen.getByRole("option", { name: /资源中心/ });
+    for (const key of ["ArrowDown", "Enter", "Escape"]) {
+      expect(fireEvent.keyDown(input, { key, isComposing: true })).toBe(true);
+    }
+    expect(input.getAttribute("aria-activedescendant")).toBe(first.id);
+    expect(navigation.push).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(navigation.push).toHaveBeenCalledExactlyOnceWith("/console/resources/", { scroll: false });
+  });
+
   it("searches translated categories and announces singular/empty English results", async () => {
     localStorage.setItem("matrix.locale", "en");
     const user = userEvent.setup();

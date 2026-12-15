@@ -46,7 +46,7 @@ export function GlobalSearch({ open, onOpenChange, results, onChoose, inactive =
 
   useEffect(() => {
     const shortcut = (event: globalThis.KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k") return;
+      if (event.isComposing || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k") return;
       event.preventDefault();
       if (inactive) return;
       onOpenChange(true);
@@ -72,6 +72,11 @@ export function GlobalSearch({ open, onOpenChange, results, onChoose, inactive =
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing) {
+      // Escape cancels an IME candidate without dismissing the shell panel.
+      if (event.key === "Escape") event.stopPropagation();
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
