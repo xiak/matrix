@@ -1,0 +1,26 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "contractgen_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/api/devops/v1/cmd/contractgen",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/devops/v1:devops",
+        "//api/internal/openapi31",
+    ],
+)
+
+go_binary(
+    name = "contractgen",
+    embed = [":contractgen_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "contractgen_test",
+    srcs = ["main_test.go"],
+    data = ["//api/devops/v1:openapi.json"],
+    embed = [":contractgen_lib"],
+)

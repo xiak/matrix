@@ -1,7 +1,7 @@
 """Select CI from the complete Git diff. Run at the repository root."""
-from collections import defaultdict
 import os
 from pathlib import Path, PurePosixPath
+import re
 import subprocess
 import sys
 
@@ -26,48 +26,39 @@ def changed_files(base):
         return None
 
 
-def go_graph():
-    # Use each package's actual build and test imports on the runner.
-    template = '{{.ImportPath}}|{{join .Imports " "}}|{{join .TestImports " "}} {{join .XTestImports " "}}'
-    listing = subprocess.check_output(['go', 'list', '-f', template, './...'], text=True)
-    module = subprocess.check_output(['go', 'list', '-m'], text=True).strip() + '/'
-    graph = {}
-    for line in listing.splitlines():
-        name, imports, tests = line.split('|')
-        graph[name.removeprefix(module)] = tuple(
-            {p.removeprefix(module) for p in group.split() if p.startswith(module)}
-            for group in (imports, tests))
-    return graph
+PACKAGE = re.compile(r'(?:api|app|deploy|test)(?:/[a-zA-Z0-9_.+-]+)+')
 
 
-def affected_packages(files, graph):
-    reverse, test_users = defaultdict(set), defaultdict(set)
-    for package, (imports, test_imports) in graph.items():
-        for dependency in imports:
-            reverse[dependency].add(package)
-        for dependency in test_imports:
-            test_users[dependency].add(package)
+def reverse_dependencies(roots):
+    # Query rule edges, not a package graph. An import used only by a go_test
+    # reaches that test but cannot flow through to clients of its go_library.
+    labels = ' '.join('//' + p + ':all' for p in sorted(roots))
+    query = f'kind("go_(library|binary|test) rule", rdeps(//..., set({labels})))'
+    affected = set(subprocess.check_output([
+        'bazel', 'query', '--noimplicit_deps', '--notool_deps', '--output=package', query,
+    ], text=True).splitlines())
+    if not roots <= affected or not all(PACKAGE.fullmatch(p) for p in affected):
+        return None
+    return affected
 
+
+def affected_packages(files):
     production, selected = set(), {ARCHITECTURE}
     for path in files:
-        # Match SQL migrations, embedded UI and contract examples to their
-        # nearest package. A vanished package can no longer be resolved safely.
         parents = PurePosixPath(path).parents
-        owner = next((str(parent) for parent in parents if str(parent) in graph), None)
-        if not owner or (path.endswith('.go') and owner != str(parents[0])):
+        owner = next((str(p) for p in parents if Path(p, 'BUILD.bazel').is_file()), '')
+        if not PACKAGE.fullmatch(owner) or (path.endswith('.go') and owner != str(parents[0])):
             return None
         if path.endswith('_test.go'):
             selected.add(owner)
         else:
             production.add(owner)
-    pending = list(production)
-    while pending:
-        package = pending.pop()
-        selected.update(test_users[package])
-        for dependent in reverse[package] - production:
-            production.add(dependent)
-            pending.append(dependent)
-    return selected | production
+    if production:
+        affected = reverse_dependencies(production)
+        if affected is None:
+            return None
+        selected.update(affected)
+    return selected
 
 
 def select(files):
@@ -78,7 +69,7 @@ def select(files):
         if path.startswith(('docs/', 'notes/', '.github/assets/')) or path.endswith('/README.md') or path in {
                 'README.md', 'AGENTS.md', '.gitignore', '.editorconfig', '.github/dependabot.yml'}:
             continue
-        if path.startswith(('.github/workflows/', '.github/scripts/')):
+        if path.startswith(('.github/workflows/', '.github/scripts/', '.github/actions/')):
             ci = True
         elif path.startswith(UI):
             ui.add(path)
@@ -91,7 +82,7 @@ def select(files):
     if full:
         packages = None
     elif go:
-        packages = affected_packages(go, go_graph())
+        packages = affected_packages(go)
     production = {path for path in go if not path.endswith('_test.go')}
     # API consumers also read schemas directly, outside the TS import graph.
     api = full or any(path.startswith('api/') for path in production)
@@ -113,6 +104,8 @@ def select(files):
 
     return {
         'packages': './...' if packages is None else ' '.join('./' + p for p in sorted(packages)),
+        'targets': '//api/... //app/... //deploy/... //test/...' if packages is None else
+                   ' '.join('//' + p + ':all' for p in sorted(packages)),
         'api': api,
         'console': console,
         'export': export,
@@ -137,7 +130,7 @@ def main():
             print('Full regression requested or diff base unavailable.', file=summary)
         else:
             print(f'{len(files)} changed paths relative to `{base}`.', file=summary)
-        print('Go includes production and test importers, plus architecture checks.', file=summary)
+        print('Bazel selects reverse dependencies of Go rules, plus architecture checks.', file=summary)
         print('Console selection uses Vitest dependencies for source edits.', file=summary)
         print('\n```', file=summary)
         for key, value in plan.items():

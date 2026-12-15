@@ -1,0 +1,38 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "runnerexecution",
+    srcs = [
+        "lease.go",
+        "service.go",
+        "step.go",
+        "types.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runnerexecution",
+    visibility = ["//app/service/devops:__subpackages__"],
+    deps = [
+        "//api/adapter/devopsbuild/v1:devopsbuild",
+        "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/port",
+        "//app/service/devops/internal/delivery/runnerlog",
+    ],
+)
+
+go_test(
+    name = "runnerexecution_test",
+    srcs = [
+        "architecture_test.go",
+        "service_test.go",
+    ],
+    embed = [":runnerexecution"],
+    deps = [
+        "//api/adapter/devopsbuild/v1:devopsbuild",
+        "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/data/runnerjournalfile",
+        "//app/service/devops/internal/delivery/data/runnerworkspacefile",
+        "//app/service/devops/internal/delivery/port",
+        "//app/service/devops/internal/delivery/runnerlog",
+        "//app/service/devops/internal/delivery/sourcearchive",
+    ],
+)

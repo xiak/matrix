@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
+import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type MutableRefObject } from "react";
 import { useSearchParams } from "next/navigation";
 import { ConsoleLink as Link, useConsoleNavigation, useDirectoryQuery, DirectoryScope } from "../routes/ConsoleNavigation";
 import { AccountAccessRenderer } from "@/features/auth/renderers/AccountAccessRenderer";
@@ -46,7 +46,6 @@ import { LogServiceRenderer } from "./LogServiceRenderer";
 import { MessageCenterRenderer } from "./MessageCenterRenderer";
 import { ServiceAuthorizationChain } from "@/features/auth/renderers/ServiceAuthorizationChain";
 import { ServiceAuthorizationConsentReview, ServiceAuthorizationUnbindReview } from "@/features/auth/renderers/ServiceAuthorizationPreview";
-import { AuditWorkspace } from "@/features/audit/renderers/AuditWorkspace";
 import { useControlPlane } from "../application/ControlPlaneProvider";
 import { ConsoleContentLoadingRenderer } from "./ConsoleContentLoadingRenderer";
 import type {
@@ -885,12 +884,14 @@ function AccessContent({ pendingHref, view }: { pendingHref?: string | null; vie
 
 export function ConsoleContentRenderer({
   accountId,
+  auditWorkspace: AuditWorkspace,
   pendingHref,
   preview = false,
   scene,
   scope
 }: {
   accountId?: string;
+  auditWorkspace: ComponentType<{ preview: boolean; tenantId?: string }>;
   pendingHref?: string | null;
   preview?: boolean;
   scene: ConsoleContentScene;

@@ -1,0 +1,19 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "https",
+    srcs = [
+        "client.go",
+        "deployment.go",
+        "terminal.go",
+        "tls.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/adapter/node/https",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/adapter/apphosting/v1:apphosting",
+        "//api/adapter/node/v1:node",
+        "//api/paas/v1:paas",
+        "@com_github_coder_websocket//:websocket",
+    ],
+)

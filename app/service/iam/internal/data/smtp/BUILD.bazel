@@ -1,0 +1,23 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "smtp",
+    srcs = ["client.go"],
+    importpath = "github.com/xiak/matrix/app/service/iam/internal/data/smtp",
+    visibility = ["//app/service/iam:__subpackages__"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//app/service/iam/internal/authority",
+    ],
+)
+
+go_test(
+    name = "smtp_test",
+    srcs = ["client_test.go"],
+    embed = [":smtp"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//app/service/iam/internal/authority",
+    ],
+)

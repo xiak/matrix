@@ -1,0 +1,32 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-devops-runner_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/devops/cmd/matrix-devops-runner",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/data/executorgatewayhttp",
+        "//app/service/devops/internal/delivery/data/runnerjournalfile",
+        "//app/service/devops/internal/delivery/data/runnersandboxdocker",
+        "//app/service/devops/internal/delivery/data/runnerworkspacefile",
+        "//app/service/devops/internal/delivery/usecase/runnerexecution",
+        "//app/service/internal/processhttp",
+        "//app/service/internal/processmtls",
+    ],
+)
+
+go_binary(
+    name = "matrix-devops-runner",
+    embed = [":matrix-devops-runner_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "matrix-devops-runner_test",
+    srcs = ["main_test.go"],
+    embed = [":matrix-devops-runner_lib"],
+    deps = ["//app/service/devops/internal/delivery/usecase/runnerexecution"],
+)

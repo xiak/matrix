@@ -1,0 +1,26 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "audithttp",
+    srcs = ["client.go"],
+    importpath = "github.com/xiak/matrix/app/service/iam/internal/data/audithttp",
+    visibility = ["//app/service/iam:__subpackages__"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//api/iam/v1:iam",
+        "//app/service/iam/internal/usecase/auditdispatch",
+        "//app/service/internal/authorityhttp",
+    ],
+)
+
+go_test(
+    name = "audithttp_test",
+    srcs = ["client_test.go"],
+    embed = [":audithttp"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//api/iam/v1:iam",
+        "//app/service/iam/internal/usecase/auditdispatch",
+    ],
+)

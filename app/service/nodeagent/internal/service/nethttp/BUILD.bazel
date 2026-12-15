@@ -1,0 +1,47 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "nethttp",
+    srcs = [
+        "handler.go",
+        "terminal.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/nodeagent/internal/service/nethttp",
+    visibility = ["//app/service/nodeagent:__subpackages__"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/paas/v1:paas",
+        "@com_github_coder_websocket//:websocket",
+    ],
+)
+
+go_test(
+    name = "nethttp_test",
+    srcs = [
+        "handler_test.go",
+        "runtime_test.go",
+        "self_enrollment_runtime_test.go",
+    ],
+    embed = [":nethttp"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/paas/v1:paas",
+        "//app/adapter/infrastructure/nodeexporter",
+        "//app/adapter/node/https",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//api/contractjson",
+            "//app/adapter/infrastructure/localmachine",
+            "//app/service/installation/nodeconfig",
+            "//app/service/installation/release",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//api/contractjson",
+            "//app/adapter/infrastructure/localmachine",
+            "//app/service/installation/nodeconfig",
+            "//app/service/installation/release",
+        ],
+        "//conditions:default": [],
+    }),
+)

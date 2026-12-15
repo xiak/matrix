@@ -1,0 +1,35 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "port",
+    srcs = [
+        "adapters.go",
+        "node_connection.go",
+        "security.go",
+        "terminal.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/apphosting/port",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/iam/v1:iam",
+        "//api/paas/v1:paas",
+    ],
+)
+
+go_test(
+    name = "port_test",
+    srcs = [
+        "adapters_test.go",
+        "compose_conformance_test.go",
+        "node_connection_test.go",
+        "security_profile_test.go",
+    ],
+    embed = [":port"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//api/paas/v1:paas",
+        "//app/adapter/apphosting/compose",
+    ],
+)

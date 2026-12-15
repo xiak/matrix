@@ -1,0 +1,29 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "executionadmission",
+    srcs = [
+        "refresh.go",
+        "service.go",
+        "types.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/executionadmission",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = [
+        "//api/paas/v1:paas",
+        "//app/service/paas/internal/apphosting/domain",
+        "//app/service/paas/internal/apphosting/port",
+        "//app/service/paas/internal/audit",
+    ],
+)
+
+go_test(
+    name = "executionadmission_test",
+    srcs = ["service_test.go"],
+    embed = [":executionadmission"],
+    deps = [
+        "//api/paas/v1:paas",
+        "//app/service/paas/internal/apphosting/port",
+    ],
+)

@@ -1,0 +1,16 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "totpauthenticator",
+    srcs = ["authenticator.go"],
+    importpath = "github.com/xiak/matrix/test/totpauthenticator",
+    visibility = ["//visibility:public"],
+    deps = ["@com_github_pquerna_otp//hotp"],
+)
+
+go_test(
+    name = "totpauthenticator_test",
+    srcs = ["authenticator_test.go"],
+    embed = [":totpauthenticator"],
+)

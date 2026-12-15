@@ -1,0 +1,14 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "migrations",
+    srcs = ["source.go"],
+    embedsrcs = [
+        "000001_configuration_core/bootstrap.sql",
+        "000001_configuration_core/up.sql",
+        "000001_configuration_core/verify.sql",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres/migrations",
+    visibility = ["//app/service/devops:__subpackages__"],
+    deps = ["//app/service/internal/postgresmigration"],
+)

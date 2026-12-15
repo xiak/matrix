@@ -23,8 +23,8 @@ import (
 const NodeExporterArchiveSHA256 = "b51d8a76aa2a9156a55d501aca6276fae09e262259a5e4e831d2c2222f084e63"
 
 var nodeBinarySpecifications = []binarySpecification{
-	{name: "mx", packagePath: "./app/service/installation/cmd/mx"},
-	{name: "matrix-node-agent", packagePath: "./app/service/nodeagent/cmd/matrix-node-agent"},
+	{name: "mx", target: "//app/service/installation/cmd/mx"},
+	{name: "matrix-node-agent", target: "//app/service/nodeagent/cmd/matrix-node-agent"},
 }
 
 func nodeManifest(value installationrelease.Manifest) installationrelease.Manifest {
@@ -46,10 +46,8 @@ func assembleNodePayloads(ctx context.Context, config Config, effects Effects, b
 	if err := unpackNodeCollector(config.CollectorArchive, bundle); err != nil {
 		return nil, err
 	}
-	for _, specification := range nodeBinarySpecifications {
-		if err := effects.BuildGoBinary(ctx, config.RepositoryRoot, specification.packagePath, filepath.Join(bundle, "bin", specification.name)); err != nil {
-			return nil, errors.New("build node release executable failed")
-		}
+	if err := effects.BuildBinaries(ctx, config.RepositoryRoot, nodeBinarySpecifications, filepath.Join(bundle, "bin")); err != nil {
+		return nil, errors.New("build node release executables failed")
 	}
 	files := nodePlaceholderPayloads()
 	for index := range files {

@@ -1,0 +1,49 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "identityaccess",
+    srcs = [
+        "access_analyzers.go",
+        "access_keys.go",
+        "accounts.go",
+        "audit_producer.go",
+        "authentication.go",
+        "authorization.go",
+        "bootstrap.go",
+        "groups.go",
+        "local_recovery.go",
+        "management.go",
+        "notification_contact.go",
+        "readiness.go",
+        "roles.go",
+        "security_reports.go",
+        "service.go",
+        "service_roles.go",
+        "step_up.go",
+        "totp_authentication.go",
+        "totp_custody.go",
+        "totp_enrollment.go",
+        "totp_recovery.go",
+        "types.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/iam/internal/usecase/identityaccess",
+    visibility = ["//app/service/iam:__subpackages__"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//api/iam/v1:iam",
+        "//app/service/iam/internal/authority",
+    ],
+)
+
+go_test(
+    name = "identityaccess_test",
+    size = "large",
+    srcs = ["service_test.go"],
+    embed = [":identityaccess"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//api/iam/v1:iam",
+        "//app/service/iam/internal/authority",
+    ],
+)

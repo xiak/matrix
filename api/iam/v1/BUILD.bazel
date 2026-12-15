@@ -1,0 +1,67 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "iam",
+    srcs = [
+        "access_analyzer.go",
+        "access_diagnosis.go",
+        "access_key_signing.go",
+        "access_key_wrapping.go",
+        "authorization_profile.go",
+        "authorization_profiles_build.go",
+        "doc.go",
+        "email_verification_wrapping.go",
+        "encoding.go",
+        "enums.go",
+        "local_recovery.go",
+        "policy.go",
+        "product_authorization_release.go",
+        "role.go",
+        "secret.go",
+        "security_mail.go",
+        "security_report.go",
+        "service_role.go",
+        "totp_wrapping.go",
+        "types.go",
+        "validation.go",
+    ],
+    importpath = "github.com/xiak/matrix/api/iam/v1",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//api/contractjson",
+    ],
+)
+
+go_test(
+    name = "iam_test",
+    srcs = [
+        "access_analyzer_test.go",
+        "access_diagnosis_test.go",
+        "contract_test.go",
+        "schema_validation_test.go",
+        "service_role_test.go",
+        "test_helpers_test.go",
+    ],
+    data = glob([
+        "examples/*.json",
+        "openapi.json",
+    ]) + [
+        "//api/audit/v1:examples/event-paas.json",
+        "//api/audit/v1:openapi.json",
+    ],
+    embed = [":iam"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//api/contractjson",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+    ],
+)
+
+exports_files(["openapi.json"])
+
+exports_files(
+    ["examples/bootstrap-document.json"],
+    visibility = ["//app/service/iam/cmd/matrix-iam:__pkg__"],
+)

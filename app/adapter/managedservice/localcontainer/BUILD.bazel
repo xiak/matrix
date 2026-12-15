@@ -1,0 +1,33 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "localcontainer",
+    srcs = [
+        "configuration.go",
+        "credential_group_unix.go",
+        "credential_group_windows.go",
+        "endpoint.go",
+        "network.go",
+        "network_upgrade.go",
+        "provisioner.go",
+        "recovery_inventory.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/adapter/managedservice/localcontainer",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/adapter/managedservice/v1:managedservice",
+        "//api/managedservice/v1:managedservice",
+        "//app/adapter/apphosting/compose",
+    ],
+)
+
+go_test(
+    name = "localcontainer_test",
+    srcs = [
+        "configuration_test.go",
+        "endpoint_test.go",
+        "recovery_inventory_test.go",
+    ],
+    embed = [":localcontainer"],
+)

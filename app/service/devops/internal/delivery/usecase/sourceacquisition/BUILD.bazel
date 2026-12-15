@@ -1,0 +1,30 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "sourceacquisition",
+    srcs = [
+        "service.go",
+        "types.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/sourceacquisition",
+    visibility = ["//app/service/devops:__subpackages__"],
+    deps = [
+        "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/domain",
+        "//app/service/devops/internal/delivery/sourcearchive",
+        "//app/service/devops/internal/delivery/usecase/runlifecycle",
+    ],
+)
+
+go_test(
+    name = "sourceacquisition_test",
+    srcs = ["service_test.go"],
+    embed = [":sourceacquisition"],
+    deps = [
+        "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/domain",
+        "//app/service/devops/internal/delivery/sourcearchive",
+        "//app/service/devops/internal/delivery/usecase/runlifecycle",
+    ],
+)

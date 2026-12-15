@@ -1,0 +1,31 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "architecture_sources")
+
+go_test(
+    name = "integration_test",
+    srcs = [
+        "authentication_recovery_postgres_test.go",
+        "http_postgres_test.go",
+        "local_recovery_postgres_test.go",
+    ],
+    deps = [
+        "//api/adapter/installation/v1:installation",
+        "//api/audit/v1:audit",
+        "//api/iam/v1:iam",
+        "//app/service/iam/internal/authority",
+        "//app/service/iam/internal/data/postgres",
+        "//app/service/iam/internal/service/nethttp",
+        "//app/service/iam/internal/usecase/accessanalysis",
+        "//app/service/iam/internal/usecase/auditdispatch",
+        "//app/service/iam/internal/usecase/authenticationrecovery",
+        "//app/service/iam/internal/usecase/identityaccess",
+        "//app/service/iam/internal/usecase/notificationdispatch",
+        "//app/service/iam/migration",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_pquerna_otp//hotp",
+    ],
+)
+
+architecture_sources()

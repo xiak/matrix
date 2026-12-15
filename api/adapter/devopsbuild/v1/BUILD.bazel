@@ -1,0 +1,27 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "devopsbuild",
+    srcs = [
+        "contract.go",
+        "control.go",
+        "log.go",
+        "runner.go",
+    ],
+    importpath = "github.com/xiak/matrix/api/adapter/devopsbuild/v1",
+    visibility = ["//visibility:public"],
+    deps = ["//api/devops/v1:devops"],
+)
+
+go_test(
+    name = "devopsbuild_test",
+    srcs = [
+        "contract_test.go",
+        "control_test.go",
+        "log_test.go",
+        "runner_test.go",
+    ],
+    embed = [":devopsbuild"],
+    deps = ["//api/devops/v1:devops"],
+)

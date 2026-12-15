@@ -1,0 +1,19 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-paas-migrate_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/paas/cmd/matrix-paas-migrate",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//app/service/internal/migrationprocess",
+        "//app/service/paas/migration",
+    ],
+)
+
+go_binary(
+    name = "matrix-paas-migrate",
+    embed = [":matrix-paas-migrate_lib"],
+    visibility = ["//visibility:public"],
+)

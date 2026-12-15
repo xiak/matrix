@@ -1,0 +1,40 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "releasebuild",
+    srcs = [
+        "archive.go",
+        "build.go",
+        "effects.go",
+        "images.go",
+        "node.go",
+        "signing.go",
+        "specs.go",
+    ],
+    importpath = "github.com/xiak/matrix/deploy/releasebuild",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/iam/v1:iam",
+        "//app/service/installation/nodeconfig",
+        "//app/service/installation/release",
+        "//app/service/installation/topology",
+    ],
+)
+
+go_test(
+    name = "releasebuild_test",
+    srcs = [
+        "archive_test.go",
+        "build_test.go",
+        "effects_test.go",
+        "signing_test.go",
+        "toolchain_load_integration_test.go",
+    ],
+    embed = [":releasebuild"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//app/service/installation/release",
+    ],
+)

@@ -1,0 +1,64 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-paas_lib",
+    srcs = [
+        "main.go",
+        "node_connections.go",
+        "node_terminals.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/paas/cmd/matrix-paas",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/iam/v1:iam",
+        "//api/managedservice/v1:managedservice",
+        "//api/paas/v1:paas",
+        "//app/adapter/node/https",
+        "//app/service/installation/nodeconfig",
+        "//app/service/internal/processconfig",
+        "//app/service/internal/processhttp",
+        "//app/service/paas/cmd/internal/nodeconnections",
+        "//app/service/paas/internal/apphosting/data/enrollmentissuer",
+        "//app/service/paas/internal/apphosting/data/iamhttp",
+        "//app/service/paas/internal/apphosting/data/postgres",
+        "//app/service/paas/internal/apphosting/port",
+        "//app/service/paas/internal/apphosting/service/nethttp",
+        "//app/service/paas/internal/apphosting/usecase/applicationlifecycle",
+        "//app/service/paas/internal/apphosting/usecase/executionadmission",
+        "//app/service/paas/internal/apphosting/usecase/nodeenrollment",
+        "//app/service/paas/internal/apphosting/usecase/terminalsession",
+        "//app/service/paas/internal/apphosting/usecase/verifyinstallation",
+        "//app/service/paas/internal/managedservice/data/iamhttp",
+        "//app/service/paas/internal/managedservice/data/postgres",
+        "//app/service/paas/internal/managedservice/domain",
+        "//app/service/paas/internal/managedservice/service/nethttp",
+        "//app/service/paas/internal/managedservice/usecase",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_binary(
+    name = "matrix-paas",
+    embed = [":matrix-paas_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "matrix-paas_test",
+    srcs = [
+        "main_test.go",
+        "node_connections_test.go",
+    ],
+    embed = [":matrix-paas_lib"],
+    deps = [
+        "//api/adapter/node/v1:node",
+        "//api/paas/v1:paas",
+        "//app/adapter/node/https",
+        "//app/service/installation/nodeconfig",
+        "//app/service/paas/cmd/internal/nodeconnections",
+        "//app/service/paas/internal/apphosting/port",
+        "//app/service/paas/internal/apphosting/usecase/executionadmission",
+    ],
+)

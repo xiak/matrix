@@ -1,0 +1,63 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "gitea",
+    srcs = [
+        "adapter.go",
+        "fetcher.go",
+        "observer.go",
+        "reporter.go",
+        "trust.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea",
+    visibility = ["//app/service/devops:__subpackages__"],
+    deps = [
+        "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/domain",
+        "//app/service/devops/internal/delivery/sourcearchive",
+        "//app/service/devops/internal/delivery/usecase/checkreporting",
+        "//app/service/devops/internal/delivery/usecase/runlifecycle",
+        "//app/service/devops/internal/delivery/usecase/sourceacquisition",
+        "//app/service/devops/internal/delivery/usecase/sourceingress",
+        "//app/service/devops/internal/delivery/usecase/sourceobservation",
+        "//app/service/devops/sourcecredential",
+        "@com_github_go_git_go_git_v5//:go-git",
+        "@com_github_go_git_go_git_v5//config",
+        "@com_github_go_git_go_git_v5//plumbing",
+        "@com_github_go_git_go_git_v5//plumbing/filemode",
+        "@com_github_go_git_go_git_v5//plumbing/object",
+        "@com_github_go_git_go_git_v5//plumbing/transport/client",
+        "@com_github_go_git_go_git_v5//plumbing/transport/http",
+        "@com_github_go_git_go_git_v5//storage/memory",
+    ],
+)
+
+go_test(
+    name = "gitea_test",
+    srcs = [
+        "adapter_test.go",
+        "fetcher_test.go",
+        "observer_integration_test.go",
+        "observer_test.go",
+        "reporter_test.go",
+        "trust_test.go",
+    ],
+    embed = [":gitea"],
+    deps = [
+        "//api/adapter/devopsbuild/v1:devopsbuild",
+        "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/domain",
+        "//app/service/devops/internal/delivery/sourcearchive",
+        "//app/service/devops/internal/delivery/usecase/checkreporting",
+        "//app/service/devops/internal/delivery/usecase/runlifecycle",
+        "//app/service/devops/internal/delivery/usecase/sourceacquisition",
+        "//app/service/devops/internal/delivery/usecase/sourceingress",
+        "//app/service/devops/sourcecredential",
+        "@com_github_go_git_go_billy_v5//:go-billy",
+        "@com_github_go_git_go_billy_v5//memfs",
+        "@com_github_go_git_go_git_v5//:go-git",
+        "@com_github_go_git_go_git_v5//plumbing/object",
+        "@com_github_go_git_go_git_v5//storage/memory",
+    ],
+)

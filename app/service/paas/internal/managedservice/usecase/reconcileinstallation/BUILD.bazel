@@ -1,0 +1,31 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "reconcileinstallation",
+    srcs = [
+        "providers.go",
+        "service.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/managedservice/usecase/reconcileinstallation",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = [
+        "//api/adapter/managedservice/v1:managedservice",
+        "//api/managedservice/v1:managedservice",
+        "//app/service/paas/internal/managedservice/domain",
+    ],
+)
+
+go_test(
+    name = "reconcileinstallation_test",
+    srcs = [
+        "providers_test.go",
+        "service_test.go",
+    ],
+    embed = [":reconcileinstallation"],
+    deps = [
+        "//api/adapter/managedservice/v1:managedservice",
+        "//api/managedservice/v1:managedservice",
+        "//app/service/paas/internal/managedservice/domain",
+    ],
+)

@@ -1,0 +1,25 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-audit_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/audit/cmd/matrix-audit",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//app/service/audit/internal/data/iamhttp",
+        "//app/service/audit/internal/data/postgres",
+        "//app/service/audit/internal/service/nethttp",
+        "//app/service/audit/internal/usecase/auditlog",
+        "//app/service/internal/processconfig",
+        "//app/service/internal/processhttp",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_binary(
+    name = "matrix-audit",
+    embed = [":matrix-audit_lib"],
+    visibility = ["//visibility:public"],
+)

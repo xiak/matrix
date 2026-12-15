@@ -1,0 +1,15 @@
+name: Set up Matrix Bazel
+description: Use the workspace Bazel version and share content-addressed build outputs
+inputs:
+  disk-cache:
+    description: Cache compiled actions for this workload
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
+      with:
+        bazelisk-cache: true
+        repository-cache: true
+        disk-cache: ${{ inputs.disk-cache }}
+        cache-save: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}

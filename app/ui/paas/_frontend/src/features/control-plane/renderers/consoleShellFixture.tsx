@@ -141,6 +141,11 @@ export const liveServiceRoleTemplate: ServiceRoleTemplate = {
 // starting the independent header menus and keyboard listeners.
 function PageOnlyHeader() { return null; }
 
+// Any test that enters Audit must mount its real workspace and credential flow.
+function UnexpectedAuditWorkspace(): never {
+  throw new Error("Mount AuditWorkspace for an audit route");
+}
+
 export async function renderConsole({
   section = "overview",
   experience,
@@ -191,7 +196,10 @@ export async function renderConsole({
   iamRepository?: IamRepository;
   roleSelfService?: IamRepository["roleSelfService"];
   heldRoute?: { href: string; ready: boolean; promise: Promise<void> };
-} = {}, header: ComponentProps<typeof ConsoleShellRenderer>["header"] = PageOnlyHeader) {
+} = {}, {
+  header = PageOnlyHeader,
+  auditWorkspace = UnexpectedAuditWorkspace
+}: Partial<Pick<ComponentProps<typeof ConsoleShellRenderer>, "header" | "auditWorkspace">> = {}) {
   const loadedInstallations = new Map<string, ControlPlaneSnapshot["installations"][number]>();
   const trackedLoad = vi.fn<ControlPlaneRepository["load"]>(async (...args) => {
     const result = await load(...args);
@@ -248,7 +256,7 @@ export async function renderConsole({
     const [href, setHref] = useState(consoleRouteHref({ section, view: initialView, product }));
     useImperativeHandle(controls, () => ({ replaceRepository: setActiveRepository, setHref }), []);
     if (heldRoute && href === heldRoute.href && !heldRoute.ready) throw heldRoute.promise;
-    return <ConsoleShellRenderer header={header} accountRepository={accountRepository} experience={experience} repository={activeRepository} selection={parseControlPlanePathname(new URL(href, "https://matrix.invalid").pathname)} />;
+    return <ConsoleShellRenderer auditWorkspace={auditWorkspace} header={header} accountRepository={accountRepository} experience={experience} repository={activeRepository} selection={parseControlPlanePathname(new URL(href, "https://matrix.invalid").pathname)} />;
   }
   const view = render(
     <LocaleProvider><SessionProvider repository={iam}>

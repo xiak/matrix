@@ -1,0 +1,17 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "domain",
+    srcs = ["catalog.go"],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/managedservice/domain",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = ["//api/managedservice/v1:managedservice"],
+)
+
+go_test(
+    name = "domain_test",
+    srcs = ["catalog_test.go"],
+    embed = [":domain"],
+    deps = ["//api/managedservice/v1:managedservice"],
+)

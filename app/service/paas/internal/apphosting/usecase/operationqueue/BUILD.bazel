@@ -1,0 +1,26 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "operationqueue",
+    srcs = [
+        "service.go",
+        "types.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/operationqueue",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = [
+        "//api/paas/v1:paas",
+        "//app/service/paas/internal/apphosting/domain",
+    ],
+)
+
+go_test(
+    name = "operationqueue_test",
+    srcs = ["service_test.go"],
+    embed = [":operationqueue"],
+    deps = [
+        "//api/paas/v1:paas",
+        "//app/service/paas/internal/apphosting/domain",
+    ],
+)

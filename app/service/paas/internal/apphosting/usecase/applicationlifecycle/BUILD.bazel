@@ -1,0 +1,35 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "applicationlifecycle",
+    srcs = [
+        "queries.go",
+        "resources.go",
+        "service.go",
+        "types.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/applicationlifecycle",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//api/paas/v1:paas",
+        "//app/service/paas/internal/apphosting/domain",
+        "//app/service/paas/internal/apphosting/port",
+        "//app/service/paas/internal/audit",
+    ],
+)
+
+go_test(
+    name = "applicationlifecycle_test",
+    srcs = [
+        "resources_test.go",
+        "service_test.go",
+    ],
+    embed = [":applicationlifecycle"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//api/paas/v1:paas",
+        "//app/service/paas/internal/apphosting/port",
+    ],
+)

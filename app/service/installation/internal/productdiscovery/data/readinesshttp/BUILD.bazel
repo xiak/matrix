@@ -1,0 +1,28 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "readinesshttp",
+    srcs = ["observer.go"],
+    importpath = "github.com/xiak/matrix/app/service/installation/internal/productdiscovery/data/readinesshttp",
+    visibility = ["//app/service/installation:__subpackages__"],
+    deps = [
+        "//api/contractjson",
+        "//api/devops/v1:devops",
+        "//api/installation/v1:installation",
+        "//api/paas/v1:paas",
+        "//app/service/installation/internal/productdiscovery",
+        "//app/service/internal/authorityhttp",
+    ],
+)
+
+go_test(
+    name = "readinesshttp_test",
+    srcs = ["observer_test.go"],
+    embed = [":readinesshttp"],
+    deps = [
+        "//api/devops/v1:devops",
+        "//api/installation/v1:installation",
+        "//api/paas/v1:paas",
+    ],
+)

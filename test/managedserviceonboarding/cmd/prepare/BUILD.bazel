@@ -1,0 +1,16 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "prepare_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/test/managedserviceonboarding/cmd/prepare",
+    visibility = ["//visibility:private"],
+    deps = ["//test/managedserviceonboarding"],
+)
+
+go_binary(
+    name = "prepare",
+    embed = [":prepare_lib"],
+    visibility = ["//visibility:public"],
+)

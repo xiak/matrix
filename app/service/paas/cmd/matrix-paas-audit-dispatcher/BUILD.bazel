@@ -1,0 +1,24 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-paas-audit-dispatcher_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/paas/cmd/matrix-paas-audit-dispatcher",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//app/service/internal/processconfig",
+        "//app/service/internal/processhttp",
+        "//app/service/paas/internal/audit/data/audithttp",
+        "//app/service/paas/internal/audit/data/postgres",
+        "//app/service/paas/internal/audit/usecase/auditdispatch",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_binary(
+    name = "matrix-paas-audit-dispatcher",
+    embed = [":matrix-paas-audit-dispatcher_lib"],
+    visibility = ["//visibility:public"],
+)
