@@ -224,18 +224,22 @@ func (catalog Catalog) Resolve(
 		}
 		for _, shape := range offering.QuotaShapes {
 			if shape.ID == quotaShapeID {
-				copy := cloneOfferings([]managedservicev1.ServiceOffering{offering})[0]
-				return copy, shape, true
+				return cloneOffering(offering), shape, true
 			}
 		}
 	}
 	return managedservicev1.ServiceOffering{}, managedservicev1.QuotaShape{}, false
 }
 
+func cloneOffering(offering managedservicev1.ServiceOffering) managedservicev1.ServiceOffering {
+	offering.QuotaShapes = slices.Clone(offering.QuotaShapes)
+	return offering
+}
+
 func cloneOfferings(values []managedservicev1.ServiceOffering) []managedservicev1.ServiceOffering {
 	result := slices.Clone(values)
 	for index := range result {
-		result[index].QuotaShapes = slices.Clone(result[index].QuotaShapes)
+		result[index] = cloneOffering(result[index])
 	}
 	return result
 }

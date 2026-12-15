@@ -37,9 +37,13 @@ func TestDefaultCatalogContainsOnlyImplementedProvidersAndIsDefensivelyCopied(t 
 	}
 	originalShape := offerings[0].QuotaShapes[0]
 	offerings[0].QuotaShapes[0].ID = "forged"
-	_, shape, found := catalog.Resolve(offerings[0].ID, originalShape.ID)
+	resolved, shape, found := catalog.Resolve(offerings[0].ID, originalShape.ID)
 	if !found || shape != originalShape {
 		t.Fatal("caller mutated the catalog")
+	}
+	resolved.QuotaShapes[0].ID = "forged"
+	if _, current, ok := catalog.Resolve(offerings[0].ID, originalShape.ID); !ok || current != originalShape {
+		t.Fatal("caller mutated the catalog through a resolved offering")
 	}
 }
 
