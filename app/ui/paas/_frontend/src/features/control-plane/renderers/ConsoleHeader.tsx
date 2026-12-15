@@ -17,7 +17,7 @@ import { useLiveServiceDefinitionDirectory } from "../application/liveServiceAct
 import { useConsoleUiStore, type HeaderPanel } from "../application/consoleUiStore";
 import styles from "./ConsoleHeader.module.css";
 
-type ConsoleHeaderProps = Readonly<{
+export type ConsoleHeaderProps = Readonly<{
   scene: Pick<ConsoleScene, "preview" | "search" | "scope" | "activeOperationCount" | "messages">;
   scope: Readonly<{
     regionId: string;
