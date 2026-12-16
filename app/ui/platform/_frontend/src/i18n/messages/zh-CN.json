@@ -215,6 +215,8 @@
     "access": "访问控制",
     "audit": "审计日志",
     "serviceTitle": "我的服务",
+    "salesOpen": "可订购",
+    "salesClosed": "已停售，已有实例可继续使用",
     "noProducts": "当前账号暂无可用服务。你仍可管理账号和查看授权范围内的审计记录。",
     "unavailable": "暂时无法读取服务列表。",
     "denied": "当前身份没有读取服务列表的权限。",

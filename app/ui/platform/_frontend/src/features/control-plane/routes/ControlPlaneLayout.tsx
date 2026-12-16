@@ -43,7 +43,11 @@ function Inventory({ retry }: { retry(): void }) {
   }, [credential, expire]);
   return <section className={styles.inventory}>
     <h2>{t("serviceTitle")}</h2>
-    <p role="status">{t(!state ? "loading" : state === "empty" ? "noProducts" : state === "denied" ? "denied" : "unavailable")}</p>
+    {Array.isArray(state) ? <ul aria-label={t("serviceTitle")}>
+      {state.map((service) => <li key={service.id}>
+        <strong>{service.id}</strong> {service.version} · {t(service.salesClosed ? "salesClosed" : "salesOpen")}
+      </li>)}
+    </ul> : <p role="status">{t(!state ? "loading" : state === "empty" ? "noProducts" : state === "denied" ? "denied" : "unavailable")}</p>}
     {state === "unavailable" && <Button onClick={retry}>{t("retry")}</Button>}
   </section>;
 }

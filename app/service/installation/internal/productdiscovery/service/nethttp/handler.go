@@ -8,7 +8,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httputil"
 	"regexp"
+	"strings"
+	"time"
 
 	installationv1 "github.com/xiak/matrix/api/installation/v1"
 	"github.com/xiak/matrix/app/service/installation/internal/productdiscovery"
@@ -20,7 +23,8 @@ type Workflow interface {
 }
 
 type Config struct {
-	NewRequestID func() (string, error)
+	EnableServices bool
+	NewRequestID   func() (string, error)
 }
 
 type handler struct {
@@ -41,6 +45,11 @@ func NewHandler(workflow Workflow, config Config) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ready", value.serveReadiness)
 	mux.HandleFunc("/v1/installed-products", value.serveInstalledProducts)
+	if config.EnableServices {
+		mux.Handle("/managed-services/v1/", value.serviceGateway(&http.Transport{
+			ResponseHeaderTimeout: 15 * time.Second, DisableKeepAlives: true,
+		}))
+	}
 	mux.HandleFunc("/", value.serveUnknown)
 	return value.securityHeaders(mux), nil
 }
@@ -197,4 +206,62 @@ func randomRequestID() (string, error) {
 		return "", err
 	}
 	return "request-" + hex.EncodeToString(data[:]), nil
+}
+
+// The only upstream is the operator's execution adapter. A service package
+// never supplies a host, request header, URL or response cookie.
+func (value *handler) serviceGateway(transport http.RoundTripper) http.Handler {
+	proxy := &httputil.ReverseProxy{Transport: transport, Rewrite: func(r *httputil.ProxyRequest) {
+		r.Out.URL.Scheme = "http"
+		r.Out.URL.Host = "matrix-managed-api:8080"
+		r.Out.Host = r.Out.URL.Host
+		r.Out.Header = make(http.Header)
+		for _, name := range []string{"Authorization", "Content-Type", "Accept", "Idempotency-Key", "If-Match"} {
+			for _, item := range r.In.Header.Values(name) {
+				r.Out.Header.Add(name, item)
+			}
+		}
+		r.Out.Trailer = nil
+	}, ModifyResponse: func(r *http.Response) error {
+		headers := make(http.Header)
+		for _, name := range []string{"Content-Type", "X-Request-ID", "ETag", "Retry-After"} {
+			if v := r.Header.Get(name); v != "" {
+				headers.Set(name, v)
+			}
+		}
+		if route := r.Header.Get("Location"); strings.HasPrefix(route, "/managed-services/v1/") {
+			headers.Set("Location", "/api/platform"+route)
+		}
+		r.Header = headers
+		r.Trailer = nil
+		return nil
+	}, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { w.WriteHeader(http.StatusServiceUnavailable) }}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestID, ok := value.beginRequest(w)
+		if !ok {
+			return
+		}
+		if len(r.Header.Values("Authorization")) != 1 || r.Header.Get("Authorization") == "" {
+			value.writeWorkflowError(w, requestID, productdiscovery.ErrUnauthenticated)
+			return
+		}
+		if (r.Method != http.MethodGet && r.Method != http.MethodPost && r.Method != http.MethodDelete) || r.URL.RawPath != "" || r.Header.Get("Content-Encoding") != "" || len(r.Trailer) != 0 {
+			value.writeWorkflowError(w, requestID, productdiscovery.ErrInvalidArgument)
+			return
+		}
+		inventory, err := value.workflow.List(r.Context(), r.Header.Get("Authorization"), requestID)
+		if err != nil {
+			value.writeWorkflowError(w, requestID, err)
+			return
+		}
+		if len(inventory.Services) == 0 {
+			value.serveUnknown(w, r)
+			return
+		}
+		if installationv1.ValidateInstalledProductList(inventory) != nil {
+			value.writeWorkflowError(w, requestID, productdiscovery.ErrUnavailable)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	})
 }

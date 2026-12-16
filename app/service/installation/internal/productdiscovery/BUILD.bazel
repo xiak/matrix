@@ -3,7 +3,10 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "productdiscovery",
-    srcs = ["service.go"],
+    srcs = [
+        "directory.go",
+        "service.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/installation/internal/productdiscovery",
     visibility = ["//app/service/installation:__subpackages__"],
     deps = [

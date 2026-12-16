@@ -1,6 +1,6 @@
 // matrix-platform exposes the installation-owned product discovery contract.
 // It derives the installed product inventory only from the authenticated
-// release manifest and enriches that inventory with live product readiness.
+// release manifest and the sealed, installation-owned service directory.
 package main
 
 import (
@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
+	installationv1 "github.com/xiak/matrix/api/installation/v1"
 	"github.com/xiak/matrix/app/service/installation/internal/lifecycle"
 	"github.com/xiak/matrix/app/service/installation/internal/productdiscovery"
 	"github.com/xiak/matrix/app/service/installation/internal/productdiscovery/data/iamhttp"
@@ -43,6 +44,7 @@ const (
 )
 
 type configuration struct {
+	directory            string
 	browserOrigin        string
 	listenAddress        string
 	iamEndpoint          string
@@ -82,6 +84,7 @@ func loadConfiguration(lookup func(string) string) (configuration, error) {
 		return configuration{}, errors.New("platform configuration source is unavailable")
 	}
 	config := configuration{
+		directory:            lookup("MATRIX_PLATFORM_SERVICE_DIRECTORY"),
 		browserOrigin:        lookup("MATRIX_BROWSER_ORIGIN"),
 		listenAddress:        lookup(listenAddressEnvironment),
 		iamEndpoint:          lookup(iamEndpointEnvironment),
@@ -93,6 +96,9 @@ func loadConfiguration(lookup func(string) string) (configuration, error) {
 		releaseTrustFile:     lookup(releaseTrustFileEnvironment),
 		paasEndpoint:         lookup(paasEndpointEnvironment),
 		devopsEndpoint:       lookup(devopsEndpointEnvironment),
+	}
+	if config.directory != "" && (!filepath.IsAbs(config.directory) || filepath.Clean(config.directory) != config.directory) {
+		return configuration{}, errors.New("invalid service directory")
 	}
 	if config.listenAddress == "" || config.iamEndpoint == "" ||
 		config.iamCredentialFile == "" || config.releaseID == "" ||
@@ -156,6 +162,10 @@ func buildHandler(config configuration) (http.Handler, error) {
 	if err != nil {
 		return nil, errors.New("platform IAM credential is unavailable")
 	}
+	discovery := productdiscovery.Config{InstallationID: config.installationID}
+	if config.directory != "" {
+		discovery.Directory = serviceDirectory(config.directory, config.installationID, []byte(credentialText))
+	}
 	credential, err := iamv1.NewSecret(credentialText)
 	credentialText = ""
 	if err != nil {
@@ -180,14 +190,35 @@ func buildHandler(config configuration) (http.Handler, error) {
 		manifest,
 		authorizer,
 		observer,
-		productdiscovery.Config{InstallationID: config.installationID},
+		discovery,
 	)
 	if err != nil {
 		return nil, err
 	}
-	handler, err := producthttp.NewHandler(workflow, producthttp.Config{})
+	handler, err := producthttp.NewHandler(workflow, producthttp.Config{EnableServices: config.directory != ""})
 	if err != nil {
 		return nil, err
 	}
 	return processhttp.BrowserSessionHandler(handler, config.browserOrigin)
+}
+
+func serviceDirectory(root, installation string, key []byte) func() ([]installationv1.InstalledService, error) {
+	return func() ([]installationv1.InstalledService, error) {
+		file := filepath.Join(root, "current.json")
+		if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
+			if info, err := os.Lstat(root); err == nil && info.IsDir() {
+				return nil, nil
+			}
+			return nil, productdiscovery.ErrUnavailable
+		}
+		raw, err := processconfig.ReadFile(file, 65536, true)
+		if err != nil {
+			return nil, productdiscovery.ErrUnavailable
+		}
+		snapshot, err := productdiscovery.OpenDirectory(raw, installation, key)
+		if err != nil || snapshot.Fenced {
+			return nil, productdiscovery.ErrUnavailable
+		}
+		return snapshot.Services, nil
+	}
 }

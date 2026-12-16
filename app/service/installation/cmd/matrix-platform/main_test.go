@@ -1,10 +1,13 @@
 package main
 
 import (
+	installationv1 "github.com/xiak/matrix/api/installation/v1"
+	"github.com/xiak/matrix/app/service/installation/internal/productdiscovery"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/xiak/matrix/app/service/installation/internal/releasetest"
@@ -161,5 +164,50 @@ func TestBuildHandlerRejectsTamperedManifestAndInvalidConfiguration(t *testing.T
 	}
 	if _, err := loadConfiguration(nil); err == nil {
 		t.Fatal("missing process configuration source was accepted")
+	}
+}
+
+func TestServiceDirectoryReflectsAtomicAdmissionsWithoutRebuildingHandler(t *testing.T) {
+	root := t.TempDir()
+	key := []byte(strings.Repeat("a", 64))
+	list := serviceDirectory(root, "installation-a", key)
+	if services, err := list(); err != nil || len(services) != 0 {
+		t.Fatal("cold directory", err)
+	}
+	current := productdiscovery.Directory{Generation: 1, Services: []installationv1.InstalledService{{ID: "redis", Version: "v1.3.0"}}}
+	publish := func(id string, corrupt bool) {
+		raw, err := current.Seal(id, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if corrupt {
+			raw[len(raw)-1] ^= 1
+		}
+		if err := os.WriteFile(filepath.Join(root, "current.json"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish("installation-a", false)
+	if items, err := list(); err != nil || len(items) != 1 || items[0] != current.Services[0] {
+		t.Fatal("live directory", err)
+	}
+	publish("installation-b", false)
+	if _, err := list(); err == nil {
+		t.Fatal("another installation supplied services")
+	}
+	publish("installation-a", true)
+	if _, err := list(); err == nil {
+		t.Fatal("corrupt admission accepted")
+	}
+	current.Fenced = true
+	publish("installation-a", false)
+	if _, err := list(); err == nil {
+		t.Fatal("traffic allowed while pending")
+	}
+	current.Fenced = false
+	current.Services[0].SalesClosed = true
+	publish("installation-a", false)
+	if items, err := list(); err != nil || !items[0].SalesClosed {
+		t.Fatal("sales closure not discovered")
 	}
 }

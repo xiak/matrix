@@ -215,6 +215,8 @@
     "access": "Access control",
     "audit": "Audit log",
     "serviceTitle": "My services",
+    "salesOpen": "Open for orders",
+    "salesClosed": "Closed for new orders",
     "noProducts": "No services are available to this account. You can still manage your account and view authorized audit records.",
     "unavailable": "The service list is temporarily unavailable.",
     "denied": "Your identity cannot read the service list.",
