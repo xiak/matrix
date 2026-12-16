@@ -38,14 +38,34 @@ const [mode, base, shard] = process.argv.slice(2);
 const vitest = "node_modules/vitest/vitest.mjs";
 const list = (...args) => JSON.parse(execFileSync(process.execPath,
   [vitest, "list", "--filesOnly", "--json", ...args], {encoding: "utf8"}));
-const total = list().length;
-let filters = [`--shard=${shard}`];
+const paths = entries => entries.map(({file}) => relative(process.cwd(), file));
+const inventory = paths(list());
+const total = inventory.length;
+let filters = inventory;
 if (mode === "related") {
   if (!/^[0-9a-f]{40}$/.test(base)) throw new Error("Invalid diff base");
-  filters = list("--changed", base).map(({file}) => relative(process.cwd(), file));
-  if (filters.some(file => !file || file.startsWith("..") || file.startsWith("-"))) {
-    throw new Error("Invalid console test path");
+  filters = paths(list("--changed", base));
+} else if (shard !== "1/1") {
+  // Estimate jsdom setup, TSX rendering and interactions independently of
+  // test count. A big table of pure parser cases only costs one environment.
+  const [index, count] = shard.split("/").map(Number);
+  const bins = Array.from({length: count}, () => ({files: [], weight: 0}));
+  const weighted = inventory.sort().map(file => {
+    const source = readFileSync(file, "utf8");
+    const interactions = source.match(/\bawait\s+user\./g)?.length ?? 0;
+    const kib = Buffer.byteLength(source) / 1024;
+    return {file, weight: 16 + interactions + (file.endsWith(".tsx") ? kib : kib / 8)};
+  });
+  for (const test of weighted.sort((a, b) => b.weight - a.weight)) {
+    const bin = bins.reduce((a, b) => a.weight <= b.weight ? a : b);
+    bin.files.push(test.file);
+    bin.weight += test.weight;
   }
+  filters = bins[index - 1].files;
+  if (!filters.length) throw new Error("Empty Vitest shard");
+}
+if (filters.some(file => !file || file.startsWith("..") || file.startsWith("-"))) {
+  throw new Error("Invalid console test path");
 }
 const fallback = filters.length === 0;
 const temp = mkdtempSync(join(tmpdir(), "matrix-vitest-"));
@@ -57,6 +77,13 @@ try {
   const elapsed = ((performance.now() - start) / 1000).toFixed(2);
   const {testResults, numTotalTests, numPassedTests, numPendingTests, numTodoTests} =
     JSON.parse(readFileSync(report, "utf8"));
+  const expected = new Set(fallback ? inventory : filters);
+  for (const result of testResults) {
+    if (!expected.delete(relative(process.cwd(), result.name))) {
+      throw new Error("Vitest ran a duplicate or unselected test file");
+    }
+  }
+  if (expected.size) throw new Error("Vitest omitted selected test files");
   const summary = [
     `### Vitest · ${fallback ? "no match, full fallback" : mode} · ${shard}`,
     `Selected ${testResults.length}/${total} files. ${numPassedTests}/${numTotalTests} passed, ${numPendingTests} skipped, ${numTodoTests} todo. Elapsed ${elapsed}s.`,

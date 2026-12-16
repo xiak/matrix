@@ -1,4 +1,5 @@
 """Select CI from the complete Git diff. Run at the repository root."""
+from collections import defaultdict
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -30,7 +31,55 @@ def changed_files(base):
 PACKAGE = re.compile(r'(?:api|app|deploy|test)(?:/[a-zA-Z0-9_.+-]+)+')
 
 
+def local_dependents(roots, rules):
+    """Follow Bazel's rule inputs without loading third-party workspaces."""
+    users = defaultdict(set)
+    owners, go, seeds = {}, set(), set()
+    for rule in rules:
+        label = rule['name']
+        kind = rule['ruleClass']
+        # An unfamiliar producer could add dependencies through generated
+        # files. Let native rdeps resolve it, including any non-local edges.
+        if kind not in {'go_test', 'go_library', 'go_binary', 'filegroup', 'sh_binary', '_gazelle_runner'}:
+            return None
+        if not label.startswith('//') or rule.get('ruleOutput') or label in owners:
+            return None
+        package = label[2:].split(':')[0]
+        owners[label] = package
+        if package in roots:
+            seeds.add(label)
+        if kind in {'go_test', 'go_library', 'go_binary'}:
+            go.add(label)
+        for dep in rule.get('ruleInput', []):
+            if dep.startswith('//'):
+                users[dep].add(label)
+
+    # Do not promote a reached test to every other rule in its package.
+    seen = set()
+    pending = list(seeds)
+    while pending:
+        current = pending.pop()
+        if current not in seen:
+            seen.add(current)
+            pending.extend(users[current])
+    affected = {owners[label] for label in seen & go}
+    if not roots <= affected or not all(PACKAGE.fullmatch(p) for p in affected):
+        return None
+    return affected
+
+
 def reverse_dependencies(roots):
+    if os.environ.get('MATRIX_LOCAL_GO_GRAPH') == '1':
+        output = subprocess.check_output([
+            'bazel', 'query', '--noimplicit_deps', '--notool_deps', '--order_output=no',
+            '--output=streamed_jsonproto', '--proto:output_rule_attrs=', '//...',
+        ], text=True)
+        affected = local_dependents(roots, (json.loads(line)['rule'] for line in output.splitlines()))
+        if affected is not None:
+            print(f'Bazel local graph: {len(roots)} changed, {len(affected)} affected Go packages')
+            return affected
+        print('Unsupported local graph, using native Bazel rdeps')
+
     # Query rule edges, not a package graph. An import used only by a go_test
     # reaches that test but cannot flow through to clients of its go_library.
     labels = ' '.join('//' + p + ':all' for p in sorted(roots))

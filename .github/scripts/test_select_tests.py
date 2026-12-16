@@ -1,4 +1,5 @@
 """Regression coverage for the boundaries between affected and full CI."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -38,6 +39,32 @@ class SelectionTests(unittest.TestCase):
         self.assertIn('//app/identity:all', self.query.call_args.args[0][-1])
         self.assertEqual(set(plan['targets'].split()), {
             '//app/identity:all', '//app/portal:all', '//app/other:all', '//test/architecture:all'})
+
+    @patch.dict(os.environ, MATRIX_LOCAL_GO_GRAPH='1')
+    def test_local_rule_edges_keep_tests_terminal_and_follow_transitive_dependencies(self):
+        rules = [
+            ('identity:id', 'go_library', []),
+            ('identity:unit', 'go_test', ['identity:id']),
+            ('portal:lib', 'go_library', []),
+            ('portal:test', 'go_test', ['identity:id', 'portal:lib']),
+            ('unrelated:bin', 'go_binary', ['portal:lib']),
+            ('other:files', 'filegroup', ['identity:id']),
+            ('other:lib', 'go_library', ['other:files']),
+            ('client:cmd', 'go_binary', ['other:lib']),
+        ]
+        self.query.return_value = '\n'.join(json.dumps({'rule': {
+            'name': '//app/' + label, 'ruleClass': kind, 'ruleInput': ['//app/' + dep for dep in deps],
+        }}) for label, kind, deps in rules)
+        self.assertEqual(ci.reverse_dependencies({'app/identity'}),
+                         {'app/identity', 'app/portal', 'app/other', 'app/client'})
+        self.assertIn('app/unrelated', ci.reverse_dependencies({'app/identity', 'app/portal'}))
+
+    @patch.dict(os.environ, MATRIX_LOCAL_GO_GRAPH='1')
+    def test_unsupported_or_missing_local_rules_use_the_native_graph(self):
+        for graph in ['', '{"rule":{"name":"//app/identity:gen","ruleClass":"genrule"}}']:
+            with self.subTest(graph=graph):
+                self.query.side_effect = [graph, 'app/identity\napp/portal\n']
+                self.assertEqual(ci.reverse_dependencies({'app/identity'}), {'app/identity', 'app/portal'})
 
     def test_early_routing_matches_detailed_selection_without_bazel(self):
         for files in (None, {'docs/a.md'}, {'.github/scripts/report_tests.py'},
@@ -160,6 +187,15 @@ class ResultTests(unittest.TestCase):
 
 
 class RepositorySelectionTests(unittest.TestCase):
+    def test_real_local_edges_match_native_rdeps_across_contexts(self):
+        for roots in [{'app/service/audit/internal/service/nethttp', 'app/ui/paas/internal/web'},
+                      {'app/service/paas/internal/managedservice/domain'}, {'api/iam/v1'}]:
+            with self.subTest(roots=roots):
+                expected = ci.reverse_dependencies(roots)
+                self.assertIsNotNone(expected)
+                with patch.dict(os.environ, MATRIX_LOCAL_GO_GRAPH='1'):
+                    self.assertEqual(ci.reverse_dependencies(roots), expected)
+
     def test_real_bazel_queries_for_catalog_and_console(self):
         catalog = ci.select({'app/service/paas/internal/managedservice/domain/catalog.go'})
         self.assertIn('//test/authorityprocess:all', catalog['targets'].split())
