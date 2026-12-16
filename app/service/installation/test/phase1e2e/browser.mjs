@@ -314,9 +314,13 @@ try {
   if (redisOnly) {
     await step("only-authorized-redis-and-offering", async () => {
       const inventory = await page.evaluate(async () => {
+        const transport = { "Matrix-Browser-Transport": "cookie" };
+        const restore = await fetch("/api/iam/v1/auth/browser-session", { headers: transport });
+        const session = await restore.json();
+        if (restore.status !== 200 || !/^mxb1\.s\.[0-9a-f]{64}$/.test(session.browserCredential)) throw new Error("missing browser session");
         const read = async (collection) => {
           const response = await fetch("/api/managed-services/v1/" + collection, {
-            headers: { "Matrix-Browser-Transport": "cookie" },
+            headers: { ...transport, Authorization: `MatrixSession ${session.browserCredential}` },
           });
           if (response.status !== 200) throw new Error("service inventory request failed");
           return (await response.json()).items.map(({ id, state }) => [id, state]);
