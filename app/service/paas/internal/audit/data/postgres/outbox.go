@@ -24,6 +24,7 @@ var _ auditdispatch.Repository = (*AuditOutboxRepository)(nil)
 
 type AuditOutboxRepository struct {
 	pool          *pgxpool.Pool
+	managedOnly   bool
 	claimSequence atomic.Uint64
 }
 
@@ -32,6 +33,22 @@ func NewAuditOutboxRepository(pool *pgxpool.Pool) (*AuditOutboxRepository, error
 		return nil, errors.New("PostgreSQL connection pool is required")
 	}
 	return &AuditOutboxRepository{pool: pool}, nil
+}
+
+func NewManagedOutboxRepository(pool *pgxpool.Pool) (*AuditOutboxRepository, error) {
+	r, err := NewAuditOutboxRepository(pool)
+	if err != nil {
+		return nil, err
+	}
+	r.managedOnly = true
+	return r, nil
+}
+
+func (repository *AuditOutboxRepository) streams() []auditdispatch.Stream {
+	if repository.managedOnly {
+		return []auditdispatch.Stream{auditdispatch.StreamManagedService}
+	}
+	return []auditdispatch.Stream{auditdispatch.StreamAppHosting, auditdispatch.StreamManagedService}
 }
 
 func (repository *AuditOutboxRepository) Claim(
@@ -52,11 +69,8 @@ func (repository *AuditOutboxRepository) Claim(
 		leaseDuration%time.Second != 0 {
 		return auditdispatch.Claim{}, false, errors.New("Audit lease duration must use whole seconds")
 	}
-	streams := []auditdispatch.Stream{
-		auditdispatch.StreamAppHosting,
-		auditdispatch.StreamManagedService,
-	}
-	if repository.claimSequence.Add(1)%2 == 0 {
+	streams := repository.streams()
+	if len(streams) == 2 && repository.claimSequence.Add(1)%2 == 0 {
 		streams[0], streams[1] = streams[1], streams[0]
 	}
 	for _, stream := range streams {
@@ -134,6 +148,9 @@ func (repository *AuditOutboxRepository) Complete(
 	if completion.Outcome == auditdispatch.OutcomeDeadLetter {
 		errorCode = completion.ErrorCode
 	}
+	if repository.managedOnly && completion.Stream != auditdispatch.StreamManagedService {
+		return errors.New("unavailable audit stream")
+	}
 	function, err := auditFunction(completion.Stream, "complete_audit_event")
 	if err != nil {
 		return err
@@ -167,10 +184,7 @@ func (repository *AuditOutboxRepository) Snapshot(
 		return auditdispatch.Snapshot{}, errors.New("Audit snapshot context is nil")
 	}
 	var value auditdispatch.Snapshot
-	for _, stream := range []auditdispatch.Stream{
-		auditdispatch.StreamAppHosting,
-		auditdispatch.StreamManagedService,
-	} {
+	for _, stream := range repository.streams() {
 		function, err := auditFunction(stream, "audit_outbox_snapshot")
 		if err != nil {
 			return auditdispatch.Snapshot{}, err

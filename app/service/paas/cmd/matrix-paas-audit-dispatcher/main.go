@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	managedserviceadapterv1 "github.com/xiak/matrix/api/adapter/managedservice/v1"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/internal/processconfig"
 	"github.com/xiak/matrix/app/service/internal/processhttp"
@@ -81,7 +82,15 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	repository, err := auditpostgres.NewAuditOutboxRepository(pool)
+	managed, err := managedserviceadapterv1.ManagedProcess(os.Getenv(managedserviceadapterv1.ExecutionEnvironment))
+	if err != nil {
+		return err
+	}
+	open := auditpostgres.NewAuditOutboxRepository
+	if managed {
+		open = auditpostgres.NewManagedOutboxRepository
+	}
+	repository, err := open(pool)
 	if err != nil {
 		return err
 	}

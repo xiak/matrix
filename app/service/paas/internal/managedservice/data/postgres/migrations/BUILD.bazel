@@ -12,5 +12,6 @@ matrix_go_library(
     deps = [
         "//app/service/internal/postgresmigration",
         "//app/service/paas/internal/managedservice/domain",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

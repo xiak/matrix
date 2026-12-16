@@ -9,6 +9,22 @@ import (
 	managedservicev1 "github.com/xiak/matrix/api/managedservice/v1"
 )
 
+// ExecutionEnvironment selects which signed execution boundary owns this process.
+// An empty value belongs to the existing combined distribution.
+const ExecutionEnvironment = "MATRIX_PAAS_EXECUTION_PROFILE"
+const ManagedOnly = "managed-services"
+
+func ManagedProcess(value string) (bool, error) {
+	switch value {
+	case "":
+		return false, nil
+	case ManagedOnly:
+		return true, nil
+	default:
+		return false, errors.New("unknown execution profile")
+	}
+}
+
 // BindingsEnvironment is supplied by the verified release topology to both
 // consumers. An explicit [] selects no providers. Missing input is an error.
 const BindingsEnvironment = "MATRIX_MANAGED_SERVICE_BINDINGS"

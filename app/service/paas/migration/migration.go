@@ -18,21 +18,26 @@ func Verify(ctx context.Context, executor postgresmigration.Executor) error {
 	return postgresmigration.Verify(ctx, executor, source())
 }
 
-func Apply(ctx context.Context, adminDSN, apiDSN, workerDSN string) error {
-	return postgresmigration.Apply(ctx, adminDSN, source(), []postgresmigration.Login{
+func runtimeLogins(apiDSN, workerDSN string) []postgresmigration.Login {
+	return []postgresmigration.Login{
 		{Name: "matrix_paas_api_login", Group: "matrix_paas_api", DSN: apiDSN},
 		{Name: "matrix_paas_worker_login", Group: "matrix_paas_worker", DSN: workerDSN},
-	})
+	}
 }
-
+func Apply(ctx context.Context, adminDSN, apiDSN, workerDSN string) error {
+	return postgresmigration.Apply(ctx, adminDSN, source(), runtimeLogins(apiDSN, workerDSN))
+}
 func VerifyInstalled(ctx context.Context, adminDSN, apiDSN, workerDSN string) error {
-	return postgresmigration.VerifyInstalled(
-		ctx, adminDSN, source(),
-		[]postgresmigration.Login{
-			{Name: "matrix_paas_api_login", Group: "matrix_paas_api", DSN: apiDSN},
-			{Name: "matrix_paas_worker_login", Group: "matrix_paas_worker", DSN: workerDSN},
-		},
-	)
+	return postgresmigration.VerifyInstalled(ctx, adminDSN, source(), runtimeLogins(apiDSN, workerDSN))
+}
+func ApplyManaged(ctx context.Context, adminDSN, apiDSN, workerDSN string) error {
+	return postgresmigration.Apply(ctx, adminDSN, managedservicemigrations.Source(), runtimeLogins(apiDSN, workerDSN))
+}
+func VerifyManaged(ctx context.Context, adminDSN, apiDSN, workerDSN string) error {
+	return postgresmigration.VerifyInstalled(ctx, adminDSN, managedservicemigrations.Source(), runtimeLogins(apiDSN, workerDSN))
+}
+func VerifyRetirement(ctx context.Context, adminDSN, serviceID string) error {
+	return managedservicemigrations.VerifyRetirement(ctx, adminDSN, serviceID)
 }
 
 func source() postgresmigration.Source {

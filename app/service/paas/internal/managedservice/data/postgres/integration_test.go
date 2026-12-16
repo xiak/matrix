@@ -300,7 +300,12 @@ SELECT managedservice.complete_operation($1, $2, 'predecessor-worker', $3, $4, $
 }
 
 func TestManagedServicePostgresJourneyAndTenantIsolation(t *testing.T) {
-	adminDSN := os.Getenv(managedServiceIntegrationDSN)
+	managedServiceJourney(t, os.Getenv(managedServiceIntegrationDSN), false)
+}
+func TestIndependentManagedServicePostgresJourney(t *testing.T) {
+	managedServiceJourney(t, os.Getenv("MATRIX_MANAGEDSERVICE_INDEPENDENT_POSTGRES_TEST_DSN"), true)
+}
+func managedServiceJourney(t *testing.T, adminDSN string, independent bool) {
 	if adminDSN == "" {
 		t.Skipf("set %s to a clean disposable PostgreSQL 18 database", managedServiceIntegrationDSN)
 	}
@@ -316,8 +321,14 @@ func TestManagedServicePostgresJourneyAndTenantIsolation(t *testing.T) {
 	defer cancel()
 	apiDSN := integrationRuntimeDSN(t, adminDSN, "matrix_paas_api_login", managedServiceAPIPassword)
 	workerDSN := integrationRuntimeDSN(t, adminDSN, "matrix_paas_worker_login", managedServiceWorkerPassword)
+	apply := paasmigration.Apply
+	openOutbox := auditpostgres.NewAuditOutboxRepository
+	if independent {
+		apply = paasmigration.ApplyManaged
+		openOutbox = auditpostgres.NewManagedOutboxRepository
+	}
 	for attempt := 1; attempt <= 2; attempt++ {
-		if err := paasmigration.Apply(ctx, adminDSN, apiDSN, workerDSN); err != nil {
+		if err := apply(ctx, adminDSN, apiDSN, workerDSN); err != nil {
 			t.Fatalf("apply PaaS migration attempt %d: %v", attempt, err)
 		}
 	}
@@ -326,6 +337,18 @@ func TestManagedServicePostgresJourneyAndTenantIsolation(t *testing.T) {
 		t.Fatal("open managed-service API pool")
 	}
 	defer pool.Close()
+	if independent {
+		if err := paasmigration.VerifyManaged(ctx, adminDSN, apiDSN, workerDSN); err != nil {
+			t.Fatal(err)
+		}
+		var isolated bool
+		if err := pool.QueryRow(ctx, `SELECT to_regnamespace('paas') IS NULL AND to_regnamespace('iam') IS NULL AND to_regnamespace('audit') IS NULL`).Scan(&isolated); err != nil || !isolated {
+			t.Fatal("unrelated schema in product authority")
+		}
+		if paasmigration.VerifyRetirement(ctx, apiDSN, managedservicev1.PostgreSQLServiceID) == nil || paasmigration.VerifyRetirement(ctx, adminDSN, "unknown") == nil {
+			t.Fatal("untrusted retirement proof")
+		}
+	}
 	assertCompiledCatalogConstraints(t, ctx, pool)
 	repository, err := managedservicepostgres.NewRepository(pool)
 	if err != nil {
@@ -416,6 +439,9 @@ func TestManagedServicePostgresJourneyAndTenantIsolation(t *testing.T) {
 	if err != nil || replayed || installation.Phase != managedservicev1.InstallationPending {
 		t.Fatalf("create installation=%#v replayed=%v err=%v", installation, replayed, err)
 	}
+	if paasmigration.VerifyRetirement(ctx, adminDSN, managedservicev1.PostgreSQLServiceID) == nil {
+		t.Fatal("pending reservation admitted retirement")
+	}
 	replayedInstallation, replayed, err := service.CreateInstallation(ctx, installationCommand)
 	if err != nil || !replayed || replayedInstallation.ID != installation.ID {
 		t.Fatalf("replay installation=%#v replayed=%v err=%v", replayedInstallation, replayed, err)
@@ -475,7 +501,7 @@ func TestManagedServicePostgresJourneyAndTenantIsolation(t *testing.T) {
 		createResults.Items[0].Operation.Phase != managedservicev1.InstallationReady {
 		t.Fatalf("completed installation command results=%#v err=%v", createResults, err)
 	}
-	auditRepository, err := auditpostgres.NewAuditOutboxRepository(workerPool)
+	auditRepository, err := openOutbox(workerPool)
 	if err != nil {
 		t.Fatal("create managed-service Audit outbox repository")
 	}
@@ -617,6 +643,9 @@ func TestManagedServicePostgresJourneyAndTenantIsolation(t *testing.T) {
 		currentInstallation.Operation.Kind != managedservicev1.InstallationOperationTerminate ||
 		currentInstallation.Operation.Phase != managedservicev1.InstallationReady {
 		t.Fatalf("terminated installation resource=%#v err=%v", currentInstallation, err)
+	}
+	if err := paasmigration.VerifyRetirement(ctx, adminDSN, managedservicev1.PostgreSQLServiceID); err != nil {
+		t.Fatal(err)
 	}
 	terminationResults, err := service.ListCommandResults(ctx, usecase.ListCommandResultsQuery{
 		Authorization: authorizationA, CommandType: managedservicev1.CommandInstallationTerminate,

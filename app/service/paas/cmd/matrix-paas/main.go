@@ -59,6 +59,7 @@ const (
 )
 
 type configuration struct {
+	managedOnly               bool
 	databaseDSNFile           string
 	iamEndpoint               string
 	serviceCredentialFile     string
@@ -122,6 +123,69 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return errors.New("PaaS service credential is invalid")
 	}
+	managedServiceAuthorizer, err := managedserviceiam.NewClient(managedserviceiam.Config{
+		Endpoint: config.iamEndpoint, ServiceCredential: credential,
+	})
+	if err != nil {
+		return err
+	}
+	installedCatalog, err := managedcatalog.FromRelease(os.Getenv(managedserviceadapterv1.BindingsEnvironment))
+	if err != nil {
+		return err
+	}
+	managedServiceRepository, err := managedservicepostgres.NewRepository(pool)
+	if err != nil {
+		return err
+	}
+	inspectedAt := time.Now().UTC().Truncate(time.Microsecond)
+	managedServiceWorkflow, err := managedserviceusecase.NewService(
+		managedServiceRepository,
+		managedserviceusecase.Config{
+			Authorizer:            managedServiceAuthorizer,
+			Catalog:               installedCatalog,
+			WorkloadRoleAuthority: managedServiceAuthorizer,
+			WorkloadRoleRuntime:   managedServiceAuthorizer,
+			Region: managedservicev1.Region{
+				ID: "local-primary", DisplayName: "本机主区域",
+				Profile: managedservicev1.RegionLocalMachine,
+				State:   managedservicev1.RegionReady, InspectedAt: &inspectedAt,
+				Capacity: managedservicev1.RegionCapacity{
+					CPUMillicores: 4000, MemoryMiB: 8192, StorageGiB: 100,
+				},
+			},
+		},
+	)
+	if err != nil {
+		return err
+	}
+	managedServiceHandler, err := managedservicehttp.NewHandler(
+		managedServiceAuthorizer, managedServiceWorkflow, managedservicehttp.Config{},
+	)
+	if err != nil {
+		return err
+	}
+	handler := http.NewServeMux()
+	handler.Handle("/managed-services/", managedServiceHandler)
+	if config.managedOnly {
+		if len(installedCatalog.ListServices()) == 0 {
+			return errors.New("managed service catalog is empty")
+		}
+		ready, err := processhttp.NewReadinessHandler(func(ctx context.Context) error {
+			if err := pool.Ping(ctx); err != nil {
+				return err
+			}
+			return managedServiceAuthorizer.Ready(ctx)
+		})
+		if err != nil {
+			return err
+		}
+		handler.Handle("/ready", ready)
+		return serve(ctx, config, handler)
+	}
+	return serveHosting(ctx, config, credential, pool, handler)
+}
+
+func serveHosting(ctx context.Context, config configuration, credential iamv1.Secret, pool *pgxpool.Pool, handler *http.ServeMux) error {
 	cursorKey, err := readPaaSCursorKey(config.cursorKeyFile)
 	if err != nil {
 		return err
@@ -134,12 +198,6 @@ func run(ctx context.Context) error {
 	defer clear(edgeAssertion)
 	authorizer, err := iamhttp.NewClient(iamhttp.Config{
 		Endpoint: config.iamEndpoint, ServiceCredential: credential, InstallationID: config.installationID,
-	})
-	if err != nil {
-		return err
-	}
-	managedServiceAuthorizer, err := managedserviceiam.NewClient(managedserviceiam.Config{
-		Endpoint: config.iamEndpoint, ServiceCredential: credential,
 	})
 	if err != nil {
 		return err
@@ -279,44 +337,11 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	installedCatalog, err := managedcatalog.FromRelease(os.Getenv(managedserviceadapterv1.BindingsEnvironment))
-	if err != nil {
-		return err
-	}
-	managedServiceRepository, err := managedservicepostgres.NewRepository(pool)
-	if err != nil {
-		return err
-	}
-	inspectedAt := time.Now().UTC().Truncate(time.Microsecond)
-	managedServiceWorkflow, err := managedserviceusecase.NewService(
-		managedServiceRepository,
-		managedserviceusecase.Config{
-			Authorizer:            managedServiceAuthorizer,
-			Catalog:               installedCatalog,
-			WorkloadRoleAuthority: managedServiceAuthorizer,
-			WorkloadRoleRuntime:   managedServiceAuthorizer,
-			Region: managedservicev1.Region{
-				ID: "local-primary", DisplayName: "本机主区域",
-				Profile: managedservicev1.RegionLocalMachine,
-				State:   managedservicev1.RegionReady, InspectedAt: &inspectedAt,
-				Capacity: managedservicev1.RegionCapacity{
-					CPUMillicores: 4000, MemoryMiB: 8192, StorageGiB: 100,
-				},
-			},
-		},
-	)
-	if err != nil {
-		return err
-	}
-	managedServiceHandler, err := managedservicehttp.NewHandler(
-		managedServiceAuthorizer, managedServiceWorkflow, managedservicehttp.Config{},
-	)
-	if err != nil {
-		return err
-	}
-	handler := http.NewServeMux()
-	handler.Handle("/managed-services/", managedServiceHandler)
 	handler.Handle("/", apphostingHandler)
+	return serve(ctx, config, handler)
+}
+
+func serve(ctx context.Context, config configuration, handler http.Handler) error {
 	browserHandler, err := processhttp.BrowserSessionHandler(handler, os.Getenv("MATRIX_BROWSER_ORIGIN"))
 	if err != nil {
 		return err
@@ -325,6 +350,17 @@ func run(ctx context.Context) error {
 }
 
 func loadConfiguration() (configuration, error) {
+	only, err := managedserviceadapterv1.ManagedProcess(os.Getenv(managedserviceadapterv1.ExecutionEnvironment))
+	if err != nil {
+		return configuration{}, err
+	}
+	if only {
+		c := configuration{managedOnly: true, databaseDSNFile: os.Getenv(databaseDSNFileEnvironment), iamEndpoint: os.Getenv(iamEndpointEnvironment), serviceCredentialFile: os.Getenv(serviceCredentialFileEnvironment), listenAddress: os.Getenv(listenAddressEnvironment)}
+		if c.databaseDSNFile == "" || c.iamEndpoint == "" || c.serviceCredentialFile == "" || c.listenAddress == "" {
+			return configuration{}, errors.New("managed API configuration is incomplete")
+		}
+		return c, nil
+	}
 	terminalCookieSecure := false
 	switch os.Getenv(terminalCookieSecureEnvironment) {
 	case "", "false":

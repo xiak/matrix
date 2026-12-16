@@ -7,7 +7,9 @@ matrix_go_library(
     importpath = "github.com/xiak/matrix/app/service/paas/cmd/matrix-paas-migrate",
     visibility = ["//visibility:private"],
     deps = [
+        "//api/adapter/managedservice/v1:managedservice",
         "//app/service/internal/migrationprocess",
+        "//app/service/internal/processconfig",
         "//app/service/paas/migration",
     ],
 )
