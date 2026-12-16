@@ -117,6 +117,18 @@ func ContractDigest() string {
 	return contractDescriptionDigest(contractDescription())
 }
 
+// ControlPlaneContractDigest is independent of tenant images and runtime inputs.
+func ControlPlaneContractDigest() string {
+	return contractDescriptionDigest(describeContract(release.ControlPlaneManifestKind))
+}
+
+func expectedContract(manifest release.Manifest) string {
+	if manifest.Kind == release.ControlPlaneManifestKind {
+		return ControlPlaneContractDigest()
+	}
+	return ContractDigest()
+}
+
 func contractDescriptionDigest(value contract) string {
 	content, err := json.Marshal(value)
 	if err != nil {
@@ -135,6 +147,10 @@ func bearerOnlyContractDescription() contract {
 }
 
 func contractDescription() contract {
+	return describeContract(release.ManifestKind)
+}
+
+func describeContract(kind string) contract {
 	options := Options{
 		InstallationID:   "mxi-00000000000000000000000000000000",
 		Root:             "/matrix-installation-root",
@@ -142,13 +158,15 @@ func contractDescription() contract {
 		Port:             1,
 		NorthboundOrigin: "http://matrix.example.test:1",
 	}
-	manifest := release.Manifest{Release: release.ReleaseIdentity{
+	manifest := release.Manifest{Kind: kind, Release: release.ReleaseIdentity{
 		ID: "matrix-v0.0.0-000000000000", SourceCommit: strings.Repeat("0", 40),
 		BuildID: "matrix-release-build",
 	}}
-	manifest.Products = []release.Product{
-		release.ApplicationPaaSProduct("v0.0.0"),
-		release.DevOpsProduct("v0.0.0"),
+	if kind == release.ManifestKind {
+		manifest.Products = []release.Product{
+			release.ApplicationPaaSProduct("v0.0.0"),
+			release.DevOpsProduct("v0.0.0"),
+		}
 	}
 	images := make(map[string]string, len(release.RequiredImages(manifest.Products)))
 	for _, requirement := range release.RequiredImages(manifest.Products) {
@@ -175,22 +193,24 @@ func contractDescription() contract {
 			"web":         {Internal: true, Labels: ownershipLabels(options.InstallationID, manifest.Release.ID, "network-web")},
 		},
 	}
-	return contract{
-		Version: ContractVersion,
-		Substitutions: []string{
-			"installationId", "installationRoot", "listenerAddress", "listenerPort", "northboundOrigin",
-			"releaseId", "releaseBuildId", "sourceCommit", "signedImageIds",
-			"verificationArtifactDigest",
-		},
-		Compose: document,
+	substitutions := []string{
+		"installationId", "installationRoot", "listenerAddress", "listenerPort", "northboundOrigin",
+		"releaseId", "releaseBuildId", "sourceCommit", "signedImageIds",
 	}
+	if kind == release.ControlPlaneManifestKind {
+		delete(document.Networks, "management")
+		delete(document.Networks, "source")
+	} else {
+		substitutions = append(substitutions, "verificationArtifactDigest")
+	}
+	return contract{Version: ContractVersion, Substitutions: substitutions, Compose: document}
 }
 
 func Compile(manifest release.Manifest, options Options) (Result, error) {
 	if err := release.ValidateManifest(manifest); err != nil {
 		return Result{}, fmt.Errorf("release manifest cannot supply platform topology: %w", err)
 	}
-	if manifest.TopologyDigest != ContractDigest() {
+	if manifest.Kind == release.NodeManifestKind || manifest.TopologyDigest != expectedContract(manifest) {
 		return Result{}, errors.New("release topology contract digest is unsupported")
 	}
 	return compileProductTopology(manifest, options, true)
@@ -204,7 +224,7 @@ func compileProductTopology(manifest release.Manifest, options Options, isolated
 		options.Port == devOpsExecutorRunnerPort {
 		return Result{}, errors.New("platform listener port conflicts with the DevOps runner listener")
 	}
-	if options.Port == NodeEnrollmentIngressPort {
+	if manifest.IncludesProduct(release.ProductApplicationPaaS) && options.Port == NodeEnrollmentIngressPort {
 		return Result{}, errors.New("platform listener port conflicts with the node enrollment listener")
 	}
 	images := make(map[string]string, len(manifest.Images))
@@ -222,6 +242,9 @@ func compileProductTopology(manifest release.Manifest, options Options, isolated
 			"web":         {Internal: true, Labels: ownershipLabels(options.InstallationID, manifest.Release.ID, "network-web")},
 		},
 	}
+	if manifest.Kind == release.ControlPlaneManifestKind {
+		delete(document.Networks, "management")
+	}
 	if manifest.IncludesProduct(release.ProductDevOps) {
 		document.Networks["source"] = networkConfig{
 			Internal: false,
@@ -233,7 +256,7 @@ func compileProductTopology(manifest release.Manifest, options Options, isolated
 	if !isolatedMySQL {
 		delete(document.Services["paas-worker"].Environment, mysqlEndpointImagesEnvironment)
 	}
-	if manifest.TopologyDigest != ContractDigest() {
+	if manifest.TopologyDigest != expectedContract(manifest) {
 		for _, name := range []string{"iam", "audit", "paas-api", "devops-api"} {
 			delete(document.Services[name].Environment, "MATRIX_BROWSER_ORIGIN")
 		}
@@ -248,11 +271,16 @@ func compileProductTopology(manifest release.Manifest, options Options, isolated
 }
 
 // ValidateInstalledContract admits only the current topology contract or the
-// exact accepted installed predecessors. Candidate releases must compare
-// directly with ContractDigest instead.
+// exact accepted installed predecessors. New candidates use their own digest.
 func ValidateInstalledContract(manifest release.Manifest) error {
 	if err := release.ValidateInstalledManifest(manifest); err != nil {
 		return errors.New("installed release manifest contract is unsupported")
+	}
+	if manifest.Kind == release.ControlPlaneManifestKind {
+		if manifest.TopologyDigest != ControlPlaneContractDigest() {
+			return errors.New("installed control plane topology contract digest is unsupported")
+		}
+		return nil
 	}
 	expected := ContractDigest()
 	if manifest.TopologyDigest == bearerOnlyContractDigest {
@@ -912,13 +940,15 @@ func compileServices(
 		bind(apisixNginx, "/usr/local/apisix/conf/nginx.conf", false),
 	}
 	if profile == currentProfile {
+		apisix.Volumes = append(apisix.Volumes, bind(auditEdgeAssertion, "/run/matrix/audit-edge-assertion", true))
+	}
+	if profile == currentProfile && manifest.IncludesProduct(release.ProductApplicationPaaS) {
 		apisix.Ports = append(
 			apisix.Ports,
 			net.JoinHostPort(options.Listener, fmt.Sprint(NodeEnrollmentIngressPort))+":"+
 				fmt.Sprint(NodeEnrollmentIngressTargetPort)+"/tcp",
 		)
 		apisix.Volumes = append(apisix.Volumes,
-			bind(auditEdgeAssertion, "/run/matrix/audit-edge-assertion", true),
 			bind(paasEdgeAssertion, "/run/matrix/paas-edge-assertion", true),
 			bind(enrollmentIngressCertificate, NodeEnrollmentIngressCertificateTarget, true),
 			bind(enrollmentIngressPrivateKey, NodeEnrollmentIngressPrivateKeyTarget, true),
@@ -931,9 +961,13 @@ func compileServices(
 	apisix.CapAdd = []string{"CAP_CHOWN", "CAP_SETGID", "CAP_SETUID"}
 	services := map[string]serviceConfig{
 		"apisix": apisix, "audit": audit, "iam": iam,
-		"iam-audit-dispatcher": iamAudit, "paas-api": paasAPI,
-		"paas-audit-dispatcher": paasAudit, uiName: ui, "paas-worker": paasWorker,
+		"iam-audit-dispatcher": iamAudit, uiName: ui,
 		"postgres": postgres,
+	}
+	if profile == legacyProductlessProfile || manifest.IncludesProduct(release.ProductApplicationPaaS) {
+		services["paas-api"] = paasAPI
+		services["paas-audit-dispatcher"] = paasAudit
+		services["paas-worker"] = paasWorker
 	}
 	if profile == currentProfile {
 		services["iam-access-analysis-worker"] = iamAccessAnalysis
@@ -1121,7 +1155,6 @@ func compileServices(
 		"MATRIX_PLATFORM_IAM_ENDPOINT":           "http://iam:8080",
 		"MATRIX_PLATFORM_INSTALLATION_ID":        options.InstallationID,
 		"MATRIX_PLATFORM_LISTEN_ADDRESS":         "0.0.0.0:8080",
-		"MATRIX_PLATFORM_PAAS_ENDPOINT":          "http://paas-api:8080",
 		"MATRIX_PLATFORM_RELEASE_ID":             manifest.Release.ID,
 		"MATRIX_PLATFORM_RELEASE_MANIFEST_FILE":  "/run/matrix/release.json",
 		"MATRIX_PLATFORM_RELEASE_SIGNATURE_FILE": "/run/matrix/release.sig",
@@ -1133,8 +1166,13 @@ func compileServices(
 		bind(releaseSignature, "/run/matrix/release.sig", true),
 		bind(releaseTrust, "/run/matrix/release-trust.json", true),
 	}
-	platformAPI.DependsOn = healthy("iam", "paas-api")
-	apisixDependencies := []string{"audit", "iam", "matrix-ui", "paas-api", "platform-api"}
+	platformAPI.DependsOn = healthy("iam")
+	apisixDependencies := []string{"audit", "iam", "matrix-ui", "platform-api"}
+	if manifest.IncludesProduct(release.ProductApplicationPaaS) {
+		platformAPI.Environment["MATRIX_PLATFORM_PAAS_ENDPOINT"] = "http://paas-api:8080"
+		platformAPI.DependsOn["paas-api"] = dependency{Condition: "service_healthy"}
+		apisixDependencies = append(apisixDependencies, "paas-api")
+	}
 	if manifest.IncludesProduct(release.ProductDevOps) {
 		platformAPI.Environment["MATRIX_PLATFORM_DEVOPS_ENDPOINT"] = "http://devops-api:8080"
 		platformAPI.DependsOn["devops-api"] = dependency{Condition: "service_healthy"}

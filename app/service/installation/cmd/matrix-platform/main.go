@@ -95,7 +95,7 @@ func loadConfiguration(lookup func(string) string) (configuration, error) {
 	if config.listenAddress == "" || config.iamEndpoint == "" ||
 		config.iamCredentialFile == "" || config.releaseID == "" ||
 		config.releaseManifestFile == "" || config.releaseSignatureFile == "" ||
-		config.releaseTrustFile == "" || config.paasEndpoint == "" ||
+		config.releaseTrustFile == "" ||
 		lifecycle.ValidateInstallationID(config.installationID) != nil {
 		return configuration{}, errors.New("platform process configuration is incomplete or invalid")
 	}
@@ -141,7 +141,8 @@ func buildHandler(config configuration) (http.Handler, error) {
 	if err != nil || manifest.Release.ID != config.releaseID {
 		return nil, errors.New("platform release identity cannot be authenticated")
 	}
-	if manifest.IncludesProduct(release.ProductDevOps) != (config.devopsEndpoint != "") {
+	if manifest.IncludesProduct(release.ProductApplicationPaaS) != (config.paasEndpoint != "") ||
+		manifest.IncludesProduct(release.ProductDevOps) != (config.devopsEndpoint != "") {
 		return nil, errors.New("platform product readiness configuration differs from release")
 	}
 
@@ -164,11 +165,14 @@ func buildHandler(config configuration) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	observer, err := readinesshttp.NewObserver(readinesshttp.Config{
-		PaaSEndpoint: config.paasEndpoint, DevOpsEndpoint: config.devopsEndpoint,
-	})
-	if err != nil {
-		return nil, err
+	var observer productdiscovery.ProductObserver
+	if len(manifest.Products) > 0 {
+		observer, err = readinesshttp.NewObserver(readinesshttp.Config{
+			PaaSEndpoint: config.paasEndpoint, DevOpsEndpoint: config.devopsEndpoint,
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 	workflow, err := productdiscovery.NewService(
 		manifest,

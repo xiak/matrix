@@ -1687,6 +1687,9 @@ func randomIdentity(entropy io.Reader, prefix string) (string, error) {
 // exact, apart from the one authenticated productless predecessor transition
 // that has retained-state runtime evidence in the current release owner.
 func AdmitsLifecycleDatabasePair(left, right release.Manifest) bool {
+	if (left.Kind == release.ControlPlaneManifestKind) != (right.Kind == release.ControlPlaneManifestKind) {
+		return false
+	}
 	if left.Database == right.Database {
 		return true
 	}

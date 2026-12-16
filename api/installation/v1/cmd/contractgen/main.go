@@ -193,7 +193,7 @@ func applySemanticOverlays(schemas object) {
 	listProperties["products"] = object{
 		"type":        "array",
 		"items":       openapi31.Ref("InstalledProduct"),
-		"minItems":    1,
+		"minItems":    0,
 		"maxItems":    installationv1.MaxProducts,
 		"uniqueItems": true,
 	}

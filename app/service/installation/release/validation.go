@@ -125,9 +125,29 @@ func validateManifest(manifest Manifest, profile releaseProfile) error {
 		}
 		return errors.Join(problems...)
 	}
-	if (manifest.APIVersion != ManifestAPIVersion && manifest.APIVersion != LegacyManifestAPIVersion) ||
-		manifest.Kind != ManifestKind {
-		problems = append(problems, errors.New("release type is unsupported"))
+	if manifest.Kind == ControlPlaneManifestKind {
+		// An empty catalog must be an explicit signed choice. Never infer it
+		// from a damaged combined release or a legacy installation.
+		if manifest.APIVersion != ManifestAPIVersion || manifest.Products != nil ||
+			manifest.Database != ControlPlaneDatabaseProfile() || profile != currentReleaseProfile {
+			problems = append(problems, errors.New("control plane release inventory is invalid"))
+		}
+		for _, file := range manifest.Files {
+			if file.MediaType == mediaDockerArchive && !slices.ContainsFunc(manifest.Images, func(image Image) bool {
+				return image.ArchivePath == file.Path
+			}) {
+				return errors.New("control plane contains an undeclared image archive")
+			}
+		}
+	} else {
+		if (manifest.APIVersion != ManifestAPIVersion && manifest.APIVersion != LegacyManifestAPIVersion) ||
+			manifest.Kind != ManifestKind {
+			problems = append(problems, errors.New("release type is unsupported"))
+		}
+		problems = append(problems,
+			ValidateDatabaseProfile(manifest.Database),
+			validateProducts(manifest.Products, manifest.Images, profile),
+		)
 	}
 	if (manifest.APIVersion == LegacyManifestAPIVersion) != (manifest.Database.SchemaVersion != 0) ||
 		manifest.Node != nil || manifest.Host.MinimumSystemd != 0 {
@@ -137,8 +157,6 @@ func validateManifest(manifest Manifest, profile releaseProfile) error {
 		validateReleaseIdentity(manifest.Release),
 		validateSigner(manifest.Signer),
 		validateHost(manifest.Host),
-		ValidateDatabaseProfile(manifest.Database),
-		validateProducts(manifest.Products, manifest.Images, profile),
 		validateDigest("topologyDigest", manifest.TopologyDigest),
 		validateFiles(manifest.Files, false),
 		validateRunnerPayloads(manifest.Products, manifest.Files),

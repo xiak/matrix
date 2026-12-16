@@ -25,6 +25,18 @@ func TestInstallationExamplesPassDomainValidation(t *testing.T) {
 	}
 }
 
+func TestInstalledProductListDistinguishesEmptyFromMissing(t *testing.T) {
+	value := validProductList()
+	value.Products = []InstalledProduct{}
+	if err := ValidateInstalledProductList(value); err != nil {
+		t.Fatalf("authorized empty product list: %v", err)
+	}
+	value.Products = nil
+	if err := ValidateInstalledProductList(value); err == nil {
+		t.Fatal("accepted a missing product list")
+	}
+}
+
 func TestInstalledProductListRejectsAuthorityAndStateDrift(t *testing.T) {
 	valid := validProductList()
 	tests := map[string]func(*InstalledProductList){

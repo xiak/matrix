@@ -385,7 +385,45 @@ func TestManifestStrictDecodersRejectUnknownMetadataAndSignatureShape(t *testing
 	}
 }
 
+func TestControlPlaneHasNoTenantServiceInventory(t *testing.T) {
+	control := validManifestForProducts(nil)
+	control.Kind = ControlPlaneManifestKind
+	control.Database = ControlPlaneDatabaseProfile()
+	encoded, err := EncodeCanonical(control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded, err := DecodeCanonical(encoded); err != nil || decoded.Kind != ControlPlaneManifestKind || len(decoded.Products) != 0 {
+		t.Fatalf("control plane inventory could not round trip: %v", err)
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*Manifest)
+	}{
+		{"missing combined inventory", func(m *Manifest) { m.Kind = ManifestKind; m.Database = CurrentDatabaseProfile() }},
+		{"business schema", func(m *Manifest) { m.Database = CurrentDatabaseProfile() }},
+		{"internal component advertised", func(m *Manifest) { m.Products = []Product{{ID: "postgres"}} }},
+		{"hidden tenant image", func(m *Manifest) {
+			m.Files = append(slices.Clone(m.Files), File{Path: "images/rabbitmq.tar", MediaType: mediaDockerArchive, Size: 1234, SHA256: digest('a')})
+			slices.SortFunc(m.Files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
+		}},
+		{"combined images", func(m *Manifest) { full := validManifest(); m.Files, m.Images = full.Files, full.Images }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			bad := control
+			test.change(&bad)
+			if ValidateManifest(bad) == nil || ValidateInstalledManifest(bad) == nil {
+				t.Fatal("mixed service and control-plane identities were accepted")
+			}
+		})
+	}
+}
+
 func validManifest() Manifest {
+	return validManifestForProducts([]Product{ApplicationPaaSProduct("v0.1.0")})
+}
+
+func validManifestForProducts(products []Product) Manifest {
 	commit := strings.Repeat("a", 40)
 	files := []File{{
 		Path: "bin/mx", MediaType: mediaExecutable,
@@ -394,7 +432,6 @@ func validManifest() Manifest {
 		Path: IAMProductAuthorizationPath, MediaType: IAMProductAuthorizationMediaType,
 		Size: 1024, SHA256: digest('9'),
 	}}
-	products := []Product{ApplicationPaaSProduct("v0.1.0")}
 	required := RequiredImages(products)
 	images := make([]Image, 0, len(required))
 	fixtureDigest := func(kind, component string) string {

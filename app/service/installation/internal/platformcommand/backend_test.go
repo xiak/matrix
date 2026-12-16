@@ -21,6 +21,21 @@ import (
 	"github.com/xiak/matrix/app/service/installation/release"
 )
 
+func TestControlPlaneCannotReplaceCombinedInstallationWithoutHandoff(t *testing.T) {
+	control := releasetest.ControlPlaneManifest()
+	combined := releasetest.DevOpsManifest()
+	if AdmitsLifecycleDatabasePair(combined, control) || AdmitsLifecycleDatabasePair(control, combined) ||
+		SupportsRecoveryTarget(combined, control) || SupportsRecoveryTarget(control, combined) ||
+		retainsProductInventory(combined, control) {
+		t.Fatal("control-plane replacement would orphan installed tenant services")
+	}
+	// Matching numeric schemas alone cannot authorize a transfer of ownership.
+	control.Database = combined.Database
+	if AdmitsLifecycleDatabasePair(combined, control) {
+		t.Fatal("schema equality bypassed product custody")
+	}
+}
+
 func TestInstallCommitsPinnedReleaseOnlyAfterEffectsAndReplays(t *testing.T) {
 	fixture := writeReleaseFixture(t)
 	effects := &installEffects{}

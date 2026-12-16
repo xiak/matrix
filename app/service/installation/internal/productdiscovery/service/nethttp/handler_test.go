@@ -37,6 +37,22 @@ func TestHandlerServesAuthorizedInstalledProducts(t *testing.T) {
 	}
 }
 
+func TestHandlerReturnsExplicitEmptyCatalog(t *testing.T) {
+	list := validList()
+	list.Products = []installationv1.InstalledProduct{}
+	workflow := &fakeWorkflow{list: list}
+	request := httptest.NewRequest(http.MethodGet, "/v1/installed-products", nil)
+	request.Header.Set("Authorization", "Bearer user-session")
+	response := httptest.NewRecorder()
+	newTestHandler(t, workflow).ServeHTTP(response, request)
+	var result installationv1.InstalledProductList
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil ||
+		result.Products == nil || len(result.Products) != 0 || result.ReleaseID != list.ReleaseID ||
+		workflow.credential != "Bearer user-session" {
+		t.Fatalf("empty installed-product response = %d %s", response.Code, response.Body.String())
+	}
+}
+
 func TestHandlerRejectsMissingAuthorityQueryAndBody(t *testing.T) {
 	tests := []struct {
 		name   string

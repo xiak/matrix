@@ -12,10 +12,12 @@ private-cloud platform that can declare and present independently selectable
 products. Deliver one authenticated UI shell and read-only installed-product
 discovery while preserving every accepted Application PaaS flow.
 
-The first accepted release contains Foundation plus Application PaaS. The same
-contract later admits Matrix DevOps when its own gates pass. This FEAT does not
-implement a marketplace, online install, billing, product purchase, arbitrary
-plugin, dynamic remote UI, or a second product's business behavior.
+Matrix owns the control plane. The control plane has no tenant product of
+its own. Application hosting, DevOps, managed databases, middleware and
+custom services are independently delivered offerings. No internal runtime
+component can acquire a product identity by appearing in an image list.
+This FEAT owns service discovery and shell integration. It does not grant
+tenants arbitrary plugin execution or access to platform infrastructure.
 
 ## Boundary and ownership
 
@@ -34,7 +36,20 @@ truth and does not import service internals.
 
 ## Installed-product contract
 
-The signed release manifest gains a closed product inventory. Each entry has:
+The installation context owns the authenticated inventory. A discovery read
+authorizes the caller through IAM and projects only the committed product
+bindings, with no write transaction. An explicit signed control-plane release
+without service bindings returns an empty array. Missing, malformed or
+unauthenticated inventory is an error. Control-plane readiness still requires
+IAM. No tenant-service probe is required when no service is installed.
+
+The independent delivery gate requires a clean installation, an empty
+authorized catalog, isolated product activation and deactivation, tenant
+isolation, and upgrade, rollback and recovery without losing existing
+resources or changing unrelated service versions. Discovery by itself proves
+only the read contract.
+
+Existing signed combined releases have a closed product inventory. Each entry has:
 
 - a closed `productId` (`APPLICATION_PAAS` or `DEVOPS` in this release
   line), exact product version, and required component identities;

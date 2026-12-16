@@ -9,6 +9,36 @@ import (
 	"github.com/xiak/matrix/app/service/installation/release"
 )
 
+func TestControlPlaneNeedsNoProductEndpoint(t *testing.T) {
+	fixture, err := releasetest.WriteControlPlane(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential := filepath.Join(t.TempDir(), "platform-iam-credential")
+	if err := os.WriteFile(credential, []byte("platform-service-credential"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	values := map[string]string{
+		listenAddressEnvironment: "127.0.0.1:8080", iamEndpointEnvironment: "http://iam:8080",
+		iamCredentialFileEnvironment: credential, installationIDEnvironment: "mxi-0123456789abcdef0123456789abcdef",
+		releaseIDEnvironment:            fixture.Manifest.Release.ID,
+		releaseManifestFileEnvironment:  filepath.Join(fixture.Root, release.ManifestFilename),
+		releaseSignatureFileEnvironment: filepath.Join(fixture.Root, release.SignatureFilename),
+		releaseTrustFileEnvironment:     fixture.TrustPath,
+	}
+	config, err := loadConfiguration(func(name string) string { return values[name] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if handler, err := buildHandler(config); err != nil || handler == nil {
+		t.Fatalf("control-plane handler = %T / %v", handler, err)
+	}
+	config.paasEndpoint = "http://paas-api:8080"
+	if _, err := buildHandler(config); err == nil {
+		t.Fatal("unsigned product endpoint enabled on control plane")
+	}
+}
+
 func TestBuildHandlerAuthenticatesExactRelease(t *testing.T) {
 	fixture, err := releasetest.Write(t.TempDir())
 	if err != nil {
