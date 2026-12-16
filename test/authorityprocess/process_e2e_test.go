@@ -1156,6 +1156,7 @@ func runAuthorityProcessMode(
 		}
 	}
 	paasEnvironment := []string{
+		managedProductBindings,
 		"MATRIX_PAAS_DATABASE_DSN_FILE=" + paasDSNPath,
 		"MATRIX_PAAS_IAM_ENDPOINT=" + iamEndpoint,
 		"MATRIX_PAAS_SERVICE_CREDENTIAL_FILE=" + paasCredentialPath,
@@ -16670,6 +16671,7 @@ func assertManagedWorkerContainer(t *testing.T, ctx context.Context, name, image
 		!slices.Contains(container.HostConfig.SecurityOpt, "no-new-privileges:true") ||
 		!slices.Contains(container.Config.Env, "GOMAXPROCS=2") || !slices.Contains(container.Config.Env, "GOMEMLIMIT=512MiB") ||
 		!slices.Contains(container.Config.Env, "MATRIX_PAAS_WORKER_INSTALLATION_ID=installation-process") ||
+		!slices.Contains(container.Config.Env, managedProductBindings) ||
 		!slices.Contains(container.Config.Env, "MATRIX_PAAS_WORKER_LISTEN_ADDRESS="+listen) {
 		t.Fatal("real managed worker image or runtime limits differ from the bounded fixture")
 	}
@@ -16719,6 +16721,10 @@ func assertManagedWorkerContainer(t *testing.T, ctx context.Context, name, image
 	}
 }
 
+// These are the exact provider images staged by this process fixture. Keep
+// the API and the worker on the same release selection as in an installation.
+const managedProductBindings = `MATRIX_MANAGED_SERVICE_BINDINGS=[{"id":"elasticsearch"},{"id":"kibana"},{"id":"logstash"},{"id":"mysql"},{"id":"postgresql"},{"id":"rabbitmq"},{"id":"redis"}]`
+
 func managedProductWorkerEnvironment(
 	dsnPath string,
 	bindingRoot string,
@@ -16745,6 +16751,7 @@ func managedProductWorkerEnvironment(
 		"MATRIX_PAAS_WORKER_EXECUTION_TENANT_ID=organization-process",
 		"MATRIX_PAAS_WORKER_MACHINE_BINDING_REF=local-machine-browser-v1",
 		"MATRIX_PAAS_WORKER_LISTEN_ADDRESS=" + workerAddress,
+		managedProductBindings,
 		"MATRIX_PAAS_WORKER_MANAGED_POSTGRES_IMAGE_IDS=" + images.postgres,
 		"MATRIX_PAAS_WORKER_MANAGED_MYSQL_IMAGE_IDS=" + images.mysql,
 		"MATRIX_PAAS_WORKER_MANAGED_MYSQL_ENDPOINT_IMAGE_IDS=" + images.endpoint,
