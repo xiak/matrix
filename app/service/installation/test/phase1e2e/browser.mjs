@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 // Only public UI evidence is exported. Never emit browser errors, HTTP bodies,
 // storage, traces or the private retention fixture: they may contain secrets.
 const [retentionPath, playwrightPath, evidencePath, mode] = process.argv.slice(2);
-const dynamicRedis = ["dynamic-order", "dynamic-upgrade", "dynamic-retained", "dynamic-closed", "dynamic-terminate"].includes(mode);
+const dynamicRedis = ["dynamic-order", "dynamic-upgrade", "dynamic-retained", "dynamic-closed", "dynamic-terminate", "dynamic-reattached", "dynamic-reopened"].includes(mode);
 const controlPlane = dynamicRedis || mode === "control-plane" || mode === "control-first-use";
 const redisOnly = ["redis-first-use", "redis-closed", "redis-restored"].includes(mode);
 const firstUse = mode === "first-use" || mode === "control-first-use" || mode === "redis-first-use";
@@ -286,7 +286,7 @@ try {
 
   if (dynamicRedis) {
     await step("live-admission-and-tenant-authority", async () => {
-      const closed = ["dynamic-closed", "dynamic-terminate"].includes(mode);
+      const closed = ["dynamic-closed", "dynamic-terminate", "dynamic-reattached"].includes(mode);
       const version = mode === "dynamic-upgrade" ? "v1.3.1" : "v1.3.0";
       await page.getByText("redis", { exact: true }).waitFor();
       const facts = await page.evaluate(async ({ mode, closed, version }) => {
@@ -340,15 +340,24 @@ try {
             }
             demand(false);
           };
-          const instance = await waitPhase("READY");
-          demand(Boolean(instance.endpoint) && Boolean(instance.credentialReference));
           const usage = async (count) => {
             const items = (await call("quota-entitlements", 200)).items;
             demand(items.length === 1 && items[0].purchasedCount === 1 && items[0].reservedCount === 0 && items[0].consumedCount === count);
           };
+          if (mode === "dynamic-reattached" || mode === "dynamic-reopened") {
+            const historical = await call(endpoint, 200);
+            demand(historical.phase === "TERMINATED" && !historical.endpoint && !historical.credentialReference);
+            await usage(0);
+            if (closed) await call("quota-entitlements", 409, "live-reattached", quota);
+            result.retainedAuthority = true;
+            result.stage = "passed";
+            return result;
+          }
+          const instance = await waitPhase("READY");
+          demand(Boolean(instance.endpoint) && Boolean(instance.credentialReference));
           await usage(1);
-          if (mode === "dynamic-closed") await call("quota-entitlements", 409, "live-closed", quota);
           if (mode === "dynamic-closed") {
+            await call("quota-entitlements", 409, "live-closed", quota);
             // Prove an authenticated, ungranted identity cannot read the
             // administrator's resource. Keep both sessions inside Chromium.
             const iam = async (route, expected, auth, payload) => {
@@ -400,6 +409,12 @@ try {
       await page.getByText("当前账号暂无可用服务。", { exact: false }).waitFor();
       assert.equal(await page.locator('a[href^="/console/products/"],a[href^="/console/devops/"],a[href^="/console/catalog/"]').count(), 0);
       assert.equal(await page.evaluate(async () => (await fetch("/api/platform/v1/installed-products")).status), 401);
+      assert.equal(await page.evaluate(async () => {
+        const transport = { "Matrix-Browser-Transport": "cookie" };
+        const session = await (await fetch("/api/iam/v1/auth/browser-session", { headers: transport })).json();
+        const headers = { ...transport, Authorization: "MatrixSession " + session.browserCredential };
+        return (await fetch("/api/platform/managed-services/v1/services", { headers })).status;
+      }), 404);
       await page.setViewportSize({ width: 360, height: 800 });
       await signedIn(page).waitFor();
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));

@@ -131,6 +131,12 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic-redis ]]; then
         map({role:.Config.Labels["com.docker.compose.service"],id:.Id,image:.Image,started:.State.StartedAt,restarts:.RestartCount}) | sort_by(.role) end'
   }
   capture_control > "$work/evidence/platform-before.json"
+  check_product_status() {
+    local generation=$1
+    timeout 1m "$executable" --format json product status --root "$MATRIX_PHASE1_ROOT" >"$work/private/product-status.json"
+    jq -e --argjson generation "$generation" '.kind=="ProductInventory" and
+      .inventory.generation==$generation and .inventory.pending==null' "$work/private/product-status.json" >/dev/null
+  }
   product() {
     local action=$1 generation=$2 expected=$3 start=$SECONDS
     shift 3
@@ -155,6 +161,14 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic-redis ]]; then
       [[ "$code" != 0 && ! -s "$output" && -s "$work/private/product-stderr" ]]
       jq -e --arg error "$expected" '.kind=="ProductCommandFailure" and .error.code==$error' "$work/private/product-stderr" >/dev/null
     fi
+    if [[ "$expected" == success || "$expected" == PRODUCT_CHANGE_ROLLED_BACK ]]; then
+      check_product_status "$((generation+1))"
+      if [[ "$expected" == success ]]; then
+        cmp "$output" "$work/private/product-status.json"
+      else
+        jq -e '.inventory.last.outcome=="ROLLED_BACK"' "$work/private/product-status.json" >/dev/null
+      fi
+    fi
     capture_control > "$work/evidence/platform-current.json"
     cmp "$work/evidence/platform-before.json" "$work/evidence/platform-current.json"
     printf 'PASS product %s at generation %s %s %ds\n' "$action" "$generation" "$expected" "$((SECONDS-start))"
@@ -162,9 +176,12 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic-redis ]]; then
   candidate=(--bundle "$work/redis-v1.3.1" --trust-key "$work/redis-trust.json")
   initial=(--bundle "$work/redis-v1.3.0" --trust-key "$work/redis-trust.json" --runtime-bundle "$work/runtime")
   next_phase dynamic-admission
+  check_product_status 0
   product install 0 PRODUCT_BUNDLE_INVALID --bundle "$work/redis-v1.3.0" --trust-key "$work/trust.json" --runtime-bundle "$work/runtime"
   product install 0 success "${initial[@]}"
   product install 0 success "${initial[@]}"
+  product close-sales 0 INSTALLATION_COMMAND_CONFLICT
+  check_product_status 1
   selection_browser dynamic-order dynamic-order
   platform_command status "$initial_id"
   redis_probe initial
@@ -233,6 +250,16 @@ FAULT
   [[ -d "$MATRIX_PHASE1_ROOT/products/runtime/data/postgres" ]]
   assert_selection "$initial_id"
   selection_browser dynamic-empty control-plane
+  next_phase dynamic-reattach
+  # A retired product keeps its existing tenant authority and starts closed.
+  # Reopening is explicit, and cannot resurrect a terminated resource.
+  product install 7 success "${initial[@]}"
+  selection_browser dynamic-reattach dynamic-reattached
+  product open-sales 8 success
+  selection_browser dynamic-reopen dynamic-reopened
+  product close-sales 9 success
+  product uninstall 10 success
+  assert_selection "$initial_id"
   printf 'PASS independent-redis-lifecycle\n'
   return 0
 fi
