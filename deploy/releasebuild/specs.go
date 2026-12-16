@@ -192,11 +192,19 @@ func inputsFor(products []installationrelease.Product) buildInputs {
 
 // AcceptanceImages provides the exact pinned inputs for an offline acceptance
 // build. The fixture must not maintain a separate list of product images.
-func AcceptanceImages(kind string) []string {
-	if kind != installationrelease.ManifestKind && kind != installationrelease.ControlPlaneManifestKind {
+func AcceptanceImages(profile string) []string {
+	var config Config
+	switch profile {
+	case "combined":
+		config.Kind = installationrelease.ManifestKind
+	case "control-plane":
+		config.Kind = installationrelease.ControlPlaneManifestKind
+	case "redis":
+		config = Config{Kind: installationrelease.ManifestKind, Services: []string{"redis"}, OmitDevOps: true}
+	default:
 		return nil
 	}
-	inputs := inputsFor(builtProducts(Config{Kind: kind}))
+	inputs := inputsFor(builtProducts(config))
 	images := make([]string, 0, len(inputs.bases))
 	for _, base := range inputs.bases {
 		images = append(images, base.reference)

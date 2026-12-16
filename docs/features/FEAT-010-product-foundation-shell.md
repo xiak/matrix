@@ -49,6 +49,14 @@ isolation, and upgrade, rollback and recovery without losing existing
 resources or changing unrelated service versions. Discovery by itself proves
 only the read contract.
 
+The scoped Redis gate requires a cold disconnected installation with hosting
+and one managed service, no DevOps or runner payload, and no tenant role
+for the internal database. A browser activates quota and creates the instance.
+A protocol write must survive a successor that closes sales, rollback,
+recovery and engine restart. The browser must still reach the retained
+instance and return quota after termination. Scoped runs use disposable
+signatures and cannot prepare release artifacts.
+
 The default assembly target is the control plane. The hosting target adds
 application execution and accepts an explicit selection of managed services.
 The combined target also includes DevOps, its runner and, unless narrowed,

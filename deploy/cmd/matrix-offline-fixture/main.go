@@ -26,7 +26,6 @@ import (
 
 	installationv1 "github.com/xiak/matrix/api/adapter/installation/v1"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
-	"github.com/xiak/matrix/app/service/installation/release"
 	"github.com/xiak/matrix/deploy/releasebuild"
 )
 
@@ -38,11 +37,12 @@ func main() {
 }
 
 func run() error {
-	kind := release.ManifestKind
-	if len(os.Args) == 3 && os.Args[2] == "control-plane" {
-		kind = release.ControlPlaneManifestKind
-	} else if len(os.Args) != 2 {
-		return errors.New("expected a fixture directory and optional control-plane target")
+	if len(os.Args) != 3 {
+		return errors.New("expected a fixture directory and acceptance profile")
+	}
+	images := releasebuild.AcceptanceImages(os.Args[2])
+	if len(images) == 0 {
+		return errors.New("unknown acceptance profile")
 	}
 	if !filepath.IsAbs(os.Args[1]) {
 		return errors.New("an unused absolute fixture directory is required")
@@ -53,7 +53,7 @@ func run() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
 	defer cancel()
-	for _, reference := range releasebuild.AcceptanceImages(kind) {
+	for _, reference := range images {
 		if _, err := docker(ctx, "pull", "--platform", "linux/amd64", reference); err != nil {
 			return errors.New("prepare pinned release image failed: " + reference)
 		}
