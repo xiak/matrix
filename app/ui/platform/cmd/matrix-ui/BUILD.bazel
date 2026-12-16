@@ -1,0 +1,24 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-ui_lib",
+    srcs = ["main.go"],
+    embedsrcs = glob(["assets/**"]),  # keep
+    importpath = "github.com/xiak/matrix/app/ui/platform/cmd/matrix-ui",
+    visibility = ["//visibility:private"],
+    deps = ["//app/ui/platform/internal/web"],
+)
+
+go_binary(
+    name = "matrix-ui",
+    embed = [":matrix-ui_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "matrix-ui_test",
+    srcs = ["server_test.go"],
+    embed = [":matrix-ui_lib"],
+    deps = ["//app/ui/platform/internal/web"],
+)

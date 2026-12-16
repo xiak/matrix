@@ -8,8 +8,9 @@ import subprocess
 import sys
 
 
-UI = 'app/ui/paas/_frontend/'
-ASSETS = 'app/ui/paas/internal/web/assets/'
+UI = 'app/ui/platform/_frontend/'
+ASSETS = 'app/ui/platform/cmd/matrix-ui/assets/'
+CONTROL_ASSETS = 'app/ui/platform/cmd/matrix-control-ui/assets/'
 ARCHITECTURE = 'test/architecture'
 
 
@@ -131,7 +132,7 @@ def scope(files):
     production = {path for path in go if not path.endswith('_test.go')}
     # API consumers also read schemas directly, outside the TS import graph.
     api = full or any(path.startswith('api/') for path in production)
-    export = full or bool(ui) or any(path.startswith(ASSETS) for path in go)
+    export = full or bool(ui) or any(path.startswith((ASSETS, CONTROL_ASSETS)) for path in go)
     console = 'none'
     if api:
         console = 'full'

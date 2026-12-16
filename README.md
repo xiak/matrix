@@ -1,7 +1,7 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="app/ui/paas/_frontend/public/brand/matrix-horizontal-cyan.svg" />
+  <source media="(prefers-color-scheme: dark)" srcset="app/ui/platform/_frontend/public/brand/matrix-horizontal-cyan.svg" />
   <img src=".github/assets/readme/matrix-horizontal-black.png" alt="Matrix Cloud" width="420" />
 </picture>
 

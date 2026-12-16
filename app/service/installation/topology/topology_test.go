@@ -928,6 +928,7 @@ func TestControlPlaneStartsWithoutTenantRuntimes(t *testing.T) {
 		}
 	}
 	if len(doc.Services["apisix"].Ports) != 1 ||
+		doc.Services["platform-api"].Environment["MATRIX_BROWSER_ORIGIN"] != options.NorthboundOrigin ||
 		doc.Services["platform-api"].Environment["MATRIX_PLATFORM_PAAS_ENDPOINT"] != "" ||
 		doc.Services["platform-api"].Environment["MATRIX_PLATFORM_DEVOPS_ENDPOINT"] != "" {
 		t.Fatal("control plane exposed a product endpoint")

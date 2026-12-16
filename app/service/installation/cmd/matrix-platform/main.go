@@ -43,6 +43,7 @@ const (
 )
 
 type configuration struct {
+	browserOrigin        string
 	listenAddress        string
 	iamEndpoint          string
 	iamCredentialFile    string
@@ -81,6 +82,7 @@ func loadConfiguration(lookup func(string) string) (configuration, error) {
 		return configuration{}, errors.New("platform configuration source is unavailable")
 	}
 	config := configuration{
+		browserOrigin:        lookup("MATRIX_BROWSER_ORIGIN"),
 		listenAddress:        lookup(listenAddressEnvironment),
 		iamEndpoint:          lookup(iamEndpointEnvironment),
 		iamCredentialFile:    lookup(iamCredentialFileEnvironment),
@@ -183,5 +185,9 @@ func buildHandler(config configuration) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return producthttp.NewHandler(workflow, producthttp.Config{})
+	handler, err := producthttp.NewHandler(workflow, producthttp.Config{})
+	if err != nil {
+		return nil, err
+	}
+	return processhttp.BrowserSessionHandler(handler, config.browserOrigin)
 }

@@ -15276,7 +15276,7 @@ func startIAMConsoleBrowserWithHandler(
 ) (*httptest.Server, *childProcess, func()) {
 	t.Helper()
 	uiAddress := freeAddress(t)
-	uiBinary := buildAuthorityBinary(t, ctx, root, temporary, "matrix-paas-ui", "./app/ui/paas/cmd/matrix-paas-ui")
+	uiBinary := buildAuthorityBinary(t, ctx, root, temporary, "matrix-ui", "./app/ui/platform/cmd/matrix-ui")
 	ui := start(uiBinary, []string{"MATRIX_PAAS_UI_LISTEN_ADDRESS=" + uiAddress})
 	waitHTTPStatus(t, ctx, ui, "http://"+uiAddress+"/ready", http.StatusOK)
 

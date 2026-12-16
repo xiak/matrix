@@ -86,7 +86,7 @@ var binarySpecifications = []binarySpecification{
 	{name: "matrix-iam-backup-custody", target: "//app/service/iam/cmd/matrix-iam-backup-custody"},
 	{name: "matrix-iam-migrate", target: "//app/service/iam/cmd/matrix-iam-migrate"},
 	{name: "matrix-iam-notification-dispatcher", target: "//app/service/iam/cmd/matrix-iam-notification-dispatcher"},
-	{name: "matrix-ui", target: "//app/ui/paas/cmd/matrix-paas-ui"},
+	{name: "matrix-ui", target: "//app/ui/platform/cmd/matrix-ui"},
 	{name: "matrix-paas", target: "//app/service/paas/cmd/matrix-paas"},
 	{name: "matrix-paas-audit-dispatcher", target: "//app/service/paas/cmd/matrix-paas-audit-dispatcher"},
 	{name: "matrix-paas-migrate", target: "//app/service/paas/cmd/matrix-paas-migrate"},
@@ -165,6 +165,9 @@ func inputsFor(products []installationrelease.Product) buildInputs {
 	}
 	for _, spec := range binarySpecifications {
 		if binaries[spec.name] {
+			if spec.name == "matrix-ui" && len(products) == 0 {
+				spec.target = "//app/ui/platform/cmd/matrix-control-ui"
+			}
 			inputs.binaries = append(inputs.binaries, spec)
 		}
 	}

@@ -1,0 +1,15 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "web",
+    srcs = [
+        "process.go",
+        "server.go",
+    ],
+    embedsrcs = [
+        "bad-request.css",
+        "bad-request.html",
+    ],
+    importpath = "github.com/xiak/matrix/app/ui/platform/internal/web",
+    visibility = ["//app/ui/platform:__subpackages__"],
+)

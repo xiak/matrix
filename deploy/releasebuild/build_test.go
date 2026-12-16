@@ -258,8 +258,11 @@ func TestAssembleControlPlaneWithoutTenantBuildInputs(t *testing.T) {
 		len(effects.removed) != len(effects.dockerfiles) {
 		t.Fatal("unexpected signed control-plane payload or build effects")
 	}
+	if _, ok := effects.binaries["//app/ui/platform/cmd/matrix-control-ui"]; !ok {
+		t.Fatal("control-plane release omitted the standalone UI")
+	}
 	for target := range effects.binaries {
-		if strings.Contains(target, "/service/paas/") || strings.Contains(target, "/service/devops/") ||
+		if target == "//app/ui/platform/cmd/matrix-ui" || strings.Contains(target, "/service/paas/") || strings.Contains(target, "/service/devops/") ||
 			strings.HasSuffix(target, "/matrix-verification") {
 			t.Fatalf("unexpected product build %q", target)
 		}
