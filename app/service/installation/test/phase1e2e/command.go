@@ -154,7 +154,13 @@ func runMX(
 ) (mxResult, error) {
 	args := []string{"--format", "json", "platform", action}
 	args = append(args, arguments...)
+	started := time.Now()
 	output, err := runProcess(ctx, mxPath(bundle), args...)
+	// Public timing evidence contains no command arguments or process output.
+	switch action {
+	case "install", "status", "verify", "backup", "upgrade", "rollback", "recover", "support":
+		fmt.Printf("TIMING %s %dms\n", action, time.Since(started).Milliseconds())
+	}
 	return checkMXOutput(action, output, err, ctx.Err(), forbidden)
 }
 

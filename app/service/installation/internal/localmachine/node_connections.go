@@ -45,22 +45,24 @@ func readNodeController(root, installationID string) (nodeconfig.ControllerConfi
 	return configuration, encoded, nil
 }
 
-func (effects *Effects) NodeConnectionsDigest(ctx context.Context, installed platformcommand.InstalledPlan) (string, error) {
-	if ctx == nil || ctx.Err() != nil {
-		return "", platformcommand.ErrEffectUnavailable
-	}
-	plan, err := authenticateInstalledPlan(installed)
+// InstallationStatus runs under the journal lock. ObserveInstallation already
+// authenticated this release. Read the mutable controller afresh for the digest.
+func (effects *Effects) InstallationStatus(ctx context.Context, installed platformcommand.InstalledPlan) (bool, string, error) {
+	ready, err := effects.ObserveInstallation(ctx, installed)
 	if err != nil {
-		return "", platformcommand.ErrEffectVerification
+		return false, "", err
 	}
-	defer clear(plan.TrustBytes)
+	if err := ctx.Err(); err != nil {
+		return false, "", err
+	}
 	configuration, encoded, err := readNodeController(installed.Root, installed.InstallationID)
 	defer configuration.Clear()
 	defer clear(encoded)
 	if err != nil {
-		return "", err
+		return false, "", err
 	}
-	return nodeconfig.ControllerDigest(configuration)
+	digest, err := nodeconfig.ControllerDigest(configuration)
+	return ready, digest, err
 }
 
 func (effects *Effects) PrepareNodeConnections(ctx context.Context, installed platformcommand.InstalledPlan,

@@ -49,7 +49,7 @@ func TestNodeControllerReplacementIsAtomicResumableAndAPIScoped(t *testing.T) {
 	runtimeBoundary.started = true
 	effects := &Effects{runtime: runtimeBoundary, validateController: func(nodeconfig.ControllerConfiguration) error { return nil }}
 	installed := installedPlanFrom(installation)
-	expected, err := effects.NodeConnectionsDigest(context.Background(), installed)
+	_, expected, err := effects.InstallationStatus(context.Background(), installed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,10 @@ func TestNodeControllerRejectsRebindingUntrustedCredentialsAndForeignRuntime(t *
 			if err := replaceManagedExpected(installation.Root, filepath.FromSlash(layout.NodeControllerConfiguration), readTestFile(t, installation.Root, layout.NodeControllerConfiguration), encoded); err != nil {
 				t.Fatal(err)
 			}
-			expected, _ := effects.NodeConnectionsDigest(context.Background(), installed)
+			_, expected, err := effects.InstallationStatus(context.Background(), installed)
+			if err != nil {
+				t.Fatal(err)
+			}
 			configuration.PrivateKey = []byte("new-private-key")
 			switch mode {
 			case "wrong installation":
@@ -1512,8 +1515,8 @@ func TestOperationalEffectsObserveAndVerifyWithoutComposeConvergence(t *testing.
 	}
 	installed := installedPlanFrom(plan)
 
-	ready, err := effects.ObserveInstallation(context.Background(), installed)
-	if err != nil || !ready || runtimeBoundary.composeCalls != 0 ||
+	ready, digest, err := effects.InstallationStatus(context.Background(), installed)
+	if err != nil || !ready || digest == "" || runtimeBoundary.composeCalls != 0 ||
 		len(runtimeBoundary.migrationRuns) != 0 || verifier.calls != 0 {
 		t.Fatalf(
 			"read-only observation ready=%t err=%v compose=%d migrations=%d verifier=%d",
@@ -1535,6 +1538,25 @@ func TestOperationalEffectsObserveAndVerifyWithoutComposeConvergence(t *testing.
 		if arguments[len(arguments)-1] != "verify" {
 			t.Fatalf("operational verification applied migration state: %q", strings.Join(arguments, " "))
 		}
+	}
+
+	// A successful observation must never authorize the next command.
+	archive := filepath.Join(installed.Root, filepath.FromSlash(layout.ReleaseDirectory(installed.ReleaseID)),
+		filepath.FromSlash(plan.Bundle.Manifest.Images[0].ArchivePath))
+	payload, err := os.ReadFile(archive)
+	if err != nil || len(payload) == 0 {
+		t.Fatal("read staged image", err)
+	}
+	payload[0] ^= 1
+	if err := os.WriteFile(archive, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ready, digest, err = effects.InstallationStatus(context.Background(), installed)
+	if !errors.Is(err, platformcommand.ErrEffectVerification) || ready || digest != "" {
+		t.Fatalf("status accepted changed signed payload: ready=%v digest=%q err=%v", ready, digest, err)
+	}
+	if err := effects.VerifyInstallation(context.Background(), installed); !errors.Is(err, platformcommand.ErrEffectVerification) {
+		t.Fatalf("verify accepted changed signed payload: %v", err)
 	}
 }
 

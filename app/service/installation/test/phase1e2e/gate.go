@@ -4751,6 +4751,7 @@ func (value *gate) failedUpgrade(
 	}
 	upgradeContext, cancel := context.WithCancel(ctx)
 	defer cancel()
+	started := time.Now()
 	command, stdout, stderr, err := startMX(
 		upgradeContext, value.releases.a, "upgrade",
 		[]string{
@@ -4792,7 +4793,10 @@ func (value *gate) failedUpgrade(
 		<-waited
 		return fail("failed-upgrade-injection")
 	}
+	injectedAt := time.Now()
 	waitErr := waitInjectedUpgrade(upgradeContext, cancel, waited)
+	fmt.Printf("TIMING upgrade-before-fault %dms\nTIMING automatic-rollback %dms\n",
+		injectedAt.Sub(started).Milliseconds(), time.Since(injectedAt).Milliseconds())
 	if errors.Is(waitErr, context.DeadlineExceeded) || errors.Is(waitErr, context.Canceled) {
 		return fail("failed-upgrade-rollback-deadline")
 	}
