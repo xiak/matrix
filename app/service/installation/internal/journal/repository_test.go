@@ -13,6 +13,7 @@ import (
 
 	"github.com/xiak/matrix/app/service/installation/internal/layout"
 	"github.com/xiak/matrix/app/service/installation/internal/lifecycle"
+	"github.com/xiak/matrix/app/service/installation/release"
 )
 
 func TestNodeInitializationOwnsOnlyItsProtectedBootstrapArtifacts(t *testing.T) {
@@ -428,5 +429,80 @@ func assertProtectedPath(t *testing.T, path string, directory bool) {
 	t.Helper()
 	if err := verifySecurePermissions(path, directory); err != nil {
 		t.Fatalf("path permissions are unsafe: %v", err)
+	}
+}
+
+func TestProductAdmissionRecoversFromLockedJournalWithoutExposingCandidate(t *testing.T) {
+	root := initializedRoot(t)
+	open := func() *Session {
+		s, err := AcquireExisting(context.Background(), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	session := open()
+	j, err := session.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for j.Active != nil {
+		next, ok := lifecycle.NextJournalPhase(j)
+		if !ok {
+			t.Fatal("no next phase")
+		}
+		j, err = lifecycle.Advance(j, j.Active.Command.ID, next, j.Active.UpdatedAt.Add(time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := session.Write(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change := lifecycle.ProductChange{ProductID: "redis", Action: lifecycle.InstallProduct, Candidate: &lifecycle.ProductPackage{
+		Release: release.ReleaseIdentity{ID: "matrix-v1.2.3-aaaaaaaaaaaa", Version: "v1.2.3", SourceCommit: strings.Repeat("a", 40), BuildID: "redis-team", CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
+		Digest:  "sha256:" + strings.Repeat("1", 64), Signer: "sha256:" + strings.Repeat("2", 64), RuntimeDigest: "sha256:" + strings.Repeat("3", 64),
+	}}
+	pending, _, err := lifecycle.BeginProductChange(j, change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Write(pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	session = open()
+	defer session.Close()
+	loaded, err := session.Read()
+	if err != nil || len(loaded.Inventory().Bindings) != 0 || loaded.Inventory().Pending == nil {
+		t.Fatalf("unverified inventory: %v", err)
+	}
+	resumed, replay, err := lifecycle.BeginProductChange(loaded, change)
+	if err != nil || replay != lifecycle.ReplayActive {
+		t.Fatalf("reconcile: %v", err)
+	}
+	committed, err := lifecycle.FinishProductChange(resumed, change, lifecycle.OutcomeSucceeded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged := committed
+	forged.CurrentReleaseDigest = "sha256:" + strings.Repeat("a", 64)
+	if err := session.Write(forged); err == nil {
+		t.Fatal("product admission replaced the platform digest")
+	}
+	if err := session.Write(committed); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Write(committed); err == nil {
+		t.Fatal("duplicate write advanced generation")
+	}
+	loaded, err = session.Read()
+	if err != nil || !reflect.DeepEqual(loaded, committed) {
+		t.Fatalf("read committed inventory: %v", err)
+	}
+	if _, replay, err := lifecycle.BeginProductChange(loaded, change); err != nil || replay != lifecycle.ReplayCompleted {
+		t.Fatal("lost response repeated an effect")
 	}
 }

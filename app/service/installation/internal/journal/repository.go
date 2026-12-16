@@ -129,6 +129,9 @@ func (session *Session) initialize(value lifecycle.Journal, nodeEnrollment bool)
 	if err := session.validateOpen(); err != nil {
 		return err
 	}
+	if value.Products != nil {
+		return errors.New("product admission requires an installed control plane")
+	}
 	if err := lifecycle.ValidateJournal(value); err != nil {
 		return fmt.Errorf("initialize invalid installation journal: %w", err)
 	}

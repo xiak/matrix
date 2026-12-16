@@ -114,7 +114,7 @@ func validateManifest(manifest Manifest, profile releaseProfile) error {
 			problems = append(problems, errors.New("node release profile is invalid"))
 		}
 		problems = append(problems,
-			validateReleaseIdentity(manifest.Release),
+			ValidateReleaseIdentity(manifest.Release),
 			validateSigner(manifest.Signer),
 			validateHost(manifest.Host),
 			validateDigest("topologyDigest", manifest.TopologyDigest),
@@ -155,7 +155,7 @@ func validateManifest(manifest Manifest, profile releaseProfile) error {
 		problems = append(problems, errors.New("release database profile differs from its manifest version"))
 	}
 	problems = append(problems,
-		validateReleaseIdentity(manifest.Release),
+		ValidateReleaseIdentity(manifest.Release),
 		validateSigner(manifest.Signer),
 		validateHost(manifest.Host),
 		validateDigest("topologyDigest", manifest.TopologyDigest),
@@ -264,7 +264,7 @@ func validateLegacyProductlessManifest(manifest Manifest) error {
 		problems = append(problems, errors.New("legacy release build profile is unsupported"))
 	}
 	problems = append(problems,
-		validateReleaseIdentity(manifest.Release),
+		ValidateReleaseIdentity(manifest.Release),
 		validateSigner(manifest.Signer),
 		validateHost(manifest.Host),
 		ValidateDatabaseProfile(manifest.Database),
@@ -290,7 +290,7 @@ func manifestFromLegacyProductless(value legacyProductlessManifest) Manifest {
 	}
 }
 
-func validateReleaseIdentity(value ReleaseIdentity) error {
+func ValidateReleaseIdentity(value ReleaseIdentity) error {
 	var problems []error
 	if !versionPattern.MatchString(value.Version) || !commitPattern.MatchString(value.SourceCommit) {
 		problems = append(problems, errors.New("release version or source commit is invalid"))
