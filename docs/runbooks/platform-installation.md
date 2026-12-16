@@ -586,13 +586,21 @@ python3 /usr/local/lib/matrix-demo-mail/verify.py
 与邮箱容器状态，再检查证书和地址白名单；不添加外发中继来消除投递错误。
 这个外部演示邮箱不属于 Matrix 平台备份，应由运维单独保管配置和必要数据。
 
-## 独立接入和维护 Redis
+## 独立接入和维护产品
 
 仅当交付材料明确支持独立服务目录时使用这一流程。按原安装身份操作。
 既有组合安装继续按签名平台版本维护。不要在运行中的组合安装上叠加同名产品。
 
-先从交付方取得独立签名的 Redis 服务包及经带外核对的产品信任文件。
-首次接入还需要安装方签名的执行包。下文使用示例绝对路径，请换成实际目录。
+先核对[独立产品边界](../features/FEAT-010-product-foundation-shell.md#independent-product-lifecycle)和交付版本。
+保留原安装目录和签名材料。下文使用示例绝对路径，请换成实际路径。
+服务标识区分大小写。
+
+| 产品 | 命令中的服务标识 | 接入材料 |
+| --- | --- | --- |
+| MySQL、PostgreSQL、RabbitMQ、Redis | `mysql`、`postgresql`、`rabbitmq`、`redis` | 服务包、产品发布者信任文件、受安装方信任的托管执行包 |
+| Elasticsearch、Logstash、Kibana | `elasticsearch`、`logstash`、`kibana` | 同上。先接入 Elasticsearch 才能接入 Kibana，卸载顺序相反 |
+| 应用托管、DevOps | `APPLICATION_PAAS`、`DEVOPS` | 各自的可执行服务包及与原安装一致的信任文件，无需另传执行包 |
+
 用配套的 `mx` 读取安装方保存的服务清单。
 
 ```console
@@ -606,8 +614,8 @@ root# /usr/local/sbin/mx --format json product status --root /var/lib/matrix
 
 ### 接入与升级
 
-首次接入同时指定服务包、服务发布者的信任文件和执行包。
-平台信任根来自原安装，不能用它替代产品发布者的信任文件。
+以 Redis 为例接入托管产品。替换为其他托管产品时，同时替换标识、服务包和产品信任文件。
+接入同一安装的托管产品时，使用同一份已核验的执行包。
 
 ```console
 root# /usr/local/sbin/mx --format json product install --root /var/lib/matrix \
@@ -616,7 +624,23 @@ root# /usr/local/sbin/mx --format json product install --root /var/lib/matrix \
   --runtime-bundle /srv/managed-runtime
 ```
 
+应用托管和 DevOps 分别执行以下命令。两者可独立接入，每次接入前重新读取代次。
+
+```console
+root# /usr/local/sbin/mx --format json product install --root /var/lib/matrix \
+  --service-id APPLICATION_PAAS --expected-generation "$generation" \
+  --bundle /srv/APPLICATION_PAAS-v1.3.0 --trust-key /etc/matrix/trust.json
+```
+
+```console
+root# /usr/local/sbin/mx --format json product install --root /var/lib/matrix \
+  --service-id DEVOPS --expected-generation "$generation" \
+  --bundle /srv/DEVOPS-v1.3.0 --trust-key /etc/matrix/trust.json
+```
+
+下文升级、回滚、停售、开售和卸载都使用目标产品自身的服务标识。
 升级包应由原发布者签名，且声明的前置版本和发布标识与当前服务一致。
+先核对数据兼容性。服务包版本升级不能代替数据库引擎迁移。
 
 ```console
 root# /usr/local/sbin/mx --format json product upgrade --root /var/lib/matrix \
@@ -649,7 +673,9 @@ root# /usr/local/sbin/mx --format json product open-sales --root /var/lib/matrix
 ```
 
 决定退役时，先确认已停售。核对依赖和所有租户的资源，等待获准的终止任务完成、
-配额占用归零及审计投递完成。若有在用实例，保留实例，联系资源所属租户处理。
+配额占用归零及审计投递完成。应用托管需核对部署已停止，相关容量、节点和会话已释放。
+DevOps 需等在途流水线、执行任务和回写完成。若仍有占用，请联系资源所属租户处理，
+保留现有实例和历史记录。
 
 ```console
 root# /usr/local/sbin/mx --format json product uninstall --root /var/lib/matrix \
@@ -657,8 +683,9 @@ root# /usr/local/sbin/mx --format json product uninstall --root /var/lib/matrix 
 ```
 
 核对服务已从 `bindings` 移除，原包信息保存在 `retained`。
-重新接入时，使用退役时完全相同的服务包、信任文件和执行包执行接入命令。
-核对历史实例和配额后再决定是否开售。平台备份只恢复控制面状态，独立产品数据需单独保护。
+重新接入时，使用退役时完全相同的服务包和信任文件，托管产品还需提供原执行包。
+确认产品保持停售，按产品类型检查已终止实例与配额、已停止部署或流水线与构建回执，再决定是否开售。
+平台备份只恢复控制面状态，独立产品数据需单独保护。
 
 ### 变更中断
 

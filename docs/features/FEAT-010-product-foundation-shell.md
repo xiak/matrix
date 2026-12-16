@@ -1,6 +1,6 @@
 # FEAT-010: Private-cloud product foundation and unified shell
 
-- Status: Standalone, combined and independent Redis lifecycles verified. Broader shell gates remain open.
+- Status: Standalone, combined and nine independent product lifecycles verified. Broader shell gates remain open.
 - Target release: Unscheduled multi-product release
 - Contract: `installation.matrix.xiak.com/v1`
 - Target design date: 2026-09-07
@@ -201,20 +201,43 @@ service owns sales enforcement, activation, quota, provisioning and evidence
 that no tenant resource would be orphaned by removal. A service package alone
 cannot change any of those facts. Product availability does not grant access.
 
-The platform signer authorizes the `APPLICATION_PAAS` execution package.
-Its managed-only profile starts a product API, worker and audit dispatcher
-without application-hosting routes. The independent publisher signs the
-engine package. It cannot supply an endpoint, execution code for the
-adapter or platform credentials. IAM enrolls one fixed service identity
-without changing bootstrap or exposing the control-plane database. The
-worker and product metadata database share the private product network.
-Only the API and dispatcher also join the control network. Tenant workloads
-and their storage stay outside both Compose projects.
+A standalone installation can admit products in three execution groups.
+Each group owns a private Compose project, database, credentials, network
+and storage. They reuse the platform PostgreSQL image internally. Only an
+explicitly admitted tenant service can expose a PostgreSQL offering.
+
+| Execution boundary | Admitted service IDs | Owner of runtime behavior |
+| --- | --- | --- |
+| Managed services | `mysql`, `postgresql`, `rabbitmq`, `redis`, `elasticsearch`, `logstash`, `kibana` | A trusted adapter executes only selected providers. Each supplier signs its own image package. |
+| Application hosting | `APPLICATION_PAAS` | [Application execution](FEAT-004-compose-application-execution.md) owns deployments, placement, capacity and workload secrets. |
+| DevOps | `DEVOPS` | [Repository delivery](FEAT-009-repository-delivery.md) owns source access, pipeline runs, runner identity and receipts. |
+
+The installation trust root must authorize executable hosting, delivery
+and managed adapter packages. Trust in a supplier image cannot grant
+that privilege. The managed adapter uses the hosting binary in managed-only
+mode. It has no application routes. Hosting has no managed bindings. The
+two share the fixed PaaS IAM service principal, with separate data and
+database logins. DevOps enrolls its own principal. Only the API and audit
+dispatcher of each group also join the control network. Tenant instances,
+the external Git provider and build sandboxes have separate lifetimes.
+
+Each publication is an authenticated projection of the installation
+journal. Only the affected execution group disappears during a pending
+change. The gateway resolves committed bindings to fixed routes under
+`/api/platform/managed-services/v1/`, `/api/platform/paas/v1/` and
+`/api/platform/devops/v1/`. No package supplies a proxy target or client
+code. Only the fixed DevOps source-ingress endpoint accepts provider
+deliveries using the product's webhook verification. Credential changes
+and runner enrollment resolve the current signed DevOps authority under
+the same installation lock.
 
 `mx platform` owns the host release. `mx product` changes the independent
 bindings of a standalone host with the signed directory contract. Previous
 standalone and combined installations keep their original topology and
-data. There is no implicit conversion of an existing installation.
+data. A standalone release with only the managed directory must first
+upgrade to an application-capable host to admit hosting or DevOps. Active
+and retained products prevent a return to an incompatible host. No command
+implicitly converts an existing installation.
 The execution adapter supports reviewed providers only. A new engine
 family needs a provider implementation and its own admission tests.
 
@@ -240,7 +263,16 @@ historical resources and purchased quota in its own database. Only the
 exact retired package and trusted adapter can reattach this history.
 Sales stay closed until explicitly reopened.
 
-The private project uses its own ownership labels so that platform
+For hosting, closed sales preserve reads and stop operations. A live
+deployment, reserved capacity, nonterminal operation, external target,
+pending enrollment, active terminal or outstanding audit blocks removal.
+For DevOps, close blocks new work while admitted runs may finish. Removal
+requires terminal runs, settled tasks, no live observation lease and a
+drained audit outbox. The operator stops producers before the product
+checks all tenants. A restricted database view cannot prove retirement.
+Removal retains the private data directory and credentials.
+
+Each private project uses its own ownership labels so that platform
 migration cleanup cannot claim product resources. Product changes preserve
 every control-plane container. An explicit host replacement pauses the
 product API and audit dispatcher before removing the old network.
@@ -250,17 +282,19 @@ resumes an interrupted handoff. The product database
 and private network belong to the execution adapter release. Platform
 backup recovery restores platform state and does not rewind tenant data.
 
-Acceptance requires a cold standalone installation, an empty authorized
-directory, independent Redis admission and tenant use, a failed and a
-successful successor, rollback, closed sales, blocked unsafe uninstall and
-safe retirement. Capture actual control-plane container identities, a
-Redis protocol write, an unrelated service identity, IAM denial and
-post-restart reconciliation. Reattach the exact retired product, verify
-retained history and reopen sales. During separate host maintenance,
-verify that the product database, worker and Redis instance keep their
-container identities and start times. Verify stale writes, interrupted publication,
-tampered inputs and replay independently of the happy path. Redis-only
-changes must not force the whole combined distribution through development.
+Run each product on its own cold, disconnected standalone installation.
+Require an initially empty directory, rejection of an untrusted package,
+exact replay, rejection of a stale change, real tenant use, failed cutover
+with compensation, upgrade, explicit rollback, closed sales, IAM denial,
+blocked unsafe removal and verified retirement. Keep control containers
+unchanged through product operations. During platform upgrade, rollback
+and backup recovery, preserve the running product database and worker.
+Verify the original business data after an engine restart. Reattach the
+exact retired package closed, inspect its history, reopen explicitly and
+retire again. Test interrupted publication and tampering separately.
+Kibana also requires a real Elasticsearch instance and must prevent its
+premature removal. A development change to one provider need not run the
+combined distribution.
 
 ## Transactions and failure behavior
 
@@ -327,41 +361,69 @@ tenant-authority, offline, upgrade/rollback/recovery, and
 
 ## Current implementation evidence
 
-The [independent Redis HTTPS lifecycle](https://github.com/xiak/matrix/actions/runs/49802744614) passed on
-`02c434e85` in 11 minutes 58 seconds. The [pre-merge run](https://github.com/xiak/matrix/actions/runs/49800743004)
-passed in 9 minutes 58 seconds. On main, the cold host installation took
-58 seconds. Redis admission took 29 seconds, upgrade 9 seconds, explicit
-rollback 8 seconds and safe removal 3 seconds. These timings measure the
-individual operator commands on disposable runners.
+The [standalone product matrix](https://github.com/xiak/matrix/actions/runs/49848482460) on
+[main `ec1c76977`](https://github.com/xiak/matrix/commit/ec1c769779c70783304369b5cc5d3f40963b2629)
+passed all nine jobs on the first attempt. Wall time was 42m 41s including
+queue time, with 35m 12s between the first job start and last job finish.
+At most four jobs ran concurrently. The sum of job durations was 1h 48m 19s.
+Each linked job ran on a separate disposable Linux runner. Times include
+assembly, cold installation, browser and protocol checks, maintenance and
+retirement.
 
-The empty installation exposed no tenant offerings. The installer rejected
-the wrong publisher key, admitted Redis, replayed the same installation
-and rejected a stale sales command. In Chromium, an administrator activated
-the service, purchased quota and created an instance. Stopping the new API
-once after startup forced compensation. The operator then upgraded the
-signed package from `v1.3.0` to `v1.3.1` and rolled back.
-Both packages used Redis `8.2.11`. Engine data migration remains untested.
+| Product | Business record verified | Runner time |
+| --- | --- | ---: |
+| [MySQL](https://github.com/xiak/matrix/actions/runs/49848482460/job/153606707349) | SQL row and engine version | 10m 52s |
+| [PostgreSQL](https://github.com/xiak/matrix/actions/runs/49848482460/job/153606706404) | SQL row and engine version | 10m 28s |
+| [RabbitMQ](https://github.com/xiak/matrix/actions/runs/49848482460/job/153606707035) | One confirmed persistent message in a durable queue, consumed and requeued | 10m 07s |
+| [Redis](https://github.com/xiak/matrix/actions/runs/49848482460/job/153606707536) | Original value via authenticated Redis commands | 10m 05s |
+| [Elasticsearch](https://github.com/xiak/matrix/actions/runs/49848482460/job/153606707212) | Original indexed document | 12m 38s |
+| [Logstash](https://github.com/xiak/matrix/actions/runs/49848482460/job/153606706886) | Authenticated HTTP event on disk and absence of the denied event | 11m 30s |
+| [Kibana](https://github.com/xiak/matrix/actions/runs/49848482460/job/153606707153) | Saved space with the original Elasticsearch instance | 16m 38s |
+| [Application hosting](https://github.com/xiak/matrix/actions/runs/49848482460/job/153606707137) | Same deployment, revision, configuration and secret digest served by the workload | 12m 32s |
+| [DevOps](https://github.com/xiak/matrix/actions/runs/49848482460/job/153606706977) | Pipeline, build receipt and Gitea status receipt for the same Git commit | 13m 29s |
 
-Every product command preserved control-plane container IDs, image IDs,
-start times and restart counts. A signed-in user without access received 403.
-Closing sales blocked a new purchase with 409. Removal with a live instance
-restored the closed product. Redis returned the original protocol value
-after compensation, upgrade, rollback, host maintenance and a separate
-engine restart. Explicit platform upgrade, rollback and backup recovery
-preserved the product database, worker and Redis containers. Termination
-returned quota. After retirement the authenticated service route returned
-404. Reattachment preserved the terminated record and unused quota, kept
-sales closed and required explicit reopening. The final removal left
-an empty directory and retained product storage. Both signed product versions
-ran on the original host release before the separate maintenance exercise.
+Each job began with no tenant services. The negative cases included a wrong
+trust file, stale generation, an authenticated user with no grant, deliberate
+API loss after cutover and attempted removal with live work. The installer
+recovered the original package. Product changes preserved host container
+identities, start times and restart counts. A separate host upgrade, rollback
+and backup recovery left the product database and worker running. The tests
+also restarted the native Docker engine. Each managed service had to
+return the same operation and resource version on termination replay,
+with both endpoint and credential reference cleared. Retirement, reattachment
+with sales closed, explicit reopening and a second removal passed. The
+Kibana run verified dependency order during both installation and removal.
 
-[Heavy acceptance](https://github.com/xiak/matrix/actions/runs/49804103541) passed
-on the same commit in 24 minutes 33 seconds. All 29 jobs succeeded. The Go
-regression selected all 162 Bazel targets. The database gates included the
-independent and combined managed-service journeys, tenant isolation, IAM
-enrollment and concurrent quota checks. Separate provider tests passed 18
-checks across Redis, Elasticsearch, Logstash and Kibana. Only Redis ran the
-independent installation lifecycle.
+After restart the same hosting container answered the in-network probe. Its stopped
+deployment stayed stopped after reattachment. DevOps used a private Gitea
+repository and a real pull request. The harness signed and replayed the
+provider event twice. It verified one admitted run, signed runner enrollment,
+offline Go tests and vet checks inside gVisor and one successful status
+on the same commit.
+The runner binary used temporary service credentials and a dedicated engine.
+This exercise does not cover delivery by Gitea's webhook scheduler or
+installation of a systemd unit on a separate physical node.
+
+[Package isolation](https://github.com/xiak/matrix/actions/runs/49835932654) checked all nine signed
+inventories without installing a control plane. On the implementation
+commit [`d4ff64168`](https://github.com/xiak/matrix/commit/d4ff641682eb5fd4fd574be0f9bf3e7ebb50a66b)
+the [combined distribution](https://github.com/xiak/matrix/actions/runs/49838429983) passed in 41m 13s and
+[heavy acceptance](https://github.com/xiak/matrix/actions/runs/49840467848) passed 29 jobs in
+25m 49s with all 162 Bazel regression targets selected. The only change to
+that tree for the product matrix was [the browser gate](https://github.com/xiak/matrix/pull/58).
+
+The [earlier nine-product run](https://github.com/xiak/matrix/actions/runs/49838392516) on
+`d4ff64168` passed after a single-job retry. Its
+[first Elasticsearch attempt](https://github.com/xiak/matrix/actions/runs/49838392516/job/153564993790)
+read the original document after restart, then failed a browser read during
+termination. Its HTTP status could have been inherited from an earlier
+response. The [same-commit retry](https://github.com/xiak/matrix/actions/runs/49838392516/job/153594990028)
+passed. The root cause remains unconfirmed. The gate now separates
+transport, status, decoding and lifecycle assertions.
+
+Product versions `v1.3.0` and `v1.3.1` used compatible data formats and unchanged engine versions. These
+runs did not migrate an existing customer installation, test a database
+major-version migration or publish a release.
 
 The standalone console export produced 29 static pages and 174 assets.
 The combined export retained 75 pages and 405 assets. Go handler tests
@@ -403,11 +465,11 @@ closure, rollback, backup recovery and engine restart.
   roots, private executor spool, and installation-bound purpose-separated mTLS
   material; inventories without it create none. Repeated staging consumes no
   entropy and never rotates an equal credential or certificate.
-- The IAM migration replaces the Platform-only expansion with a closed
-  release-service enrollment accepting canonical `PLATFORM` followed by
-  optional `DEVOPS`. Purpose determines the fixed principal; no environment
-  input can choose an arbitrary identity. Fresh installation first commits the
-  combined five-service Foundation bootstrap and then reruns this
+- The combined installation uses a closed release-service enrollment with
+  canonical `PLATFORM` followed by optional `DEVOPS`. The command selects
+  a fixed IAM principal. The standalone host has separate enrollment commands
+  for its trusted PaaS runtime and DevOps. Fresh combined installation first
+  commits the five-service Foundation bootstrap and then reruns this
   migration-only boundary to enroll `service-devops`. Existing and legacy
   installations converge directly while preserving their bootstrap receipt.
   IAM API and worker roles cannot execute either enrollment or verification.
@@ -423,14 +485,13 @@ closure, rollback, backup recovery and engine restart.
   product and admits DevOps only in canonical second position. The fixed
   release assembler includes Application PaaS and DevOps,
   builds the DevOps API, migrator, Audit dispatcher, source fetcher, source
-  observer, build worker, and executor gateway binaries into one independent
-  control-plane image. The topology adds its six runtime processes, closed
+  observer, check reporter, build worker and executor gateway into one DevOps
+  image. The topology adds its seven runtime processes, closed
   secret/data mounts, database identities, gateway route, readiness endpoints,
   and the fixed mTLS runner listener only when `DEVOPS` is selected. The
   gateway's management listener remains internal and neither it nor the build
-  worker receives Docker authority; the dedicated runner remains a separately
-  installed node concern owned by FEAT-009. Product discovery validates and
-  projects independent PaaS and DevOps readiness observations.
+  worker receives Docker authority. FEAT-009 owns the dedicated runner node.
+  Product discovery reports PaaS and DevOps readiness independently.
 - Installed-release authentication admits only the signed canonical
   productless predecessor from source commit
   `c88a84f379afcf94431e2aca7332fe6ec3136dc7`, with its fixed Docker/Compose

@@ -2,14 +2,15 @@
 
 > Non-authoritative portable memory. Validate against Git and the owning FEAT.
 
-- Updated: 2026-12-16
+- Updated: 2026-12-17
 - Repository: https://github.com/xiak/matrix.git
-- Pushed implementation: `02c434e855ad242c9fa58d5ae87580f3b11d80de` on `main` via [PR #54](https://github.com/xiak/matrix/pull/54)
+- Pushed implementation: `d4ff641682eb5fd4fd574be0f9bf3e7ebb50a66b` on `main` via [PR #57](https://github.com/xiak/matrix/pull/57)
+- Verified acceptance gate: `ec1c769779c70783304369b5cc5d3f40963b2629` on `main` via [PR #58](https://github.com/xiak/matrix/pull/58)
 
 Read [FEAT-010](../../docs/features/FEAT-010-product-foundation-shell.md#independent-product-lifecycle)
-for the independent Redis lifecycle, evidence and scope. Follow its links to
+for the independent product lifecycles, evidence and scope. Follow its links to
 the shared product boundary. Operator commands belong to the
-[installation runbook](../../docs/runbooks/platform-installation.md#独立接入和维护-redis).
+[installation runbook](../../docs/runbooks/platform-installation.md#独立接入和维护产品).
 The accepted exercise used disposable installations. No customer installation
 was converted and no release was published.
 
