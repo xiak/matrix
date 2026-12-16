@@ -892,7 +892,7 @@ func TestStatusIsReadOnlyForStableAndActiveInstallations(t *testing.T) {
 	result, err := backend.Run(context.Background(), cli.Request{
 		Action: lifecycle.ActionStatus, Root: root,
 	})
-	if err != nil || result.State != "READY" || result.Changed ||
+	if err != nil || result.State != "READY" || result.Changed || result.ConfigurationDigest != "sha256:"+strings.Repeat("a", 64) ||
 		result.ReleaseID != before.CurrentReleaseID || effects.observeCalls != 1 {
 		t.Fatalf("ready status = %#v / %v / calls=%d", result, err, effects.observeCalls)
 	}
@@ -900,7 +900,7 @@ func TestStatusIsReadOnlyForStableAndActiveInstallations(t *testing.T) {
 	result, err = backend.Run(context.Background(), cli.Request{
 		Action: lifecycle.ActionStatus, Root: root,
 	})
-	if err != nil || result.State != "NOT_READY" || effects.observeCalls != 2 {
+	if err != nil || result.State != "NOT_READY" || result.ConfigurationDigest != "sha256:"+strings.Repeat("a", 64) || effects.observeCalls != 2 {
 		t.Fatalf("not-ready status = %#v / %v / calls=%d", result, err, effects.observeCalls)
 	}
 	if after := readJournal(t, root); !reflect.DeepEqual(after, before) {
@@ -1200,8 +1200,9 @@ func (effects *installEffects) ReadSecurityMailConfiguration(
 	return SecurityMailInput{Digest: digest, Configuration: configuration}, nil
 }
 
-func (effects *installEffects) NodeConnectionsDigest(context.Context, InstalledPlan) (string, error) {
-	return "sha256:" + strings.Repeat("a", 64), nil
+func (effects *installEffects) InstallationStatus(ctx context.Context, plan InstalledPlan) (bool, string, error) {
+	ready, err := effects.ObserveInstallation(ctx, plan)
+	return ready, "sha256:" + strings.Repeat("a", 64), err
 }
 
 func (effects *installEffects) PrepareNodeConnections(

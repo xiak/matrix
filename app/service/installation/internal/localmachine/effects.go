@@ -263,7 +263,11 @@ func (effects *Effects) ObserveInstallation(
 		return false, errors.Join(platformcommand.ErrEffectVerification, err)
 	}
 	defer clear(plan.TrustBytes)
-	return observeInstalledPlatform(ctx, effects.runtime, plan)
+	_, expectation, err := prepareAuthenticatedPlatformObservation(ctx, effects.runtime, plan)
+	if err != nil {
+		return false, err
+	}
+	return observePlatformProject(ctx, effects.runtime, expectation)
 }
 
 // VerifyInstallation reauthenticates the current release, checks the exact
@@ -299,7 +303,7 @@ func (effects *Effects) VerifyInstallation(
 	if readinessPoll <= 0 {
 		readinessPoll = platformVerificationReadinessPollInterval
 	}
-	installation, _, _, err := inspectStableReadyInstalledPlatform(
+	installation, _, _, err := inspectStableReadyAuthenticatedPlatform(
 		ctx, effects.runtime, plan, readinessWait, readinessTimeout, readinessPoll,
 	)
 	if err != nil {

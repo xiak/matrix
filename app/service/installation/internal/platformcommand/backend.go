@@ -309,11 +309,11 @@ type Effects interface {
 	ApplyRecoveryPhase(context.Context, RecoveryPlan, lifecycle.Phase) error
 	PrepareCredentialRecovery(context.Context, InstalledPlan, string, *lifecycle.Execution) (CredentialRecoveryPlan, error)
 	ApplyCredentialRecoveryPhase(context.Context, CredentialRecoveryPlan, lifecycle.Phase) error
-	NodeConnectionsDigest(context.Context, InstalledPlan) (string, error)
 	PrepareNodeConnections(context.Context, InstalledPlan, string, string, *lifecycle.Execution) (NodeConnectionsPlan, error)
 	ApplyNodeConnectionsPhase(context.Context, NodeConnectionsPlan, lifecycle.Phase) error
 	VerifyInstallation(context.Context, InstalledPlan) error
 	ObserveInstallation(context.Context, InstalledPlan) (bool, error)
+	InstallationStatus(context.Context, InstalledPlan) (bool, string, error)
 	CreateBackup(context.Context, BackupPlan) error
 	WriteSupportEvidence(context.Context, SupportPlan) error
 }
@@ -411,7 +411,7 @@ func (backend *Backend) status(
 	if state.Last != nil && state.Last.Outcome == lifecycle.OutcomeManualIntervention {
 		return result, nil
 	}
-	ready, err := backend.effects.ObserveInstallation(ctx, installedPlan(session.Root(), state))
+	ready, digest, err := backend.effects.InstallationStatus(ctx, installedPlan(session.Root(), state))
 	if err != nil {
 		if ctx.Err() != nil {
 			return cli.Result{}, fault(cli.FaultInterrupted, "COMMAND_INTERRUPTED")
@@ -423,10 +423,7 @@ func (backend *Backend) status(
 	} else {
 		result.State = "NOT_READY"
 	}
-	result.ConfigurationDigest, err = backend.effects.NodeConnectionsDigest(ctx, installedPlan(session.Root(), state))
-	if err != nil {
-		return cli.Result{}, effectFault(lifecycle.PhaseVerifying, err)
-	}
+	result.ConfigurationDigest = digest
 	return result, nil
 }
 

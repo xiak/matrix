@@ -260,18 +260,6 @@ func startPreparedInstallation(
 	return nil
 }
 
-func observeInstalledPlatform(
-	ctx context.Context,
-	runtimeBoundary dockerRuntime,
-	plan platformcommand.InstallPlan,
-) (bool, error) {
-	_, expectation, err := preparePlatformObservation(ctx, runtimeBoundary, plan)
-	if err != nil {
-		return false, err
-	}
-	return observePlatformProject(ctx, runtimeBoundary, expectation)
-}
-
 func preparePlatformObservation(
 	ctx context.Context,
 	runtimeBoundary dockerRuntime,
@@ -387,11 +375,11 @@ func inspectReadyInstalledPlatform(
 	return inspectReadyPreparedPlatform(ctx, runtimeBoundary, installation, expectation)
 }
 
-// inspectStableReadyInstalledPlatform proves immutable release and topology
-// identity once, then tolerates only a bounded transient health transition.
+// inspectStableReadyAuthenticatedPlatform uses the release authenticated by
+// VerifyInstallation and checks topology before waiting for transient health.
 // It never invokes Compose convergence. Missing objects, configuration drift,
 // provider conflicts and uncertain observations still fail immediately.
-func inspectStableReadyInstalledPlatform(
+func inspectStableReadyAuthenticatedPlatform(
 	ctx context.Context,
 	runtimeBoundary dockerRuntime,
 	plan platformcommand.InstallPlan,
@@ -405,7 +393,7 @@ func inspectStableReadyInstalledPlatform(
 			errors.New("platform readiness observation is unavailable"),
 		)
 	}
-	installation, expectation, err := preparePlatformObservation(ctx, runtimeBoundary, plan)
+	installation, expectation, err := prepareAuthenticatedPlatformObservation(ctx, runtimeBoundary, plan)
 	if err != nil {
 		return verifiedInstallation{}, platformComposeExpectation{}, platformProjectObservation{}, err
 	}
