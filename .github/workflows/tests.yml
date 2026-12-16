@@ -198,29 +198,6 @@ jobs:
         with:
           path: ~/.cache/matrix-development
           key: ${{ steps.development.outputs.cache-primary-key }}
-      - name: Stage the regression binaries once for the live database gates
-        if: inputs.full
-        run: |
-          bash tools/bazel/stage.sh race "$RUNNER_TEMP/authority" \
-            //app/service/audit/internal/data/postgres:postgres_test \
-            //app/service/audit/internal/integration:integration_test \
-            //app/service/iam/internal/integration:integration_test \
-            //app/service/paas/internal/apphosting/data/postgres:postgres_test \
-            //app/service/paas/internal/managedservice/data/postgres:postgres_test \
-            //app/service/internal/postgresmigration:postgresmigration_test \
-            //app/adapter/managedservice/localmysql:localmysql_test \
-            //test/authorityprocess:authorityprocess_test
-          bash tools/bazel/stage.sh release "$RUNNER_TEMP/authority" \
-            //app/service/paas/cmd/matrix-mysql-endpoint:matrix-mysql-endpoint
-          tar -C "$RUNNER_TEMP/authority" -cf "$RUNNER_TEMP/authority.tar" app test
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: inputs.full
-        with:
-          name: authority-tests-${{ github.run_id }}
-          path: ${{ runner.temp }}/authority.tar
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 1
 
   console:
     needs: changes

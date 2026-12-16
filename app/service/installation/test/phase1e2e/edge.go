@@ -1536,10 +1536,7 @@ func (client *edgeClient) waitAuditActions(
 			}
 		} else if poll.Err() == nil {
 			lastFailure = err
-			category := auditFailureCategory(err)
-			// Waiting for asynchronous delivery is valid; continuing after a
-			// rejected authority, invalid contract or leakage match is not.
-			if category != "audit-unavailable" && category != "audit-transport" {
+			if !retryableAuditFailure(err) {
 				return observed, err
 			}
 		}
@@ -1548,6 +1545,13 @@ func (client *edgeClient) waitAuditActions(
 		}
 	}
 	return observed, lastFailure
+}
+
+// Only transport and availability faults can clear while observing the
+// same session. A rejected authority, invalid page or leak stops the gate.
+func retryableAuditFailure(err error) bool {
+	category := auditFailureCategory(err)
+	return category == "audit-unavailable" || category == "audit-transport"
 }
 
 func auditFailureCategory(err error) string {

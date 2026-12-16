@@ -10,7 +10,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 )
 
 const (
@@ -145,14 +147,13 @@ func isFilesystemRoot(target string) bool {
 }
 
 func verifyDirectoryInventory(root string, files []File) error {
-	expectedFiles := map[string]*File{
-		ManifestFilename:  nil,
-		SignatureFilename: nil,
+	expectedFiles := map[string]struct{}{
+		ManifestFilename:  {},
+		SignatureFilename: {},
 	}
 	expectedDirectories := make(map[string]struct{})
-	for index := range files {
-		file := &files[index]
-		expectedFiles[file.Path] = file
+	for _, file := range files {
+		expectedFiles[file.Path] = struct{}{}
 		for directory := filepath.ToSlash(filepath.Dir(filepath.FromSlash(file.Path))); directory != "."; directory = filepath.ToSlash(filepath.Dir(filepath.FromSlash(directory))) {
 			expectedDirectories[directory] = struct{}{}
 		}
@@ -181,7 +182,7 @@ func verifyDirectoryInventory(root string, files []File) error {
 			}
 			return nil
 		}
-		declaration, found := expectedFiles[relative]
+		_, found := expectedFiles[relative]
 		if !found || !info.Mode().IsRegular() {
 			return fmt.Errorf("release bundle file %q is undeclared or non-regular", relative)
 		}
@@ -189,11 +190,6 @@ func verifyDirectoryInventory(root string, files []File) error {
 			return fmt.Errorf("release bundle file %q is duplicated", relative)
 		}
 		seen[relative] = struct{}{}
-		if declaration != nil {
-			if err := verifyPayload(root, *declaration); err != nil {
-				return fmt.Errorf("verify release payload %q failed: %w", relative, err)
-			}
-		}
 		return nil
 	})
 	if err != nil {
@@ -202,7 +198,41 @@ func verifyDirectoryInventory(root string, files []File) error {
 	if len(seen) != len(expectedFiles) {
 		return errors.New("release bundle payload inventory is incomplete")
 	}
-	return nil
+	return verifyPayloads(root, files)
+}
+
+// Each lifecycle command re-reads every signed byte. Bound simultaneous
+// image reads even on large hosts and join all readers before returning.
+func verifyPayloads(root string, files []File) error {
+	var readers sync.WaitGroup
+	var mu sync.Mutex
+	var failure error
+	pending := files
+	for range min(2, runtime.GOMAXPROCS(0), len(files)) {
+		readers.Go(func() {
+			for {
+				mu.Lock()
+				if failure != nil || len(pending) == 0 {
+					mu.Unlock()
+					return
+				}
+				file := pending[0]
+				pending = pending[1:]
+				mu.Unlock()
+
+				if err := verifyPayload(root, file); err != nil {
+					mu.Lock()
+					if failure == nil {
+						failure = fmt.Errorf("verify release payload %q failed: %w", file.Path, err)
+					}
+					mu.Unlock()
+					return
+				}
+			}
+		})
+	}
+	readers.Wait()
+	return failure
 }
 
 func verifyPayload(root string, declaration File) error {

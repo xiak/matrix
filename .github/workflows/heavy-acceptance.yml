@@ -37,8 +37,53 @@ jobs:
     with:
       full: true
 
+  # Live gates consume the checkout and compiled binaries, not UT results.
+  # Their real observation windows can run alongside the full regression.
+  authority-binaries:
+    needs: integrated
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GO_REPOSITORY_USE_HOST_CACHE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: |
+            go.mod
+            go.sum
+            MODULE.bazel
+            .bazelversion
+      - uses: ./.github/actions/setup-bazel
+        with:
+          disk-cache: go
+      - name: Build the exact race and release binaries for the live database gates
+        run: |
+          bash tools/bazel/stage.sh race "$RUNNER_TEMP/authority" \
+            //app/service/audit/internal/data/postgres:postgres_test \
+            //app/service/audit/internal/integration:integration_test \
+            //app/service/iam/internal/integration:integration_test \
+            //app/service/paas/internal/apphosting/data/postgres:postgres_test \
+            //app/service/paas/internal/managedservice/data/postgres:postgres_test \
+            //app/service/internal/postgresmigration:postgresmigration_test \
+            //app/adapter/managedservice/localmysql:localmysql_test \
+            //test/authorityprocess:authorityprocess_test
+          bash tools/bazel/stage.sh release "$RUNNER_TEMP/authority" \
+            //app/service/paas/cmd/matrix-mysql-endpoint:matrix-mysql-endpoint
+          tar -C "$RUNNER_TEMP/authority" -cf "$RUNNER_TEMP/authority.tar" app test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: authority-tests-${{ github.run_id }}
+          path: ${{ runner.temp }}/authority.tar
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
   managed-product-contract:
-    needs: regression
+    needs: integrated
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -83,7 +128,7 @@ jobs:
 
   authority-gates:
     name: ${{ matrix.lane }}
-    needs: regression
+    needs: authority-binaries
     runs-on: ubuntu-24.04
     # Every database lane stays internally serial with its own runner, bounded
     # PostgreSQL service, serial race-instrumented execution, deadline, and cleanup. At most
@@ -105,6 +150,7 @@ jobs:
           - lane: authority-recovery-window
             minutes: 30
           - lane: authority-storage
+            history: true
             # Reserve setup and container-cleanup time outside the serial test
             # step. Per-fixture deadlines and all required tests stay unchanged.
             minutes: 25
@@ -132,12 +178,14 @@ jobs:
           - lane: authority-removal
             minutes: 15
           - lane: authority-managed-products
+            history: true
             # Five real provider resources: production worker, immutable PG18,
             # MySQL 8.4, Elasticsearch/Logstash 8.19 and RabbitMQ 4.1, protocol
             # round trips, exact IAM revoke, termination and the tenant Audit
             # chain. Keep the database-heavy lane serial.
             minutes: 20
           - lane: authority-predecessor
+            history: true
             # Build only the fixed rolling predecessor and current authority
             # against one retained database. Keep it independent from the
             # already near-budget full runtime lane.
@@ -147,6 +195,7 @@ jobs:
           - lane: authority-migrations
             minutes: 10
           - lane: authority-paas-upgrades
+            history: true
             minutes: 15
     timeout-minutes: ${{ matrix.minutes }}
     services:
@@ -165,8 +214,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          # Retained-data gates read fixed Git objects; acceptance is gate-specific.
-          fetch-depth: 0
+          # Only predecessor fixtures read historical trees. Capacity archives HEAD.
+          fetch-depth: ${{ matrix.history && '0' || '1' }}
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version: '1.26.12'
@@ -175,7 +224,7 @@ jobs:
         with:
           name: authority-tests-${{ github.run_id }}
           path: ${{ runner.temp }}
-      - name: Unpack the exact race binaries from regression
+      - name: Unpack the exact binaries from this run
         run: |
           mkdir "$RUNNER_TEMP/authority"
           tar -xf "$RUNNER_TEMP/authority.tar" -C "$RUNNER_TEMP/authority"
@@ -648,7 +697,7 @@ jobs:
           done
 
   authority-process:
-    needs: [regression, authority-gates, managed-product-contract]
+    needs: [regression, authority-binaries, authority-gates, managed-product-contract]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -656,6 +705,7 @@ jobs:
       - name: Require full regression, all authority lanes and product onboarding
         env:
           REGRESSION: ${{ needs.regression.result }}
+          BINARIES: ${{ needs.authority-binaries.result }}
           AUTHORITY: ${{ needs.authority-gates.result }}
           ONBOARDING: ${{ needs.managed-product-contract.result }}
-        run: test "$REGRESSION" = success && test "$AUTHORITY" = success && test "$ONBOARDING" = success
+        run: test "$REGRESSION" = success && test "$BINARIES" = success && test "$AUTHORITY" = success && test "$ONBOARDING" = success

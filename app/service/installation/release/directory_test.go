@@ -80,19 +80,31 @@ func TestVerifyDirectoryAuthenticatesExactRegularFileInventory(t *testing.T) {
 		t.Fatal("undeclared payload must fail")
 	}
 
-	t.Run("payload tamper", func(t *testing.T) {
+	t.Run("same size tampering after successful verification", func(t *testing.T) {
 		fixture := writeBundleFixture(t)
-		path := filepath.Join(fixture.root, "images", "apisix.tar")
-		content, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read payload: %v", err)
+		if _, err := VerifyDirectory(fixture.root, fixture.trust); err != nil {
+			t.Fatal(err)
 		}
-		content[0] ^= 0xff
-		if err := os.WriteFile(path, content, 0o600); err != nil {
-			t.Fatalf("tamper payload: %v", err)
+		for _, file := range fixture.manifest.Files {
+			path := filepath.Join(fixture.root, filepath.FromSlash(file.Path))
+			content, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			content[0] ^= 0xff
+			if err := os.WriteFile(path, content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := VerifyDirectory(fixture.root, fixture.trust); err == nil {
+				t.Fatalf("accepted modified payload %q", file.Path)
+			}
+			content[0] ^= 0xff
+			if err := os.WriteFile(path, content, 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if _, err := VerifyDirectory(fixture.root, fixture.trust); err == nil {
-			t.Fatal("payload digest tampering must fail")
+		if _, err := VerifyInstalledDirectory(fixture.root, fixture.trust); err != nil {
+			t.Fatalf("recheck restored bundle: %v", err)
 		}
 	})
 
