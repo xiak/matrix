@@ -276,6 +276,22 @@ func TestInstallFailureDiagnosticsExposeOnlyClosedCategories(t *testing.T) {
 	}
 }
 
+func TestIndependentManagedProductProtocol(t *testing.T) {
+	phase := os.Getenv("MATRIX_PRODUCT_PROBE")
+	if os.Getenv("MATRIX_PHASE1_E2E") != "1" || phase == "" {
+		t.Skip("requires the isolated independent product gate")
+	}
+	root := os.Getenv("MATRIX_PHASE1_ROOT")
+	if os.Getenv("MATRIX_ACCEPTANCE_PROFILE") != "dynamic" || !filepath.IsAbs(root) || root != filepath.Join(os.Getenv("MATRIX_OFFLINE_WORK"), "installation") {
+		t.Fatal("invalid independent host")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	if err := verifyIndependentProduct(ctx, root, os.Getenv("MATRIX_DYNAMIC_SERVICE"), phase); err != nil {
+		t.Fatal(safeFailure(err))
+	}
+}
+
 func TestOfflinePhase1Lifecycle(t *testing.T) {
 	if os.Getenv("MATRIX_PHASE1_E2E") != "1" {
 		t.Skip("set MATRIX_PHASE1_E2E=1 inside a clean external-network-disabled Linux Docker host")

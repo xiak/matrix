@@ -217,6 +217,21 @@ func resolveInputs(products []installationrelease.Product, standalone bool) buil
 // AcceptanceImages provides the exact pinned inputs for an offline acceptance
 // build. The fixture must not maintain a separate list of product images.
 func AcceptanceImages(profile string) []string {
+	if id, ok := strings.CutPrefix(profile, "dynamic/"); ok {
+		provider, known := managedserviceadapterv1.Provider(id)
+		if !known {
+			return nil
+		}
+		// Preload only the signed participants. Their archives remain separate.
+		pins := AcceptanceImages("control-plane")
+		for _, service := range []string{"APPLICATION_PAAS", provider.Dependency, id} {
+			if service != "" {
+				pins = append(pins, AcceptanceImages("service/"+service)...)
+			}
+		}
+		slices.Sort(pins)
+		return slices.Compact(pins)
+	}
 	var config Config
 	switch profile {
 	case "combined":

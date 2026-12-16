@@ -1486,7 +1486,11 @@ func (value *gate) assertSignedManagedProductRuntime(
 	installation managedservicev1.ServiceInstallation,
 	product signedManagedProduct,
 ) ([]byte, string, error) {
-	imageID, ok := signedReleaseComponentImage(value.releases.a.Manifest, product.component)
+	component := product.component
+	if value.releases.a.Manifest.Kind == release.ServiceManifestKind && product.serviceID == managedservicev1.PostgreSQLServiceID {
+		component = "postgresql"
+	}
+	imageID, ok := signedReleaseComponentImage(value.releases.a.Manifest, component)
 	if !ok {
 		return nil, "", fail("signed-managed-product-image-" + product.component)
 	}
@@ -1601,13 +1605,13 @@ func (value *gate) assertSignedManagedProductProtocol(
 	}
 	switch product.offeringID {
 	case managedservicev1.PostgreSQLOfferingID:
-		return probeSignedPostgreSQL(ctx, *installation.Endpoint, password)
+		return probeSignedPostgreSQL(ctx, *installation.Endpoint, password, retained)
 	case managedservicev1.MySQLOfferingID:
-		return probeSignedMySQL(ctx, *installation.Endpoint, password)
+		return probeSignedMySQL(ctx, *installation.Endpoint, password, retained)
 	case managedservicev1.ElasticsearchOfferingID:
 		return probeSignedElasticsearch(ctx, *installation.Endpoint, password, retained)
 	case managedservicev1.RabbitMQOfferingID:
-		return probeSignedRabbitMQ(ctx, *installation.Endpoint, password)
+		return probeSignedRabbitMQ(ctx, *installation.Endpoint, password, retained)
 	case managedservicev1.RedisOfferingID:
 		return probeSignedRedis(ctx, *installation.Endpoint, password, retained)
 	case managedservicev1.LogstashOfferingID:
@@ -1617,6 +1621,83 @@ func (value *gate) assertSignedManagedProductProtocol(
 	default:
 		return errors.New("managed product offering is unsupported")
 	}
+}
+
+// The independent gate obtains resource references through the same browser
+// as a tenant. Only the isolated operator can resolve a credential reference.
+// The file and credential never leave the disposable private directory.
+func verifyIndependentProduct(ctx context.Context, root, id, phase string) error {
+	work := filepath.Dir(root)
+	raw, err := os.ReadFile(filepath.Join(work, "private", "instances.json"))
+	var receipt struct {
+		Tenant    iamv1.AccountID
+		Instances []managedservicev1.ServiceInstallation
+	}
+	if err != nil || len(raw) > 65536 || json.Unmarshal(raw, &receipt) != nil || receipt.Tenant == "" {
+		return fail("independent-tenant-receipt")
+	}
+	services := []string{id}
+	if id == managedservicev1.KibanaServiceID {
+		services = []string{managedservicev1.ElasticsearchServiceID, id}
+	}
+	if len(receipt.Instances) != len(services) {
+		return fail("independent-inventory")
+	}
+	value := &gate{config: options{root: filepath.Join(root, filepath.FromSlash(layout.ProductRoot))}, retainedIAM: &iamRetention{Tenants: []tenantRetention{{Account: iamv1.Account{ID: receipt.Tenant}}}}}
+	for index, service := range services {
+		products := signedManagedProducts()
+		i := slices.IndexFunc(products, func(p signedManagedProduct) bool { return p.serviceID == service })
+		if i < 0 {
+			return fail("independent-product")
+		}
+		product := products[i]
+		product.installationID = "live-" + service
+		instance := receipt.Instances[index]
+		if managedservicev1.ValidateServiceInstallation(instance) != nil || instance.ID != product.installationID || instance.OfferingID != product.offeringID ||
+			instance.Phase != managedservicev1.InstallationReady || instance.EngineVersion != product.engineVersion || instance.Endpoint == nil {
+			return fail("independent-resource")
+		}
+		address := *instance.Endpoint
+		if parsed, err := url.Parse(address); err == nil && parsed.Host != "" {
+			if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+				return fail("independent-endpoint")
+			}
+			address = parsed.Host
+		}
+		if addr, err := netip.ParseAddrPort(address); err != nil || !addr.Addr().IsLoopback() || addr.Port() == 0 {
+			return fail("independent-address")
+		}
+		version := "v1.3.0"
+		if phase == "upgrade" && service == id {
+			version = "v1.3.1"
+		}
+		key, _, err := release.ReadTrustRootFile(filepath.Join(work, service+"-trust.json"))
+		if err != nil {
+			return fail("independent-signer")
+		}
+		bundle, err := release.VerifyServiceDirectory(filepath.Join(work, service+"-"+version), key, release.ProductID(service))
+		if err != nil || bundle.Manifest.Release.Version != version {
+			return fail("independent-package")
+		}
+		value.releases.a = bundle
+		var project string
+		for {
+			password, name, err := value.assertSignedManagedProductRuntime(ctx, receipt.Tenant, instance, product)
+			if err == nil {
+				project = name
+				err = value.assertSignedManagedProductProtocol(ctx, instance, product, password, phase != "initial")
+				clear(password)
+			}
+			if err == nil {
+				break
+			}
+			if phase != "restart" || !waitPoll(ctx, 2*time.Second) {
+				return fail("independent-protocol-" + product.component)
+			}
+		}
+		value.retainedIAM.ManagedProducts = append(value.retainedIAM.ManagedProducts, managedProductRetention{Component: product.component, Project: project, Installation: instance})
+	}
+	return nil
 }
 
 func (value *gate) signedProductContainers(ctx context.Context, product signedManagedProduct) ([]containerInspection, error) {
@@ -1900,7 +1981,7 @@ func (value *gate) probeSignedKibana(ctx context.Context, endpoint string, retai
 	return nil
 }
 
-func probeSignedPostgreSQL(ctx context.Context, endpoint string, password []byte) error {
+func probeSignedPostgreSQL(ctx context.Context, endpoint string, password []byte, retained bool) error {
 	dsn := &url.URL{Scheme: "postgresql", Host: endpoint, Path: "/service",
 		User: url.UserPassword("matrix_service", string(password)), RawQuery: "sslmode=disable"}
 	connection, err := pgx.Connect(ctx, dsn.String())
@@ -1908,11 +1989,13 @@ func probeSignedPostgreSQL(ctx context.Context, endpoint string, password []byte
 		return errors.New("managed PostgreSQL connection failed")
 	}
 	defer connection.Close(context.Background())
-	if _, err := connection.Exec(ctx, `CREATE TABLE IF NOT EXISTS matrix_release_acceptance(value text PRIMARY KEY)`); err != nil {
-		return errors.New("managed PostgreSQL write failed")
-	}
-	if _, err := connection.Exec(ctx, `INSERT INTO matrix_release_acceptance(value) VALUES ('signed') ON CONFLICT(value) DO NOTHING`); err != nil {
-		return errors.New("managed PostgreSQL write failed")
+	if !retained {
+		if _, err := connection.Exec(ctx, `CREATE TABLE matrix_release_acceptance(value text PRIMARY KEY)`); err != nil {
+			return errors.New("managed PostgreSQL write failed")
+		}
+		if _, err := connection.Exec(ctx, `INSERT INTO matrix_release_acceptance(value) VALUES ('signed') ON CONFLICT(value) DO NOTHING`); err != nil {
+			return errors.New("managed PostgreSQL write failed")
+		}
 	}
 	var value string
 	var version int
@@ -1924,7 +2007,7 @@ func probeSignedPostgreSQL(ctx context.Context, endpoint string, password []byte
 	return nil
 }
 
-func probeSignedMySQL(ctx context.Context, endpoint string, password []byte) error {
+func probeSignedMySQL(ctx context.Context, endpoint string, password []byte, retained bool) error {
 	config := mysqldriver.NewConfig()
 	config.User, config.Passwd, config.Net, config.Addr, config.DBName =
 		"matrix_service", string(password), "tcp", endpoint, "service"
@@ -1937,11 +2020,13 @@ func probeSignedMySQL(ctx context.Context, endpoint string, password []byte) err
 	if err := database.PingContext(ctx); err != nil {
 		return errors.New("managed MySQL connection failed")
 	}
-	if _, err := database.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS matrix_release_acceptance(value varchar(64) PRIMARY KEY)`); err != nil {
-		return errors.New("managed MySQL write failed")
-	}
-	if _, err := database.ExecContext(ctx, `INSERT IGNORE INTO matrix_release_acceptance(value) VALUES ('signed')`); err != nil {
-		return errors.New("managed MySQL write failed")
+	if !retained {
+		if _, err := database.ExecContext(ctx, `CREATE TABLE matrix_release_acceptance(value varchar(64) PRIMARY KEY)`); err != nil {
+			return errors.New("managed MySQL write failed")
+		}
+		if _, err := database.ExecContext(ctx, `INSERT IGNORE INTO matrix_release_acceptance(value) VALUES ('signed')`); err != nil {
+			return errors.New("managed MySQL write failed")
+		}
 	}
 	var value, version string
 	if err := database.QueryRowContext(ctx,
@@ -2016,7 +2101,7 @@ func probeSignedElasticsearch(ctx context.Context, endpoint string, password []b
 	return nil
 }
 
-func probeSignedRabbitMQ(ctx context.Context, endpointText string, password []byte) error {
+func probeSignedRabbitMQ(ctx context.Context, endpointText string, password []byte, retained bool) error {
 	endpoint, err := url.Parse(endpointText)
 	if err != nil || endpoint.Scheme != "amqp" || endpoint.Path != "/matrix" {
 		return errors.New("managed RabbitMQ endpoint failed")
@@ -2040,27 +2125,36 @@ func probeSignedRabbitMQ(ctx context.Context, endpointText string, password []by
 		return errors.New("managed RabbitMQ channel failed")
 	}
 	defer channel.Close()
-	queue, err := channel.QueueDeclare("matrix-release-acceptance", true, false, false, false, nil)
-	if err != nil || channel.Confirm(false) != nil {
-		return errors.New("managed RabbitMQ queue failed")
-	}
-	confirmations := channel.NotifyPublish(make(chan amqp.Confirmation, 1))
-	if err := channel.PublishWithContext(ctx, "", queue.Name, false, false, amqp.Publishing{
-		ContentType: "text/plain", DeliveryMode: amqp.Persistent, Body: []byte("signed"),
-	}); err != nil {
-		return errors.New("managed RabbitMQ publish failed")
-	}
-	select {
-	case confirmation := <-confirmations:
-		if !confirmation.Ack {
+	const queueName = "matrix-release-acceptance"
+	if !retained {
+		queue, err := channel.QueueDeclare(queueName, true, false, false, false, nil)
+		if err != nil || channel.Confirm(false) != nil {
+			return errors.New("managed RabbitMQ queue failed")
+		}
+		confirmations := channel.NotifyPublish(make(chan amqp.Confirmation, 1))
+		if err := channel.PublishWithContext(ctx, "", queue.Name, false, false, amqp.Publishing{
+			ContentType: "text/plain", DeliveryMode: amqp.Persistent, Body: []byte("signed"),
+		}); err != nil {
+			return errors.New("managed RabbitMQ publish failed")
+		}
+		select {
+		case confirmation := <-confirmations:
+			if !confirmation.Ack {
+				return errors.New("managed RabbitMQ confirmation failed")
+			}
+		case <-ctx.Done():
 			return errors.New("managed RabbitMQ confirmation failed")
 		}
-	case <-ctx.Done():
-		return errors.New("managed RabbitMQ confirmation failed")
 	}
-	delivery, found, err := channel.Get(queue.Name, true)
-	if err != nil || !found || string(delivery.Body) != "signed" {
-		return errors.New("managed RabbitMQ read failed")
+	// Inspect and requeue the original confirmed message. Recreating a queue
+	// or publishing again on a retained read would conceal data loss.
+	queue, err := channel.QueueInspect(queueName)
+	if err != nil || queue.Messages != 1 {
+		return errors.New("managed RabbitMQ retained queue failed")
+	}
+	delivery, found, err := channel.Get(queueName, false)
+	if err != nil || !found || string(delivery.Body) != "signed" || delivery.DeliveryMode != amqp.Persistent || delivery.Nack(false, true) != nil {
+		return errors.New("managed RabbitMQ retained read failed")
 	}
 	return nil
 }
