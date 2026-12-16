@@ -129,6 +129,13 @@ func expectedContract(manifest release.Manifest) string {
 	return ContractDigest()
 }
 
+// SupportsCandidateContract checks the topology of an authenticated new
+// release. Installed predecessors remain confined to ValidateInstalledContract.
+func SupportsCandidateContract(manifest release.Manifest) bool {
+	return (manifest.Kind == release.ManifestKind || manifest.Kind == release.ControlPlaneManifestKind) &&
+		manifest.TopologyDigest == expectedContract(manifest)
+}
+
 func contractDescriptionDigest(value contract) string {
 	content, err := json.Marshal(value)
 	if err != nil {
@@ -210,7 +217,7 @@ func Compile(manifest release.Manifest, options Options) (Result, error) {
 	if err := release.ValidateManifest(manifest); err != nil {
 		return Result{}, fmt.Errorf("release manifest cannot supply platform topology: %w", err)
 	}
-	if manifest.Kind == release.NodeManifestKind || manifest.TopologyDigest != expectedContract(manifest) {
+	if !SupportsCandidateContract(manifest) {
 		return Result{}, errors.New("release topology contract digest is unsupported")
 	}
 	return compileProductTopology(manifest, options, true)

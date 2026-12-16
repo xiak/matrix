@@ -2160,6 +2160,81 @@ func TestBackupRejectsManagedInventoryChangeDuringSnapshot(t *testing.T) {
 	}
 }
 
+func recoveryPlanForSnapshot(plan platformcommand.InstallPlan, source platformcommand.RecoverySource) platformcommand.RecoveryPlan {
+	return platformcommand.RecoveryPlan{
+		Current:      plan,
+		Target:       plan,
+		BackupID:     source.BackupID,
+		BackupDigest: source.BackupDigest,
+		AuthenticationIntent: installationv1.AuthenticationRecoveryIntent{
+			APIVersion:     installationv1.AuthenticationRecoveryAPIVersion,
+			Kind:           installationv1.AuthenticationRecoveryIntentKind,
+			Purpose:        installationv1.AuthenticationRecoveryPurpose,
+			InstallationID: plan.InstallationID, Epoch: 1, CommandID: plan.CorrelationID,
+			BackupID: source.BackupID, BackupDigest: source.BackupDigest,
+			SourceReleaseID: plan.Bundle.Manifest.Release.ID, SourceReleaseDigest: plan.Bundle.ManifestSHA256,
+			TargetReleaseID: plan.Bundle.Manifest.Release.ID, TargetReleaseDigest: plan.Bundle.ManifestSHA256,
+			TOTPCustodyDigest:         source.TOTPCustodyDigest,
+			AuthenticationStateDigest: source.AuthenticationStateDigest,
+		},
+	}
+}
+
+func TestControlPlaneBackupAndRecoveryWithoutTenantProviders(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("local-machine recovery effects target Linux")
+	}
+	plan, expectation := configureStartFixture(t, newControlPlaneInstallPlan(t))
+	runtimeBoundary := newPlatformStartRuntime(plan, expectation)
+	runtimeBoundary.started = true
+	// Neither a project inspector nor a tenant inventory adapter is installed.
+	effects := &Effects{runtime: runtimeBoundary, entropy: rand.Reader, verifier: &recordingInstallationVerifier{}}
+	installed := installedPlanFrom(plan)
+	if ready, digest, err := effects.InstallationStatus(context.Background(), installed); err != nil || !ready || digest != "" {
+		t.Fatalf("status required an uninstalled node controller: ready=%v digest=%q err=%v", ready, digest, err)
+	}
+	if _, err := effects.PrepareNodeConnections(context.Background(), installed, "", "", nil); !errors.Is(err, platformcommand.ErrEffectPrecondition) {
+		t.Fatal("unexpected node connection action", err)
+	}
+	backup := platformcommand.BackupPlan{
+		InstalledPlan: installedPlanFrom(plan),
+		BackupID:      "backup-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		CreatedAt:     time.Date(2026, 8, 26, 5, 5, 0, 0, time.UTC),
+	}
+	for range 2 {
+		if err := effects.CreateBackup(context.Background(), backup); err != nil {
+			t.Fatal("backup without a workload executor", err)
+		}
+	}
+	source, err := effects.InspectBackup(context.Background(), backup.InstalledPlan, backup.BackupID)
+	if err != nil || source.Database != release.ControlPlaneDatabaseProfile() || !validSHA256(source.AuthenticationStateDigest) ||
+		!validSHA256(source.TOTPCustodyDigest) || runtimeBoundary.backupCustodyRuns != 1 {
+		t.Fatal("missing authentication custody or changed backup on replay", err)
+	}
+	relative := filepath.Join(layout.BackupDirectory, backup.BackupID)
+	content := readTestFile(t, plan.Root, filepath.Join(relative, backupManifestFilename))
+	var manifest backupManifest
+	if json.Unmarshal(content, &manifest) != nil || manifest.Kind != controlPlaneBackupKind ||
+		manifest.ManagedServiceInventory != "" || len(manifest.Artifacts) != 1 || manifest.Artifacts[0].Path != databaseDumpFilename {
+		t.Fatal("unexpected control plane backup scope")
+	}
+	recovery := recoveryPlanForSnapshot(plan, source)
+	for _, phase := range []lifecycle.Phase{lifecycle.PhaseRecovering, lifecycle.PhaseStarting, lifecycle.PhaseVerifying} {
+		if err := effects.ApplyRecoveryPhase(context.Background(), recovery, phase); err != nil {
+			t.Fatalf("control plane recovery phase %s: %v", phase, err)
+		}
+	}
+	if runtimeBoundary.recoveryRestores != 1 {
+		t.Fatalf("restored %d database snapshots", runtimeBoundary.recoveryRestores)
+	}
+	if err := writeManagedOnce(plan.Root, filepath.Join(relative, workloadSecretsFilename), []byte("unrelated")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := effects.InspectBackup(context.Background(), backup.InstalledPlan, backup.BackupID); !errors.Is(err, platformcommand.ErrEffectVerification) {
+		t.Fatal("extra workload payload admitted", err)
+	}
+}
+
 func TestRecoverBackupRestoresSelectedSnapshotAndConvergesTarget(t *testing.T) {
 	for _, store := range []string{"classic", "containerd"} {
 		t.Run(store, func(t *testing.T) {
@@ -2249,23 +2324,7 @@ func testRecoverBackupRestoresSelectedSnapshotAndConvergesTarget(t *testing.T, u
 		t.Fatalf("remove live secret before recovery: %v", err)
 	}
 
-	recovery := platformcommand.RecoveryPlan{
-		Current:      plan,
-		Target:       plan,
-		BackupID:     source.BackupID,
-		BackupDigest: source.BackupDigest,
-		AuthenticationIntent: installationv1.AuthenticationRecoveryIntent{
-			APIVersion:     installationv1.AuthenticationRecoveryAPIVersion,
-			Kind:           installationv1.AuthenticationRecoveryIntentKind,
-			Purpose:        installationv1.AuthenticationRecoveryPurpose,
-			InstallationID: plan.InstallationID, Epoch: 1, CommandID: plan.CorrelationID,
-			BackupID: source.BackupID, BackupDigest: source.BackupDigest,
-			SourceReleaseID: plan.Bundle.Manifest.Release.ID, SourceReleaseDigest: plan.Bundle.ManifestSHA256,
-			TargetReleaseID: plan.Bundle.Manifest.Release.ID, TargetReleaseDigest: plan.Bundle.ManifestSHA256,
-			TOTPCustodyDigest:         source.TOTPCustodyDigest,
-			AuthenticationStateDigest: source.AuthenticationStateDigest,
-		},
-	}
+	recovery := recoveryPlanForSnapshot(plan, source)
 	managedInventory = "sha256:" + strings.Repeat("b", 64)
 	if err := effects.ApplyRecoveryPhase(
 		context.Background(), recovery, lifecycle.PhaseRecovering,
@@ -2849,7 +2908,11 @@ func configuredPlatformStartFixture(
 	profiles ...release.DatabaseProfile,
 ) (platformcommand.InstallPlan, platformComposeExpectation) {
 	t.Helper()
-	plan := newInstallPlan(t, profiles...)
+	return configureStartFixture(t, newInstallPlan(t, profiles...))
+}
+
+func configureStartFixture(t *testing.T, plan platformcommand.InstallPlan) (platformcommand.InstallPlan, platformComposeExpectation) {
+	t.Helper()
 	if err := stageInstallation(plan, rand.Reader); err != nil {
 		t.Fatalf("stage installation: %v", err)
 	}
@@ -2874,25 +2937,7 @@ func configuredDevOpsPlatformStartFixture(
 	t *testing.T,
 ) (platformcommand.InstallPlan, platformComposeExpectation) {
 	t.Helper()
-	plan := newDevOpsInstallPlan(t)
-	if err := stageInstallation(plan, rand.Reader); err != nil {
-		t.Fatalf("stage DevOps installation: %v", err)
-	}
-	images := newImageRuntime(plan.Bundle.Manifest, true)
-	if err := configureInstallation(context.Background(), images, plan); err != nil {
-		t.Fatalf("configure DevOps installation: %v", err)
-	}
-	installation, err := verifiedInstallationConfiguration(plan)
-	if err != nil {
-		t.Fatalf("verify DevOps installation configuration: %v", err)
-	}
-	expectation, err := decodePlatformExpectation(
-		installation.topology.ComposeJSON, installation.bundle.Manifest,
-	)
-	if err != nil {
-		t.Fatalf("decode DevOps platform expectation: %v", err)
-	}
-	return plan, expectation
+	return configureStartFixture(t, newDevOpsInstallPlan(t))
 }
 
 func TestDecodePlatformExpectationBindsEveryServiceToSignedImageIdentity(t *testing.T) {

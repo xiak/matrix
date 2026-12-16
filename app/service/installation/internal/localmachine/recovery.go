@@ -89,8 +89,13 @@ func recoverBackup(
 	}
 	defer clear(current.TrustBytes)
 	defer clear(target.TrustBytes)
-	if err := requireManagedServiceInventory(current.Root, manifest.ManagedServiceInventory, inspectManagedInventory); err != nil {
-		return err
+	if manifest.Kind != controlPlaneBackupKind {
+		if projectInspector == nil {
+			return platformcommand.ErrEffectUnavailable
+		}
+		if err := requireManagedServiceInventory(current.Root, manifest.ManagedServiceInventory, inspectManagedInventory); err != nil {
+			return err
+		}
 	}
 	for _, image := range target.Bundle.Manifest.Images {
 		_, present, inspectErr := inspectInstalledReleaseImage(ctx, runtimeBoundary, image)
@@ -139,13 +144,15 @@ func recoverBackup(
 			return err
 		}
 	}
-	if err := requireManagedServiceInventory(current.Root, manifest.ManagedServiceInventory, inspectManagedInventory); err != nil {
-		return err
-	}
-	if err := removeRecoveredVerificationProject(
-		ctx, runtimeBoundary, projectInspector, current, target,
-	); err != nil {
-		return err
+	if manifest.Kind != controlPlaneBackupKind {
+		if err := requireManagedServiceInventory(current.Root, manifest.ManagedServiceInventory, inspectManagedInventory); err != nil {
+			return err
+		}
+		if err := removeRecoveredVerificationProject(
+			ctx, runtimeBoundary, projectInspector, current, target,
+		); err != nil {
+			return err
+		}
 	}
 	if err := replaceReleaseConfiguration(
 		plan.Current, current.Bundle.Manifest, target.Bundle.Manifest,
@@ -171,15 +178,17 @@ func recoverBackup(
 	); err != nil {
 		return err
 	}
-	if err := verifyWorkloadSecretRestore(
-		plan.Current.Root,
-		filepath.Join(backupRelative, workloadSecretsFilename),
-		true,
-	); err != nil {
-		if errors.Is(err, errManagedOutcomeUnknown) {
-			return errors.Join(platformcommand.ErrEffectOutcomeUnknown, err)
+	if manifest.Kind != controlPlaneBackupKind {
+		if err := verifyWorkloadSecretRestore(
+			plan.Current.Root,
+			filepath.Join(backupRelative, workloadSecretsFilename),
+			true,
+		); err != nil {
+			if errors.Is(err, errManagedOutcomeUnknown) {
+				return errors.Join(platformcommand.ErrEffectOutcomeUnknown, err)
+			}
+			return errors.Join(platformcommand.ErrEffectConflict, err)
 		}
-		return errors.Join(platformcommand.ErrEffectConflict, err)
 	}
 	profile, profileErr := manifest.databaseProfile()
 	if profileErr != nil || profile != target.Bundle.Manifest.Database {
@@ -729,7 +738,8 @@ func authenticateRecoveryPlan(
 		return platformcommand.InstallPlan{}, platformcommand.InstallPlan{}, backupManifest{},
 			errors.Join(platformcommand.ErrEffectVerification, err)
 	}
-	if currentBundle.Manifest.Database != targetBundle.Manifest.Database {
+	if currentBundle.Manifest.Database != targetBundle.Manifest.Database ||
+		!platformcommand.AdmitsLifecycleDatabasePair(currentBundle.Manifest, targetBundle.Manifest) {
 		return platformcommand.InstallPlan{}, platformcommand.InstallPlan{}, backupManifest{},
 			errors.Join(
 				platformcommand.ErrEffectVerification,
@@ -779,13 +789,15 @@ func authenticateRecoveryPlan(
 				errors.New("recovery backup differs from its durable command"),
 			)
 	}
-	if err := verifyWorkloadSecretRestore(
-		plan.Current.Root, filepath.Join(relative, workloadSecretsFilename), false,
-	); err != nil {
-		clear(current.TrustBytes)
-		clear(target.TrustBytes)
-		return platformcommand.InstallPlan{}, platformcommand.InstallPlan{}, backupManifest{},
-			errors.Join(platformcommand.ErrEffectConflict, err)
+	if manifest.Kind != controlPlaneBackupKind {
+		if err := verifyWorkloadSecretRestore(
+			plan.Current.Root, filepath.Join(relative, workloadSecretsFilename), false,
+		); err != nil {
+			clear(current.TrustBytes)
+			clear(target.TrustBytes)
+			return platformcommand.InstallPlan{}, platformcommand.InstallPlan{}, backupManifest{},
+				errors.Join(platformcommand.ErrEffectConflict, err)
+		}
 	}
 	return current, target, manifest, nil
 }
@@ -1002,6 +1014,12 @@ func verifyRecoveredInstallation(
 	verification, err := verifier.Verify(ctx, target)
 	if err != nil {
 		return err
+	}
+	if target.Bundle.Manifest.Kind == release.ControlPlaneManifestKind {
+		return nil
+	}
+	if projectInspector == nil {
+		return platformcommand.ErrEffectUnavailable
 	}
 	return verifyRecoveredVerificationProject(
 		ctx, runtimeBoundary, projectInspector, target, verification,
