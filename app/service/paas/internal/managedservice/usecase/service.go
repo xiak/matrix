@@ -204,7 +204,7 @@ func NewService(repository Repository, config Config) (*Service, error) {
 		return nil, errors.New("managed-service use case configuration is invalid")
 	}
 	if len(config.Catalog.List()) == 0 {
-		config.Catalog = domain.DefaultCatalog()
+		return nil, errors.New("an installed managed-service catalog is required")
 	}
 	if config.MaximumWriteAttempts == 0 {
 		config.MaximumWriteAttempts = 5
@@ -695,7 +695,7 @@ func (service *Service) ActivateQuota(
 		managedservicev1.ValidateIdempotencyKey(command.IdempotencyKey) != nil {
 		return managedservicev1.QuotaEntitlement{}, false, ErrInvalidArgument
 	}
-	offering, _, found := service.catalog.Resolve(command.Request.OfferingID, command.Request.QuotaShapeID)
+	offering, _, found := service.catalog.ResolveInstalled(command.Request.OfferingID, command.Request.QuotaShapeID)
 	if !found {
 		return managedservicev1.QuotaEntitlement{}, false, ErrInvalidArgument
 	}
@@ -729,6 +729,9 @@ func (service *Service) ActivateQuota(
 			}
 			result, replayed = existing, true
 			return nil
+		}
+		if _, _, available := service.catalog.Resolve(offering.ID, command.Request.QuotaShapeID); !available {
+			return ErrServiceUnavailable
 		}
 		activation, activationErr := transaction.GetServiceActivation(ctx, offering.Service.ID)
 		if errors.Is(activationErr, ErrNotFound) {
@@ -782,9 +785,6 @@ func (service *Service) ActivateService(
 	if command.Request.Service != expected {
 		return managedservicev1.ServiceActivation{}, false, ErrServiceDefinitionConflict
 	}
-	if definition.State != managedservicev1.ServiceDefinitionAvailable {
-		return managedservicev1.ServiceActivation{}, false, ErrServiceUnavailable
-	}
 	digest, err := requestDigest(command.Request)
 	if err != nil {
 		return managedservicev1.ServiceActivation{}, false, ErrRepositoryUnavailable
@@ -807,6 +807,9 @@ func (service *Service) ActivateService(
 			}
 			result, replayed = existing, true
 			return nil
+		}
+		if definition.State != managedservicev1.ServiceDefinitionAvailable {
+			return ErrServiceUnavailable
 		}
 		created, createErr := transaction.InsertServiceActivation(ctx, draft)
 		if createErr != nil {
@@ -878,6 +881,9 @@ func (service *Service) CreateInstallation(
 		}
 		offering, _, found := service.catalog.Resolve(entitlement.OfferingID, entitlement.QuotaShapeID)
 		if !found {
+			if _, _, installed := service.catalog.ResolveInstalled(entitlement.OfferingID, entitlement.QuotaShapeID); installed {
+				return ErrServiceUnavailable
+			}
 			return ErrInvalidArgument
 		}
 		if err := service.authorizeElasticsearch(ctx, transaction, command, offering.EngineVersion); err != nil {
