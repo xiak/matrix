@@ -6,10 +6,10 @@ on:
       profile:
         description: Signed inventory to exercise. Only combined can prepare a release
         type: choice
-        options: [combined, control-plane, redis, dynamic-redis, service]
+        options: [combined, control-plane, redis, dynamic, service]
         default: combined
       service_id:
-        description: Service package to verify in the service profile
+        description: Product to exercise in the dynamic or service profile
         type: choice
         options: [all, APPLICATION_PAAS, DEVOPS, postgresql, mysql, elasticsearch, logstash, kibana, rabbitmq, redis]
         default: all
@@ -38,7 +38,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: offline-release-${{ github.ref }}-${{ inputs.profile == 'service' && 'service' || 'installation' }}
+  group: offline-release-${{ github.ref }}-${{ inputs.profile == 'dynamic' && format('dynamic-{0}', inputs.service_id) || inputs.profile == 'service' && 'service' || 'installation' }}
   cancel-in-progress: false
 
 jobs:
@@ -109,8 +109,13 @@ jobs:
           retention-days: 7
 
   native-offline-lifecycle:
-    if: ${{ (inputs.profile == 'combined' || ((inputs.profile == 'control-plane' || inputs.profile == 'redis' || inputs.profile == 'dynamic-redis') && !inputs.prepare_release)) && !inputs.accepted_run_id && (!inputs.prepare_release || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+    if: ${{ (inputs.profile == 'combined' || ((inputs.profile == 'control-plane' || inputs.profile == 'redis' || inputs.profile == 'dynamic') && !inputs.prepare_release)) && !inputs.accepted_run_id && (!inputs.prepare_release || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        product: ${{ inputs.profile == 'dynamic' && inputs.service_id == 'all' && fromJSON('["mysql","postgresql","rabbitmq","redis","elasticsearch","logstash","kibana"]') || fromJSON(format('["{0}"]', inputs.profile == 'dynamic' && inputs.service_id || 'installation')) }}
     timeout-minutes: ${{ inputs.profile != 'combined' && 60 || 150 }}
     environment:
       name: ${{ inputs.prepare_release && 'release' || 'acceptance' }}
@@ -123,6 +128,7 @@ jobs:
       GOMEMLIMIT: '1GiB'
       CGO_ENABLED: '0'
       MATRIX_ACCEPTANCE_PROFILE: ${{ inputs.profile }}
+      MATRIX_DYNAMIC_SERVICE: ${{ matrix.product }}
       MATRIX_HTTPS_PROXY: ${{ inputs.https_proxy && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -172,7 +178,7 @@ jobs:
           echo "MATRIX_OFFLINE_WORK=$work" >> "$GITHUB_ENV"
           python3 .github/scripts/test_prepare_release.py
           lifecycle=()
-          if [[ "$MATRIX_ACCEPTANCE_PROFILE" == combined ]]; then
+          if [[ "$MATRIX_ACCEPTANCE_PROFILE" == combined || "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
             lifecycle+=(//app/service/installation/test/phase1e2e:phase1e2e_test)
           fi
           bazel test --config=ci --config=release --nocache_test_results \
@@ -186,11 +192,13 @@ jobs:
           install "$work/programs/deploy/cmd/matrix-release/matrix-release" "$work/matrix-release"
           install "$work/programs/deploy/releasebuild/releasebuild_test" "$work/releasebuild.test"
           fixture="$work/programs/deploy/cmd/matrix-offline-fixture/matrix-offline-fixture"
-          # Preload the union of the three build inputs. Each signed archive
-          # must still pass its own, disjoint component inventory checks.
-          "$fixture" "$work/private" "${MATRIX_ACCEPTANCE_PROFILE/dynamic-redis/redis}"
+          profile="$MATRIX_ACCEPTANCE_PROFILE"
+          if [[ "$profile" == dynamic ]]; then profile="dynamic/$MATRIX_DYNAMIC_SERVICE"; fi
+          "$fixture" "$work/private" "$profile"
+          if [[ "${#lifecycle[@]}" != 0 ]]; then
+            install "$work/programs/app/service/installation/test/phase1e2e/phase1e2e_test" "$work/phase1.test"
+          fi
           if [[ "$MATRIX_ACCEPTANCE_PROFILE" != combined ]]; then exit 0; fi
-          install "$work/programs/app/service/installation/test/phase1e2e/phase1e2e_test" "$work/phase1.test"
           docker info --format '{{.ServerVersion}} {{.Driver}} {{json .DriverStatus}}'
           curl --fail --location --retry 3 --output "$work/gvisor.tar.zstd" \
             https://github.com/google/gvisor/releases/download/release-20260831.0/gvisor-x86_64.tar.zstd
@@ -305,23 +313,29 @@ jobs:
           successor=()
           case "$MATRIX_ACCEPTANCE_PROFILE" in
             control-plane) target=(--target control-plane) ;;
-            dynamic-redis)
+            dynamic)
               target=(--target control-plane)
               # The installed operator owns the execution adapter. The engine
               # signer has no authority to update it or the control plane.
               "$work/matrix-release" assemble --repository "$GITHUB_WORKSPACE" --target service --service-id APPLICATION_PAAS \
                 --version v1.1.0 --output "$work/runtime" --created-at "$created" --build-id "adapter-$GITHUB_RUN_ID" \
                 --private-key "$work/private/signer.json" --trust-key "$work/trust.json"
-              "$work/matrix-release" keygen --key-id redis-acceptance --private-key "$work/private/redis.json" --trust-key "$work/redis-trust.json"
-              previous=()
-              for version in v1.3.0 v1.3.1; do
-                package="$work/redis-$version"
-                "$work/matrix-release" assemble --repository "$GITHUB_WORKSPACE" --target service --service-id redis \
-                  --version "$version" --output "$package" --created-at "$created" --build-id "redis-$GITHUB_RUN_ID" \
-                  --private-key "$work/private/redis.json" --trust-key "$work/redis-trust.json" "${previous[@]}"
-                "$work/matrix-release" verify-service --service-id redis --bundle "$package" --trust-key "$work/redis-trust.json"
-                previous=(--previous-id "$(jq -er .release.id "$package/release.json")" --previous-version "$version")
-                cp "$package/release.json" "$work/evidence/redis-$version.json"
+              services=("$MATRIX_DYNAMIC_SERVICE")
+              if [[ "$MATRIX_DYNAMIC_SERVICE" == kibana ]]; then services=(elasticsearch kibana); fi
+              for service in "${services[@]}"; do
+                "$work/matrix-release" keygen --key-id "$service-acceptance" --private-key "$work/private/$service.json" --trust-key "$work/$service-trust.json"
+                versions=(v1.3.0)
+                if [[ "$service" == "$MATRIX_DYNAMIC_SERVICE" ]]; then versions+=(v1.3.1); fi
+                previous=()
+                for version in "${versions[@]}"; do
+                  package="$work/$service-$version"
+                  "$work/matrix-release" assemble --repository "$GITHUB_WORKSPACE" --target service --service-id "$service" \
+                    --version "$version" --output "$package" --created-at "$created" --build-id "$service-$GITHUB_RUN_ID" \
+                    --private-key "$work/private/$service.json" --trust-key "$work/$service-trust.json" "${previous[@]}"
+                  "$work/matrix-release" verify-service --service-id "$service" --bundle "$package" --trust-key "$work/$service-trust.json"
+                  previous=(--previous-id "$(jq -er .release.id "$package/release.json")" --previous-version "$version")
+                  cp "$package/release.json" "$work/evidence/$service-$version.json"
+                done
               done
               ;;
             redis)
@@ -490,6 +504,7 @@ jobs:
           # build daemon and host networking stay online and unchanged. No
           # container hosts a daemon; the acceptance daemon starts with no data.
           sudo env MATRIX_OFFLINE_WORK="$MATRIX_OFFLINE_WORK" MATRIX_BROWSER_NODE="$(command -v node)" \
+            MATRIX_DYNAMIC_SERVICE="$MATRIX_DYNAMIC_SERVICE" \
             MATRIX_ACCEPTANCE_PROFILE="$MATRIX_ACCEPTANCE_PROFILE" MATRIX_SELECTION_GATE="$GITHUB_WORKSPACE/.github/scripts/accept-service-selection.sh" \
             MATRIX_BROWSER_SCRIPT="$GITHUB_WORKSPACE/app/service/installation/test/phase1e2e/browser.mjs" \
             MATRIX_HTTPS_PROXY="$MATRIX_HTTPS_PROXY" \
@@ -759,7 +774,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: offline-release-evidence
+          name: ${{ inputs.profile == 'dynamic' && format('offline-release-evidence-{0}', matrix.product) || 'offline-release-evidence' }}
           path: ${{ runner.temp }}/matrix-offline/evidence/
           if-no-files-found: warn
           retention-days: 14

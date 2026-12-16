@@ -4,7 +4,7 @@
 set -euo pipefail
 [[ "$MATRIX_PHASE1_ROOT" == "$work/installation" ]]
 case "$MATRIX_ACCEPTANCE_PROFILE" in
-  control-plane|dynamic-redis) first_mode=control-first-use; upgraded_mode=control-plane; retained_mode=control-plane ;;
+  control-plane|dynamic) first_mode=control-first-use; upgraded_mode=control-plane; retained_mode=control-plane ;;
   redis) first_mode=redis-first-use; upgraded_mode=redis-closed; retained_mode=redis-restored ;;
   *) exit 2 ;;
 esac
@@ -35,7 +35,7 @@ platform_command() {
   if ! timeout 12m "$executable" --format json platform "$action" --root "$MATRIX_PHASE1_ROOT" "$@" >"$result" 2>"$work/private/$action.stderr"; then
     # Only a closed fault code may leave the namespace.
     jq -r '.error.code | select(type=="string" and test("^[A-Za-z0-9._-]{1,100}$"))' "$work/private/$action.stderr" || true
-    if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic-redis ]]; then
+    if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
       docker events --since 3m --until "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --filter type=container --format '{{json .}}' |
         jq -r '[.Actor.Attributes["com.xiak.matrix.role"],.Action,.Actor.Attributes.exitCode] | @tsv' |
         grep -E '^[a-z-]+[[:space:]]+(create|start|stop|destroy|die|health_status: [a-z]+)[[:space:]]*[0-9]*$' | tail -45 || true
@@ -75,7 +75,7 @@ assert_selection() {
 selection_browser() {
   local check=$1 mode=$2 private=retained
   if [[ "$check" == first-use ]]; then private=initial; fi
-  timeout 8m "$MATRIX_BROWSER_NODE" "$MATRIX_BROWSER_SCRIPT" \
+  timeout 12m "$MATRIX_BROWSER_NODE" "$MATRIX_BROWSER_SCRIPT" \
     "$work/private/$private.json" "$work/browser/node_modules/playwright/index.mjs" \
     "$work/evidence/$check" "$mode"
   if [[ "$MATRIX_ACCEPTANCE_PROFILE" != redis ]]; then
@@ -125,7 +125,13 @@ for profile, fields in [('initial', dict(AdministratorPassword=initial, NewPassw
         json.dump({key: base64.b64encode(value).decode() for key, value in fields.items()}, target)
 PY
 selection_browser first-use "$first_mode"
-if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic-redis ]]; then
+if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
+  service="$MATRIX_DYNAMIC_SERVICE"
+  case "$service" in
+    mysql|postgresql|rabbitmq|redis|elasticsearch|logstash|kibana) ;;
+    *) exit 2 ;;
+  esac
+  offset=0
   # Compare actual IDs, start times, images and restart counters. Observe the
   # operator project alone so user Redis cannot be mistaken for platform DB.
   control_project="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$(docker ps -q --filter label=com.docker.compose.service=platform-api)")"
@@ -143,12 +149,13 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic-redis ]]; then
       .inventory.generation==$generation and .inventory.pending==null' "$work/private/product-status.json" >/dev/null
   }
   product() {
-    local action=$1 generation=$2 expected=$3 start=$SECONDS
+    local action=$1 generation=$(($2 + offset)) expected=$3 start=$SECONDS
+    local selected=${product_id:-$service}
     shift 3
     local output="$work/private/product-result.json"
     local code=0
     timeout 6m "$executable" --format json product "$action" --root "$MATRIX_PHASE1_ROOT" \
-      --service-id redis --expected-generation "$generation" "$@" >"$output" 2>"$work/private/product-stderr" || code=$?
+      --service-id "$selected" --expected-generation "$generation" "$@" >"$output" 2>"$work/private/product-stderr" || code=$?
     if [[ "$expected" == success ]]; then
       if [[ "$code" != 0 ]]; then
         jq -r '.error.code | select(type=="string" and test("^[A-Z0-9_]+$"))' "$work/private/product-stderr" || true
@@ -176,22 +183,41 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic-redis ]]; then
     fi
     capture_control > "$work/evidence/platform-current.json"
     cmp "$work/evidence/platform-before.json" "$work/evidence/platform-current.json"
-    printf 'PASS product %s at generation %s %s %ds\n' "$action" "$generation" "$expected" "$((SECONDS-start))"
+    printf 'PASS product %s %s at generation %s %s %ds\n' "$selected" "$action" "$generation" "$expected" "$((SECONDS-start))"
   }
-  candidate=(--bundle "$work/redis-v1.3.1" --trust-key "$work/redis-trust.json")
-  initial=(--bundle "$work/redis-v1.3.0" --trust-key "$work/redis-trust.json" --runtime-bundle "$work/runtime")
+  candidate=(--bundle "$work/$service-v1.3.1" --trust-key "$work/$service-trust.json")
+  initial=(--bundle "$work/$service-v1.3.0" --trust-key "$work/$service-trust.json" --runtime-bundle "$work/runtime")
   next_phase dynamic-admission
   check_product_status 0
-  product install 0 PRODUCT_BUNDLE_INVALID --bundle "$work/redis-v1.3.0" --trust-key "$work/trust.json" --runtime-bundle "$work/runtime"
+  product install 0 PRODUCT_BUNDLE_INVALID --bundle "$work/$service-v1.3.0" --trust-key "$work/trust.json" --runtime-bundle "$work/runtime"
+  if [[ "$service" == kibana ]]; then
+    product install 0 INSTALLATION_PRECONDITION_FAILED "${initial[@]}"
+    product_id=elasticsearch product install 0 success --bundle "$work/elasticsearch-v1.3.0" \
+      --trust-key "$work/elasticsearch-trust.json" --runtime-bundle "$work/runtime"
+    offset=1
+  fi
   product install 0 success "${initial[@]}"
   product install 0 success "${initial[@]}"
   product close-sales 0 INSTALLATION_COMMAND_CONFLICT
-  check_product_status 1
+  check_product_status "$((1+offset))"
   selection_browser dynamic-order dynamic-order
   platform_command status "$initial_id"
-  redis_probe initial
-  redis_identity="$(docker ps -q --no-trunc --filter label=com.docker.compose.service=redis)"
-  [[ "$redis_identity" =~ ^[a-f0-9]{64}$ ]]
+  probe_product() {
+    MATRIX_PRODUCT_PROBE="$1" timeout 6m "$work/phase1.test" -test.v -test.count=1 -test.timeout=5m -test.run '^TestIndependentManagedProductProtocol$' \
+      > "$work/private/probe.log" 2>&1 || {
+        grep -Eo 'independent-[a-z-]+' "$work/private/probe.log" | tail -3 || true
+        return 1
+      }
+    grep -q -- '--- PASS: TestIndependentManagedProductProtocol' "$work/private/probe.log"
+    printf 'PASS retained-record %s %s\n' "$service" "$1"
+  }
+  capture_instances() {
+    docker ps -q --filter label=com.xiak.matrix.managedservice.installation | xargs -r docker inspect |
+      jq -eS --arg id "live-$service" 'map({owner:.Config.Labels["com.xiak.matrix.managedservice.installation"],role:.Config.Labels["com.docker.compose.service"],id:.Id,image:.Image,started:.State.StartedAt,restarts:.RestartCount}) |
+        sort_by(.id) | select(any(.[]; .owner==$id))'
+  }
+  probe_product initial
+  capture_instances > "$work/evidence/instances-before.json"
   next_phase dynamic-compensation
   # Drop the new API once after a real Compose cutover. Only this isolated
   # test client receives the fault injector. Restoration must use A again.
@@ -216,36 +242,39 @@ FAULT
   PATH="$work/private/inject:$PATH" product upgrade 1 PRODUCT_CHANGE_ROLLED_BACK "${candidate[@]}"
   [[ -s "$MATRIX_FAULT_FLAG" ]]
   selection_browser dynamic-compensated dynamic-retained
-  redis_probe compensation
+  probe_product compensation
   next_phase dynamic-upgrade
   product upgrade 2 success "${candidate[@]}"
   selection_browser dynamic-upgrade dynamic-upgrade
-  redis_probe upgrade
+  probe_product upgrade
   product rollback 3 success
   selection_browser dynamic-rollback dynamic-retained
-  redis_probe rollback
+  probe_product rollback
   next_phase dynamic-sales
   product close-sales 4 success
   selection_browser dynamic-sales dynamic-closed
   jq -e '.execution.ungrantedIdentityDenied==true' "$work/evidence/dynamic-sales/report.json" >/dev/null
   product uninstall 5 PRODUCT_CHANGE_ROLLED_BACK
-  redis_probe protected
-  [[ "$(docker ps -q --no-trunc --filter label=com.docker.compose.service=redis)" == "$redis_identity" ]]
+  probe_product protected
+  capture_instances > "$work/evidence/instances-current.json"
+  cmp "$work/evidence/instances-before.json" "$work/evidence/instances-current.json"
   # The host has remained unchanged through every product-only operation.
   # Exercise the reverse direction in its own explicit maintenance window.
   cp "$work/evidence/platform-before.json" "$work/evidence/platform-unchanged.json"
   next_phase dynamic-platform-maintenance
   capture_product_data() {
-    docker ps --format '{{.ID}} {{.Label "com.docker.compose.service"}}' | awk '$2 ~ /^(redis|product-db|managed-worker)$/ { print $1 }' |
+    docker ps --format '{{.ID}} {{.Label "com.docker.compose.service"}}' | awk '$2 ~ /^(product-db|managed-worker)$/ { print $1 }' |
       xargs -r docker inspect | jq -eS 'map({role:.Config.Labels["com.docker.compose.service"],id:.Id,image:.Image,started:.State.StartedAt,restarts:.RestartCount}) |
-        sort_by(.role) | select(map(.role)==["managed-worker","product-db","redis"])'
+        sort_by(.role) | select(map(.role)==["managed-worker","product-db"])'
   }
   verify_maintenance() {
     platform_command verify "$2"
     capture_product_data > "$work/evidence/product-$1.json"
     cmp "$work/evidence/product-before.json" "$work/evidence/product-$1.json"
-    check_product_status 6
-    redis_probe "platform-$1"
+    capture_instances > "$work/evidence/instances-current.json"
+    cmp "$work/evidence/instances-before.json" "$work/evidence/instances-current.json"
+    check_product_status "$((6+offset))"
+    probe_product "platform-$1"
     selection_browser "platform-$1" dynamic-maintained
   }
   # The host cleanup inventory includes migration containers sharing the
@@ -274,8 +303,9 @@ FAULT
   done
   capture_control > "$work/evidence/platform-restarted.json"
   cp "$work/evidence/platform-restarted.json" "$work/evidence/platform-before.json"
-  redis_probe restart
+  probe_product restart
   selection_browser dynamic-terminate dynamic-terminate
+  [[ -z "$(docker ps -aq --filter label=com.xiak.matrix.managedservice.installation)" ]]
   next_phase dynamic-retire
   for attempt in $(seq 1 30); do
     pending="$(docker exec "$(docker ps -q --filter label=com.docker.compose.service=product-db)" psql -U matrix -d matrix -Atc "SELECT count(*) FROM managedservice.audit_outbox WHERE status <> 'DELIVERED'")"
@@ -283,11 +313,19 @@ FAULT
     sleep 2
   done
   [[ "$pending" == 0 ]]
+  if [[ "$service" == kibana ]]; then
+    product_id=elasticsearch product close-sales 6 success
+    product_id=elasticsearch product uninstall 7 INSTALLATION_PRECONDITION_FAILED
+    product_id=elasticsearch product open-sales 7 success
+    offset=$((offset+2))
+  fi
   product uninstall 6 success
-  jq -e '.inventory.bindings==[]' "$work/private/product-result.json" >/dev/null
+  jq -e --arg id "$service" 'all(.inventory.bindings[]; .id!=$id) and .inventory.retained[$id]!=null' "$work/private/product-result.json" >/dev/null
   [[ -d "$MATRIX_PHASE1_ROOT/products/runtime/data/postgres" ]]
-  assert_selection "$initial_id"
-  selection_browser dynamic-empty control-plane
+  if [[ "$service" != kibana ]]; then
+    assert_selection "$initial_id"
+    selection_browser dynamic-empty control-plane
+  fi
   next_phase dynamic-reattach
   # A retired product keeps its existing tenant authority and starts closed.
   # Reopening is explicit, and cannot resurrect a terminated resource.
@@ -297,8 +335,14 @@ FAULT
   selection_browser dynamic-reopen dynamic-reopened
   product close-sales 9 success
   product uninstall 10 success
+  if [[ "$service" == kibana ]]; then
+    product_id=elasticsearch product close-sales 11 success
+    product_id=elasticsearch product uninstall 12 success
+  fi
+  jq -e '.inventory.bindings==[]' "$work/private/product-result.json" >/dev/null
   assert_selection "$initial_id"
-  printf 'PASS independent-redis-lifecycle\n'
+  selection_browser dynamic-final control-plane
+  printf 'PASS independent-%s-lifecycle\n' "$service"
   return 0
 fi
 redis_probe initial

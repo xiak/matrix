@@ -11,8 +11,8 @@ import { pathToFileURL } from "node:url";
 // Only public UI evidence is exported. Never emit browser errors, HTTP bodies,
 // storage, traces or the private retention fixture: they may contain secrets.
 const [retentionPath, playwrightPath, evidencePath, mode] = process.argv.slice(2);
-const dynamicRedis = ["dynamic-order", "dynamic-upgrade", "dynamic-retained", "dynamic-closed", "dynamic-terminate", "dynamic-maintained", "dynamic-reattached", "dynamic-reopened"].includes(mode);
-const controlPlane = dynamicRedis || mode === "control-plane" || mode === "control-first-use";
+const dynamicService = ["dynamic-order", "dynamic-upgrade", "dynamic-retained", "dynamic-closed", "dynamic-terminate", "dynamic-maintained", "dynamic-reattached", "dynamic-reopened"].includes(mode);
+const controlPlane = dynamicService || mode === "control-plane" || mode === "control-first-use";
 const redisOnly = ["redis-first-use", "redis-closed", "redis-restored"].includes(mode);
 const firstUse = mode === "first-use" || mode === "control-first-use" || mode === "redis-first-use";
 const signedIn = (target) => controlPlane
@@ -284,12 +284,14 @@ try {
     } finally { await sibling.close(); }
   });
 
-  if (dynamicRedis) {
+  if (dynamicService) {
     await step("live-admission-and-tenant-authority", async () => {
       const closed = ["dynamic-closed", "dynamic-terminate", "dynamic-maintained", "dynamic-reattached"].includes(mode);
       const version = mode === "dynamic-upgrade" ? "v1.3.1" : "v1.3.0";
-      await page.getByText("redis", { exact: true }).waitFor();
-      const facts = await page.evaluate(async ({ mode, closed, version }) => {
+      const product = process.env.MATRIX_DYNAMIC_SERVICE;
+      assert.ok(["mysql", "postgresql", "rabbitmq", "elasticsearch", "logstash", "kibana", "redis"].includes(product));
+      await page.getByText(product, { exact: true }).first().waitFor();
+      const { receipt, ...facts } = await page.evaluate(async ({ product, mode, closed, version }) => {
         const transport = { "Matrix-Browser-Transport": "cookie" };
         const restore = await fetch("/api/iam/v1/auth/browser-session", { headers: transport });
         const session = await restore.json();
@@ -301,8 +303,12 @@ try {
           demand(restore.status === 200);
           const shell = await fetch("/api/platform/v1/installed-products", { headers });
           const list = await shell.json();
-          demand(shell.status === 200 && list.products.length === 0 && list.services?.length === 1 &&
-            list.services[0].id === "redis" && list.services[0].version === version && list.services[0].salesClosed === closed);
+          const ids = product === "kibana" ? ["elasticsearch", product] : [product];
+          demand(shell.status === 200 && list.products.length === 0 && list.services?.length === ids.length);
+          for (const id of ids) {
+            const entry = list.services.find((item) => item.id === id);
+            demand(entry?.version === (id === product ? version : "v1.3.0") && entry.salesClosed === (id === product && closed));
+          }
           demand((await fetch(root + "services")).status === 401);
           const call = async (collection, expected, key, payload) => {
             result.stage = collection.split("/")[0] + (key ? "-command" : "-read");
@@ -317,24 +323,21 @@ try {
           };
           const services = (await call("services", 200)).items;
           const offers = (await call("offerings", 200)).items;
-          const state = closed ? "UNAVAILABLE" : "AVAILABLE";
-          demand(services.length === 1 && services[0].id === "redis" && services[0].state === state);
-          demand(offers.length === 1 && offers[0].id === "redis-8.2" && offers[0].state === state);
-          const quota = { offeringId: "redis-8.2", quotaShapeId: "redis-small", instanceCount: 1 };
-          const id = "live-redis";
-          if (mode === "dynamic-order") {
-            const { id: serviceId, revision, contentDigest } = services[0];
-            await call("service-activations", 201, "live-activate", { service: { id: serviceId, revision, contentDigest } });
-            const entitlement = await call("quota-entitlements", 201, "live-buy", quota);
-            await call("service-installations", 202, "live-create", {
-              id, name: "Independent Redis", offeringId: quota.offeringId, quotaEntitlementId: entitlement.id, regionId: "local-primary"
-            });
-          }
-          const endpoint = "service-installations/" + id;
-          const waitPhase = async (phase) => {
-            for (let i = 0; i < 100; ++i) {
-              const instance = await call(endpoint, 200);
+          demand(services.length === ids.length && offers.length === ids.length);
+          const purchase = (id) => {
+            const offer = offers.find((entry) => entry.service.id === id);
+            const state = closed && id === product ? "UNAVAILABLE" : "AVAILABLE";
+            demand(services.find((s) => s.id === id)?.state === state && offer?.state === state);
+            const shape = offer.quotaShapes.find((shape) => shape.id.endsWith("-small"));
+            return { offeringId: offer.id, quotaShapeId: shape.id, instanceCount: 1 };
+          };
+          const quota = purchase(product);
+          const endpoint = "service-installations/live-" + product;
+          const waitPhase = async (url, phase) => {
+            for (let i = 0; i < 180; ++i) {
+              const instance = await call(url, 200);
               if (instance.phase === phase) return instance;
+              result.stage = "instance-" + instance.phase;
               demand(!instance.phase.includes("FAILED"));
               await new Promise((resolve) => setTimeout(resolve, 1500));
             }
@@ -342,7 +345,13 @@ try {
           };
           const usage = async (count) => {
             const items = (await call("quota-entitlements", 200)).items;
-            demand(items.length === 1 && items[0].purchasedCount === 1 && items[0].reservedCount === 0 && items[0].consumedCount === count);
+            demand(items.length === ids.length);
+            for (const id of ids) {
+              const expected = purchase(id);
+              const item = items.find((q) => q.offeringId === expected.offeringId);
+              demand(item.quotaShapeId === expected.quotaShapeId && item.purchasedCount === 1 &&
+                item.reservedCount === 0 && item.consumedCount === count);
+            }
           };
           if (mode === "dynamic-reattached" || mode === "dynamic-reopened") {
             const historical = await call(endpoint, 200);
@@ -353,8 +362,33 @@ try {
             result.stage = "passed";
             return result;
           }
-          const instance = await waitPhase("READY");
-          demand(Boolean(instance.endpoint) && Boolean(instance.credentialReference));
+          const instances = [];
+          for (const id of ids) {
+            const name = "live-" + id;
+            if (mode === "dynamic-order") {
+              const { revision, contentDigest } = services.find((s) => s.id === id);
+              await call("service-activations", 201, name + "-activate", { service: { id, revision, contentDigest } });
+              const order = purchase(id);
+              const entitlement = await call("quota-entitlements", 201, name + "-buy", order);
+              const dependency = id === "kibana" ? { elasticsearch: {
+                installationId: instances[0].id, resourceVersion: instances[0].resourceVersion
+              } } : {};
+              await call("service-installations", 202, name + "-create", {
+                id: name, name: "Independent " + id, offeringId: order.offeringId,
+                quotaEntitlementId: entitlement.id, regionId: "local-primary", ...dependency
+              });
+            }
+            const instance = await waitPhase("service-installations/" + name, "READY");
+            demand(instance.id === name && instance.offeringId === purchase(id).offeringId &&
+              Boolean(instance.endpoint) && Boolean(instance.credentialReference));
+            if (id === "kibana") demand(instance.elasticsearch.installationId === instances[0].id &&
+              instance.elasticsearch.resourceVersion === instances[0].resourceVersion);
+            instances.push(instance);
+          }
+          if (mode === "dynamic-order") {
+            demand(Boolean(session.session.organizationId));
+            result.receipt = { tenant: session.session.organizationId, instances };
+          }
           await usage(1);
           if (mode === "dynamic-closed") {
             await call("quota-entitlements", 409, "live-closed", quota);
@@ -373,7 +407,7 @@ try {
             const random = () => "Mx1!" + crypto.randomUUID() + "-z9Q";
             const initial = random(), updated = random();
             const account = await iam("users", 201, headers, {
-              loginName: "isolated", displayName: "Redis acceptance", initialPassword: initial,
+              loginName: "isolated", displayName: "Product acceptance", initialPassword: initial,
               permissionBoundary: null, requestId: "live-create-reader"
             });
             const loginName = account.loginName + "@" + account.accountId;
@@ -391,20 +425,26 @@ try {
             await usage(1);
           }
           if (mode === "dynamic-terminate") {
-            await call(endpoint + "/termination", 202, "live-remove");
-            const terminated = await waitPhase("TERMINATED");
-            demand(!terminated.endpoint && !terminated.credentialReference);
+            for (const instance of instances.reverse()) {
+              const url = "service-installations/" + instance.id;
+              await call(url + "/termination", 202, instance.id + "-remove");
+              const terminated = await waitPhase(url, "TERMINATED");
+              demand(!terminated.endpoint && !terminated.credentialReference);
+            }
             await usage(0);
           }
           result.stage = "passed";
         } catch { /* Return safe coordinates only. */ }
         return result;
-      }, { mode, closed, version });
-      report.execution = { ...facts, version, closed };
+      }, { product, mode, closed, version });
+      report.execution = { ...facts, product, version, closed };
       assert.equal(facts.stage, "passed");
+      if (mode === "dynamic-order") {
+        await writeFile(path.join(path.dirname(retentionPath), "instances.json"), JSON.stringify(receipt), { flag: "wx", mode: 0o600 });
+      }
     });
   }
-  if (controlPlane && !dynamicRedis) {
+  if (controlPlane && !dynamicService) {
     await step("empty-authorized-service-list", async () => {
       await page.getByText("当前账号暂无可用服务。", { exact: false }).waitFor();
       assert.equal(await page.locator('a[href^="/console/products/"],a[href^="/console/devops/"],a[href^="/console/catalog/"]').count(), 0);

@@ -385,7 +385,18 @@ func TestOfflineAcceptancePullsOnlyTheSelectedImageSet(t *testing.T) {
 			t.Fatalf("wrong isolated inputs for %s: %v", id, images)
 		}
 	}
-	if AcceptanceImages("unknown") != nil || AcceptanceImages("service/postgres") != nil {
+	for _, id := range []string{"mysql", "postgresql", "rabbitmq", "redis", "elasticsearch", "logstash", "kibana"} {
+		pins := append(slices.Clone(want), DockerBasePinnedReference)
+		pins = append(pins, AcceptanceImages("service/"+id)...)
+		if id == "kibana" {
+			pins = append(pins, AcceptanceImages("service/elasticsearch")...)
+		}
+		slices.Sort(pins)
+		if got := AcceptanceImages("dynamic/" + id); !slices.Equal(got, slices.Compact(pins)) {
+			t.Fatalf("incorrect independent lifecycle inputs for %s", id)
+		}
+	}
+	if AcceptanceImages("unknown") != nil || AcceptanceImages("dynamic/postgres") != nil || AcceptanceImages("service/postgres") != nil {
 		t.Fatal("unrecognized input selected acceptance images")
 	}
 }
