@@ -1,0 +1,27 @@
+name: CI baseline
+
+# Temporary paired control. Only the audit verification change runs both
+# workflows. The old caller uses the same merge ref, diff base and Go jobs.
+on:
+  pull_request:
+    branches: [main]
+    paths: ['app/service/audit/internal/service/nethttp/handler.go']
+  push:
+    branches: [main]
+    paths: ['app/service/audit/internal/service/nethttp/handler.go']
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    uses: xiak/matrix/.github/workflows/tests.yml@33e4f2128ad658ef657d14c5f81dd9c10200a8b1
+  control:
+    if: always() && github.event_name == 'pull_request'
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - env:
+          RESULT: ${{ needs.tests.result }}
+        run: test "$RESULT" = success

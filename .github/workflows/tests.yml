@@ -14,6 +14,8 @@ permissions:
 env:
   GOMAXPROCS: '2'
   GOMEMLIMIT: '512MiB'
+  NODE_VERSION: '22.22.2'
+  NPM_VERSION: '11.6.4'
 
 jobs:
   changes:
@@ -25,11 +27,13 @@ jobs:
       ci: ${{ steps.select.outputs.ci }}
       console: ${{ steps.select.outputs.console }}
       console_jobs: ${{ steps.select.outputs.console_jobs }}
+      deps_key: ${{ steps.deps.outputs.cache-primary-key }}
+      deps_hit: ${{ steps.deps.outputs.cache-hit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && '2' || '0' }}
       - id: select
         name: Classify changes
         env:
@@ -48,12 +52,56 @@ jobs:
           fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
           python3 .github/scripts/select_tests.py "$base" --scope
+      - name: Look up the exact console installation
+        id: deps
+        if: ${{ !inputs.full && steps.select.outputs.console != 'none' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/ui/paas/_frontend/node_modules
+          key: console-deps-v1-ubuntu24-${{ runner.arch }}-${{ env.NODE_VERSION }}-${{ env.NPM_VERSION }}-${{ hashFiles('app/ui/paas/_frontend/package*.json', 'app/ui/paas/_frontend/.npmrc') }}
+          lookup-only: true
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: steps.select.outputs.console != 'none' && steps.deps.outputs.cache-hit != 'true'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: app/ui/paas/_frontend/package-lock.json
+      - name: Install once for every console lane on a cold run
+        if: steps.select.outputs.console != 'none' && steps.deps.outputs.cache-hit != 'true'
+        working-directory: app/ui/paas/_frontend
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/npm-cli" "npm@$NPM_VERSION" --ignore-scripts --no-audit --no-fund
+          export PATH="$RUNNER_TEMP/npm-cli/bin:$PATH"
+          test "$(npm --version)" = "$NPM_VERSION"
+          npm ci --no-audit --no-fund
+          mv "$RUNNER_TEMP/npm-cli" node_modules/.matrix-npm
+          tar --zstd -cf "$RUNNER_TEMP/console-deps.tar.zst" node_modules
+      - name: Share the clean installation within this run
+        if: steps.select.outputs.console != 'none' && steps.deps.outputs.cache-hit != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: console-deps-${{ github.run_id }}
+          path: ${{ runner.temp }}/console-deps.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+      - name: Publish the locked installation from main only
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-primary-key != '' && steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/ui/paas/_frontend/node_modules
+          key: ${{ steps.deps.outputs.cache-primary-key }}
 
   go:
     needs: changes
     if: needs.changes.outputs.go == 'true' || needs.changes.outputs.ci == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      # Gazelle builds its repository tools with Go. Reuse the host module
+      # and compiler caches rather than starting an empty cache per runner.
+      GO_REPOSITORY_USE_HOST_CACHE: '1'
     outputs:
       node: ${{ steps.select.outputs.node }}
       ha: ${{ steps.select.outputs.ha }}
@@ -61,11 +109,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          fetch-depth: 0
+          # The PR merge ref contains its diff base as the first parent.
+          fetch-depth: ${{ github.event_name == 'pull_request' && '2' || '0' }}
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version: '1.26.12'
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.mod
+            go.sum
+            MODULE.bazel
+            .bazelversion
       - uses: ./.github/actions/setup-bazel
         with:
           # Preserve the existing main/race cache. Ordinary builds never restore it.
@@ -76,7 +129,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/matrix-development
-          key: go-dev-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bazelversion', '.bazelrc', 'MODULE.bazel*', 'go.mod', 'go.sum', '**/BUILD.bazel', 'tools/bazel/*.bzl') }}
+          key: go-dev-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bazelversion', '.bazelrc', 'MODULE.bazel*', 'go.mod', 'go.sum', '**/BUILD.bazel', 'tools/bazel/*.bzl') }}
+          restore-keys: go-dev-v2-${{ runner.os }}-${{ runner.arch }}-
           lookup-only: ${{ github.ref == 'refs/heads/main' }}
       - name: Use the ordinary compilation cache for development
         if: ${{ !inputs.full && github.ref != 'refs/heads/main' }}
@@ -86,6 +140,7 @@ jobs:
         name: Select affected Go targets
         env:
           BASE: ${{ needs.changes.outputs.base }}
+          MATRIX_LOCAL_GO_GRAPH: '1'
         run: python3 .github/scripts/select_tests.py "$BASE"
       - name: Test selection, release acceptance and publication
         if: needs.changes.outputs.ci == 'true'
@@ -96,9 +151,12 @@ jobs:
       - name: Prime ordinary Go libraries once per build graph without running tests
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.development.outputs.cache-hit != 'true'
         run: |
+          go mod download
           bazel query 'kind("go_library rule", //...)' > "$RUNNER_TEMP/libraries"
           test -s "$RUNNER_TEMP/libraries"
-          echo //:gazelle >> "$RUNNER_TEMP/libraries"
+          # Every affected selection includes architecture. Build its test
+          # binary to warm the shared test toolchain without running any UT.
+          printf '%s\n' //:gazelle //test/architecture:architecture_test >> "$RUNNER_TEMP/libraries"
           bazel build --config=ci --disk_cache="$HOME/.cache/matrix-development" \
             --target_pattern_file="$RUNNER_TEMP/libraries"
       - name: Check the Bazel graph against Go sources and go.mod
@@ -175,8 +233,6 @@ jobs:
         include: ${{ fromJSON(needs.changes.outputs.console_jobs) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      NODE_VERSION: '22.22.2'
     defaults:
       run:
         working-directory: app/ui/paas/_frontend
@@ -184,12 +240,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          fetch-depth: ${{ matrix.task == 'vitest' && needs.changes.outputs.console == 'related' && '0' || '1' }}
+          fetch-depth: ${{ matrix.task == 'vitest' && needs.changes.outputs.console == 'related' && (github.event_name == 'pull_request' && '2' || '0') || '1' }}
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: app/ui/paas/_frontend/package-lock.json
+          package-manager-cache: false
+      - name: Restore the locked console installation
+        if: needs.changes.outputs.deps_hit == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/ui/paas/_frontend/node_modules
+          key: ${{ needs.changes.outputs.deps_key }}
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.changes.outputs.deps_hit != 'true'
+        with:
+          name: console-deps-${{ github.run_id }}
+          path: ${{ runner.temp }}
+      - name: Verify the shared console installation
+        env:
+          HIT: ${{ needs.changes.outputs.deps_hit }}
+        run: |
+          if [[ "$HIT" != true ]]; then
+            tar --zstd -xf "$RUNNER_TEMP/console-deps.tar.zst"
+          fi
+          echo "$PWD/node_modules/.matrix-npm/bin" >> "$GITHUB_PATH"
+          test "$(node_modules/.matrix-npm/bin/npm --version)" = "$NPM_VERSION"
+          test "$(node --version)" = "v$NODE_VERSION"
+          test -x node_modules/.bin/next
+          test -x node_modules/.bin/vitest
       - name: Identify incremental compiler state
         id: compiler
         if: ${{ !inputs.full && matrix.task != 'vitest' }}
@@ -226,11 +305,6 @@ jobs:
             if [[ "$EXACT" == true ]]; then match=exact; fi
           fi
           echo "Compiler cache ($STATE): $match" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Install console dependencies
-        run: |
-          npm install --global npm@11.6.4 --ignore-scripts --no-audit --no-fund
-          test "$(npm --version)" = 11.6.4
-          npm ci --no-audit --no-fund
       - uses: ./.github/actions/setup-bazel
       - name: Run the selected console checks
         working-directory: .
