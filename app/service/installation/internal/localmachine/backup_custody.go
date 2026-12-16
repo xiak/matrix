@@ -216,7 +216,7 @@ func startTOTPBackupCustody(
 }
 
 func totpBackupLeaseDecoder(profile release.DatabaseProfile) (func(io.Reader) (installationv1.TOTPBackupSnapshotLease, error), bool) {
-	if profile == release.CurrentDatabaseProfile() {
+	if release.IsCurrentDatabaseProfile(profile) {
 		return installationv1.DecodeTOTPBackupSnapshotLease, true
 	}
 	return nil, false

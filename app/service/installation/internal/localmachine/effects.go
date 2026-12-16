@@ -10,6 +10,7 @@ import (
 	"github.com/xiak/matrix/app/service/installation/internal/lifecycle"
 	"github.com/xiak/matrix/app/service/installation/internal/platformcommand"
 	"github.com/xiak/matrix/app/service/installation/nodeconfig"
+	"github.com/xiak/matrix/app/service/installation/release"
 )
 
 // Effects is the concrete Phase 1 Linux local-machine provider behind mx.
@@ -198,8 +199,7 @@ func (effects *Effects) ApplyRecoveryPhase(
 	plan platformcommand.RecoveryPlan,
 	phase lifecycle.Phase,
 ) error {
-	if effects == nil || effects.runtime == nil || effects.verifier == nil ||
-		effects.projectInspector == nil || effects.managedInventory == nil || ctx == nil {
+	if effects == nil || effects.runtime == nil || effects.verifier == nil || ctx == nil {
 		return errors.Join(
 			platformcommand.ErrEffectUnavailable,
 			errors.New("local-machine recovery effects are unavailable"),
@@ -249,25 +249,31 @@ func (effects *Effects) ObserveInstallation(
 	ctx context.Context,
 	installed platformcommand.InstalledPlan,
 ) (bool, error) {
+	ready, _, err := effects.observeInstalledPlatform(ctx, installed)
+	return ready, err
+}
+
+func (effects *Effects) observeInstalledPlatform(ctx context.Context, installed platformcommand.InstalledPlan) (bool, release.Manifest, error) {
 	if effects == nil || effects.runtime == nil || ctx == nil {
-		return false, errors.Join(
+		return false, release.Manifest{}, errors.Join(
 			platformcommand.ErrEffectUnavailable,
 			errors.New("local-machine observation is unavailable"),
 		)
 	}
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return false, release.Manifest{}, err
 	}
 	plan, err := authenticateInstalledPlan(installed)
 	if err != nil {
-		return false, errors.Join(platformcommand.ErrEffectVerification, err)
+		return false, release.Manifest{}, errors.Join(platformcommand.ErrEffectVerification, err)
 	}
 	defer clear(plan.TrustBytes)
 	_, expectation, err := prepareAuthenticatedPlatformObservation(ctx, effects.runtime, plan)
 	if err != nil {
-		return false, err
+		return false, release.Manifest{}, err
 	}
-	return observePlatformProject(ctx, effects.runtime, expectation)
+	ready, err := observePlatformProject(ctx, effects.runtime, expectation)
+	return ready, plan.Bundle.Manifest, err
 }
 
 // VerifyInstallation reauthenticates the current release, checks the exact

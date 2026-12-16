@@ -34,6 +34,7 @@ const (
 	predecessorBackupAPIVersion      = "installation.matrix.xiak.com/v2"
 	legacyBackupAPIVersion           = "installation.matrix.xiak.com/v1"
 	backupKind                       = "PlatformBackup"
+	controlPlaneBackupKind           = "ControlPlaneBackup"
 	backupSealAlgorithm              = "HMAC-SHA256"
 	backupSealKeyID                  = "installation-backup-v1"
 	backupSealDomain                 = "matrix-platform-backup-v1\x00"
@@ -82,6 +83,10 @@ type backupTOTPBackupCustody struct {
 // sealed bytes. New backups must bind the complete release database profile.
 func (manifest backupManifest) databaseProfile() (release.DatabaseProfile, error) {
 	profile := manifest.Database
+	control := manifest.Kind == controlPlaneBackupKind
+	if control && (manifest.APIVersion != backupAPIVersion || profile != release.ControlPlaneDatabaseProfile() || manifest.ManagedServiceInventory != "") {
+		return release.DatabaseProfile{}, errors.New("control plane backup inventory is invalid")
+	}
 	switch manifest.APIVersion {
 	case legacyBackupAPIVersion:
 		if manifest.SchemaVersion == 0 || profile != (release.DatabaseProfile{}) ||
@@ -113,11 +118,14 @@ func (manifest backupManifest) databaseProfile() (release.DatabaseProfile, error
 			!validSHA256(manifest.AccessKeyWrapping.Commitment) ||
 			validateBackupTOTPBackupCustody(manifest.TOTPBackupCustody) != nil ||
 			!validSHA256(manifest.AuthenticationStateDigest) ||
-			!validSHA256(manifest.ManagedServiceInventory) {
+			(!control && !validSHA256(manifest.ManagedServiceInventory)) {
 			return release.DatabaseProfile{}, errors.New("backup security custody is invalid")
 		}
 	default:
 		return release.DatabaseProfile{}, errors.New("backup version is unsupported")
+	}
+	if control {
+		return profile, nil
 	}
 	if err := release.ValidateDatabaseProfile(profile); err != nil {
 		return release.DatabaseProfile{}, err
@@ -143,7 +151,7 @@ func (effects *Effects) InspectBackup(
 	installed platformcommand.InstalledPlan,
 	backupID string,
 ) (platformcommand.RecoverySource, error) {
-	if effects == nil || effects.managedInventory == nil || ctx == nil {
+	if effects == nil || ctx == nil {
 		return platformcommand.RecoverySource{}, errors.Join(
 			platformcommand.ErrEffectUnavailable,
 			errors.New("local-machine backup inspection is unavailable"),
@@ -201,15 +209,17 @@ func (effects *Effects) InspectBackup(
 		)
 	}
 	clear(target.TrustBytes)
-	if err := verifyWorkloadSecretRestore(
-		installed.Root, filepath.Join(relative, workloadSecretsFilename), false,
-	); err != nil {
-		return platformcommand.RecoverySource{}, errors.Join(
-			platformcommand.ErrEffectConflict, err,
-		)
-	}
-	if err := requireManagedServiceInventory(installed.Root, manifest.ManagedServiceInventory, effects.managedInventory); err != nil {
-		return platformcommand.RecoverySource{}, err
+	if manifest.Kind != controlPlaneBackupKind {
+		if err := verifyWorkloadSecretRestore(
+			installed.Root, filepath.Join(relative, workloadSecretsFilename), false,
+		); err != nil {
+			return platformcommand.RecoverySource{}, errors.Join(
+				platformcommand.ErrEffectConflict, err,
+			)
+		}
+		if err := requireManagedServiceInventory(installed.Root, manifest.ManagedServiceInventory, effects.managedInventory); err != nil {
+			return platformcommand.RecoverySource{}, err
+		}
 	}
 	return platformcommand.RecoverySource{
 		InstallationID:            installed.InstallationID,
@@ -227,8 +237,7 @@ func (effects *Effects) CreateBackup(
 	ctx context.Context,
 	request platformcommand.BackupPlan,
 ) error {
-	if effects == nil || effects.runtime == nil || effects.entropy == nil || effects.managedInventory == nil ||
-		ctx == nil {
+	if effects == nil || effects.runtime == nil || effects.entropy == nil || ctx == nil {
 		return errors.Join(
 			platformcommand.ErrEffectUnavailable,
 			errors.New("local-machine backup is unavailable"),
@@ -349,14 +358,19 @@ func createBackup(
 			_ = removeManagedTree(plan.Root, partialRelative)
 		}
 	}()
-	managedInventory, err := readManagedServiceInventory(plan.Root, inspectManagedInventory)
-	if err != nil {
-		return err
-	}
-
+	kind := backupKind
+	managedInventory := ""
 	secretsRelative := filepath.Join(partialRelative, workloadSecretsFilename)
-	if err := writeWorkloadSecretsArchive(plan.Root, secretsRelative); err != nil {
-		return errors.Join(platformcommand.ErrEffectVerification, err)
+	if plan.Bundle.Manifest.Kind == release.ControlPlaneManifestKind {
+		kind = controlPlaneBackupKind
+	} else {
+		managedInventory, err = readManagedServiceInventory(plan.Root, inspectManagedInventory)
+		if err != nil {
+			return err
+		}
+		if err := writeWorkloadSecretsArchive(plan.Root, secretsRelative); err != nil {
+			return errors.Join(platformcommand.ErrEffectVerification, err)
+		}
 	}
 	databaseSize, err := observeDatabaseSize(ctx, runtimeBoundary, postgresID)
 	if err != nil {
@@ -392,8 +406,10 @@ func createBackup(
 	); err != nil {
 		return err
 	}
-	if err := requireManagedServiceInventory(plan.Root, managedInventory, inspectManagedInventory); err != nil {
-		return err
+	if kind == backupKind {
+		if err := requireManagedServiceInventory(plan.Root, managedInventory, inspectManagedInventory); err != nil {
+			return err
+		}
 	}
 	if err := verifyDatabaseDump(ctx, streaming, plan.Root, dumpRelative, postgresID); err != nil {
 		return err
@@ -414,23 +430,25 @@ func createBackup(
 	}
 	dumpArtifact.Path = databaseDumpFilename
 	dumpArtifact.MediaType = "application/vnd.postgresql.custom"
-	secretsArtifact, err := inspectBackupArtifact(
-		plan.Root, secretsRelative, maximumWorkloadSecretArchiveSize,
-	)
-	if err != nil {
-		return errors.Join(platformcommand.ErrEffectVerification, err)
+	artifacts := []backupArtifact{dumpArtifact}
+	if kind == backupKind {
+		secretsArtifact, err := inspectBackupArtifact(plan.Root, secretsRelative, maximumWorkloadSecretArchiveSize)
+		if err != nil {
+			return errors.Join(platformcommand.ErrEffectVerification, err)
+		}
+		secretsArtifact.Path = workloadSecretsFilename
+		secretsArtifact.MediaType = "application/vnd.xiak.matrix.workload-secrets.tar"
+		artifacts = append(artifacts, secretsArtifact)
 	}
-	secretsArtifact.Path = workloadSecretsFilename
-	secretsArtifact.MediaType = "application/vnd.xiak.matrix.workload-secrets.tar"
 	manifest := backupManifest{
-		APIVersion: backupAPIVersion, Kind: backupKind,
+		APIVersion: backupAPIVersion, Kind: kind,
 		BackupID: backupID, InstallationID: plan.InstallationID,
 		ReleaseID:                 plan.Bundle.Manifest.Release.ID,
 		ReleaseDigest:             plan.Bundle.ManifestSHA256,
 		Database:                  plan.Bundle.Manifest.Database,
 		CreatedAt:                 createdAt,
 		ManagedServiceInventory:   managedInventory,
-		Artifacts:                 []backupArtifact{dumpArtifact, secretsArtifact},
+		Artifacts:                 artifacts,
 		AccessKeyWrapping:         accessKeyWrapping,
 		TOTPBackupCustody:         totpCustody,
 		AuthenticationStateDigest: lease.AuthenticationStateDigest,
@@ -962,24 +980,8 @@ func readVerifiedBackupDirectory(
 		)
 	}
 	entries, err := os.ReadDir(target)
-	wantNames := []string{backupManifestFilename, databaseDumpFilename, workloadSecretsFilename}
-	if err != nil || len(entries) != len(wantNames) {
-		return backupManifest{}, "", errors.Join(
-			platformcommand.ErrEffectVerification,
-			errors.New("backup inventory is invalid"),
-		)
-	}
-	actualNames := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		actualNames = append(actualNames, entry.Name())
-	}
-	slices.Sort(actualNames)
-	slices.Sort(wantNames)
-	if !slices.Equal(actualNames, wantNames) {
-		return backupManifest{}, "", errors.Join(
-			platformcommand.ErrEffectVerification,
-			errors.New("backup inventory is invalid"),
-		)
+	if err != nil || len(entries) < 2 || len(entries) > 3 {
+		return backupManifest{}, "", errors.Join(platformcommand.ErrEffectVerification, errors.New("backup inventory is invalid"))
 	}
 	content, err := readManagedFile(
 		root, filepath.Join(relative, backupManifestFilename), maximumBackupManifestBytes,
@@ -992,13 +994,13 @@ func readVerifiedBackupDirectory(
 	manifestDigest := "sha256:" + hex.EncodeToString(manifestDigestValue[:])
 	var manifest backupManifest
 	if contractjson.DecodeObjectBytes(content, maximumBackupManifestBytes, &manifest) != nil ||
-		manifest.Kind != backupKind ||
+		(manifest.Kind != backupKind && manifest.Kind != controlPlaneBackupKind) ||
 		manifest.BackupID != backupID || manifest.InstallationID != installationID ||
 		manifest.ReleaseID == "" || !validSHA256(manifest.ReleaseDigest) ||
 		manifest.CreatedAt.IsZero() ||
 		manifest.CreatedAt.Location() != time.UTC ||
 		manifest.CreatedAt != manifest.CreatedAt.Truncate(time.Microsecond) ||
-		len(manifest.Artifacts) != 2 || manifest.Seal == nil ||
+		manifest.Seal == nil ||
 		manifest.Seal.Algorithm != backupSealAlgorithm ||
 		manifest.Seal.KeyID != backupSealKeyID || !validSHA256(manifest.Seal.Value) {
 		return backupManifest{}, "", errors.Join(
@@ -1025,6 +1027,22 @@ func readVerifiedBackupDirectory(
 		{databaseDumpFilename, "application/vnd.postgresql.custom", maximumDatabaseDumpBytes},
 		{workloadSecretsFilename, "application/vnd.xiak.matrix.workload-secrets.tar", maximumWorkloadSecretArchiveSize},
 	}
+	if manifest.Kind == controlPlaneBackupKind {
+		wantArtifacts = wantArtifacts[:1]
+	}
+	if len(manifest.Artifacts) != len(wantArtifacts) || len(entries) != len(wantArtifacts)+1 {
+		return backupManifest{}, "", errors.Join(platformcommand.ErrEffectVerification, errors.New("backup inventory differs from its signed profile"))
+	}
+	wantNames := []string{backupManifestFilename}
+	for _, want := range wantArtifacts {
+		wantNames = append(wantNames, want.path)
+	}
+	slices.Sort(wantNames)
+	for index, entry := range entries {
+		if entry.Name() != wantNames[index] {
+			return backupManifest{}, "", errors.Join(platformcommand.ErrEffectVerification, errors.New("backup inventory is invalid"))
+		}
+	}
 	for index, want := range wantArtifacts {
 		artifact := manifest.Artifacts[index]
 		if artifact.Path != want.path || artifact.MediaType != want.mediaType ||
@@ -1044,10 +1062,10 @@ func readVerifiedBackupDirectory(
 			)
 		}
 	}
-	if err := verifyWorkloadSecretsArchive(
-		root, filepath.Join(relative, workloadSecretsFilename),
-	); err != nil {
-		return backupManifest{}, "", errors.Join(platformcommand.ErrEffectVerification, err)
+	if manifest.Kind != controlPlaneBackupKind {
+		if err := verifyWorkloadSecretsArchive(root, filepath.Join(relative, workloadSecretsFilename)); err != nil {
+			return backupManifest{}, "", errors.Join(platformcommand.ErrEffectVerification, err)
+		}
 	}
 	return manifest, manifestDigest, nil
 }

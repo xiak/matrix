@@ -36,6 +36,57 @@ func TestControlPlaneCannotReplaceCombinedInstallationWithoutHandoff(t *testing.
 	}
 }
 
+func TestSignedControlPlaneLifecycleKeepsIdentityAcrossReleaseChanges(t *testing.T) {
+	fixtures, err := releasetest.WriteControlPlaneSequence(t.TempDir(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []lifecycle.Action{lifecycle.ActionRollback, lifecycle.ActionRecover} {
+		t.Run(string(action), func(t *testing.T) {
+			ctx := context.Background()
+			effects := &installEffects{observeReady: true}
+			backend := newTestBackend(t, effects)
+			root := filepath.Join(t.TempDir(), "matrix")
+			initial, err := backend.Run(ctx, installRequest(root, fixtures[0]))
+			if err != nil || !initial.Changed {
+				t.Fatal("install control plane", err)
+			}
+			materializeInstalledRelease(t, root, fixtures[0])
+			if replay, err := backend.Run(ctx, installRequest(root, fixtures[0])); err != nil || replay.Changed {
+				t.Fatal("replay control plane", err)
+			}
+			id := readJournal(t, root).InstallationID
+			upgraded, err := backend.Run(ctx, upgradeRequest(root, fixtures[1]))
+			if err != nil || upgraded.BackupID == "" || upgraded.PreviousID != initial.ReleaseID {
+				t.Fatal("upgrade control plane", err)
+			}
+			materializeInstalledRelease(t, root, fixtures[1])
+			request := cli.Request{Action: action, Root: root}
+			if action == lifecycle.ActionRecover {
+				request.BackupID = upgraded.BackupID
+				effects.recoverySource = RecoverySource{
+					InstallationID: id, BackupID: upgraded.BackupID,
+					BackupDigest:      "sha256:" + strings.Repeat("e", 64),
+					TOTPCustodyDigest: "sha256:" + strings.Repeat("c", 64),
+					ReleaseID:         initial.ReleaseID, ReleaseDigest: fixtures[0].ManifestDigest,
+					Database: fixtures[0].Manifest.Database,
+				}
+				_, err := backend.Run(ctx, request)
+				assertFault(t, err, cli.FaultVerification, "RECOVERY_SOURCE_INVALID")
+				effects.recoverySource.AuthenticationStateDigest = "sha256:" + strings.Repeat("d", 64)
+			}
+			result, err := backend.Run(ctx, request)
+			if err != nil || !result.Changed || result.ReleaseID != initial.ReleaseID {
+				t.Fatalf("restore control plane predecessor: %#v / %v", result, err)
+			}
+			state := readJournal(t, root)
+			if state.Active != nil || state.CurrentReleaseDigest != fixtures[0].ManifestDigest || state.InstallationID != id {
+				t.Fatal("control plane changed installation identity or lost its pinned release")
+			}
+		})
+	}
+}
+
 func TestInstallCommitsPinnedReleaseOnlyAfterEffectsAndReplays(t *testing.T) {
 	fixture := writeReleaseFixture(t)
 	effects := &installEffects{}

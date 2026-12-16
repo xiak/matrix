@@ -207,20 +207,24 @@ Current evidence (checked 2026-11-04):
 
 ## Release inventory and ownership
 
-An accepted bundle contains the exact immutable payloads required by
-[`ADR-0002`](../architecture/ADR-0002-product-boundary.md):
+The signed release kind selects the exact immutable inventory required by
+[`ADR-0002`](../architecture/ADR-0002-product-boundary.md).
+`OfflineControlPlaneRelease` owns the following inventory.
 
 - the `mx` Linux/amd64 executable and internal Matrix service executables;
 - independently runnable IAM and Audit authorities;
-- the PaaS HTTP control plane, Operation worker, Audit dispatcher, and Compose
-  DeploymentExecutor;
-- APISIX as the northbound gateway and an independent PaaS UI;
-- PostgreSQL and every other approved third-party runtime image;
+- APISIX, the platform discovery API and the Matrix console;
+- the platform's internal PostgreSQL image;
 - generated-at-install Compose input owned by Matrix, migration assets, and
   non-secret verification metadata;
-- the canonical IAM product-authorization catalog, containing additional
-  Profiles plus product-owned service-role ceilings and templates, consumed
-  only by the one-shot IAM migration boundary.
+- an empty canonical product authorization catalog, consumed only by the
+  one-shot IAM migration boundary.
+
+The combined `OfflineRelease` additionally includes its declared PaaS API,
+workers, executor and workload probe, the selected product images, and any
+signed authorization profiles, service-role ceilings and templates. DevOps
+brings its runner payload. Replaying a combined installation preserves all
+these bindings. Changing the release kind in place is rejected.
 
 This FEAT owns distribution and lifecycle integration, not the internal IAM,
 Audit, apphosting, gateway, or UI business models. Their owning contracts must
@@ -395,7 +399,13 @@ profile pair; it never admits a skipped or arbitrary downgrade, while direct
 rollback remains equal-profile only. Backups remain installation-owned,
 restrictive, sealed, and excluded from support evidence.
 
-Every current backup also binds a provider-neutral managed-service inventory
+The sealed v4 `ControlPlaneBackup` contains one database dump with the IAM
+and Audit schema commitments. It requires the same authenticated recovery
+proofs as the combined backup. It rejects a workload archive or managed
+inventory witness. Restore never enumerates tenant projects or creates a
+verification deployment for this profile.
+
+Every current combined `PlatformBackup` binds a provider-neutral managed-service inventory
 witness. The witness commits only sorted provider-directory and provider-
 project identities below the protected installation root; it never reads or
 serializes service data, credentials, endpoints, configuration, or provider

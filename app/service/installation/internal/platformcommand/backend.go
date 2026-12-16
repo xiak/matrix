@@ -270,7 +270,7 @@ type CredentialRecoveryPlan struct {
 // the dedicated IAM transaction and closed offline Audit fact. A contract-only
 // consumer must not invoke it against the earlier running authority profile.
 func ValidateCredentialRecoveryProfile(profile release.DatabaseProfile) error {
-	if profile != release.CurrentDatabaseProfile() {
+	if !release.IsCurrentDatabaseProfile(profile) {
 		return ErrEffectPrecondition
 	}
 	return nil
@@ -645,10 +645,10 @@ func (backend *Backend) install(
 	if err != nil {
 		return cli.Result{}, fault(cli.FaultVerification, "RELEASE_BUNDLE_INVALID")
 	}
-	if verified.Manifest.Kind != release.ManifestKind {
+	if verified.Manifest.Kind != release.ManifestKind && verified.Manifest.Kind != release.ControlPlaneManifestKind {
 		return cli.Result{}, fault(cli.FaultVerification, "RELEASE_PROFILE_UNSUPPORTED")
 	}
-	if verified.Manifest.TopologyDigest != topology.ContractDigest() {
+	if !topology.SupportsCandidateContract(verified.Manifest) {
 		return cli.Result{}, fault(cli.FaultVerification, "TOPOLOGY_CONTRACT_UNSUPPORTED")
 	}
 	if verified.Manifest.Release.PreviousID != "" ||
@@ -825,7 +825,7 @@ func (backend *Backend) upgrade(
 	if err != nil {
 		return cli.Result{}, fault(cli.FaultVerification, "RELEASE_BUNDLE_INVALID")
 	}
-	if targetBundle.Manifest.Kind != release.ManifestKind {
+	if targetBundle.Manifest.Kind != release.ManifestKind && targetBundle.Manifest.Kind != release.ControlPlaneManifestKind {
 		return cli.Result{}, fault(cli.FaultVerification, "RELEASE_PROFILE_UNSUPPORTED")
 	}
 	securityMail, err := backend.effects.ReadSecurityMailConfiguration(ctx, request.SecurityMailConfiguration)
@@ -833,7 +833,7 @@ func (backend *Backend) upgrade(
 		return cli.Result{}, fault(cli.FaultVerification, "SECURITY_MAIL_CONFIGURATION_INVALID")
 	}
 	defer securityMail.Clear()
-	if targetBundle.Manifest.TopologyDigest != topology.ContractDigest() {
+	if !topology.SupportsCandidateContract(targetBundle.Manifest) {
 		return cli.Result{}, fault(cli.FaultVerification, "TOPOLOGY_CONTRACT_UNSUPPORTED")
 	}
 	if state.SecurityMailDigest != "" && state.SecurityMailDigest != securityMail.Digest {
@@ -1117,9 +1117,9 @@ func (backend *Backend) recover(
 	if source.InstallationID != state.InstallationID || source.BackupID != request.BackupID ||
 		source.ReleaseID == "" || source.ReleaseDigest == "" || source.BackupDigest == "" ||
 		iamv1.ValidateDigest("TOTP custody digest", source.TOTPCustodyDigest) != nil ||
-		(source.Database == release.CurrentDatabaseProfile() && source.AuthenticationStateDigest == "") ||
+		(release.IsCurrentDatabaseProfile(source.Database) && source.AuthenticationStateDigest == "") ||
 		(source.AuthenticationStateDigest != "" && iamv1.ValidateDigest("authentication state digest", source.AuthenticationStateDigest) != nil) ||
-		release.ValidateDatabaseProfile(source.Database) != nil {
+		(source.Database != release.ControlPlaneDatabaseProfile() && release.ValidateDatabaseProfile(source.Database) != nil) {
 		return cli.Result{}, fault(cli.FaultVerification, "RECOVERY_SOURCE_INVALID")
 	}
 	targetBundle, err := authenticateJournalRelease(

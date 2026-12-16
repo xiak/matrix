@@ -155,6 +155,12 @@ func ControlPlaneDatabaseProfile() DatabaseProfile {
 	}
 }
 
+// IsCurrentDatabaseProfile limits IAM recovery and authentication custody
+// to the two complete compositions supported by this release.
+func IsCurrentDatabaseProfile(profile DatabaseProfile) bool {
+	return profile == ControlPlaneDatabaseProfile() || profile == CurrentDatabaseProfile()
+}
+
 type ProductID string
 
 const (

@@ -14,6 +14,7 @@ import (
 	"github.com/xiak/matrix/app/service/installation/internal/lifecycle"
 	"github.com/xiak/matrix/app/service/installation/internal/platformcommand"
 	"github.com/xiak/matrix/app/service/installation/nodeconfig"
+	"github.com/xiak/matrix/app/service/installation/release"
 )
 
 // The pending file is never mounted into a service. It binds both sides of
@@ -45,15 +46,18 @@ func readNodeController(root, installationID string) (nodeconfig.ControllerConfi
 	return configuration, encoded, nil
 }
 
-// InstallationStatus runs under the journal lock. ObserveInstallation already
-// authenticated this release. Read the mutable controller afresh for the digest.
+// InstallationStatus reads the mutable controller only when the authenticated
+// installation owns one. The same observation supplies the release inventory.
 func (effects *Effects) InstallationStatus(ctx context.Context, installed platformcommand.InstalledPlan) (bool, string, error) {
-	ready, err := effects.ObserveInstallation(ctx, installed)
+	ready, manifest, err := effects.observeInstalledPlatform(ctx, installed)
 	if err != nil {
 		return false, "", err
 	}
 	if err := ctx.Err(); err != nil {
 		return false, "", err
+	}
+	if manifest.Kind == release.ControlPlaneManifestKind {
+		return ready, "", nil
 	}
 	configuration, encoded, err := readNodeController(installed.Root, installed.InstallationID)
 	defer configuration.Clear()
@@ -76,6 +80,9 @@ func (effects *Effects) PrepareNodeConnections(ctx context.Context, installed pl
 		return platformcommand.NodeConnectionsPlan{}, invalid
 	}
 	defer clear(installation.TrustBytes)
+	if installation.Bundle.Manifest.Kind == release.ControlPlaneManifestKind {
+		return platformcommand.NodeConnectionsPlan{}, platformcommand.ErrEffectPrecondition
+	}
 	if _, err := verifiedInstallationConfiguration(installation); err != nil {
 		return platformcommand.NodeConnectionsPlan{}, invalid
 	}
