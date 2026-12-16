@@ -17,6 +17,7 @@ import (
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
 )
 
+const workloadRestart = "unless-stopped"
 const maxComposeDocumentBytes = 4 * 1024 * 1024
 
 // ArtifactResolver proves that a public artifact digest is already present
@@ -188,6 +189,7 @@ func (compiler *Compiler) Compile(
 			Endpoints: endpoints,
 			Service: composeService{
 				PullPolicy:  "never",
+				Restart:     workloadRestart,
 				Environment: environment,
 				Expose:      exposed,
 				Secrets:     grants,
@@ -268,6 +270,7 @@ type preparedService struct {
 type composeService struct {
 	Image       string               `json:"image"`
 	PullPolicy  string               `json:"pull_policy"`
+	Restart     string               `json:"restart,omitempty"`
 	Environment map[string]string    `json:"environment,omitempty"`
 	Expose      []string             `json:"expose,omitempty"`
 	Secrets     []composeSecretGrant `json:"secrets,omitempty"`

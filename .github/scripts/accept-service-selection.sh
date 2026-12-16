@@ -344,6 +344,12 @@ FAULT
   done
   capture_control > "$work/evidence/platform-restarted.json"
   cp "$work/evidence/platform-restarted.json" "$work/evidence/platform-before.json"
+  if [[ "$service" == APPLICATION_PAAS ]]; then
+    capture_instances > "$work/evidence/instances-restarted.json"
+    jq -e --slurpfile before "$work/evidence/instances-before.json" '
+      .[0].id == $before[0][0].id and .[0].image == $before[0][0].image and
+      .[0].started != $before[0][0].started' "$work/evidence/instances-restarted.json" > /dev/null
+  fi
   probe_product restart
   selection_browser dynamic-terminate dynamic-terminate
   if [[ "$native" == true ]]; then probe_product terminate; fi
