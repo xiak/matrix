@@ -93,10 +93,13 @@ type productEffects struct {
 	publication                          lifecycle.ProductInventory
 	executions                           int
 	failCommit, failRestore, failUpgrade bool
+	suspended, failResume                bool
+	activeHost                           string
 }
 
-func (p *productEffects) ProductHost(InstalledPlan) (InstallPlan, error) {
+func (p *productEffects) ProductHost(host InstalledPlan) (InstallPlan, error) {
 	plan := p.plan
+	plan.Bundle.Manifest.Release.ID = host.ReleaseID
 	plan.TrustBytes = slices.Clone(plan.TrustBytes)
 	return plan, nil
 }
@@ -111,9 +114,17 @@ func (p *productEffects) ProjectProducts(_ InstallPlan, i lifecycle.ProductInven
 	p.publication = i
 	return nil
 }
-func (p *productEffects) ReconcileProducts(_ context.Context, _ InstallPlan, target ProductDeployment) error {
+func (p *productEffects) ReconcileProducts(_ context.Context, plan InstallPlan, target ProductDeployment) error {
 	next, adapter, retiring := target.Bindings, target.RuntimeDigest, target.Retiring
 	p.executions++
+	if p.publication.Pending == nil && target.ExistingAuthority && reflect.DeepEqual(p.publication.Bindings, next) && len(next) > 0 && next[0].Current.RuntimeDigest == adapter {
+		if !target.SuspendAccess && p.failResume {
+			return ErrEffectUnavailable
+		}
+		p.activeHost = plan.Bundle.Manifest.Release.ID
+		p.suspended = target.SuspendAccess
+		return nil
+	}
 	if p.publication.Pending == nil || adapter == "" {
 		return ErrEffectOutcomeUnknown
 	}
@@ -187,6 +198,52 @@ func TestSignedServiceAdmissionResumesCompensationAndPublication(t *testing.T) {
 	}
 	if _, err := backend.RunProduct(ctx, next); err == nil {
 		t.Fatal("replay accepted modified bytes")
+	}
+}
+
+func TestPlatformReplacementPreservesCommittedProductsAcrossResumeAndCompensation(t *testing.T) {
+	f, err := releasetest.WriteProductAdmission(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _, err := release.ReadTrustRootFile(f[0].TrustPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, compensate := range []bool{false, true} {
+		root := filepath.Join(t.TempDir(), "matrix")
+		effects := &productEffects{installEffects: &installEffects{observeReady: true}, plan: InstallPlan{Root: root, TrustBytes: key, Bundle: release.VerifiedBundle{Manifest: f[0].Manifest}}}
+		backend := newTestBackend(t, effects)
+		ctx := context.Background()
+		if _, err := backend.Run(ctx, installRequest(root, f[0])); err != nil {
+			t.Fatal(err)
+		}
+		materializeInstalledRelease(t, root, f[0])
+		inventory, err := backend.RunProduct(ctx, cli.ProductRequest{Root: root, ProductID: "redis", Action: lifecycle.InstallProduct, Bundle: f[2].Root, TrustKey: f[2].TrustPath, RuntimeBundle: f[1].Root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if acceptsProductAuthority(readJournal(t, root), f[1].Manifest) {
+			t.Fatal("active products admitted an incompatible host")
+		}
+		request := upgradeRequest(root, f[4])
+		want := f[4].Manifest.Release.ID
+		if compensate {
+			want = f[0].Manifest.Release.ID
+			effects.upgradeFailPhase = lifecycle.PhaseVerifying
+			effects.upgradeFailErr = ErrEffectVerification
+		}
+		effects.failResume = true
+		if _, err := backend.Run(ctx, request); err == nil || !effects.suspended || readJournal(t, root).Active == nil {
+			t.Fatal("an unconfirmed product handoff was committed", err)
+		}
+		effects.failResume = false
+		_, err = backend.Run(ctx, request)
+		journal := readJournal(t, root)
+		if (err != nil) != compensate || effects.suspended || effects.activeHost != want || journal.Active != nil ||
+			journal.CurrentReleaseID != want || !reflect.DeepEqual(journal.Inventory(), inventory) {
+			t.Fatal("product authority changed or access stayed suspended", err)
+		}
 	}
 }
 

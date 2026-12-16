@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 // Only public UI evidence is exported. Never emit browser errors, HTTP bodies,
 // storage, traces or the private retention fixture: they may contain secrets.
 const [retentionPath, playwrightPath, evidencePath, mode] = process.argv.slice(2);
-const dynamicRedis = ["dynamic-order", "dynamic-upgrade", "dynamic-retained", "dynamic-closed", "dynamic-terminate", "dynamic-reattached", "dynamic-reopened"].includes(mode);
+const dynamicRedis = ["dynamic-order", "dynamic-upgrade", "dynamic-retained", "dynamic-closed", "dynamic-terminate", "dynamic-maintained", "dynamic-reattached", "dynamic-reopened"].includes(mode);
 const controlPlane = dynamicRedis || mode === "control-plane" || mode === "control-first-use";
 const redisOnly = ["redis-first-use", "redis-closed", "redis-restored"].includes(mode);
 const firstUse = mode === "first-use" || mode === "control-first-use" || mode === "redis-first-use";
@@ -286,7 +286,7 @@ try {
 
   if (dynamicRedis) {
     await step("live-admission-and-tenant-authority", async () => {
-      const closed = ["dynamic-closed", "dynamic-terminate", "dynamic-reattached"].includes(mode);
+      const closed = ["dynamic-closed", "dynamic-terminate", "dynamic-maintained", "dynamic-reattached"].includes(mode);
       const version = mode === "dynamic-upgrade" ? "v1.3.1" : "v1.3.0";
       await page.getByText("redis", { exact: true }).waitFor();
       const facts = await page.evaluate(async ({ mode, closed, version }) => {
