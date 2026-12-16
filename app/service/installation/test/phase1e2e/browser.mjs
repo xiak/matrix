@@ -288,16 +288,25 @@ try {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
       await page.setViewportSize({ width: 1440, height: 900 });
     });
-    await step("identity-and-audit-without-tenant-apis", async () => {
-      for (const [label, route] of [["访问控制", "access"], ["审计日志", "audit"]]) {
+    for (const [label, route] of [["访问控制", "access"], ["审计日志", "audit"]]) {
+      await step(`control-plane-${route}`, async () => {
         await page.getByRole("navigation", { name: "控制面导航" }).getByRole("link", { name: label, exact: true }).click();
         await page.waitForURL(`${origin}/console/${route}/`);
         await page.getByRole("heading", { name: label, level: 1, exact: true }).first().waitFor();
-      }
-      assert.equal(report.tenantRequests, 0);
-      for (const route of ["/console/products/mysql/", "/console/devops/", "/api/paas/ready", "/api/devops/ready"]) {
-        assert.equal((await page.request.get(origin + route)).status(), 404);
-      }
+        assert.equal(report.tenantRequests, 0);
+      });
+    }
+    await step("uninstalled-routes-not-found", async () => {
+      // The independent Node request client has no browser SPKI pin. Probe
+      // through Chromium using the same pinned origin on a separate page.
+      const probe = await page.context().newPage();
+      try {
+        await probe.goto(origin + "/ready");
+        for (const route of ["/console/products/mysql/", "/console/devops/", "/api/paas/ready", "/api/devops/ready"]) {
+          const status = await probe.evaluate(async (path) => (await fetch(path, { redirect: "manual" })).status, route);
+          assert.equal(status, 404);
+        }
+      } finally { await probe.close(); }
     });
   }
   for (const product of products) {
