@@ -87,6 +87,108 @@ func TestSignedControlPlaneLifecycleKeepsIdentityAcrossReleaseChanges(t *testing
 	}
 }
 
+type productEffects struct {
+	*installEffects
+	plan                                 InstallPlan
+	publication                          lifecycle.ProductInventory
+	executions                           int
+	failCommit, failRestore, failUpgrade bool
+}
+
+func (p *productEffects) ProductHost(InstalledPlan) (InstallPlan, error) {
+	plan := p.plan
+	plan.TrustBytes = slices.Clone(plan.TrustBytes)
+	return plan, nil
+}
+func (p *productEffects) StageProduct(plan InstallPlan, bundle release.VerifiedBundle, key []byte) error {
+	_, err := release.StageServiceDirectory(bundle, key, filepath.Join(plan.Root, strings.TrimPrefix(bundle.ManifestSHA256, "sha256:")), bundle.Manifest.Products[0].ID)
+	return err
+}
+func (p *productEffects) ProjectProducts(_ InstallPlan, i lifecycle.ProductInventory) error {
+	if p.failCommit && i.Pending == nil {
+		return ErrEffectUnavailable
+	}
+	p.publication = i
+	return nil
+}
+func (p *productEffects) ReconcileProducts(_ context.Context, _ InstallPlan, next []lifecycle.ProductBinding, adapter, retiring string) error {
+	p.executions++
+	if p.publication.Pending == nil || adapter == "" {
+		return ErrEffectOutcomeUnknown
+	}
+	if retiring != "" {
+		return ErrEffectVerification
+	}
+	if len(next) == 1 && ((next[0].Previous != nil && p.failUpgrade) || (next[0].Previous == nil && p.failRestore)) {
+		return ErrEffectVerification
+	}
+	return nil
+}
+
+func TestSignedServiceAdmissionResumesCompensationAndPublication(t *testing.T) {
+	f, err := releasetest.WriteProductAdmission(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _, err := release.ReadTrustRootFile(f[0].TrustPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "matrix")
+	effects := &productEffects{installEffects: &installEffects{observeReady: true}, plan: InstallPlan{Root: root, TrustBytes: key, Bundle: release.VerifiedBundle{Manifest: f[0].Manifest}}}
+	backend := newTestBackend(t, effects)
+	ctx := context.Background()
+	if _, err := backend.Run(ctx, installRequest(root, f[0])); err != nil {
+		t.Fatal(err)
+	}
+	initial := cli.ProductRequest{Root: root, ProductID: "redis", Action: lifecycle.InstallProduct, Bundle: f[2].Root, TrustKey: f[2].TrustPath, RuntimeBundle: f[1].Root}
+	invalid := initial
+	invalid.TrustKey = f[0].TrustPath
+	if _, err := backend.RunProduct(ctx, invalid); err == nil || readJournal(t, root).Products != nil {
+		t.Fatal("invalid signer admitted")
+	}
+	effects.failCommit = true
+	if _, err := backend.RunProduct(ctx, initial); err == nil || readJournal(t, root).Inventory().Generation != 1 || effects.publication.Pending == nil {
+		t.Fatal("publication interrupt was not fenced", err)
+	}
+	effects.failCommit = false
+	current, err := backend.RunProduct(ctx, initial)
+	if err != nil || current.Generation != 1 || effects.executions != 1 || effects.publication.Pending != nil {
+		t.Fatal("publication replay", err)
+	}
+	next := initial
+	next.RuntimeBundle = ""
+	next.Action = lifecycle.UpgradeProduct
+	next.Bundle = f[3].Root
+	if _, err := backend.RunProduct(ctx, next); err == nil || effects.executions != 1 {
+		t.Fatal("stale generation executed")
+	}
+	next.Generation = 1
+	effects.failUpgrade, effects.failRestore = true, true
+	if _, err := backend.RunProduct(ctx, next); err == nil || readJournal(t, root).Inventory().Pending == nil {
+		t.Fatal("unverified restoration released the lock", err)
+	}
+	effects.failRestore = false
+	if _, err := backend.RunProduct(ctx, next); err == nil {
+		t.Fatal("failed upgrade reported success")
+	}
+	restored := readJournal(t, root).Inventory()
+	if restored.Pending != nil || restored.Generation != 2 || restored.Last.Outcome != lifecycle.OutcomeRolledBack || restored.Bindings[0].Current.Digest != f[2].ManifestDigest {
+		t.Fatal("restoration receipt", restored)
+	}
+	effects.failUpgrade = false
+	next.Generation = 2
+	if upgraded, err := backend.RunProduct(ctx, next); err != nil || upgraded.Generation != 3 || upgraded.Bindings[0].Previous == nil {
+		t.Fatal("retry failed", err)
+	}
+	if err := os.WriteFile(filepath.Join(f[3].Root, "images", "redis.tar"), []byte("tampered"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.RunProduct(ctx, next); err == nil {
+		t.Fatal("replay accepted modified bytes")
+	}
+}
+
 func TestServiceTransitionsProtectExistingCapabilities(t *testing.T) {
 	combined := release.Manifest{Products: []release.Product{release.ApplicationPaaSProduct("v0.1.0"), release.DevOpsProduct("v0.1.0")}}
 	target := release.Manifest{Products: []release.Product{release.ApplicationHostingProduct("v0.2.0"), release.DevOpsProduct("v0.2.0")}}
