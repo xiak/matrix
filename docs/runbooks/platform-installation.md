@@ -586,6 +586,90 @@ python3 /usr/local/lib/matrix-demo-mail/verify.py
 与邮箱容器状态，再检查证书和地址白名单；不添加外发中继来消除投递错误。
 这个外部演示邮箱不属于 Matrix 平台备份，应由运维单独保管配置和必要数据。
 
+## 独立接入和维护 Redis
+
+仅当交付材料明确支持独立服务目录时使用这一流程。按原安装身份操作。
+既有组合安装继续按签名平台版本维护。不要在运行中的组合安装上叠加同名产品。
+
+先从交付方取得独立签名的 Redis 服务包及经带外核对的产品信任文件。
+首次接入还需要安装方签名的执行包。下文使用示例绝对路径，请换成实际目录。
+用配套的 `mx` 读取安装方保存的服务清单。
+
+```console
+root# /usr/local/sbin/mx --format json product status --root /var/lib/matrix
+```
+
+核对 `inventory.bindings`、`inventory.pending` 和 `inventory.last`。
+每次执行变更前，先读取 `inventory.generation`，将该数字赋给当前终端的 `generation` 变量。
+每段命令单独执行。命令结束后重新查询，核对版本、停售状态及操作结果。
+如有其他人已提交变更，重新评估操作，避免覆盖他人的决定。
+
+### 接入与升级
+
+首次接入同时指定服务包、服务发布者的信任文件和执行包。
+平台信任根来自原安装，不能用它替代产品发布者的信任文件。
+
+```console
+root# /usr/local/sbin/mx --format json product install --root /var/lib/matrix \
+  --service-id redis --expected-generation "$generation" \
+  --bundle /srv/redis-v1.3.0 --trust-key /etc/matrix/redis-trust.json \
+  --runtime-bundle /srv/managed-runtime
+```
+
+升级包应由原发布者签名，且声明的前置版本和发布标识与当前服务一致。
+
+```console
+root# /usr/local/sbin/mx --format json product upgrade --root /var/lib/matrix \
+  --service-id redis --expected-generation "$generation" \
+  --bundle /srv/redis-v1.3.1 --trust-key /etc/matrix/redis-trust.json
+```
+
+仅在需要退回已验证的上一服务包时执行回滚。核对 `previous` 和数据兼容性，
+回滚不会撤销已完成的租户写入，也不会改变停售决定。
+
+```console
+root# /usr/local/sbin/mx --format json product rollback --root /var/lib/matrix \
+  --service-id redis --expected-generation "$generation"
+```
+
+### 停售、恢复销售与卸载
+
+停售后检查新购已被阻止，现有实例仍可读取和终止。
+
+```console
+root# /usr/local/sbin/mx --format json product close-sales --root /var/lib/matrix \
+  --service-id redis --expected-generation "$generation"
+```
+
+需要恢复销售时，核实当前版本和依赖后单独执行开售。
+
+```console
+root# /usr/local/sbin/mx --format json product open-sales --root /var/lib/matrix \
+  --service-id redis --expected-generation "$generation"
+```
+
+决定退役时，先确认已停售。核对依赖和所有租户的资源，等待获准的终止任务完成、
+配额占用归零及审计投递完成。若有在用实例，保留实例，联系资源所属租户处理。
+
+```console
+root# /usr/local/sbin/mx --format json product uninstall --root /var/lib/matrix \
+  --service-id redis --expected-generation "$generation"
+```
+
+核对服务已从 `bindings` 移除，原包信息保存在 `retained`。
+重新接入时，使用退役时完全相同的服务包、信任文件和执行包执行接入命令。
+核对历史实例和配额后再决定是否开售。平台备份只恢复控制面状态，独立产品数据需单独保护。
+
+### 变更中断
+
+- 存在 `pending` 或返回 `PRODUCT_DIRECTORY_PENDING` 时，使用原命令、原代次和相同的包重试。
+  重放最近已提交的请求可重新发布目录。不要修改安装日志、签名文件或运行目录。
+- 返回 `PRODUCT_CHANGE_ROLLED_BACK` 时，检查 `last.outcome` 为 `ROLLED_BACK`，
+  确认旧版本、停售状态和实例可用。已完成的补偿也会推进代次。排除原因后，
+  新的变更应使用重新读到的代次。
+- 如因平台升级、回滚或恢复而中断，按[安装或维护中断](#安装或维护中断)恢复原平台命令。
+  确认平台和服务访问都恢复后，再发起产品变更。
+
 ## 日常检查
 
 继续用安装时的 root 身份和同一 `--root` 目录执行命令。
@@ -766,7 +850,9 @@ root# /usr/local/sbin/mx --format json platform support \
 
 ## 命令验证依据
 
-本页命令的签名生命周期、主机重启及版本兼容证据统一由
+独立接入、升级、停售、退役和重新接入的证据由
+[FEAT-010](../features/FEAT-010-product-foundation-shell.md#current-implementation-evidence)维护。
+平台签名生命周期、主机重启及版本兼容证据由
 [FEAT-005](../features/FEAT-005-offline-platform-lifecycle.md)拥有。
 本机安装、首次使用、实例读写、诊断以及备份恢复分别记录实际结果，
 未通过的步骤不能因其他步骤成功而标记为可用。
