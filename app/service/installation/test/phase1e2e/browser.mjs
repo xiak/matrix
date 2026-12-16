@@ -12,12 +12,13 @@ import { pathToFileURL } from "node:url";
 // storage, traces or the private retention fixture: they may contain secrets.
 const [retentionPath, playwrightPath, evidencePath, mode] = process.argv.slice(2);
 const controlPlane = mode === "control-plane" || mode === "control-first-use";
-const firstUse = mode === "first-use" || mode === "control-first-use";
+const redisOnly = ["redis-first-use", "redis-closed", "redis-restored"].includes(mode);
+const firstUse = mode === "first-use" || mode === "control-first-use" || mode === "redis-first-use";
 const signedIn = (target) => controlPlane
   ? target.getByRole("button", { name: "退出登录", exact: true })
   : target.getByRole("button", { name: "打开账号菜单，当前用户 admin", exact: true });
 const origin = process.env.MATRIX_PHASE1_EDGE || "http://127.0.0.1:8080";
-const products = (firstUse || controlPlane ? [] : [
+const products = (redisOnly ? [{ id: "redis", name: "Redis 接入示例" }] : firstUse || controlPlane ? [] : [
   { id: "elasticsearch", name: "Elasticsearch 接入示例" },
   { id: "logstash", name: "Logstash 接入示例" },
   { id: "kibana", name: "Kibana 接入示例" },
@@ -31,6 +32,7 @@ const report = {
   stage: "private-input",
   checks: [],
   ...(controlPlane ? { tenantRequests: 0 } : {}),
+  ...(redisOnly ? { selection: "redis" } : {}),
   pageErrors: 0,
   serverErrors: 0,
   observedFailurePhase: null,
@@ -156,7 +158,7 @@ async function readInstance(product, phase) {
 }
 
 try {
-  assert.ok(process.argv.length === 5 || (process.argv.length === 6 && (firstUse || controlPlane)));
+  assert.ok(process.argv.length === 5 || (process.argv.length === 6 && (firstUse || controlPlane || redisOnly)));
   assert.equal(process.platform, "linux");
   assert.equal(new URL(origin).hostname, "127.0.0.1");
   assert.ok(["http:", "https:"].includes(new URL(origin).protocol));
@@ -201,7 +203,7 @@ try {
     page.setDefaultNavigationTimeout(30_000);
     if (controlPlane) page.on("request", (request) => {
       const url = new URL(request.url());
-      if (url.origin === origin && /^\/api\/(paas|devops|managedservice)\//.test(url.pathname)) report.tenantRequests += 1;
+      if (url.origin === origin && /^\/api\/(paas|devops|managed-services)\//.test(url.pathname)) report.tenantRequests += 1;
     });
     page.on("pageerror", () => { report.pageErrors += 1; });
     page.on("response", (response) => {
@@ -309,7 +311,30 @@ try {
       } finally { await probe.close(); }
     });
   }
-  for (const product of products) {
+  if (redisOnly) {
+    await step("only-authorized-redis-and-offering", async () => {
+      const inventory = await page.evaluate(async () => {
+        const read = async (collection) => {
+          const response = await fetch("/api/managed-services/v1/" + collection, {
+            headers: { "Matrix-Browser-Transport": "cookie" },
+          });
+          if (response.status !== 200) throw new Error("service inventory request failed");
+          return (await response.json()).items.map(({ id, state }) => [id, state]);
+        };
+        return [await read("services"), await read("offerings")];
+      });
+      const state = mode === "redis-closed" ? "UNAVAILABLE" : "AVAILABLE";
+      assert.deepEqual(inventory, [[["redis", state]], [["redis-8.2", state]]]);
+      report.salesState = state;
+    });
+    if (!firstUse) {
+      await step("retained-redis-visible", async () => {
+        await readInstance(products[0], "就绪");
+        await screenshot(products[0], mode === "redis-closed" ? "retired" : "restored");
+      });
+    }
+  }
+  for (const product of redisOnly && !firstUse ? [] : products) {
     await step(`${product.id}-service-activation`, async () => {
       await visit(product);
       await page.getByRole("button", { name: "开通服务", exact: true }).click();
@@ -346,7 +371,7 @@ try {
   }
 
   // Kibana must finish cleanup before its exact Elasticsearch dependency.
-  for (const product of [...products].reverse()) {
+  for (const product of redisOnly && mode !== "redis-restored" ? [] : [...products].reverse()) {
     await step(`${product.id}-termination`, async () => {
       await readInstance(product, "就绪");
       await detail().getByRole("button", { name: "审阅终止实例", exact: true }).click();

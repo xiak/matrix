@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# Restricted to scoped acceptance in the offline runner's disposable namespaces.
+# The owner supplies the engine, phase recorder, private inputs and cleanup trap.
+set -euo pipefail
+[[ "$MATRIX_PHASE1_ROOT" == "$work/installation" ]]
+case "$MATRIX_ACCEPTANCE_PROFILE" in
+  control-plane) first_mode=control-first-use; upgraded_mode=control-plane; retained_mode=control-plane ;;
+  redis) first_mode=redis-first-use; upgraded_mode=redis-closed; retained_mode=redis-restored ;;
+  *) exit 2 ;;
+esac
+[[ -z "$(ip route show default)" && -z "$(docker ps -aq)" && -z "$(docker image ls -q)" && -z "$(docker volume ls -q)" ]]
+export MATRIX_PHASE1_EDGE="${MATRIX_PHASE1_EDGE:-http://127.0.0.1:8080}"
+for bundle in "$MATRIX_PHASE1_RELEASE_A" "$MATRIX_PHASE1_RELEASE_B"; do
+  if [[ "$MATRIX_ACCEPTANCE_PROFILE" == control-plane ]]; then
+    jq -e '.kind == "OfflineControlPlaneRelease" and (.products // []) == [] and
+      ([.images[].component] | sort) == ["apisix","audit","iam","matrix-ui","platform","postgres"]' "$bundle/release.json" >/dev/null
+  else
+    closed=false
+    if [[ "$bundle" == "$MATRIX_PHASE1_RELEASE_B" ]]; then closed=true; fi
+    jq -e --argjson closed "$closed" '.kind == "OfflineRelease" and
+      [.products[].id] == ["APPLICATION_PAAS","redis"] and
+      (.products[1].salesClosed // false) == $closed and
+      ([.images[].component] | sort) == ["apisix","audit","iam","matrix-ui","paas","platform","postgres","redis","verification"]' "$bundle/release.json" >/dev/null
+  fi
+  [[ ! -e "$bundle/runner" ]]
+done
+initial_id=$(jq -er '.release.id' "$MATRIX_PHASE1_RELEASE_A/release.json")
+successor_id=$(jq -er '.release.id' "$MATRIX_PHASE1_RELEASE_B/release.json")
+[[ -n "$initial_id" && "$initial_id" != "$successor_id" ]]
+
+platform_command() {
+  local action=$1 expected=$2 start=$SECONDS
+  shift 2
+  local result="$work/private/$action.json"
+  if ! timeout 12m "$executable" --format json platform "$action" --root "$MATRIX_PHASE1_ROOT" "$@" >"$result" 2>"$work/private/$action.stderr"; then
+    # Only a closed fault code may leave the namespace.
+    jq -r '.error.code | select(type=="string" and test("^[A-Za-z0-9._-]{1,100}$"))' "$result" || true
+    return 1
+  fi
+  [[ ! -s "$work/private/$action.stderr" ]]
+  jq -e --arg action "${action^^}" --arg id "$expected" '
+    .kind == "PlatformCommandResult" and .action == $action and .status == "SUCCEEDED" and
+    (.result.releaseId == $id or $action == "BACKUP") and
+    (.result.state == "READY" or ($action == "STATUS" and .result.state == "NOT_READY"))' "$result" >/dev/null
+  printf 'TIMING %s %ds\n' "$action" "$((SECONDS-start))"
+}
+
+assert_selection() {
+  local expected=$1
+  platform_command status "$expected"
+  jq -e '.result.state == "READY" and .result.changed == false' "$work/private/status.json" >/dev/null
+  platform_command verify "$expected"
+  if [[ "$MATRIX_ACCEPTANCE_PROFILE" == redis ]]; then
+    docker container ls -aq | xargs -r docker inspect | jq -se '
+      add | length > 0 and all(.[]; .HostConfig.Privileged == false and
+      (.Config.Image | test("devops|rabbitmq|mysql|elasticsearch|logstash|kibana") | not)) and
+      ([.[] | select(.Config.Labels["com.docker.compose.service"] == "paas-worker") |
+        .Config.Env[] | select(startswith("MATRIX_PAAS_WORKER_MANAGED_")) | split("=")[0]] | sort)
+        == ["MATRIX_PAAS_WORKER_MANAGED_PRODUCT_ENDPOINT_IMAGE_IDS","MATRIX_PAAS_WORKER_MANAGED_REDIS_IMAGE_IDS"]' >/dev/null
+    return
+  fi
+  # Inspect every actual container, including stopped ones. No tenant runtime
+  # may be created temporarily, and the console must not get the host engine.
+  docker container ls -aq | xargs -r docker inspect | jq -se '
+    add | length > 0 and all(.[]; .HostConfig.Privileged == false and
+    all(.Mounts[]; (.Source | endswith("docker.sock") | not)) and
+    (.Config.Image | test("paas|devops|rabbitmq|redis|mysql|elasticsearch|logstash|kibana") | not))' >/dev/null
+}
+
+selection_browser() {
+  local check=$1 mode=$2 private=retained
+  if [[ "$check" == first-use ]]; then private=initial; fi
+  timeout 8m "$MATRIX_BROWSER_NODE" "$MATRIX_BROWSER_SCRIPT" \
+    "$work/private/$private.json" "$work/browser/node_modules/playwright/index.mjs" \
+    "$work/evidence/$check" "$mode"
+  if [[ "$MATRIX_ACCEPTANCE_PROFILE" == control-plane ]]; then
+    jq -e '.status == "PASSED" and .tenantRequests == 0' "$work/evidence/$check/report.json" >/dev/null
+  else
+    jq -e '.status == "PASSED" and .selection == "redis"' "$work/evidence/$check/report.json" >/dev/null
+  fi
+}
+
+# The credential stays inside the one disposable provider container.
+# A real protocol read proves persistence separately from UI readiness.
+redis_probe() {
+  if [[ "$MATRIX_ACCEPTANCE_PROFILE" != redis ]]; then return; fi
+  local phase=$1 container
+  for attempt in $(seq 1 45); do
+    container="$(docker ps -q --filter label=com.docker.compose.service=redis --filter health=healthy)"
+    if [[ "$container" =~ ^[a-f0-9]{12}$ ]]; then break; fi
+    sleep 2
+  done
+  [[ "$container" =~ ^[a-f0-9]{12}$ ]]
+  timeout 20s docker exec "$container" sh -euc '
+    export REDISCLI_AUTH="$(cat /run/secrets/redis-password)"
+    if [ "$1" = initial ]; then
+      redis-cli --user matrix --no-auth-warning --raw SET matrix-acceptance "$2" NX | grep -qx OK
+    fi
+    redis-cli --user matrix --no-auth-warning --raw GET matrix-acceptance | grep -Fxq "$2"
+  ' sh "$phase" "$initial_id"
+  printf 'PASS redis-record-%s\n' "$phase"
+}
+
+next_phase selected-install
+executable="$MATRIX_PHASE1_RELEASE_A/bin/mx"
+platform_command install "$initial_id" --bundle "$MATRIX_PHASE1_RELEASE_A" \
+  --trust-key "$MATRIX_PHASE1_TRUST_KEY" --security-mail-configuration "$MATRIX_PHASE1_SECURITY_MAIL_CONFIGURATION" \
+  --northbound-origin "$MATRIX_PHASE1_EDGE"
+assert_selection "$initial_id"
+
+next_phase selected-first-use
+python3 - "$work" <<'PY'
+import base64, json, pathlib, secrets, sys
+root = pathlib.Path(sys.argv[1])
+initial = (root/'installation/secrets/operator/initial-admin-password').read_bytes()
+password = ('mxp1.' + secrets.token_urlsafe(32) + '-Aa1!').encode()
+for profile, fields in [('initial', dict(AdministratorPassword=initial, NewPassword=password)),
+                        ('retained', dict(AdministratorPassword=password))]:
+    with (root/'private'/(profile+'.json')).open('x') as target:
+        json.dump({key: base64.b64encode(value).decode() for key, value in fields.items()}, target)
+PY
+selection_browser first-use "$first_mode"
+redis_probe initial
+
+next_phase selected-backup
+executable="$MATRIX_PHASE1_RELEASE_B/bin/mx"
+platform_command backup "$initial_id"
+backup=$(jq -er '.result.backupId | select(length>0)' "$work/private/backup.json")
+next_phase selected-upgrade
+platform_command upgrade "$successor_id" --bundle "$MATRIX_PHASE1_RELEASE_B" \
+  --security-mail-configuration "$MATRIX_PHASE1_SECURITY_MAIL_CONFIGURATION"
+assert_selection "$successor_id"
+redis_probe sales-closed
+selection_browser upgraded "$upgraded_mode"
+
+next_phase selected-rollback
+platform_command rollback "$initial_id"
+assert_selection "$initial_id"
+redis_probe rollback
+next_phase selected-recovery
+platform_command recover "$initial_id" --backup "$backup"
+assert_selection "$initial_id"
+
+redis_probe recovery
+next_phase engine-restart
+stop_engine
+start_engine
+next_phase retained-selection
+for attempt in $(seq 1 90); do
+  platform_command status "$initial_id"
+  jq -e '.result.changed == false and (.result.previousId // "") == ""' "$work/private/status.json" >/dev/null
+  if jq -e '.result.state == "READY"' "$work/private/status.json" >/dev/null; then break; fi
+  sleep 2
+done
+assert_selection "$initial_id"
+redis_probe restart
+selection_browser retained "$retained_mode"
+printf 'PASS signed-%s-lifecycle\n' "$MATRIX_ACCEPTANCE_PROFILE"

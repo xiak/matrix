@@ -223,10 +223,19 @@ func TestRunnerToolchainAssemblyUsesAuthenticatedDockerStoreIdentity(t *testing.
 
 func TestOfflineAcceptancePullsOnlyTheSelectedImageSet(t *testing.T) {
 	want := []string{APISIXBasePinnedReference, AlpineBasePinnedReference, PostgresPinnedReference}
-	if !slices.Equal(AcceptanceImages(installationrelease.ControlPlaneManifestKind), want) {
+	if !slices.Equal(AcceptanceImages("control-plane"), want) {
 		t.Fatal("standalone acceptance must not pull runner or product dependencies")
 	}
-	combined := AcceptanceImages(installationrelease.ManifestKind)
+	selected := AcceptanceImages("redis")
+	if len(selected) != len(want)+2 {
+		t.Fatal("Redis acceptance included another provider or runner")
+	}
+	for _, pin := range append(want, DockerBasePinnedReference, RedisPinnedReference) {
+		if !slices.Contains(selected, pin) {
+			t.Fatalf("Redis acceptance omitted %s", pin)
+		}
+	}
+	combined := AcceptanceImages("combined")
 	for _, spec := range baseImageSpecifications {
 		if !slices.Contains(combined, spec.reference) {
 			t.Fatalf("combined acceptance omitted %s", spec.reference)
