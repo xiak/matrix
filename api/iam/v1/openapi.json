@@ -20373,6 +20373,150 @@
       },
       "BootstrapDocument": {
         "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "IAMBootstrap"
+              },
+              "services": {
+                "items": false,
+                "maxItems": 5,
+                "minItems": 5,
+                "prefixItems": [
+                  {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/BootstrapServiceCredential"
+                      },
+                      {
+                        "properties": {
+                          "purpose": {
+                            "const": "IAM"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/BootstrapServiceCredential"
+                      },
+                      {
+                        "properties": {
+                          "purpose": {
+                            "const": "PLATFORM"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/BootstrapServiceCredential"
+                      },
+                      {
+                        "properties": {
+                          "purpose": {
+                            "const": "PAAS"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/BootstrapServiceCredential"
+                      },
+                      {
+                        "properties": {
+                          "purpose": {
+                            "const": "AUDIT"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/BootstrapServiceCredential"
+                      },
+                      {
+                        "properties": {
+                          "purpose": {
+                            "const": "INSTALLATION_VERIFIER"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ],
+                "type": "array"
+              }
+            }
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "ControlPlaneIAMBootstrap"
+              },
+              "services": {
+                "items": false,
+                "maxItems": 3,
+                "minItems": 3,
+                "prefixItems": [
+                  {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/BootstrapServiceCredential"
+                      },
+                      {
+                        "properties": {
+                          "purpose": {
+                            "const": "IAM"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/BootstrapServiceCredential"
+                      },
+                      {
+                        "properties": {
+                          "purpose": {
+                            "const": "PLATFORM"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/BootstrapServiceCredential"
+                      },
+                      {
+                        "properties": {
+                          "purpose": {
+                            "const": "AUDIT"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ],
+                "type": "array"
+              }
+            }
+          }
+        ],
         "properties": {
           "administrator": {
             "$ref": "#/components/schemas/InitialAdministrator"
@@ -20384,87 +20528,15 @@
             "$ref": "#/components/schemas/ID"
           },
           "kind": {
-            "const": "IAMBootstrap"
+            "type": "string"
           },
           "organization": {
             "$ref": "#/components/schemas/InitialOrganization"
           },
           "services": {
-            "items": false,
-            "maxItems": 5,
-            "minItems": 5,
-            "prefixItems": [
-              {
-                "allOf": [
-                  {
-                    "$ref": "#/components/schemas/BootstrapServiceCredential"
-                  },
-                  {
-                    "properties": {
-                      "purpose": {
-                        "const": "IAM"
-                      }
-                    }
-                  }
-                ]
-              },
-              {
-                "allOf": [
-                  {
-                    "$ref": "#/components/schemas/BootstrapServiceCredential"
-                  },
-                  {
-                    "properties": {
-                      "purpose": {
-                        "const": "PLATFORM"
-                      }
-                    }
-                  }
-                ]
-              },
-              {
-                "allOf": [
-                  {
-                    "$ref": "#/components/schemas/BootstrapServiceCredential"
-                  },
-                  {
-                    "properties": {
-                      "purpose": {
-                        "const": "PAAS"
-                      }
-                    }
-                  }
-                ]
-              },
-              {
-                "allOf": [
-                  {
-                    "$ref": "#/components/schemas/BootstrapServiceCredential"
-                  },
-                  {
-                    "properties": {
-                      "purpose": {
-                        "const": "AUDIT"
-                      }
-                    }
-                  }
-                ]
-              },
-              {
-                "allOf": [
-                  {
-                    "$ref": "#/components/schemas/BootstrapServiceCredential"
-                  },
-                  {
-                    "properties": {
-                      "purpose": {
-                        "const": "INSTALLATION_VERIFIER"
-                      }
-                    }
-                  }
-                ]
-              }
-            ],
+            "items": {
+              "$ref": "#/components/schemas/BootstrapServiceCredential"
+            },
             "type": "array"
           }
         },

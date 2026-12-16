@@ -210,7 +210,14 @@ func ValidateNotificationContactVerification(value NotificationContactVerificati
 }
 
 func ValidateBootstrapDocument(value BootstrapDocument) error {
-	return validateBootstrapDocument(value, BootstrapServicePurposes())
+	switch value.Kind {
+	case CombinedBootstrapKind:
+		return validateBootstrapDocument(value, BootstrapServicePurposes())
+	case ControlPlaneBootstrapKind:
+		return validateBootstrapDocument(value, ControlPlaneBootstrapServicePurposes())
+	default:
+		return errors.New("bootstrap kind is invalid")
+	}
 }
 
 // ValidateBootstrapReplayDocument accepts either the current bootstrap
@@ -218,24 +225,23 @@ func ValidateBootstrapDocument(value BootstrapDocument) error {
 // only for replaying an already-applied installation during upgrade; callers
 // must not use it to seed a new authority.
 func ValidateBootstrapReplayDocument(value BootstrapDocument) error {
-	expected := BootstrapServicePurposes()
-	if len(value.Services) == len(legacyBootstrapServicePurposes) {
-		expected = legacyBootstrapServicePurposes
+	if value.Kind == CombinedBootstrapKind && len(value.Services) == len(legacyBootstrapServicePurposes) {
+		return validateBootstrapDocument(value, legacyBootstrapServicePurposes)
 	}
-	return validateBootstrapDocument(value, expected)
+	return ValidateBootstrapDocument(value)
 }
 
 // IsLegacyBootstrapReplayDocument reports whether value is the one supported
 // pre-product bootstrap shape. Invalid documents are never classified as
 // legacy replays.
 func IsLegacyBootstrapReplayDocument(value BootstrapDocument) bool {
-	return len(value.Services) == len(legacyBootstrapServicePurposes) &&
+	return value.Kind == CombinedBootstrapKind && len(value.Services) == len(legacyBootstrapServicePurposes) &&
 		validateBootstrapDocument(value, legacyBootstrapServicePurposes) == nil
 }
 
 func validateBootstrapDocument(value BootstrapDocument, expected []ServicePurpose) error {
 	var problems []error
-	if value.APIVersion != APIVersion || value.Kind != "IAMBootstrap" {
+	if value.APIVersion != APIVersion {
 		problems = append(problems, errors.New("bootstrap type metadata is invalid"))
 	}
 	problems = append(problems,

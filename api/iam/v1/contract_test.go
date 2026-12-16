@@ -9053,6 +9053,32 @@ func TestIAMOpenAPIUserManagementCompletionIsReadOnlyAndExact(t *testing.T) {
 	}
 }
 
+func TestIAMControlPlaneBootstrapRequiresExplicitIdentityAndExactServices(t *testing.T) {
+	combined := decodeIAMExample[BootstrapDocument](t, "examples/bootstrap-document.json")
+	control := combined
+	control.Services = []BootstrapServiceCredential{combined.Services[0], combined.Services[1], combined.Services[3]}
+	if ValidateBootstrapDocument(control) == nil || ValidateBootstrapReplayDocument(control) == nil {
+		t.Fatal("truncated combined bootstrap accepted as a control plane")
+	}
+	control.Kind = ControlPlaneBootstrapKind
+	encoded, err := EncodeBootstrapDocument(control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := DecodeBootstrapReplayDocument(bytes.NewReader(encoded))
+	if err != nil || IsLegacyBootstrapReplayDocument(decoded) || decoded.Kind != ControlPlaneBootstrapKind {
+		t.Fatal("control-plane bootstrap did not round trip")
+	}
+	combined.Kind = ControlPlaneBootstrapKind
+	if ValidateBootstrapDocument(combined) == nil || ValidateBootstrapReplayDocument(combined) == nil {
+		t.Fatal("combined credentials admitted on a control plane")
+	}
+	control.Services[2] = combined.Services[2]
+	if ValidateBootstrapReplayDocument(control) == nil {
+		t.Fatal("PaaS was allowed to replace Audit")
+	}
+}
+
 func TestIAMLegacyBootstrapIsReplayOnly(t *testing.T) {
 	document := decodeIAMExample[BootstrapDocument](t, "examples/bootstrap-document.json")
 	legacyServices := make([]BootstrapServiceCredential, 0, len(document.Services)-1)

@@ -2101,7 +2101,7 @@ func applySemanticOverlays(schemas object) {
 		"CurrentIdentity":        "CurrentIdentity", "UserList": "UserList", "GroupList": "GroupList", "GroupMembershipList": "GroupMembershipList", "AccountList": "AccountList",
 		"Account": "Account", "User": "User", "Group": "Group", "GroupMembership": "GroupMembership", "GroupDeletion": "GroupDeletion",
 		"PolicyAttachment": "PolicyAttachment",
-		"Session":          "Session", "BootstrapDocument": "IAMBootstrap", "BootstrapStatus": "BootstrapStatus",
+		"Session":          "Session", "BootstrapStatus": "BootstrapStatus",
 		"ServiceIdentity":             "ServiceIdentity",
 		"AuditProducerAuthorization":  "AuditProducerAuthorization",
 		"AuthorizationSubjectContext": "AuthorizationSubjectContext",
@@ -2123,19 +2123,28 @@ func applySemanticOverlays(schemas object) {
 
 	bootstrap := schemas["BootstrapDocument"].(object)
 	bootstrapProperties := bootstrap["properties"].(object)
-	servicePurposes := iamv1.BootstrapServicePurposes()
-	prefixItems := make([]any, len(servicePurposes))
-	for index, purpose := range servicePurposes {
-		prefixItems[index] = object{
-			"allOf": []any{
-				openapi31.Ref("BootstrapServiceCredential"),
-				object{"properties": object{"purpose": object{"const": string(purpose)}}},
-			},
+	bootstrapProperties["apiVersion"] = object{"const": iamv1.APIVersion}
+	bootstrapProfile := func(kind string, purposes []iamv1.ServicePurpose) object {
+		prefixItems := make([]any, len(purposes))
+		for index, purpose := range purposes {
+			prefixItems[index] = object{
+				"allOf": []any{
+					openapi31.Ref("BootstrapServiceCredential"),
+					object{"properties": object{"purpose": object{"const": string(purpose)}}},
+				},
+			}
 		}
+		return object{"properties": object{
+			"kind": object{"const": kind},
+			"services": object{
+				"type": "array", "prefixItems": prefixItems, "items": false,
+				"minItems": len(purposes), "maxItems": len(purposes),
+			},
+		}}
 	}
-	bootstrapProperties["services"] = object{
-		"type": "array", "prefixItems": prefixItems, "items": false,
-		"minItems": len(servicePurposes), "maxItems": len(servicePurposes),
+	bootstrap["oneOf"] = []any{
+		bootstrapProfile(iamv1.CombinedBootstrapKind, iamv1.BootstrapServicePurposes()),
+		bootstrapProfile(iamv1.ControlPlaneBootstrapKind, iamv1.ControlPlaneBootstrapServicePurposes()),
 	}
 
 	schemas["AuditProducerAuthorization"].(object)["properties"].(object)["producer"] = object{

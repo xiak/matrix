@@ -514,9 +514,19 @@ func AllServicePurposes() []ServicePurpose {
 	return append([]ServicePurpose(nil), allServicePurposes...)
 }
 
-// BootstrapServicePurposes returns the exact installer bootstrap order. The
-// optional DevOps product is deliberately absent until an installation
-// selects it and provisions its credential through the product lifecycle.
+const (
+	CombinedBootstrapKind     = "IAMBootstrap"
+	ControlPlaneBootstrapKind = "ControlPlaneIAMBootstrap"
+)
+
+// ControlPlaneBootstrapServicePurposes excludes tenant operations and their
+// workload verifier. Service credentials are issued only to installed actors.
+func ControlPlaneBootstrapServicePurposes() []ServicePurpose {
+	return []ServicePurpose{ServiceIAM, ServicePlatform, ServiceAudit}
+}
+
+// BootstrapServicePurposes returns the exact combined installation order.
+// DevOps enrolls separately when selected.
 func BootstrapServicePurposes() []ServicePurpose {
 	return append([]ServicePurpose(nil), bootstrapServicePurposes...)
 }
