@@ -1155,25 +1155,27 @@ func runAuthorityProcessMode(
 			"MATRIX_IAM_ACCESS_ANALYSIS_LISTEN_ADDRESS=" + address,
 		}
 	}
-	paasEnvironment := []string{
-		managedProductBindings,
-		"MATRIX_PAAS_DATABASE_DSN_FILE=" + paasDSNPath,
-		"MATRIX_PAAS_IAM_ENDPOINT=" + iamEndpoint,
-		"MATRIX_PAAS_SERVICE_CREDENTIAL_FILE=" + paasCredentialPath,
-		"MATRIX_PAAS_LISTEN_ADDRESS=" + paasAddress,
-		"MATRIX_PAAS_INSTALLATION_ID=" + bootstrap.InstallationID,
-		"MATRIX_PAAS_NORTHBOUND_ORIGIN=https://api.matrix.test:443",
-		"MATRIX_PAAS_EDGE_ASSERTION_FILE=" + paasEdgeAssertionPath,
-		"MATRIX_PAAS_RELEASE_ID=matrix-v0.1.0-process",
-		"MATRIX_PAAS_VERIFICATION_ARTIFACT_DIGEST=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		"MATRIX_PAAS_CURSOR_KEY_FILE=" + paasCursorKeyPath,
-		"MATRIX_PAAS_NODE_CONNECTIONS_FILE=" + node.configurationPath,
-		"MATRIX_PAAS_ENROLLMENT_ISSUER_CERTIFICATE_FILE=" + enrollmentAuthority.issuerCertificatePath,
-		"MATRIX_PAAS_ENROLLMENT_ISSUER_PRIVATE_KEY_FILE=" + enrollmentAuthority.issuerPrivateKeyPath,
-		"MATRIX_PAAS_ENROLLMENT_CONTROLLER_CERTIFICATE_FILE=" + enrollmentAuthority.controllerCertificatePath,
-		"MATRIX_PAAS_ENROLLMENT_CONTROLLER_PRIVATE_KEY_FILE=" + enrollmentAuthority.controllerPrivateKeyPath,
-		"MATRIX_PAAS_ENROLLMENT_CONTROLLER_TRUST_FILE=" + enrollmentAuthority.controllerTrustPath,
-		"MATRIX_BROWSER_ORIGIN=" + browserProcessOrigin,
+	paasEnvironment := func(credentialPath string) []string {
+		return []string{
+			managedProductBindings,
+			"MATRIX_PAAS_DATABASE_DSN_FILE=" + paasDSNPath,
+			"MATRIX_PAAS_IAM_ENDPOINT=" + iamEndpoint,
+			"MATRIX_PAAS_SERVICE_CREDENTIAL_FILE=" + credentialPath,
+			"MATRIX_PAAS_LISTEN_ADDRESS=" + paasAddress,
+			"MATRIX_PAAS_INSTALLATION_ID=" + bootstrap.InstallationID,
+			"MATRIX_PAAS_NORTHBOUND_ORIGIN=https://api.matrix.test:443",
+			"MATRIX_PAAS_EDGE_ASSERTION_FILE=" + paasEdgeAssertionPath,
+			"MATRIX_PAAS_RELEASE_ID=matrix-v0.1.0-process",
+			"MATRIX_PAAS_VERIFICATION_ARTIFACT_DIGEST=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"MATRIX_PAAS_CURSOR_KEY_FILE=" + paasCursorKeyPath,
+			"MATRIX_PAAS_NODE_CONNECTIONS_FILE=" + node.configurationPath,
+			"MATRIX_PAAS_ENROLLMENT_ISSUER_CERTIFICATE_FILE=" + enrollmentAuthority.issuerCertificatePath,
+			"MATRIX_PAAS_ENROLLMENT_ISSUER_PRIVATE_KEY_FILE=" + enrollmentAuthority.issuerPrivateKeyPath,
+			"MATRIX_PAAS_ENROLLMENT_CONTROLLER_CERTIFICATE_FILE=" + enrollmentAuthority.controllerCertificatePath,
+			"MATRIX_PAAS_ENROLLMENT_CONTROLLER_PRIVATE_KEY_FILE=" + enrollmentAuthority.controllerPrivateKeyPath,
+			"MATRIX_PAAS_ENROLLMENT_CONTROLLER_TRUST_FILE=" + enrollmentAuthority.controllerTrustPath,
+			"MATRIX_BROWSER_ORIGIN=" + browserProcessOrigin,
+		}
 	}
 	paasDispatcherEnvironment := func(credentialPath string, workerID string) []string {
 		return []string{
@@ -1332,7 +1334,7 @@ func runAuthorityProcessMode(
 		)
 	}
 	paasReservation.release(t)
-	paasProcess := start(binaries.paas, paasEnvironment)
+	paasProcess := start(binaries.paas, paasEnvironment(paasCredentialPath))
 	waitHTTPStatus(t, ctx, paasProcess, paasEndpoint+"/ready", http.StatusOK)
 	managedRuntime := managedProductRuntime{}
 	if mode == authorityProcessBrowser || mode == authorityProcessCommandRecoveryBrowser || mode == authorityProcessManagedProducts {
@@ -2663,9 +2665,7 @@ func runAuthorityProcessMode(
 	verifyHistoricalRecovery()
 	assertPlatformDecisionAuditFacts(t, ctx, admin, platformDecisions)
 	paasProcess.stop()
-	wrongPaaSEnvironment := append([]string(nil), paasEnvironment...)
-	wrongPaaSEnvironment[2] = "MATRIX_PAAS_SERVICE_CREDENTIAL_FILE=" + wrongCredentialPath
-	paasProcess = start(binaries.paas, wrongPaaSEnvironment)
+	paasProcess = start(binaries.paas, paasEnvironment(wrongCredentialPath))
 	waitHTTPStatus(t, ctx, paasProcess, paasEndpoint+"/ready", http.StatusServiceUnavailable)
 	createPaaSApplication(
 		t,
@@ -2678,7 +2678,7 @@ func runAuthorityProcessMode(
 	)
 	assertPaaSApplicationAbsent(t, ctx, admin, "application-wrong-service")
 	paasProcess.stop()
-	paasProcess = start(binaries.paas, paasEnvironment)
+	paasProcess = start(binaries.paas, paasEnvironment(paasCredentialPath))
 	waitHTTPStatus(t, ctx, paasProcess, paasEndpoint+"/ready", http.StatusOK)
 
 	auditProcess.stop()
