@@ -28154,6 +28154,11 @@ func proveRolePolicyIntersection(t *testing.T, ctx context.Context, handler http
 func proveRoleAuthorizationSecurityInterleavings(t *testing.T, ctx context.Context, handler http.Handler, database *pgx.Conn, operator string) {
 	t.Helper()
 	for _, businessFirst := range []bool{false, true} {
+		// Only role-local changes leave the issuing user, grant and login intact.
+		// Each ordering gets its own source. Every case still issues a fresh role session.
+		var roleSource iamv1.User
+		var roleSourceLogin string
+		var roleSourceGrant iamv1.PolicyAttachmentID
 		for index, change := range []string{"logout", "password-default", "password-true", "password-false", "reset", "disable-delete", "recover", "suspend",
 			"role-disable", "role-delete", "trust", "source-grant", "role-grant", "role-boundary", "source-revoke", "role-exit", "group-grant", "group-delete", "other-sessions"} {
 			if !t.Run(fmt.Sprintf("%s_business_first_%t", change, businessFirst), func(t *testing.T) {
@@ -28177,7 +28182,14 @@ func proveRoleAuthorizationSecurityInterleavings(t *testing.T, ctx context.Conte
 				var account iamv1.Account
 				var login string
 				var sourceGrant iamv1.PolicyAttachment
-				if change == "recover" || change == "suspend" {
+				roleOnly := false
+				switch change {
+				case "role-disable", "role-delete", "trust", "role-grant", "role-boundary", "role-exit":
+					roleOnly = true
+				}
+				if roleOnly && roleSourceLogin != "" {
+					user, login = roleSource, roleSourceLogin
+				} else if change == "recover" || change == "suspend" {
 					call(http.MethodPost, "/v1/accounts", operator, map[string]any{"id": prefix, "displayName": prefix, "rootLoginName": prefix,
 						"rootDisplayName": prefix, "initialPassword": initialDeveloperPassword, "requestId": prefix + "-account"}, &account)
 					login = localRecoveryLogin(t, handler, prefix, initialDeveloperPassword, true)
@@ -28193,6 +28205,9 @@ func proveRoleAuthorizationSecurityInterleavings(t *testing.T, ctx context.Conte
 					login = localRecoveryChangePassword(t, handler, login, initialDeveloperPassword, changedDeveloperPassword)
 					call(http.MethodPost, "/v1/policy-attachments", owner, iamv1.CreatePolicyAttachmentRequest{Target: iamv1.PolicyAttachmentTarget{Kind: iamv1.PolicyTargetUser, ID: string(user.ID)},
 						PolicyID: iamv1.SystemPolicyAccountAdministrator, PolicyResourceVersion: 1, RequestID: prefix + "-source-grant"}, &sourceGrant)
+					if roleOnly {
+						roleSource, roleSourceLogin, roleSourceGrant = user, login, sourceGrant.ID
+					}
 				}
 				var group iamv1.Group
 				var groupGrant iamv1.PolicyAttachment
@@ -28424,6 +28439,15 @@ func proveRoleAuthorizationSecurityInterleavings(t *testing.T, ctx context.Conte
 				}
 				if response := performIAMRequestWithSubject(handler, businessBytes, paasCredential, token); response.Code != http.StatusUnauthorized {
 					t.Fatal("committed security change did not invalidate next protected request")
+				}
+				if roleOnly {
+					var identity iamv1.CurrentIdentity
+					call(http.MethodGet, "/v1/auth/me", login, nil, &identity)
+					if iamv1.ValidateCurrentIdentity(identity) != nil || identity.User.ID != user.ID || identity.Account.ID != user.AccountID ||
+						len(identity.PolicySources) != 1 || identity.PolicySources[0].Attachment.ID != roleSourceGrant ||
+						identity.PolicySources[0].Attachment.PolicyID != iamv1.SystemPolicyAccountAdministrator {
+						t.Fatal("role change affected the source login or its grant")
+					}
 				}
 				if change == "other-sessions" {
 					call(http.MethodGet, "/v1/auth/sessions", securityBearer, nil, nil)
