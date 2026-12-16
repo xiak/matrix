@@ -1051,18 +1051,18 @@ commitment evidence fails closed. Activation creates neither a human policy nor
 a service Role, and quota, resource access and service-role consent remain
 separate workflows.
 
-The LIVE Header's shared product launcher distinguishes two owned discovery
-sources instead of treating the managed-service activation directory as the
-entire console catalog. Code-owned platform workspaces with an implemented LIVE
-adapter and route (currently Application hosting, IAM and Audit) mount as stable
-SPA links immediately. They are navigation facts only: visibility does not claim
-resource permission, health or enablement, and the owning resource API still
-authorizes every request. Preview-only workspaces remain absent from LIVE.
+The combined console separates the tenant product launcher from administration.
+Application hosting has a direct product link. The account menu opens IAM,
+audit, and region administration. These destinations remain available when
+managed product discovery fails, stay outside product counts, search,
+favorites, and recent services, and cannot be promoted into the launcher by
+a colliding service identifier. Each resource API authorizes its requests.
+Preview-only services remain absent from LIVE.
 
 Managed products are added only from the backend service-definition directory,
 which is read lazily while the launcher is open. Loading and retry use the
-single progress track on the global Header's bottom divider. The platform
-links stay usable while the request is pending. Failure and its retry action
+single progress track on the global Header's bottom divider. The hosting
+link stays usable while the request is pending. Failure and its retry action
 appear beside the directory results. Closing the launcher clears its progress.
 An accepted destination hands progress to the content Header until the route
 commits; it does not keep or duplicate the global product-launcher track.
@@ -4185,26 +4185,12 @@ relation → observation → directory. Route changes ended on the destination H
 every reverse transition ended on its original trigger after a settling
 interval, with no stale nested heading or Dialog.
 
-Current shared-navigation source and synchronized embedded assets are fixed at
-`ceb38eab2cb3075573dcea640d9ca5d38e097a3e`. LIVE product discovery now keeps
-the code-owned Application hosting, IAM and Audit workspaces immediately
-navigable while the backend-managed product directory is pending or locally
-failed. Only backend-published managed products are added to LIVE; preview-only
-workspaces remain absent, and an unknown published product has no invented
-route. Navigation from an assumed Role reuses the same memory-only Role
-credential for the destination Application read and does not silently assume
-again. Application hosting now owns its product context and local navigation
-instead of appearing under the managed-database context. The focused scene,
-launcher and shell suites pass **3 files / 174 cases**. The complete frontend
-gate passes **79 files / 2,072 cases** plus all eight Node export-boundary
-cases; typecheck, lint, architecture and 234-pair theme-style gates pass. The
-production build exports 59 pages, normalizes 57 segment files and matches all
-324 synchronized embedded files byte-for-byte. PaaS UI Go test/vet pass. The
-maintained `4317` preview exercised IAM User → Products and services →
-Application hosting: the directory closed, the SPA route committed, focus
-landed on the single localized `应用服务` H1 and no Dialog remained. This
-changes no IAM API, permission model, data contract or real Account/resource;
-the preview observation is not LIVE Role-session acceptance.
+The shared navigation tests exercise all service and administrative routes
+independently of their display order. The six affected suites passed 141 tests,
+including searches, keyboard navigation, directory failures, and transitions
+to authorized workspaces. The combined production export and embedded assets
+matched byte for byte. Rebuilding the standalone console from the same sources
+left its 174 assets unchanged.
 
 On 2026-10-22 the same maintained `4317` preview extended that inspection
 through all eleven entries exposed by Products and services: Region,

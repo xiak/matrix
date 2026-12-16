@@ -182,7 +182,14 @@ tenant-authority, offline, upgrade/rollback/recovery, and
 
 ## Current implementation evidence
 
-The standalone console export produced 29 static pages and 174 assets. The combined export retained 75 pages and 405 assets. Go handler tests reject product URLs in the standalone export and check its scripts for tenant clients. The combined tests exercise application, service, audit, DevOps, access and client-prefetch routes. Signed browser acceptance remains open.
+The standalone console export produced 29 static pages and 174 assets. The combined export retained 75 pages and 405 assets. Go handler tests reject product URLs in the standalone export and check its scripts for tenant clients. The combined tests exercise application, service, audit, DevOps, access and client-prefetch routes. The [standalone HTTPS lifecycle](https://github.com/xiak/matrix/actions/runs/49748398919)
+passed on the two disposable signed releases built from `7ee03664c` in
+7 minutes 6 seconds. Initial setup, upgrade and post-recovery engine restart
+each passed the authenticated browser gate with zero tenant API requests,
+page exceptions or server errors. The observed operations took 52 seconds to
+install, 3 to back up, 49 to upgrade, 30 to roll back and 40 to recover.
+This scope covers an empty service inventory. Product-bearing acceptance
+remains separate.
 
 - Fresh bootstrap remains a strict five-service contract. The only retained
   pre-product compatibility is the exact four-service bootstrap inventory,

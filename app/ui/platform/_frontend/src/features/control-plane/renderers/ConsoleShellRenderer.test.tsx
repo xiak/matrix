@@ -52,8 +52,13 @@ describe("ConsoleShellRenderer", () => {
     const title = screen.getByRole("heading", { level: 1 });
     const menu = screen.getByRole("navigation", { name: "控制台导航" });
 
-    await user.click(screen.getByRole("button", { name: "打开产品与服务" }));
-    fireEvent.click(within(screen.getByRole("dialog", { name: "云产品入口" })).getByRole("link", { name: service }));
+    if (href === "/console/regions/") {
+      await user.click(screen.getByRole("button", { name: /打开账号菜单/ }));
+      fireEvent.click(screen.getByRole("menuitem", { name: service }));
+    } else {
+      await user.click(screen.getByRole("button", { name: "打开产品与服务" }));
+      fireEvent.click(within(screen.getByRole("dialog", { name: "云产品入口" })).getByRole("link", { name: service }));
+    }
 
     expect(screen.queryByRole("dialog", { name: "云产品入口" })).toBeNull();
     expect(screen.getByRole("heading", { level: 1, name: expectedTitle })).toBe(title);
@@ -256,7 +261,7 @@ describe("ConsoleShellRenderer", () => {
     expect(entry.getAttribute("href")).toBe("/console/products/postgresql/");
     expect(listServiceDefinitions).toHaveBeenCalledExactlyOnceWith("renderer-test-memory-only-session");
     expect(within(screen.getByRole("dialog")).queryByRole("link", { name: /云数据库 MySQL/ })).toBeNull();
-    expect(within(screen.getByRole("dialog")).getByRole("link", { name: /访问管理 IAM/ })).toBeTruthy();
+    expect(within(screen.getByRole("dialog")).queryByRole("link", { name: /访问管理 IAM|审计服务|区域与节点/ })).toBeNull();
     await user.click(entry);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(await screen.findByText(/当前身份没有开通资格/)).toBeTruthy();
@@ -544,7 +549,9 @@ describe("ConsoleShellRenderer", () => {
     expect(menu.textContent).toContain("principal-test");
     expect(menu.textContent).toContain("organization-test");
     expect(screen.getAllByRole("menuitem", { name: "注销并撤销 IAM 会话" })).toHaveLength(1);
-    expect(screen.getByRole("menuitem", { name: /账号与权限/ })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: /账号与权限/ }).getAttribute("href")).toBe("/console/access/");
+    expect(screen.getByRole("menuitem", { name: /审计服务/ }).getAttribute("href")).toBe("/console/audit/");
+    expect(screen.getByRole("menuitem", { name: /区域与节点/ }).getAttribute("href")).toBe("/console/regions/");
 
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "账号菜单" })).toBeNull();

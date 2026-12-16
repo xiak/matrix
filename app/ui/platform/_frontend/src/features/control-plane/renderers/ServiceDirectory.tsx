@@ -3,12 +3,12 @@
 import { ConsoleLink as Link } from "../routes/ConsoleNavigation";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowUpRight, Boxes, ChartNoAxesCombined, Clock3, Database, Grid2X2, Layers3, MapPin, MessagesSquare, PackageSearch, ScrollText, Search, Settings2, ShieldCheck, Star, Workflow, X } from "lucide-react";
+import { ArrowUpRight, Boxes, ChartNoAxesCombined, Clock3, Database, Grid2X2, Layers3, MessagesSquare, PackageSearch, ScrollText, Search, Settings2, Star, Workflow, X } from "lucide-react";
 import { Alert, Button, EmptyState, SearchInput } from "@ui/xiak";
 import { useConsoleUiStore } from "../application/consoleUiStore";
 import type { LiveServiceDirectory } from "../application/liveServiceActivation";
 import { managedServiceProducts, type ManagedServiceProductId } from "../domain/managedServiceProduct";
-import { matchesService, serviceCategories, serviceDirectory, type ServiceCategory, type ServiceDirectoryItem } from "../scenes/serviceDirectory";
+import { administration, matchesService, serviceCategories, serviceDirectory, type ServiceCategory, type ServiceDirectoryItem } from "../scenes/serviceDirectory";
 import styles from "./ServiceDirectory.module.css";
 
 const productGlyphs = { database: Database, search: Search, messages: MessagesSquare, logs: ScrollText };
@@ -18,13 +18,11 @@ export const managedProductIcons = Object.fromEntries(
 ) as Record<ManagedServiceProductId, typeof Database>;
 
 const categoryIcons = {
-  infrastructure: MapPin,
   applications: Layers3,
   databases: Database,
   analytics: ChartNoAxesCombined,
   middleware: Boxes,
   delivery: Workflow,
-  security: ShieldCheck,
   management: Settings2
 };
 type DirectoryView = "all" | "favorites" | "recent" | ServiceCategory;
@@ -78,7 +76,7 @@ export function ServiceDirectory({ onClose, onNavigate, live }: {
   const preview = !live;
   const directory = live?.directory;
   const services = useMemo(() => preview ? presentation : [
-    ...presentation.filter((service) => service.discovery === "platform"),
+    ...presentation.filter((service) => service.discovery === "application"),
     ...(directory?.services.flatMap((definition) => {
       const destination = presentation.find((item) => item.id === definition.id);
       return destination?.discovery === "managed" ? [{ ...destination, label: definition.displayName, description: definition.description,
@@ -87,7 +85,7 @@ export function ServiceDirectory({ onClose, onNavigate, live }: {
   ], [directory, presentation, preview]);
   const unsupported = directory?.services.filter((definition) => {
     const destination = presentation.find((item) => item.id === definition.id);
-    return !destination || destination.discovery === "preview";
+    return !destination && !administration.some(({ id }) => id === definition.id);
   }) ?? [];
   const managedDirectoryPending = live?.status === "checking";
   const managedDirectoryFailed = live && live.status !== "checking" && live.status !== "ready";

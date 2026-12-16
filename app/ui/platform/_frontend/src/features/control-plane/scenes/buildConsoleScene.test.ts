@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ControlPlaneSnapshot } from "../domain/resources";
 import { previewExperienceSnapshot } from "../repositories/previewExperienceSnapshot";
 import { buildConsoleFrame, buildConsoleScene } from "./buildConsoleScene";
-import { serviceDirectory, serviceNavigation } from "./serviceDirectory";
+import { consoleDestinations, serviceNavigation } from "./serviceDirectory";
 import { consoleRouteHref, type ControlPlaneRouteSelection } from "../domain/selection";
 
 const snapshot: ControlPlaneSnapshot = {
@@ -63,7 +63,7 @@ const snapshot: ControlPlaneSnapshot = {
 };
 
 describe("buildConsoleScene", () => {
-  it.each(serviceDirectory)("provides the $id destination frame without inventing data or mutation options", service => {
+  it.each(consoleDestinations)("provides the $id destination frame without inventing data or mutation options", service => {
     const selection: ControlPlaneRouteSelection = serviceNavigation[service.id][0];
     expect(consoleRouteHref(selection)).toBe(service.href);
     const frame = buildConsoleFrame(selection, previewExperienceSnapshot);

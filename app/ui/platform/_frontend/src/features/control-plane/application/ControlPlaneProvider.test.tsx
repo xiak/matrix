@@ -14,7 +14,7 @@ import type {
   ControlPlaneResourceSnapshot
 } from "../repositories/controlPlaneRepository";
 import { previewExperienceSnapshot } from "../repositories/previewExperienceSnapshot";
-import { serviceDirectory, serviceNavigation } from "../scenes/serviceDirectory";
+import { consoleDestinations, serviceNavigation } from "../scenes/serviceDirectory";
 import { ControlPlaneProvider, useControlPlane } from "./ControlPlaneProvider";
 
 const pendingInstallation: ServiceInstallation = {
@@ -117,9 +117,9 @@ function Probe() {
   const installation = controlPlane.scene?.content.kind === "installations"
     ? controlPlane.scene.content.installations[0]
     : null;
-  const projections = serviceDirectory.map((service) => (
-    controlPlane.projectScene(serviceNavigation[service.id][0])?.content.kind ?? "none"
-  ));
+  const projections = Object.fromEntries(consoleDestinations.map((service) => [
+    service.id, controlPlane.projectScene(serviceNavigation[service.id][0])?.content.kind ?? "none"
+  ]));
   return (
     <div>
       <button onClick={() => void session.login("admin", "password")} type="button">login</button>
@@ -677,9 +677,11 @@ describe("ControlPlaneProvider", () => {
       ["installations"], ["offerings"], ["regions"], ["entitlements"]
     ]));
     expect(load.mock.calls.every(([, resources]) => resources.length === 1)).toBe(true);
-    expect(JSON.parse(screen.getByTestId("projections").textContent ?? "[]")).toEqual([
-      "regions", "resources", ...managedServiceProducts.map(() => "managed-product"), "devops", "observability", "logs", "audit", "access"
-    ]);
+    expect(JSON.parse(screen.getByTestId("projections").textContent ?? "{}")).toEqual({
+      regions: "regions", applications: "resources", devops: "devops", monitoring: "observability",
+      logs: "logs", audit: "audit", iam: "access",
+      ...Object.fromEntries(managedServiceProducts.map(({ id }) => [id, "managed-product"]))
+    });
   });
   it.each([
     { resource: "offerings" as const, outcome: "forbidden" as const },
@@ -734,32 +736,22 @@ describe("ControlPlaneProvider", () => {
     expect(load).not.toHaveBeenCalled();
     // Closed products can project their independent first-use frame before
     // catalog, quota or installation data is available.
-    expect(JSON.parse(screen.getByTestId("projections").textContent ?? "[]")).toEqual([
-      "none",
-      "resources",
-      ...managedServiceProducts.map(() => "managed-product"),
-      "devops",
-      "observability",
-      "logs",
-      "audit",
-      "access"
-    ]);
+    expect(JSON.parse(screen.getByTestId("projections").textContent ?? "{}")).toEqual({
+      regions: "none", applications: "resources", devops: "devops", monitoring: "observability",
+      logs: "logs", audit: "audit", iam: "access",
+      ...Object.fromEntries(managedServiceProducts.map(({ id }) => [id, "managed-product"]))
+    });
 
     await act(async () => {
       fireEvent.click(screen.getByText("prepare catalog"));
       await Promise.resolve();
     });
 
-    expect(JSON.parse(screen.getByTestId("projections").textContent ?? "[]")).toEqual([
-      "none",
-      "resources",
-      ...managedServiceProducts.map(() => "managed-product"),
-      "devops",
-      "observability",
-      "logs",
-      "audit",
-      "access"
-    ]);
+    expect(JSON.parse(screen.getByTestId("projections").textContent ?? "{}")).toEqual({
+      regions: "none", applications: "resources", devops: "devops", monitoring: "observability",
+      logs: "logs", audit: "audit", iam: "access",
+      ...Object.fromEntries(managedServiceProducts.map(({ id }) => [id, "managed-product"]))
+    });
     expect(load).toHaveBeenCalledTimes(1);
     expect(load).toHaveBeenLastCalledWith("memory-only-session", ["offerings"]);
 
@@ -773,9 +765,11 @@ describe("ControlPlaneProvider", () => {
       fireEvent.click(screen.getByText("prepare installations"));
       await Promise.resolve();
     });
-    expect(JSON.parse(screen.getByTestId("projections").textContent ?? "[]")).toEqual([
-      "regions", "resources", ...managedServiceProducts.map(() => "managed-product"), "devops", "observability", "logs", "audit", "access"
-    ]);
+    expect(JSON.parse(screen.getByTestId("projections").textContent ?? "{}")).toEqual({
+      regions: "regions", applications: "resources", devops: "devops", monitoring: "observability",
+      logs: "logs", audit: "audit", iam: "access",
+      ...Object.fromEntries(managedServiceProducts.map(({ id }) => [id, "managed-product"]))
+    });
     await waitFor(() => expect(load).toHaveBeenCalledTimes(4));
     expect(load.mock.calls.map(([, resources]) => resources)).toEqual(expect.arrayContaining([
       ["offerings"], ["regions"], ["installations"], ["entitlements"]

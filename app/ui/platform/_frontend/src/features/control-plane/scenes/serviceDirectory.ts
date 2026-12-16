@@ -4,12 +4,11 @@ import type { ConsoleNavigationItemScene, ExperienceIconKind, NavigationIconKind
 
 // Categories help discovery; only services with an owned workspace are entries.
 // Features such as pipelines, alerts and log topics stay inside their service.
-export const serviceCategories = ["infrastructure", "applications", "databases", "analytics", "middleware", "delivery", "security", "management"] as const;
+export const serviceCategories = ["applications", "databases", "analytics", "middleware", "delivery", "management"] as const;
 export type ServiceCategory = typeof serviceCategories[number];
 
 export const serviceDirectory = [
-  { id: "regions", discovery: "preview", category: "infrastructure", group: "foundation", icon: "foundation", href: "/console/regions/", sections: ["regions"] },
-  { id: "applications", discovery: "platform", category: "applications", group: "hosting", icon: "paas", href: "/console/applications/", sections: ["applications"] },
+  { id: "applications", discovery: "application", category: "applications", group: "hosting", icon: "paas", href: "/console/applications/", sections: ["applications"] },
   ...managedServiceProducts.map(({ id, category, group, icon }) => ({
     id, category, group, icon, discovery: "managed" as const,
     href: `/console/products/${id}/`, sections: [] as const
@@ -17,10 +16,17 @@ export const serviceDirectory = [
   { id: "devops", discovery: "preview", category: "delivery", group: "delivery", icon: "devops", href: "/console/devops/", sections: ["devops"] },
   { id: "monitoring", discovery: "preview", category: "management", group: "monitoring", icon: "observability", href: "/console/observability/", sections: ["observability"] },
   { id: "logs", discovery: "preview", category: "management", group: "logData", icon: "observability", href: "/console/logs/", sections: ["logs"] },
-  { id: "audit", discovery: "platform", category: "management", group: "governance", icon: "security", href: "/console/audit/", sections: ["audit"] },
-  { id: "iam", discovery: "platform", category: "security", group: "identity", icon: "security", href: "/console/access/", sections: ["access"] }
-] as const satisfies ReadonlyArray<{ id: string; discovery: "platform" | "managed" | "preview"; category: ServiceCategory; group: string; icon: ExperienceIconKind; href: string; sections: readonly ConsoleSection[] }>;
+] as const satisfies ReadonlyArray<{ id: string; discovery: "application" | "managed" | "preview"; category: ServiceCategory; group: string; icon: ExperienceIconKind; href: string; sections: readonly ConsoleSection[] }>;
 
+// Console administration has routes and navigation, but cannot be activated,
+// counted, searched or favorited as tenant products.
+export const administration = [
+  { id: "regions", href: "/console/regions/", sections: ["regions"], icon: "foundation" },
+  { id: "audit", href: "/console/audit/", sections: ["audit"], icon: "security" },
+  { id: "iam", href: "/console/access/", sections: ["access"], icon: "security" }
+] as const;
+export const consoleDestinations = [...administration, ...serviceDirectory] as const;
+export type WorkspaceId = typeof consoleDestinations[number]["id"];
 export type ServiceId = typeof serviceDirectory[number]["id"];
 export type ServiceDirectoryItem = typeof serviceDirectory[number] & {
   label: string;
@@ -82,12 +88,12 @@ export const serviceNavigation = {
     { id: "authorization-profiles", section: "access", view: "authorization-profiles", icon: "catalog", group: "administration" },
     { id: "tenants", section: "access", view: "tenants", icon: "tenants", group: "administration" }
   ]
-} as const satisfies Record<ServiceId, readonly ServicePage[]>;
-export type ServicePageId = typeof serviceNavigation[ServiceId][number]["id"];
+} as const satisfies Record<WorkspaceId, readonly ServicePage[]>;
+export type ServicePageId = typeof serviceNavigation[WorkspaceId][number]["id"];
 
 export function serviceForSelection(selection: ControlPlaneRouteSelection) {
   if (selection.product) return serviceDirectory.find((service) => service.id === selection.product);
-  return serviceDirectory.find((service) => (service.sections as readonly ConsoleSection[]).includes(selection.section));
+  return consoleDestinations.find((service) => (service.sections as readonly ConsoleSection[]).includes(selection.section));
 }
 
 export function matchesService(service: ServiceDirectoryItem, query: string): boolean {

@@ -10,7 +10,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent
 } from "react";
-import { ChevronRight, LogOut, Repeat2, ShieldCheck } from "lucide-react";
+import { ChevronRight, ClipboardList, LogOut, MapPin, Repeat2, ShieldCheck } from "lucide-react";
 import { HeaderPopover } from "./HeaderPopover";
 import styles from "./AccountMenu.module.css";
 
@@ -32,13 +32,24 @@ type AccountMenuProps = Readonly<{
   open: boolean;
   revoking: boolean;
   roleAccessHref?: string;
+  administration?: readonly { id: "audit" | "regions"; href: string }[];
   roleSessionActive?: boolean;
 }>;
 
 const accountMenuId = "global-account-menu";
 
-export function AccountMenu({ identity, accessHref = "/console/access/", onLogout, onOpenChange, open, revoking, roleAccessHref, roleSessionActive = false }: AccountMenuProps) {
+export function AccountMenu({ identity, administration = [], accessHref = "/console/access/", onLogout, onOpenChange, open, revoking, roleAccessHref, roleSessionActive = false }: AccountMenuProps) {
   const t = useTranslations("AccountMenu");
+  const directory = useTranslations("ServiceDirectory");
+  const links = [
+    ...(accessHref ? [{ href: accessHref, label: t("access"), hint: t("accessHint"), Icon: ShieldCheck }] : []),
+    ...(roleAccessHref ? [{ href: roleAccessHref, label: t("roleAccess"), hint: t("roleAccessHint"), Icon: Repeat2 }] : []),
+    ...administration.map(({ id, href }) => ({
+      href, label: directory(`services.${id}.name`), hint: directory(`services.${id}.description`),
+      Icon: id === "audit" ? ClipboardList : MapPin
+    }))
+  ];
+  const logoutIndex = links.length;
   const trigger = useRef<HTMLButtonElement>(null);
   const items = useRef<Array<HTMLAnchorElement | HTMLButtonElement | null>>([]);
   const [activeItem, setActiveItem] = useState(0);
@@ -65,10 +76,8 @@ export function AccountMenu({ identity, accessHref = "/console/access/", onLogou
   }
 
   function handleMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
-    const accessIndex = accessHref ? 0 : -1;
-    const roleIndex = roleAccessHref ? (accessHref ? 1 : 0) : -1;
-    const logoutIndex = (accessHref ? 1 : 0) + (roleAccessHref ? 1 : 0);
-    const availableItems = [accessIndex, roleIndex, ...(revoking ? [] : [logoutIndex])].filter((index) => index >= 0);
+    const availableItems = Array.from({ length: links.length + (revoking ? 0 : 1) }, (_, index) => index);
+    if (availableItems.length === 0) return;
     const currentPosition = Math.max(0, availableItems.indexOf(activeItem));
     let nextPosition: number | undefined;
 
@@ -83,9 +92,6 @@ export function AccountMenu({ identity, accessHref = "/console/access/", onLogou
   }
 
   const initial = identity.loginName.slice(0, 1).toUpperCase();
-  const accessIndex = accessHref ? 0 : -1;
-  const roleIndex = roleAccessHref ? (accessHref ? 1 : 0) : -1;
-  const logoutIndex = (accessHref ? 1 : 0) + (roleAccessHref ? 1 : 0);
 
   return (
     <div className={styles.root}>
@@ -142,36 +148,23 @@ export function AccountMenu({ identity, accessHref = "/console/access/", onLogou
 
             <PanelSections.Section><AppearanceControls variant="panel" /></PanelSections.Section>
             <PanelSections aria-label={t("actions")} onKeyDown={handleMenuKeyDown} role="menu">
-              {accessHref || roleAccessHref ? <PanelSections.Section role="none">
-                {accessHref ? <Link
-                  aria-label={`${t("access")} ${t("accessHint")}`}
+              {links.length > 0 && <PanelSections.Section role="none">
+                {links.map(({ href, label, hint, Icon }, index) => <Link
+                  key={href}
+                  aria-label={`${label} ${hint}`}
                   className={styles.menuItem}
-                  href={accessHref}
+                  href={href}
                   onAccepted={() => onOpenChange(false)}
-                  ref={(node) => { items.current[accessIndex] = node; }}
+                  ref={(node) => { items.current[index] = node; }}
                   role="menuitem"
-                  tabIndex={activeItem === accessIndex ? 0 : -1}
-                  title={t("accessHint")}
+                  tabIndex={activeItem === index ? 0 : -1}
+                  title={hint}
                 >
-                  <ShieldCheck aria-hidden="true" className={styles.menuIcon} />
-                  <span>{t("access")}</span>
+                  <Icon aria-hidden="true" className={styles.menuIcon} />
+                  <span>{label}</span>
                   <ChevronRight aria-hidden="true" className={styles.chevron} />
-                </Link> : null}
-                {roleAccessHref ? <Link
-                  aria-label={`${t("roleAccess")} ${t("roleAccessHint")}`}
-                  className={styles.menuItem}
-                  href={roleAccessHref}
-                  onAccepted={() => onOpenChange(false)}
-                  ref={(node) => { items.current[roleIndex] = node; }}
-                  role="menuitem"
-                  tabIndex={activeItem === roleIndex ? 0 : -1}
-                  title={t("roleAccessHint")}
-                >
-                  <Repeat2 aria-hidden="true" className={styles.menuIcon} />
-                  <span>{t("roleAccess")}</span>
-                  <ChevronRight aria-hidden="true" className={styles.chevron} />
-                </Link> : null}
-              </PanelSections.Section> : null}
+                </Link>)}
+              </PanelSections.Section>}
               <PanelSections.Section role="none">
                 <button
                   aria-label={t(roleSessionActive ? "exitRoleLabel" : "logoutLabel")}
