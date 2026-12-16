@@ -245,6 +245,20 @@ describe("httpAuditRepository", () => {
     expect(JSON.parse(String(init.body))).toEqual({ fromSequence: 1, maximumRecords: 42 });
   });
 
+  it.each([
+    { fromSequence: 1, maximumRecords: 2 },
+    { fromSequence: 2, maximumRecords: 1 }
+  ])("rejects otherwise valid chain evidence outside the requested range %o", async request => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({
+      apiVersion: AUDIT_API_VERSION, kind: "ChainVerification", tenantId: "organization-test",
+      state: "VERIFIED", fromSequence: 2, toSequence: 3, recordCount: 2,
+      firstPreviousHash: hash("1"), lastRecordHash: hash("3"),
+      complete: true, verifiedAt: "2026-08-25T03:06:07.000Z"
+    })));
+    await expect(httpAuditRepository.verify("session-secret", request, "organization-test"))
+      .rejects.toThrow("INVALID_AUDIT_CHAIN_RANGE");
+  });
+
   it("rejects chain verification without exactly one authority", () => {
     const verification = {
       apiVersion: AUDIT_API_VERSION,

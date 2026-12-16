@@ -281,6 +281,11 @@ func (value *handler) verifyChain(response http.ResponseWriter, request *http.Re
 		value.writeError(response, request, err)
 		return
 	}
+	if auditv1.ValidateChainVerification(verification) != nil ||
+		verification.FromSequence != body.FromSequence || verification.RecordCount > body.MaximumRecords {
+		value.writeError(response, request, auditlog.ErrUnavailable)
+		return
+	}
 	writeJSON(response, http.StatusOK, verification)
 }
 
