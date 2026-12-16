@@ -4,14 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	managed "github.com/xiak/matrix/api/adapter/managedservice/v1"
 	"path/filepath"
 	"strings"
 
 	installationv1 "github.com/xiak/matrix/api/adapter/installation/v1"
+	managed "github.com/xiak/matrix/api/adapter/managedservice/v1"
 	"github.com/xiak/matrix/app/service/installation/internal/layout"
 	"github.com/xiak/matrix/app/service/installation/internal/platformcommand"
 	"github.com/xiak/matrix/app/service/installation/release"
+	"github.com/xiak/matrix/app/service/installation/topology"
 )
 
 const migrationWaitSeconds = "120"
@@ -336,6 +337,13 @@ func runMigrationDefinitionsOnNetwork(
 	return nil
 }
 
+func installationOwnerLabel(project, installationID string) string {
+	if project == topology.ManagedProject(installationID) {
+		return topology.ProductInstallationLabel
+	}
+	return "com.xiak.matrix.installation"
+}
+
 func controlNetworkID(
 	ctx context.Context,
 	runtimeBoundary dockerRuntime,
@@ -369,7 +377,7 @@ func controlNetworkID(
 	var labels map[string]string
 	if err := json.Unmarshal(output, &labels); err != nil ||
 		labels["com.xiak.matrix.managed"] != "true" ||
-		labels["com.xiak.matrix.installation"] != installationID ||
+		labels[installationOwnerLabel(project, installationID)] != installationID ||
 		labels["com.xiak.matrix.release"] != releaseID ||
 		labels["com.xiak.matrix.role"] != "network-control" ||
 		labels["com.docker.compose.project"] != project ||
@@ -403,7 +411,7 @@ func migrationArguments(
 		"--security-opt", "no-new-privileges=true",
 		"--cap-drop", "ALL",
 		"--label", "com.xiak.matrix.managed=true",
-		"--label", "com.xiak.matrix.installation=" + plan.InstallationID,
+		"--label", installationOwnerLabel(project, plan.InstallationID) + "=" + plan.InstallationID,
 		"--label", "com.xiak.matrix.release=" + plan.Bundle.Manifest.Release.ID,
 		"--label", "com.xiak.matrix.role=migration-" + migration.name,
 	}

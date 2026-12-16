@@ -347,7 +347,13 @@ func TestProductStagingAndIsolatedExecutionAuthority(t *testing.T) {
 	if err := json.Unmarshal(compiled.ComposeJSON, &doc); err != nil || len(doc.Services) != 4 {
 		t.Fatal("unexpected execution topology", err)
 	}
+	if labels := doc.Networks["control"].Labels; labels[topology.ProductInstallationLabel] != plan.InstallationID || labels["com.xiak.matrix.installation"] != "" {
+		t.Fatal("product network entered the control-plane inventory")
+	}
 	for name, service := range doc.Services {
+		if service.Labels[topology.ProductInstallationLabel] != plan.InstallationID || service.Labels["com.xiak.matrix.installation"] != "" {
+			t.Fatal("product can be selected by control-plane migration cleanup", name)
+		}
 		for _, volume := range service.Volumes {
 			if volume.Source == "/var/run/docker.sock" && name == "managed-worker" {
 				continue

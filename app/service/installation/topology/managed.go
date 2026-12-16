@@ -18,6 +18,10 @@ type ManagedService struct {
 	SalesClosed bool
 }
 
+// ProductInstallationLabel binds the adapter to an installation without
+// enrolling its containers in the host's migration cleanup inventory.
+const ProductInstallationLabel = "com.xiak.matrix.product-installation"
+
 func ManagedProject(installationID string) string {
 	return "mx-services-" + strings.TrimPrefix(installationID, "mxi-")
 }
@@ -45,13 +49,19 @@ func CompileManaged(host release.Manifest, options Options, adapter release.Veri
 	private := options
 	private.Root = root
 	db := compileServices(host, map[string]string{"postgres": postgres.RuntimeReference()}, private, currentProfile)["postgres"]
-	db.Labels = ownershipLabels(options.InstallationID, adapter.Manifest.Release.ID, "product-db")
+	productOwner := func(labels map[string]string) map[string]string {
+		delete(labels, "com.xiak.matrix.installation")
+		labels[ProductInstallationLabel] = options.InstallationID
+		return labels
+	}
+	db.Labels = productOwner(ownershipLabels(options.InstallationID, adapter.Manifest.Release.ID, "product-db"))
 	process := func(role, binary string, control bool) serviceConfig {
 		networks := []string{"control"}
 		if control {
 			networks = append(networks, "platform")
 		}
 		service := processService(options.InstallationID, adapter.Manifest, role, "paas", runtime.RuntimeReference(), networks, []string{"/matrix/bin/" + binary}, "1.0", "512M", "http://127.0.0.1:8080/ready")
+		service.Labels = productOwner(service.Labels)
 		service.DependsOn = healthy("product-db")
 		service.Environment = map[string]string{managed.ExecutionEnvironment: managed.ManagedOnly}
 		return service
@@ -117,7 +127,7 @@ func CompileManaged(host release.Manifest, options Options, adapter release.Veri
 	}{
 		Name: project, Services: map[string]serviceConfig{"product-db": db, "matrix-managed-api": api, "managed-worker": worker, "managed-audit": audit},
 		Networks: map[string]any{
-			"control":  networkConfig{Internal: true, Labels: ownershipLabels(options.InstallationID, adapter.Manifest.Release.ID, "network-control")},
+			"control":  networkConfig{Internal: true, Labels: productOwner(ownershipLabels(options.InstallationID, adapter.Manifest.Release.ID, "network-control"))},
 			"platform": map[string]any{"external": true, "name": "matrix-" + strings.TrimPrefix(options.InstallationID, "mxi-") + "_control"},
 		},
 	}
