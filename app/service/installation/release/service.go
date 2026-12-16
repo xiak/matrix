@@ -97,7 +97,7 @@ func ValidateServiceManifest(m Manifest) error {
 	if len(m.Files) != count {
 		return errors.New("service release contains missing or unrelated payloads")
 	}
-	return errors.Join(validateReleaseIdentity(m.Release), validateSigner(m.Signer), validateHost(m.Host),
+	return errors.Join(ValidateReleaseIdentity(m.Release), validateSigner(m.Signer), validateHost(m.Host),
 		validateFiles(m.Files, m.Kind), validateRunnerPayloads(m.Products, m.Files), validateImagesAgainst(m.Images, m.Files, required, true))
 }
 

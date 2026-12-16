@@ -1,6 +1,6 @@
 # FEAT-010: Private-cloud product foundation and unified shell
 
-- Status: In progress; UX and architecture complete; Gate A discovery runtime and Gate B unified-shell slice implemented; fixed productless-predecessor and fresh current-release offline lifecycles verified; second-product and authenticated-browser evidence pending
+- Status: Standalone and combined installation verified. Independent product lifecycle in progress.
 - Target release: Unscheduled multi-product release
 - Contract: `installation.matrix.xiak.com/v1`
 - Target design date: 2026-09-07
@@ -87,9 +87,10 @@ The installation signature binds each imported version, supplier fingerprint,
 source build and service manifest digest. Imported payloads are neither
 rebuilt nor relabeled as platform builds. Product admission, dependencies,
 local provider state and sales policy remain installation decisions.
-Applying a new selection requires an authenticated installation release.
-An installed control-only database cannot be converted in place to a
-workload database without a separately accepted retained-data transition.
+Combined installations change their embedded selection through a verified
+installation release. The independent path attaches a product to an
+eligible standalone control plane. It never rewrites the control database
+profile or converts a combined installation.
 
 A new signed workload inventory declares each managed service separately
 from application hosting. Each service has a version, required image role,
@@ -179,10 +180,47 @@ route not found, and stale observation. Desktop and 360-pixel layouts, keyboard
 navigation, visible focus, WCAG AA contrast, reduced motion, and Chinese/English
 text expansion are part of acceptance.
 
+## Independent product lifecycle
+
+The installation aggregate owns admission to a specific installation. A
+product team owns the signed package, its supported upgrade path, readiness
+and data compatibility. IAM owns identities and authorization. The managed
+service owns sales enforcement, activation, quota, provisioning and evidence
+that no tenant resource would be orphaned by removal. A service package alone
+cannot change any of those facts. Product availability does not grant access.
+
+The native operator supplies a product ID, an expected generation and
+independent trust roots. Installation verifies the bytes, product identity
+and dependency closure before staging. A successor must name the exact
+installed predecessor and keep its signer. A change first reserves its intent
+under the installation lock. Only a verified candidate can become current.
+A failed candidate must restore the previous service before the failure
+receipt is committed. An interrupted effect remains pending and only an
+identical request can reconcile it. An old generation cannot reopen a sale
+or roll back a newer deployment. An explicit rollback restores only the
+verified predecessor and preserves the sales decision.
+
+Closing sales is reversible. It prevents new activation, purchase and
+provisioning while retaining reads, cleanup and data. Uninstall requires
+closed sales, no installed dependents and fresh proof from the product that
+removal is safe. It never implies data deletion. The pilot uses Redis and
+the signed managed-service execution adapter. Platform-owned PostgreSQL
+never becomes a tenant product. No control-plane container can be replaced
+when a product changes.
+
+Acceptance requires a cold standalone installation, an empty authorized
+directory, independent Redis admission and tenant use, a failed and a
+successful successor, rollback, closed sales, blocked unsafe uninstall and
+safe retirement. Capture actual control-plane container identities, a
+Redis protocol write, an unrelated service identity, IAM denial and
+post-restart reconciliation. Verify stale writes, interrupted publication,
+tampered inputs and replay independently of the happy path. Redis-only
+changes must not force the whole combined distribution through development.
+
 ## Transactions and failure behavior
 
 Product inventory changes only when installation atomically commits a verified
-release. A failed candidate cannot leak its inventory into discovery. Upgrade,
+platform release or an independently verified product binding. A failed candidate cannot leak its inventory into discovery. Upgrade,
 automatic rollback, explicit rollback, backup recovery, and restart all return
 the product list corresponding to the current committed release.
 

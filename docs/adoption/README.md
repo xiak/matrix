@@ -10,3 +10,4 @@
 - [FEAT-007 Control-plane console and managed-service activation](FEAT-007-control-plane-console.md)
 - [FEAT-008 Existing Linux hosts and remote application delivery](FEAT-008-linux-host-management.md)
 - [FEAT-009 Repository change validation](FEAT-009-repository-delivery.md)
+- [FEAT-010 Product foundation and independent lifecycle](FEAT-010-product-foundation-shell.md)

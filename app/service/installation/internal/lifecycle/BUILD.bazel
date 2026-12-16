@@ -3,14 +3,22 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "lifecycle",
-    srcs = ["lifecycle.go"],
+    srcs = [
+        "lifecycle.go",
+        "product.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/installation/internal/lifecycle",
     visibility = ["//app/service/installation:__subpackages__"],
-    deps = ["//app/service/internal/externalrequest"],
+    deps = [
+        "//api/adapter/managedservice/v1:managedservice",
+        "//app/service/installation/release",
+        "//app/service/internal/externalrequest",
+    ],
 )
 
 go_test(
     name = "lifecycle_test",
     srcs = ["lifecycle_test.go"],
     embed = [":lifecycle"],
+    deps = ["//app/service/installation/release"],
 )

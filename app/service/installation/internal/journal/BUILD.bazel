@@ -75,5 +75,6 @@ go_test(
     deps = [
         "//app/service/installation/internal/layout",
         "//app/service/installation/internal/lifecycle",
+        "//app/service/installation/release",
     ],
 )

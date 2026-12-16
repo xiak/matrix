@@ -59,6 +59,14 @@ facts. Removing an offering from sale cannot drop an existing installation,
 its state, or its recovery path. Existing signed combined releases retain
 their exact declared inventory until an authenticated handoff can be proved.
 
+An independently installed product is a separate consistency boundary.
+Installation commits its binding and generation under the same exclusion
+as platform changes. Product readiness, tenant resources and removal
+eligibility come from the product through a versioned contract. Installation
+cannot infer them from a container, read tenant tables or accept
+self-registration. A platform release and a product release have separate
+trust decisions. Product changes cannot change the active platform release.
+
 ### Authority and dependency direction
 
 | Authority | Owner |

@@ -107,22 +107,23 @@ type Execution struct {
 }
 
 type Journal struct {
-	APIVersion                  string       `json:"apiVersion"`
-	Version                     uint64       `json:"version"`
-	InstallationID              string       `json:"installationId"`
-	NorthboundOrigin            string       `json:"northboundOrigin,omitempty"`
-	SecurityMailDigest          string       `json:"securityMailDigest,omitempty"`
-	ReleaseTrust                ReleaseTrust `json:"releaseTrust"`
-	Node                        *NodeBinding `json:"node,omitempty"`
-	NodeCredentialRotation      *Command     `json:"nodeCredentialRotation,omitempty"`
-	NodeReleaseChange           *Execution   `json:"nodeReleaseChange,omitempty"`
-	CurrentReleaseID            string       `json:"currentReleaseId,omitempty"`
-	CurrentReleaseDigest        string       `json:"currentReleaseDigest,omitempty"`
-	PreviousRelease             string       `json:"previousReleaseId,omitempty"`
-	PreviousReleaseDigest       string       `json:"previousReleaseDigest,omitempty"`
-	AuthenticationRecoveryEpoch uint64       `json:"authenticationRecoveryEpoch,omitempty"`
-	Active                      *Execution   `json:"active,omitempty"`
-	Last                        *Execution   `json:"last,omitempty"`
+	APIVersion                  string            `json:"apiVersion"`
+	Version                     uint64            `json:"version"`
+	InstallationID              string            `json:"installationId"`
+	NorthboundOrigin            string            `json:"northboundOrigin,omitempty"`
+	SecurityMailDigest          string            `json:"securityMailDigest,omitempty"`
+	ReleaseTrust                ReleaseTrust      `json:"releaseTrust"`
+	Node                        *NodeBinding      `json:"node,omitempty"`
+	NodeCredentialRotation      *Command          `json:"nodeCredentialRotation,omitempty"`
+	NodeReleaseChange           *Execution        `json:"nodeReleaseChange,omitempty"`
+	CurrentReleaseID            string            `json:"currentReleaseId,omitempty"`
+	CurrentReleaseDigest        string            `json:"currentReleaseDigest,omitempty"`
+	PreviousRelease             string            `json:"previousReleaseId,omitempty"`
+	PreviousReleaseDigest       string            `json:"previousReleaseDigest,omitempty"`
+	AuthenticationRecoveryEpoch uint64            `json:"authenticationRecoveryEpoch,omitempty"`
+	Products                    *ProductInventory `json:"products,omitempty"`
+	Active                      *Execution        `json:"active,omitempty"`
+	Last                        *Execution        `json:"last,omitempty"`
 }
 
 // NodeBinding seals the purpose of this installation root and the complete
@@ -206,6 +207,9 @@ func Start(journal Journal, command Command) (StartResult, error) {
 	}
 	if err := validateCommand(command, journal.Node != nil); err != nil {
 		return StartResult{}, err
+	}
+	if journal.Products != nil && journal.Products.Pending != nil {
+		return StartResult{}, ErrCommandInProgress
 	}
 	if journal.Active != nil {
 		if journal.Active.Command.ID != command.ID {
@@ -356,6 +360,9 @@ func Fail(journal Journal, commandID, failureCode string, at time.Time) (Journal
 
 func ValidateJournal(journal Journal) error {
 	var problems []error
+	if err := validateInventory(journal); err != nil {
+		problems = append(problems, err)
+	}
 	if journal.APIVersion != APIVersion || journal.Version == 0 || journal.Version > 9007199254740991 ||
 		!installationIDPattern.MatchString(journal.InstallationID) {
 		problems = append(problems, errors.New("installation journal identity is invalid"))
@@ -517,6 +524,9 @@ func sameNodeReleaseChange(left, right *Execution) bool {
 // Node-specific credential and release receipts are checked first; platform
 // authentication recovery then additionally advances its monotonic epoch.
 func ValidateTransition(before, after Journal) error {
+	if err := validateProductTransition(before, after); err != nil {
+		return err
+	}
 	if err := ValidateNodeTransition(before, after); err != nil {
 		return err
 	}

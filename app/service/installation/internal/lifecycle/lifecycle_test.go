@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/xiak/matrix/app/service/installation/release"
 )
 
 func TestInstallUsesExactReplayAndPublishesOnlyAfterReady(t *testing.T) {
@@ -720,4 +722,131 @@ func nodeLifecycleCommand(action Action, target string, digestByte byte, offset 
 
 func digest(value byte) string {
 	return "sha256:" + strings.Repeat(string(value), 64)
+}
+
+func productRelease(version string, code byte, previous *ProductPackage) *ProductPackage {
+	p := &ProductPackage{
+		Release: release.ReleaseIdentity{
+			ID: "matrix-" + version + "-aaaaaaaaaaaa", Version: version, SourceCommit: strings.Repeat("a", 40),
+			CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), BuildID: "provider",
+		},
+		Digest: digest(code), Signer: digest('f'), RuntimeDigest: digest('d'),
+	}
+	if previous != nil {
+		p.Release.PreviousID = previous.Release.ID
+		p.Release.PreviousVersion = previous.Release.Version
+	}
+	return p
+}
+
+func TestProductChangePublishesOnlyVerifiedInventoryAndPreservesSales(t *testing.T) {
+	base := installedJournal(t)
+	current := base
+	a := productRelease("v1.0.0", '1', nil)
+	b := productRelease("v1.1.0", '2', a)
+	apply := func(action ProductAction, target *ProductPackage, outcome Outcome) {
+		t.Helper()
+		intent := ProductChange{"redis", action, current.Inventory().Generation, target}
+		next, replay, err := BeginProductChange(current, intent)
+		if err != nil || replay != ReplayNone || ValidateTransition(current, next) != nil {
+			t.Fatalf("begin %s: %v", action, err)
+		}
+		prior, _ := current.Inventory().Binding("redis")
+		if observed, _ := next.Inventory().Binding("redis"); observed != prior {
+			t.Fatal("uncommitted service visible")
+		}
+		if _, replay, err := BeginProductChange(next, intent); err != nil || replay != ReplayActive {
+			t.Fatal("pending request did not resume")
+		}
+		if _, err := Start(next, lifecycleCommand(ActionVerify, "", 0, 3)); !errors.Is(err, ErrCommandInProgress) {
+			t.Fatalf("parallel platform request: %v", err)
+		}
+		finished, err := FinishProductChange(next, intent, outcome)
+		if err != nil || ValidateTransition(next, finished) != nil || ValidateTransition(current, finished) == nil {
+			t.Fatalf("finish %s: %v", action, err)
+		}
+		if _, replay, err := BeginProductChange(finished, intent); err != nil || replay != ReplayCompleted {
+			t.Fatal("lost completion replay")
+		}
+		if finished.CurrentReleaseID != base.CurrentReleaseID || finished.CurrentReleaseDigest != base.CurrentReleaseDigest || finished.InstallationID != base.InstallationID {
+			t.Fatal("platform changed")
+		}
+		current = finished
+	}
+	apply(InstallProduct, a, OutcomeSucceeded)
+	apply(UpgradeProduct, b, OutcomeRolledBack)
+	if got, _ := current.Inventory().Binding("redis"); got.Current != *a || got.Previous != nil {
+		t.Fatal("failed candidate published")
+	}
+	apply(UpgradeProduct, b, OutcomeSucceeded)
+	apply(CloseSales, nil, OutcomeSucceeded)
+	apply(RollbackProduct, nil, OutcomeSucceeded)
+	if got, _ := current.Inventory().Binding("redis"); got.Current != *a || !got.SalesClosed || got.Previous != nil {
+		t.Fatal("rollback compromised the sales decision")
+	}
+	apply(OpenSales, nil, OutcomeSucceeded)
+	apply(CloseSales, nil, OutcomeSucceeded)
+	apply(UninstallProduct, nil, OutcomeSucceeded)
+	if len(current.Inventory().Bindings) != 0 || current.Inventory().Generation != 8 {
+		t.Fatal("retirement lost its fence")
+	}
+	if _, _, err := BeginProductChange(current, ProductChange{"redis", InstallProduct, 0, a}); !errors.Is(err, ErrCommandConflict) {
+		t.Fatal("stale reinstallation")
+	}
+}
+
+func TestProductBoundaryRejectsDriftAndOrphaning(t *testing.T) {
+	a := productRelease("v1.0.0", '1', nil)
+	b := productRelease("v1.1.0", '2', a)
+	other := *b
+	other.Signer = digest('b')
+	replacedRuntime := *b
+	replacedRuntime.RuntimeDigest = digest('c')
+	wrong := productRelease("v1.2.0", '3', b)
+	j := installedJournal(t)
+	reject := func(change ProductChange) {
+		t.Helper()
+		if _, _, err := BeginProductChange(j, change); err == nil {
+			t.Fatalf("accepted %v", change)
+		}
+	}
+	install := func(id string, action ProductAction, pkg *ProductPackage) {
+		t.Helper()
+		change := ProductChange{id, action, j.Inventory().Generation, pkg}
+		pending, _, err := BeginProductChange(j, change)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := BeginProductChange(pending, ProductChange{"redis", CloseSales, change.ExpectedGeneration, nil}); err == nil {
+			t.Fatal("two simultaneous admissions")
+		}
+		j, err = FinishProductChange(pending, change, OutcomeSucceeded)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"postgres", "iam", "platform", "kibana", "../redis"} {
+		reject(ProductChange{id, InstallProduct, 0, a})
+	}
+	install("redis", InstallProduct, a)
+	for _, c := range []ProductChange{
+		{"redis", UninstallProduct, 1, nil}, {"redis", RollbackProduct, 1, nil}, {"redis", UpgradeProduct, 1, &other},
+		{"redis", UpgradeProduct, 1, &replacedRuntime}, {"redis", UpgradeProduct, 1, wrong}, {"redis", CloseSales, 1, b}, {"redis", InstallProduct, 1, a},
+		{"mysql", UpgradeProduct, 1, b}, {"redis", UpgradeProduct, 0, b},
+	} {
+		reject(c)
+	}
+	install("elasticsearch", InstallProduct, a)
+	install("kibana", InstallProduct, a)
+	install("elasticsearch", CloseSales, nil)
+	reject(ProductChange{"elasticsearch", UninstallProduct, j.Inventory().Generation, nil})
+	if redis, ok := j.Inventory().Binding("redis"); !ok || redis.Current != *a || redis.SalesClosed {
+		t.Fatal("an unrelated product changed")
+	}
+	changed := j
+	changed.Version++
+	changed.Products = nil
+	if ValidateTransition(j, changed) == nil {
+		t.Fatal("erased product ledger")
+	}
 }
