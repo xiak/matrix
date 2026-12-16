@@ -266,6 +266,8 @@ func writeManifestsWithLegacy(
 		var manifestBytes []byte
 		if legacyIndexes[index] {
 			manifestBytes, err = encodeProductlessManifest(manifest)
+		} else if manifest.Kind == release.ServiceManifestKind {
+			manifestBytes, err = release.EncodeServiceCanonical(manifest)
 		} else {
 			manifestBytes, err = release.EncodeCanonical(manifest)
 		}
@@ -464,4 +466,41 @@ func ProductlessManifest() release.Manifest {
 func stableDigest(value string) string {
 	digest := sha256.Sum256([]byte(value))
 	return "sha256:" + hex.EncodeToString(digest[:])
+}
+
+// WriteProductAdmission signs the execution adapter with its host and signs
+// both engine versions with a separate, stable publisher key.
+func WriteProductAdmission(base string) ([]Fixture, error) {
+	service := func(id release.ProductID) release.Manifest {
+		product, _ := release.ServiceProduct(id, "v0.1.0")
+		m := manifest([]release.Product{product})
+		m.Kind = release.ServiceManifestKind
+		m.MinimumFreeBytes = 0
+		m.Database = release.DatabaseProfile{}
+		m.TopologyDigest = ""
+		required := release.ServiceImages(id)
+		m.Images = slices.DeleteFunc(m.Images, func(image release.Image) bool {
+			return !slices.ContainsFunc(required, func(r release.ImageRequirement) bool { return r.Component == image.Component })
+		})
+		m.Files = slices.DeleteFunc(m.Files, func(file release.File) bool {
+			return !slices.ContainsFunc(m.Images, func(image release.Image) bool { return image.ArchivePath == file.Path })
+		})
+		return m
+	}
+	host, err := writeManifests(base, []release.Manifest{ControlPlaneManifest(), service(release.ProductApplicationPaaS)})
+	if err != nil {
+		return nil, err
+	}
+	root := filepath.Join(base, "publisher")
+	if err := os.Mkdir(root, 0700); err != nil {
+		return nil, err
+	}
+	first, next := service("redis"), service("redis")
+	next.Release.PreviousID, next.Release.PreviousVersion = first.Release.ID, first.Release.Version
+	next.Release.ID = "matrix-v0.2.0-aaaaaaaaaaaa"
+	next.Release.Version = "v0.2.0"
+	next.Products[0].Version = next.Release.Version
+	next.Release.CreatedAt = first.Release.CreatedAt.Add(time.Hour)
+	engines, err := writeManifests(root, []release.Manifest{first, next})
+	return append(host, engines...), err
 }

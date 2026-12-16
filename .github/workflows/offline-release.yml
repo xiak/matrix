@@ -186,7 +186,9 @@ jobs:
           install "$work/programs/deploy/cmd/matrix-release/matrix-release" "$work/matrix-release"
           install "$work/programs/deploy/releasebuild/releasebuild_test" "$work/releasebuild.test"
           fixture="$work/programs/deploy/cmd/matrix-offline-fixture/matrix-offline-fixture"
-          "$fixture" "$work/private" "${MATRIX_ACCEPTANCE_PROFILE/dynamic-redis/control-plane}"
+          # Preload the union of the three build inputs. Each signed archive
+          # must still pass its own, disjoint component inventory checks.
+          "$fixture" "$work/private" "${MATRIX_ACCEPTANCE_PROFILE/dynamic-redis/redis}"
           if [[ "$MATRIX_ACCEPTANCE_PROFILE" != combined ]]; then exit 0; fi
           install "$work/programs/app/service/installation/test/phase1e2e/phase1e2e_test" "$work/phase1.test"
           docker info --format '{{.ServerVersion}} {{.Driver}} {{json .DriverStatus}}'
