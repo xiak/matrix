@@ -6,6 +6,8 @@ package layout
 import "strings"
 
 const (
+	ServiceDirectory                = "products/discovery"
+	ServiceDirectoryFile            = "products/discovery/current.json"
 	ReleaseTrust                    = "config/release-trust.json"
 	Compose                         = "config/compose.json"
 	ArtifactCatalog                 = "config/artifact-catalog.json"

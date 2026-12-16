@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -187,4 +188,42 @@ func validList() installationv1.InstalledProductList {
 
 func testTime() time.Time {
 	return time.Date(2026, 9, 7, 3, 4, 5, 0, time.UTC)
+}
+
+type executionTransport func(*http.Request) (*http.Response, error)
+
+func (fn executionTransport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+func TestExecutionRequiresDirectoryAuthorityAndStripsPlatformHeaders(t *testing.T) {
+	workflow := &fakeWorkflow{list: validList()}
+	gate := &handler{workflow: workflow, config: Config{NewRequestID: randomRequestID}}
+	calls := 0
+	api := gate.serviceGateway(executionTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Host != "matrix-managed-api:8080" || r.URL.Path != "/managed-services/v1/services" || r.Header.Get("Authorization") != "Bearer user" || r.Header.Get("Cookie") != "" || r.Header.Get("Matrix-Subject-Credential") != "" || r.Header.Get("X-Forwarded-Host") != "" {
+			t.Fatal("invalid downstream authority")
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Set-Cookie": {"platform=redirect"}}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	}))
+	request := func(want int) {
+		r := httptest.NewRequest("GET", "/managed-services/v1/services", nil)
+		r.Header.Set("Cookie", "session=private")
+		r.Header.Set("X-Forwarded-Host", "other")
+		r.Header.Set("Matrix-Subject-Credential", "spoof")
+		r.Header.Set("Authorization", "Bearer user")
+		rec := httptest.NewRecorder()
+		api.ServeHTTP(rec, r)
+		if rec.Code != want || rec.Header().Get("Set-Cookie") != "" {
+			t.Fatalf("got %d want %d", rec.Code, want)
+		}
+	}
+	request(404)
+	workflow.list.Services = []installationv1.InstalledService{{ID: "redis", Version: "v1.3.0"}}
+	workflow.err = productdiscovery.ErrPermissionDenied
+	request(403)
+	workflow.err = nil
+	request(200)
+	if calls != 1 {
+		t.Fatal("unauthorized execution")
+	}
 }

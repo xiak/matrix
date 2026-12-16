@@ -1,9 +1,9 @@
 import { HttpProblem, requestJSON } from "@/infrastructure/http/jsonRequest";
 
-export type ServiceListState = "empty" | "denied" | "unavailable" | "expired";
+type Service = { id: string; version: string; salesClosed: boolean };
+export type ServiceListState = Service[] | "empty" | "denied" | "unavailable" | "expired";
 
-// This client is compiled only for a release with no product modules. Even a
-// well-formed inventory for a different release must not supply browser routes.
+// Installation metadata cannot supply external routes or executable UI.
 export async function controlPlaneInventory(credential: string, signal: AbortSignal): Promise<ServiceListState> {
   try {
     const value = await requestJSON<unknown>("/api/platform/v1/installed-products", {
@@ -16,7 +16,20 @@ export async function controlPlaneInventory(credential: string, signal: AbortSig
         !("releaseVersion" in value) || typeof value.releaseVersion !== "string" || !value.releaseVersion ||
         !("observedAt" in value) || typeof value.observedAt !== "string" || !Number.isFinite(Date.parse(value.observedAt)) ||
         !("products" in value) || !Array.isArray(value.products) || value.products.length !== 0) return "unavailable";
-    return "empty";
+    if (!("services" in value)) return "empty";
+    if (!Array.isArray(value.services) || value.services.length > 128) return "unavailable";
+    const services: Service[] = [];
+    let previous = "";
+    for (const entry of value.services) {
+      if (!entry || typeof entry !== "object" || Object.keys(entry).length !== 3 ||
+          typeof entry.id !== "string" || !/^[a-z][a-z0-9-]{1,61}[a-z0-9]$/.test(entry.id) ||
+          entry.id <= previous || typeof entry.version !== "string" ||
+          !/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[a-zA-Z0-9][a-zA-Z0-9.-]{0,63})?$/.test(entry.version) ||
+          typeof entry.salesClosed !== "boolean") return "unavailable";
+      services.push({ id: entry.id, version: entry.version, salesClosed: entry.salesClosed });
+      previous = entry.id;
+    }
+    return services.length ? services : "empty";
   } catch (error) {
     if (error instanceof HttpProblem && error.status === 401) return "expired";
     if (error instanceof HttpProblem && error.status === 403) return "denied";

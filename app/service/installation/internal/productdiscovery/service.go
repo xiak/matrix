@@ -44,11 +44,13 @@ type ProductObserver interface {
 }
 
 type Config struct {
+	Directory      func() ([]installationv1.InstalledService, error)
 	InstallationID string
 	Now            func() time.Time
 }
 
 type Service struct {
+	directory      func() ([]installationv1.InstalledService, error)
 	installationID string
 	releaseID      string
 	releaseVersion string
@@ -64,7 +66,7 @@ func NewService(
 	observer ProductObserver,
 	config Config,
 ) (*Service, error) {
-	if authorizer == nil ||
+	if authorizer == nil || (config.Directory != nil && manifest.Kind != release.ControlPlaneManifestKind) ||
 		(manifest.Kind != release.ManifestKind && manifest.Kind != release.ControlPlaneManifestKind) ||
 		(len(manifest.Products) != 0 && observer == nil) ||
 		release.ValidateManifest(manifest) != nil ||
@@ -77,6 +79,7 @@ func NewService(
 	}
 	products := manifest.ShellProducts()
 	return &Service{
+		directory:      config.Directory,
 		installationID: config.InstallationID,
 		releaseID:      manifest.Release.ID,
 		releaseVersion: manifest.Release.Version,
@@ -146,6 +149,13 @@ func (service *Service) List(
 		ReleaseVersion: service.releaseVersion,
 		Products:       products,
 		ObservedAt:     observedAt,
+	}
+	if service.directory != nil {
+		entries, err := service.directory()
+		if err != nil {
+			return installationv1.InstalledProductList{}, ErrUnavailable
+		}
+		result.Services = entries
 	}
 	if installationv1.ValidateInstalledProductList(result) != nil {
 		return installationv1.InstalledProductList{}, ErrUnavailable

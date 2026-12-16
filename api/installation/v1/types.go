@@ -11,7 +11,15 @@ type InstalledProduct struct {
 	ObservedAt time.Time     `json:"observedAt"`
 }
 
+// InstalledService is a separate admission. It never supplies a browser route.
+type InstalledService struct {
+	ID          string `json:"id"`
+	Version     string `json:"version"`
+	SalesClosed bool   `json:"salesClosed"`
+}
+
 type InstalledProductList struct {
+	Services       []InstalledService `json:"services,omitempty"`
 	APIVersion     string             `json:"apiVersion"`
 	Kind           string             `json:"kind"`
 	ReleaseID      string             `json:"releaseId"`

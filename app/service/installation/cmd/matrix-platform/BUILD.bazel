@@ -8,6 +8,7 @@ matrix_go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//api/iam/v1:iam",
+        "//api/installation/v1:installation",
         "//app/service/installation/internal/lifecycle",
         "//app/service/installation/internal/productdiscovery",
         "//app/service/installation/internal/productdiscovery/data/iamhttp",
@@ -30,6 +31,8 @@ go_test(
     srcs = ["main_test.go"],
     embed = [":matrix-platform_lib"],
     deps = [
+        "//api/installation/v1:installation",
+        "//app/service/installation/internal/productdiscovery",
         "//app/service/installation/internal/releasetest",
         "//app/service/installation/release",
     ],

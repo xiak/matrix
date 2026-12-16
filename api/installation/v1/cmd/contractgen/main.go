@@ -74,6 +74,7 @@ func buildDocument() object {
 			},
 		},
 		Structs: map[string]reflect.Type{
+			"InstalledService":     openapi31.StructType[installationv1.InstalledService](),
 			"InstalledProduct":     openapi31.StructType[installationv1.InstalledProduct](),
 			"InstalledProductList": openapi31.StructType[installationv1.InstalledProductList](),
 			"Readiness":            openapi31.StructType[installationv1.Readiness](),
@@ -104,6 +105,9 @@ func readOperation(
 }
 
 func fieldOverlay(owner string, field reflect.StructField, jsonName string, base object) object {
+	if owner == "InstalledService" && jsonName == "id" {
+		base["pattern"] = installationv1.ServiceIDPattern
+	}
 	switch jsonName {
 	case "version", "releaseVersion":
 		base = object{
@@ -190,6 +194,7 @@ func applySemanticOverlays(schemas object) {
 	}
 
 	listProperties := schemas["InstalledProductList"].(object)["properties"].(object)
+	listProperties["services"] = object{"type": "array", "items": openapi31.Ref("InstalledService"), "maxItems": installationv1.MaxServices, "uniqueItems": true}
 	listProperties["products"] = object{
 		"type":        "array",
 		"items":       openapi31.Ref("InstalledProduct"),

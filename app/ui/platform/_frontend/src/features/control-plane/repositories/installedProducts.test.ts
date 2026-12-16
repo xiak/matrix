@@ -27,6 +27,17 @@ describe("control-plane service discovery", () => {
     });
   });
 
+  it("shows an independently admitted service without accepting a module or URL", async () => {
+    const entry = { id: "redis", version: "v1.3.0", salesClosed: true };
+    const list = () => controlPlaneInventory("token", new AbortController().signal);
+    reply({ ...empty, services: [entry] });
+    expect(await list()).toEqual([entry]);
+    for (const services of [[entry, entry], [{ ...entry, id: "../iam" }], [{ ...entry, href: "https://example.test" }], [null]]) {
+      reply({ ...empty, services });
+      expect(await list()).toBe("unavailable");
+    }
+  });
+
   it.each([
     { products: null }, { products: undefined }, { products: [{ id: "IAM" }] },
     { products: [{ id: "APPLICATION_PAAS" }] }, { observedAt: "stale" }, { kind: "Other" }

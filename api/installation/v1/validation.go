@@ -43,6 +43,25 @@ func ValidateInstalledProduct(value InstalledProduct) error {
 	return errors.Join(problems...)
 }
 
+const MaxServices = 128
+const ServiceIDPattern = `^[a-z][a-z0-9-]{1,61}[a-z0-9]$`
+
+var serviceIDPattern = regexp.MustCompile(ServiceIDPattern)
+
+func ValidateInstalledServices(entries []InstalledService) error {
+	if len(entries) > MaxServices {
+		return errors.New("too many installed services")
+	}
+	previous := ""
+	for _, entry := range entries {
+		if entry.ID <= previous || !serviceIDPattern.MatchString(entry.ID) || !versionPattern.MatchString(entry.Version) {
+			return errors.New("invalid service directory entry")
+		}
+		previous = entry.ID
+	}
+	return nil
+}
+
 func ValidateInstalledProductList(value InstalledProductList) error {
 	var problems []error
 	if value.APIVersion != APIVersion || value.Kind != "InstalledProductList" {
@@ -57,6 +76,7 @@ func ValidateInstalledProductList(value InstalledProductList) error {
 	if value.Products == nil || len(value.Products) > MaxProducts {
 		problems = append(problems, errors.New("installed product list size is invalid"))
 	}
+	problems = append(problems, ValidateInstalledServices(value.Services))
 	previous := ProductID("")
 	for _, product := range value.Products {
 		problems = append(problems, ValidateInstalledProduct(product))

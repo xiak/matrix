@@ -907,6 +907,15 @@ func TestControlPlaneStartsWithoutTenantRuntimes(t *testing.T) {
 	if err := json.Unmarshal(result.ComposeJSON, &doc); err != nil {
 		t.Fatal(err)
 	}
+	if doc.Services["platform-api"].Environment["MATRIX_PLATFORM_SERVICE_DIRECTORY"] == "" {
+		t.Fatal("missing read-only discovery channel")
+	}
+	previous := manifest
+	previous.TopologyDigest = staticControlDigest
+	prior, err := CompileInstalled(previous, options)
+	if err != nil || strings.Contains(string(prior.ComposeJSON), "MATRIX_PLATFORM_SERVICE_DIRECTORY") || SupportsCandidateContract(previous) {
+		t.Fatal("predecessor discovery boundary changed", err)
+	}
 	for _, name := range []string{"platform-api", "postgres", "iam", "audit", "matrix-ui", "apisix"} {
 		if doc.Services[name].Image == "" {
 			t.Fatalf("required control-plane service %s is absent", name)

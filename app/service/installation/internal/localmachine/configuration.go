@@ -204,6 +204,11 @@ func publishInstallationConfiguration(
 	compiled topology.Result,
 ) error {
 	root := plan.Root
+	if manifest.Kind == release.ControlPlaneManifestKind && topology.SupportsCandidateContract(manifest) {
+		if _, err := ensureManagedDirectory(root, filepath.FromSlash(layout.ServiceDirectory)); err != nil {
+			return err
+		}
+	}
 	files, err := generatedConfiguration(manifest, compiled, plan.NorthboundOrigin)
 	if err != nil {
 		return errors.Join(platformcommand.ErrEffectVerification, err)

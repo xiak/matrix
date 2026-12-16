@@ -152,6 +152,14 @@
           "releaseVersion": {
             "pattern": "^v(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z](?:[0-9A-Za-z.-]{0,62}[0-9A-Za-z])?)?$",
             "type": "string"
+          },
+          "services": {
+            "items": {
+              "$ref": "#/components/schemas/InstalledService"
+            },
+            "maxItems": 128,
+            "type": "array",
+            "uniqueItems": true
           }
         },
         "required": [
@@ -161,6 +169,28 @@
           "products",
           "releaseId",
           "releaseVersion"
+        ],
+        "type": "object"
+      },
+      "InstalledService": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-z][a-z0-9-]{1,61}[a-z0-9]$",
+            "type": "string"
+          },
+          "salesClosed": {
+            "type": "boolean"
+          },
+          "version": {
+            "pattern": "^v(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z](?:[0-9A-Za-z.-]{0,62}[0-9A-Za-z])?)?$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "salesClosed",
+          "version"
         ],
         "type": "object"
       },
