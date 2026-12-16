@@ -49,7 +49,31 @@ isolation, and upgrade, rollback and recovery without losing existing
 resources or changing unrelated service versions. Discovery by itself proves
 only the read contract.
 
-Existing signed combined releases have a closed product inventory. Each entry has:
+The default assembly target is the control plane. The hosting target adds
+application execution and accepts an explicit selection of managed services.
+The combined target also includes DevOps, its runner and, unless narrowed,
+all supported providers. This preserves the established distribution for
+existing installations. These compositions share the modular monolith.
+Separately signed service payloads and independent version promotion still
+require their own evidence.
+
+A new signed workload inventory declares each managed service separately
+from application hosting. Each service has a version, required image role,
+readiness contract, dependencies and sales status. Kibana requires an
+installed Elasticsearch. The tenant PostgreSQL role can reuse the immutable
+PostgreSQL image. Only the explicit tenant binding authorizes its provider.
+The API and worker receive the same canonical selection from installation.
+An empty selection yields authorized empty lists, no provider state and no
+managed work claims. Closing sales retains the original provider. Upgrade,
+rollback and recovery reject transitions that would orphan any installed
+capability, including the implicit PostgreSQL role in a signed combined
+predecessor. The managed schema retains the full set of supported shapes
+across selections.
+
+The shell API projects only independently routed applications. The managed
+service directory and offering list apply their own resource-level IAM
+decisions. Existing signed combined releases have a closed application
+inventory. Each entry has:
 
 - a closed `productId` (`APPLICATION_PAAS` or `DEVOPS` in this release
   line), exact product version, and required component identities;
@@ -188,8 +212,10 @@ passed on the two disposable signed releases built from `7ee03664c` in
 each passed the authenticated browser gate with zero tenant API requests,
 page exceptions or server errors. The observed operations took 52 seconds to
 install, 3 to back up, 49 to upgrade, 30 to roll back and 40 to recover.
-This scope covers an empty service inventory. Product-bearing acceptance
-remains separate.
+The [HTTP main lifecycle](https://github.com/xiak/matrix/actions/runs/49749750620)
+passed on `4f2912cad` in 7 minutes 46 seconds with the same three browser
+gates and zero tenant API requests. Both runs cover an empty service
+inventory. Product-bearing acceptance remains separate.
 
 - Fresh bootstrap remains a strict five-service contract. The only retained
   pre-product compatibility is the exact four-service bootstrap inventory,
@@ -282,7 +308,7 @@ remains open.
 ## Deferred
 
 Online catalog, licensing UI, billing, self-service product installation or
-removal, independent product release trains, dynamic micro-frontends, remote
+removal, dynamic micro-frontends, remote
 JavaScript, third-party plugins, customer-authored product manifests, product
 telemetry, quota/metering foundation, and foundation-as-IaaS remain outside
 this FEAT.

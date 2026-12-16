@@ -117,7 +117,7 @@ func TestManagedServiceDirectPredecessorUpgradeAndTermination(t *testing.T) {
 		predecessorInstallation = "predecessor-mysql"
 		predecessorOperation    = "operation-predecessor-provision"
 	)
-	predecessorService, found := domain.DefaultCatalog().ResolveService(managedservicev1.MySQLServiceID)
+	predecessorService, found := domain.SupportedCatalog().ResolveService(managedservicev1.MySQLServiceID)
 	if !found {
 		predecessorPool.Close()
 		t.Fatal("fixed predecessor MySQL service definition is absent")
@@ -221,7 +221,7 @@ SELECT managedservice.complete_operation($1, $2, 'predecessor-worker', $3, $4, $
 	}
 	defer currentPool.Close()
 	currentService, err := usecase.NewService(managedServiceRepository(t, currentPool), usecase.Config{
-		Catalog: domain.DefaultCatalog(), WorkloadRoleAuthority: integrationWorkloadRoleBinder{},
+		Catalog: domain.SupportedCatalog(), WorkloadRoleAuthority: integrationWorkloadRoleBinder{},
 		WorkloadRoleRuntime: integrationWorkloadRoleBinder{}, Region: integrationRegion(),
 		NewQuotaID:     func() (string, error) { return "quota-unused", nil },
 		NewOperationID: func() (string, error) { return "operation-predecessor-termination", nil },
@@ -280,7 +280,7 @@ SELECT managedservice.complete_operation($1, $2, 'predecessor-worker', $3, $4, $
 	roleAuthorization.Subject = paasv1.SubjectRef{Type: paasv1.SubjectRole, ID: "predecessor-activation-role", RoleSession: &paasv1.RoleSessionReference{
 		SessionID: "predecessor-activation-session", SourceUserID: "predecessor-activation-user",
 	}}
-	postgresService, found := domain.DefaultCatalog().ResolveService(managedservicev1.PostgreSQLServiceID)
+	postgresService, found := domain.SupportedCatalog().ResolveService(managedservicev1.PostgreSQLServiceID)
 	if !found {
 		t.Fatal("current PostgreSQL service definition is absent")
 	}
@@ -334,7 +334,7 @@ func TestManagedServicePostgresJourneyAndTenantIsolation(t *testing.T) {
 	inspectedAt := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
 	var quotaSequence, operationSequence atomic.Uint32
 	service, err := usecase.NewService(repository, usecase.Config{
-		Catalog:               domain.DefaultCatalog(),
+		Catalog:               domain.SupportedCatalog(),
 		WorkloadRoleAuthority: integrationWorkloadRoleBinder{},
 		WorkloadRoleRuntime:   integrationWorkloadRoleBinder{},
 		Region: managedservicev1.Region{
@@ -683,7 +683,7 @@ func TestManagedServicePostgresJourneyAndTenantIsolation(t *testing.T) {
 	concurrentService, err := usecase.NewService(&quotaBarrierRepository{
 		Repository: repository, quotaID: concurrentQuota.ID, arrived: arrived, release: release,
 	}, usecase.Config{
-		Catalog: domain.DefaultCatalog(), WorkloadRoleAuthority: integrationWorkloadRoleBinder{},
+		Catalog: domain.SupportedCatalog(), WorkloadRoleAuthority: integrationWorkloadRoleBinder{},
 		WorkloadRoleRuntime: integrationWorkloadRoleBinder{}, Region: integrationRegion(),
 		NewQuotaID: func() (string, error) { return "quota-concurrent-unused", nil },
 		NewOperationID: func() (string, error) {
@@ -926,7 +926,7 @@ func TestManagedServiceElasticsearchDependencyCustodyAndRaces(t *testing.T) {
 	repository, queue := managedServiceRepository(t, pool), managedServiceRepository(t, workerPool)
 	var sequence atomic.Uint32
 	newID := func() (string, error) { return "dependency-" + strconv.FormatUint(uint64(sequence.Add(1)), 10), nil }
-	config := usecase.Config{Catalog: domain.DefaultCatalog(), Region: integrationRegion(),
+	config := usecase.Config{Catalog: domain.SupportedCatalog(), Region: integrationRegion(),
 		Authorizer: integrationDependencyAuthorizer{}, WorkloadRoleAuthority: integrationWorkloadRoleBinder{},
 		WorkloadRoleRuntime: integrationWorkloadRoleBinder{}, NewQuotaID: newID, NewOperationID: newID}
 	service, err := usecase.NewService(repository, config)
@@ -1301,7 +1301,7 @@ func assertCompiledCatalogConstraints(t *testing.T, ctx context.Context, pool *p
 			offeringID, shapeID, "sha256:"+strings.Repeat("a", 64))
 		var dependencyID, dependencyVersion any
 		if err == nil && offeringID == managedservicev1.KibanaOfferingID {
-			search, _, found := domain.DefaultCatalog().Resolve(managedservicev1.ElasticsearchOfferingID, "elasticsearch-small")
+			search, _, found := domain.SupportedCatalog().Resolve(managedservicev1.ElasticsearchOfferingID, "elasticsearch-small")
 			if !found {
 				t.Fatal("catalog lacks Kibana's prerequisite")
 			}
@@ -1347,7 +1347,7 @@ func assertCompiledCatalogConstraints(t *testing.T, ctx context.Context, pool *p
 			t.Fatalf("catalog mismatch did not fail its owning constraint %s", expectedConstraint)
 		}
 	}
-	offerings := domain.DefaultCatalog().List()
+	offerings := domain.SupportedCatalog().List()
 	for index, offering := range offerings {
 		for _, shape := range offering.QuotaShapes {
 			probe(offering.ID, shape.ID, offering.EngineVersion, "")

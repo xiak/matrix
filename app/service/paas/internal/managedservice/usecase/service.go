@@ -203,7 +203,7 @@ func NewService(repository Repository, config Config) (*Service, error) {
 		managedservicev1.ValidateRegion(config.Region) != nil {
 		return nil, errors.New("managed-service use case configuration is invalid")
 	}
-	if len(config.Catalog.List()) == 0 {
+	if !config.Catalog.Bound() {
 		return nil, errors.New("an installed managed-service catalog is required")
 	}
 	if config.MaximumWriteAttempts == 0 {

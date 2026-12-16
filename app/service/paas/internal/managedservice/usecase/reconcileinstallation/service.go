@@ -54,7 +54,7 @@ func NewService(queue Queue, provisioner managedserviceadapterv1.Provisioner, co
 	if queue == nil || provisioner == nil {
 		return nil, errors.New("managed-service reconciler dependencies are required")
 	}
-	if len(config.Catalog.List()) == 0 {
+	if !config.Catalog.Bound() {
 		return nil, errors.New("an installed managed-service catalog is required")
 	}
 	if config.LeaseDuration == 0 {
@@ -86,6 +86,9 @@ func NewService(queue Queue, provisioner managedserviceadapterv1.Provisioner, co
 func (service *Service) ProcessNext(ctx context.Context, workerID string) (bool, error) {
 	if ctx == nil || managedservicev1.ValidateID("workerId", workerID) != nil {
 		return false, ErrQueueUnavailable
+	}
+	if service.catalog.Empty() {
+		return false, nil
 	}
 	// Start before Claim so transport/lock delay consumes, rather than extends,
 	// the authority's lease. Provision and compensation share this deadline;

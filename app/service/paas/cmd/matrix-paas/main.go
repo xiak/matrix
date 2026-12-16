@@ -13,12 +13,14 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	managedserviceadapterv1 "github.com/xiak/matrix/api/adapter/managedservice/v1"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 	managedservicev1 "github.com/xiak/matrix/api/managedservice/v1"
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
 	"github.com/xiak/matrix/app/service/installation/nodeconfig"
 	"github.com/xiak/matrix/app/service/internal/processconfig"
 	"github.com/xiak/matrix/app/service/internal/processhttp"
+	"github.com/xiak/matrix/app/service/paas/cmd/internal/managedcatalog"
 	"github.com/xiak/matrix/app/service/paas/cmd/internal/nodeconnections"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/data/enrollmentissuer"
 	iamhttp "github.com/xiak/matrix/app/service/paas/internal/apphosting/data/iamhttp"
@@ -31,7 +33,6 @@ import (
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/verifyinstallation"
 	managedserviceiam "github.com/xiak/matrix/app/service/paas/internal/managedservice/data/iamhttp"
 	managedservicepostgres "github.com/xiak/matrix/app/service/paas/internal/managedservice/data/postgres"
-	"github.com/xiak/matrix/app/service/paas/internal/managedservice/domain"
 	managedservicehttp "github.com/xiak/matrix/app/service/paas/internal/managedservice/service/nethttp"
 	managedserviceusecase "github.com/xiak/matrix/app/service/paas/internal/managedservice/usecase"
 )
@@ -278,6 +279,10 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	installedCatalog, err := managedcatalog.FromRelease(os.Getenv(managedserviceadapterv1.BindingsEnvironment))
+	if err != nil {
+		return err
+	}
 	managedServiceRepository, err := managedservicepostgres.NewRepository(pool)
 	if err != nil {
 		return err
@@ -287,7 +292,7 @@ func run(ctx context.Context) error {
 		managedServiceRepository,
 		managedserviceusecase.Config{
 			Authorizer:            managedServiceAuthorizer,
-			Catalog:               domain.DefaultCatalog(),
+			Catalog:               installedCatalog,
 			WorkloadRoleAuthority: managedServiceAuthorizer,
 			WorkloadRoleRuntime:   managedServiceAuthorizer,
 			Region: managedservicev1.Region{

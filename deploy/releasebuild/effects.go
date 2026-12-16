@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	installationrelease "github.com/xiak/matrix/app/service/installation/release"
 )
 
 const maximumCommandOutputBytes = 1024 * 1024
@@ -33,6 +35,25 @@ type LocalEffects struct {
 	run func(context.Context, localCommand) ([]byte, error)
 }
 
+// A workload build may omit DevOps, the MySQL endpoint, or the shared
+// product endpoint. Never accept arbitrary Bazel labels or incomplete roles.
+func allowedBinaryProfile(specs []binarySpecification) bool {
+	if slices.Equal(specs, nodeBinarySpecifications) || slices.Equal(specs, inputsFor(nil).binaries) {
+		return true
+	}
+	config := Config{Kind: installationrelease.ManifestKind, Services: []string{}}
+	for _, spec := range specs {
+		switch spec.name {
+		case "matrix-mysql-endpoint":
+			config.Services = append(config.Services, "mysql")
+		case "matrix-product-endpoint":
+			config.Services = append(config.Services, "redis")
+		}
+	}
+	config.OmitDevOps = !slices.ContainsFunc(specs, func(s binarySpecification) bool { return s.name == "matrix-devops" })
+	return slices.Equal(specs, inputsFor(builtProducts(config)).binaries)
+}
+
 func NewLocalEffects() *LocalEffects {
 	return &LocalEffects{run: runLocalCommand}
 }
@@ -46,8 +67,7 @@ func (effects *LocalEffects) BuildBinaries(
 	output string,
 ) error {
 	if effects == nil || effects.run == nil || !filepath.IsAbs(repositoryRoot) || !filepath.IsAbs(output) ||
-		(!slices.Equal(specs, binarySpecifications) && !slices.Equal(specs, nodeBinarySpecifications) &&
-			!slices.Equal(specs, inputsFor(nil).binaries)) {
+		!allowedBinaryProfile(specs) {
 		return errors.New("release build profile is invalid")
 	}
 	targets := make([]string, 0, len(specs))

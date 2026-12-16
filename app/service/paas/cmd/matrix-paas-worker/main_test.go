@@ -3,12 +3,17 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	managedservicev1 "github.com/xiak/matrix/api/managedservice/v1"
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
+	composeadapter "github.com/xiak/matrix/app/adapter/apphosting/compose"
 	localmachineadapter "github.com/xiak/matrix/app/adapter/infrastructure/localmachine"
+	"github.com/xiak/matrix/app/service/paas/cmd/internal/managedcatalog"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/refreshexecutionprofile"
 )
 
@@ -536,20 +541,52 @@ func TestRunClassifiesIncompleteConfiguration(t *testing.T) {
 		executionTenantEnvironment,
 		machineBindingEnvironment,
 		listenAddressEnvironment,
-		managedPostgresImageIDsEnvironment,
-		managedMySQLImageIDsEnvironment,
-		managedMySQLEndpointImageIDsEnvironment,
-		managedElasticsearchImageIDsEnvironment,
-		managedRabbitMQImageIDsEnvironment,
-		managedLogstashImageIDsEnvironment,
-		managedKibanaImageIDsEnvironment,
-		managedRedisImageIDsEnvironment,
-		managedProductEndpointImageIDsEnvironment,
 	} {
 		t.Setenv(variable, "")
 	}
 	err := run(context.Background())
 	if code := workerFailureCode(err); code != workerFailureConfiguration {
 		t.Fatalf("configuration failure code = %q", code)
+	}
+}
+
+func TestProviderSelectionCannotBeExpandedByHostImages(t *testing.T) {
+	for _, raw := range []string{"", "null", `[{"id":"postgres"}]`, `[{"id":"kibana"}]`, `[{"id":"redis","provider":"untrusted"}]`, `[{"id":"redis"},{"id":"redis"}]`, `[{"id":"iam","id":"redis"}]`} {
+		if _, err := managedcatalog.FromRelease(raw); err == nil {
+			t.Fatalf("accepted untrusted service inventory %q", raw)
+		}
+	}
+	t.Setenv("MATRIX_PAAS_WORKER_MANAGED_POSTGRES_IMAGE_IDS", "platform-postgres")
+	t.Setenv("MATRIX_PAAS_WORKER_MANAGED_RABBITMQ_IMAGE_IDS", "tenant-mq")
+	for _, test := range []struct {
+		raw   string
+		count int
+	}{
+		{"[]", 0}, {`[{"id":"rabbitmq","salesClosed":true}]`, 1},
+	} {
+		root := t.TempDir()
+		catalog, err := managedcatalog.FromRelease(test.raw)
+		if err != nil || !catalog.Bound() || catalog.ListServices() == nil || catalog.List() == nil ||
+			len(catalog.ListServices()) != test.count || len(catalog.List()) != test.count {
+			t.Fatalf("selection %s: %v", test.raw, err)
+		}
+		if test.count > 0 && catalog.List()[0].State != managedservicev1.OfferingUnavailable {
+			t.Fatal("closed sale appeared available")
+		}
+		calls := 0
+		_, err = localProviders(context.Background(), root, catalog, composeadapter.NewLocalRuntime(), func(_ context.Context, ids []string) (string, error) {
+			calls++
+			if len(ids) != 1 || ids[0] != "tenant-mq" {
+				t.Fatalf("resolved an unselected image %v", ids)
+			}
+			return "sha256:" + strings.Repeat("a", 64), nil
+		})
+		if err != nil || calls != test.count {
+			t.Fatalf("provider startup calls %d, error %v", calls, err)
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil || len(entries) != test.count {
+			t.Fatalf("unselected service created provider state %v %v", entries, err)
+		}
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	managedserviceadapterv1 "github.com/xiak/matrix/api/adapter/managedservice/v1"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 	installationrelease "github.com/xiak/matrix/app/service/installation/release"
 	"github.com/xiak/matrix/app/service/installation/topology"
@@ -32,6 +33,11 @@ type SigningMaterial struct {
 }
 
 type Config struct {
+	// Only the explicit combined target defaults to all services. An empty list
+	// selects no managed products. Only fixed provider IDs are build inputs.
+	Services         []string
+	ClosedServices   []string
+	OmitDevOps       bool
 	Kind             string
 	CollectorArchive string
 	RepositoryRoot   string
@@ -209,7 +215,7 @@ func publishBundle(
 
 func validateConfig(config Config) (Config, installationrelease.TrustRoot, error) {
 	if config.Kind == "" {
-		config.Kind = installationrelease.ManifestKind
+		config.Kind = installationrelease.ControlPlaneManifestKind
 	}
 	if config.Kind != installationrelease.ManifestKind && config.Kind != installationrelease.NodeManifestKind && config.Kind != installationrelease.ControlPlaneManifestKind {
 		return Config{}, installationrelease.TrustRoot{}, errors.New("release target is invalid")
@@ -232,10 +238,37 @@ func validateConfig(config Config) (Config, installationrelease.TrustRoot, error
 			return Config{}, installationrelease.TrustRoot{}, errors.New("release build path is invalid")
 		}
 	}
-	if config.Kind != installationrelease.ManifestKind && config.GVisorArchive != "" {
+	if config.Kind != installationrelease.ManifestKind && (config.OmitDevOps || config.Services != nil || config.ClosedServices != nil) {
+		return Config{}, installationrelease.TrustRoot{}, errors.New("tenant products require a workload release")
+	}
+	if config.Kind == installationrelease.ManifestKind {
+		if config.OmitDevOps && config.Services == nil {
+			config.Services = []string{}
+		}
+		if config.Services == nil {
+			for _, profile := range managedserviceadapterv1.ProviderProfiles() {
+				config.Services = append(config.Services, profile.ID)
+			}
+		} else {
+			config.Services = slices.Clone(config.Services)
+		}
+		slices.Sort(config.Services)
+		for i, id := range config.Services {
+			if _, ok := managedserviceadapterv1.Provider(id); !ok || (i > 0 && id == config.Services[i-1]) {
+				return Config{}, installationrelease.TrustRoot{}, errors.New("invalid managed service selection")
+			}
+		}
+		for i, id := range config.ClosedServices {
+			if !slices.Contains(config.Services, id) || slices.Contains(config.ClosedServices[:i], id) {
+				return Config{}, installationrelease.TrustRoot{}, errors.New("invalid service sales closure")
+			}
+		}
+	}
+	runner := config.Kind == installationrelease.ManifestKind && !config.OmitDevOps
+	if !runner && config.GVisorArchive != "" {
 		return Config{}, installationrelease.TrustRoot{}, errors.New("release without DevOps cannot contain runner input")
 	}
-	if config.Kind == installationrelease.ManifestKind && (config.GVisorArchive == "" || len(config.GVisorArchive) > 4096 ||
+	if runner && (config.GVisorArchive == "" || len(config.GVisorArchive) > 4096 ||
 		!filepath.IsAbs(config.GVisorArchive) ||
 		filepath.Clean(config.GVisorArchive) != config.GVisorArchive ||
 		isFilesystemRoot(config.GVisorArchive)) {
@@ -566,7 +599,7 @@ func newManifest(
 		manifest.TopologyDigest = topology.ControlPlaneContractDigest()
 	default:
 		manifest.Database = installationrelease.CurrentDatabaseProfile()
-		manifest.TopologyDigest = topology.ContractDigest()
+		manifest.TopologyDigest = topology.ContractFor(manifest)
 	}
 	return manifest
 }
@@ -632,10 +665,18 @@ func builtProducts(config Config) []installationrelease.Product {
 	if config.Kind != installationrelease.ManifestKind {
 		return nil
 	}
-	return []installationrelease.Product{
-		installationrelease.ApplicationPaaSProduct(config.Version),
-		installationrelease.DevOpsProduct(config.Version),
+	products := []installationrelease.Product{installationrelease.ApplicationHostingProduct(config.Version)}
+	if !config.OmitDevOps {
+		products = append(products, installationrelease.DevOpsProduct(config.Version))
 	}
+	for _, provider := range managedserviceadapterv1.ProviderProfiles() {
+		if config.Services != nil && !slices.Contains(config.Services, provider.ID) {
+			continue
+		}
+		product, _ := installationrelease.ManagedProduct(installationrelease.ProductID(provider.ID), config.Version, slices.Contains(config.ClosedServices, provider.ID))
+		products = append(products, product)
+	}
+	return products
 }
 
 func readIAMProductAuthorization(repository string) ([]byte, error) {

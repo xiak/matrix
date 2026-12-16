@@ -22,7 +22,7 @@ func NewProviderRegistry(
 	providers map[string]managedserviceadapterv1.Provisioner,
 ) (*ProviderRegistry, error) {
 	offerings := catalog.List()
-	if len(offerings) == 0 || len(providers) != len(offerings) {
+	if !catalog.Bound() || len(providers) != len(offerings) {
 		return nil, errors.New("managed-service provider registry does not match its catalog")
 	}
 	copy := make(map[string]managedserviceadapterv1.Provisioner, len(providers))

@@ -21,7 +21,7 @@ import (
 )
 
 func TestServiceCatalogAndActivationUseExactActorRelativeContracts(t *testing.T) {
-	definitions := domain.DefaultCatalog().ListServices()
+	definitions := domain.SupportedCatalog().ListServices()
 	now := time.Date(2026, 10, 12, 8, 0, 0, 0, time.UTC)
 	activation := managedservicev1.ServiceActivation{
 		Service: managedservicev1.ServiceDefinitionReference{
@@ -93,7 +93,7 @@ func TestServiceCatalogAndActivationUseExactActorRelativeContracts(t *testing.T)
 }
 
 func TestServiceCatalogProjectsDeniedActivationWithoutHidingReadableDefinitions(t *testing.T) {
-	definitions := domain.DefaultCatalog().ListServices()
+	definitions := domain.SupportedCatalog().ListServices()
 	workflow := &stubWorkflow{services: managedservicev1.ServiceDefinitionList{
 		Kind: "ServiceDefinitionList", Items: definitions,
 	}}
@@ -172,7 +172,7 @@ func TestCommandResultRouteDerivesAccountAndUsesClosedReadAuthority(t *testing.T
 }
 
 func TestServiceCatalogFailsClosedWhenCapabilityDecisionDoesNotMatchRequest(t *testing.T) {
-	definitions := domain.DefaultCatalog().ListServices()
+	definitions := domain.SupportedCatalog().ListServices()
 	authorizer := &stubAuthorizer{decisionFunc: func(request port.AuthorizationRequest) (port.AuthorizationDecision, error) {
 		result := testAuthorizationDecision(request, true)
 		result.Resource.ID = "forged-service"
@@ -193,7 +193,7 @@ func TestServiceCatalogFailsClosedWhenCapabilityDecisionDoesNotMatchRequest(t *t
 func TestListOfferingsAuthorizesCollectionAndFiltersExactCatalogInstances(t *testing.T) {
 	authorizer := &stubAuthorizer{}
 	workflow := &stubWorkflow{
-		offerings: managedservicev1.ServiceOfferingList{Kind: "ServiceOfferingList", Items: domain.DefaultCatalog().List()},
+		offerings: managedservicev1.ServiceOfferingList{Kind: "ServiceOfferingList", Items: domain.SupportedCatalog().List()},
 	}
 	handler := testHandler(t, authorizer, workflow)
 	request := httptest.NewRequest(http.MethodGet, "/managed-services/v1/offerings", nil)
@@ -225,7 +225,7 @@ func TestListOfferingsAuthorizesCollectionAndFiltersExactCatalogInstances(t *tes
 }
 
 func TestListOfferingsFiltersOnlyAllowedExactCandidates(t *testing.T) {
-	offerings := domain.DefaultCatalog().List()
+	offerings := domain.SupportedCatalog().List()
 	second := offerings[0]
 	second.ID = "mysql-8.4-enterprise"
 	second.DisplayName = "MySQL 8.4 Enterprise"
@@ -266,7 +266,7 @@ func TestListOfferingsFiltersOnlyAllowedExactCandidates(t *testing.T) {
 }
 
 func TestListOfferingsAllDeniedReturnsAnEmptyAuthorizedList(t *testing.T) {
-	offerings := domain.DefaultCatalog().List()
+	offerings := domain.SupportedCatalog().List()
 	authorizer := &stubAuthorizer{batchFunc: func(request port.AuthorizationBatchRequest) (port.AuthorizationBatch, error) {
 		items := make([]port.AuthorizationBatchItem, len(request.Requests))
 		for index, item := range request.Requests {
@@ -292,7 +292,7 @@ func TestListOfferingsAllDeniedReturnsAnEmptyAuthorizedList(t *testing.T) {
 }
 
 func TestListOfferingsBatchMismatchAndOutageFailClosed(t *testing.T) {
-	offerings := domain.DefaultCatalog().List()
+	offerings := domain.SupportedCatalog().List()
 	for name, authorizer := range map[string]*stubAuthorizer{
 		"identity substitution": {batchFunc: func(request port.AuthorizationBatchRequest) (port.AuthorizationBatch, error) {
 			return port.AuthorizationBatch{TenantID: "organization-other", Subject: paasv1.SubjectRef{Type: port.SubjectUser, ID: "principal-test"},
@@ -833,4 +833,32 @@ func (workflow *stubWorkflow) UnbindServiceRole(
 	workflow.unbindCalls++
 	workflow.unbindCommand = command
 	return workflow.roleUnbindingReceipt, nil
+}
+
+func TestEmptyReleaseCatalogStillAuthorizesTheCollectionAndActivation(t *testing.T) {
+	for _, resource := range []string{"services", "offerings"} {
+		workflow := &stubWorkflow{
+			services:  managedservicev1.ServiceDefinitionList{Kind: "ServiceDefinitionList", Items: []managedservicev1.ServiceDefinition{}},
+			offerings: managedservicev1.ServiceOfferingList{Kind: "ServiceOfferingList", Items: []managedservicev1.ServiceOffering{}},
+		}
+		auth := &stubAuthorizer{batchFunc: func(port.AuthorizationBatchRequest) (port.AuthorizationBatch, error) {
+			t.Fatal("empty selection issued a resource authorization batch")
+			return port.AuthorizationBatch{}, nil
+		}}
+		handler := testHandler(t, auth, workflow)
+		req := httptest.NewRequest(http.MethodGet, "/managed-services/v1/"+resource, nil)
+		req.Header.Set("Authorization", "Bearer session-secret")
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK || auth.request.Resource.ID != "collection" || !strings.Contains(resp.Body.String(), `"items":[]`) {
+			t.Fatalf("%s returned %d %s", resource, resp.Code, resp.Body)
+		}
+		if resource == "services" {
+			var result managedservicev1.ServiceDefinitionList
+			if json.Unmarshal(resp.Body.Bytes(), &result) != nil || managedservicev1.ValidateServiceDefinitionList(result) != nil ||
+				auth.decisionRequest.Action != port.AuthorizeServiceActivationActivate {
+				t.Fatal("empty catalog bypassed activation capability")
+			}
+		}
+	}
 }

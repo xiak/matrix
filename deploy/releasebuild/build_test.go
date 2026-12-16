@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,8 +15,10 @@ import (
 	"testing"
 	"time"
 
+	managedserviceadapterv1 "github.com/xiak/matrix/api/adapter/managedservice/v1"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 	installationrelease "github.com/xiak/matrix/app/service/installation/release"
+	"github.com/xiak/matrix/app/service/installation/topology"
 )
 
 type fakeEffects struct {
@@ -311,6 +314,7 @@ func TestAssembleProducesAuthenticatedCompleteRelease(t *testing.T) {
 	testProduct, testServiceRolePolicy, testServiceRoleTemplate := writeTestIAMAuthorizationProfile(t, repository)
 	privateKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x41}, ed25519.SeedSize))
 	config := Config{
+		Kind:           installationrelease.ManifestKind,
 		RepositoryRoot: repository, Output: filepath.Join(base, "bundle"),
 		GVisorArchive: filepath.Join(base, "gvisor-x86_64.tar.zstd"),
 		Version:       "v0.1.0", BuildID: "release-test", SourceCommit: strings.Repeat("a", 40),
@@ -427,6 +431,7 @@ func TestAssembleRejectsUntrustedBaseBeforeWritingOrBuilding(t *testing.T) {
 			test.prepare(effects)
 			output := filepath.Join(base, "bundle")
 			_, err := Assemble(context.Background(), Config{
+				Kind:           installationrelease.ManifestKind,
 				RepositoryRoot: repository, Output: output,
 				Version: "v0.1.0", BuildID: "release-test", SourceCommit: strings.Repeat("a", 40),
 				CreatedAt: time.Date(2026, 8, 26, 15, 30, 0, 0, time.UTC),
@@ -465,6 +470,7 @@ func TestAssembleRejectsInvalidIAMProductAuthorizationCatalogBeforeBuild(t *test
 	output := filepath.Join(base, "bundle")
 	effects := newFakeEffects()
 	_, err := Assemble(context.Background(), Config{
+		Kind:           installationrelease.ManifestKind,
 		RepositoryRoot: repository, Output: output,
 		GVisorArchive: filepath.Join(base, "gvisor-x86_64.tar.zstd"),
 		Version:       "v0.1.0", BuildID: "release-test", SourceCommit: strings.Repeat("a", 40),
@@ -571,6 +577,7 @@ func TestAssembleCarriesAuthenticTransferableRunnerSubset(t *testing.T) {
 	privateKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x43}, ed25519.SeedSize))
 	effects := &authenticRunnerEffects{fakeEffects: newFakeEffects(), local: NewLocalEffects()}
 	result, err := Assemble(context.Background(), Config{
+		Kind:           installationrelease.ManifestKind,
 		RepositoryRoot: repository, Output: filepath.Join(base, "full-release"),
 		GVisorArchive: gvisor, Version: "v0.1.0", BuildID: "real-runner-artifacts",
 		SourceCommit: strings.Repeat("c", 40),
@@ -641,4 +648,119 @@ func copyTestReleaseFile(source, target string) error {
 func testDigest(value string) string {
 	digest := sha256.Sum256([]byte(value))
 	return "sha256:" + hex.EncodeToString(digest[:])
+}
+
+func TestTenantReleaseBindsOnlySelectedServices(t *testing.T) {
+	base := t.TempDir()
+	if err := os.WriteFile(filepath.Join(base, "go.mod"), []byte("module github.com/xiak/matrix\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeTestIAMProductAuthorization(t, base)
+	cfg := Config{Kind: installationrelease.ManifestKind, RepositoryRoot: base, OmitDevOps: true, Version: "v0.2.0", BuildID: "release-test",
+		SourceCommit: strings.Repeat("b", 40), CreatedAt: time.Date(2026, 8, 26, 15, 30, 0, 0, time.UTC),
+		Signer: SigningMaterial{KeyID: "xiak-release-2026", PrivateKey: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x41}, ed25519.SeedSize))},
+	}
+	for _, test := range []struct {
+		name              string
+		selection, closed []string
+		valid             bool
+	}{
+		{"hosting", []string{}, nil, true}, {"tenant-postgresql", []string{"postgresql"}, nil, true},
+		{"mysql", []string{"mysql"}, nil, true}, {"rabbitmq", []string{"rabbitmq"}, nil, true},
+		{"two-endpoints", []string{"redis", "mysql"}, []string{"redis"}, true},
+		{"dependent", []string{"kibana", "elasticsearch"}, nil, true},
+		{"orphan", []string{"kibana"}, nil, false}, {"internal", []string{"postgres"}, nil, false},
+		{"duplicate", []string{"mysql", "mysql"}, nil, false}, {"foreign", []string{"iam"}, nil, false},
+		{"unknown-closure", []string{"mysql"}, []string{"postgresql"}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := cfg
+			config.Output = filepath.Join(base, test.name)
+			config.Services, config.ClosedServices = test.selection, test.closed
+			effects := newFakeEffects()
+			result, err := Assemble(context.Background(), config, effects)
+			if !test.valid {
+				if err == nil || len(effects.binaries)+len(effects.saved) != 0 {
+					t.Fatal("invalid selection reached build effects")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			trust, err := installationrelease.EncodeTrustRoot(result.TrustRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bundle, err := installationrelease.VerifyDirectory(result.Output, trust)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := bundle.Manifest
+			if len(m.ShellProducts()) != 1 || len(m.Products) != 1+len(test.selection) || !m.HasServiceBindings() {
+				t.Fatal("wrong signed inventory")
+			}
+			if !allowedBinaryProfile(inputsFor(m.Products).binaries) {
+				t.Fatal("builder rejected its own selected binary profile")
+			}
+			options := topology.Options{InstallationID: "mxi-" + strings.Repeat("a", 32), Root: "/srv/matrix", Listener: "127.0.0.1", Port: 8080, NorthboundOrigin: "http://matrix.example.test:8080"}
+			compiled, err := topology.CompileInstalled(m, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc struct {
+				Services map[string]struct{ Environment map[string]string }
+			}
+			if err := json.Unmarshal(compiled.ComposeJSON, &doc); err != nil {
+				t.Fatal(err)
+			}
+			api := doc.Services["paas-api"].Environment
+			worker := doc.Services["paas-worker"].Environment
+			raw := worker[managedserviceadapterv1.BindingsEnvironment]
+			bindings, err := managedserviceadapterv1.DecodeBindings(raw)
+			if err != nil || api[managedserviceadapterv1.BindingsEnvironment] != raw || len(bindings) != len(test.selection) {
+				t.Fatalf("API/worker mismatch %q %v", raw, err)
+			}
+			for _, binding := range bindings {
+				if !slices.Contains(test.selection, binding.ID) || binding.SalesClosed != slices.Contains(test.closed, binding.ID) {
+					t.Fatalf("unexpected binding %+v", binding)
+				}
+			}
+			wantEndpoints := map[string]bool{}
+			for _, profile := range managedserviceadapterv1.ProviderProfiles() {
+				selected := slices.Contains(test.selection, profile.ID)
+				if selected && profile.Endpoint != "" {
+					wantEndpoints[profile.Endpoint] = true
+				}
+				if (worker[profile.ImageEnvironment()] != "") != selected {
+					t.Fatalf("wrong provider role %s", profile.ID)
+				}
+				if slices.ContainsFunc(m.Images, func(image installationrelease.Image) bool { return image.Component == profile.Component }) != (selected || profile.Component == "postgres") {
+					t.Fatalf("wrong image inventory %s", profile.ID)
+				}
+			}
+			for _, endpoint := range []string{"mysql", "product"} {
+				_, built := effects.binaries["//app/service/paas/cmd/matrix-"+endpoint+"-endpoint"]
+				if built != wantEndpoints[endpoint] {
+					t.Fatalf("wrong endpoint build %s", endpoint)
+				}
+			}
+			if _, exists := doc.Services["devops-api"]; exists || strings.Contains(string(compiled.ComposeJSON), "devops-runner") {
+				t.Fatal("DevOps leaked into hosting")
+			}
+			for _, file := range m.Files {
+				if strings.HasPrefix(file.Path, "runner/") {
+					t.Fatal("runner payload leaked")
+				}
+			}
+			changed := m
+			changed.Products = slices.Clone(m.Products)
+			if len(bindings) > 0 {
+				changed.Products[1].SalesClosed = !changed.Products[1].SalesClosed
+				if _, err := topology.CompileInstalled(changed, options); err == nil {
+					t.Fatal("a different service selection reused signed topology")
+				}
+			}
+		})
+	}
 }

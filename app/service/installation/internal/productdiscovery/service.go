@@ -75,7 +75,7 @@ func NewService(
 	if now == nil {
 		now = time.Now
 	}
-	products := append([]release.Product(nil), manifest.Products...)
+	products := manifest.ShellProducts()
 	return &Service{
 		installationID: config.InstallationID,
 		releaseID:      manifest.Release.ID,

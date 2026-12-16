@@ -54,7 +54,7 @@ func TestWorkerRequiresBoundCatalogAndRetainsClosedOffering(t *testing.T) {
 	work.Installation.Phase = managedservicev1.InstallationTerminating
 	work.Installation.Operation.Kind = managedservicev1.InstallationOperationTerminate
 	queue, provider := &stubQueue{work: work, found: true}, &stubProvisioner{}
-	full := domain.DefaultCatalog()
+	full := domain.SupportedCatalog()
 	offerings := full.List()
 	for i := range offerings {
 		offerings[i].State = managedservicev1.OfferingUnavailable
@@ -173,7 +173,7 @@ func TestExpiredClaimCannotBeginCompensatingDelete(t *testing.T) {
 			<-ctx.Done()
 			return ctx.Err()
 		}}
-		service, err := NewService(queue, provider, Config{Catalog: domain.DefaultCatalog(), LeaseDuration: 2 * time.Second, EffectTimeout: 2 * time.Second, MaximumAttempts: 1})
+		service, err := NewService(queue, provider, Config{Catalog: domain.SupportedCatalog(), LeaseDuration: 2 * time.Second, EffectTimeout: 2 * time.Second, MaximumAttempts: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +202,7 @@ func TestCompensationCannotExtendItsOriginalClaim(t *testing.T) {
 				return ctx.Err()
 			},
 		}
-		service, err := NewService(queue, provider, Config{Catalog: domain.DefaultCatalog(), LeaseDuration: 3 * time.Second, EffectTimeout: 2 * time.Second, MaximumAttempts: 1})
+		service, err := NewService(queue, provider, Config{Catalog: domain.SupportedCatalog(), LeaseDuration: 3 * time.Second, EffectTimeout: 2 * time.Second, MaximumAttempts: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -219,7 +219,7 @@ func TestSlowClaimConsumesTheSameEffectBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		queue := &stubQueue{work: testWorkItem(1), found: true, onClaim: func() { time.Sleep(2 * time.Second) }}
 		provider := &stubProvisioner{}
-		service, err := NewService(queue, provider, Config{Catalog: domain.DefaultCatalog(), LeaseDuration: 2 * time.Second, EffectTimeout: time.Second})
+		service, err := NewService(queue, provider, Config{Catalog: domain.SupportedCatalog(), LeaseDuration: 2 * time.Second, EffectTimeout: time.Second})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -238,7 +238,7 @@ func testReconciler(
 ) *Service {
 	t.Helper()
 	service, err := NewService(queue, provisioner, Config{
-		Catalog: domain.DefaultCatalog(), LeaseDuration: 30 * time.Second,
+		Catalog: domain.SupportedCatalog(), LeaseDuration: 30 * time.Second,
 		EffectTimeout: time.Second, RetryBackoff: time.Second,
 		MaximumAttempts: maximumAttempts,
 	})

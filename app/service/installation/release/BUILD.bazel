@@ -16,6 +16,7 @@ matrix_go_library(
     importpath = "github.com/xiak/matrix/app/service/installation/release",
     visibility = ["//visibility:public"],
     deps = [
+        "//api/adapter/managedservice/v1:managedservice",
         "//api/adapter/node/v1:node",
         "//api/devops/v1:devops",
     ] + select({

@@ -5,6 +5,7 @@ matrix_go_library(
     name = "matrix-paas-worker_lib",
     srcs = [
         "main.go",
+        "managed.go",
         "node_routes.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/paas/cmd/matrix-paas-worker",
@@ -28,6 +29,7 @@ matrix_go_library(
         "//app/service/installation/nodeconfig",
         "//app/service/internal/processconfig",
         "//app/service/internal/processhttp",
+        "//app/service/paas/cmd/internal/managedcatalog",
         "//app/service/paas/cmd/internal/nodeconnections",
         "//app/service/paas/internal/apphosting/data/postgres",
         "//app/service/paas/internal/apphosting/domain/placement",
@@ -55,8 +57,11 @@ go_test(
     srcs = ["main_test.go"],
     embed = [":matrix-paas-worker_lib"],
     deps = [
+        "//api/managedservice/v1:managedservice",
         "//api/paas/v1:paas",
+        "//app/adapter/apphosting/compose",
         "//app/adapter/infrastructure/localmachine",
+        "//app/service/paas/cmd/internal/managedcatalog",
         "//app/service/paas/internal/apphosting/usecase/refreshexecutionprofile",
     ],
 )

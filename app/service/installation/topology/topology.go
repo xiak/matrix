@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	managedserviceadapterv1 "github.com/xiak/matrix/api/adapter/managedservice/v1"
 	"github.com/xiak/matrix/app/service/installation/internal/layout"
 	"github.com/xiak/matrix/app/service/installation/internal/lifecycle"
 	"github.com/xiak/matrix/app/service/installation/release"
@@ -122,7 +123,11 @@ func ControlPlaneContractDigest() string {
 	return contractDescriptionDigest(describeContract(release.ControlPlaneManifestKind))
 }
 
-func expectedContract(manifest release.Manifest) string {
+// ContractFor binds both process roles to one declared provider inventory.
+func ContractFor(manifest release.Manifest) string {
+	if manifest.HasServiceBindings() {
+		return contractDescriptionDigest(describeProducts(manifest.Kind, manifest.Products))
+	}
 	if manifest.Kind == release.ControlPlaneManifestKind {
 		return ControlPlaneContractDigest()
 	}
@@ -133,7 +138,7 @@ func expectedContract(manifest release.Manifest) string {
 // release. Installed predecessors remain confined to ValidateInstalledContract.
 func SupportsCandidateContract(manifest release.Manifest) bool {
 	return (manifest.Kind == release.ManifestKind || manifest.Kind == release.ControlPlaneManifestKind) &&
-		manifest.TopologyDigest == expectedContract(manifest)
+		manifest.TopologyDigest == ContractFor(manifest)
 }
 
 func contractDescriptionDigest(value contract) string {
@@ -158,6 +163,14 @@ func contractDescription() contract {
 }
 
 func describeContract(kind string) contract {
+	var products []release.Product
+	if kind == release.ManifestKind {
+		products = []release.Product{release.ApplicationPaaSProduct("v0.0.0"), release.DevOpsProduct("v0.0.0")}
+	}
+	return describeProducts(kind, products)
+}
+
+func describeProducts(kind string, products []release.Product) contract {
 	options := Options{
 		InstallationID:   "mxi-00000000000000000000000000000000",
 		Root:             "/matrix-installation-root",
@@ -169,12 +182,7 @@ func describeContract(kind string) contract {
 		ID: "matrix-v0.0.0-000000000000", SourceCommit: strings.Repeat("0", 40),
 		BuildID: "matrix-release-build",
 	}}
-	if kind == release.ManifestKind {
-		manifest.Products = []release.Product{
-			release.ApplicationPaaSProduct("v0.0.0"),
-			release.DevOpsProduct("v0.0.0"),
-		}
-	}
+	manifest.Products = products
 	images := make(map[string]string, len(release.RequiredImages(manifest.Products)))
 	for _, requirement := range release.RequiredImages(manifest.Products) {
 		sourceDigest := "sha256:" + strings.Repeat("0", 64)
@@ -208,6 +216,9 @@ func describeContract(kind string) contract {
 		delete(document.Networks, "management")
 		delete(document.Networks, "source")
 	} else {
+		if manifest.HasServiceBindings() && !manifest.IncludesProduct(release.ProductDevOps) {
+			delete(document.Networks, "source")
+		}
 		substitutions = append(substitutions, "verificationArtifactDigest")
 	}
 	return contract{Version: ContractVersion, Substitutions: substitutions, Compose: document}
@@ -263,7 +274,7 @@ func compileProductTopology(manifest release.Manifest, options Options, isolated
 	if !isolatedMySQL {
 		delete(document.Services["paas-worker"].Environment, mysqlEndpointImagesEnvironment)
 	}
-	if manifest.TopologyDigest != expectedContract(manifest) {
+	if manifest.TopologyDigest != ContractFor(manifest) {
 		for _, name := range []string{"iam", "audit", "paas-api", "devops-api"} {
 			delete(document.Services[name].Environment, "MATRIX_BROWSER_ORIGIN")
 		}
@@ -283,9 +294,9 @@ func ValidateInstalledContract(manifest release.Manifest) error {
 	if err := release.ValidateInstalledManifest(manifest); err != nil {
 		return errors.New("installed release manifest contract is unsupported")
 	}
-	if manifest.Kind == release.ControlPlaneManifestKind {
-		if manifest.TopologyDigest != ControlPlaneContractDigest() {
-			return errors.New("installed control plane topology contract digest is unsupported")
+	if manifest.Kind == release.ControlPlaneManifestKind || manifest.HasServiceBindings() {
+		if manifest.TopologyDigest != ContractFor(manifest) {
+			return errors.New("installed topology contract digest is unsupported")
 		}
 		return nil
 	}
@@ -868,16 +879,34 @@ func compileServices(
 		paasWorker.Environment[workerEnrollmentControllerCertificateEnvironment] = "/run/matrix/node-controller/enrollment-controller.pem"
 		paasWorker.Environment[workerEnrollmentControllerPrivateKeyEnvironment] = "/run/matrix/node-controller/enrollment-controller-key.pem"
 		paasWorker.Environment[workerEnrollmentControllerTrustEnvironment] = "/run/matrix/node-controller/enrollment-controller-trust.pem"
-		for _, image := range manifest.Images {
-			switch image.Component {
-			case "paas":
-				paasWorker.Environment[mysqlEndpointImagesEnvironment] = strings.Join(image.RuntimeImageIDs(), ",")
-				if images["logstash"] != "" {
-					paasWorker.Environment[productEndpointImagesEnvironment] = strings.Join(image.RuntimeImageIDs(), ",")
+		if manifest.HasServiceBindings() {
+			bindings := manifest.ManagedBindings()
+			encoded, _ := json.Marshal(bindings)
+			paasAPI.Environment[managedserviceadapterv1.BindingsEnvironment] = string(encoded)
+			paasWorker.Environment[managedserviceadapterv1.BindingsEnvironment] = string(encoded)
+			ids := make(map[string]string, len(manifest.Images))
+			for _, image := range manifest.Images {
+				ids[image.Component] = strings.Join(image.RuntimeImageIDs(), ",")
+			}
+			for _, binding := range bindings {
+				provider, _ := managedserviceadapterv1.Provider(binding.ID)
+				paasWorker.Environment[provider.ImageEnvironment()] = ids[provider.Component]
+				if key := provider.EndpointEnvironment(); key != "" {
+					paasWorker.Environment[key] = ids["paas"]
 				}
-			case "postgres", "mysql", "elasticsearch", "rabbitmq", "logstash", "kibana", "redis":
-				paasWorker.Environment["MATRIX_PAAS_WORKER_MANAGED_"+strings.ToUpper(image.Component)+"_IMAGE_IDS"] =
-					strings.Join(image.RuntimeImageIDs(), ",")
+			}
+		} else {
+			for _, image := range manifest.Images {
+				switch image.Component {
+				case "paas":
+					paasWorker.Environment[mysqlEndpointImagesEnvironment] = strings.Join(image.RuntimeImageIDs(), ",")
+					if images["logstash"] != "" {
+						paasWorker.Environment[productEndpointImagesEnvironment] = strings.Join(image.RuntimeImageIDs(), ",")
+					}
+				case "postgres", "mysql", "elasticsearch", "rabbitmq", "logstash", "kibana", "redis":
+					paasWorker.Environment["MATRIX_PAAS_WORKER_MANAGED_"+strings.ToUpper(image.Component)+"_IMAGE_IDS"] =
+						strings.Join(image.RuntimeImageIDs(), ",")
+				}
 			}
 		}
 	}
