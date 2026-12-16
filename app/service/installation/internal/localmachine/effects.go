@@ -272,7 +272,7 @@ func (effects *Effects) ObserveInstallation(
 
 // VerifyInstallation reauthenticates the current release, checks the exact
 // healthy Compose topology, verifies schema compatibility without applying
-// migrations, and then executes the fixed PaaS/Audit application probe.
+// migrations, then runs the gateway and workload checks for its signed profile.
 func (effects *Effects) VerifyInstallation(
 	ctx context.Context,
 	installed platformcommand.InstalledPlan,

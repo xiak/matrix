@@ -343,6 +343,46 @@ func TestStageControlPlaneExcludesTenantAuthorityAndWorkloads(t *testing.T) {
 	}
 }
 
+func TestControlPlanePublishesOnlyOwnedConfiguration(t *testing.T) {
+	plan := newControlPlaneInstallPlan(t)
+	if err := stageInstallation(plan, rand.Reader); err != nil {
+		t.Fatal(err)
+	}
+	root := plan.Root
+	if runtime.GOOS == "windows" {
+		root = "/matrix-installation-root"
+	}
+	m := plan.Bundle.Manifest
+	compiled, err := topology.Compile(m, topology.Options{
+		InstallationID: plan.InstallationID, Root: root,
+		Listener: plan.Listener, Port: plan.Port, NorthboundOrigin: plan.NorthboundOrigin,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishInstallationConfiguration(plan, m, compiled); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(plan.Root, layout.ArtifactCatalog)); !os.IsNotExist(err) {
+		t.Fatal("uninstalled executor acquired an artifact catalog")
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if _, err := verifiedInstallationConfiguration(plan); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceReleaseConfiguration(plan, m, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plan.Root, layout.APISIXRoutes), []byte("untrusted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifiedInstallationConfiguration(plan); err == nil {
+		t.Fatal("tampered gateway admitted during reauthentication")
+	}
+}
+
 func TestStageAndConfigurePreserveCredentialsAndExposeOnlyWorkload(t *testing.T) {
 	plan := newInstallPlan(t)
 	if err := stageInstallation(plan, rand.Reader); err != nil {

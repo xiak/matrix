@@ -1564,6 +1564,13 @@ running Verification 38997696246, or accept the later Account
    Opening this profile for installation also requires a service-free console
    export and the real lifecycle gate. Existing combined releases retain their
    complete declared inventory.
+5. The gateway for a control-plane release exposes the IAM, Audit,
+   discovery and console routes. It reserves no node enrollment listener.
+   Verification reads IAM and Audit readiness against the signed schema
+   versions, the discovery release identity and the public console. It sends
+   no workload credentials. The APISIX integration gate passed locally in
+   HTTP and HTTPS-proxy mode for the control plane, PaaS, and PaaS with
+   DevOps. These checks use a real gateway with instrumented upstreams.
 
 ### Gate B: real lifecycle behavior
 

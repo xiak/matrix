@@ -17,9 +17,13 @@ import (
 
 	auditv1 "github.com/xiak/matrix/api/audit/v1"
 	"github.com/xiak/matrix/api/contractjson"
+	iamv1 "github.com/xiak/matrix/api/iam/v1"
+	installationv1 "github.com/xiak/matrix/api/installation/v1"
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
 	"github.com/xiak/matrix/app/service/installation/internal/layout"
+	"github.com/xiak/matrix/app/service/installation/internal/lifecycle"
 	"github.com/xiak/matrix/app/service/installation/internal/platformcommand"
+	"github.com/xiak/matrix/app/service/installation/release"
 )
 
 const (
@@ -88,14 +92,32 @@ func (verifier *httpInstallationVerifier) Verify(
 			errVerificationEndpointUnavailable,
 		)
 	}
+	if plan.Port == 0 {
+		return paasv1.InstallationVerification{}, verificationFailure()
+	}
+	endpoint := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(int(plan.Port)))
+	if strings.HasPrefix(plan.NorthboundOrigin, "https://") {
+		origin, parseErr := url.Parse(plan.NorthboundOrigin)
+		if parseErr != nil || origin.Host == "" || plan.Listener != "127.0.0.1" {
+			return paasv1.InstallationVerification{}, verificationFailure()
+		}
+		// Keep the verifier offline and on loopback, including while the tunnel
+		// is down. Only the Host is taken from authenticated installation input.
+		clone := *verifier
+		clone.publicHost = origin.Host
+		verifier = &clone
+	}
+	if plan.Bundle.Manifest.Kind == release.ControlPlaneManifestKind {
+		if lifecycle.ValidateInstallationID(plan.InstallationID) != nil || lifecycle.ValidateCommandID(plan.CorrelationID) != nil ||
+			release.ValidateManifest(plan.Bundle.Manifest) != nil {
+			return paasv1.InstallationVerification{}, verificationFailure()
+		}
+		return paasv1.InstallationVerification{}, verifier.verifyControlPlane(ctx, endpoint, plan.Bundle.Manifest)
+	}
 	if paasv1.ValidateID("installationId", plan.InstallationID) != nil ||
 		paasv1.ValidateID("releaseId", plan.Bundle.Manifest.Release.ID) != nil ||
-		paasv1.ValidateID("correlationId", plan.CorrelationID) != nil ||
-		plan.Port == 0 {
-		return paasv1.InstallationVerification{}, errors.Join(
-			platformcommand.ErrEffectVerification,
-			errInstallationVerificationFailed,
-		)
+		paasv1.ValidateID("correlationId", plan.CorrelationID) != nil {
+		return paasv1.InstallationVerification{}, verificationFailure()
 	}
 	credential, err := readManagedFile(
 		plan.Root,
@@ -110,18 +132,6 @@ func (verifier *httpInstallationVerifier) Verify(
 		)
 	}
 	defer clear(credential)
-	endpoint := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(int(plan.Port)))
-	if strings.HasPrefix(plan.NorthboundOrigin, "https://") {
-		origin, parseErr := url.Parse(plan.NorthboundOrigin)
-		if parseErr != nil || origin.Host == "" || plan.Listener != "127.0.0.1" {
-			return paasv1.InstallationVerification{}, verificationFailure()
-		}
-		// Keep the verifier offline and on loopback, including while the tunnel
-		// is down. Only the Host is taken from authenticated installation input.
-		clone := *verifier
-		clone.publicHost = origin.Host
-		verifier = &clone
-	}
 	idempotencyKey := "verify-" + plan.CorrelationID
 	if paasv1.ValidateSafeExternalText(
 		"Idempotency-Key", idempotencyKey, 128, true,
@@ -149,6 +159,57 @@ func (verifier *httpInstallationVerifier) Verify(
 		return paasv1.InstallationVerification{}, err
 	}
 	return paasResult, nil
+}
+
+// The control plane has no workload identity or deployment to probe. Exercise
+// each public gateway route and bind the responses to the signed authorities.
+func (verifier *httpInstallationVerifier) verifyControlPlane(ctx context.Context, endpoint string, manifest release.Manifest) error {
+	var iam iamv1.Readiness
+	var audit auditv1.Readiness
+	var platform installationv1.Readiness
+	for _, probe := range []struct {
+		path   string
+		result any
+	}{
+		{"/api/iam/ready", &iam},
+		{"/api/audit/ready", &audit},
+		{"/api/platform/ready", &platform},
+	} {
+		if err := verifier.readReadiness(ctx, endpoint+probe.path, probe.result); err != nil {
+			return err
+		}
+	}
+	if iamv1.ValidateReadiness(iam) != nil || iam.State != iamv1.ReadinessReady || iam.SchemaVersion != manifest.Database.Authorities.IAM ||
+		auditv1.ValidateReadiness(audit) != nil || audit.State != auditv1.ReadinessReady || audit.SchemaVersion != manifest.Database.Authorities.Audit ||
+		installationv1.ValidateReadiness(platform) != nil || platform.State != installationv1.ReadinessReady || platform.ReleaseID != manifest.Release.ID {
+		return verificationFailure()
+	}
+	return verifier.verifyConsole(ctx, endpoint)
+}
+
+func (verifier *httpInstallationVerifier) readReadiness(ctx context.Context, endpoint string, result any) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return verificationFailure()
+	}
+	request.Header.Set("Accept", "application/json")
+	if verifier.publicHost != "" {
+		request.Host = verifier.publicHost
+	}
+	response, err := verifier.client.Do(request)
+	if err != nil {
+		return verificationUnavailable()
+	}
+	defer response.Body.Close()
+	if response.StatusCode >= http.StatusInternalServerError {
+		return verificationUnavailable()
+	}
+	mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if response.StatusCode != http.StatusOK || err != nil || mediaType != "application/json" ||
+		response.Header.Get("Content-Encoding") != "" || contractjson.DecodeObject(response.Body, maximumVerificationResponseBytes, result) != nil {
+		return verificationFailure()
+	}
+	return nil
 }
 
 // Container health and authority verification do not prove that the public
