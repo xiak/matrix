@@ -6,8 +6,13 @@ on:
       profile:
         description: Signed inventory to exercise. Only combined can prepare a release
         type: choice
-        options: [combined, control-plane, redis]
+        options: [combined, control-plane, redis, service]
         default: combined
+      service_id:
+        description: Service package to verify in the service profile
+        type: choice
+        options: [all, APPLICATION_PAAS, DEVOPS, postgresql, mysql, elasticsearch, logstash, kibana, rabbitmq, redis]
+        default: all
       prepare_release:
         description: Use the protected release signer and prepare a verified draft Release (main only)
         type: boolean
@@ -33,10 +38,76 @@ permissions:
   contents: read
 
 concurrency:
-  group: offline-release-${{ github.ref }}
+  group: offline-release-${{ github.ref }}-${{ inputs.profile == 'service' && 'service' || 'installation' }}
   cancel-in-progress: false
 
 jobs:
+  service-package:
+    if: ${{ inputs.profile == 'service' && !inputs.prepare_release && !inputs.accepted_run_id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GOMAXPROCS: '2'
+      GOMEMLIMIT: '1GiB'
+      CGO_ENABLED: '0'
+      SERVICE_ID: ${{ inputs.service_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: go.sum
+      - uses: ./.github/actions/setup-bazel
+      - name: Verify independent product packages without a platform installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          services=(APPLICATION_PAAS DEVOPS postgresql mysql elasticsearch logstash kibana rabbitmq redis)
+          if [[ "$SERVICE_ID" != all ]]; then
+            [[ "$SERVICE_ID" =~ ^[A-Za-z_]+$ ]] && printf '%s\n' "${services[@]}" | grep -Fxq -- "$SERVICE_ID" || exit 2
+            services=("$SERVICE_ID")
+          fi
+          work="$(mktemp -d "$RUNNER_TEMP/service-packages.XXXXXXXX")"
+          mkdir "$work/evidence"
+          echo "SERVICE_EVIDENCE=$work/evidence" >> "$GITHUB_ENV"
+          bash tools/bazel/stage.sh release "$work/programs" \
+            //deploy/cmd/matrix-release:matrix-release //deploy/cmd/matrix-offline-fixture:matrix-offline-fixture
+          release="$work/programs/deploy/cmd/matrix-release/matrix-release"
+          fixture="$work/programs/deploy/cmd/matrix-offline-fixture/matrix-offline-fixture"
+          for service in "${services[@]}"; do
+            start=$SECONDS
+            root="$work/$service"
+            "$fixture" "$root" "service/$service"
+            runner=()
+            if [[ "$service" == DEVOPS ]]; then
+              curl --fail --location --retry 3 --output "$root/gvisor.tar.zstd" \
+                https://github.com/google/gvisor/releases/download/release-20260831.0/gvisor-x86_64.tar.zstd
+              runner=(--gvisor-archive "$root/gvisor.tar.zstd")
+            fi
+            "$release" keygen --key-id service-acceptance --private-key "$root/key" --trust-key "$root/trust"
+            "$release" assemble --repository "$GITHUB_WORKSPACE" --target service --service-id "$service" \
+              --version v1.0.0 --output "$root/bundle" --created-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              --build-id "service-$GITHUB_RUN_ID" --private-key "$root/key" --trust-key "$root/trust" "${runner[@]}"
+            rm -- "$root/key"
+            "$release" verify-service --service-id "$service" --bundle "$root/bundle" --trust-key "$root/trust"
+            jq -e --arg id "$service" '.kind == "OfflineServiceRelease" and [.products[].id] == [$id]
+              and all(.files[]; (.path | test("^(bin|config)/") | not))
+              and all(.images[]; (.component | test("^(platform|matrix-ui|iam|audit|apisix|postgres)$") | not))' \
+              "$root/bundle/release.json" >/dev/null
+            cp "$root/bundle/release.json" "$work/evidence/$service.json"
+            printf 'PASS signed-service %s %ds\n' "$service" "$((SECONDS-start))"
+            rm -rf -- "$root/bundle"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: accepted-service-inventories
+          path: ${{ env.SERVICE_EVIDENCE }}/*.json
+          if-no-files-found: error
+          retention-days: 7
+
   native-offline-lifecycle:
     if: ${{ (inputs.profile == 'combined' || ((inputs.profile == 'control-plane' || inputs.profile == 'redis') && !inputs.prepare_release)) && !inputs.accepted_run_id && (!inputs.prepare_release || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-24.04
@@ -232,7 +303,35 @@ jobs:
           successor=()
           case "$MATRIX_ACCEPTANCE_PROFILE" in
             control-plane) target=(--target control-plane) ;;
-            redis) target=(--target hosting --services redis); successor=(--close-sales redis) ;;
+            redis)
+              target=(--target hosting --services redis)
+              successor=(--close-sales redis)
+              # The service signers are independent of the installation signer.
+              # Both installations consume the exact same signed provider bytes.
+              for service in APPLICATION_PAAS redis; do
+                service_root="$work/service-$service"
+                service_trust="$work/trust-$service.json"
+                service_private="$work/private/signer-$service.json"
+                if [[ "$service" == redis ]]; then
+                  key_id=redis-acceptance
+                  version=v1.3.0
+                else
+                  key_id=hosting-acceptance
+                  version=v1.1.0
+                fi
+                "$work/matrix-release" keygen --key-id "$key_id" --private-key "$service_private" --trust-key "$service_trust"
+                "$work/matrix-release" assemble --repository "$GITHUB_WORKSPACE" --target service --service-id "$service" \
+                  --version "$version" --output "$service_root" --created-at "$created" --build-id "$key_id-$GITHUB_RUN_ID" \
+                  --private-key "$service_private" --trust-key "$service_trust"
+                jq -e --arg id "$service" --arg version "$version" '
+                  .kind == "OfflineServiceRelease" and [.products[].id] == [$id] and .release.version == $version and
+                  all(.files[]; (.path | startswith("images/"))) and
+                  ([.images[].component] | sort) == (if $id == "redis" then ["redis"] else ["paas","verification"] end)
+                ' "$service_root/release.json" >/dev/null
+                cp "$service_root/release.json" "$work/evidence/service-$service.json"
+                target+=(--service-bundle "$service=$service_root" --service-trust "$service=$service_trust")
+              done
+              ;;
             combined) ;;
             *) exit 2 ;;
           esac
@@ -245,6 +344,22 @@ jobs:
             --created-at "$created" --private-key "$work/private/signer.json" --trust-key "$work/trust.json" \
             "${target[@]}" "${successor[@]}" \
             --previous-id "$(jq -r .release.id "$work/release-a/release.json")" --previous-version "$MATRIX_RELEASE_A_VERSION"
+          if [[ "$MATRIX_ACCEPTANCE_PROFILE" == redis ]]; then
+            for service in APPLICATION_PAAS redis; do
+              digest="sha256:$(sha256sum "$work/service-$service/release.json" | cut -d' ' -f1)"
+              for bundle in release-a release-b; do
+                jq -e --arg id "$service" --arg digest "$digest" --slurpfile provider "$work/service-$service/release.json" \
+                  --slurpfile key "$work/trust-$service.json" '
+                  [.products[] | select(.id==$id)] as $products |
+                  ($products|length)==1 and $products[0].origin.manifestSha256==$digest and
+                  $products[0].origin.signerFingerprint==$key[0].publicKeyFingerprint and
+                  $products[0].version==$provider[0].release.version and .signer.keyId!=$provider[0].signer.keyId and
+                  (.files as $files | all($provider[0].files[]; . as $file | any($files[]; .==$file)))
+                ' "$work/$bundle/release.json" >/dev/null
+              done
+              printf 'PASS independent-signed-input %s\n' "$service"
+            done
+          fi
           cp "$work/release-a/release.json" "$work/evidence/release-a.json"
           cp "$work/release-b/release.json" "$work/evidence/release-b.json"
           cp "$work/trust.json" "$work/evidence/trust.json"

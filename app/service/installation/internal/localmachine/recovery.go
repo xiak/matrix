@@ -409,7 +409,7 @@ func recoveryVerificationParticipants(
 				return nil, errors.New("verification release image identity conflicts")
 			}
 			participant = &recoveryVerificationParticipant{
-				release:        plan.Bundle.Manifest.Release,
+				release:        plan.Bundle.Manifest.BuildIdentity("verification"),
 				imageReference: image.RuntimeReference(),
 				imageIDs:       image.RuntimeImageIDs(),
 			}

@@ -206,7 +206,7 @@ func expectedMigrationCleanupIdentities(
 				"com.xiak.matrix.role":         role,
 			}
 			for key, value := range release.BuiltImageLabels(
-				plan.Bundle.Manifest.Release, migration.component,
+				plan.Bundle.Manifest.BuildIdentity(migration.component), migration.component,
 			) {
 				labels[key] = value
 			}

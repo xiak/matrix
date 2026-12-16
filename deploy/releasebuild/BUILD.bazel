@@ -9,6 +9,7 @@ matrix_go_library(
         "effects.go",
         "images.go",
         "node.go",
+        "services.go",
         "signing.go",
         "specs.go",
     ],

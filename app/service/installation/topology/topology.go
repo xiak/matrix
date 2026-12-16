@@ -888,9 +888,12 @@ func compileServices(
 			for _, image := range manifest.Images {
 				ids[image.Component] = strings.Join(image.RuntimeImageIDs(), ",")
 			}
-			for _, binding := range bindings {
-				provider, _ := managedserviceadapterv1.Provider(binding.ID)
-				paasWorker.Environment[provider.ImageEnvironment()] = ids[provider.Component]
+			for _, product := range manifest.Products {
+				provider, ok := managedserviceadapterv1.Provider(string(product.ID))
+				if !ok {
+					continue
+				}
+				paasWorker.Environment[provider.ImageEnvironment()] = ids[product.RequiredComponents[0]]
 				if key := provider.EndpointEnvironment(); key != "" {
 					paasWorker.Environment[key] = ids["paas"]
 				}
@@ -1202,20 +1205,24 @@ func compileServices(
 		bind(releaseSignature, "/run/matrix/release.sig", true),
 		bind(releaseTrust, "/run/matrix/release-trust.json", true),
 	}
-	if manifest.Kind == release.ControlPlaneManifestKind && options.NorthboundOrigin != "" {
+	if (manifest.Kind == release.ControlPlaneManifestKind || manifest.HasServiceBindings()) && options.NorthboundOrigin != "" {
 		platformAPI.Environment["MATRIX_BROWSER_ORIGIN"] = options.NorthboundOrigin
 	}
 	platformAPI.DependsOn = healthy("iam")
 	apisixDependencies := []string{"audit", "iam", "matrix-ui", "platform-api"}
 	if manifest.IncludesProduct(release.ProductApplicationPaaS) {
 		platformAPI.Environment["MATRIX_PLATFORM_PAAS_ENDPOINT"] = "http://paas-api:8080"
-		platformAPI.DependsOn["paas-api"] = dependency{Condition: "service_healthy"}
-		apisixDependencies = append(apisixDependencies, "paas-api")
+		if !manifest.HasServiceBindings() {
+			platformAPI.DependsOn["paas-api"] = dependency{Condition: "service_healthy"}
+			apisixDependencies = append(apisixDependencies, "paas-api")
+		}
 	}
 	if manifest.IncludesProduct(release.ProductDevOps) {
 		platformAPI.Environment["MATRIX_PLATFORM_DEVOPS_ENDPOINT"] = "http://devops-api:8080"
-		platformAPI.DependsOn["devops-api"] = dependency{Condition: "service_healthy"}
-		apisixDependencies = append(apisixDependencies, "devops-api")
+		if !manifest.HasServiceBindings() {
+			platformAPI.DependsOn["devops-api"] = dependency{Condition: "service_healthy"}
+			apisixDependencies = append(apisixDependencies, "devops-api")
+		}
 	}
 	apisix.DependsOn = healthy(apisixDependencies...)
 	services["apisix"] = apisix
@@ -1241,7 +1248,7 @@ func platformServiceLabels(
 	if component == "postgres" {
 		return labels
 	}
-	for key, value := range release.BuiltImageLabels(manifest.Release, component) {
+	for key, value := range release.BuiltImageLabels(manifest.BuildIdentity(component), component) {
 		labels[key] = value
 	}
 	return labels

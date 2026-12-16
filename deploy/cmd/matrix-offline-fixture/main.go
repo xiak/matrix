@@ -58,6 +58,10 @@ func run() error {
 			return errors.New("prepare pinned release image failed: " + reference)
 		}
 	}
+	if strings.HasPrefix(os.Args[2], "service/") {
+		// A product build has no platform mail, identity or installation inputs.
+		return nil
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return err

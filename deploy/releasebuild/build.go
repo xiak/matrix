@@ -33,6 +33,8 @@ type SigningMaterial struct {
 }
 
 type Config struct {
+	ServiceID     installationrelease.ProductID
+	ServiceInputs map[installationrelease.ProductID]ServiceInput
 	// Only the explicit combined target defaults to all services. An empty list
 	// selects no managed products. Only fixed provider IDs are build inputs.
 	Services         []string
@@ -84,6 +86,7 @@ type Effects interface {
 	SaveImage(context.Context, string, string) (ImageMetadata, error)
 	StageRunnerSandbox(context.Context, string, string) (RunnerSandboxMetadata, error)
 	VerifyPaaSCLI(context.Context, string) error
+	VerifyServiceArchives(string, installationrelease.Manifest) error
 	RemoveBuildTag(context.Context, string) error
 }
 
@@ -98,17 +101,22 @@ func Assemble(ctx context.Context, config Config, effects Effects) (Result, erro
 	var iamProductAuthorization []byte
 	var baseImages map[string]ImageMetadata
 	products := builtProducts(config)
+	standalone := config.Kind == installationrelease.ServiceManifestKind
+	packages, err := authenticateServices(config, products)
+	if err != nil {
+		return Result{}, err
+	}
 	var inputs buildInputs
 	if config.Kind != installationrelease.NodeManifestKind {
 		reportBuildStage(config, "verify-fixed-inputs")
-		inputs = inputsFor(products)
+		inputs = resolveInputs(products, standalone)
 		if config.Kind == installationrelease.ControlPlaneManifestKind {
 			iamProductAuthorization, err = iamv1.EncodeProductAuthorizationReleaseCatalog(iamv1.ProductAuthorizationReleaseCatalog{
 				APIVersion: iamv1.APIVersion, Kind: iamv1.ProductAuthorizationReleaseCatalogKind,
 				Profiles: []iamv1.AuthorizationProfile{}, ProfileHistory: []iamv1.AuthorizationProfile{},
 				ServiceRolePolicies: []iamv1.ProductServiceRolePolicy{}, ServiceRoleTemplates: []iamv1.ServiceRoleTemplate{},
 			})
-		} else {
+		} else if !standalone {
 			iamProductAuthorization, err = readIAMProductAuthorization(config.RepositoryRoot)
 		}
 		if err != nil {
@@ -130,7 +138,7 @@ func Assemble(ctx context.Context, config Config, effects Effects) (Result, erro
 	}
 	bundle := filepath.Join(workspace, "bundle")
 	if err := os.Mkdir(bundle, 0o700); err != nil ||
-		os.Mkdir(filepath.Join(bundle, "bin"), 0o700) != nil {
+		(!standalone && os.Mkdir(filepath.Join(bundle, "bin"), 0o700) != nil) {
 		return Result{}, errors.New("create release bundle workspace failed")
 	}
 	if config.Kind == installationrelease.NodeManifestKind {
@@ -141,22 +149,25 @@ func Assemble(ctx context.Context, config Config, effects Effects) (Result, erro
 		return publishBundle(config, bundle, trust, files, nil, nil)
 	}
 	if err := os.Mkdir(filepath.Join(bundle, "images"), 0o700); err != nil ||
-		os.MkdirAll(filepath.Join(bundle, "config", "iam"), 0o700) != nil {
+		(!standalone && os.MkdirAll(filepath.Join(bundle, "config", "iam"), 0o700) != nil) {
 		return Result{}, errors.New("create release bundle workspace failed")
 	}
-	if err := writeExclusive(
-		filepath.Join(bundle, filepath.FromSlash(installationrelease.IAMProductAuthorizationPath)),
-		iamProductAuthorization, 0o600,
-	); err != nil {
-		return Result{}, err
+	if !standalone {
+		if err := writeExclusive(
+			filepath.Join(bundle, filepath.FromSlash(installationrelease.IAMProductAuthorizationPath)),
+			iamProductAuthorization, 0o600,
+		); err != nil {
+			return Result{}, err
+		}
 	}
-
 	binaries, err := buildBinaries(ctx, config, effects, workspace, inputs.binaries)
 	if err != nil {
 		return Result{}, err
 	}
-	if err := copyRegularFile(binaries["mx"], filepath.Join(bundle, "bin", "mx"), 0o700); err != nil {
-		return Result{}, err
+	if !standalone {
+		if err := copyRegularFile(binaries["mx"], filepath.Join(bundle, "bin", "mx"), 0o700); err != nil {
+			return Result{}, err
+		}
 	}
 	if inputs.runner {
 		if err := stageRunnerPayloads(ctx, config, effects, bundle, binaries, baseImages[RunnerToolchainReference]); err != nil {
@@ -164,15 +175,22 @@ func Assemble(ctx context.Context, config Config, effects Effects) (Result, erro
 		}
 	}
 
+	imported, err := stageServiceInputs(bundle, packages)
+	if err != nil {
+		return Result{}, err
+	}
 	images, tags, err := buildImages(
-		ctx, config, effects, workspace, bundle, binaries, baseImages, products, inputs.recipes,
+		ctx, config, effects, workspace, bundle, binaries, baseImages, inputs, imported,
 	)
 	defer removeBuildTags(tags, effects)
 	if err != nil {
 		return Result{}, err
 	}
-	files, err := inventoryPayloads(bundle, products)
+	files, err := inventoryPayloads(bundle, products, inputs.required, standalone)
 	if err != nil {
+		return Result{}, err
+	}
+	if err := verifyStagedServices(bundle, effects, packages, files, images); err != nil {
 		return Result{}, err
 	}
 	return publishBundle(config, bundle, trust, files, images, products)
@@ -188,7 +206,15 @@ func publishBundle(
 ) (Result, error) {
 	reportBuildStage(config, "sign-and-verify-bundle")
 	manifest := newManifest(config, files, images, products)
-	manifestBytes, err := installationrelease.EncodeCanonical(manifest)
+	encode := installationrelease.EncodeCanonical
+	verify := installationrelease.VerifyDirectory
+	if config.Kind == installationrelease.ServiceManifestKind {
+		encode = installationrelease.EncodeServiceCanonical
+		verify = func(path string, key []byte) (installationrelease.VerifiedBundle, error) {
+			return installationrelease.VerifyServiceDirectory(path, key, config.ServiceID)
+		}
+	}
+	manifestBytes, err := encode(manifest)
 	if err != nil {
 		return Result{}, errors.New("release manifest construction failed")
 	}
@@ -203,7 +229,7 @@ func publishBundle(
 	if err != nil {
 		return Result{}, errors.New("release trust root construction failed")
 	}
-	verified, err := installationrelease.VerifyDirectory(bundle, trustBytes)
+	verified, err := verify(bundle, trustBytes)
 	if err != nil || verified.Manifest.Release.ID != manifest.Release.ID {
 		return Result{}, errors.New("assembled release verification failed")
 	}
@@ -217,7 +243,7 @@ func validateConfig(config Config) (Config, installationrelease.TrustRoot, error
 	if config.Kind == "" {
 		config.Kind = installationrelease.ControlPlaneManifestKind
 	}
-	if config.Kind != installationrelease.ManifestKind && config.Kind != installationrelease.NodeManifestKind && config.Kind != installationrelease.ControlPlaneManifestKind {
+	if config.Kind != installationrelease.ManifestKind && config.Kind != installationrelease.NodeManifestKind && config.Kind != installationrelease.ControlPlaneManifestKind && config.Kind != installationrelease.ServiceManifestKind {
 		return Config{}, installationrelease.TrustRoot{}, errors.New("release target is invalid")
 	}
 	if config.Kind == installationrelease.NodeManifestKind {
@@ -238,7 +264,14 @@ func validateConfig(config Config) (Config, installationrelease.TrustRoot, error
 			return Config{}, installationrelease.TrustRoot{}, errors.New("release build path is invalid")
 		}
 	}
-	if config.Kind != installationrelease.ManifestKind && (config.OmitDevOps || config.Services != nil || config.ClosedServices != nil) {
+	if config.Kind == installationrelease.ServiceManifestKind {
+		if _, ok := installationrelease.ServiceProduct(config.ServiceID, config.Version); !ok {
+			return Config{}, installationrelease.TrustRoot{}, errors.New("unknown service package")
+		}
+	} else if config.ServiceID != "" {
+		return Config{}, installationrelease.TrustRoot{}, errors.New("service ID requires standalone packaging")
+	}
+	if config.Kind != installationrelease.ManifestKind && (len(config.ServiceInputs) > 0 || config.OmitDevOps || config.Services != nil || config.ClosedServices != nil) {
 		return Config{}, installationrelease.TrustRoot{}, errors.New("tenant products require a workload release")
 	}
 	if config.Kind == installationrelease.ManifestKind {
@@ -264,7 +297,8 @@ func validateConfig(config Config) (Config, installationrelease.TrustRoot, error
 			}
 		}
 	}
-	runner := config.Kind == installationrelease.ManifestKind && !config.OmitDevOps
+	_, externalDevOps := config.ServiceInputs[installationrelease.ProductDevOps]
+	runner := config.Kind == installationrelease.ManifestKind && !config.OmitDevOps && !externalDevOps || config.ServiceID == installationrelease.ProductDevOps
 	if !runner && config.GVisorArchive != "" {
 		return Config{}, installationrelease.TrustRoot{}, errors.New("release without DevOps cannot contain runner input")
 	}
@@ -301,17 +335,25 @@ func validateConfig(config Config) (Config, installationrelease.TrustRoot, error
 		return Config{}, installationrelease.TrustRoot{}, err
 	}
 	products := builtProducts(config)
-	placeholderFiles, placeholderImages := placeholderPayloads(products)
+	standalone := config.Kind == installationrelease.ServiceManifestKind
+	placeholderFiles, placeholderImages := placeholderPayloads(products, standalone)
 	if config.Kind == installationrelease.NodeManifestKind {
 		placeholderFiles, placeholderImages = nodePlaceholderPayloads(), nil
 	}
-	if err := installationrelease.ValidateManifest(newManifest(config, placeholderFiles, placeholderImages, products)); err != nil {
+	validate := installationrelease.ValidateManifest
+	if standalone {
+		validate = installationrelease.ValidateServiceManifest
+	}
+	if err := validate(newManifest(config, placeholderFiles, placeholderImages, products)); err != nil {
 		return Config{}, installationrelease.TrustRoot{}, errors.New("release build metadata is invalid")
 	}
 	return config, trust, nil
 }
 
 func buildBinaries(ctx context.Context, config Config, effects Effects, workspace string, specs []binarySpecification) (map[string]string, error) {
+	if len(specs) == 0 {
+		return nil, nil
+	}
 	root := filepath.Join(workspace, "binaries")
 	if err := os.Mkdir(root, 0o700); err != nil {
 		return nil, errors.New("create release binary workspace failed")
@@ -340,14 +382,14 @@ func buildImages(
 	bundle string,
 	binaries map[string]string,
 	baseImages map[string]ImageMetadata,
-	products []installationrelease.Product,
-	recipes []imageRecipe,
+	inputs buildInputs,
+	imported map[string]installationrelease.Image,
 ) ([]installationrelease.Image, []string, error) {
 	token, err := randomBuildToken(config.Entropy)
 	if err != nil {
 		return nil, nil, err
 	}
-	required := installationrelease.RequiredImages(products)
+	required, recipes := inputs.required, inputs.recipes
 	metadata := make(map[string]ImageMetadata, len(required))
 	for _, image := range required {
 		if reference, found := prebuiltImages[image.Component]; found {
@@ -382,6 +424,10 @@ func buildImages(
 	images := make([]installationrelease.Image, 0, len(required))
 	for _, requirement := range required {
 		reportBuildStage(config, "save-image-"+requirement.Component)
+		if image, ok := imported[requirement.Component]; ok {
+			images = append(images, image)
+			continue
+		}
 		image, found := metadata[requirement.Component]
 		if !found || validateImageMetadata(image) != nil {
 			return nil, tags, errors.New("release image inventory is incomplete")
@@ -521,9 +567,12 @@ func validImageDigest(value string) bool {
 	return err == nil
 }
 
-func inventoryPayloads(bundle string, products []installationrelease.Product) ([]installationrelease.File, error) {
-	paths := []string{"bin/mx", installationrelease.IAMProductAuthorizationPath}
-	for _, requirement := range installationrelease.RequiredImages(products) {
+func inventoryPayloads(bundle string, products []installationrelease.Product, required []installationrelease.ImageRequirement, standalone bool) ([]installationrelease.File, error) {
+	var paths []string
+	if !standalone {
+		paths = []string{"bin/mx", installationrelease.IAMProductAuthorizationPath}
+	}
+	for _, requirement := range required {
 		paths = append(paths, "images/"+requirement.Component+".tar")
 	}
 	for _, product := range products {
@@ -592,6 +641,8 @@ func newManifest(
 		Images:           images,
 	}
 	switch config.Kind {
+	case installationrelease.ServiceManifestKind:
+		manifest.MinimumFreeBytes = 0
 	case installationrelease.NodeManifestKind:
 		manifest = nodeManifest(manifest)
 	case installationrelease.ControlPlaneManifestKind:
@@ -605,7 +656,7 @@ func newManifest(
 }
 
 func placeholderPayloads(
-	products []installationrelease.Product,
+	products []installationrelease.Product, standalone bool,
 ) ([]installationrelease.File, []installationrelease.Image) {
 	files := []installationrelease.File{{
 		Path: "bin/mx", MediaType: "application/vnd.matrix.executable",
@@ -615,6 +666,9 @@ func placeholderPayloads(
 		MediaType: installationrelease.IAMProductAuthorizationMediaType,
 		Size:      1, SHA256: placeholderDigest(installationrelease.IAMProductAuthorizationPath),
 	}}
+	if standalone {
+		files = nil
+	}
 	for _, product := range products {
 		if product.ID != installationrelease.ProductDevOps {
 			continue
@@ -637,7 +691,7 @@ func placeholderPayloads(
 		}
 		break
 	}
-	required := installationrelease.RequiredImages(products)
+	required := resolveInputs(products, standalone).required
 	images := make([]installationrelease.Image, 0, len(required))
 	for _, requirement := range required {
 		archive := "images/" + requirement.Component + ".tar"
@@ -662,6 +716,10 @@ func placeholderPayloads(
 }
 
 func builtProducts(config Config) []installationrelease.Product {
+	if config.Kind == installationrelease.ServiceManifestKind {
+		product, _ := installationrelease.ServiceProduct(config.ServiceID, config.Version)
+		return []installationrelease.Product{product}
+	}
 	if config.Kind != installationrelease.ManifestKind {
 		return nil
 	}
@@ -757,6 +815,10 @@ func copyRegularFile(source, target string, mode os.FileMode) error {
 		return errors.New("open release executable failed")
 	}
 	defer input.Close()
+	return copyPayload(input, target, mode)
+}
+
+func copyPayload(input io.Reader, target string, mode os.FileMode) error {
 	output, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return errors.New("create release executable failed")

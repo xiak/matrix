@@ -40,6 +40,8 @@ func run(ctx context.Context, arguments []string, output io.Writer) error {
 	switch arguments[0] {
 	case "keygen":
 		return runKeygen(arguments[1:], output)
+	case "verify-service":
+		return runVerifyService(arguments[1:], output)
 	case "assemble":
 		return runAssemble(ctx, arguments[1:], output)
 	default:
@@ -74,6 +76,52 @@ func runKeygen(arguments []string, output io.Writer) error {
 	return err
 }
 
+// Both parameters are keyed by the product the installation signer
+// expects. The signed package cannot choose a trust root or its own role.
+func runVerifyService(arguments []string, output io.Writer) error {
+	flags := flag.NewFlagSet("verify-service", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	id := flags.String("service-id", "", "expected product ID")
+	directory := flags.String("bundle", "", "signed service directory")
+	key := flags.String("trust-key", "", "independently supplied public trust root")
+	if err := flags.Parse(arguments); err != nil || flags.NArg() != 0 || *directory == "" || *key == "" {
+		return errors.New("service verification input is invalid")
+	}
+	product := installationrelease.ProductID(*id)
+	if _, ok := installationrelease.ServiceProduct(product, "v0.0.0"); !ok {
+		return errors.New("unknown service package")
+	}
+	trust, _, err := installationrelease.ReadTrustRootFile(*key)
+	if err != nil {
+		return err
+	}
+	verified, err := installationrelease.VerifyServiceDirectory(*directory, trust, product)
+	if err != nil {
+		return err
+	}
+	if err := releasebuild.NewLocalEffects().VerifyServiceArchives(*directory, verified.Manifest); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(output, "verified %s %s %s\n", product, verified.Manifest.Release.Version, verified.ManifestSHA256)
+	return err
+}
+
+func servicePathFlag(paths map[installationrelease.ProductID]string) func(string) error {
+	return func(argument string) error {
+		name, value, found := strings.Cut(argument, "=")
+		id := installationrelease.ProductID(name)
+		if _, known := installationrelease.ServiceProduct(id, "v0.0.0"); !found || !known || value == "" || paths[id] != "" {
+			return errors.New("invalid service package argument")
+		}
+		path, err := absolutePath(value)
+		if err != nil {
+			return err
+		}
+		paths[id] = path
+		return nil
+	}
+}
+
 func runAssemble(ctx context.Context, arguments []string, output io.Writer) error {
 	flags := flag.NewFlagSet("assemble", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -87,12 +135,27 @@ func runAssemble(ctx context.Context, arguments []string, output io.Writer) erro
 	gvisorPath := flags.String("gvisor-archive", "", "fixed offline gVisor x86-64 archive")
 	previousID := flags.String("previous-id", "", "immediate predecessor release ID")
 	previousVersion := flags.String("previous-version", "", "immediate predecessor version")
-	target := flags.String("target", "control-plane", "release target: control-plane, hosting, combined or node")
+	target := flags.String("target", "control-plane", "release target: control-plane, service, hosting, combined or node")
+	serviceID := flags.String("service-id", "", "one product ID for a standalone service release")
+	dirs := map[installationrelease.ProductID]string{}
+	keys := map[installationrelease.ProductID]string{}
+	flags.Func("service-bundle", "product ID=verified service directory (repeatable)", servicePathFlag(dirs))
+	flags.Func("service-trust", "product ID=public trust root (repeatable)", servicePathFlag(keys))
 	services := flags.String("services", "", "comma-separated managed service IDs or none")
 	closed := flags.String("close-sales", "", "comma-separated installed service IDs closed to new orders")
 	collectorArchive := flags.String("collector-archive", "", "fixed node collector release archive")
 	if err := flags.Parse(arguments); err != nil || flags.NArg() != 0 {
 		return errors.New("release assembly input is invalid")
+	}
+	inputs := map[installationrelease.ProductID]releasebuild.ServiceInput{}
+	if (*target == "service") != (*serviceID != "") || len(dirs) != len(keys) || (len(dirs) > 0 && *target != "combined" && *target != "hosting") {
+		return errors.New("invalid service input scope")
+	}
+	for id, dir := range dirs {
+		if keys[id] == "" {
+			return errors.New("missing service trust root")
+		}
+		inputs[id] = releasebuild.ServiceInput{Directory: dir, TrustFile: keys[id]}
 	}
 	blankSelection := false
 	flags.Visit(func(f *flag.Flag) {
@@ -129,6 +192,11 @@ func runAssemble(ctx context.Context, arguments []string, output io.Writer) erro
 		if err != nil {
 			return err
 		}
+	} else if *target == "service" {
+		if *collectorArchive != "" || (*gvisorPath != "" && installationrelease.ProductID(*serviceID) != installationrelease.ProductDevOps) {
+			return errors.New("release target input is invalid")
+		}
+		kind = installationrelease.ServiceManifestKind
 	} else if *target == "control-plane" {
 		if *gvisorPath != "" || *collectorArchive != "" {
 			return errors.New("release target input is invalid")
@@ -154,7 +222,7 @@ func runAssemble(ctx context.Context, arguments []string, output io.Writer) erro
 		return err
 	}
 	gvisorAbsolute := ""
-	if kind == installationrelease.ManifestKind && !omitDevOps {
+	if *gvisorPath != "" {
 		gvisorAbsolute, err = absolutePath(*gvisorPath)
 		if err != nil {
 			return err
@@ -191,6 +259,7 @@ func runAssemble(ctx context.Context, arguments []string, output io.Writer) erro
 	clear(suppliedBytes)
 	result, err := releasebuild.Assemble(ctx, releasebuild.Config{
 		Kind: kind, CollectorArchive: collectorAbsolute,
+		ServiceID: installationrelease.ProductID(*serviceID), ServiceInputs: inputs,
 		Services: selected, ClosedServices: closedServices, OmitDevOps: omitDevOps,
 		RepositoryRoot: repositoryAbsolute, Output: bundleAbsolute,
 		GVisorArchive: gvisorAbsolute,

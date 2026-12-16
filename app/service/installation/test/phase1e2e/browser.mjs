@@ -321,17 +321,19 @@ try {
         const restore = await fetch("/api/iam/v1/auth/browser-session", { headers: transport });
         const session = await restore.json();
         if (restore.status !== 200 || !/^mxb1\.s\.[0-9a-f]{64}$/.test(session.browserCredential)) throw new Error("missing browser session");
+        const headers = { ...transport, Authorization: `MatrixSession ${session.browserCredential}` };
+        const shell = await fetch("/api/platform/v1/installed-products", { headers });
+        if (shell.status !== 200) throw new Error("product inventory request failed");
+        const products = (await shell.json()).products.map(({ id, version, state }) => [id, version, state]);
         const read = async (collection) => {
-          const response = await fetch("/api/managed-services/v1/" + collection, {
-            headers: { ...transport, Authorization: `MatrixSession ${session.browserCredential}` },
-          });
+          const response = await fetch("/api/managed-services/v1/" + collection, { headers });
           if (response.status !== 200) throw new Error("service inventory request failed");
           return (await response.json()).items.map(({ id, state }) => [id, state]);
         };
-        return [await read("services"), await read("offerings")];
+        return [products, await read("services"), await read("offerings")];
       });
       const state = mode === "redis-closed" ? "UNAVAILABLE" : "AVAILABLE";
-      assert.deepEqual(inventory, [[["redis", state]], [["redis-8.2", state]]]);
+      assert.deepEqual(inventory, [[["APPLICATION_PAAS", "v1.1.0", "READY"]], [["redis", state]], [["redis-8.2", state]]]);
       report.salesState = state;
     });
     if (!firstUse) {

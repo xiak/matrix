@@ -22,16 +22,17 @@ import (
 )
 
 type fakeEffects struct {
-	platformOnly bool
-	baseMismatch bool
-	baseMissing  bool
-	baseForeign  bool
-	binaries     map[string]struct{}
-	images       map[string]ImageMetadata
-	dockerfiles  map[string]string
-	saved        map[string]ImageMetadata
-	removed      map[string]struct{}
-	paasImageID  string
+	platformOnly    bool
+	verifiedImports []installationrelease.ProductID
+	baseMismatch    bool
+	baseMissing     bool
+	baseForeign     bool
+	binaries        map[string]struct{}
+	images          map[string]ImageMetadata
+	dockerfiles     map[string]string
+	saved           map[string]ImageMetadata
+	removed         map[string]struct{}
+	paasImageID     string
 }
 
 type authenticRunnerEffects struct {
@@ -171,6 +172,16 @@ func (fake *fakeEffects) StageRunnerSandbox(
 		os.WriteFile(output, content, 0o600)
 }
 
+func (fake *fakeEffects) VerifyServiceArchives(root string, manifest installationrelease.Manifest) error {
+	for _, image := range manifest.Images {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(image.ArchivePath))); err != nil {
+			return err
+		}
+	}
+	fake.verifiedImports = append(fake.verifiedImports, manifest.Products[0].ID)
+	return nil
+}
+
 func (fake *fakeEffects) VerifyPaaSCLI(_ context.Context, imageID string) error {
 	if imageID == "" || imageID != fake.paasImageID {
 		return os.ErrInvalid
@@ -221,6 +232,128 @@ func TestRunnerToolchainAssemblyUsesAuthenticatedDockerStoreIdentity(t *testing.
 	}
 }
 
+func TestIndependentServiceSigningAndComposition(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module github.com/xiak/matrix\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Kind: installationrelease.ServiceManifestKind, RepositoryRoot: root, Version: "v1.2.3", BuildID: "supplier-test",
+		SourceCommit: strings.Repeat("b", 40), CreatedAt: time.Date(2026, 8, 26, 15, 30, 0, 0, time.UTC),
+		Signer: SigningMaterial{KeyID: "xiak-supplier-2026", PrivateKey: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x21}, ed25519.SeedSize))}}
+	inputs := map[installationrelease.ProductID]ServiceInput{}
+	expected := map[installationrelease.ProductID]string{}
+	ids := []installationrelease.ProductID{installationrelease.ProductApplicationPaaS, installationrelease.ProductDevOps, "elasticsearch", "kibana", "logstash", "mysql", "postgresql", "rabbitmq", "redis"}
+	for i, id := range ids {
+		config := cfg
+		config.ServiceID = id
+		config.Output = filepath.Join(root, string(id))
+		config.Signer.PrivateKey = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{byte(i + 1)}, ed25519.SeedSize))
+		if id == installationrelease.ProductDevOps {
+			config.GVisorArchive = filepath.Join(root, "sandbox")
+		}
+		fake := newFakeEffects()
+		result, err := Assemble(context.Background(), config, fake)
+		if err != nil {
+			t.Fatalf("standalone %s: %v", id, err)
+		}
+		if _, found := fake.binaries["//app/service/installation/cmd/mx"]; found || len(result.Manifest.Products) != 1 {
+			t.Fatalf("leaked installation code for %s", id)
+		}
+		if i >= 2 && (len(fake.binaries) != 0 || len(result.Manifest.Files) != 1) {
+			t.Fatalf("managed bundle is not isolated: %s", id)
+		}
+		if i < 2 && !allowedBinaryProfile(resolveInputs(result.Manifest.Products, true).binaries) {
+			t.Fatalf("invalid standalone labels: %s", id)
+		}
+		trust, err := installationrelease.EncodeTrustRoot(result.TrustRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trustFile := config.Output + ".pub"
+		if err := os.WriteFile(trustFile, trust, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := installationrelease.VerifyDirectory(config.Output, trust); err == nil {
+			t.Fatal("service package used as installation")
+		}
+		if _, err := installationrelease.VerifyInstalledDirectory(config.Output, trust); err == nil {
+			t.Fatal("service package used as predecessor")
+		}
+		if _, err := installationrelease.VerifyServiceDirectory(config.Output, trust, ids[(i+1)%len(ids)]); err == nil {
+			t.Fatal("wrong service scope accepted")
+		}
+		bundle, err := installationrelease.VerifyServiceDirectory(config.Output, trust, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inputs[id] = ServiceInput{Directory: config.Output, TrustFile: trustFile}
+		expected[id] = bundle.ManifestSHA256
+	}
+	writeTestIAMProductAuthorization(t, root)
+	assembly := cfg
+	assembly.Kind = installationrelease.ManifestKind
+	assembly.Output = filepath.Join(root, "composition")
+	assembly.ServiceInputs = inputs
+	assembly.Version = "v2.0.0"
+	assembly.BuildID = "installation-test"
+	assembly.SourceCommit = strings.Repeat("c", 40)
+	fake := newFakeEffects()
+	fake.platformOnly = true
+	result, err := Assemble(context.Background(), assembly, fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := result.Manifest
+	if !slices.Equal(fake.verifiedImports, ids) || !allowedBinaryProfile(inputsFor(m.Products).binaries) || len(m.Products) != len(ids) || len(fake.saved) != 6 {
+		t.Fatalf("unexpected rebuild or lost supplier: %d images %d products", len(fake.saved), len(m.Products))
+	}
+	for _, p := range m.Products {
+		if p.Version != cfg.Version || p.Origin == nil || p.Origin.ManifestSHA256 != expected[p.ID] || p.Origin.SourceCommit != cfg.SourceCommit {
+			t.Fatalf("wrong provenance for %s", p.ID)
+		}
+	}
+	for _, component := range []string{"verification", "paas", "devops"} {
+		if m.BuildIdentity(component).BuildID != cfg.BuildID {
+			t.Fatalf("lost %s build identity", component)
+		}
+	}
+	if m.BuildIdentity("postgresql").BuildID != cfg.BuildID || !slices.ContainsFunc(m.Images, func(image installationrelease.Image) bool { return image.Component == "postgresql" }) {
+		t.Fatal("tenant database did not retain its isolated identity")
+	}
+	if m.BuildIdentity("postgres").BuildID != assembly.BuildID {
+		t.Fatal("tenant PostgreSQL replaced platform database provenance")
+	}
+	options := topology.Options{InstallationID: "mxi-" + strings.Repeat("a", 32), Root: "/srv/matrix", Listener: "127.0.0.1", Port: 8080, NorthboundOrigin: "http://matrix.example.test:8080"}
+	if _, err := topology.CompileInstalled(m, options); err != nil {
+		t.Fatal(err)
+	}
+	assembly.Output = filepath.Join(root, "rejected")
+	reject := func(name string) {
+		t.Helper()
+		effects := newFakeEffects()
+		if _, err := Assemble(context.Background(), assembly, effects); err == nil || len(effects.saved)+len(effects.binaries) != 0 {
+			t.Fatalf("%s was not rejected before effects", name)
+		}
+	}
+	redis := inputs["redis"]
+	inputs["redis"] = ServiceInput{Directory: redis.Directory, TrustFile: inputs["mysql"].TrustFile}
+	reject("foreign service key")
+	inputs["redis"] = inputs["mysql"]
+	reject("trusted service for wrong role")
+	inputs["redis"] = redis
+	if err := os.WriteFile(filepath.Join(redis.Directory, "extra"), []byte("unlisted"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reject("unlisted payload")
+	if err := os.Remove(filepath.Join(redis.Directory, "extra")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(redis.Directory, "images", "redis.tar"), []byte("altered"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reject("altered archive")
+}
+
 func TestOfflineAcceptancePullsOnlyTheSelectedImageSet(t *testing.T) {
 	want := []string{APISIXBasePinnedReference, AlpineBasePinnedReference, PostgresPinnedReference}
 	if !slices.Equal(AcceptanceImages("control-plane"), want) {
@@ -241,7 +374,18 @@ func TestOfflineAcceptancePullsOnlyTheSelectedImageSet(t *testing.T) {
 			t.Fatalf("combined acceptance omitted %s", spec.reference)
 		}
 	}
-	if AcceptanceImages("unknown") != nil {
+	for id, expected := range map[string][]string{
+		"redis": {RedisPinnedReference}, "postgresql": {PostgresPinnedReference},
+		"APPLICATION_PAAS": {DockerBasePinnedReference}, "DEVOPS": {AlpineBasePinnedReference, RunnerToolchainReference},
+	} {
+		images := AcceptanceImages("service/" + id)
+		slices.Sort(images)
+		slices.Sort(expected)
+		if !slices.Equal(images, expected) {
+			t.Fatalf("wrong isolated inputs for %s: %v", id, images)
+		}
+	}
+	if AcceptanceImages("unknown") != nil || AcceptanceImages("service/postgres") != nil {
 		t.Fatal("unrecognized input selected acceptance images")
 	}
 }
@@ -362,9 +506,9 @@ func TestAssembleProducesAuthenticatedCompleteRelease(t *testing.T) {
 		t.Fatalf("signed IAM product authorization catalog = %#v / %v / %v", catalog, decodeErr, closeErr)
 	}
 	if len(effects.binaries) != len(binarySpecifications) ||
-		len(effects.dockerfiles) != len(imageRecipes) ||
+		len(effects.dockerfiles) != len(inputsFor(result.Manifest.Products).recipes) ||
 		len(effects.saved) != len(installationrelease.RequiredImages(result.Manifest.Products))+1 ||
-		len(effects.removed) != len(imageRecipes) {
+		len(effects.removed) != len(inputsFor(result.Manifest.Products).recipes) {
 		t.Fatalf("fixed build closure is incomplete: binaries=%d images=%d archives=%d cleanup=%d",
 			len(effects.binaries), len(effects.dockerfiles), len(effects.saved), len(effects.removed))
 	}
@@ -718,10 +862,23 @@ func TestTenantReleaseBindsOnlySelectedServices(t *testing.T) {
 				t.Fatal(err)
 			}
 			var doc struct {
-				Services map[string]struct{ Environment map[string]string }
+				Services map[string]struct {
+					Environment map[string]string
+					DependsOn   map[string]any `json:"depends_on"`
+				}
 			}
 			if err := json.Unmarshal(compiled.ComposeJSON, &doc); err != nil {
 				t.Fatal(err)
+			}
+			for _, name := range []string{"platform-api", "apisix"} {
+				for _, workload := range []string{"paas-api", "devops-api"} {
+					if _, exists := doc.Services[name].DependsOn[workload]; exists {
+						t.Fatalf("control plane %s startup blocked by %s", name, workload)
+					}
+				}
+			}
+			if doc.Services["platform-api"].Environment["MATRIX_BROWSER_ORIGIN"] != options.NorthboundOrigin {
+				t.Fatal("signed product discovery missing browser origin")
 			}
 			api := doc.Services["paas-api"].Environment
 			worker := doc.Services["paas-worker"].Environment

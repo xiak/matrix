@@ -1,9 +1,11 @@
 package releasebuild
 
 import (
+	"slices"
+	"strings"
+
 	managedserviceadapterv1 "github.com/xiak/matrix/api/adapter/managedservice/v1"
 	installationrelease "github.com/xiak/matrix/app/service/installation/release"
-	"slices"
 )
 
 const (
@@ -123,6 +125,7 @@ var prebuiltImages = map[string]string{
 }
 
 type buildInputs struct {
+	required []installationrelease.ImageRequirement
 	bases    []baseImageSpecification
 	binaries []binarySpecification
 	recipes  []imageRecipe
@@ -132,18 +135,39 @@ type buildInputs struct {
 // Resolve the complete fixed input set before the first Docker or Bazel
 // operation. An unselected service cannot require even a local image inspect.
 func inputsFor(products []installationrelease.Product) buildInputs {
+	return resolveInputs(products, false)
+}
+
+func resolveInputs(products []installationrelease.Product, standalone bool) buildInputs {
 	var inputs buildInputs
+	if standalone {
+		inputs.required = installationrelease.ServiceImages(products[0].ID)
+	} else {
+		inputs.required = installationrelease.RequiredImages(products)
+	}
+	external := map[string]bool{}
+	for _, p := range products {
+		if p.Origin == nil {
+			continue
+		}
+		for _, image := range installationrelease.ServiceImages(p.ID) {
+			external[image.Component] = true
+		}
+	}
 	components := make(map[string]bool)
 	references := make(map[string]bool)
-	binaries := map[string]bool{"mx": true}
-	for _, image := range installationrelease.RequiredImages(products) {
+	binaries := map[string]bool{"mx": !standalone}
+	for _, image := range inputs.required {
+		if external[image.Component] {
+			continue
+		}
 		components[image.Component] = true
 		if reference, found := prebuiltImages[image.Component]; found {
 			references[reference] = true
 		}
 	}
 	for _, product := range products {
-		if product.ID == installationrelease.ProductDevOps {
+		if product.ID == installationrelease.ProductDevOps && product.Origin == nil {
 			inputs.runner = true
 			references[RunnerToolchainReference] = true
 			binaries["matrix-devops-runner"] = true
@@ -160,7 +184,7 @@ func inputsFor(products []installationrelease.Product) buildInputs {
 		if !components[recipe.component] {
 			continue
 		}
-		if recipe.component == "paas" {
+		if recipe.component == "paas" && !standalone {
 			recipe.binaries = slices.DeleteFunc(slices.Clone(recipe.binaries), func(name string) bool {
 				return (name == "matrix-mysql-endpoint" || name == "matrix-product-endpoint") && !endpoints[name]
 			})
@@ -202,9 +226,13 @@ func AcceptanceImages(profile string) []string {
 	case "redis":
 		config = Config{Kind: installationrelease.ManifestKind, Services: []string{"redis"}, OmitDevOps: true}
 	default:
-		return nil
+		id, ok := strings.CutPrefix(profile, "service/")
+		if _, found := installationrelease.ServiceProduct(installationrelease.ProductID(id), "v0.0.0"); !ok || !found {
+			return nil
+		}
+		config = Config{Kind: installationrelease.ServiceManifestKind, ServiceID: installationrelease.ProductID(id)}
 	}
-	inputs := inputsFor(builtProducts(config))
+	inputs := resolveInputs(builtProducts(config), config.Kind == installationrelease.ServiceManifestKind)
 	images := make([]string, 0, len(inputs.bases))
 	for _, base := range inputs.bases {
 		images = append(images, base.reference)
@@ -213,6 +241,9 @@ func AcceptanceImages(profile string) []string {
 }
 
 var imageRecipes = []imageRecipe{
+	// A distinct signed engine identity keeps a supplier from replacing
+	// the control-plane PostgreSQL archive during service composition.
+	{component: "postgresql", baseReference: PostgresPinnedReference},
 	{
 		component: "apisix", baseReference: APISIXBasePinnedReference,
 		binaries: []string{"matrix-health"},

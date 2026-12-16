@@ -19,6 +19,7 @@ const (
 	ManifestKind             = "OfflineRelease"
 	ControlPlaneManifestKind = "OfflineControlPlaneRelease"
 	NodeManifestKind         = "OfflineNodeRelease"
+	ServiceManifestKind      = "OfflineServiceRelease"
 	TrustAPIVersion          = "installation.matrix.xiak.com/v1"
 	TrustKind                = "ReleaseTrustRoot"
 	SignatureAlgorithm       = "Ed25519"
@@ -170,13 +171,14 @@ const (
 )
 
 type Product struct {
-	ID                 ProductID   `json:"id"`
-	Version            string      `json:"version"`
-	RouteKey           string      `json:"routeKey"`
-	ReadinessContract  string      `json:"readinessContract"`
-	RequiredComponents []string    `json:"requiredComponents"`
-	Dependencies       []ProductID `json:"dependencies"`
-	SalesClosed        bool        `json:"salesClosed,omitempty"`
+	ID                 ProductID      `json:"id"`
+	Version            string         `json:"version"`
+	RouteKey           string         `json:"routeKey"`
+	ReadinessContract  string         `json:"readinessContract"`
+	RequiredComponents []string       `json:"requiredComponents"`
+	Dependencies       []ProductID    `json:"dependencies"`
+	SalesClosed        bool           `json:"salesClosed,omitempty"`
+	Origin             *ServiceOrigin `json:"origin,omitempty"`
 }
 
 type File struct {
@@ -302,8 +304,8 @@ func requiredImages(products []Product, profile releaseProfile) []ImageRequireme
 				Component: "devops", Purpose: ImagePlatform, HealthContract: "devops-ready-v1",
 			})
 		default:
-			if provider, ok := managedserviceadapterv1.Provider(string(product.ID)); ok && provider.Component != "postgres" {
-				required = append(required, ImageRequirement{Component: provider.Component, Purpose: ImagePlatform, HealthContract: provider.Component + "-ready-protocol-v1"})
+			if _, ok := managedserviceadapterv1.Provider(string(product.ID)); ok && len(product.RequiredComponents) == 1 && product.RequiredComponents[0] != "postgres" {
+				required = append(required, ImageRequirement{Component: product.RequiredComponents[0], Purpose: ImagePlatform, HealthContract: product.ReadinessContract})
 			}
 		}
 	}
