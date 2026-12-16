@@ -2,6 +2,7 @@ package compose
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -372,6 +373,51 @@ func TestDeploymentTelemetrySelectsOnlyProvedCurrentContainersAndReturnsOpaqueRe
 	if fault := requireComposeFault(t, err); fault.Normalized.Class != paasv1.AdapterErrorValidation ||
 		fault.Normalized.Code != paasv1.ErrorAdapterRejected {
 		t.Fatalf("extra provider resource fault = %#v", fault.Normalized)
+	}
+}
+
+func TestInspectSealedWorkloadRestartPolicy(t *testing.T) {
+	for _, policy := range []string{"", "always"} {
+		executor, request, _, root, now := executorFixture(t)
+		plan, err := executor.compiler.Compile(context.Background(), request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var effect composeDocument
+		if err := json.Unmarshal(plan.Document, &effect); err != nil {
+			t.Fatal(err)
+		}
+		dir, composePath, observePath, statePath, err := projectPaths(root, plan.ProjectName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, service := range effect.Services {
+			service.Restart = policy
+			effect.Services[name] = service
+		}
+		plan.Document, err = json.Marshal(effect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan.DocumentDigest = fmt.Sprintf("sha256:%x", sha256.Sum256(plan.Document))
+		state, receipt, err := newProjectState(request, plan, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		command, err := commandFile(root, dir, request.Command.CommandID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := executor.prepareApplyState(dir, composePath, observePath, statePath, command, plan, nil, state, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := executor.finishEffectSuccess(dir, command, request.Command, state, receipt); err != nil {
+			t.Fatal(err)
+		}
+		_, exists, err := InspectRunningProjectState(root, request.Command.Scope.TenantID, request.Command.DeploymentID)
+		if (policy == "" && (err != nil || !exists)) || (policy != "" && err == nil) {
+			t.Fatalf("stored restart policy %q: exists=%t err=%v", policy, exists, err)
+		}
 	}
 }
 

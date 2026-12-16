@@ -87,6 +87,97 @@ func TestSignedControlPlaneLifecycleKeepsIdentityAcrossReleaseChanges(t *testing
 	}
 }
 
+type mixedProductEffects struct {
+	*productEffects
+	applied []ProductDeployment
+}
+
+func (e *mixedProductEffects) ReconcileProducts(_ context.Context, plan InstallPlan, target ProductDeployment) error {
+	if plan.CommandStartedAt.IsZero() || plan.CommandStartedAt != plan.CommandStartedAt.UTC().Truncate(time.Microsecond) {
+		return ErrEffectVerification
+	}
+	e.applied = append(e.applied, target)
+	return nil
+}
+
+func TestExecutableProductsRequireHostApprovalAndKeepSeparateAuthorities(t *testing.T) {
+	f, err := releasetest.WriteProductAdmission(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _, err := release.ReadTrustRootFile(f[0].TrustPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "matrix")
+	e := &mixedProductEffects{productEffects: &productEffects{installEffects: &installEffects{observeReady: true}, plan: InstallPlan{Root: root, TrustBytes: key, Bundle: release.VerifiedBundle{Manifest: f[0].Manifest}}}}
+	backend := newTestBackend(t, e)
+	ctx := context.Background()
+	if _, err := backend.Run(ctx, installRequest(root, f[0])); err != nil {
+		t.Fatal(err)
+	}
+	change := func(index int, action lifecycle.ProductAction, valid bool) ProductDeployment {
+		t.Helper()
+		id := string(f[index].Manifest.Products[0].ID)
+		req := cli.ProductRequest{Root: root, ProductID: id, Action: action, Generation: readJournal(t, root).Inventory().Generation}
+		if action == lifecycle.InstallProduct {
+			req.Bundle = f[index].Root
+			req.TrustKey = f[index].TrustPath
+			if id == "redis" {
+				req.RuntimeBundle = f[1].Root
+			}
+		}
+		n := len(e.applied)
+		_, err := backend.RunProduct(ctx, req)
+		if !valid {
+			if err == nil || len(e.applied) != n || readJournal(t, root).Inventory().Generation != req.Generation {
+				t.Fatal("supplier executed privileged package", id)
+			}
+			return ProductDeployment{}
+		}
+		if err != nil || len(e.applied) != n+1 {
+			t.Fatalf("execute %s %s: %v", id, action, err)
+		}
+		a := e.applied[n]
+		if action == lifecycle.UninstallProduct {
+			if len(a.Bindings) != 0 || a.Retiring != id || a.Predecessor == nil {
+				t.Fatal("missing retiring application")
+			}
+		} else if len(a.Bindings) != 1 || a.Bindings[0].ID != id {
+			t.Fatal("unrelated binding restarted", id)
+		}
+		if (id == "redis") != (a.Application == "" && a.RuntimeDigest != "") {
+			t.Fatal("wrong runtime boundary", id)
+		}
+		return a
+	}
+	change(6, lifecycle.InstallProduct, false)
+	change(7, lifecycle.InstallProduct, false)
+	for _, index := range []int{1, 2, 5} {
+		if change(index, lifecycle.InstallProduct, true).ExistingAuthority {
+			t.Fatal("inherited unrelated database")
+		}
+	}
+	change(1, lifecycle.CloseSales, true)
+	change(1, lifecycle.UninstallProduct, true)
+	recovered := change(1, lifecycle.InstallProduct, true)
+	if !recovered.ExistingAuthority || !recovered.Bindings[0].SalesClosed {
+		t.Fatal("lost application custody")
+	}
+	start := len(e.applied)
+	if err := backend.maintainProductAccess(ctx, installedPlan(root, readJournal(t, root)), e.publication, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.applied) != start+3 {
+		t.Fatal("incomplete platform handoff")
+	}
+	for _, a := range e.applied[start:] {
+		if !a.SuspendAccess || !a.ExistingAuthority || len(a.Bindings) != 1 {
+			t.Fatal("invalid handoff")
+		}
+	}
+}
+
 type productEffects struct {
 	*installEffects
 	plan                                 InstallPlan

@@ -396,6 +396,13 @@ func TestOfflineAcceptancePullsOnlyTheSelectedImageSet(t *testing.T) {
 			t.Fatalf("incorrect independent lifecycle inputs for %s", id)
 		}
 	}
+	for _, id := range []string{"APPLICATION_PAAS", "DEVOPS"} {
+		pins := append(AcceptanceImages("control-plane"), AcceptanceImages("service/"+id)...)
+		slices.Sort(pins)
+		if !slices.Equal(AcceptanceImages("dynamic/"+id), slices.Compact(pins)) {
+			t.Fatalf("unrelated application images for %s", id)
+		}
+	}
 	if AcceptanceImages("unknown") != nil || AcceptanceImages("dynamic/postgres") != nil || AcceptanceImages("service/postgres") != nil {
 		t.Fatal("unrecognized input selected acceptance images")
 	}

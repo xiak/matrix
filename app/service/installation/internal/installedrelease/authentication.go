@@ -5,6 +5,7 @@ package installedrelease
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 
 	"github.com/xiak/matrix/app/service/installation/internal/layout"
 	"github.com/xiak/matrix/app/service/installation/internal/lifecycle"
@@ -53,4 +54,33 @@ func AuthenticateCurrent(
 	return Authenticate(
 		root, state.CurrentReleaseID, state.CurrentReleaseDigest, trustBytes,
 	)
+}
+
+// DevOps selects exactly one current authority for source credentials, source
+// trust and runner enrollment. Never fall back to an uninstalled directory.
+func DevOps(root string, state lifecycle.Journal, host release.VerifiedBundle) (release.VerifiedBundle, string, error) {
+	if state.Inventory().Pending != nil {
+		return release.VerifiedBundle{}, "", errors.New("product inventory in transition")
+	}
+	if host.Manifest.IncludesProduct(release.ProductDevOps) {
+		return host, root, nil
+	}
+	b, ok := state.Inventory().Binding(string(release.ProductDevOps))
+	if !ok {
+		return host, "", nil
+	}
+	if host.Manifest.Kind != release.ControlPlaneManifestKind || b.Current.Signer != state.ReleaseTrust.Fingerprint {
+		return release.VerifiedBundle{}, "", errors.New("invalid product authority")
+	}
+	key, trust, err := release.ReadTrustRootFile(filepath.Join(root, filepath.FromSlash(layout.ReleaseTrust)))
+	defer clear(key)
+	if err != nil || trust.PublicKeyFingerprint != b.Current.Signer || trust.KeyID != state.ReleaseTrust.KeyID {
+		return release.VerifiedBundle{}, "", errors.New("invalid product trust")
+	}
+	path := filepath.Join(root, filepath.FromSlash(layout.ProductPackages), strings.TrimPrefix(b.Current.Digest, "sha256:"), "package")
+	pkg, err := release.VerifyServiceDirectory(path, key, release.ProductDevOps)
+	if err != nil || pkg.Manifest.Release != b.Current.Release || pkg.ManifestSHA256 != b.Current.Digest {
+		return release.VerifiedBundle{}, "", errors.New("invalid enrolled service")
+	}
+	return pkg, filepath.Join(root, filepath.FromSlash(layout.DevOpsRoot)), nil
 }

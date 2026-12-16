@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+# Only sourced by the cold, disconnected DevOps acceptance job.
+set -Eeuo pipefail
+trap 'printf "DevOps gate failed at %s line %d\n" "${FUNCNAME[0]:-selection}" "$LINENO" >&2' ERR
+[[ "$MATRIX_DYNAMIC_SERVICE" == DEVOPS && "$MATRIX_PHASE1_ROOT" == "$work/installation" ]]
+[[ -z "$(ip route show default)" ]]
+delivery="$work/private/delivery"
+mkdir -m 700 "$delivery"
+source_network="mx-devops-${control_project#matrix-}_source"
+origin=https://gitea.phase1.invalid:3000
+repo=/api/v1/repos/matrix/service
+
+delivery_sql() {
+  docker exec "$(docker ps -q --filter label=com.docker.compose.service=devops-db)" psql -U matrix -d matrix -v ON_ERROR_STOP=1 -Atc "$1"
+}
+
+devops_command() {
+  "$executable" --format json devops "$@" >"$delivery/mx.json" 2>"$delivery/error.json" || {
+    jq -r '.error.code | select(type=="string" and test("^[A-Z0-9_]+$"))' "$delivery/error.json" || true
+    return 1
+  }
+}
+
+gitea() {
+  local login=()
+  if [[ -f "$delivery/login" ]]; then login=(--netrc-file "$delivery/login"); fi
+  curl --silent --show-error --fail --max-time 25 --noproxy '*' --cacert "$delivery/trust.crt" \
+    --connect-to gitea.phase1.invalid:3000:127.0.0.1:13000 "${login[@]}" \
+    -H 'Content-Type: application/json' "$origin$1" "${@:2}"
+}
+
+setup_source() {
+  next_phase devops-source
+  (cd "$work/private" && sha256sum --check gitea.sha256)
+  docker load -i "$work/private/gitea.tar" > /dev/null
+  local image
+  image="$(docker image inspect --format '{{.Id}}' matrix.local/test-gitea:1.27.3)"
+  [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
+  mkdir "$delivery/provider"
+  (
+    cd "$delivery/provider"
+    openssl req -new -newkey rsa:2048 -nodes -x509 -days 30 -subj '/CN=Matrix disposable source CA' \
+      -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+      -keyout ../ca.key -out ../trust.crt 2>/dev/null
+    openssl req -new -newkey rsa:2048 -nodes -subj '/CN=gitea.phase1.invalid' -keyout server.key -out ../leaf.csr 2>/dev/null
+    printf 'subjectAltName=DNS:gitea.phase1.invalid\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' > ../extensions
+    openssl x509 -req -days 14 -in ../leaf.csr -CA ../trust.crt -CAkey ../ca.key -CAcreateserial -extfile ../extensions -out server.crt 2>/dev/null
+    cat > app.ini <<'INI'
+APP_NAME = Matrix acceptance
+RUN_MODE = prod
+RUN_USER = git
+WORK_PATH = /var/lib/gitea
+[server]
+DOMAIN = gitea.phase1.invalid
+ROOT_URL = https://gitea.phase1.invalid:3000/
+PROTOCOL = https
+HTTP_PORT = 3000
+CERT_FILE = /fixture/server.crt
+KEY_FILE = /fixture/server.key
+DISABLE_SSH = true
+OFFLINE_MODE = true
+APP_DATA_PATH = /var/lib/gitea/data
+[database]
+DB_TYPE = sqlite3
+PATH = /var/lib/gitea/gitea.db
+[repository]
+ROOT = /var/lib/gitea/git/repositories
+[service]
+DISABLE_REGISTRATION = true
+[actions]
+ENABLED = false
+[security]
+INSTALL_LOCK = true
+INI
+    printf 'SECRET_KEY = %s\nINTERNAL_TOKEN = %s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 64)" >> app.ini
+    chown 1000:1000 . app.ini server.crt server.key
+  )
+  docker run -d --name independent-source --label com.xiak.matrix.test.gitea=true --pull never --restart unless-stopped \
+    --network "$source_network" --network-alias gitea.phase1.invalid -p 127.0.0.1:13000:3000 \
+    --mount "type=bind,src=$delivery/provider,dst=/fixture" --entrypoint /usr/local/bin/gitea \
+    "$image" web --config /fixture/app.ini > /dev/null
+  local password
+  password="Mx1!$(openssl rand -hex 24)"
+  for _ in $(seq 1 60); do
+    if gitea /api/v1/version 2>/dev/null | jq -e '.version=="1.27.3"' >/dev/null; then break; fi
+    sleep 1
+  done
+  gitea /api/v1/version | jq -e '.version=="1.27.3"' >/dev/null
+  docker exec independent-source /usr/local/bin/gitea admin user create --config /fixture/app.ini --username matrix \
+    --password "$password" --email ci@matrix.invalid --must-change-password=false >"$delivery/create.log" 2>&1
+  printf 'machine gitea.phase1.invalid login matrix password %s\n' "$password" > "$delivery/login"
+  unset password
+  gitea /api/v1/user/repos -d '{"name":"service","auto_init":true,"private":true,"default_branch":"main"}' > "$delivery/repo"
+  jq -e '.id==1 and .full_name=="matrix/service" and .default_branch=="main"' "$delivery/repo" >/dev/null
+  openssl rand -hex 32 | tr -d '\n' > "$delivery/webhook"
+  local permission purpose
+  for purpose in fetch report; do
+    permission=read
+    if [[ "$purpose" == report ]]; then permission=write; fi
+    jq -nc --arg p "$purpose" --arg s "$permission:repository" '{name:$p,scopes:[$s,"read:user"]}' |
+      gitea /api/v1/users/matrix/tokens --data-binary @- | jq -jer '.sha1 | select(length>=32)' > "$delivery/$purpose"
+  done
+  devops_command source-trust apply --root "$MATRIX_PHASE1_ROOT" --tenant organization-default \
+    --endpoint-origin "$origin" --from-file "$delivery/trust.crt"
+  for purpose in webhook fetch report; do
+    devops_command source-credential apply --root "$MATRIX_PHASE1_ROOT" --tenant organization-default \
+      --purpose "${purpose^^}" --reference "phase1-$purpose" --from-file "$delivery/$purpose"
+  done
+  echo 'PASS real Gitea 1.27.3 and scoped source authority'
+}
+
+submit_change() {
+  next_phase devops-admission
+  local source_ready state
+  for _ in $(seq 1 90); do
+    source_ready="$(delivery_sql "SELECT string_agg(document#>>'{status,health}',',') FROM (SELECT document FROM delivery.source_connections UNION ALL SELECT document FROM delivery.repository_bindings) AS observations")"
+    if [[ "$source_ready" == READY,READY ]]; then break; fi
+    sleep 2
+  done
+  if [[ "$source_ready" != READY,READY ]]; then
+    delivery_sql "SELECT document#>>'{status,reason}' FROM delivery.source_connections UNION ALL SELECT document#>>'{status,reason}' FROM delivery.repository_bindings" | grep -E '^[A-Z_]+$' || true
+    return 1
+  fi
+  local branch=main name
+  for name in go.mod sum.go sum_test.go; do
+    case "$name" in
+      go.mod) printf 'module example.invalid/sum\n\ngo 1.26\n' ;;
+      sum.go) printf 'package sum\n\nfunc Add(a, b int) int { return a + b }\n' ;;
+      sum_test.go) printf 'package sum\n\nimport "testing"\n\nfunc TestSum(t *testing.T) {\n\tif Add(4, 7) != 11 {\n\t\tt.Fatal("sum")\n\t}\n}\n' ;;
+    esac | base64 -w0 | jq -Rsc --arg branch "$branch" '{branch:$branch,content:.,message:"Verify sum"} + (if $branch=="main" then {new_branch:"feat/sum"} else {} end)' |
+      gitea "$repo/contents/$name" --data-binary @- > /dev/null
+    branch=feat/sum
+  done
+  gitea "$repo/pulls" -d '{"base":"main","head":"feat/sum","title":"Verify sum"}' > "$delivery/pull"
+  # Replay the provider contract with the actual repository and PR identity.
+  python3 - "$delivery" <<'PY'
+import hashlib,hmac,json,pathlib,sys,uuid
+p=pathlib.Path(sys.argv[1])
+r=json.loads((p/'repo').read_bytes())
+pr=json.loads((p/'pull').read_bytes())
+assert pr['base']['repo_id']==r['id'] and pr['head']['sha']!=pr['base']['sha']
+body=json.dumps(dict(action='opened',number=pr['number'],pull_request=pr,repository=r),separators=(',',':')).encode()
+(p/'body').write_bytes(body)
+signature=hmac.new((p/'webhook').read_bytes(),body,hashlib.sha256).hexdigest()
+(p/'headers').write_text('X-Gitea-Event: pull_request\nX-Gitea-Delivery: '+str(uuid.uuid4())+'\nX-Gitea-Signature: '+signature+'\n')
+PY
+  local tls=()
+  if [[ "$MATRIX_PHASE1_EDGE" == https://* ]]; then tls=(--cacert "$SSL_CERT_FILE"); fi
+  for _ in 1 2; do
+    state="$(curl --silent --show-error --max-time 30 "${tls[@]}" --output "$delivery/response" -w '%{http_code}' \
+      -H 'Content-Type: application/json' -H "@$delivery/headers" --data-binary "@$delivery/body" \
+      "$MATRIX_PHASE1_EDGE/api/platform/devops/v1/source-ingress/organization-default/phase1-source")"
+    printf 'DevOps source event HTTP %s\n' "$state"
+    [[ "$state" == 204 ]]
+  done
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 1 ]]
+  for _ in $(seq 1 60); do
+    state="$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')"
+    if [[ "$state" == VERIFYING ]]; then break; fi
+    sleep 2
+  done
+  printf 'DevOps admitted %s\n' "$state"
+  [[ "$state" == VERIFYING ]]
+}
+
+prepare_runner() {
+  next_phase devops-enrollment
+  local node="$delivery/node" binary="$delivery/export/runner/linux-amd64"
+  devops_command runner-node export-release --root "$MATRIX_PHASE1_ROOT" --output "$delivery/export"
+  local server runner
+  server="$(jq -er '.result.serverCAFingerprint' "$delivery/mx.json")"
+  runner="$(jq -er '.result.runnerCAFingerprint' "$delivery/mx.json")"
+  devops_command runner-node request --root "$node" --release "$delivery/export" --trust-key "$work/trust.json" \
+    --installation "mxi-${control_project#matrix-}" --node runner-one --slots 1 --gateway-origin https://127.0.0.1:8444 \
+    --server-ca-fingerprint "$server" --runner-ca-fingerprint "$runner"
+  devops_command runner-node enroll --root "$MATRIX_PHASE1_ROOT" --request "$node/enrollment-request.json" --output "$delivery/issued.json"
+  # Run the signed binary with the same isolated credential and storage
+  # permissions as a service unit. This VM does not run systemd in its private namespace.
+  mkdir -m 700 "$delivery/credentials"
+  jq -er '.document.slots[0].certificate' "$delivery/issued.json" | base64 -d > "$delivery/credentials/client.crt"
+  jq -er '.document.serverCA' "$delivery/issued.json" | base64 -d > "$delivery/credentials/server-ca.pem"
+  cp "$node/secrets/slots/1/client.key" "$delivery/credentials/client.key"
+  chmod 400 "$delivery/credentials/"*
+  chmod 500 "$delivery/credentials"
+  # Dedicated native engine with no bridge and an independent image store.
+  cmp "$binary/runtime/gvisor-x86_64.tar.zstd" "$work/gvisor.tar.zstd"
+  mkdir "$delivery/runtime"
+  tar --zstd -xf "$binary/runtime/gvisor-x86_64.tar.zstd" -C "$delivery/runtime"
+  chmod 755 "$delivery/runtime/runsc"
+  printf '%s  %s\n' d6204aea92238e2453d5445c885b9d2e5eb8f82915568ec50edf9dbe12a3ac74 "$work/private/runner-engine.tgz" | sha256sum --check
+  tar -xzf "$work/private/runner-engine.tgz" -C "$delivery/runtime"
+  jq -n --arg runsc "$delivery/runtime/runsc" '{features:{"containerd-snapshotter":false},runtimes:{runsc:{path:$runsc}}}' > "$delivery/daemon.json"
+  PATH="$delivery/runtime/docker:$PATH" dockerd --config-file "$delivery/daemon.json" --data-root "$delivery/engine" --exec-root /run/delivery \
+    --pidfile /run/delivery.pid --host unix:///run/delivery.sock --bridge=none --iptables=false --ip6tables=false \
+    --ip-masq=false --storage-driver overlay2 >"$delivery/daemon.log" 2>&1 &
+  delivery_engine=$!
+  (
+    export PATH="$delivery/runtime/docker:$PATH" DOCKER_HOST=unix:///run/delivery.sock
+    for _ in $(seq 1 45); do
+      if docker info >/dev/null 2>&1; then break; fi
+      kill -0 "$delivery_engine"
+      sleep 1
+    done
+    docker info --format 'runner engine={{.ServerVersion}} cpu={{.NCPU}} memory={{.MemTotal}}'
+    df -BG --output=avail "$node"
+    docker load -i "$binary/images/go-1.26-offline-v1.tar" >/dev/null
+    docker tag sha256:2e6f40580dfa8312d4aab4f49e5ab214d0daa5999ed51be6eb6fe1f246378e4f matrix.local/matrix-devops/go-1.26-offline-v1:07558d5472e9
+  )
+  echo 'PASS signed runner enrollment and offline toolchain'
+}
+
+run_delivery() {
+  next_phase devops-execution
+  local slot="$delivery/node/data/slots/1" runner_pid state
+  (
+    export CREDENTIALS_DIRECTORY="$delivery/credentials"
+    export MATRIX_DEVOPS_RUNNER_STORAGE_ROOT="$slot"
+    export MATRIX_DEVOPS_RUNNER_JOURNAL_ROOT="$slot/journal" MATRIX_DEVOPS_RUNNER_WORKSPACE_ROOT="$slot/workspace"
+    export MATRIX_DEVOPS_RUNNER_DOCKER_SOCKET=/run/delivery.sock MATRIX_DEVOPS_RUNNER_LISTEN_ADDRESS=127.0.0.1:18987
+    export MATRIX_DEVOPS_RUNNER_GATEWAY_ORIGIN=https://127.0.0.1:8444 MATRIX_DEVOPS_RUNNER_GATEWAY_SERVER_NAME=devops-executor-gateway
+    MATRIX_DEVOPS_RUNNER_CLIENT_IDENTITY="$(jq -er '.document.slots[0].identity' "$delivery/issued.json")"
+    MATRIX_DEVOPS_RUNNER_NAMESPACE="$(jq -er '.document.runnerNamespace' "$delivery/issued.json")"
+    export MATRIX_DEVOPS_RUNNER_CLIENT_IDENTITY MATRIX_DEVOPS_RUNNER_NAMESPACE
+    exec "$delivery/export/runner/linux-amd64/bin/matrix-devops-runner"
+  ) >"$delivery/runner.log" 2>&1 &
+  runner_pid=$!
+  for _ in $(seq 1 150); do
+    state="$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')"
+    if [[ "$state" =~ ^(SUCCEEDED|FAILED|CANCELLED|MANUAL_INTERVENTION)$ ]]; then break; fi
+    kill -0 "$runner_pid"
+    sleep 2
+  done
+  printf 'DevOps completed %s\n' "$state"
+  kill -TERM "$runner_pid"
+  wait "$runner_pid" || true
+  kill -TERM "$delivery_engine"
+  wait "$delivery_engine" || true
+  if [[ "$state" != SUCCEEDED ]]; then
+    delivery_sql 'SELECT reason FROM delivery.pipeline_runs' | grep -E '^[A-Z_]+$' || true
+    return 1
+  fi
+  local commit
+  commit="$(jq -er '.head.sha | select(test("^[a-f0-9]{40}$"))' "$delivery/pull")"
+  gitea "$repo/statuses/$commit" | jq -er 'select(length==1 and .[0].status=="success") | .[0].id' > "$delivery/status-id"
+  retained_run > "$work/evidence/run-before.sha256"
+  printf 'PASS real isolated Go verification and one provider status\n'
+}
+
+retained_run() {
+  local commit status_id
+  status_id="$(cat "$delivery/status-id")"
+  [[ "$status_id" =~ ^[1-9][0-9]{0,15}$ ]] || return 1
+  commit="$(jq -er '.head.sha | select(test("^[a-f0-9]{40}$"))' "$delivery/pull")"
+  delivery_sql "SELECT r.id, b.content_digest, c.content_digest, c.head_commit FROM delivery.pipeline_runs r
+      JOIN delivery.build_receipts b ON b.tenant_id=r.tenant_id AND b.run_id=r.id
+      JOIN delivery.check_receipts c ON c.tenant_id=r.tenant_id AND c.run_id=r.id
+      WHERE r.state='SUCCEEDED' AND r.tenant_id='organization-default' AND c.head_commit='$commit'
+        AND b.conclusion='PASSED' AND b.executor_profile='MATRIX_NATIVE_ISOLATED_V1'
+        AND c.provider_status_id=$status_id" |
+    grep -E '^pipeline-run-[a-f0-9]{48}\|sha256:[a-f0-9]{64}\|sha256:[a-f0-9]{64}\|[a-f0-9]{40}$' | sha256sum
+}

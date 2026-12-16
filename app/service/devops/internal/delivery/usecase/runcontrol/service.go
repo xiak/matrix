@@ -273,6 +273,9 @@ func (service *Service) Replay(ctx context.Context, command ReplayCommand) (Resu
 			return nil
 		}
 
+		if service.config.SalesClosed {
+			return ErrSalesClosed
+		}
 		source, replayedAt, found, err := tx.LockPipelineRunForReplay(
 			txCtx, command.SourceRunID, command.ExpectedResourceVersion,
 		)

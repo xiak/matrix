@@ -23,8 +23,10 @@ type Workflow interface {
 }
 
 type Config struct {
-	EnableServices bool
-	NewRequestID   func() (string, error)
+	EnableApplications bool
+	EnableServices     bool
+	Directory          func() ([]installationv1.InstalledService, error)
+	NewRequestID       func() (string, error)
 }
 
 type handler struct {
@@ -46,9 +48,14 @@ func NewHandler(workflow Workflow, config Config) (http.Handler, error) {
 	mux.HandleFunc("/ready", value.serveReadiness)
 	mux.HandleFunc("/v1/installed-products", value.serveInstalledProducts)
 	if config.EnableServices {
-		mux.Handle("/managed-services/v1/", value.serviceGateway(&http.Transport{
+		gateway := value.serviceGateway(&http.Transport{
 			ResponseHeaderTimeout: 15 * time.Second, DisableKeepAlives: true,
-		}))
+		})
+		mux.Handle("/managed-services/v1/", gateway)
+		if config.EnableApplications {
+			mux.Handle("/paas/v1/", gateway)
+			mux.Handle("/devops/v1/", gateway)
+		}
 	}
 	mux.HandleFunc("/", value.serveUnknown)
 	return value.securityHeaders(mux), nil
@@ -208,15 +215,46 @@ func randomRequestID() (string, error) {
 	return "request-" + hex.EncodeToString(data[:]), nil
 }
 
-// The only upstream is the operator's execution adapter. A service package
-// never supplies a host, request header, URL or response cookie.
+// Only a committed admission can expose its installed API. All destinations
+// are operator-owned. No package or user can specify a URL, cookie or host.
+func serviceRoute(path string) (id, prefix, upstream string) {
+	switch {
+	case strings.HasPrefix(path, "/paas/v1/"):
+		return "application-paas", "/paas", "paas-api:8080"
+	case strings.HasPrefix(path, "/devops/v1/"):
+		return "devops", "/devops", "devops-api:8080"
+	case strings.HasPrefix(path, "/managed-services/v1/"):
+		return "", "", "matrix-managed-api:8080"
+	}
+	return "", "", ""
+}
+
+func admitted(services []installationv1.InstalledService, path string) bool {
+	id, _, host := serviceRoute(path)
+	if host == "" {
+		return false
+	}
+	for _, s := range services {
+		if s.ID == id || id == "" && s.ID != "application-paas" && s.ID != "devops" {
+			return true
+		}
+	}
+	return false
+}
+
 func (value *handler) serviceGateway(transport http.RoundTripper) http.Handler {
 	proxy := &httputil.ReverseProxy{Transport: transport, Rewrite: func(r *httputil.ProxyRequest) {
 		r.Out.URL.Scheme = "http"
-		r.Out.URL.Host = "matrix-managed-api:8080"
+		_, prefix, host := serviceRoute(r.In.URL.Path)
+		r.Out.URL.Host = host
+		r.Out.URL.Path = strings.TrimPrefix(r.In.URL.Path, prefix)
 		r.Out.Host = r.Out.URL.Host
 		r.Out.Header = make(http.Header)
-		for _, name := range []string{"Authorization", "Content-Type", "Accept", "Idempotency-Key", "If-Match"} {
+		names := []string{"Authorization", "Content-Type", "Accept", "Idempotency-Key", "If-Match"}
+		if strings.HasPrefix(r.In.URL.Path, "/devops/v1/source-ingress/") {
+			names = []string{"Content-Type", "X-Gitea-Event", "X-Gitea-Delivery", "X-Gitea-Signature"}
+		}
+		for _, name := range names {
 			for _, item := range r.In.Header.Values(name) {
 				r.Out.Header.Add(name, item)
 			}
@@ -231,6 +269,16 @@ func (value *handler) serviceGateway(transport http.RoundTripper) http.Handler {
 		}
 		if route := r.Header.Get("Location"); strings.HasPrefix(route, "/managed-services/v1/") {
 			headers.Set("Location", "/api/platform"+route)
+		} else if strings.HasPrefix(route, "/v1/") && r.Request != nil {
+			switch r.Request.URL.Host {
+			case "paas-api:8080":
+				headers.Set("Location", "/api/platform/paas"+route)
+			case "devops-api:8080":
+				headers.Set("Location", "/api/platform/devops"+route)
+			}
+		}
+		if location := r.Header.Get("Operation-Location"); strings.HasPrefix(location, "/v1/") && r.Request != nil && r.Request.URL.Host == "paas-api:8080" {
+			headers.Set("Operation-Location", "/api/platform/paas"+location)
 		}
 		r.Header = headers
 		r.Trailer = nil
@@ -241,11 +289,31 @@ func (value *handler) serviceGateway(transport http.RoundTripper) http.Handler {
 		if !ok {
 			return
 		}
+		// Provider deliveries are authenticated by the DevOps HMAC boundary.
+		// No user credential or caller-supplied authority travels with them.
+		if strings.HasPrefix(r.URL.Path, "/devops/v1/source-ingress/") {
+			if value.config.Directory == nil || r.Method != http.MethodPost || r.URL.RawPath != "" || r.URL.RawQuery != "" || len(r.Header.Values("Authorization")) > 0 ||
+				r.Header.Get("Content-Encoding") != "" || len(r.Trailer) != 0 || len(strings.Split(r.URL.Path, "/")) != 6 || strings.Contains(r.URL.Path, "//") {
+				value.writeWorkflowError(w, requestID, productdiscovery.ErrInvalidArgument)
+				return
+			}
+			services, err := value.config.Directory()
+			if err != nil || installationv1.ValidateInstalledServices(services) != nil {
+				value.writeWorkflowError(w, requestID, productdiscovery.ErrUnavailable)
+				return
+			}
+			if !admitted(services, r.URL.Path) {
+				value.serveUnknown(w, r)
+				return
+			}
+			proxy.ServeHTTP(w, r)
+			return
+		}
 		if len(r.Header.Values("Authorization")) != 1 || r.Header.Get("Authorization") == "" {
 			value.writeWorkflowError(w, requestID, productdiscovery.ErrUnauthenticated)
 			return
 		}
-		if (r.Method != http.MethodGet && r.Method != http.MethodPost && r.Method != http.MethodDelete) || r.URL.RawPath != "" || r.Header.Get("Content-Encoding") != "" || len(r.Trailer) != 0 {
+		if (r.Method != http.MethodGet && r.Method != http.MethodPost && r.Method != http.MethodDelete && r.Method != http.MethodPut && r.Method != http.MethodPatch) || r.URL.RawPath != "" || r.Header.Get("Content-Encoding") != "" || len(r.Trailer) != 0 {
 			value.writeWorkflowError(w, requestID, productdiscovery.ErrInvalidArgument)
 			return
 		}
@@ -254,7 +322,7 @@ func (value *handler) serviceGateway(transport http.RoundTripper) http.Handler {
 			value.writeWorkflowError(w, requestID, err)
 			return
 		}
-		if len(inventory.Services) == 0 {
+		if !admitted(inventory.Services, r.URL.Path) {
 			value.serveUnknown(w, r)
 			return
 		}

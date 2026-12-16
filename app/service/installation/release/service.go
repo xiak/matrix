@@ -110,14 +110,18 @@ func EncodeServiceCanonical(m Manifest) ([]byte, error) {
 
 func VerifyServiceDirectory(root string, trust []byte, expected ProductID) (VerifiedBundle, error) {
 	return verifyDirectory(root, trust, func(raw, sig, key []byte) (Manifest, error) {
-		var m Manifest
-		if len(raw) == 0 || len(raw) > maximumManifestBytes || decodeStrict(raw, &m) != nil {
-			return Manifest{}, errors.New("invalid service release")
-		}
-		canonical, err := EncodeServiceCanonical(m)
-		if err != nil || !bytes.Equal(canonical, raw) || m.Products[0].ID != expected {
-			return Manifest{}, errors.New("service identity or canonical encoding mismatch")
-		}
-		return verifyDecodedManifest(m, nil, raw, sig, key)
+		return verifyService(raw, sig, key, expected)
 	})
+}
+
+func verifyService(raw, sig, key []byte, expected ProductID) (Manifest, error) {
+	var m Manifest
+	if len(raw) == 0 || len(raw) > maximumManifestBytes || decodeStrict(raw, &m) != nil {
+		return Manifest{}, errors.New("invalid service release")
+	}
+	canonical, err := EncodeServiceCanonical(m)
+	if err != nil || !bytes.Equal(canonical, raw) || m.Products[0].ID != expected {
+		return Manifest{}, errors.New("service identity or canonical encoding mismatch")
+	}
+	return verifyDecodedManifest(m, nil, raw, sig, key)
 }

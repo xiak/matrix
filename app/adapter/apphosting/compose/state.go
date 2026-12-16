@@ -406,6 +406,9 @@ func validateRunningProjectDocuments(
 		observedService, observed := observation.Services[service.Name]
 		if !found || !observed || effectService.Image != service.Image ||
 			effectService.PullPolicy != "never" ||
+			// Previously sealed deployments omit restart. Keep their exact
+			// documents until the operator applies a new generation.
+			(effectService.Restart != "" && effectService.Restart != workloadRestart) ||
 			effectService.Deploy.Replicas != service.Replicas ||
 			observedService.Image != service.Image || observedService.PullPolicy != "never" ||
 			!runningProjectLabelsMatch(effectService.Labels, state, service.Name) {

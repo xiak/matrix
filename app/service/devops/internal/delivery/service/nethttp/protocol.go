@@ -318,6 +318,8 @@ func writeWorkflowError(response http.ResponseWriter, requestID string, err erro
 	case errors.Is(err, pipelineconfiguration.ErrNotFound):
 		writeProblem(response, requestID, http.StatusNotFound,
 			devopsv1.ErrorNotFound, "Not found", "the requested tenant resource does not exist", false)
+	case errors.Is(err, pipelineconfiguration.ErrSalesClosed), errors.Is(err, runcontrol.ErrSalesClosed):
+		writeProblem(response, requestID, http.StatusConflict, devopsv1.ErrorConflict, "Sales closed", "new work is not available for this product", false)
 	case errors.Is(err, pipelineconfiguration.ErrAlreadyExists):
 		writeProblem(response, requestID, http.StatusConflict,
 			devopsv1.ErrorConflict, "Already exists", "the DevOps resource already exists", false)

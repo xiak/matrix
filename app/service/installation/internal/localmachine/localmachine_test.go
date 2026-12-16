@@ -335,6 +335,7 @@ func TestProductStagingAndIsolatedExecutionAuthority(t *testing.T) {
 	}
 	adapter := stage(f[1], release.ProductApplicationPaaS)
 	redis := stage(f[2], "redis")
+	devops := stage(f[5], release.ProductDevOps)
 	if _, err := loadProductPackage(plan, "mysql", redis.ManifestSHA256); err == nil {
 		t.Fatal("substituted product identity")
 	}
@@ -382,6 +383,42 @@ func TestProductStagingAndIsolatedExecutionAuthority(t *testing.T) {
 	for _, key := range []string{layout.PaaSAPI, layout.PaaSWorker, layout.PostgresMigration} {
 		if !bytes.Contains(readTestFile(t, plan.Root, layout.ProductRoot+"/"+key), []byte("@product-db:5432/")) {
 			t.Fatal("incorrect database target")
+		}
+	}
+	for _, id := range []release.ProductID{release.ProductApplicationPaaS, release.ProductDevOps} {
+		bundle := adapter
+		if id == release.ProductDevOps {
+			bundle = devops
+		}
+		p, err := topology.Application(plan.InstallationID, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := operator.prepareApplication(plan, p, bundle, false); err != nil {
+			t.Fatal(id, err)
+		}
+		if err := operator.prepareApplication(plan, p, bundle, true); err == nil {
+			t.Fatal("empty application database admitted", id)
+		}
+		data := filepath.Join(plan.Root, p.Root, layout.PostgresData)
+		if err := os.WriteFile(filepath.Join(data, "retained"), []byte("history"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		before := readTestFile(t, plan.Root, p.Root+"/"+layout.PostgresMigration)
+		if !bytes.Contains(before, []byte("@"+p.Database()+":5432/")) {
+			t.Fatal("incorrect target", id)
+		}
+		if err := operator.prepareApplication(plan, p, bundle, true); err != nil {
+			t.Fatal(id, err)
+		}
+		if !bytes.Equal(before, readTestFile(t, plan.Root, p.Root+"/"+layout.PostgresMigration)) {
+			t.Fatal("lost database authority")
+		}
+		if err := os.Remove(filepath.Join(plan.Root, p.Root, layout.PostgresPassword)); err != nil {
+			t.Fatal(err)
+		}
+		if err := operator.prepareApplication(plan, p, bundle, true); err == nil {
+			t.Fatal("recreated missing credentials", id)
 		}
 	}
 	if err := os.WriteFile(filepath.Join(redis.Root, redis.Manifest.Files[0].Path), []byte("changed"), 0600); err != nil {

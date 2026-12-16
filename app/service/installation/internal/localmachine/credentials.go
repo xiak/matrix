@@ -178,31 +178,7 @@ func stageInstallation(plan platformcommand.InstallPlan, entropy io.Reader) erro
 		}
 	}
 	if staged.Manifest.IncludesProduct(release.ProductDevOps) {
-		for _, directory := range []string{
-			"config/devops", layout.DevOpsSourceTrustRoot,
-			"data/devops", layout.DevOpsSourceArchiveRoot,
-			layout.DevOpsExecutorSpoolRoot,
-			"secrets/devops", layout.DevOpsWebhookCredentialRoot,
-			layout.DevOpsFetchCredentialRoot, layout.DevOpsReportCredentialRoot,
-			layout.DevOpsExecutorPKIRoot,
-		} {
-			if _, err := ensureManagedDirectory(plan.Root, filepath.FromSlash(directory)); err != nil {
-				return err
-			}
-		}
-		credential, err := ensureGeneratedCredential(
-			plan.Root, layout.DevOpsIAMCredential, entropy, "mx1.", false,
-		)
-		if err != nil {
-			return err
-		}
-		defer clear(credential)
-		if err := writeManagedOnce(
-			plan.Root, filepath.FromSlash(layout.DevOpsAuditCredential), credential,
-		); err != nil {
-			return errors.Join(platformcommand.ErrEffectConflict, err)
-		}
-		if err := ensureDevOpsExecutorPKI(plan, entropy); err != nil {
+		if err := ensureDevOpsStorage(plan, entropy); err != nil {
 			return err
 		}
 	}
@@ -288,20 +264,7 @@ func stageInstallation(plan platformcommand.InstallPlan, entropy io.Reader) erro
 		}
 	}
 	if staged.Manifest.IncludesProduct(release.ProductDevOps) {
-		for _, login := range []struct {
-			path string
-			role string
-		}{
-			{path: layout.DevOpsAPI, role: "matrix_devops_api_login"},
-			{path: layout.DevOpsCheckReporter, role: "matrix_devops_check_reporter_login"},
-			{path: layout.DevOpsSourceFetcher, role: "matrix_devops_source_fetcher_login"},
-			{path: layout.DevOpsSourceObserver, role: "matrix_devops_source_observer_login"},
-			{path: layout.DevOpsWorker, role: "matrix_devops_worker_login"},
-		} {
-			if err := controlDatabase.ensureRuntimeDSN(plan.Root, login.path, login.role, entropy); err != nil {
-				return err
-			}
-		}
+		return controlDatabase.devOpsLogins(plan.Root, entropy)
 	}
 	return nil
 }
@@ -1496,6 +1459,55 @@ func (db databaseEndpoint) validateDatabaseDSN(content, role string) error {
 	if !found || !validGeneratedCredential([]byte(password), "mxp1.", false) ||
 		strings.ContainsAny(content, "\r\n\x00") {
 		return errors.New("database DSN credential is invalid")
+	}
+	return nil
+}
+
+func ensureDevOpsStorage(plan platformcommand.InstallPlan, entropy io.Reader) error {
+	for _, directory := range []string{
+		"config/devops", layout.DevOpsSourceTrustRoot,
+		"data/devops", layout.DevOpsSourceArchiveRoot,
+		layout.DevOpsExecutorSpoolRoot,
+		"secrets/devops", layout.DevOpsWebhookCredentialRoot,
+		layout.DevOpsFetchCredentialRoot, layout.DevOpsReportCredentialRoot,
+		layout.DevOpsExecutorPKIRoot,
+	} {
+		if _, err := ensureManagedDirectory(plan.Root, filepath.FromSlash(directory)); err != nil {
+			return err
+		}
+	}
+	credential, err := ensureGeneratedCredential(
+		plan.Root, layout.DevOpsIAMCredential, entropy, "mx1.", false,
+	)
+	if err != nil {
+		return err
+	}
+	defer clear(credential)
+	if err := writeManagedOnce(
+		plan.Root, filepath.FromSlash(layout.DevOpsAuditCredential), credential,
+	); err != nil {
+		return errors.Join(platformcommand.ErrEffectConflict, err)
+	}
+	if err := ensureDevOpsExecutorPKI(plan, entropy); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (db databaseEndpoint) devOpsLogins(root string, entropy io.Reader) error {
+	for _, login := range []struct {
+		path string
+		role string
+	}{
+		{path: layout.DevOpsAPI, role: "matrix_devops_api_login"},
+		{path: layout.DevOpsCheckReporter, role: "matrix_devops_check_reporter_login"},
+		{path: layout.DevOpsSourceFetcher, role: "matrix_devops_source_fetcher_login"},
+		{path: layout.DevOpsSourceObserver, role: "matrix_devops_source_observer_login"},
+		{path: layout.DevOpsWorker, role: "matrix_devops_worker_login"},
+	} {
+		if err := db.ensureRuntimeDSN(root, login.path, login.role, entropy); err != nil {
+			return err
+		}
 	}
 	return nil
 }

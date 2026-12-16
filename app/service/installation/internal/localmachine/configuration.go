@@ -204,7 +204,7 @@ func publishInstallationConfiguration(
 	compiled topology.Result,
 ) error {
 	root := plan.Root
-	if manifest.Kind == release.ControlPlaneManifestKind && topology.SupportsCandidateContract(manifest) {
+	if topology.SupportsManagedServices(manifest) {
 		if _, err := ensureManagedDirectory(root, filepath.FromSlash(layout.ServiceDirectory)); err != nil {
 			return err
 		}

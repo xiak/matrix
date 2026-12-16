@@ -48,6 +48,13 @@ func run(ctx context.Context, arguments []string) error {
 			return paasmigration.VerifyRetirement(ctx, dsn, arguments[1])
 		}
 	}
+	if !managed && len(arguments) == 1 && arguments[0] == "verify-retirement" {
+		dsn, err := processconfig.ReadText(os.Getenv(dsnFileEnvironments[0]), 16*1024, true)
+		if err != nil {
+			return err
+		}
+		return paasmigration.VerifyApplicationRetirement(ctx, dsn)
+	}
 	return migrationprocess.Run(ctx, arguments, migrationprocess.Configuration{
 		DSNFileEnvironments: dsnFileEnvironments,
 		Apply: func(ctx context.Context, values []string) error {

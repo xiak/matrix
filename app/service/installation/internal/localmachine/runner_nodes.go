@@ -93,7 +93,7 @@ func (effects *Effects) ExportRunnerRelease(
 			}
 			clear(content)
 		}
-		for _, relative := range release.RunnerReleasePayloadPaths() {
+		for _, relative := range plan.Bundle.Manifest.RunnerFiles() {
 			if err := copyVerifiedRunnerPayload(plan.Bundle, relative, staging); err != nil {
 				return err
 			}

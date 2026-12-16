@@ -338,6 +338,11 @@ func runMigrationDefinitionsOnNetwork(
 }
 
 func installationOwnerLabel(project, installationID string) string {
+	for _, id := range []release.ProductID{release.ProductApplicationPaaS, release.ProductDevOps} {
+		if app, err := topology.Application(installationID, id); err == nil && project == app.ProjectName {
+			return topology.ProductInstallationLabel
+		}
+	}
 	if project == topology.ManagedProject(installationID) {
 		return topology.ProductInstallationLabel
 	}
@@ -399,7 +404,9 @@ func migrationArguments(
 	migration migrationDefinition,
 	mode string,
 ) ([]string, error) {
-	if mode != "apply" && mode != "verify" && !(mode == "enroll-managed-runtime" && migration.name == "managed-identity") && !(mode == "verify-retirement" && migration.managedOnly) {
+	if mode != "apply" && mode != "verify" && !(mode == "enroll-managed-runtime" && migration.name == "managed-identity") &&
+		!(mode == "enroll-devops-runtime" && migration.name == "devops-identity") &&
+		!(mode == "verify-retirement" && (migration.managedOnly || migration.name == "paas" || migration.name == "devops")) {
 		return nil, errors.New("migration action is unsupported")
 	}
 	arguments := []string{
@@ -470,7 +477,13 @@ func (e *Effects) enrollProductIdentity(ctx context.Context, plan platformcomman
 		{layout.PlatformIAMCredential, "/run/matrix/platform-iam-credential", "MATRIX_MIGRATION_PLATFORM_IAM_CREDENTIAL_FILE"},
 		{layout.ProductRoot + "/" + layout.PaaSIAMCredential, "/run/matrix/managed-iam-credential", "MATRIX_MIGRATION_MANAGED_IAM_CREDENTIAL_FILE"},
 	}}
-	return e.runProductMigration(ctx, plan, plan.Bundle, network, project, migration, "enroll-managed-runtime", "")
+	mode := "enroll-managed-runtime"
+	if app, err := topology.Application(plan.InstallationID, release.ProductDevOps); err == nil && app.ProjectName == project {
+		mode = "enroll-devops-runtime"
+		migration.name = "devops-identity"
+		migration.mounts[2] = migrationMount{layout.DevOpsRoot + "/" + layout.DevOpsIAMCredential, "/run/matrix/devops-iam-credential", "MATRIX_MIGRATION_DEVOPS_IAM_CREDENTIAL_FILE"}
+	}
+	return e.runProductMigration(ctx, plan, plan.Bundle, network, project, migration, mode, "")
 }
 func (e *Effects) productMigration(ctx context.Context, plan platformcommand.InstallPlan, adapter release.VerifiedBundle, network, project, mode, retire string) error {
 	migration := migrationDefinition{component: "paas", name: "managed-service", managedOnly: true, entrypoint: "/matrix/bin/matrix-paas-migrate", mounts: []migrationMount{

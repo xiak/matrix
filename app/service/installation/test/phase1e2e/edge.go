@@ -34,9 +34,10 @@ const (
 )
 
 type edgeClient struct {
-	endpoint  string
-	http      *http.Client
-	forbidden [][]byte
+	independent bool
+	endpoint    string
+	http        *http.Client
+	forbidden   [][]byte
 }
 
 type httpResult struct {
@@ -571,6 +572,15 @@ func (client *edgeClient) jsonWithResponseMediaType(
 			return httpResult{}, errors.New("encode HTTP request failed")
 		}
 	}
+	prefix := ""
+	if client.independent {
+		for _, service := range []string{"paas", "devops"} {
+			if strings.HasPrefix(path, "/api/"+service+"/v1/") {
+				prefix = "/api/platform/" + service
+				path = prefix + strings.TrimPrefix(path, "/api/"+service)
+			}
+		}
+	}
 	request, err := http.NewRequestWithContext(ctx, method, client.endpoint+path, bytes.NewReader(encoded))
 	if err != nil {
 		clear(encoded)
@@ -622,6 +632,17 @@ func (client *edgeClient) jsonWithResponseMediaType(
 	if !accepted {
 		clear(content)
 		return httpResult{status: response.StatusCode}, errors.New("HTTP response status failed")
+	}
+	if prefix != "" {
+		for _, name := range []string{"Location", "Operation-Location"} {
+			if location := response.Header.Get(name); location != "" {
+				if !strings.HasPrefix(location, prefix+"/v1/") {
+					clear(content)
+					return httpResult{}, fail("isolated-operation-location")
+				}
+				response.Header.Set(name, strings.TrimPrefix(location, prefix))
+			}
+		}
 	}
 	return httpResult{status: response.StatusCode, header: response.Header.Clone(), body: content}, nil
 }

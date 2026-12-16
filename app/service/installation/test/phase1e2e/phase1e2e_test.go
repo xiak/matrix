@@ -276,7 +276,7 @@ func TestInstallFailureDiagnosticsExposeOnlyClosedCategories(t *testing.T) {
 	}
 }
 
-func TestIndependentManagedProductProtocol(t *testing.T) {
+func TestIndependentProductProtocol(t *testing.T) {
 	phase := os.Getenv("MATRIX_PRODUCT_PROBE")
 	if os.Getenv("MATRIX_PHASE1_E2E") != "1" || phase == "" {
 		t.Skip("requires the isolated independent product gate")
@@ -287,7 +287,12 @@ func TestIndependentManagedProductProtocol(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
-	if err := verifyIndependentProduct(ctx, root, os.Getenv("MATRIX_DYNAMIC_SERVICE"), phase); err != nil {
+	verify := verifyIndependentProduct
+	id := os.Getenv("MATRIX_DYNAMIC_SERVICE")
+	if id == string(release.ProductDevOps) || id == string(release.ProductApplicationPaaS) {
+		verify = verifyIndependentApplication
+	}
+	if err := verify(ctx, root, id, phase); err != nil {
 		t.Fatal(safeFailure(err))
 	}
 }

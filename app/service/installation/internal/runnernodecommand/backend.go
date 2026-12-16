@@ -162,16 +162,15 @@ func (backend *Backend) RunRunnerNode(
 	if state.Active != nil {
 		return cli.RunnerNodeResult{}, fault(cli.FaultConflict, "INSTALLATION_COMMAND_CONFLICT")
 	}
-	bundle, trustBytes, err := authenticateSelectedRelease(session.Root(), state)
+	bundle, authority, trustBytes, err := authenticateSelectedRelease(session.Root(), state)
 	if err != nil {
 		return cli.RunnerNodeResult{}, err
 	}
 	defer clear(trustBytes)
-
 	switch request.Operation {
 	case cli.RunnerNodeExportRelease:
 		pins, exportErr := backend.effects.ExportRunnerRelease(ctx, ExportReleasePlan{
-			Root: session.Root(), InstallationID: state.InstallationID,
+			Root: authority, InstallationID: state.InstallationID,
 			Bundle: bundle, TrustBytes: trustBytes, Output: request.Output,
 		})
 		if exportErr != nil {
@@ -195,7 +194,7 @@ func (backend *Backend) RunRunnerNode(
 			return cli.RunnerNodeResult{}, fault(cli.FaultPrecondition, "RUNNER_REQUEST_INSTALLATION_MISMATCH")
 		}
 		signed, enrollErr := backend.effects.EnrollRunner(ctx, EnrollPlan{
-			Root: session.Root(), InstallationID: state.InstallationID,
+			Root: authority, InstallationID: state.InstallationID,
 			Bundle: bundle, Request: enrollmentRequest, Output: request.Output,
 		})
 		if enrollErr != nil {
@@ -258,29 +257,34 @@ func (backend *Backend) install(
 func authenticateSelectedRelease(
 	root string,
 	state lifecycle.Journal,
-) (release.VerifiedBundle, []byte, error) {
+) (release.VerifiedBundle, string, []byte, error) {
 	if state.CurrentReleaseID == "" || state.CurrentReleaseDigest == "" {
-		return release.VerifiedBundle{}, nil, fault(cli.FaultPrecondition, "PLATFORM_NOT_INSTALLED")
+		return release.VerifiedBundle{}, "", nil, fault(cli.FaultPrecondition, "PLATFORM_NOT_INSTALLED")
 	}
 	trustPath := filepath.Join(root, filepath.FromSlash(layout.ReleaseTrust))
 	trustBytes, trust, err := release.ReadTrustRootFile(trustPath)
 	if err != nil || trust.KeyID != state.ReleaseTrust.KeyID ||
 		trust.PublicKeyFingerprint != state.ReleaseTrust.Fingerprint {
 		clear(trustBytes)
-		return release.VerifiedBundle{}, nil, fault(cli.FaultVerification, "INSTALLATION_RELEASE_INVALID")
+		return release.VerifiedBundle{}, "", nil, fault(cli.FaultVerification, "INSTALLATION_RELEASE_INVALID")
 	}
 	bundle, err := installedrelease.Authenticate(
 		root, state.CurrentReleaseID, state.CurrentReleaseDigest, trustBytes,
 	)
 	if err != nil {
 		clear(trustBytes)
-		return release.VerifiedBundle{}, nil, fault(cli.FaultVerification, "INSTALLATION_RELEASE_INVALID")
+		return release.VerifiedBundle{}, "", nil, fault(cli.FaultVerification, "INSTALLATION_RELEASE_INVALID")
 	}
-	if !bundle.Manifest.IncludesProduct(release.ProductDevOps) {
+	bundle, authority, err := installedrelease.DevOps(root, state, bundle)
+	if err != nil {
 		clear(trustBytes)
-		return release.VerifiedBundle{}, nil, fault(cli.FaultPrecondition, "DEVOPS_PRODUCT_NOT_INSTALLED")
+		return release.VerifiedBundle{}, "", nil, fault(cli.FaultVerification, "INSTALLATION_RELEASE_INVALID")
 	}
-	return bundle, trustBytes, nil
+	if authority == "" || !bundle.Manifest.IncludesProduct(release.ProductDevOps) {
+		clear(trustBytes)
+		return release.VerifiedBundle{}, "", nil, fault(cli.FaultPrecondition, "DEVOPS_PRODUCT_NOT_INSTALLED")
+	}
+	return bundle, authority, trustBytes, nil
 }
 
 func validateRequest(request cli.RunnerNodeRequest) error {

@@ -240,10 +240,22 @@ func releaseServiceArguments(
 // installed Platform credential has been proved. This is never a bootstrap,
 // a schema upgrade or an arbitrary principal creation API.
 func EnrollManagedRuntime(ctx context.Context, adminDSN, installationID string, platform, runtime iamv1.Secret) error {
+	return enrollProductRuntime(ctx, adminDSN, installationID, platform, runtime, iamv1.ServicePaaS)
+}
+
+// EnrollDevOpsRuntime is bounded to the existing DevOps service principal.
+func EnrollDevOpsRuntime(ctx context.Context, adminDSN, installationID string, platform, runtime iamv1.Secret) error {
+	return enrollProductRuntime(ctx, adminDSN, installationID, platform, runtime, iamv1.ServiceDevOps)
+}
+
+func enrollProductRuntime(ctx context.Context, adminDSN, installationID string, platform, runtime iamv1.Secret, purpose iamv1.ServicePurpose) error {
+	if purpose != iamv1.ServicePaaS && purpose != iamv1.ServiceDevOps {
+		return errors.New("invalid product identity")
+	}
 	args, err := serviceArguments(installationID, []ReleaseServiceBinding{
 		{Purpose: iamv1.ServicePlatform, Credential: platform},
-		{Purpose: iamv1.ServicePaaS, Credential: runtime},
-	}, []iamv1.ServicePurpose{iamv1.ServicePlatform, iamv1.ServicePaaS})
+		{Purpose: purpose, Credential: runtime},
+	}, []iamv1.ServicePurpose{iamv1.ServicePlatform, purpose})
 	if err != nil {
 		return err
 	}

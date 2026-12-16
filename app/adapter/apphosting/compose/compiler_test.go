@@ -75,6 +75,11 @@ func TestCompilerProducesDeterministicClosedComposeProfile(t *testing.T) {
 	if len(document.Services) != 2 {
 		t.Fatalf("services = %d, want 2", len(document.Services))
 	}
+	for name, service := range document.Services {
+		if service.Restart != "unless-stopped" {
+			t.Fatalf("workload %q restart policy = %q", name, service.Restart)
+		}
+	}
 	web := document.Services["web"]
 	if web.Image != testDigest('c') || web.PullPolicy != "never" {
 		t.Fatalf("web image profile = %#v", web)

@@ -120,6 +120,18 @@ func ContractDigest() string {
 
 // The standalone topology shipped before live directory admission. Rebuild
 // its authenticated source for recovery only. It cannot host new admissions.
+const managedControlDigest = "sha256:eb1e73eb3185244771832ca37a74ade21cf8dd991ae23a089fcc5cf955c77ca1"
+
+func managedControl(m release.Manifest) bool {
+	return m.Kind == release.ControlPlaneManifestKind && m.TopologyDigest == managedControlDigest
+}
+
+// SupportsManagedServices also admits the verified, installed first gateway
+// for ongoing operations on its existing product class.
+func SupportsManagedServices(m release.Manifest) bool {
+	return managedControl(m) || m.Kind == release.ControlPlaneManifestKind && SupportsCandidateContract(m)
+}
+
 const staticControlDigest = "sha256:13269e528c6cd9768c8f9db528d27215916b790c30e17a6d4fb77a12d569babe"
 
 func staticControl(m release.Manifest) bool {
@@ -282,7 +294,7 @@ func compileProductTopology(manifest release.Manifest, options Options, isolated
 	if !isolatedMySQL {
 		delete(document.Services["paas-worker"].Environment, mysqlEndpointImagesEnvironment)
 	}
-	if manifest.TopologyDigest != ContractFor(manifest) && !staticControl(manifest) {
+	if manifest.TopologyDigest != ContractFor(manifest) && !staticControl(manifest) && !managedControl(manifest) {
 		for _, name := range []string{"iam", "audit", "paas-api", "devops-api"} {
 			delete(document.Services[name].Environment, "MATRIX_BROWSER_ORIGIN")
 		}
@@ -302,7 +314,7 @@ func ValidateInstalledContract(manifest release.Manifest) error {
 	if err := release.ValidateInstalledManifest(manifest); err != nil {
 		return errors.New("installed release manifest contract is unsupported")
 	}
-	if staticControl(manifest) {
+	if staticControl(manifest) || managedControl(manifest) {
 		return nil
 	}
 	if manifest.Kind == release.ControlPlaneManifestKind || manifest.HasServiceBindings() {
@@ -370,7 +382,7 @@ func CompileInstalled(manifest release.Manifest, options Options) (Result, error
 		return Result{}, err
 	}
 	if !release.IsLegacyProductlessManifest(manifest) {
-		if staticControl(manifest) || manifest.TopologyDigest == bearerOnlyContractDigest || release.IsFiveManagedProductsManifest(manifest) || release.IsSixManagedProductsManifest(manifest) {
+		if staticControl(manifest) || managedControl(manifest) || manifest.TopologyDigest == bearerOnlyContractDigest || release.IsFiveManagedProductsManifest(manifest) || release.IsSixManagedProductsManifest(manifest) {
 			return compileProductTopology(manifest, options, true)
 		}
 		if release.IsFourManagedProductsManifest(manifest) {
@@ -1197,6 +1209,9 @@ func compileServices(
 		bind(releaseTrust, "/run/matrix/release-trust.json", true),
 	}
 	if manifest.Kind == release.ControlPlaneManifestKind && !staticControl(manifest) {
+		if !managedControl(manifest) {
+			platformAPI.Environment["MATRIX_PLATFORM_APPLICATION_GATEWAY"] = "v1"
+		}
 		platformAPI.Environment["MATRIX_PLATFORM_SERVICE_DIRECTORY"] = "/run/matrix/discovery"
 		platformAPI.Volumes = append(platformAPI.Volumes, bind(path.Join(root, layout.ServiceDirectory), "/run/matrix/discovery", true))
 	}

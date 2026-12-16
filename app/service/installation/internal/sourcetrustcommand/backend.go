@@ -100,6 +100,10 @@ func (backend *Backend) RunSourceTrust(
 	if err != nil {
 		return cli.SourceTrustResult{}, fault(cli.FaultVerification, "INSTALLATION_RELEASE_INVALID")
 	}
+	bundle, authority, err := installedrelease.DevOps(session.Root(), state, bundle)
+	if err != nil {
+		return cli.SourceTrustResult{}, fault(cli.FaultVerification, "INSTALLATION_RELEASE_INVALID")
+	}
 	if !bundle.Manifest.IncludesProduct(release.ProductDevOps) {
 		return cli.SourceTrustResult{}, fault(cli.FaultPrecondition, "DEVOPS_PRODUCT_NOT_INSTALLED")
 	}
@@ -108,12 +112,12 @@ func (backend *Backend) RunSourceTrust(
 	switch request.Operation {
 	case cli.SourceTrustApply:
 		effectState, err = backend.effects.ApplySourceTrust(ctx, ApplyPlan{
-			Root: session.Root(), Scope: scope, EndpointOrigin: request.EndpointOrigin,
+			Root: authority, Scope: scope, EndpointOrigin: request.EndpointOrigin,
 			FromFile: request.FromFile,
 		})
 	case cli.SourceTrustRemove:
 		effectState, err = backend.effects.RemoveSourceTrust(ctx, RemovePlan{
-			Root: session.Root(), Scope: scope, EndpointOrigin: request.EndpointOrigin,
+			Root: authority, Scope: scope, EndpointOrigin: request.EndpointOrigin,
 		})
 	}
 	if err != nil {

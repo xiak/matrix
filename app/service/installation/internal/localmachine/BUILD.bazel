@@ -4,6 +4,7 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "localmachine",
     srcs = [
+        "application.go",
         "authentication_recovery.go",
         "backup.go",
         "backup_custody.go",

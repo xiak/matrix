@@ -54,6 +54,9 @@ func verifyRunnerDirectory(
 		return VerifiedBundle{}, errors.New("read runner release signature failed")
 	}
 	manifest, err := Verify(manifestBytes, signature, trustBytes)
+	if err != nil {
+		manifest, err = verifyService(manifestBytes, signature, trustBytes, ProductDevOps)
+	}
 	if err != nil || !manifest.IncludesProduct(ProductDevOps) {
 		return VerifiedBundle{}, errors.New("runner release is not an authenticated DevOps release")
 	}
@@ -61,7 +64,7 @@ func verifyRunnerDirectory(
 	for _, declaration := range manifest.Files {
 		declarations[declaration.Path] = declaration
 	}
-	for _, required := range RunnerReleasePayloadPaths() {
+	for _, required := range manifest.RunnerFiles() {
 		if _, found := declarations[required]; !found {
 			return VerifiedBundle{}, errors.New("runner release payload declaration is incomplete")
 		}
@@ -70,14 +73,14 @@ func verifyRunnerDirectory(
 		return VerifiedBundle{}, errors.New("runner release gVisor archive is not pinned")
 	}
 	if err := verifySelectedDirectoryInventory(
-		cleanRoot, RunnerReleasePayloadPaths(),
+		cleanRoot, manifest.RunnerFiles(),
 	); err != nil {
 		return VerifiedBundle{}, err
 	}
 	bundle := VerifiedBundle{Root: cleanRoot, Manifest: manifest}
 	digest := sha256.Sum256(manifestBytes)
 	bundle.ManifestSHA256 = "sha256:" + hex.EncodeToString(digest[:])
-	for _, required := range RunnerReleasePayloadPaths() {
+	for _, required := range manifest.RunnerFiles() {
 		payload, _, openErr := bundle.OpenVerifiedPayload(required)
 		if openErr != nil {
 			return VerifiedBundle{}, errors.New("runner release payload verification failed")
@@ -150,4 +153,13 @@ func verifySelectedDirectoryInventory(root string, selected []string) error {
 		return errors.New("runner release payload inventory is incomplete")
 	}
 	return nil
+}
+
+// A service signer never distributes the installation CLI. The destination
+// uses the operator's authenticated mx to consume a standalone runner export.
+func (manifest Manifest) RunnerFiles() []string {
+	if manifest.Kind == ServiceManifestKind {
+		return RunnerPayloadPaths()
+	}
+	return RunnerReleasePayloadPaths()
 }
