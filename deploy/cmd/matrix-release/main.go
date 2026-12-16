@@ -87,7 +87,7 @@ func runAssemble(ctx context.Context, arguments []string, output io.Writer) erro
 	gvisorPath := flags.String("gvisor-archive", "", "fixed offline gVisor x86-64 archive")
 	previousID := flags.String("previous-id", "", "immediate predecessor release ID")
 	previousVersion := flags.String("previous-version", "", "immediate predecessor version")
-	target := flags.String("target", "platform", "release target: platform or node")
+	target := flags.String("target", "platform", "release target: platform, control-plane or node")
 	collectorArchive := flags.String("collector-archive", "", "fixed node collector release archive")
 	if err := flags.Parse(arguments); err != nil || flags.NArg() != 0 {
 		return errors.New("release assembly input is invalid")
@@ -104,6 +104,11 @@ func runAssemble(ctx context.Context, arguments []string, output io.Writer) erro
 		if err != nil {
 			return err
 		}
+	} else if *target == "control-plane" {
+		if *gvisorPath != "" || *collectorArchive != "" {
+			return errors.New("release target input is invalid")
+		}
+		kind = installationrelease.ControlPlaneManifestKind
 	} else if *target != "platform" || *collectorArchive != "" {
 		return errors.New("release target input is invalid")
 	}

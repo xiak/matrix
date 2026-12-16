@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -214,6 +215,22 @@ func TestRunnerToolchainAssemblyUsesAuthenticatedDockerStoreIdentity(t *testing.
 				t.Fatal("release diagnostics omitted the stage or disclosed private inputs")
 			}
 		})
+	}
+}
+
+func TestOfflineAcceptancePullsOnlyTheSelectedImageSet(t *testing.T) {
+	want := []string{APISIXBasePinnedReference, AlpineBasePinnedReference, PostgresPinnedReference}
+	if !slices.Equal(AcceptanceImages(installationrelease.ControlPlaneManifestKind), want) {
+		t.Fatal("standalone acceptance must not pull runner or product dependencies")
+	}
+	combined := AcceptanceImages(installationrelease.ManifestKind)
+	for _, spec := range baseImageSpecifications {
+		if !slices.Contains(combined, spec.reference) {
+			t.Fatalf("combined acceptance omitted %s", spec.reference)
+		}
+	}
+	if AcceptanceImages("unknown") != nil {
+		t.Fatal("unrecognized input selected acceptance images")
 	}
 }
 

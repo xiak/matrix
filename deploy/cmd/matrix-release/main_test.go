@@ -46,3 +46,14 @@ func TestReleaseBuildRejectsUnknownCommand(t *testing.T) {
 		t.Fatal("arbitrary release build command was accepted")
 	}
 }
+
+func TestControlPlaneRejectsNodeAndRunnerPayloads(t *testing.T) {
+	for _, flag := range []string{"--gvisor-archive", "--collector-archive"} {
+		err := run(context.Background(), []string{
+			"assemble", "--target", "control-plane", flag, "unexpected",
+		}, &bytes.Buffer{})
+		if err == nil || err.Error() != "release target input is invalid" {
+			t.Fatalf("did not reject %s before assembly: %v", flag, err)
+		}
+	}
+}

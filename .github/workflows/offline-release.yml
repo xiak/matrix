@@ -3,6 +3,10 @@ name: Offline release acceptance
 on:
   workflow_dispatch:
     inputs:
+      control_plane_only:
+        description: Exercise the standalone control plane without tenant runtimes or publication
+        type: boolean
+        default: false
       prepare_release:
         description: Use the protected release signer and prepare a verified draft Release (main only)
         type: boolean
@@ -33,9 +37,9 @@ concurrency:
 
 jobs:
   native-offline-lifecycle:
-    if: ${{ !inputs.accepted_run_id && (!inputs.prepare_release || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+    if: ${{ !(inputs.control_plane_only && inputs.prepare_release) && !inputs.accepted_run_id && (!inputs.prepare_release || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: ${{ inputs.control_plane_only && 60 || 150 }}
     environment:
       name: ${{ inputs.prepare_release && 'release' || 'acceptance' }}
       deployment: false
@@ -46,6 +50,7 @@ jobs:
       GOMAXPROCS: '2'
       GOMEMLIMIT: '1GiB'
       CGO_ENABLED: '0'
+      MATRIX_CONTROL_ONLY: ${{ inputs.control_plane_only && '1' || '0' }}
       MATRIX_HTTPS_PROXY: ${{ inputs.https_proxy && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -94,18 +99,27 @@ jobs:
           mkdir "$work/evidence"
           echo "MATRIX_OFFLINE_WORK=$work" >> "$GITHUB_ENV"
           python3 .github/scripts/test_prepare_release.py
+          lifecycle=()
+          if [[ "$MATRIX_CONTROL_ONLY" != 1 ]]; then
+            lifecycle+=(//app/service/installation/test/phase1e2e:phase1e2e_test)
+          fi
           bazel test --config=ci --config=release --nocache_test_results \
-            //app/service/installation/test/phase1e2e:phase1e2e_test //deploy/cmd/matrix-offline-fixture:all
+            "${lifecycle[@]}" //deploy/cmd/matrix-release:all //deploy/cmd/matrix-offline-fixture:all
           bash tools/bazel/stage.sh release "$work/programs" \
             //deploy/cmd/matrix-release:matrix-release \
             //deploy/cmd/matrix-offline-fixture:matrix-offline-fixture \
-            //app/service/installation/test/phase1e2e:phase1e2e_test \
+            "${lifecycle[@]}" \
             //app/service/installation/internal/localmachine:localmachine_test \
             //deploy/releasebuild:releasebuild_test
           install "$work/programs/deploy/cmd/matrix-release/matrix-release" "$work/matrix-release"
-          install "$work/programs/app/service/installation/test/phase1e2e/phase1e2e_test" "$work/phase1.test"
           install "$work/programs/deploy/releasebuild/releasebuild_test" "$work/releasebuild.test"
-          "$work/programs/deploy/cmd/matrix-offline-fixture/matrix-offline-fixture" "$work/private"
+          fixture="$work/programs/deploy/cmd/matrix-offline-fixture/matrix-offline-fixture"
+          if [[ "$MATRIX_CONTROL_ONLY" == 1 ]]; then
+            "$fixture" "$work/private" control-plane
+            exit 0
+          fi
+          install "$work/programs/app/service/installation/test/phase1e2e/phase1e2e_test" "$work/phase1.test"
+          "$fixture" "$work/private"
           docker info --format '{{.ServerVersion}} {{.Driver}} {{json .DriverStatus}}'
           curl --fail --location --retry 3 --output "$work/gvisor.tar.zstd" \
             https://github.com/google/gvisor/releases/download/release-20260831.0/gvisor-x86_64.tar.zstd
@@ -216,14 +230,16 @@ jobs:
           set -euo pipefail
           work="$MATRIX_OFFLINE_WORK"
           created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          target=(--gvisor-archive "$work/gvisor.tar.zstd")
+          if [[ "$MATRIX_CONTROL_ONLY" == 1 ]]; then target=(--target control-plane); fi
           "$work/matrix-release" assemble --repository "$GITHUB_WORKSPACE" \
             --output "$work/release-a" --version "$MATRIX_RELEASE_A_VERSION" --build-id "offline-${GITHUB_RUN_ID}-a" \
             --created-at "$created" --private-key "$work/private/signer.json" --trust-key "$work/trust.json" \
-            --gvisor-archive "$work/gvisor.tar.zstd"
+            "${target[@]}"
           "$work/matrix-release" assemble --repository "$GITHUB_WORKSPACE" \
             --output "$work/release-b" --version "$MATRIX_RELEASE_B_VERSION" --build-id "offline-${GITHUB_RUN_ID}-b" \
             --created-at "$created" --private-key "$work/private/signer.json" --trust-key "$work/trust.json" \
-            --gvisor-archive "$work/gvisor.tar.zstd" \
+            "${target[@]}" \
             --previous-id "$(jq -r .release.id "$work/release-a/release.json")" --previous-version "$MATRIX_RELEASE_A_VERSION"
           cp "$work/release-a/release.json" "$work/evidence/release-a.json"
           cp "$work/release-b/release.json" "$work/evidence/release-b.json"
@@ -308,8 +324,14 @@ jobs:
               docker('image', 'tag', expected, image['localReference'])
               assert docker('image', 'inspect', '--format', '{{.Id}}', image['localReference']).decode().strip() == expected
               checked.append(image['component'])
-          paas = next(image for image in manifest['images'] if image['component'] == 'paas')
-          docker('run', '--rm', '--network', 'none', '--entrypoint', 'docker', paas['localReference'], 'compose', 'version', '--short')
+          if manifest['kind'] == 'OfflineControlPlaneRelease':
+              assert sorted(checked) == ['apisix', 'audit', 'iam', 'matrix-ui', 'platform', 'postgres']
+              assert not manifest.get('products')
+              database = next(image for image in manifest['images'] if image['component'] == 'postgres')
+              docker('run', '--rm', '--network', 'none', '--entrypoint', 'postgres', database['localReference'], '--version')
+          else:
+              paas = next(image for image in manifest['images'] if image['component'] == 'paas')
+              docker('run', '--rm', '--network', 'none', '--entrypoint', 'docker', paas['localReference'], 'compose', 'version', '--short')
           (root / 'evidence/containerd-image-load.json').write_text(json.dumps({
               'status': 'PASSED', 'imageStore': 'containerd', 'components': checked,
               'exactArchiveIdentities': True, 'containerExecution': True,
@@ -328,6 +350,7 @@ jobs:
           # build daemon and host networking stay online and unchanged. No
           # container hosts a daemon; the acceptance daemon starts with no data.
           sudo env MATRIX_OFFLINE_WORK="$MATRIX_OFFLINE_WORK" MATRIX_BROWSER_NODE="$(command -v node)" \
+            MATRIX_CONTROL_ONLY="$MATRIX_CONTROL_ONLY" MATRIX_CONTROL_GATE="$GITHUB_WORKSPACE/.github/scripts/accept-control-plane.sh" \
             MATRIX_BROWSER_SCRIPT="$GITHUB_WORKSPACE/app/service/installation/test/phase1e2e/browser.mjs" \
             MATRIX_HTTPS_PROXY="$MATRIX_HTTPS_PROXY" \
             MATRIX_HTTPS_PROXY_SCRIPT="$GITHUB_WORKSPACE/app/service/installation/test/phase1e2e/https-proxy.mjs" \
@@ -453,6 +476,13 @@ jobs:
           export MATRIX_PHASE1_RELEASE_A="$work/release-a" MATRIX_PHASE1_RELEASE_B="$work/release-b"
           export MATRIX_PHASE1_TRUST_KEY="$work/trust.json"
           export MATRIX_PHASE1_SECURITY_MAIL_CONFIGURATION="$work/private/security-mail.json"
+          if [[ "$MATRIX_CONTROL_ONLY" == 1 ]]; then
+            source "$MATRIX_CONTROL_GATE"
+            next_phase engine-shutdown
+            stop_engine
+            engine_pid=''
+            exit 0
+          fi
           export MATRIX_PHASE1_SECURITY_MAIL_FIXTURE_ARCHIVE="$work/private/postfix.tar"
           export MATRIX_PHASE1_SECURITY_MAIL_FIXTURE_SHA256="$(jq -r .sha256 "$work/private/fixture.json")"
           export MATRIX_PHASE1_SECURITY_MAIL_FIXTURE_IMAGE_ID="$(jq -r .imageId "$work/private/fixture.json")"
@@ -504,6 +534,7 @@ jobs:
           engine_pid=''
           OFFLINE
       - name: Package the exact accepted release pair
+        if: ${{ !inputs.control_plane_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -567,6 +598,7 @@ jobs:
           sha256sum --check SHA256SUMS
           cp SHA256SUMS "$work/evidence/delivery.sha256"
       - name: Retain accepted installation candidates
+        if: ${{ !inputs.control_plane_only }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: offline-release-candidates
@@ -594,7 +626,7 @@ jobs:
 
   prepare-draft-release:
     needs: native-offline-lifecycle
-    if: ${{ always() && !cancelled() && inputs.prepare_release && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && ((inputs.accepted_run_id && needs.native-offline-lifecycle.result == 'skipped') || (!inputs.accepted_run_id && needs.native-offline-lifecycle.result == 'success')) }}
+    if: ${{ always() && !cancelled() && !inputs.control_plane_only && inputs.prepare_release && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && ((inputs.accepted_run_id && needs.native-offline-lifecycle.result == 'skipped') || (!inputs.accepted_run_id && needs.native-offline-lifecycle.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment:
