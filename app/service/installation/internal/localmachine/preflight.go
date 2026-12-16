@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/xiak/matrix/app/service/installation/internal/platformcommand"
+	"github.com/xiak/matrix/app/service/installation/release"
 	"github.com/xiak/matrix/app/service/installation/topology"
 )
 
@@ -130,7 +131,11 @@ func preflightRelease(
 	}
 
 	if requireFreeListener {
-		for _, port := range []uint16{plan.Port, topology.NodeEnrollmentIngressPort} {
+		ports := []uint16{plan.Port}
+		if plan.Bundle.Manifest.IncludesProduct(release.ProductApplicationPaaS) {
+			ports = append(ports, topology.NodeEnrollmentIngressPort)
+		}
+		for _, port := range ports {
 			listener, err := net.Listen(
 				"tcp4", net.JoinHostPort(plan.Listener, strconv.Itoa(int(port))),
 			)

@@ -70,16 +70,21 @@ IAM owns these Phase 1 resources:
 
 The installer generates one restrictive, non-manifest bootstrap file with an
 installation identity, initial organization, initial administrator, random
-administrator password, and exact service-account credentials for IAM itself,
-the PaaS, Audit, and installation verifier. IAM persists only password
-hashes, credential hashes, and the bootstrap content digest. Equal bootstrap
-replay is success; changed content for the same installation identity
-conflicts. A bootstrap secret, password, service credential, or bearer token
-is never returned by health, status, Audit, support evidence, or native errors.
+administrator password, and exact service-account credentials. A signed
+control-plane installation uses `ControlPlaneIAMBootstrap` with IAM, Platform
+and Audit in that order. The combined `IAMBootstrap` adds PaaS before Audit
+and the installation verifier after Audit. The accepted four-service
+predecessor remains replay-only. A missing credential never selects a
+different profile. IAM persists only password hashes, credential hashes, and
+the bootstrap content digest. Exact replay succeeds. Changed content or
+profile for the same installation identity conflicts. A bootstrap secret,
+password, service credential, or bearer token is never returned by health,
+status, Audit, support evidence, or native errors.
 
-The initial administrator is marked to change its password. Installation and
-recurring verification use the narrowly authorized verifier service account,
-not the administrator password. The protected bootstrap file remains an
+The initial administrator is marked to change its password. The combined
+installation uses a narrowly authorized verifier for its workload probe.
+The control plane creates no workload verifier. Neither profile uses the
+administrator password for verification. The protected bootstrap file remains an
 operator recovery input until password change succeeds, then `mx` can retire
 only that installation-owned file.
 

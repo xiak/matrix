@@ -85,9 +85,9 @@ func stageInstallation(plan platformcommand.InstallPlan, entropy io.Reader) erro
 		return errors.New("installation entropy is unavailable")
 	}
 	for _, directory := range []string{
-		"releases", "config", "data", "runtime", layout.ExecutorRoot,
+		"releases", "config", "data", "runtime",
 		"secrets", "secrets/database", "secrets/authority",
-		"secrets/operator", layout.WorkloadSecretRoot, "backups", "support",
+		"secrets/operator", "backups", "support",
 	} {
 		if _, err := ensureManagedDirectory(plan.Root, filepath.FromSlash(directory)); err != nil {
 			return err
@@ -115,13 +115,23 @@ func stageInstallation(plan platformcommand.InstallPlan, entropy io.Reader) erro
 	); err != nil {
 		return errors.Join(platformcommand.ErrEffectConflict, err)
 	}
-	if err := ensureNodeController(
-		plan.Root, plan.InstallationID, plan.Bundle.Manifest.Release.PreviousID == "",
-	); err != nil {
-		return err
+	withPaaS := staged.Manifest.IncludesProduct(release.ProductApplicationPaaS)
+	bootstrapKind := iamv1.CombinedBootstrapKind
+	if staged.Manifest.Kind == release.ControlPlaneManifestKind {
+		bootstrapKind = iamv1.ControlPlaneBootstrapKind
+	}
+	if withPaaS {
+		for _, directory := range []string{layout.ExecutorRoot, layout.WorkloadSecretRoot} {
+			if _, err := ensureManagedDirectory(plan.Root, filepath.FromSlash(directory)); err != nil {
+				return err
+			}
+		}
+		if err := ensureNodeController(plan.Root, plan.InstallationID, staged.Manifest.Release.PreviousID == ""); err != nil {
+			return err
+		}
 	}
 
-	credentials, err := ensureIAMBootstrap(plan.Root, plan.InstallationID, entropy)
+	credentials, err := ensureIAMBootstrap(plan.Root, plan.InstallationID, bootstrapKind, entropy)
 	if err != nil {
 		return err
 	}
@@ -138,18 +148,20 @@ func stageInstallation(plan platformcommand.InstallPlan, entropy io.Reader) erro
 	if err := ensureLocalCredentialRecoveryAuthority(plan.Root, plan.InstallationID, entropy); err != nil {
 		return err
 	}
-	if err := ensureEnrollmentIngress(plan.Root, plan.InstallationID, entropy); err != nil {
-		return err
-	}
-	if err := ensureEnrollmentController(plan.Root, plan.InstallationID, entropy); err != nil {
-		return err
-	}
 	serviceFiles := map[iamv1.ServicePurpose][]string{
-		iamv1.ServiceIAM:                  {layout.IAMAuditCredential},
-		iamv1.ServicePlatform:             {layout.PlatformIAMCredential},
-		iamv1.ServicePaaS:                 {layout.PaaSIAMCredential, layout.PaaSAuditCredential},
-		iamv1.ServiceAudit:                {layout.AuditIAMCredential},
-		iamv1.ServiceInstallationVerifier: {layout.InstallationVerifierCredential},
+		iamv1.ServiceIAM:      {layout.IAMAuditCredential},
+		iamv1.ServicePlatform: {layout.PlatformIAMCredential},
+		iamv1.ServiceAudit:    {layout.AuditIAMCredential},
+	}
+	if withPaaS {
+		if err := ensureEnrollmentIngress(plan.Root, plan.InstallationID, entropy); err != nil {
+			return err
+		}
+		if err := ensureEnrollmentController(plan.Root, plan.InstallationID, entropy); err != nil {
+			return err
+		}
+		serviceFiles[iamv1.ServicePaaS] = []string{layout.PaaSIAMCredential, layout.PaaSAuditCredential}
+		serviceFiles[iamv1.ServiceInstallationVerifier] = []string{layout.InstallationVerifierCredential}
 	}
 	for purpose, paths := range serviceFiles {
 		credential, found := credentials.services[purpose]
@@ -209,22 +221,25 @@ func stageInstallation(plan platformcommand.InstallPlan, entropy io.Reader) erro
 		return err
 	}
 	clear(cursorKey)
-	cursorKey, err = ensureRandomHex(plan.Root, layout.PaaSCursorKey, entropy)
-	if err != nil {
-		return err
+	var paasEdgeAssertion []byte
+	if withPaaS {
+		cursorKey, err = ensureRandomHex(plan.Root, layout.PaaSCursorKey, entropy)
+		if err != nil {
+			return err
+		}
+		clear(cursorKey)
+		paasEdgeAssertion, err = ensureRandomHex(plan.Root, layout.PaaSEdgeAssertion, entropy)
+		if err != nil {
+			return err
+		}
+		defer clear(paasEdgeAssertion)
 	}
-	clear(cursorKey)
-	paasEdgeAssertion, err := ensureRandomHex(plan.Root, layout.PaaSEdgeAssertion, entropy)
-	if err != nil {
-		return err
-	}
-	defer clear(paasEdgeAssertion)
 	auditEdgeAssertion, err := ensureRandomHex(plan.Root, layout.AuditEdgeAssertion, entropy)
 	if err != nil {
 		return err
 	}
 	defer clear(auditEdgeAssertion)
-	if bytes.Equal(paasEdgeAssertion, auditEdgeAssertion) {
+	if withPaaS && bytes.Equal(paasEdgeAssertion, auditEdgeAssertion) {
 		return errors.Join(
 			platformcommand.ErrEffectVerification,
 			errors.New("product edge assertions reuse credential material"),
@@ -259,10 +274,16 @@ func stageInstallation(plan platformcommand.InstallPlan, entropy io.Reader) erro
 		{path: layout.IAMNotificationWorker, role: "matrix_iam_notification_worker_login"},
 		{path: layout.IAMAccessAnalysisWorker, role: "matrix_iam_access_analysis_worker_login"},
 		{path: layout.AuditRuntime, role: "matrix_audit_runtime_login"},
-		{path: layout.PaaSAPI, role: "matrix_paas_api_login"},
-		{path: layout.PaaSWorker, role: "matrix_paas_worker_login"},
 	} {
 		if err := ensureRuntimeDSN(plan.Root, login.path, login.role, entropy); err != nil {
+			return err
+		}
+	}
+	if withPaaS {
+		if err := ensureRuntimeDSN(plan.Root, layout.PaaSAPI, "matrix_paas_api_login", entropy); err != nil {
+			return err
+		}
+		if err := ensureRuntimeDSN(plan.Root, layout.PaaSWorker, "matrix_paas_worker_login", entropy); err != nil {
 			return err
 		}
 	}
@@ -798,7 +819,7 @@ func ensureNodeController(root, installationID string, allowCreate bool) error {
 	return writeManagedOnce(root, filepath.FromSlash(layout.NodeControllerConfiguration), encoded)
 }
 
-func ensureIAMBootstrap(root, installationID string, entropy io.Reader) (stagedCredentials, error) {
+func ensureIAMBootstrap(root, installationID, kind string, entropy io.Reader) (stagedCredentials, error) {
 	relative := filepath.FromSlash(layout.IAMBootstrap)
 	exists, err := managedFileExists(root, relative)
 	if err != nil {
@@ -811,7 +832,7 @@ func ensureIAMBootstrap(root, installationID string, entropy io.Reader) (stagedC
 		}
 		document, err := iamv1.DecodeBootstrapReplayDocument(bytes.NewReader(content))
 		clear(content)
-		if err != nil || document.InstallationID != installationID {
+		if err != nil || document.InstallationID != installationID || document.Kind != kind {
 			return stagedCredentials{}, errors.Join(
 				platformcommand.ErrEffectVerification,
 				errors.New("stored IAM bootstrap is invalid"),
@@ -839,8 +860,12 @@ func ensureIAMBootstrap(root, installationID string, entropy io.Reader) (stagedC
 	if err != nil {
 		return stagedCredentials{}, errors.Join(platformcommand.ErrEffectVerification, err)
 	}
-	services := make([]iamv1.BootstrapServiceCredential, 0, len(iamv1.BootstrapServicePurposes()))
-	for _, purpose := range iamv1.BootstrapServicePurposes() {
+	purposes := iamv1.BootstrapServicePurposes()
+	if kind == iamv1.ControlPlaneBootstrapKind {
+		purposes = iamv1.ControlPlaneBootstrapServicePurposes()
+	}
+	services := make([]iamv1.BootstrapServiceCredential, 0, len(purposes))
+	for _, purpose := range purposes {
 		credentialText, err := randomCredential(entropy, "mx1.", false)
 		if err != nil {
 			return stagedCredentials{}, errors.Join(platformcommand.ErrEffectUnavailable, err)
@@ -854,7 +879,7 @@ func ensureIAMBootstrap(root, installationID string, entropy io.Reader) (stagedC
 		})
 	}
 	document := iamv1.BootstrapDocument{
-		APIVersion: iamv1.APIVersion, Kind: "IAMBootstrap", InstallationID: installationID,
+		APIVersion: iamv1.APIVersion, Kind: kind, InstallationID: installationID,
 		Organization: iamv1.InitialOrganization{
 			ID: "organization-default", DisplayName: "Matrix Organization",
 		},

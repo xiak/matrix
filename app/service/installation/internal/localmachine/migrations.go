@@ -79,7 +79,13 @@ var platformMigrations = []migrationDefinition{
 
 func platformMigrationsFor(manifest release.Manifest) []migrationDefinition {
 	if !release.IsLegacyProductlessManifest(manifest) {
-		result := append([]migrationDefinition(nil), platformMigrations...)
+		result := make([]migrationDefinition, 0, len(platformMigrations))
+		for _, migration := range platformMigrations {
+			if migration.component == "paas" && !manifest.IncludesProduct(release.ProductApplicationPaaS) {
+				continue
+			}
+			result = append(result, migration)
+		}
 		result[0].mounts = append([]migrationMount(nil), platformMigrations[0].mounts...)
 		if manifest.IncludesProduct(release.ProductDevOps) {
 			result[0].mounts = append(result[0].mounts, migrationMount{

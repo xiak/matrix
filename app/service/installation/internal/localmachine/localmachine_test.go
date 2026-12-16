@@ -305,6 +305,44 @@ func TestEnrollmentControllerCannotAdoptSubstitutedMaterial(t *testing.T) {
 	}
 }
 
+func TestStageControlPlaneExcludesTenantAuthorityAndWorkloads(t *testing.T) {
+	plan := newControlPlaneInstallPlan(t)
+	if err := stageInstallation(plan, rand.Reader); err != nil {
+		t.Fatal(err)
+	}
+	encoded := readTestFile(t, plan.Root, layout.IAMBootstrap)
+	bootstrap, err := iamv1.DecodeBootstrapDocument(bytes.NewReader(encoded))
+	if err != nil || bootstrap.Kind != iamv1.ControlPlaneBootstrapKind {
+		t.Fatal("wrong IAM bootstrap profile", err)
+	}
+	if _, err := ensureIAMBootstrap(plan.Root, plan.InstallationID, iamv1.CombinedBootstrapKind, failingEntropy{}); !errors.Is(err, platformcommand.ErrEffectVerification) {
+		t.Fatal("bootstrap replay accepted a different distribution", err)
+	}
+	if err := stageInstallation(plan, failingEntropy{}); err != nil || !bytes.Equal(encoded, readTestFile(t, plan.Root, layout.IAMBootstrap)) {
+		t.Fatal("same-release replay rotated the installed bootstrap", err)
+	}
+	for _, path := range []string{layout.PaaSAPI, layout.PaaSWorker, layout.PaaSIAMCredential, layout.PaaSAuditCredential,
+		layout.InstallationVerifierCredential, layout.PaaSCursorKey, layout.PaaSEdgeAssertion, layout.NodeControllerDirectory,
+		layout.EnrollmentIssuerPrivateKey, layout.EnrollmentIngressPrivateKey, layout.DevOpsAPI, layout.DevOpsIAMCredential,
+		layout.DevOpsExecutorPKIRoot, layout.ExecutorRoot, layout.WorkloadSecretRoot} {
+		if _, err := os.Lstat(filepath.Join(plan.Root, filepath.FromSlash(path))); !os.IsNotExist(err) {
+			t.Fatalf("unrequested service authority or workload %s: %v", path, err)
+		}
+	}
+	var components []string
+	for _, migration := range platformMigrationsFor(plan.Bundle.Manifest) {
+		components = append(components, migration.component)
+		for _, mount := range migration.mounts {
+			if len(readTestFile(t, plan.Root, mount.relative)) == 0 {
+				t.Fatal("missing migration input", mount.relative)
+			}
+		}
+	}
+	if !slices.Equal(components, []string{"iam", "audit"}) {
+		t.Fatal("wrong control plane migration authorities", components)
+	}
+}
+
 func TestStageAndConfigurePreserveCredentialsAndExposeOnlyWorkload(t *testing.T) {
 	plan := newInstallPlan(t)
 	if err := stageInstallation(plan, rand.Reader); err != nil {
@@ -2968,7 +3006,20 @@ func newInstallPlan(t *testing.T, profiles ...release.DatabaseProfile) platformc
 	if err != nil {
 		t.Fatalf("write release fixture: %v", err)
 	}
-	fixture := fixtures[0]
+	return fixtureInstallPlan(t, fixtures[0])
+}
+
+func newControlPlaneInstallPlan(t *testing.T) platformcommand.InstallPlan {
+	t.Helper()
+	fixture, err := releasetest.WriteControlPlane(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fixtureInstallPlan(t, fixture)
+}
+
+func fixtureInstallPlan(t *testing.T, fixture releasetest.Fixture) platformcommand.InstallPlan {
+	t.Helper()
 	trustBytes, err := os.ReadFile(fixture.TrustPath)
 	if err != nil {
 		t.Fatalf("read release trust: %v", err)

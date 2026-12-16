@@ -29301,27 +29301,26 @@ func TestIAMDirectoryPaginationPostgres(t *testing.T) {
 	}
 }
 
-func TestIAMHTTPPostgresVerticalSlice(t *testing.T) {
-	dsn := os.Getenv(iamHTTPPostgresDSN)
+func openIAMBootstrapDatabase(t *testing.T, ctx context.Context, environment, prefix string, trace pgx.QueryTracer) (*pgx.Conn, *iampostgres.Repository, *pgxpool.Config) {
+	t.Helper()
+	dsn := os.Getenv(environment)
 	if dsn == "" {
-		t.Skipf("set %s to a clean disposable PostgreSQL 18 database", iamHTTPPostgresDSN)
+		t.Skipf("set %s to a clean disposable PostgreSQL 18 database", environment)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
 
 	adminConfig, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		t.Fatalf("parse IAM HTTP PostgreSQL DSN: %v", err)
 	}
-	if !strings.HasPrefix(adminConfig.Database, "matrix_iam_") {
-		t.Fatalf("refusing IAM HTTP database %q without matrix_iam_ prefix", adminConfig.Database)
+	if !strings.HasPrefix(adminConfig.Database, prefix) {
+		t.Fatalf("refusing IAM HTTP database %q without %s prefix", adminConfig.Database, prefix)
 	}
 	adminConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
 	admin, err := pgx.ConnectConfig(ctx, adminConfig)
 	if err != nil {
 		t.Fatalf("connect IAM HTTP PostgreSQL: %v", err)
 	}
-	defer func() { _ = admin.Close(context.Background()) }()
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
 	assertIAMPostgres18(t, ctx, admin)
 	assertCleanIAMSchema(t, ctx, admin)
 	applyIAMSchema(t, ctx, admin)
@@ -29334,13 +29333,12 @@ func TestIAMHTTPPostgresVerticalSlice(t *testing.T) {
 	poolConfig.ConnConfig.User = iamHTTPTestRole
 	poolConfig.ConnConfig.Password = iamHTTPTestPassword
 	poolConfig.MaxConns = 4
-	transactionFailures := &iamTransactionFailureTrace{}
-	poolConfig.ConnConfig.Tracer = transactionFailures
+	poolConfig.ConnConfig.Tracer = trace
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		t.Fatalf("open IAM HTTP runtime pool: %v", err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	if err := pool.Ping(ctx); err != nil {
 		t.Fatalf("ping IAM HTTP runtime pool: %v", err)
 	}
@@ -29348,6 +29346,57 @@ func TestIAMHTTPPostgresVerticalSlice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create IAM PostgreSQL repository: %v", err)
 	}
+	return admin, repository, poolConfig
+}
+
+func TestIAMControlPlaneBootstrapPostgres(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	admin, repository, _ := openIAMBootstrapDatabase(t, ctx, "MATRIX_IAM_CONTROL_PLANE_POSTGRES_TEST_DSN", "matrix_iam_control_plane_", nil)
+	combined := iamHTTPBootstrap(t)
+	document := combined
+	document.Kind = iamv1.ControlPlaneBootstrapKind
+	document.Services = []iamv1.BootstrapServiceCredential{combined.Services[0], combined.Services[1], combined.Services[3]}
+	keyring := iamHTTPAccessKeyWrapping(t, document)
+	totp := iamHTTPTOTPKeyring(t, document)
+	workflow, err := identityaccess.NewAuthority(repository, identityaccess.Config{
+		CursorKey: bytes.Repeat([]byte{0x39}, 32), AccessKeyWrapping: &keyring, TOTPKeyring: &totp,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, err := bootstrapIAMWithTOTP(t, ctx, workflow, document)
+	if err != nil || initial.State != iamv1.BootstrapReady {
+		t.Fatalf("control plane bootstrap failed: %v", err)
+	}
+	if replay, err := workflow.Bootstrap(ctx, document); err != nil || replay.ContentDigest != initial.ContentDigest {
+		t.Fatal("exact control plane replay failed", err)
+	}
+	if _, err := workflow.Bootstrap(ctx, combined); !errors.Is(err, identityaccess.ErrConflict) {
+		t.Fatal("combined replay changed the immutable receipt", err)
+	}
+	for _, actor := range document.Services {
+		identity, err := workflow.ServiceIdentity(ctx, actor.Credential)
+		if err != nil || identity.Purpose != actor.Purpose || identity.PrincipalID != actor.PrincipalID {
+			t.Fatalf("missing control plane actor %s: %v", actor.Purpose, err)
+		}
+	}
+	for _, absent := range []string{paasCredential, verifierCredential} {
+		if _, err := workflow.ServiceIdentity(ctx, iamHTTPSecret(t, absent)); !errors.Is(err, identityaccess.ErrUnauthenticated) {
+			t.Fatal("uninstalled actor authenticated", err)
+		}
+	}
+	var count int
+	if err := admin.QueryRow(ctx, "SELECT count(*) FROM iam.service_credentials").Scan(&count); err != nil || count != len(document.Services) {
+		t.Fatalf("unexpected service inventory: %d / %v", count, err)
+	}
+}
+
+func TestIAMHTTPPostgresVerticalSlice(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	transactionFailures := &iamTransactionFailureTrace{}
+	admin, repository, poolConfig := openIAMBootstrapDatabase(t, ctx, iamHTTPPostgresDSN, "matrix_iam_", transactionFailures)
 	var sequence atomic.Int64
 	document := iamHTTPBootstrap(t)
 	keyring := iamHTTPAccessKeyWrapping(t, document)

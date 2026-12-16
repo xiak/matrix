@@ -1843,6 +1843,7 @@ DECLARE
     existing iam.bootstrap_receipts%ROWTYPE;
     effective_now timestamptz(6) := transaction_timestamp();
     service jsonb;
+    expected_purposes text[];
     expected_purpose text;
     service_id text;
     lookup_digest text;
@@ -1871,10 +1872,14 @@ BEGIN
        OR submitted_login_name COLLATE "C" !~ '^[a-z][a-z0-9._-]{2,63}$'
        OR submitted_content_digest COLLATE "C" !~ '^sha256:[0-9a-f]{64}$'
        OR submitted_password_hash NOT LIKE '$matrix-iam-v1$argon2id$v=19$%'
-       OR jsonb_typeof(submitted_services) <> 'array'
-       OR jsonb_array_length(submitted_services) <> 5 THEN
+       OR jsonb_typeof(submitted_services) IS DISTINCT FROM 'array' THEN
         RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'IAM bootstrap input is invalid';
     END IF;
+    CASE jsonb_array_length(submitted_services)
+        WHEN 3 THEN expected_purposes := ARRAY['IAM', 'PLATFORM', 'AUDIT'];
+        WHEN 5 THEN expected_purposes := ARRAY['IAM', 'PLATFORM', 'PAAS', 'AUDIT', 'INSTALLATION_VERIFIER'];
+        ELSE RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'IAM bootstrap service inventory is invalid';
+    END CASE;
     PERFORM set_config('matrix.iam_tenant_id', submitted_organization_id, true);
     PERFORM iam.assert_audit_event(
         submitted_audit_event,
@@ -1934,11 +1939,9 @@ BEGIN
         submitted_administrator_id, 'system.platform-operator', 1,
         effective_now, effective_now
     );
-    FOR index IN 0..4 LOOP
+    FOR index IN 0..cardinality(expected_purposes) - 1 LOOP
         service := submitted_services->index;
-        expected_purpose := (ARRAY[
-            'IAM', 'PLATFORM', 'PAAS', 'AUDIT', 'INSTALLATION_VERIFIER'
-        ])[index + 1];
+        expected_purpose := expected_purposes[index + 1];
         IF jsonb_typeof(service) <> 'object'
            OR NOT (service ?& ARRAY[
                 'purpose', 'principalId', 'lookupDigest', 'verificationDigest'
@@ -1946,7 +1949,7 @@ BEGIN
            OR (service - ARRAY[
                 'purpose', 'principalId', 'lookupDigest', 'verificationDigest'
            ]) <> '{}'::jsonb
-           OR service->>'purpose' <> expected_purpose
+           OR service->>'purpose' IS DISTINCT FROM expected_purpose
            OR service->>'principalId' COLLATE "C"
                 !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
            OR service->>'lookupDigest' COLLATE "C" !~ '^sha256:[0-9a-f]{64}$'
