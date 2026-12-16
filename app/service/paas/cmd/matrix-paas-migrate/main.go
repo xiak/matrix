@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	managedserviceadapterv1 "github.com/xiak/matrix/api/adapter/managedservice/v1"
+	"github.com/xiak/matrix/app/service/internal/processconfig"
 	"os"
 	"os/signal"
 	"syscall"
@@ -27,13 +30,31 @@ func main() {
 }
 
 func run(ctx context.Context, arguments []string) error {
+	managed, err := managedserviceadapterv1.ManagedProcess(os.Getenv(managedserviceadapterv1.ExecutionEnvironment))
+	if err != nil {
+		return err
+	}
+	apply, verify := paasmigration.Apply, paasmigration.VerifyInstalled
+	if managed {
+		apply, verify = paasmigration.ApplyManaged, paasmigration.VerifyManaged
+		if len(arguments) == 2 && arguments[0] == "verify-retirement" {
+			if _, ok := managedserviceadapterv1.Provider(arguments[1]); !ok {
+				return errors.New("unknown product")
+			}
+			dsn, err := processconfig.ReadText(os.Getenv(dsnFileEnvironments[0]), 16*1024, true)
+			if err != nil {
+				return err
+			}
+			return paasmigration.VerifyRetirement(ctx, dsn, arguments[1])
+		}
+	}
 	return migrationprocess.Run(ctx, arguments, migrationprocess.Configuration{
 		DSNFileEnvironments: dsnFileEnvironments,
 		Apply: func(ctx context.Context, values []string) error {
-			return paasmigration.Apply(ctx, values[0], values[1], values[2])
+			return apply(ctx, values[0], values[1], values[2])
 		},
 		Verify: func(ctx context.Context, values []string) error {
-			return paasmigration.VerifyInstalled(ctx, values[0], values[1], values[2])
+			return verify(ctx, values[0], values[1], values[2])
 		},
 	})
 }

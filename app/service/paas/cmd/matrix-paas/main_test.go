@@ -78,3 +78,28 @@ func TestPaaSConfigurationRequiresCursorCustodyAndProcessIdentity(t *testing.T) 
 		})
 	}
 }
+
+func TestManagedExecutionProfileDoesNotRequireHostingAuthority(t *testing.T) {
+	t.Setenv("MATRIX_PAAS_EXECUTION_PROFILE", "managed-services")
+	t.Setenv("MATRIX_MANAGED_SERVICE_BINDINGS", `[{"id":"redis"}]`)
+	t.Setenv(databaseDSNFileEnvironment, "mounted")
+	t.Setenv(listenAddressEnvironment, ":8080")
+	t.Setenv(iamEndpointEnvironment, "http://iam:8080")
+	t.Setenv(serviceCredentialFileEnvironment, "mounted")
+	t.Setenv(cursorKeyFileEnvironment, "")
+	config, err := loadConfiguration()
+	if err != nil || !config.managedOnly || config.enrollmentControllerKey != "" {
+		t.Fatal("isolated managed profile rejected or loaded deployment identity")
+	}
+	for _, invalid := range []string{"", "managed", "MANAGED-SERVICES"} {
+		t.Setenv("MATRIX_PAAS_EXECUTION_PROFILE", invalid)
+		if _, err := loadConfiguration(); err == nil {
+			t.Fatal("unknown or incomplete profile accepted")
+		}
+	}
+	t.Setenv("MATRIX_PAAS_EXECUTION_PROFILE", "managed-services")
+	t.Setenv(serviceCredentialFileEnvironment, "")
+	if _, err := loadConfiguration(); err == nil {
+		t.Fatal("incomplete managed execution profile accepted")
+	}
+}

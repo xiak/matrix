@@ -72,6 +72,7 @@ const (
 const runtimeObservationTimeout = 10 * time.Second
 
 type configuration struct {
+	managedOnly               bool
 	databaseDSNFile           string
 	workerID                  string
 	bindingRef                string
@@ -192,6 +193,10 @@ func run(ctx context.Context) (result error) {
 	if err := pool.Ping(ctx); err != nil {
 		return errors.New("PaaS worker database is unavailable")
 	}
+	if config.managedOnly {
+		stage = workerFailureManagedService
+		return serveManagedWorker(ctx, config, pool)
+	}
 	connectionRepository, err := paaspostgres.NewEnrolledNodeConnectionRepository(pool)
 	if err != nil {
 		return err
@@ -269,23 +274,7 @@ func run(ctx context.Context) (result error) {
 	}
 	defer closeRoutes()
 	stage = workerFailureManagedService
-	managedServiceRepository, err := managedservicepostgres.NewRepository(pool)
-	if err != nil {
-		return err
-	}
-	providerRegistry, err := localProviders(ctx, config.bindingRoot, config.managedCatalog, runtime, runtime.ResolveImageID)
-	if err != nil {
-		return err
-	}
-	managedServiceWorker, err := reconcileinstallation.NewService(
-		managedServiceRepository,
-		providerRegistry,
-		reconcileinstallation.Config{
-			Catalog: config.managedCatalog, LeaseDuration: 3 * time.Minute,
-			EffectTimeout: 2 * time.Minute, RetryBackoff: 2 * time.Second,
-			MaximumAttempts: 10,
-		},
-	)
+	managedServiceWorker, err := newManagedWorker(ctx, config, pool, runtime)
 	if err != nil {
 		return err
 	}
@@ -441,6 +430,58 @@ func run(ctx context.Context) (result error) {
 			)
 		},
 	)
+}
+
+func newManagedWorker(ctx context.Context, config configuration, pool *pgxpool.Pool, runtime *composeadapter.LocalRuntime) (*reconcileinstallation.Service, error) {
+	managedServiceRepository, err := managedservicepostgres.NewRepository(pool)
+	if err != nil {
+		return nil, err
+	}
+	providerRegistry, err := localProviders(ctx, config.bindingRoot, config.managedCatalog, runtime, runtime.ResolveImageID)
+	if err != nil {
+		return nil, err
+	}
+	managedServiceWorker, err := reconcileinstallation.NewService(
+		managedServiceRepository,
+		providerRegistry,
+		reconcileinstallation.Config{
+			Catalog: config.managedCatalog, LeaseDuration: 3 * time.Minute,
+			EffectTimeout: 2 * time.Minute, RetryBackoff: 2 * time.Second,
+			MaximumAttempts: 10,
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+	return managedServiceWorker, nil
+}
+
+func serveManagedWorker(ctx context.Context, config configuration, pool *pgxpool.Pool) error {
+	runtime := composeadapter.NewLocalRuntime()
+	worker, err := newManagedWorker(ctx, config, pool, runtime)
+	if err != nil {
+		return err
+	}
+	ready := func(ctx context.Context) error {
+		if err := pool.Ping(ctx); err != nil {
+			return err
+		}
+		proof, err := runtime.ProveReady(ctx)
+		if err != nil {
+			return err
+		}
+		return worker.Ready(proof)
+	}
+	if err := ready(ctx); err != nil {
+		return err
+	}
+	handler, err := processhttp.NewReadinessHandler(ready)
+	if err != nil {
+		return err
+	}
+	return processhttp.ServeWithBackground(ctx, config.listenAddress, handler, func(ctx context.Context) error {
+		return runWorkerLoop(ctx, worker.ProcessNext, ready, config.workerID, executionTargetRefresh, executionTargetRefreshBackoff)
+	})
 }
 
 func refreshReadyExecutionProfile(
@@ -700,6 +741,21 @@ func runWorkerLoop(
 }
 
 func loadConfiguration() (configuration, error) {
+	only, err := managedserviceadapterv1.ManagedProcess(os.Getenv(managedserviceadapterv1.ExecutionEnvironment))
+	if err != nil {
+		return configuration{}, err
+	}
+	if only {
+		catalog, err := managedcatalog.FromRelease(os.Getenv(managedserviceadapterv1.BindingsEnvironment))
+		if err != nil || len(catalog.ListServices()) == 0 {
+			return configuration{}, errors.New("invalid managed worker catalog")
+		}
+		c := configuration{managedOnly: true, managedCatalog: catalog, databaseDSNFile: os.Getenv(databaseDSNFileEnvironment), workerID: os.Getenv(workerIDEnvironment), bindingRoot: os.Getenv(bindingRootEnvironment), listenAddress: os.Getenv(listenAddressEnvironment)}
+		if c.databaseDSNFile == "" || c.bindingRoot == "" || c.listenAddress == "" || paasv1.ValidateID("workerId", c.workerID) != nil {
+			return configuration{}, errors.New("managed worker configuration is incomplete")
+		}
+		return c, nil
+	}
 	config := configuration{
 		databaseDSNFile:           os.Getenv(databaseDSNFileEnvironment),
 		workerID:                  os.Getenv(workerIDEnvironment),

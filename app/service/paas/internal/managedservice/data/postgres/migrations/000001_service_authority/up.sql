@@ -797,6 +797,57 @@ GRANT EXECUTE ON FUNCTION managedservice.list_command_results(
     text, text, text, text, text, integer, integer
 ) TO matrix_paas_api;
 
+CREATE OR REPLACE FUNCTION managedservice.audit_actor_valid(subject jsonb)
+RETURNS boolean
+LANGUAGE sql
+IMMUTABLE
+PARALLEL SAFE
+SET search_path = pg_catalog, pg_temp
+AS $function$
+    SELECT COALESCE(CASE
+        WHEN jsonb_typeof(subject) IS DISTINCT FROM 'object'
+          OR jsonb_typeof(subject->'type') IS DISTINCT FROM 'string'
+          OR jsonb_typeof(subject->'id') IS DISTINCT FROM 'string'
+          OR COALESCE(subject->>'id', '') COLLATE "C"
+                !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+        THEN false
+        WHEN subject->>'type' = 'USER' THEN
+            (subject - ARRAY['type', 'id', 'accessKeyId']) = '{}'::jsonb
+            AND (NOT (subject ? 'accessKeyId') OR (
+                jsonb_typeof(subject->'accessKeyId') = 'string'
+                AND subject->>'accessKeyId' COLLATE "C"
+                    ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+            ))
+        WHEN subject->>'type' = 'ROLE' THEN
+            (subject - ARRAY['type', 'id', 'roleSession']) = '{}'::jsonb
+            AND jsonb_typeof(subject->'roleSession') = 'object'
+            AND (subject->'roleSession') ? 'sessionId'
+            AND ((subject->'roleSession') ? 'sourceUserId') <>
+                ((subject->'roleSession') ? 'sourceServicePrincipalId')
+            AND ((subject->'roleSession') - ARRAY[
+                'sessionId', 'sourceUserId', 'sourceServicePrincipalId'
+            ]) = '{}'::jsonb
+            AND jsonb_typeof(subject#>'{roleSession,sessionId}') = 'string'
+            AND subject#>>'{roleSession,sessionId}' COLLATE "C"
+                ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+            AND CASE
+                WHEN (subject->'roleSession') ? 'sourceUserId' THEN
+                    jsonb_typeof(subject#>'{roleSession,sourceUserId}') = 'string'
+                    AND subject#>>'{roleSession,sourceUserId}' COLLATE "C"
+                        ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+                ELSE
+                    jsonb_typeof(subject#>'{roleSession,sourceServicePrincipalId}') = 'string'
+                    AND subject#>>'{roleSession,sourceServicePrincipalId}' COLLATE "C"
+                        ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+            END
+        WHEN subject->>'type' = 'SERVICE_ACCOUNT' THEN
+            (subject - ARRAY['type', 'id']) = '{}'::jsonb
+        ELSE false
+    END, false)
+$function$;
+
+REVOKE ALL ON FUNCTION managedservice.audit_actor_valid(jsonb) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION managedservice.append_audit_outbox(
     submitted_audit_event jsonb
 )
@@ -840,7 +891,7 @@ BEGIN
             !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
        OR submitted_audit_event->>'tenantId' <> effective_tenant_id
        OR submitted_audit_event#>>'{actor,type}' NOT IN ('USER', 'ROLE', 'SERVICE_ACCOUNT')
-       OR NOT paas.subject_reference_valid(submitted_audit_event->'actor')
+       OR NOT managedservice.audit_actor_valid(submitted_audit_event->'actor')
        OR COALESCE(submitted_audit_event->>'iamDecisionId', '') COLLATE "C"
             !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
        OR COALESCE(target_id, '') COLLATE "C"

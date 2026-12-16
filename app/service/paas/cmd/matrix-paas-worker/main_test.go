@@ -196,6 +196,31 @@ func TestWorkerLoopPersistentTransientRefreshUsesBackoff(t *testing.T) {
 	}
 }
 
+func TestManagedExecutionProfileDoesNotRequireHostingAuthority(t *testing.T) {
+	t.Setenv("MATRIX_PAAS_EXECUTION_PROFILE", "managed-services")
+	t.Setenv("MATRIX_MANAGED_SERVICE_BINDINGS", `[{"id":"redis"}]`)
+	t.Setenv(databaseDSNFileEnvironment, "mounted")
+	t.Setenv(listenAddressEnvironment, ":8080")
+	t.Setenv(workerIDEnvironment, "local-worker")
+	t.Setenv(bindingRootEnvironment, "/var/lib/matrix")
+	t.Setenv(artifactCatalogEnvironment, "")
+	config, err := loadConfiguration()
+	if err != nil || !config.managedOnly || config.enrollmentControllerKey != "" || len(config.managedCatalog.ListServices()) != 1 {
+		t.Fatal("isolated managed profile rejected or loaded deployment identity")
+	}
+	for _, invalid := range []string{"", "managed", "MANAGED-SERVICES"} {
+		t.Setenv("MATRIX_PAAS_EXECUTION_PROFILE", invalid)
+		if _, err := loadConfiguration(); err == nil {
+			t.Fatal("unknown or incomplete profile accepted")
+		}
+	}
+	t.Setenv("MATRIX_PAAS_EXECUTION_PROFILE", "managed-services")
+	t.Setenv("MATRIX_MANAGED_SERVICE_BINDINGS", "")
+	if _, err := loadConfiguration(); err == nil {
+		t.Fatal("incomplete managed execution profile accepted")
+	}
+}
+
 func TestExecutionProfileRefreshRetriesPersistedDegradedObservation(t *testing.T) {
 	refreshCalls := 0
 	readyCalls := 0
