@@ -72,7 +72,7 @@ func TestLocalFixedBaseImageInspection(t *testing.T) {
 	if os.Getenv("MATRIX_RELEASEBUILD_DOCKER_TEST") != "1" {
 		t.Skip("set MATRIX_RELEASEBUILD_DOCKER_TEST=1 with the sealed base images in a Docker 27 classic store")
 	}
-	images, err := verifyBaseImages(context.Background(), NewLocalEffects())
+	images, err := verifyBaseImages(context.Background(), NewLocalEffects(), baseImageSpecifications)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,10 +103,23 @@ func TestLocalBuildRejectsUnownedTarget(t *testing.T) {
 }
 
 func TestLocalBuildStagesOnlyCompleteConfiguredOutputs(t *testing.T) {
+	for name, specs := range map[string][]binarySpecification{
+		"control-plane": inputsFor(nil).binaries,
+		"combined":      binarySpecifications,
+		"node":          nodeBinarySpecifications,
+	} {
+		t.Run(name, func(t *testing.T) {
+			testBuildOutputs(t, specs)
+		})
+	}
+}
+
+func testBuildOutputs(t *testing.T, specs []binarySpecification) {
+	t.Helper()
 	root := t.TempDir()
 	var listing string
-	for _, spec := range nodeBinarySpecifications {
-		file := "bazel-out/linux/bin/" + spec.name
+	for _, spec := range specs {
+		file := "bazel-out/linux/bin/" + filepath.Base(spec.target)
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, file)), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -122,18 +135,18 @@ func TestLocalBuildStagesOnlyCompleteConfiguredOutputs(t *testing.T) {
 		return []byte(listing), nil
 	}}
 	out := t.TempDir()
-	if err := effects.BuildBinaries(context.Background(), root, nodeBinarySpecifications, out); err != nil {
+	if err := effects.BuildBinaries(context.Background(), root, specs, out); err != nil {
 		t.Fatal(err)
 	}
-	for _, spec := range nodeBinarySpecifications {
+	for _, spec := range specs {
 		data, err := os.ReadFile(filepath.Join(out, spec.name))
 		if err != nil || string(data) != spec.name {
 			t.Fatalf("wrong release payload for %s", spec.name)
 		}
 	}
-	for _, invalid := range []string{"", listing + listing, "//unexpected bazel-out/mx", nodeBinarySpecifications[0].target + " bazel-out/../mx"} {
+	for _, invalid := range []string{"", listing + listing, "//unexpected bazel-out/mx", specs[0].target + " bazel-out/../mx"} {
 		listing = invalid
-		if err := effects.BuildBinaries(context.Background(), root, nodeBinarySpecifications, t.TempDir()); err == nil {
+		if err := effects.BuildBinaries(context.Background(), root, specs, t.TempDir()); err == nil {
 			t.Fatal("accepted an invalid artifact set")
 		}
 	}

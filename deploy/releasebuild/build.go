@@ -91,13 +91,24 @@ func Assemble(ctx context.Context, config Config, effects Effects) (Result, erro
 	}
 	var iamProductAuthorization []byte
 	var baseImages map[string]ImageMetadata
+	products := builtProducts(config)
+	var inputs buildInputs
 	if config.Kind != installationrelease.NodeManifestKind {
 		reportBuildStage(config, "verify-fixed-inputs")
-		iamProductAuthorization, err = readIAMProductAuthorization(config.RepositoryRoot)
+		inputs = inputsFor(products)
+		if config.Kind == installationrelease.ControlPlaneManifestKind {
+			iamProductAuthorization, err = iamv1.EncodeProductAuthorizationReleaseCatalog(iamv1.ProductAuthorizationReleaseCatalog{
+				APIVersion: iamv1.APIVersion, Kind: iamv1.ProductAuthorizationReleaseCatalogKind,
+				Profiles: []iamv1.AuthorizationProfile{}, ProfileHistory: []iamv1.AuthorizationProfile{},
+				ServiceRolePolicies: []iamv1.ProductServiceRolePolicy{}, ServiceRoleTemplates: []iamv1.ServiceRoleTemplate{},
+			})
+		} else {
+			iamProductAuthorization, err = readIAMProductAuthorization(config.RepositoryRoot)
+		}
 		if err != nil {
 			return Result{}, err
 		}
-		baseImages, err = verifyBaseImages(ctx, effects)
+		baseImages, err = verifyBaseImages(ctx, effects, inputs.bases)
 		if err != nil {
 			return Result{}, err
 		}
@@ -124,10 +135,7 @@ func Assemble(ctx context.Context, config Config, effects Effects) (Result, erro
 		return publishBundle(config, bundle, trust, files, nil, nil)
 	}
 	if err := os.Mkdir(filepath.Join(bundle, "images"), 0o700); err != nil ||
-		os.MkdirAll(filepath.Join(bundle, "config", "iam"), 0o700) != nil ||
-		os.MkdirAll(filepath.Join(bundle, "runner", "linux-amd64", "bin"), 0o700) != nil ||
-		os.MkdirAll(filepath.Join(bundle, "runner", "linux-amd64", "images"), 0o700) != nil ||
-		os.MkdirAll(filepath.Join(bundle, "runner", "linux-amd64", "runtime"), 0o700) != nil {
+		os.MkdirAll(filepath.Join(bundle, "config", "iam"), 0o700) != nil {
 		return Result{}, errors.New("create release bundle workspace failed")
 	}
 	if err := writeExclusive(
@@ -137,20 +145,21 @@ func Assemble(ctx context.Context, config Config, effects Effects) (Result, erro
 		return Result{}, err
 	}
 
-	binaries, err := buildBinaries(ctx, config, effects, workspace)
+	binaries, err := buildBinaries(ctx, config, effects, workspace, inputs.binaries)
 	if err != nil {
 		return Result{}, err
 	}
 	if err := copyRegularFile(binaries["mx"], filepath.Join(bundle, "bin", "mx"), 0o700); err != nil {
 		return Result{}, err
 	}
-	products := builtProducts(config.Version)
-	if err := stageRunnerPayloads(ctx, config, effects, bundle, binaries, baseImages[RunnerToolchainReference]); err != nil {
-		return Result{}, err
+	if inputs.runner {
+		if err := stageRunnerPayloads(ctx, config, effects, bundle, binaries, baseImages[RunnerToolchainReference]); err != nil {
+			return Result{}, err
+		}
 	}
 
 	images, tags, err := buildImages(
-		ctx, config, effects, workspace, bundle, binaries, baseImages, products,
+		ctx, config, effects, workspace, bundle, binaries, baseImages, products, inputs.recipes,
 	)
 	defer removeBuildTags(tags, effects)
 	if err != nil {
@@ -202,7 +211,7 @@ func validateConfig(config Config) (Config, installationrelease.TrustRoot, error
 	if config.Kind == "" {
 		config.Kind = installationrelease.ManifestKind
 	}
-	if config.Kind != installationrelease.ManifestKind && config.Kind != installationrelease.NodeManifestKind {
+	if config.Kind != installationrelease.ManifestKind && config.Kind != installationrelease.NodeManifestKind && config.Kind != installationrelease.ControlPlaneManifestKind {
 		return Config{}, installationrelease.TrustRoot{}, errors.New("release target is invalid")
 	}
 	if config.Kind == installationrelease.NodeManifestKind {
@@ -223,7 +232,10 @@ func validateConfig(config Config) (Config, installationrelease.TrustRoot, error
 			return Config{}, installationrelease.TrustRoot{}, errors.New("release build path is invalid")
 		}
 	}
-	if config.Kind != installationrelease.NodeManifestKind && (config.GVisorArchive == "" || len(config.GVisorArchive) > 4096 ||
+	if config.Kind != installationrelease.ManifestKind && config.GVisorArchive != "" {
+		return Config{}, installationrelease.TrustRoot{}, errors.New("release without DevOps cannot contain runner input")
+	}
+	if config.Kind == installationrelease.ManifestKind && (config.GVisorArchive == "" || len(config.GVisorArchive) > 4096 ||
 		!filepath.IsAbs(config.GVisorArchive) ||
 		filepath.Clean(config.GVisorArchive) != config.GVisorArchive ||
 		isFilesystemRoot(config.GVisorArchive)) {
@@ -255,10 +267,9 @@ func validateConfig(config Config) (Config, installationrelease.TrustRoot, error
 	if err != nil {
 		return Config{}, installationrelease.TrustRoot{}, err
 	}
-	products := builtProducts(config.Version)
+	products := builtProducts(config)
 	placeholderFiles, placeholderImages := placeholderPayloads(products)
 	if config.Kind == installationrelease.NodeManifestKind {
-		products = nil
 		placeholderFiles, placeholderImages = nodePlaceholderPayloads(), nil
 	}
 	if err := installationrelease.ValidateManifest(newManifest(config, placeholderFiles, placeholderImages, products)); err != nil {
@@ -267,17 +278,17 @@ func validateConfig(config Config) (Config, installationrelease.TrustRoot, error
 	return config, trust, nil
 }
 
-func buildBinaries(ctx context.Context, config Config, effects Effects, workspace string) (map[string]string, error) {
+func buildBinaries(ctx context.Context, config Config, effects Effects, workspace string, specs []binarySpecification) (map[string]string, error) {
 	root := filepath.Join(workspace, "binaries")
 	if err := os.Mkdir(root, 0o700); err != nil {
 		return nil, errors.New("create release binary workspace failed")
 	}
 	reportBuildStage(config, "build-binaries")
-	if err := effects.BuildBinaries(ctx, config.RepositoryRoot, binarySpecifications, root); err != nil {
+	if err := effects.BuildBinaries(ctx, config.RepositoryRoot, specs, root); err != nil {
 		return nil, errors.New("build fixed release executables failed")
 	}
-	result := make(map[string]string, len(binarySpecifications))
-	for _, specification := range binarySpecifications {
+	result := make(map[string]string, len(specs))
+	for _, specification := range specs {
 		target := filepath.Join(root, specification.name)
 		info, err := os.Lstat(target)
 		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Mode()&os.ModeSymlink != 0 {
@@ -297,46 +308,21 @@ func buildImages(
 	binaries map[string]string,
 	baseImages map[string]ImageMetadata,
 	products []installationrelease.Product,
+	recipes []imageRecipe,
 ) ([]installationrelease.Image, []string, error) {
 	token, err := randomBuildToken(config.Entropy)
 	if err != nil {
 		return nil, nil, err
 	}
-	postgres, found := baseImages[PostgresPinnedReference]
-	if !found || validateImageMetadata(postgres) != nil {
-		return nil, nil, errors.New("fixed PostgreSQL image identity is unavailable")
+	required := installationrelease.RequiredImages(products)
+	metadata := make(map[string]ImageMetadata, len(required))
+	for _, image := range required {
+		if reference, found := prebuiltImages[image.Component]; found {
+			metadata[image.Component] = baseImages[reference]
+		}
 	}
-	mysql, found := baseImages[MySQLPinnedReference]
-	if !found || validateImageMetadata(mysql) != nil {
-		return nil, nil, errors.New("fixed MySQL image identity is unavailable")
-	}
-	elasticsearch, found := baseImages[ElasticsearchPinnedReference]
-	if !found || validateImageMetadata(elasticsearch) != nil {
-		return nil, nil, errors.New("fixed Elasticsearch image identity is unavailable")
-	}
-	rabbitmq, found := baseImages[RabbitMQPinnedReference]
-	if !found || validateImageMetadata(rabbitmq) != nil {
-		return nil, nil, errors.New("fixed RabbitMQ image identity is unavailable")
-	}
-	logstash, found := baseImages[LogstashPinnedReference]
-	if !found || validateImageMetadata(logstash) != nil {
-		return nil, nil, errors.New("fixed Logstash image identity is unavailable")
-	}
-	kibana, found := baseImages[KibanaPinnedReference]
-	if !found || validateImageMetadata(kibana) != nil {
-		return nil, nil, errors.New("fixed Kibana image identity is unavailable")
-	}
-	redis, found := baseImages[RedisPinnedReference]
-	if !found || validateImageMetadata(redis) != nil {
-		return nil, nil, errors.New("fixed Redis image identity is unavailable")
-	}
-	metadata := map[string]ImageMetadata{
-		"postgres": postgres, "mysql": mysql,
-		"elasticsearch": elasticsearch, "rabbitmq": rabbitmq, "logstash": logstash,
-		"kibana": kibana, "redis": redis,
-	}
-	tags := make([]string, 0, len(imageRecipes))
-	for _, recipe := range imageRecipes {
+	tags := make([]string, 0, len(recipes))
+	for _, recipe := range recipes {
 		contextRoot := filepath.Join(workspace, "images", recipe.component)
 		if err := writeImageContext(contextRoot, recipe, config, binaries); err != nil {
 			return nil, tags, err
@@ -353,12 +339,13 @@ func buildImages(
 		}
 		metadata[recipe.component] = image
 	}
-	reportBuildStage(config, "verify-paas-compose")
-	if err := effects.VerifyPaaSCLI(ctx, metadata["paas"].ID); err != nil {
-		return nil, tags, errors.New("PaaS image Docker Compose contract failed")
+	if paas, included := metadata["paas"]; included {
+		reportBuildStage(config, "verify-paas-compose")
+		if err := effects.VerifyPaaSCLI(ctx, paas.ID); err != nil {
+			return nil, tags, errors.New("PaaS image Docker Compose contract failed")
+		}
 	}
 
-	required := installationrelease.RequiredImages(products)
 	images := make([]installationrelease.Image, 0, len(required))
 	for _, requirement := range required {
 		reportBuildStage(config, "save-image-"+requirement.Component)
@@ -393,6 +380,11 @@ func stageRunnerPayloads(
 	binaries map[string]string,
 	toolchainImage ImageMetadata,
 ) error {
+	for _, directory := range []string{"bin", "images", "runtime"} {
+		if err := os.MkdirAll(filepath.Join(bundle, "runner", "linux-amd64", directory), 0o700); err != nil {
+			return errors.New("create runner bundle workspace failed")
+		}
+	}
 	// A digest-authenticated pull has different local IDs in Docker's classic
 	// and containerd stores. Save the identity actually observed on this host;
 	// the archive must still resolve to the one pinned configuration below.
@@ -450,9 +442,9 @@ func reportBuildStage(config Config, stage string) {
 	}
 }
 
-func verifyBaseImages(ctx context.Context, effects Effects) (map[string]ImageMetadata, error) {
-	verified := make(map[string]ImageMetadata, len(baseImageSpecifications))
-	for _, required := range baseImageSpecifications {
+func verifyBaseImages(ctx context.Context, effects Effects, specs []baseImageSpecification) (map[string]ImageMetadata, error) {
+	verified := make(map[string]ImageMetadata, len(specs))
+	for _, required := range specs {
 		image, err := effects.InspectImage(ctx, required.reference)
 		if err != nil || validateImageMetadata(image) != nil ||
 			!hasRepositoryDigest(image.RepositoryDigests, required.repository, required.manifestDigest) {
@@ -562,14 +554,19 @@ func newManifest(
 			CommandContract: "v1",
 		},
 		MinimumFreeBytes: minimumFreeBytes,
-		Database:         installationrelease.CurrentDatabaseProfile(),
 		Products:         products,
-		TopologyDigest:   topology.ContractDigest(), Files: files, Images: images,
+		Files:            files,
+		Images:           images,
 	}
-	if config.Kind == installationrelease.NodeManifestKind {
-		manifest.Products = nil
-		manifest.Images = nil
+	switch config.Kind {
+	case installationrelease.NodeManifestKind:
 		manifest = nodeManifest(manifest)
+	case installationrelease.ControlPlaneManifestKind:
+		manifest.Database = installationrelease.ControlPlaneDatabaseProfile()
+		manifest.TopologyDigest = topology.ControlPlaneContractDigest()
+	default:
+		manifest.Database = installationrelease.CurrentDatabaseProfile()
+		manifest.TopologyDigest = topology.ContractDigest()
 	}
 	return manifest
 }
@@ -631,10 +628,13 @@ func placeholderPayloads(
 	return files, images
 }
 
-func builtProducts(version string) []installationrelease.Product {
+func builtProducts(config Config) []installationrelease.Product {
+	if config.Kind != installationrelease.ManifestKind {
+		return nil
+	}
 	return []installationrelease.Product{
-		installationrelease.ApplicationPaaSProduct(version),
-		installationrelease.DevOpsProduct(version),
+		installationrelease.ApplicationPaaSProduct(config.Version),
+		installationrelease.DevOpsProduct(config.Version),
 	}
 }
 

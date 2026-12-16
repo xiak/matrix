@@ -18,6 +18,7 @@ import (
 )
 
 type fakeEffects struct {
+	platformOnly bool
 	baseMismatch bool
 	baseMissing  bool
 	baseForeign  bool
@@ -79,6 +80,10 @@ func (fake *fakeEffects) BuildBinaries(_ context.Context, _ string, specs []bina
 }
 
 func (fake *fakeEffects) InspectImage(_ context.Context, reference string) (ImageMetadata, error) {
+	if fake.platformOnly && reference != APISIXBasePinnedReference && reference != AlpineBasePinnedReference &&
+		reference != PostgresPinnedReference && !strings.HasPrefix(reference, "matrix-release-build/") {
+		return ImageMetadata{}, os.ErrNotExist
+	}
 	switch reference {
 	case APISIXBasePinnedReference:
 		return fake.baseImage("apache/apisix", APISIXBaseManifestDigest), nil
@@ -163,7 +168,7 @@ func (fake *fakeEffects) StageRunnerSandbox(
 }
 
 func (fake *fakeEffects) VerifyPaaSCLI(_ context.Context, imageID string) error {
-	if imageID != fake.paasImageID {
+	if imageID == "" || imageID != fake.paasImageID {
 		return os.ErrInvalid
 	}
 	return nil
@@ -209,6 +214,67 @@ func TestRunnerToolchainAssemblyUsesAuthenticatedDockerStoreIdentity(t *testing.
 				t.Fatal("release diagnostics omitted the stage or disclosed private inputs")
 			}
 		})
+	}
+}
+
+func TestAssembleControlPlaneWithoutTenantBuildInputs(t *testing.T) {
+	root := t.TempDir()
+	repository := filepath.Join(root, "repository")
+	if err := os.Mkdir(repository, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repository, "go.mod"), []byte("module github.com/xiak/matrix\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := Config{
+		Kind:           installationrelease.ControlPlaneManifestKind,
+		RepositoryRoot: repository, Output: filepath.Join(root, "control"),
+		Version: "v0.1.0", BuildID: "release-test", SourceCommit: strings.Repeat("a", 40),
+		CreatedAt: time.Date(2026, 8, 26, 15, 30, 0, 0, time.UTC),
+		Signer:    SigningMaterial{KeyID: "xiak-release-2026", PrivateKey: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x41}, ed25519.SeedSize))},
+	}
+	effects := newFakeEffects()
+	effects.platformOnly = true
+	config.GVisorArchive = filepath.Join(root, "unexpected.tar.zstd")
+	if _, err := Assemble(context.Background(), config, effects); err == nil || len(effects.binaries) > 0 {
+		t.Fatal("runner input admitted for a release without DevOps")
+	}
+	config.GVisorArchive = ""
+	result, err := Assemble(context.Background(), config, effects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust, err := installationrelease.EncodeTrustRoot(result.TrustRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := installationrelease.VerifyDirectory(result.Output, trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := verified.Manifest
+	if m.Kind != config.Kind || len(m.Products) != 0 || m.Database != installationrelease.ControlPlaneDatabaseProfile() ||
+		len(m.Images) != 6 || len(m.Files) != 8 || len(effects.saved) != 6 || len(effects.dockerfiles) != 5 ||
+		len(effects.removed) != len(effects.dockerfiles) {
+		t.Fatal("unexpected signed control-plane payload or build effects")
+	}
+	for target := range effects.binaries {
+		if strings.Contains(target, "/service/paas/") || strings.Contains(target, "/service/devops/") ||
+			strings.HasSuffix(target, "/matrix-verification") {
+			t.Fatalf("unexpected product build %q", target)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(result.Output, "runner")); !os.IsNotExist(err) {
+		t.Fatal("unexpected runner payload")
+	}
+	file, _, err := verified.OpenVerifiedPayload(installationrelease.IAMProductAuthorizationPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	catalog, err := iamv1.DecodeProductAuthorizationReleaseCatalog(file)
+	if err != nil || len(catalog.Profiles)+len(catalog.ProfileHistory)+len(catalog.ServiceRolePolicies)+len(catalog.ServiceRoleTemplates) != 0 {
+		t.Fatal("control plane acquired tenant service grants", err)
 	}
 }
 

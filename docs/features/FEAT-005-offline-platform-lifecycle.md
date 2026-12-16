@@ -1557,14 +1557,23 @@ running Verification 38997696246, or accept the later Account
    cannot express pull, build, bundle-supplied command, a path outside the
    validated installation root and fixed Docker socket, plaintext secret,
    privileged mode, or an unrelated Docker object.
+4. The signed control-plane profile resolves its fixed build inputs before
+   invoking Bazel or Docker. It must assemble with no service engines, PaaS
+   worker, DevOps runner, sandbox, workload probe or tenant grants. Packaging
+   tests verify an authenticated directory with simulated build effects.
+   Opening this profile for installation also requires a service-free console
+   export and the real lifecycle gate. Existing combined releases retain their
+   complete declared inventory.
 
 ### Gate B: real lifecycle behavior
 
 1. A real bundle installs from an empty root using only bundle image archives;
    apply-twice, verify, status, backup, interrupted-effect recovery, and
    ownership-conflict tests pass.
-2. The installed gateway, IAM, Audit, PostgreSQL, PaaS API/worker, UI, and
-   Compose executor satisfy their real health and cross-service contracts.
+2. The installed gateway, IAM, Audit, internal PostgreSQL, discovery API and
+   UI satisfy their real health and cross-service contracts with zero services.
+   The combined profile additionally verifies PaaS API/worker, Compose
+   executor and every declared service.
 3. Upgrade to a distinct release preserves identity, Audit history,
    application desired/observed state, secrets, and data. Injected upgrade
    failure returns to the previous healthy release without committing it.
