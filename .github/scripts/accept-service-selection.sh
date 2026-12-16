@@ -35,6 +35,11 @@ platform_command() {
   if ! timeout 12m "$executable" --format json platform "$action" --root "$MATRIX_PHASE1_ROOT" "$@" >"$result" 2>"$work/private/$action.stderr"; then
     # Only a closed fault code may leave the namespace.
     jq -r '.error.code | select(type=="string" and test("^[A-Za-z0-9._-]{1,100}$"))' "$work/private/$action.stderr" || true
+    if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic-redis ]]; then
+      docker events --since 3m --until "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --filter type=container --format '{{json .}}' |
+        jq -r '[.Actor.Attributes["com.xiak.matrix.role"],.Action,.Actor.Attributes.exitCode] | @tsv' |
+        grep -E '^[a-z-]+[[:space:]]+(create|start|stop|destroy|die|health_status: [a-z]+)[[:space:]]*[0-9]*$' | tail -45 || true
+    fi
     return 1
   fi
   [[ ! -s "$work/private/$action.stderr" ]]
@@ -243,6 +248,12 @@ FAULT
     redis_probe "platform-$1"
     selection_browser "platform-$1" dynamic-maintained
   }
+  # The host cleanup inventory includes migration containers sharing the
+  # host owner label. No persistent product process may be selected by it.
+  docker ps -aq --filter "label=com.docker.compose.project=mx-services-${control_project#matrix-}" |
+    xargs -r docker inspect | jq -e --arg installation "mxi-${control_project#matrix-}" '
+      length==4 and all(.[]; .Config.Labels["com.xiak.matrix.product-installation"]==$installation
+        and .Config.Labels["com.xiak.matrix.installation"]==null)' >/dev/null
   capture_product_data > "$work/evidence/product-before.json"
   executable="$MATRIX_PHASE1_RELEASE_B/bin/mx"
   platform_command backup "$initial_id"

@@ -209,7 +209,10 @@ func (e *Effects) verifyProductOwnership(ctx context.Context, plan platformcomma
 		}
 		labels := item.Config.Labels
 		role := labels["com.docker.compose.service"]
-		if seen[role] || labels["com.xiak.matrix.release"] != adapter.Release.ID || labels["com.xiak.matrix.managed"] != "true" || labels["com.xiak.matrix.installation"] != plan.InstallationID || labels["com.xiak.matrix.role"] != role || labels["com.docker.compose.project"] != project {
+		if seen[role] || labels["com.xiak.matrix.release"] != adapter.Release.ID ||
+			labels["com.xiak.matrix.managed"] != "true" || labels[topology.ProductInstallationLabel] != plan.InstallationID ||
+			labels["com.xiak.matrix.installation"] != "" || labels["com.xiak.matrix.role"] != role ||
+			labels["com.docker.compose.project"] != project {
 			return platformcommand.ErrEffectConflict
 		}
 		switch role {
