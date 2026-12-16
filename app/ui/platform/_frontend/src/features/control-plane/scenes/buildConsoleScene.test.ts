@@ -195,6 +195,16 @@ describe("buildConsoleScene", () => {
     expect(scene.workspace).toMatchObject({ kind: "platform-status", readyRegions: 1 });
   });
 
+  it("keeps instances visible without offering new orders after sales close", () => {
+    const closed = { ...snapshot, offerings: snapshot.offerings.map((item) => ({ ...item, state: "UNAVAILABLE" as const })) };
+    const scene = buildConsoleScene("installations", closed);
+    expect(scene.content).toMatchObject({ kind: "installations", installations: [{ id: snapshot.installations[0]!.id }] });
+    expect(scene.workspace).toBeNull();
+    expect(buildConsoleScene("quotas", closed).workspace).toBeNull();
+    const mixed = { ...closed, offerings: [...closed.offerings, { ...snapshot.offerings[0]!, id: "another" }] };
+    expect(buildConsoleScene("installations", mixed).workspace).toMatchObject({ entitlementOptions: [] });
+  });
+
   it("exposes install choices only from available quota and ready regions", () => {
     const scene = buildConsoleScene("installations", snapshot);
     expect(scene.content.kind).toBe("installations");

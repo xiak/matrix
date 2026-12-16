@@ -152,6 +152,9 @@ async function readInstance(product, phase) {
   await visit(product, "instances");
   const row = installationRow(product);
   await waitText(row.locator('td[data-label="状态"] [data-status]'), phase, 210_000);
+  if (mode === "redis-closed") {
+    assert.equal(await page.getByRole("button", { name: "安装服务", exact: true }).count(), 0);
+  }
   await row.getByRole("button", { name: product.name, exact: true }).click();
   await verifyIdentifier("实例 ID", product.instance);
   await waitText(lifecyclePhase(), phase);

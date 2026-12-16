@@ -432,6 +432,8 @@ export function buildConsoleScene(
   const activeOperations = selectedSnapshot.installations.filter(
     (item) => item.phase === "PENDING" || item.phase === "PROVISIONING"
   ).length;
+  const closedOfferings = new Set(selectedSnapshot.offerings.filter((item) => item.state === "UNAVAILABLE").map((item) => item.id));
+  const salesClosed = closedOfferings.size > 0 && closedOfferings.size === selectedSnapshot.offerings.length;
   const entitlementOptions = entitlementScenes(selectedSnapshot)
     .filter((item) => item.available > 0)
     .map((item) => {
@@ -443,14 +445,15 @@ export function buildConsoleScene(
         label: `${item.offeringName} · ${item.shapeName}`,
         available: item.available
       };
-    });
+    })
+    .filter((item) => !closedOfferings.has(item.offeringId));
   const content = (experience ? experienceContent(section, selectedSnapshot, experience) : null) ?? legacyContent(section, selectedSnapshot, product, view);
   if (content.kind === "devops" || content.kind === "observability" || content.kind === "logs") content.view = view;
 
   return {
     ...buildConsoleFrame({ section, view, product }, experience),
     content,
-    workspace: section === "quotas"
+    workspace: salesClosed && (section === "quotas" || section === "installations") ? null : section === "quotas"
       ? {
           kind: "quota-order",
           options: selectedSnapshot.offerings

@@ -118,6 +118,25 @@ describe("useLiveServiceDefinitionDirectory", () => {
 });
 
 describe("useLiveServiceActivation", () => {
+  it.each([
+    ["matching activation", vi.fn().mockResolvedValue(activation), "enabled", true],
+    ["missing activation", vi.fn().mockRejectedValue(new HttpProblem(404, "NOT_FOUND")), "unavailable", false],
+    ["independent resource permission", vi.fn().mockRejectedValue(new HttpProblem(403, "PERMISSION_DENIED")), "unobservable", true],
+    ["different revision", vi.fn().mockResolvedValue({ ...activation, service: { ...activation.service, revision: 2 } }), "unavailable", false]
+  ] as const)("keeps sales closed with %s", async (_, getServiceActivation, status, mayLoadWorkspace) => {
+    const repo = repository({
+      listServiceDefinitions: vi.fn().mockResolvedValue({ ...directory(true), services: [{ ...definition, state: "UNAVAILABLE" }] }),
+      getServiceActivation
+    });
+    const { result } = renderHook(() => useLiveServiceActivation({
+      accountId: "account-a", active: true, credential: "session-a", repository: repo, serviceKey: "postgresql"
+    }));
+    await waitFor(() => expect(getServiceActivation).toHaveBeenCalledWith("session-a", "postgresql"));
+    await waitFor(() => expect(result.current.state.status).toBe(status));
+    expect(result.current.access).toEqual({ canEnable: false, mayLoadWorkspace });
+    await act(async () => { await result.current.enable(); });
+    expect(repo.activateService).not.toHaveBeenCalled();
+  });
   it("uses only the exact server capability and leaves a readable missing activation closed", async () => {
     const repo = repository({ listServiceDefinitions: vi.fn().mockResolvedValue(directory(false)) });
     const { result } = renderHook(() => useLiveServiceActivation({

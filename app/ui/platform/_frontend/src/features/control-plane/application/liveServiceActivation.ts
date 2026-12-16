@@ -187,13 +187,11 @@ export function useLiveServiceActivation({
         return;
       }
       const access: ServiceActivationAccess = {
-        canEnable: directory.activationCapability.available,
+        canEnable: definition.state === "AVAILABLE" && directory.activationCapability.available,
         mayLoadWorkspace: false
       };
-      if (definition.state !== "AVAILABLE") {
-        setSnapshot({ access, definition, state: { status: "unavailable" } });
-        return;
-      }
+      // Sales closure blocks new activation. An existing account still owns
+      // its resources and may have independent permission to observe them.
       try {
         const activation = await repository.getServiceActivation(credential, serviceKey);
         if (currentRevision !== revision.current) return;
@@ -214,7 +212,7 @@ export function useLiveServiceActivation({
           return;
         }
         if (failure instanceof HttpProblem && failure.status === 404) {
-          setSnapshot({ access, definition, state: { status: "not-enabled" } });
+          setSnapshot({ access, definition, state: { status: definition.state === "AVAILABLE" ? "not-enabled" : "unavailable" } });
           return;
         }
         if (failure instanceof HttpProblem && failure.status === 403) {
