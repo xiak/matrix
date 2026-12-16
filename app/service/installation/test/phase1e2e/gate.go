@@ -4011,9 +4011,19 @@ func (value *gate) assertTenantResources(ctx context.Context, tenant *tenantRete
 	}
 	poll, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
+	lastFailure := fail("tenant-audit-outbox-delivery")
 	for poll.Err() == nil {
 		records, err := value.edge.allAuditRecords(poll, bearer, tenant.Account.ID, "")
-		if err == nil {
+		if err != nil {
+			if poll.Err() != nil {
+				break
+			}
+			lastFailure = fail("tenant-" + auditFailureCategory(err))
+			if !retryableAuditFailure(err) {
+				return lastFailure
+			}
+		} else {
+			lastFailure = fail("tenant-audit-outbox-delivery")
 			complete := true
 			for _, operation := range tenant.Operations {
 				matches := 0
@@ -4051,7 +4061,7 @@ func (value *gate) assertTenantResources(ctx context.Context, tenant *tenantRete
 			break
 		}
 	}
-	return fail("tenant-audit-outbox-delivery")
+	return lastFailure
 }
 
 func (value *gate) writePostUpgradeTenantResource(ctx context.Context) (paasv1.Operation, error) {
@@ -4198,9 +4208,19 @@ func (value *gate) assertPlatformAuditRetention(ctx context.Context, bearer []by
 	}
 	poll, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
+	lastFailure := fail("platform-lifecycle-outbox-delivery")
 	for poll.Err() == nil {
 		records, err := value.edge.allAuditRecords(poll, bearer, "", value.retainedIAM.InstallationID)
-		if err == nil {
+		if err != nil {
+			if poll.Err() != nil {
+				break
+			}
+			lastFailure = fail("platform-" + auditFailureCategory(err))
+			if !retryableAuditFailure(err) {
+				return lastFailure
+			}
+		} else {
+			lastFailure = fail("platform-lifecycle-outbox-delivery")
 			counts := make(map[string]int, len(expected))
 			for _, record := range records {
 				want, found := expected[record.Event.RequestID]
@@ -4233,7 +4253,7 @@ func (value *gate) assertPlatformAuditRetention(ctx context.Context, bearer []by
 			break
 		}
 	}
-	return fail("platform-lifecycle-outbox-delivery")
+	return lastFailure
 }
 
 func (value *gate) assertSignedProfile(ctx context.Context, manifest release.Manifest) error {

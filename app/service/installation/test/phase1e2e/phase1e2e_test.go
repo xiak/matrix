@@ -1548,6 +1548,58 @@ func TestAuditObservationRetainsClosedFailuresWithoutRetryingPermanentFaults(t *
 	}
 }
 
+func TestPlatformAuditRetentionReportsTheFailureThatStoppedDelivery(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		status int
+		want   string
+	}{
+		{"expired session", http.StatusUnauthorized, "platform-audit-authentication"},
+		{"denied authority", http.StatusForbidden, "platform-audit-authorization"},
+		{"invalid page", http.StatusOK, "platform-audit-response-contract"},
+		{"continued outage", http.StatusServiceUnavailable, "platform-audit-unavailable"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := newEdgeClient("http://fixture.invalid")
+				defer client.close()
+				value := gate{edge: client, retainedIAM: &iamRetention{
+					InstallationID: "installation-test", Tenants: make([]tenantRetention, 2),
+				}}
+				calls := 0
+				client.http.Transport = acceptanceHTTPTransport(func(request *http.Request) (*http.Response, error) {
+					if request.URL.Path != "/api/audit/v1/platform/records:query" || request.Header.Get("Authorization") != "Bearer original-session" {
+						t.Fatal("retention check changed the audit scope or session")
+					}
+					calls++
+					status := test.status
+					if calls == 1 {
+						status = http.StatusServiceUnavailable
+					}
+					media := problemJSONMediaType
+					if status == http.StatusOK {
+						media = jsonMediaType
+					}
+					return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{media}},
+						Body: io.NopCloser(strings.NewReader(`{"error":"private-diagnostic"}`))}, nil
+				})
+				start := time.Now()
+				err := value.assertPlatformAuditRetention(context.Background(), []byte("original-session"))
+				if err == nil || safeFailure(err).Error() != fail(test.want).Error() {
+					t.Fatalf("expected %s, got %v", test.want, safeFailure(err))
+				}
+				if test.status == http.StatusServiceUnavailable {
+					if time.Since(start) != time.Minute || calls < 2 {
+						t.Fatal("transient failures must stay within the original observation budget")
+					}
+				} else if calls != 2 || time.Since(start) >= time.Minute {
+					t.Fatal("a permanent error was retried or the temporary outage was not retried")
+				}
+			})
+		})
+	}
+}
+
 func TestEdgeClientTouchesOnlyThePossessedCurrentSession(t *testing.T) {
 	now := time.Date(2026, time.October, 24, 1, 2, 3, 456000000, time.UTC)
 	want := iamv1.SessionActivity{

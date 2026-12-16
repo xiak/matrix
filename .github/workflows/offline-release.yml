@@ -384,8 +384,27 @@ jobs:
             done
             return 1
           }
+          # Keep one disconnected namespace, installation and engine data
+          # root. Only fixed phase names, outcomes and elapsed seconds leave it.
+          phase=cold-start
+          phase_start=$SECONDS
+          record_phase() {
+            printf '%s\t%s\t%ds\n' "$phase" "$1" "$((SECONDS - phase_start))" \
+              | tee -a "$work/evidence/phases.tsv"
+          }
+          next_phase() {
+            record_phase passed
+            phase=$1
+            phase_start=$SECONDS
+          }
           cleanup() {
             result=$?
+            if [[ "$result" == 0 ]]; then
+              record_phase passed
+            else
+              record_phase failed
+              echo "::error::Offline acceptance failed during $phase"
+            fi
             if [[ -n "${https_proxy_pid:-}" ]]; then kill -TERM "$https_proxy_pid" 2>/dev/null || true; fi
             if [[ "$result" != 0 ]]; then
               docker container ls --all --format '{{.Label "com.xiak.matrix.role"}} {{.State}} {{.Status}}' \
@@ -438,16 +457,25 @@ jobs:
           export MATRIX_PHASE1_SECURITY_MAIL_FIXTURE_SHA256="$(jq -r .sha256 "$work/private/fixture.json")"
           export MATRIX_PHASE1_SECURITY_MAIL_FIXTURE_IMAGE_ID="$(jq -r .imageId "$work/private/fixture.json")"
           export MATRIX_PHASE1_E2E_PHASE=run
+          next_phase install-upgrade-rollback-recovery
           "$work/phase1.test" -test.run '^TestOfflinePhase1Lifecycle$' -test.v -test.timeout 92m \
             2>&1 | tee "$work/evidence/lifecycle.log"
+          grep -Fxq 'PASS restart-required' "$work/evidence/lifecycle.log"
+          if [[ "$MATRIX_HTTPS_PROXY" == 1 ]]; then
+            jq -e '.status == "PASSED"' "$work/evidence/first-use/report.json" > /dev/null
+          fi
+          next_phase engine-restart
           stop_engine
           start_engine
+          next_phase retained-state
           export MATRIX_PHASE1_E2E_PHASE=after-restart MATRIX_PHASE1_E2E_TIMEOUT=15m
           unset MATRIX_PHASE1_RELEASE_B MATRIX_PHASE1_SECURITY_MAIL_CONFIGURATION
           unset MATRIX_PHASE1_SECURITY_MAIL_FIXTURE_ARCHIVE MATRIX_PHASE1_SECURITY_MAIL_FIXTURE_SHA256 MATRIX_PHASE1_SECURITY_MAIL_FIXTURE_IMAGE_ID
           "$work/phase1.test" -test.run '^TestOfflinePhase1Lifecycle$' -test.v -test.timeout 17m \
             2>&1 | tee "$work/evidence/after-restart.log"
+          grep -Fxq 'PASS complete-offline-lifecycle' "$work/evidence/after-restart.log"
           if [[ "$MATRIX_HTTPS_PROXY" == 1 ]]; then
+            next_phase https-proxy-recovery
             kill -TERM "$https_proxy_pid"
             wait "$https_proxy_pid"
             https_proxy_pid=''
@@ -465,10 +493,13 @@ jobs:
             printf '%s\n' '{"proxyUnavailable":true,"localStatusReady":true,"localVerificationReady":true,"proxyRecovered":true}' \
               > "$work/evidence/https-proxy-recovery.json"
           fi
+          next_phase product-browser
           export PLAYWRIGHT_BROWSERS_PATH="$work/browser/engines"
           timeout --signal=TERM --kill-after=15s 20m "$MATRIX_BROWSER_NODE" "$MATRIX_BROWSER_SCRIPT" \
             "$work/installation-iam-retention.json" "$work/browser/node_modules/playwright/index.mjs" \
             "$work/evidence/browser" | tee "$work/evidence/browser.log"
+          jq -e '.status == "PASSED"' "$work/evidence/browser/report.json" > /dev/null
+          next_phase engine-shutdown
           stop_engine
           engine_pid=''
           OFFLINE
@@ -481,7 +512,13 @@ jobs:
           # inputs exclude the disposable signer, SMTP fixture and installed
           # state. Ordinary acceptance uses a disposable key; only the protected
           # main-only dispatch can use the long-lived release identity.
-          tar --create --gzip --file offline-release-candidates.tar.gz \
+          # Docker archives already contain compressed layers. Limit CPU
+          # use and keep standard gzip readers and the full byte comparison.
+          compressor='gzip -1'
+          if command -v pigz >/dev/null; then compressor='pigz -p 2 -1'; fi
+          echo "MATRIX_TAR_COMPRESSOR=$compressor" >> "$GITHUB_ENV"
+          echo "Archive compressor: $compressor"
+          tar --create --use-compress-program="$compressor" --file offline-release-candidates.tar.gz \
             release-a release-b trust.json
           tar --compare --gzip --file offline-release-candidates.tar.gz
           sha256sum offline-release-candidates.tar.gz > evidence/candidates.sha256
@@ -493,7 +530,7 @@ jobs:
           work="$MATRIX_OFFLINE_WORK"
           archive="matrix-${MATRIX_RELEASE_A_VERSION}-linux-amd64.tar.gz"
           mkdir -m 700 "$work/delivery"
-          tar --create --gzip --file "$work/$archive" --directory "$work/release-a" .
+          tar --create --use-compress-program="$MATRIX_TAR_COMPRESSOR" --file "$work/$archive" --directory "$work/release-a" .
           tar --compare --gzip --file "$work/$archive" --directory "$work/release-a"
           mkdir -m 700 "$work/transport-verify"
           tar --extract --gzip --file "$work/$archive" --directory "$work/transport-verify"
