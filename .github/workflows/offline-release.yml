@@ -198,6 +198,10 @@ jobs:
           if [[ "${#lifecycle[@]}" != 0 ]]; then
             install "$work/programs/app/service/installation/test/phase1e2e/phase1e2e_test" "$work/phase1.test"
           fi
+          if [[ "$MATRIX_ACCEPTANCE_PROFILE" == combined || "$MATRIX_DYNAMIC_SERVICE" == elasticsearch || "$MATRIX_DYNAMIC_SERVICE" == kibana ]]; then
+            sudo sysctl -w vm.max_map_count=1048576
+            test "$(sysctl -n vm.max_map_count)" -ge 1048576
+          fi
           if [[ "$MATRIX_ACCEPTANCE_PROFILE" != combined ]]; then exit 0; fi
           docker info --format '{{.ServerVersion}} {{.Driver}} {{json .DriverStatus}}'
           curl --fail --location --retry 3 --output "$work/gvisor.tar.zstd" \
@@ -205,7 +209,6 @@ jobs:
           printf '%s  %s\n' b9ccc6e14ca4eb2c2e65ff66e011f3b7e79d3275fb12eab747b19f95caf8e891 "$work/gvisor.tar.zstd" | sha256sum --check
           (cd deploy/releasebuild && MATRIX_TEST_RUNNER_TOOLCHAIN=1 "$work/releasebuild.test" \
             -test.count=1 -test.v -test.timeout=10m -test.run '^TestLocalRunnerToolchainStagesPinnedOfflineImage$')
-          sudo sysctl -w vm.max_map_count=1048576
       - name: Create a disposable acceptance signer
         if: ${{ !inputs.prepare_release }}
         shell: bash
