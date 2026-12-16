@@ -2032,6 +2032,9 @@ BEGIN
         WHEN 'PLATFORM' THEN
             service_principal_id := 'service-platform';
             service_display_name := 'PLATFORM';
+        WHEN 'PAAS' THEN
+            service_principal_id := 'service-paas';
+            service_display_name := 'PAAS';
         WHEN 'DEVOPS' THEN
             service_principal_id := 'service-devops';
             service_display_name := 'DEVOPS';
@@ -2074,6 +2077,15 @@ BEGIN
     END IF;
 
     PERFORM set_config('matrix.iam_tenant_id', receipt.organization_id, true);
+    -- Combined installations own PAAS through their immutable bootstrap.
+    -- Only a standalone authority can admit a separate execution adapter.
+    IF submitted_purpose = 'PAAS' AND EXISTS (
+        SELECT 1 FROM iam.service_credentials
+        WHERE tenant_id = receipt.organization_id AND purpose = 'INSTALLATION_VERIFIER'
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE = '23505',
+            MESSAGE = 'IAM service identity already belongs to bootstrap';
+    END IF;
     IF EXISTS (
         SELECT 1
           FROM iam.principals AS principal
@@ -2200,6 +2212,9 @@ BEGIN
         WHEN 'PLATFORM' THEN
             service_principal_id := 'service-platform';
             service_display_name := 'PLATFORM';
+        WHEN 'PAAS' THEN
+            service_principal_id := 'service-paas';
+            service_display_name := 'PAAS';
         WHEN 'DEVOPS' THEN
             service_principal_id := 'service-devops';
             service_display_name := 'DEVOPS';

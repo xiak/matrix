@@ -29390,6 +29390,36 @@ func TestIAMControlPlaneBootstrapPostgres(t *testing.T) {
 	if err := admin.QueryRow(ctx, "SELECT count(*) FROM iam.service_credentials").Scan(&count); err != nil || count != len(document.Services) {
 		t.Fatalf("unexpected service inventory: %d / %v", count, err)
 	}
+	platform, runtime := combined.Services[1].Credential, combined.Services[2].Credential
+	enroll := func(installationID string, caller, execution iamv1.Secret) error {
+		return iammigration.EnrollManagedRuntime(ctx, os.Getenv("MATRIX_IAM_CONTROL_PLANE_POSTGRES_TEST_DSN"), installationID, caller, execution)
+	}
+	if enroll("another-installation", platform, runtime) == nil || enroll(document.InstallationID, combined.Services[3].Credential, runtime) == nil {
+		t.Fatal("unproved platform or installation bound a service")
+	}
+	if _, err := workflow.ServiceIdentity(ctx, runtime); !errors.Is(err, identityaccess.ErrUnauthenticated) {
+		t.Fatal("failed enrollment left an active identity", err)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := enroll(document.InstallationID, platform, runtime); err != nil {
+			t.Fatal("enroll and replay", err)
+		}
+	}
+	if err := enroll(document.InstallationID, platform, combined.Services[4].Credential); err == nil {
+		t.Fatal("enrollment replaced the installed credential")
+	}
+	if actor, err := workflow.ServiceIdentity(ctx, runtime); err != nil || actor.Purpose != iamv1.ServicePaaS || actor.PrincipalID != "service-paas" {
+		t.Fatal("enrollment did not bind the fixed runtime", err)
+	}
+	if replay, err := workflow.Bootstrap(ctx, document); err != nil || replay.ContentDigest != initial.ContentDigest {
+		t.Fatal("runtime changed the immutable bootstrap", err)
+	}
+	if err := admin.QueryRow(ctx, "SELECT count(*) FROM iam.service_credentials").Scan(&count); err != nil || count != len(document.Services)+1 {
+		t.Fatal("service enrollment was not singular", err)
+	}
+	if err := admin.QueryRow(ctx, "SELECT count(*) FROM iam.audit_outbox WHERE event_document->>'requestId' LIKE 'migration-paas-%'").Scan(&count); err != nil || count != 1 {
+		t.Fatal("enrollment audit duplicated or missing", err)
+	}
 }
 
 func TestIAMHTTPPostgresVerticalSlice(t *testing.T) {
@@ -29414,6 +29444,9 @@ func TestIAMHTTPPostgresVerticalSlice(t *testing.T) {
 	status, err := bootstrapIAMWithTOTP(t, ctx, workflow, document)
 	if err != nil || status.State != iamv1.BootstrapReady {
 		t.Fatalf("bootstrap IAM HTTP authority: status=%#v err=%v", status, err)
+	}
+	if err := iammigration.EnrollManagedRuntime(ctx, os.Getenv(iamHTTPPostgresDSN), document.InstallationID, document.Services[1].Credential, document.Services[2].Credential); err == nil {
+		t.Fatal("a combined installation allowed independent assignment of its bootstrap identity")
 	}
 	replayed, err := bootstrapIAMWithTOTP(t, ctx, workflow, document)
 	if err != nil || replayed.ContentDigest != status.ContentDigest || replayed.AppliedAt == nil ||
