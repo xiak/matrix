@@ -217,19 +217,9 @@ func authenticatedInstallationConfiguration(
 			return verifiedInstallation{}, errors.New("node enrollment controller authority is unsafe")
 		}
 	}
-	catalog, err := artifactCatalogConfig(plan.Bundle.Manifest)
+	expectedFiles, err := generatedConfiguration(plan.Bundle.Manifest, compiled, plan.NorthboundOrigin)
 	if err != nil {
-		return verifiedInstallation{}, errors.New("generated artifact catalog is invalid")
-	}
-	expectedFiles := []struct {
-		path    string
-		content []byte
-	}{
-		{layout.Compose, compiled.ComposeJSON},
-		{layout.ArtifactCatalog, catalog},
-		{layout.APISIXRoutes, installedAPISIXStandaloneConfig(plan.Bundle.Manifest, plan.NorthboundOrigin)},
-		{layout.APISIXConfig, installedAPISIXMainConfig(plan.Bundle.Manifest)},
-		{layout.APISIXUID, []byte(compiled.ProjectName)},
+		return verifiedInstallation{}, errors.New("generated installation configuration is invalid")
 	}
 	for _, expected := range expectedFiles {
 		content, readErr := readManagedFile(

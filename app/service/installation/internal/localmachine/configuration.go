@@ -125,46 +125,27 @@ func replaceReleaseConfiguration(
 			errors.New("release configuration project identity changed"),
 		)
 	}
-	beforeCatalog, err := artifactCatalogConfig(before)
+	previous, err := generatedConfiguration(before, beforeTopology, plan.NorthboundOrigin)
 	if err != nil {
 		return errors.Join(platformcommand.ErrEffectVerification, err)
 	}
-	afterCatalog, err := artifactCatalogConfig(after)
-	if err != nil {
-		return errors.Join(platformcommand.ErrEffectVerification, err)
+	next, err := generatedConfiguration(after, afterTopology, plan.NorthboundOrigin)
+	if err != nil || len(previous) != len(next) {
+		return errors.Join(platformcommand.ErrEffectVerification, errors.New("release configuration inventory changed"), err)
 	}
-	beforeRoutes := installedAPISIXStandaloneConfig(before, plan.NorthboundOrigin)
-	afterRoutes := installedAPISIXStandaloneConfig(after, plan.NorthboundOrigin)
-	beforeMainConfig := installedAPISIXMainConfig(before)
-	afterMainConfig := installedAPISIXMainConfig(after)
-	for _, replacement := range []struct {
-		path          string
-		before, after []byte
-	}{
-		{layout.Compose, beforeTopology.ComposeJSON, afterTopology.ComposeJSON},
-		{layout.ArtifactCatalog, beforeCatalog, afterCatalog},
-		{layout.APISIXRoutes, beforeRoutes, afterRoutes},
-		{layout.APISIXConfig, beforeMainConfig, afterMainConfig},
-	} {
+	for index, file := range next {
+		if file.path != previous[index].path {
+			return errors.Join(platformcommand.ErrEffectVerification, errors.New("release configuration ownership changed"))
+		}
+	}
+	for index, file := range next {
 		if err := replaceManagedExpected(
-			plan.Root, filepath.FromSlash(replacement.path),
-			replacement.before, replacement.after,
+			plan.Root, filepath.FromSlash(file.path),
+			previous[index].content, file.content,
 		); err != nil {
 			if errors.Is(err, errManagedOutcomeUnknown) {
 				return errors.Join(platformcommand.ErrEffectOutcomeUnknown, err)
 			}
-			return errors.Join(platformcommand.ErrEffectConflict, err)
-		}
-	}
-	for _, fixed := range []struct {
-		path    string
-		content []byte
-	}{
-		{layout.APISIXUID, []byte(afterTopology.ProjectName)},
-	} {
-		if err := writeManagedOnce(
-			plan.Root, filepath.FromSlash(fixed.path), fixed.content,
-		); err != nil {
 			return errors.Join(platformcommand.ErrEffectConflict, err)
 		}
 	}
@@ -190,7 +171,31 @@ func installedAPISIXMainConfig(manifest release.Manifest) []byte {
 	if release.IsLegacyProductlessManifest(manifest) {
 		return legacyProductlessAPISIXMainConfig()
 	}
-	return apisixMainConfig()
+	return apisixMainConfig(manifest.IncludesProduct(release.ProductApplicationPaaS))
+}
+
+type configurationFile struct {
+	path    string
+	content []byte
+}
+
+// Staging, authenticated reads, upgrade and rollback must agree on the
+// exact files owned by the signed distribution. The executor catalog is
+// meaningful only for releases that include the workload executor.
+func generatedConfiguration(manifest release.Manifest, compiled topology.Result, origin string) ([]configurationFile, error) {
+	files := []configurationFile{{layout.Compose, compiled.ComposeJSON}}
+	if manifest.Kind != release.ControlPlaneManifestKind {
+		catalog, err := artifactCatalogConfig(manifest)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, configurationFile{layout.ArtifactCatalog, catalog})
+	}
+	return append(files,
+		configurationFile{layout.APISIXRoutes, installedAPISIXStandaloneConfig(manifest, origin)},
+		configurationFile{layout.APISIXConfig, installedAPISIXMainConfig(manifest)},
+		configurationFile{layout.APISIXUID, []byte(compiled.ProjectName)},
+	), nil
 }
 
 func publishInstallationConfiguration(
@@ -199,36 +204,14 @@ func publishInstallationConfiguration(
 	compiled topology.Result,
 ) error {
 	root := plan.Root
-	if err := writeManagedOnce(
-		root, filepath.FromSlash(layout.Compose), compiled.ComposeJSON,
-	); err != nil {
-		return errors.Join(platformcommand.ErrEffectConflict, err)
-	}
-
-	catalog, err := artifactCatalogConfig(manifest)
+	files, err := generatedConfiguration(manifest, compiled, plan.NorthboundOrigin)
 	if err != nil {
 		return errors.Join(platformcommand.ErrEffectVerification, err)
 	}
-	if err := writeManagedOnce(
-		root, filepath.FromSlash(layout.ArtifactCatalog), catalog,
-	); err != nil {
-		return errors.Join(platformcommand.ErrEffectConflict, err)
-	}
-	if err := writeManagedOnce(
-		root, filepath.FromSlash(layout.APISIXRoutes),
-		installedAPISIXStandaloneConfig(manifest, plan.NorthboundOrigin),
-	); err != nil {
-		return errors.Join(platformcommand.ErrEffectConflict, err)
-	}
-	if err := writeManagedOnce(
-		root, filepath.FromSlash(layout.APISIXConfig), installedAPISIXMainConfig(manifest),
-	); err != nil {
-		return errors.Join(platformcommand.ErrEffectConflict, err)
-	}
-	if err := writeManagedOnce(
-		root, filepath.FromSlash(layout.APISIXUID), []byte(compiled.ProjectName),
-	); err != nil {
-		return errors.Join(platformcommand.ErrEffectConflict, err)
+	for _, file := range files {
+		if err := writeManagedOnce(root, filepath.FromSlash(file.path), file.content); err != nil {
+			return errors.Join(platformcommand.ErrEffectConflict, err)
+		}
 	}
 	if err := ensureManagedMutableFile(
 		root, filepath.FromSlash(layout.APISIXNginx), []byte("\n"),
@@ -265,36 +248,13 @@ func artifactCatalogConfig(manifest release.Manifest) ([]byte, error) {
 	return catalog, nil
 }
 
-func apisixMainConfig() []byte {
-	return []byte(fmt.Sprintf(`apisix:
-  node_listen:
-    - ip: 0.0.0.0
-      port: 9080
-    - ip: 127.0.0.1
+func apisixMainConfig(withEnrollment bool) []byte {
+	listener, server := "", ""
+	if withEnrollment {
+		listener = fmt.Sprintf(`    - ip: 127.0.0.1
       port: %d
-  ssl:
-    enable: false
-deployment:
-  role: data_plane
-  role_data_plane:
-    config_provider: yaml
-plugins:
-  - proxy-rewrite
-  - serverless-pre-function
-  - serverless-post-function
-stream_plugins: []
-nginx_config:
-  user: root
-  error_log: /dev/stderr
-  http:
-    access_log: /dev/stdout
-  http_configuration_snippet: |
-    client_body_temp_path /tmp/client_body_temp;
-    proxy_temp_path /tmp/proxy_temp;
-    fastcgi_temp_path /tmp/fastcgi_temp;
-    uwsgi_temp_path /tmp/uwsgi_temp;
-    scgi_temp_path /tmp/scgi_temp;
-    server {
+`, topology.NodeEnrollmentIngressLoopbackPort)
+		server = fmt.Sprintf(`    server {
       listen 0.0.0.0:%d ssl;
       server_name _;
       ssl_certificate %s;
@@ -325,16 +285,42 @@ nginx_config:
         return 404;
       }
     }
-`, topology.NodeEnrollmentIngressLoopbackPort,
-		topology.NodeEnrollmentIngressTargetPort,
-		topology.NodeEnrollmentIngressCertificateTarget,
-		topology.NodeEnrollmentIngressPrivateKeyTarget,
-		topology.NodeEnrollmentIngressLoopbackPort,
-	))
+`, topology.NodeEnrollmentIngressTargetPort,
+			topology.NodeEnrollmentIngressCertificateTarget, topology.NodeEnrollmentIngressPrivateKeyTarget,
+			topology.NodeEnrollmentIngressLoopbackPort)
+	}
+	return []byte(`apisix:
+  node_listen:
+    - ip: 0.0.0.0
+      port: 9080
+` + listener + `  ssl:
+    enable: false
+deployment:
+  role: data_plane
+  role_data_plane:
+    config_provider: yaml
+plugins:
+  - proxy-rewrite
+  - serverless-pre-function
+  - serverless-post-function
+stream_plugins: []
+nginx_config:
+  user: root
+  error_log: /dev/stderr
+  http:
+    access_log: /dev/stdout
+  http_configuration_snippet: |
+    client_body_temp_path /tmp/client_body_temp;
+    proxy_temp_path /tmp/proxy_temp;
+    fastcgi_temp_path /tmp/fastcgi_temp;
+    uwsgi_temp_path /tmp/uwsgi_temp;
+    scgi_temp_path /tmp/scgi_temp;
+` + server)
 }
 
 func apisixStandaloneConfig(manifest release.Manifest, northboundOrigin string) []byte {
-	content := fmt.Sprintf(`routes:
+	var content strings.Builder
+	content.WriteString(`routes:
   -
     id: matrix-ready
     uri: /ready
@@ -374,7 +360,9 @@ func apisixStandaloneConfig(manifest release.Manifest, northboundOrigin string) 
       type: roundrobin
       nodes:
         "iam:8080": 1
-  -
+`)
+	if manifest.IncludesProduct(release.ProductApplicationPaaS) {
+		content.WriteString(`  -
     id: matrix-audit-installation-verification
     uri: /api/audit/v1/installation:verify
     priority: 100
@@ -398,7 +386,24 @@ func apisixStandaloneConfig(manifest release.Manifest, northboundOrigin string) 
       type: roundrobin
       nodes:
         "audit:8080": 1
-  -
+`)
+	} else {
+		// Audit has a wildcard upstream. Block its workload-only operation
+		// even when an unauthenticated client sends a forged service header.
+		content.WriteString(`  -
+    id: matrix-unserved-api
+    uris:
+      - /api/audit/v1/installation:verify
+      - /api/*
+    plugins:
+      serverless-pre-function:
+        phase: rewrite
+        functions:
+          - |
+            return function() return ngx.exit(404) end
+`)
+	}
+	fmt.Fprintf(&content, `  -
     id: matrix-audit
     uri: /api/audit/*
     plugins:
@@ -460,7 +465,9 @@ func apisixStandaloneConfig(manifest release.Manifest, northboundOrigin string) 
       type: roundrobin
       nodes:
         "platform-api:8080": 1
-  -
+`, northboundOrigin)
+	if manifest.IncludesProduct(release.ProductApplicationPaaS) {
+		fmt.Fprintf(&content, `  -
     id: matrix-paas-node-enrollment-bootstrap
     uris:
       - /api/paas/v1/node-enrollments/*/exchange
@@ -637,30 +644,10 @@ func apisixStandaloneConfig(manifest release.Manifest, northboundOrigin string) 
       type: roundrobin
       nodes:
         "paas-api:8080": 1
-  -
-    id: matrix-ui
-    uri: /*
-    plugins:
-      proxy-rewrite:
-        headers:
-          remove:
-            - Authorization
-            - Matrix-Subject-Credential
-            - X-Matrix-Edge-Assertion
-    upstream:
-      type: roundrobin
-      nodes:
-        "matrix-ui:8080": 1
-#END
-`, northboundOrigin, topology.NodeEnrollmentIngressLoopbackPort, northboundOrigin)
-	if strings.HasPrefix(northboundOrigin, "https://") {
-		content = strings.Replace(content, "#END\n", httpsProxyRules(northboundOrigin)+"#END\n", 1)
+`, topology.NodeEnrollmentIngressLoopbackPort, northboundOrigin)
 	}
-	if !manifest.IncludesProduct(release.ProductDevOps) {
-		return []byte(content)
-	}
-	const marker = "  -\n    id: matrix-ui\n"
-	const devopsRoutes = `  -
+	if manifest.IncludesProduct(release.ProductDevOps) {
+		content.WriteString(`  -
     id: matrix-devops-source-ingress
     uri: /api/devops/v1/source-ingress/*
     priority: 200
@@ -721,8 +708,28 @@ func apisixStandaloneConfig(manifest release.Manifest, northboundOrigin string) 
       type: roundrobin
       nodes:
         "devops-api:8080": 1
-`
-	return []byte(strings.Replace(content, marker, devopsRoutes+marker, 1))
+`)
+	}
+	content.WriteString(`  -
+    id: matrix-ui
+    uri: /*
+    plugins:
+      proxy-rewrite:
+        headers:
+          remove:
+            - Authorization
+            - Matrix-Subject-Credential
+            - X-Matrix-Edge-Assertion
+    upstream:
+      type: roundrobin
+      nodes:
+        "matrix-ui:8080": 1
+`)
+	if strings.HasPrefix(northboundOrigin, "https://") {
+		content.WriteString(httpsProxyRules(northboundOrigin))
+	}
+	content.WriteString("#END\n")
+	return []byte(content.String())
 }
 
 // HTTPS terminates in an operator-owned local proxy. The signed installation

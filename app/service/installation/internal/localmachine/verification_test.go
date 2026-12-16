@@ -16,6 +16,8 @@ import (
 	"time"
 
 	auditv1 "github.com/xiak/matrix/api/audit/v1"
+	iamv1 "github.com/xiak/matrix/api/iam/v1"
+	installationv1 "github.com/xiak/matrix/api/installation/v1"
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
 	"github.com/xiak/matrix/app/service/installation/internal/layout"
 	"github.com/xiak/matrix/app/service/installation/internal/lifecycle"
@@ -23,6 +25,80 @@ import (
 )
 
 var verificationTestTime = time.Date(2026, 8, 26, 18, 0, 0, 0, time.UTC)
+
+func TestControlPlaneVerificationRequiresMatchingAuthoritiesAndRelease(t *testing.T) {
+	plan := newControlPlaneInstallPlan(t)
+	plan.Listener = "127.0.0.1"
+	plan.NorthboundOrigin = "https://matrix.example.test:443"
+	manifest := plan.Bundle.Manifest
+	for _, fault := range []string{"", "iam-schema", "audit-schema", "release", "unexpected-json", "console", "unavailable"} {
+		t.Run("fault-"+fault, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+				if request.Method != http.MethodGet || request.Host != "matrix.example.test:443" ||
+					request.Header.Get("Authorization") != "" || request.Header.Get("Cookie") != "" {
+					t.Error("control-plane probe changed method, host or credential boundary")
+				}
+				response.Header().Set("Content-Type", "application/json")
+				switch request.URL.Path {
+				case "/api/iam/ready":
+					schema := manifest.Database.Authorities.IAM
+					if fault == "iam-schema" {
+						schema++
+					}
+					_ = json.NewEncoder(response).Encode(iamv1.Readiness{
+						APIVersion: iamv1.APIVersion, Kind: "Readiness", State: iamv1.ReadinessReady,
+						SchemaVersion: schema, CheckedAt: verificationTestTime,
+					})
+				case "/api/audit/ready":
+					if fault == "unavailable" {
+						response.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					schema := manifest.Database.Authorities.Audit
+					if fault == "audit-schema" {
+						schema++
+					}
+					_ = json.NewEncoder(response).Encode(auditv1.Readiness{
+						APIVersion: auditv1.APIVersion, Kind: "Readiness", State: auditv1.ReadinessReady,
+						SchemaVersion: schema, CheckedAt: verificationTestTime,
+					})
+				case "/api/platform/ready":
+					id := manifest.Release.ID
+					if fault == "release" {
+						id = "matrix-v0.3.0-0123456789ab"
+					}
+					_ = json.NewEncoder(response).Encode(installationv1.Readiness{
+						APIVersion: installationv1.APIVersion, Kind: "Readiness", State: installationv1.ReadinessReady,
+						ReleaseID: id, CheckedAt: verificationTestTime,
+					})
+					if fault == "unexpected-json" {
+						_, _ = response.Write([]byte("{}"))
+					}
+				case "/":
+					if fault != "console" {
+						response.Header().Set("Content-Type", "text/html")
+						_, _ = response.Write([]byte("<!doctype html><title>Matrix</title>"))
+					}
+				default:
+					t.Errorf("unexpected product probe %q", request.URL.Path)
+					response.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			plan.Port = testServerPort(t, server.URL)
+			result, err := newHTTPInstallationVerifier(server.Client()).Verify(context.Background(), plan)
+			want := platformcommand.ErrEffectVerification
+			if fault == "" {
+				want = nil
+			} else if fault == "unavailable" {
+				want = platformcommand.ErrEffectUnavailable
+			}
+			if !errors.Is(err, want) || result.DeploymentID != "" {
+				t.Fatalf("control plane verification returned a workload or wrong failure: %v", err)
+			}
+		})
+	}
+}
 
 func TestHTTPInstallationVerifierPollsExactPaaSAndAuditFacts(t *testing.T) {
 	plan := newInstallPlan(t)

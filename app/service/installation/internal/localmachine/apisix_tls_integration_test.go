@@ -22,6 +22,8 @@ import (
 
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
 	"github.com/xiak/matrix/app/service/installation/internal/layout"
+	"github.com/xiak/matrix/app/service/installation/internal/platformcommand"
+	"github.com/xiak/matrix/app/service/installation/release"
 	"github.com/xiak/matrix/app/service/installation/topology"
 )
 
@@ -41,21 +43,26 @@ func TestAPISIXServesInstallationAuthenticatedEnrollmentTLS(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Fatal("APISIX TLS integration requires the Docker CLI")
 	}
-	for _, selected := range []bool{false, true} {
-		for _, httpsProxy := range []bool{false, true} {
+	for _, httpsProxy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("control-plane-https-proxy-%t", httpsProxy), func(t *testing.T) {
+			assertAPISIXProductAndEnrollmentBoundaries(t, image, newControlPlaneInstallPlan(t), httpsProxy)
+		})
+		for _, selected := range []bool{false, true} {
 			t.Run(fmt.Sprintf("devops-selected-%t-https-proxy-%t", selected, httpsProxy), func(t *testing.T) {
-				assertAPISIXProductAndEnrollmentBoundaries(t, image, selected, httpsProxy)
+				if selected {
+					assertAPISIXProductAndEnrollmentBoundaries(t, image, newDevOpsInstallPlan(t), httpsProxy)
+				} else {
+					assertAPISIXProductAndEnrollmentBoundaries(t, image, newInstallPlan(t), httpsProxy)
+				}
 			})
 		}
 	}
 }
 
-func assertAPISIXProductAndEnrollmentBoundaries(t *testing.T, image string, devopsSelected, httpsProxy bool) {
+func assertAPISIXProductAndEnrollmentBoundaries(t *testing.T, image string, plan platformcommand.InstallPlan, httpsProxy bool) {
 	t.Helper()
-	plan := newInstallPlan(t)
-	if devopsSelected {
-		plan = newDevOpsInstallPlan(t)
-	}
+	withPaaS := plan.Bundle.Manifest.IncludesProduct(release.ProductApplicationPaaS)
+	devopsSelected := plan.Bundle.Manifest.IncludesProduct(release.ProductDevOps)
 	if httpsProxy {
 		plan.Listener = "127.0.0.1"
 		plan.NorthboundOrigin = "https://matrix.example.test:443"
@@ -135,18 +142,25 @@ http {
 	}
 	upstreamName := "matrix-paas-api-test-" + testID
 	t.Cleanup(func() { removeDockerTestContainer(t, upstreamName) })
-	startUpstream := exec.Command(
-		"docker", "run", "--detach", "--name", upstreamName,
+	upstreamArgs := []string{
+		"run", "--detach", "--name", upstreamName,
 		"--label", "com.xiak.matrix.test=node-enrollment-tls",
 		"--cpus", "1", "--memory", "512m", "--pids-limit", "256",
 		"--user", "0:0",
-		"--network", networkName, "--network-alias", "paas-api",
-		"--network-alias", "devops-api", "--network-alias", "matrix-ui",
+		"--network", networkName, "--network-alias", "platform-api",
+		"--network-alias", "matrix-ui",
 		"--network-alias", "iam", "--network-alias", "audit",
-		"--mount", "type=bind,source="+upstreamConfig+",target=/tmp/matrix-paas-api.conf,readonly",
-		"--entrypoint", "/usr/local/openresty/bin/openresty", image,
-		"-c", "/tmp/matrix-paas-api.conf", "-g", "daemon off;",
-	)
+		"--mount", "type=bind,source=" + upstreamConfig + ",target=/tmp/matrix-paas-api.conf,readonly",
+	}
+	if withPaaS {
+		upstreamArgs = append(upstreamArgs, "--network-alias", "paas-api")
+	}
+	if devopsSelected {
+		upstreamArgs = append(upstreamArgs, "--network-alias", "devops-api")
+	}
+	upstreamArgs = append(upstreamArgs, "--entrypoint", "/usr/local/openresty/bin/openresty", image,
+		"-c", "/tmp/matrix-paas-api.conf", "-g", "daemon off;")
+	startUpstream := exec.Command("docker", upstreamArgs...)
 	if output, err := startUpstream.CombinedOutput(); err != nil {
 		t.Fatalf("start APISIX TLS integration upstream: %v: %s", err, strings.TrimSpace(string(output)))
 	}
@@ -179,9 +193,11 @@ http {
 		"--user", "0:0",
 		"--network", networkName,
 		"--env", "APISIX_STAND_ALONE=true",
-		"--publish", "127.0.0.1:" + strconv.Itoa(hostPort) + ":" +
-			strconv.Itoa(int(topology.NodeEnrollmentIngressTargetPort)) + "/tcp",
 		"--publish", "127.0.0.1:" + strconv.Itoa(publicPort) + ":9080/tcp",
+	}
+	if withPaaS {
+		arguments = append(arguments, "--publish", "127.0.0.1:"+strconv.Itoa(hostPort)+":"+
+			strconv.Itoa(int(topology.NodeEnrollmentIngressTargetPort))+"/tcp")
 	}
 	for _, mount := range []struct {
 		source, target string
@@ -196,6 +212,10 @@ http {
 		{layout.AuditEdgeAssertion, "/run/matrix/audit-edge-assertion", true},
 		{layout.PaaSEdgeAssertion, "/run/matrix/paas-edge-assertion", true},
 	} {
+		if !withPaaS && (mount.source == layout.EnrollmentIngressCertificate ||
+			mount.source == layout.EnrollmentIngressPrivateKey || mount.source == layout.PaaSEdgeAssertion) {
+			continue
+		}
 		source := filepath.Join(plan.Root, filepath.FromSlash(mount.source))
 		declaration := "type=bind,source=" + source + ",target=" + mount.target
 		if mount.readOnly {
@@ -207,6 +227,11 @@ http {
 	start := exec.Command("docker", arguments...)
 	if output, err := start.CombinedOutput(); err != nil {
 		t.Fatalf("start APISIX TLS integration container: %v: %s", err, strings.TrimSpace(string(output)))
+	}
+
+	if !withPaaS {
+		assertControlPlaneRoutes(t, containerName, "http://127.0.0.1:"+strconv.Itoa(publicPort), httpsProxy)
+		return
 	}
 
 	issuerDER := readTestFile(t, plan.Root, layout.EnrollmentIssuerCertificate)
@@ -308,6 +333,50 @@ http {
 		MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12,
 		RootCAs: roots, ServerName: serverName,
 	})
+}
+
+func assertControlPlaneRoutes(t *testing.T, containerName, endpoint string, httpsProxy bool) {
+	t.Helper()
+	ready := waitForAPISIXTLS(t, containerName, endpoint+"/ready", nil)
+	ready.Body.Close()
+	if ready.StatusCode != http.StatusOK {
+		t.Fatalf("control-plane gateway readiness = %d", ready.StatusCode)
+	}
+	client := newAPISIXTLSClient(nil, 5*time.Second)
+	for _, probe := range []struct {
+		path, upstream string
+	}{
+		{"/api/iam/ready", "/ready"},
+		{"/api/audit/ready", "/ready"},
+		{"/api/platform/v1/installed-products", "/v1/installed-products"},
+		{"/", "/"},
+		{"/api/paas/v1/applications", ""},
+		{"/api/managed-services/v1/offerings", ""},
+		{"/api/devops/v1/projects", ""},
+		{"/api/audit/v1/installation:verify", ""},
+	} {
+		request, err := http.NewRequest(http.MethodGet, endpoint+probe.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if httpsProxy {
+			request.Host = "matrix.example.test"
+		}
+		request.Header.Set("Matrix-Subject-Credential", "forged-subject")
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		want := http.StatusNoContent
+		if probe.upstream == "" {
+			want = http.StatusNotFound
+		}
+		if response.StatusCode != want || response.Header.Get("X-Matrix-Test-URI") != probe.upstream ||
+			response.Header.Get("X-Matrix-Test-Subject-Credential") != "" {
+			t.Fatalf("control-plane route %s: HTTP %d, upstream %q", probe.path, response.StatusCode, response.Header.Get("X-Matrix-Test-URI"))
+		}
+	}
 }
 
 func assertAPISIXDevOpsRoutes(t *testing.T, endpoint, publicHost string, selected bool) {
