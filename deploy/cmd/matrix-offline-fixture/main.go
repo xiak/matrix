@@ -26,6 +26,7 @@ import (
 
 	installationv1 "github.com/xiak/matrix/api/adapter/installation/v1"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
+	"github.com/xiak/matrix/app/service/installation/release"
 	"github.com/xiak/matrix/deploy/releasebuild"
 )
 
@@ -37,7 +38,13 @@ func main() {
 }
 
 func run() error {
-	if len(os.Args) != 2 || !filepath.IsAbs(os.Args[1]) {
+	kind := release.ManifestKind
+	if len(os.Args) == 3 && os.Args[2] == "control-plane" {
+		kind = release.ControlPlaneManifestKind
+	} else if len(os.Args) != 2 {
+		return errors.New("expected a fixture directory and optional control-plane target")
+	}
+	if !filepath.IsAbs(os.Args[1]) {
 		return errors.New("an unused absolute fixture directory is required")
 	}
 	root := filepath.Clean(os.Args[1])
@@ -46,12 +53,7 @@ func run() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
 	defer cancel()
-	for _, reference := range []string{
-		releasebuild.APISIXBasePinnedReference, releasebuild.AlpineBasePinnedReference, releasebuild.DockerBasePinnedReference,
-		releasebuild.PostgresPinnedReference, releasebuild.MySQLPinnedReference, releasebuild.ElasticsearchPinnedReference,
-		releasebuild.RabbitMQPinnedReference, releasebuild.LogstashPinnedReference, releasebuild.KibanaPinnedReference,
-		releasebuild.RedisPinnedReference, releasebuild.RunnerToolchainReference,
-	} {
+	for _, reference := range releasebuild.AcceptanceImages(kind) {
 		if _, err := docker(ctx, "pull", "--platform", "linux/amd64", reference); err != nil {
 			return errors.New("prepare pinned release image failed: " + reference)
 		}

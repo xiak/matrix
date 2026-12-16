@@ -11,21 +11,26 @@ import { pathToFileURL } from "node:url";
 // Only public UI evidence is exported. Never emit browser errors, HTTP bodies,
 // storage, traces or the private retention fixture: they may contain secrets.
 const [retentionPath, playwrightPath, evidencePath, mode] = process.argv.slice(2);
-const firstUse = mode === "first-use";
+const controlPlane = mode === "control-plane" || mode === "control-first-use";
+const firstUse = mode === "first-use" || mode === "control-first-use";
+const signedIn = (target) => controlPlane
+  ? target.getByRole("button", { name: "退出登录", exact: true })
+  : target.getByRole("button", { name: "打开账号菜单，当前用户 admin", exact: true });
 const origin = process.env.MATRIX_PHASE1_EDGE || "http://127.0.0.1:8080";
-const products = (firstUse ? [] : [
+const products = (firstUse || controlPlane ? [] : [
   { id: "elasticsearch", name: "Elasticsearch 接入示例" },
   { id: "logstash", name: "Logstash 接入示例" },
   { id: "kibana", name: "Kibana 接入示例" },
   { id: "redis", name: "Redis 接入示例" },
 ]).map((product) => ({ ...product, instance: `handbook-browser-${product.id}` }));
 const report = {
-  kind: "matrix-signed-product-browser-acceptance-v1",
+  kind: controlPlane ? "matrix-control-plane-browser-acceptance-v1" : "matrix-signed-product-browser-acceptance-v1",
   status: "FAILED",
   startedAt: new Date().toISOString(),
   completedAt: null,
   stage: "private-input",
   checks: [],
+  ...(controlPlane ? { tenantRequests: 0 } : {}),
   pageErrors: 0,
   serverErrors: 0,
   observedFailurePhase: null,
@@ -151,7 +156,7 @@ async function readInstance(product, phase) {
 }
 
 try {
-  assert.ok(process.argv.length === 5 || (process.argv.length === 6 && firstUse));
+  assert.ok(process.argv.length === 5 || (process.argv.length === 6 && (firstUse || controlPlane)));
   assert.equal(process.platform, "linux");
   assert.equal(new URL(origin).hostname, "127.0.0.1");
   assert.ok(["http:", "https:"].includes(new URL(origin).protocol));
@@ -194,6 +199,10 @@ try {
     page = await context.newPage();
     page.setDefaultTimeout(30_000);
     page.setDefaultNavigationTimeout(30_000);
+    if (controlPlane) page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.origin === origin && /^\/api\/(paas|devops|managedservice)\//.test(url.pathname)) report.tenantRequests += 1;
+    });
     page.on("pageerror", () => { report.pageErrors += 1; });
     page.on("response", (response) => {
       if (new URL(response.url()).origin === origin && response.status() >= 500) report.serverErrors += 1;
@@ -216,7 +225,7 @@ try {
       await form.locator('[name="confirmedPassword"]').fill(replacementPassword);
       await form.getByRole("button", { name: "保存并进入控制台", exact: true }).click();
       await form.waitFor({ state: "detached" });
-      await page.getByRole("button", { name: "打开账号菜单，当前用户 admin", exact: true }).waitFor();
+      await signedIn(page).waitFor();
       assert.equal(await page.locator("#login-form").count(), 0);
       password = replacementPassword;
       replacementPassword = undefined;
@@ -225,8 +234,8 @@ try {
       await page.screenshot({ path: path.join(evidencePath, "https-first-use-console.jpg"), type: "jpeg", quality: 80, fullPage: true });
     });
     await step("administrator-ui-logout", async () => {
-      await page.getByRole("button", { name: "打开账号菜单，当前用户 admin", exact: true }).click();
-      await page.getByRole("menuitem", { name: "注销并撤销 IAM 会话", exact: true }).click();
+      await signedIn(page).click();
+      if (!controlPlane) await page.getByRole("menuitem", { name: "注销并撤销 IAM 会话", exact: true }).click();
       await page.locator("#login-form").waitFor();
       await page.reload();
       await page.locator("#login-form").waitFor();
@@ -236,7 +245,7 @@ try {
       await page.locator("#login-password").fill(password);
       await page.getByRole("button", { name: "登录控制台", exact: true }).click();
       await page.locator("#login-form").waitFor({ state: "detached" });
-      await page.getByRole("button", { name: "打开账号菜单，当前用户 admin", exact: true }).waitFor();
+      await signedIn(page).waitFor();
       assert.equal(await page.locator("#password-change-form").count(), 0);
     });
   }
@@ -248,7 +257,7 @@ try {
       if (response.status !== 200 || typeof body.session?.id !== "string" || Object.hasOwn(body, "credential")) throw new Error("Invalid browser session restoration");
       return body.session.id;
     });
-    await page.getByRole("button", { name: "打开账号菜单，当前用户 admin", exact: true }).waitFor();
+    await signedIn(page).waitFor();
     const original = await current(page);
     const secure = new URL(origin).protocol === "https:";
     const cookie = (await page.context().cookies(origin)).find((value) => value.name === (secure ? "__Host-matrix-session" : "matrix-session"));
@@ -258,17 +267,39 @@ try {
     assert.equal(cookie?.path, "/");
     assert.ok(cookie.expires > Date.now() / 1000);
     await page.reload();
-    await page.getByRole("button", { name: "打开账号菜单，当前用户 admin", exact: true }).waitFor();
+    await signedIn(page).waitFor();
     assert.equal(await current(page), original);
     assert.equal(await page.evaluate(() => [...Object.values(localStorage), ...Object.values(sessionStorage)].some((value) => /mx1\.[A-Za-z0-9_-]{43}/.test(value))), false);
     const sibling = await page.context().newPage();
     try {
       await sibling.goto(`${origin}/console/`);
-      await sibling.getByRole("button", { name: "打开账号菜单，当前用户 admin", exact: true }).waitFor();
+      await signedIn(sibling).waitFor();
       assert.equal(await current(sibling), original);
     } finally { await sibling.close(); }
   });
 
+  if (controlPlane) {
+    await step("empty-authorized-service-list", async () => {
+      await page.getByText("当前账号暂无可用服务。", { exact: false }).waitFor();
+      assert.equal(await page.locator('a[href^="/console/products/"],a[href^="/console/devops/"],a[href^="/console/catalog/"]').count(), 0);
+      assert.equal(await page.evaluate(async () => (await fetch("/api/platform/v1/installed-products")).status), 401);
+      await page.setViewportSize({ width: 360, height: 800 });
+      await signedIn(page).waitFor();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      await page.setViewportSize({ width: 1440, height: 900 });
+    });
+    await step("identity-and-audit-without-tenant-apis", async () => {
+      for (const [label, route] of [["访问控制", "access"], ["审计日志", "audit"]]) {
+        await page.getByRole("navigation", { name: "控制面导航" }).getByRole("link", { name: label, exact: true }).click();
+        await page.waitForURL(`${origin}/console/${route}/`);
+        await page.getByRole("heading", { name: label, level: 1, exact: true }).first().waitFor();
+      }
+      assert.equal(report.tenantRequests, 0);
+      for (const route of ["/console/products/mysql/", "/console/devops/", "/api/paas/ready", "/api/devops/ready"]) {
+        assert.equal((await page.request.get(origin + route)).status(), 404);
+      }
+    });
+  }
   for (const product of products) {
     await step(`${product.id}-service-activation`, async () => {
       await visit(product);

@@ -9,6 +9,7 @@ matrix_go_library(
     deps = [
         "//api/adapter/installation/v1:installation",
         "//api/iam/v1:iam",
+        "//app/service/installation/release",
         "//deploy/releasebuild",
     ],
 )

@@ -174,6 +174,20 @@ func inputsFor(products []installationrelease.Product) buildInputs {
 	return inputs
 }
 
+// AcceptanceImages provides the exact pinned inputs for an offline acceptance
+// build. The fixture must not maintain a separate list of product images.
+func AcceptanceImages(kind string) []string {
+	if kind != installationrelease.ManifestKind && kind != installationrelease.ControlPlaneManifestKind {
+		return nil
+	}
+	inputs := inputsFor(builtProducts(Config{Kind: kind}))
+	images := make([]string, 0, len(inputs.bases))
+	for _, base := range inputs.bases {
+		images = append(images, base.reference)
+	}
+	return images
+}
+
 var imageRecipes = []imageRecipe{
 	{
 		component: "apisix", baseReference: APISIXBasePinnedReference,
