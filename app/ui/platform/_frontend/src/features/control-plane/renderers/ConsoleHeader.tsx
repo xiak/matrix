@@ -10,6 +10,7 @@ import type { ConsoleScene } from "../scenes/consoleScene";
 import { AccountMenu, type AccountIdentity } from "./AccountMenu";
 import { GlobalSearch } from "./GlobalSearch";
 import { NotificationCenter } from "./NotificationCenter";
+import { administration } from "../scenes/serviceDirectory";
 import { ProductLauncher } from "./ProductLauncher";
 import { RegionSwitcher } from "./ScopeSwitcher";
 import { useServiceDirectory } from "./ServiceDirectory";
@@ -91,7 +92,7 @@ export const ConsoleHeader = memo(function ConsoleHeader({ scene, readServiceDef
         {scene.preview ? <span className={styles.previewChip} title={t("previewHint")}><span aria-hidden="true" />MOCK<span className={styles.previewLabel}>{t("preview")}</span></span> : null}
         <div aria-label={t("globalTools")} className={styles.tools}>
           {scene.preview ? <NotificationCenter activeOperationCount={scene.activeOperationCount} messages={scene.messages} onOpenChange={openPanel("notifications")} open={activePanel === "notifications"} /> : null}
-          <AccountMenu accessHref={roleSessionActive ? null : "/console/access/"} identity={identity} onLogout={onLogout} onOpenChange={openPanel("account")} open={activePanel === "account"} revoking={revoking} roleAccessHref={roleAccessHref} roleSessionActive={roleSessionActive} />
+          <AccountMenu administration={administration.filter((item) => item.id !== "iam")} accessHref={roleSessionActive ? null : "/console/access/"} identity={identity} onLogout={onLogout} onOpenChange={openPanel("account")} open={activePanel === "account"} revoking={revoking} roleAccessHref={roleAccessHref} roleSessionActive={roleSessionActive} />
         </div>
       </div>
     </Layout.Header>

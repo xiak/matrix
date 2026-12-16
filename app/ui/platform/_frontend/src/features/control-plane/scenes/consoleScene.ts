@@ -233,7 +233,7 @@ export type ConsoleWorkspaceScene =
 
 export type ConsoleScene = {
   section: ConsoleSection;
-  productId: import("./serviceDirectory").ServiceId | "console" | "managed-services";
+  productId: import("./serviceDirectory").WorkspaceId | "console" | "managed-services";
   preview: boolean;
   scope: ConsoleScopeScene | null;
   search: Array<GlobalSearchResultScene & { resourceKind: import("../domain/experience").ExperienceResource["kind"] }>;

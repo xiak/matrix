@@ -48,7 +48,7 @@ async function openDirectory(props: DirectoryProps = {}) {
 afterEach(() => { cleanup(); localStorage.clear(); useConsoleUiStore.getState().resetSessionUi(); vi.clearAllMocks(); });
 
 describe("ProductLauncher", () => {
-  it("keeps LIVE platform workspaces navigable while lazily adding backend managed products", async () => {
+  it("keeps LIVE tenant workspaces navigable while lazily adding backend managed products", async () => {
     const readServiceDefinitions = vi.fn().mockResolvedValue(liveDirectory());
     useConsoleUiStore.getState().toggleFavoriteService("postgresql");
     useConsoleUiStore.getState().visitService("postgresql");
@@ -59,10 +59,9 @@ describe("ProductLauncher", () => {
     await user.click(screen.getByRole("button", { name: "打开产品与服务" }));
     const service = await screen.findByRole("link", { name: /后端 mysql/ });
     expect(service.getAttribute("href")).toBe("/console/products/mysql/");
-    expect(screen.getByRole("status").textContent).toBe("4 项服务");
+    expect(screen.getByRole("status").textContent).toBe("2 项服务");
     expect(screen.getByRole("link", { name: /应用托管/ }).getAttribute("href")).toBe("/console/applications/");
-    expect(screen.getByRole("link", { name: /访问管理/ }).getAttribute("href")).toBe("/console/access/");
-    expect(screen.getByRole("link", { name: /审计服务/ }).getAttribute("href")).toBe("/console/audit/");
+    expect(screen.queryByRole("link", { name: /访问管理|审计服务|区域与节点/ })).toBeNull();
     expect(screen.queryByRole("link", { name: /PostgreSQL|DevOps/ })).toBeNull();
     const categories = within(screen.getByRole("navigation", { name: "服务分类" }));
     expect(categories.getByRole("button", { name: /^我的收藏/ }).textContent).toBe("我的收藏0");
@@ -74,41 +73,51 @@ describe("ProductLauncher", () => {
     expect(readServiceDefinitions).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps governance entries out of search results, counts and favorites even with colliding backend ids", async () => {
+    const readServiceDefinitions = vi.fn().mockResolvedValue(liveDirectory(["iam", "audit", "regions", "mysql"]));
+    const { user, search } = await openDirectory({ preview: false, readServiceDefinitions });
+    await screen.findByRole("link", { name: /后端 mysql/ });
+    expect(screen.queryByText(/后端 (iam|audit|regions)/)).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("2 项服务");
+    await user.type(search, "IAM");
+    expect(screen.getByRole("status").textContent).toBe("0 项服务");
+    expect(screen.queryByRole("button", { name: /收藏 访问管理/ })).toBeNull();
+  });
+
   it("shows unsupported backend services honestly without inventing a destination", async () => {
     await openDirectory({ preview: false, readServiceDefinitions: vi.fn().mockResolvedValue(liveDirectory(["unregistered-service"])) });
     expect(await screen.findByText("后端 unregistered-service")).toBeTruthy();
     expect(screen.getByText("当前控制台尚未接入此服务页面。")).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toBe("4 项服务");
-    expect(within(screen.getByRole("dialog")).queryAllByRole("link")).toHaveLength(3);
+    expect(screen.getByRole("status").textContent).toBe("2 项服务");
+    expect(within(screen.getByRole("dialog")).queryAllByRole("link")).toHaveLength(1);
   });
 
   it.each([
     [403, "无法读取受管产品目录"],
     [401, "请重新登录后读取受管产品目录"],
     [503, "受管产品目录暂不可用"]
-  ])("keeps LIVE %s local to managed products while platform workspaces stay usable", async (status, title) => {
+  ])("keeps LIVE %s local to managed products while tenant workspaces stay usable", async (status, title) => {
     const readServiceDefinitions = vi.fn().mockRejectedValueOnce(new HttpProblem(status, "unavailable")).mockResolvedValueOnce(liveDirectory());
     const { user } = await openDirectory({ preview: false, readServiceDefinitions });
     expect(await screen.findByText(title)).toBeTruthy();
     expect(screen.getByRole("link", { name: /应用托管/ })).toBeTruthy();
-    expect(screen.getByRole("link", { name: /访问管理/ })).toBeTruthy();
-    expect(screen.getByRole("link", { name: /审计服务/ })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /访问管理|审计服务|区域与节点/ })).toBeNull();
     await user.click(screen.getByRole("button", { name: "重试读取" }));
     expect(await screen.findByRole("link", { name: /后端 mysql/ })).toBeTruthy();
     expect(readServiceDefinitions).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps only integrated platform workspaces when the managed-product directory is empty", async () => {
+  it("keeps only integrated tenant workspaces when the managed-product directory is empty", async () => {
     const { user } = await openDirectory({ preview: false, readServiceDefinitions: vi.fn().mockResolvedValue(liveDirectory([])) });
     expect(await screen.findByRole("link", { name: /应用托管/ })).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toBe("3 项服务");
-    expect(within(screen.getByRole("dialog")).queryAllByRole("link")).toHaveLength(3);
+    expect(screen.getByRole("status").textContent).toBe("1 项服务");
+    expect(within(screen.getByRole("dialog")).queryAllByRole("link")).toHaveLength(1);
     expect(screen.queryByRole("link", { name: /DevOps|云监控|日志服务|区域与节点/ })).toBeNull();
     await user.click(screen.getByRole("button", { name: /^数据库/ }));
     expect(screen.getByRole("heading", { name: "暂无可用服务" })).toBeTruthy();
   });
 
-  it("navigates to a platform workspace before the managed-product read settles", async () => {
+  it("navigates to a hosting workspace before the managed-product read settles", async () => {
     const readServiceDefinitions = vi.fn(() => new Promise<ServiceDefinitionDirectory>(() => {}));
     const { user } = await openDirectory({ preview: false, readServiceDefinitions });
 
@@ -141,7 +150,7 @@ describe("ProductLauncher", () => {
     [" PG ", "云数据库 PostgreSQL"],
     ["ｐｇ", "云数据库 PostgreSQL"],
     ["cI/cD", "研发效能 DevOps"],
-    ["权限", "访问管理 IAM"],
+    ["消息队列", "RabbitMQ 消息队列"],
     ["发布 环境", "研发效能 DevOps"]
   ])("finds service names, capabilities and aliases with %s", async (query, expected) => {
     const { user, search } = await openDirectory();
@@ -190,7 +199,7 @@ describe("ProductLauncher", () => {
     expect(screen.getByRole("dialog")).toBeTruthy();
     search.focus();
     await user.keyboard("{Shift>}{Tab}{/Shift}");
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "收藏 审计服务" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "收藏 日志服务" }));
   });
 
   it("keeps no-match searches inert and provides a reset", async () => {
@@ -252,8 +261,8 @@ describe("ProductLauncher", () => {
     await user.click(categories.getByRole("button", { name: /^全部服务/ }));
     await user.keyboard("{End}");
     expect(document.activeElement).toBe(categories.getByRole("button", { name: /^管理与治理/ }));
-    expect(screen.getByRole("status").textContent).toBe("3 项服务");
-    screen.getByRole("button", { name: "收藏 审计服务" }).focus();
+    expect(screen.getByRole("status").textContent).toBe("2 项服务");
+    screen.getByRole("button", { name: "收藏 日志服务" }).focus();
     await user.tab();
     expect(screen.getByRole("dialog").getAttribute("aria-modal")).toBe("true");
     expect(document.activeElement).toBe(screen.getByRole("searchbox"));

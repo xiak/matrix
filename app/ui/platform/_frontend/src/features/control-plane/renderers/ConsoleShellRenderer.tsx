@@ -90,7 +90,7 @@ import { ConsoleWorkspaceRenderer } from "./ConsoleWorkspaceRenderer";
 import { ManagedServiceCommandNotice, ManagedServicePageActions } from "./ManagedServiceCommandNotice";
 import styles from "./ConsoleShellRenderer.module.css";
 import { managedProductIcons, useServiceDirectory } from "./ServiceDirectory";
-import type { ServiceId } from "../scenes/serviceDirectory";
+import type { WorkspaceId } from "../scenes/serviceDirectory";
 import { parseControlPlanePathname } from "../routes/parseControlPlaneRoute";
 import { ConsoleNavigationProvider, useConsoleNavigation } from "../routes/ConsoleNavigation";
 import { buildConsoleFrame } from "../scenes/buildConsoleScene";
@@ -106,7 +106,7 @@ const contextIcons = {
   logs: FileText,
   audit: ScrollText,
   iam: ShieldCheck
-} satisfies Record<ServiceId | "console" | "managed-services", typeof Database>;
+} satisfies Record<WorkspaceId | "console" | "managed-services", typeof Database>;
 
 const navigationIcons = {
   policy: FileText,
