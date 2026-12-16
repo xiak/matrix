@@ -359,16 +359,23 @@ try {
             return result;
           }
           demand((await fetch(root + "services")).status === 401);
-          const call = async (collection, expected, key, payload) => {
-            result.stage = collection.split("/")[0] + (key ? "-command" : "-read");
+          const call = async (collection, expected, key, payload, action) => {
+            const label = action ?? collection.split("/")[0] + (key ? "-command" : "-read");
+            // A socket failure must never inherit a previous response's HTTP status.
+            result.status = 0;
+            result.stage = label + "-transport";
             const response = await fetch(root + collection, {
-              method: key ? "POST" : "GET",
+              method: key ? "POST" : "GET", cache: "no-store",
               headers: { ...headers, ...(key ? { "Idempotency-Key": key } : {}), ...(payload ? { "Content-Type": "application/json" } : {}) },
               body: payload ? JSON.stringify(payload) : undefined
             });
             result.status = response.status;
+            result.stage = label + "-status";
             demand(response.status === expected);
-            return response.json();
+            result.stage = label + "-decode";
+            const body = await response.json();
+            result.stage = label + "-contract";
+            return body;
           };
           const services = (await call("services", 200)).items;
           const offers = (await call("offerings", 200)).items;
@@ -384,13 +391,23 @@ try {
           const endpoint = "service-installations/live-" + product;
           const waitPhase = async (url, phase) => {
             for (let i = 0; i < 180; ++i) {
-              const instance = await call(url, 200);
+              const instance = await call(url, 200, undefined, undefined, phase === "READY" ? "ready-read" : "termination-read");
               if (instance.phase === phase) return instance;
+              // Never expose arbitrary provider or tenant text in job evidence.
+              demand(["PENDING", "PROVISIONING", "FAILED", "ROLLBACK_FAILED", "TERMINATION_PENDING",
+                "TERMINATING", "TERMINATION_FAILED", "TERMINATED", "READY"].includes(instance.phase));
               result.stage = "instance-" + instance.phase;
               demand(!instance.phase.includes("FAILED"));
               await new Promise((resolve) => setTimeout(resolve, 1500));
             }
             demand(false);
+          };
+          const verifyTerminated = (item, id) => {
+            result.stage = "termination-identity";
+            demand(item.id === id && item.phase === "TERMINATED" &&
+              item.operation.kind === "TERMINATE" && item.operation.phase === "READY" && Boolean(item.operation.id));
+            result.stage = "termination-access-revocation";
+            demand(item.endpoint === null && item.credentialReference === null);
           };
           const usage = async (count) => {
             const items = (await call("quota-entitlements", 200)).items;
@@ -404,7 +421,7 @@ try {
           };
           if (mode === "dynamic-reattached" || mode === "dynamic-reopened") {
             const historical = await call(endpoint, 200);
-            demand(historical.phase === "TERMINATED" && !historical.endpoint && !historical.credentialReference);
+            verifyTerminated(historical, "live-" + product);
             await usage(0);
             if (closed) await call("quota-entitlements", 409, "live-reattached", quota);
             result.retainedAuthority = true;
@@ -447,9 +464,19 @@ try {
           if (mode === "dynamic-terminate") {
             for (const instance of instances.reverse()) {
               const url = "service-installations/" + instance.id;
-              await call(url + "/termination", 202, instance.id + "-remove");
+              const remove = (status) => call(url + "/termination", status, instance.id + "-remove",
+                undefined, status === 202 ? "termination-submit" : "termination-replay");
+              const pending = await remove(202);
+              demand(pending.id === instance.id && pending.phase === "TERMINATION_PENDING" &&
+                pending.operation.kind === "TERMINATE" && Boolean(pending.operation.id));
               const terminated = await waitPhase(url, "TERMINATED");
-              demand(!terminated.endpoint && !terminated.credentialReference);
+              verifyTerminated(terminated, instance.id);
+              result.stage = "termination-completion";
+              demand(terminated.operation.id === pending.operation.id && terminated.resourceVersion > pending.resourceVersion);
+              const replayed = await remove(200);
+              verifyTerminated(replayed, instance.id);
+              result.stage = "termination-idempotency";
+              demand(replayed.operation.id === terminated.operation.id && replayed.resourceVersion === terminated.resourceVersion);
             }
             await usage(0);
           }
