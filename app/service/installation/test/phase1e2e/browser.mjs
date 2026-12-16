@@ -348,6 +348,39 @@ try {
           };
           await usage(1);
           if (mode === "dynamic-closed") await call("quota-entitlements", 409, "live-closed", quota);
+          if (mode === "dynamic-closed") {
+            // Prove an authenticated, ungranted identity cannot read the
+            // administrator's resource. Keep both sessions inside Chromium.
+            const iam = async (route, expected, auth, payload) => {
+              result.stage = "restricted-" + route.split("/").pop();
+              const response = await fetch("/api/iam/v1/" + route, {
+                method: "POST", headers: { ...auth, "Content-Type": "application/json" },
+                credentials: auth === headers ? "same-origin" : "omit", body: JSON.stringify(payload)
+              });
+              result.status = response.status;
+              demand(response.status === expected);
+              return response.json();
+            };
+            const random = () => "Mx1!" + crypto.randomUUID() + "-z9Q";
+            const initial = random(), updated = random();
+            const account = await iam("users", 201, headers, {
+              loginName: "isolated", displayName: "Redis acceptance", initialPassword: initial,
+              permissionBoundary: null, requestId: "live-create-reader"
+            });
+            const loginName = account.loginName + "@" + account.accountId;
+            const first = await iam("auth/login", 200, {}, { loginName, password: initial, requestId: "live-reader-first" });
+            await iam("auth/password", 200, { Authorization: "Bearer " + first.credential }, {
+              currentPassword: initial, newPassword: updated, requestId: "live-reader-change"
+            });
+            const user = await iam("auth/login", 200, {}, { loginName, password: updated, requestId: "live-reader-login" });
+            demand(!user.mustChangePassword && Boolean(user.credential) && user.session.principalId === account.id);
+            result.stage = "restricted-instance";
+            const denied = await fetch(root + endpoint, { credentials: "omit", headers: { Authorization: "Bearer " + user.credential } });
+            result.status = denied.status;
+            demand(denied.status === 403);
+            result.ungrantedIdentityDenied = true;
+            await usage(1);
+          }
           if (mode === "dynamic-terminate") {
             await call(endpoint + "/termination", 202, "live-remove");
             const terminated = await waitPhase("TERMINATED");

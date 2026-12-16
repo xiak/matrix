@@ -111,7 +111,8 @@ func (p *productEffects) ProjectProducts(_ InstallPlan, i lifecycle.ProductInven
 	p.publication = i
 	return nil
 }
-func (p *productEffects) ReconcileProducts(_ context.Context, _ InstallPlan, next []lifecycle.ProductBinding, adapter, retiring string) error {
+func (p *productEffects) ReconcileProducts(_ context.Context, _ InstallPlan, target ProductDeployment) error {
+	next, adapter, retiring := target.Bindings, target.RuntimeDigest, target.Retiring
 	p.executions++
 	if p.publication.Pending == nil || adapter == "" {
 		return ErrEffectOutcomeUnknown

@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,10 +15,12 @@ import (
 // fences concurrent admissions, including removals of dependencies. No tenant
 // quota, credential or provider state crosses this boundary.
 type ProductInventory struct {
-	Generation uint64           `json:"generation"`
-	Bindings   []ProductBinding `json:"bindings"`
-	Pending    *ProductChange   `json:"pending,omitempty"`
-	Last       *ProductReceipt  `json:"last,omitempty"`
+	// Removal never transfers the retained tenant history to another publisher.
+	Retained   map[string]ProductPackage `json:"retained,omitempty"`
+	Generation uint64                    `json:"generation"`
+	Bindings   []ProductBinding          `json:"bindings"`
+	Pending    *ProductChange            `json:"pending,omitempty"`
+	Last       *ProductReceipt           `json:"last,omitempty"`
 }
 
 type ProductPackage struct {
@@ -78,7 +81,7 @@ func (change ProductChange) validate() error {
 	}
 	switch change.Action {
 	case InstallProduct, UpgradeProduct:
-		if change.Candidate == nil || !change.Candidate.valid() || (change.Action == InstallProduct) != (change.Candidate.Release.PreviousID == "") {
+		if change.Candidate == nil || !change.Candidate.valid() || (change.Action == UpgradeProduct && change.Candidate.Release.PreviousID == "") {
 			return ErrPrecondition
 		}
 	case CloseSales, OpenSales, UninstallProduct, RollbackProduct:
@@ -132,7 +135,16 @@ func (inventory ProductInventory) ProposedBindings() ([]ProductBinding, error) {
 	}
 	switch change.Action {
 	case InstallProduct:
-		next = slices.Insert(next, index, ProductBinding{ID: change.ProductID, Current: *change.Candidate})
+		prior, retained := inventory.Retained[change.ProductID]
+		if retained && prior != *change.Candidate || !retained && change.Candidate.Release.PreviousID != "" {
+			return nil, ErrPrecondition
+		}
+		for _, owner := range inventory.Retained {
+			if owner.RuntimeDigest != change.Candidate.RuntimeDigest {
+				return nil, ErrPrecondition
+			}
+		}
+		next = slices.Insert(next, index, ProductBinding{ID: change.ProductID, Current: *change.Candidate, SalesClosed: retained})
 	case UpgradeProduct:
 		before := next[index].Current
 		if !change.Candidate.succeeds(before) {
@@ -213,6 +225,20 @@ func FinishProductChange(j Journal, change ProductChange, outcome Outcome) (Jour
 		if err != nil {
 			return Journal{}, err
 		}
+		if change.Action == UninstallProduct {
+			previous, _ := inventory.Binding(change.ProductID)
+			inventory.Retained = maps.Clone(inventory.Retained)
+			if inventory.Retained == nil {
+				inventory.Retained = make(map[string]ProductPackage)
+			}
+			inventory.Retained[change.ProductID] = previous.Current
+		} else if change.Action == InstallProduct && inventory.Retained != nil {
+			inventory.Retained = maps.Clone(inventory.Retained)
+			delete(inventory.Retained, change.ProductID)
+			if len(inventory.Retained) == 0 {
+				inventory.Retained = nil
+			}
+		}
 		inventory.Bindings = bindings
 	case OutcomeRolledBack:
 	default:
@@ -234,6 +260,18 @@ func validateInventory(j Journal) error {
 	if j.CurrentReleaseID == "" || j.Node != nil || i.Bindings == nil || i.Generation >= 9007199254740992 ||
 		(i.Generation == 0) != (i.Last == nil) || (i.Generation == 0 && (len(i.Bindings) > 0 || i.Pending == nil)) || checkBindings(i.Bindings) != nil {
 		return ErrPrecondition
+	}
+	runtime := ""
+	if len(i.Bindings) > 0 {
+		runtime = i.Bindings[0].Current.RuntimeDigest
+	}
+	for id, retained := range i.Retained {
+		_, known := managed.Provider(id)
+		_, active := i.Binding(id)
+		if !known || active || !retained.valid() || i.Generation == 0 || runtime != "" && runtime != retained.RuntimeDigest {
+			return ErrPrecondition
+		}
+		runtime = retained.RuntimeDigest
 	}
 	if i.Last != nil && (i.Last.Change.validate() != nil || i.Last.Change.ExpectedGeneration+1 != i.Generation ||
 		(i.Last.Outcome != OutcomeSucceeded && i.Last.Outcome != OutcomeRolledBack)) {

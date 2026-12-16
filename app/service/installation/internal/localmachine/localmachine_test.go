@@ -305,6 +305,87 @@ func TestEnrollmentControllerCannotAdoptSubstitutedMaterial(t *testing.T) {
 	}
 }
 
+func TestProductStagingAndIsolatedExecutionAuthority(t *testing.T) {
+	f, err := releasetest.WriteProductAdmission(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := fixtureInstallPlan(t, f[0])
+	if err := stageInstallation(plan, rand.Reader); err != nil {
+		t.Fatal(err)
+	}
+	operator := &Effects{entropy: rand.Reader}
+	stage := func(supplier releasetest.Fixture, id release.ProductID) release.VerifiedBundle {
+		key, err := os.ReadFile(supplier.TrustPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bundle, err := release.VerifyServiceDirectory(supplier.Root, key, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := operator.StageProduct(plan, bundle, key); err != nil {
+			t.Fatal(err)
+		}
+		verified, err := loadProductPackage(plan, id, bundle.ManifestSHA256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return verified
+	}
+	adapter := stage(f[1], release.ProductApplicationPaaS)
+	redis := stage(f[2], "redis")
+	if _, err := loadProductPackage(plan, "mysql", redis.ManifestSHA256); err == nil {
+		t.Fatal("substituted product identity")
+	}
+	options := topology.Options{InstallationID: plan.InstallationID, Root: "/srv/matrix", Listener: plan.Listener, Port: plan.Port, NorthboundOrigin: plan.NorthboundOrigin}
+	compiled, err := topology.CompileManaged(plan.Bundle.Manifest, options, adapter, []topology.ManagedService{{Package: redis, SalesClosed: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc platformComposeExpectation
+	if err := json.Unmarshal(compiled.ComposeJSON, &doc); err != nil || len(doc.Services) != 4 {
+		t.Fatal("unexpected execution topology", err)
+	}
+	for name, service := range doc.Services {
+		for _, volume := range service.Volumes {
+			if volume.Source == "/var/run/docker.sock" && name == "managed-worker" {
+				continue
+			}
+			if !strings.HasPrefix(volume.Source, "/srv/matrix/products/runtime/") {
+				t.Fatal("platform state exposed to product", name, volume.Source)
+			}
+		}
+		if name == "product-db" && slices.Contains(service.Networks, "platform") {
+			t.Fatal("product database bridged onto control network")
+		}
+	}
+	if err := operator.prepareProductStorage(plan.Root, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := operator.prepareProductStorage(plan.Root, true); err == nil {
+		t.Fatal("treated empty product authority as an existing installation")
+	}
+	database := filepath.Join(plan.Root, layout.ProductRoot, layout.PostgresData)
+	if err := os.WriteFile(filepath.Join(database, "retained"), []byte("retained"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := operator.prepareProductStorage(plan.Root, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{layout.PaaSAPI, layout.PaaSWorker, layout.PostgresMigration} {
+		if !bytes.Contains(readTestFile(t, plan.Root, layout.ProductRoot+"/"+key), []byte("@product-db:5432/")) {
+			t.Fatal("incorrect database target")
+		}
+	}
+	if err := os.WriteFile(filepath.Join(redis.Root, redis.Manifest.Files[0].Path), []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadProductPackage(plan, "redis", redis.ManifestSHA256); err == nil {
+		t.Fatal("tampered product executed")
+	}
+}
+
 func TestStageControlPlaneExcludesTenantAuthorityAndWorkloads(t *testing.T) {
 	plan := newControlPlaneInstallPlan(t)
 	if err := stageInstallation(plan, rand.Reader); err != nil {
@@ -526,7 +607,7 @@ func TestStageAndConfigurePreserveCredentialsAndExposeOnlyWorkload(t *testing.T)
 		{layout.PaaSWorker, "matrix_paas_worker_login"},
 	} {
 		content := readTestFile(t, plan.Root, database.path)
-		if err := validateDatabaseDSN(string(content), database.role); err != nil {
+		if err := controlDatabase.validateDatabaseDSN(string(content), database.role); err != nil {
 			t.Fatalf("validate staged database credential %s: %v", database.path, err)
 		}
 		clear(content)

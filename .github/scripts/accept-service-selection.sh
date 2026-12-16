@@ -34,7 +34,7 @@ platform_command() {
   local result="$work/private/$action.json"
   if ! timeout 12m "$executable" --format json platform "$action" --root "$MATRIX_PHASE1_ROOT" "$@" >"$result" 2>"$work/private/$action.stderr"; then
     # Only a closed fault code may leave the namespace.
-    jq -r '.error.code | select(type=="string" and test("^[A-Za-z0-9._-]{1,100}$"))' "$result" || true
+    jq -r '.error.code | select(type=="string" and test("^[A-Za-z0-9._-]{1,100}$"))' "$work/private/$action.stderr" || true
     return 1
   fi
   [[ ! -s "$work/private/$action.stderr" ]]
@@ -140,15 +140,20 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic-redis ]]; then
       --service-id redis --expected-generation "$generation" "$@" >"$output" 2>"$work/private/product-stderr" || code=$?
     if [[ "$expected" == success ]]; then
       if [[ "$code" != 0 ]]; then
-        jq -r '.error.code | select(type=="string" and test("^[A-Z0-9_]+$"))' "$output" || true
+        jq -r '.error.code | select(type=="string" and test("^[A-Z0-9_]+$"))' "$work/private/product-stderr" || true
+        docker events --since 5m --until "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --filter type=container --format '{{json .}}' |
+          jq -r 'select(.Actor.Attributes["com.xiak.matrix.role"] // "" | test("^(managed-|matrix-managed-|product-db|migration-managed-)")) |
+            [.Actor.Attributes["com.xiak.matrix.role"],.Action,.Actor.Attributes.exitCode] | @tsv' |
+          grep -E '^[a-z-]+[[:space:]]+(create|start|stop|destroy|die|health_status: [a-z]+)[[:space:]]*[0-9]*$' | tail -30 || true
         docker ps -a --format '{{.Label "com.docker.compose.service"}} {{.Status}}' | grep -E '^(product-db|matrix-managed-api|managed-worker|managed-audit) ' || true
         return 1
       fi
+      [[ ! -s "$work/private/product-stderr" && -s "$output" ]]
       jq -e --argjson n "$((generation+1))" '.kind=="ProductInventory" and .inventory.generation==$n and
         .inventory.pending==null and .inventory.last.outcome=="SUCCEEDED"' "$output" >/dev/null
     else
-      [[ "$code" != 0 ]]
-      jq -e --arg error "$expected" '.error.code==$error' "$output" >/dev/null
+      [[ "$code" != 0 && ! -s "$output" && -s "$work/private/product-stderr" ]]
+      jq -e --arg error "$expected" '.kind=="ProductCommandFailure" and .error.code==$error' "$work/private/product-stderr" >/dev/null
     fi
     capture_control > "$work/evidence/platform-current.json"
     cmp "$work/evidence/platform-before.json" "$work/evidence/platform-current.json"
@@ -161,6 +166,7 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic-redis ]]; then
   product install 0 success "${initial[@]}"
   product install 0 success "${initial[@]}"
   selection_browser dynamic-order dynamic-order
+  platform_command status "$initial_id"
   redis_probe initial
   redis_identity="$(docker ps -q --no-trunc --filter label=com.docker.compose.service=redis)"
   [[ "$redis_identity" =~ ^[a-f0-9]{64}$ ]]
@@ -199,6 +205,7 @@ FAULT
   next_phase dynamic-sales
   product close-sales 4 success
   selection_browser dynamic-sales dynamic-closed
+  jq -e '.execution.ungrantedIdentityDenied==true' "$work/evidence/dynamic-sales/report.json" >/dev/null
   product uninstall 5 PRODUCT_CHANGE_ROLLED_BACK
   redis_probe protected
   [[ "$(docker ps -q --no-trunc --filter label=com.docker.compose.service=redis)" == "$redis_identity" ]]
