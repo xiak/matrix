@@ -74,6 +74,38 @@ func TestAuditHTTPAcceptsAccessKeyOnlyForExactTenantQueryRoutes(t *testing.T) {
 	}
 }
 
+func TestAuditHTTPBindsChainEvidenceToRequestedRange(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		start      uint64
+		limit      int
+		wantStatus int
+	}{
+		{"exact range", 2, 2, http.StatusOK},
+		{"short final range", 2, 5, http.StatusOK},
+		{"different start", 1, 2, http.StatusServiceUnavailable},
+		{"more records than requested", 2, 1, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workflow := newHTTPWorkflow(t)
+			workflow.verification.FromSequence = 2
+			workflow.verification.ToSequence = 3
+			workflow.verification.RecordCount = 2
+			if err := auditv1.ValidateChainVerification(workflow.verification); err != nil {
+				t.Fatal(err)
+			}
+			result := exerciseJSON(t, newTestHandler(t, workflow), http.MethodPost, "/v1/integrity:verify",
+				auditv1.VerifyChainRequest{FromSequence: tc.start, MaximumRecords: tc.limit}, "user-session-credential")
+			if result.Code != tc.wantStatus {
+				t.Fatalf("got status %d, want %d", result.Code, tc.wantStatus)
+			}
+			if result.Code != http.StatusOK && strings.Contains(result.Body.String(), workflow.verification.LastRecordHash) {
+				t.Fatal("published evidence for a different range")
+			}
+		})
+	}
+}
+
 func TestAuditHTTPExposesCredentialBoundRoutes(t *testing.T) {
 	workflow := newHTTPWorkflow(t)
 	handler := newTestHandler(t, workflow)

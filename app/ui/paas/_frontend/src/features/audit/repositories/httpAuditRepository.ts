@@ -20,6 +20,12 @@ export const httpAuditRepository: AuditRepository = {
     return parseAuditRecordPage(page, { authorityKind: "TENANT", tenantId }, request.pageSize);
   },
   async verify(credential: string, request: AuditVerifyRequest, tenantId: string) {
-    return parseAuditChainVerification(await requestJSON<unknown>("/api/audit/v1/integrity:verify", post(credential, request)), { authorityKind: "TENANT", tenantId });
+    const { fromSequence, maximumRecords } = request;
+    const body = await requestJSON<unknown>("/api/audit/v1/integrity:verify", post(credential, request));
+    const verification = parseAuditChainVerification(body, { authorityKind: "TENANT", tenantId });
+    if (verification.fromSequence !== fromSequence || verification.recordCount > maximumRecords) {
+      throw new Error("INVALID_AUDIT_CHAIN_RANGE");
+    }
+    return verification;
   }
 };
