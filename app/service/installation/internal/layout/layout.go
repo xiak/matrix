@@ -7,6 +7,8 @@ import "strings"
 
 const (
 	ProductRoot                     = "products/runtime"
+	HostingRoot                     = "products/hosting"
+	DevOpsRoot                      = "products/devops"
 	ProductPackages                 = "products/packages"
 	ServiceDirectory                = "products/discovery"
 	ServiceDirectoryFile            = "products/discovery/current.json"

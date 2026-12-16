@@ -22,12 +22,18 @@ type ManagedService struct {
 // enrolling its containers in the host's migration cleanup inventory.
 const ProductInstallationLabel = "com.xiak.matrix.product-installation"
 
+func productLabels(installationID string, labels map[string]string) map[string]string {
+	delete(labels, "com.xiak.matrix.installation")
+	labels[ProductInstallationLabel] = installationID
+	return labels
+}
+
 func ManagedProject(installationID string) string {
 	return "mx-services-" + strings.TrimPrefix(installationID, "mxi-")
 }
 
 func CompileManaged(host release.Manifest, options Options, adapter release.VerifiedBundle, products []ManagedService) (Result, error) {
-	if host.Kind != release.ControlPlaneManifestKind || !SupportsCandidateContract(host) || validateOptions(options) != nil ||
+	if host.Kind != release.ControlPlaneManifestKind || !SupportsManagedServices(host) || validateOptions(options) != nil ||
 		release.ValidateServiceManifest(adapter.Manifest) != nil || adapter.Manifest.Products[0].ID != release.ProductApplicationPaaS {
 		return Result{}, errors.New("invalid managed service host")
 	}
@@ -50,9 +56,7 @@ func CompileManaged(host release.Manifest, options Options, adapter release.Veri
 	private.Root = root
 	db := compileServices(host, map[string]string{"postgres": postgres.RuntimeReference()}, private, currentProfile)["postgres"]
 	productOwner := func(labels map[string]string) map[string]string {
-		delete(labels, "com.xiak.matrix.installation")
-		labels[ProductInstallationLabel] = options.InstallationID
-		return labels
+		return productLabels(options.InstallationID, labels)
 	}
 	db.Labels = productOwner(ownershipLabels(options.InstallationID, adapter.Manifest.Release.ID, "product-db"))
 	process := func(role, binary string, control bool) serviceConfig {

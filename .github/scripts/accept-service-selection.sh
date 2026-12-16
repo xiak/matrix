@@ -127,7 +127,15 @@ PY
 selection_browser first-use "$first_mode"
 if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
   service="$MATRIX_DYNAMIC_SERVICE"
+  native=false
+  api=matrix-managed-api
+  database=product-db
+  project=mx-services
+  schema=managedservice
+  product_root=runtime
   case "$service" in
+    APPLICATION_PAAS) native=true; api=paas-api; database=paas-db; project=mx-paas; schema=paas; product_root=hosting ;;
+    DEVOPS) native=true; api=devops-api; database=devops-db; project=mx-devops; schema=delivery; product_root=devops ;;
     mysql|postgresql|rabbitmq|redis|elasticsearch|logstash|kibana) ;;
     *) exit 2 ;;
   esac
@@ -160,7 +168,7 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
       if [[ "$code" != 0 ]]; then
         jq -r '.error.code | select(type=="string" and test("^[A-Z0-9_]+$"))' "$work/private/product-stderr" || true
         docker events --since 5m --until "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --filter type=container --format '{{json .}}' |
-          jq -r 'select(.Actor.Attributes["com.xiak.matrix.role"] // "" | test("^(managed-|matrix-managed-|product-db|migration-managed-)")) |
+          jq -r 'select(.Actor.Attributes["com.xiak.matrix.role"] // "" | test("^(managed-|matrix-managed-|product-db|migration-|devops-|paas-)")) |
             [.Actor.Attributes["com.xiak.matrix.role"],.Action,.Actor.Attributes.exitCode] | @tsv' |
           grep -E '^[a-z-]+[[:space:]]+(create|start|stop|destroy|die|health_status: [a-z]+)[[:space:]]*[0-9]*$' | tail -30 || true
         docker ps -a --format '{{.Label "com.docker.compose.service"}} {{.Status}}' | grep -E '^(product-db|matrix-managed-api|managed-worker|managed-audit) ' || true
@@ -186,10 +194,17 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
     printf 'PASS product %s %s at generation %s %s %ds\n' "$selected" "$action" "$generation" "$expected" "$((SECONDS-start))"
   }
   candidate=(--bundle "$work/$service-v1.3.1" --trust-key "$work/$service-trust.json")
-  initial=(--bundle "$work/$service-v1.3.0" --trust-key "$work/$service-trust.json" --runtime-bundle "$work/runtime")
+  initial=(--bundle "$work/$service-v1.3.0" --trust-key "$work/$service-trust.json")
+  wrong="$work/wrong-trust.json"
+  runtime=()
+  if [[ "$native" == false ]]; then
+    runtime=(--runtime-bundle "$work/runtime")
+    wrong="$work/trust.json"
+  fi
+  initial+=("${runtime[@]}")
   next_phase dynamic-admission
   check_product_status 0
-  product install 0 PRODUCT_BUNDLE_INVALID --bundle "$work/$service-v1.3.0" --trust-key "$work/trust.json" --runtime-bundle "$work/runtime"
+  product install 0 PRODUCT_BUNDLE_INVALID --bundle "$work/$service-v1.3.0" --trust-key "$wrong" "${runtime[@]}"
   if [[ "$service" == kibana ]]; then
     product install 0 INSTALLATION_PRECONDITION_FAILED "${initial[@]}"
     product_id=elasticsearch product install 0 success --bundle "$work/elasticsearch-v1.3.0" \
@@ -203,34 +218,46 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
   selection_browser dynamic-order dynamic-order
   platform_command status "$initial_id"
   probe_product() {
-    MATRIX_PRODUCT_PROBE="$1" timeout 6m "$work/phase1.test" -test.v -test.count=1 -test.timeout=5m -test.run '^TestIndependentManagedProductProtocol$' \
+    MATRIX_PRODUCT_PROBE="$1" timeout 6m "$work/phase1.test" -test.v -test.count=1 -test.timeout=5m -test.run '^TestIndependentProductProtocol$' \
       > "$work/private/probe.log" 2>&1 || {
-        grep -Eo 'independent-[a-z-]+' "$work/private/probe.log" | tail -3 || true
+        grep -Eo 'phase1 gate failed at [a-z0-9-]+' "$work/private/probe.log" | tail -3 || true
         return 1
       }
-    grep -q -- '--- PASS: TestIndependentManagedProductProtocol' "$work/private/probe.log"
+    grep -q -- '--- PASS: TestIndependentProductProtocol' "$work/private/probe.log"
     printf 'PASS retained-record %s %s\n' "$service" "$1"
   }
   capture_instances() {
+    if [[ "$native" == true ]]; then
+      local label=com.xiak.matrix.deployment-id
+      if [[ "$service" == DEVOPS ]]; then label=com.xiak.matrix.test.gitea; fi
+      docker ps -q --filter "label=$label" | xargs -r docker inspect |
+        jq -eS 'select(length==1) | map({id:.Id,image:.Image,started:.State.StartedAt,restarts:.RestartCount})'
+      return
+    fi
     docker ps -q --filter label=com.xiak.matrix.managedservice.installation | xargs -r docker inspect |
       jq -eS --arg id "live-$service" 'map({owner:.Config.Labels["com.xiak.matrix.managedservice.installation"],role:.Config.Labels["com.docker.compose.service"],id:.Id,image:.Image,started:.State.StartedAt,restarts:.RestartCount}) |
         sort_by(.id) | select(any(.[]; .owner==$id))'
   }
+  if [[ "$service" == DEVOPS ]]; then
+    source "$(dirname "$MATRIX_SELECTION_GATE")/accept-devops-delivery.sh"
+    setup_source
+    prepare_runner
+  fi
   probe_product initial
   capture_instances > "$work/evidence/instances-before.json"
   next_phase dynamic-compensation
   # Drop the new API once after a real Compose cutover. Only this isolated
   # test client receives the fault injector. Restoration must use A again.
-  export MATRIX_REAL_DOCKER MATRIX_FAULT_FLAG
+  export MATRIX_REAL_DOCKER MATRIX_FAULT_FLAG MATRIX_FAULT_API="$api" MATRIX_FAULT_PROJECT="$project"
   MATRIX_REAL_DOCKER="$(command -v docker)"
   MATRIX_FAULT_FLAG="$work/private/fault-observed"
   mkdir -m 700 "$work/private/inject"
   cat > "$work/private/inject/docker" <<'FAULT'
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ "$1" == compose && "$3" == mx-services-* && "$6" == up && "${!#}" == never && ! -e "$MATRIX_FAULT_FLAG" ]]; then
+if [[ "$1" == compose && "$3" == "$MATRIX_FAULT_PROJECT"-* && "$6" == up && "${!#}" == never && ! -e "$MATRIX_FAULT_FLAG" ]]; then
   "$MATRIX_REAL_DOCKER" "$@"
-  target="$("$MATRIX_REAL_DOCKER" ps -q --filter label=com.docker.compose.service=matrix-managed-api --filter "label=com.docker.compose.project=$3")"
+  target="$("$MATRIX_REAL_DOCKER" ps -q --filter "label=com.docker.compose.service=$MATRIX_FAULT_API" --filter "label=com.docker.compose.project=$3")"
   [[ "$target" =~ ^[0-9a-f]{12}$ ]]
   "$MATRIX_REAL_DOCKER" stop --time 10 "$target" >/dev/null
   printf 'fault\n' > "$MATRIX_FAULT_FLAG"
@@ -250,12 +277,15 @@ FAULT
   product rollback 3 success
   selection_browser dynamic-rollback dynamic-retained
   probe_product rollback
+  if [[ "$service" == DEVOPS ]]; then submit_change; fi
   next_phase dynamic-sales
   product close-sales 4 success
   selection_browser dynamic-sales dynamic-closed
   jq -e '.execution.ungrantedIdentityDenied==true' "$work/evidence/dynamic-sales/report.json" >/dev/null
+  if [[ "$native" == true ]]; then probe_product closed; fi
   product uninstall 5 PRODUCT_CHANGE_ROLLED_BACK
   probe_product protected
+  if [[ "$service" == DEVOPS ]]; then run_delivery; fi
   capture_instances > "$work/evidence/instances-current.json"
   cmp "$work/evidence/instances-before.json" "$work/evidence/instances-current.json"
   # The host has remained unchanged through every product-only operation.
@@ -263,6 +293,14 @@ FAULT
   cp "$work/evidence/platform-before.json" "$work/evidence/platform-unchanged.json"
   next_phase dynamic-platform-maintenance
   capture_product_data() {
+    if [[ "$native" == true ]]; then
+      docker ps -q --filter "label=com.docker.compose.project=$project-${control_project#matrix-}" |
+        xargs -r docker inspect | jq -eS --arg db "$database" '
+          map({role:.Config.Labels["com.docker.compose.service"],id:.Id,image:.Image,started:.State.StartedAt,restarts:.RestartCount}) |
+          map(select(.role==$db or (.role | endswith("-worker")))) | sort_by(.role) |
+          select(length==2 and any(.[]; .role==$db) and any(.[]; .role | endswith("-worker")))'
+      return
+    fi
     docker ps --format '{{.ID}} {{.Label "com.docker.compose.service"}}' | awk '$2 ~ /^(product-db|managed-worker)$/ { print $1 }' |
       xargs -r docker inspect | jq -eS 'map({role:.Config.Labels["com.docker.compose.service"],id:.Id,image:.Image,started:.State.StartedAt,restarts:.RestartCount}) |
         sort_by(.role) | select(map(.role)==["managed-worker","product-db"])'
@@ -275,13 +313,16 @@ FAULT
     cmp "$work/evidence/instances-before.json" "$work/evidence/instances-current.json"
     check_product_status "$((6+offset))"
     probe_product "platform-$1"
+    if [[ "$service" == DEVOPS ]]; then retained_run | cmp "$work/evidence/run-before.sha256" -; fi
     selection_browser "platform-$1" dynamic-maintained
   }
   # The host cleanup inventory includes migration containers sharing the
   # host owner label. No persistent product process may be selected by it.
-  docker ps -aq --filter "label=com.docker.compose.project=mx-services-${control_project#matrix-}" |
-    xargs -r docker inspect | jq -e --arg installation "mxi-${control_project#matrix-}" '
-      length==4 and all(.[]; .Config.Labels["com.xiak.matrix.product-installation"]==$installation
+  process_count=4
+  if [[ "$service" == DEVOPS ]]; then process_count=8; fi
+  docker ps -aq --filter "label=com.docker.compose.project=$project-${control_project#matrix-}" |
+    xargs -r docker inspect | jq -e --argjson count "$process_count" --arg installation "mxi-${control_project#matrix-}" '
+      length==$count and all(.[]; .Config.Labels["com.xiak.matrix.product-installation"]==$installation
         and .Config.Labels["com.xiak.matrix.installation"]==null)' >/dev/null
   capture_product_data > "$work/evidence/product-before.json"
   executable="$MATRIX_PHASE1_RELEASE_B/bin/mx"
@@ -298,17 +339,28 @@ FAULT
   stop_engine
   start_engine
   for attempt in $(seq 1 90); do
-    if [[ "$(docker ps -q --filter health=healthy --filter label=com.docker.compose.service=matrix-managed-api)" =~ ^[a-f0-9]{12}$ ]]; then break; fi
+    if [[ "$(docker ps -q --filter health=healthy --filter "label=com.docker.compose.service=$api")" =~ ^[a-f0-9]{12}$ ]]; then break; fi
     sleep 2
   done
   capture_control > "$work/evidence/platform-restarted.json"
   cp "$work/evidence/platform-restarted.json" "$work/evidence/platform-before.json"
+  if [[ "$service" == APPLICATION_PAAS ]]; then
+    capture_instances > "$work/evidence/instances-restarted.json"
+    jq -e --slurpfile before "$work/evidence/instances-before.json" '
+      .[0].id == $before[0][0].id and .[0].image == $before[0][0].image and
+      .[0].started != $before[0][0].started' "$work/evidence/instances-restarted.json" > /dev/null
+  fi
   probe_product restart
   selection_browser dynamic-terminate dynamic-terminate
+  if [[ "$native" == true ]]; then probe_product terminate; fi
   [[ -z "$(docker ps -aq --filter label=com.xiak.matrix.managedservice.installation)" ]]
+  if [[ "$service" == DEVOPS ]]; then
+    retained_run | cmp "$work/evidence/run-before.sha256" -
+    docker network disconnect "$source_network" independent-source
+  fi
   next_phase dynamic-retire
   for attempt in $(seq 1 30); do
-    pending="$(docker exec "$(docker ps -q --filter label=com.docker.compose.service=product-db)" psql -U matrix -d matrix -Atc "SELECT count(*) FROM managedservice.audit_outbox WHERE status <> 'DELIVERED'")"
+    pending="$(docker exec "$(docker ps -q --filter "label=com.docker.compose.service=$database")" psql -U matrix -d matrix -Atc "SELECT count(*) FROM $schema.audit_outbox WHERE status <> 'DELIVERED'")"
     if [[ "$pending" == 0 ]]; then break; fi
     sleep 2
   done
@@ -321,7 +373,7 @@ FAULT
   fi
   product uninstall 6 success
   jq -e --arg id "$service" 'all(.inventory.bindings[]; .id!=$id) and .inventory.retained[$id]!=null' "$work/private/product-result.json" >/dev/null
-  [[ -d "$MATRIX_PHASE1_ROOT/products/runtime/data/postgres" ]]
+  [[ -d "$MATRIX_PHASE1_ROOT/products/$product_root/data/postgres" ]]
   if [[ "$service" != kibana ]]; then
     assert_selection "$initial_id"
     selection_browser dynamic-empty control-plane
@@ -331,8 +383,11 @@ FAULT
   # Reopening is explicit, and cannot resurrect a terminated resource.
   product install 7 success "${initial[@]}"
   selection_browser dynamic-reattach dynamic-reattached
+  if [[ "$native" == true ]]; then probe_product reattached; fi
+  if [[ "$service" == DEVOPS ]]; then retained_run | cmp "$work/evidence/run-before.sha256" -; fi
   product open-sales 8 success
   selection_browser dynamic-reopen dynamic-reopened
+  if [[ "$native" == true ]]; then probe_product reopened; fi
   product close-sales 9 success
   product uninstall 10 success
   if [[ "$service" == kibana ]]; then

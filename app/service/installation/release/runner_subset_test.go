@@ -74,6 +74,35 @@ func TestRunnerDirectoryAuthenticatesOnlyClosedDevOpsSubset(t *testing.T) {
 	if _, err := VerifyRunnerDirectory(root, trustBytes); err == nil {
 		t.Fatal("test-only gVisor payload was accepted by the production profile")
 	}
+	// A standalone product export cannot supply the operator's mx.
+	manifest.Kind, manifest.Database, manifest.TopologyDigest, manifest.MinimumFreeBytes = ServiceManifestKind, DatabaseProfile{}, "", 0
+	manifest.Products = []Product{DevOpsProduct(manifest.Release.Version)}
+	manifest.Images = slices.DeleteFunc(manifest.Images, func(img Image) bool { return img.Component != "devops" })
+	manifest.Files = slices.DeleteFunc(manifest.Files, func(f File) bool {
+		return f.Path != "images/devops.tar" && !slices.Contains(RunnerPayloadPaths(), f.Path)
+	})
+	manifestBytes, err = EncodeServiceCanonical(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ManifestFilename), manifestBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, SignatureFilename), ed25519.Sign(privateKey, manifestBytes), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyRunnerDirectory(root, trustBytes, gvisorDigest, checksum); err == nil {
+		t.Fatal("application export included unrelated CLI")
+	}
+	if err := os.Remove(filepath.Join(root, "bin", "mx")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyRunnerDirectory(root, trustBytes, gvisorDigest, checksum); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(
 		filepath.Join(root, filepath.FromSlash(RunnerBinaryPath)), []byte("tampered"), 0o700,
 	); err != nil {

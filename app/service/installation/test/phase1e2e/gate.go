@@ -5227,3 +5227,102 @@ func installationPolicy(attachment iamv1.PolicyAttachment) bool {
 func installationPolicySource(source iamv1.PolicyGrantSource) bool {
 	return source.Kind == iamv1.PolicyGrantDirect && installationPolicy(source.Attachment)
 }
+
+// Real application probes share the combined gate's production API client,
+// validators, credentials, deployment logic and in-network workload probe.
+func verifyIndependentApplication(ctx context.Context, root, id, phase string) error {
+	work := filepath.Dir(root)
+	key, err := os.ReadFile(filepath.Join(work, "trust.json"))
+	if err != nil {
+		return fail("independent-key")
+	}
+	defer clear(key)
+	bundle, err := release.VerifyServiceDirectory(filepath.Join(work, id+"-v1.3.0"), key, release.ProductID(id))
+	if err != nil {
+		return fail("independent-package")
+	}
+	var account struct{ AdministratorPassword []byte }
+	raw, err := os.ReadFile(filepath.Join(work, "private", "retained.json"))
+	defer clear(raw)
+	if err != nil || json.Unmarshal(raw, &account) != nil {
+		return fail("independent-credentials")
+	}
+	defer clear(account.AdministratorPassword)
+	dir := layout.HostingRoot
+	if id == string(release.ProductDevOps) {
+		dir = layout.DevOpsRoot
+	}
+	g := newGate(options{root: filepath.Join(root, filepath.FromSlash(dir)), edge: os.Getenv("MATRIX_PHASE1_EDGE")}, releasePair{a: bundle})
+	g.edge.independent = true
+	bearer, err := g.edge.login(ctx, account.AdministratorPassword, "verify-"+phase)
+	if err != nil {
+		return fail("independent-login")
+	}
+	defer clear(bearer)
+	defer g.edge.logout(ctx, bearer)
+	if id == string(release.ProductDevOps) {
+		if phase == "initial" {
+			if err := g.createDevOpsConfiguration(ctx, bearer); err != nil {
+				return err
+			}
+		}
+		if g.assertDevOpsConfiguration(ctx, bearer) != nil {
+			return fail("independent-pipeline-history")
+		}
+		if phase == "closed" || phase == "reattached" {
+			response, err := g.edge.problem(ctx, http.MethodPost, "/api/devops/v1/projects", bearer,
+				devopsv1.CreateDevOpsProjectRequest{ID: "closed-project", Name: "closed-project"},
+				map[string]string{"Idempotency-Key": "deny-" + phase}, http.StatusConflict)
+			defer clear(response.body)
+			if err != nil {
+				return fail("independent-project-admission")
+			}
+		}
+		return nil
+	}
+	if phase == "initial" {
+		secret, _, err := g.provisionSecret()
+		defer clear(secret)
+		if err != nil {
+			return err
+		}
+		if _, err := g.createApplication(ctx, bearer); err != nil {
+			return err
+		}
+	}
+	deployment, err := g.readDeployment(ctx, bearer)
+	if err != nil || deployment.Metadata.ID != deploymentID || deployment.Spec.ApplicationRevisionID != applicationRevisionID {
+		return fail("independent-deployment-history")
+	}
+	if phase == "closed" || phase == "reattached" {
+		response, err := g.edge.problem(ctx, http.MethodPost, "/api/paas/v1/applications", bearer,
+			paasv1.CreateApplicationRequest{ID: "closed-application", Name: "closed-application"},
+			map[string]string{"Idempotency-Key": "deny-" + phase}, http.StatusConflict)
+		defer clear(response.body)
+		if err != nil {
+			return fail("independent-hosting-admission")
+		}
+	}
+	if phase == "reattached" || phase == "reopened" {
+		if deployment.Generation != 2 || deployment.Status.Phase != paasv1.DeploymentStopped {
+			return fail("independent-stopped-history")
+		}
+		return g.assertWorkloadRemoved(ctx)
+	}
+	secret, err := os.ReadFile(filepath.Join(g.config.root, filepath.FromSlash(layout.WorkloadSecretRoot), string(secretID), secretVersion))
+	defer clear(secret)
+	if err != nil || len(secret) != 48 {
+		return fail("independent-secret-custody")
+	}
+	hash := sha256.Sum256(secret)
+	if err := g.assertWorkload(ctx, bundle.Manifest, deployment, 1, "1", settingOne, "sha256:"+hex.EncodeToString(hash[:])); err != nil {
+		return err
+	}
+	if phase == "terminate" {
+		if _, err := g.stopApplication(ctx, bearer, deployment); err != nil {
+			return err
+		}
+		return g.assertWorkloadRemoved(ctx)
+	}
+	return nil
+}

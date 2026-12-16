@@ -911,6 +911,67 @@ func TestControlPlaneStartsWithoutTenantRuntimes(t *testing.T) {
 		t.Fatal("missing read-only discovery channel")
 	}
 	previous := manifest
+	previous.TopologyDigest = managedControlDigest
+	first, err := CompileInstalled(previous, options)
+	if err != nil || !SupportsManagedServices(previous) || SupportsCandidateContract(previous) || strings.Contains(string(first.ComposeJSON), "MATRIX_PLATFORM_APPLICATION_GATEWAY") {
+		t.Fatal("installed managed gateway profile changed", err)
+	}
+	var previousDoc composeDocument
+	if json.Unmarshal(first.ComposeJSON, &previousDoc) != nil || previousDoc.Services["iam"].Environment["MATRIX_BROWSER_ORIGIN"] != options.NorthboundOrigin ||
+		previousDoc.Services["platform-api"].Environment["MATRIX_PLATFORM_SERVICE_DIRECTORY"] == "" {
+		t.Fatal("lost installed identity or discovery")
+	}
+	for _, id := range []release.ProductID{release.ProductApplicationPaaS, release.ProductDevOps} {
+		t.Run(string(id), func(t *testing.T) {
+			m := topologyManifest()
+			product, _ := release.ServiceProduct(id, m.Release.Version)
+			m.Kind, m.Products, m.TopologyDigest, m.MinimumFreeBytes, m.Database = release.ServiceManifestKind, []release.Product{product}, "", 0, release.DatabaseProfile{}
+			m.Images = slices.DeleteFunc(m.Images, func(img release.Image) bool {
+				return !slices.ContainsFunc(release.ServiceImages(id), func(req release.ImageRequirement) bool { return req.Component == img.Component })
+			})
+			m.Files = slices.DeleteFunc(m.Files, func(f release.File) bool {
+				return !(id == release.ProductDevOps && slices.Contains(release.RunnerPayloadPaths(), f.Path)) && !slices.ContainsFunc(m.Images, func(img release.Image) bool { return img.ArchivePath == f.Path })
+			})
+			if err := release.ValidateServiceManifest(m); err != nil {
+				t.Fatal(err)
+			}
+			pkg := release.VerifiedBundle{Manifest: m, ManifestSHA256: digest('1')}
+			if _, err := CompileApplication(previous, options, pkg, false); err == nil {
+				t.Fatal("admitted on incompatible host")
+			}
+			app, err := CompileApplication(manifest, options, pkg, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var project composeDocument
+			if err := json.Unmarshal(app.ComposeJSON, &project); err != nil {
+				t.Fatal(err)
+			}
+			p, _ := Application(options.InstallationID, id)
+			if project.Name != p.ProjectName || !project.Networks["control"].Internal || project.Services[p.Database()].Image == "" ||
+				project.Services[p.Component+"-api"].Environment["MATRIX_PRODUCT_SALES_CLOSED"] != "true" {
+				t.Fatal("missing application authority or sales fence")
+			}
+			for role, service := range project.Services {
+				if !strings.HasPrefix(role, p.Component+"-") || service.Image == "" || service.Labels[ProductInstallationLabel] != options.InstallationID || service.Labels["com.xiak.matrix.installation"] != "" {
+					t.Fatal("foreign or unowned process", role)
+				}
+				if slices.Contains(service.Networks, "platform") != slices.Contains(p.Clients(), role) {
+					t.Fatal("unexpected access to control network", role)
+				}
+				for _, mount := range service.Volumes {
+					if mount.Source != "/var/run/docker.sock" && !strings.HasPrefix(mount.Source, path.Join(options.Root, p.Root)+"/") {
+						t.Fatal("application escaped its storage boundary", role, mount.Source)
+					}
+				}
+				for required := range service.DependsOn {
+					if _, ok := project.Services[required]; !ok {
+						t.Fatal("undeclared dependency", role, required)
+					}
+				}
+			}
+		})
+	}
 	previous.TopologyDigest = staticControlDigest
 	prior, err := CompileInstalled(previous, options)
 	if err != nil || strings.Contains(string(prior.ComposeJSON), "MATRIX_PLATFORM_SERVICE_DIRECTORY") || SupportsCandidateContract(previous) {

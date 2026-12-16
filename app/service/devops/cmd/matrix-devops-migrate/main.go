@@ -9,6 +9,7 @@ import (
 
 	devopsmigration "github.com/xiak/matrix/app/service/devops/migration"
 	"github.com/xiak/matrix/app/service/internal/migrationprocess"
+	"github.com/xiak/matrix/app/service/internal/processconfig"
 )
 
 var dsnFileEnvironments = []string{
@@ -30,6 +31,13 @@ func main() {
 }
 
 func run(ctx context.Context, arguments []string) error {
+	if len(arguments) == 1 && arguments[0] == "verify-retirement" {
+		dsn, err := processconfig.ReadText(os.Getenv(dsnFileEnvironments[0]), 16*1024, true)
+		if err != nil {
+			return err
+		}
+		return devopsmigration.VerifyApplicationRetirement(ctx, dsn)
+	}
 	return migrationprocess.Run(ctx, arguments, migrationprocess.Configuration{
 		DSNFileEnvironments: dsnFileEnvironments,
 		Apply: func(ctx context.Context, values []string) error {

@@ -11,6 +11,7 @@ import (
 )
 
 var (
+	ErrSalesClosed                  = errors.New("product sales closed")
 	ErrNotFound                     = errors.New("application lifecycle resource not found")
 	ErrInvalidArgument              = errors.New("application lifecycle request is invalid")
 	ErrAlreadyExists                = errors.New("application lifecycle resource already exists")
@@ -216,6 +217,7 @@ type Repository interface {
 }
 
 type Config struct {
+	SalesClosed            bool
 	MaxTransactionAttempts int
 }
 

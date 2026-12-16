@@ -208,7 +208,7 @@ func serveHosting(ctx context.Context, config configuration, credential iamv1.Se
 	}
 	workflow, err := applicationlifecycle.NewUsecase(
 		repository,
-		applicationlifecycle.Config{MaxTransactionAttempts: 5},
+		applicationlifecycle.Config{SalesClosed: os.Getenv("MATRIX_PRODUCT_SALES_CLOSED") != "", MaxTransactionAttempts: 5},
 	)
 	if err != nil {
 		return err

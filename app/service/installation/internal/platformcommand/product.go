@@ -1,6 +1,7 @@
 package platformcommand
 
 import (
+	"bytes"
 	"context"
 	"errors"
 
@@ -14,11 +15,55 @@ import (
 // ProductDeployment keeps the persisted authority separate from processes.
 // An existing authority is verified, never recreated as an empty database.
 type ProductDeployment struct {
+	// Native applications each own a project. The other products share one adapter.
+	Application       string
+	Predecessor       *lifecycle.ProductPackage
 	Bindings          []lifecycle.ProductBinding
 	RuntimeDigest     string
 	Retiring          string
 	ExistingAuthority bool
 	SuspendAccess     bool
+}
+
+// deployment projects one execution boundary, including the departing
+// package on removal or compensation of the very first admission.
+func deployment(id string, prior lifecycle.ProductInventory, next []lifecycle.ProductBinding) ProductDeployment {
+	var target ProductDeployment
+	if lifecycle.OwnsRuntime(id) {
+		target.Application = id
+		if old, ok := prior.Binding(id); ok {
+			target.Predecessor = &old.Current
+		} else if retained, ok := prior.Retained[id]; ok {
+			target.Predecessor = &retained
+		}
+		target.ExistingAuthority = target.Predecessor != nil
+		for _, b := range next {
+			if b.ID == id {
+				target.Bindings = []lifecycle.ProductBinding{b}
+				break
+			}
+		}
+		return target
+	}
+	for _, b := range prior.Bindings {
+		if !lifecycle.OwnsRuntime(b.ID) {
+			target.ExistingAuthority, target.RuntimeDigest = true, b.Current.RuntimeDigest
+			break
+		}
+	}
+	for key, pkg := range prior.Retained {
+		if !lifecycle.OwnsRuntime(key) {
+			target.ExistingAuthority, target.RuntimeDigest = true, pkg.RuntimeDigest
+			break
+		}
+	}
+	for _, b := range next {
+		if !lifecycle.OwnsRuntime(b.ID) {
+			target.RuntimeDigest = b.Current.RuntimeDigest
+			target.Bindings = append(target.Bindings, b)
+		}
+	}
+	return target
 }
 
 // ProductEffects owns only authenticated host inputs and external effects.
@@ -46,19 +91,46 @@ func (backend *Backend) maintainProductAccess(ctx context.Context, host Installe
 		return errors.Join(ErrEffectOutcomeUnknown, err)
 	}
 	defer clear(plan.TrustBytes)
-	if err := effects.ReconcileProducts(ctx, plan, ProductDeployment{
-		Bindings: inventory.Bindings, RuntimeDigest: inventory.Bindings[0].Current.RuntimeDigest,
-		ExistingAuthority: true, SuspendAccess: suspend,
-	}); err != nil {
-		return errors.Join(ErrEffectOutcomeUnknown, err)
+	plan.CommandStartedAt = canonicalNow(backend.now())
+	managed := false
+	for _, b := range inventory.Bindings {
+		if !lifecycle.OwnsRuntime(b.ID) {
+			if managed {
+				continue
+			}
+			managed = true
+		}
+		target := deployment(b.ID, inventory, inventory.Bindings)
+		target.SuspendAccess = suspend
+		if err := effects.ReconcileProducts(ctx, plan, target); err != nil {
+			return errors.Join(ErrEffectOutcomeUnknown, err)
+		}
 	}
 	return nil
 }
 
 func acceptsProductAuthority(state lifecycle.Journal, target release.Manifest) bool {
 	inventory := state.Inventory()
-	return len(inventory.Bindings) == 0 && len(inventory.Retained) == 0 ||
-		target.Kind == release.ControlPlaneManifestKind && topology.SupportsCandidateContract(target)
+	if len(inventory.Bindings) == 0 && len(inventory.Retained) == 0 {
+		return true
+	}
+	if !topology.SupportsManagedServices(target) {
+		return false
+	}
+	if topology.SupportsCandidateContract(target) {
+		return true
+	}
+	for _, b := range inventory.Bindings {
+		if lifecycle.OwnsRuntime(b.ID) {
+			return false
+		}
+	}
+	for id := range inventory.Retained {
+		if lifecycle.OwnsRuntime(id) {
+			return false
+		}
+	}
+	return true
 }
 
 func (backend *Backend) RunProduct(ctx context.Context, req cli.ProductRequest) (result lifecycle.ProductInventory, returnErr error) {
@@ -83,10 +155,12 @@ func (backend *Backend) RunProduct(ctx context.Context, req cli.ProductRequest) 
 		return result, fault(cli.FaultPrecondition, "PRODUCT_HOST_UNAVAILABLE")
 	}
 	plan, err := effects.ProductHost(installedPlan(session.Root(), state))
-	if err != nil || plan.Bundle.Manifest.Kind != release.ControlPlaneManifestKind || !topology.SupportsCandidateContract(plan.Bundle.Manifest) {
+	if err != nil || !topology.SupportsManagedServices(plan.Bundle.Manifest) ||
+		(lifecycle.OwnsRuntime(req.ProductID) && !topology.SupportsCandidateContract(plan.Bundle.Manifest)) {
 		return result, fault(cli.FaultPrecondition, "PRODUCT_HOST_UNSUPPORTED")
 	}
 	defer clear(plan.TrustBytes)
+	plan.CommandStartedAt = canonicalNow(backend.now())
 	change := lifecycle.ProductChange{ProductID: req.ProductID, Action: req.Action, ExpectedGeneration: req.Generation}
 	var engine, runtime release.VerifiedBundle
 	var trustBytes []byte
@@ -103,7 +177,13 @@ func (backend *Backend) RunProduct(ctx context.Context, req cli.ProductRequest) 
 		}
 		current, _ := state.Inventory().Binding(req.ProductID)
 		runtimeDigest := current.Current.RuntimeDigest
-		if req.Action == lifecycle.InstallProduct {
+		if lifecycle.OwnsRuntime(req.ProductID) {
+			// These packages contain privileged executable services. A supplier
+			// trusted to deliver a tenant image cannot replace a host process.
+			if req.RuntimeBundle != "" || !bytes.Equal(plan.TrustBytes, key) {
+				return result, fault(cli.FaultVerification, "PRODUCT_EXECUTION_INVALID")
+			}
+		} else if req.Action == lifecycle.InstallProduct {
 			runtime, err = release.VerifyServiceDirectory(req.RuntimeBundle, plan.TrustBytes, release.ProductApplicationPaaS)
 			if err != nil {
 				return result, fault(cli.FaultVerification, "PRODUCT_EXECUTION_INVALID")
@@ -152,21 +232,21 @@ func (backend *Backend) RunProduct(ctx context.Context, req cli.ProductRequest) 
 	if req.Action == lifecycle.UninstallProduct {
 		retire = req.ProductID
 	}
-	adapter := ""
-	if len(inventory.Bindings) > 0 {
-		adapter = inventory.Bindings[0].Current.RuntimeDigest
-	} else if len(proposed) > 0 {
-		adapter = proposed[0].Current.RuntimeDigest
-	}
-	target := ProductDeployment{Bindings: proposed, RuntimeDigest: adapter, Retiring: retire, ExistingAuthority: len(inventory.Bindings) > 0 || len(inventory.Retained) > 0}
+	target := deployment(req.ProductID, inventory, proposed)
+	target.Retiring = retire
 	outcome := lifecycle.OutcomeSucceeded
 	if err := effects.ReconcileProducts(ctx, plan, target); err != nil {
 		if ctx.Err() != nil || errors.Is(err, ErrEffectOutcomeUnknown) {
 			return result, fault(cli.FaultUnavailable, "PRODUCT_RECONCILIATION_PENDING")
 		}
-		target.Bindings = inventory.Bindings
-		target.Retiring = ""
-		if err := effects.ReconcileProducts(ctx, plan, target); err != nil {
+		restore := deployment(req.ProductID, inventory, inventory.Bindings)
+		if len(target.Bindings) > 0 {
+			if target.Application != "" {
+				restore.Predecessor = &target.Bindings[0].Current
+			}
+			restore.RuntimeDigest = target.RuntimeDigest
+		}
+		if err := effects.ReconcileProducts(ctx, plan, restore); err != nil {
 			return result, fault(cli.FaultUnavailable, "PRODUCT_RESTORATION_PENDING")
 		}
 		outcome = lifecycle.OutcomeRolledBack

@@ -427,6 +427,9 @@ func executeResourceCreation[T any](
 					value, operation, replayed = stored, storedOperation, true
 					return nil
 				}
+				if usecase.config.SalesClosed {
+					return ErrSalesClosed
+				}
 				_, resourceFound, err := creation.load(transactionContext, transaction, creation.id)
 				if err != nil {
 					return err

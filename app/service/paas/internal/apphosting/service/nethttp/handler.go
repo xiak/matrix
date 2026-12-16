@@ -1641,6 +1641,8 @@ func writeWorkflowError(response http.ResponseWriter, requestID string, err erro
 		writeProblem(response, requestID, http.StatusBadRequest, paasv1.ErrorInvalidArgument, "Invalid argument", "request violates the apphosting contract", false)
 	case errors.Is(err, applicationlifecycle.ErrNotFound):
 		writeProblem(response, requestID, http.StatusNotFound, paasv1.ErrorNotFound, "Not found", "the requested tenant resource does not exist", false)
+	case errors.Is(err, applicationlifecycle.ErrSalesClosed):
+		writeProblem(response, requestID, http.StatusConflict, paasv1.ErrorConflict, "Sales closed", "new work is not available for this product", false)
 	case errors.Is(err, applicationlifecycle.ErrAlreadyExists):
 		writeProblem(response, requestID, http.StatusConflict, paasv1.ErrorAlreadyExists, "Already exists", "the resource already exists", false)
 	case errors.Is(err, applicationlifecycle.ErrIdempotencyConflict), errors.Is(err, executionadmission.ErrIdempotencyConflict), errors.Is(err, nodeenrollment.ErrIdempotencyConflict):

@@ -1138,7 +1138,8 @@ func newProductCommand(out io.Writer, backend ProductBackend, format *string) *c
 			if (op == lifecycle.InstallProduct || op == lifecycle.UpgradeProduct) && (!filepath.IsAbs(request.Bundle) || !filepath.IsAbs(request.TrustKey)) {
 				return invalid()
 			}
-			if op == lifecycle.InstallProduct && !filepath.IsAbs(request.RuntimeBundle) {
+			if op == lifecycle.InstallProduct && ((!lifecycle.OwnsRuntime(request.ProductID) && !filepath.IsAbs(request.RuntimeBundle)) ||
+				(lifecycle.OwnsRuntime(request.ProductID) && request.RuntimeBundle != "")) {
 				return invalid()
 			}
 			inventory, err := backend.RunProduct(cmd.Context(), request)

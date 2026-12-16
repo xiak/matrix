@@ -44,13 +44,19 @@ func main() {
 }
 
 func run(ctx context.Context, arguments []string) error {
-	if len(arguments) == 1 && arguments[0] == "enroll-managed-runtime" {
+	if len(arguments) == 1 && (arguments[0] == "enroll-managed-runtime" || arguments[0] == "enroll-devops-runtime") {
 		installationID := os.Getenv(installationIDEnvironment)
 		platform, err := loadReleaseServiceCredential(platformCredentialFileEnvironment)
 		if err != nil {
 			return err
 		}
-		runtime, err := loadReleaseServiceCredential("MATRIX_MIGRATION_MANAGED_IAM_CREDENTIAL_FILE")
+		enroll := iammigration.EnrollManagedRuntime
+		file := "MATRIX_MIGRATION_MANAGED_IAM_CREDENTIAL_FILE"
+		if arguments[0] == "enroll-devops-runtime" {
+			enroll = iammigration.EnrollDevOpsRuntime
+			file = "MATRIX_MIGRATION_DEVOPS_IAM_CREDENTIAL_FILE"
+		}
+		runtime, err := loadReleaseServiceCredential(file)
 		if err != nil {
 			return err
 		}
@@ -58,7 +64,7 @@ func run(ctx context.Context, arguments []string) error {
 		if err != nil {
 			return errors.New("migration process configuration is invalid")
 		}
-		return iammigration.EnrollManagedRuntime(ctx, dsn, installationID, platform, runtime)
+		return enroll(ctx, dsn, installationID, platform, runtime)
 	}
 	catalog, err := readProductAuthorizationReleaseCatalog()
 	if err != nil {

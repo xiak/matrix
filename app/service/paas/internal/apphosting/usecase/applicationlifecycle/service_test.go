@@ -150,10 +150,14 @@ func TestSubmitReplaysBeforeCurrentStateChecksAndRejectsChangedPayload(t *testin
 	replayTransaction.storedOperation = initial.Operation
 	replayTransaction.operationFound = true
 	replayTransaction.generationByOperation = initial.Generation
-	replayed, err := mustLifecycleUsecase(
-		t,
-		&fakeLifecycleRepository{transaction: replayTransaction},
-	).Submit(context.Background(), command)
+	closed := mustLifecycleUsecase(t, &fakeLifecycleRepository{transaction: lifecycleTransaction()})
+	closed.config.SalesClosed = true
+	if _, err := closed.Submit(context.Background(), command); !errors.Is(err, ErrSalesClosed) {
+		t.Fatalf("new deployment during closure: %v", err)
+	}
+	closed = mustLifecycleUsecase(t, &fakeLifecycleRepository{transaction: replayTransaction})
+	closed.config.SalesClosed = true
+	replayed, err := closed.Submit(context.Background(), command)
 	if err != nil {
 		t.Fatalf("replay pending Deployment create: %v", err)
 	}

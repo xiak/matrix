@@ -49,3 +49,7 @@ func source() postgresmigration.Source {
 		VerifySQL: apphosting.VerifySQL + "\n" + managedservice.VerifySQL,
 	}
 }
+
+func VerifyApplicationRetirement(ctx context.Context, adminDSN string) error {
+	return paasmigrations.VerifyRetirement(ctx, adminDSN)
+}

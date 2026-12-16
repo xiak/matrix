@@ -19,6 +19,7 @@ import (
 var traceParentPattern = regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$`)
 
 var (
+	ErrSalesClosed             = errors.New("product sales closed")
 	ErrInvalidArgument         = errors.New("invalid PipelineRun control command")
 	ErrNotFound                = errors.New("PipelineRun not found")
 	ErrIdempotencyConflict     = errors.New("idempotency key was reused for a different PipelineRun command")
@@ -146,6 +147,7 @@ type Repository interface {
 }
 
 type Config struct {
+	SalesClosed            bool
 	MaxTransactionAttempts int
 }
 

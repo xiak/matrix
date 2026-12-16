@@ -826,7 +826,7 @@ func TestProductBoundaryRejectsDriftAndOrphaning(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := BeginProductChange(pending, ProductChange{"redis", CloseSales, change.ExpectedGeneration, nil}); err == nil {
+		if _, _, err := BeginProductChange(pending, ProductChange{"mysql", OpenSales, change.ExpectedGeneration, nil}); err == nil {
 			t.Fatal("two simultaneous admissions")
 		}
 		j, err = FinishProductChange(pending, change, OutcomeSucceeded)
@@ -852,6 +852,36 @@ func TestProductBoundaryRejectsDriftAndOrphaning(t *testing.T) {
 	if redis, ok := j.Inventory().Binding("redis"); !ok || redis.Current != *a || redis.SalesClosed {
 		t.Fatal("an unrelated product changed")
 	}
+	native := *a
+	native.RuntimeDigest = ""
+	reject(ProductChange{"DEVOPS", InstallProduct, j.Inventory().Generation, a})
+	reject(ProductChange{"mysql", InstallProduct, j.Inventory().Generation, &native})
+	install("APPLICATION_PAAS", InstallProduct, &native)
+	install("DEVOPS", InstallProduct, &native)
+	for _, id := range []string{"APPLICATION_PAAS", "DEVOPS", "redis"} {
+		reserved, _, err := BeginProductChange(j, ProductChange{id, CloseSales, j.Inventory().Generation, nil})
+		if err != nil {
+			t.Fatal(err)
+		}
+		directory := ProductInventory{Bindings: reserved.Inventory().PublishedBindings()}
+		for _, b := range j.Inventory().Bindings {
+			_, published := directory.Binding(b.ID)
+			unaffected := b.ID != id && (OwnsRuntime(b.ID) || OwnsRuntime(id))
+			if published != unaffected {
+				t.Fatalf("%s visibility during %s handoff: %v", b.ID, id, published)
+			}
+		}
+	}
+	install("DEVOPS", CloseSales, nil)
+	install("DEVOPS", UninstallProduct, nil)
+	install("redis", CloseSales, nil)
+	install("redis", UninstallProduct, nil)
+	reject(ProductChange{"mysql", InstallProduct, j.Inventory().Generation, &replacedRuntime})
+	install("DEVOPS", InstallProduct, &native)
+	if item, ok := j.Inventory().Binding("DEVOPS"); !ok || !item.SalesClosed {
+		t.Fatal("native product lost its custody fence")
+	}
+	install("redis", InstallProduct, a)
 	changed := j
 	changed.Version++
 	changed.Products = nil
