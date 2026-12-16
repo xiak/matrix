@@ -4,7 +4,7 @@ load("//tools/bazel:go.bzl", "architecture_sources")
 # gazelle:prefix github.com/xiak/matrix
 # gazelle:map_kind go_library matrix_go_library //tools/bazel:go.bzl
 # gazelle:exclude tmp
-# gazelle:exclude app/ui/paas/_frontend
+# gazelle:exclude app/ui/platform/_frontend
 
 gazelle(
     name = "gazelle",

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,6 +21,7 @@ func TestControlPlaneNeedsNoProductEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	values := map[string]string{
+		"MATRIX_BROWSER_ORIGIN":  "https://matrix.example.test:443",
 		listenAddressEnvironment: "127.0.0.1:8080", iamEndpointEnvironment: "http://iam:8080",
 		iamCredentialFileEnvironment: credential, installationIDEnvironment: "mxi-0123456789abcdef0123456789abcdef",
 		releaseIDEnvironment:            fixture.Manifest.Release.ID,
@@ -30,8 +33,26 @@ func TestControlPlaneNeedsNoProductEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if handler, err := buildHandler(config); err != nil || handler == nil {
+	handler, err := buildHandler(config)
+	if err != nil || handler == nil {
 		t.Fatalf("control-plane handler = %T / %v", handler, err)
+	}
+	for _, tc := range []struct {
+		origin string
+		want   int
+	}{
+		{"https://matrix.example.test", http.StatusUnauthorized},
+		{"https://other.example.test", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/installed-products", nil)
+		req.Header.Set("Matrix-Browser-Transport", "cookie")
+		req.Header.Set("Origin", tc.origin)
+		req.Header.Set("Authorization", "MatrixSession mxb1.s.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("browser request without bound cookie from %s: %d", tc.origin, rec.Code)
+		}
 	}
 	config.paasEndpoint = "http://paas-api:8080"
 	if _, err := buildHandler(config); err == nil {

@@ -195,7 +195,7 @@ the isolated preview.
 | Local region registration and normalized machine capability | `managedservice` through its local-infrastructure port |
 | Managed-product lifecycle effects and credential-file custody | fixed managed-service product provisioner adapters |
 | Application, ApplicationRevision, Deployment, application placement, and application execution | `apphosting` |
-| Browser composition, navigation, non-secret session references, order draft, and result rendering | `app/ui/paas` |
+| Browser composition, navigation, non-secret session references, order draft, and result rendering | `app/ui/platform` |
 | Immutable accepted security and business facts | `audit` |
 | Offline artifact inventory, installation, upgrade, rollback, backup, and recovery | `installation` |
 
@@ -928,8 +928,7 @@ choice the backend cannot honor. Selection always applies to the visible page.
 
 #### UX release and live-adapter continuity
 
-The existing `feat/cloud-console-ux` implementation under `app/ui/paas` is
-the UX release baseline. Preserve its approved pages, service navigation,
+The combined console under `app/ui/platform` owns the UX release baseline. Preserve its approved pages, service navigation,
 public components, themes, locales and complete isolated MOCK journeys.
 Useful fixes from another branch are reviewed as bounded slices through the
 existing adoption record; they do not replace this shell or silently remove

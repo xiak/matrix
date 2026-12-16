@@ -181,7 +181,7 @@ Kibana 接入中断后，按结果选择恢复动作：
 | 产品定义、规格与开通/实例契约 | [managed-service API](../../api/managedservice/v1/README.md)、[目录](../../app/service/paas/internal/managedservice/domain/catalog.go)；数据库规格与版本约束从目录生成，无需另写产品名单 |
 | 配置解析、依赖授权与持久化 | [managedservice 业务实现](../../app/service/paas/internal/managedservice)、[权限接入要求](../features/iam/FEAT-IAM-008-product-enforcement.md) |
 | 目录与运行实现一一对应 | [worker 组装](../../app/service/paas/cmd/matrix-paas-worker/main.go)、[注册校验](../../app/service/paas/internal/managedservice/usecase/reconcileinstallation/providers.go) |
-| 产品入口与真实页面 | [产品描述](../../app/ui/paas/_frontend/src/features/control-plane/domain/managedServiceProduct.ts)统一登记路由、发现入口、导航、图标与连接提示；配套中英文说明由同一前端维护 |
+| 产品入口与真实页面 | [产品描述](../../app/ui/platform/_frontend/src/features/control-plane/domain/managedServiceProduct.ts)统一登记路由、发现入口、导航、图标与连接提示；配套中英文说明由同一前端维护 |
 | 固定制品、安装与恢复 | [发布组装](../../deploy/releasebuild)、[生命周期 owner](../features/FEAT-005-offline-platform-lifecycle.md) |
 
 只新增目录项会被运行实现校验拒绝。只放入镜像或增加页面，也不能完成接入。

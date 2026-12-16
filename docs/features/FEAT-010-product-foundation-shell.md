@@ -100,11 +100,18 @@ organization clears product-local cached data before the next request. The
 shell never lets a browser-supplied tenant, route, cached role, or product
 availability override IAM and API authority.
 
-The existing tracked `app/ui/paas` implementation and
-`matrix-paas-ui` release component are replaced atomically by
-`app/ui/platform` and `matrix-ui`. There is no pre-v1 alias or duplicate
-shell. Git provides rollback; the accepted PaaS routes and behavior move into
-the Application PaaS module in the same slice.
+The `app/ui/platform` console composes one signed `matrix-ui` component.
+The combined executable retains the Application PaaS and DevOps routes.
+The control-plane executable embeds its own production export with sign-in,
+overview, account access, and audit. Both use the same session, account, audit,
+navigation and HTTP transport code. Product code cannot extend the
+control-plane export by being present in the checkout.
+
+The standalone overview reads discovery through the current IAM browser
+session. A cookie is insufficient without the matching page reference and
+the sealed origin checks. An empty list is a valid result. A missing list,
+an incompatible inventory or a transport failure cannot supply navigation.
+Identity or organization changes discard the previous observation.
 
 Required shell states include first load, no authorized product, product ready,
 degraded, unavailable, session expired, IAM unavailable, discovery unavailable,
@@ -174,6 +181,8 @@ tenant-authority, offline, upgrade/rollback/recovery, and
 `git diff --check` gates pass on the same committed worktree.
 
 ## Current implementation evidence
+
+The standalone console export produced 29 static pages and 174 assets. The combined export retained 75 pages and 405 assets. Go handler tests reject product URLs in the standalone export and check its scripts for tenant clients. The combined tests exercise application, service, audit, DevOps, access and client-prefetch routes. Signed browser acceptance remains open.
 
 - Fresh bootstrap remains a strict five-service contract. The only retained
   pre-product compatibility is the exact four-service bootstrap inventory,

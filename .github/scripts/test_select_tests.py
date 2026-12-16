@@ -15,7 +15,7 @@ class SelectionTests(unittest.TestCase):
     def setUp(self):
         self.packages = {
             'api/iam/v1', 'app/identity', 'app/portal', 'app/other', 'app/unrelated',
-            'app/ui/paas/internal/web', 'app/service/nodeagent', 'app/service/installation',
+            'app/ui/platform/cmd/matrix-ui', 'app/service/nodeagent', 'app/service/installation',
             'test/authorityprocess', 'app/service/nodeagent/internal/service/nethttp',
         }
 
@@ -74,7 +74,7 @@ class SelectionTests(unittest.TestCase):
                 self.query.reset_mock()
                 early, _ = ci.scope(files)
                 self.query.assert_not_called()
-                self.query.return_value = 'app/identity\napp/ui/paas/internal/web\n'
+                self.query.return_value = 'app/identity\napp/ui/platform/cmd/matrix-ui\n'
                 detailed = ci.select(files)
                 self.assertEqual(early['go'], bool(detailed['packages']))
                 self.assertEqual(early['console'], detailed['console'])
@@ -110,13 +110,13 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(plan['console'], 'full')
 
     def test_source_and_its_embedded_export_keep_related_selection(self):
-        self.query.return_value = 'app/ui/paas/internal/web'
+        self.query.return_value = 'app/ui/platform/cmd/matrix-ui'
         with patch.object(Path, 'is_file', lambda path: (
-                path.name == 'page.tsx' or path.as_posix() == 'app/ui/paas/internal/web/BUILD.bazel')):
+                path.name == 'page.tsx' or path.as_posix() == 'app/ui/platform/cmd/matrix-ui/BUILD.bazel')):
             plan = ci.select({ci.UI + 'src/page.tsx', ci.ASSETS + 'index.html'})
         self.assertEqual(plan['console'], 'related')
         self.assertTrue(plan['export'])
-        self.assertIn('./app/ui/paas/internal/web', plan['packages'].split())
+        self.assertIn('./app/ui/platform/cmd/matrix-ui', plan['packages'].split())
 
     def test_deleted_frontend_code_or_shared_setup_requires_console_regression(self):
         for path in ('src/deleted.ts', 'package-lock.json', 'src/test/setup.ts'):
@@ -188,7 +188,7 @@ class ResultTests(unittest.TestCase):
 
 class RepositorySelectionTests(unittest.TestCase):
     def test_real_local_edges_match_native_rdeps_across_contexts(self):
-        for roots in [{'app/service/audit/internal/service/nethttp', 'app/ui/paas/internal/web'},
+        for roots in [{'app/service/audit/internal/service/nethttp', 'app/ui/platform/internal/web'},
                       {'app/service/paas/internal/managedservice/domain'}, {'api/iam/v1'}]:
             with self.subTest(roots=roots):
                 expected = ci.reverse_dependencies(roots)
@@ -203,11 +203,11 @@ class RepositorySelectionTests(unittest.TestCase):
         self.assertNotIn('//app/service/iam/cmd/matrix-iam:all', catalog['targets'].split())
         self.assertTrue(catalog['ha'])
         self.assertEqual(catalog['console'], 'none')
-        console = ci.select({ci.ASSETS + 'index.html'})
-        self.assertEqual(set(console['targets'].split()), {
-            '//app/ui/paas/internal/web:all', '//app/ui/paas/cmd/matrix-paas-ui:all',
-            '//test/architecture:all'})
-        self.assertEqual(console['console'], 'export')
+        for assets in [ci.ASSETS, ci.CONTROL_ASSETS]:
+            console = ci.select({assets + 'index.html'})
+            self.assertEqual(set(console['targets'].split()), {
+                '//' + assets.removesuffix('/assets/') + ':all', '//test/architecture:all'})
+            self.assertEqual(console['console'], 'export')
 
     def test_rename_across_boundaries_and_unavailable_base(self):
         with tempfile.TemporaryDirectory() as directory:

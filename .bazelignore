@@ -1,5 +1,6 @@
 tmp
-app/ui/paas/_frontend/.next
-app/ui/paas/_frontend/node_modules
-app/ui/paas/_frontend/out
-app/ui/paas/_frontend/coverage
+app/ui/platform/_frontend/.next
+app/ui/platform/_frontend/build
+app/ui/platform/_frontend/node_modules
+app/ui/platform/_frontend/out
+app/ui/platform/_frontend/coverage

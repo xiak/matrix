@@ -57,18 +57,18 @@ jobs:
         if: ${{ !inputs.full && steps.select.outputs.console != 'none' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: app/ui/paas/_frontend/node_modules
-          key: console-deps-v1-ubuntu24-${{ runner.arch }}-${{ env.NODE_VERSION }}-${{ env.NPM_VERSION }}-${{ hashFiles('app/ui/paas/_frontend/package*.json', 'app/ui/paas/_frontend/.npmrc') }}
+          path: app/ui/platform/_frontend/node_modules
+          key: console-deps-v1-ubuntu24-${{ runner.arch }}-${{ env.NODE_VERSION }}-${{ env.NPM_VERSION }}-${{ hashFiles('app/ui/platform/_frontend/package*.json', 'app/ui/platform/_frontend/.npmrc') }}
           lookup-only: true
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         if: steps.select.outputs.console != 'none' && steps.deps.outputs.cache-hit != 'true'
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-          cache-dependency-path: app/ui/paas/_frontend/package-lock.json
+          cache-dependency-path: app/ui/platform/_frontend/package-lock.json
       - name: Install once for every console lane on a cold run
         if: steps.select.outputs.console != 'none' && steps.deps.outputs.cache-hit != 'true'
-        working-directory: app/ui/paas/_frontend
+        working-directory: app/ui/platform/_frontend
         run: |
           npm install --global --prefix "$RUNNER_TEMP/npm-cli" "npm@$NPM_VERSION" --ignore-scripts --no-audit --no-fund
           export PATH="$RUNNER_TEMP/npm-cli/bin:$PATH"
@@ -90,7 +90,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-primary-key != '' && steps.deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: app/ui/paas/_frontend/node_modules
+          path: app/ui/platform/_frontend/node_modules
           key: ${{ steps.deps.outputs.cache-primary-key }}
 
   go:
@@ -212,7 +212,7 @@ jobs:
     timeout-minutes: 20
     defaults:
       run:
-        working-directory: app/ui/paas/_frontend
+        working-directory: app/ui/platform/_frontend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -226,7 +226,7 @@ jobs:
         if: needs.changes.outputs.deps_hit == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: app/ui/paas/_frontend/node_modules
+          path: app/ui/platform/_frontend/node_modules
           key: ${{ needs.changes.outputs.deps_key }}
           fail-on-cache-miss: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -250,8 +250,8 @@ jobs:
         id: compiler
         if: ${{ !inputs.full && matrix.task != 'vitest' }}
         env:
-          TOOLCHAIN: ${{ hashFiles('app/ui/paas/_frontend/package*.json', 'app/ui/paas/_frontend/next.config.mjs', 'app/ui/paas/_frontend/tsconfig.json') }}
-          SOURCES: ${{ hashFiles('app/ui/paas/_frontend/src/**', 'app/ui/paas/_frontend/public/**', 'app/ui/paas/_frontend/scripts/**') }}
+          TOOLCHAIN: ${{ hashFiles('app/ui/platform/_frontend/package*.json', 'app/ui/platform/_frontend/next.config.mjs', 'app/ui/platform/_frontend/tsconfig.json') }}
+          SOURCES: ${{ hashFiles('app/ui/platform/_frontend/src/**', 'app/ui/platform/_frontend/public/**', 'app/ui/platform/_frontend/scripts/**') }}
           STATE: ${{ matrix.task == 'export' && '.next/cache/turbopack' || 'tsconfig.tsbuildinfo' }}
         run: |
           test -n "$TOOLCHAIN"
@@ -259,13 +259,15 @@ jobs:
           prefix="console-${{ matrix.task }}-$RUNNER_OS-$RUNNER_ARCH-$NODE_VERSION-$TOOLCHAIN-"
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
           echo "key=$prefix$SOURCES" >> "$GITHUB_OUTPUT"
-          echo "path=app/ui/paas/_frontend/$STATE" >> "$GITHUB_OUTPUT"
+          echo "path=app/ui/platform/_frontend/$STATE" >> "$GITHUB_OUTPUT"
       - name: Restore compiler state from main
         id: incremental
         if: steps.compiler.outputs.key != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ steps.compiler.outputs.path }}
+          path: |
+            ${{ steps.compiler.outputs.path }}
+            ${{ matrix.task == 'export' && 'app/ui/platform/_frontend/build/control/.next/cache/turbopack' || '' }}
           key: ${{ steps.compiler.outputs.key }}
           restore-keys: ${{ steps.compiler.outputs.prefix }}
       - name: Report compiler cache match
@@ -291,12 +293,14 @@ jobs:
           SHARD: ${{ matrix.shard }}
           TASK: ${{ matrix.task }}
           STAGE: ${{ (inputs.full || github.ref == 'refs/heads/main') && 'integration' || 'development' }}
-        run: bazel run --config=ci //app/ui/paas/_frontend:check -- "$MODE" "$SHARD" "$STAGE" "$BASE" "$TASK"
+        run: bazel run --config=ci //app/ui/platform/_frontend:check -- "$MODE" "$SHARD" "$STAGE" "$BASE" "$TASK"
       - name: Publish compiler state after a successful main check
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.compiler.outputs.key != '' && steps.incremental.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ steps.compiler.outputs.path }}
+          path: |
+            ${{ steps.compiler.outputs.path }}
+            ${{ matrix.task == 'export' && 'app/ui/platform/_frontend/build/control/.next/cache/turbopack' || '' }}
           key: ${{ steps.compiler.outputs.key }}
 
   installation-postgres-ha:

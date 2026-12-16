@@ -7,7 +7,7 @@ def architecture_sources():
     root = not native.package_name()
     children = native.subpackages(
         include = ["api/**", "app/**", "deploy/**", "test/**"] if root else ["**"],
-        exclude = ["app/ui/paas/_frontend", "app/ui/paas/_frontend/**"] if root else [],
+        exclude = ["app/ui/platform/_frontend", "app/ui/platform/_frontend/**"] if root else [],
         allow_empty = True,
     )
     native.filegroup(

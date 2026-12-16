@@ -1173,6 +1173,9 @@ func compileServices(
 		bind(releaseSignature, "/run/matrix/release.sig", true),
 		bind(releaseTrust, "/run/matrix/release-trust.json", true),
 	}
+	if manifest.Kind == release.ControlPlaneManifestKind && options.NorthboundOrigin != "" {
+		platformAPI.Environment["MATRIX_BROWSER_ORIGIN"] = options.NorthboundOrigin
+	}
 	platformAPI.DependsOn = healthy("iam")
 	apisixDependencies := []string{"audit", "iam", "matrix-ui", "platform-api"}
 	if manifest.IncludesProduct(release.ProductApplicationPaaS) {
