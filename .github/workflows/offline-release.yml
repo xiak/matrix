@@ -6,7 +6,7 @@ on:
       profile:
         description: Signed inventory to exercise. Only combined can prepare a release
         type: choice
-        options: [combined, control-plane, redis, service]
+        options: [combined, control-plane, redis, dynamic-redis, service]
         default: combined
       service_id:
         description: Service package to verify in the service profile
@@ -109,7 +109,7 @@ jobs:
           retention-days: 7
 
   native-offline-lifecycle:
-    if: ${{ (inputs.profile == 'combined' || ((inputs.profile == 'control-plane' || inputs.profile == 'redis') && !inputs.prepare_release)) && !inputs.accepted_run_id && (!inputs.prepare_release || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+    if: ${{ (inputs.profile == 'combined' || ((inputs.profile == 'control-plane' || inputs.profile == 'redis' || inputs.profile == 'dynamic-redis') && !inputs.prepare_release)) && !inputs.accepted_run_id && (!inputs.prepare_release || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.profile != 'combined' && 60 || 150 }}
     environment:
@@ -186,7 +186,7 @@ jobs:
           install "$work/programs/deploy/cmd/matrix-release/matrix-release" "$work/matrix-release"
           install "$work/programs/deploy/releasebuild/releasebuild_test" "$work/releasebuild.test"
           fixture="$work/programs/deploy/cmd/matrix-offline-fixture/matrix-offline-fixture"
-          "$fixture" "$work/private" "$MATRIX_ACCEPTANCE_PROFILE"
+          "$fixture" "$work/private" "${MATRIX_ACCEPTANCE_PROFILE/dynamic-redis/control-plane}"
           if [[ "$MATRIX_ACCEPTANCE_PROFILE" != combined ]]; then exit 0; fi
           install "$work/programs/app/service/installation/test/phase1e2e/phase1e2e_test" "$work/phase1.test"
           docker info --format '{{.ServerVersion}} {{.Driver}} {{json .DriverStatus}}'
@@ -303,6 +303,25 @@ jobs:
           successor=()
           case "$MATRIX_ACCEPTANCE_PROFILE" in
             control-plane) target=(--target control-plane) ;;
+            dynamic-redis)
+              target=(--target control-plane)
+              # The installed operator owns the execution adapter. The engine
+              # signer has no authority to update it or the control plane.
+              "$work/matrix-release" assemble --repository "$GITHUB_WORKSPACE" --target service --service-id APPLICATION_PAAS \
+                --version v1.1.0 --output "$work/runtime" --created-at "$created" --build-id "adapter-$GITHUB_RUN_ID" \
+                --private-key "$work/private/signer.json" --trust-key "$work/trust.json"
+              "$work/matrix-release" keygen --key-id redis-acceptance --private-key "$work/private/redis.json" --trust-key "$work/redis-trust.json"
+              previous=()
+              for version in v1.3.0 v1.3.1; do
+                package="$work/redis-$version"
+                "$work/matrix-release" assemble --repository "$GITHUB_WORKSPACE" --target service --service-id redis \
+                  --version "$version" --output "$package" --created-at "$created" --build-id "redis-$GITHUB_RUN_ID" \
+                  --private-key "$work/private/redis.json" --trust-key "$work/redis-trust.json" "${previous[@]}"
+                "$work/matrix-release" verify-service --service-id redis --bundle "$package" --trust-key "$work/redis-trust.json"
+                previous=(--previous-id "$(jq -er .release.id "$package/release.json")" --previous-version "$version")
+                cp "$package/release.json" "$work/evidence/redis-$version.json"
+              done
+              ;;
             redis)
               target=(--target hosting --services redis)
               successor=(--close-sales redis)

@@ -21,7 +21,19 @@ func StageDirectory(
 	trustBytes []byte,
 	destination string,
 ) (VerifiedBundle, error) {
-	verified, err := VerifyDirectory(bundle.Root, trustBytes)
+	return stageVerifiedDirectory(bundle, trustBytes, destination, VerifyDirectory)
+}
+
+// StageServiceDirectory applies the same resumable, byte-verified publication
+// boundary to a single service, without allowing a platform bundle in its place.
+func StageServiceDirectory(bundle VerifiedBundle, trustBytes []byte, destination string, expected ProductID) (VerifiedBundle, error) {
+	return stageVerifiedDirectory(bundle, trustBytes, destination, func(root string, key []byte) (VerifiedBundle, error) {
+		return VerifyServiceDirectory(root, key, expected)
+	})
+}
+
+func stageVerifiedDirectory(bundle VerifiedBundle, trustBytes []byte, destination string, verify func(string, []byte) (VerifiedBundle, error)) (VerifiedBundle, error) {
+	verified, err := verify(bundle.Root, trustBytes)
 	if err != nil || verified.ManifestSHA256 != bundle.ManifestSHA256 ||
 		verified.Manifest.Release.ID != bundle.Manifest.Release.ID {
 		return VerifiedBundle{}, errors.New("release bundle changed before staging")
@@ -41,7 +53,7 @@ func StageDirectory(
 			!ownerOnlyMode(info.Mode(), true) {
 			return VerifiedBundle{}, ErrStageConflict
 		}
-		staged, verifyErr := VerifyDirectory(destination, trustBytes)
+		staged, verifyErr := verify(destination, trustBytes)
 		if verifyErr != nil || staged.ManifestSHA256 != verified.ManifestSHA256 {
 			return VerifiedBundle{}, ErrStageConflict
 		}
@@ -87,7 +99,7 @@ func StageDirectory(
 		}
 	}
 
-	staged, err := VerifyDirectory(staging, trustBytes)
+	staged, err := verify(staging, trustBytes)
 	if err != nil || staged.ManifestSHA256 != verified.ManifestSHA256 {
 		return VerifiedBundle{}, ErrStageConflict
 	}

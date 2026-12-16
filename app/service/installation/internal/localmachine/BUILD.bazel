@@ -27,6 +27,7 @@ matrix_go_library(
         "node_supervisor_linux.go",
         "node_supervisor_other.go",
         "preflight.go",
+        "product.go",
         "recovery.go",
         "runner_install.go",
         "runner_nodes.go",
@@ -50,6 +51,7 @@ matrix_go_library(
     deps = [
         "//api/adapter/apphosting/v1:apphosting",
         "//api/adapter/installation/v1:installation",
+        "//api/adapter/managedservice/v1:managedservice",
         "//api/adapter/node/v1:node",
         "//api/audit/v1:audit",
         "//api/contractjson",
@@ -63,6 +65,7 @@ matrix_go_library(
         "//app/service/installation/internal/lifecycle",
         "//app/service/installation/internal/nodecommand",
         "//app/service/installation/internal/platformcommand",
+        "//app/service/installation/internal/productdiscovery",
         "//app/service/installation/internal/runnerenrollment",
         "//app/service/installation/internal/runnernodecommand",
         "//app/service/installation/internal/sourcecredentialcommand",

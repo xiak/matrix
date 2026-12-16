@@ -671,28 +671,8 @@ func compileServices(
 	devopsExecutorRunnerCA := path.Join(root, layout.DevOpsExecutorRunnerCA)
 	devopsBuildWorkerClientCert := path.Join(root, layout.DevOpsBuildWorkerClientCert)
 	devopsBuildWorkerClientKey := path.Join(root, layout.DevOpsBuildWorkerClientKey)
-	service := func(
-		name string,
-		component string,
-		image string,
-		networks []string,
-		entrypoint []string,
-		cpu string,
-		memory string,
-		readinessURL string,
-	) serviceConfig {
-		return serviceConfig{
-			Image: image, PullPolicy: "never", Restart: "unless-stopped", ReadOnly: true, Init: true,
-			Entrypoint: entrypoint, Networks: networks, Tmpfs: []string{"/tmp:rw,noexec,nosuid,size=64m"},
-			SecurityOpt: []string{"no-new-privileges:true"}, CapDrop: []string{"ALL"},
-			Healthcheck: healthcheck{
-				Test:     []string{"CMD", "/matrix/bin/matrix-health", readinessURL},
-				Interval: "10s", Timeout: "3s",
-				Retries: 12, StartPeriod: "10s",
-			},
-			Deploy: deploy{Resources: resources{Limits: limits{CPUs: cpu, Memory: memory}}},
-			Labels: platformServiceLabels(options.InstallationID, manifest, component, name),
-		}
+	service := func(name, component, image string, networks, entrypoint []string, cpu, memory, readinessURL string) serviceConfig {
+		return processService(options.InstallationID, manifest, name, component, image, networks, entrypoint, cpu, memory, readinessURL)
 	}
 	postgres := service(
 		"postgres", "postgres", images["postgres"], []string{"control"}, nil,
@@ -1296,5 +1276,29 @@ func ownershipLabels(installationID, releaseID, role string) map[string]string {
 		"com.xiak.matrix.installation": installationID,
 		"com.xiak.matrix.release":      releaseID,
 		"com.xiak.matrix.role":         role,
+	}
+}
+
+func processService(installationID string, manifest release.Manifest,
+	name string,
+	component string,
+	image string,
+	networks []string,
+	entrypoint []string,
+	cpu string,
+	memory string,
+	readinessURL string,
+) serviceConfig {
+	return serviceConfig{
+		Image: image, PullPolicy: "never", Restart: "unless-stopped", ReadOnly: true, Init: true,
+		Entrypoint: entrypoint, Networks: networks, Tmpfs: []string{"/tmp:rw,noexec,nosuid,size=64m"},
+		SecurityOpt: []string{"no-new-privileges:true"}, CapDrop: []string{"ALL"},
+		Healthcheck: healthcheck{
+			Test:     []string{"CMD", "/matrix/bin/matrix-health", readinessURL},
+			Interval: "10s", Timeout: "3s",
+			Retries: 12, StartPeriod: "10s",
+		},
+		Deploy: deploy{Resources: resources{Limits: limits{CPUs: cpu, Memory: memory}}},
+		Labels: platformServiceLabels(installationID, manifest, component, name),
 	}
 }

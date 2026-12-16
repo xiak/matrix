@@ -57,6 +57,15 @@ type Result struct {
 	ConfigurationDigest string `json:"configurationDigest,omitempty"`
 }
 
+type ProductRequest struct {
+	Root, ProductID, Bundle, TrustKey, RuntimeBundle string
+	Action                                           lifecycle.ProductAction
+	Generation                                       uint64
+}
+type ProductBackend interface {
+	RunProduct(context.Context, ProductRequest) (lifecycle.ProductInventory, error)
+}
+
 type PlatformBackend interface {
 	Run(context.Context, Request) (Result, error)
 }

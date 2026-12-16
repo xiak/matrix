@@ -11,7 +11,8 @@ import { pathToFileURL } from "node:url";
 // Only public UI evidence is exported. Never emit browser errors, HTTP bodies,
 // storage, traces or the private retention fixture: they may contain secrets.
 const [retentionPath, playwrightPath, evidencePath, mode] = process.argv.slice(2);
-const controlPlane = mode === "control-plane" || mode === "control-first-use";
+const dynamicRedis = ["dynamic-order", "dynamic-upgrade", "dynamic-retained", "dynamic-closed", "dynamic-terminate"].includes(mode);
+const controlPlane = dynamicRedis || mode === "control-plane" || mode === "control-first-use";
 const redisOnly = ["redis-first-use", "redis-closed", "redis-restored"].includes(mode);
 const firstUse = mode === "first-use" || mode === "control-first-use" || mode === "redis-first-use";
 const signedIn = (target) => controlPlane
@@ -283,7 +284,85 @@ try {
     } finally { await sibling.close(); }
   });
 
-  if (controlPlane) {
+  if (dynamicRedis) {
+    await step("live-admission-and-tenant-authority", async () => {
+      const closed = ["dynamic-closed", "dynamic-terminate"].includes(mode);
+      const version = mode === "dynamic-upgrade" ? "v1.3.1" : "v1.3.0";
+      await page.getByText("redis", { exact: true }).waitFor();
+      const facts = await page.evaluate(async ({ mode, closed, version }) => {
+        const transport = { "Matrix-Browser-Transport": "cookie" };
+        const restore = await fetch("/api/iam/v1/auth/browser-session", { headers: transport });
+        const session = await restore.json();
+        const headers = { ...transport, Authorization: "MatrixSession " + session.browserCredential };
+        const root = "/api/platform/managed-services/v1/";
+        const result = { stage: "authority", status: 0 };
+        const demand = (condition) => { if (!condition) throw new Error("unexpected result"); };
+        try {
+          demand(restore.status === 200);
+          const shell = await fetch("/api/platform/v1/installed-products", { headers });
+          const list = await shell.json();
+          demand(shell.status === 200 && list.products.length === 0 && list.services?.length === 1 &&
+            list.services[0].id === "redis" && list.services[0].version === version && list.services[0].salesClosed === closed);
+          demand((await fetch(root + "services")).status === 401);
+          const call = async (collection, expected, key, payload) => {
+            result.stage = collection.split("/")[0] + (key ? "-command" : "-read");
+            const response = await fetch(root + collection, {
+              method: key ? "POST" : "GET",
+              headers: { ...headers, ...(key ? { "Idempotency-Key": key } : {}), ...(payload ? { "Content-Type": "application/json" } : {}) },
+              body: payload ? JSON.stringify(payload) : undefined
+            });
+            result.status = response.status;
+            demand(response.status === expected);
+            return response.json();
+          };
+          const services = (await call("services", 200)).items;
+          const offers = (await call("offerings", 200)).items;
+          const state = closed ? "UNAVAILABLE" : "AVAILABLE";
+          demand(services.length === 1 && services[0].id === "redis" && services[0].state === state);
+          demand(offers.length === 1 && offers[0].id === "redis-8.2" && offers[0].state === state);
+          const quota = { offeringId: "redis-8.2", quotaShapeId: "redis-small", instanceCount: 1 };
+          const id = "live-redis";
+          if (mode === "dynamic-order") {
+            const { id: serviceId, revision, contentDigest } = services[0];
+            await call("service-activations", 201, "live-activate", { service: { id: serviceId, revision, contentDigest } });
+            const entitlement = await call("quota-entitlements", 201, "live-buy", quota);
+            await call("service-installations", 202, "live-create", {
+              id, name: "Independent Redis", offeringId: quota.offeringId, quotaEntitlementId: entitlement.id, regionId: "local-primary"
+            });
+          }
+          const endpoint = "service-installations/" + id;
+          const waitPhase = async (phase) => {
+            for (let i = 0; i < 100; ++i) {
+              const instance = await call(endpoint, 200);
+              if (instance.phase === phase) return instance;
+              demand(!instance.phase.includes("FAILED"));
+              await new Promise((resolve) => setTimeout(resolve, 1500));
+            }
+            demand(false);
+          };
+          const instance = await waitPhase("READY");
+          demand(Boolean(instance.endpoint) && Boolean(instance.credentialReference));
+          const usage = async (count) => {
+            const items = (await call("quota-entitlements", 200)).items;
+            demand(items.length === 1 && items[0].purchasedCount === 1 && items[0].reservedCount === 0 && items[0].consumedCount === count);
+          };
+          await usage(1);
+          if (mode === "dynamic-closed") await call("quota-entitlements", 409, "live-closed", quota);
+          if (mode === "dynamic-terminate") {
+            await call(endpoint + "/termination", 202, "live-remove");
+            const terminated = await waitPhase("TERMINATED");
+            demand(!terminated.endpoint && !terminated.credentialReference);
+            await usage(0);
+          }
+          result.stage = "passed";
+        } catch { /* Return safe coordinates only. */ }
+        return result;
+      }, { mode, closed, version });
+      report.execution = { ...facts, version, closed };
+      assert.equal(facts.stage, "passed");
+    });
+  }
+  if (controlPlane && !dynamicRedis) {
     await step("empty-authorized-service-list", async () => {
       await page.getByText("当前账号暂无可用服务。", { exact: false }).waitFor();
       assert.equal(await page.locator('a[href^="/console/products/"],a[href^="/console/devops/"],a[href^="/console/catalog/"]').count(), 0);
