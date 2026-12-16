@@ -37,7 +37,7 @@ func NewLocalEffects() *LocalEffects {
 	return &LocalEffects{run: runLocalCommand}
 }
 
-// Build a complete release profile in one Bazel invocation. Only the two
+// Build a complete release profile in one Bazel invocation. Only the
 // fixed specifications can choose executable labels and destination names.
 func (effects *LocalEffects) BuildBinaries(
 	ctx context.Context,
@@ -46,7 +46,8 @@ func (effects *LocalEffects) BuildBinaries(
 	output string,
 ) error {
 	if effects == nil || effects.run == nil || !filepath.IsAbs(repositoryRoot) || !filepath.IsAbs(output) ||
-		(!slices.Equal(specs, binarySpecifications) && !slices.Equal(specs, nodeBinarySpecifications)) {
+		(!slices.Equal(specs, binarySpecifications) && !slices.Equal(specs, nodeBinarySpecifications) &&
+			!slices.Equal(specs, inputsFor(nil).binaries)) {
 		return errors.New("release build profile is invalid")
 	}
 	targets := make([]string, 0, len(specs))

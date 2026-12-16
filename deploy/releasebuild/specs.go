@@ -106,6 +106,71 @@ type imageRecipe struct {
 	systemRoots   bool
 }
 
+// These components ship unmodified. Other images must have a reviewed build
+// recipe. Both kinds are selected only by the installation contract.
+var prebuiltImages = map[string]string{
+	"postgres":      PostgresPinnedReference,
+	"mysql":         MySQLPinnedReference,
+	"elasticsearch": ElasticsearchPinnedReference,
+	"rabbitmq":      RabbitMQPinnedReference,
+	"logstash":      LogstashPinnedReference,
+	"kibana":        KibanaPinnedReference,
+	"redis":         RedisPinnedReference,
+}
+
+type buildInputs struct {
+	bases    []baseImageSpecification
+	binaries []binarySpecification
+	recipes  []imageRecipe
+	runner   bool
+}
+
+// Resolve the complete fixed input set before the first Docker or Bazel
+// operation. An unselected service cannot require even a local image inspect.
+func inputsFor(products []installationrelease.Product) buildInputs {
+	var inputs buildInputs
+	components := make(map[string]bool)
+	references := make(map[string]bool)
+	binaries := map[string]bool{"mx": true}
+	for _, image := range installationrelease.RequiredImages(products) {
+		components[image.Component] = true
+		if reference, found := prebuiltImages[image.Component]; found {
+			references[reference] = true
+		}
+	}
+	for _, product := range products {
+		if product.ID == installationrelease.ProductDevOps {
+			inputs.runner = true
+			references[RunnerToolchainReference] = true
+			binaries["matrix-devops-runner"] = true
+		}
+	}
+	for _, recipe := range imageRecipes {
+		if !components[recipe.component] {
+			continue
+		}
+		inputs.recipes = append(inputs.recipes, recipe)
+		references[recipe.baseReference] = true
+		if recipe.systemRoots {
+			references[AlpineBasePinnedReference] = true
+		}
+		for _, name := range recipe.binaries {
+			binaries[name] = true
+		}
+	}
+	for _, spec := range baseImageSpecifications {
+		if references[spec.reference] {
+			inputs.bases = append(inputs.bases, spec)
+		}
+	}
+	for _, spec := range binarySpecifications {
+		if binaries[spec.name] {
+			inputs.binaries = append(inputs.binaries, spec)
+		}
+	}
+	return inputs
+}
+
 var imageRecipes = []imageRecipe{
 	{
 		component: "apisix", baseReference: APISIXBasePinnedReference,
