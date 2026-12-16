@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	managed "github.com/xiak/matrix/api/adapter/managedservice/v1"
 	"path/filepath"
 	"strings"
 
@@ -24,6 +25,7 @@ type migrationMount struct {
 }
 
 type migrationDefinition struct {
+	managedOnly        bool
 	component          string
 	name               string
 	entrypoint         string
@@ -389,7 +391,7 @@ func migrationArguments(
 	migration migrationDefinition,
 	mode string,
 ) ([]string, error) {
-	if mode != "apply" && mode != "verify" {
+	if mode != "apply" && mode != "verify" && !(mode == "enroll-managed-runtime" && migration.name == "managed-identity") && !(mode == "verify-retirement" && migration.managedOnly) {
 		return nil, errors.New("migration action is unsupported")
 	}
 	arguments := []string{
@@ -447,6 +449,50 @@ func migrationArguments(
 			"--env", migrationInstallationIDEnvironment+"="+plan.InstallationID,
 		)
 	}
+	if migration.managedOnly {
+		arguments = append(arguments, "--env", managed.ExecutionEnvironment+"="+managed.ManagedOnly)
+	}
 	arguments = append(arguments, "--entrypoint", migration.entrypoint, imageReference, mode)
 	return arguments, nil
+}
+
+func (e *Effects) enrollProductIdentity(ctx context.Context, plan platformcommand.InstallPlan, network, project string) error {
+	migration := migrationDefinition{component: "iam", name: "managed-identity", entrypoint: "/matrix/bin/matrix-iam-migrate", bindInstallationID: true, mounts: []migrationMount{
+		{layout.PostgresMigration, "/run/matrix/migration-dsn", "MATRIX_MIGRATION_DATABASE_DSN_FILE"},
+		{layout.PlatformIAMCredential, "/run/matrix/platform-iam-credential", "MATRIX_MIGRATION_PLATFORM_IAM_CREDENTIAL_FILE"},
+		{layout.ProductRoot + "/" + layout.PaaSIAMCredential, "/run/matrix/managed-iam-credential", "MATRIX_MIGRATION_MANAGED_IAM_CREDENTIAL_FILE"},
+	}}
+	return e.runProductMigration(ctx, plan, plan.Bundle, network, project, migration, "enroll-managed-runtime", "")
+}
+func (e *Effects) productMigration(ctx context.Context, plan platformcommand.InstallPlan, adapter release.VerifiedBundle, network, project, mode, retire string) error {
+	migration := migrationDefinition{component: "paas", name: "managed-service", managedOnly: true, entrypoint: "/matrix/bin/matrix-paas-migrate", mounts: []migrationMount{
+		{layout.ProductRoot + "/" + layout.PostgresMigration, "/run/matrix/migration-dsn", "MATRIX_MIGRATION_DATABASE_DSN_FILE"},
+	}}
+	if mode != "verify-retirement" {
+		migration.mounts = append(migration.mounts, migrationMount{layout.ProductRoot + "/" + layout.PaaSAPI, "/run/matrix/paas-api-dsn", "MATRIX_MIGRATION_PAAS_API_DSN_FILE"},
+			migrationMount{layout.ProductRoot + "/" + layout.PaaSWorker, "/run/matrix/paas-worker-dsn", "MATRIX_MIGRATION_PAAS_WORKER_DSN_FILE"})
+	}
+	return e.runProductMigration(ctx, plan, adapter, network, project, migration, mode, retire)
+}
+
+func (e *Effects) runProductMigration(ctx context.Context, plan platformcommand.InstallPlan, bundle release.VerifiedBundle, network, project string, migration migrationDefinition, mode, retire string) error {
+	for _, img := range bundle.Manifest.Images {
+		if img.Component != migration.component {
+			continue
+		}
+		reference, ok, err := inspectInstalledReleaseImage(ctx, e.runtime, img)
+		if err != nil || !ok {
+			return platformcommand.ErrEffectVerification
+		}
+		args, err := migrationArguments(plan, bundle, project, network, reference, migration, mode)
+		if err != nil {
+			return err
+		}
+		if retire != "" {
+			args = append(args, retire)
+		}
+		_, _, err = e.runtime.Run(ctx, nil, args...)
+		return err
+	}
+	return platformcommand.ErrEffectVerification
 }

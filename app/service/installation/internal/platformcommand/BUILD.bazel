@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "backend.go",
         "node_connections.go",
+        "product.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/installation/internal/platformcommand",
     visibility = ["//app/service/installation:__subpackages__"],

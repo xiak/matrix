@@ -3,7 +3,10 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "topology",
-    srcs = ["topology.go"],
+    srcs = [
+        "managed.go",
+        "topology.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/installation/topology",
     visibility = ["//visibility:public"],
     deps = [

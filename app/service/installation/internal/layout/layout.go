@@ -6,6 +6,8 @@ package layout
 import "strings"
 
 const (
+	ProductRoot                     = "products/runtime"
+	ProductPackages                 = "products/packages"
 	ServiceDirectory                = "products/discovery"
 	ServiceDirectoryFile            = "products/discovery/current.json"
 	ReleaseTrust                    = "config/release-trust.json"

@@ -94,7 +94,7 @@ func (change ProductChange) validate() error {
 func checkBindings(bindings []ProductBinding) error {
 	selection := make([]managed.Binding, 0, len(bindings))
 	for _, b := range bindings {
-		if !b.Current.valid() || (b.Previous != nil && (!b.Previous.valid() || !b.Current.succeeds(*b.Previous))) {
+		if b.Current.RuntimeDigest != bindings[0].Current.RuntimeDigest || !b.Current.valid() || (b.Previous != nil && (!b.Previous.valid() || !b.Current.succeeds(*b.Previous))) {
 			return ErrPrecondition
 		}
 		selection = append(selection, managed.Binding{ID: b.ID, SalesClosed: b.SalesClosed})

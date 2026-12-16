@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -172,6 +173,9 @@ func NewCommand(streams Streams, backends Backends) (*cobra.Command, error) {
 		node.AddCommand(newLifecycleCommand(
 			streams.Out, backends.Node, SubjectNode, action, &format,
 		))
+	}
+	if backend, ok := backends.Platform.(ProductBackend); ok {
+		root.AddCommand(newProductCommand(streams.Out, backend, &format))
 	}
 	root.AddCommand(newDevOpsCommand(
 		streams.Out, backends.SourceCredential, backends.SourceTrust,
@@ -1066,7 +1070,9 @@ func writeFailure(
 	}
 	if format == formatJSON {
 		kind := "PlatformCommandFailure"
-		if subject == SubjectNode {
+		if strings.HasPrefix(string(action), "PRODUCT_") {
+			kind = "ProductCommandFailure"
+		} else if subject == SubjectNode {
 			kind = "NodeCommandFailure"
 		} else if action == actionSourceCredentialApply || action == actionSourceCredentialRetirePrevious {
 			kind = "SourceCredentialCommandFailure"
@@ -1108,4 +1114,67 @@ func writeJSONLine(out io.Writer, value any) error {
 	encoder := json.NewEncoder(out)
 	encoder.SetEscapeHTML(false)
 	return encoder.Encode(value)
+}
+
+func newProductCommand(out io.Writer, backend ProductBackend, format *string) *cobra.Command {
+	root := &cobra.Command{Use: "product", Short: "Operate independently signed tenant services", Args: cobra.NoArgs}
+	for _, op := range []lifecycle.ProductAction{"STATUS", lifecycle.InstallProduct, lifecycle.UpgradeProduct, lifecycle.CloseSales, lifecycle.OpenSales, lifecycle.RollbackProduct, lifecycle.UninstallProduct} {
+		request := ProductRequest{Action: op}
+		action := commandAction("PRODUCT_" + string(op))
+		name := strings.ToLower(strings.ReplaceAll(string(op), "_", "-"))
+		command := &cobra.Command{Use: name, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+			invalid := func() error {
+				return &invocationError{action: action, usage: true, err: errors.New("invalid product operation input")}
+			}
+			if !filepath.IsAbs(request.Root) || filepath.Clean(request.Root) != request.Root {
+				return invalid()
+			}
+			if op != "STATUS" && (request.ProductID == "" || !cmd.Flags().Changed("expected-generation")) {
+				return invalid()
+			}
+			if (op == lifecycle.InstallProduct || op == lifecycle.UpgradeProduct) && (!filepath.IsAbs(request.Bundle) || !filepath.IsAbs(request.TrustKey)) {
+				return invalid()
+			}
+			if op == lifecycle.InstallProduct && !filepath.IsAbs(request.RuntimeBundle) {
+				return invalid()
+			}
+			inventory, err := backend.RunProduct(cmd.Context(), request)
+			if err != nil {
+				return &invocationError{action: action, err: err}
+			}
+			if outputFormat(*format) == formatJSON {
+				err = writeJSONLine(out, struct {
+					APIVersion string                     `json:"apiVersion"`
+					Kind       string                     `json:"kind"`
+					Inventory  lifecycle.ProductInventory `json:"inventory"`
+				}{OutputAPIVersion, "ProductInventory", inventory})
+			} else {
+				_, err = fmt.Fprintf(out, "Product generation %d, %d installed, pending %t\n", inventory.Generation, len(inventory.Bindings), inventory.Pending != nil)
+				for _, b := range inventory.Bindings {
+					if err == nil {
+						_, err = fmt.Fprintf(out, "%s %s sales-closed=%t\n", b.ID, b.Current.Release.Version, b.SalesClosed)
+					}
+				}
+			}
+			if err != nil {
+				return &invocationError{action: action, err: err}
+			}
+			return nil
+		}}
+		flags := command.Flags()
+		flags.StringVar(&request.Root, "root", "", "absolute installation root")
+		if op != "STATUS" {
+			flags.StringVar(&request.ProductID, "service-id", "", "service identity")
+			flags.Uint64Var(&request.Generation, "expected-generation", 0, "observed product inventory generation")
+		}
+		if op == lifecycle.InstallProduct || op == lifecycle.UpgradeProduct {
+			flags.StringVar(&request.Bundle, "bundle", "", "absolute signed product directory")
+			flags.StringVar(&request.TrustKey, "trust-key", "", "absolute out-of-band product trust file")
+		}
+		if op == lifecycle.InstallProduct {
+			flags.StringVar(&request.RuntimeBundle, "runtime-bundle", "", "absolute platform-signed execution bundle directory")
+		}
+		root.AddCommand(command)
+	}
+	return root
 }

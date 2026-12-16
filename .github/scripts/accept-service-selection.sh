@@ -4,14 +4,14 @@
 set -euo pipefail
 [[ "$MATRIX_PHASE1_ROOT" == "$work/installation" ]]
 case "$MATRIX_ACCEPTANCE_PROFILE" in
-  control-plane) first_mode=control-first-use; upgraded_mode=control-plane; retained_mode=control-plane ;;
+  control-plane|dynamic-redis) first_mode=control-first-use; upgraded_mode=control-plane; retained_mode=control-plane ;;
   redis) first_mode=redis-first-use; upgraded_mode=redis-closed; retained_mode=redis-restored ;;
   *) exit 2 ;;
 esac
 [[ -z "$(ip route show default)" && -z "$(docker ps -aq)" && -z "$(docker image ls -q)" && -z "$(docker volume ls -q)" ]]
 export MATRIX_PHASE1_EDGE="${MATRIX_PHASE1_EDGE:-http://127.0.0.1:8080}"
 for bundle in "$MATRIX_PHASE1_RELEASE_A" "$MATRIX_PHASE1_RELEASE_B"; do
-  if [[ "$MATRIX_ACCEPTANCE_PROFILE" == control-plane ]]; then
+  if [[ "$MATRIX_ACCEPTANCE_PROFILE" != redis ]]; then
     jq -e '.kind == "OfflineControlPlaneRelease" and (.products // []) == [] and
       ([.images[].component] | sort) == ["apisix","audit","iam","matrix-ui","platform","postgres"]' "$bundle/release.json" >/dev/null
   else
@@ -73,7 +73,7 @@ selection_browser() {
   timeout 8m "$MATRIX_BROWSER_NODE" "$MATRIX_BROWSER_SCRIPT" \
     "$work/private/$private.json" "$work/browser/node_modules/playwright/index.mjs" \
     "$work/evidence/$check" "$mode"
-  if [[ "$MATRIX_ACCEPTANCE_PROFILE" == control-plane ]]; then
+  if [[ "$MATRIX_ACCEPTANCE_PROFILE" != redis ]]; then
     jq -e '.status == "PASSED" and .tenantRequests == 0' "$work/evidence/$check/report.json" >/dev/null
   else
     jq -e '.status == "PASSED" and .selection == "redis"' "$work/evidence/$check/report.json" >/dev/null
@@ -83,7 +83,7 @@ selection_browser() {
 # The credential stays inside the one disposable provider container.
 # A real protocol read proves persistence separately from UI readiness.
 redis_probe() {
-  if [[ "$MATRIX_ACCEPTANCE_PROFILE" != redis ]]; then return; fi
+  if [[ "$MATRIX_ACCEPTANCE_PROFILE" == control-plane ]]; then return; fi
   local phase=$1 container
   for attempt in $(seq 1 45); do
     container="$(docker ps -q --filter label=com.docker.compose.service=redis --filter health=healthy)"
@@ -120,6 +120,115 @@ for profile, fields in [('initial', dict(AdministratorPassword=initial, NewPassw
         json.dump({key: base64.b64encode(value).decode() for key, value in fields.items()}, target)
 PY
 selection_browser first-use "$first_mode"
+if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic-redis ]]; then
+  # Compare actual IDs, start times, images and restart counters. Observe the
+  # operator project alone so user Redis cannot be mistaken for platform DB.
+  control_project="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$(docker ps -q --filter label=com.docker.compose.service=platform-api)")"
+  [[ "$control_project" =~ ^matrix-[0-9a-f]{32}$ ]]
+  capture_control() {
+    docker ps -q --filter "label=com.docker.compose.project=$control_project" | xargs -r docker inspect |
+      jq -eS 'if length < 6 then error("missing control processes") else
+        map({role:.Config.Labels["com.docker.compose.service"],id:.Id,image:.Image,started:.State.StartedAt,restarts:.RestartCount}) | sort_by(.role) end'
+  }
+  capture_control > "$work/evidence/platform-before.json"
+  product() {
+    local action=$1 generation=$2 expected=$3 start=$SECONDS
+    shift 3
+    local output="$work/private/product-result.json"
+    local code=0
+    timeout 6m "$executable" --format json product "$action" --root "$MATRIX_PHASE1_ROOT" \
+      --service-id redis --expected-generation "$generation" "$@" >"$output" 2>"$work/private/product-stderr" || code=$?
+    if [[ "$expected" == success ]]; then
+      if [[ "$code" != 0 ]]; then
+        jq -r '.error.code | select(type=="string" and test("^[A-Z0-9_]+$"))' "$output" || true
+        docker ps -a --format '{{.Label "com.docker.compose.service"}} {{.Status}}' | grep -E '^(product-db|matrix-managed-api|managed-worker|managed-audit) ' || true
+        return 1
+      fi
+      jq -e --argjson n "$((generation+1))" '.kind=="ProductInventory" and .inventory.generation==$n and
+        .inventory.pending==null and .inventory.last.outcome=="SUCCEEDED"' "$output" >/dev/null
+    else
+      [[ "$code" != 0 ]]
+      jq -e --arg error "$expected" '.error.code==$error' "$output" >/dev/null
+    fi
+    capture_control > "$work/evidence/platform-current.json"
+    cmp "$work/evidence/platform-before.json" "$work/evidence/platform-current.json"
+    printf 'PASS product %s at generation %s %s %ds\n' "$action" "$generation" "$expected" "$((SECONDS-start))"
+  }
+  candidate=(--bundle "$work/redis-v1.3.1" --trust-key "$work/redis-trust.json")
+  initial=(--bundle "$work/redis-v1.3.0" --trust-key "$work/redis-trust.json" --runtime-bundle "$work/runtime")
+  next_phase dynamic-admission
+  product install 0 PRODUCT_BUNDLE_INVALID --bundle "$work/redis-v1.3.0" --trust-key "$work/trust.json" --runtime-bundle "$work/runtime"
+  product install 0 success "${initial[@]}"
+  product install 0 success "${initial[@]}"
+  selection_browser dynamic-order dynamic-order
+  redis_probe initial
+  redis_identity="$(docker ps -q --no-trunc --filter label=com.docker.compose.service=redis)"
+  [[ "$redis_identity" =~ ^[a-f0-9]{64}$ ]]
+  next_phase dynamic-compensation
+  # Drop the new API once after a real Compose cutover. Only this isolated
+  # test client receives the fault injector. Restoration must use A again.
+  export MATRIX_REAL_DOCKER MATRIX_FAULT_FLAG
+  MATRIX_REAL_DOCKER="$(command -v docker)"
+  MATRIX_FAULT_FLAG="$work/private/fault-observed"
+  mkdir -m 700 "$work/private/inject"
+  cat > "$work/private/inject/docker" <<'FAULT'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == compose && "$3" == mx-services-* && "$6" == up && "${!#}" == never && ! -e "$MATRIX_FAULT_FLAG" ]]; then
+  "$MATRIX_REAL_DOCKER" "$@"
+  target="$("$MATRIX_REAL_DOCKER" ps -q --filter label=com.docker.compose.service=matrix-managed-api --filter "label=com.docker.compose.project=$3")"
+  [[ "$target" =~ ^[0-9a-f]{12}$ ]]
+  "$MATRIX_REAL_DOCKER" stop --time 10 "$target" >/dev/null
+  printf 'fault\n' > "$MATRIX_FAULT_FLAG"
+  exit 1
+fi
+exec "$MATRIX_REAL_DOCKER" "$@"
+FAULT
+  chmod 700 "$work/private/inject/docker"
+  PATH="$work/private/inject:$PATH" product upgrade 1 PRODUCT_CHANGE_ROLLED_BACK "${candidate[@]}"
+  [[ -s "$MATRIX_FAULT_FLAG" ]]
+  selection_browser dynamic-compensated dynamic-retained
+  redis_probe compensation
+  next_phase dynamic-upgrade
+  product upgrade 2 success "${candidate[@]}"
+  selection_browser dynamic-upgrade dynamic-upgrade
+  redis_probe upgrade
+  product rollback 3 success
+  selection_browser dynamic-rollback dynamic-retained
+  redis_probe rollback
+  next_phase dynamic-sales
+  product close-sales 4 success
+  selection_browser dynamic-sales dynamic-closed
+  product uninstall 5 PRODUCT_CHANGE_ROLLED_BACK
+  redis_probe protected
+  [[ "$(docker ps -q --no-trunc --filter label=com.docker.compose.service=redis)" == "$redis_identity" ]]
+  next_phase dynamic-engine-restart
+  stop_engine
+  start_engine
+  for attempt in $(seq 1 90); do
+    if [[ "$(docker ps -q --filter health=healthy --filter label=com.docker.compose.service=matrix-managed-api)" =~ ^[a-f0-9]{12}$ ]]; then break; fi
+    sleep 2
+  done
+  capture_control > "$work/evidence/platform-restarted.json"
+  cp "$work/evidence/platform-before.json" "$work/evidence/platform-unchanged.json"
+  cp "$work/evidence/platform-restarted.json" "$work/evidence/platform-before.json"
+  redis_probe restart
+  selection_browser dynamic-terminate dynamic-terminate
+  next_phase dynamic-retire
+  for attempt in $(seq 1 30); do
+    pending="$(docker exec "$(docker ps -q --filter label=com.docker.compose.service=product-db)" psql -U matrix -d matrix -Atc "SELECT count(*) FROM managedservice.audit_outbox WHERE status <> 'DELIVERED'")"
+    if [[ "$pending" == 0 ]]; then break; fi
+    sleep 2
+  done
+  [[ "$pending" == 0 ]]
+  product uninstall 6 success
+  jq -e '.inventory.bindings==[]' "$work/private/product-result.json" >/dev/null
+  [[ -d "$MATRIX_PHASE1_ROOT/products/runtime/data/postgres" ]]
+  assert_selection "$initial_id"
+  selection_browser dynamic-empty control-plane
+  printf 'PASS independent-redis-lifecycle\n'
+  return 0
+fi
 redis_probe initial
 
 # Exercise failure isolation only inside the empty, private engine verified

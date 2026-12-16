@@ -22,6 +22,9 @@ func loadInstallImages(
 			errors.New("staged release cannot be authenticated"),
 		)
 	}
+	return loadVerifiedImages(ctx, runtimeBoundary, staged)
+}
+func loadVerifiedImages(ctx context.Context, runtimeBoundary dockerRuntime, staged release.VerifiedBundle) error {
 	for _, image := range staged.Manifest.Images {
 		_, present, err := inspectInstalledReleaseImage(ctx, runtimeBoundary, image)
 		if err != nil {
