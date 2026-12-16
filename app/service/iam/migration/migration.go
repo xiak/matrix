@@ -233,13 +233,42 @@ func releaseServiceArguments(
 	installationID string,
 	bindings []ReleaseServiceBinding,
 ) ([]releaseServiceDigests, error) {
+	return serviceArguments(installationID, bindings, releaseServicePurposes)
+}
+
+// EnrollManagedRuntime grants one fixed service identity only after the
+// installed Platform credential has been proved. This is never a bootstrap,
+// a schema upgrade or an arbitrary principal creation API.
+func EnrollManagedRuntime(ctx context.Context, adminDSN, installationID string, platform, runtime iamv1.Secret) error {
+	args, err := serviceArguments(installationID, []ReleaseServiceBinding{
+		{Purpose: iamv1.ServicePlatform, Credential: platform},
+		{Purpose: iamv1.ServicePaaS, Credential: runtime},
+	}, []iamv1.ServicePurpose{iamv1.ServicePlatform, iamv1.ServicePaaS})
+	if err != nil {
+		return err
+	}
+	ready, err := verifyReleaseService(ctx, adminDSN, args[0])
+	if err != nil || ready != "READY" {
+		return errors.New("installed platform identity could not be verified")
+	}
+	if err := convergeReleaseServices(ctx, adminDSN, args[1:]); err != nil {
+		return err
+	}
+	ready, err = verifyReleaseService(ctx, adminDSN, args[1])
+	if err != nil || ready != "READY" {
+		return errors.New("managed runtime identity could not be verified")
+	}
+	return nil
+}
+
+func serviceArguments(installationID string, bindings []ReleaseServiceBinding, purposes []iamv1.ServicePurpose) ([]releaseServiceDigests, error) {
 	if iamv1.ValidateID("installationId", installationID) != nil ||
-		len(bindings) == 0 || len(bindings) > len(releaseServicePurposes) {
+		len(bindings) == 0 || len(bindings) > len(purposes) {
 		return nil, errors.New("IAM release service bindings are invalid")
 	}
 	result := make([]releaseServiceDigests, 0, len(bindings))
 	for index, binding := range bindings {
-		if binding.Purpose != releaseServicePurposes[index] || !binding.Credential.Present() {
+		if binding.Purpose != purposes[index] || !binding.Credential.Present() {
 			return nil, errors.New("IAM release service bindings are invalid")
 		}
 		principalID, valid := releaseServicePrincipalID(binding.Purpose)
@@ -281,6 +310,8 @@ func releaseServicePrincipalID(purpose iamv1.ServicePurpose) (iamv1.PrincipalID,
 	switch purpose {
 	case iamv1.ServicePlatform:
 		return "service-platform", true
+	case iamv1.ServicePaaS:
+		return "service-paas", true
 	case iamv1.ServiceDevOps:
 		return "service-devops", true
 	default:
