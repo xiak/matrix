@@ -132,13 +132,6 @@ func validateManifest(manifest Manifest, profile releaseProfile) error {
 			manifest.Database != ControlPlaneDatabaseProfile() || profile != currentReleaseProfile {
 			problems = append(problems, errors.New("control plane release inventory is invalid"))
 		}
-		for _, file := range manifest.Files {
-			if file.MediaType == mediaDockerArchive && !slices.ContainsFunc(manifest.Images, func(image Image) bool {
-				return image.ArchivePath == file.Path
-			}) {
-				return errors.New("control plane contains an undeclared image archive")
-			}
-		}
 	} else {
 		if (manifest.APIVersion != ManifestAPIVersion && manifest.APIVersion != LegacyManifestAPIVersion) ||
 			manifest.Kind != ManifestKind {
@@ -148,6 +141,14 @@ func validateManifest(manifest Manifest, profile releaseProfile) error {
 			ValidateDatabaseProfile(manifest.Database),
 			validateProducts(manifest.Products, manifest.Images, profile),
 		)
+	}
+	if manifest.HasServiceBindings() && (manifest.APIVersion != ManifestAPIVersion || manifest.Database != CurrentDatabaseProfile() || profile != currentReleaseProfile) {
+		return errors.New("unsupported tenant product profile")
+	}
+	for _, file := range manifest.Files {
+		if file.MediaType == mediaDockerArchive && strings.HasPrefix(file.Path, "images/") && !slices.ContainsFunc(manifest.Images, func(image Image) bool { return image.ArchivePath == file.Path }) {
+			return errors.New("release contains an undeclared image archive")
+		}
 	}
 	if (manifest.APIVersion == LegacyManifestAPIVersion) != (manifest.Database.SchemaVersion != 0) ||
 		manifest.Node != nil || manifest.Host.MinimumSystemd != 0 {
@@ -472,6 +473,7 @@ func validateProducts(products []Product, images []Image, profile releaseProfile
 			availableComponents[image.Component] = struct{}{}
 		}
 	}
+	independent := products[0].ReadinessContract == hostingContract
 	knownProducts := make(map[ProductID]struct{}, len(products))
 	previous := ProductID("")
 	for _, product := range products {
@@ -480,8 +482,24 @@ func validateProducts(products []Product, images []Image, profile releaseProfile
 		}
 		knownProducts[product.ID] = struct{}{}
 		previous = product.ID
-		expected, known := productContract(product.ID, product.Version, profile)
-		if !known || !versionPattern.MatchString(product.Version) ||
+		var expected Product
+		known := true
+		switch product.ID {
+		case ProductApplicationPaaS:
+			if independent {
+				expected = ApplicationHostingProduct(product.Version)
+			} else {
+				expected = applicationPaaSProduct(product.Version, profile)
+			}
+		case ProductDevOps:
+			expected = DevOpsProduct(product.Version)
+		default:
+			if !independent {
+				return errors.New("combined inventory cannot add individual services")
+			}
+			expected, known = ManagedProduct(product.ID, product.Version, product.SalesClosed)
+		}
+		if !known || product.SalesClosed != expected.SalesClosed || !versionPattern.MatchString(product.Version) ||
 			product.RouteKey != expected.RouteKey ||
 			product.ReadinessContract != expected.ReadinessContract ||
 			!slices.Equal(product.RequiredComponents, expected.RequiredComponents) ||
@@ -505,17 +523,6 @@ func validateProducts(products []Product, images []Image, profile releaseProfile
 		return errors.New("release product dependencies contain a cycle")
 	}
 	return nil
-}
-
-func productContract(id ProductID, version string, profile releaseProfile) (Product, bool) {
-	switch id {
-	case ProductApplicationPaaS:
-		return applicationPaaSProduct(version, profile), true
-	case ProductDevOps:
-		return DevOpsProduct(version), true
-	default:
-		return Product{}, false
-	}
 }
 
 func productDependenciesCycle(products []Product) bool {

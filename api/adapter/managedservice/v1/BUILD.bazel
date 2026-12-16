@@ -3,6 +3,7 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "managedservice",
     srcs = [
+        "bindings.go",
         "doc.go",
         "types.go",
         "validation.go",

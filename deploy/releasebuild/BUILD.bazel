@@ -15,6 +15,7 @@ matrix_go_library(
     importpath = "github.com/xiak/matrix/deploy/releasebuild",
     visibility = ["//visibility:public"],
     deps = [
+        "//api/adapter/managedservice/v1:managedservice",
         "//api/adapter/node/v1:node",
         "//api/iam/v1:iam",
         "//app/service/installation/nodeconfig",
@@ -34,7 +35,9 @@ go_test(
     ],
     embed = [":releasebuild"],
     deps = [
+        "//api/adapter/managedservice/v1:managedservice",
         "//api/iam/v1:iam",
         "//app/service/installation/release",
+        "//app/service/installation/topology",
     ],
 )

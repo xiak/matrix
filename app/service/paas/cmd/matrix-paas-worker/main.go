@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -18,17 +16,10 @@ import (
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
 	composeadapter "github.com/xiak/matrix/app/adapter/apphosting/compose"
 	localmachineadapter "github.com/xiak/matrix/app/adapter/infrastructure/localmachine"
-	localcontaineradapter "github.com/xiak/matrix/app/adapter/managedservice/localcontainer"
-	localelasticsearchadapter "github.com/xiak/matrix/app/adapter/managedservice/localelasticsearch"
-	localkibanaadapter "github.com/xiak/matrix/app/adapter/managedservice/localkibana"
-	locallogstashadapter "github.com/xiak/matrix/app/adapter/managedservice/locallogstash"
-	localmysqladapter "github.com/xiak/matrix/app/adapter/managedservice/localmysql"
-	localpostgresadapter "github.com/xiak/matrix/app/adapter/managedservice/localpostgres"
-	localrabbitmqadapter "github.com/xiak/matrix/app/adapter/managedservice/localrabbitmq"
-	localredisadapter "github.com/xiak/matrix/app/adapter/managedservice/localredis"
 	"github.com/xiak/matrix/app/service/installation/nodeconfig"
 	"github.com/xiak/matrix/app/service/internal/processconfig"
 	"github.com/xiak/matrix/app/service/internal/processhttp"
+	"github.com/xiak/matrix/app/service/paas/cmd/internal/managedcatalog"
 	"github.com/xiak/matrix/app/service/paas/cmd/internal/nodeconnections"
 	paaspostgres "github.com/xiak/matrix/app/service/paas/internal/apphosting/data/postgres"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/domain/placement"
@@ -43,76 +34,59 @@ import (
 )
 
 const (
-	databaseDSNFileEnvironment                = "MATRIX_PAAS_WORKER_DATABASE_DSN_FILE"
-	workerIDEnvironment                       = "MATRIX_PAAS_WORKER_ID"
-	bindingRefEnvironment                     = "MATRIX_PAAS_WORKER_BINDING_REF"
-	bindingRootEnvironment                    = "MATRIX_PAAS_WORKER_BINDING_ROOT"
-	secretRootEnvironment                     = "MATRIX_PAAS_WORKER_SECRET_ROOT"
-	artifactCatalogEnvironment                = "MATRIX_PAAS_WORKER_ARTIFACT_CATALOG_FILE"
-	installationIDEnvironment                 = "MATRIX_PAAS_WORKER_INSTALLATION_ID"
-	nodeConnectionsFileEnvironment            = "MATRIX_PAAS_WORKER_NODE_CONNECTIONS_FILE"
-	enrollmentControllerCertEnvironment       = "MATRIX_PAAS_WORKER_ENROLLMENT_CONTROLLER_CERTIFICATE_FILE"
-	enrollmentControllerKeyEnvironment        = "MATRIX_PAAS_WORKER_ENROLLMENT_CONTROLLER_PRIVATE_KEY_FILE"
-	enrollmentControllerTrustEnvironment      = "MATRIX_PAAS_WORKER_ENROLLMENT_CONTROLLER_TRUST_FILE"
-	executionTenantEnvironment                = "MATRIX_PAAS_WORKER_EXECUTION_TENANT_ID"
-	machineBindingEnvironment                 = "MATRIX_PAAS_WORKER_MACHINE_BINDING_REF"
-	listenAddressEnvironment                  = "MATRIX_PAAS_WORKER_LISTEN_ADDRESS"
-	managedPostgresImageIDsEnvironment        = "MATRIX_PAAS_WORKER_MANAGED_POSTGRES_IMAGE_IDS"
-	managedMySQLImageIDsEnvironment           = "MATRIX_PAAS_WORKER_MANAGED_MYSQL_IMAGE_IDS"
-	managedMySQLEndpointImageIDsEnvironment   = "MATRIX_PAAS_WORKER_MANAGED_MYSQL_ENDPOINT_IMAGE_IDS"
-	managedElasticsearchImageIDsEnvironment   = "MATRIX_PAAS_WORKER_MANAGED_ELASTICSEARCH_IMAGE_IDS"
-	managedRabbitMQImageIDsEnvironment        = "MATRIX_PAAS_WORKER_MANAGED_RABBITMQ_IMAGE_IDS"
-	managedLogstashImageIDsEnvironment        = "MATRIX_PAAS_WORKER_MANAGED_LOGSTASH_IMAGE_IDS"
-	managedKibanaImageIDsEnvironment          = "MATRIX_PAAS_WORKER_MANAGED_KIBANA_IMAGE_IDS"
-	managedRedisImageIDsEnvironment           = "MATRIX_PAAS_WORKER_MANAGED_REDIS_IMAGE_IDS"
-	managedProductEndpointImageIDsEnvironment = "MATRIX_PAAS_WORKER_MANAGED_PRODUCT_ENDPOINT_IMAGE_IDS"
-	pollInterval                              = 250 * time.Millisecond
-	executionTargetRefresh                    = time.Minute
-	executionTargetMaximumAge                 = 5 * time.Minute
-	executionTargetTimeout                    = 5 * time.Second
-	executionTargetRefreshBackoff             = time.Second
-	executionProfileStartupAttempts           = 6
-	executionProfileStartupBackoff            = time.Second
-	runtimeObservationInterval                = 5 * time.Second
-	runtimeFailureBackoff                     = 2 * time.Second
-	runtimeMaximumObservationAge              = 5 * time.Second
-	runtimeMaximumPastClockSkew               = 30 * time.Second
-	runtimeValidityDuration                   = 15 * time.Second
-	operationLeaseDuration                    = 30 * time.Second
-	effectTimeout                             = 20 * time.Second
-	reconcileBackoff                          = time.Second
-	maximumOperationAttempts                  = 10
-	placementDecisionTTL                      = 5 * time.Minute
-	pendingCapacityClaimTTL                   = 10 * time.Minute
-	maximumArtifactCatalogBytes               = 1024 * 1024
+	databaseDSNFileEnvironment           = "MATRIX_PAAS_WORKER_DATABASE_DSN_FILE"
+	workerIDEnvironment                  = "MATRIX_PAAS_WORKER_ID"
+	bindingRefEnvironment                = "MATRIX_PAAS_WORKER_BINDING_REF"
+	bindingRootEnvironment               = "MATRIX_PAAS_WORKER_BINDING_ROOT"
+	secretRootEnvironment                = "MATRIX_PAAS_WORKER_SECRET_ROOT"
+	artifactCatalogEnvironment           = "MATRIX_PAAS_WORKER_ARTIFACT_CATALOG_FILE"
+	installationIDEnvironment            = "MATRIX_PAAS_WORKER_INSTALLATION_ID"
+	nodeConnectionsFileEnvironment       = "MATRIX_PAAS_WORKER_NODE_CONNECTIONS_FILE"
+	enrollmentControllerCertEnvironment  = "MATRIX_PAAS_WORKER_ENROLLMENT_CONTROLLER_CERTIFICATE_FILE"
+	enrollmentControllerKeyEnvironment   = "MATRIX_PAAS_WORKER_ENROLLMENT_CONTROLLER_PRIVATE_KEY_FILE"
+	enrollmentControllerTrustEnvironment = "MATRIX_PAAS_WORKER_ENROLLMENT_CONTROLLER_TRUST_FILE"
+	executionTenantEnvironment           = "MATRIX_PAAS_WORKER_EXECUTION_TENANT_ID"
+	machineBindingEnvironment            = "MATRIX_PAAS_WORKER_MACHINE_BINDING_REF"
+	listenAddressEnvironment             = "MATRIX_PAAS_WORKER_LISTEN_ADDRESS"
+	pollInterval                         = 250 * time.Millisecond
+	executionTargetRefresh               = time.Minute
+	executionTargetMaximumAge            = 5 * time.Minute
+	executionTargetTimeout               = 5 * time.Second
+	executionTargetRefreshBackoff        = time.Second
+	executionProfileStartupAttempts      = 6
+	executionProfileStartupBackoff       = time.Second
+	runtimeObservationInterval           = 5 * time.Second
+	runtimeFailureBackoff                = 2 * time.Second
+	runtimeMaximumObservationAge         = 5 * time.Second
+	runtimeMaximumPastClockSkew          = 30 * time.Second
+	runtimeValidityDuration              = 15 * time.Second
+	operationLeaseDuration               = 30 * time.Second
+	effectTimeout                        = 20 * time.Second
+	reconcileBackoff                     = time.Second
+	maximumOperationAttempts             = 10
+	placementDecisionTTL                 = 5 * time.Minute
+	pendingCapacityClaimTTL              = 10 * time.Minute
+	maximumArtifactCatalogBytes          = 1024 * 1024
 )
 
 const runtimeObservationTimeout = 10 * time.Second
 
 type configuration struct {
-	databaseDSNFile                string
-	workerID                       string
-	bindingRef                     string
-	bindingRoot                    string
-	secretRoot                     string
-	artifactCatalog                string
-	installationID                 string
-	nodeConnectionsFile            string
-	enrollmentControllerCert       string
-	enrollmentControllerKey        string
-	enrollmentControllerTrust      string
-	executionTenant                paasv1.TenantID
-	machineBinding                 string
-	listenAddress                  string
-	managedPostgresImageIDs        string
-	managedMySQLImageIDs           string
-	managedMySQLEndpointImageIDs   string
-	managedElasticsearchImageIDs   string
-	managedRabbitMQImageIDs        string
-	managedLogstashImageIDs        string
-	managedKibanaImageIDs          string
-	managedRedisImageIDs           string
-	managedProductEndpointImageIDs string
+	databaseDSNFile           string
+	workerID                  string
+	bindingRef                string
+	bindingRoot               string
+	secretRoot                string
+	artifactCatalog           string
+	installationID            string
+	nodeConnectionsFile       string
+	enrollmentControllerCert  string
+	enrollmentControllerKey   string
+	enrollmentControllerTrust string
+	executionTenant           paasv1.TenantID
+	machineBinding            string
+	listenAddress             string
+	managedCatalog            domain.Catalog
 }
 
 type workerFailureStage string
@@ -299,140 +273,7 @@ func run(ctx context.Context) (result error) {
 	if err != nil {
 		return err
 	}
-	managedRoot := func(serviceName string) (string, error) {
-		directory, nameErr := localcontaineradapter.ProviderDirectoryName(serviceName)
-		if nameErr != nil {
-			return "", nameErr
-		}
-		return filepath.Join(config.bindingRoot, directory), nil
-	}
-	managedPostgresRoot, err := managedRoot("postgres")
-	if err != nil {
-		return err
-	}
-	postgresImageID, err := runtime.ResolveImageID(ctx, strings.Split(config.managedPostgresImageIDs, ","))
-	if err != nil {
-		return err
-	}
-	managedPostgres, err := localpostgresadapter.New(localpostgresadapter.Config{
-		Root:    managedPostgresRoot,
-		ImageID: postgresImageID, Runtime: runtime,
-	})
-	if err != nil {
-		return err
-	}
-	managedMySQLRoot, err := managedRoot("mysql")
-	if err != nil {
-		return err
-	}
-	mysqlImageID, err := runtime.ResolveImageID(ctx, strings.Split(config.managedMySQLImageIDs, ","))
-	if err != nil {
-		return err
-	}
-	mysqlEndpointImageID, err := runtime.ResolveImageID(ctx, strings.Split(config.managedMySQLEndpointImageIDs, ","))
-	if err != nil {
-		return err
-	}
-	managedMySQL, err := localmysqladapter.New(localmysqladapter.Config{
-		Root:    managedMySQLRoot,
-		ImageID: mysqlImageID, EndpointImageID: mysqlEndpointImageID, Runtime: runtime,
-	})
-	if err != nil {
-		return err
-	}
-	if err := managedMySQL.UpgradeNetwork(ctx); err != nil {
-		return err
-	}
-	productEndpointImageID, err := runtime.ResolveImageID(ctx, strings.Split(config.managedProductEndpointImageIDs, ","))
-	if err != nil {
-		return err
-	}
-	managedElasticsearchRoot, err := managedRoot("elasticsearch")
-	if err != nil {
-		return err
-	}
-	elasticsearchImageID, err := runtime.ResolveImageID(ctx, strings.Split(config.managedElasticsearchImageIDs, ","))
-	if err != nil {
-		return err
-	}
-	managedElasticsearch, err := localelasticsearchadapter.New(localelasticsearchadapter.Config{
-		Root:    managedElasticsearchRoot,
-		ImageID: elasticsearchImageID, EndpointImageID: productEndpointImageID, Runtime: runtime,
-	})
-	if err != nil {
-		return err
-	}
-	if err := managedElasticsearch.UpgradeNetwork(ctx); err != nil {
-		return err
-	}
-	managedRabbitMQRoot, err := managedRoot("rabbitmq")
-	if err != nil {
-		return err
-	}
-	rabbitmqImageID, err := runtime.ResolveImageID(ctx, strings.Split(config.managedRabbitMQImageIDs, ","))
-	if err != nil {
-		return err
-	}
-	managedRabbitMQ, err := localrabbitmqadapter.New(localrabbitmqadapter.Config{
-		Root:    managedRabbitMQRoot,
-		ImageID: rabbitmqImageID, Runtime: runtime,
-	})
-	if err != nil {
-		return err
-	}
-	managedLogstashRoot, err := managedRoot("logstash")
-	if err != nil {
-		return err
-	}
-	logstashImageID, err := runtime.ResolveImageID(ctx, strings.Split(config.managedLogstashImageIDs, ","))
-	if err != nil {
-		return err
-	}
-	managedLogstash, err := locallogstashadapter.New(locallogstashadapter.Config{
-		Root: managedLogstashRoot, ImageID: logstashImageID, EndpointImageID: productEndpointImageID, Runtime: runtime,
-	})
-	if err != nil {
-		return err
-	}
-	managedKibanaRoot, err := managedRoot("kibana")
-	if err != nil {
-		return err
-	}
-	kibanaImageID, err := runtime.ResolveImageID(ctx, strings.Split(config.managedKibanaImageIDs, ","))
-	if err != nil {
-		return err
-	}
-	managedKibana, err := localkibanaadapter.New(localkibanaadapter.Config{
-		Root: managedKibanaRoot, ImageID: kibanaImageID, EndpointImageID: productEndpointImageID,
-		ElasticsearchRoot: managedElasticsearchRoot, ElasticsearchImageID: elasticsearchImageID, Runtime: runtime,
-	})
-	if err != nil {
-		return err
-	}
-	managedRedisRoot, err := managedRoot("redis")
-	if err != nil {
-		return err
-	}
-	redisImageID, err := runtime.ResolveImageID(ctx, strings.Split(config.managedRedisImageIDs, ","))
-	if err != nil {
-		return err
-	}
-	managedRedis, err := localredisadapter.New(localredisadapter.Config{Root: managedRedisRoot, ImageID: redisImageID, EndpointImageID: productEndpointImageID, Runtime: runtime})
-	if err != nil {
-		return err
-	}
-	providerRegistry, err := reconcileinstallation.NewProviderRegistry(
-		domain.DefaultCatalog(),
-		map[string]managedserviceadapterv1.Provisioner{
-			domain.PostgreSQLOfferingID:    managedPostgres,
-			domain.MySQLOfferingID:         managedMySQL,
-			domain.ElasticsearchOfferingID: managedElasticsearch,
-			domain.RabbitMQOfferingID:      managedRabbitMQ,
-			domain.LogstashOfferingID:      managedLogstash,
-			domain.KibanaOfferingID:        managedKibana,
-			domain.RedisOfferingID:         managedRedis,
-		},
-	)
+	providerRegistry, err := localProviders(ctx, config.bindingRoot, config.managedCatalog, runtime, runtime.ResolveImageID)
 	if err != nil {
 		return err
 	}
@@ -440,7 +281,7 @@ func run(ctx context.Context) (result error) {
 		managedServiceRepository,
 		providerRegistry,
 		reconcileinstallation.Config{
-			Catalog: domain.DefaultCatalog(), LeaseDuration: 3 * time.Minute,
+			Catalog: config.managedCatalog, LeaseDuration: 3 * time.Minute,
 			EffectTimeout: 2 * time.Minute, RetryBackoff: 2 * time.Second,
 			MaximumAttempts: 10,
 		},
@@ -860,29 +701,20 @@ func runWorkerLoop(
 
 func loadConfiguration() (configuration, error) {
 	config := configuration{
-		databaseDSNFile:                os.Getenv(databaseDSNFileEnvironment),
-		workerID:                       os.Getenv(workerIDEnvironment),
-		bindingRef:                     os.Getenv(bindingRefEnvironment),
-		bindingRoot:                    os.Getenv(bindingRootEnvironment),
-		secretRoot:                     os.Getenv(secretRootEnvironment),
-		artifactCatalog:                os.Getenv(artifactCatalogEnvironment),
-		installationID:                 os.Getenv(installationIDEnvironment),
-		nodeConnectionsFile:            os.Getenv(nodeConnectionsFileEnvironment),
-		enrollmentControllerCert:       os.Getenv(enrollmentControllerCertEnvironment),
-		enrollmentControllerKey:        os.Getenv(enrollmentControllerKeyEnvironment),
-		enrollmentControllerTrust:      os.Getenv(enrollmentControllerTrustEnvironment),
-		executionTenant:                paasv1.TenantID(os.Getenv(executionTenantEnvironment)),
-		machineBinding:                 os.Getenv(machineBindingEnvironment),
-		listenAddress:                  os.Getenv(listenAddressEnvironment),
-		managedPostgresImageIDs:        os.Getenv(managedPostgresImageIDsEnvironment),
-		managedMySQLImageIDs:           os.Getenv(managedMySQLImageIDsEnvironment),
-		managedMySQLEndpointImageIDs:   os.Getenv(managedMySQLEndpointImageIDsEnvironment),
-		managedElasticsearchImageIDs:   os.Getenv(managedElasticsearchImageIDsEnvironment),
-		managedRabbitMQImageIDs:        os.Getenv(managedRabbitMQImageIDsEnvironment),
-		managedLogstashImageIDs:        os.Getenv(managedLogstashImageIDsEnvironment),
-		managedKibanaImageIDs:          os.Getenv(managedKibanaImageIDsEnvironment),
-		managedRedisImageIDs:           os.Getenv(managedRedisImageIDsEnvironment),
-		managedProductEndpointImageIDs: os.Getenv(managedProductEndpointImageIDsEnvironment),
+		databaseDSNFile:           os.Getenv(databaseDSNFileEnvironment),
+		workerID:                  os.Getenv(workerIDEnvironment),
+		bindingRef:                os.Getenv(bindingRefEnvironment),
+		bindingRoot:               os.Getenv(bindingRootEnvironment),
+		secretRoot:                os.Getenv(secretRootEnvironment),
+		artifactCatalog:           os.Getenv(artifactCatalogEnvironment),
+		installationID:            os.Getenv(installationIDEnvironment),
+		nodeConnectionsFile:       os.Getenv(nodeConnectionsFileEnvironment),
+		enrollmentControllerCert:  os.Getenv(enrollmentControllerCertEnvironment),
+		enrollmentControllerKey:   os.Getenv(enrollmentControllerKeyEnvironment),
+		enrollmentControllerTrust: os.Getenv(enrollmentControllerTrustEnvironment),
+		executionTenant:           paasv1.TenantID(os.Getenv(executionTenantEnvironment)),
+		machineBinding:            os.Getenv(machineBindingEnvironment),
+		listenAddress:             os.Getenv(listenAddressEnvironment),
 	}
 	if config.databaseDSNFile == "" || config.workerID == "" ||
 		config.bindingRef == "" || config.bindingRoot == "" ||
@@ -891,9 +723,7 @@ func loadConfiguration() (configuration, error) {
 		config.enrollmentControllerCert == "" || config.enrollmentControllerKey == "" ||
 		config.enrollmentControllerTrust == "" ||
 		config.executionTenant == "" || config.machineBinding == "" ||
-		config.listenAddress == "" || config.managedPostgresImageIDs == "" ||
-		config.managedMySQLImageIDs == "" || config.managedMySQLEndpointImageIDs == "" || config.managedElasticsearchImageIDs == "" ||
-		config.managedRabbitMQImageIDs == "" || config.managedLogstashImageIDs == "" || config.managedKibanaImageIDs == "" || config.managedRedisImageIDs == "" || config.managedProductEndpointImageIDs == "" {
+		config.listenAddress == "" {
 		return configuration{}, errors.New("PaaS worker configuration is incomplete")
 	}
 	if paasv1.ValidateID("workerId", config.workerID) != nil ||
@@ -903,5 +733,10 @@ func loadConfiguration() (configuration, error) {
 		paasv1.ValidateID("machineBindingRef", config.machineBinding) != nil {
 		return configuration{}, errors.New("PaaS worker identity configuration is invalid")
 	}
+	installed, err := managedcatalog.FromRelease(os.Getenv(managedserviceadapterv1.BindingsEnvironment))
+	if err != nil {
+		return configuration{}, err
+	}
+	config.managedCatalog = installed
 	return config, nil
 }

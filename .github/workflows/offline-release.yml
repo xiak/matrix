@@ -230,7 +230,7 @@ jobs:
           set -euo pipefail
           work="$MATRIX_OFFLINE_WORK"
           created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          target=(--gvisor-archive "$work/gvisor.tar.zstd")
+          target=(--target combined --gvisor-archive "$work/gvisor.tar.zstd")
           if [[ "$MATRIX_CONTROL_ONLY" == 1 ]]; then target=(--target control-plane); fi
           "$work/matrix-release" assemble --repository "$GITHUB_WORKSPACE" \
             --output "$work/release-a" --version "$MATRIX_RELEASE_A_VERSION" --build-id "offline-${GITHUB_RUN_ID}-a" \

@@ -33,7 +33,7 @@ type Catalog struct {
 	offerings   []managedservicev1.ServiceOffering
 }
 
-func DefaultCatalog() Catalog {
+func SupportedCatalog() Catalog {
 	definitions := []managedservicev1.ServiceDefinition{
 		newDefinition(managedservicev1.PostgreSQLServiceID, "PostgreSQL", "由 Matrix 管理的关系数据库服务。"),
 		newDefinition(managedservicev1.MySQLServiceID, "MySQL", "由 Matrix 管理的关系数据库服务。"),
@@ -132,6 +132,9 @@ func NewCatalog(
 	definitions []managedservicev1.ServiceDefinition,
 	offerings []managedservicev1.ServiceOffering,
 ) (Catalog, error) {
+	if definitions != nil && offerings != nil && len(definitions) == 0 && len(offerings) == 0 {
+		return Catalog{definitions: []managedservicev1.ServiceDefinition{}, offerings: []managedservicev1.ServiceOffering{}}, nil
+	}
 	if len(definitions) == 0 || len(definitions) > 32 || len(offerings) == 0 || len(offerings) > 64 {
 		return Catalog{}, errors.New("managed-service catalog is invalid")
 	}
@@ -202,8 +205,13 @@ func NewCatalog(
 	return Catalog{definitions: definitionCopy, offerings: offeringCopy}, nil
 }
 
+// Bound distinguishes an explicitly empty service selection from missing configuration.
+func (catalog Catalog) Bound() bool { return catalog.definitions != nil && catalog.offerings != nil }
+
+func (catalog Catalog) Empty() bool { return len(catalog.offerings) == 0 }
+
 func (catalog Catalog) ListServices() []managedservicev1.ServiceDefinition {
-	return append([]managedservicev1.ServiceDefinition(nil), catalog.definitions...)
+	return slices.Clone(catalog.definitions)
 }
 
 func (catalog Catalog) ResolveService(id string) (managedservicev1.ServiceDefinition, bool) {

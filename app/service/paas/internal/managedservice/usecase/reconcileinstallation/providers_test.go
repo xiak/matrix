@@ -10,7 +10,7 @@ import (
 )
 
 func TestProviderRegistryRequiresAndRoutesEveryReleasedOffering(t *testing.T) {
-	catalog := domain.DefaultCatalog()
+	catalog := domain.SupportedCatalog()
 	providers := map[string]managedserviceadapterv1.Provisioner{}
 	for _, offering := range catalog.List() {
 		providers[offering.ID] = &registryProvider{result: managedserviceadapterv1.ProvisionResult{
@@ -48,7 +48,7 @@ func TestProviderRegistryRequiresAndRoutesEveryReleasedOffering(t *testing.T) {
 }
 
 func TestProviderRegistryRejectsMissingExtraAndUnknownProviders(t *testing.T) {
-	catalog := domain.DefaultCatalog()
+	catalog := domain.SupportedCatalog()
 	provider := &registryProvider{}
 	providers := map[string]managedserviceadapterv1.Provisioner{}
 	for _, offering := range catalog.List() {

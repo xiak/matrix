@@ -6,8 +6,8 @@ import (
 	managedservicev1 "github.com/xiak/matrix/api/managedservice/v1"
 )
 
-func TestDefaultCatalogContainsOnlyImplementedProvidersAndIsDefensivelyCopied(t *testing.T) {
-	catalog := DefaultCatalog()
+func TestSupportedCatalogContainsOnlyImplementedProvidersAndIsDefensivelyCopied(t *testing.T) {
+	catalog := SupportedCatalog()
 	definitions := catalog.ListServices()
 	offerings := catalog.List()
 	expected := map[string]string{
@@ -48,7 +48,7 @@ func TestDefaultCatalogContainsOnlyImplementedProvidersAndIsDefensivelyCopied(t 
 }
 
 func TestCatalogRejectsBrokenReferencesAndDuplicatesButAcceptsArbitraryServiceNames(t *testing.T) {
-	base := DefaultCatalog()
+	base := SupportedCatalog()
 	definition := base.ListServices()[0]
 	offering := base.List()[0]
 	offering.Service.ID = "other-service"

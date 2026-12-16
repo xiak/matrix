@@ -87,6 +87,28 @@ func TestSignedControlPlaneLifecycleKeepsIdentityAcrossReleaseChanges(t *testing
 	}
 }
 
+func TestServiceTransitionsProtectExistingCapabilities(t *testing.T) {
+	combined := release.Manifest{Products: []release.Product{release.ApplicationPaaSProduct("v0.1.0"), release.DevOpsProduct("v0.1.0")}}
+	target := release.Manifest{Products: []release.Product{release.ApplicationHostingProduct("v0.2.0"), release.DevOpsProduct("v0.2.0")}}
+	for _, binding := range combined.ManagedBindings() {
+		service, ok := release.ManagedProduct(release.ProductID(binding.ID), "v0.2.0", binding.ID == "mysql")
+		if !ok {
+			t.Fatalf("cannot hand off %s", binding.ID)
+		}
+		target.Products = append(target.Products, service)
+	}
+	if len(target.Products) != 9 || !retainsProductInventory(combined, target) || !retainsProductInventory(target, combined) {
+		t.Fatal("full handoff or rollback rejected")
+	}
+	for i, p := range target.Products {
+		incomplete := target
+		incomplete.Products = slices.Delete(slices.Clone(target.Products), i, i+1)
+		if retainsProductInventory(combined, incomplete) || retainsProductInventory(target, incomplete) || SupportsRecoveryTarget(target, incomplete) {
+			t.Fatalf("loss of %s accepted", p.ID)
+		}
+	}
+}
+
 func TestInstallCommitsPinnedReleaseOnlyAfterEffectsAndReplays(t *testing.T) {
 	fixture := writeReleaseFixture(t)
 	effects := &installEffects{}

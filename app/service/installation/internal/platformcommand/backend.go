@@ -244,7 +244,8 @@ func SupportsRecoveryTarget(current, target release.Manifest) bool {
 		current.Release.Version == target.Release.Version
 	immediatePredecessor := current.Release.PreviousID == target.Release.ID &&
 		current.Release.PreviousVersion == target.Release.Version
-	return (sameRelease || immediatePredecessor) && AdmitsLifecycleDatabasePair(target, current)
+	return (sameRelease || immediatePredecessor) && AdmitsLifecycleDatabasePair(target, current) &&
+		(!(current.HasServiceBindings() || target.HasServiceBindings()) || retainsProductInventory(current, target))
 }
 
 // CredentialRecoveryInput is the operator's private intent, not an IAM
@@ -867,6 +868,9 @@ func (backend *Backend) upgrade(
 	if !AdmitsLifecycleDatabasePair(sourceBundle.Manifest, targetBundle.Manifest) {
 		return cli.Result{}, fault(cli.FaultPrecondition, "UPGRADE_SCHEMA_INCOMPATIBLE")
 	}
+	if (sourceBundle.Manifest.HasServiceBindings() || targetBundle.Manifest.HasServiceBindings()) && !retainsProductInventory(sourceBundle.Manifest, targetBundle.Manifest) {
+		return cli.Result{}, fault(cli.FaultPrecondition, "UPGRADE_PRODUCT_INVENTORY_INCOMPATIBLE")
+	}
 
 	commandID := ""
 	backupID := ""
@@ -1137,6 +1141,9 @@ func (backend *Backend) recover(
 	}
 	if !AdmitsLifecycleDatabasePair(targetBundle.Manifest, currentBundle.Manifest) {
 		return cli.Result{}, fault(cli.FaultPrecondition, "RECOVERY_SCHEMA_INCOMPATIBLE")
+	}
+	if !SupportsRecoveryTarget(currentBundle.Manifest, targetBundle.Manifest) {
+		return cli.Result{}, fault(cli.FaultPrecondition, "RECOVERY_TARGET_UNSUPPORTED")
 	}
 	destinationOrigin, err := releaseNorthboundOrigin(
 		targetBundle.Manifest, state.NorthboundOrigin,
@@ -1728,6 +1735,29 @@ func retainsProductInventory(current, target release.Manifest) bool {
 	if release.IsLegacyProductlessManifest(target) {
 		// Preserve only the already accepted four-product foundation transition.
 		return release.IsFourManagedProductsManifest(current)
+	}
+	if current.HasServiceBindings() || target.HasServiceBindings() {
+		// Compare effective capabilities, including PostgreSQL's distinct
+		// tenant role on combined releases. A platform image proves nothing.
+		for _, product := range current.ShellProducts() {
+			if !target.IncludesProduct(product.ID) {
+				return false
+			}
+		}
+		next := target.ManagedBindings()
+		for _, binding := range current.ManagedBindings() {
+			found := false
+			for _, candidate := range next {
+				if candidate.ID == binding.ID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
 	}
 	for _, product := range current.Products {
 		found := false

@@ -20,7 +20,7 @@ func Source() postgresmigration.Source {
 	// Only the compiled, validated domain catalog supplies these expressions.
 	// Product onboarding must not maintain a second list inside SQL.
 	var quotas, engines []string
-	for _, offering := range domain.DefaultCatalog().List() {
+	for _, offering := range domain.SupportedCatalog().List() {
 		shapes := make([]string, 0, len(offering.QuotaShapes))
 		for _, shape := range offering.QuotaShapes {
 			shapes = append(shapes, catalogLiteral(shape.ID))

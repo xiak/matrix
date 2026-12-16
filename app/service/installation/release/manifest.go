@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	managedserviceadapterv1 "github.com/xiak/matrix/api/adapter/managedservice/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 )
 
@@ -175,6 +176,7 @@ type Product struct {
 	ReadinessContract  string      `json:"readinessContract"`
 	RequiredComponents []string    `json:"requiredComponents"`
 	Dependencies       []ProductID `json:"dependencies"`
+	SalesClosed        bool        `json:"salesClosed,omitempty"`
 }
 
 type File struct {
@@ -277,6 +279,10 @@ func requiredImages(products []Product, profile releaseProfile) []ImageRequireme
 	for _, product := range products {
 		switch product.ID {
 		case ProductApplicationPaaS:
+			required = append(required, ImageRequirement{Component: "paas", Purpose: ImagePlatform, HealthContract: "paas-ready-worker-compose-v1"}, ImageRequirement{Component: "verification", Purpose: ImageWorkload, HealthContract: "application-probe-v1"})
+			if product.ReadinessContract == hostingContract {
+				continue
+			}
 			if profile != fourManagedProductsProfile {
 				required = append(required, ImageRequirement{Component: "logstash", Purpose: ImagePlatform, HealthContract: "logstash-ready-protocol-v1"})
 			}
@@ -289,14 +295,16 @@ func requiredImages(products []Product, profile releaseProfile) []ImageRequireme
 			required = append(required,
 				ImageRequirement{Component: "elasticsearch", Purpose: ImagePlatform, HealthContract: "elasticsearch-ready-protocol-v1"},
 				ImageRequirement{Component: "mysql", Purpose: ImagePlatform, HealthContract: "mysql-ready-protocol-v1"},
-				ImageRequirement{Component: "paas", Purpose: ImagePlatform, HealthContract: "paas-ready-worker-compose-v1"},
 				ImageRequirement{Component: "rabbitmq", Purpose: ImagePlatform, HealthContract: "rabbitmq-ready-protocol-v1"},
-				ImageRequirement{Component: "verification", Purpose: ImageWorkload, HealthContract: "application-probe-v1"},
 			)
 		case ProductDevOps:
 			required = append(required, ImageRequirement{
 				Component: "devops", Purpose: ImagePlatform, HealthContract: "devops-ready-v1",
 			})
+		default:
+			if provider, ok := managedserviceadapterv1.Provider(string(product.ID)); ok && provider.Component != "postgres" {
+				required = append(required, ImageRequirement{Component: provider.Component, Purpose: ImagePlatform, HealthContract: provider.Component + "-ready-protocol-v1"})
+			}
 		}
 	}
 	slices.SortFunc(required, func(left, right ImageRequirement) int {
@@ -317,6 +325,64 @@ func legacyProductlessRequiredImages() []ImageRequirement {
 	}
 }
 
+const hostingContract = "application-hosting-ready-v1"
+
+// ApplicationHostingProduct owns only hosting. Managed services have their
+// own versions, dependency edges and sales state in the signed inventory.
+func ApplicationHostingProduct(version string) Product {
+	return Product{ID: ProductApplicationPaaS, Version: version, RouteKey: "paas", ReadinessContract: hostingContract,
+		RequiredComponents: []string{"paas"}, Dependencies: []ProductID{}}
+}
+
+func ManagedProduct(id ProductID, version string, salesClosed bool) (Product, bool) {
+	provider, ok := managedserviceadapterv1.Provider(string(id))
+	if !ok {
+		return Product{}, false
+	}
+	product := Product{ID: id, Version: version, SalesClosed: salesClosed, RouteKey: "managed-services", ReadinessContract: provider.ID + "-ready-protocol-v1",
+		RequiredComponents: []string{provider.Component}, Dependencies: []ProductID{}}
+	if provider.Dependency != "" {
+		product.Dependencies = append(product.Dependencies, ProductID(provider.Dependency))
+	}
+	return product, true
+}
+
+func (manifest Manifest) HasServiceBindings() bool {
+	return len(manifest.Products) > 0 && manifest.Products[0].ID == ProductApplicationPaaS && manifest.Products[0].ReadinessContract == hostingContract
+}
+
+// ShellProducts are the independently routed applications. Managed service
+// discovery requires its own resource-scoped IAM check in the tenant API.
+func (manifest Manifest) ShellProducts() []Product {
+	var result []Product
+	for _, p := range manifest.Products {
+		if p.ID == ProductApplicationPaaS || p.ID == ProductDevOps {
+			result = append(result, p)
+		}
+	}
+	return result
+}
+
+// ManagedBindings returns the installation projection for the tenant API
+// and worker. An earlier combined release implicitly shipped PostgreSQL and
+// every provider in its authenticated application component list.
+func (manifest Manifest) ManagedBindings() []managedserviceadapterv1.Binding {
+	bindings := []managedserviceadapterv1.Binding{}
+	for _, p := range manifest.Products {
+		if p.ID == ProductApplicationPaaS && !manifest.HasServiceBindings() {
+			for _, profile := range managedserviceadapterv1.ProviderProfiles() {
+				if profile.Component == "postgres" || slices.Contains(p.RequiredComponents, profile.Component) {
+					bindings = append(bindings, managedserviceadapterv1.Binding{ID: profile.ID})
+				}
+			}
+		} else if p.RouteKey == "managed-services" {
+			bindings = append(bindings, managedserviceadapterv1.Binding{ID: string(p.ID), SalesClosed: p.SalesClosed})
+		}
+	}
+	return bindings
+}
+
+// ApplicationPaaSProduct describes the signed, combined predecessor profile.
 func ApplicationPaaSProduct(version string) Product {
 	return applicationPaaSProduct(version, currentReleaseProfile)
 }

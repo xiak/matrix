@@ -4379,10 +4379,10 @@ func (value *gate) assertInstalledProducts(
 	}
 	if products.ReleaseID != manifest.Release.ID ||
 		products.ReleaseVersion != manifest.Release.Version ||
-		len(products.Products) != len(manifest.Products) {
+		len(products.Products) != len(manifest.ShellProducts()) {
 		return fail("installed-product-release-inventory")
 	}
-	for index, declared := range manifest.Products {
+	for index, declared := range manifest.ShellProducts() {
 		observed := products.Products[index]
 		if string(observed.ID) != string(declared.ID) || observed.Version != declared.Version ||
 			observed.RouteKey != declared.RouteKey {

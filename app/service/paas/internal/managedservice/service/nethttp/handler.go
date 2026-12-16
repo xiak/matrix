@@ -134,7 +134,7 @@ func (value *handler) filterServices(
 	collection port.Authorization,
 	result managedservicev1.ServiceDefinitionList,
 ) (managedservicev1.ServiceDefinitionList, error) {
-	if request == nil || result.Kind != "ServiceDefinitionList" || len(result.Items) < 1 ||
+	if request == nil || result.Kind != "ServiceDefinitionList" || result.Items == nil ||
 		len(result.Items) > iamv1.MaxAuthorizationBatchItems || port.ValidateAuthorization(collection) != nil {
 		return managedservicev1.ServiceDefinitionList{}, port.ErrAuthorizationUnavailable
 	}
@@ -161,18 +161,20 @@ func (value *handler) filterServices(
 		}
 		previous = definition.ID
 	}
-	authorization, err := value.authorizer.AuthorizeBatch(request.Context(), batch)
-	if err != nil || port.ValidateAuthorizationBatchForRequest(authorization, batch) != nil ||
-		authorization.TenantID != collection.TenantID || !authorization.Subject.Equal(collection.Subject) {
-		if err != nil {
-			return managedservicev1.ServiceDefinitionList{}, err
-		}
-		return managedservicev1.ServiceDefinitionList{}, port.ErrAuthorizationUnavailable
-	}
 	allowed := make([]managedservicev1.ServiceDefinition, 0, len(items))
-	for index, item := range items {
-		if authorization.Items[index].Allowed {
-			allowed = append(allowed, item)
+	if len(items) > 0 {
+		authorization, err := value.authorizer.AuthorizeBatch(request.Context(), batch)
+		if err != nil || port.ValidateAuthorizationBatchForRequest(authorization, batch) != nil ||
+			authorization.TenantID != collection.TenantID || !authorization.Subject.Equal(collection.Subject) {
+			if err != nil {
+				return managedservicev1.ServiceDefinitionList{}, err
+			}
+			return managedservicev1.ServiceDefinitionList{}, port.ErrAuthorizationUnavailable
+		}
+		for index, item := range items {
+			if authorization.Items[index].Allowed {
+				allowed = append(allowed, item)
+			}
 		}
 	}
 	capabilityRequestID, err := value.config.NewRequestID()
@@ -302,9 +304,12 @@ func (value *handler) filterOfferings(
 	collection port.Authorization,
 	result managedservicev1.ServiceOfferingList,
 ) (managedservicev1.ServiceOfferingList, error) {
-	if request == nil || result.Kind != "ServiceOfferingList" || len(result.Items) < 1 ||
+	if request == nil || result.Kind != "ServiceOfferingList" || result.Items == nil ||
 		len(result.Items) > iamv1.MaxAuthorizationBatchItems || port.ValidateAuthorization(collection) != nil {
 		return managedservicev1.ServiceOfferingList{}, port.ErrAuthorizationUnavailable
+	}
+	if len(result.Items) == 0 {
+		return result, nil
 	}
 	items := append([]managedservicev1.ServiceOffering(nil), result.Items...)
 	sort.Slice(items, func(left, right int) bool { return items[left].ID < items[right].ID })

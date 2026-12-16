@@ -87,10 +87,35 @@ func runAssemble(ctx context.Context, arguments []string, output io.Writer) erro
 	gvisorPath := flags.String("gvisor-archive", "", "fixed offline gVisor x86-64 archive")
 	previousID := flags.String("previous-id", "", "immediate predecessor release ID")
 	previousVersion := flags.String("previous-version", "", "immediate predecessor version")
-	target := flags.String("target", "platform", "release target: platform, control-plane or node")
+	target := flags.String("target", "control-plane", "release target: control-plane, hosting, combined or node")
+	services := flags.String("services", "", "comma-separated managed service IDs or none")
+	closed := flags.String("close-sales", "", "comma-separated installed service IDs closed to new orders")
 	collectorArchive := flags.String("collector-archive", "", "fixed node collector release archive")
 	if err := flags.Parse(arguments); err != nil || flags.NArg() != 0 {
 		return errors.New("release assembly input is invalid")
+	}
+	blankSelection := false
+	flags.Visit(func(f *flag.Flag) {
+		if (f.Name == "services" || f.Name == "close-sales") && f.Value.String() == "" {
+			blankSelection = true
+		}
+	})
+	if blankSelection {
+		return errors.New("empty service selection is ambiguous")
+	}
+	var selected, closedServices []string
+	omitDevOps := *target == "hosting"
+	if omitDevOps || *services == "none" {
+		selected = []string{}
+	}
+	if *services != "" && *services != "none" {
+		selected = strings.Split(*services, ",")
+	}
+	if *closed != "" {
+		closedServices = strings.Split(*closed, ",")
+	}
+	if (*target != "combined" && !omitDevOps && (selected != nil || closedServices != nil)) || (omitDevOps && *gvisorPath != "") {
+		return errors.New("release service selection is invalid")
 	}
 	kind := installationrelease.ManifestKind
 	collectorAbsolute := ""
@@ -109,7 +134,7 @@ func runAssemble(ctx context.Context, arguments []string, output io.Writer) erro
 			return errors.New("release target input is invalid")
 		}
 		kind = installationrelease.ControlPlaneManifestKind
-	} else if *target != "platform" || *collectorArchive != "" {
+	} else if (*target != "combined" && !omitDevOps) || *collectorArchive != "" {
 		return errors.New("release target input is invalid")
 	}
 	repositoryAbsolute, err := absolutePath(*repository)
@@ -129,7 +154,7 @@ func runAssemble(ctx context.Context, arguments []string, output io.Writer) erro
 		return err
 	}
 	gvisorAbsolute := ""
-	if kind == installationrelease.ManifestKind {
+	if kind == installationrelease.ManifestKind && !omitDevOps {
 		gvisorAbsolute, err = absolutePath(*gvisorPath)
 		if err != nil {
 			return err
@@ -166,6 +191,7 @@ func runAssemble(ctx context.Context, arguments []string, output io.Writer) erro
 	clear(suppliedBytes)
 	result, err := releasebuild.Assemble(ctx, releasebuild.Config{
 		Kind: kind, CollectorArchive: collectorAbsolute,
+		Services: selected, ClosedServices: closedServices, OmitDevOps: omitDevOps,
 		RepositoryRoot: repositoryAbsolute, Output: bundleAbsolute,
 		GVisorArchive: gvisorAbsolute,
 		Version:       *version, BuildID: *buildID, SourceCommit: sourceCommit,

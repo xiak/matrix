@@ -98,7 +98,7 @@ func TestWorkloadRoleCommandResultsMapIAMHistory(t *testing.T) {
 		}},
 	}}
 	service, err := NewService(repository, Config{
-		Catalog: domain.DefaultCatalog(), Region: testRegion(), WorkloadRoleAuthority: binder,
+		Catalog: domain.SupportedCatalog(), Region: testRegion(), WorkloadRoleAuthority: binder,
 		WorkloadRoleRuntime: binder, NewQuotaID: func() (string, error) { return "quota-unused", nil },
 		NewOperationID: func() (string, error) { return "operation-unused", nil },
 	})
@@ -486,7 +486,7 @@ func TestInstallationRejectsUnavailableRegionBeforePersistence(t *testing.T) {
 	region.State = managedservicev1.RegionStale
 	authority := &stubWorkloadRoleBinder{}
 	service, err := NewService(repository, Config{
-		Catalog: domain.DefaultCatalog(), Region: region,
+		Catalog: domain.SupportedCatalog(), Region: region,
 		WorkloadRoleAuthority: authority, WorkloadRoleRuntime: authority,
 	})
 	if err != nil {
@@ -737,7 +737,7 @@ func newTestService(t *testing.T, repository Repository) *Service {
 	var operationSequence atomic.Uint32
 	authority := &stubWorkloadRoleBinder{}
 	service, err := NewService(repository, Config{
-		Catalog: domain.DefaultCatalog(), Region: testRegion(),
+		Catalog: domain.SupportedCatalog(), Region: testRegion(),
 		WorkloadRoleAuthority: authority, WorkloadRoleRuntime: authority,
 		NewQuotaID: func() (string, error) { return "quota-test", nil },
 		NewOperationID: func() (string, error) {
@@ -761,7 +761,7 @@ func serviceReference(value managedservicev1.ServiceDefinition) managedservicev1
 
 func seedServiceActivation(t *testing.T, repository *memoryRepository, serviceID string) {
 	t.Helper()
-	definition, found := domain.DefaultCatalog().ResolveService(serviceID)
+	definition, found := domain.SupportedCatalog().ResolveService(serviceID)
 	if !found {
 		t.Fatalf("test service definition %q is absent", serviceID)
 	}

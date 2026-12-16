@@ -57,3 +57,20 @@ func TestControlPlaneRejectsNodeAndRunnerPayloads(t *testing.T) {
 		}
 	}
 }
+
+func TestAssemblyDefaultsToControlPlaneAndRejectsAmbiguousServiceInputs(t *testing.T) {
+	for _, test := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--gvisor-archive", "x"}, "release target input is invalid"},
+		{[]string{"--services", "postgresql"}, "release service selection is invalid"},
+		{[]string{"--target", "node", "--services", "mysql"}, "release service selection is invalid"},
+		{[]string{"--target", "hosting", "--gvisor-archive", "x"}, "release service selection is invalid"},
+		{[]string{"--target", "combined", "--services="}, "empty service selection is ambiguous"},
+	} {
+		if err := run(context.Background(), append([]string{"assemble"}, test.args...), &bytes.Buffer{}); err == nil || err.Error() != test.want {
+			t.Fatalf("unexpected admission of %v: %v", test.args, err)
+		}
+	}
+}

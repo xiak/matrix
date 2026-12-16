@@ -1,6 +1,10 @@
 package releasebuild
 
-import installationrelease "github.com/xiak/matrix/app/service/installation/release"
+import (
+	managedserviceadapterv1 "github.com/xiak/matrix/api/adapter/managedservice/v1"
+	installationrelease "github.com/xiak/matrix/app/service/installation/release"
+	"slices"
+)
 
 const (
 	APISIXBaseReference            = "apache/apisix:3.17.0-debian"
@@ -145,9 +149,21 @@ func inputsFor(products []installationrelease.Product) buildInputs {
 			binaries["matrix-devops-runner"] = true
 		}
 	}
+	endpoints := map[string]bool{}
+	for _, binding := range (installationrelease.Manifest{Products: products}).ManagedBindings() {
+		profile, _ := managedserviceadapterv1.Provider(binding.ID)
+		if profile.Endpoint != "" {
+			endpoints["matrix-"+profile.Endpoint+"-endpoint"] = true
+		}
+	}
 	for _, recipe := range imageRecipes {
 		if !components[recipe.component] {
 			continue
+		}
+		if recipe.component == "paas" {
+			recipe.binaries = slices.DeleteFunc(slices.Clone(recipe.binaries), func(name string) bool {
+				return (name == "matrix-mysql-endpoint" || name == "matrix-product-endpoint") && !endpoints[name]
+			})
 		}
 		inputs.recipes = append(inputs.recipes, recipe)
 		references[recipe.baseReference] = true
