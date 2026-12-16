@@ -226,6 +226,34 @@ FAULT
   product uninstall 5 PRODUCT_CHANGE_ROLLED_BACK
   redis_probe protected
   [[ "$(docker ps -q --no-trunc --filter label=com.docker.compose.service=redis)" == "$redis_identity" ]]
+  # The host has remained unchanged through every product-only operation.
+  # Exercise the reverse direction in its own explicit maintenance window.
+  cp "$work/evidence/platform-before.json" "$work/evidence/platform-unchanged.json"
+  next_phase dynamic-platform-maintenance
+  capture_product_data() {
+    docker ps --format '{{.ID}} {{.Label "com.docker.compose.service"}}' | awk '$2 ~ /^(redis|product-db|managed-worker)$/ { print $1 }' |
+      xargs -r docker inspect | jq -eS 'map({role:.Config.Labels["com.docker.compose.service"],id:.Id,image:.Image,started:.State.StartedAt,restarts:.RestartCount}) |
+        sort_by(.role) | select(map(.role)==["managed-worker","product-db","redis"])'
+  }
+  verify_maintenance() {
+    platform_command verify "$2"
+    capture_product_data > "$work/evidence/product-$1.json"
+    cmp "$work/evidence/product-before.json" "$work/evidence/product-$1.json"
+    check_product_status 6
+    redis_probe "platform-$1"
+    selection_browser "platform-$1" dynamic-maintained
+  }
+  capture_product_data > "$work/evidence/product-before.json"
+  executable="$MATRIX_PHASE1_RELEASE_B/bin/mx"
+  platform_command backup "$initial_id"
+  backup=$(jq -er '.result.backupId | select(length>0)' "$work/private/backup.json")
+  platform_command upgrade "$successor_id" --bundle "$MATRIX_PHASE1_RELEASE_B" \
+    --security-mail-configuration "$MATRIX_PHASE1_SECURITY_MAIL_CONFIGURATION"
+  verify_maintenance upgrade "$successor_id"
+  platform_command rollback "$initial_id"
+  verify_maintenance rollback "$initial_id"
+  platform_command recover "$initial_id" --backup "$backup"
+  verify_maintenance recovery "$initial_id"
   next_phase dynamic-engine-restart
   stop_engine
   start_engine
@@ -234,7 +262,6 @@ FAULT
     sleep 2
   done
   capture_control > "$work/evidence/platform-restarted.json"
-  cp "$work/evidence/platform-before.json" "$work/evidence/platform-unchanged.json"
   cp "$work/evidence/platform-restarted.json" "$work/evidence/platform-before.json"
   redis_probe restart
   selection_browser dynamic-terminate dynamic-terminate

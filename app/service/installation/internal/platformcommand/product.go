@@ -18,6 +18,7 @@ type ProductDeployment struct {
 	RuntimeDigest     string
 	Retiring          string
 	ExistingAuthority bool
+	SuspendAccess     bool
 }
 
 // ProductEffects owns only authenticated host inputs and external effects.
@@ -27,6 +28,37 @@ type ProductEffects interface {
 	StageProduct(InstallPlan, release.VerifiedBundle, []byte) error
 	ProjectProducts(InstallPlan, lifecycle.ProductInventory) error
 	ReconcileProducts(context.Context, InstallPlan, ProductDeployment) error
+}
+
+// A control-plane replacement owns the lifetime of its network, never the
+// product database or the tenant instances. Use the sealed bindings for both
+// sides of the handoff and keep the platform command resumable on interruption.
+func (backend *Backend) maintainProductAccess(ctx context.Context, host InstalledPlan, inventory lifecycle.ProductInventory, suspend bool) error {
+	if len(inventory.Bindings) == 0 {
+		return nil
+	}
+	effects, ok := backend.effects.(ProductEffects)
+	if !ok {
+		return ErrEffectOutcomeUnknown
+	}
+	plan, err := effects.ProductHost(host)
+	if err != nil {
+		return errors.Join(ErrEffectOutcomeUnknown, err)
+	}
+	defer clear(plan.TrustBytes)
+	if err := effects.ReconcileProducts(ctx, plan, ProductDeployment{
+		Bindings: inventory.Bindings, RuntimeDigest: inventory.Bindings[0].Current.RuntimeDigest,
+		ExistingAuthority: true, SuspendAccess: suspend,
+	}); err != nil {
+		return errors.Join(ErrEffectOutcomeUnknown, err)
+	}
+	return nil
+}
+
+func acceptsProductAuthority(state lifecycle.Journal, target release.Manifest) bool {
+	inventory := state.Inventory()
+	return len(inventory.Bindings) == 0 && len(inventory.Retained) == 0 ||
+		target.Kind == release.ControlPlaneManifestKind && topology.SupportsCandidateContract(target)
 }
 
 func (backend *Backend) RunProduct(ctx context.Context, req cli.ProductRequest) (result lifecycle.ProductInventory, returnErr error) {

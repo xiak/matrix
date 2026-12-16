@@ -868,7 +868,8 @@ func (backend *Backend) upgrade(
 	if !AdmitsLifecycleDatabasePair(sourceBundle.Manifest, targetBundle.Manifest) {
 		return cli.Result{}, fault(cli.FaultPrecondition, "UPGRADE_SCHEMA_INCOMPATIBLE")
 	}
-	if (sourceBundle.Manifest.HasServiceBindings() || targetBundle.Manifest.HasServiceBindings()) && !retainsProductInventory(sourceBundle.Manifest, targetBundle.Manifest) {
+	if !acceptsProductAuthority(state, targetBundle.Manifest) ||
+		((sourceBundle.Manifest.HasServiceBindings() || targetBundle.Manifest.HasServiceBindings()) && !retainsProductInventory(sourceBundle.Manifest, targetBundle.Manifest)) {
 		return cli.Result{}, fault(cli.FaultPrecondition, "UPGRADE_PRODUCT_INVENTORY_INCOMPATIBLE")
 	}
 
@@ -997,7 +998,7 @@ func (backend *Backend) rollback(
 	if !AdmitsLifecycleDatabasePair(previousBundle.Manifest, currentBundle.Manifest) {
 		return cli.Result{}, fault(cli.FaultPrecondition, "ROLLBACK_SCHEMA_INCOMPATIBLE")
 	}
-	if !retainsProductInventory(currentBundle.Manifest, previousBundle.Manifest) {
+	if !acceptsProductAuthority(state, previousBundle.Manifest) || !retainsProductInventory(currentBundle.Manifest, previousBundle.Manifest) {
 		return cli.Result{}, fault(cli.FaultPrecondition, "ROLLBACK_PRODUCT_INVENTORY_INCOMPATIBLE")
 	}
 	if state.Active == nil {
@@ -1142,7 +1143,7 @@ func (backend *Backend) recover(
 	if !AdmitsLifecycleDatabasePair(targetBundle.Manifest, currentBundle.Manifest) {
 		return cli.Result{}, fault(cli.FaultPrecondition, "RECOVERY_SCHEMA_INCOMPATIBLE")
 	}
-	if !SupportsRecoveryTarget(currentBundle.Manifest, targetBundle.Manifest) {
+	if !acceptsProductAuthority(state, targetBundle.Manifest) || !SupportsRecoveryTarget(currentBundle.Manifest, targetBundle.Manifest) {
 		return cli.Result{}, fault(cli.FaultPrecondition, "RECOVERY_TARGET_UNSUPPORTED")
 	}
 	destinationOrigin, err := releaseNorthboundOrigin(
@@ -1433,8 +1434,13 @@ func (backend *Backend) driveReleaseChange(
 			return cli.Result{}, fault(cli.FaultConflict, "INSTALLATION_COMMAND_CONFLICT")
 		}
 
+		inventory := state.Inventory()
+		host := installedPlan(session.Root(), state)
 		if execution.Phase == lifecycle.PhaseRollingBack && execution.FailureCode != "" {
 			if err := rollback(ctx); err != nil {
+				return cli.Result{}, backend.handleRollbackFailure(ctx, session, state, execution, err)
+			}
+			if err := backend.maintainProductAccess(ctx, host, inventory, false); err != nil {
 				return cli.Result{}, backend.handleRollbackFailure(ctx, session, state, execution, err)
 			}
 			ready, err := lifecycle.Advance(
@@ -1448,8 +1454,16 @@ func (backend *Backend) driveReleaseChange(
 		}
 
 		var effectErr error
-		if execution.Phase != lifecycle.PhaseCommitting {
+		if (action == lifecycle.ActionUpgrade && execution.Phase == lifecycle.PhaseStarting) ||
+			execution.Phase == lifecycle.PhaseRollingBack || execution.Phase == lifecycle.PhaseRecovering {
+			effectErr = backend.maintainProductAccess(ctx, host, inventory, true)
+		}
+		if effectErr == nil && execution.Phase != lifecycle.PhaseCommitting {
 			effectErr = apply(ctx, execution.Phase)
+		}
+		if effectErr == nil && execution.Phase == lifecycle.PhaseVerifying {
+			host.ReleaseID, host.ReleaseDigest = execution.Destination, execution.DestinationDigest
+			effectErr = backend.maintainProductAccess(ctx, host, inventory, false)
 		}
 		if effectErr != nil {
 			if ctx.Err() != nil {

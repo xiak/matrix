@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	managed "github.com/xiak/matrix/api/adapter/managedservice/v1"
@@ -119,11 +120,19 @@ func (e *Effects) ReconcileProducts(ctx context.Context, plan platformcommand.In
 		return err
 	}
 	hostProject := "matrix-" + strings.TrimPrefix(plan.InstallationID, "mxi-")
-	authority, err := controlNetworkID(ctx, e.runtime, hostProject, plan.InstallationID, plan.Bundle.Manifest.Release.ID)
-	if err != nil {
+	if err := e.verifyProductOwnership(ctx, plan, document.ProjectName, adapter.Manifest); err != nil {
 		return err
 	}
-	if err := e.verifyProductOwnership(ctx, plan, document.ProjectName); err != nil {
+	if target.SuspendAccess {
+		// Only these two stateless clients join the replaceable host network.
+		// Compose acts on the verified project even on replay after removal.
+		if err := run("stop", "--timeout", "30", "matrix-managed-api", "managed-audit"); err != nil {
+			return err
+		}
+		return run("rm", "--force", "matrix-managed-api", "managed-audit")
+	}
+	authority, err := controlNetworkID(ctx, e.runtime, hostProject, plan.InstallationID, plan.Bundle.Manifest.Release.ID)
+	if err != nil {
 		return err
 	}
 	if len(services) == 0 && retiring == "" {
@@ -146,7 +155,7 @@ func (e *Effects) ReconcileProducts(ctx context.Context, plan platformcommand.In
 	if err := run("up", "--detach", "--wait", "--wait-timeout", "90", "--no-build", "--pull", "never", "product-db"); err != nil {
 		return err
 	}
-	network, err := controlNetworkID(ctx, e.runtime, document.ProjectName, plan.InstallationID, plan.Bundle.Manifest.Release.ID)
+	network, err := controlNetworkID(ctx, e.runtime, document.ProjectName, plan.InstallationID, adapter.Manifest.Release.ID)
 	if err != nil {
 		return err
 	}
@@ -178,10 +187,16 @@ func (e *Effects) ReconcileProducts(ctx context.Context, plan platformcommand.In
 	if err := run("up", "--detach", "--wait", "--wait-timeout", "120", "--no-build", "--pull", "never"); err != nil {
 		return err
 	}
-	return e.verifyProductOwnership(ctx, plan, document.ProjectName)
+	return e.verifyProductOwnership(ctx, plan, document.ProjectName, adapter.Manifest)
 }
 
-func (e *Effects) verifyProductOwnership(ctx context.Context, plan platformcommand.InstallPlan, project string) error {
+func (e *Effects) verifyProductOwnership(ctx context.Context, plan platformcommand.InstallPlan, project string, adapter release.Manifest) error {
+	var images []string
+	for _, image := range adapter.Images {
+		if image.Component == "paas" {
+			images = image.RuntimeImageIDs()
+		}
+	}
 	ids, err := listProjectObjects(ctx, e.runtime, "container", project)
 	if err != nil {
 		return err
@@ -194,11 +209,16 @@ func (e *Effects) verifyProductOwnership(ctx context.Context, plan platformcomma
 		}
 		labels := item.Config.Labels
 		role := labels["com.docker.compose.service"]
-		if seen[role] || labels["com.xiak.matrix.managed"] != "true" || labels["com.xiak.matrix.installation"] != plan.InstallationID || labels["com.xiak.matrix.role"] != role || labels["com.docker.compose.project"] != project {
+		if seen[role] || labels["com.xiak.matrix.release"] != adapter.Release.ID || labels["com.xiak.matrix.managed"] != "true" || labels["com.xiak.matrix.installation"] != plan.InstallationID || labels["com.xiak.matrix.role"] != role || labels["com.docker.compose.project"] != project {
 			return platformcommand.ErrEffectConflict
 		}
 		switch role {
-		case "product-db", "matrix-managed-api", "managed-worker", "managed-audit":
+		case "product-db":
+			seen[role] = true
+		case "matrix-managed-api", "managed-worker", "managed-audit":
+			if !slices.Contains(images, item.Image) {
+				return platformcommand.ErrEffectConflict
+			}
 			seen[role] = true
 		default:
 			return platformcommand.ErrEffectConflict
@@ -212,7 +232,7 @@ func (e *Effects) verifyProductOwnership(ctx context.Context, plan platformcomma
 		if len(networks) != 1 {
 			return platformcommand.ErrEffectConflict
 		}
-		_, err = controlNetworkID(ctx, e.runtime, project, plan.InstallationID, plan.Bundle.Manifest.Release.ID)
+		_, err = controlNetworkID(ctx, e.runtime, project, plan.InstallationID, adapter.Release.ID)
 	}
 	return err
 }

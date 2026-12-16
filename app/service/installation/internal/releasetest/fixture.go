@@ -487,10 +487,6 @@ func WriteProductAdmission(base string) ([]Fixture, error) {
 		})
 		return m
 	}
-	host, err := writeManifests(base, []release.Manifest{ControlPlaneManifest(), service(release.ProductApplicationPaaS)})
-	if err != nil {
-		return nil, err
-	}
 	root := filepath.Join(base, "publisher")
 	if err := os.Mkdir(root, 0700); err != nil {
 		return nil, err
@@ -501,6 +497,15 @@ func WriteProductAdmission(base string) ([]Fixture, error) {
 	next.Release.Version = "v0.2.0"
 	next.Products[0].Version = next.Release.Version
 	next.Release.CreatedAt = first.Release.CreatedAt.Add(time.Hour)
+	successor := ControlPlaneManifest()
+	successor.Release = next.Release
+	host, err := writeManifests(base, []release.Manifest{ControlPlaneManifest(), service(release.ProductApplicationPaaS), successor})
+	if err != nil {
+		return nil, err
+	}
 	engines, err := writeManifests(root, []release.Manifest{first, next})
-	return append(host, engines...), err
+	if err != nil {
+		return nil, err
+	}
+	return []Fixture{host[0], host[1], engines[0], engines[1], host[2]}, nil
 }

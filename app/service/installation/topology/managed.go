@@ -45,7 +45,7 @@ func CompileManaged(host release.Manifest, options Options, adapter release.Veri
 	private := options
 	private.Root = root
 	db := compileServices(host, map[string]string{"postgres": postgres.RuntimeReference()}, private, currentProfile)["postgres"]
-	db.Labels = ownershipLabels(options.InstallationID, host.Release.ID, "product-db")
+	db.Labels = ownershipLabels(options.InstallationID, adapter.Manifest.Release.ID, "product-db")
 	process := func(role, binary string, control bool) serviceConfig {
 		networks := []string{"control"}
 		if control {
@@ -117,7 +117,7 @@ func CompileManaged(host release.Manifest, options Options, adapter release.Veri
 	}{
 		Name: project, Services: map[string]serviceConfig{"product-db": db, "matrix-managed-api": api, "managed-worker": worker, "managed-audit": audit},
 		Networks: map[string]any{
-			"control":  networkConfig{Internal: true, Labels: ownershipLabels(options.InstallationID, host.Release.ID, "network-control")},
+			"control":  networkConfig{Internal: true, Labels: ownershipLabels(options.InstallationID, adapter.Manifest.Release.ID, "network-control")},
 			"platform": map[string]any{"external": true, "name": "matrix-" + strings.TrimPrefix(options.InstallationID, "mxi-") + "_control"},
 		},
 	}
