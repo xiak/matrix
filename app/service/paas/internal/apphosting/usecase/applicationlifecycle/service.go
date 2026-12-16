@@ -108,7 +108,7 @@ func (usecase *Usecase) execute(ctx context.Context, command mutation) (Result, 
 			command.authorization.TenantID,
 			func(transactionContext context.Context, transaction Transaction) error {
 				var err error
-				result, err = executeInTransaction(
+				result, err = usecase.executeInTransaction(
 					transactionContext,
 					transaction,
 					command,
@@ -130,7 +130,7 @@ func (usecase *Usecase) execute(ctx context.Context, command mutation) (Result, 
 	return Result{}, fmt.Errorf("application lifecycle transaction attempts exhausted: %w", transactionErr)
 }
 
-func executeInTransaction(
+func (usecase *Usecase) executeInTransaction(
 	ctx context.Context,
 	transaction Transaction,
 	command mutation,
@@ -186,6 +186,9 @@ func executeInTransaction(
 			Operation:  storedOperation,
 			Replayed:   true,
 		}, nil
+	}
+	if usecase.config.SalesClosed && (!found || spec.DesiredState != paasv1.DeploymentDesiredStopped) {
+		return Result{}, ErrSalesClosed
 	}
 	if command.kind == "ROLLBACK_DEPLOYMENT" &&
 		spec.DesiredState != paasv1.DeploymentDesiredRunning {

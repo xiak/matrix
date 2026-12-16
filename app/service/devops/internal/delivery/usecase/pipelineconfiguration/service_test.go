@@ -31,10 +31,18 @@ func TestPipelineConfigurationJourneyIsAtomicIdempotentAndSnapshotBound(t *testi
 	if err != nil || project.Replayed {
 		t.Fatalf("create project=%#v err=%v", project, err)
 	}
+	usecase.config.SalesClosed = true
+	if _, err := usecase.CreateProject(ctx, CreateProjectCommand{
+		Authorization: authorization(iamv1.ActionDevOpsProjectCreate, iamv1.ResourceDevOpsProject, projectRequest.ID),
+		Request:       projectRequest, IdempotencyKey: "new-command-during-closure",
+	}); !errors.Is(err, ErrSalesClosed) {
+		t.Fatalf("new project during closure: %v", err)
+	}
 	replayedProject, err := usecase.CreateProject(ctx, CreateProjectCommand{
 		Authorization: authorization(iamv1.ActionDevOpsProjectCreate, iamv1.ResourceDevOpsProject, projectRequest.ID),
 		Request:       projectRequest, IdempotencyKey: "create-project-one",
 	})
+	usecase.config.SalesClosed = false
 	if err != nil || !replayedProject.Replayed || replayedProject.Value != project.Value {
 		t.Fatalf("replay project=%#v err=%v", replayedProject, err)
 	}

@@ -167,11 +167,14 @@ func (backend *Backend) RunRunnerNode(
 		return cli.RunnerNodeResult{}, err
 	}
 	defer clear(trustBytes)
-
+	authority := session.Root()
+	if bundle.Manifest.Kind == release.ServiceManifestKind {
+		authority = filepath.Join(authority, filepath.FromSlash(layout.DevOpsRoot))
+	}
 	switch request.Operation {
 	case cli.RunnerNodeExportRelease:
 		pins, exportErr := backend.effects.ExportRunnerRelease(ctx, ExportReleasePlan{
-			Root: session.Root(), InstallationID: state.InstallationID,
+			Root: authority, InstallationID: state.InstallationID,
 			Bundle: bundle, TrustBytes: trustBytes, Output: request.Output,
 		})
 		if exportErr != nil {
@@ -195,7 +198,7 @@ func (backend *Backend) RunRunnerNode(
 			return cli.RunnerNodeResult{}, fault(cli.FaultPrecondition, "RUNNER_REQUEST_INSTALLATION_MISMATCH")
 		}
 		signed, enrollErr := backend.effects.EnrollRunner(ctx, EnrollPlan{
-			Root: session.Root(), InstallationID: state.InstallationID,
+			Root: authority, InstallationID: state.InstallationID,
 			Bundle: bundle, Request: enrollmentRequest, Output: request.Output,
 		})
 		if enrollErr != nil {
@@ -272,6 +275,11 @@ func authenticateSelectedRelease(
 	bundle, err := installedrelease.Authenticate(
 		root, state.CurrentReleaseID, state.CurrentReleaseDigest, trustBytes,
 	)
+	if err != nil {
+		clear(trustBytes)
+		return release.VerifiedBundle{}, nil, fault(cli.FaultVerification, "INSTALLATION_RELEASE_INVALID")
+	}
+	bundle, _, err = installedrelease.DevOps(root, state, bundle)
 	if err != nil {
 		clear(trustBytes)
 		return release.VerifiedBundle{}, nil, fault(cli.FaultVerification, "INSTALLATION_RELEASE_INVALID")

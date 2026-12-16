@@ -48,7 +48,7 @@ func (*Effects) StageProduct(plan platformcommand.InstallPlan, bundle release.Ve
 func loadProductPackage(plan platformcommand.InstallPlan, id release.ProductID, digest string) (release.VerifiedBundle, error) {
 	relative := productPackagePath(digest)
 	key, err := readManagedFile(plan.Root, filepath.Join(relative, "trust.json"), 16384)
-	if err != nil || (id == release.ProductApplicationPaaS && !bytes.Equal(key, plan.TrustBytes)) {
+	if err != nil || (lifecycle.OwnsRuntime(string(id)) && !bytes.Equal(key, plan.TrustBytes)) {
 		return release.VerifiedBundle{}, platformcommand.ErrEffectVerification
 	}
 	root, err := managedPath(plan.Root, filepath.Join(relative, "package"))
@@ -70,8 +70,10 @@ func (*Effects) ProjectProducts(plan platformcommand.InstallPlan, inventory life
 	defer clear(key)
 	snapshot := productdiscovery.Directory{Generation: inventory.Generation, Fenced: inventory.Pending != nil, Services: make([]installationv1.InstalledService, 0, len(inventory.Bindings))}
 	for _, b := range inventory.Bindings {
-		snapshot.Services = append(snapshot.Services, installationv1.InstalledService{ID: b.ID, Version: b.Current.Release.Version, SalesClosed: b.SalesClosed})
+		id := strings.ToLower(strings.ReplaceAll(b.ID, "_", "-"))
+		snapshot.Services = append(snapshot.Services, installationv1.InstalledService{ID: id, Version: b.Current.Release.Version, SalesClosed: b.SalesClosed})
 	}
+	slices.SortFunc(snapshot.Services, func(a, b installationv1.InstalledService) int { return strings.Compare(a.ID, b.ID) })
 	raw, err := snapshot.Seal(plan.InstallationID, key)
 	if err != nil {
 		return err
@@ -96,6 +98,9 @@ func (*Effects) ProjectProducts(plan platformcommand.InstallPlan, inventory life
 }
 
 func (e *Effects) ReconcileProducts(ctx context.Context, plan platformcommand.InstallPlan, target platformcommand.ProductDeployment) error {
+	if target.Application != "" {
+		return e.reconcileApplication(ctx, plan, target)
+	}
 	bindings, adapterDigest, retiring := target.Bindings, target.RuntimeDigest, target.Retiring
 	adapter, err := loadProductPackage(plan, release.ProductApplicationPaaS, adapterDigest)
 	if err != nil {

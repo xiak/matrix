@@ -9,6 +9,7 @@ matrix_go_library(
     deps = [
         "//app/service/devops/migration",
         "//app/service/internal/migrationprocess",
+        "//app/service/internal/processconfig",
     ],
 )
 

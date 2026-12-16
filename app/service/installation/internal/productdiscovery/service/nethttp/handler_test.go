@@ -109,6 +109,43 @@ func TestHandlerNormalizesWorkflowErrorsWithoutNativeText(t *testing.T) {
 	}
 }
 
+func TestSourceIngressPassesOnlyProviderAuthenticationToInstalledDevOps(t *testing.T) {
+	var services []installationv1.InstalledService
+	gate := &handler{config: Config{NewRequestID: randomRequestID, Directory: func() ([]installationv1.InstalledService, error) { return services, nil }}}
+	calls := 0
+	api := gate.serviceGateway(executionTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Host != "devops-api:8080" || r.URL.Path != "/v1/source-ingress/tenant/connection" || r.Header.Get("X-Gitea-Signature") != "signature" ||
+			r.Header.Get("Cookie") != "" || r.Header.Get("Matrix-Subject-Credential") != "" || r.Header.Get("X-Tenant-ID") != "" {
+			t.Fatal("invalid webhook authority")
+		}
+		return &http.Response{StatusCode: 204, Header: http.Header{}, Body: http.NoBody}, nil
+	}))
+	send := func(auth string, want int) {
+		req := httptest.NewRequest("POST", "/devops/v1/source-ingress/tenant/connection", nil)
+		req.Header.Set("Cookie", "platform=private")
+		req.Header.Set("Matrix-Subject-Credential", "user")
+		req.Header.Set("X-Tenant-ID", "spoof")
+		req.Header.Set("X-Gitea-Signature", "signature")
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("response %d want %d", w.Code, want)
+		}
+	}
+	services = []installationv1.InstalledService{{ID: "redis", Version: "v1.3.0"}}
+	send("", 404)
+	services[0].ID = "devops"
+	send("Bearer user", 400)
+	send("", 204)
+	if calls != 1 {
+		t.Fatal("unadmitted source event forwarded")
+	}
+}
+
 func TestHandlerReadinessUsesWorkflowState(t *testing.T) {
 	for name, state := range map[string]installationv1.ReadinessState{
 		"ready":     installationv1.ReadinessReady,
@@ -225,5 +262,35 @@ func TestExecutionRequiresDirectoryAuthorityAndStripsPlatformHeaders(t *testing.
 	request(200)
 	if calls != 1 {
 		t.Fatal("unauthorized execution")
+	}
+}
+
+func TestApplicationAdmissionCannotOpenSiblingAPIs(t *testing.T) {
+	for _, tc := range []struct{ id, prefix, upstream string }{
+		{"devops", "/devops", "devops-api:8080"}, {"application-paas", "/paas", "paas-api:8080"},
+	} {
+		workflow := &fakeWorkflow{list: validList()}
+		workflow.list.Services = []installationv1.InstalledService{{ID: tc.id, Version: "v1.0.0", SalesClosed: true}}
+		gate := &handler{workflow: workflow, config: Config{NewRequestID: randomRequestID}}
+		api := gate.serviceGateway(executionTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Host != tc.upstream || r.URL.Path != "/v1/projects" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "Bearer user" {
+				t.Fatal("wrong capability or destination")
+			}
+			return &http.Response{Request: r, StatusCode: 200, Header: http.Header{"Location": {"/v1/projects/sample"}}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+		}))
+		for _, prefix := range []string{"/paas", "/devops", "/managed-services"} {
+			r := httptest.NewRequest("GET", prefix+"/v1/projects", nil)
+			r.Header.Set("Authorization", "Bearer user")
+			r.Header.Set("Cookie", "unsafe")
+			rec := httptest.NewRecorder()
+			api.ServeHTTP(rec, r)
+			if prefix == tc.prefix {
+				if rec.Code != 200 || rec.Header().Get("Location") != "/api/platform"+prefix+"/v1/projects/sample" {
+					t.Fatal("lost admitted route")
+				}
+			} else if rec.Code != 404 {
+				t.Fatal("another product was exposed")
+			}
+		}
 	}
 }

@@ -56,6 +56,9 @@ func (usecase *Usecase) Admit(ctx context.Context, command Command) (Result, err
 					return nil
 				}
 
+				if usecase.config.SalesClosed {
+					return ErrPreconditionFailed
+				}
 				now, err := tx.TransactionTime(txCtx)
 				if err != nil {
 					return err

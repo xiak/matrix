@@ -218,6 +218,11 @@ func resolveInputs(products []installationrelease.Product, standalone bool) buil
 // build. The fixture must not maintain a separate list of product images.
 func AcceptanceImages(profile string) []string {
 	if id, ok := strings.CutPrefix(profile, "dynamic/"); ok {
+		if id == string(installationrelease.ProductApplicationPaaS) || id == string(installationrelease.ProductDevOps) {
+			pins := append(AcceptanceImages("control-plane"), AcceptanceImages("service/"+id)...)
+			slices.Sort(pins)
+			return slices.Compact(pins)
+		}
 		provider, known := managedserviceadapterv1.Provider(id)
 		if !known {
 			return nil

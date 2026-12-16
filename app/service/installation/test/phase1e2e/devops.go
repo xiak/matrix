@@ -546,13 +546,18 @@ func (value *gate) createDevOpsConfiguration(
 		return fail("devops-project-create-identity")
 	}
 
+	endpoint, repositoryID := devOpsSourceEndpoint, devopsv1.ResourceID("repository-phase1")
+	if value.edge.independent {
+		endpoint = "https://gitea.phase1.invalid:3000"
+		repositoryID = "1"
+	}
 	connection, err := createDevOpsResource(
 		ctx, value.edge, "devops-source-create", "/api/devops/v1/source-connections", "phase1-create-devops-source",
 		"/v1/source-connections/"+string(devOpsSourceConnectionID), bearer,
 		devopsv1.CreateSourceConnectionRequest{
 			ID: devOpsSourceConnectionID, Name: "phase1-source",
 			Spec: devopsv1.SourceConnectionSpec{
-				AdapterID: "source-adapter-gitea-v1", EndpointOrigin: devOpsSourceEndpoint,
+				AdapterID: "source-adapter-gitea-v1", EndpointOrigin: endpoint,
 				WebhookSecretRef: devOpsWebhookSecretRef, FetchCredentialRef: devOpsFetchCredentialRef,
 				ReportCredentialRef: devOpsReportCredentialRef,
 			},
@@ -584,7 +589,7 @@ func (value *gate) createDevOpsConfiguration(
 			ID: devOpsRepositoryBindingID, Name: "phase1-repository", ProjectID: devOpsProjectID,
 			Spec: devopsv1.RepositoryBindingSpec{
 				SourceConnectionID:   devOpsSourceConnectionID,
-				ExternalRepositoryID: "repository-phase1", RepositoryPath: "matrix/service",
+				ExternalRepositoryID: repositoryID, RepositoryPath: "matrix/service",
 				TrustedDefaultBranch: "main",
 			},
 		},

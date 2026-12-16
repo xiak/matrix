@@ -103,6 +103,10 @@ func (backend *Backend) RunSourceCredential(
 	if err != nil {
 		return cli.SourceCredentialResult{}, fault(cli.FaultVerification, "INSTALLATION_RELEASE_INVALID")
 	}
+	bundle, authority, err := installedrelease.DevOps(session.Root(), state, bundle)
+	if err != nil {
+		return cli.SourceCredentialResult{}, fault(cli.FaultVerification, "INSTALLATION_RELEASE_INVALID")
+	}
 	if !bundle.Manifest.IncludesProduct(release.ProductDevOps) {
 		return cli.SourceCredentialResult{}, fault(cli.FaultPrecondition, "DEVOPS_PRODUCT_NOT_INSTALLED")
 	}
@@ -111,14 +115,14 @@ func (backend *Backend) RunSourceCredential(
 	switch request.Operation {
 	case cli.SourceCredentialApply:
 		effectState, err = backend.effects.ApplySourceCredential(ctx, ApplyPlan{
-			Root: session.Root(), Scope: scope, Purpose: request.Purpose,
+			Root: authority, Scope: scope, Purpose: request.Purpose,
 			Reference: reference, FromFile: request.FromFile,
 		})
 	case cli.SourceCredentialRetirePrevious:
 		effectState, err = backend.effects.RetirePreviousSourceCredential(
 			ctx,
 			RetirePreviousPlan{
-				Root: session.Root(), Scope: scope, Reference: reference,
+				Root: authority, Scope: scope, Reference: reference,
 			},
 		)
 	}

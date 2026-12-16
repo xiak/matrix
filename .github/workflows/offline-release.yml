@@ -115,7 +115,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        product: ${{ inputs.profile == 'dynamic' && inputs.service_id == 'all' && fromJSON('["mysql","postgresql","rabbitmq","redis","elasticsearch","logstash","kibana"]') || fromJSON(format('["{0}"]', inputs.profile == 'dynamic' && inputs.service_id || 'installation')) }}
+        product: ${{ inputs.profile == 'dynamic' && inputs.service_id == 'all' && fromJSON('["mysql","postgresql","rabbitmq","redis","elasticsearch","logstash","kibana","APPLICATION_PAAS","DEVOPS"]') || fromJSON(format('["{0}"]', inputs.profile == 'dynamic' && inputs.service_id || 'installation')) }}
     timeout-minutes: ${{ inputs.profile != 'combined' && 60 || 150 }}
     environment:
       name: ${{ inputs.prepare_release && 'release' || 'acceptance' }}
@@ -202,7 +202,14 @@ jobs:
             sudo sysctl -w vm.max_map_count=1048576
             test "$(sysctl -n vm.max_map_count)" -ge 1048576
           fi
-          if [[ "$MATRIX_ACCEPTANCE_PROFILE" != combined ]]; then exit 0; fi
+          if [[ "$MATRIX_DYNAMIC_SERVICE" == DEVOPS ]]; then
+            # FEAT-009's external source is a disposable fixture, outside all release bundles.
+            upstream=docker.gitea.com/gitea@sha256:95b0ae18fb99b4a579b3dd383ea5ad8d8f77534c030c1fe554e6378ac8a5c496
+            docker pull --platform linux/amd64 "$upstream"
+            docker image inspect --format '{{.Id}}' "$upstream" > "$work/private/gitea-id"
+            docker save -o "$work/private/gitea.tar" "$upstream"
+          fi
+          if [[ "$MATRIX_ACCEPTANCE_PROFILE" != combined && "$MATRIX_DYNAMIC_SERVICE" != DEVOPS ]]; then exit 0; fi
           docker info --format '{{.ServerVersion}} {{.Driver}} {{json .DriverStatus}}'
           curl --fail --location --retry 3 --output "$work/gvisor.tar.zstd" \
             https://github.com/google/gvisor/releases/download/release-20260831.0/gvisor-x86_64.tar.zstd
@@ -318,23 +325,38 @@ jobs:
             control-plane) target=(--target control-plane) ;;
             dynamic)
               target=(--target control-plane)
-              # The installed operator owns the execution adapter. The engine
-              # signer has no authority to update it or the control plane.
-              "$work/matrix-release" assemble --repository "$GITHUB_WORKSPACE" --target service --service-id APPLICATION_PAAS \
-                --version v1.1.0 --output "$work/runtime" --created-at "$created" --build-id "adapter-$GITHUB_RUN_ID" \
-                --private-key "$work/private/signer.json" --trust-key "$work/trust.json"
+              # Privileged application code must be approved by the host signer.
+              native=false
+              runner=()
+              if [[ "$MATRIX_DYNAMIC_SERVICE" == APPLICATION_PAAS || "$MATRIX_DYNAMIC_SERVICE" == DEVOPS ]]; then
+                native=true
+                if [[ "$MATRIX_DYNAMIC_SERVICE" == DEVOPS ]]; then runner=(--gvisor-archive "$work/gvisor.tar.zstd"); fi
+                "$work/matrix-release" keygen --key-id unapproved --private-key "$work/private/wrong.json" --trust-key "$work/wrong-trust.json"
+              else
+                # The installed operator owns the execution adapter. The engine
+                # signer has no authority to update it or the control plane.
+                "$work/matrix-release" assemble --repository "$GITHUB_WORKSPACE" --target service --service-id APPLICATION_PAAS \
+                  --version v1.1.0 --output "$work/runtime" --created-at "$created" --build-id "adapter-$GITHUB_RUN_ID" \
+                  --private-key "$work/private/signer.json" --trust-key "$work/trust.json"
+              fi
               services=("$MATRIX_DYNAMIC_SERVICE")
               if [[ "$MATRIX_DYNAMIC_SERVICE" == kibana ]]; then services=(elasticsearch kibana); fi
               for service in "${services[@]}"; do
-                "$work/matrix-release" keygen --key-id "$service-acceptance" --private-key "$work/private/$service.json" --trust-key "$work/$service-trust.json"
+                if [[ "$native" == true ]]; then
+                  signer="$work/private/signer.json"
+                  cp "$work/trust.json" "$work/$service-trust.json"
+                else
+                  signer="$work/private/$service.json"
+                  "$work/matrix-release" keygen --key-id "$service-acceptance" --private-key "$signer" --trust-key "$work/$service-trust.json"
+                fi
                 versions=(v1.3.0)
                 if [[ "$service" == "$MATRIX_DYNAMIC_SERVICE" ]]; then versions+=(v1.3.1); fi
                 previous=()
                 for version in "${versions[@]}"; do
                   package="$work/$service-$version"
                   "$work/matrix-release" assemble --repository "$GITHUB_WORKSPACE" --target service --service-id "$service" \
-                    --version "$version" --output "$package" --created-at "$created" --build-id "$service-$GITHUB_RUN_ID" \
-                    --private-key "$work/private/$service.json" --trust-key "$work/$service-trust.json" "${previous[@]}"
+                    --version "$version" --output "$package" --created-at "$created" --build-id "service-$GITHUB_RUN_ID" \
+                    --private-key "$signer" --trust-key "$work/$service-trust.json" "${runner[@]}" "${previous[@]}"
                   "$work/matrix-release" verify-service --service-id "$service" --bundle "$package" --trust-key "$work/$service-trust.json"
                   previous=(--previous-id "$(jq -er .release.id "$package/release.json")" --previous-version "$version")
                   cp "$package/release.json" "$work/evidence/$service-$version.json"

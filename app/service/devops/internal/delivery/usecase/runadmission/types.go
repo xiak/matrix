@@ -78,6 +78,7 @@ type Repository interface {
 }
 
 type Config struct {
+	SalesClosed            bool
 	MaxTransactionAttempts int
 }
 

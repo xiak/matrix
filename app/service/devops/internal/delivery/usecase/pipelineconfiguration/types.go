@@ -18,6 +18,7 @@ import (
 var traceParentPattern = regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$`)
 
 var (
+	ErrSalesClosed             = errors.New("product sales closed")
 	ErrInvalidArgument         = errors.New("invalid delivery configuration command")
 	ErrNotFound                = errors.New("delivery configuration resource not found")
 	ErrAlreadyExists           = errors.New("delivery configuration resource already exists")
@@ -156,6 +157,7 @@ type Repository interface {
 }
 
 type Config struct {
+	SalesClosed            bool
 	MaxTransactionAttempts int
 }
 

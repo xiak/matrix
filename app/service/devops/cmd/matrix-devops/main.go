@@ -92,20 +92,21 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	closed := os.Getenv("MATRIX_PRODUCT_SALES_CLOSED") != ""
 	workflow, err := pipelineconfiguration.NewUsecase(
-		repository, pipelineconfiguration.Config{MaxTransactionAttempts: 5},
+		repository, pipelineconfiguration.Config{SalesClosed: closed, MaxTransactionAttempts: 5},
 	)
 	if err != nil {
 		return err
 	}
 	runController, err := runcontrol.NewService(
-		repository, runcontrol.Config{MaxTransactionAttempts: 5},
+		repository, runcontrol.Config{SalesClosed: closed, MaxTransactionAttempts: 5},
 	)
 	if err != nil {
 		return err
 	}
 	admission, err := runadmission.NewUsecase(
-		repository, runadmission.Config{MaxTransactionAttempts: 5},
+		repository, runadmission.Config{SalesClosed: closed, MaxTransactionAttempts: 5},
 	)
 	if err != nil {
 		return err

@@ -44,6 +44,7 @@ const (
 )
 
 type configuration struct {
+	applicationGateway   string
 	directory            string
 	browserOrigin        string
 	listenAddress        string
@@ -84,6 +85,7 @@ func loadConfiguration(lookup func(string) string) (configuration, error) {
 		return configuration{}, errors.New("platform configuration source is unavailable")
 	}
 	config := configuration{
+		applicationGateway:   lookup("MATRIX_PLATFORM_APPLICATION_GATEWAY"),
 		directory:            lookup("MATRIX_PLATFORM_SERVICE_DIRECTORY"),
 		browserOrigin:        lookup("MATRIX_BROWSER_ORIGIN"),
 		listenAddress:        lookup(listenAddressEnvironment),
@@ -96,6 +98,9 @@ func loadConfiguration(lookup func(string) string) (configuration, error) {
 		releaseTrustFile:     lookup(releaseTrustFileEnvironment),
 		paasEndpoint:         lookup(paasEndpointEnvironment),
 		devopsEndpoint:       lookup(devopsEndpointEnvironment),
+	}
+	if config.applicationGateway != "" && (config.applicationGateway != "v1" || config.directory == "") {
+		return configuration{}, errors.New("invalid application gateway")
 	}
 	if config.directory != "" && (!filepath.IsAbs(config.directory) || filepath.Clean(config.directory) != config.directory) {
 		return configuration{}, errors.New("invalid service directory")
@@ -195,7 +200,7 @@ func buildHandler(config configuration) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	handler, err := producthttp.NewHandler(workflow, producthttp.Config{EnableServices: config.directory != ""})
+	handler, err := producthttp.NewHandler(workflow, producthttp.Config{EnableServices: config.directory != "", EnableApplications: config.applicationGateway == "v1", Directory: discovery.Directory})
 	if err != nil {
 		return nil, err
 	}

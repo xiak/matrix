@@ -288,8 +288,8 @@ try {
     await step("live-admission-and-tenant-authority", async () => {
       const closed = ["dynamic-closed", "dynamic-terminate", "dynamic-maintained", "dynamic-reattached"].includes(mode);
       const version = mode === "dynamic-upgrade" ? "v1.3.1" : "v1.3.0";
-      const product = process.env.MATRIX_DYNAMIC_SERVICE;
-      assert.ok(["mysql", "postgresql", "rabbitmq", "elasticsearch", "logstash", "kibana", "redis"].includes(product));
+      const product = process.env.MATRIX_DYNAMIC_SERVICE.toLowerCase().replaceAll("_", "-");
+      assert.ok(["application-paas", "devops", "mysql", "postgresql", "rabbitmq", "elasticsearch", "logstash", "kibana", "redis"].includes(product));
       await page.getByText(product, { exact: true }).first().waitFor();
       const { receipt, ...facts } = await page.evaluate(async ({ product, mode, closed, version }) => {
         const transport = { "Matrix-Browser-Transport": "cookie" };
@@ -308,6 +308,55 @@ try {
           for (const id of ids) {
             const entry = list.services.find((item) => item.id === id);
             demand(entry?.version === (id === product ? version : "v1.3.0") && entry.salesClosed === (id === product && closed));
+          }
+          const verifyDenied = async (url) => {
+            // Prove an authenticated, ungranted identity cannot read the
+            // administrator's resource. Keep both sessions inside Chromium.
+            const iam = async (route, expected, auth, payload) => {
+              result.stage = "restricted-" + route.split("/").pop();
+              const response = await fetch("/api/iam/v1/" + route, {
+                method: "POST", headers: { ...auth, "Content-Type": "application/json" },
+                credentials: auth === headers ? "same-origin" : "omit", body: JSON.stringify(payload)
+              });
+              result.status = response.status;
+              demand(response.status === expected);
+              return response.json();
+            };
+            const random = () => "Mx1!" + crypto.randomUUID() + "-z9Q";
+            const initial = random(), updated = random();
+            const account = await iam("users", 201, headers, {
+              loginName: "isolated", displayName: "Product acceptance", initialPassword: initial,
+              permissionBoundary: null, requestId: "live-create-reader"
+            });
+            const loginName = account.loginName + "@" + account.accountId;
+            const first = await iam("auth/login", 200, {}, { loginName, password: initial, requestId: "live-reader-first" });
+            await iam("auth/password", 200, { Authorization: "Bearer " + first.credential }, {
+              currentPassword: initial, newPassword: updated, requestId: "live-reader-change"
+            });
+            const user = await iam("auth/login", 200, {}, { loginName, password: updated, requestId: "live-reader-login" });
+            demand(!user.mustChangePassword && Boolean(user.credential) && user.session.principalId === account.id);
+            result.stage = "restricted-instance";
+            const denied = await fetch(url, { credentials: "omit", headers: { Authorization: "Bearer " + user.credential } });
+            result.status = denied.status;
+            demand(denied.status === 403);
+            result.ungrantedIdentityDenied = true;
+          };
+          if (product === "application-paas" || product === "devops") {
+            const hosting = product === "application-paas";
+            const url = "/api/platform/" + (hosting ? "paas/v1/deployments/phase1-deployment" : "devops/v1/pipelines/phase1-pipeline");
+            demand((await fetch(url)).status === 401);
+            demand((await fetch(root + "services", { headers })).status === 404);
+            if (mode !== "dynamic-order") {
+              result.stage = "existing-work";
+              const response = await fetch(url, { headers });
+              result.status = response.status;
+              demand(response.status === 200);
+              const item = await response.json();
+              demand(item.metadata.id === (hosting ? "phase1-deployment" : "phase1-pipeline"));
+              if (mode === "dynamic-closed") await verifyDenied(url);
+            }
+            result.stage = "passed";
+            return result;
           }
           demand((await fetch(root + "services")).status === 401);
           const call = async (collection, expected, key, payload) => {
@@ -392,36 +441,7 @@ try {
           await usage(1);
           if (mode === "dynamic-closed") {
             await call("quota-entitlements", 409, "live-closed", quota);
-            // Prove an authenticated, ungranted identity cannot read the
-            // administrator's resource. Keep both sessions inside Chromium.
-            const iam = async (route, expected, auth, payload) => {
-              result.stage = "restricted-" + route.split("/").pop();
-              const response = await fetch("/api/iam/v1/" + route, {
-                method: "POST", headers: { ...auth, "Content-Type": "application/json" },
-                credentials: auth === headers ? "same-origin" : "omit", body: JSON.stringify(payload)
-              });
-              result.status = response.status;
-              demand(response.status === expected);
-              return response.json();
-            };
-            const random = () => "Mx1!" + crypto.randomUUID() + "-z9Q";
-            const initial = random(), updated = random();
-            const account = await iam("users", 201, headers, {
-              loginName: "isolated", displayName: "Product acceptance", initialPassword: initial,
-              permissionBoundary: null, requestId: "live-create-reader"
-            });
-            const loginName = account.loginName + "@" + account.accountId;
-            const first = await iam("auth/login", 200, {}, { loginName, password: initial, requestId: "live-reader-first" });
-            await iam("auth/password", 200, { Authorization: "Bearer " + first.credential }, {
-              currentPassword: initial, newPassword: updated, requestId: "live-reader-change"
-            });
-            const user = await iam("auth/login", 200, {}, { loginName, password: updated, requestId: "live-reader-login" });
-            demand(!user.mustChangePassword && Boolean(user.credential) && user.session.principalId === account.id);
-            result.stage = "restricted-instance";
-            const denied = await fetch(root + endpoint, { credentials: "omit", headers: { Authorization: "Bearer " + user.credential } });
-            result.status = denied.status;
-            demand(denied.status === 403);
-            result.ungrantedIdentityDenied = true;
+            await verifyDenied(root + endpoint);
             await usage(1);
           }
           if (mode === "dynamic-terminate") {
@@ -439,7 +459,7 @@ try {
       }, { product, mode, closed, version });
       report.execution = { ...facts, product, version, closed };
       assert.equal(facts.stage, "passed");
-      if (mode === "dynamic-order") {
+      if (mode === "dynamic-order" && receipt) {
         await writeFile(path.join(path.dirname(retentionPath), "instances.json"), JSON.stringify(receipt), { flag: "wx", mode: 0o600 });
       }
     });

@@ -551,6 +551,9 @@ func execute[T any](ctx context.Context, usecase *Usecase, plan executionPlan[T]
 					result = Result[T]{Value: value, Replayed: true}
 					return nil
 				}
+				if usecase.config.SalesClosed {
+					return ErrSalesClosed
+				}
 				now, err := tx.TransactionTime(txCtx)
 				if err != nil {
 					return err

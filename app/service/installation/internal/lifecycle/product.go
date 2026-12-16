@@ -29,7 +29,7 @@ type ProductPackage struct {
 	Signer  string                  `json:"signer"`
 	// The installation-signed execution adapter has its own immutable digest.
 	// An engine publisher cannot replace code that holds service credentials.
-	RuntimeDigest string `json:"runtimeDigest"`
+	RuntimeDigest string `json:"runtimeDigest,omitempty"`
 }
 
 type ProductBinding struct {
@@ -65,9 +65,22 @@ type ProductReceipt struct {
 	Outcome Outcome       `json:"outcome"`
 }
 
-func (p ProductPackage) valid() bool {
+// OwnsRuntime distinguishes executable application packages from tenant
+// engines that must run behind the installation's shared execution adapter.
+func OwnsRuntime(id string) bool {
+	return id == string(release.ProductApplicationPaaS) || id == string(release.ProductDevOps)
+}
+
+func (p ProductPackage) validFor(id string) bool {
+	if OwnsRuntime(id) {
+		if p.RuntimeDigest != "" {
+			return false
+		}
+	} else if _, ok := managed.Provider(id); !ok || !digestPattern.MatchString(p.RuntimeDigest) {
+		return false
+	}
 	return release.ValidateReleaseIdentity(p.Release) == nil &&
-		digestPattern.MatchString(p.Digest) && trustFingerprintPattern.MatchString(p.Signer) && digestPattern.MatchString(p.RuntimeDigest)
+		digestPattern.MatchString(p.Digest) && trustFingerprintPattern.MatchString(p.Signer)
 }
 
 func (p ProductPackage) succeeds(current ProductPackage) bool {
@@ -76,12 +89,12 @@ func (p ProductPackage) succeeds(current ProductPackage) bool {
 }
 
 func (change ProductChange) validate() error {
-	if _, ok := managed.Provider(change.ProductID); !ok || change.ExpectedGeneration >= 9007199254740991 {
+	if _, ok := managed.Provider(change.ProductID); (!ok && !OwnsRuntime(change.ProductID)) || change.ExpectedGeneration >= 9007199254740991 {
 		return ErrPrecondition
 	}
 	switch change.Action {
 	case InstallProduct, UpgradeProduct:
-		if change.Candidate == nil || !change.Candidate.valid() || (change.Action == UpgradeProduct && change.Candidate.Release.PreviousID == "") {
+		if change.Candidate == nil || !change.Candidate.validFor(change.ProductID) || (change.Action == UpgradeProduct && change.Candidate.Release.PreviousID == "") {
 			return ErrPrecondition
 		}
 	case CloseSales, OpenSales, UninstallProduct, RollbackProduct:
@@ -96,10 +109,19 @@ func (change ProductChange) validate() error {
 
 func checkBindings(bindings []ProductBinding) error {
 	selection := make([]managed.Binding, 0, len(bindings))
+	var last, adapter string
 	for _, b := range bindings {
-		if b.Current.RuntimeDigest != bindings[0].Current.RuntimeDigest || !b.Current.valid() || (b.Previous != nil && (!b.Previous.valid() || !b.Current.succeeds(*b.Previous))) {
+		if b.ID <= last || !b.Current.validFor(b.ID) || (b.Previous != nil && (!b.Previous.validFor(b.ID) || !b.Current.succeeds(*b.Previous))) {
 			return ErrPrecondition
 		}
+		last = b.ID
+		if OwnsRuntime(b.ID) {
+			continue
+		}
+		if adapter != "" && adapter != b.Current.RuntimeDigest {
+			return ErrPrecondition
+		}
+		adapter = b.Current.RuntimeDigest
 		selection = append(selection, managed.Binding{ID: b.ID, SalesClosed: b.SalesClosed})
 	}
 	return managed.ValidateBindings(selection)
@@ -140,7 +162,7 @@ func (inventory ProductInventory) ProposedBindings() ([]ProductBinding, error) {
 			return nil, ErrPrecondition
 		}
 		for _, owner := range inventory.Retained {
-			if owner.RuntimeDigest != change.Candidate.RuntimeDigest {
+			if owner.RuntimeDigest != "" && change.Candidate.RuntimeDigest != "" && owner.RuntimeDigest != change.Candidate.RuntimeDigest {
 				return nil, ErrPrecondition
 			}
 		}
@@ -262,13 +284,21 @@ func validateInventory(j Journal) error {
 		return ErrPrecondition
 	}
 	runtime := ""
-	if len(i.Bindings) > 0 {
-		runtime = i.Bindings[0].Current.RuntimeDigest
+	for _, b := range i.Bindings {
+		if !OwnsRuntime(b.ID) {
+			runtime = b.Current.RuntimeDigest
+			break
+		}
 	}
 	for id, retained := range i.Retained {
-		_, known := managed.Provider(id)
 		_, active := i.Binding(id)
-		if !known || active || !retained.valid() || i.Generation == 0 || runtime != "" && runtime != retained.RuntimeDigest {
+		if active || !retained.validFor(id) || i.Generation == 0 {
+			return ErrPrecondition
+		}
+		if OwnsRuntime(id) {
+			continue
+		}
+		if runtime != "" && runtime != retained.RuntimeDigest {
 			return ErrPrecondition
 		}
 		runtime = retained.RuntimeDigest

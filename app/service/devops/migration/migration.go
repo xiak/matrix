@@ -33,6 +33,10 @@ func Apply(
 	})
 }
 
+func VerifyApplicationRetirement(ctx context.Context, adminDSN string) error {
+	return devopsmigrations.VerifyRetirement(ctx, adminDSN)
+}
+
 func VerifyInstalled(
 	ctx context.Context, adminDSN, apiDSN, checkReporterDSN, sourceFetcherDSN,
 	sourceObserverDSN, workerDSN string,
