@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/xiak/matrix/app/service/installation/internal/layout"
 	"github.com/xiak/matrix/app/service/installation/internal/lifecycle"
@@ -257,7 +256,6 @@ func (e *Effects) prepareApplication(plan platformcommand.InstallPlan, p topolog
 	}
 	if p.Component == "devops" {
 		plan.Root = root
-		plan.CommandStartedAt = time.Now().UTC()
 		if err := ensureDevOpsStorage(plan, e.entropy); err != nil {
 			return err
 		}

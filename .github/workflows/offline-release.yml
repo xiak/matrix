@@ -206,8 +206,9 @@ jobs:
             # FEAT-009's external source is a disposable fixture, outside all release bundles.
             upstream=docker.gitea.com/gitea@sha256:95b0ae18fb99b4a579b3dd383ea5ad8d8f77534c030c1fe554e6378ac8a5c496
             docker pull --platform linux/amd64 "$upstream"
-            docker image inspect --format '{{.Id}}' "$upstream" > "$work/private/gitea-id"
-            docker save -o "$work/private/gitea.tar" "$upstream"
+            docker tag "$upstream" matrix.local/test-gitea:1.27.3
+            docker save -o "$work/private/gitea.tar" matrix.local/test-gitea:1.27.3
+            (cd "$work/private" && sha256sum gitea.tar > gitea.sha256)
           fi
           if [[ "$MATRIX_ACCEPTANCE_PROFILE" != combined && "$MATRIX_DYNAMIC_SERVICE" != DEVOPS ]]; then exit 0; fi
           docker info --format '{{.ServerVersion}} {{.Driver}} {{json .DriverStatus}}'

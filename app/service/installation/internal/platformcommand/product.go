@@ -91,6 +91,7 @@ func (backend *Backend) maintainProductAccess(ctx context.Context, host Installe
 		return errors.Join(ErrEffectOutcomeUnknown, err)
 	}
 	defer clear(plan.TrustBytes)
+	plan.CommandStartedAt = canonicalNow(backend.now())
 	managed := false
 	for _, b := range inventory.Bindings {
 		if !lifecycle.OwnsRuntime(b.ID) {
@@ -159,6 +160,7 @@ func (backend *Backend) RunProduct(ctx context.Context, req cli.ProductRequest) 
 		return result, fault(cli.FaultPrecondition, "PRODUCT_HOST_UNSUPPORTED")
 	}
 	defer clear(plan.TrustBytes)
+	plan.CommandStartedAt = canonicalNow(backend.now())
 	change := lifecycle.ProductChange{ProductID: req.ProductID, Action: req.Action, ExpectedGeneration: req.Generation}
 	var engine, runtime release.VerifiedBundle
 	var trustBytes []byte

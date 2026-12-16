@@ -858,6 +858,20 @@ func TestProductBoundaryRejectsDriftAndOrphaning(t *testing.T) {
 	reject(ProductChange{"mysql", InstallProduct, j.Inventory().Generation, &native})
 	install("APPLICATION_PAAS", InstallProduct, &native)
 	install("DEVOPS", InstallProduct, &native)
+	for _, id := range []string{"APPLICATION_PAAS", "DEVOPS", "redis"} {
+		reserved, _, err := BeginProductChange(j, ProductChange{id, CloseSales, j.Inventory().Generation, nil})
+		if err != nil {
+			t.Fatal(err)
+		}
+		directory := ProductInventory{Bindings: reserved.Inventory().PublishedBindings()}
+		for _, b := range j.Inventory().Bindings {
+			_, published := directory.Binding(b.ID)
+			unaffected := b.ID != id && (OwnsRuntime(b.ID) || OwnsRuntime(id))
+			if published != unaffected {
+				t.Fatalf("%s visibility during %s handoff: %v", b.ID, id, published)
+			}
+		}
+	}
 	install("DEVOPS", CloseSales, nil)
 	install("DEVOPS", UninstallProduct, nil)
 	install("redis", CloseSales, nil)

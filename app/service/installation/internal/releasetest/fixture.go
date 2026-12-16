@@ -483,7 +483,7 @@ func WriteProductAdmission(base string) ([]Fixture, error) {
 			return !slices.ContainsFunc(required, func(r release.ImageRequirement) bool { return r.Component == image.Component })
 		})
 		m.Files = slices.DeleteFunc(m.Files, func(file release.File) bool {
-			return !slices.ContainsFunc(m.Images, func(image release.Image) bool { return image.ArchivePath == file.Path })
+			return !(id == release.ProductDevOps && slices.Contains(release.RunnerPayloadPaths(), file.Path)) && !slices.ContainsFunc(m.Images, func(image release.Image) bool { return image.ArchivePath == file.Path })
 		})
 		return m
 	}
@@ -499,13 +499,13 @@ func WriteProductAdmission(base string) ([]Fixture, error) {
 	next.Release.CreatedAt = first.Release.CreatedAt.Add(time.Hour)
 	successor := ControlPlaneManifest()
 	successor.Release = next.Release
-	host, err := writeManifests(base, []release.Manifest{ControlPlaneManifest(), service(release.ProductApplicationPaaS), successor})
+	host, err := writeManifests(base, []release.Manifest{ControlPlaneManifest(), service(release.ProductApplicationPaaS), successor, service(release.ProductDevOps)})
 	if err != nil {
 		return nil, err
 	}
-	engines, err := writeManifests(root, []release.Manifest{first, next})
+	engines, err := writeManifests(root, []release.Manifest{first, next, service(release.ProductApplicationPaaS), service(release.ProductDevOps)})
 	if err != nil {
 		return nil, err
 	}
-	return []Fixture{host[0], host[1], engines[0], engines[1], host[2]}, nil
+	return []Fixture{host[0], host[1], engines[0], engines[1], host[2], host[3], engines[2], engines[3]}, nil
 }

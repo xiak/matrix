@@ -68,8 +68,9 @@ func (*Effects) ProjectProducts(plan platformcommand.InstallPlan, inventory life
 		return err
 	}
 	defer clear(key)
-	snapshot := productdiscovery.Directory{Generation: inventory.Generation, Fenced: inventory.Pending != nil, Services: make([]installationv1.InstalledService, 0, len(inventory.Bindings))}
-	for _, b := range inventory.Bindings {
+	visible := inventory.PublishedBindings()
+	snapshot := productdiscovery.Directory{Generation: inventory.Generation, Fenced: inventory.Pending != nil && len(visible) == 0, Services: make([]installationv1.InstalledService, 0, len(visible))}
+	for _, b := range visible {
 		id := strings.ToLower(strings.ReplaceAll(b.ID, "_", "-"))
 		snapshot.Services = append(snapshot.Services, installationv1.InstalledService{ID: id, Version: b.Current.Release.Version, SalesClosed: b.SalesClosed})
 	}

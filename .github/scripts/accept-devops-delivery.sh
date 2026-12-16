@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Only sourced by the cold, disconnected DevOps acceptance job.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'printf "DevOps gate failed at %s line %d\n" "${FUNCNAME[0]:-selection}" "$LINENO" >&2' ERR
 [[ "$MATRIX_DYNAMIC_SERVICE" == DEVOPS && "$MATRIX_PHASE1_ROOT" == "$work/installation" ]]
 [[ -z "$(ip route show default)" ]]
 delivery="$work/private/delivery"
@@ -28,9 +29,10 @@ gitea() {
 
 setup_source() {
   next_phase devops-source
+  (cd "$work/private" && sha256sum --check gitea.sha256)
   docker load -i "$work/private/gitea.tar" > /dev/null
   local image
-  image="$(cat "$work/private/gitea-id")"
+  image="$(docker image inspect --format '{{.Id}}' matrix.local/test-gitea:1.27.3)"
   [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
   mkdir "$delivery/provider"
   (
