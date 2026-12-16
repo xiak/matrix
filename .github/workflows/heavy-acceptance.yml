@@ -325,9 +325,11 @@ jobs:
           MATRIX_IAM_PRODUCT_PROFILE_POSTGRES_TEST_DSN: postgres://postgres:matrix-authority-ci-test-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/matrix_iam_product_profile_ci_${{ github.run_id }}_${{ github.run_attempt }}?sslmode=disable
           MATRIX_PAAS_POSTGRES_TEST_DSN: postgres://postgres:matrix-authority-ci-test-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/matrix_paas_ci_${{ github.run_id }}_${{ github.run_attempt }}?sslmode=disable
         run: |
-          for package in app/service/audit/internal/data/postgres app/service/audit/internal/integration; do
-            (cd "$package" && "$MATRIX_TEST_BINARIES/$package/${package##*/}_test" -test.count=1 -test.timeout=10m)
-          done
+          bash .github/scripts/run-go-test-selection.sh --all \
+            TestPostgresAuthorityIntegration,TestAuditDirectPredecessorUpgrade \
+            app/service/audit/internal/data/postgres
+          bash .github/scripts/run-go-test-selection.sh --all \
+            TestAuditHTTPPostgresVerticalSlice app/service/audit/internal/integration
           # Discover compiled tests so a new storage fixture is not silently
           # omitted. Each runs serially with its original context/lock deadline
           # and Go's default timer; unrelated fixtures do not share that timer.
