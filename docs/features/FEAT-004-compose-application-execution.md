@@ -158,10 +158,15 @@ components in the managed root, fsyncs atomic state updates, and holds a
 cross-process project lock around mutation and observation.
 
 Apply uses detached, non-interactive Compose with build and pulls disabled,
-orphan removal, a deadline, and readiness wait. Stop removes containers and
-the project network but retains sanitized generation receipts. Rollback uses
-the same apply mechanism with a prior accepted snapshot; there is no parallel
-rollback implementation.
+orphan removal, a deadline, and readiness wait. For a running generation,
+the adapter sets `restart: unless-stopped` on each workload service. After a
+native engine restart, the same container can serve its configuration and
+read-only secret again. Existing sealed generations without this field
+remain inspectable. A new application generation adopts the policy.
+
+Stop removes containers and the project network but retains sanitized
+generation receipts. Rollback applies a prior accepted snapshot through
+the same execution path.
 
 Each component becomes one service. Images come only from ArtifactResolver.
 Configuration maps to service environment. Secret inputs mount read-only at
