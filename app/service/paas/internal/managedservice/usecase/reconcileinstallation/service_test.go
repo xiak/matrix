@@ -45,6 +45,33 @@ func TestProcessNextRetriesSanitizedFailureThenTerminates(t *testing.T) {
 	}
 }
 
+func TestWorkerRequiresBoundCatalogAndRetainsClosedOffering(t *testing.T) {
+	if _, err := NewService(&stubQueue{}, &stubProvisioner{}, Config{}); err == nil {
+		t.Fatal("worker implicitly enabled services without a release catalog")
+	}
+	work := testWorkItem(1)
+	work.Kind = managedservicev1.InstallationOperationTerminate
+	work.Installation.Phase = managedservicev1.InstallationTerminating
+	work.Installation.Operation.Kind = managedservicev1.InstallationOperationTerminate
+	queue, provider := &stubQueue{work: work, found: true}, &stubProvisioner{}
+	full := domain.DefaultCatalog()
+	offerings := full.List()
+	for i := range offerings {
+		offerings[i].State = managedservicev1.OfferingUnavailable
+	}
+	closed, err := domain.NewCatalog(full.ListServices(), offerings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewService(queue, provider, Config{Catalog: closed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := service.ProcessNext(context.Background(), "worker-test"); !ok || err != nil || provider.deleteCalls != 1 || queue.completed != 1 {
+		t.Fatalf("retiring a service prevented termination: processed=%v err=%v deletes=%d", ok, err, provider.deleteCalls)
+	}
+}
+
 func TestProcessNextTerminatesOnlyAfterProviderDeletion(t *testing.T) {
 	work := testWorkItem(1)
 	work.Kind = managedservicev1.InstallationOperationTerminate
@@ -146,7 +173,7 @@ func TestExpiredClaimCannotBeginCompensatingDelete(t *testing.T) {
 			<-ctx.Done()
 			return ctx.Err()
 		}}
-		service, err := NewService(queue, provider, Config{LeaseDuration: 2 * time.Second, EffectTimeout: 2 * time.Second, MaximumAttempts: 1})
+		service, err := NewService(queue, provider, Config{Catalog: domain.DefaultCatalog(), LeaseDuration: 2 * time.Second, EffectTimeout: 2 * time.Second, MaximumAttempts: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -175,7 +202,7 @@ func TestCompensationCannotExtendItsOriginalClaim(t *testing.T) {
 				return ctx.Err()
 			},
 		}
-		service, err := NewService(queue, provider, Config{LeaseDuration: 3 * time.Second, EffectTimeout: 2 * time.Second, MaximumAttempts: 1})
+		service, err := NewService(queue, provider, Config{Catalog: domain.DefaultCatalog(), LeaseDuration: 3 * time.Second, EffectTimeout: 2 * time.Second, MaximumAttempts: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -192,7 +219,7 @@ func TestSlowClaimConsumesTheSameEffectBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		queue := &stubQueue{work: testWorkItem(1), found: true, onClaim: func() { time.Sleep(2 * time.Second) }}
 		provider := &stubProvisioner{}
-		service, err := NewService(queue, provider, Config{LeaseDuration: 2 * time.Second, EffectTimeout: time.Second})
+		service, err := NewService(queue, provider, Config{Catalog: domain.DefaultCatalog(), LeaseDuration: 2 * time.Second, EffectTimeout: time.Second})
 		if err != nil {
 			t.Fatal(err)
 		}

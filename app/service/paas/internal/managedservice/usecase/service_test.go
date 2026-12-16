@@ -172,6 +172,85 @@ func TestQuotaActivationEqualReplayAndChangedConflict(t *testing.T) {
 	}
 }
 
+func TestRetiredServiceRetainsPriorCommitmentsAndRejectsNewOrders(t *testing.T) {
+	repository := newMemoryRepository()
+	if _, err := NewService(repository, Config{Region: testRegion()}); err == nil {
+		t.Fatal("API enabled a catalog without explicit service bindings")
+	}
+	service := newTestService(t, repository)
+	ctx := context.Background()
+	definition, err := service.GetService(ctx, testAuthorization(), managedservicev1.PostgreSQLServiceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	activate := ActivateServiceCommand{
+		Authorization: testAuthorization(), IdempotencyKey: "activate-before-closure",
+		Request: managedservicev1.ActivateServiceRequest{Service: serviceReference(definition)},
+	}
+	if _, _, err := service.ActivateService(ctx, activate); err != nil {
+		t.Fatal(err)
+	}
+	quota := ActivateQuotaCommand{
+		Authorization: testAuthorization(), IdempotencyKey: "quota-before-closure",
+		Request: managedservicev1.ActivateQuotaRequest{
+			OfferingID: domain.PostgreSQLOfferingID, QuotaShapeID: "pg-small", InstanceCount: 2,
+		},
+	}
+	entitlement, _, err := service.ActivateQuota(ctx, quota)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := CreateInstallationCommand{
+		Authorization: testAuthorization(), IdempotencyKey: "install-before-closure",
+		Request: managedservicev1.CreateInstallationRequest{
+			ID: "retained-postgres", Name: "retained-postgres", OfferingID: domain.PostgreSQLOfferingID,
+			QuotaEntitlementID: entitlement.ID, RegionID: "local-primary",
+		},
+	}
+	instance, _, err := service.CreateInstallation(ctx, create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions := service.catalog.ListServices()
+	for i := range definitions {
+		if definitions[i].ID == definition.ID {
+			definitions[i].State = managedservicev1.ServiceDefinitionUnavailable
+		}
+	}
+	service.catalog, err = domain.NewCatalog(definitions, service.catalog.List())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if offering, err := service.GetOffering(ctx, testAuthorization(), domain.PostgreSQLOfferingID); err != nil ||
+		offering.State != managedservicev1.OfferingUnavailable {
+		t.Fatalf("retired service still listed for sale: %v %v", offering.State, err)
+	}
+	if _, replay, err := service.ActivateService(ctx, activate); err != nil || !replay {
+		t.Fatalf("prior activation lost: %v", err)
+	}
+	if value, replay, err := service.ActivateQuota(ctx, quota); err != nil || !replay || value.ID != entitlement.ID {
+		t.Fatalf("prior quota lost: %v", err)
+	}
+	if value, replay, err := service.CreateInstallation(ctx, create); err != nil || !replay || value.ID != instance.ID {
+		t.Fatalf("prior installation lost: %v", err)
+	}
+	activate.IdempotencyKey = "activate-after-closure"
+	quota.IdempotencyKey = "quota-after-closure"
+	create.IdempotencyKey, create.Request.ID = "order-after-closure", "second-postgres"
+	if _, _, err := service.ActivateService(ctx, activate); !errors.Is(err, ErrServiceUnavailable) {
+		t.Fatalf("activation after sales closed: %v", err)
+	}
+	if _, _, err := service.ActivateQuota(ctx, quota); !errors.Is(err, ErrServiceUnavailable) {
+		t.Fatalf("purchase after sales closed: %v", err)
+	}
+	if _, _, err := service.CreateInstallation(ctx, create); !errors.Is(err, ErrServiceUnavailable) {
+		t.Fatalf("reservation after sales closed: %v", err)
+	}
+	if len(repository.events) != 3 {
+		t.Fatalf("replays or rejected orders wrote new audit events: %d", len(repository.events))
+	}
+}
+
 func TestInstallationReservationHonorsQuota(t *testing.T) {
 	repository := newMemoryRepository()
 	service := newTestService(t, repository)

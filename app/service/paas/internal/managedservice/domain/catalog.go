@@ -136,7 +136,7 @@ func NewCatalog(
 		return Catalog{}, errors.New("managed-service catalog is invalid")
 	}
 	definitionCopy := append([]managedservicev1.ServiceDefinition(nil), definitions...)
-	definitionByID := make(map[string]managedservicev1.ServiceDefinitionReference, len(definitionCopy))
+	definitionByID := make(map[string]managedservicev1.ServiceDefinition, len(definitionCopy))
 	for _, definition := range definitionCopy {
 		if managedservicev1.ValidateServiceDefinition(definition) != nil {
 			return Catalog{}, errors.New("managed-service catalog is invalid")
@@ -144,18 +144,23 @@ func NewCatalog(
 		if _, duplicate := definitionByID[definition.ID]; duplicate {
 			return Catalog{}, errors.New("managed-service catalog is invalid")
 		}
-		definitionByID[definition.ID] = referenceOf(definition)
+		definitionByID[definition.ID] = definition
 	}
 	offeringCopy := cloneOfferings(offerings)
 	seenOfferings := make(map[string]struct{}, len(offeringCopy))
 	referencedDefinitions := make(map[string]struct{}, len(definitionCopy))
 	for index := range offeringCopy {
-		if managedservicev1.ValidateServiceOffering(offeringCopy[index]) != nil ||
-			offeringCopy[index].Service != definitionByID[offeringCopy[index].Service.ID] {
+		definition, found := definitionByID[offeringCopy[index].Service.ID]
+		if !found || managedservicev1.ValidateServiceOffering(offeringCopy[index]) != nil ||
+			offeringCopy[index].Service != referenceOf(definition) {
 			return Catalog{}, errors.New("managed-service catalog is invalid")
 		}
 		if _, duplicate := seenOfferings[offeringCopy[index].ID]; duplicate {
 			return Catalog{}, errors.New("managed-service catalog is invalid")
+		}
+		// Publish the same effective availability enforced at reservation time.
+		if definition.State != managedservicev1.ServiceDefinitionAvailable {
+			offeringCopy[index].State = managedservicev1.OfferingUnavailable
 		}
 		seenOfferings[offeringCopy[index].ID] = struct{}{}
 		referencedDefinitions[offeringCopy[index].Service.ID] = struct{}{}
@@ -214,12 +219,25 @@ func (catalog Catalog) List() []managedservicev1.ServiceOffering {
 	return cloneOfferings(catalog.offerings)
 }
 
-func (catalog Catalog) Resolve(
+// Resolve admits a new reservation only while both the service and the
+// requested offering are open to new business.
+func (catalog Catalog) Resolve(offeringID, quotaShapeID string) (managedservicev1.ServiceOffering, managedservicev1.QuotaShape, bool) {
+	offering, shape, found := catalog.ResolveInstalled(offeringID, quotaShapeID)
+	if !found || offering.State != managedservicev1.OfferingAvailable {
+		return managedservicev1.ServiceOffering{}, managedservicev1.QuotaShape{}, false
+	}
+	return offering, shape, true
+}
+
+// ResolveInstalled retains the exact shape for work accepted before sales
+// closed, including deletion, compensation and recovery. An uninstalled
+// offering or a mismatched shape never selects a replacement provider.
+func (catalog Catalog) ResolveInstalled(
 	offeringID string,
 	quotaShapeID string,
 ) (managedservicev1.ServiceOffering, managedservicev1.QuotaShape, bool) {
 	for _, offering := range catalog.offerings {
-		if offering.ID != offeringID || offering.State != managedservicev1.OfferingAvailable {
+		if offering.ID != offeringID {
 			continue
 		}
 		for _, shape := range offering.QuotaShapes {

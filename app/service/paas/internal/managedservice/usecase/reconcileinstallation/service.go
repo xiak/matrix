@@ -55,7 +55,7 @@ func NewService(queue Queue, provisioner managedserviceadapterv1.Provisioner, co
 		return nil, errors.New("managed-service reconciler dependencies are required")
 	}
 	if len(config.Catalog.List()) == 0 {
-		config.Catalog = domain.DefaultCatalog()
+		return nil, errors.New("an installed managed-service catalog is required")
 	}
 	if config.LeaseDuration == 0 {
 		config.LeaseDuration = 3 * time.Minute
@@ -104,7 +104,7 @@ func (service *Service) ProcessNext(ctx context.Context, workerID string) (bool,
 	if expired() {
 		return true, ErrQueueUnavailable
 	}
-	offering, shape, resolved := service.catalog.Resolve(
+	offering, shape, resolved := service.catalog.ResolveInstalled(
 		work.Installation.OfferingID,
 		work.QuotaShapeID,
 	)

@@ -199,12 +199,18 @@ the isolated preview.
 | Immutable accepted security and business facts | `audit` |
 | Offline artifact inventory, installation, upgrade, rollback, backup, and recovery | `installation` |
 
-`managedservice` is a distinct bounded context and API inside the Phase 2
-modular monolith. It does not add PostgreSQL, MySQL, Elasticsearch, RabbitMQ,
-volumes, credentials, or arbitrary native specifications to the Application
-PaaS workload contract. Its use cases own transactions; its shared domain
-stays provider-independent while each of the four code-owned offerings has a
-fixed adapter; persistence and local execution remain adapters.
+`managedservice` owns tenant orders and provisioning in the modular monolith.
+An installed service definition and its fixed provisioner are explicit bindings.
+Neither the API nor the worker infers a catalog from the control plane's
+software or enables a default catalog when the binding is missing. Application
+workloads cannot specify provider volumes, native configuration or credentials.
+
+Closing a service to new sales makes all its offerings unavailable. Closing a
+single offering affects only that offering. New quota purchases and instances
+require an available service and offering, even when quota remains. Replays
+of accepted commands return their original results without a new audit fact.
+Provisioning, compensation and deletion retain the accepted offering and
+shape. A missing binding must never select a substitute provider.
 
 The UI imports only versioned public contracts. It never imports a service
 `internal` package, receives an internal service credential, proxies a user
