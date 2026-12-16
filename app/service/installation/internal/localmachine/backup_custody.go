@@ -122,7 +122,7 @@ func startTOTPBackupCustody(
 		plan.Root, filepath.FromSlash(layout.IAMBackupCustody), maximumCredentialFile,
 	)
 	defer clear(dsn)
-	if err != nil || validateDatabaseDSN(string(dsn), "matrix_iam_backup_custody_login") != nil {
+	if err != nil || controlDatabase.validateDatabaseDSN(string(dsn), "matrix_iam_backup_custody_login") != nil {
 		return nil, installationv1.TOTPBackupSnapshotLease{}, errors.Join(
 			platformcommand.ErrEffectVerification,
 			errors.New("TOTP backup custody credential is unavailable"),

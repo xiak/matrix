@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -938,5 +939,44 @@ func sourceCredentialResult(
 	return SourceCredentialResult{
 		State: state, Purpose: request.Purpose, TenantID: request.TenantID,
 		Reference: request.Reference,
+	}
+}
+
+type productCLI struct {
+	backendFunc
+	calls []ProductRequest
+}
+
+func (p *productCLI) RunProduct(_ context.Context, req ProductRequest) (lifecycle.ProductInventory, error) {
+	p.calls = append(p.calls, req)
+	if req.Generation == 7 {
+		return lifecycle.ProductInventory{}, mustFault(FaultVerification, "PRODUCT_CHANGE_ROLLED_BACK")
+	}
+	return lifecycle.ProductInventory{Generation: req.Generation + 1, Bindings: []lifecycle.ProductBinding{}}, nil
+}
+func TestProductCLIRequiresObservedGenerationAndNoRawCredentials(t *testing.T) {
+	backend := &productCLI{backendFunc: noopPlatformBackend()}
+	root := t.TempDir()
+	invoke := func(want int, args ...string) string {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		exit := Run(context.Background(), append([]string{"--format", "json", "product"}, args...), Streams{In: strings.NewReader(""), Out: &out, ErrOut: &stderr}, testBackends(backend))
+		if want != ExitSuccess {
+			out, stderr = stderr, out
+		}
+		if exit != want || stderr.Len() != 0 || !json.Valid(out.Bytes()) || strings.Contains(out.String(), root) || strings.Contains(out.String(), "raw") {
+			t.Fatalf("exit %d output %s", exit, out.String())
+		}
+		return out.String()
+	}
+	args := []string{"install", "--root", root, "--service-id", "redis", "--bundle", filepath.Join(root, "package"), "--trust-key", filepath.Join(root, "public"), "--runtime-bundle", filepath.Join(root, "execution")}
+	invoke(ExitInvalidInput, args...)
+	args = append(args, "--expected-generation", "0")
+	invoke(ExitInvalidInput, append(args, "--password", "raw")...)
+	if !strings.Contains(invoke(ExitSuccess, args...), "ProductInventory") || len(backend.calls) != 1 || backend.calls[0].Action != lifecycle.InstallProduct {
+		t.Fatal("invalid intent")
+	}
+	if !strings.Contains(invoke(ExitVerification, "uninstall", "--root", root, "--service-id", "redis", "--expected-generation", "7"), "PRODUCT_CHANGE_ROLLED_BACK") {
+		t.Fatal("lost failed change receipt")
 	}
 }

@@ -131,7 +131,7 @@ func authenticateCredentialRecovery(installed platformcommand.InstalledPlan) (pl
 	}
 	dsn, err := readManagedFile(installed.Root, filepath.FromSlash(layout.IAMCredentialRecovery), maximumCredentialFile)
 	defer clear(dsn)
-	if err != nil || validateDatabaseDSN(string(dsn), "matrix_iam_credential_recovery_login") != nil {
+	if err != nil || controlDatabase.validateDatabaseDSN(string(dsn), "matrix_iam_credential_recovery_login") != nil {
 		return plan, authority, platformcommand.ErrEffectVerification
 	}
 	return plan, authority, nil

@@ -754,6 +754,9 @@ func actionForCommand(command *cobra.Command) commandAction {
 	if command == nil {
 		return ""
 	}
+	if command.Parent() != nil && command.Parent().Name() == "product" {
+		return commandAction("PRODUCT_" + strings.ToUpper(strings.ReplaceAll(command.Name(), "-", "_")))
+	}
 	if command.Parent() != nil && command.Parent().Name() == "source-credential" {
 		switch command.Name() {
 		case "apply":

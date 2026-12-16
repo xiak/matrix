@@ -3,7 +3,7 @@ package localmachine
 import (
 	"bytes"
 	"context"
-	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -94,7 +94,8 @@ func (*Effects) ProjectProducts(plan platformcommand.InstallPlan, inventory life
 	return replaceManagedExpected(plan.Root, file, previous, raw)
 }
 
-func (e *Effects) ReconcileProducts(ctx context.Context, plan platformcommand.InstallPlan, bindings []lifecycle.ProductBinding, adapterDigest, retiring string) error {
+func (e *Effects) ReconcileProducts(ctx context.Context, plan platformcommand.InstallPlan, target platformcommand.ProductDeployment) error {
+	bindings, adapterDigest, retiring := target.Bindings, target.RuntimeDigest, target.Retiring
 	adapter, err := loadProductPackage(plan, release.ProductApplicationPaaS, adapterDigest)
 	if err != nil {
 		return err
@@ -128,7 +129,7 @@ func (e *Effects) ReconcileProducts(ctx context.Context, plan platformcommand.In
 	if len(services) == 0 && retiring == "" {
 		return run("down", "--timeout", "30")
 	}
-	if err := e.prepareProductStorage(plan.Root, retiring != ""); err != nil {
+	if err := e.prepareProductStorage(plan.Root, target.ExistingAuthority); err != nil {
 		return err
 	}
 	if err := loadVerifiedImages(ctx, e.runtime, adapter); err != nil {
@@ -165,7 +166,11 @@ func (e *Effects) ReconcileProducts(ctx context.Context, plan platformcommand.In
 	if len(services) == 0 {
 		return run("down", "--timeout", "30")
 	}
-	for _, mode := range []string{"apply", "verify"} {
+	modes := []string{"verify"}
+	if !target.ExistingAuthority {
+		modes = []string{"apply", "verify"}
+	}
+	for _, mode := range modes {
 		if err := e.productMigration(ctx, plan, adapter, network, document.ProjectName, mode, ""); err != nil {
 			return err
 		}
@@ -218,9 +223,19 @@ func (e *Effects) prepareProductStorage(root string, requireExisting bool) error
 		return err
 	}
 	if requireExisting {
-		ok, err := managedFileExists(sub, filepath.FromSlash(layout.PostgresMigration))
-		if err != nil || !ok {
-			return errors.New("missing managed authority")
+		data, err := managedPath(sub, filepath.FromSlash(layout.PostgresData))
+		if err != nil || verifyPostgresDataRoot(data) != nil {
+			return platformcommand.ErrEffectVerification
+		}
+		entries, err := os.ReadDir(data)
+		if err != nil || len(entries) == 0 {
+			return platformcommand.ErrEffectVerification
+		}
+		for _, file := range []string{layout.PaaSIAMCredential, layout.PostgresPassword, layout.PostgresMigration, layout.PaaSAPI, layout.PaaSWorker} {
+			ok, err := managedFileExists(sub, filepath.FromSlash(file))
+			if err != nil || !ok {
+				return platformcommand.ErrEffectVerification
+			}
 		}
 	}
 	if _, err := ensurePostgresDataRoot(sub); err != nil {
@@ -234,40 +249,16 @@ func (e *Effects) prepareProductStorage(root string, requireExisting bool) error
 	if err != nil {
 		return err
 	}
-	for _, item := range []struct{ path, role string }{{layout.PostgresMigration, "matrix"}, {layout.PaaSAPI, "matrix_paas_api_login"}, {layout.PaaSWorker, "matrix_paas_worker_login"}} {
-		var password []byte
-		if item.role == "matrix" {
-			password, err = ensureGeneratedCredential(sub, layout.PostgresPassword, e.entropy, "mxp1.", false)
-		} else {
-			content, genErr := randomCredential(e.entropy, "mxp1.", false)
-			password, err = []byte(content), genErr
-		}
-		if err != nil {
-			return err
-		}
-		relative := filepath.FromSlash(item.path)
-		dsn := strings.Replace(formatDatabaseDSN(item.role, password), "@postgres:5432/", "@product-db:5432/", 1)
-		clear(password)
-		exists, err := managedFileExists(sub, relative)
-		if err != nil {
-			return err
-		}
-		if exists && item.role != "matrix" {
-			raw, err := readManagedFile(sub, relative, maximumCredentialFile)
-			if err != nil {
-				return err
-			}
-			original := string(raw)
-			clear(raw)
-			normalized := strings.Replace(original, "@product-db:5432/", "@postgres:5432/", 1)
-			if normalized == original || validateDatabaseDSN(normalized, item.role) != nil {
-				return platformcommand.ErrEffectVerification
-			}
-			continue
-		}
-		if err := writeManagedOnce(sub, relative, []byte(dsn)); err != nil {
-			return err
-		}
+	password, err := ensureGeneratedCredential(sub, layout.PostgresPassword, e.entropy, "mxp1.", false)
+	if err != nil {
+		return err
 	}
-	return nil
+	defer clear(password)
+	if err := managedDatabase.ensureExactDSN(sub, layout.PostgresMigration, "matrix", password); err != nil {
+		return err
+	}
+	if err := managedDatabase.ensureRuntimeDSN(sub, layout.PaaSAPI, "matrix_paas_api_login", e.entropy); err != nil {
+		return err
+	}
+	return managedDatabase.ensureRuntimeDSN(sub, layout.PaaSWorker, "matrix_paas_worker_login", e.entropy)
 }

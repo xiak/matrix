@@ -11,13 +11,22 @@ import (
 	"github.com/xiak/matrix/app/service/installation/topology"
 )
 
+// ProductDeployment keeps the persisted authority separate from processes.
+// An existing authority is verified, never recreated as an empty database.
+type ProductDeployment struct {
+	Bindings          []lifecycle.ProductBinding
+	RuntimeDigest     string
+	Retiring          string
+	ExistingAuthority bool
+}
+
 // ProductEffects owns only authenticated host inputs and external effects.
 // The use case owns serialization, commit, publication and compensation.
 type ProductEffects interface {
 	ProductHost(InstalledPlan) (InstallPlan, error)
 	StageProduct(InstallPlan, release.VerifiedBundle, []byte) error
 	ProjectProducts(InstallPlan, lifecycle.ProductInventory) error
-	ReconcileProducts(context.Context, InstallPlan, []lifecycle.ProductBinding, string, string) error
+	ReconcileProducts(context.Context, InstallPlan, ProductDeployment) error
 }
 
 func (backend *Backend) RunProduct(ctx context.Context, req cli.ProductRequest) (result lifecycle.ProductInventory, returnErr error) {
@@ -117,12 +126,15 @@ func (backend *Backend) RunProduct(ctx context.Context, req cli.ProductRequest) 
 	} else if len(proposed) > 0 {
 		adapter = proposed[0].Current.RuntimeDigest
 	}
+	target := ProductDeployment{Bindings: proposed, RuntimeDigest: adapter, Retiring: retire, ExistingAuthority: len(inventory.Bindings) > 0 || len(inventory.Retained) > 0}
 	outcome := lifecycle.OutcomeSucceeded
-	if err := effects.ReconcileProducts(ctx, plan, proposed, adapter, retire); err != nil {
+	if err := effects.ReconcileProducts(ctx, plan, target); err != nil {
 		if ctx.Err() != nil || errors.Is(err, ErrEffectOutcomeUnknown) {
 			return result, fault(cli.FaultUnavailable, "PRODUCT_RECONCILIATION_PENDING")
 		}
-		if err := effects.ReconcileProducts(ctx, plan, inventory.Bindings, adapter, ""); err != nil {
+		target.Bindings = inventory.Bindings
+		target.Retiring = ""
+		if err := effects.ReconcileProducts(ctx, plan, target); err != nil {
 			return result, fault(cli.FaultUnavailable, "PRODUCT_RESTORATION_PENDING")
 		}
 		outcome = lifecycle.OutcomeRolledBack

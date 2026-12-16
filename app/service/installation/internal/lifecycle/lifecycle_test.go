@@ -793,6 +793,15 @@ func TestProductChangePublishesOnlyVerifiedInventoryAndPreservesSales(t *testing
 	if _, _, err := BeginProductChange(current, ProductChange{"redis", InstallProduct, 0, a}); !errors.Is(err, ErrCommandConflict) {
 		t.Fatal("stale reinstallation")
 	}
+	replacement := *a
+	replacement.Signer = digest('c')
+	if _, _, err := BeginProductChange(current, ProductChange{"redis", InstallProduct, 8, &replacement}); err == nil {
+		t.Fatal("retirement transferred history to a different signer")
+	}
+	apply(InstallProduct, a, OutcomeSucceeded)
+	if got, _ := current.Inventory().Binding("redis"); !got.SalesClosed || len(current.Inventory().Retained) != 0 {
+		t.Fatal("reinstatement reopened sales or duplicated ownership")
+	}
 }
 
 func TestProductBoundaryRejectsDriftAndOrphaning(t *testing.T) {

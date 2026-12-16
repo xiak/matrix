@@ -257,7 +257,7 @@ func stageInstallation(plan platformcommand.InstallPlan, entropy io.Reader) erro
 		return err
 	}
 	defer clear(postgresPassword)
-	if err := ensureExactDSN(
+	if err := controlDatabase.ensureExactDSN(
 		plan.Root, layout.PostgresMigration, "matrix", postgresPassword,
 	); err != nil {
 		return err
@@ -275,15 +275,15 @@ func stageInstallation(plan platformcommand.InstallPlan, entropy io.Reader) erro
 		{path: layout.IAMAccessAnalysisWorker, role: "matrix_iam_access_analysis_worker_login"},
 		{path: layout.AuditRuntime, role: "matrix_audit_runtime_login"},
 	} {
-		if err := ensureRuntimeDSN(plan.Root, login.path, login.role, entropy); err != nil {
+		if err := controlDatabase.ensureRuntimeDSN(plan.Root, login.path, login.role, entropy); err != nil {
 			return err
 		}
 	}
 	if withPaaS {
-		if err := ensureRuntimeDSN(plan.Root, layout.PaaSAPI, "matrix_paas_api_login", entropy); err != nil {
+		if err := controlDatabase.ensureRuntimeDSN(plan.Root, layout.PaaSAPI, "matrix_paas_api_login", entropy); err != nil {
 			return err
 		}
-		if err := ensureRuntimeDSN(plan.Root, layout.PaaSWorker, "matrix_paas_worker_login", entropy); err != nil {
+		if err := controlDatabase.ensureRuntimeDSN(plan.Root, layout.PaaSWorker, "matrix_paas_worker_login", entropy); err != nil {
 			return err
 		}
 	}
@@ -298,7 +298,7 @@ func stageInstallation(plan platformcommand.InstallPlan, entropy io.Reader) erro
 			{path: layout.DevOpsSourceObserver, role: "matrix_devops_source_observer_login"},
 			{path: layout.DevOpsWorker, role: "matrix_devops_worker_login"},
 		} {
-			if err := ensureRuntimeDSN(plan.Root, login.path, login.role, entropy); err != nil {
+			if err := controlDatabase.ensureRuntimeDSN(plan.Root, login.path, login.role, entropy); err != nil {
 				return err
 			}
 		}
@@ -1426,7 +1426,14 @@ func validGeneratedCredential(content []byte, prefix string, password bool) bool
 		bytes.Equal(encoded, []byte(base64.RawURLEncoding.EncodeToString(decoded)))
 }
 
-func ensureRuntimeDSN(root, relative, role string, entropy io.Reader) error {
+type databaseEndpoint string
+
+const (
+	controlDatabase databaseEndpoint = "postgres:5432"
+	managedDatabase databaseEndpoint = "product-db:5432"
+)
+
+func (db databaseEndpoint) ensureRuntimeDSN(root, relative, role string, entropy io.Reader) error {
 	path := filepath.FromSlash(relative)
 	exists, err := managedFileExists(root, path)
 	if err != nil {
@@ -1434,7 +1441,7 @@ func ensureRuntimeDSN(root, relative, role string, entropy io.Reader) error {
 	}
 	if exists {
 		content, err := readManagedFile(root, path, maximumCredentialFile)
-		if err != nil || validateDatabaseDSN(string(content), role) != nil {
+		if err != nil || db.validateDatabaseDSN(string(content), role) != nil {
 			clear(content)
 			return errors.Join(
 				platformcommand.ErrEffectVerification,
@@ -1448,7 +1455,7 @@ func ensureRuntimeDSN(root, relative, role string, entropy io.Reader) error {
 	if err != nil {
 		return errors.Join(platformcommand.ErrEffectUnavailable, err)
 	}
-	content := []byte(formatDatabaseDSN(role, []byte(password)))
+	content := []byte(db.formatDatabaseDSN(role, []byte(password)))
 	password = ""
 	defer clear(content)
 	if err := writeManagedOnce(root, path, content); err != nil {
@@ -1457,8 +1464,8 @@ func ensureRuntimeDSN(root, relative, role string, entropy io.Reader) error {
 	return nil
 }
 
-func ensureExactDSN(root, relative, role string, password []byte) error {
-	content := []byte(formatDatabaseDSN(role, password))
+func (db databaseEndpoint) ensureExactDSN(root, relative, role string, password []byte) error {
+	content := []byte(db.formatDatabaseDSN(role, password))
 	defer clear(content)
 	if err := writeManagedOnce(root, filepath.FromSlash(relative), content); err != nil {
 		return errors.Join(platformcommand.ErrEffectConflict, err)
@@ -1466,10 +1473,10 @@ func ensureExactDSN(root, relative, role string, password []byte) error {
 	return nil
 }
 
-func formatDatabaseDSN(role string, password []byte) string {
+func (db databaseEndpoint) formatDatabaseDSN(role string, password []byte) string {
 	value := &url.URL{
 		Scheme: "postgresql", User: url.UserPassword(role, string(password)),
-		Host: "postgres:5432", Path: "/matrix",
+		Host: string(db), Path: "/matrix",
 	}
 	query := value.Query()
 	query.Set("sslmode", "disable")
@@ -1477,9 +1484,9 @@ func formatDatabaseDSN(role string, password []byte) string {
 	return value.String()
 }
 
-func validateDatabaseDSN(content, role string) error {
+func (db databaseEndpoint) validateDatabaseDSN(content, role string) error {
 	value, err := url.Parse(content)
-	if err != nil || value.Scheme != "postgresql" || value.Host != "postgres:5432" ||
+	if err != nil || value.Scheme != "postgresql" || value.Host != string(db) ||
 		value.Path != "/matrix" || value.User == nil || value.User.Username() != role ||
 		value.Query().Get("sslmode") != "disable" || len(value.Query()) != 1 ||
 		value.Fragment != "" {
