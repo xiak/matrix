@@ -931,6 +931,45 @@ describe("ControlPlaneProvider", () => {
     expect(screen.getByTestId("phase").textContent).toBe("READY");
   });
 
+  it("shows returned quota when the retained termination record precedes the directory response", async () => {
+    vi.useFakeTimers();
+    const before = snapshot(terminatingInstallation, 1);
+    const terminal: ServiceInstallation = {
+      ...terminatingInstallation, resourceVersion: 3, phase: "TERMINATED",
+      operation: { ...terminatingInstallation.operation, phase: "TERMINATED" }
+    };
+    const after = { ...before, installations: [terminal], entitlements: [
+      { ...before.entitlements[0]!, consumedCount: 0, reservedCount: 0, resourceVersion: 4 }
+    ] };
+    let finishDirectory!: () => void;
+    let terminated = false;
+    const repository: ControlPlaneRepository = {
+      load: async (_credential, resources) => {
+        if (terminated && resources.includes("installations")) {
+          await new Promise<void>((resolve) => { finishDirectory = resolve; });
+        }
+        return resourceSlice(terminated ? after : before, resources);
+      },
+      getInstallation: async () => { terminated = true; return terminal; },
+      activateQuota: vi.fn(), createInstallation: vi.fn()
+    };
+    const view = (section: "installations" | "quotas") => (
+      <SessionProvider repository={iamRepository()}>
+        <ControlPlaneProvider repository={repository} selection={{ section }}>
+          <Probe />
+        </ControlPlaneProvider>
+      </SessionProvider>
+    );
+    const screen = render(view("installations"));
+    await act(async () => { fireEvent.click(screen.getByText("login")); });
+    expect(screen.getByTestId("phase").textContent).toBe("TERMINATION_PENDING");
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    expect(screen.getByTestId("phase").textContent).toBe("TERMINATED");
+    await act(async () => { finishDirectory(); });
+    await act(async () => { screen.rerender(view("quotas")); });
+    expect(JSON.parse(screen.getByTestId("quota-records").textContent!)).toMatchObject([{ available: 1, inUse: 0 }]);
+  });
+
   it("refreshes the authoritative directory and quota only when the terminating resource itself disappears", async () => {
     vi.useFakeTimers();
     let installationLoads = 0;

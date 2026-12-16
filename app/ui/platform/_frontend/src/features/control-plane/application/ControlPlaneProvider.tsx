@@ -593,6 +593,18 @@ export function ControlPlaneProvider({
     if (pending.length === 0) return;
     let active = true;
     let timer: number;
+    const refreshEntitlements = () => {
+      const current = cacheRef.current;
+      if (!ownsRequest(owner) || current?.owner !== credential) return;
+      // An observed terminal state invalidates the old counts. Only a fresh,
+      // independently authorized quota response may make them usable again.
+      const loaded = new Set(current.loaded);
+      loaded.delete("entitlements");
+      const invalidated = { ...current, loaded, snapshot: { ...current.snapshot, entitlements: [] } };
+      cacheRef.current = invalidated;
+      setCache(invalidated);
+      readEnrichments(["entitlements"], true);
+    };
     const poll = async () => {
       if (!experience && (navigator.onLine === false || document.visibilityState === "hidden")) return;
       try {
@@ -605,7 +617,7 @@ export function ControlPlaneProvider({
           if (pending.some(item => {
             const phase = observed.get(item.id);
             return phase ? !installationInProgress(phase) : item.phase === "TERMINATION_PENDING" || item.phase === "TERMINATING";
-          })) readEnrichments(["entitlements"], true);
+          })) refreshEntitlements();
           return;
         }
         const reads = await Promise.all(pending.map(async (item) => {
@@ -621,8 +633,8 @@ export function ControlPlaneProvider({
         }));
         if (!active || !ownsRequest(owner)) return;
         if (reads.some((read) => read.missing)) {
+          refreshEntitlements();
           await readResources(["installations"], true);
-          if (active) readEnrichments(["entitlements"], true);
           return;
         }
         const updates = reads.flatMap((read) => read.installation ? [read.installation] : []);
@@ -646,8 +658,10 @@ export function ControlPlaneProvider({
         if (!updates.some(item => !installationInProgress(item.phase))) {
           return;
         }
+        // Publishing the terminal item ends this poll on the next render.
+        // The directory can be slower than that render or fail independently.
+        refreshEntitlements();
         await readResources(["installations"], true);
-        if (active) readEnrichments(["entitlements"], true);
       } catch (pollError: unknown) {
         if (active && ownsRequest(owner)) {
           if (pollError instanceof HttpProblem && pollError.status === 403 && listPollingOwner.current !== owner) {
