@@ -16,6 +16,7 @@ const (
 	// canonical bytes remain valid, but its scalar is not a new schema profile.
 	LegacyManifestAPIVersion = "installation.matrix.xiak.com/v1"
 	ManifestKind             = "OfflineRelease"
+	ControlPlaneManifestKind = "OfflineControlPlaneRelease"
 	NodeManifestKind         = "OfflineNodeRelease"
 	TrustAPIVersion          = "installation.matrix.xiak.com/v1"
 	TrustKind                = "ReleaseTrustRoot"
@@ -139,10 +140,18 @@ type AuthoritySchemas struct {
 // ContractRevision changes for incompatible function, wire or managed-runtime
 // contracts even when services retain the same schema-version numbers.
 func CurrentDatabaseProfile() DatabaseProfile {
+	profile := ControlPlaneDatabaseProfile()
+	profile.Authorities.PaaS = 9
+	profile.ContractRevision = 41
+	return profile
+}
+
+// ControlPlaneDatabaseProfile names only the schemas the control plane owns.
+func ControlPlaneDatabaseProfile() DatabaseProfile {
 	return DatabaseProfile{
 		Compatibility:    "identical-authority-profile",
-		Authorities:      AuthoritySchemas{IAM: 88, Audit: 40, PaaS: 9},
-		ContractRevision: 41,
+		Authorities:      AuthoritySchemas{IAM: 88, Audit: 40},
+		ContractRevision: 1,
 	}
 }
 

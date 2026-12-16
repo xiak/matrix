@@ -22,20 +22,22 @@ spanning containers, virtual machines, functions and managed services.
 
 ### Platform and product map
 
-Matrix is split into a private-cloud foundation and optional products:
+Matrix is the control plane. Its private infrastructure is operated by the
+platform team. Only a service offered to tenants has a product identity.
 
 ```text
-Matrix private-cloud platform
-├── Foundation
+Matrix
+├── Control plane
 │   ├── installation and release lifecycle
 │   ├── IAM
 │   ├── Audit
 │   ├── northbound gateway
 │   └── signed product discovery and readiness
-├── Application PaaS product
-│   └── application hosting and deployment
-└── DevOps product
-    └── source-triggered verification, build, artifact, and delivery workflow
+└── Independently delivered tenant services
+    ├── application hosting
+    ├── DevOps
+    ├── managed databases, messaging, caching and analytics
+    └── custom services
 ```
 
 Foundation is a shared control foundation, not an IaaS product and not a
@@ -43,12 +45,19 @@ generic workflow engine. A capability belongs in Foundation only when at least
 two real products require one authority and one compatibility contract.
 Otherwise it remains inside its owning product.
 
-Application PaaS and DevOps are separately selectable products. Installation
-may package both in one signed offline release, but the signed release manifest
-declares which products are installed and healthy. A navigation tile, route,
-permission, or API cannot claim an unavailable product. Separate commercial
-packages or independent release trains are deferred until licensing, ownership,
-scaling, failure isolation, or customer lifecycle creates a real boundary.
+The control plane must have an independent installation and recovery path
+with zero tenant services. An internal database, message broker or cache never
+creates a catalog entry. A tenant service using the same technology has its
+own release identity, data, credentials, authorization and lifecycle. Product
+failure affects that service and its declared dependents. It cannot determine
+control-plane readiness.
+
+Each tenant service owns its implementation, signed artifacts and acceptance.
+Installation owns the committed bindings between them and the control plane.
+Installed, available to a tenant, and provisioned for a tenant are distinct
+facts. Removing an offering from sale cannot drop an existing installation,
+its state, or its recovery path. Existing signed combined releases retain
+their exact declared inventory until an authenticated handoff can be proved.
 
 ### Authority and dependency direction
 
@@ -180,8 +189,8 @@ records.
   replacing PaaS deployment truth.
 - DevOps can offer native and connected execution profiles without exposing
   provider-native systems as Matrix contracts.
-- The first release avoids premature service, database, UI, and packaging
-  fragmentation while preserving seams that can later be split for evidence-
-  based reasons.
+- Independent service delivery is a release and failure-isolation boundary.
+  Modules can remain in one repository. Processes, databases and repositories
+  need no one-to-one correspondence with catalog entries.
 - New products integrate through Foundation contracts and their own APIs; they
   do not enlarge PaaS or DevOps into universal domains.

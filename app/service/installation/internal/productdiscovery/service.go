@@ -64,7 +64,9 @@ func NewService(
 	observer ProductObserver,
 	config Config,
 ) (*Service, error) {
-	if authorizer == nil || observer == nil ||
+	if authorizer == nil ||
+		(manifest.Kind != release.ManifestKind && manifest.Kind != release.ControlPlaneManifestKind) ||
+		(len(manifest.Products) != 0 && observer == nil) ||
 		release.ValidateManifest(manifest) != nil ||
 		config.InstallationID == "" {
 		return nil, ErrInvalidArgument
@@ -121,7 +123,7 @@ func (service *Service) List(
 		id := installationv1.ProductID(declared.ID)
 		observation := observations[index].observation
 		err := observations[index].err
-		if err != nil || invalidObservation(observation, observedAt) {
+		if err != nil || invalidObservation(declared, observation, observedAt) {
 			observation = ProductObservation{
 				State:      installationv1.ProductUnavailable,
 				Reason:     installationv1.ReasonDependencyUnavailable,
@@ -179,10 +181,10 @@ func (service *Service) Readiness(ctx context.Context) installationv1.Readiness 
 	return result
 }
 
-func invalidObservation(value ProductObservation, now time.Time) bool {
+func invalidObservation(declared release.Product, value ProductObservation, now time.Time) bool {
 	product := installationv1.InstalledProduct{
-		ID: installationv1.ProductApplicationPaaS, Version: "v0.1.0",
-		RouteKey: "paas", State: value.State, Reason: value.Reason,
+		ID: installationv1.ProductID(declared.ID), Version: declared.Version,
+		RouteKey: declared.RouteKey, State: value.State, Reason: value.Reason,
 		ObservedAt: value.ObservedAt,
 	}
 	return installationv1.ValidateInstalledProduct(product) != nil ||

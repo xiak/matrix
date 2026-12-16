@@ -40,6 +40,14 @@ func Write(base string) (Fixture, error) {
 	return fixtures[0], nil
 }
 
+func WriteControlPlane(base string) (Fixture, error) {
+	fixtures, err := writeManifests(base, []release.Manifest{ControlPlaneManifest()})
+	if err != nil {
+		return Fixture{}, err
+	}
+	return fixtures[0], nil
+}
+
 func WriteDevOps(base string) (Fixture, error) {
 	fixtures, err := writeManifests(base, []release.Manifest{DevOpsManifest()})
 	if err != nil {
@@ -301,6 +309,14 @@ func encodeProductlessManifest(manifest release.Manifest) ([]byte, error) {
 func Manifest() release.Manifest {
 	products := []release.Product{release.ApplicationPaaSProduct("v0.1.0")}
 	return manifest(products)
+}
+
+func ControlPlaneManifest() release.Manifest {
+	value := manifest(nil)
+	value.Kind = release.ControlPlaneManifestKind
+	value.Database = release.ControlPlaneDatabaseProfile()
+	value.TopologyDigest = topology.ControlPlaneContractDigest()
+	return value
 }
 
 func DevOpsManifest() release.Manifest {

@@ -11,6 +11,27 @@ import (
 	"github.com/xiak/matrix/app/service/installation/internal/releasetest"
 )
 
+func TestControlPlaneRequiresIAMWithNoTenantProducts(t *testing.T) {
+	manifest := releasetest.ControlPlaneManifest()
+	authorizer := &recordingAuthorizer{}
+	service, err := NewService(manifest, authorizer, nil, Config{InstallationID: "installation-example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.List(context.Background(), "Bearer session", "request-empty")
+	if err != nil || result.Products == nil || len(result.Products) != 0 ||
+		result.ReleaseID != manifest.Release.ID || authorizer.request.RequestID != "request-empty" {
+		t.Fatalf("control-plane discovery = %#v / %v", result, err)
+	}
+	authorizer.err = ErrPermissionDenied
+	if _, err := service.List(context.Background(), "Bearer denied", "request-denied"); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("empty inventory skipped authorization: %v", err)
+	}
+	if _, err := NewService(releasetest.NodeManifest(), authorizer, nil, Config{InstallationID: "installation-example"}); err == nil {
+		t.Fatal("node release accepted as control plane")
+	}
+}
+
 func TestListAuthorizesAndProjectsOnlySignedProducts(t *testing.T) {
 	now := discoveryTime()
 	authorizer := &recordingAuthorizer{}

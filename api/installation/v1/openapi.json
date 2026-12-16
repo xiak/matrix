@@ -141,7 +141,7 @@
               "$ref": "#/components/schemas/InstalledProduct"
             },
             "maxItems": 16,
-            "minItems": 1,
+            "minItems": 0,
             "type": "array",
             "uniqueItems": true
           },

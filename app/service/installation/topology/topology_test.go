@@ -877,6 +877,67 @@ func TestCompileProducesClosedOfflinePlatformTopology(t *testing.T) {
 	}
 }
 
+func TestControlPlaneStartsWithoutTenantRuntimes(t *testing.T) {
+	manifest := topologyManifest()
+	manifest.Kind = release.ControlPlaneManifestKind
+	manifest.Products = nil
+	manifest.Database = release.ControlPlaneDatabaseProfile()
+	manifest.TopologyDigest = ControlPlaneContractDigest()
+	required := release.RequiredImages(nil)
+	manifest.Images = slices.DeleteFunc(manifest.Images, func(image release.Image) bool {
+		return !slices.ContainsFunc(required, func(r release.ImageRequirement) bool { return image.Component == r.Component })
+	})
+	manifest.Files = slices.DeleteFunc(manifest.Files, func(file release.File) bool {
+		return slices.Contains(release.RunnerPayloadPaths(), file.Path) ||
+			(strings.HasPrefix(file.Path, "images/") && !slices.ContainsFunc(manifest.Images, func(image release.Image) bool { return image.ArchivePath == file.Path }))
+	})
+	options := Options{
+		InstallationID: "mxi-" + strings.Repeat("a", 32), Root: "/srv/matrix",
+		Listener: "127.0.0.1", Port: 8080, NorthboundOrigin: "https://matrix.example.test:443",
+	}
+	result, err := Compile(manifest, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := CompileInstalled(manifest, options)
+	if err != nil || !slices.Equal(installed.ComposeJSON, result.ComposeJSON) {
+		t.Fatalf("cannot reproduce installed control plane: %v", err)
+	}
+	var doc composeDocument
+	if err := json.Unmarshal(result.ComposeJSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"platform-api", "postgres", "iam", "audit", "matrix-ui", "apisix"} {
+		if doc.Services[name].Image == "" {
+			t.Fatalf("required control-plane service %s is absent", name)
+		}
+	}
+	for name, s := range doc.Services {
+		if strings.HasPrefix(name, "paas-") || strings.HasPrefix(name, "devops-") {
+			t.Fatalf("unselected service %s started", name)
+		}
+		for dep := range s.DependsOn {
+			if _, ok := doc.Services[dep]; !ok {
+				t.Fatalf("%s waits for absent service %s", name, dep)
+			}
+		}
+		for _, volume := range s.Volumes {
+			if strings.Contains(volume.Target, "paas") || strings.Contains(volume.Target, "docker.sock") {
+				t.Fatalf("unexpected product capability on %s", name)
+			}
+		}
+	}
+	if len(doc.Services["apisix"].Ports) != 1 ||
+		doc.Services["platform-api"].Environment["MATRIX_PLATFORM_PAAS_ENDPOINT"] != "" ||
+		doc.Services["platform-api"].Environment["MATRIX_PLATFORM_DEVOPS_ENDPOINT"] != "" {
+		t.Fatal("control plane exposed a product endpoint")
+	}
+	manifest.TopologyDigest = ContractDigest()
+	if _, err := Compile(manifest, options); err == nil || ValidateInstalledContract(manifest) == nil {
+		t.Fatal("control plane trusted a combined release topology")
+	}
+}
+
 func TestCompileOmitsUnselectedDevOpsProduct(t *testing.T) {
 	manifest := topologyManifest()
 	manifest.Products = manifest.Products[:1]

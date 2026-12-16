@@ -54,7 +54,7 @@ func ValidateInstalledProductList(value InstalledProductList) error {
 		problems = append(problems, errors.New("installed product release identity is invalid"))
 	}
 	problems = append(problems, validateTimestamp("observedAt", value.ObservedAt))
-	if len(value.Products) == 0 || len(value.Products) > MaxProducts {
+	if value.Products == nil || len(value.Products) > MaxProducts {
 		problems = append(problems, errors.New("installed product list size is invalid"))
 	}
 	previous := ProductID("")
