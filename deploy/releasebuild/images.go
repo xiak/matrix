@@ -36,7 +36,7 @@ func writeImageContext(
 }
 
 func encodeDockerfile(recipe imageRecipe, config Config) ([]byte, error) {
-	if recipe.component == "" || recipe.baseReference == "" || len(recipe.binaries) == 0 {
+	if recipe.component == "" || recipe.baseReference == "" || (len(recipe.binaries) == 0 && recipe.component != "postgresql") {
 		return nil, errors.New("release image recipe is invalid")
 	}
 	var document strings.Builder

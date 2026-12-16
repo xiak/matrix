@@ -122,6 +122,32 @@ PY
 selection_browser first-use "$first_mode"
 redis_probe initial
 
+# Exercise failure isolation only inside the empty, private engine verified
+# above. Both the release and Compose service must match one running target.
+if [[ "$MATRIX_ACCEPTANCE_PROFILE" == redis ]]; then
+  tls=()
+  if [[ "$MATRIX_PHASE1_EDGE" == https://* ]]; then tls=(--cacert "$SSL_CERT_FILE"); fi
+  for target in paas-api platform-api; do
+    next_phase "selected-$target-outage"
+    container="$(docker ps -q --filter "label=com.docker.compose.service=$target" --filter "label=com.xiak.matrix.release=$initial_id")"
+    [[ "$container" =~ ^[0-9a-f]{12}$ ]]
+    timeout 30s docker stop --time 10 "$container" >/dev/null
+    [[ "$(docker inspect -f '{{.State.Running}}' "$container")" == false ]]
+    if [[ "$target" == paas-api ]]; then
+      curl --fail --silent --max-time 10 "${tls[@]}" "$MATRIX_PHASE1_EDGE/api/platform/ready" |
+        jq -e --arg id "$initial_id" '.state == "READY" and .releaseId == $id' >/dev/null
+      printf 'PASS platform-ready-during-hosting-outage\n'
+    fi
+    redis_probe "$target-outage"
+    timeout 30s docker start "$container" >/dev/null
+    for attempt in $(seq 1 45); do
+      if [[ "$(docker inspect -f '{{.State.Health.Status}}' "$container")" == healthy ]]; then break; fi
+      sleep 2
+    done
+    [[ "$(docker inspect -f '{{.State.Health.Status}}' "$container")" == healthy ]]
+  done
+fi
+
 next_phase selected-backup
 executable="$MATRIX_PHASE1_RELEASE_B/bin/mx"
 platform_command backup "$initial_id"

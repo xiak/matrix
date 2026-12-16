@@ -58,6 +58,36 @@ func TestControlPlaneRejectsNodeAndRunnerPayloads(t *testing.T) {
 	}
 }
 
+func TestServiceVerificationRequiresIndependentTrustAndAProduct(t *testing.T) {
+	for _, args := range [][]string{
+		{"--service-id", "redis", "--bundle", "package"},
+		{"--service-id", "postgres", "--bundle", "package", "--trust-key", "public"},
+		{"--service-id", "redis", "--bundle", "package", "--trust-key", "public", "--private-key", "secret"},
+	} {
+		var output bytes.Buffer
+		if err := run(context.Background(), append([]string{"verify-service"}, args...), &output); err == nil || output.Len() != 0 || (err.Error() != "unknown service package" && err.Error() != "service verification input is invalid") {
+			t.Fatalf("invalid service verification scope: %v", err)
+		}
+	}
+}
+
+func TestServiceInputScopeFailsBeforeReadingKeys(t *testing.T) {
+	for _, args := range [][]string{
+		{"--target", "service"}, {"--target", "combined", "--service-id", "redis"},
+		{"--target", "service", "--service-id", "redis", "--gvisor-archive", "x"},
+		{"--target", "control-plane", "--service-bundle", "redis=package", "--service-trust", "redis=key"},
+		{"--target", "combined", "--service-bundle", "mysql=package"},
+		{"--target", "combined", "--service-bundle", "postgres=package", "--service-trust", "postgres=key"},
+		{"--target", "hosting", "--service-bundle", "redis=package", "--service-trust", "mysql=key"},
+		{"--target", "hosting", "--service-bundle", "redis=package", "--service-bundle", "redis=other", "--service-trust", "redis=key"},
+	} {
+		err := run(context.Background(), append([]string{"assemble"}, args...), &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "input") && !strings.Contains(err.Error(), "service trust root") {
+			t.Fatalf("unsafe service scope %v: %v", args, err)
+		}
+	}
+}
+
 func TestAssemblyDefaultsToControlPlaneAndRejectsAmbiguousServiceInputs(t *testing.T) {
 	for _, test := range []struct {
 		args []string

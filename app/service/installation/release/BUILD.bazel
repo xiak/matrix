@@ -9,6 +9,7 @@ matrix_go_library(
         "file_windows.go",
         "manifest.go",
         "runner_subset.go",
+        "service.go",
         "signature.go",
         "stage.go",
         "validation.go",

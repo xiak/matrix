@@ -118,7 +118,7 @@ func validateManifest(manifest Manifest, profile releaseProfile) error {
 			validateSigner(manifest.Signer),
 			validateHost(manifest.Host),
 			validateDigest("topologyDigest", manifest.TopologyDigest),
-			validateFiles(manifest.Files, true),
+			validateFiles(manifest.Files, manifest.Kind),
 		)
 		if manifest.MinimumFreeBytes < minimumFreeBytes || manifest.MinimumFreeBytes > maximumFreeBytes {
 			problems = append(problems, errors.New("minimum free space is outside the supported range"))
@@ -159,7 +159,7 @@ func validateManifest(manifest Manifest, profile releaseProfile) error {
 		validateSigner(manifest.Signer),
 		validateHost(manifest.Host),
 		validateDigest("topologyDigest", manifest.TopologyDigest),
-		validateFiles(manifest.Files, false),
+		validateFiles(manifest.Files, manifest.Kind),
 		validateRunnerPayloads(manifest.Products, manifest.Files),
 		validateRequiredReleaseFiles(manifest),
 		validateImagesAgainst(manifest.Images, manifest.Files, requiredImages(manifest.Products, profile), true),
@@ -269,7 +269,7 @@ func validateLegacyProductlessManifest(manifest Manifest) error {
 		validateHost(manifest.Host),
 		ValidateDatabaseProfile(manifest.Database),
 		validateDigest("topologyDigest", manifest.TopologyDigest),
-		validateFiles(manifest.Files, false),
+		validateFiles(manifest.Files, manifest.Kind),
 		validateImagesAgainst(
 			manifest.Images, manifest.Files, legacyProductlessRequiredImages(), false,
 		),
@@ -497,7 +497,15 @@ func validateProducts(products []Product, images []Image, profile releaseProfile
 			if !independent {
 				return errors.New("combined inventory cannot add individual services")
 			}
-			expected, known = ManagedProduct(product.ID, product.Version, product.SalesClosed)
+			if product.Origin != nil {
+				expected, known = ServiceProduct(product.ID, product.Version)
+				expected.SalesClosed = product.SalesClosed
+			} else {
+				expected, known = ManagedProduct(product.ID, product.Version, product.SalesClosed)
+			}
+		}
+		if product.Origin != nil && (!independent || !product.Origin.valid()) {
+			return errors.New("invalid service release provenance")
 		}
 		if !known || product.SalesClosed != expected.SalesClosed || !versionPattern.MatchString(product.Version) ||
 			product.RouteKey != expected.RouteKey ||
@@ -560,8 +568,10 @@ func productDependenciesCycle(products []Product) bool {
 	return false
 }
 
-func validateFiles(files []File, node bool) error {
-	if (!node && (len(files) < 7 || len(files) > 128)) || (node && len(files) != 5) {
+func validateFiles(files []File, kind string) error {
+	node := kind == NodeManifestKind
+	service := kind == ServiceManifestKind
+	if len(files) > 128 || (!node && !service && len(files) < 7) || (node && len(files) != 5) || (service && len(files) == 0) {
 		return errors.New("release payload inventory size is invalid")
 	}
 	seen := make(map[string]struct{}, len(files))
@@ -627,7 +637,7 @@ func validateFiles(files []File, node bool) error {
 			return errors.New("release payload kind is unsupported")
 		}
 	}
-	if !foundExecutable {
+	if !foundExecutable && !service {
 		return errors.New("release mx payload is missing")
 	}
 	if node {

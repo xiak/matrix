@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/xiak/matrix/app/service/installation/release"
 )
 
 func TestImageArchiveBindsBothDockerStoreIdentities(t *testing.T) {
@@ -87,6 +89,14 @@ func TestImageArchiveBindsBothDockerStoreIdentities(t *testing.T) {
 					identity.OS != "linux" || identity.Architecture != "amd64" {
 					t.Fatalf("portable identities = %#v", identity)
 				}
+			}
+			imported := release.Manifest{Images: []release.Image{{ArchivePath: "image.tar", ImageID: configID, SourceDigest: sourceID, OS: "linux", Architecture: "amd64"}}}
+			if err := NewLocalEffects().VerifyServiceArchives(filepath.Dir(archive), imported); err != nil {
+				t.Fatal(err)
+			}
+			imported.Images[0].SourceDigest = testDigest("foreign")
+			if err := NewLocalEffects().VerifyServiceArchives(filepath.Dir(archive), imported); err == nil {
+				t.Fatal("accepted an archive under a different signed descriptor")
 			}
 			if _, err := inspectImageArchive(archive, testDigest("unrelated-source")); err == nil {
 				t.Fatal("archive unrelated to the inspected source identity was accepted")

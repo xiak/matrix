@@ -52,8 +52,10 @@ only the read contract.
 The scoped Redis gate requires a cold disconnected installation with hosting
 and one managed service, no DevOps or runner payload, and no tenant role
 for the internal database. A browser activates quota and creates the instance.
-A protocol write must survive a successor that closes sales, rollback,
-recovery and engine restart. The browser must still reach the retained
+The control plane and the provider must keep serving requests during a
+hosting API outage. Redis must also serve the same record during an
+outage of the platform discovery API. A protocol write must survive a
+successor that closes sales, rollback, recovery and engine restart. The browser must still reach the retained
 instance and return quota after termination. Scoped runs use disposable
 signatures and cannot prepare release artifacts.
 
@@ -62,14 +64,40 @@ application execution and accepts an explicit selection of managed services.
 The combined target also includes DevOps, its runner and, unless narrowed,
 all supported providers. This preserves the established distribution for
 existing installations. These compositions share the modular monolith.
-Separately signed service payloads and independent version promotion still
-require their own evidence.
+
+A service team can assemble a signed `OfflineServiceRelease` for application
+hosting, DevOps or one managed product. The package contains exactly its
+own image archives and, for DevOps, its pinned runner payloads. Its signature
+cannot authorize installation, an IAM catalog, an additional product, a
+sales policy or a control-plane image. Hosting includes the trusted execution
+adapters for custom applications. Tenants cannot submit release manifests
+or provider code as application content.
+
+The service package acceptance profile takes one product or the complete
+set. Each product is built with its own pinned inputs and disposable key.
+Verification runs on the signed bytes with only a public trust root and
+an expected product identity. No control-plane installation, release
+credential or customer workload is required. This proves package identity
+and isolation. Runtime interoperability requires the composition gates.
+
+The installation owner supplies each expected product ID, package directory
+and public trust root independently. Assembly verifies the canonical manifest,
+signature, complete inventory, archive identities and exact copied bytes.
+The installation signature binds each imported version, supplier fingerprint,
+source build and service manifest digest. Imported payloads are neither
+rebuilt nor relabeled as platform builds. Product admission, dependencies,
+local provider state and sales policy remain installation decisions.
+Applying a new selection requires an authenticated installation release.
+An installed control-only database cannot be converted in place to a
+workload database without a separately accepted retained-data transition.
 
 A new signed workload inventory declares each managed service separately
 from application hosting. Each service has a version, required image role,
 readiness contract, dependencies and sales status. Kibana requires an
-installed Elasticsearch. The tenant PostgreSQL role can reuse the immutable
-PostgreSQL image. Only the explicit tenant binding authorizes its provider.
+installed Elasticsearch. The bundled PostgreSQL role can reuse the immutable
+platform image. An imported tenant package has its own `postgresql` archive and
+cannot overwrite `postgres`. Only the explicit tenant binding authorizes
+its provider.
 The API and worker receive the same canonical selection from installation.
 An empty selection yields authorized empty lists, no provider state and no
 managed work claims. Closing sales retains the original provider. Upgrade,
@@ -224,6 +252,20 @@ The [HTTP main lifecycle](https://github.com/xiak/matrix/actions/runs/4974975062
 passed on `4f2912cad` in 7 minutes 46 seconds with the same three browser
 gates and zero tenant API requests. Both runs cover an empty service
 inventory. Product-bearing acceptance remains separate.
+
+The [combined HTTPS lifecycle](https://github.com/xiak/matrix/actions/runs/49754221330)
+passed on `466ac7843` in 40 minutes 56 seconds. It exercised signed
+managed providers, application deployment, DevOps roles, primary tenant
+revocation, automatic and explicit rollback, upgrade, backup recovery and
+engine restart. Retained Elasticsearch, Logstash, Kibana and Redis passed
+at each transition. This run used the built-in combined payloads.
+
+The [Redis-only HTTPS lifecycle](https://github.com/xiak/matrix/actions/runs/49760593667)
+passed on `0cbe1ff68` in 9 minutes 41 seconds. Chromium confirmed the
+single authorized service and offering, no new installation action after
+sales closed, continued access to the instance and quota returned after
+termination. Direct Redis reads retained the original value through sales
+closure, rollback, backup recovery and engine restart.
 
 - Fresh bootstrap remains a strict five-service contract. The only retained
   pre-product compatibility is the exact four-service bootstrap inventory,

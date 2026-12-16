@@ -21,7 +21,7 @@ import (
 
 const maximumCommandOutputBytes = 1024 * 1024
 
-var buildTagPattern = regexp.MustCompile(`^matrix-release-build/(?:apisix|audit|devops|iam|matrix-ui|paas|platform|verification):[0-9a-f]{24}$`)
+var buildTagPattern = regexp.MustCompile(`^matrix-release-build/(?:apisix|audit|devops|iam|matrix-ui|paas|platform|postgresql|verification):[0-9a-f]{24}$`)
 
 type localCommand struct {
 	program string
@@ -41,6 +41,12 @@ func allowedBinaryProfile(specs []binarySpecification) bool {
 	if slices.Equal(specs, nodeBinarySpecifications) || slices.Equal(specs, inputsFor(nil).binaries) {
 		return true
 	}
+	for _, id := range []installationrelease.ProductID{installationrelease.ProductApplicationPaaS, installationrelease.ProductDevOps} {
+		product, _ := installationrelease.ServiceProduct(id, "v0.0.0")
+		if slices.Equal(specs, resolveInputs([]installationrelease.Product{product}, true).binaries) {
+			return true
+		}
+	}
 	config := Config{Kind: installationrelease.ManifestKind, Services: []string{}}
 	for _, spec := range specs {
 		switch spec.name {
@@ -51,7 +57,11 @@ func allowedBinaryProfile(specs []binarySpecification) bool {
 		}
 	}
 	config.OmitDevOps = !slices.ContainsFunc(specs, func(s binarySpecification) bool { return s.name == "matrix-devops" })
-	return slices.Equal(specs, inputsFor(builtProducts(config)).binaries)
+	products := builtProducts(config)
+	if !slices.ContainsFunc(specs, func(s binarySpecification) bool { return s.name == "matrix-paas" }) {
+		products[0].Origin = &installationrelease.ServiceOrigin{}
+	}
+	return slices.Equal(specs, inputsFor(products).binaries)
 }
 
 func NewLocalEffects() *LocalEffects {
@@ -380,4 +390,36 @@ func compareVersion(left, right string) int {
 		}
 	}
 	return 0
+}
+
+// VerifyServiceArchives applies the same offline archive inspection as a
+// local save. The supplier signature does not replace the runner's pins.
+func (effects *LocalEffects) VerifyServiceArchives(root string, manifest installationrelease.Manifest) error {
+	for _, image := range manifest.Images {
+		actual, err := inspectImageArchive(filepath.Join(root, filepath.FromSlash(image.ArchivePath)), image.ImageID)
+		if err != nil || actual.ID != image.ImageID || actual.ArchiveSourceDigest != image.SourceDigest || actual.OS != image.OS || actual.Architecture != image.Architecture {
+			return errors.New("service archive differs from authenticated image")
+		}
+	}
+	if manifest.IncludesProduct(installationrelease.ProductDevOps) {
+		runner := func(relative string) string { return filepath.Join(root, filepath.FromSlash(relative)) }
+		toolchain, err := inspectImageArchive(runner(installationrelease.RunnerToolchainArchivePath), RunnerToolchainArchiveConfigID)
+		if err != nil || toolchain.ID != RunnerToolchainArchiveConfigID {
+			return errors.New("service runner toolchain differs from pinned image")
+		}
+		_, digest, err := hashRegularFile(runner(installationrelease.RunnerGVisorArchivePath))
+		if err != nil || digest != RunnerGVisorSHA256 {
+			return errors.New("service runner sandbox differs from pinned runtime")
+		}
+		want := installationrelease.RunnerGVisorChecksumContent()
+		info, err := os.Stat(runner(installationrelease.RunnerGVisorChecksumPath))
+		if err != nil || info.Size() != int64(len(want)) {
+			return errors.New("invalid runner checksum size")
+		}
+		checksum, err := os.ReadFile(runner(installationrelease.RunnerGVisorChecksumPath))
+		if err != nil || !bytes.Equal(checksum, want) {
+			return errors.New("invalid runner checksum")
+		}
+	}
+	return nil
 }
