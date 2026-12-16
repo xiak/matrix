@@ -22,8 +22,10 @@ devops_command() {
 }
 
 gitea() {
+  local login=()
+  if [[ -f "$delivery/login" ]]; then login=(--netrc-file "$delivery/login"); fi
   curl --silent --show-error --fail --max-time 25 --noproxy '*' --cacert "$delivery/trust.crt" \
-    --connect-to gitea.phase1.invalid:3000:127.0.0.1:13000 --netrc-file "$delivery/login" \
+    --connect-to gitea.phase1.invalid:3000:127.0.0.1:13000 "${login[@]}" \
     -H 'Content-Type: application/json' "$origin$1" "${@:2}"
 }
 
@@ -79,7 +81,6 @@ INI
     "$image" web --config /fixture/app.ini > /dev/null
   local password
   password="Mx1!$(openssl rand -hex 24)"
-  printf 'machine gitea.phase1.invalid login matrix password %s\n' "$password" > "$delivery/login"
   for _ in $(seq 1 60); do
     if gitea /api/v1/version 2>/dev/null | jq -e '.version=="1.27.3"' >/dev/null; then break; fi
     sleep 1
@@ -87,6 +88,7 @@ INI
   gitea /api/v1/version | jq -e '.version=="1.27.3"' >/dev/null
   docker exec independent-source /usr/local/bin/gitea admin user create --config /fixture/app.ini --username matrix \
     --password "$password" --email ci@matrix.invalid --must-change-password=false >"$delivery/create.log" 2>&1
+  printf 'machine gitea.phase1.invalid login matrix password %s\n' "$password" > "$delivery/login"
   unset password
   gitea /api/v1/user/repos -d '{"name":"service","auto_init":true,"private":true,"default_branch":"main"}' > "$delivery/repo"
   jq -e '.id==1 and .full_name=="matrix/service" and .default_branch=="main"' "$delivery/repo" >/dev/null
