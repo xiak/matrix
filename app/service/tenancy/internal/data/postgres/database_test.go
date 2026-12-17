@@ -22,11 +22,11 @@ func TestPostgresEnterpriseLifecycle(t *testing.T) {
 	admin := pool(t, ctx, "MATRIX_TENANCY_TEST_ADMIN_DSN")
 	runtime := pool(t, ctx, "MATRIX_TENANCY_TEST_RUNTIME_DSN")
 	for range 2 {
-		if err := postgres.Provision(ctx, admin, "contract-co", "contract"); err != nil {
+		if err := postgres.Provision(ctx, admin, "contract-co", "contract", domain.Plan{}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := postgres.Provision(ctx, admin, "alien", "contract"); !errors.Is(err, domain.Conflict) {
+	if err := postgres.Provision(ctx, admin, "alien", "contract", domain.Plan{}); !errors.Is(err, domain.Conflict) {
 		t.Fatal("database rebound")
 	}
 	db := postgres.Database{Pool: runtime, Instance: "contract-co", Audience: "contract"}
@@ -173,4 +173,71 @@ func pool(t *testing.T, ctx context.Context, key string) *pgxpool.Pool {
 	}
 	t.Cleanup(p.Close)
 	return p
+}
+
+func TestLastEnterpriseSlot(t *testing.T) {
+	if os.Getenv("MATRIX_TENANCY_PLAN_ADMIN_DSN") == "" {
+		t.Skip("requires a separate empty plan database")
+	}
+	ctx := t.Context()
+	admin := pool(t, ctx, "MATRIX_TENANCY_PLAN_ADMIN_DSN")
+	rt := pool(t, ctx, "MATRIX_TENANCY_PLAN_RUNTIME_DSN")
+	plan := domain.Plan{Revision: "q1", Enterprises: 1, RetentionHours: 24}
+	for range 2 {
+		if err := postgres.Provision(ctx, admin, "customer", "contract", plan); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bad := range []domain.Plan{{}, {Revision: "q1", Enterprises: 2, RetentionHours: 24}, {Revision: "q1", Enterprises: 1, RetentionHours: 1}} {
+		if err := postgres.Provision(ctx, admin, "customer", "contract", bad); !errors.Is(err, domain.Conflict) {
+			t.Fatal("replaced contract", err)
+		}
+		stale := postgres.Database{Pool: rt, Instance: "customer", Audience: "contract", Plan: bad}
+		if stale.Check(ctx) == nil {
+			t.Fatal("stale app started")
+		}
+	}
+	db := postgres.Database{Pool: rt, Instance: "customer", Audience: "contract", Plan: plan}
+	if err := db.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	svc := usecase.Service{DB: db, Instance: db.Instance, Audience: db.Audience, Now: func() time.Time { return now }, Retention: 24 * time.Hour}
+	type attempt struct {
+		id  string
+		err error
+	}
+	results := make(chan attempt, 8)
+	for _, id := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		go func() { _, err := svc.Open(ctx, id, id); results <- attempt{id, err} }()
+	}
+	winner := ""
+	for range 8 {
+		r := <-results
+		if r.err == nil && winner == "" {
+			winner = r.id
+			continue
+		}
+		if !errors.Is(r.err, domain.Exhausted) {
+			t.Fatal("admission", r.err)
+		}
+	}
+	if _, err := svc.Open(ctx, winner, winner); err != nil {
+		t.Fatal("replay", err)
+	}
+	if u, err := svc.Usage(ctx); err != nil || u.Occupied != 1 || u.Plan != plan {
+		t.Fatal("usage", u, err)
+	}
+	for i, action := range []domain.Action{domain.Pause, domain.Exit, domain.Purge} {
+		if action == domain.Purge {
+			now = now.Add(25 * time.Hour)
+		}
+		if _, err := svc.Transition(ctx, winner, action, int64(i+1)); err != nil {
+			t.Fatal(action, err)
+		}
+		_, err := svc.Open(ctx, "next", "next")
+		if action == domain.Purge && err != nil || action != domain.Purge && !errors.Is(err, domain.Exhausted) {
+			t.Fatal("capacity", action, err)
+		}
+	}
 }

@@ -22,6 +22,35 @@ func ValidName(v string) bool {
 	return v != "" && len(v) <= 200 && utf8.ValidString(v) && strings.TrimSpace(v) == v && strings.IndexFunc(v, unicode.IsControl) < 0
 }
 
+// A provisioned plan fixes both the number of occupied enterprise slots
+// and the retention promise. Direct installations have no quoted limit.
+type Plan struct {
+	Revision       string `json:"revision"`
+	Enterprises    int64  `json:"enterprises"`
+	RetentionHours int64  `json:"retentionHours"`
+}
+
+func (p Plan) Valid() bool {
+	return ValidID(p.Revision) && p.Enterprises > 0 && p.RetentionHours > 0 && p.RetentionHours <= 24*365*10
+}
+
+var Exhausted = errors.New("enterprise quota exhausted")
+
+type Usage struct {
+	Plan     Plan  `json:"plan"`
+	Occupied int64 `json:"occupied"`
+}
+
+func (u Usage) CheckCapacity() error {
+	if u.Occupied < 0 || u.Plan != (Plan{}) && !u.Plan.Valid() {
+		return Invalid
+	}
+	if u.Plan.Valid() && u.Occupied > u.Plan.Enterprises {
+		return Exhausted
+	}
+	return nil
+}
+
 type State string
 
 const (

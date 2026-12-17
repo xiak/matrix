@@ -77,3 +77,15 @@ func TestNoImplicitMembershipOrAudience(t *testing.T) {
 		t.Fatal("missing readiness")
 	}
 }
+
+func TestQuotedCapacity(t *testing.T) {
+	p := Plan{"q1", 1, 24}
+	if !p.Valid() || (Usage{p, 1}).CheckCapacity() != nil || (Usage{p, 2}).CheckCapacity() != Exhausted || (Usage{Plan{}, 99}).CheckCapacity() != nil {
+		t.Fatal("capacity")
+	}
+	for _, bad := range []Plan{{"q1", 0, 24}, {"q1", 1, -1}, {"", 1, 24}} {
+		if bad.Valid() || (Usage{bad, 0}).CheckCapacity() != Invalid {
+			t.Fatal("partial contract")
+		}
+	}
+}
