@@ -1,3 +1,4 @@
+load("@rules_go//go:def.bzl", "go_test")
 load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
@@ -5,8 +6,16 @@ matrix_go_library(
     srcs = [
         "delivery.go",
         "intake.go",
+        "review.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/usecase",
     visibility = ["//app/service/businessaudit:__subpackages__"],
+    deps = ["//app/service/businessaudit/internal/domain"],
+)
+
+go_test(
+    name = "usecase_test",
+    srcs = ["review_test.go"],
+    embed = [":usecase"],
     deps = ["//app/service/businessaudit/internal/domain"],
 )

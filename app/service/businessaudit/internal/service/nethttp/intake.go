@@ -22,7 +22,7 @@ type Registration struct {
 	Intake     usecase.Intake
 }
 
-func New(registrations []Registration, check func(context.Context) error) (http.Handler, error) {
+func New(registrations []Registration, check func(context.Context) error, reviewers map[string]usecase.Reviewer) (http.Handler, error) {
 	if len(registrations) == 0 || check == nil {
 		return nil, domain.Invalid
 	}
@@ -84,6 +84,23 @@ func New(registrations []Registration, check func(context.Context) error) (http.
 		return i.Lookup(r.Context(), r.PathValue("event"))
 	})
 	route("GET /v1/usage", func(i usecase.Intake, r *http.Request) (any, error) { return i.Usage(r.Context()) })
+	mux.HandleFunc("POST /v1/workspaces/{space}/search", func(w http.ResponseWriter, r *http.Request) {
+		reviewer, ok := reviewers[r.PathValue("space")]
+		token, auth := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		_, writer := sources[sha256.Sum256([]byte(token))]
+		if !ok || !auth || writer || len(r.Header.Values("Authorization")) != 1 {
+			reply(w, nil, domain.Denied)
+			return
+		}
+		var q usecase.Query
+		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || media != "application/json" || r.URL.RawQuery != "" || contractjson.DecodeObject(r.Body, 4096, &q) != nil {
+			reply(w, nil, domain.Invalid)
+			return
+		}
+		value, err := reviewer.Search(r.Context(), token, q)
+		reply(w, value, err)
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -107,6 +124,10 @@ func reply(w http.ResponseWriter, value any, err error) {
 		case errors.As(err, &limit):
 			code, status = "daily_limit", http.StatusTooManyRequests
 			w.Header().Set("Retry-After", limit.RetryAt.UTC().Format(http.TimeFormat))
+		case errors.Is(err, domain.Corrupt):
+			code, status = "integrity_failure", http.StatusConflict
+		case errors.Is(err, usecase.Pending):
+			code = "index_pending"
 		case errors.Is(err, domain.Backlog):
 			code = "delivery_capacity"
 			w.Header().Set("Retry-After", "60")

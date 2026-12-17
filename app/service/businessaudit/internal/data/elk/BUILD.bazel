@@ -3,7 +3,10 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "elk",
-    srcs = ["projection.go"],
+    srcs = [
+        "projection.go",
+        "search.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/data/elk",
     visibility = ["//app/service/businessaudit:__subpackages__"],
     deps = [

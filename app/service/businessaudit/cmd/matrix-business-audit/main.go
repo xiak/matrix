@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/signal"
@@ -13,7 +15,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xiak/matrix/api/contractjson"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/data/elk"
+	"github.com/xiak/matrix/app/service/businessaudit/internal/data/identity"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/data/postgres"
+	"github.com/xiak/matrix/app/service/businessaudit/internal/data/witness"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/service/nethttp"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/usecase"
@@ -30,11 +34,17 @@ func main() {
 	}
 }
 
+type reviewConfig struct {
+	Identity    identity.Binding  `json:"identity"`
+	Checkpoints witness.Directory `json:"checkpoints"`
+	Query       elk.Access        `json:"query"`
+}
 type workspace struct {
-	Projection *elk.Config `json:"projection,omitempty"`
-	ID         string      `json:"id"`
-	DSN        string      `json:"dsn"`
-	Plan       domain.Plan `json:"plan"`
+	Review     *reviewConfig `json:"review,omitempty"`
+	Projection *elk.Config   `json:"projection,omitempty"`
+	ID         string        `json:"id"`
+	DSN        string        `json:"dsn"`
+	Plan       domain.Plan   `json:"plan"`
 	Sources    []struct {
 		ID         string   `json:"id"`
 		Credential string   `json:"credential"`
@@ -57,6 +67,10 @@ func run(ctx context.Context, args []string) error {
 	if err != nil || len(cfg.Workspaces) == 0 {
 		return domain.Invalid
 	}
+	seal := len(args) == 3 && args[0] == "checkpoint"
+	if !seal && env("CHECKPOINT_SEED_FILE") != "" {
+		return domain.Denied
+	}
 	rebuild := len(args) == 3 && args[0] == "rebuild"
 	var setup *pgxpool.Pool
 	if len(args) == 1 && args[0] == "provision" {
@@ -69,15 +83,32 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		defer setup.Close()
-	} else if (len(args) != 0 && !rebuild) || env("PROVISION_DSN_FILE") != "" {
+	} else if (len(args) != 0 && !rebuild && !seal) || env("PROVISION_DSN_FILE") != "" {
 		return domain.Denied
 	}
 
 	ledgers := map[string]postgres.Ledger{}
 	var registrations []nethttp.Registration
+	reviewers := map[string]usecase.Reviewer{}
+	proofs := map[string]witness.Directory{}
 	var deliveries []usecase.Delivery
 	endpoints := map[string]bool{}
 	keys := map[string]bool{}
+	// The same customer application can introspect sessions for several
+	// enterprises. Never share its credential with another client or issuer.
+	clients := map[string][5]string{}
+	for _, ws := range cfg.Workspaces {
+		if ws.Review == nil {
+			continue
+		}
+		binding := ws.Review.Identity
+		client := [5]string{binding.Kind, binding.Issuer, binding.Endpoint, binding.Client, binding.Audience}
+		if other, ok := clients[binding.Credential]; ok && client != other {
+			return domain.Invalid
+		}
+		clients[binding.Credential] = client
+		keys[binding.Credential] = true
+	}
 	for _, ws := range cfg.Workspaces {
 		if _, ok := ledgers[ws.ID]; ok || !domain.ValidID(ws.ID) || !ws.Plan.Valid() || len(ws.Sources) == 0 || ws.DSN == "" {
 			return domain.Invalid
@@ -102,6 +133,31 @@ func run(ctx context.Context, args []string) error {
 			endpoints[c.Input], endpoints[c.Search] = true, true
 			keys[c.Ingest.Password], keys[c.Verify.Password] = true, true
 		}
+		if rc := ws.Review; rc != nil {
+			if projection == nil || !rc.Checkpoints.Valid() || keys[rc.Query.Password] {
+				return domain.Invalid
+			}
+			keys[rc.Query.Password] = true
+			idp, err := identity.New(rc.Identity)
+			if err != nil {
+				return err
+			}
+			defer idp.Close()
+			search, err := projection.Reader(rc.Query)
+			if err != nil {
+				return err
+			}
+			key := make([]byte, 32)
+			if _, err = rand.Read(key); err != nil {
+				return err
+			}
+			var sources []string
+			for _, s := range ws.Sources {
+				sources = append(sources, s.ID)
+			}
+			reviewers[ws.ID] = usecase.Reviewer{Space: ws.ID, Sources: sources, Identity: idp, Store: l, Index: search, Witness: rc.Checkpoints, CursorKey: key}
+			proofs[ws.ID] = rc.Checkpoints
+		}
 		for _, src := range ws.Sources {
 			if keys[src.Credential] {
 				return domain.Invalid
@@ -122,7 +178,7 @@ func run(ctx context.Context, args []string) error {
 		}
 		return nil
 	}
-	handler, err := nethttp.New(registrations, check)
+	handler, err := nethttp.New(registrations, check, reviewers)
 	if err != nil {
 		return err
 	}
@@ -137,6 +193,32 @@ func run(ctx context.Context, args []string) error {
 	}
 	if err := check(ctx); err != nil {
 		return err
+	}
+	if seal {
+		reviewer, ok := reviewers[args[1]]
+		if !ok {
+			return domain.Invalid
+		}
+		for _, src := range reviewer.Sources {
+			if src != args[2] {
+				continue
+			}
+			raw, err := processconfig.ReadText(env("CHECKPOINT_SEED_FILE"), 64, true)
+			if err != nil {
+				return err
+			}
+			seed, err := hex.DecodeString(raw)
+			if err != nil {
+				return domain.Invalid
+			}
+			defer clear(seed)
+			rows, err := reviewer.Store.Records(ctx, src)
+			if err != nil {
+				return err
+			}
+			return proofs[args[1]].Seal(args[1], src, rows, seed)
+		}
+		return domain.Invalid
 	}
 	if rebuild {
 		for _, d := range deliveries {

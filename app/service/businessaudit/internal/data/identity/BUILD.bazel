@@ -1,0 +1,20 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "identity",
+    srcs = ["provider.go"],
+    importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/data/identity",
+    visibility = ["//app/service/businessaudit:__subpackages__"],
+    deps = [
+        "//api/contractjson",
+        "//app/service/businessaudit/internal/domain",
+    ],
+)
+
+go_test(
+    name = "identity_test",
+    srcs = ["provider_test.go"],
+    embed = [":identity"],
+    deps = ["//app/service/businessaudit/internal/domain"],
+)

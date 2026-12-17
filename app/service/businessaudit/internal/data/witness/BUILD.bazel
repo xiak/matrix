@@ -1,0 +1,20 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "witness",
+    srcs = ["checkpoint.go"],
+    importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/data/witness",
+    visibility = ["//app/service/businessaudit:__subpackages__"],
+    deps = [
+        "//api/contractjson",
+        "//app/service/businessaudit/internal/domain",
+    ],
+)
+
+go_test(
+    name = "witness_test",
+    srcs = ["checkpoint_test.go"],
+    embed = [":witness"],
+    deps = ["//app/service/businessaudit/internal/domain"],
+)

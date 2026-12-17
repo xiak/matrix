@@ -24,10 +24,10 @@ func TestSourceOnly(t *testing.T) {
 	subject := Registration{key, usecase.Intake{Store: unreachable{}, Source: domain.Source{Space: "beta", ID: "contract", Actions: []string{"contract.approved"}}, Now: time.Now}}
 	other := subject
 	other.Intake.Source.Space = "gamma"
-	if _, err := New([]Registration{subject, other}, check); !errors.Is(err, domain.Invalid) {
+	if _, err := New([]Registration{subject, other}, check, nil); !errors.Is(err, domain.Invalid) {
 		t.Fatal("credential reuse")
 	}
-	handler, err := New([]Registration{subject}, check)
+	handler, err := New([]Registration{subject}, check, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
