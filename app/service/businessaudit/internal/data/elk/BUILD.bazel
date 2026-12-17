@@ -1,0 +1,20 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "elk",
+    srcs = ["projection.go"],
+    importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/data/elk",
+    visibility = ["//app/service/businessaudit:__subpackages__"],
+    deps = [
+        "//api/contractjson",
+        "//app/service/businessaudit/internal/domain",
+    ],
+)
+
+go_test(
+    name = "elk_test",
+    srcs = ["projection_test.go"],
+    embed = [":elk"],
+    deps = ["//app/service/businessaudit/internal/domain"],
+)

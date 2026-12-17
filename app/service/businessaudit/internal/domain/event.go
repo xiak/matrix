@@ -53,8 +53,8 @@ type Source struct {
 }
 
 type Head struct {
-	Sequence, Used, Bytes, Pending int64
-	Previous                       string
+	Sequence, Used, Bytes, Pending, Confirmed int64
+	Previous                                  string
 }
 
 type Receipt struct {

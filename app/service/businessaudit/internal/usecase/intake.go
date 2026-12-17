@@ -92,14 +92,15 @@ func (*DailyLimit) Error() string { return domain.Exhausted.Error() }
 func (*DailyLimit) Unwrap() error { return domain.Exhausted }
 
 type Usage struct {
-	Space        string      `json:"workspace"`
-	Plan         domain.Plan `json:"plan"`
-	Day          string      `json:"utcDay"`
-	Accepted     int64       `json:"accepted"`
-	Bytes        int64       `json:"eventBytes"`
-	Remaining    int64       `json:"remaining"`
-	Pending      int64       `json:"pending"`
-	LastSequence int64       `json:"sourceSequence"`
+	ConfirmedThrough int64       `json:"confirmedThrough"`
+	Space            string      `json:"workspace"`
+	Plan             domain.Plan `json:"plan"`
+	Day              string      `json:"utcDay"`
+	Accepted         int64       `json:"accepted"`
+	Bytes            int64       `json:"eventBytes"`
+	Remaining        int64       `json:"remaining"`
+	Pending          int64       `json:"pending"`
+	LastSequence     int64       `json:"sourceSequence"`
 }
 
 func (i Intake) Usage(ctx context.Context) (Usage, error) {
@@ -114,7 +115,7 @@ func (i Intake) Usage(ctx context.Context) (Usage, error) {
 		if err != nil {
 			return err
 		}
-		u = Usage{i.Source.Space, p, now.Format(time.DateOnly), h.Used, h.Bytes, p.EventsPerDay - h.Used, h.Pending, h.Sequence}
+		u = Usage{Space: i.Source.Space, Plan: p, Day: now.Format(time.DateOnly), Accepted: h.Used, Bytes: h.Bytes, Remaining: p.EventsPerDay - h.Used, Pending: h.Pending, LastSequence: h.Sequence, ConfirmedThrough: h.Confirmed}
 		return nil
 	})
 	if err != nil {

@@ -3,7 +3,10 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "domain",
-    srcs = ["event.go"],
+    srcs = [
+        "event.go",
+        "record.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/domain",
     visibility = ["//app/service/businessaudit:__subpackages__"],
 )

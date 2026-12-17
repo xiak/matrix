@@ -63,7 +63,7 @@ func Provision(ctx context.Context, admin *pgxpool.Pool, space, login string, pl
 		}
 		_, err := tx.Exec(ctx, "GRANT USAGE ON SCHEMA "+n+" TO "+role+"; GRANT SELECT, UPDATE(closed_at) ON workspace TO "+role+
 			"; GRANT SELECT, INSERT ON evidence TO "+role+"; GRANT SELECT, INSERT, UPDATE ON consumption TO "+role+
-			"; GRANT SELECT, INSERT, DELETE ON deliveries TO "+role)
+			"; GRANT SELECT, INSERT, UPDATE, DELETE ON rebuilds TO "+role+"; GRANT SELECT, INSERT, DELETE ON deliveries TO "+role)
 		return err
 	})
 }
@@ -95,6 +95,7 @@ func (l Ledger) Check(ctx context.Context, plan domain.Plan) error {
     AND NOT EXISTS(SELECT FROM pg_auth_members WHERE member=r.oid)
     AND NOT EXISTS(SELECT FROM pg_namespace ns WHERE left(nspname,6)='audit_' AND nspname<>$6 AND has_schema_privilege(r.oid,ns.oid,'USAGE'))
     AND NOT has_schema_privilege($6::text,'CREATE')
+    AND has_table_privilege('rebuilds','SELECT') AND has_table_privilege('rebuilds','UPDATE')
     AND NOT has_any_column_privilege('evidence','UPDATE') AND NOT has_table_privilege('evidence','DELETE,TRUNCATE')
     FROM workspace,pg_roles r WHERE rolname=current_user`, l.Space, plan.Revision, plan.EventsPerDay, plan.MaxEventBytes, plan.MaxPending, namespace(l.Space)).Scan(&safe)
 		if err != nil {
@@ -139,9 +140,10 @@ func (t transaction) Prior(source, id string) (*domain.Receipt, error) {
 
 func (t transaction) Head(source string, now time.Time) (domain.Head, error) {
 	var h domain.Head
-	err := t.tx.QueryRow(t.ctx, `SELECT coalesce((SELECT accepted FROM consumption WHERE day=$2::text::date),0), coalesce((SELECT event_bytes FROM consumption WHERE day=$2::text::date),0), (SELECT count(*) FROM deliveries),
- coalesce(head.seq,0),coalesce(head.digest,'') FROM (SELECT 1) q
- LEFT JOIN LATERAL (SELECT seq,digest FROM evidence WHERE source=$1 ORDER BY seq DESC LIMIT 1) head ON true`, source, now.UTC().Format(time.DateOnly)).Scan(&h.Used, &h.Bytes, &h.Pending, &h.Sequence, &h.Previous)
+	err := t.tx.QueryRow(t.ctx, `SELECT coalesce(c.accepted,0),coalesce(c.event_bytes,0),(SELECT count(*) FROM deliveries),
+ coalesce(head.seq,0),coalesce(head.digest,''),coalesce(least((SELECT min(seq)-1 FROM deliveries WHERE source=$1),(SELECT next_seq-1 FROM rebuilds WHERE source=$1)),head.seq,0) FROM (SELECT 1) q
+ LEFT JOIN consumption c ON c.day=$2::text::date
+ LEFT JOIN LATERAL (SELECT seq,digest FROM evidence WHERE source=$1 ORDER BY seq DESC LIMIT 1) head ON true`, source, now.UTC().Format(time.DateOnly)).Scan(&h.Used, &h.Bytes, &h.Pending, &h.Sequence, &h.Previous, &h.Confirmed)
 	return h, err
 }
 

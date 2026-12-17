@@ -189,3 +189,106 @@ func TestLedger(t *testing.T) {
 		}
 	}
 }
+
+type testProjection struct {
+	docs                    map[string]domain.Record
+	writes                  int
+	failAfterWrite, offline bool
+}
+
+func (p *testProjection) Read(ctx context.Context, id string) (domain.Record, bool, error) {
+	if p.offline {
+		return domain.Record{}, false, errors.New("offline")
+	}
+	r, ok := p.docs[id]
+	return r, ok, nil
+}
+func (p *testProjection) Send(ctx context.Context, r domain.Record) error {
+	p.writes++
+	p.docs[r.DocumentID()] = r
+	if p.failAfterWrite {
+		return errors.New("response lost")
+	}
+	return nil
+}
+
+func TestConfirmOnlyConsecutiveVerifiedRecords(t *testing.T) {
+	ctx := t.Context()
+	l, _ := openWorkspace(t, domain.Plan{Revision: "p", EventsPerDay: 10, MaxEventBytes: 1024, MaxPending: 2})
+	i := usecase.Intake{Source: domain.Source{Space: l.Space, ID: "app", Actions: []string{"approval"}}, Store: l, Now: time.Now}
+	records := make([]domain.Record, 2)
+	for n := range records {
+		e := domain.Event{ID: fmt.Sprintf("evt-%d", n), OccurredAt: time.Now().UTC().Format(time.RFC3339), Actor: "a", Action: "approval", Target: "t", Outcome: "success", Correlation: "trace"}
+		r, err := i.Receive(ctx, e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records[n] = domain.Record{Receipt: r, Event: e}
+	}
+	if err := l.Confirm(ctx, records[1]); !errors.Is(err, domain.Conflict) {
+		t.Fatal("skipped gap", err)
+	}
+	projection := &testProjection{offline: true, docs: map[string]domain.Record{}}
+	d := usecase.Delivery{Source: i.Source, Store: l, Index: projection}
+	check := func(confirmed int64) {
+		t.Helper()
+		u, err := i.Usage(ctx)
+		if err != nil || u.ConfirmedThrough != confirmed || u.Accepted != 2 || u.LastSequence != 2 || u.Pending != 2-confirmed {
+			t.Fatal("wrong frontier", u, err)
+		}
+	}
+	if ok, err := d.Advance(ctx); ok || err == nil {
+		t.Fatal("offline index accepted")
+	}
+	check(0)
+	projection.offline = false
+	projection.failAfterWrite = true
+	if ok, err := d.Advance(ctx); ok || err == nil {
+		t.Fatal("lost result accepted")
+	}
+	check(0)
+	projection.failAfterWrite = false
+	if ok, err := d.Advance(ctx); !ok || err != nil || projection.writes != 1 {
+		t.Fatal("lost response duplicated", err)
+	}
+	check(1)
+	projection.docs[records[1].DocumentID()] = records[0]
+	if ok, err := d.Advance(ctx); ok || !errors.Is(err, domain.Corrupt) {
+		t.Fatal("substitution accepted", err)
+	}
+	check(1)
+	delete(projection.docs, records[1].DocumentID())
+	if ok, err := d.Advance(ctx); !ok || err != nil {
+		t.Fatal(err)
+	}
+	check(2)
+	if ok, err := d.Advance(ctx); ok || err != nil || projection.writes != 2 {
+		t.Fatal("duplicate delivery", err)
+	}
+	if err := l.Rebuild(ctx, i.Source.ID); err != nil {
+		t.Fatal(err)
+	}
+	projection.docs = map[string]domain.Record{}
+	verify := func(confirmed int64) {
+		t.Helper()
+		u, err := i.Usage(ctx)
+		if err != nil || u.Accepted != 2 || u.Pending != 0 || u.ConfirmedThrough != confirmed {
+			t.Fatal("rebuild changed quota or skipped", u, err)
+		}
+	}
+	verify(0)
+	if ok, err := d.Advance(ctx); !ok || err != nil {
+		t.Fatal("rebuild", err)
+	}
+	if err := l.Rebuild(ctx, i.Source.ID); err != nil {
+		t.Fatal(err)
+	}
+	verify(1)
+	if ok, err := d.Advance(ctx); !ok || err != nil {
+		t.Fatal("resume rebuild", err)
+	}
+	verify(2)
+	if len(projection.docs) != 2 || projection.writes != 4 {
+		t.Fatal("unexpected repair writes")
+	}
+}
