@@ -401,16 +401,17 @@ T02 可独立推进，边界落在[审计接收与查证](FEAT-014-design.md#12-
 
 ### T07–T10 解决方案编排与应用中心
 
-**2026-12-17，隔离验收**　从 `07f8a2e72` 的主干切出，变更与门禁由 [功能分支的 MR](https://github.com/xiak/matrix/pulls?q=is%3Apr+head%3Afeat%2Fsolution-application-center) 追溯。验收负责人范围为方案、托管资源与应用托管。真实测试只使用本次独立数据库、临时普通账号、随机工作负载密钥和带归属标记的容器。未改客户安装或生产资源。正式上线与容量签收另行组织。
+**2026-12-17，隔离验收**　从 `07f8a2e72` 的主干切出，变更与门禁由 [MR #78](https://github.com/xiak/matrix/pull/78) 追溯。验收负责人范围为方案、托管资源与应用托管。真实测试只使用本次独立数据库、临时普通账号、随机工作负载密钥和带归属标记的容器。未改客户安装或生产资源。正式上线与容量签收另行组织。
 
 | 范围 | 可复核结果 |
 | --- | --- |
 | T07 [领域测试](../../../app/service/paas/internal/composition/domain/plan_test.go) | 50 个逻辑服务加 4 项前置，104 条关系。26 批逐批校验，首批为 cache、db、events、pay，末批为 service-48、service-49。双向调用不形成开通环。乱序输入所得计划和摘要一致。开通环、发布环、混合环、悬空引用、版本冲突和重复消费输入均拒绝。用[文档样例](FEAT-014-design.md#32-多服务方案样例)实际执行得到两批、两项采购、一项复用、三项自备，重复 JSON 键被拒绝 |
+| T07、T08 [按真实预检批次启动](../../../test/authorityprocess/composition_test.go) | 普通账号向 PaaS 提交 50 个工作负载与 4 项前置。按返回的 26 个批次启动 50 个独立的[自研 HTTP 服务进程](../../../test/authorityprocess/testdata/shop/main.go)，共 3.25 秒。每批全部就绪后放行下一批，54 项前置探测和 25 对服务的 50 次双向调用均通过。首批使用本机就绪探针，预检不代购资源。原生资源另在下列业务流程验收 |
 | T08 [真实进程验收](../../../test/authorityprocess/composition_test.go) | 空目录没有可用新购项。停售 MySQL 拒绝新购，停售 Redis 的已有实例仍可复用。同一引用由另一账号查询统一不可用。逐次比较预检前后实例、配额和操作数，没有资源变更。随后通过产品 API 新购 MySQL 8.4、RabbitMQ 4.1.8，复用已就绪的 Redis 8.2.11 |
 | T09 [应用中心](../../../app/ui/platform/_frontend/src/features/control-plane/renderers/ApplicationCenter.tsx) | 两个普通账号、poc 与 prod 两个隔离环境，同名系统和服务独立。自备支付契约与工作负载分别可见。托管[自研容器](../../../test/authorityprocess/testdata/shop/main.go)实测第 1 代 READY、HEALTHY，停机后第 2 代 STOPPED、UNKNOWN。另测[分页、过期与跨账号投影](../../../app/service/paas/internal/composition/data/authority/hosting_test.go)和[切换身份、解绑确认](../../../app/ui/platform/_frontend/src/features/control-plane/renderers/ApplicationCenter.test.tsx) |
 | T10 真实绑定与释放 | 两个自研 HTTPS 服务各持独立密钥，四项授权。订单经 MySQL 提交和读回、Redis 写入、RabbitMQ 发布和消费，采购服务从同一缓存读写。订单解绑后旧连接失效、旧密码重连失败。重启 Redis 后数据与采购授权保留，订单授权未复活。MySQL 与 RabbitMQ 的现有会话和重新登录同样受阻。全部解绑后 3 个原实例和对外版本保留，再单独授权终止试验实例 |
 | T10 绑定与终止竞争 | 实测 RabbitMQ 与 MySQL 先受理终止（202），占用失败（409）。在 PostgreSQL 行锁处安排 Redis 先取得占用（200），旧快照上的终止被拒绝（409）。撤销后再授权终止，三种资源均无悬挂引用 |
 
-本轮 [TestSolutionApplicationCenter](../../../test/authorityprocess/composition_test.go) 在 PostgreSQL 18 和 Docker 上耗时 **189.68 秒**，含真实 IAM、PaaS、受限 worker、原生协议、重启和清理。RabbitMQ 非交互注册改用受支持的密码校验值，试验客户通过原有 worker 接口取得独立的部署策略。升级验证沿用[固定前序版本门禁](../../../app/service/paas/internal/managedservice/data/postgres/integration_test.go)。控制台语言和组件共 8 项测试通过，两套内嵌输出共 579 个文件逐字节一致。
+本轮 [TestSolutionApplicationCenter](../../../test/authorityprocess/composition_test.go) 在 PostgreSQL 18 和 Docker 上耗时 **138.09 秒**，含真实 IAM、PaaS、受限 worker、原生协议、重启和清理。RabbitMQ 非交互注册改用受支持的密码校验值，试验客户通过原有 worker 接口取得独立的部署策略。升级验证沿用[固定前序版本门禁](../../../app/service/paas/internal/managedservice/data/postgres/integration_test.go)。控制台语言和组件共 8 项测试通过，两套内嵌输出共 579 个文件逐字节一致。
 
-**放行边界**　[当前契约](FEAT-014-design.md#33-应用中心的交互契约)限当前用户在本安装的环境。实跑 1 个托管容器与 2 个自研 HTTPS 测试服务。50 服务验证的是拓扑、计划与先后约束，尚不覆盖 T11 受控批量发布和容量承诺。新购按技术规格交接原有开通流程，正式采购订单、报价、扣费及第三方订阅留在相应任务。外部资源不代管密码、不执行销毁。旧 Redis 无独立 ACL 的实例保留既有接入方式，本阶段不在线改造。
+**放行边界**　[当前契约](FEAT-014-design.md#33-应用中心的交互契约)限当前用户在本安装的环境。拓扑演练实跑 50 个独立的本机进程。产品验收另跑 1 个托管容器与 2 个自研 HTTPS 服务。T11 受控批量发布、50 个托管部署的容量承诺仍需另行验证。新购按技术规格交接原有开通流程，正式采购订单、报价、扣费及第三方订阅留在相应任务。外部资源不代管密码、不执行销毁。旧 Redis 无独立 ACL 的实例保留既有接入方式，本阶段不在线改造。
