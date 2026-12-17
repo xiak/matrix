@@ -133,6 +133,8 @@ BEGIN
        OR has_table_privilege('matrix_paas_worker','managedservice.consumer_bindings','SELECT,UPDATE')
        OR has_any_column_privilege('matrix_paas_api','managedservice.consumer_bindings','UPDATE')
        OR NOT has_function_privilege('matrix_paas_api','managedservice.request_consumer_release(text,text,text,bigint)','EXECUTE')
+       OR NOT EXISTS (SELECT FROM pg_class WHERE oid='composition.rollouts'::regclass AND relrowsecurity AND relforcerowsecurity)
+       OR has_table_privilege('matrix_paas_api','composition.rollouts','UPDATE,DELETE')
        OR has_table_privilege('matrix_paas_api','composition.revisions','UPDATE,DELETE') THEN
         RAISE EXCEPTION 'application composition authority is invalid';
     END IF;

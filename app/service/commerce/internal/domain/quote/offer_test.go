@@ -163,3 +163,55 @@ func TestIndependentWarningsAndFractionalBoundary(t *testing.T) {
 		t.Fatal("overflow")
 	}
 }
+
+func TestSolutionRecommendationKeepsJointEvidenceAndAmounts(t *testing.T) {
+	offer := func(name string, keys ...string) Offer {
+		o := sample()
+		o.Product = name
+		o.DiscountBPS = 0
+		o.Terms = "monthly-trial-no-payment"
+		o.Orders = nil
+		o.Estimates = nil
+		o.Dimensions = nil
+		limits := map[string]Limit{}
+		one := int64(1)
+		for _, key := range keys {
+			o.Dimensions = append(o.Dimensions, Dimension{key, "units", &one})
+			limits[key] = Limit{1, 4096, 1, 5}
+		}
+		o.Profiles = []Profile{{ID: "trial", Evidence: "tested", Limits: limits}}
+		return o
+	}
+	tenant := offer("tenancy", "enterprises", "retentionHours")
+	audit := offer("business-audit", "eventsPerDay", "maxEventBytes", "eventsPerSecond", "retentionDays", "concurrentQueries", "maxExport", "maxPending")
+	template := Template{"trial", "r1", "solo", []Qualification{{"trial", "trial", "reviewed", 10, 30}}}
+	b := Brief{"trial", "r1", "solo", "sandbox", "best-effort", Values{"enterprises": 2, "retentionHours": 24, "eventsPerDay": 3, "maxEventBytes": 1000, "typicalBytes": 100, "eventsPerSecond": 1, "peakSeconds": 2, "retentionDays": 30, "onlineDays": 7, "concurrentQueries": 1, "maxExport": 0}, 2000}
+	opt := Option{Choice{Mode: "recommend"}, Choice{Mode: "recommend"}, "application"}
+	get := func() (Recommendation, error) { return template.Recommend(b, opt, tenant, audit, now) }
+	a, err := get()
+	if err != nil || a.RawBytes["daily"] != 300 || a.RawBytes["online"] != 2100 || a.RawBytes["retained"] != 9000 || a.MonthlyMinor != 1065 {
+		t.Fatal(err, a)
+	}
+	opt.Identity = "enterprise"
+	if z, err := get(); err != nil || a.Fingerprint == z.Fingerprint || a.MonthlyMinor != z.MonthlyMinor {
+		t.Fatal("identity source not bound")
+	}
+	template.Pairs[0].Audit = "other"
+	if _, err := get(); err != Outside {
+		t.Fatal("independent capacity evidence was combined")
+	}
+	template.Pairs[0].Audit = "trial"
+	b.Needs["eventsPerDay"] = math.MaxInt64
+	if _, err := get(); err != Overflow {
+		t.Fatal("overflow")
+	}
+	b.Needs["eventsPerDay"] = 3
+	audit.Dimensions[0].PriceMinor = nil
+	if _, err := get(); err != Unavailable {
+		t.Fatal("missing price")
+	}
+	audit.Until = now
+	if _, err := get(); err != Unavailable {
+		t.Fatal("expired")
+	}
+}

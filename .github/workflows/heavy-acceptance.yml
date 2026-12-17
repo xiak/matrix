@@ -181,7 +181,7 @@ jobs:
             history: true
             # Share pinned images but keep provider and application-center
             # databases isolated. Run native round trips serially.
-            minutes: 26
+            minutes: 30
           - lane: authority-predecessor
             history: true
             # Build only the fixed rolling predecessor and current authority
@@ -537,7 +537,7 @@ jobs:
             test/authorityprocess 18m
           time bash .github/scripts/run-go-test-selection.sh \
             'TestSolutionApplicationCenter' \
-            test/authorityprocess 6m
+            test/authorityprocess 10m
 
       - name: Natural minimum session idle expiry
         if: matrix.lane == 'authority-session-idle'

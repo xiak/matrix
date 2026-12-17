@@ -3,7 +3,10 @@ package authorityprocess
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -50,13 +53,19 @@ func (a trialAPI) call(t *testing.T, key, path string, body any, want int) []byt
 
 func trialTLS(t *testing.T) ([]byte, []byte, *x509.CertPool) {
 	t.Helper()
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	var key crypto.Signer
+	var err error
+	if os.Getenv("MATRIX_SOLUTION_BROWSER") != "" {
+		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	} else {
+		_, key, err = ed25519.GenerateKey(rand.Reader)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
 	cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour), DNSNames: []string{"host.docker.internal"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	raw, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, key)
+	raw, err := x509.CreateCertificate(rand.Reader, cert, cert, key.Public(), key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +131,7 @@ func trialIdentity(t *testing.T, iam, operator, label string) (trialParty, []str
 }
 
 type commercialTrial struct {
+	solution                         map[string]json.RawMessage
 	api                              trialAPI
 	buyer, other, collector, finance trialParty
 	binary                           string
@@ -209,7 +219,27 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 	if runtimeStudy() {
 		grants[2]["collect"] = meterKeys
 	}
-	policy, err := json.Marshal(map[string]any{"offers": offers, "book": book, "grants": grants, "studies": studies, "pricing": pricing})
+	config := map[string]any{"offers": offers, "book": book, "grants": grants, "studies": studies, "pricing": pricing}
+	var adviser trialParty
+	if os.Getenv("MATRIX_SOLUTION_STUDY") == "1" {
+		if !runtimeStudy() || auditExperiment() != "" {
+			t.Fatal("solution acceptance requires the two dedicated hosted studies")
+		}
+		var private []string
+		adviser, private = trialIdentity(t, iam, operator, "adviser")
+		credentials = append(credentials, private...)
+		g := adviser.grant()
+		g["products"], g["advises"] = products, buyer.account
+		config["grants"] = append(grants, g)
+		config["workbench"] = map[string]any{
+			"alias": "retail-pilot", "targetBps": 3000,
+			"template": map[string]any{"version": "retail-v1", "region": "local-primary", "isolation": "dedicated-db",
+				"pairs": []map[string]any{{"tenancy": "sandbox", "audit": "sandbox", "evidence": "onboarding-audit-v1", "maxPeakSeconds": 1, "onlineDays": 30}}},
+			"reservations": map[string]any{"web": map[string]int{"milliCpu": 2}, "postgres": map[string]int{"milliCpu": 2, "baseBytes": 8388608},
+				"elasticsearch": map[string]int{"milliCpu": 5}, "logstash": map[string]int{"milliCpu": 5}, "kibana": map[string]int{"milliCpu": 5}},
+		}
+	}
+	policy, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +251,33 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 	if json.Unmarshal(api.call(t, buyer.key, "offers", nil, 200), &list) != nil || len(list) != 2 {
 		t.Fatal("catalog")
 	}
-	return &commercialTrial{api: api, buyer: buyer, other: other, collector: collector, finance: finance, binary: binary}, append(credentials, pw)
+	trial := &commercialTrial{api: api, buyer: buyer, other: other, collector: collector, finance: finance, binary: binary}
+	if adviser.key != "" {
+		trial.acceptSolution(t, adviser)
+		if browser := os.Getenv("MATRIX_SOLUTION_BROWSER"); browser != "" {
+			// Only ephemeral test principals cross this private pipe. Pin the
+			// exact loopback certificate without modifying the OS trust store.
+			input, err := json.Marshal(map[string]string{"endpoint": api.endpoint, "cert": string(api.certificate), "sa": adviser.key, "buyer": buyer.key})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer clear(input)
+			ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "node", filepath.Join(root, "test", "authorityprocess", "testdata", "workbench.cjs"), browser, os.Getenv("MATRIX_SOLUTION_SCREENSHOTS"))
+			cmd.Env = []string{}
+			for _, k := range []string{"PATH", "NODE_PATH", "SystemRoot", "TEMP", "TMP", "USERPROFILE", "HOME", "LOCALAPPDATA"} {
+				cmd.Env = append(cmd.Env, k+"="+os.Getenv(k))
+			}
+			cmd.Stdin = bytes.NewReader(input)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("workbench browser failed at %s", safeBrowserStep(out))
+			}
+			t.Log("workbench browser passed graph, comparison, buyer acceptance and export")
+		}
+	}
+	return trial, append(credentials, pw)
 }
 
 func provisionTrialCommerce(t *testing.T, ctx context.Context, root, dir, iam string, policy []byte) (trialAPI, string, string) {
@@ -265,6 +321,13 @@ func provisionTrialCommerce(t *testing.T, ctx context.Context, root, dir, iam st
 func (c *commercialTrial) quote(t *testing.T, team serviceTeam) json.RawMessage {
 	t.Helper()
 	name := team.name
+	if c.solution != nil {
+		v := c.solution[name]
+		if len(v) == 0 {
+			t.Fatal("missing accepted commercial line")
+		}
+		return v
+	}
 	values := map[string]int{"enterprises": 2, "retentionHours": 24}
 	target := int64(1920)
 	capacity := "enterprises"
@@ -464,4 +527,126 @@ func exerciseSelectedProduct(t *testing.T, api trialAPI, team serviceTeam, other
 		t.Fatal("usage")
 	}
 	t.Logf("%s service quota enforced, occupied=%d accepted=%d bytes=%d excess=429", team.name, u.Occupied, u.Accepted, u.EventBytes)
+}
+
+func (c *commercialTrial) acceptSolution(t *testing.T, sa trialParty) {
+	t.Helper()
+	type doc = map[string]any
+	a := c.api
+	a.call(t, c.buyer.key, "workbench", nil, 403)
+	a.call(t, sa.key, "workbench", nil, 200)
+	needs := doc{"enterprises": 1, "retentionHours": 24, "eventsPerDay": 1, "typicalBytes": 169, "maxEventBytes": 1024, "eventsPerSecond": 1, "peakSeconds": 1, "onlineDays": 7, "retentionDays": 30, "concurrentQueries": 1, "maxExport": 0}
+	brief := doc{"template": "retail-v1", "environment": "sandbox", "region": "local-primary", "isolation": "dedicated-db", "recovery": "best-effort", "needs": needs, "budgetMinor": 2500}
+	compact := doc{"identity": "application", "tenancy": doc{"mode": "recommend"}, "audit": doc{"mode": "recommend"}}
+	reserve := doc{"identity": "enterprise",
+		"tenancy": doc{"mode": "custom", "profile": "sandbox", "selection": doc{"enterprises": 2, "retentionHours": 24}},
+		"audit":   doc{"mode": "custom", "profile": "sandbox", "selection": doc{"eventsPerDay": 2, "retentionDays": 30, "eventsPerSecond": 2, "maxPending": 3, "maxEventBytes": 1024, "concurrentQueries": 2, "maxExport": 0}}}
+	req := doc{"brief": brief, "options": []doc{compact, reserve}}
+	compare := func(expect int) []byte { return a.call(t, sa.key, "workbench/compare", req, expect) }
+	delete(needs, "maxExport")
+	compare(400)
+	needs["maxExport"] = 0
+	needs["peakSeconds"] = 2
+	compare(422)
+	needs["peakSeconds"] = 1
+	needs["enterprises"] = 3
+	compare(422)
+	needs["enterprises"] = 1
+	req["buyer"] = c.other.account
+	compare(400)
+	delete(req, "buyer")
+	type plan struct {
+		MonthlyMinor, BudgetDeltaMinor int64
+		Links                          [][3]string
+		RawBytes                       map[string]int
+		Items                          []struct {
+			Product  string
+			Selected struct {
+				Fingerprint string
+				TotalMinor  int64
+			}
+		}
+	}
+	var both []struct {
+		Plan                plan
+		CostNano, GrossNano int64
+		Digest              string
+		Resources           []struct{ Forecast struct{ TotalNano int64 } }
+	}
+	raw := compare(200)
+	if json.Unmarshal(raw, &both) != nil || len(both) != 2 || both[0].Digest == both[1].Digest || !bytes.Equal(raw, compare(200)) {
+		t.Fatal("solution comparison drift")
+	}
+	for i, p := range both {
+		b := p.Plan
+		if len(b.Items) != 2 || len(p.Resources) != 2 || b.MonthlyMinor != []int64{1670, 2820}[i] || b.BudgetDeltaMinor != b.MonthlyMinor-2500 || b.Items[0].Selected.TotalMinor+b.Items[1].Selected.TotalMinor != b.MonthlyMinor || p.CostNano <= 0 || p.CostNano != p.Resources[0].Forecast.TotalNano+p.Resources[1].Forecast.TotalNano || p.GrossNano != b.MonthlyMinor*10000000-p.CostNano || b.RawBytes["daily"] != 169 || b.RawBytes["online"] != 1183 || b.RawBytes["retained"] != 5070 || len(b.Links) != 3 || b.Links[2][0] != []string{"client", "tenancy"}[i] {
+			t.Fatal("invalid solution economics", i)
+		}
+		t.Logf("retail option %d monthlyMinor=%d costNano=%d grossNano=%d deltaMinor=%d", i, b.MonthlyMinor, p.CostNano, p.GrossNano, b.BudgetDeltaMinor)
+	}
+	selected := 1
+	if os.Getenv("MATRIX_SERVICE_TEAMS_TEST_PRESET") == "1" {
+		selected = 0
+	}
+	submit := doc{"id": "trial", "brief": brief, "option": []doc{compact, reserve}[selected], "digest": both[1-selected].Digest}
+	a.call(t, sa.key, "solutions", submit, 409)
+	submit["digest"] = both[selected].Digest
+	export := a.call(t, sa.key, "solutions", submit, 200)
+	if !bytes.Equal(export, a.call(t, sa.key, "solutions", submit, 200)) || !bytes.Equal(export, a.call(t, c.buyer.key, "solutions/trial", nil, 200)) {
+		t.Fatal("unstable customer export")
+	}
+	for _, k := range []string{c.buyer.account, c.other.account, sa.principal, sa.account, "costNano", "grossNano", "synthetic-window", "resources", "forecast", "principal", "postgres", "instance-millisecond"} {
+		if bytes.Contains(export, []byte(k)) {
+			t.Fatal("private data in customer projection")
+		}
+	}
+	var signed struct {
+		Fingerprint string
+		Plan        plan
+	}
+	if json.Unmarshal(export, &signed) != nil || signed.Fingerprint == "" || signed.Plan.MonthlyMinor != both[selected].Plan.MonthlyMinor {
+		t.Fatal("buyer proposal")
+	}
+	path := "solutions/trial/accept"
+	accept := doc{"fingerprint": signed.Fingerprint}
+	a.call(t, sa.key, path, accept, 403)
+	a.call(t, c.other.key, "solutions/trial", nil, 404)
+	a.call(t, c.other.key, path, accept, 404)
+	a.call(t, c.buyer.key, path, doc{"fingerprint": "obsolete"}, 409)
+	a.call(t, c.buyer.key, "quotes/trial-tenancy", nil, 404)
+	confirmed := a.call(t, c.buyer.key, path, accept, 200)
+	if !bytes.Equal(confirmed, a.call(t, c.buyer.key, path, accept, 200)) {
+		t.Fatal("repeated acceptance")
+	}
+	c.solution = map[string]json.RawMessage{}
+	for _, item := range signed.Plan.Items {
+		q := "quotes/trial-" + item.Product
+		var r struct{ Confirmed time.Time }
+		if json.Unmarshal(a.call(t, c.buyer.key, q, nil, 200), &r) != nil || r.Confirmed.IsZero() {
+			t.Fatal("missing buyer receipt")
+		}
+		var h struct {
+			Parameters json.RawMessage
+			Confirmed  time.Time
+			Product    string
+		}
+		if json.Unmarshal(a.call(t, c.buyer.key, q+"/confirm", doc{"fingerprint": item.Selected.Fingerprint}, 200), &h) != nil || !r.Confirmed.Equal(h.Confirmed) || h.Product != item.Product {
+			t.Fatal("incorrect handoff")
+		}
+		var param struct{ Revision string }
+		if json.Unmarshal(h.Parameters, &param) != nil || param.Revision != item.Selected.Fingerprint {
+			t.Fatal("stale quote handoff")
+		}
+		c.solution[item.Product] = h.Parameters
+	}
+	t.Logf("accepted option %d, submitted both exact receipts; customer isolation verified", selected)
+}
+
+func safeBrowserStep(out []byte) string {
+	for _, step := range []string{"launch", "open", "login", "graph", "comparison", "quote", "buyer", "accept", "export", "mobile"} {
+		if bytes.Contains(out, []byte("gate-"+step+"!")) {
+			return step
+		}
+	}
+	return "startup"
 }

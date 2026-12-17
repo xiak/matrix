@@ -3021,6 +3021,7 @@ type managedProductFixture struct {
 }
 
 type managedProductImages struct {
+	upgrade, next string
 	customer      string
 	postgres      string
 	mysql         string
@@ -16433,21 +16434,27 @@ func startManagedProductWorker(
 	images := managedProductImagesFromEnvironment(t)
 	artifact := images.postgres
 	if executionTenant != "organization-process" {
-		images.customer = customerImage(t, ctx, root, temporary, executionTenant)
+		images.customer = customerImage(t, ctx, root, temporary, executionTenant, "r1")
+		images.upgrade = customerImage(t, ctx, root, temporary, executionTenant, "r2")
+		images.next = customerImage(t, ctx, root, temporary, executionTenant, "r3")
 		artifact = images.customer
 	}
 	inputRoot := filepath.Join(temporary, "managed-worker-inputs")
 	if err := os.Mkdir(inputRoot, 0o700); err != nil {
 		t.Fatal("create private managed worker inputs")
 	}
+	entries := []apphostingv1.ArtifactCatalogEntry{}
+	builds := []string{artifact, images.upgrade, images.next}
+	slices.Sort(builds)
+	for _, id := range builds {
+		if id != "" {
+			entries = append(entries, apphostingv1.ArtifactCatalogEntry{ArtifactDigest: id, LocalReference: id, ImageIDs: []string{id}})
+		}
+	}
 	catalogBytes, err := apphostingv1.EncodeArtifactCatalog(apphostingv1.ArtifactCatalog{
 		APIVersion: apphostingv1.ArtifactCatalogAPIVersion,
 		Kind:       apphostingv1.ArtifactCatalogKind,
-		Entries: []apphostingv1.ArtifactCatalogEntry{{
-			ArtifactDigest: artifact,
-			LocalReference: artifact,
-			ImageIDs:       []string{artifact},
-		}},
+		Entries:    entries,
 	})
 	if err != nil {
 		t.Fatalf("encode browser artifact catalog: %v", err)

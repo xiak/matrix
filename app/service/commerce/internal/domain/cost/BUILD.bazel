@@ -4,6 +4,7 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "cost",
     srcs = [
+        "forecast.go",
         "showback.go",
         "team.go",
         "tokens.go",

@@ -199,3 +199,66 @@ func TestEnvironmentAndAcquisitionIdentity(t *testing.T) {
 		t.Fatal("overwrote revision")
 	}
 }
+
+func TestReleaseApprovalAndRecovery(t *testing.T) {
+	d := sample(50)
+	for i := 0; i < 3; i++ {
+		n := &d.Nodes[4+i]
+		n.Hosting = &Hosting{Application: n.Key, Deployment: n.Key, Revision: "old", Generation: 77}
+	}
+	for i := range d.Links {
+		if d.Links[i].Kind == "CALLS" || d.Links[i].Kind == "REQUIRES" {
+			d.Links[i].Accepts = []string{"r2"}
+		}
+	}
+	d, err := d.Normalize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := func(name string) Change {
+		return Change{Unit: name, Revision: "new", Version: "r2", Artifact: Digest("new")}
+	}
+	p := Proposal{Project: d.Project, System: d.System, Environment: d.Environment, Revision: d.Revision, Changes: []Change{change("service-02"), change("service-00")}}
+	r, err := d.Preview(p)
+	if err != nil || len(r.Steps) != 2 || len(r.Regression) != 50 || r.Steps[0].Unit != "service-00" || r.Steps[1].Batch != 2 {
+		t.Fatal(r, err)
+	}
+	slices.Reverse(p.Changes)
+	if same, err := d.Preview(p); err != nil || same.Digest != r.Digest {
+		t.Fatal("unstable approval")
+	}
+	p.Changes[0].Version = "r8"
+	if _, err := d.Preview(p); err != Incompatible {
+		t.Fatal("unverified consumer")
+	}
+	p.Changes[0] = p.Changes[1]
+	if _, err := d.Preview(p); err != Invalid {
+		t.Fatal("duplicate approval")
+	}
+	r.State = "RUNNING"
+	step, delivery := r.Pending()
+	delivery.Version = 31
+	if r.Recover() != Conflict {
+		t.Fatal("recovery while submission uncertain")
+	}
+	delivery.Operation = "op1"
+	r.Observe(delivery, "HEALTHY")
+	step, delivery = r.Pending()
+	if step.Unit != "service-02" {
+		t.Fatal("batch order")
+	}
+	r.Observe(delivery, "REJECTED")
+	if r.State != "FAILED" || r.Recover() != nil {
+		t.Fatal("missing recovery")
+	}
+	step, delivery = r.Pending()
+	if step.Unit != "service-00" {
+		t.Fatal("restoring an untouched service")
+	}
+	delivery.Operation = "op2"
+	r.Observe(delivery, "HEALTHY")
+	restored, err := r.FinalDesign(d)
+	if err != nil || restored.Revision != d.Revision+1 || restored.Node("service-00").Hosting.Generation != 79 || restored.Node("service-02").Hosting.Generation != 77 || d.Node("service-00").Hosting.Generation != 77 || restored.Node("service-00").Artifact != d.Node("service-00").Artifact {
+		t.Fatal("recovery drift")
+	}
+}

@@ -53,7 +53,7 @@ func TestTrialPersistence(t *testing.T) {
 	if owner.Check(ctx) == nil {
 		t.Fatal("owner can serve")
 	}
-	for _, sql := range []string{"DELETE FROM commerce.quotes", "TRUNCATE commerce.meter_facts", "UPDATE commerce.active SET period='2026-02'"} {
+	for _, sql := range []string{"DELETE FROM commerce.quotes", "TRUNCATE commerce.meter_facts", "UPDATE commerce.active SET period='2026-02'", "DELETE FROM commerce.solution_offers", "TRUNCATE commerce.solution_acceptances"} {
 		if _, err := runtime.Exec(ctx, sql); err == nil {
 			t.Fatal("mutable history")
 		}
@@ -91,6 +91,53 @@ func TestTrialPersistence(t *testing.T) {
 	for range 3 {
 		if next := <-timestamps; next.IsZero() || !next.Equal(first) {
 			t.Fatal("duplicate acknowledgement")
+		}
+	}
+	// A collision on the second receipt must roll back the first receipt
+	// and the bundle acknowledgement, without replacing the older quote.
+	left, right := q, q
+	left.ID, right.ID = "bundle-left", "bundle-right"
+	plan := quote.Blueprint{Brief: quote.Brief{Needs: r.Needs}, RawBytes: quote.Values{"daily": 1}}
+	bundle := usecase.Solution{Buyer: "a", Adviser: "sa/u", Estimate: usecase.Estimate{Digest: "d", Plan: plan},
+		Sheet: usecase.Sheet{ID: "bundle", Expires: q.Expires, Plan: plan}, Trials: []quote.Trial{left, q}}
+	v, err := db.PublishSolution(ctx, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AcceptSolution(ctx, v, "u"); !errors.Is(err, quote.Stale) {
+		t.Fatal("accepted duplicate receipt", err)
+	}
+	if _, err := db.Lookup(ctx, "a", left.ID); !errors.Is(err, usecase.Missing) {
+		t.Fatal("partial quote")
+	}
+	var count int
+	if err := runtime.QueryRow(ctx, "SELECT count(*) FROM commerce.solution_acceptances WHERE buyer=$1 AND id=$2", "a", "bundle").Scan(&count); err != nil || count != 0 {
+		t.Fatal("partial acceptance", err)
+	}
+	bundle.Sheet.ID, bundle.Trials[1] = "corrected", right
+	v, err = db.PublishSolution(ctx, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		go func() {
+			stamp, err := db.AcceptSolution(ctx, v, "u")
+			if err != nil {
+				t.Error(err)
+			}
+			timestamps <- stamp
+		}()
+	}
+	at := <-timestamps
+	for range 3 {
+		if next := <-timestamps; next.IsZero() || !next.Equal(at) {
+			t.Fatal("duplicate bundle acknowledgement")
+		}
+	}
+	for _, line := range v.Trials {
+		got, err := db.Lookup(ctx, "a", line.ID)
+		if err != nil || got.Confirmed == nil || !got.Confirmed.Equal(at) {
+			t.Fatal("inconsistent bundle receipt", err)
 		}
 	}
 	f := cost.Fact{Account: "one", Resource: "pg", Source: "test", ID: "obs", Meter: "testing", Unit: "byte", From: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), Until: time.Date(2026, 1, 2, 1, 0, 0, 0, time.UTC), Quantity: 32}

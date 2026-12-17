@@ -1,0 +1,105 @@
+// Optional browser gate for the same short-lived HTTPS service and buyer.
+// Do not log request data, DOM contents, screenshots of credentials or errors.
+const { chromium } = require("playwright-core");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+let step = "launch";
+async function exercise() {
+  const input = JSON.parse(fs.readFileSync(0, "utf8"));
+  assert.match(input.endpoint, /^https:\/\/127\.0\.0\.1:\d+$/);
+  const cert = new crypto.X509Certificate(input.cert);
+  const pin = crypto
+    .createHash("sha256")
+    .update(cert.publicKey.export({ type: "spki", format: "der" }))
+    .digest("base64");
+  const browser = await chromium.launch({
+    executablePath: process.argv[2],
+    headless: true,
+    args: ["--ignore-certificate-errors-spki-list=" + pin],
+  });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1360, height: 980 }, locale: "zh-CN" });
+    const out = process.argv[3];
+    const capture = async (selector, file) => {
+      if (out) await page.locator(selector).screenshot({ path: path.join(out, file + ".png") });
+    };
+    page.setDefaultTimeout(9500);
+    const errors = [];
+    page.on("pageerror", () => errors.push(1));
+    await page.route("**/*", (route) =>
+      new URL(route.request().url()).origin === input.endpoint ? route.continue() : route.abort(),
+    );
+    step = "open";
+    const response = await page.goto(input.endpoint + "/workbench");
+    assert.equal(response.status(), 200);
+    assert.ok(response.headers()["content-security-policy"].includes("default-src 'none'"));
+    step = "login";
+    await page.fill("#credential", input.sa);
+    await page.click("#login button");
+    await page.waitForSelector("#studio:not([hidden])");
+    step = "graph";
+    const choice = page.locator("#options section").last();
+    const identity = choice.locator("select").first();
+    const before = await choice.locator("path.active").getAttribute("d");
+    await identity.selectOption("application");
+    assert.notEqual(await choice.locator("path.active").getAttribute("d"), before);
+    assert.match(await choice.locator("tbody tr:last-child td:first-child").textContent(), /客户应用/);
+    await identity.selectOption("enterprise");
+    await page.fill("#quote", "retail-browser");
+    await page.setViewportSize({ width: 1360, height: 1380 });
+    await page.locator("#options").evaluate((node) => node.scrollIntoView({ block: "center" }));
+    await capture("#options", "solution-topology");
+    await page.setViewportSize({ width: 1360, height: 980 });
+    step = "comparison";
+    await page.click("#configure button");
+    await page.waitForSelector("#results .amount");
+    assert.equal(await page.locator("#results .amount").count(), 2);
+    assert.match(await page.locator("#results").innerText(), /28\.20/);
+    await page.fill("#budget", "24");
+    assert.equal(await page.locator("#results section").count(), 0);
+    await page.fill("#budget", "25");
+    await page.click("#configure button");
+    await page.waitForSelector("#results .amount");
+    await capture("#results", "solution-comparison");
+    step = "quote";
+    await page.locator("#results button").last().click();
+    await page.waitForSelector("#offer .amount");
+    await page.click("#reset");
+    assert.equal(await page.locator("#results").textContent(), "");
+    assert.equal(await page.inputValue("#quote"), "");
+    step = "buyer";
+    await page.selectOption("#role", "buyer");
+    await page.fill("#credential", input.buyer);
+    await page.fill("#lookup", "retail-browser");
+    await page.click("#login button");
+    await page.waitForSelector("#offer .amount");
+    assert.ok(!/内部成本|毛利|synthetic-window/.test(await page.locator("body").innerText()));
+    step = "accept";
+    await page.locator("#offer .primary").click();
+    await page.getByText(/^已确认/).waitFor();
+    await capture("#offer", "solution-buyer");
+    step = "export";
+    const ready = page.waitForEvent("download");
+    await page.locator("#offer button").click();
+    const raw = fs.readFileSync(await (await ready).path(), "utf8");
+    assert.ok(
+      !/forecast|costNano|grossNano|buyer|adviser|principal|synthetic-window|password/.test(raw),
+    );
+    assert.equal(JSON.parse(raw).plan.monthlyMinor, 2820);
+    step = "mobile";
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
+      false,
+    );
+    assert.equal(errors.length, 0);
+  } finally {
+    await browser.close();
+  }
+}
+exercise().catch(() => {
+  process.stderr.write("gate-" + step + "!");
+  process.exitCode = 1;
+});

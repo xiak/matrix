@@ -1,0 +1,245 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  font:
+    15px/1.6 "Segoe UI",
+    "Microsoft YaHei",
+    sans-serif;
+  color: #1a2740;
+  background: #f5f7fa;
+  --muted: #52647c;
+  --teal: #006751;
+  --line: #dce4eb;
+}
+[hidden] {
+  display: none !important;
+}
+body,
+h1,
+h2,
+p {
+  margin: 0;
+}
+.wrap {
+  max-width: 1260px;
+  margin: auto;
+  padding: 0 28px;
+}
+header {
+  background: #122039;
+  color: white;
+}
+header strong {
+  letter-spacing: 0.12em;
+}
+header span {
+  color: #c6d3e2;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.bar,
+#login {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.bar {
+  justify-content: space-between;
+  padding: 16px 0;
+}
+#login {
+  align-items: end;
+  margin: 22px 0;
+}
+#access {
+  max-width: 860px;
+}
+h1 {
+  font-size: 30px;
+  letter-spacing: -0.02em;
+}
+h2 {
+  font-size: 18px;
+  margin-bottom: 6px;
+}
+h3 {
+  font-size: 15px;
+  margin: 16px 0 8px;
+}
+.eyebrow {
+  margin-top: 32px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--teal);
+  font-size: 12px;
+}
+section {
+  background: white;
+  padding: 22px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  margin: 14px 0;
+  min-width: 0;
+}
+p,
+small,
+summary {
+  color: var(--muted);
+}
+small {
+  display: block;
+}
+#status {
+  color: #8e400e;
+  min-height: 24px;
+}
+.fields,
+.pair {
+  display: grid;
+  gap: 14px;
+}
+.pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+.fields {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  padding: 12px 0;
+}
+label {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  color: #35465f;
+}
+input,
+button,
+select {
+  border-radius: 6px;
+  border: 1px solid #9bafc4;
+  padding: 9px 12px;
+  font: inherit;
+  background: white;
+  color: #172c46;
+  min-width: 0;
+}
+button,
+summary {
+  cursor: pointer;
+}
+button:hover {
+  background: #e2ebf0;
+}
+.primary {
+  background: var(--teal);
+  color: white;
+  border-color: var(--teal);
+  font-weight: 600;
+}
+.primary:hover {
+  background: #004b3b;
+}
+button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+input:focus-visible,
+button:focus-visible,
+select:focus-visible {
+  outline: 3px solid #2989cc;
+  outline-offset: 2px;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+th,
+td {
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  padding: 7px 4px;
+}
+th {
+  font-weight: 600;
+  color: #475c77;
+}
+.graph {
+  background: #f1f8f6;
+  border-radius: 8px;
+  margin: 14px 0;
+}
+.graph svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.graph text {
+  fill: #004f43;
+  font:
+    14px "Microsoft YaHei",
+    sans-serif;
+  text-anchor: middle;
+}
+.graph rect {
+  fill: white;
+  stroke: #78aa9d;
+}
+.graph path {
+  fill: none;
+  stroke: #157d70;
+  stroke-width: 1.7;
+}
+.graph .active {
+  stroke: #8c5500;
+  stroke-dasharray: 4;
+}
+.warning {
+  color: #95430a;
+}
+.amount {
+  font-size: 26px;
+  font-weight: 650;
+  color: var(--teal);
+  font-variant-numeric: tabular-nums;
+}
+html {
+  scroll-padding-top: 86px;
+}
+#context {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #f5f7fa;
+  border-bottom: 1px solid var(--line);
+  font-weight: 600;
+}
+#offer {
+  overflow-wrap: anywhere;
+}
+#results button,
+#offer button {
+  margin: 14px 12px 0 0;
+}
+@media (max-width: 790px) {
+  .pair {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .wrap {
+    padding: 0 14px;
+  }
+  section {
+    padding: 14px;
+  }
+  .bar {
+    gap: 9px;
+  }
+  #context {
+    position: static;
+  }
+}

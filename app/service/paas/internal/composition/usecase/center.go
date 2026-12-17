@@ -22,6 +22,7 @@ type Record struct {
 }
 type Environment struct {
 	Record
+	Rollout  *domain.Rollout  `json:"rollout,omitempty"`
 	Live     domain.Snapshot  `json:"live"`
 	Bindings []domain.Binding `json:"bindings"`
 }
@@ -30,12 +31,18 @@ type System struct {
 	ObservedAt   time.Time     `json:"observedAt"`
 }
 type Store interface {
+	AdvanceReceipt(context.Context, Command, bool) (*domain.Rollout, error)
+	Journal(context.Context, Command, domain.Rollout) (domain.Rollout, error)
 	Save(context.Context, Command, Record) (Record, error)
 	Load(context.Context, Scope, string, string) ([]Environment, error)
 	Acquire(context.Context, Command, domain.Claim) (domain.Binding, error)
 	Release(context.Context, Command, domain.Release) (domain.Binding, error)
 }
 type Authority interface {
+	Candidate(context.Context, domain.Node, domain.Step) error
+	Fence(context.Context, domain.Node, domain.Step, bool) (uint64, error)
+	Submit(context.Context, domain.Step, bool, string) (string, error)
+	Observe(context.Context, domain.Node, domain.Step, bool) (string, error)
 	Read(context.Context, domain.Design) (domain.Snapshot, error)
 	Resource(context.Context, string) (domain.Instance, error)
 	CanBindDeployment(context.Context, string) bool

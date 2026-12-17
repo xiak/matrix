@@ -71,13 +71,14 @@ type Hosting struct {
 	Generation  uint64 `json:"generation"`
 }
 type Link struct {
-	From      string `json:"from"`
-	To        string `json:"to"`
-	Kind      string `json:"kind"`
-	Version   string `json:"version"`
-	Input     string `json:"input,omitempty"`
-	TimeoutMS int    `json:"timeoutMs,omitempty"`
-	Fallback  string `json:"fallback,omitempty"`
+	From      string   `json:"from"`
+	To        string   `json:"to"`
+	Kind      string   `json:"kind"`
+	Version   string   `json:"version"`
+	Input     string   `json:"input,omitempty"`
+	TimeoutMS int      `json:"timeoutMs,omitempty"`
+	Fallback  string   `json:"fallback,omitempty"`
+	Accepts   []string `json:"accepts,omitempty"`
 }
 
 func PublicKey(encoded string) (*rsa.PublicKey, error) {
@@ -165,6 +166,19 @@ func (d Design) Normalize() (Design, error) {
 	inputs := map[[2]string]bool{}
 	consumers := map[string]int{}
 	for i, l := range d.Links {
+		if len(l.Accepts) > 0 {
+			if len(l.Accepts) > 16 || l.Kind == "BINDS" || l.Kind == "RELEASE" {
+				return Design{}, Invalid
+			}
+			a := slices.Clone(l.Accepts)
+			slices.Sort(a)
+			for j, v := range a {
+				if !ID(v) || strings.EqualFold(v, "latest") || j > 0 && v == a[j-1] {
+					return Design{}, Invalid
+				}
+			}
+			d.Links[i].Accepts = a
+		}
 		src, dst := nodes[l.From], nodes[l.To]
 		if src.Key == "" || dst.Key == "" || src.Version != l.Version || l.From == l.To {
 			return Design{}, Invalid

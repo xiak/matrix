@@ -73,8 +73,8 @@ func command[T any](ctx context.Context, s Store, c usecase.Command, apply func(
 	return value, tx.Commit(ctx)
 }
 
-const latest = `SELECT DISTINCT ON (environment) record FROM composition.revisions
- WHERE project=$1 AND system_id=$2 ORDER BY environment,revision DESC LIMIT 33`
+const latest = `SELECT env.record,(SELECT r.record FROM composition.rollouts r WHERE r.project=$1 AND r.system_id=$2 AND r.environment=env.environment ORDER BY r.ordinal DESC LIMIT 1) FROM (SELECT DISTINCT ON (environment) record,environment FROM composition.revisions
+ WHERE project=$1 AND system_id=$2 ORDER BY environment,revision DESC LIMIT 33) env ORDER BY env.environment`
 
 func records(ctx context.Context, tx pgx.Tx, project, system string) ([]usecase.Environment, error) {
 	rows, err := tx.Query(ctx, latest, project, system)
@@ -85,7 +85,7 @@ func records(ctx context.Context, tx pgx.Tx, project, system string) ([]usecase.
 	var result []usecase.Environment
 	for rows.Next() {
 		e := usecase.Environment{Bindings: []domain.Binding{}}
-		if err = rows.Scan(&e.Record); err != nil {
+		if err = rows.Scan(&e.Record, &e.Rollout); err != nil {
 			return nil, err
 		}
 		result = append(result, e)
@@ -104,6 +104,9 @@ func (s Store) Save(ctx context.Context, c usecase.Command, rec usecase.Record) 
 		}
 		all := make([]domain.Design, len(envs))
 		for i, e := range envs {
+			if e.Design.Environment == d.Environment && e.Rollout != nil && !e.Rollout.Terminal() {
+				return rec, domain.Conflict
+			}
 			all[i] = e.Design
 		}
 		if err = domain.CheckRevision(d, all); err != nil {
@@ -157,7 +160,7 @@ func (s Store) Load(ctx context.Context, a usecase.Scope, project, system string
 			return nil, err
 		}
 		for i := range envs {
-			if envs[i].Design.Environment == b.Environment && envs[i].Design.Revision == b.Revision {
+			if envs[i].Design.Environment == b.Environment && (envs[i].Design.Revision == b.Revision || b.State != "RELEASED") {
 				envs[i].Bindings = append(envs[i].Bindings, b)
 				break
 			}
@@ -168,6 +171,15 @@ func (s Store) Load(ctx context.Context, a usecase.Scope, project, system string
 
 func (s Store) Acquire(ctx context.Context, c usecase.Command, r domain.Claim) (domain.Binding, error) {
 	return command(ctx, s, c, func(tx pgx.Tx) (domain.Binding, error) {
+		envs, err := records(ctx, tx, r.Project, r.System)
+		if err != nil {
+			return domain.Binding{}, err
+		}
+		for _, e := range envs {
+			if e.Design.Environment == r.Environment && e.Rollout != nil && !e.Rollout.Terminal() {
+				return domain.Binding{}, domain.Conflict
+			}
+		}
 		var raw [15]byte
 		if _, err := rand.Read(raw[:]); err != nil {
 			return domain.Binding{}, err
@@ -191,5 +203,101 @@ func (s Store) Release(ctx context.Context, c usecase.Command, r domain.Release)
 			return b, domain.Conflict
 		}
 		return b, err
+	})
+}
+
+// Reserve the key without retaining an open transaction through a network
+// operation. Other transitions claim it in the same transaction as the result.
+func claimAdvance(ctx context.Context, tx pgx.Tx, c usecase.Command) error {
+	tag, err := tx.Exec(ctx, `INSERT INTO composition.receipts(tenant_id,principal,action,command_key,digest,decision,result)
+ VALUES($1,$2,'ADVANCE_INTENT',$3,$4,$5,'{}') ON CONFLICT DO NOTHING`, c.Account, c.Principal, c.Key, c.Digest, c.Decision)
+	if err != nil || tag.RowsAffected() == 1 {
+		return err
+	}
+	var prior string
+	if err = tx.QueryRow(ctx, "SELECT digest FROM composition.receipts WHERE action='ADVANCE_INTENT' AND command_key=$1", c.Key).Scan(&prior); err != nil {
+		return err
+	}
+	if prior != c.Digest {
+		return domain.ReplayConflict
+	}
+	return nil
+}
+
+func (s Store) AdvanceReceipt(ctx context.Context, c usecase.Command, dispatch bool) (*domain.Rollout, error) {
+	if !domain.ID(c.Key) {
+		return nil, domain.Invalid
+	}
+	tx, err := s.begin(ctx, c.Scope, dispatch)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(context.Background())
+	var prior string
+	var r domain.Rollout
+	err = tx.QueryRow(ctx, "SELECT digest,result FROM composition.receipts WHERE action='ADVANCE' AND command_key=$1", c.Key).Scan(&prior, &r)
+	if err == nil {
+		if prior != c.Digest {
+			return nil, domain.ReplayConflict
+		}
+		return &r, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if !dispatch {
+		return nil, nil
+	}
+	if err = claimAdvance(ctx, tx, c); err != nil {
+		return nil, err
+	}
+	return nil, tx.Commit(ctx)
+}
+
+func (s Store) Journal(ctx context.Context, c usecase.Command, r domain.Rollout) (domain.Rollout, error) {
+	return command(ctx, s, c, func(tx pgx.Tx) (domain.Rollout, error) {
+		envs, err := records(ctx, tx, r.Project, r.System)
+		if err != nil {
+			return r, err
+		}
+		for _, e := range envs {
+			if e.Design.Environment != r.Environment {
+				continue
+			}
+			if domain.Digest(e.Design) != r.Base || r.Revision != e.Design.Revision {
+				return r, domain.Conflict
+			}
+			last := e.Rollout
+			if r.Version == 1 {
+				if last != nil && !last.Terminal() {
+					return r, domain.Conflict
+				}
+			} else if last == nil || last.ID != r.ID || last.Version+1 != r.Version || last.Terminal() {
+				return r, domain.Conflict
+			}
+			if c.Action == "ADVANCE" {
+				if err = claimAdvance(ctx, tx, c); err != nil {
+					return r, err
+				}
+			}
+			_, err = tx.Exec(ctx, `INSERT INTO composition.rollouts(tenant_id,principal,project,system_id,environment,revision,id,version,record)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, c.Account, c.Principal, r.Project, r.System, r.Environment, r.Revision, r.ID, r.Version, r)
+			if err != nil {
+				return r, err
+			}
+			if r.State == "SUCCEEDED" || r.State == "RESTORED" {
+				d, err := r.FinalDesign(e.Design)
+				if err != nil {
+					return r, err
+				}
+				_, err = tx.Exec(ctx, `INSERT INTO composition.revisions(tenant_id,principal,project,system_id,environment,revision,record)
+ VALUES($1,$2,$3,$4,$5,$6,$7)`, c.Account, c.Principal, d.Project, d.System, d.Environment, d.Revision, usecase.Record{Design: d, Digest: domain.Digest(d)})
+				if err != nil {
+					return r, err
+				}
+			}
+			return r, nil
+		}
+		return r, domain.Unavailable
 	})
 }

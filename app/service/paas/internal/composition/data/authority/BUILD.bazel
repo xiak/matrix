@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "current.go",
         "hosting.go",
+        "rollout.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/paas/internal/composition/data/authority",
     visibility = ["//app/service/paas:__subpackages__"],

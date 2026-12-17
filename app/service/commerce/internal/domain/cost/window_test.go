@@ -182,3 +182,21 @@ func TestPoolCostAndRevenueConservation(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectionUsesTheSameMetersWithoutPostingFacts(t *testing.T) {
+	b, s, o := measured()
+	a := map[string]Reservation{"db": {MilliCPU: 1, BaseBytes: 5}}
+	f, err := s.Forecast(b, a, 2, 7, o.Start)
+	if err != nil || len(f.Items) != 3 || f.Items[0].Quantity != 5356800000000 || f.Items[1].Quantity != 2678400000 || f.Items[2].Quantity != 32140800000 || f.TotalNano != f.Items[0].Nano+f.Items[1].Nano+f.Items[2].Nano {
+		t.Fatal(f, err)
+	}
+	if _, err := s.Forecast(b, a, math.MaxInt64, 7, o.Start); err != Overflow {
+		t.Fatal(err)
+	}
+	if _, err := s.Forecast(b, a, 1, 7, o.Start.AddDate(0, 1, 0)); err != Invalid {
+		t.Fatal("wrong rate period")
+	}
+	if _, err := s.Forecast(b, nil, 1, 7, o.Start); err != Invalid {
+		t.Fatal("missing reservation")
+	}
+}

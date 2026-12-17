@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>解决方案工作台 · MATRIX</title>
+    <link href="/workbench.css" rel="stylesheet" />
+    <script src="/workbench.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <strong>MATRIX <span> / 解决方案</span></strong
+        ><span class="tag">隔离试验 · 无真实扣费</span><button id="reset" hidden>切换身份</button>
+      </div>
+    </header>
+    <main class="wrap">
+      <p class="eyebrow">SOLUTION DESIGN</p>
+      <h1>解决方案工作台</h1>
+      <div id="status" role="status" aria-live="polite"></div>
+      <section id="access">
+        <h2>零售客户 · 企业入驻与业务审计</h2>
+        <p>架构师使用客户委托比较资源方案。买方可在自己的会话中查看并确认指定报价。</p>
+        <form id="login" autocomplete="off">
+          <label
+            >访问身份<select id="role">
+              <option value="sa">解决方案架构师</option>
+              <option value="buyer">买方</option>
+            </select></label
+          >
+          <label
+            >临时 IAM 会话<input
+              id="credential"
+              type="password"
+              required
+              autocomplete="off"
+              maxlength="8192"
+          /></label>
+          <label hidden id="reference"
+            >报价编号<input id="lookup" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" maxlength="64"
+          /></label>
+          <button class="primary">进入</button>
+        </form>
+        <small>会话仅用于本页的同源请求，切换身份或离开页面后清除。</small>
+      </section>
+      <div id="studio" hidden>
+        <div id="context" class="bar"></div>
+        <form id="configure">
+          <section>
+            <h2>客户需求</h2>
+            <p>按试点账户填写需求。容量、地域与隔离属于硬约束，预算用于提示差额。</p>
+            <div class="fields" id="requirements"></div>
+            <div class="bar">
+              <label
+                >月预算（元）<input id="budget" type="number" min="0.01" step="0.01" required value="25"
+              /></label>
+              <span>恢复目标 · 尽力恢复，无承诺时限</span>
+            </div>
+          </section>
+          <div class="pair" id="options"></div>
+          <div class="bar">
+            <button class="primary">重新计算并比较</button>
+            <label
+              >报价编号<input
+                required
+                id="quote"
+                maxlength="64"
+                pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}"
+            /></label>
+          </div>
+        </form>
+        <div id="results" class="pair" aria-live="polite"></div>
+      </div>
+      <section id="offer" hidden></section>
+    </main>
+  </body>
+</html>

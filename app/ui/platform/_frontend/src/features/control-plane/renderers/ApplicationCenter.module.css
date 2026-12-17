@@ -34,3 +34,10 @@
 .environment > .row {
   grid-column: 1 / -1;
 }
+
+.rollout {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--xiak-spacing-narrow);
+  min-width: 0;
+}

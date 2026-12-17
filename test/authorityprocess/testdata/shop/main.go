@@ -26,6 +26,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("GET /catalog", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Shop-Revision", os.Getenv("SHOP_REVISION"))
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"items":[{"sku":"trial"}]}`))
 	})
