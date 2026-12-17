@@ -20,8 +20,9 @@ import (
 // mount. The workspace row serializes policy writes with admission, including
 // when the evidence store is rolled back under a recovery fence.
 type Authority struct {
-	Directory string
-	Index     string
+	InitialIdentity string
+	Directory       string
+	Index           string
 }
 
 func (a Authority) file(space string) (string, error) {
@@ -99,7 +100,7 @@ func (a Authority) open(space, account string, plan domain.Plan, fresh bool) err
 	if !fresh || !errors.Is(err, os.ErrNotExist) {
 		return domain.Denied
 	}
-	return a.save(domain.Subscription{Space: space, Account: account, Index: a.Index, Generation: 1, State: "active", Terms: plan})
+	return a.save(domain.Subscription{Space: space, Account: account, Index: a.Index, Identity: a.InitialIdentity, Association: a.InitialIdentity, Generation: 1, State: "active", Terms: plan})
 }
 
 type Operator struct {
@@ -181,4 +182,17 @@ func (o Operator) Disposition(ctx context.Context, approved domain.Subscription)
 		return o.Authority.save(final)
 	})
 	return final, err
+}
+
+func (o Operator) Relink(ctx context.Context, m domain.Mapping, before, after domain.Principal) (domain.Subscription, error) {
+	var next domain.Subscription
+	err := o.locked(ctx, m.Space, func(_ pgx.Tx, s domain.Subscription) error {
+		var err error
+		next, err = s.Relink(m, before, after)
+		if err != nil || next == s {
+			return err
+		}
+		return o.Authority.save(next)
+	})
+	return next, err
 }

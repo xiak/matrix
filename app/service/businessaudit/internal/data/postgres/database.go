@@ -120,19 +120,24 @@ func (l Ledger) Within(ctx context.Context, fn func(usecase.Transaction) error) 
 }
 
 func (t transaction) LockSpace(space string) (domain.Plan, error) {
+	s, err := t.lockSubscription(space)
+	return s.Terms, err
+}
+
+func (t transaction) lockSubscription(space string) (domain.Subscription, error) {
 	var account string
 	err := t.tx.QueryRow(t.ctx, `SELECT runtime_login FROM workspace WHERE space=$1 AND closed_at IS NULL AND runtime_login=current_user FOR UPDATE`, space).Scan(&account)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = domain.Denied
 		}
-		return domain.Plan{}, err
+		return domain.Subscription{}, err
 	}
 	s, err := t.control.Read(space)
 	if err != nil || s.Account != account || s.State != "active" {
-		return domain.Plan{}, domain.Denied
+		return domain.Subscription{}, domain.Denied
 	}
-	return s.Terms, nil
+	return s, nil
 }
 
 func (t transaction) Prior(source, id string) (*domain.Receipt, error) {

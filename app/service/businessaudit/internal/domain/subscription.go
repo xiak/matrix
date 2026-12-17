@@ -8,6 +8,8 @@ import (
 // Subscription is the operator's authority, restored separately from the
 // evidence database. A workspace has one retention cohort in the pilot.
 type Subscription struct {
+	Identity      string    `json:"identity,omitempty"`
+	Association   string    `json:"association,omitempty"`
 	Space         string    `json:"space"`
 	Account       string    `json:"account"`
 	Index         string    `json:"index"`
@@ -30,7 +32,7 @@ type Change struct {
 }
 
 func (s Subscription) Valid() bool {
-	if !ValidID(s.Space) || !ValidID(s.Account) || s.Generation < 1 || !s.Terms.Valid() {
+	if (s.Identity == "") != (s.Association == "") || !ValidID(s.Space) || !ValidID(s.Account) || s.Generation < 1 || !s.Terms.Valid() {
 		return false
 	}
 	switch s.State {
@@ -101,4 +103,42 @@ func (s Subscription) Change(c Change, now time.Time) (Subscription, error) {
 	s.LastAction = c.Action
 	s.LastReference = c.Reference
 	return s, nil
+}
+
+// Mapping refers to approved provider revisions, never to a display name
+// or a token. The prior and target principals are checked online.
+type Mapping struct {
+	Space     string `json:"space"`
+	Expected  int64  `json:"expectedGeneration"`
+	Reference string `json:"reference"`
+	Prior     string `json:"prior"`
+	Target    string `json:"target"`
+}
+
+func (m Mapping) Digest() string { b, _ := json.Marshal(m); return sum(b) }
+
+func (s Subscription) Relink(m Mapping, previous, next Principal) (Subscription, error) {
+	if !s.Valid() || s.State != "active" || m.Space != s.Space || !ValidID(m.Reference) ||
+		m.Prior == m.Target || !ValidID(m.Prior) || !ValidID(m.Target) ||
+		previous.Enterprise != s.Space || next.Enterprise != s.Space || !ValidID(previous.Subject) || !ValidID(next.Subject) ||
+		previous.Issuer == "" || next.Issuer == "" || previous.Binding == next.Binding {
+		return s, Denied
+	}
+	if s.LastRequest == m.Digest() {
+		return s, nil
+	}
+	if s.Identity != m.Prior || m.Expected != s.Generation || m.Reference == s.LastReference {
+		return s, Conflict
+	}
+	s.Generation++
+	s.Identity = m.Target
+	s.Association = m.Digest()
+	s.LastRequest = s.Association
+	s.LastReference = m.Reference
+	s.LastAction = "bind"
+	return s, nil
+}
+
+func (s Subscription) AllowsExport(p Principal, count int) bool {
+	return s.State == "active" && count > 0 && count <= s.Terms.MaxExport && (s.Association == "" || (s.Association == p.Binding && s.Space == p.Enterprise))
 }

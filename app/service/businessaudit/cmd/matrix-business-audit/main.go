@@ -36,11 +36,16 @@ func main() {
 	}
 }
 
+func (c reviewConfig) bindings() []identity.Binding {
+	return append([]identity.Binding{c.Identity}, c.Alternates...)
+}
+
 type reviewConfig struct {
-	ExportKeyFile string            `json:"exportKeyFile,omitempty"`
-	Identity      identity.Binding  `json:"identity"`
-	Checkpoints   witness.Directory `json:"checkpoints"`
-	Query         elk.Access        `json:"query"`
+	Alternates    []identity.Binding `json:"alternates,omitempty"`
+	ExportKeyFile string             `json:"exportKeyFile,omitempty"`
+	Identity      identity.Binding   `json:"identity"`
+	Checkpoints   witness.Directory  `json:"checkpoints"`
+	Query         elk.Access         `json:"query"`
 }
 type workspace struct {
 	Review     *reviewConfig `json:"review,omitempty"`
@@ -94,7 +99,8 @@ func run(ctx context.Context, args []string) error {
 	}
 	rebuild := len(args) == 3 && args[0] == "rebuild"
 	var setup *pgxpool.Pool
-	manage := len(args) == 2 && args[0] == "subscription"
+	switching := len(args) == 2 && args[0] == "bind"
+	manage := switching || len(args) == 2 && args[0] == "subscription"
 	if !manage && (env("CHANGE_FILE") != "" || env("ERASE_KEY_FILE") != "") {
 		return domain.Denied
 	}
@@ -127,13 +133,14 @@ func run(ctx context.Context, args []string) error {
 		if ws.Review == nil {
 			continue
 		}
-		binding := ws.Review.Identity
-		client := [5]string{binding.Kind, binding.Issuer, binding.Endpoint, binding.Client, binding.Audience}
-		if other, ok := clients[binding.Credential]; ok && client != other {
-			return domain.Invalid
+		for _, binding := range ws.Review.bindings() {
+			client := [5]string{binding.Kind, binding.Issuer, binding.Endpoint, binding.Client, binding.Audience}
+			if other, ok := clients[binding.Credential]; ok && client != other {
+				return domain.Invalid
+			}
+			clients[binding.Credential] = client
+			keys[binding.Credential] = true
 		}
-		clients[binding.Credential] = client
-		keys[binding.Credential] = true
 	}
 	for _, ws := range cfg.Workspaces {
 		if _, ok := ledgers[ws.ID]; ok || !domain.ValidID(ws.ID) || !ws.permits(ws.Plan) || len(ws.Sources) == 0 || ws.DSN == "" {
@@ -147,6 +154,9 @@ func run(ctx context.Context, args []string) error {
 		l := postgres.Ledger{Pool: pool, Space: ws.ID, Authority: postgres.Authority{Directory: env("POLICY_DIR")}}
 		if ws.Projection != nil {
 			l.Authority.Index = ws.Projection.Index
+		}
+		if ws.Review != nil {
+			l.Authority.InitialIdentity = ws.Review.Identity.ID()
 		}
 		ledgers[ws.ID] = l
 		var projection *elk.Projection
@@ -162,7 +172,7 @@ func run(ctx context.Context, args []string) error {
 			endpoints[c.Input], endpoints[c.Search] = true, true
 			keys[c.Ingest.Password], keys[c.Verify.Password] = true, true
 		}
-		if manage && args[1] == ws.ID {
+		if manage && !switching && args[1] == ws.ID {
 			var change domain.Change
 			if err = readCommand("CHANGE_FILE", &change); err != nil || change.Space != ws.ID {
 				return domain.Denied
@@ -189,11 +199,14 @@ func run(ctx context.Context, args []string) error {
 				return domain.Invalid
 			}
 			keys[rc.Query.Password] = true
-			idp, err := identity.New(rc.Identity)
+			idp, closeBindings, err := newLinks(l, rc.bindings())
 			if err != nil {
 				return err
 			}
-			defer idp.Close()
+			defer closeBindings()
+			if switching && args[1] == ws.ID {
+				return bind(ctx, idp, postgres.Operator{Admin: setup, Authority: l.Authority}, rc.bindings())
+			}
 			search, err := projection.Reader(rc.Query)
 			if err != nil {
 				return err

@@ -5,6 +5,7 @@ import "slices"
 type Permission string
 
 const (
+	LinkIdentity    Permission = "bind"
 	InspectEvidence Permission = "read"
 	RequestExport   Permission = "export"
 	ApproveExport   Permission = "approve"
@@ -30,7 +31,7 @@ func (g Grant) Valid() bool {
 		return false
 	}
 	for _, p := range g.Permissions {
-		if p != InspectEvidence && p != RequestExport && p != ApproveExport {
+		if p != LinkIdentity && p != InspectEvidence && p != RequestExport && p != ApproveExport {
 			return false
 		}
 	}

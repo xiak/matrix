@@ -13,11 +13,11 @@ import (
 
 func (l Ledger) Request(ctx context.Context, r usecase.ExportRequest) error {
 	return l.within(ctx, func(tx pgx.Tx) error {
-		p, err := (transaction{l.Authority, ctx, tx}).LockSpace(r.Space)
+		p, err := (transaction{l.Authority, ctx, tx}).lockSubscription(r.Space)
 		if err != nil {
 			return err
 		}
-		if r.Count < 1 || r.Count > p.MaxExport {
+		if !p.AllowsExport(r.RequestedBy, r.Count) {
 			return domain.Denied
 		}
 		b, err := json.Marshal(r)
@@ -49,11 +49,11 @@ func (l Ledger) Inspect(ctx context.Context, id string) (usecase.ExportOrder, er
 
 func (l Ledger) Approve(ctx context.Context, r usecase.ExportRequest, who domain.Principal, now time.Time) error {
 	return l.within(ctx, func(tx pgx.Tx) error {
-		p, err := (transaction{l.Authority, ctx, tx}).LockSpace(r.Space)
+		p, err := (transaction{l.Authority, ctx, tx}).lockSubscription(r.Space)
 		if err != nil {
 			return err
 		}
-		if r.Count < 1 || r.Count > p.MaxExport {
+		if !p.AllowsExport(r.RequestedBy, r.Count) {
 			return domain.Denied
 		}
 		result, err := tx.Exec(ctx, `UPDATE exports SET approver=$3,approved_at=$4 WHERE id=$1 AND request=$2 AND approver IS NULL
@@ -71,11 +71,11 @@ func (l Ledger) Approve(ctx context.Context, r usecase.ExportRequest, who domain
 func (l Ledger) Consume(ctx context.Context, m usecase.Manifest) error {
 	return l.within(ctx, func(tx pgx.Tx) error {
 		r := m.Order.Request
-		p, err := (transaction{l.Authority, ctx, tx}).LockSpace(r.Space)
+		p, err := (transaction{l.Authority, ctx, tx}).lockSubscription(r.Space)
 		if err != nil {
 			return err
 		}
-		if r.Count < 1 || r.Count > p.MaxExport {
+		if !p.AllowsExport(r.RequestedBy, r.Count) {
 			return domain.Denied
 		}
 		result, err := tx.Exec(ctx, `UPDATE exports SET consumed_at=$4,content_digest=$5 WHERE id=$1 AND request=$2 AND approver=$3

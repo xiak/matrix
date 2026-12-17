@@ -38,6 +38,7 @@ func fixtureKey() string {
 
 type products struct {
 	team, root string
+	policies   string
 	runtime    *compose.LocalRuntime
 	admin      *pgxpool.Pool
 	address    url.URL
@@ -66,7 +67,7 @@ func provisionProducts(t *testing.T) *products {
 	if env("TEST_PRODUCTS") != "1" {
 		t.Skip("requires disposable managed PostgreSQL and Elastic test images")
 	}
-	p := &products{team: "audit-" + fixtureKey()[:12], root: t.TempDir(), runtime: compose.NewLocalRuntime()}
+	p := &products{policies: t.TempDir(), team: "audit-" + fixtureKey()[:12], root: t.TempDir(), runtime: compose.NewLocalRuntime()}
 	if os.Chmod(p.root, 0700) != nil {
 		t.Fatal("protected fixture root")
 	}
@@ -93,6 +94,7 @@ type tenantFixture struct {
 	projection *elk.Projection
 	cfg        elk.Config
 	admin      elk.Access
+	query      elk.Access
 	pipeline   adapterv1.Provisioner
 	request    adapterv1.ProvisionRequest
 	runtime    compose.RuntimeProject
@@ -130,7 +132,7 @@ func (tn *tenantFixture) native(t *testing.T, method, path string, access elk.Ac
 	return nil
 }
 
-func (p *products) tenant(t *testing.T, id string) *tenantFixture {
+func (p *products) tenant(t *testing.T, id string, initial ...string) *tenantFixture {
 	t.Helper()
 	ctx := t.Context()
 	tn := &tenantFixture{id: id}
@@ -140,7 +142,10 @@ func (p *products) tenant(t *testing.T, id string) *tenantFixture {
 		t.Fatal("runtime login")
 	}
 	plan := domain.Plan{RetentionDays: 30, EventsPerSecond: 50, ConcurrentQueries: 2, MaxExport: 10, Revision: "pilot", EventsPerDay: 50, MaxEventBytes: 1024, MaxPending: 3}
-	control := postgres.Authority{Directory: t.TempDir(), Index: locallogstash.Index(p.team, id+"-logstash")}
+	control := postgres.Authority{Directory: p.policies, Index: locallogstash.Index(p.team, id+"-logstash")}
+	if len(initial) > 0 {
+		control.InitialIdentity = initial[0]
+	}
 	if err := postgres.Provision(ctx, p.admin, id, role, plan, control); err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "usecase",
     srcs = [
+        "binding.go",
         "delivery.go",
         "export.go",
         "intake.go",
@@ -17,7 +18,10 @@ matrix_go_library(
 
 go_test(
     name = "usecase_test",
-    srcs = ["review_test.go"],
+    srcs = [
+        "binding_test.go",
+        "review_test.go",
+    ],
     embed = [":usecase"],
     deps = ["//app/service/businessaudit/internal/domain"],
 )

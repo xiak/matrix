@@ -3,7 +3,10 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "matrix-business-audit_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "binding.go",
+        "main.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/businessaudit/cmd/matrix-business-audit",
     visibility = ["//visibility:private"],
     deps = [
@@ -30,6 +33,7 @@ go_binary(
 go_test(
     name = "matrix-business-audit_test",
     srcs = [
+        "combination_test.go",
         "export_test.go",
         "intake_test.go",
         "kibana_test.go",
