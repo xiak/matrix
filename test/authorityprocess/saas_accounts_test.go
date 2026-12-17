@@ -34,6 +34,7 @@ type serviceTeam struct {
 	resource                             managedProductFixture
 	installation                         managedservicev1.ServiceInstallation
 	password                             []byte
+	stack                                []managedProductFixture
 }
 
 func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, runtime managedProductRuntime, iam, paas, operator string) []string {
@@ -65,27 +66,7 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 		team.credential = owner.Credential
 		team.principal = string(owner.Session.PrincipalID)
 		key := team.credential
-		response = performJSON(t, http.MethodGet, base+"/services/"+pg.serviceID, key, nil)
-		var definition managedservicev1.ServiceDefinition
-		if response.Status != 200 || json.Unmarshal(response.Body, &definition) != nil {
-			t.Fatal("team service definition", response.Status)
-		}
-		activation := managedservicev1.ActivateServiceRequest{Service: managedservicev1.ServiceDefinitionReference{ID: definition.ID, Revision: definition.Revision, ContentDigest: definition.ContentDigest}}
-		response = performJSONWithIdempotency(t, http.MethodPost, base+"/service-activations", key, "activate-"+team.name, activation)
-		if response.Status != 201 {
-			t.Fatal("team activation", response.Status)
-		}
-		response = performJSONWithIdempotency(t, http.MethodPost, base+"/quota-entitlements", key, "quota-"+team.name, managedservicev1.ActivateQuotaRequest{OfferingID: pg.offeringID, QuotaShapeID: pg.quotaShapeID, InstanceCount: 1})
-		var quota managedservicev1.QuotaEntitlement
-		if response.Status != 201 || json.Unmarshal(response.Body, &quota) != nil || managedservicev1.ValidateQuotaEntitlement(quota) != nil {
-			t.Fatal("team quota", response.Status)
-		}
-		req := managedservicev1.CreateInstallationRequest{ID: pg.installationID, Name: "Product store " + team.name, OfferingID: pg.offeringID, QuotaEntitlementID: quota.ID, RegionID: "local-primary"}
-		response = performJSONWithIdempotency(t, http.MethodPost, base+"/service-installations", key, "service-"+team.name, req)
-		if response.Status != 202 {
-			t.Fatal("team installation", response.Status)
-		}
-		team.installation = waitManagedProductReady(t, ctx, paas, key, pg)
+		team.installation = orderTrialResource(t, ctx, paas, *team, pg, nil)
 		team.project = assertManagedProductRuntime(t, ctx, team.installation, runtime, pg)
 		var err error
 		team.password, err = readManagedProductCredential(ctx, runtime, pg, team.project)
@@ -98,6 +79,9 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 	}
 	if teams[0].project == teams[1].project || *teams[0].installation.Endpoint == *teams[1].installation.Endpoint || *teams[0].installation.CredentialReference == *teams[1].installation.CredentialReference {
 		t.Fatal("shared endpoint or authority")
+	}
+	if runtimeStudy() {
+		teams[1].stack = searchProducts(t, runtime, teams[1].resource.tenantID)
 	}
 	commercial, keys := newCommercialTrial(t, ctx, root, dir, iam, operator, teams)
 	defer commercial.api.child.stop()
@@ -126,7 +110,11 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 			if r := performJSON(t, http.MethodGet, path, commercial.buyer.key, nil); r.Status != 404 {
 				t.Fatal("buyer can see provider resources", r.Status)
 			}
-			sensitive = append(sensitive, provisionTeamProduct(t, ctx, root, dir, team, other, address, commercial)...)
+			if runtimeStudy() {
+				sensitive = append(sensitive, hostedTrial(t, ctx, root, dir, team, other, address, commercial, paas, runtime)...)
+			} else {
+				sensitive = append(sensitive, provisionTeamProduct(t, ctx, root, dir, team, other, address, commercial)...)
+			}
 		}) {
 			t.FailNow()
 		}
@@ -145,6 +133,35 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 		assertManagedProductDeleted(t, ctx, runtime, team.resource, team.project, *team.installation.Endpoint)
 	}
 	return sensitive
+}
+
+func orderTrialResource(t *testing.T, ctx context.Context, paas string, team serviceTeam, product managedProductFixture, dependency *managedservicev1.ElasticsearchReference) managedservicev1.ServiceInstallation {
+	t.Helper()
+	key := team.credential
+	base := paas + "/managed-services/v1"
+	response := performJSON(t, http.MethodGet, base+"/services/"+product.serviceID, key, nil)
+
+	var definition managedservicev1.ServiceDefinition
+	if response.Status != 200 || json.Unmarshal(response.Body, &definition) != nil {
+		t.Fatal("team service definition", response.Status)
+	}
+	activation := managedservicev1.ActivateServiceRequest{Service: managedservicev1.ServiceDefinitionReference{ID: definition.ID, Revision: definition.Revision, ContentDigest: definition.ContentDigest}}
+	response = performJSONWithIdempotency(t, http.MethodPost, base+"/service-activations", key, "activate-"+product.installationID, activation)
+	if response.Status != 201 {
+		t.Fatal("team activation", response.Status)
+	}
+	response = performJSONWithIdempotency(t, http.MethodPost, base+"/quota-entitlements", key, "quota-"+product.installationID, managedservicev1.ActivateQuotaRequest{OfferingID: product.offeringID, QuotaShapeID: product.quotaShapeID, InstanceCount: 1})
+	var quota managedservicev1.QuotaEntitlement
+	if response.Status != 201 || json.Unmarshal(response.Body, &quota) != nil || managedservicev1.ValidateQuotaEntitlement(quota) != nil {
+		t.Fatal("team quota", response.Status)
+	}
+	req := managedservicev1.CreateInstallationRequest{ID: product.installationID, Name: "Trial " + product.name, OfferingID: product.offeringID, QuotaEntitlementID: quota.ID, RegionID: "local-primary"}
+	req.Elasticsearch = dependency
+	response = performJSONWithIdempotency(t, http.MethodPost, base+"/service-installations", key, "service-"+product.installationID, req)
+	if response.Status != 202 {
+		t.Fatal("team installation", response.Status)
+	}
+	return waitManagedProductReady(t, ctx, paas, key, product)
 }
 
 func lastSix(id string) string { return id[max(0, len(id)-6):] }

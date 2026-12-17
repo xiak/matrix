@@ -334,3 +334,47 @@ func runtimeResourceProject(t *testing.T) RuntimeProject {
 		TimeoutSeconds:      3,
 	}
 }
+
+func TestWindowCounterRequiresStableOwner(t *testing.T) {
+	target := CounterTarget{Container: strings.Repeat("a", 64), Image: "sha256:" + strings.Repeat("e", 64), Labels: map[string]string{"account": "owner"}}
+	for _, fault := range []string{"", "no-counter", "mixed-id", "restarted", "wrong-owner", "not-healthy"} {
+		t.Run(fault, func(t *testing.T) {
+			var visits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" {
+					t.Error("unexpected write")
+				}
+				stamp := time.Unix(100, 0)
+				if strings.HasSuffix(r.URL.Path, "/stats") {
+					id := target.Container
+					if fault == "mixed-id" {
+						id = "other"
+					}
+					data := map[string]any{"id": id, "read": stamp.Add(time.Minute)}
+					if fault != "no-counter" {
+						data["cpu_stats"] = map[string]any{"cpu_usage": map[string]any{"total_usage": int64(0)}}
+					}
+					_ = json.NewEncoder(w).Encode(data)
+					return
+				}
+				if visits.Add(1) == 2 && fault == "restarted" {
+					stamp = stamp.Add(time.Second)
+				}
+				labels := target.Labels
+				if fault == "wrong-owner" {
+					labels = map[string]string{"account": "other"}
+				}
+				state := map[string]any{"StartedAt": stamp, "Running": true}
+				if fault == "not-healthy" {
+					state["Health"] = map[string]string{"Status": "starting"}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"Id": target.Container, "Image": target.Image, "State": state, "Config": map[string]any{"Labels": labels}})
+			}))
+			defer srv.Close()
+			c, err := target.read(t.Context(), &dockerEngineClient{http: srv.Client(), endpoint: srv.URL})
+			if (fault == "") != (err == nil) || err == nil && (c.Generation == "" || c.Nanoseconds != 0) {
+				t.Fatal(c, err)
+			}
+		})
+	}
+}

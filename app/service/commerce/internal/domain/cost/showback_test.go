@@ -20,7 +20,7 @@ func example() (Book, []Fact) {
 		}
 		b.Meters[resource] = Meter{"cloud", b.Centers[c].Account, resource, c, "prod", "hours", &Rate{"r1", 1, 100}}
 		b.Assignments = append(b.Assignments, Assignment{resource, start, end, map[string]int64{c: 1}})
-		facts = append(facts, Fact{b.Centers[c].Account, resource, "cloud", resource, resource, "hours", start, start.Add(time.Hour), []int64{2000, 1000, 4000, 3000}[i]})
+		facts = append(facts, Fact{nil, b.Centers[c].Account, resource, "cloud", resource, resource, "hours", start, start.Add(time.Hour), []int64{2000, 1000, 4000, 3000}[i]})
 	}
 	return b, facts
 }

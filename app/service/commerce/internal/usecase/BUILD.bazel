@@ -2,7 +2,10 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "usecase",
-    srcs = ["commercial.go"],
+    srcs = [
+        "commercial.go",
+        "study.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/commerce/internal/usecase",
     visibility = ["//app/service/commerce:__subpackages__"],
     deps = [

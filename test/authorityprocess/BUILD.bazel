@@ -14,6 +14,7 @@ go_test(
         "profile_advance_test.go",
         "saas_accounts_test.go",
         "saas_commerce_test.go",
+        "saas_economics_test.go",
         "totp_backup_test.go",
     ],
     deps = [
@@ -26,6 +27,7 @@ go_test(
         "//api/managedservice/v1:managedservice",
         "//api/paas/v1:paas",
         "//app/adapter/managedservice/localcontainer",
+        "//app/adapter/managedservice/locallogstash",
         "//app/adapter/node/https",
         "//app/service/audit/migration",
         "//app/service/devops/migration",
@@ -35,6 +37,7 @@ go_test(
         "//app/service/installation/test/postgresqlha",
         "//app/service/paas/migration",
         "//test/managedserviceonboarding",
+        "//test/saashosting",
         "@com_github_go_sql_driver_mysql//:mysql",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

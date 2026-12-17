@@ -3,6 +3,7 @@
 package cost
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
 	"math/big"
@@ -61,6 +62,7 @@ type Book struct {
 }
 
 type Fact struct {
+	Basis    *Basis    `json:"basis,omitempty"`
 	Account  string    `json:"account"`
 	Resource string    `json:"resource"`
 	Source   string    `json:"source"`
@@ -133,32 +135,38 @@ func (b Book) Check(f Fact, now time.Time) error {
 }
 
 func (r Rate) amount(n int64) (int64, error) {
-	if r.Block <= 0 || r.Minor <= 0 || n < 0 {
+	if r.Minor <= 0 {
 		return 0, Invalid
 	}
-	value := new(big.Int).Mul(big.NewInt(n), big.NewInt(r.Minor))
-	value.Add(value, big.NewInt(r.Block/2)).Quo(value, big.NewInt(r.Block))
-	if !value.IsInt64() {
-		return 0, Overflow
+	return scaled(n, r.Minor, r.Block)
+}
+
+func sameFact(a, b Fact) bool {
+	if a.Basis == nil && b.Basis == nil {
+		return a == b
 	}
-	return value.Int64(), nil
+	x, xe := json.Marshal(a)
+	y, ye := json.Marshal(b)
+	return xe == nil && ye == nil && string(x) == string(y)
 }
 
 type Entry struct {
-	Fact     Fact             `json:"fact"`
-	Resource Meter            `json:"resource"`
-	Minor    *int64           `json:"minor,omitempty"`
-	Shares   map[string]int64 `json:"shares,omitempty"`
-	Gap      string           `json:"gap,omitempty"`
+	RuntimeNano *int64           `json:"runtimeNano,omitempty"`
+	Fact        Fact             `json:"fact"`
+	Resource    Meter            `json:"resource"`
+	Minor       *int64           `json:"minor,omitempty"`
+	Shares      map[string]int64 `json:"shares,omitempty"`
+	Gap         string           `json:"gap,omitempty"`
 }
 type Summary struct {
-	Direct   int64 `json:"direct"`
-	Shared   int64 `json:"shared"`
-	Incoming int64 `json:"incoming"`
-	Outgoing int64 `json:"outgoing"`
-	Net      int64 `json:"net"`
-	Budget   int64 `json:"budget"`
-	Variance int64 `json:"variance"`
+	RuntimeNano int64 `json:"runtimeNano"`
+	Direct      int64 `json:"direct"`
+	Shared      int64 `json:"shared"`
+	Incoming    int64 `json:"incoming"`
+	Outgoing    int64 `json:"outgoing"`
+	Net         int64 `json:"net"`
+	Budget      int64 `json:"budget"`
+	Variance    int64 `json:"variance"`
 }
 type Report struct {
 	TransfersPending bool                `json:"transfersPending"`
@@ -201,7 +209,7 @@ func (b Book) Compute(facts []Fact, now time.Time) (Report, error) {
 		f.From, f.Until = f.From.UTC(), f.Until.UTC()
 		k := [2]string{f.Source, f.ID}
 		if old, ok := seen[k]; ok {
-			if old == f {
+			if sameFact(old, f) {
 				continue
 			}
 			return Report{}, Conflict
@@ -216,6 +224,30 @@ func (b Book) Compute(facts []Fact, now time.Time) (Report, error) {
 			e.Gap = "missing_rate"
 		} else {
 			amount, err := r.amount(f.Quantity)
+			if f.Source == RuntimeSource {
+				if f.Basis == nil {
+					return Report{}, Incomplete
+				}
+				// Carry the fraction within its beneficiary's period. Recomputing a
+				// deterministic order also accounts for late readings without rounding
+				// every short observation to zero on a cent-denominated budget.
+				owner := b.allocate(f, 1)
+				if len(owner) != 1 {
+					return Report{}, Incomplete
+				}
+				for center := range owner {
+					row := report.Centers[center]
+					charge, priceErr := r.Nano(f.Quantity)
+					if priceErr != nil || charge > math.MaxInt64-row.RuntimeNano {
+						return Report{}, Overflow
+					}
+					old, _ := scaled(row.RuntimeNano, 1, nanoPerMinor)
+					row.RuntimeNano += charge
+					next, _ := scaled(row.RuntimeNano, 1, nanoPerMinor)
+					amount = next - old
+					e.RuntimeNano = &charge
+				}
+			}
 			if err != nil || amount > math.MaxInt64-report.Priced {
 				return Report{}, Overflow
 			}
