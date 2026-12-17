@@ -8,6 +8,7 @@ matrix_go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//api/contractjson",
+        "//app/service/businessaudit/internal/data/elk",
         "//app/service/businessaudit/internal/data/postgres",
         "//app/service/businessaudit/internal/domain",
         "//app/service/businessaudit/internal/service/nethttp",
@@ -26,10 +27,23 @@ go_binary(
 
 go_test(
     name = "matrix-business-audit_test",
-    srcs = ["intake_test.go"],
+    srcs = [
+        "intake_test.go",
+        "products_test.go",
+    ],
     embed = [":matrix-business-audit_lib"],
     deps = [
+        "//api/adapter/managedservice/v1:managedservice",
+        "//api/managedservice/v1:managedservice",
+        "//app/adapter/apphosting/compose",
+        "//app/adapter/managedservice/localcontainer",
+        "//app/adapter/managedservice/localelasticsearch",
+        "//app/adapter/managedservice/locallogstash",
+        "//app/adapter/managedservice/localpostgres",
+        "//app/service/businessaudit/internal/data/elk",
+        "//app/service/businessaudit/internal/data/postgres",
         "//app/service/businessaudit/internal/domain",
         "//app/service/businessaudit/internal/usecase",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

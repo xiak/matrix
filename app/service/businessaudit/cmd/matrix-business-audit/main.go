@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xiak/matrix/api/contractjson"
+	"github.com/xiak/matrix/app/service/businessaudit/internal/data/elk"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/data/postgres"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/service/nethttp"
@@ -29,10 +31,11 @@ func main() {
 }
 
 type workspace struct {
-	ID      string      `json:"id"`
-	DSN     string      `json:"dsn"`
-	Plan    domain.Plan `json:"plan"`
-	Sources []struct {
+	Projection *elk.Config `json:"projection,omitempty"`
+	ID         string      `json:"id"`
+	DSN        string      `json:"dsn"`
+	Plan       domain.Plan `json:"plan"`
+	Sources    []struct {
 		ID         string   `json:"id"`
 		Credential string   `json:"credential"`
 		Actions    []string `json:"actions"`
@@ -54,6 +57,7 @@ func run(ctx context.Context, args []string) error {
 	if err != nil || len(cfg.Workspaces) == 0 {
 		return domain.Invalid
 	}
+	rebuild := len(args) == 3 && args[0] == "rebuild"
 	var setup *pgxpool.Pool
 	if len(args) == 1 && args[0] == "provision" {
 		dsn, err := processconfig.ReadText(env("PROVISION_DSN_FILE"), 16384, true)
@@ -65,12 +69,15 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		defer setup.Close()
-	} else if len(args) != 0 || env("PROVISION_DSN_FILE") != "" {
+	} else if (len(args) != 0 && !rebuild) || env("PROVISION_DSN_FILE") != "" {
 		return domain.Denied
 	}
 
 	ledgers := map[string]postgres.Ledger{}
 	var registrations []nethttp.Registration
+	var deliveries []usecase.Delivery
+	endpoints := map[string]bool{}
+	keys := map[string]bool{}
 	for _, ws := range cfg.Workspaces {
 		if _, ok := ledgers[ws.ID]; ok || !domain.ValidID(ws.ID) || !ws.Plan.Valid() || len(ws.Sources) == 0 || ws.DSN == "" {
 			return domain.Invalid
@@ -82,8 +89,28 @@ func run(ctx context.Context, args []string) error {
 		defer pool.Close()
 		l := postgres.Ledger{Pool: pool, Space: ws.ID}
 		ledgers[ws.ID] = l
+		var projection *elk.Projection
+		if c := ws.Projection; c != nil {
+			if endpoints[c.Input] || endpoints[c.Search] || keys[c.Ingest.Password] || keys[c.Verify.Password] {
+				return domain.Invalid
+			}
+			projection, err = elk.New(*c)
+			if err != nil {
+				return err
+			}
+			defer projection.Close()
+			endpoints[c.Input], endpoints[c.Search] = true, true
+			keys[c.Ingest.Password], keys[c.Verify.Password] = true, true
+		}
 		for _, src := range ws.Sources {
+			if keys[src.Credential] {
+				return domain.Invalid
+			}
+			keys[src.Credential] = true
 			i := usecase.Intake{Store: l, Source: domain.Source{Space: ws.ID, ID: src.ID, Actions: src.Actions}, Now: time.Now}
+			if projection != nil {
+				deliveries = append(deliveries, usecase.Delivery{Store: l, Source: i.Source, Index: projection})
+			}
 			registrations = append(registrations, nethttp.Registration{Credential: src.Credential, Intake: i})
 		}
 	}
@@ -111,6 +138,14 @@ func run(ctx context.Context, args []string) error {
 	if err := check(ctx); err != nil {
 		return err
 	}
+	if rebuild {
+		for _, d := range deliveries {
+			if d.Source.Space == args[1] && d.Source.ID == args[2] {
+				return ledgers[args[1]].Rebuild(ctx, args[2])
+			}
+		}
+		return domain.Invalid
+	}
 	key, err := processconfig.ReadFile(env("TLS_KEY_FILE"), 32768, true)
 	if err != nil {
 		return err
@@ -126,5 +161,13 @@ func run(ctx context.Context, args []string) error {
 	}
 	return processhttp.ServeTLSWithBackground(ctx, env("LISTEN_ADDRESS"), handler, &tls.Config{
 		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair},
-	}, func(ctx context.Context) error { <-ctx.Done(); return nil })
+	}, func(ctx context.Context) error {
+		var workers sync.WaitGroup
+		for _, d := range deliveries {
+			workers.Go(func() { d.Run(ctx) })
+		}
+		<-ctx.Done()
+		workers.Wait()
+		return nil
+	})
 }

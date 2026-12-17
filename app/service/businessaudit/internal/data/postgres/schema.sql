@@ -27,3 +27,10 @@ CREATE TABLE IF NOT EXISTS deliveries(
  source text NOT NULL, seq bigint NOT NULL,
  PRIMARY KEY(source,seq), FOREIGN KEY(source,seq) REFERENCES evidence
 );
+-- Rebuilding a large replica uses one bounded cursor per source. Never
+-- recreate the intake queue or meter the evidence a second time.
+CREATE TABLE IF NOT EXISTS rebuilds(
+ source text PRIMARY KEY, next_seq bigint NOT NULL CHECK(next_seq>0),
+ through_seq bigint NOT NULL CHECK(through_seq>=next_seq),
+ FOREIGN KEY(source,through_seq) REFERENCES evidence
+);
