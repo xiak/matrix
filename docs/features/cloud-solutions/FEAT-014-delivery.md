@@ -191,7 +191,7 @@ T02 可独立推进，边界落在[审计接收与查证](FEAT-014-design.md#12-
 
 ### T03 审计投递与副本重建
 
-[通用连接](https://github.com/xiak/matrix/pull/65)由产品方开通。审计运行配置只接受受控输入、固定索引及独立的只读核对身份。同一进程禁止不同企业复用底层端点和凭据。生产端点要求 HTTPS，本机回环可使用 HTTP。重建按来源冻结截止序号和下一位置，保持新受理队列的原上限。用量中的 `confirmedThrough` 表示最后连续读回的位置，索引刷新、可搜索范围和签名核验还需分别确认。
+[通用连接](https://github.com/xiak/matrix/pull/65)由产品方开通，已通过[主干集成](https://github.com/xiak/matrix/actions/runs/49975087683)。[审计侧投递](https://github.com/xiak/matrix/pull/66)已通过[主干集成](https://github.com/xiak/matrix/actions/runs/49976439510)。审计运行配置只接受受控输入、固定索引及独立的只读核对身份。同一进程禁止不同企业复用底层端点和凭据。生产端点要求 HTTPS，本机回环可使用 HTTP。重建按来源冻结截止序号和下一位置，保持新受理队列的原上限。用量中的 `confirmedThrough` 表示最后连续读回的位置，索引刷新、可搜索范围和签名核验还需分别确认。
 
 | 验证范围 | 结果与限制 |
 | --- | --- |
@@ -199,3 +199,15 @@ T02 可独立推进，边界落在[审计接收与查证](FEAT-014-design.md#12-
 | [实际产品联合运行](../../../app/service/businessaudit/cmd/matrix-business-audit/products_test.go) | Docker Desktop 独立团队作用域，真实 PostgreSQL 18.4、Elasticsearch 和 Logstash 8.19.23。一家企业，积压上限 3 条。停管道后第 4 条新事件被拒，已受理重放仍可取回。重启后重复投递并重试拒收事件，计量、唯一文档和连续序号均为 5。核对身份删除索引返回 403。注入内容损坏后停止推进，由隔离资源方删除测试索引并恢复管道，再从保留库重建 5 条，原回执未变。含竞态检测共 185.72 秒 |
 
 **证据边界。** 台架使用隔离网络、合成事件及测试凭据。产品连接依赖本机私有网络和进程边界。尚未证明跨主机加密传输、运行中换密及跨版本安装包升级。单户演练不能证明两户隔离、签名核验和客户访问。现有产品签名、发布和售卖范围不变。
+
+### T04 独立查询与核验
+
+[企业查询](../../../app/service/businessaudit/internal/usecase/review.go)受企业绑定和产品授权同时约束。由客户服务端持有来源密钥。用户使用自己的短期会话，提交业务筛选条件。身份源按 [OAuth 令牌内省](https://www.rfc-editor.org/rfc/rfc7662.html)接入，当前配置要求 HTTPS、固定签发者、单一字符串受众、企业字段、主体、有效期与活跃状态。检查点由单一离线签署进程对受控位置发布，业务进程仅需只读挂载与公钥。签署时先核对上一份检查点覆盖的前缀。
+
+| 验证范围 | 结果与限制 |
+| --- | --- |
+| [身份源](../../../app/service/businessaudit/internal/data/identity/provider_test.go)、[查询](../../../app/service/businessaudit/internal/usecase/review_test.go) | HTTPS 测试应用。失联、过期、撤销、错误签发者、错误受众、错误企业、重复字段均被拒绝，查询完成前再次验证授权。游标限定主体、身份源代次、空间、查询参数及截止序号，进程重启后须重新查询 |
+| [保留链](../../../app/service/businessaudit/internal/domain/review_test.go)与[独立签名](../../../app/service/businessaudit/internal/data/witness/checkpoint_test.go) | 跳号、内容替换、重复、乱序、已见证尾部截断、错误签名与检查点回退均拒绝。筛选条件不缩小完整性检查范围。没有检查点或检查点落后时只报告实际核验到的位置 |
+| [双企业运行](../../../app/service/businessaudit/cmd/matrix-business-audit/review_test.go) | 实际托管 PostgreSQL 18.4 的两个模式、两个独立登录角色，每家独立的 Logstash 与 Elasticsearch 8.19.23。两家各 3 条事件，均含 `evt-42`。检索、按结果统计、分页、重复事件号、交叉数据凭据、跨企业会话和交换游标验证通过。乙撤权后丙继续查询。未签署时可查 3 条、核验位置为 0，签署后核验位置为 3。含竞态检测用时 244.85 秒 |
+
+**证据边界。** 测试使用自建的客户身份源、合成会话和临时 Ed25519 密钥，未验证第三方身份产品或生产密钥托管。单来源的试点核验窗口上限 4,096 条，超过时拒绝返回截断结论。检查点目录的独立性、最新性和恢复位置由部署方保护。仍需验证受限 Kibana 视图、导出、退出、真实客户入口和可售容量。

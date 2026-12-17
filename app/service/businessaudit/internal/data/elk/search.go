@@ -1,0 +1,79 @@
+package elk
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"github.com/xiak/matrix/api/contractjson"
+	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
+)
+
+// Search uses a separate read identity. The service computes the candidate
+// IDs from the authorized stream, never from an external index selector.
+type Search struct {
+	projection *Projection
+	access     Access
+}
+
+func (p *Projection) Reader(a Access) (Search, error) {
+	if !domain.ValidID(a.Username) || strings.Contains(a.Username, ":") || a.Username == "elastic" || a.Username == p.cfg.Verify.Username ||
+		a.Username == p.cfg.Ingest.Username || len(a.Password) < 32 || a.Password == p.cfg.Verify.Password || a.Password == p.cfg.Ingest.Password {
+		return Search{}, domain.Invalid
+	}
+	return Search{p, a}, nil
+}
+
+// Visible returns the contiguous, fully matched prefix. _search may lag
+// real-time document reads. An index response is never the evidence authority.
+func (s Search) Visible(ctx context.Context, expected []domain.Record) (int, error) {
+	p := s.projection
+	matched := 0
+	for len(expected) > 0 {
+		chunk := expected[:min(12, len(expected))]
+		ids := make([]string, len(chunk))
+		positions := map[string]int{}
+		for i, r := range chunk {
+			ids[i] = r.DocumentID()
+			positions[ids[i]] = i
+		}
+		data, _ := json.Marshal(map[string]any{"size": len(ids), "query": map[string]any{"ids": map[string]any{"values": ids}}, "_source": []string{"submission"}})
+		status, body, err := p.request(ctx, "POST", p.cfg.Search+"/"+p.cfg.Index+"/_search", s.access, data)
+		if err != nil || status != 200 {
+			return matched, unavailable
+		}
+		var result struct {
+			TimedOut bool                 `json:"timed_out"`
+			Shards   struct{ Failed int } `json:"_shards"`
+			Hits     struct {
+				Hits []struct {
+					ID     string `json:"_id"`
+					Index  string `json:"_index"`
+					Source struct {
+						Submission json.RawMessage `json:"submission"`
+					} `json:"_source"`
+				}
+			}
+		}
+		if json.Unmarshal(body, &result) != nil || result.TimedOut || result.Shards.Failed != 0 {
+			return matched, unavailable
+		}
+		present := make([]bool, len(chunk))
+		for _, hit := range result.Hits.Hits {
+			i, ok := positions[hit.ID]
+			var v submission
+			if !ok || present[i] || hit.Index != p.cfg.Index || contractjson.DecodeObjectBytes(hit.Source.Submission, 8192, &v) != nil || v.ID != hit.ID || v.Record != chunk[i] {
+				return matched, domain.Corrupt
+			}
+			present[i] = true
+		}
+		for _, ok := range present {
+			if !ok {
+				return matched, nil
+			}
+			matched++
+		}
+		expected = expected[len(chunk):]
+	}
+	return matched, nil
+}
