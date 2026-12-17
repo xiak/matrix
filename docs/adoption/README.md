@@ -11,3 +11,4 @@
 - [FEAT-008 Existing Linux hosts and remote application delivery](FEAT-008-linux-host-management.md)
 - [FEAT-009 Repository change validation](FEAT-009-repository-delivery.md)
 - [FEAT-010 Product foundation and independent lifecycle](FEAT-010-product-foundation-shell.md)
+- [FEAT-014 云产品组合与解决方案交付](FEAT-014-cloud-solutions.md)
