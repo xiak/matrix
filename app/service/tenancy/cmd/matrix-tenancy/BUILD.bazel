@@ -11,6 +11,7 @@ matrix_go_library(
         "//app/service/internal/processconfig",
         "//app/service/internal/processhttp",
         "//app/service/tenancy/internal/data/postgres",
+        "//app/service/tenancy/internal/domain",
         "//app/service/tenancy/internal/service/nethttp",
         "//app/service/tenancy/internal/usecase",
         "@com_github_jackc_pgx_v5//pgxpool",
