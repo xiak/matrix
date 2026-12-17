@@ -11,6 +11,7 @@ matrix_go_library(
         "filesystem_unix.go",
         "filesystem_windows.go",
         "lock.go",
+        "meter.go",
         "resource_runtime.go",
         "runtime.go",
         "secret.go",

@@ -95,12 +95,23 @@ func TestTrialPersistence(t *testing.T) {
 	}
 	f := cost.Fact{Account: "one", Resource: "pg", Source: "test", ID: "obs", Meter: "testing", Unit: "byte", From: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), Until: time.Date(2026, 1, 2, 1, 0, 0, 0, time.UTC), Quantity: 32}
 	for range 2 {
-		if err = db.Append(ctx, b, f, "u"); err != nil {
+		if err = db.Append(ctx, b, []cost.Fact{f}, "u"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if facts, err := db.Facts(ctx, b); err != nil || len(facts) != 1 || facts[0] != f {
 		t.Fatal("lost measurement", err)
+	}
+	// If the second line conflicts, no part of the new window is visible.
+	later := f
+	later.ID, later.From, later.Until = "later", f.Until, f.Until.Add(time.Hour)
+	collision := f
+	collision.Quantity++
+	if err := db.Append(ctx, b, []cost.Fact{later, collision}, "u"); !errors.Is(err, cost.Conflict) {
+		t.Fatal("conflicting observation", err)
+	}
+	if facts, err := db.Facts(ctx, b); err != nil || len(facts) != 1 || facts[0] != f {
+		t.Fatal("partial window survived rollback", err)
 	}
 	p.Book.Version = "edited"
 	if err = makeDB(admin).Provision(ctx); !errors.Is(err, cost.Closed) {
@@ -123,7 +134,7 @@ func TestTrialPersistence(t *testing.T) {
 	if _, err := svc.Costs(ctx, g, "2026-01"); err != usecase.Missing {
 		t.Fatal("misattributed historical cost")
 	}
-	if owner.Provision(ctx) != cost.Closed || db.Check(ctx) == nil || db.Append(ctx, b, f, "u") == nil {
+	if owner.Provision(ctx) != cost.Closed || db.Check(ctx) == nil || db.Append(ctx, b, []cost.Fact{f}, "u") == nil {
 		t.Fatal("reopened period")
 	}
 }

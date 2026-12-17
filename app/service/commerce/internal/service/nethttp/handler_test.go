@@ -30,6 +30,9 @@ func TestDoNotTrustClaimsInHeadersOrBody(t *testing.T) {
 		{"evaluations", `{"product":"other"}`, 403},
 		{"evaluations", `{"product":"test","needs":{"slots":null}}`, 400},
 		{"measurements", `{"meter":"pg","quantity":10}`, 403},
+		{"studies/invisible/margin", "", 403},
+		{"studies/invisible/observations", `{}`, 403},
+		{"studies/invisible/observations", `{"monthlyMinor":100}`, 400},
 	} {
 		method := "POST"
 		if tc.body == "" {

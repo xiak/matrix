@@ -1,0 +1,32 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-runtime-meter_lib",
+    srcs = [
+        "main.go",
+        "socket_unix.go",
+        "socket_windows.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/commerce/cmd/matrix-runtime-meter",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/contractjson",
+        "//app/adapter/apphosting/compose",
+        "//app/adapter/managedservice/localcontainer",
+        "//app/service/commerce/internal/data/postgres",
+        "//app/service/commerce/internal/domain/cost",
+        "//app/service/internal/processconfig",
+    ] + select({
+        "@rules_go//go/platform:windows": [
+            "@com_github_microsoft_go_winio//:go-winio",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_binary(
+    name = "matrix-runtime-meter",
+    embed = [":matrix-runtime-meter_lib"],
+    visibility = ["//visibility:public"],
+)

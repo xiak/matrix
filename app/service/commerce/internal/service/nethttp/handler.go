@@ -91,6 +91,16 @@ func New(s usecase.Service, identity Identity, ready func(context.Context) error
 		}
 		return nil, s.Measure(r.Context(), g, f)
 	})
+	route("POST /v1/studies/{id}/observations", func(r *http.Request, g usecase.Grant) (any, error) {
+		var observation cost.Observation
+		if !decode(r, &observation) {
+			return nil, cost.Invalid
+		}
+		return nil, s.Observe(r.Context(), g, r.PathValue("id"), observation)
+	})
+	route("GET /v1/studies/{id}/margin", func(r *http.Request, g usecase.Grant) (any, error) {
+		return s.Margin(r.Context(), g, r.PathValue("id"))
+	})
 	costs := func(r *http.Request, g usecase.Grant) (any, error) {
 		return s.Costs(r.Context(), g, r.PathValue("period"))
 	}
@@ -114,7 +124,7 @@ func reply(w http.ResponseWriter, out any, err error) {
 			status = 404
 		case quote.Invalid, cost.Invalid:
 			status = 400
-		case quote.Outside, quote.Overflow, cost.Overflow:
+		case quote.Outside, quote.Overflow, cost.Overflow, cost.Incomplete:
 			status = 422
 		case quote.Stale, quote.Unavailable, cost.Closed, cost.Conflict:
 			status = 409

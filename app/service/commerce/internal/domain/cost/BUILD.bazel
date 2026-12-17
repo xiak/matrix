@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "showback.go",
         "team.go",
+        "window.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/commerce/internal/domain/cost",
     visibility = ["//app/service/commerce:__subpackages__"],
@@ -13,6 +14,9 @@ matrix_go_library(
 
 go_test(
     name = "cost_test",
-    srcs = ["showback_test.go"],
+    srcs = [
+        "showback_test.go",
+        "window_test.go",
+    ],
     embed = [":cost"],
 )

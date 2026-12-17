@@ -47,15 +47,14 @@ func (a trialAPI) call(t *testing.T, key, path string, body any, want int) []byt
 	return r.Body
 }
 
-func runTrialAPI(t *testing.T, ctx context.Context, binary, prefix string, env []string) trialAPI {
+func trialTLS(t *testing.T) ([]byte, []byte, *x509.CertPool) {
 	t.Helper()
-	dir := t.TempDir()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour), IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour), DNSNames: []string{"host.docker.internal"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	raw, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, key)
 	if err != nil {
 		t.Fatal(err)
@@ -69,12 +68,18 @@ func runTrialAPI(t *testing.T, ctx context.Context, binary, prefix string, env [
 	if !trust.AppendCertsFromPEM(chain) {
 		t.Fatal("certificate")
 	}
+	return chain, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), trust
+}
+func runTrialAPI(t *testing.T, ctx context.Context, binary, prefix string, env []string) trialAPI {
+	t.Helper()
+	dir := t.TempDir()
+	chain, private, trust := trialTLS(t)
 	addr := reserveProcessAddress(t)
 	defer addr.close()
 	cmd := exec.CommandContext(ctx, binary)
 	cmd.Env = append(append([]string{"SystemRoot=" + os.Getenv("SystemRoot")}, env...),
 		prefix+"LISTEN_ADDRESS="+addr.address,
-		prefix+"TLS_KEY_FILE="+writeProtectedFile(t, dir, "key", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+		prefix+"TLS_KEY_FILE="+writeProtectedFile(t, dir, "key", private),
 		prefix+"TLS_CERT_FILE="+writeProtectedFile(t, dir, "cert", chain))
 	addr.release(t)
 	child := startChildCommand(t, cmd)
@@ -138,6 +143,8 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	centers, meters := map[string]any{}, map[string]any{}
 	var assignments, offers []map[string]any
+	studies := map[string]any{}
+	var meterKeys []string
 	for _, team := range teams {
 		name := team.name
 		raw, err := os.ReadFile(filepath.Join(root, "app", "service", strings.ReplaceAll(name, "-", ""), "testdata", "trial-offer.json"))
@@ -156,6 +163,13 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 		g["center"] = name
 		grants = append(grants, g)
 		centers[name] = map[string]any{"account": party.account, "payer": "company", "budgetMinor": 1000}
+		if runtimeStudy() {
+			study, keys, rules := trialStudy(team, buyer.account, meters, start)
+			studies[name] = study
+			assignments = append(assignments, rules...)
+			meterKeys = append(meterKeys, keys...)
+			continue
+		}
 		for _, unit := range []string{"database-byte-sample", "cpu-second"} {
 			meter := name
 			m := map[string]any{"source": "managed-pg", "account": party.account, "resource": team.installation.ID, "product": name, "environment": "sandbox", "unit": unit}
@@ -169,7 +183,10 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 		}
 	}
 	book := map[string]any{"period": now.Format("2006-01"), "currency": "CNY", "version": "showback-1", "centers": centers, "meters": meters, "assignments": assignments}
-	policy, err := json.Marshal(map[string]any{"offers": offers, "book": book, "grants": grants})
+	if runtimeStudy() {
+		grants[2]["collect"] = meterKeys
+	}
+	policy, err := json.Marshal(map[string]any{"offers": offers, "book": book, "grants": grants, "studies": studies})
 	if err != nil {
 		t.Fatal(err)
 	}

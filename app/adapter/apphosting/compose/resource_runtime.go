@@ -174,11 +174,13 @@ type dockerContainerStorageEntry struct {
 
 func newDockerResourceCollector() *dockerResourceCollector {
 	dialer := &net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}
-	transport := &http.Transport{
-		Proxy: nil,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, "unix", dockerEngineSocket)
-		},
+	return newDockerResourceCollectorWithEngine(localEngine(func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, "unix", dockerEngineSocket)
+	}), time.Now)
+}
+
+func localEngine(dial func(context.Context, string, string) (net.Conn, error)) *dockerEngineClient {
+	transport := &http.Transport{Proxy: nil, DialContext: dial,
 		ForceAttemptHTTP2:     false,
 		DisableCompression:    true,
 		MaxIdleConns:          maximumDockerResourceConcurrency,
@@ -187,19 +189,16 @@ func newDockerResourceCollector() *dockerResourceCollector {
 		IdleConnTimeout:       30 * time.Second,
 		ResponseHeaderTimeout: 2500 * time.Millisecond,
 	}
-	return newDockerResourceCollectorWithEngine(
-		&dockerEngineClient{
-			http: &http.Client{
-				Transport: transport,
-				Timeout:   2750 * time.Millisecond,
-				CheckRedirect: func(*http.Request, []*http.Request) error {
-					return errors.New("Docker Engine redirect rejected")
-				},
+	return &dockerEngineClient{
+		http: &http.Client{
+			Transport: transport,
+			Timeout:   2750 * time.Millisecond,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return errors.New("Docker Engine redirect rejected")
 			},
-			endpoint: dockerEngineEndpoint,
 		},
-		time.Now,
-	)
+		endpoint: dockerEngineEndpoint,
+	}
 }
 
 func newDockerResourceCollectorWithEngine(

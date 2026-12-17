@@ -155,41 +155,51 @@ func (db Database) Confirm(ctx context.Context, q quote.Trial, actor string) (at
 	return
 }
 
-func (db Database) Append(ctx context.Context, b cost.Book, f cost.Fact, actor string) error {
+func (db Database) Append(ctx context.Context, b cost.Book, facts []cost.Fact, actor string) error {
 	if b.Period != db.basis.Period {
 		return cost.Closed
 	}
-	f.From, f.Until = f.From.UTC(), f.Until.UTC()
 	return db.write(ctx, func(tx pgx.Tx) error {
-		// Serialize competing aliases for the same resource, including events
-		// with different source IDs that cover the same measurement window.
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(140302,hashtext($1))", f.Meter); err != nil {
-			return err
-		}
-		var overlap bool
-		err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM commerce.meter_facts WHERE period=$1 AND meter=$2
- AND (source,id)<>($3,$4) AND (fact->>'from')::timestamptz<$6 AND (fact->>'until')::timestamptz>$5)`,
-			b.Period, f.Meter, f.Source, f.ID, f.From, f.Until).Scan(&overlap)
-		if err != nil {
-			return err
-		}
-		if overlap {
-			return cost.Conflict
-		}
-		tag, err := tx.Exec(ctx, `INSERT INTO commerce.meter_facts(source,id,period,meter,fact,actor)
- VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, f.Source, f.ID, b.Period, f.Meter, f, actor)
-		if err != nil || tag.RowsAffected() == 1 {
-			return err
-		}
-		var same bool
-		if err := tx.QueryRow(ctx, "SELECT fact=$3::jsonb AND period=$4 FROM commerce.meter_facts WHERE source=$1 AND id=$2", f.Source, f.ID, f, b.Period).Scan(&same); err != nil {
-			return err
-		}
-		if !same {
-			return cost.Conflict
+		for _, f := range facts {
+			if err := appendFact(ctx, tx, b, f, actor); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
+}
+
+func appendFact(ctx context.Context, tx pgx.Tx, b cost.Book, f cost.Fact, actor string) error {
+	f.From, f.Until = f.From.UTC(), f.Until.UTC()
+
+	// Serialize competing aliases for the same resource, including events
+	// with different source IDs that cover the same measurement window.
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(140302,hashtext($1))", f.Meter); err != nil {
+		return err
+	}
+	var overlap bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM commerce.meter_facts WHERE period=$1 AND meter=$2
+ AND (source,id)<>($3,$4) AND (fact->>'from')::timestamptz<$6 AND (fact->>'until')::timestamptz>$5)`,
+		b.Period, f.Meter, f.Source, f.ID, f.From, f.Until).Scan(&overlap)
+	if err != nil {
+		return err
+	}
+	if overlap {
+		return cost.Conflict
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO commerce.meter_facts(source,id,period,meter,fact,actor)
+ VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, f.Source, f.ID, b.Period, f.Meter, f, actor)
+	if err != nil || tag.RowsAffected() == 1 {
+		return err
+	}
+	var same bool
+	if err := tx.QueryRow(ctx, "SELECT fact=$3::jsonb AND period=$4 FROM commerce.meter_facts WHERE source=$1 AND id=$2", f.Source, f.ID, f, b.Period).Scan(&same); err != nil {
+		return err
+	}
+	if !same {
+		return cost.Conflict
+	}
+	return nil
 }
 func (db Database) Facts(ctx context.Context, b cost.Book) ([]cost.Fact, error) {
 	rows, err := db.Pool.Query(ctx, "SELECT fact FROM commerce.meter_facts WHERE period=$1", b.Period)

@@ -1,0 +1,159 @@
+package cost
+
+import (
+	"math"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func measured() (Book, Scope, Observation) {
+	b := Book{Period: "2026-12", Currency: "CNY", Version: "observed", Centers: map[string]Center{"team": {Account: "account", Payer: "company"}}, Meters: map[string]Meter{}}
+	scope := Scope{Center: "team", Product: "p", Environment: "dev", Seconds: 30, Resources: []ResourceMeters{{Service: "db", CPU: "cpu", Running: "host", Storage: "size"}}}
+	for _, m := range []struct {
+		k, unit string
+		block   int64
+	}{{"cpu", "cpu-nanosecond", 1000000000}, {"host", "instance-millisecond", 300000}, {"size", "byte-millisecond", 300000}} {
+		b.Meters[m.k] = Meter{RuntimeSource, "account", "pg", "p", "dev", m.unit, &Rate{"r1", m.block, 1}}
+		b.Assignments = append(b.Assignments, Assignment{m.k, start, end, map[string]int64{"team": 1}})
+	}
+	stamp := start.Add(time.Hour)
+	a, c, d, e := int64(100), int64(3100000100), int64(1), int64(3)
+	first := Reading{strings.Repeat("a", 64), "account", "pg", stamp.Add(-time.Second), &a, &d}
+	last := Reading{first.Identity, "account", "pg", stamp.Add(30 * time.Second), &c, &e}
+	o := Observation{strings.Repeat("1", 64), stamp, Snapshot{"pg": first}, Snapshot{"pg": last}}
+	return b, scope, o
+}
+
+func TestWindowMarginUsesCommonDuration(t *testing.T) {
+	b, s, o := measured()
+	facts, err := s.Facts(b, "run", o, end)
+	if err != nil || len(facts) != 3 {
+		t.Fatal(err)
+	}
+	// 3.1 CPU seconds over 31s => 3s in 30s. Mean storage is 2 bytes.
+	m, err := s.Margin(b, "run", o.Revision, 89280, facts, end)
+	if err != nil || m.MonthSeconds != 2678400 || m.RevenueNano != 10000000 || m.CostNano != 33000000 || m.GrossNano != -23000000 || m.GrossBPS == nil || *m.GrossBPS != -23000 {
+		t.Fatal(m, err)
+	}
+	free, err := s.Margin(b, "run", o.Revision, 0, facts, end)
+	if err != nil || free.GrossBPS != nil || free.GrossNano != -33000000 {
+		t.Fatal("undefined percentage")
+	}
+	if _, err = s.Margin(b, "run", o.Revision, 1, facts[:2], end); err == nil {
+		t.Fatal("partial expenses")
+	}
+	if _, err = s.Margin(b, "run", o.Revision, 1, append(facts, facts[0]), end); err == nil {
+		t.Fatal("duplicate expense")
+	}
+	other := strings.Repeat("2", 64)
+	if _, err = s.Margin(b, "run", other, 1, facts, end); err == nil {
+		t.Fatal("different plan")
+	}
+	facts[0].Quantity++
+	if _, err = s.Margin(b, "run", o.Revision, 1, facts, end); err == nil {
+		t.Fatal("unverifiable amount")
+	}
+	if _, err = s.Margin(b, "run", o.Revision, 1, nil, end); err == nil {
+		t.Fatal("missing observation")
+	}
+}
+
+func TestCounterGapsBlockWindow(t *testing.T) {
+	for _, alter := range []func(*Reading){
+		func(r *Reading) { r.Resource = "other" }, func(r *Reading) { r.Account = "other" }, func(r *Reading) { r.Identity = strings.Repeat("c", 64) },
+		func(r *Reading) { r.At = r.At.Add(-time.Microsecond) }, func(r *Reading) { r.At = r.At.Add(2 * time.Second) },
+		func(r *Reading) { r.CPU = nil }, func(r *Reading) { *r.CPU = 1 }, func(r *Reading) { r.Bytes = nil }, func(r *Reading) { *r.Bytes = math.MaxInt64 },
+	} {
+		b, s, o := measured()
+		r := o.After["pg"]
+		alter(&r)
+		o.After["pg"] = r
+		if _, err := s.Facts(b, "run", o, end); err == nil {
+			t.Fatal("invalid reading")
+		}
+	}
+	b, s, o := measured()
+	m := b.Meters["cpu"]
+	m.Rate = nil
+	b.Meters["cpu"] = m
+	if _, err := s.Facts(b, "run", o, end); err != Incomplete {
+		t.Fatal("missing rate")
+	}
+	b, s, o = measured()
+	b.Assignments[0].Weights = nil
+	if _, err := s.Facts(b, "run", o, end); err != Incomplete {
+		t.Fatal("missing assignment")
+	}
+	if _, err := (Rate{"high", 1, math.MaxInt64}).Nano(1); err != Overflow {
+		t.Fatal("overflow")
+	}
+}
+
+func TestOneRuntimeCannotBeChargedAsTwoResources(t *testing.T) {
+	b, s, o := measured()
+	s.Resources = append(s.Resources, ResourceMeters{Service: "app", CPU: "web-cpu", Running: "web-time"})
+	for original, name := range map[string]string{"cpu": "web-cpu", "host": "web-time"} {
+		m := b.Meters[original]
+		m.Resource = "web"
+		b.Meters[name] = m
+		b.Assignments = append(b.Assignments, Assignment{name, start, end, map[string]int64{"team": 1}})
+	}
+	for _, readings := range []Snapshot{o.Before, o.After} {
+		p := readings["pg"]
+		p.Resource, p.Bytes = "web", nil
+		readings["web"] = p
+	}
+	if _, err := s.Facts(b, "run", o, end); err != Incomplete {
+		t.Fatal("resource aliases duplicated the CPU counter", err)
+	}
+	for _, readings := range []Snapshot{o.Before, o.After} {
+		p := readings["web"]
+		p.Identity = strings.Repeat("b", 64)
+		readings["web"] = p
+	}
+	if f, err := s.Facts(b, "run", o, end); err != nil || len(f) != 5 {
+		t.Fatal("different resources with the same quantity", err)
+	}
+}
+
+func TestFractionsAccumulateOnTheCenterBudget(t *testing.T) {
+	b, s, o := measured()
+	var ledger []Fact
+	for i := range 6 {
+		r := o.After["pg"]
+		r.CPU = o.Before["pg"].CPU
+		o.After["pg"] = r
+		f, err := s.Facts(b, "batch"+string(rune('a'+i)), o, end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger = append(ledger, f...)
+		o.Start = o.Start.Add(time.Minute)
+		for _, v := range []Snapshot{o.Before, o.After} {
+			p := v["pg"]
+			p.At = p.At.Add(time.Minute)
+			v["pg"] = p
+		}
+	}
+	r, err := b.Compute(ledger, end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Centers["team"].RuntimeNano != 18000000 || r.Centers["team"].Net != 2 || r.Priced != 2 {
+		t.Fatal("fractional costs lost")
+	}
+	slices.Reverse(ledger)
+	duplicate := ledger[0]
+	sample := *duplicate.Basis
+	duplicate.Basis = &sample
+	replayed, err := b.Compute(append(ledger, duplicate), end)
+	if err != nil || len(replayed.Entries) != len(ledger) || *replayed.Centers["team"] != *r.Centers["team"] || replayed.Priced != r.Priced {
+		t.Fatal("late or repeated reading changed the budget", err)
+	}
+	sample.Last.At = sample.Last.At.Add(time.Millisecond)
+	if _, err = b.Compute(append(ledger, duplicate), end); err != Conflict {
+		t.Fatal("different counter evidence under the same identity", err)
+	}
+}

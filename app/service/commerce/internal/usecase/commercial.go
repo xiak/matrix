@@ -27,9 +27,10 @@ type Grant struct {
 	Finance   bool      `json:"finance,omitempty"`
 }
 type Policy struct {
-	Offers []quote.Offer `json:"offers"`
-	Book   cost.Book     `json:"book"`
-	Grants []Grant       `json:"grants"`
+	Studies map[string]Study `json:"studies,omitempty"`
+	Offers  []quote.Offer    `json:"offers"`
+	Book    cost.Book        `json:"book"`
+	Grants  []Grant          `json:"grants"`
 }
 
 func (p Policy) Valid() bool {
@@ -42,6 +43,14 @@ func (p Policy) Valid() bool {
 			return false
 		}
 		seen[o.Product] = true
+	}
+	bound := map[[2]string]bool{}
+	for key, study := range p.Studies {
+		k := [2]string{study.Buyer, study.Quote}
+		if key == "" || study.Buyer == "" || study.Quote == "" || bound[k] || !seen[study.Scope.Product] || !study.Scope.Valid(p.Book) {
+			return false
+		}
+		bound[k] = true
 	}
 	users := map[[2]string]bool{}
 	for _, g := range p.Grants {
@@ -86,7 +95,7 @@ type Storage interface {
 	Issue(context.Context, quote.Trial) (Record, error)
 	Lookup(context.Context, string, string) (Record, error)
 	Confirm(context.Context, quote.Trial, string) (time.Time, error)
-	Append(context.Context, cost.Book, cost.Fact, string) error
+	Append(context.Context, cost.Book, []cost.Fact, string) error
 	History(context.Context, string) (cost.Book, error)
 	Facts(context.Context, cost.Book) ([]cost.Fact, error)
 }
@@ -110,7 +119,10 @@ func (s Service) offer(g Grant, product string) (quote.Offer, error) {
 	if !slices.Contains(g.Products, product) {
 		return quote.Offer{}, Denied
 	}
-	for _, o := range s.Policy.Offers {
+	return s.Policy.product(product)
+}
+func (p Policy) product(product string) (quote.Offer, error) {
+	for _, o := range p.Offers {
 		if o.Product == product {
 			return o, nil
 		}
@@ -184,14 +196,14 @@ func (s Service) Confirm(ctx context.Context, g Grant, id, fp string) (Handoff, 
 }
 
 func (s Service) Measure(ctx context.Context, g Grant, f cost.Fact) error {
-	if !slices.Contains(g.Collect, f.Meter) {
+	if f.Source == cost.RuntimeSource || f.Basis != nil || !slices.Contains(g.Collect, f.Meter) {
 		return Denied
 	}
 	b := s.Policy.Book
 	if err := b.Check(f, s.Now()); err != nil {
 		return err
 	}
-	return s.DB.Append(ctx, b, f, g.Principal)
+	return s.DB.Append(ctx, b, []cost.Fact{f}, g.Principal)
 }
 
 func (s Service) Costs(ctx context.Context, g Grant, period string) (any, error) {

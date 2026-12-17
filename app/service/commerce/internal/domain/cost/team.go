@@ -1,6 +1,7 @@
 package cost
 
 type Item struct {
+	RuntimeNano *int64 `json:"runtimeNano,omitempty"`
 	Product     string `json:"product"`
 	Environment string `json:"environment"`
 	Resource    string `json:"resource,omitempty"`
@@ -65,6 +66,7 @@ func (b Book) Project(r Report, center string) Team {
 		i := Item{Product: e.Resource.Product, Environment: e.Resource.Environment, Gap: e.Gap}
 		if assigned {
 			i.ShareMinor = &n
+			i.RuntimeNano = e.RuntimeNano
 		}
 		if own {
 			i.Resource = e.Resource.Resource
