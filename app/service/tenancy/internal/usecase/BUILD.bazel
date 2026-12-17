@@ -1,0 +1,12 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "usecase",
+    srcs = ["service.go"],
+    importpath = "github.com/xiak/matrix/app/service/tenancy/internal/usecase",
+    visibility = ["//app/service/tenancy:__subpackages__"],
+    deps = [
+        "//app/service/tenancy/internal/domain",
+        "@org_golang_x_crypto//bcrypt",
+    ],
+)

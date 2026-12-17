@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>企业工作区 · Matrix</title>
+<link rel="stylesheet" href="/portal.css"><script src="/portal.js" defer></script>
+</head><body>
+<header><strong><span aria-hidden="true">◩</span> MATRIX</strong><span>企业身份服务</span></header>
+<main>
+<div class="intro"><small>企业工作区</small>
+<h1 id="title">登录企业</h1>
+<p>同一成员加入多家企业时，每次切换都要重新验证身份。</p></div>
+<section>
+<nav aria-label="工作区入口">
+<button data-tab="login" aria-current="page">成员登录</button>
+<button data-tab="join">接受邀请</button>
+<button data-tab="admin">企业管理</button>
+</nav>
+<form id="login">
+<label>企业标识<input required name="enterprise" autocomplete="organization"></label>
+<label>成员标识<input required name="subject" autocomplete="username"></label>
+<label>密码<input required name="password" type="password" autocomplete="current-password"></label>
+<button>登录</button>
+</form>
+<form id="join" hidden>
+<label>一次性邀请码<input required name="invitation" type="password" autocomplete="off"></label>
+<label>设置密码<input required name="password" type="password" autocomplete="new-password" minlength="12"></label>
+<p>请至少使用 12 个字符，最多 72 字节。邀请码一小时内有效。</p>
+<button>接受邀请</button>
+</form>
+<form id="admin" hidden autocomplete="off">
+<label>应用管理员凭据<input required name="operator" type="password" autocomplete="off"></label>
+<label>企业标识<input required name="id" pattern="[a-z0-9][a-z0-9._\-]{0,63}"></label>
+<label>操作<select name="action">
+<option value="read">查看企业状态</option><option value="open">开通企业</option>
+<option value="invite">邀请成员</option><option value="revoke">撤销成员</option>
+<option value="pause">暂停企业</option><option value="resume">恢复企业</option>
+<option value="exit">退出并保留数据</option><option value="purge">到期清除</option>
+</select></label>
+<label hidden>企业名称<input name="name"></label>
+<label hidden>成员标识<input name="subject"></label>
+<label hidden>当前版本<input name="version" type="number" min="1"></label>
+<p id="help"></p>
+<button>执行操作</button>
+</form>
+<div id="current" hidden><h2>当前身份</h2><p id="identity"></p><div class="buttons">
+<button id="refresh">重新验证</button><button id="logout">退出登录</button>
+</div></div>
+<output id="message" aria-live="polite"></output>
+</section></main>
+</body></html>

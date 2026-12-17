@@ -1,0 +1,15 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "domain",
+    srcs = ["lifecycle.go"],
+    importpath = "github.com/xiak/matrix/app/service/tenancy/internal/domain",
+    visibility = ["//app/service/tenancy:__subpackages__"],
+)
+
+go_test(
+    name = "domain_test",
+    srcs = ["lifecycle_test.go"],
+    embed = [":domain"],
+)

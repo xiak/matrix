@@ -1,0 +1,26 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "nethttp",
+    srcs = ["handler.go"],
+    embedsrcs = [
+        "portal.css",
+        "portal.html",
+        "portal.js",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/tenancy/internal/service/nethttp",
+    visibility = ["//app/service/tenancy:__subpackages__"],
+    deps = [
+        "//api/contractjson",
+        "//app/service/tenancy/internal/domain",
+        "//app/service/tenancy/internal/usecase",
+    ],
+)
+
+go_test(
+    name = "nethttp_test",
+    srcs = ["handler_test.go"],
+    embed = [":nethttp"],
+    deps = ["//app/service/tenancy/internal/usecase"],
+)
