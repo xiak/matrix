@@ -1,0 +1,17 @@
+# Matrix 云产品组合与解决方案交付
+
+- [01　需求分析与分解 · FEAT-014](FEAT-014-requirements.md)
+- [02　整体架构与云厂商实践 · ADR-0005](../../architecture/ADR-0005-cloud-solutions.md)
+- [03　详细架构设计 · FEAT-014](FEAT-014-design.md)
+  - [领域边界与事务归属](FEAT-014-design.md#1-领域边界)
+  - [应用中心与多服务组合](FEAT-014-design.md#2-业务系统与依赖)
+  - [依赖计划与 ERP 清单样例](FEAT-014-design.md#3-计划编制)
+  - [多租户服务与隔离](FEAT-014-design.md#4-业务租户)
+  - [服务商、产品与云市场](FEAT-014-design.md#5-产品与市场)
+  - [解决方案工作台与报价](FEAT-014-design.md#6-方案与报价)
+  - [购买、订阅、履约与计量](FEAT-014-design.md#7-交易与履约)
+  - [接口、一致性与权限](FEAT-014-design.md#8-接口与一致性)
+  - [故障、数据保留与恢复](FEAT-014-design.md#9-运行与恢复)
+  - [工作台交互](FEAT-014-design.md#10-工作台)
+- [04　评审决策、任务与验收 · FEAT-014](FEAT-014-delivery.md)
+- [05　固定来源采用记录 · FEAT-014](../../adoption/FEAT-014-cloud-solutions.md)
