@@ -161,5 +161,7 @@ T02 可独立推进，边界落在[审计接收与查证](FEAT-014-design.md#12-
 | [领域规则](../../../app/service/tenancy/internal/domain/lifecycle_test.go)、[接口拒绝](../../../app/service/tenancy/internal/service/nethttp/handler_test.go)与[架构](../../../test/architecture/dependencies_test.go) | 本地 Go 测试、竞态检测及静态检查通过。覆盖过期、撤权、误用身份、跨企业、版本冲突、重复字段和直接依赖边界 |
 | [数据库集成](../../../app/service/tenancy/internal/data/postgres/database_test.go) | 隔离的 PostgreSQL 18.4，独立部署与运行凭据。两次并发兑换只有一次成功。暂停、恢复、禁用成员、退出、保留与清除通过。到期清除用可控时钟推进，未等待自然到期 |
 | [浏览器与实际进程](../../../app/service/tenancy/cmd/matrix-tenancy/browser.mjs) | 本地 HTTPS 进程、三个 Chromium 会话、两家同名企业与同名成员。开通、邀请、登录、在线核验、暂停、恢复、撤权和提前清除拒绝通过。整项退订重放得到相同回执，重启后仍拒绝新开通。复查数据库保留两家企业与两个成员，会话和邀请均为零 |
+| [应用托管与恢复](../../../app/service/tenancy/cmd/matrix-tenancy/hosted_test.go) | [独立制品与直开](https://github.com/xiak/matrix/pull/62)通过[主干集成](https://github.com/xiak/matrix/actions/runs/49969509374)。在 Docker Desktop 执行真实 PostgreSQL 和应用托管适配器，用非特权 Linux 工作负载重复双企业浏览器流程。应用自身未发布主机端口。停止应用后数据库仍可用且保留退出记录。含竞态检测的完整用例用时 38.36 秒 |
+| 撤权与旧备份 | 会话存活时取得 PostgreSQL 18 物理基础备份，撤权后在独立进程重放至受信的 WAL 位置。核实成员仍禁用、摘要和会话都已清除。依赖完整 WAL 与可核对的恢复位置，缺失时不得开放恢复实例 |
 
-**尚未放行。** 上述环境直接启动独立制品，尚需验证团队账号下应用托管与受管数据库的真实部署、旧备份恢复和跨产品场景。该切片不证明完整 T01、审计、组合或商业上线已通过。
+**证据边界。** 托管测试使用独立生成的团队作用域、Docker Desktop 本地网络与专用测试入口，数据库连接限于隔离试验。尚需验证普通云账号经控制面发起资源申请、生产网络及凭据交接。该结果不证明审计、组合或商业上线已通过。
