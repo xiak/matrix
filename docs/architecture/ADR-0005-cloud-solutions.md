@@ -6,9 +6,9 @@
 
 ## 决策背景
 
-一个客户可能只开通 MySQL，也可能运行几十个微服务，再把它们组合成 ERP 对外销售。解决方案架构师还要把同一组能力配置成不同客户的方案。这里有三种不同的变化速度。平台安装需要长期可信和可恢复，客户应用可能每天发布，报价与合同则要长期保留签署时的内容。将三者绑定到同一个版本或审批流程会让任何一次变化波及另外两方。
+一个客户可能只开通 MySQL，也可能运行几十个微服务，再把它们组合成独立产品对外销售。解决方案架构师还要把同一组能力配置成不同客户的方案。这里有三种不同的变化速度。平台安装需要长期可信和可恢复，客户应用可能每天发布，报价与合同则要长期保留签署时的内容。将三者绑定到同一个版本或审批流程会让任何一次变化波及另外两方。
 
-**决策建议**　保持 Matrix 可独立运行的私有云控制面。应用组合、SaaS 租户服务、市场交易和方案交付通过各自的显式契约协作。客户可以从任一已满足前提的服务开始使用。一个团队只有在决定对外提供稳定能力时才成为该能力的产品提供方。
+**决策建议**　保持 Matrix 可独立运行的私有云控制面。应用组合、多租户服务、企业操作审计、市场交易和方案交付通过各自的显式契约协作。客户可以从任一已满足前提的服务开始使用。一个团队在提供稳定契约并承担交付和支持责任时成为该能力的提供方。
 
 ## 1 整体视图
 
@@ -28,10 +28,11 @@ flowchart TB
     trade --> delivery["授权与履约<br/>按项交付 · 验收 · 恢复"]
     delivery --> cloud
     apps --> cloud
-    delivery --> saas["租户服务<br/>开通 · 身份 · 隔离"]
+    customer --> saas["可独立开通的 SaaS<br/>多租户服务 · 企业操作审计"]
+    delivery --> saas
     delivery --> partner["服务商<br/>托管服务 · API · 人工交付"]
     cloud -.-> foundation["Matrix 控制面<br/>安装与发现 · IAM · 审计"]
-    saas -.-> foundation
+    saas -->|团队采购资源| cloud
     classDef role fill:#edf2f7,stroke:#94a3b8,color:#172554
     classDef decision fill:#fef3c7,stroke:#b45309,color:#78350f
     classDef product fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
@@ -42,21 +43,21 @@ flowchart TB
     class foundation core
 ```
 
-虚线表示产品直接依赖的基础权威。所有控制台和 API 操作都经过相应的身份、权限与审计边界，图中省略重复连线。
+虚线表示云资源管理依赖的控制面。团队采购资源和客户使用 SaaS 走各自的授权路径，业务数据只进入选定的产品。所有控制台和 API 操作都经过相应的身份、权限与审计边界，图中省略重复连线。
 
-用户有三条可并存的路径。云客户直接开通官方服务。服务商使用云资源向自己的客户交付产品。SA 在获得客户委托后编制计划，交易完成后由受托执行方调用原产品接口。运行中的 ERP 直接连接已绑定资源，访问请求不经过市场、报价或方案编辑器。
+用户有三条可并存的路径。云客户直接开通官方服务。服务商使用云资源向自己的客户交付产品。SA 在获得客户委托后编制计划，交易完成后由受托执行方调用原产品接口。运行中的客户应用直接连接已绑定资源，访问请求不经过市场、报价或方案编辑器。
 
 ### 1.2 部署位置与授权
 
-同一款 ERP 可由甲托管，也可部署到乙的环境。下图实线是日常业务流量，虚线是经过授权的管理动作。甲、乙的环境可在同一私有云的不同账号内，也可属于各自独立的安装。不同安装不自动互信。
+以甲未来向乙销售的合同审批应用为例，可由甲托管，也可部署到乙的环境。下图实线是日常业务流量，虚线是经过授权的管理动作。甲、乙的环境可在同一私有云的不同账号内，也可属于各自独立的安装。不同安装不自动互信。
 
 ```mermaid
 flowchart TB
     users["乙的企业员工"]
     users -->|订阅 SaaS| S["甲 · 服务商业务入口"]
     users -->|客户部署| C["乙 · 客户业务入口"]
-    S --> shared["甲运营的 ERP"]
-    C --> local["乙托管的 ERP"]
+    S --> shared["甲运营的审批应用"]
+    C --> local["乙托管的审批应用"]
     issuer["甲的交付身份"] -.->|自有环境| shared
     operator["乙侧受限执行身份"] -.->|客户批准| local
     shared --> storeA["甲持有的云资源"]
@@ -69,7 +70,7 @@ flowchart TB
 
 交易记录只能触发交付申请。服务商托管时，甲负责容量、运行和数据隔离。客户部署时，由乙侧的执行身份调用本地已准入产品。代运维沿用乙的现有实例和客户授予的限时操作范围，单独审计。无跨安装信任或网络连接时，交给客户在目标侧验证并执行，凭可核验回执对账。
 
-## 2 五条不可混淆的边界
+## 2 业务边界与决策权
 
 | 要回答的问题 | 唯一决定方 | 不随之产生的权利 |
 | --- | --- | --- |
@@ -77,7 +78,8 @@ flowchart TB
 | 谁能操作某个账号的资源 | IAM 的授权决定与资源所属产品的约束 | 设计者、产品作者、销售、购买者均无隐含运维权限 |
 | 客户系统由什么组成，谁能发布哪个服务 | 应用组合持有逻辑关系，应用托管持有部署事实，DevOps 持有构建事实 | 图上的连线不转移资源所有权，不改变部署 |
 | 客户具体购买了什么 | 服务商发布能力，市场发布可购条件，交易锁定双方承诺 | 合同不能替代运行配额、容量、数据授权和执行回执 |
-| 哪家企业能使用某个 SaaS | 业务租户服务管理企业成员与访问状态，应用裁决业务操作 | 企业管理员不会因此获得平台账号或其他企业数据 |
+| 哪家企业能使用某个 SaaS | 由选定的企业身份源证明成员关系，应用裁决业务操作 | 企业管理员不会因此获得平台账号或其他企业数据 |
+| 谁承担成本或付款 | 用量归属、成本中心和结算协议分别决定 | 付款、分摊和团队关系均不赋予资源访问权 |
 
 ### 2.1 产品与商品
 
@@ -101,6 +103,40 @@ flowchart TB
 
 停售、停止续订、暂停访问、解除绑定、卸载软件、清除数据是不同的决定。跨域只发送带版本和稳定身份的意图，资源拥有方在本地事务内执行约束并签发结果。未知结果必须查询或对账。退款、删除和恢复分别需要独立的依据。市场、交易或 SaaS 租户产品故障不得改变空控制面的就绪条件。
 
+### 2.6 客户产品与平台自用能力
+
+多租户服务和企业操作审计各自拥有版本、开通、授权、存储、运维与退役边界。它们面向客户，均可单独交付。组合时，前者提供经过验证的业务租户身份与成员关系，后者只接受客户应用事件，独立决定谁能写入、查阅和导出。已有企业身份体系的客户可直接接入审计产品。禁止从技术组件存在与否推导已开通任一产品。
+
+控制面自用的 IAM、[平台 Audit](../features/FEAT-006-platform-authorities.md#audit-authority)及其原有契约保持原状。客户事件不进入平台审计链，企业操作审计不读取或复制平台记录。客户产品故障不参与控制面就绪判定。Elasticsearch、Logstash、Kibana 仍可分别交付，组合使用时遵循各产品契约，业务应用无需获得引擎管理权限。
+
+### 2.7 统一云账号与独立成本责任
+
+**统一到 `Account`，把操作者、资源持有人、提供方和付款方分开。** 公司内部业务团队和外部企业都通过受控的产品接口申请资源，统一经过身份、配额、计量和审计。内部团队没有旁路，平台运营权限显式授予。一个账号在采购时是消费者，在通过准入后也可以作为服务商。内外部关系取决于归属和合同，不在用户或账号上固化互斥类型。
+
+沿用 [IAM 的账号语义](../features/iam/FEAT-IAM-000-product-contract.md#对象命名与归属)。现有 `Organization.ID` 和 `Account` 指向同一云资源归属。企业集团与团队的关系通过独立的归属记录表达，不改变已发布 ID，也不把企业组织、成本中心或 SaaS 业务租户当作新的 IAM 账号。
+
+```mermaid
+flowchart TB
+    org["Matrix 公司"] --> tm["多租户产品团队账号"]
+    org --> au["审计产品团队账号"]
+    tm --> tr["应用托管 · PostgreSQL"]
+    au --> ar["应用托管 · PostgreSQL · ELK"]
+    tr --> tc["多租户成本中心"]
+    ar --> ac["审计成本中心"]
+    tc --> payer["公司统一结算"]
+    ac --> payer
+    buyer["软件公司甲的账号"] --> sub["多租户服务和审计订阅"]
+    sub --> bill["甲的合同账单"]
+    classDef cloud fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
+    classDef internal fill:#ccfbf1,stroke:#0f766e,color:#134e4a
+    classDef customer fill:#fef3c7,stroke:#b45309,color:#78350f
+    class tm,au,tr,ar cloud
+    class tc,ac,payer internal
+    class buyer,sub,bill customer
+```
+
+图中展示两条经济关系。团队可以共用结算账号并拥有独立预算。客户购买 SaaS 不会获得底层团队账号、资源或内部成本单。双方另行约定客户自持资源时，需明确标出付费项和责任方。核算口径见[团队成本与客户计费](../features/cloud-solutions/FEAT-014-design.md#75-团队成本与客户计费)。
+
 ## 3 限界上下文与依赖方向
 
 | 领域及协作方 | 持有的事实 | 通过何种契约协作 |
@@ -110,8 +146,10 @@ flowchart TB
 | 应用组合 | 业务系统组成、环境映射、消费关系与发布计划 | 读取资源授权视图，向资源方申请绑定。产品无需反向查询应用中心 |
 | 产品发布与市场 | 服务商资格、产品公开契约、上架审查和商品分发 | 为方案与交易提供可见版本的只读投影，不能自行签发平台权限 |
 | 多租户服务 | 业务租户生命周期、企业身份关联、租户隔离策略 | 以独立产品身份对接业务入口、应用回调与授权的资源接口 |
+| 企业操作审计 | 客户应用事件、可信接收回执、审计查询与导出 | 按企业授权接入身份源，使用受管 ELK 维护可重建的检索视图 |
 | 解决方案 | 模板、客户设计、分项清单、交付批次、验收记录 | 按合同读取价格、按授权发起交付，管理多产品间的先后关系 |
 | 交易与账务 | 报价、订单、订阅权益、用量与账务凭据 | 按已锁定的商品和方案生成购买项，消费履约回执，不直接访问产品表 |
+| 成本归集 | 团队归属、成本中心、预算、分摊及内部转移结果 | 消费可信计量事实和生效规则，独立对账。不会写入客户订单或更改 IAM |
 
 这里的“履约”由购买项所属的产品用例和多产品交付用例协作完成。普通客户直接使用云服务时不需要方案定义。独立的 SaaS 订阅也不需要先生成一个虚构的多产品方案。
 
@@ -127,6 +165,20 @@ flowchart TB
 
 以下官方资料查阅于 2026-12-17。右列是 Matrix 的架构选择。引用只提供设计依据，没有引入云账号、供应商 SDK 或在线服务依赖。
 
+### 5.1 客户可直接接入的租户和审计产品
+
+| 对标对象 | 已核对的能力 | Matrix 取舍 |
+| --- | --- | --- |
+| [WorkOS 组织与成员](https://workos.com/docs/authkit/modeling-your-app)、[应用审计事件](https://workos.com/docs/audit-logs)和[企业管理入口](https://workos.com/docs/audit-logs/admin-portal) | 应用按组织管理用户关系，开发者提交操作者、动作、目标等结构化事件，企业客户可在限定组织的入口查看和导出 | **优先参考客户体验**。一套应用对接多家企业，提供托管查询页及受限 API。写入身份与查询、导出权限分离 |
+| [Google Cloud Identity Platform 多租户](https://docs.cloud.google.com/identity-platform/docs/multi-tenancy) | 一个项目内可以划分多组用户和独立身份配置 | 租户服务独立开通，登录与成员关系限定到企业。登录成功不能单独证明业务数据或检索索引已隔离 |
+| [SAP BTP Audit Log](https://help.sap.com/docs/btp/sap-business-technology-platform/audit-logging-in-cloud-foundry-environment)与[客户应用数据保留](https://help.sap.com/docs/btp/sap-business-technology-platform/retention-of-audit-data-written-from-customer-s-applications-in-sap-btp) | 高级服务计划支持客户自建 BTP 应用写入审计数据，保留期限可配置 | 应用提交业务事实，审计产品管理接收、保留和取证。支持云外客户应用，无需搬迁业务系统 |
+| [Azure Monitor Logs Ingestion API](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/logs-ingestion-api-overview) | 客户应用通过 REST 或客户端库提交数据，采集规则定义输入和映射 | 为每个来源固定事件版本、必填字段、脱敏和目的地。客户仅持提交权限，不能控制底层写入目标 |
+| [阿里云 SLS 采集](https://help.aliyun.com/zh/sls/data-collection-overview)与[Project 隔离](https://help.aliyun.com/zh/sls/manage-a-project) | 支持应用 SDK 或 API 采集，项目可以限定资源访问范围 | 用明确的企业审计空间隔离数据。通用日志采集经验可以复用，事件完整性、可核查回执和导出授权由审计产品承担 |
+
+这些产品各自覆盖一部分问题。首版按客户应用能否独立接入、企业能否自助核查操作、停用能否在约定时限内阻断访问来验收。技术分层见[首条产品路径](../features/cloud-solutions/FEAT-014-design.md#11-独立多租户服务与企业操作审计)。
+
+### 5.2 应用、方案与交易
+
 | 参考架构 | 借鉴的机制 | Matrix 的适配与限制 |
 | --- | --- | --- |
 | [华为云 ServiceStage](https://support.huaweicloud.com/intl/zh-cn/ally-visitor-1-usermanual-servicestage/servicestage_02_0001.html) | 环境组织基础资源，应用包含可独立运行的组件 | 通过系统与发布单元组织已有托管应用。保留 PaaS 部署代际，一个组件并不天然拥有独立回滚能力 |
@@ -136,6 +188,14 @@ flowchart TB
 | [AWS SaaS Lens](https://docs.aws.amazon.com/wellarchitected/latest/saas-lens/silo-pool-and-bridge-models.html) | 独享、共享可在不同层或微服务中组合 | 每项依赖须有实际隔离证明。用最薄弱的环节限制整体承诺，禁止仅凭账号、路由或命名空间推断安全 |
 | [SAP BTP SaaS Provisioning](https://help.sap.com/docs/btp/sap-business-technology-platform/set-up-your-application-for-multitenancy) | 产品接收订阅与取消回调，执行自身初始化 | 固定已审核的交付接口，要求幂等、可查回执和异常恢复。取消先进入退出流程，不能直接清库 |
 | [AWS Marketplace SaaS 接入](https://docs.aws.amazon.com/marketplace/latest/userguide/saas-product-customer-setup.html) | 服务端核实购买身份，独立跟踪订阅和权益变化 | 一次性交接凭证只关联购买项，不能替代业务身份。按可信交易版本查证权益，断连期间保留待核验状态 |
+
+### 5.3 成本管理
+
+| 官方资料 | 借鉴的机制 | Matrix 取舍 |
+| --- | --- | --- |
+| [AWS Organizations 合并账单](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/consolidated-billing.html) | 集中支付同时保留各成员账号的费用报告 | 团队使用独立资源账号，可由同一企业结算 |
+| [阿里云费用与成本](https://help.aliyun.com/zh/user-center/bill-view) | 部门和项目分账用于内部管理，区别于结算、开票 | 产品团队的成本单同客户购买凭证分开 |
+| [Azure 成本分配](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/allocate-costs)和[成本责任分工](https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/organize/raci-alignment) | 成本展示与内部预算扣转可分步启用，分配不改变原账单 | 先验证分摊可复算，再试行内部结算。财务有核算权，资源访问仍由拥有方决定 |
 
 ## 6 取舍与后果
 
