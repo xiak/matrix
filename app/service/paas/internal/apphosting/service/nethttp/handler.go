@@ -220,6 +220,7 @@ func NewHandler(
 	routes.HandleFunc("GET /v1/deployments", value.listDeployments)
 	routes.HandleFunc("GET /v1/deployments/{deploymentId}", value.getDeployment)
 	routes.HandleFunc("GET /v1/deployments/{deploymentId}/runtime", value.getDeploymentRuntime)
+	routes.HandleFunc("GET /v1/deployments/{deploymentId}/binding-access", value.bindingAccess)
 	routes.HandleFunc("POST /v1/deployments/{deploymentId}/terminal-sessions", value.createTerminalSession)
 	routes.HandleFunc("PUT /v1/deployments/{deploymentId}", value.updateDeployment)
 	routes.HandleFunc("POST /v1/deployments/{deploymentId}/rollback", value.rollbackDeployment)
@@ -1099,6 +1100,16 @@ func (value *handler) getDeployment(response http.ResponseWriter, request *http.
 	}
 	resource, err := value.workflow.GetDeployment(request.Context(), authorization, id)
 	writeResource(response, requestID, resource, resourceVersionETag(resource.Metadata.ResourceVersion), err)
+}
+
+// A read of deployment status is not authorization to attach a new identity
+// to the workload. Check the current deployment writer, without mutating it.
+func (value *handler) bindingAccess(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	_, auth, _, ok := value.authorizePath(response, request, "deploymentId", port.AuthorizeDeploymentUpdate, port.ResourceDeployment)
+	if ok {
+		writeJSON(response, http.StatusOK, map[string]string{"account": string(auth.TenantID), "subject": auth.Subject.ID, "type": string(auth.Subject.Type)})
+	}
 }
 
 func (value *handler) getDeploymentRuntime(response http.ResponseWriter, request *http.Request) {

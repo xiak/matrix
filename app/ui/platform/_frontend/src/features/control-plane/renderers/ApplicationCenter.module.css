@@ -1,0 +1,36 @@
+.content,
+.environment {
+  display: grid;
+  gap: var(--xiak-spacing-default);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.content summary {
+  cursor: pointer;
+  color: var(--xiak-color-accent-text);
+  padding-block: var(--xiak-spacing-tight);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--xiak-spacing-default);
+}
+
+.node {
+  display: grid;
+  gap: var(--xiak-spacing-tight);
+  border-top: 1px solid var(--xiak-color-border-global);
+  padding-top: var(--xiak-spacing-narrow);
+  font-size: var(--xiak-font-size-small);
+}
+
+.environment {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+}
+
+.environment > .row {
+  grid-column: 1 / -1;
+}

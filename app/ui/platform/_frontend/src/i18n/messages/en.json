@@ -3876,6 +3876,33 @@
       "unavailable": "Unavailable"
     }
   },
+  "ApplicationCenter": {
+    "title": "Application center",
+    "hint": "Compare deployments and dependencies across environments. Unbinding revokes only the selected service’s access.",
+    "project": "Project ID",
+    "system": "System ID",
+    "load": "Load or refresh",
+    "import": "Import and assess a design",
+    "design": "Design JSON",
+    "publicOnly": "Use artifact digests, workload public keys and resource references. Keep passwords and private keys out of the design.",
+    "evaluate": "Check dependencies and deployment order",
+    "purchase": "To purchase",
+    "reuse": "Reused",
+    "customer": "Customer supplied",
+    "save": "Save revision without purchasing",
+    "pending": "Checking permissions and resource state…",
+    "error": "Operation unconfirmed. Check permissions, versions and the design, then refresh the live view.",
+    "asOf": "Checked at {time}",
+    "ready": "Ready",
+    "unavailable": "Not ready",
+    "confirm": "Revoke access to {resource} for {service}? The resource and its data will be retained.",
+    "release": "Confirm unbinding",
+    "cancel": "Cancel",
+    "review": "Unbind",
+    "resource": "Instance ID",
+    "version": "Resource version",
+    "bind": "Bind input"
+  },
   "ManagedService": {
     "instanceInformation": "Instance information",
     "catalogVisibilityHelp": "Which products are visible",

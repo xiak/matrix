@@ -1,0 +1,19 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-solution-plan_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/paas/cmd/matrix-solution-plan",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/contractjson",
+        "//app/service/paas/internal/composition/domain",
+    ],
+)
+
+go_binary(
+    name = "matrix-solution-plan",
+    embed = [":matrix-solution-plan_lib"],
+    visibility = ["//visibility:public"],
+)

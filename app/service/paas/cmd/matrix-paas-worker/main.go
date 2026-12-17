@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	center "github.com/xiak/matrix/app/service/paas/internal/composition/data/postgres"
 	"os"
 	"os/signal"
 	"syscall"
@@ -432,7 +433,7 @@ func run(ctx context.Context) (result error) {
 	)
 }
 
-func newManagedWorker(ctx context.Context, config configuration, pool *pgxpool.Pool, runtime *composeadapter.LocalRuntime) (*reconcileinstallation.Service, error) {
+func newManagedWorker(ctx context.Context, config configuration, pool *pgxpool.Pool, runtime *composeadapter.LocalRuntime) (*managedWorker, error) {
 	managedServiceRepository, err := managedservicepostgres.NewRepository(pool)
 	if err != nil {
 		return nil, err
@@ -453,7 +454,7 @@ func newManagedWorker(ctx context.Context, config configuration, pool *pgxpool.P
 	if err != nil {
 		return nil, err
 	}
-	return managedServiceWorker, nil
+	return &managedWorker{Service: managedServiceWorker, store: center.Store{Pool: pool}, access: providerRegistry.access, enabled: !config.managedCatalog.Empty()}, nil
 }
 
 func serveManagedWorker(ctx context.Context, config configuration, pool *pgxpool.Pool) error {
@@ -795,4 +796,27 @@ func loadConfiguration() (configuration, error) {
 	}
 	config.managedCatalog = installed
 	return config, nil
+}
+
+type managedWorker struct {
+	*reconcileinstallation.Service
+	store                   center.Store
+	access                  managedserviceadapterv1.ConsumerAccess
+	enabled, preferConsumer bool
+}
+
+func (w *managedWorker) ProcessNext(ctx context.Context, id string) (bool, error) {
+	if !w.enabled {
+		return false, nil
+	}
+	w.preferConsumer = !w.preferConsumer
+	consumer := func(context.Context, string) (bool, error) { return w.store.ProcessConsumer(ctx, w.access) }
+	first, second := w.Service.ProcessNext, consumer
+	if w.preferConsumer {
+		first, second = second, first
+	}
+	if ok, err := first(ctx, id); err != nil || ok {
+		return ok, err
+	}
+	return second(ctx, id)
 }

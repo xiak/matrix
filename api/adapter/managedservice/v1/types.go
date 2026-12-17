@@ -66,3 +66,17 @@ type DeprovisionRequest struct {
 	RegionID       string
 	Elasticsearch  *ElasticsearchDependency "json:\"elasticsearch,omitempty\""
 }
+
+// Consumer selects a native application identity. No endpoint, command,
+// credential or administrator identity can be supplied by an API caller.
+type Consumer struct {
+	TenantID, InstallationID, OfferingID string
+	User, Namespace                      string
+	Revoke                               bool
+}
+
+// ConsumerAccess reconciles a single binding. Password is ephemeral and is
+// empty for a revocation. Success includes removal of live sessions.
+type ConsumerAccess interface {
+	Reconcile(context.Context, Consumer, []byte) error
+}

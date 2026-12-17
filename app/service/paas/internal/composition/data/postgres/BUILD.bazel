@@ -1,0 +1,19 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "postgres",
+    srcs = [
+        "center.go",
+        "consumer.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/composition/data/postgres",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = [
+        "//api/adapter/managedservice/v1:managedservice",
+        "//app/service/paas/internal/composition/domain",
+        "//app/service/paas/internal/composition/usecase",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

@@ -1,0 +1,15 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "shop_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/test/authorityprocess/testdata/shop",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "shop",
+    embed = [":shop_lib"],
+    visibility = ["//visibility:public"],
+)

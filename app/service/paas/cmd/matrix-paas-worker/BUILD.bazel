@@ -40,6 +40,7 @@ matrix_go_library(
         "//app/service/paas/internal/apphosting/usecase/reconciledeployment",
         "//app/service/paas/internal/apphosting/usecase/refreshdeploymentruntime",
         "//app/service/paas/internal/apphosting/usecase/refreshexecutionprofile",
+        "//app/service/paas/internal/composition/data/postgres",
         "//app/service/paas/internal/managedservice/data/postgres",
         "//app/service/paas/internal/managedservice/domain",
         "//app/service/paas/internal/managedservice/usecase/reconcileinstallation",

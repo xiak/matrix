@@ -402,6 +402,8 @@ ALTER TABLE managedservice.service_installations
             AND endpoint IS NULL AND credential_reference IS NULL)
     );
 
+{{managedservice.consumers}}
+
 CREATE OR REPLACE FUNCTION managedservice.start_termination(
     requested_installation_id text,
     requested_operation_id text,
@@ -467,6 +469,9 @@ BEGIN
          WHERE tenant_id = effective_tenant_id
            AND elasticsearch_installation_id = requested_installation_id
            AND phase NOT IN ('FAILED', 'TERMINATED')
+    ) OR EXISTS (
+        SELECT FROM managedservice.consumer_bindings WHERE tenant_id=effective_tenant_id
+            AND installation_id=requested_installation_id AND state<>'RELEASED'
     ) THEN
         RAISE EXCEPTION USING ERRCODE = 'MX423', MESSAGE = 'managed-service dependency is in use';
     END IF;
@@ -1325,7 +1330,7 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = '40001', MESSAGE = 'managed-service quota completion conflicts';
     END IF;
     UPDATE managedservice.service_installations
-       SET phase = 'READY', endpoint = requested_endpoint,
+       SET phase = 'READY', endpoint = requested_endpoint, scoped_credentials=true,
            credential_reference = requested_credential_reference,
            resource_version = resource_version + 1,
            observed_at = transaction_timestamp()

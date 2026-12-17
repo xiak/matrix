@@ -5,6 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	centerauthority "github.com/xiak/matrix/app/service/paas/internal/composition/data/authority"
+	centerpostgres "github.com/xiak/matrix/app/service/paas/internal/composition/data/postgres"
+	centerhttp "github.com/xiak/matrix/app/service/paas/internal/composition/service/nethttp"
 	"net/http"
 	"os"
 	"os/signal"
@@ -166,6 +169,8 @@ func run(ctx context.Context) error {
 	}
 	handler := http.NewServeMux()
 	handler.Handle("/managed-services/", managedServiceHandler)
+	sources := &centerauthority.Sources{IAM: managedServiceAuthorizer, Products: managedServiceWorkflow}
+	handler.Handle(centerhttp.Prefix, centerhttp.Handler(sources, centerpostgres.Store{Pool: pool}))
 	if config.managedOnly {
 		if len(installedCatalog.ListServices()) == 0 {
 			return errors.New("managed service catalog is empty")
@@ -182,10 +187,10 @@ func run(ctx context.Context) error {
 		handler.Handle("/ready", ready)
 		return serve(ctx, config, handler)
 	}
-	return serveHosting(ctx, config, credential, pool, handler)
+	return serveHosting(ctx, config, credential, pool, handler, sources)
 }
 
-func serveHosting(ctx context.Context, config configuration, credential iamv1.Secret, pool *pgxpool.Pool, handler *http.ServeMux) error {
+func serveHosting(ctx context.Context, config configuration, credential iamv1.Secret, pool *pgxpool.Pool, handler *http.ServeMux, sources *centerauthority.Sources) error {
 	cursorKey, err := readPaaSCursorKey(config.cursorKeyFile)
 	if err != nil {
 		return err
@@ -337,6 +342,7 @@ func serveHosting(ctx context.Context, config configuration, credential iamv1.Se
 	if err != nil {
 		return err
 	}
+	sources.Hosting = apphostingHandler
 	handler.Handle("/", apphostingHandler)
 	return serve(ctx, config, handler)
 }

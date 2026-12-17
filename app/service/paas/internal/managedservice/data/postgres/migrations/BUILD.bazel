@@ -6,6 +6,7 @@ matrix_go_library(
     embedsrcs = [
         "000001_service_authority/up.sql",
         "000001_service_authority/verify.sql",
+        "000002_consumers/up.sql",
     ],
     importpath = "github.com/xiak/matrix/app/service/paas/internal/managedservice/data/postgres/migrations",
     visibility = ["//app/service/paas:__subpackages__"],
