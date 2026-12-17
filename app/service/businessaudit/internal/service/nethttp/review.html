@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>企业操作审计 · MATRIX</title>
+<link rel="stylesheet" href="/review.css">
+<script defer src="/review.js"></script>
+</head>
+<body>
+<header><div><span class="mark" aria-hidden="true">M</span><strong>MATRIX</strong><span class="bar">企业操作审计</span></div><button type="button" id="clear">清除会话</button></header>
+<main>
+<section class="title"><div><h1>业务操作记录</h1><p>按企业查询客户应用提交的业务事件，核对可查范围和签名进度。</p></div><button id="openExport" type="button">导出与审批</button></section>
+<form id="search">
+<div class="grid">
+<label>企业空间<input id="space" required autocomplete="off" maxlength="128" placeholder="企业空间 ID"></label>
+<label>事件来源<input id="source" required maxlength="128" placeholder="来源 ID"></label>
+<label class="wide">访问令牌<input id="token" required type="password" autocomplete="off" placeholder="来自业务应用的短期会话" maxlength="4096"></label>
+</div>
+<div class="grid">
+<label>动作<input id="action" placeholder="全部动作"></label>
+<label>操作人<input id="actorRef" placeholder="全部人员"></label>
+<label>目标<input id="targetRef" placeholder="全部对象"></label>
+<label>结果<select id="outcome"><option value="">全部结果</option><option value="success">成功</option><option value="failure">失败</option><option value="denied">拒绝</option></select></label>
+<label>业务时间起点<input id="from" type="datetime-local"></label>
+<label>业务时间终点（不含）<input id="before" type="datetime-local"></label>
+<div class="actions wide"><button class="primary" type="submit">查询记录</button><button id="request" disabled type="button">申请导出</button></div>
+</div>
+</form>
+<div role="status" id="notice">请输入当前企业的空间、来源和会话。令牌仅用于当前页面。</div>
+<section hidden id="results" aria-label="查询结果">
+<div class="summary">
+<div>已受理至<strong id="through"></strong></div>
+<div>可检索至<strong id="visible"></strong></div>
+<div>签名核验至<strong id="verified"></strong></div>
+<div>匹配条数<strong id="total"></strong></div>
+</div>
+<div class="caption"><h2>事件明细</h2><span id="counts"></span></div>
+<div class="scroll"><table><thead><tr><th>序号</th><th>业务时间</th><th>事件 ID</th><th>操作人</th><th>动作</th><th>目标</th><th>结果</th></tr></thead><tbody id="rows"></tbody></table></div>
+<button id="next" type="button">下一页</button>
+</section>
+</main>
+<dialog id="export"><form method="dialog"><button>关闭</button></form><h2>导出与审批</h2>
+<p>申请人把申请编号交给本企业的另一位审批人。审批通过后，申请人在有效期内可下载一次。</p>
+<label>申请编号<input id="order" autocomplete="off"></label>
+<p id="detail"></p>
+<div class="actions"><button id="preview" type="button">查看申请</button><button disabled id="approve" type="button">批准导出</button><button id="download" type="button" class="primary">下载证据</button></div>
+<p id="message" role="status"></p>
+</dialog>
+</body>
+</html>

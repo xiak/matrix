@@ -123,7 +123,7 @@ func TestManagedReview(t *testing.T) {
 		t.Fatal("isolation")
 	}
 	workspaces[0].native(t, "GET", "/"+workspaces[1].cfg.Index+"/_count", workspaces[1].cfg.Verify, nil, 401)
-	handler, err := nethttp.New(sources, workspaces[0].ledger.Pool.Ping, reviewers)
+	handler, err := nethttp.New(sources, workspaces[0].ledger.Pool.Ping, reviewers, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

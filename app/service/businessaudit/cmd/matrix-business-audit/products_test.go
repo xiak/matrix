@@ -110,6 +110,7 @@ func (tn *tenantFixture) native(t *testing.T, method, path string, access elk.Ac
 	}
 	req.SetBasicAuth(access.Username, access.Password)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("kbn-xsrf", "matrix-acceptance")
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {

@@ -30,7 +30,9 @@ go_binary(
 go_test(
     name = "matrix-business-audit_test",
     srcs = [
+        "export_test.go",
         "intake_test.go",
+        "kibana_test.go",
         "products_test.go",
         "review_test.go",
     ],
@@ -41,6 +43,7 @@ go_test(
         "//app/adapter/apphosting/compose",
         "//app/adapter/managedservice/localcontainer",
         "//app/adapter/managedservice/localelasticsearch",
+        "//app/adapter/managedservice/localkibana",
         "//app/adapter/managedservice/locallogstash",
         "//app/adapter/managedservice/localpostgres",
         "//app/service/businessaudit/internal/data/elk",
