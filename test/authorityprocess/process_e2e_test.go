@@ -887,6 +887,10 @@ func runAuthorityProcessMode(
 		mode == authorityProcessAccessKeyRecoveryBrowser || mode == authorityProcessAccessKeyLifecycleBrowser || mode == authorityProcessRoleLifecycleBrowser ||
 		mode == authorityProcessPermissionAwareBrowser || mode == authorityProcessSessionActivityBrowser {
 		duration = authorityProcessBrowserObservation
+	} else if mode == authorityProcessServiceTeams && auditExperiment() != "" {
+		// Allow for the fixed settling, warm-up and measurement windows
+		// in addition to the managed product setup and cleanup.
+		duration = (18 + settleMinutes + warmMinutes + billedMinutes) * time.Minute
 	} else if mode == authorityProcessManagedProducts || mode == authorityProcessServiceTeams {
 		duration = 18 * time.Minute
 	}

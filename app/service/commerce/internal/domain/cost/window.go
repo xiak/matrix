@@ -270,7 +270,12 @@ func (s Scope) Margin(b Book, study, revision string, monthly int64, all []Fact,
 		result.CostNano += value
 		result.Charges = append(result.Charges, Charge{services[f.Meter], f.Meter, f.Unit, f.Quantity, value, rate})
 	}
+	return result.finish()
+}
+
+func (result Margin) finish() (Margin, error) {
 	result.GrossNano = result.RevenueNano - result.CostNano
+	result.GrossBPS = nil
 	if result.RevenueNano > 0 {
 		n, err := rounded(new(big.Int).Mul(big.NewInt(result.GrossNano), big.NewInt(10000)), result.RevenueNano)
 		if err != nil {
@@ -279,4 +284,73 @@ func (s Scope) Margin(b Book, study, revision string, monthly int64, all []Fact,
 		result.GrossBPS = &n
 	}
 	return result, nil
+}
+
+// Attribute a single observed bill to confirmed subscriptions. Split each
+// priced line only once. Never charge the sum of several copies of the pool.
+func (m Margin) Allocate(weights, monthly map[string]int64) (map[string]Margin, error) {
+	if len(monthly) != len(weights) || len(weights) == 0 || m.MonthSeconds <= 0 {
+		return nil, Invalid
+	}
+	remaining := m.MonthlyMinor
+	out := map[string]Margin{}
+	for name, w := range weights {
+		price, ok := monthly[name]
+		if !ok || !id.MatchString(name) || w <= 0 || price < 0 || price > remaining {
+			return nil, Invalid
+		}
+		remaining -= price
+		v := m
+		v.Charges = slices.Clone(m.Charges)
+		v.CostNano = 0
+		v.MonthlyMinor = price
+		out[name] = v
+	}
+	if remaining != 0 {
+		return nil, Invalid
+	}
+	// Preserve the independently rounded pool total even for sub-cent revenue.
+	revenues := split(m.RevenueNano, positivePrices(monthly))
+	if m.MonthlyMinor > 0 && revenues == nil {
+		return nil, Invalid
+	}
+	expense := m.CostNano
+	for i, c := range m.Charges {
+		if c.Nano < 0 || c.Nano > expense {
+			return nil, Invalid
+		}
+		expense -= c.Nano
+		parts := split(c.Nano, weights)
+		if parts == nil {
+			return nil, Invalid
+		}
+		for name, part := range parts {
+			v := out[name]
+			v.Charges[i].Nano = part
+			v.CostNano += part
+			out[name] = v
+		}
+	}
+	if expense != 0 {
+		return nil, Invalid
+	}
+	for name, v := range out {
+		v.RevenueNano = revenues[name]
+		ready, err := v.finish()
+		if err != nil {
+			return nil, err
+		}
+		out[name] = ready
+	}
+	return out, nil
+}
+
+func positivePrices(prices map[string]int64) map[string]int64 {
+	p := map[string]int64{}
+	for k, n := range prices {
+		if n > 0 {
+			p[k] = n
+		}
+	}
+	return p
 }

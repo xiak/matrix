@@ -29,11 +29,12 @@ type Access struct {
 	Password string `json:"password"`
 }
 type Config struct {
-	Input  string `json:"input"`
-	Search string `json:"search"`
-	Index  string `json:"index"`
-	Ingest Access `json:"ingest"`
-	Verify Access `json:"verify"`
+	Shared *Shared `json:"shared,omitempty"`
+	Input  string  `json:"input"`
+	Search string  `json:"search"`
+	Index  string  `json:"index"`
+	Ingest Access  `json:"ingest"`
+	Verify Access  `json:"verify"`
 }
 type Projection struct {
 	cfg    Config
@@ -52,6 +53,9 @@ func New(c Config) (*Projection, error) {
 	if !validEndpoint(c.Input) || !validEndpoint(c.Search) || c.Input == c.Search || !indexName.MatchString(c.Index) || c.Ingest.Username != "matrix" ||
 		!domain.ValidID(c.Verify.Username) || strings.Contains(c.Verify.Username, ":") || c.Verify.Username == "elastic" ||
 		c.Verify.Username == c.Ingest.Username || len(c.Ingest.Password) < 32 || len(c.Verify.Password) < 32 || c.Ingest.Password == c.Verify.Password {
+		return nil, domain.Invalid
+	}
+	if c.Shared != nil && !c.Shared.valid(c) {
 		return nil, domain.Invalid
 	}
 	return &Projection{cfg: c, client: &http.Client{
@@ -86,7 +90,15 @@ func (p *Projection) request(ctx context.Context, method, path string, key Acces
 }
 
 func (p *Projection) Send(ctx context.Context, r domain.Record) error {
-	b, err := json.Marshal(submission{r.DocumentID(), r})
+	var message any = submission{r.DocumentID(), r}
+	if q := p.cfg.Shared; q != nil {
+		wrapped, err := q.seal(p.cfg.Index, r)
+		if err != nil {
+			return err
+		}
+		message = wrapped
+	}
+	b, err := json.Marshal(message)
 	if err != nil {
 		return domain.Invalid
 	}
@@ -101,6 +113,14 @@ func (p *Projection) Read(ctx context.Context, id string) (domain.Record, bool, 
 	if !docName.MatchString(id) {
 		return domain.Record{}, false, domain.Invalid
 	}
+	r, found, err := p.readIndex(ctx, id)
+	if q := p.cfg.Shared; q != nil && err == nil {
+		return p.confirmShared(ctx, id, r, found)
+	}
+	return r, found, err
+}
+
+func (p *Projection) readIndex(ctx context.Context, id string) (domain.Record, bool, error) {
 	code, data, err := p.request(ctx, "GET", p.cfg.Search+"/"+p.cfg.Index+"/_doc/"+id, p.cfg.Verify, nil)
 	if err != nil {
 		return domain.Record{}, false, unavailable

@@ -144,6 +144,7 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 	centers, meters := map[string]any{}, map[string]any{}
 	var assignments, offers []map[string]any
 	studies := map[string]any{}
+	pricing := map[string]any{}
 	var meterKeys []string
 	for _, team := range teams {
 		name := team.name
@@ -157,6 +158,24 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 		}
 		// Issue the synthetic card for the current isolated experiment only.
 		offer["from"], offer["until"] = now.Add(-time.Minute), now.Add(time.Hour)
+		if name == "business-audit" && auditExperiment() == "" {
+			// Keep the original quota probe out of the customer catalog.
+			delete(offer, "pricingVersion")
+			offer["revision"], offer["isolation"] = "pilot-v1", "dedicated-db"
+			offer["profiles"] = json.RawMessage(`[{
+  "id": "sandbox",
+  "evidence": "saas-resource-accounts-business-audit",
+  "limits": {
+    "eventsPerDay": {"min": 1, "max": 2, "step": 1, "preset": 1},
+    "retentionDays": {"min": 30, "max": 30, "step": 1, "preset": 30},
+    "eventsPerSecond": {"min": 2, "max": 2, "step": 1, "preset": 2},
+    "maxPending": {"min": 3, "max": 3, "step": 1, "preset": 3},
+    "maxEventBytes": {"min": 1024, "max": 1024, "step": 1, "preset": 1024},
+    "concurrentQueries": {"min": 2, "max": 2, "step": 1, "preset": 2},
+    "maxExport": {"min": 0, "max": 0, "step": 1, "preset": 0}
+  }
+}]`)
+		}
 		offers = append(offers, offer)
 		party := trialParty{team.resource.tenantID, team.principal, team.credential}
 		g := party.grant()
@@ -165,6 +184,9 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 		centers[name] = map[string]any{"account": party.account, "payer": "company", "budgetMinor": 1000}
 		if runtimeStudy() {
 			study, keys, rules := trialStudy(team, buyer.account, meters, start)
+			if auditExperiment() != "" && name == "business-audit" {
+				configureAuditStudy(t, root, study, pricing, buyer, other)
+			}
 			studies[name] = study
 			assignments = append(assignments, rules...)
 			meterKeys = append(meterKeys, keys...)
@@ -186,7 +208,7 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 	if runtimeStudy() {
 		grants[2]["collect"] = meterKeys
 	}
-	policy, err := json.Marshal(map[string]any{"offers": offers, "book": book, "grants": grants, "studies": studies})
+	policy, err := json.Marshal(map[string]any{"offers": offers, "book": book, "grants": grants, "studies": studies, "pricing": pricing})
 	if err != nil {
 		t.Fatal(err)
 	}

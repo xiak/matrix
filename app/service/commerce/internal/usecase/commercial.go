@@ -27,10 +27,11 @@ type Grant struct {
 	Finance   bool      `json:"finance,omitempty"`
 }
 type Policy struct {
-	Studies map[string]Study `json:"studies,omitempty"`
-	Offers  []quote.Offer    `json:"offers"`
-	Book    cost.Book        `json:"book"`
-	Grants  []Grant          `json:"grants"`
+	Pricing map[string]map[string]quote.Pricing `json:"pricing,omitempty"`
+	Studies map[string]Study                    `json:"studies,omitempty"`
+	Offers  []quote.Offer                       `json:"offers"`
+	Book    cost.Book                           `json:"book"`
+	Grants  []Grant                             `json:"grants"`
 }
 
 func (p Policy) Valid() bool {
@@ -39,18 +40,22 @@ func (p Policy) Valid() bool {
 	}
 	seen := map[string]bool{}
 	for _, o := range p.Offers {
-		if !o.Valid() || seen[o.Product] {
+		public, err := o.WithPricing(p.Pricing[o.Product])
+		if err != nil || !public.Valid() || seen[o.Product] {
 			return false
 		}
 		seen[o.Product] = true
 	}
-	bound := map[[2]string]bool{}
-	for key, study := range p.Studies {
-		k := [2]string{study.Buyer, study.Quote}
-		if key == "" || study.Buyer == "" || study.Quote == "" || bound[k] || !seen[study.Scope.Product] || !study.Scope.Valid(p.Book) {
+	for id, rules := range p.Pricing {
+		if !seen[id] || len(rules) == 0 {
 			return false
 		}
-		bound[k] = true
+	}
+	bound := map[[2]string]bool{}
+	for key, study := range p.Studies {
+		if key == "" || !seen[study.Scope.Product] || !study.Scope.Valid(p.Book) || !study.valid(bound) {
+			return false
+		}
 	}
 	users := map[[2]string]bool{}
 	for _, g := range p.Grants {
@@ -110,7 +115,9 @@ func (s Service) Catalog(g Grant) []quote.Offer {
 	now := s.Now()
 	for _, o := range s.Policy.Offers {
 		if slices.Contains(g.Products, o.Product) && !now.Before(o.From) && now.Before(o.Until) {
-			list = append(list, o)
+			if public, err := o.WithPricing(s.Policy.Pricing[o.Product]); err == nil {
+				list = append(list, public)
+			}
 		}
 	}
 	return list
@@ -124,7 +131,7 @@ func (s Service) offer(g Grant, product string) (quote.Offer, error) {
 func (p Policy) product(product string) (quote.Offer, error) {
 	for _, o := range p.Offers {
 		if o.Product == product {
-			return o, nil
+			return o.WithPricing(p.Pricing[product])
 		}
 	}
 	return quote.Offer{}, Missing
@@ -189,6 +196,9 @@ func (s Service) Confirm(ctx context.Context, g Grant, id, fp string) (Handoff, 
 		return Handoff{}, err
 	}
 	params := map[string]any{"revision": fp}
+	if tier := o.Profile(t.Result.Profile).Tier; tier != "" {
+		params["tier"] = tier
+	}
 	for k, n := range t.Result.Selection {
 		params[k] = n
 	}

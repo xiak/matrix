@@ -52,9 +52,12 @@ type Limit struct {
 }
 
 type Profile struct {
-	ID       string           `json:"id"`
-	Evidence string           `json:"evidence"`
-	Limits   map[string]Limit `json:"limits"`
+	Tier         string           `json:"tier,omitempty"`
+	Placement    string           `json:"placement,omitempty"`
+	MinimumMinor int64            `json:"minimumMinor,omitempty"`
+	ID           string           `json:"id"`
+	Evidence     string           `json:"evidence"`
+	Limits       map[string]Limit `json:"limits"`
 }
 
 type Dimension struct {
@@ -73,22 +76,23 @@ type Estimate struct {
 }
 
 type Offer struct {
-	Product     string      `json:"product"`
-	Revision    string      `json:"revision"`
-	Seller      string      `json:"seller"`
-	Region      string      `json:"region"`
-	Isolation   string      `json:"isolation"`
-	Terms       string      `json:"terms"`
-	Approval    string      `json:"approval"`
-	RateVersion string      `json:"rateVersion"`
-	Currency    string      `json:"currency"`
-	From        time.Time   `json:"from"`
-	Until       time.Time   `json:"until"`
-	DiscountBPS int64       `json:"discountBps"`
-	Dimensions  []Dimension `json:"dimensions"`
-	Profiles    []Profile   `json:"profiles"`
-	Orders      []Order     `json:"orders"`
-	Estimates   []Estimate  `json:"estimates"`
+	PricingVersion string      `json:"pricingVersion,omitempty"`
+	Product        string      `json:"product"`
+	Revision       string      `json:"revision"`
+	Seller         string      `json:"seller"`
+	Region         string      `json:"region"`
+	Isolation      string      `json:"isolation"`
+	Terms          string      `json:"terms"`
+	Approval       string      `json:"approval"`
+	RateVersion    string      `json:"rateVersion"`
+	Currency       string      `json:"currency"`
+	From           time.Time   `json:"from"`
+	Until          time.Time   `json:"until"`
+	DiscountBPS    int64       `json:"discountBps"`
+	Dimensions     []Dimension `json:"dimensions"`
+	Profiles       []Profile   `json:"profiles"`
+	Orders         []Order     `json:"orders"`
+	Estimates      []Estimate  `json:"estimates"`
 }
 
 func (o Offer) Valid() bool {
@@ -101,9 +105,12 @@ func (o Offer) Valid() bool {
 		len(o.Dimensions) == 0 || len(o.Dimensions) > 32 || len(o.Profiles) == 0 || len(o.Profiles) > 32 {
 		return false
 	}
+	if o.PricingVersion != "" && !key.MatchString(o.PricingVersion) {
+		return false
+	}
 	dims := map[string]bool{}
 	for _, d := range o.Dimensions {
-		if !key.MatchString(d.ID) || d.ID == "revision" || !key.MatchString(d.Unit) || dims[d.ID] || d.PriceMinor != nil && *d.PriceMinor < 0 {
+		if !key.MatchString(d.ID) || d.ID == "revision" || d.ID == "tier" || !key.MatchString(d.Unit) || dims[d.ID] || d.PriceMinor != nil && *d.PriceMinor < 0 {
 			return false
 		}
 		dims[d.ID] = true
@@ -127,6 +134,9 @@ func (o Offer) Valid() bool {
 	}
 	ids := map[string]bool{}
 	for _, p := range o.Profiles {
+		if o.PricingVersion != "" && p.MinimumMinor <= 0 || p.MinimumMinor < 0 || p.Tier != "" && !key.MatchString(p.Tier) || p.Placement != "" && p.Placement != "shared" && p.Placement != "dedicated" {
+			return false
+		}
 		if !key.MatchString(p.ID) || ids[p.ID] || !key.MatchString(p.Evidence) || len(p.Limits) != len(dims) {
 			return false
 		}
@@ -180,6 +190,7 @@ type Line struct {
 }
 
 type Candidate struct {
+	AdjustmentMinor  int64  `json:"adjustmentMinor,omitempty"`
 	Profile          string `json:"profile"`
 	Evidence         string `json:"evidence"`
 	Selection        Values `json:"selection"`
@@ -244,7 +255,7 @@ func (o Offer) Evaluate(r Request, now time.Time) ([]Candidate, error) {
 			}
 			c.Estimates[e.ID] = n
 		}
-		if err := o.price(&c, r); err != nil {
+		if err := o.price(&c, r, p.MinimumMinor); err != nil {
 			return nil, err
 		}
 		candidates = append(candidates, c)
@@ -314,7 +325,7 @@ func (l Limit) roundUp(n int64) int64 {
 
 // Prices are monthly trial commitments before tax. Round the discount on
 // each line to the nearest minor unit, ties up. Do not round the total twice.
-func (o Offer) price(c *Candidate, r Request) error {
+func (o Offer) price(c *Candidate, r Request, minimum int64) error {
 	total := int64(0)
 	for _, d := range o.Dimensions {
 		if d.PriceMinor == nil {
@@ -336,13 +347,24 @@ func (o Offer) price(c *Candidate, r Request) error {
 		total += net
 		c.Lines = append(c.Lines, Line{d.ID, d.Unit, q, price, discount, net})
 	}
+	if total < minimum {
+		c.AdjustmentMinor = minimum - total
+		total = minimum
+	}
 	c.TotalMinor = &total
 	if r.BudgetMinor != nil {
 		delta := total - *r.BudgetMinor
 		c.BudgetDeltaMinor = &delta
 	}
-	c.Fingerprint = digest("monthly-pre-tax-half-up-v1", o, r, c)
+	c.Fingerprint = digest(o.formula(), o, r, c)
 	return nil
+}
+
+func (o Offer) formula() string {
+	if o.PricingVersion != "" {
+		return "monthly-pre-tax-protected-v1"
+	}
+	return "monthly-pre-tax-half-up-v1"
 }
 
 func digest(parts ...any) string {

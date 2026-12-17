@@ -1,0 +1,20 @@
+{
+  "basic": {
+    "targetBps": 3000,
+    "minimumMinor": 2000,
+    "forecastMinor": 1750,
+    "budgetMinor": 1750
+  },
+  "professional": {
+    "targetBps": 3000,
+    "minimumMinor": 4500,
+    "forecastMinor": 2800,
+    "budgetMinor": 2800
+  },
+  "enterprise": {
+    "targetBps": 3000,
+    "minimumMinor": 9000,
+    "forecastMinor": 4200,
+    "budgetMinor": 4200
+  }
+}

@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "projection.go",
         "search.go",
+        "shared.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/data/elk",
     visibility = ["//app/service/businessaudit:__subpackages__"],

@@ -1,3 +1,4 @@
+load("@rules_go//go:def.bzl", "go_test")
 load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
@@ -8,6 +9,16 @@ matrix_go_library(
     ],
     importpath = "github.com/xiak/matrix/app/service/commerce/internal/usecase",
     visibility = ["//app/service/commerce:__subpackages__"],
+    deps = [
+        "//app/service/commerce/internal/domain/cost",
+        "//app/service/commerce/internal/domain/quote",
+    ],
+)
+
+go_test(
+    name = "usecase_test",
+    srcs = ["study_test.go"],
+    embed = [":usecase"],
     deps = [
         "//app/service/commerce/internal/domain/cost",
         "//app/service/commerce/internal/domain/quote",

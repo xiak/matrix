@@ -11,8 +11,8 @@ func sample() Offer {
 	return Offer{Product: "archive", Seller: "store", Revision: "v1", Region: "r1", Isolation: "solo", Terms: "trial", Approval: "A1", RateVersion: "C1", Currency: "CNY", From: time.Unix(10, 0), Until: time.Unix(10000, 0), DiscountBPS: 1000,
 		Dimensions: []Dimension{{"hot", "day", &price}, {"keep", "day", &extra}},
 		Profiles: []Profile{
-			{"slow", "e1", map[string]Limit{"hot": {1, 3, 1, 2}, "keep": {10, 40, 10, 20}}},
-			{"fast", "e2", map[string]Limit{"hot": {2, 10, 2, 4}, "keep": {4, 12, 4, 8}}}},
+			{ID: "slow", Evidence: "e1", Limits: map[string]Limit{"hot": {1, 3, 1, 2}, "keep": {10, 40, 10, 20}}},
+			{ID: "fast", Evidence: "e2", Limits: map[string]Limit{"hot": {2, 10, 2, 4}, "keep": {4, 12, 4, 8}}}},
 		Orders: []Order{{"hot", "keep"}}, Estimates: []Estimate{{"weight", []string{"hot", "keep"}, "score"}}}
 }
 func request() Request {
@@ -100,5 +100,66 @@ func TestApprovedTermsOnly(t *testing.T) {
 	*q.Result.TotalMinor = 0
 	if q.Verify(o, "a", c[0].Fingerprint, now) == nil {
 		t.Fatal("tampering")
+	}
+}
+
+func TestProtectedPricingForAnotherProduct(t *testing.T) {
+	o, r := sample(), request()
+	o.PricingVersion = "protected"
+	o.DiscountBPS = 9000
+	rules := map[string]Pricing{"fast": {TargetBPS: 3000, MinimumMinor: 1, BudgetMinor: 100, ForecastMinor: 100}, "slow": {TargetBPS: 3000, MinimumMinor: 120, BudgetMinor: 50, ForecastMinor: 50}}
+	focused, err := o.WithPricing(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := focused.Evaluate(r, now)
+	// 100 / .70 rounds up to 143. Apply the floor after discounts, then
+	// sort on the amount a buyer can actually confirm.
+	if err != nil || len(list) != 2 || list[0].Profile != "slow" || *list[0].TotalMinor != 120 || *list[1].TotalMinor != 143 || list[1].AdjustmentMinor == 0 || o.Profiles[0].MinimumMinor != 0 {
+		t.Fatal("floor did not protect net price", list, err)
+	}
+	issued, err := focused.Issue(Selection{r, list[1].Fingerprint, "example"}, "buyer", "user", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules["fast"] = Pricing{TargetBPS: 3000, MinimumMinor: 1, BudgetMinor: 100, ForecastMinor: 101}
+	changed, err := o.WithPricing(rules)
+	if err != nil || issued.Verify(changed, "buyer", list[1].Fingerprint, now) != Stale || *issued.Result.TotalMinor != 143 {
+		t.Fatal("replaced accepted price")
+	}
+	o.Profiles[0].MinimumMinor = 999
+	if _, err = o.WithPricing(rules); err != Unavailable {
+		t.Fatal("two conflicting floors for one protected profile")
+	}
+	o.Profiles[0].MinimumMinor = 0
+	delete(rules, "fast")
+	if _, err = o.WithPricing(rules); err == nil {
+		t.Fatal("missing approval")
+	}
+}
+
+func TestIndependentWarningsAndFractionalBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		price, cost, budget, floor int64
+		over, low                  bool
+	}{
+		{100, 700000000, 70, 100, false, false},
+		{100, 700000001, 70, 101, true, true},
+		{200, 710000000, 70, 102, true, false},
+		{90, 700000000, 90, 100, false, true},
+	} {
+		p := Pricing{TargetBPS: 3000, BudgetMinor: tc.budget, ForecastMinor: 70}
+		v, err := p.Assess(tc.price, tc.cost, 30, 30)
+		if err != nil || v.OverBudget != tc.over || v.BelowTarget != tc.low || v.RecommendedMinimumMinor != tc.floor {
+			t.Fatal(tc, v, err)
+		}
+	}
+	for _, target := range []int64{-1, 10000, 10001} {
+		if _, err := (Pricing{TargetBPS: target, BudgetMinor: 1, ForecastMinor: 1}).Assess(1, 1, 30, 30); err == nil {
+			t.Fatal("impossible margin")
+		}
+	}
+	if _, err := (Pricing{TargetBPS: 9999, BudgetMinor: 1, ForecastMinor: 1}).Assess(1, math.MaxInt64, 1, 2678400); err != Overflow {
+		t.Fatal("overflow")
 	}
 }

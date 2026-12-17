@@ -28,7 +28,9 @@ import (
 	"github.com/xiak/matrix/test/saashosting"
 )
 
-func runtimeStudy() bool { return os.Getenv("MATRIX_SAAS_COST_STUDY") == "1" }
+func runtimeStudy() bool {
+	return os.Getenv("MATRIX_SAAS_COST_STUDY") == "1" || auditExperiment() != ""
+}
 
 const windowSeconds = 30
 const deployment = "deployment-real-compose"

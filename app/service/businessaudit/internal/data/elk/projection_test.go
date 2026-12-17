@@ -1,12 +1,16 @@
 package elk
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
 )
@@ -54,5 +58,170 @@ func TestFixedTargetsAndBoundedProtocol(t *testing.T) {
 	}
 	if _, _, err := p.Read(t.Context(), "../_security"); err != domain.Invalid {
 		t.Fatal("invalid ID")
+	}
+}
+
+func TestSealedTransitCannotCrossWorkspaces(t *testing.T) {
+	event := domain.Event{ID: "e", OccurredAt: "2026-01-02T03:00:00Z", Action: "view", Target: "order", Actor: "clerk", Outcome: "success", Correlation: "c"}
+	plan := domain.Plan{Tier: "basic", Revision: "test", RetentionDays: 1, EventsPerDay: 2, EventsPerSecond: 1, MaxPending: 3, MaxEventBytes: 1024, ConcurrentQueries: 1}
+	receipt, err := domain.Accept(domain.Source{Space: "one", ID: "source", Actions: []string{"view"}}, plan, domain.Head{}, nil, event, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := domain.Record{Receipt: receipt, Event: event}
+	id := record.DocumentID()
+	q := Shared{Space: "one", Transit: "transit", Key: strings.Repeat("a", 64)}
+	e, err := q.seal("one-index", record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := q.seal("one-index", record)
+	if err != nil || e.ID != again.ID || e.ID == id || string(e.Record.Sealed) == string(again.Record.Sealed) {
+		t.Fatal("unsafe retry")
+	}
+	if recovered, err := q.open("one-index", id, e); err != nil || recovered != record {
+		t.Fatal("open", err)
+	}
+	other := q
+	other.Space = "two"
+	if _, err := other.seal("one-index", record); err == nil {
+		t.Fatal("cross-space send")
+	}
+	for _, pair := range []struct {
+		cfg         Shared
+		target, doc string
+	}{{other, "one-index", id}, {q, "two-index", id}, {q, "one-index", strings.Repeat("0", 64)}} {
+		if _, err := pair.cfg.open(pair.target, pair.doc, e); err != domain.Corrupt {
+			t.Fatal("accepted substituted message")
+		}
+	}
+	e.Record.Sealed[0] ^= 1
+	if _, err := q.open("one-index", id, e); err != domain.Corrupt {
+		t.Fatal("accepted corrupted payload")
+	}
+}
+
+func TestEffectiveReaderCannotHaveAnAdditionalGrant(t *testing.T) {
+	for _, tc := range []struct {
+		rule string
+		ok   bool
+	}{
+		{`{"indices":[{"names":["matrix-aaaaaaaaaaaaaaaaaaaaaaaa-events"],"privileges":["read"]}]}`, true},
+		{`{"indices":[{"names":["*"],"privileges":["read"]}]}`, false},
+		{`{"indices":[{"names":["matrix-aaaaaaaaaaaaaaaaaaaaaaaa-events","another"],"privileges":["read"]}]}`, false},
+		{`{"indices":[{"names":["matrix-aaaaaaaaaaaaaaaaaaaaaaaa-events"],"privileges":["read","create_doc"]}]}`, false},
+		{`{"run_as":["*"],"indices":[{"names":["matrix-aaaaaaaaaaaaaaaaaaaaaaaa-events"],"privileges":["read"]}]}`, false},
+		{`{"cluster":["manage_security"],"indices":[{"names":["matrix-aaaaaaaaaaaaaaaaaaaaaaaa-events"],"privileges":["read"]}]}`, false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			user, _, _ := r.BasicAuth()
+			if user != "reader" || r.URL.Path != "/_security/user/_privileges" {
+				t.Error("did not inspect reader credentials")
+			}
+			_, _ = w.Write([]byte(tc.rule))
+		}))
+		p, err := New(Config{Input: "https://example.org:443", Search: srv.URL, Index: "matrix-" + strings.Repeat("a", 24) + "-events", Ingest: Access{"matrix", strings.Repeat("a", 32)}, Verify: Access{"reader", strings.Repeat("b", 32)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (p.CheckAccess(t.Context(), nil) == nil) != tc.ok {
+			t.Error("grant decision", tc.rule)
+		}
+		p.Close()
+		srv.Close()
+	}
+}
+
+func TestLostSearchWriteResponseRecoversBeforeRemovingTransit(t *testing.T) {
+	src := domain.Source{Space: "shop", ID: "order", Actions: []string{"read"}}
+	event := domain.Event{ID: "evt", OccurredAt: "2026-01-02T03:00:00Z", Action: "read", Target: "inventory", Actor: "private-employee", Outcome: "success", Correlation: "trace"}
+	plan := domain.Plan{Tier: "basic", Revision: "r1", RetentionDays: 30, EventsPerDay: 8, EventsPerSecond: 2, MaxPending: 8, MaxEventBytes: 1024, ConcurrentQueries: 1}
+	receipt, err := domain.Accept(src, plan, domain.Head{}, nil, event, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := domain.Record{Event: event, Receipt: receipt}
+	q := Shared{Space: src.Space, Key: strings.Repeat("a", 64), Transit: "matrix-" + strings.Repeat("b", 24) + "-events", Transfer: Access{"relay", strings.Repeat("c", 32)}, Append: Access{"append", strings.Repeat("d", 32)}}
+	index := "matrix-" + strings.Repeat("e", 24) + "-events"
+	var transit atomic.Pointer[envelope]
+	var exists, read atomic.Bool
+	var writes atomic.Int32
+	input := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var e envelope
+		if bytes.Contains(body, []byte(event.Actor)) || bytes.Contains(body, []byte(`"workspace"`)) || json.Unmarshal(body, &e) != nil || e.ID == record.DocumentID() {
+			t.Error("unsealed shared submission")
+		}
+		transit.Store(&e)
+	}))
+	defer input.Close()
+	search := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, _, _ := r.BasicAuth()
+		respond := func(idx, id string, v any) {
+			doc := map[string]any{"_index": idx, "_id": id, "found": v != nil}
+			if v == nil {
+				w.WriteHeader(404)
+			} else {
+				doc["_source"] = map[string]any{"submission": v}
+			}
+			_ = json.NewEncoder(w).Encode(doc)
+		}
+		switch user {
+		case "verify":
+			if r.Method != "GET" || r.URL.Path != "/"+index+"/_doc/"+record.DocumentID() {
+				t.Error("verify escaped index")
+			}
+			if exists.Load() {
+				read.Store(true)
+				respond(index, record.DocumentID(), submission{record.DocumentID(), record})
+			} else {
+				respond(index, record.DocumentID(), nil)
+			}
+		case "relay":
+			e := transit.Load()
+			if e == nil || r.URL.Path != "/"+q.Transit+"/_doc/"+e.ID {
+				t.Error("unexpected transit access")
+				w.WriteHeader(403)
+				return
+			}
+			if r.Method == "DELETE" {
+				if !read.Load() {
+					t.Error("deleted before confirmation")
+				}
+				transit.Store(nil)
+				_ = json.NewEncoder(w).Encode(map[string]string{"_index": q.Transit, "_id": e.ID, "result": "deleted"})
+				return
+			}
+			respond(q.Transit, e.ID, e)
+		case "append":
+			if r.Method != "PUT" || r.URL.Path != "/"+index+"/_create/"+record.DocumentID() {
+				t.Error("write escaped index")
+			}
+			var doc struct{ Submission submission }
+			if json.NewDecoder(r.Body).Decode(&doc) != nil || doc.Submission.Record != record {
+				t.Error("unverified plaintext")
+			}
+			writes.Add(1)
+			exists.Store(true)
+			w.WriteHeader(503)
+		default:
+			t.Error("unexpected privilege")
+		}
+	}))
+	defer search.Close()
+	p, err := New(Config{Input: input.URL, Search: search.URL, Index: index, Ingest: Access{"matrix", strings.Repeat("f", 32)}, Verify: Access{"verify", strings.Repeat("1", 32)}, Shared: &q})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if err := p.Send(t.Context(), record); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := p.Read(t.Context(), record.DocumentID()); err == nil || transit.Load() == nil {
+		t.Fatal("lost response cleared pending transfer")
+	}
+	actual, ok, err := p.Read(t.Context(), record.DocumentID())
+	if err != nil || !ok || actual != record || transit.Load() != nil || writes.Load() != 1 {
+		t.Fatal("recovery was not idempotent", err)
 	}
 }

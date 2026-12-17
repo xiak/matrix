@@ -36,7 +36,7 @@ func (o Offer) Issue(s Selection, buyer, actor string, now time.Time) (Trial, er
 			if o.Until.Before(expiry) {
 				expiry = o.Until
 			}
-			return Trial{buyer, actor, s.ID, o, s.Request, c, "monthly-pre-tax-half-up-v1", now, expiry}, nil
+			return Trial{buyer, actor, s.ID, o, s.Request, c, o.formula(), now, expiry}, nil
 		}
 	}
 	return Trial{}, Stale
