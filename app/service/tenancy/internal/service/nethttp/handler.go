@@ -77,6 +77,7 @@ func New(s usecase.Service, keys Credentials, check func(context.Context) error)
 		closed, err := s.Unsubscribe(r.Context(), in.Instance, in.ConfirmStop)
 		return map[string]any{"instance": s.Instance, "closedAt": closed}, err
 	})
+	route("GET /v1/usage", keys.Operator, func(r *http.Request) (any, error) { return s.Usage(r.Context()) })
 	const org = "/v1/enterprises/{id}"
 	route("POST /v1/enterprises", keys.Operator, func(r *http.Request) (any, error) {
 		var in struct {
@@ -214,6 +215,9 @@ func reply(w http.ResponseWriter, result any, err error) {
 		case errors.Is(err, domain.Denied):
 			code = "denied"
 			status = http.StatusForbidden
+		case errors.Is(err, domain.Exhausted):
+			code = "enterprise_quota"
+			status = http.StatusTooManyRequests
 		case errors.Is(err, domain.Conflict):
 			code = "conflict"
 			status = http.StatusConflict

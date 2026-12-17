@@ -70,7 +70,7 @@ func TestHostedTenancy(t *testing.T) {
 	if _, err = admin.Exec(ctx, "CREATE ROLE tenancy_runtime LOGIN PASSWORD '"+userPassword+"'"); err != nil {
 		t.Fatal("create product login failed")
 	}
-	if err = postgres.Provision(ctx, admin, "acceptance-hosted", "contract"); err != nil {
+	if err = postgres.Provision(ctx, admin, "acceptance-hosted", "contract", domain.Plan{}); err != nil {
 		t.Fatal(err)
 	}
 	t.Log("PG 18 provisioned, deployment and runtime roles separated")

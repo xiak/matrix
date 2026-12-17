@@ -21,8 +21,8 @@ var schema string
 
 // Provision runs only with the deployer's database credential, before
 // starting a workload. It can be retried but cannot reassign the database.
-func Provision(ctx context.Context, pool *pgxpool.Pool, instance, audience string) error {
-	if !domain.ValidID(instance) || !domain.ValidID(audience) {
+func Provision(ctx context.Context, pool *pgxpool.Pool, instance, audience string, plan domain.Plan) error {
+	if !domain.ValidID(instance) || !domain.ValidID(audience) || plan != (domain.Plan{}) && !plan.Valid() {
 		return domain.Invalid
 	}
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -32,11 +32,11 @@ func Provision(ctx context.Context, pool *pgxpool.Pool, instance, audience strin
 		if _, err := tx.Exec(ctx, schema); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "INSERT INTO tenancy.installation(instance,audience) VALUES ($1,$2) ON CONFLICT DO NOTHING", instance, audience); err != nil {
+		if _, err := tx.Exec(ctx, "INSERT INTO tenancy.installation(instance,audience,plan_revision,enterprise_limit,retention_hours) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", instance, audience, plan.Revision, plan.Enterprises, plan.RetentionHours); err != nil {
 			return err
 		}
 		var bound bool
-		if err := tx.QueryRow(ctx, "SELECT instance=$1 AND audience=$2 AND closed_at IS NULL FROM tenancy.installation", instance, audience).Scan(&bound); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT instance=$1 AND audience=$2 AND closed_at IS NULL AND plan_revision=$3 AND enterprise_limit=$4 AND retention_hours=$5 FROM tenancy.installation", instance, audience, plan.Revision, plan.Enterprises, plan.RetentionHours).Scan(&bound); err != nil {
 			return err
 		}
 		if !bound {
@@ -47,17 +47,18 @@ func Provision(ctx context.Context, pool *pgxpool.Pool, instance, audience strin
 }
 
 type Database struct {
+	Plan               domain.Plan
 	Pool               *pgxpool.Pool
 	Instance, Audience string
 }
 
 func (db Database) Check(ctx context.Context) error {
 	var ok bool
-	err := db.Pool.QueryRow(ctx, `SELECT instance=$1 AND audience=$2 AND current_user='tenancy_runtime'
+	err := db.Pool.QueryRow(ctx, `SELECT instance=$1 AND audience=$2 AND plan_revision=$3 AND enterprise_limit=$4 AND retention_hours=$5 AND current_user='tenancy_runtime'
  AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
  AND NOT has_schema_privilege(current_user,'tenancy','CREATE')
  AND NOT has_table_privilege(current_user,'tenancy.installation','UPDATE')
- FROM tenancy.installation,pg_roles WHERE rolname=current_user`, db.Instance, db.Audience).Scan(&ok)
+ FROM tenancy.installation,pg_roles WHERE rolname=current_user`, db.Instance, db.Audience, db.Plan.Revision, db.Plan.Enterprises, db.Plan.RetentionHours).Scan(&ok)
 	if err != nil {
 		return err
 	}
@@ -77,7 +78,7 @@ func (db Database) Within(ctx context.Context, fn func(usecase.Tx) error) error 
 		// Serialize revocation against every authorized operation, including
 		// in-flight logins. Never consult a cached grant on the data path.
 		var active bool
-		if err := tx.QueryRow(ctx, "SELECT closed_at IS NULL FROM tenancy.installation WHERE instance=$1 AND audience=$2 FOR SHARE", db.Instance, db.Audience).Scan(&active); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT closed_at IS NULL FROM tenancy.installation WHERE instance=$1 AND audience=$2 AND plan_revision=$3 AND enterprise_limit=$4 AND retention_hours=$5 FOR SHARE", db.Instance, db.Audience, db.Plan.Revision, db.Plan.Enterprises, db.Plan.RetentionHours).Scan(&active); err != nil {
 			return err
 		}
 		if !active {
@@ -101,7 +102,20 @@ func (t transaction) exec(query string, args ...any) error {
 }
 
 func (t transaction) Create(e domain.Enterprise) error {
+	// Serialize admissions before the insert. At READ COMMITTED the next
+	// statement sees the last winner. Replays do not acquire a second slot.
+	if err := t.exec("SELECT pg_advisory_xact_lock(140002)"); err != nil {
+		return err
+	}
 	return t.exec("INSERT INTO tenancy.enterprises(id,name,state,version) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING", e.ID, e.Name, e.State, e.Version)
+}
+
+func (t transaction) Usage() (domain.Usage, error) {
+	var u domain.Usage
+	// Suspension and retention still occupy capacity until purge completes.
+	err := t.tx.QueryRow(t.ctx, `SELECT plan_revision, enterprise_limit, retention_hours,
+ (SELECT count(*) FROM tenancy.enterprises WHERE state <> 'purged') FROM tenancy.installation`).Scan(&u.Plan.Revision, &u.Plan.Enterprises, &u.Plan.RetentionHours, &u.Occupied)
+	return u, err
 }
 
 func (t transaction) LockEnterprise(id string) (domain.Enterprise, error) {

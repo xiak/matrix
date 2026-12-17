@@ -21,6 +21,7 @@ type Database interface {
 
 type Tx interface {
 	Create(domain.Enterprise) error
+	Usage() (domain.Usage, error)
 	LockEnterprise(string) (domain.Enterprise, error)
 	ReadEnterprise(string) (domain.Enterprise, error)
 	SaveEnterprise(domain.Enterprise) error
@@ -70,6 +71,13 @@ func (s Service) Open(ctx context.Context, id, name string) (domain.Enterprise, 
 		if err := tx.Create(e); err != nil {
 			return err
 		}
+		usage, err := tx.Usage()
+		if err != nil {
+			return err
+		}
+		if err = usage.CheckCapacity(); err != nil {
+			return err
+		}
 		current, err := tx.LockEnterprise(id)
 		if err != nil {
 			return err
@@ -81,6 +89,16 @@ func (s Service) Open(ctx context.Context, id, name string) (domain.Enterprise, 
 		return tx.Record(id, "open", "", 1)
 	})
 	return result, err
+}
+
+func (s Service) Usage(ctx context.Context) (domain.Usage, error) {
+	var u domain.Usage
+	err := s.DB.Within(ctx, func(tx Tx) error {
+		var err error
+		u, err = tx.Usage()
+		return err
+	})
+	return u, err
 }
 
 func (s Service) Inspect(ctx context.Context, id string) (domain.Enterprise, error) {

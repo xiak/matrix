@@ -6,6 +6,10 @@ CREATE TABLE IF NOT EXISTS tenancy.installation (
  audience text NOT NULL,
  closed_at timestamptz
 );
+ALTER TABLE tenancy.installation
+ ADD COLUMN IF NOT EXISTS plan_revision text NOT NULL DEFAULT '',
+ ADD COLUMN IF NOT EXISTS enterprise_limit bigint NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS retention_hours bigint NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS tenancy.enterprises (
  id text PRIMARY KEY,
  name text NOT NULL,

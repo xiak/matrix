@@ -16,6 +16,7 @@ import (
 	"github.com/xiak/matrix/app/service/internal/processconfig"
 	"github.com/xiak/matrix/app/service/internal/processhttp"
 	"github.com/xiak/matrix/app/service/tenancy/internal/data/postgres"
+	"github.com/xiak/matrix/app/service/tenancy/internal/domain"
 	"github.com/xiak/matrix/app/service/tenancy/internal/service/nethttp"
 	"github.com/xiak/matrix/app/service/tenancy/internal/usecase"
 )
@@ -41,18 +42,28 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	defer pool.Close()
+	var plan domain.Plan
+	if path := env("PLAN_FILE"); path != "" {
+		raw, err := processconfig.ReadFile(path, 4096, true)
+		if err != nil || contractjson.DecodeObjectBytes(raw, 4096, &plan) != nil || !plan.Valid() {
+			return domain.Invalid
+		}
+	}
 	if len(args) == 1 && args[0] == "provision" {
-		return postgres.Provision(ctx, pool, instance, audience)
+		return postgres.Provision(ctx, pool, instance, audience, plan)
 	}
 	if len(args) > 0 {
 		return errors.New("invalid command")
 	}
-	db := postgres.Database{Pool: pool, Instance: instance, Audience: audience}
+	db := postgres.Database{Plan: plan, Pool: pool, Instance: instance, Audience: audience}
 	if err = db.Check(ctx); err != nil {
 		return err
 	}
 	hours, err := strconv.Atoi(env("RETENTION_HOURS"))
-	if err != nil || hours < 1 || hours > 24*365*10 {
+	if plan.Valid() && env("RETENTION_HOURS") == "" {
+		hours, err = int(plan.RetentionHours), nil
+	}
+	if err != nil || hours < 1 || hours > 24*365*10 || plan.Valid() && int64(hours) != plan.RetentionHours {
 		return errors.New("invalid retention period")
 	}
 	svc := usecase.Service{DB: db, Instance: instance, Audience: audience, Now: time.Now, Retention: time.Duration(hours) * time.Hour}

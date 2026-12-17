@@ -537,6 +537,7 @@ sequenceDiagram
 
 | 接口 | 授权与语义 |
 | --- | --- |
+| `GET /v1/usage` | 仅应用管理员读取已锁定的企业上限、保留小时数、规格修订和占用数。未购买配额的直开实例返回空修订。暂停和退出保留期间仍占位，清除后释放 |
 | `POST /v1/enterprises`、`GET /v1/enterprises/{id}` | 应用管理员提交 `id` 和 `name` 或查看状态。相同标识、相同名称重放返回当前状态，冲突或已清除拒绝 |
 | `POST /v1/enterprises/{id}/invitations`、`POST /v1/enroll` | 管理员指定 `subject`，安全转交一次性邀请码。成员用 `invitation` 和 `password` 兑换。新邀请替代尚未使用的旧邀请 |
 | `POST /v1/login`、`GET /v1/session`、`DELETE /v1/session` | 显式提交 `enterprise`、`subject` 和 `password`。会话以不透明令牌表示，按当前企业和成员状态核验或注销 |
