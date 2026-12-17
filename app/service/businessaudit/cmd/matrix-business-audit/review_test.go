@@ -63,20 +63,21 @@ func (a *existingApp) binding(space string) identity.Binding {
 		Grants:   []domain.Grant{{Subject: "reader", Permissions: []domain.Permission{domain.InspectEvidence, domain.RequestExport}}, {Subject: "approver", Permissions: []domain.Permission{domain.ApproveExport}}}}
 }
 
-func (tn *tenantFixture) reviewer(t *testing.T, b identity.Binding) (usecase.Reviewer, witness.Directory, []byte) {
+func (tn *tenantFixture) reviewer(t *testing.T, b ...identity.Binding) (usecase.Reviewer, witness.Directory, []byte) {
 	t.Helper()
 	query := elk.Access{Username: "query-" + tn.id, Password: fixtureKey()}
 	tn.native(t, "PUT", "/_security/role/"+query.Username, tn.admin, map[string]any{"indices": []any{map[string]any{"names": []string{tn.cfg.Index}, "privileges": []string{"read"}}}}, 200)
 	tn.native(t, "PUT", "/_security/user/"+query.Username, tn.admin, map[string]any{"roles": []string{query.Username}, "password": query.Password}, 200)
+	tn.query = query
 	search, err := tn.projection.Reader(query)
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider, err := identity.New(b)
+	provider, closeProviders, err := newLinks(tn.ledger, b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(provider.Close)
+	t.Cleanup(closeProviders)
 	pub, sig, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +93,7 @@ func TestManagedReview(t *testing.T) {
 	var sources []nethttp.Registration
 	var workspaces []*tenantFixture
 	for _, id := range []string{"beta", "gamma"} {
-		tn := p.tenant(t, id)
+		tn := p.tenant(t, id, app.binding(id).ID())
 		workspaces = append(workspaces, tn)
 		actor := app.issue(id, "reader")
 		rev, dir, seed := tn.reviewer(t, app.binding(id))

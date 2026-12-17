@@ -5,8 +5,10 @@ package identity
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -150,4 +152,13 @@ func (p *Provider) Authorize(ctx context.Context, token string, action domain.Pe
 		}
 	}
 	return none, domain.Denied
+}
+
+// Rotating a client secret does not grant a different issuer or a new role.
+// The remaining fields, including trust anchors and grants, are pinned.
+func (b Binding) ID() string {
+	b.Credential = ""
+	body, _ := json.Marshal(b)
+	id := sha256.Sum256(body)
+	return hex.EncodeToString(id[:])
 }

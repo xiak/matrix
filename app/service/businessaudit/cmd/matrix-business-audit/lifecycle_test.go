@@ -43,8 +43,8 @@ func (p *products) snapshot(t *testing.T, tn *tenantFixture) (postgres.Ledger, *
 func TestManagedLifecycle(t *testing.T) {
 	p := provisionProducts(t)
 	ctx := t.Context()
-	a := p.tenant(t, "beta")
 	app := customer(t)
+	a := p.tenant(t, "beta", app.binding("beta").ID())
 	user := app.issue(a.id, "reader")
 	rev, proof, key := a.reviewer(t, app.binding(a.id))
 	defer clear(key)

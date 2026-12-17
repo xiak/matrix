@@ -20,7 +20,7 @@ import (
 func TestManagedExport(t *testing.T) {
 	p := provisionProducts(t)
 	app := customer(t)
-	a := p.tenant(t, "beta")
+	a := p.tenant(t, "beta", app.binding("beta").ID())
 	r, dir, seed := a.reviewer(t, app.binding("beta"))
 	for n := 42; n < 45; n++ {
 		a.receive(t, n)
