@@ -1,0 +1,12 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "saashosting",
+    srcs = ["hosting.go"],
+    importpath = "github.com/xiak/matrix/test/saashosting",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/paas/v1:paas",
+        "//app/adapter/apphosting/compose",
+    ],
+)

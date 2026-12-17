@@ -118,14 +118,28 @@ func (o Operator) locked(ctx context.Context, space string, fn func(pgx.Tx, doma
 			return err
 		}
 		var account string
-		if err := tx.QueryRow(ctx, `SELECT runtime_login FROM workspace WHERE space=$1 AND current_user=pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid='workspace'::regclass)) FOR UPDATE`, space).Scan(&account); err != nil {
+		var generation int64
+		if err := tx.QueryRow(ctx, `SELECT runtime_login,admission_generation FROM workspace WHERE space=$1 AND current_user=pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid='workspace'::regclass)) FOR UPDATE`, space).Scan(&account, &generation); err != nil {
 			return domain.Denied
 		}
 		s, err := o.Authority.Read(space)
-		if err != nil || s.Account != account {
+		if err != nil || s.Account != account || s.Generation < generation {
 			return domain.Denied
 		}
-		return fn(tx, s)
+		if err := fn(tx, s); err != nil {
+			return err
+		}
+		// An atomic file replacement may not be visible inside an older
+		// read-only deployment. New admissions require agreement between
+		// independent copies. A replay repairs a missed database commit.
+		current, err := o.Authority.Read(space)
+		if err != nil || current.Generation < s.Generation || current.Account != account {
+			return domain.Denied
+		}
+		if current.Generation != generation {
+			_, err = tx.Exec(ctx, "UPDATE workspace SET admission_generation=$1", current.Generation)
+		}
+		return err
 	})
 }
 
@@ -149,6 +163,50 @@ func (o Operator) Apply(ctx context.Context, c domain.Change, now func() time.Ti
 		return o.Authority.save(next)
 	})
 	return next, err
+}
+
+// Upgrade adds the admission fence only to an existing product workspace.
+// It must run after old writers stop. It neither creates a subscription
+// nor reconciles a restored database against a different policy version.
+func (o Operator) Upgrade(ctx context.Context, space, account string) error {
+	if !domain.ValidID(space) || !domain.ValidID(account) {
+		return domain.Invalid
+	}
+	return pgx.BeginFunc(ctx, o.Admin, func(tx pgx.Tx) error {
+		n := pgx.Identifier{namespace(space)}.Sanitize()
+		if _, err := tx.Exec(ctx, "SET LOCAL search_path TO pg_catalog,"+n+",pg_temp; ALTER TABLE workspace ADD COLUMN IF NOT EXISTS admission_generation bigint CHECK(admission_generation>0)"); err != nil {
+			return err
+		}
+		s, err := o.Authority.Read(space)
+		if err != nil || s.Account != account {
+			return domain.Denied
+		}
+		result, err := tx.Exec(ctx, `UPDATE workspace SET admission_generation=$1 WHERE space=$2 AND runtime_login=$3
+   AND (admission_generation IS NULL OR admission_generation=$1)
+   AND current_user=pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid='workspace'::regclass))`, s.Generation, space, account)
+		if err != nil {
+			return err
+		}
+		if result.RowsAffected() != 1 {
+			return domain.Conflict
+		}
+		_, err = tx.Exec(ctx, "ALTER TABLE workspace ALTER COLUMN admission_generation SET DEFAULT 1, ALTER COLUMN admission_generation SET NOT NULL")
+		return err
+	})
+}
+
+// RecoverMapping only synchronizes the database for the exact last
+// approved change. Never consult a retired issuer during a command retry.
+func (o Operator) RecoverMapping(ctx context.Context, m domain.Mapping) (domain.Subscription, error) {
+	var result domain.Subscription
+	err := o.locked(ctx, m.Space, func(_ pgx.Tx, s domain.Subscription) error {
+		if s.State != "active" || s.Identity != m.Target || s.LastAction != "bind" || s.LastRequest != m.Digest() {
+			return domain.Denied
+		}
+		result = s
+		return nil
+	})
+	return result, err
 }
 
 // Disposition is repeatable after a crash or recovery of an older database.

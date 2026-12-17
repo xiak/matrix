@@ -19,7 +19,7 @@ type Identity interface {
 	Authorize(context.Context, string, domain.Permission) (domain.Principal, error)
 }
 type Retention interface {
-	Active() (domain.Subscription, error)
+	Active(context.Context) (domain.Subscription, error)
 	Records(context.Context, string) ([]domain.Record, error)
 }
 type Witness interface {
@@ -93,7 +93,7 @@ func (r Reviewer) review(ctx context.Context, f domain.Filter, bound position) (
 	if !f.Valid() || !slices.Contains(r.Sources, f.Source) {
 		return Page{}, domain.Invalid
 	}
-	s, err := r.Store.Active()
+	s, err := r.Store.Active(ctx)
 	if err != nil || r.Slots == nil {
 		return Page{}, domain.Denied
 	}
@@ -139,7 +139,7 @@ func (r Reviewer) review(ctx context.Context, f domain.Filter, bound position) (
 	if len(records) > 0 {
 		result.digest = records[len(records)-1].Receipt.Digest
 	}
-	if current, err := r.Store.Active(); err != nil || current != s {
+	if current, err := r.Store.Active(ctx); err != nil || current != s {
 		return Page{}, domain.Denied
 	}
 	result.Matched = len(result.Rows)

@@ -59,7 +59,7 @@ func TestManagedLifecycle(t *testing.T) {
 		return size
 	}
 	before := storage()
-	status, err := a.ledger.Active()
+	status, err := a.ledger.Active(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

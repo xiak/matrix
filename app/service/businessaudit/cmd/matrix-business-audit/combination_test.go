@@ -210,7 +210,7 @@ func (a *auditApp) add(t *testing.T, bindings ...identity.Binding) string {
 		t.Fatal(err)
 	}
 	clear(seed)
-	s, err := tenant.ledger.Active()
+	s, err := tenant.ledger.Active(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

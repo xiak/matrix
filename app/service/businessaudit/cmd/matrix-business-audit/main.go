@@ -104,7 +104,8 @@ func run(ctx context.Context, args []string) error {
 	if !manage && (env("CHANGE_FILE") != "" || env("ERASE_KEY_FILE") != "") {
 		return domain.Denied
 	}
-	if manage || len(args) == 1 && args[0] == "provision" {
+	upgrade := len(args) == 2 && args[0] == "upgrade"
+	if manage || upgrade || len(args) == 1 && args[0] == "provision" {
 		dsn, err := processconfig.ReadText(env("PROVISION_DSN_FILE"), 16384, true)
 		if err != nil {
 			return err
@@ -159,6 +160,9 @@ func run(ctx context.Context, args []string) error {
 			l.Authority.InitialIdentity = ws.Review.Identity.ID()
 		}
 		ledgers[ws.ID] = l
+		if upgrade && args[1] == ws.ID {
+			return (postgres.Operator{Admin: setup, Authority: l.Authority}).Upgrade(ctx, ws.ID, pool.Config().ConnConfig.User)
+		}
 		var projection *elk.Projection
 		if c := ws.Projection; c != nil {
 			if endpoints[c.Input] || endpoints[c.Search] || keys[c.Ingest.Password] || keys[c.Verify.Password] {
@@ -269,7 +273,7 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if manage {
+	if manage || upgrade {
 		return domain.Denied
 	}
 	if setup != nil {

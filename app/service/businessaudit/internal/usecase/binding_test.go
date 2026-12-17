@@ -10,7 +10,12 @@ type bindingFixture struct {
 	subscription domain.Subscription
 }
 
-func (f *bindingFixture) Active() (domain.Subscription, error) { return f.subscription, nil }
+func (f *bindingFixture) Active(context.Context) (domain.Subscription, error) {
+	return f.subscription, nil
+}
+func (f *bindingFixture) RecoverMapping(_ context.Context, _ domain.Mapping) (domain.Subscription, error) {
+	return domain.Subscription{}, domain.Denied
+}
 func (f *bindingFixture) Relink(_ context.Context, m domain.Mapping, before, after domain.Principal) (domain.Subscription, error) {
 	s, err := f.subscription.Relink(m, before, after)
 	if err == nil {

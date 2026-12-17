@@ -35,12 +35,14 @@ go_test(
     srcs = [
         "combination_test.go",
         "export_test.go",
+        "hosted_test.go",
         "intake_test.go",
         "kibana_test.go",
         "lifecycle_test.go",
         "products_test.go",
         "review_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":matrix-business-audit_lib"],
     deps = [
         "//api/adapter/managedservice/v1:managedservice",
@@ -58,6 +60,7 @@ go_test(
         "//app/service/businessaudit/internal/domain",
         "//app/service/businessaudit/internal/service/nethttp",
         "//app/service/businessaudit/internal/usecase",
+        "//test/saashosting",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
