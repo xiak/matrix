@@ -221,7 +221,7 @@ ALTER TABLE managedservice.service_installations
     DROP CONSTRAINT IF EXISTS service_installations_elasticsearch_fk;
 ALTER TABLE managedservice.service_installations
     ADD CONSTRAINT service_installations_elasticsearch_valid CHECK (
-        (offering_id = 'kibana-8.19'
+        (offering_id IN ('kibana-8.19', 'logstash-8.19')
          AND elasticsearch_installation_id IS NOT NULL
          AND elasticsearch_resource_version IS NOT NULL
          AND elasticsearch_installation_id <> id
@@ -255,7 +255,7 @@ BEGIN
         END IF;
         RETURN NEW;
     END IF;
-    IF NEW.offering_id <> 'kibana-8.19' THEN
+    IF NEW.elasticsearch_installation_id IS NULL THEN
         RETURN NEW;
     END IF;
     IF NEW.tenant_id IS DISTINCT FROM managedservice.current_tenant_id() THEN

@@ -16,6 +16,7 @@ go_test(
     name = "managedserviceonboarding_test",
     srcs = [
         "configuration_test.go",
+        "connection_test.go",
         "runtime_test.go",
     ],
     embed = [":managedserviceonboarding"],

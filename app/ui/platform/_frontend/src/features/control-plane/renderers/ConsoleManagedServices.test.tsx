@@ -390,7 +390,8 @@ describe("ConsoleManagedServices", () => {
     }
   });
 
-  it("requires explicit selection of a matching Elasticsearch and rejects a stale observation before Kibana submission", async () => {
+  it.each(["kibana", "logstash"] as const)("requires a current Elasticsearch observation for connected %s", async (product) => {
+    const offeringId = `${product}-8.19`;
     const dependency: ServiceInstallation = {
       id: "es-ready", name: "业务搜索", offeringId: "elasticsearch-8.19", engineVersion: "8.19.23",
       regionId: "local-primary", quotaEntitlementId: "quota-es", phase: "READY", resourceVersion: 3,
@@ -398,9 +399,9 @@ describe("ConsoleManagedServices", () => {
       operation: { id: "operation-es", kind: "PROVISION", phase: "READY", safeFailureCode: null, observedAt: "2026-11-02T00:00:00Z" }
     };
     let current: ControlPlaneSnapshot = { ...snapshot,
-      offerings: [{ ...snapshot.offerings[0]!, id: "kibana-8.19", service: { ...snapshot.offerings[0]!.service, id: "kibana" },
-        displayName: "Kibana 8.19", engineFamily: "Kibana", engineVersion: "8.19.23" }],
-      entitlements: [{ ...snapshot.entitlements[0]!, offeringId: "kibana-8.19" }],
+      offerings: [{ ...snapshot.offerings[0]!, id: offeringId, service: { ...snapshot.offerings[0]!.service, id: product },
+        displayName: product, engineFamily: product, engineVersion: "8.19.23" }],
+      entitlements: [{ ...snapshot.entitlements[0]!, offeringId }],
       installations: [dependency,
         { ...dependency, id: "es-wrong-region", name: "其他区域", regionId: "other-region" },
         { ...dependency, id: "es-wrong-version", name: "其他版本", engineVersion: "8.19.22" },
@@ -414,8 +415,14 @@ describe("ConsoleManagedServices", () => {
     const { user } = await renderConsole({ section: "installations", openWorkspace: true,
       load: vi.fn(async () => structuredClone(current)), createInstallation });
     const submit = screen.getByRole("button", { name: "提交安装任务" }) as HTMLButtonElement;
+    if (product === "logstash") {
+      expect(submit.disabled).toBe(false);
+      expect(screen.queryByRole("combobox", { name: "Elasticsearch 实例" })).toBeNull();
+      await user.click(screen.getByRole("combobox", { name: "日志输出目标" }));
+      await user.click(screen.getByRole("option", { name: "受管 Elasticsearch" }));
+    }
     expect(submit.disabled).toBe(true);
-    expect(screen.getByText(/仅有查看权限不足以安装/)).toBeTruthy();
+    expect(screen.getByText(/连接需要目标实例的使用权限/)).toBeTruthy();
     await user.click(screen.getByRole("combobox", { name: "Elasticsearch 实例" }));
     expect(within(screen.getByRole("listbox")).getAllByRole("option")).toHaveLength(1);
     await user.click(screen.getByRole("option", { name: "业务搜索 · es-ready" }));
@@ -430,7 +437,7 @@ describe("ConsoleManagedServices", () => {
     await user.click(screen.getByRole("option", { name: "业务搜索 · es-ready" }));
     await user.click(submit);
     await waitFor(() => expect(createInstallation).toHaveBeenCalledWith("renderer-test-memory-only-session", {
-      id: "service-primary", name: "service-primary", offeringId: "kibana-8.19", quotaEntitlementId: "quota-primary",
+      id: "service-primary", name: "service-primary", offeringId, quotaEntitlementId: "quota-primary",
       regionId: "local-primary", elasticsearch: { installationId: "es-ready", resourceVersion: 4 }
     }, expect.stringMatching(/^ui-install-/)));
     const created = await screen.findByRole("row", { name: /service-primary/ });

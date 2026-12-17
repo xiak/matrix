@@ -338,7 +338,10 @@ func schemaOverlay(schemas object) {
 		schema := schemas[name].(object)
 		schema["if"] = object{"properties": object{"offeringId": object{"const": managedservicev1.KibanaOfferingID}}}
 		schema["then"] = object{"required": []string{"elasticsearch"}}
-		schema["else"] = object{"properties": object{"elasticsearch": false}}
+		schema["else"] = object{
+			"if":   object{"properties": object{"offeringId": object{"const": managedservicev1.LogstashOfferingID}}},
+			"then": object{}, "else": object{"properties": object{"elasticsearch": false}},
+		}
 	}
 	for name, kind := range map[string]string{
 		"ServiceDefinitionList": "ServiceDefinitionList", "ServiceActivationList": "ServiceActivationList",

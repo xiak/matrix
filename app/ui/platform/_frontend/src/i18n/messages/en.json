@@ -144,7 +144,7 @@
       },
       "logstash": {
         "name": "Logstash",
-        "description": "Authenticated HTTP JSON input, durable event files and instance management",
+        "description": "Authenticated HTTP JSON input with file or managed Elasticsearch output",
         "keywords": "logstash elastic elk pipeline logs events ingestion 日志 处理"
       },
       "rabbitmq": {
@@ -4188,7 +4188,11 @@
     "elasticsearchChanged": "The selected instance changed or no longer matches. Refresh the list and select it again.",
     "elasticsearchEmpty": "No matching Elasticsearch instance. Install one with the same version and region, obtain read and use permissions, then refresh the list.",
     "selectElasticsearch": "Select an Elasticsearch instance",
-    "elasticsearchHint": "Only READY instances in this account with the same version and region are listed. Creating Kibana also requires permission to use the selected instance; read permission alone is insufficient.",
+    "elasticsearchHint": "Only ready instances in this account with the same version and region are listed. Connecting requires permission to use the target.",
+    "pipelineOutput": "Log output",
+    "pipelineOutputHint": "The destination is fixed at creation. Elasticsearch output appends supported records to a dedicated index. Deleting the pipeline revokes write access and preserves the index.",
+    "pipelineFile": "Local file",
+    "pipelineSearch": "Managed Elasticsearch",
     "elasticsearch": "Elasticsearch instance",
     "quotaEyebrow": "Quota activation",
     "quotaTitle": "Activate service quota",

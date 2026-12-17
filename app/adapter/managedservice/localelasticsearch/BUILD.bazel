@@ -3,7 +3,10 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "localelasticsearch",
-    srcs = ["provisioner.go"],
+    srcs = [
+        "dependency.go",
+        "provisioner.go",
+    ],
     importpath = "github.com/xiak/matrix/app/adapter/managedservice/localelasticsearch",
     visibility = ["//visibility:public"],
     deps = [

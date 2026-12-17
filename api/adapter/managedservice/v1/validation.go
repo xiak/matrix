@@ -44,7 +44,10 @@ func ValidateDeprovisionRequest(value DeprovisionRequest) error {
 }
 
 func validateElasticsearchDependency(offering, installation, version, region string, dependency *ElasticsearchDependency) error {
-	if offering != managedservicev1.KibanaOfferingID {
+	if offering == managedservicev1.LogstashOfferingID && dependency == nil {
+		return nil
+	}
+	if offering != managedservicev1.KibanaOfferingID && offering != managedservicev1.LogstashOfferingID {
 		if dependency != nil {
 			return errors.New("this product does not admit an Elasticsearch dependency")
 		}

@@ -7,7 +7,7 @@ import type { ControlPlaneRepository } from "./controlPlaneRepository";
 import type { ControlPlaneResourceSnapshot } from "./controlPlaneRepository";
 import { isPreviewCredential } from "@/features/auth/repositories/previewIamRepository";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
-import { validElasticsearchReference } from "../domain/managedServiceProduct";
+import { validInstallationDependency } from "../domain/managedServiceProduct";
 
 let entitlementSequence = 3;
 
@@ -64,7 +64,7 @@ let snapshot: ControlPlaneSnapshot = {
     id: "logstash-8.19",
     service: { id: "logstash", revision: 1, contentDigest: `sha256:${"5".repeat(64)}` },
     displayName: "Logstash 8.19",
-    description: "使用业务账号接收 JSON 日志，并将事件保存在本实例中。",
+    description: "经认证接收 JSON 日志，输出到本地文件或同账号的受管 Elasticsearch。",
     engineFamily: "Logstash", engineVersion: "8.19.23", state: "AVAILABLE",
     quotaShapes: [
       { id: "logstash-small", displayName: "开发型", cpuMillicores: 1000, memoryMiB: 1536, storageGiB: 10 },
@@ -238,13 +238,13 @@ export const previewControlPlaneRepository: ControlPlaneRepository = {
     requirePreviewCredential(credential);
     const offering = snapshot.offerings.find((item) => item.id === command.offeringId);
     if (!offering) throw new Error("PREVIEW_OFFERING_NOT_FOUND");
-    if (offering.id === "kibana-8.19") {
-      if (!validElasticsearchReference(command.elasticsearch, command.id)) throw new HttpProblem(400, "INVALID_ARGUMENT");
+    if (!validInstallationDependency(offering.id, command.elasticsearch, command.id)) throw new HttpProblem(400, "INVALID_ARGUMENT");
+    if (command.elasticsearch) {
       const dependency = snapshot.installations.find((item) => item.id === command.elasticsearch?.installationId);
       if (!dependency || dependency.phase !== "READY" || dependency.offeringId !== "elasticsearch-8.19" ||
         dependency.regionId !== command.regionId || dependency.engineVersion !== offering.engineVersion ||
         dependency.resourceVersion !== command.elasticsearch.resourceVersion) throw new HttpProblem(409, "DEPENDENCY_UNAVAILABLE");
-    } else if (command.elasticsearch !== undefined) throw new HttpProblem(400, "INVALID_ARGUMENT");
+    }
     const installation: ServiceInstallation = {
       id: command.id,
       name: command.name,

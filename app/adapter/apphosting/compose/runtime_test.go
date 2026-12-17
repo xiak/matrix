@@ -210,3 +210,32 @@ func TestLocalRuntimeReadyProofIsBoundToSuccessfulRuntime(t *testing.T) {
 		t.Fatalf("runtime-bound proof calls = %d/%d, want 1/1", readyCalls, otherCalls)
 	}
 }
+
+func TestContainerJSONUsesOneBoundedPrivateInput(t *testing.T) {
+	req := ContainerHTTPRequest{ContainerID: strings.Repeat("b", 64), Port: 9200, Method: "PUT", Path: "/_security/user/bounded", Authorization: "Basic cHJpdmF0ZQ==",
+		JSON: []byte("{\n  \"password\":\"private\\\"\\nurl=foreign\"\n}")}
+	called := 0
+	run := func(_ context.Context, in io.Reader, out io.Writer, args ...string) (bool, error) {
+		called++
+		b, err := io.ReadAll(in)
+		if err != nil || strings.Contains(strings.Join(args, " "), "private") || strings.Contains(strings.Join(args, " "), req.Authorization) || bytes.Count(b, []byte("\n")) != 3 || !bytes.Contains(b, []byte(`data-raw = "{\"password\":\"private\\\"\\nurl=foreign\"}"`)) {
+			t.Fatal("JSON body escaped the private data directive")
+		}
+		_, err = io.WriteString(out, "{}\n200")
+		return true, err
+	}
+	if code, _, err := requestContainerHTTP(t.Context(), req, run); err != nil || code != 200 {
+		t.Fatal("request", err)
+	}
+	for _, payload := range []string{`[]`, `null`, `{}{}`, "@file", strings.Repeat(" ", 32768) + "{}"} {
+		bad := req
+		bad.JSON = []byte(payload)
+		if _, _, err := requestContainerHTTP(t.Context(), bad, run); err == nil {
+			t.Fatal("invalid body")
+		}
+	}
+	req.Method = "GET"
+	if _, _, err := requestContainerHTTP(t.Context(), req, run); err == nil || called != 1 {
+		t.Fatal("invalid call reached runtime")
+	}
+}

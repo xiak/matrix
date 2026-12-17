@@ -79,7 +79,7 @@ flowchart TB
 
 **证据与检索。** 审计产品的保留库是已接收记录的依据，普通写入身份不能修改已留存条目。按空间与来源序号链接内容摘要，定期将签名检查点保存到独立受控位置。核验要覆盖遗漏、重排、内容不符与截断。按保留策略分段封存，清除时留下不含业务正文的授权范围和段边界证明。已清除区间与意外缺失分开显示，不能对已清除内容签发核验通过结论。缺少可信检查点时明确标为尚未核验，不能把普通数据库或可搜索的文档宣传为不可篡改存储。
 
-**ELK 适配缺口。** [当前 Logstash](../../../app/adapter/managedservice/locallogstash/provisioner.go)接收 HTTP 后写入本地文件。首版增设经审核的输出配置，明确锁定目标 Elasticsearch、版本、受限写入凭据和连接保护。沿用产品方的依赖删除保护，原文件配置和已有安装保持原样。不得从外部读取其私有文件或接受客户提交的任意管道脚本。参考 [Logstash Elasticsearch 输出](https://www.elastic.co/docs/reference/logstash/plugins/plugins-outputs-elasticsearch)，实际插件版本须在所选离线制品中实测。
+**Logstash 输出契约。** [产品适配器](../../../app/adapter/managedservice/locallogstash)默认为 `http-json-file-v1`，将 JSON 事件写入本地文件。选定受管 Elasticsearch 引用后使用 `http-json-elasticsearch-v1`，输入为 `{"documentId":"<64 位小写十六进制串>","record":{...}}`。两个配置均在创建时固定。定向输出只提供专用索引追加，使用 [Logstash 的 create 操作](https://www.elastic.co/docs/reference/logstash/plugins/plugins-outputs-elasticsearch)与 Elasticsearch 的 [create_doc 权限](https://www.elastic.co/docs/reference/elasticsearch/security-privileges)。写入用户仅有集群监控和指定索引的追加权限。重复文档 ID 不覆盖旧记录。输入成功、解析成功和索引可查分开判定。消费者必须校验返回数据，不能根据 HTTP 输入成功推断可检索。
 
 **基础产品连接。** 保留独立的 Logstash 文件输出与独立的 Elasticsearch。新增管道输出选择目标实例引用和授权索引，不能提交 URL、管理员密码或脚本。资源方检查目标归属、区域、版本、使用权和可用状态，取得占用回执，建立私有路径，按[限定写入角色](https://www.elastic.co/guide/en/logstash/8.19/ls-security.html)授予独立凭据。来源只能提交，投递身份不能管理其他索引。读回校验、查询与 Kibana 分别授权。建立时实际写入并读回探针，再宣布可用。凭据轮换要复测，失效时停止投递并报告积压。解绑先阻止新投递，核对在途记录，再回收授权、路由和占用。删除在用目标必须被拒，解除连接保留已有索引和独立产品。
 

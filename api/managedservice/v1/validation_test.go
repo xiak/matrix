@@ -238,3 +238,33 @@ func TestServiceRoleBindingContractHasNoAuthoritySelectors(t *testing.T) {
 		t.Fatalf("unbinding receipt leaked authority selector: %s err=%v", encoded, err)
 	}
 }
+
+func TestLogstashSelectsOneOptionalManagedTarget(t *testing.T) {
+	input := CreateInstallationRequest{ID: "pipeline", Name: "Pipeline", OfferingID: LogstashOfferingID, QuotaEntitlementID: "quota-1", RegionID: "local-primary"}
+	if err := ValidateCreateInstallationRequest(input); err != nil {
+		t.Fatal(err)
+	}
+	input.Elasticsearch = &ElasticsearchReference{InstallationID: "search", ResourceVersion: 1}
+	if err := ValidateCreateInstallationRequest(input); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*CreateInstallationRequest){
+		func(i *CreateInstallationRequest) {
+			i.Elasticsearch = &ElasticsearchReference{InstallationID: i.ID, ResourceVersion: 1}
+		},
+		func(i *CreateInstallationRequest) {
+			i.Elasticsearch = &ElasticsearchReference{InstallationID: "search"}
+		},
+		func(i *CreateInstallationRequest) {
+			i.Elasticsearch = &ElasticsearchReference{InstallationID: "http://foreign", ResourceVersion: 1}
+		},
+		func(i *CreateInstallationRequest) { i.OfferingID = ElasticsearchOfferingID },
+		func(i *CreateInstallationRequest) { i.OfferingID = KibanaOfferingID; i.Elasticsearch = nil },
+	} {
+		v := input
+		change(&v)
+		if ValidateCreateInstallationRequest(v) == nil {
+			t.Fatal("invalid dependency")
+		}
+	}
+}

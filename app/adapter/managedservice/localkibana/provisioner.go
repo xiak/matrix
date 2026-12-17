@@ -36,7 +36,6 @@ type Config struct {
 type Provisioner struct {
 	config   Config
 	provider *localcontainer.Provisioner
-	http     compose.ContainerHTTP
 }
 
 func New(config Config) (*Provisioner, error) {
@@ -47,14 +46,14 @@ func New(config Config) (*Provisioner, error) {
 		filepath.Base(config.ElasticsearchRoot) != "managed-elasticsearch" || filepath.Dir(config.Root) != filepath.Dir(config.ElasticsearchRoot) {
 		return nil, errors.New("Kibana local dependency configuration is invalid")
 	}
-	containerHTTP, available := config.Runtime.(compose.ContainerHTTP)
+	_, available := config.Runtime.(compose.ContainerHTTP)
 	if !available {
 		return nil, errors.New("Kibana container protocol capability is unavailable")
 	}
-	if protectedDirectory(filepath.Dir(config.Root)) != nil || protectedDirectory(config.ElasticsearchRoot) != nil {
+	if localcontainer.ProtectedDirectory(filepath.Dir(config.Root)) != nil || localcontainer.ProtectedDirectory(config.ElasticsearchRoot) != nil {
 		return nil, errDependency
 	}
-	p := &Provisioner{config: config, http: containerHTTP}
+	p := &Provisioner{config: config}
 	provider, err := localcontainer.New(localcontainer.Config{
 		Root: config.Root, ImageID: config.ImageID, Runtime: config.Runtime,
 		ServiceName: "kibana", EndpointServiceName: "kibana-endpoint", DependencyServiceName: dependencyService,
@@ -75,7 +74,7 @@ func (p *Provisioner) Ready(ctx context.Context) error {
 	if p == nil || p.provider == nil {
 		return errors.New("Kibana provider is unavailable")
 	}
-	if err := protectedDirectory(p.config.ElasticsearchRoot); err != nil {
+	if err := localcontainer.ProtectedDirectory(p.config.ElasticsearchRoot); err != nil {
 		return err
 	}
 	return p.provider.Ready(ctx)
@@ -113,10 +112,10 @@ func (p *Provisioner) validateBoundDeletion(request adapterv1.DeprovisionRequest
 	if _, err := os.Lstat(directory); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if protectedDirectory(directory) != nil {
+	if localcontainer.ProtectedDirectory(directory) != nil {
 		return errDependency
 	}
-	content, err := readPrivate(filepath.Join(directory, "product-configuration.json"), 0o600, 65536)
+	content, err := localcontainer.ReadPrivate(filepath.Join(directory, "product-configuration.json"), 0o600, 65536)
 	if err != nil {
 		return err
 	}
@@ -221,12 +220,4 @@ func ownershipLabels(request adapterv1.ProvisionRequest) map[string]string {
 		"com.xiak.matrix.managedservice.offering":     request.OfferingID,
 		"com.xiak.matrix.managedservice.region":       request.RegionID,
 	}
-}
-
-func protectedDirectory(path string) error {
-	info, err := os.Lstat(path)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o700) {
-		return errDependency
-	}
-	return nil
 }

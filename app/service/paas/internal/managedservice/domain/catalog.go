@@ -84,7 +84,7 @@ func SupportedCatalog() Catalog {
 		{
 			ID: LogstashOfferingID, Service: references[managedservicev1.LogstashServiceID],
 			DisplayName:  "Logstash 8.19",
-			Description:  "使用业务账号接收 JSON 日志，并将事件保存在本实例中。",
+			Description:  "经认证接收 JSON 日志，输出到本地文件或同账号的受管 Elasticsearch。",
 			EngineFamily: "logstash", EngineVersion: "8.19.23",
 			State: managedservicev1.OfferingAvailable,
 			QuotaShapes: []managedservicev1.QuotaShape{
