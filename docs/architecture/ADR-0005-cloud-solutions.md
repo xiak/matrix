@@ -175,6 +175,10 @@ flowchart TB
 | [Azure Monitor Logs Ingestion API](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/logs-ingestion-api-overview) | 客户应用通过 REST 或客户端库提交数据，采集规则定义输入和映射 | 为每个来源固定事件版本、必填字段、脱敏和目的地。客户仅持提交权限，不能控制底层写入目标 |
 | [阿里云 SLS 采集](https://help.aliyun.com/zh/sls/data-collection-overview)与[Project 隔离](https://help.aliyun.com/zh/sls/manage-a-project) | 支持应用 SDK 或 API 采集，项目可以限定资源访问范围 | 用明确的企业审计空间隔离数据。通用日志采集经验可以复用，事件完整性、可核查回执和导出授权由审计产品承担 |
 
+**管道连接。** [阿里云 Logstash](https://help.aliyun.com/zh/es/user-guide/getting-started-1)单独创建实例，在管道里指定专有网络可达的目标及其凭据。[AWS OpenSearch Ingestion](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/pipeline-security-overview.html)把上报权限和管道投递角色分开。Matrix 保留独立的采集和检索产品，连接是可撤销的消费关系。审计产品通过公开契约选择目标，连接的建立、凭据保管和删除保护由基础产品承担。
+
+**产品规格。** [WorkOS Audit Logs](https://workos.com/docs/audit-logs)支持按企业设置保留期，其[计量维度](https://workos.com/pricing)区分存储的事件量与外部安全系统连接。[Azure Monitor](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/cost-logs)区分摄入承诺、查询和长期保留。[阿里云 SLS](https://help.aliyun.com/zh/sls/billing-items-in-the-pay-per-data-write-mode)区分写入和分层存储。Matrix 据此分开描述客户的[审计服务规格](../features/cloud-solutions/FEAT-014-design.md#54-企业操作审计的服务规格)、可选加购项和内部技术配置。各厂商的价格和默认期限不沿用。
+
 这些产品各自覆盖一部分问题。首版按客户应用能否独立接入、企业能否自助核查操作、停用能否在约定时限内阻断访问来验收。技术分层见[首条产品路径](../features/cloud-solutions/FEAT-014-design.md#11-独立多租户服务与企业操作审计)。
 
 ### 5.2 应用、方案与交易
