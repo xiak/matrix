@@ -1,6 +1,6 @@
 # FEAT-014 云产品组合与解决方案交付 · 详细设计
 
-**评审稿 · 2026-12-17**　本文定义目标行为、数据与交互契约。新类型、接口、页面和状态都是设计提议，尚未发布。代码基线与用例见[需求规格](FEAT-014-requirements.md)，跨产品决策见[整体架构](../../architecture/ADR-0005-cloud-solutions.md)，实现顺序及验证见[任务与验收](FEAT-014-delivery.md)。
+**目标设计 · 2026-12-17**　本文定义目标行为、数据与交互契约。已验证范围以验收记录为准。代码基线与用例见[需求规格](FEAT-014-requirements.md)，跨产品决策见[整体架构](../../architecture/ADR-0005-cloud-solutions.md)，实现顺序及验证见[任务与验收](FEAT-014-delivery.md)。
 
 | 阅读目的 | 设计入口 |
 | --- | --- |
@@ -530,6 +530,19 @@ sequenceDiagram
 | `ReconcileUsage` 财务 | 来源、期间、计量事实批次、条款版本 | 差异和模拟凭证，不触发外部资金动作 |
 
 已有服务读取分别通过 [PaaS v1](../../../api/paas/v1/openapi.json)、[托管服务 v1](../../../api/managedservice/v1/openapi.json)及[已安装目录](../FEAT-010-product-foundation-shell.md#installed-product-contract)。资源变更继续使用各自公开命令。未提供的能力必须先扩充所属产品的契约和权限目录。方案模块不能直连产品数据库、宿主或执行适配器。
+
+#### 多租户服务直开契约
+
+应用方每次使用会话都要在线核验，核对返回的服务实例、应用受众、企业、成员、版本与截止时间。拒绝、超时或返回范围不符时终止受保护操作。客户仍自行判断业务权限。所有路径均在独立产品的 HTTPS 入口下，凭据不进入 URL。
+
+| 接口 | 授权与语义 |
+| --- | --- |
+| `POST /v1/enterprises`、`GET /v1/enterprises/{id}` | 应用管理员提交 `id` 和 `name` 或查看状态。相同标识、相同名称重放返回当前状态，冲突或已清除拒绝 |
+| `POST /v1/enterprises/{id}/invitations`、`POST /v1/enroll` | 管理员指定 `subject`，安全转交一次性邀请码。成员用 `invitation` 和 `password` 兑换。新邀请替代尚未使用的旧邀请 |
+| `POST /v1/login`、`GET /v1/session`、`DELETE /v1/session` | 显式提交 `enterprise`、`subject` 和 `password`。会话以不透明令牌表示，按当前企业和成员状态核验或注销 |
+| `POST /v1/introspect` | 应用独立凭据和请求体中的 `token` 共同校验。应用不得指定待核验的企业。管理员凭据不能代替应用凭据 |
+| `POST /v1/enterprises/{id}/lifecycle`、`POST /v1/enterprises/{id}/revocations` | 管理员按 `version` 执行 `action`（pause、resume、exit、purge），或按 `subject` 撤权。退出需先暂停，清除须已过保留期 |
+| `POST /v1/subscription/close` | 管理员确认正确的 `instance` 与 `confirmStop`。停止整个实例的直接授权，保留历史数据，重放返回首次停用时间 |
 
 ### 8.2 持久化、并发与交接
 

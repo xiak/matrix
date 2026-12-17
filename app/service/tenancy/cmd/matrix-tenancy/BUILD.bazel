@@ -1,0 +1,24 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-tenancy_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/tenancy/cmd/matrix-tenancy",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/contractjson",
+        "//app/service/internal/processconfig",
+        "//app/service/internal/processhttp",
+        "//app/service/tenancy/internal/data/postgres",
+        "//app/service/tenancy/internal/service/nethttp",
+        "//app/service/tenancy/internal/usecase",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_binary(
+    name = "matrix-tenancy",
+    embed = [":matrix-tenancy_lib"],
+    visibility = ["//visibility:public"],
+)

@@ -4,6 +4,7 @@
 
 | 固定切片 | 决策 | 理由 |
 | --- | --- | --- |
+| `iam/platformidentity/group/domain/membership.go` | REJECT | 旧成员关系引用平台身份与平台组。业务成员由租户服务实例、企业和主体共同限定，撤权不能影响其他企业或云身份 |
 | `kernel/auditevidence/contract/auditeventpayload/contract.go` | REFERENCE | 参考事件格式的显式版本和内容摘要。客户的事件格式与控制面分别演进 |
 | `kernel/auditevidence/contract/auditeventpayload/event.go` | REJECT | 事件关联旧平台的操作与证据引用，不能要求客户应用先创建内部操作，也不能据此推断业务租户 |
 | `features/application/domain/records.go` | REFERENCE | 项目、应用和服务的显式引用有助于梳理归属。沿用当前 PaaS 的应用身份与修订语义，不再复制旧应用记录 |

@@ -209,7 +209,7 @@ func TestAuthorityDomainsKeepPureDependencies(t *testing.T) {
 
 func TestAuthoritiesUsePragmaticDDDDependencies(t *testing.T) {
 	root := repositoryRoot(t)
-	for _, boundedContext := range []string{"iam", "audit"} {
+	for _, boundedContext := range []string{"iam", "audit", "tenancy"} {
 		t.Run(boundedContext, func(t *testing.T) {
 			contextRoot := filepath.Join(root, "app", "service", boundedContext, "internal")
 			err := filepath.WalkDir(contextRoot, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -234,6 +234,14 @@ func TestAuthoritiesUsePragmaticDDDDependencies(t *testing.T) {
 					imported, err := strconv.Unquote(declaration.Path.Value)
 					if err != nil {
 						return err
+					}
+					if boundedContext == "tenancy" {
+						if strings.HasPrefix(relative, sourcePrefix+"domain/") && !slices.Contains([]string{"errors", "regexp", "strings", "time", "unicode", "unicode/utf8"}, imported) {
+							t.Errorf("%s: tenancy domain cannot import %q", relative, imported)
+						}
+						if strings.HasPrefix(imported, modulePath+"app/service/") && !strings.HasPrefix(imported, contextPrefix) {
+							t.Errorf("%s: standalone tenancy cannot depend on another product %q", relative, imported)
+						}
 					}
 					switch {
 					case strings.HasPrefix(relative, sourcePrefix+"usecase/") &&
