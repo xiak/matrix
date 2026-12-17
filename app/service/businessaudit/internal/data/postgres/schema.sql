@@ -34,3 +34,13 @@ CREATE TABLE IF NOT EXISTS rebuilds(
  through_seq bigint NOT NULL CHECK(through_seq>=next_seq),
  FOREIGN KEY(source,through_seq) REFERENCES evidence
 );
+CREATE TABLE IF NOT EXISTS exports(
+ id text PRIMARY KEY, request jsonb NOT NULL, expires timestamptz NOT NULL,
+ approver jsonb, approved_at timestamptz, consumed_at timestamptz, content_digest text,
+ CHECK(request->>'id'=id),
+ CHECK((approver IS NULL)=(approved_at IS NULL)),
+ CHECK(approver IS NULL OR approver->>'subject'<>request->'requestedBy'->>'subject'),
+ CHECK(approved_at IS NULL OR approved_at<expires),
+ CHECK((consumed_at IS NULL)=(content_digest IS NULL)),
+ CHECK(consumed_at IS NULL OR (approved_at IS NOT NULL AND consumed_at>=approved_at AND consumed_at<expires))
+);

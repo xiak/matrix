@@ -4,6 +4,7 @@ package nethttp
 import (
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,12 +18,21 @@ import (
 	"github.com/xiak/matrix/app/service/businessaudit/internal/usecase"
 )
 
+//go:embed review.html
+var portal []byte
+
+//go:embed review.css
+var style []byte
+
+//go:embed review.js
+var script []byte
+
 type Registration struct {
 	Credential string
 	Intake     usecase.Intake
 }
 
-func New(registrations []Registration, check func(context.Context) error, reviewers map[string]usecase.Reviewer) (http.Handler, error) {
+func New(registrations []Registration, check func(context.Context) error, reviewers map[string]usecase.Reviewer, exporters map[string]usecase.Exporter) (http.Handler, error) {
 	if len(registrations) == 0 || check == nil {
 		return nil, domain.Invalid
 	}
@@ -46,6 +56,17 @@ func New(registrations []Registration, check func(context.Context) error, review
 		seen[ref] = true
 	}
 	mux := http.NewServeMux()
+	if len(reviewers) > 0 {
+		asset := func(path, kind string, body []byte) {
+			mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", kind+"; charset=utf-8")
+				_, _ = w.Write(body)
+			})
+		}
+		asset("/{$}", "text/html", portal)
+		asset("/review.js", "text/javascript", script)
+		asset("/review.css", "text/css", style)
+	}
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
 		if err := check(r.Context()); err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -84,27 +105,74 @@ func New(registrations []Registration, check func(context.Context) error, review
 		return i.Lookup(r.Context(), r.PathValue("event"))
 	})
 	route("GET /v1/usage", func(i usecase.Intake, r *http.Request) (any, error) { return i.Usage(r.Context()) })
-	mux.HandleFunc("POST /v1/workspaces/{space}/search", func(w http.ResponseWriter, r *http.Request) {
-		reviewer, ok := reviewers[r.PathValue("space")]
-		token, auth := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		_, writer := sources[sha256.Sum256([]byte(token))]
-		if !ok || !auth || writer || len(r.Header.Values("Authorization")) != 1 {
-			reply(w, nil, domain.Denied)
-			return
-		}
+	type operation func(usecase.Reviewer, usecase.Exporter, string, *http.Request) (any, error)
+	member := func(pattern string, export bool, op operation) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			space := r.PathValue("space")
+			reviewer, ok := reviewers[space]
+			exporter, enabled := exporters[space]
+			token, auth := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			_, writer := sources[sha256.Sum256([]byte(token))]
+			if !ok || !auth || writer || len(r.Header.Values("Authorization")) != 1 || (export && !enabled) {
+				reply(w, nil, domain.Denied)
+				return
+			}
+			if r.URL.RawQuery != "" || r.Method == "HEAD" {
+				reply(w, nil, domain.Invalid)
+				return
+			}
+			if r.Method == "POST" {
+				media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+				if err != nil || media != "application/json" {
+					reply(w, nil, domain.Invalid)
+					return
+				}
+			}
+			v, err := op(reviewer, exporter, token, r)
+			reply(w, v, err)
+		})
+	}
+	member("POST /v1/workspaces/{space}/search", false, func(reviewer usecase.Reviewer, _ usecase.Exporter, token string, r *http.Request) (any, error) {
 		var q usecase.Query
-		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || media != "application/json" || r.URL.RawQuery != "" || contractjson.DecodeObject(r.Body, 4096, &q) != nil {
-			reply(w, nil, domain.Invalid)
-			return
+		if contractjson.DecodeObject(r.Body, 4096, &q) != nil {
+			return nil, domain.Invalid
 		}
-		value, err := reviewer.Search(r.Context(), token, q)
-		reply(w, value, err)
+		return reviewer.Search(r.Context(), token, q)
 	})
+	const exports = "/v1/workspaces/{space}/exports"
+	member("POST "+exports, true, func(_ usecase.Reviewer, e usecase.Exporter, token string, r *http.Request) (any, error) {
+		var f domain.Filter
+		if contractjson.DecodeObject(r.Body, 4096, &f) != nil {
+			return nil, domain.Invalid
+		}
+		return e.Request(r.Context(), token, f)
+	})
+	member("GET "+exports+"/{id}", true, func(_ usecase.Reviewer, e usecase.Exporter, token string, r *http.Request) (any, error) {
+		return e.Preview(r.Context(), token, r.PathValue("id"))
+	})
+	member("POST "+exports+"/{id}/approve", true, func(_ usecase.Reviewer, e usecase.Exporter, token string, r *http.Request) (any, error) {
+		var input struct {
+			Confirm bool `json:"confirm"`
+		}
+		if contractjson.DecodeObject(r.Body, 1024, &input) != nil || !input.Confirm {
+			return nil, domain.Invalid
+		}
+		return map[string]bool{"approved": true}, e.Approve(r.Context(), token, r.PathValue("id"))
+	})
+	member("POST "+exports+"/{id}/download", true, func(_ usecase.Reviewer, e usecase.Exporter, token string, r *http.Request) (any, error) {
+		var input struct{}
+		if contractjson.DecodeObject(r.Body, 1024, &input) != nil {
+			return nil, domain.Invalid
+		}
+		return e.Download(r.Context(), token, r.PathValue("id"))
+	})
+	guard := http.NewCrossOriginProtection().Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		mux.ServeHTTP(w, r)
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+		guard.ServeHTTP(w, r)
 	}), nil
 }
 

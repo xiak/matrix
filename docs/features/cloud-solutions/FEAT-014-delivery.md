@@ -202,7 +202,7 @@ T02 可独立推进，边界落在[审计接收与查证](FEAT-014-design.md#12-
 
 ### T04 独立查询与核验
 
-[企业查询](../../../app/service/businessaudit/internal/usecase/review.go)受企业绑定和产品授权同时约束。由客户服务端持有来源密钥。用户使用自己的短期会话，提交业务筛选条件。身份源按 [OAuth 令牌内省](https://www.rfc-editor.org/rfc/rfc7662.html)接入，当前配置要求 HTTPS、固定签发者、单一字符串受众、企业字段、主体、有效期与活跃状态。检查点由单一离线签署进程对受控位置发布，业务进程仅需只读挂载与公钥。签署时先核对上一份检查点覆盖的前缀。
+[查询切片](https://github.com/xiak/matrix/pull/67)通过[主干集成](https://github.com/xiak/matrix/actions/runs/49977510871)。[企业查询](../../../app/service/businessaudit/internal/usecase/review.go)受企业绑定和产品授权同时约束。由客户服务端持有来源密钥。用户使用自己的短期会话，提交业务筛选条件。身份源按 [OAuth 令牌内省](https://www.rfc-editor.org/rfc/rfc7662.html)接入，当前配置要求 HTTPS、固定签发者、单一字符串受众、企业字段、主体、有效期与活跃状态。检查点由单一离线签署进程对受控位置发布，业务进程仅需只读挂载与公钥。签署时先核对上一份检查点覆盖的前缀。
 
 | 验证范围 | 结果与限制 |
 | --- | --- |
@@ -211,3 +211,15 @@ T02 可独立推进，边界落在[审计接收与查证](FEAT-014-design.md#12-
 | [双企业运行](../../../app/service/businessaudit/cmd/matrix-business-audit/review_test.go) | 实际托管 PostgreSQL 18.4 的两个模式、两个独立登录角色，每家独立的 Logstash 与 Elasticsearch 8.19.23。两家各 3 条事件，均含 `evt-42`。检索、按结果统计、分页、重复事件号、交叉数据凭据、跨企业会话和交换游标验证通过。乙撤权后丙继续查询。未签署时可查 3 条、核验位置为 0，签署后核验位置为 3。含竞态检测用时 244.85 秒 |
 
 **证据边界。** 测试使用自建的客户身份源、合成会话和临时 Ed25519 密钥，未验证第三方身份产品或生产密钥托管。单来源的试点核验窗口上限 4,096 条，超过时拒绝返回截断结论。检查点目录的独立性、最新性和恢复位置由部署方保护。仍需验证受限 Kibana 视图、导出、退出、真实客户入口和可售容量。
+
+### T04 导出审批与内部比对
+
+[客户页面](../../../app/service/businessaudit/internal/service/nethttp/review.html)使用当前企业的会话。查询显示受理、可检索与签名核验位置。只有完整检索、签名覆盖申请范围且条数不超过配置上限时才能申请导出。另一位具备审批权限的成员可以查看范围并批准。申请有效期 10 分钟。申请人须在下载时再次通过鉴权，下载前原子核销。传输中断需要重新申请。服务端只保存申请、批准、领取和摘要信息，按需生成文件。导出的签名密钥和检查点签名密钥独立。
+
+| 验证范围 | 结果与限制 |
+| --- | --- |
+| [导出事务](../../../app/service/businessaudit/internal/data/postgres/database_test.go) | 实际 PostgreSQL 18.4 验证未签署、检索落后、自批、未批、过期、换人和撤权被拒。两个并发下载只成功一次，申请后追加的事件未进入文件。复核签名和正文摘要 |
+| [内部受限视图](../../../app/service/businessaudit/cmd/matrix-business-audit/kibana_test.go) | 一家隔离企业，Elasticsearch、Logstash、Kibana 8.19.23。受限观察账号经 Kibana API 读取指定数据视图，按该视图索引在 Elasticsearch 独立计数为 3。删视图和访问无关索引均被拒，含竞态检测 198.30 秒。未向客户发放内部观察凭据 |
+| [真实服务与浏览器](../../../app/service/businessaudit/cmd/matrix-business-audit/export_test.go) | 两个独立 Chromium 会话，桌面与 390 像素宽屏。接自建 HTTPS 身份源、真实托管 PostgreSQL 和检索管道。查询、变更条件清除旧结果、申请、审批、下载文件、独立核对摘要和签名、重复下载拒绝通过。含竞态检测 141.38 秒。浏览器只对回环测试入口忽略自签证书错误，使用临时签名密钥 |
+
+**验签契约。** 以导出公钥独立验签。正文为 `records` 保持字段顺序的 Go JSON 紧凑编码，SHA-256 十六进制摘要在 `manifest.contentSHA256`。签名输入为 UTF-8 串 `matrix/audit/export/v1`、单个零字节和按同样规则编码的 `manifest`。签名采用 Ed25519，文件内为标准 Base64。公钥须经可信渠道预置。示例见[独立浏览器验签](../../../app/service/businessaudit/cmd/matrix-business-audit/browser.mjs)。导出仅证明所列受理内容，业务事件本身由客户应用声明。

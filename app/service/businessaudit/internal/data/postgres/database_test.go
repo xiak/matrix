@@ -2,7 +2,11 @@ package postgres
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -290,5 +294,108 @@ func TestConfirmOnlyConsecutiveVerifiedRecords(t *testing.T) {
 	verify(2)
 	if len(projection.docs) != 2 || projection.writes != 4 {
 		t.Fatal("unexpected repair writes")
+	}
+}
+
+type exportScope struct {
+	visible    int
+	checkpoint *domain.Checkpoint
+}
+
+func (s *exportScope) Authorize(ctx context.Context, token string, p domain.Permission) (domain.Principal, error) {
+	if token == "revoked" {
+		return domain.Principal{}, domain.Denied
+	}
+	return domain.Principal{Subject: token, Issuer: "contract", Enterprise: "beta", Binding: "one"}, nil
+}
+func (s *exportScope) Read(space, src string) (*domain.Checkpoint, error) { return s.checkpoint, nil }
+func (s *exportScope) Visible(ctx context.Context, rows []domain.Record) (int, error) {
+	return min(len(rows), s.visible), nil
+}
+
+func TestIndependentExportApproval(t *testing.T) {
+	ctx := t.Context()
+	ledger, _ := openWorkspace(t, domain.Plan{Revision: "p", EventsPerDay: 10, MaxEventBytes: 1024, MaxPending: 10})
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	intake := usecase.Intake{Source: domain.Source{Space: ledger.Space, ID: "client", Actions: []string{"approve"}}, Store: ledger, Now: func() time.Time { return now }}
+	e := domain.Event{ID: "evt-42", Actor: "director", OccurredAt: "2026-01-05T14:15:01Z", Target: "agreement", Outcome: "success", Action: "approve", Correlation: "r"}
+	receipt, err := intake.Receive(ctx, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := &exportScope{visible: 1}
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := usecase.Exporter{Review: usecase.Reviewer{Store: ledger, Space: ledger.Space, Sources: []string{"client"}, Identity: state, Index: state, Witness: state}, Jobs: ledger, SigningKey: priv, MaxRecords: 5, Now: intake.Now}
+	f := domain.Filter{Source: "client"}
+	if _, err := x.Request(ctx, "owner", f); err != usecase.Pending {
+		t.Fatal("unsigned export", err)
+	}
+	state.checkpoint = &domain.Checkpoint{Space: ledger.Space, Source: "client", Through: 1, Digest: receipt.Digest, Issued: now}
+	state.visible = 0
+	if _, err := x.Request(ctx, "owner", f); err != usecase.Pending {
+		t.Fatal("missing index", err)
+	}
+	state.visible = 1
+	request, err := x.Request(ctx, "owner", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := x.Approve(ctx, "owner", request.ID); err != domain.Denied {
+		t.Fatal("self approval", err)
+	}
+	if _, err := x.Download(ctx, "owner", request.ID); err != domain.Denied {
+		t.Fatal("download before approval", err)
+	}
+	expired, err := x.Request(ctx, "owner", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := x.Approve(ctx, "supervisor", expired.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.Approve(ctx, "supervisor", request.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{"supervisor", "revoked", "other"} {
+		if _, err := x.Download(ctx, token, request.ID); err != domain.Denied {
+			t.Fatal("unauthorized download", err)
+		}
+	}
+	state.visible = 0
+	if _, err := x.Download(ctx, "owner", request.ID); err != usecase.Pending {
+		t.Fatal("download incomplete", err)
+	}
+	state.visible = 2
+	e.ID = "evt-43"
+	if _, err := intake.Receive(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		item usecase.Bundle
+		err  error
+	}
+	results := make(chan result, 2)
+	for range 2 {
+		go func() { b, err := x.Download(ctx, "owner", request.ID); results <- result{b, err} }()
+	}
+	a, b := <-results, <-results
+	if a.err != nil {
+		a, b = b, a
+	}
+	if a.err != nil || b.err != domain.Denied || len(a.item.Records) != 1 || a.item.Records[0].Receipt != receipt || a.item.Manifest.Order.ApprovedBy.Subject != "supervisor" {
+		t.Fatal("non-exclusive or shifted download", a.err, b.err)
+	}
+	manifest, _ := json.Marshal(a.item.Manifest)
+	body, _ := json.Marshal(a.item.Records)
+	digest := sha256.Sum256(body)
+	if a.item.Manifest.Content != hex.EncodeToString(digest[:]) || !ed25519.Verify(pub, append([]byte("matrix/audit/export/v1\x00"), manifest...), a.item.Signature) {
+		t.Fatal("bad signature")
+	}
+	now = now.Add(10 * time.Minute)
+	if _, err := x.Download(ctx, "owner", expired.ID); err != domain.Denied {
+		t.Fatal("expired download")
 	}
 }

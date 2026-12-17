@@ -4,6 +4,11 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "nethttp",
     srcs = ["intake.go"],
+    embedsrcs = [
+        "review.css",
+        "review.html",
+        "review.js",
+    ],
     importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/service/nethttp",
     visibility = ["//app/service/businessaudit:__subpackages__"],
     deps = [

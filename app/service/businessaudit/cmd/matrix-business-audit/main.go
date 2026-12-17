@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
@@ -35,9 +36,11 @@ func main() {
 }
 
 type reviewConfig struct {
-	Identity    identity.Binding  `json:"identity"`
-	Checkpoints witness.Directory `json:"checkpoints"`
-	Query       elk.Access        `json:"query"`
+	ExportKeyFile string            `json:"exportKeyFile,omitempty"`
+	MaxExport     int               `json:"maxExport,omitempty"`
+	Identity      identity.Binding  `json:"identity"`
+	Checkpoints   witness.Directory `json:"checkpoints"`
+	Query         elk.Access        `json:"query"`
 }
 type workspace struct {
 	Review     *reviewConfig `json:"review,omitempty"`
@@ -91,6 +94,7 @@ func run(ctx context.Context, args []string) error {
 	var registrations []nethttp.Registration
 	reviewers := map[string]usecase.Reviewer{}
 	proofs := map[string]witness.Directory{}
+	exporters := map[string]usecase.Exporter{}
 	var deliveries []usecase.Delivery
 	endpoints := map[string]bool{}
 	keys := map[string]bool{}
@@ -157,6 +161,29 @@ func run(ctx context.Context, args []string) error {
 			}
 			reviewers[ws.ID] = usecase.Reviewer{Space: ws.ID, Sources: sources, Identity: idp, Store: l, Index: search, Witness: rc.Checkpoints, CursorKey: key}
 			proofs[ws.ID] = rc.Checkpoints
+			if rc.MaxExport != 0 || rc.ExportKeyFile != "" {
+				if rc.MaxExport < 1 || rc.MaxExport > 4096 {
+					return domain.Invalid
+				}
+				if len(args) == 0 {
+					raw, err := processconfig.ReadText(rc.ExportKeyFile, 64, true)
+					if err != nil || keys[raw] {
+						return domain.Invalid
+					}
+					seed, err := hex.DecodeString(raw)
+					if err != nil || len(seed) != ed25519.SeedSize {
+						return domain.Invalid
+					}
+					pk := ed25519.NewKeyFromSeed(seed)
+					clear(seed)
+					defer clear(pk)
+					if hex.EncodeToString(pk.Public().(ed25519.PublicKey)) == rc.Checkpoints.Public {
+						return domain.Invalid
+					}
+					keys[raw] = true
+					exporters[ws.ID] = usecase.Exporter{Review: reviewers[ws.ID], Jobs: l, SigningKey: pk, MaxRecords: rc.MaxExport, Now: time.Now}
+				}
+			}
 		}
 		for _, src := range ws.Sources {
 			if keys[src.Credential] {
@@ -178,7 +205,7 @@ func run(ctx context.Context, args []string) error {
 		}
 		return nil
 	}
-	handler, err := nethttp.New(registrations, check, reviewers)
+	handler, err := nethttp.New(registrations, check, reviewers, exporters)
 	if err != nil {
 		return err
 	}

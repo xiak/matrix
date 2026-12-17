@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "database.go",
         "delivery.go",
+        "export.go",
         "records.go",
     ],
     embedsrcs = ["schema.sql"],
