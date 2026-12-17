@@ -8,6 +8,7 @@ matrix_go_library(
         "export.go",
         "intake.go",
         "review.go",
+        "subscription.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/usecase",
     visibility = ["//app/service/businessaudit:__subpackages__"],

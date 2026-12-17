@@ -8,11 +8,13 @@ matrix_go_library(
         "delivery.go",
         "export.go",
         "records.go",
+        "subscription.go",
     ],
     embedsrcs = ["schema.sql"],
     importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/data/postgres",
     visibility = ["//app/service/businessaudit:__subpackages__"],
     deps = [
+        "//api/contractjson",
         "//app/service/businessaudit/internal/domain",
         "//app/service/businessaudit/internal/usecase",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -22,7 +24,10 @@ matrix_go_library(
 
 go_test(
     name = "postgres_test",
-    srcs = ["database_test.go"],
+    srcs = [
+        "database_test.go",
+        "subscription_test.go",
+    ],
     embed = [":postgres"],
     deps = [
         "//app/service/businessaudit/internal/domain",

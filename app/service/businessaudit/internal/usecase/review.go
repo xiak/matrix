@@ -8,14 +8,18 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"sync/atomic"
 
 	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
 )
+
+var QueryBusy = errors.New("concurrent query capacity reached")
 
 type Identity interface {
 	Authorize(context.Context, string, domain.Permission) (domain.Principal, error)
 }
 type Retention interface {
+	Active() (domain.Subscription, error)
 	Records(context.Context, string) ([]domain.Record, error)
 }
 type Witness interface {
@@ -25,7 +29,11 @@ type IndexView interface {
 	Visible(context.Context, []domain.Record) (int, error)
 }
 
+// Copies of a reviewer (including the exporter) share the same gate in
+// the single serving process for this enterprise.
+type QuerySlots struct{ running atomic.Int32 }
 type Reviewer struct {
+	Slots     *QuerySlots
 	Space     string
 	Sources   []string
 	Identity  Identity
@@ -85,6 +93,15 @@ func (r Reviewer) review(ctx context.Context, f domain.Filter, bound position) (
 	if !f.Valid() || !slices.Contains(r.Sources, f.Source) {
 		return Page{}, domain.Invalid
 	}
+	s, err := r.Store.Active()
+	if err != nil || r.Slots == nil {
+		return Page{}, domain.Denied
+	}
+	active := r.Slots.running.Add(1)
+	defer r.Slots.running.Add(-1)
+	if int(active) > s.Terms.ConcurrentQueries {
+		return Page{}, QueryBusy
+	}
 	records, err := r.Store.Records(ctx, f.Source)
 	if err != nil {
 		return Page{}, err
@@ -121,6 +138,9 @@ func (r Reviewer) review(ctx context.Context, f domain.Filter, bound position) (
 	}
 	if len(records) > 0 {
 		result.digest = records[len(records)-1].Receipt.Digest
+	}
+	if current, err := r.Store.Active(); err != nil || current != s {
+		return Page{}, domain.Denied
 	}
 	result.Matched = len(result.Rows)
 	return result, nil

@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS workspace(
  max_pending bigint NOT NULL CHECK(max_pending>0),
  runtime_login text NOT NULL, closed_at timestamptz
 );
+ALTER TABLE workspace ADD COLUMN IF NOT EXISTS admission_lock boolean NOT NULL DEFAULT true CHECK(admission_lock);
 CREATE TABLE IF NOT EXISTS evidence(
  space text NOT NULL REFERENCES workspace(space), source text NOT NULL,
  seq bigint NOT NULL CHECK(seq>0),
@@ -19,6 +20,7 @@ CREATE TABLE IF NOT EXISTS evidence(
         AND receipt->>'workspace'=space AND receipt->>'eventId'=event_id
         AND receipt->>'digest'=digest AND payload->>'eventId'=event_id)
 );
+CREATE INDEX IF NOT EXISTS admission_second ON evidence(received_at);
 CREATE TABLE IF NOT EXISTS consumption(
  day date PRIMARY KEY, accepted bigint NOT NULL CHECK(accepted>0),
  event_bytes bigint NOT NULL CHECK(event_bytes>0)

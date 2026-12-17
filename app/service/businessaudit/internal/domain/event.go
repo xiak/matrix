@@ -13,13 +13,14 @@ import (
 )
 
 var (
-	Invalid    = errors.New("invalid audit input")
-	Denied     = errors.New("source or workspace unavailable")
-	Conflict   = errors.New("event identity conflict")
-	Exhausted  = errors.New("daily event allowance exhausted")
-	Backlog    = errors.New("pending delivery capacity exhausted")
-	Corrupt    = errors.New("invalid retained chain")
-	identifier = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+	Invalid     = errors.New("invalid audit input")
+	Denied      = errors.New("source or workspace unavailable")
+	Conflict    = errors.New("event identity conflict")
+	Exhausted   = errors.New("daily event allowance exhausted")
+	RateLimited = errors.New("event peak allowance exhausted")
+	Backlog     = errors.New("pending delivery capacity exhausted")
+	Corrupt     = errors.New("invalid retained chain")
+	identifier  = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 )
 
 func ValidID(v string) bool { return identifier.MatchString(v) }
@@ -36,14 +37,21 @@ type Event struct {
 }
 
 type Plan struct {
-	Revision      string `json:"revision"`
-	EventsPerDay  int64  `json:"eventsPerDay"`
-	MaxEventBytes int    `json:"maxEventBytes"`
-	MaxPending    int64  `json:"maxPending"`
+	RetentionDays     int    `json:"retentionDays"`
+	EventsPerSecond   int64  `json:"eventsPerSecond"`
+	ConcurrentQueries int    `json:"concurrentQueries"`
+	MaxExport         int    `json:"maxExport"`
+	Revision          string `json:"revision"`
+	EventsPerDay      int64  `json:"eventsPerDay"`
+	MaxEventBytes     int    `json:"maxEventBytes"`
+	MaxPending        int64  `json:"maxPending"`
 }
 
 func (p Plan) Valid() bool {
-	return ValidID(p.Revision) && p.EventsPerDay > 0 && p.MaxEventBytes > 0 && p.MaxEventBytes <= 4096 && p.MaxPending > 0
+	return ValidID(p.Revision) && p.EventsPerDay > 0 && p.EventsPerDay <= 4096 &&
+		p.MaxEventBytes > 0 && p.MaxEventBytes <= 4096 && p.MaxPending > 0 && p.MaxPending <= 4096 &&
+		p.RetentionDays >= 1 && p.RetentionDays <= 3650 && p.EventsPerSecond > 0 && p.EventsPerSecond <= 4096 &&
+		p.ConcurrentQueries > 0 && p.ConcurrentQueries <= 32 && p.MaxExport >= 0 && p.MaxExport <= 4096
 }
 
 type Source struct {
@@ -53,8 +61,8 @@ type Source struct {
 }
 
 type Head struct {
-	Sequence, Used, Bytes, Pending, Confirmed int64
-	Previous                                  string
+	Sequence, Used, Bytes, Pending, Confirmed, ThisSecond int64
+	Previous                                              string
 }
 
 type Receipt struct {
@@ -113,7 +121,10 @@ func Accept(source Source, plan Plan, head Head, prior *Receipt, e Event, now ti
 	if head.Used >= plan.EventsPerDay {
 		return Receipt{}, Exhausted
 	}
-	if head.Pending >= plan.MaxPending {
+	if head.ThisSecond >= plan.EventsPerSecond {
+		return Receipt{}, RateLimited
+	}
+	if head.Sequence >= 4096 || head.Pending >= plan.MaxPending {
 		return Receipt{}, Backlog
 	}
 	r := Receipt{Space: source.Space, Source: source.ID, EventID: e.ID, Sequence: head.Sequence + 1, Received: now.UTC().Truncate(time.Microsecond),

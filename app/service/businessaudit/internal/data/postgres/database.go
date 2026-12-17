@@ -25,7 +25,7 @@ func namespace(space string) string {
 
 // Provision is an explicit operator action against a dedicated database.
 // Runtime logins already exist and have no inherited roles or DDL privileges.
-func Provision(ctx context.Context, admin *pgxpool.Pool, space, login string, plan domain.Plan) error {
+func Provision(ctx context.Context, admin *pgxpool.Pool, space, login string, plan domain.Plan, control Authority) error {
 	if !domain.ValidID(space) || !domain.ValidID(login) || len(login) > 63 || !plan.Valid() {
 		return domain.Invalid
 	}
@@ -51,8 +51,9 @@ func Provision(ctx context.Context, admin *pgxpool.Pool, space, login string, pl
 		if _, err := tx.Exec(ctx, schema); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO workspace(space,plan_revision,daily_limit,max_event_bytes,max_pending,runtime_login)
-    VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, space, plan.Revision, plan.EventsPerDay, plan.MaxEventBytes, plan.MaxPending, login); err != nil {
+		insert, err := tx.Exec(ctx, `INSERT INTO workspace(space,plan_revision,daily_limit,max_event_bytes,max_pending,runtime_login)
+    VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, space, plan.Revision, plan.EventsPerDay, plan.MaxEventBytes, plan.MaxPending, login)
+		if err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `SELECT space=$1 AND plan_revision=$2 AND daily_limit=$3 AND max_event_bytes=$4 AND max_pending=$5 AND closed_at IS NULL AND runtime_login=$6 FROM workspace`, space, plan.Revision, plan.EventsPerDay, plan.MaxEventBytes, plan.MaxPending, login).Scan(&valid); err != nil {
@@ -61,7 +62,10 @@ func Provision(ctx context.Context, admin *pgxpool.Pool, space, login string, pl
 		if !valid {
 			return domain.Conflict
 		}
-		_, err := tx.Exec(ctx, "GRANT USAGE ON SCHEMA "+n+" TO "+role+"; GRANT SELECT, UPDATE(closed_at) ON workspace TO "+role+
+		if err = control.open(space, login, plan, insert.RowsAffected() == 1); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "GRANT USAGE ON SCHEMA "+n+" TO "+role+"; REVOKE UPDATE(closed_at) ON workspace FROM "+role+"; GRANT SELECT, UPDATE(admission_lock) ON workspace TO "+role+
 			"; GRANT SELECT, INSERT ON evidence TO "+role+"; GRANT SELECT, INSERT, UPDATE ON consumption TO "+role+
 			"; GRANT SELECT, INSERT, UPDATE(approver,approved_at,consumed_at,content_digest) ON exports TO "+role+"; GRANT SELECT, INSERT, UPDATE, DELETE ON rebuilds TO "+role+"; GRANT SELECT, INSERT, DELETE ON deliveries TO "+role)
 		return err
@@ -69,12 +73,14 @@ func Provision(ctx context.Context, admin *pgxpool.Pool, space, login string, pl
 }
 
 type Ledger struct {
-	Pool  *pgxpool.Pool
-	Space string
+	Authority Authority
+	Pool      *pgxpool.Pool
+	Space     string
 }
 type transaction struct {
-	ctx context.Context
-	tx  pgx.Tx
+	control Authority
+	ctx     context.Context
+	tx      pgx.Tx
 }
 
 func (l Ledger) within(ctx context.Context, fn func(pgx.Tx) error) error {
@@ -96,12 +102,13 @@ func (l Ledger) Check(ctx context.Context, plan domain.Plan) error {
     AND NOT EXISTS(SELECT FROM pg_namespace ns WHERE left(nspname,6)='audit_' AND nspname<>$6 AND has_schema_privilege(r.oid,ns.oid,'USAGE'))
     AND NOT has_schema_privilege($6::text,'CREATE')
     AND has_table_privilege('exports','SELECT') AND has_table_privilege('rebuilds','SELECT') AND has_table_privilege('rebuilds','UPDATE')
-    AND NOT has_any_column_privilege('evidence','UPDATE') AND NOT has_table_privilege('evidence','DELETE,TRUNCATE')
+    AND NOT has_any_column_privilege('evidence','UPDATE') AND NOT has_table_privilege('evidence','DELETE,TRUNCATE') AND NOT has_column_privilege('workspace','closed_at','UPDATE')
     FROM workspace,pg_roles r WHERE rolname=current_user`, l.Space, plan.Revision, plan.EventsPerDay, plan.MaxEventBytes, plan.MaxPending, namespace(l.Space)).Scan(&safe)
 		if err != nil {
 			return err
 		}
-		if !safe {
+		s, readErr := l.Authority.Read(l.Space)
+		if !safe || readErr != nil || s.Account != l.Pool.Config().ConnConfig.User {
 			return domain.Denied
 		}
 		return nil
@@ -109,17 +116,23 @@ func (l Ledger) Check(ctx context.Context, plan domain.Plan) error {
 }
 
 func (l Ledger) Within(ctx context.Context, fn func(usecase.Transaction) error) error {
-	return l.within(ctx, func(tx pgx.Tx) error { return fn(transaction{ctx, tx}) })
+	return l.within(ctx, func(tx pgx.Tx) error { return fn(transaction{l.Authority, ctx, tx}) })
 }
 
 func (t transaction) LockSpace(space string) (domain.Plan, error) {
-	var p domain.Plan
-	err := t.tx.QueryRow(t.ctx, `SELECT plan_revision,daily_limit,max_event_bytes,max_pending FROM workspace
- WHERE space=$1 AND closed_at IS NULL AND runtime_login=current_user FOR UPDATE`, space).Scan(&p.Revision, &p.EventsPerDay, &p.MaxEventBytes, &p.MaxPending)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = domain.Denied
+	var account string
+	err := t.tx.QueryRow(t.ctx, `SELECT runtime_login FROM workspace WHERE space=$1 AND closed_at IS NULL AND runtime_login=current_user FOR UPDATE`, space).Scan(&account)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = domain.Denied
+		}
+		return domain.Plan{}, err
 	}
-	return p, err
+	s, err := t.control.Read(space)
+	if err != nil || s.Account != account || s.State != "active" {
+		return domain.Plan{}, domain.Denied
+	}
+	return s.Terms, nil
 }
 
 func (t transaction) Prior(source, id string) (*domain.Receipt, error) {
@@ -141,9 +154,9 @@ func (t transaction) Prior(source, id string) (*domain.Receipt, error) {
 func (t transaction) Head(source string, now time.Time) (domain.Head, error) {
 	var h domain.Head
 	err := t.tx.QueryRow(t.ctx, `SELECT coalesce(c.accepted,0),coalesce(c.event_bytes,0),(SELECT count(*) FROM deliveries),
- coalesce(head.seq,0),coalesce(head.digest,''),coalesce(least((SELECT min(seq)-1 FROM deliveries WHERE source=$1),(SELECT next_seq-1 FROM rebuilds WHERE source=$1)),head.seq,0) FROM (SELECT 1) q
+ (SELECT count(*) FROM evidence WHERE received_at >= $3 AND received_at < $4),coalesce(head.seq,0),coalesce(head.digest,''),coalesce(least((SELECT min(seq)-1 FROM deliveries WHERE source=$1),(SELECT next_seq-1 FROM rebuilds WHERE source=$1)),head.seq,0) FROM (SELECT 1) q
  LEFT JOIN consumption c ON c.day=$2::text::date
- LEFT JOIN LATERAL (SELECT seq,digest FROM evidence WHERE source=$1 ORDER BY seq DESC LIMIT 1) head ON true`, source, now.UTC().Format(time.DateOnly)).Scan(&h.Used, &h.Bytes, &h.Pending, &h.Sequence, &h.Previous, &h.Confirmed)
+ LEFT JOIN LATERAL (SELECT seq,digest FROM evidence WHERE source=$1 ORDER BY seq DESC LIMIT 1) head ON true`, source, now.UTC().Format(time.DateOnly), now.UTC().Truncate(time.Second), now.UTC().Truncate(time.Second).Add(time.Second)).Scan(&h.Used, &h.Bytes, &h.Pending, &h.ThisSecond, &h.Sequence, &h.Previous, &h.Confirmed)
 	return h, err
 }
 
@@ -166,4 +179,12 @@ func (t transaction) Append(e domain.Event, r domain.Receipt) error {
 	}
 	_, err = t.tx.Exec(t.ctx, "INSERT INTO deliveries(source,seq) VALUES($1,$2)", r.Source, r.Sequence)
 	return err
+}
+
+func (l Ledger) Active() (domain.Subscription, error) {
+	s, err := l.Authority.Read(l.Space)
+	if err != nil || s.State != "active" || s.Account != l.Pool.Config().ConnConfig.User {
+		return domain.Subscription{}, domain.Denied
+	}
+	return s, nil
 }

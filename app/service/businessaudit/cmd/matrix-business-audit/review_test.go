@@ -82,7 +82,7 @@ func (tn *tenantFixture) reviewer(t *testing.T, b identity.Binding) (usecase.Rev
 		t.Fatal(err)
 	}
 	dir := witness.Directory{Root: t.TempDir(), Public: hex.EncodeToString(pub)}
-	return usecase.Reviewer{Space: tn.id, Sources: []string{tn.intake.Source.ID}, Identity: provider, Store: tn.ledger, Index: search, Witness: dir, CursorKey: []byte(fixtureKey())}, dir, sig.Seed()
+	return usecase.Reviewer{Slots: new(usecase.QuerySlots), Space: tn.id, Sources: []string{tn.intake.Source.ID}, Identity: provider, Store: tn.ledger, Index: search, Witness: dir, CursorKey: []byte(fixtureKey())}, dir, sig.Seed()
 }
 
 func TestManagedReview(t *testing.T) {
@@ -97,7 +97,7 @@ func TestManagedReview(t *testing.T) {
 		actor := app.issue(id, "reader")
 		rev, dir, seed := tn.reviewer(t, app.binding(id))
 		reviewers[id] = rev
-		sources = append(sources, nethttp.Registration{Credential: fixtureKey(), Intake: tn.intake})
+		sources = append(sources, nethttp.Registration{Credential: fixtureKey(), Audience: "business-audit-ingest", ExpiresAt: time.Now().Add(time.Hour), Intake: tn.intake})
 		for n := 42; n <= 44; n++ {
 			tn.receive(t, n)
 		}

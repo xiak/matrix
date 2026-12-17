@@ -44,6 +44,9 @@ func (i Intake) Receive(ctx context.Context, e domain.Event) (domain.Receipt, er
 			}
 		}
 		receipt, err = domain.Accept(i.Source, plan, head, prior, e, now)
+		if err == domain.RateLimited {
+			return &PeakLimit{RetryAt: now.Truncate(time.Second).Add(time.Second)}
+		}
 		if err == domain.Exhausted {
 			return &DailyLimit{RetryAt: now.Truncate(24 * time.Hour).Add(24 * time.Hour)}
 		}
@@ -86,6 +89,11 @@ func (i Intake) Lookup(ctx context.Context, eventID string) (domain.Receipt, err
 	return result, nil
 }
 
+type PeakLimit struct{ RetryAt time.Time }
+
+func (*PeakLimit) Error() string { return domain.RateLimited.Error() }
+func (*PeakLimit) Unwrap() error { return domain.RateLimited }
+
 type DailyLimit struct{ RetryAt time.Time }
 
 func (*DailyLimit) Error() string { return domain.Exhausted.Error() }
@@ -115,7 +123,7 @@ func (i Intake) Usage(ctx context.Context) (Usage, error) {
 		if err != nil {
 			return err
 		}
-		u = Usage{Space: i.Source.Space, Plan: p, Day: now.Format(time.DateOnly), Accepted: h.Used, Bytes: h.Bytes, Remaining: p.EventsPerDay - h.Used, Pending: h.Pending, LastSequence: h.Sequence, ConfirmedThrough: h.Confirmed}
+		u = Usage{Space: i.Source.Space, Plan: p, Day: now.Format(time.DateOnly), Accepted: h.Used, Bytes: h.Bytes, Remaining: max(0, p.EventsPerDay-h.Used), Pending: h.Pending, LastSequence: h.Sequence, ConfirmedThrough: h.Confirmed}
 		return nil
 	})
 	if err != nil {

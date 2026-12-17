@@ -13,7 +13,7 @@ func example() Event {
 func TestReceiptBeforeQuotaAndCollision(t *testing.T) {
 	now := time.Date(2026, 12, 17, 1, 2, 4, 0, time.UTC)
 	src := Source{Space: "beta", ID: "approvals", Actions: []string{"contract.approved"}}
-	limits := Plan{Revision: "pilot-v1", EventsPerDay: 2, MaxEventBytes: 1024, MaxPending: 4}
+	limits := Plan{RetentionDays: 30, EventsPerSecond: 50, ConcurrentQueries: 2, MaxExport: 10, Revision: "pilot-v1", EventsPerDay: 2, MaxEventBytes: 1024, MaxPending: 4}
 	head := Head{Used: 1}
 	e := example()
 	first, err := Accept(src, limits, head, nil, e, now)
@@ -55,7 +55,7 @@ func TestReceiptBeforeQuotaAndCollision(t *testing.T) {
 
 func TestInvalidAuditRecords(t *testing.T) {
 	src := Source{Space: "beta", ID: "approvals", Actions: []string{"contract.approved"}}
-	p := Plan{Revision: "v1", EventsPerDay: 1, MaxEventBytes: 1024, MaxPending: 1}
+	p := Plan{RetentionDays: 30, EventsPerSecond: 50, ConcurrentQueries: 2, MaxExport: 10, Revision: "v1", EventsPerDay: 1, MaxEventBytes: 1024, MaxPending: 1}
 	for _, change := range []func(*Event){
 		func(e *Event) { e.ID = "" },
 		func(e *Event) { e.Actor = "a\nextraneous" },

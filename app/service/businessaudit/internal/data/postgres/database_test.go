@@ -41,17 +41,18 @@ func openWorkspace(t *testing.T, plan domain.Plan) (Ledger, *pgxpool.Pool) {
 			t.Error(err)
 		}
 	})
+	control := Authority{Directory: t.TempDir()}
 	for range 2 {
-		if err := Provision(ctx, admin, id, login, plan); err != nil {
+		if err := Provision(ctx, admin, id, login, plan, control); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := Provision(ctx, admin, id+"other", login, plan); !errors.Is(err, domain.Denied) {
+	if err := Provision(ctx, admin, id+"other", login, plan, control); !errors.Is(err, domain.Denied) {
 		t.Fatalf("reused role %v", err)
 	}
 	changed := plan
 	changed.EventsPerDay++
-	if err := Provision(ctx, admin, id, login, changed); !errors.Is(err, domain.Conflict) {
+	if err := Provision(ctx, admin, id, login, changed, control); !errors.Is(err, domain.Conflict) {
 		t.Fatalf("silent plan drift %v", err)
 	}
 	cfg := admin.Config()
@@ -62,7 +63,7 @@ func openWorkspace(t *testing.T, plan domain.Plan) (Ledger, *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	l := Ledger{pool, id}
+	l := Ledger{Pool: pool, Space: id, Authority: control}
 	if err := l.Check(ctx, plan); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +75,7 @@ func openWorkspace(t *testing.T, plan domain.Plan) (Ledger, *pgxpool.Pool) {
 
 func TestLedger(t *testing.T) {
 	ctx := t.Context()
-	plan := domain.Plan{Revision: "trial", EventsPerDay: 1, MaxEventBytes: 1024, MaxPending: 2}
+	plan := domain.Plan{RetentionDays: 30, EventsPerSecond: 50, ConcurrentQueries: 2, MaxExport: 10, Revision: "trial", EventsPerDay: 1, MaxEventBytes: 1024, MaxPending: 2}
 	left, _ := openWorkspace(t, plan)
 	right, _ := openWorkspace(t, plan)
 	now := time.Date(2026, 12, 17, 23, 59, 59, 0, time.UTC)
@@ -218,7 +219,7 @@ func (p *testProjection) Send(ctx context.Context, r domain.Record) error {
 
 func TestConfirmOnlyConsecutiveVerifiedRecords(t *testing.T) {
 	ctx := t.Context()
-	l, _ := openWorkspace(t, domain.Plan{Revision: "p", EventsPerDay: 10, MaxEventBytes: 1024, MaxPending: 2})
+	l, _ := openWorkspace(t, domain.Plan{RetentionDays: 30, EventsPerSecond: 50, ConcurrentQueries: 2, MaxExport: 10, Revision: "p", EventsPerDay: 10, MaxEventBytes: 1024, MaxPending: 2})
 	i := usecase.Intake{Source: domain.Source{Space: l.Space, ID: "app", Actions: []string{"approval"}}, Store: l, Now: time.Now}
 	records := make([]domain.Record, 2)
 	for n := range records {
@@ -315,7 +316,7 @@ func (s *exportScope) Visible(ctx context.Context, rows []domain.Record) (int, e
 
 func TestIndependentExportApproval(t *testing.T) {
 	ctx := t.Context()
-	ledger, _ := openWorkspace(t, domain.Plan{Revision: "p", EventsPerDay: 10, MaxEventBytes: 1024, MaxPending: 10})
+	ledger, _ := openWorkspace(t, domain.Plan{RetentionDays: 30, EventsPerSecond: 50, ConcurrentQueries: 2, MaxExport: 10, Revision: "p", EventsPerDay: 10, MaxEventBytes: 1024, MaxPending: 10})
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	intake := usecase.Intake{Source: domain.Source{Space: ledger.Space, ID: "client", Actions: []string{"approve"}}, Store: ledger, Now: func() time.Time { return now }}
 	e := domain.Event{ID: "evt-42", Actor: "director", OccurredAt: "2026-01-05T14:15:01Z", Target: "agreement", Outcome: "success", Action: "approve", Correlation: "r"}
@@ -328,7 +329,7 @@ func TestIndependentExportApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	x := usecase.Exporter{Review: usecase.Reviewer{Store: ledger, Space: ledger.Space, Sources: []string{"client"}, Identity: state, Index: state, Witness: state}, Jobs: ledger, SigningKey: priv, MaxRecords: 5, Now: intake.Now}
+	x := usecase.Exporter{Review: usecase.Reviewer{Slots: new(usecase.QuerySlots), Store: ledger, Space: ledger.Space, Sources: []string{"client"}, Identity: state, Index: state, Witness: state}, Jobs: ledger, SigningKey: priv, MaxRecords: 5, Now: intake.Now}
 	f := domain.Filter{Source: "client"}
 	if _, err := x.Request(ctx, "owner", f); err != usecase.Pending {
 		t.Fatal("unsigned export", err)

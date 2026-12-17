@@ -8,6 +8,7 @@ matrix_go_library(
         "event.go",
         "record.go",
         "review.go",
+        "subscription.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/domain",
     visibility = ["//app/service/businessaudit:__subpackages__"],

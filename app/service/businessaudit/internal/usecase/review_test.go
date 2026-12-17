@@ -24,6 +24,9 @@ func (f *reviewFixture) Authorize(_ context.Context, token string, action domain
 	}
 	return domain.Principal{Issuer: "idp", Enterprise: "beta", Subject: token, Binding: "one"}, nil
 }
+func (f *reviewFixture) Active() (domain.Subscription, error) {
+	return domain.Subscription{Terms: domain.Plan{ConcurrentQueries: 2}}, nil
+}
 func (f *reviewFixture) Records(context.Context, string) ([]domain.Record, error) {
 	return f.records, nil
 }
@@ -36,7 +39,7 @@ func reviewExample(t *testing.T) (*reviewFixture, Reviewer, Query) {
 	t.Helper()
 	f := &reviewFixture{visible: 3}
 	src := domain.Source{Space: "beta", ID: "app", Actions: []string{"contract.approved"}}
-	plan := domain.Plan{Revision: "v1", EventsPerDay: 10, MaxPending: 10, MaxEventBytes: 1024}
+	plan := domain.Plan{RetentionDays: 30, EventsPerSecond: 50, ConcurrentQueries: 2, MaxExport: 10, Revision: "v1", EventsPerDay: 10, MaxPending: 10, MaxEventBytes: 1024}
 	var h domain.Head
 	for _, id := range []string{"one", "two", "three"} {
 		e := domain.Event{ID: id, OccurredAt: "2026-12-17T00:00:00Z", Actor: "staff", Action: "contract.approved", Target: "policy", Outcome: "success", Correlation: "request"}
@@ -49,7 +52,7 @@ func reviewExample(t *testing.T) (*reviewFixture, Reviewer, Query) {
 		f.records = append(f.records, domain.Record{Receipt: r, Event: e})
 	}
 	f.trusted = &domain.Checkpoint{Space: "beta", Source: "app", Through: 3, Digest: h.Previous, Issued: time.Now()}
-	r := Reviewer{Space: "beta", Sources: []string{"app"}, Store: f, Index: f, Identity: f, Witness: f, CursorKey: make([]byte, 32)}
+	r := Reviewer{Slots: new(QuerySlots), Space: "beta", Sources: []string{"app"}, Store: f, Index: f, Identity: f, Witness: f, CursorKey: make([]byte, 32)}
 	return f, r, Query{Filter: domain.Filter{Source: "app"}, Limit: 2}
 }
 
@@ -82,5 +85,17 @@ func TestBoundSnapshotAndLiveAuthorization(t *testing.T) {
 	f.denyAfter = f.checks + 1
 	if result, err := r.Search(ctx, "alice", q); err != domain.Denied || len(result.Rows) != 0 {
 		t.Fatal("revoked while querying")
+	}
+}
+
+func TestConcurrentReviewBudget(t *testing.T) {
+	_, r, q := reviewExample(t)
+	r.Slots.running.Store(2)
+	if _, err := r.Search(t.Context(), "alice", q); err != QueryBusy {
+		t.Fatal("oversubscribed", err)
+	}
+	r.Slots.running.Add(-1)
+	if _, err := r.Search(t.Context(), "alice", q); err != nil {
+		t.Fatal("capacity not released", err)
 	}
 }

@@ -56,7 +56,7 @@ func TestManagedExport(t *testing.T) {
 		t.Fatal("revoked session", err)
 	}
 
-	handler, err := nethttp.New([]nethttp.Registration{{Credential: fixtureKey(), Intake: a.intake}}, a.ledger.Pool.Ping, map[string]usecase.Reviewer{"beta": r}, map[string]usecase.Exporter{"beta": exporter})
+	handler, err := nethttp.New([]nethttp.Registration{{Credential: fixtureKey(), Audience: "business-audit-ingest", ExpiresAt: time.Now().Add(time.Hour), Intake: a.intake}}, a.ledger.Pool.Ping, map[string]usecase.Reviewer{"beta": r}, map[string]usecase.Exporter{"beta": exporter})
 	if err != nil {
 		t.Fatal(err)
 	}

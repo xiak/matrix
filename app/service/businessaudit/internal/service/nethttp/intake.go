@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/xiak/matrix/api/contractjson"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
@@ -29,6 +30,8 @@ var script []byte
 
 type Registration struct {
 	Credential string
+	Audience   string
+	ExpiresAt  time.Time
 	Intake     usecase.Intake
 }
 
@@ -36,7 +39,7 @@ func New(registrations []Registration, check func(context.Context) error, review
 	if len(registrations) == 0 || check == nil {
 		return nil, domain.Invalid
 	}
-	sources := map[[32]byte]usecase.Intake{}
+	sources := map[[32]byte]Registration{}
 	seen := map[[2]string]bool{}
 	for _, reg := range registrations {
 		key, err := hex.DecodeString(reg.Credential)
@@ -44,7 +47,7 @@ func New(registrations []Registration, check func(context.Context) error, review
 		_, duplicate := sources[id]
 		s := reg.Intake.Source
 		ref := [2]string{s.Space, s.ID}
-		if err != nil || len(key) != 32 || duplicate || seen[ref] || !domain.ValidID(s.ID) || !domain.ValidID(s.Space) || len(s.Actions) == 0 || reg.Intake.Store == nil || reg.Intake.Now == nil {
+		if reg.Audience != "business-audit-ingest" || reg.ExpiresAt.IsZero() || err != nil || len(key) != 32 || duplicate || seen[ref] || !domain.ValidID(s.ID) || !domain.ValidID(s.Space) || len(s.Actions) == 0 || reg.Intake.Store == nil || reg.Intake.Now == nil {
 			return nil, domain.Invalid
 		}
 		for _, action := range s.Actions {
@@ -52,7 +55,7 @@ func New(registrations []Registration, check func(context.Context) error, review
 				return nil, domain.Invalid
 			}
 		}
-		sources[id] = reg.Intake
+		sources[id] = reg
 		seen[ref] = true
 	}
 	mux := http.NewServeMux()
@@ -77,8 +80,9 @@ func New(registrations []Registration, check func(context.Context) error, review
 	route := func(pattern string, call func(usecase.Intake, *http.Request) (any, error)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-			i, found := sources[sha256.Sum256([]byte(key))]
-			if !ok || !found || len(r.Header.Values("Authorization")) != 1 {
+			reg, found := sources[sha256.Sum256([]byte(key))]
+			i := reg.Intake
+			if !ok || !found || !time.Now().Before(reg.ExpiresAt) || len(r.Header.Values("Authorization")) != 1 {
 				reply(w, nil, domain.Denied)
 				return
 			}
@@ -180,6 +184,7 @@ func reply(w http.ResponseWriter, value any, err error) {
 	status := http.StatusOK
 	if err != nil {
 		var limit *usecase.DailyLimit
+		var peak *usecase.PeakLimit
 		code := "unavailable"
 		status = http.StatusServiceUnavailable
 		switch {
@@ -189,11 +194,17 @@ func reply(w http.ResponseWriter, value any, err error) {
 			code, status = "denied", http.StatusForbidden
 		case errors.Is(err, domain.Conflict):
 			code, status = "conflict", http.StatusConflict
+		case errors.As(err, &peak):
+			code, status = "peak_limit", http.StatusTooManyRequests
+			w.Header().Set("Retry-After", peak.RetryAt.UTC().Format(http.TimeFormat))
 		case errors.As(err, &limit):
 			code, status = "daily_limit", http.StatusTooManyRequests
 			w.Header().Set("Retry-After", limit.RetryAt.UTC().Format(http.TimeFormat))
 		case errors.Is(err, domain.Corrupt):
 			code, status = "integrity_failure", http.StatusConflict
+		case errors.Is(err, usecase.QueryBusy):
+			code, status = "query_capacity", http.StatusTooManyRequests
+			w.Header().Set("Retry-After", "1")
 		case errors.Is(err, usecase.Pending):
 			code = "index_pending"
 		case errors.Is(err, domain.Backlog):

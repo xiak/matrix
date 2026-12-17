@@ -13,7 +13,7 @@ import (
 func (l Ledger) Records(ctx context.Context, source string) ([]domain.Record, error) {
 	var result []domain.Record
 	err := l.within(ctx, func(tx pgx.Tx) error {
-		if _, err := (transaction{ctx, tx}).LockSpace(l.Space); err != nil {
+		if _, err := (transaction{l.Authority, ctx, tx}).LockSpace(l.Space); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT seq,event_id,received_at,payload,receipt,digest FROM evidence
