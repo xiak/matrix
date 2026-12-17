@@ -99,7 +99,7 @@ func TestTrialPersistence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if facts, err := db.Facts(ctx, b); err != nil || len(facts) != 1 || facts[0] != f {
+	if facts, _, err := db.Facts(ctx, b); err != nil || len(facts) != 1 || facts[0] != f {
 		t.Fatal("lost measurement", err)
 	}
 	// If the second line conflicts, no part of the new window is visible.
@@ -110,7 +110,7 @@ func TestTrialPersistence(t *testing.T) {
 	if err := db.Append(ctx, b, []cost.Fact{later, collision}, "u"); !errors.Is(err, cost.Conflict) {
 		t.Fatal("conflicting observation", err)
 	}
-	if facts, err := db.Facts(ctx, b); err != nil || len(facts) != 1 || facts[0] != f {
+	if facts, _, err := db.Facts(ctx, b); err != nil || len(facts) != 1 || facts[0] != f {
 		t.Fatal("partial window survived rollback", err)
 	}
 	p.Book.Version = "edited"
@@ -136,5 +136,113 @@ func TestTrialPersistence(t *testing.T) {
 	}
 	if owner.Provision(ctx) != cost.Closed || db.Check(ctx) == nil || db.Append(ctx, b, []cost.Fact{f}, "u") == nil {
 		t.Fatal("reopened period")
+	}
+	verifyProviderMeter(t, admin, runtime)
+}
+
+func verifyProviderMeter(t *testing.T, admin, runtime *pgxpool.Pool) {
+	t.Helper()
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	b := cost.Book{Period: start.Format("2006-01"), Currency: "EUR", Version: "v2", Centers: map[string]cost.Center{"ai": {Account: "team", Payer: "group"}}, Meters: map[string]cost.Meter{}}
+	rates := cost.TokenRates{Center: "ai", Model: "model", Provider: "provider", Input: "in", Output: "out"}
+	for i, k := range rates.Keys() {
+		b.Meters[k] = cost.Meter{Source: cost.TokenSource, Account: "team", Product: "text", Resource: "one", Environment: "lab", Unit: []string{"input-token", "output-token"}[i], Rate: &cost.Rate{Version: "price", Block: 1000000, Minor: 10}}
+		b.Assignments = append(b.Assignments, cost.Assignment{Meter: k, From: start, Until: start.AddDate(0, 1, 0), Weights: map[string]int64{"ai": 1}})
+	}
+	profile := quote.Profile{ID: "model", Evidence: "qualified", Limits: map[string]quote.Limit{}}
+	o := quote.Offer{Product: "text", Seller: "team", Revision: "v", RateVersion: "price", PricingVersion: "internal", Region: "eu", Isolation: "account", Terms: "trial", Approval: "ok", Currency: "EUR", From: now.Add(-time.Hour), Until: now.Add(time.Hour)}
+	needs := quote.Values{"calls": 2, "inputTokens": 1000, "outputTokens": 50, "maxOutputTokens": 100}
+	zero := int64(0)
+	for _, name := range []string{"calls", "inputTokens", "outputTokens", "maxOutputTokens"} {
+		n := needs[name]
+		profile.Limits[name] = quote.Limit{Min: n, Preset: n, Max: n, Step: 1}
+		o.Dimensions = append(o.Dimensions, quote.Dimension{ID: name, Unit: "each", PriceMinor: &zero})
+	}
+	o.Profiles = []quote.Profile{profile}
+	buyer := usecase.Grant{Account: "buyer", Principal: "finance", Finance: true, Products: []string{"text"}, Until: o.Until}
+	g := usecase.Grant{Account: "team", Principal: "collector", Collect: rates.Keys(), Until: o.Until}
+	policy := usecase.Policy{Book: b, Offers: []quote.Offer{o}, Grants: []usecase.Grant{buyer, g}, Pricing: map[string]map[string]quote.Pricing{"text": {"model": {TargetBPS: 3000, BudgetMinor: 1}}}, Tokens: map[string]usecase.TokenStudy{"text": {Product: "text", Buyer: buyer.Account, Quote: "trial", Rates: rates}}}
+	owner, err := New(admin, policy)
+	if err != nil || owner.Provision(ctx) != nil {
+		t.Fatal("provider policy", err)
+	}
+	db, err := New(runtime, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := usecase.Service{DB: db, Policy: policy, Now: time.Now}
+	req := quote.Request{Product: "text", Revision: "v", Region: "eu", Isolation: "account", Currency: "EUR", Mode: "preset", Profile: "model", Needs: needs}
+	options, err := svc.Evaluate(buyer, req)
+	if err != nil || len(options) != 1 || *options[0].TotalMinor != 2 {
+		t.Fatal("model cost protection", err)
+	}
+	fp := options[0].Fingerprint
+	if _, err = svc.Issue(ctx, buyer, quote.Selection{Request: req, ID: "trial", Fingerprint: fp}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.Confirm(ctx, buyer, "trial", fp); err != nil {
+		t.Fatal(err)
+	}
+	v := usecase.TokenRequest{Call: "one", Revision: fp, Provider: "provider", Model: "model", Input: 30}
+	results := make(chan error, 4)
+	for range 4 {
+		go func(r usecase.TokenRequest) { _, err := svc.EstimateTokens(ctx, g, "text", r); results <- err }(v)
+	}
+	wins := 0
+	for range 4 {
+		if err := <-results; err == nil {
+			wins++
+		} else if err != cost.Conflict {
+			t.Fatal(err)
+		}
+	}
+	if wins != 1 {
+		t.Fatal("duplicate dispatch", wins)
+	}
+	v.Call = "two"
+	if _, err := svc.EstimateTokens(ctx, g, "text", v); err != nil {
+		t.Fatal(err)
+	}
+	v.Call = "third"
+	if _, err := svc.EstimateTokens(ctx, g, "text", v); err != cost.Conflict {
+		t.Fatal("pending not reserved", err)
+	}
+	u := cost.TokenUsage{Call: "one", Provider: "provider", Model: "model", Receipt: "receipt", Usage: cost.Tokens{Input: 15, Output: 25}, Total: 40}
+	wrong := g
+	wrong.Principal = "other"
+	if err := svc.RecordTokens(ctx, wrong, "text", u); err != usecase.Denied {
+		t.Fatal("cross actor")
+	}
+	for range 2 {
+		if err := svc.RecordTokens(ctx, g, "text", u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u.Call = "two"
+	if err = svc.RecordTokens(ctx, g, "text", u); err != cost.Conflict {
+		t.Fatal("receipt attributed twice", err)
+	}
+	report, err := svc.TokenMargin(ctx, buyer, "text")
+	if err != nil || report.Pricing != nil || report.GrossBPS != nil || len(report.Pending) != 1 || report.Pending[0].EstimatedNano != 8000 {
+		t.Fatal("pending was silently priced", report, err)
+	}
+	if facts, pending, err := db.Facts(ctx, b); err != nil || len(facts) != 2 || pending["ai"] != 1 {
+		t.Fatal("non-atomic settlement", err)
+	}
+	if err := db.Append(ctx, b, []cost.Fact{{Source: cost.TokenSource}}, "bypass"); err != usecase.Denied {
+		t.Fatal("direct write", err)
+	}
+	u.Receipt = "receipt2"
+	if err := svc.RecordTokens(ctx, g, "text", u); err != nil {
+		t.Fatal(err)
+	}
+	if facts, pending, err := db.Facts(ctx, b); err != nil || len(facts) != 4 || len(pending) != 0 {
+		t.Fatal("settled charges still pending", err)
+	}
+	report, err = svc.TokenMargin(ctx, buyer, "text")
+	if err != nil || len(report.Pending) != 0 || len(report.Calls) != 2 || report.CostNano != 8000 || report.Pricing == nil || report.Pricing.BelowTarget {
+		t.Fatal("settlement", report, err)
 	}
 }

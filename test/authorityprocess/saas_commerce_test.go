@@ -27,9 +27,10 @@ import (
 )
 
 type trialAPI struct {
-	endpoint string
-	client   *http.Client
-	child    *childProcess
+	certificate []byte
+	endpoint    string
+	client      *http.Client
+	child       *childProcess
 }
 
 func (a trialAPI) call(t *testing.T, key, path string, body any, want int) []byte {
@@ -92,7 +93,7 @@ func runTrialAPI(t *testing.T, ctx context.Context, binary, prefix string, env [
 		if resp, err := client.Get(endpoint + "/ready"); err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == 204 {
-				return trialAPI{endpoint, client, child}
+				return trialAPI{endpoint: endpoint, client: client, child: child, certificate: chain}
 			}
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -212,6 +213,19 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 	if err != nil {
 		t.Fatal(err)
 	}
+	api, binary, pw := provisionTrialCommerce(t, ctx, root, dir, iam, policy)
+	api.call(t, operator, "costs", nil, 403)
+	api.call(t, buyer.key, "costs", nil, 403)
+	api.call(t, teams[0].credential, "offers", nil, 403)
+	var list []any
+	if json.Unmarshal(api.call(t, buyer.key, "offers", nil, 200), &list) != nil || len(list) != 2 {
+		t.Fatal("catalog")
+	}
+	return &commercialTrial{api: api, buyer: buyer, other: other, collector: collector, finance: finance, binary: binary}, append(credentials, pw)
+}
+
+func provisionTrialCommerce(t *testing.T, ctx context.Context, root, dir, iam string, policy []byte) (trialAPI, string, string) {
+	t.Helper()
 	conn, err := pgx.ParseConfig(os.Getenv("MATRIX_SERVICE_TEAMS_TEST_DSN"))
 	if err != nil {
 		t.Fatal("test database config")
@@ -245,14 +259,7 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 	conn.User, conn.Password = "commerce_runtime", pw
 	env := []string{config, "MATRIX_COMMERCE_IAM_ENDPOINT=" + iam, "MATRIX_COMMERCE_DATABASE_DSN_FILE=" + writeProtectedFile(t, dir, "trial-conn", dsn())}
 	api := runTrialAPI(t, ctx, binary, "MATRIX_COMMERCE_", env)
-	api.call(t, operator, "costs", nil, 403)
-	api.call(t, buyer.key, "costs", nil, 403)
-	api.call(t, teams[0].credential, "offers", nil, 403)
-	var list []any
-	if json.Unmarshal(api.call(t, buyer.key, "offers", nil, 200), &list) != nil || len(list) != 2 {
-		t.Fatal("catalog")
-	}
-	return &commercialTrial{api: api, buyer: buyer, other: other, collector: collector, finance: finance, binary: binary}, append(credentials, pw)
+	return api, binary, pw
 }
 
 func (c *commercialTrial) quote(t *testing.T, team serviceTeam) json.RawMessage {

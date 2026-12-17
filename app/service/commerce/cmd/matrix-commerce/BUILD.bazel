@@ -3,13 +3,18 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "matrix-commerce_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "main.go",
+        "tokens.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/commerce/cmd/matrix-commerce",
     visibility = ["//visibility:private"],
     deps = [
         "//api/contractjson",
         "//app/service/commerce/internal/data/iam",
+        "//app/service/commerce/internal/data/ovhcloud",
         "//app/service/commerce/internal/data/postgres",
+        "//app/service/commerce/internal/domain/cost",
         "//app/service/commerce/internal/service/nethttp",
         "//app/service/commerce/internal/usecase",
         "//app/service/internal/processconfig",

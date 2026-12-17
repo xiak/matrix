@@ -151,6 +151,7 @@ func sameFact(a, b Fact) bool {
 }
 
 type Entry struct {
+	TokenNano   *int64           `json:"tokenNano,omitempty"`
 	RuntimeNano *int64           `json:"runtimeNano,omitempty"`
 	Fact        Fact             `json:"fact"`
 	Resource    Meter            `json:"resource"`
@@ -159,14 +160,16 @@ type Entry struct {
 	Gap         string           `json:"gap,omitempty"`
 }
 type Summary struct {
-	RuntimeNano int64 `json:"runtimeNano"`
-	Direct      int64 `json:"direct"`
-	Shared      int64 `json:"shared"`
-	Incoming    int64 `json:"incoming"`
-	Outgoing    int64 `json:"outgoing"`
-	Net         int64 `json:"net"`
-	Budget      int64 `json:"budget"`
-	Variance    int64 `json:"variance"`
+	PendingCalls int64 `json:"pendingCalls,omitempty"`
+	TokenNano    int64 `json:"tokenNano,omitempty"`
+	RuntimeNano  int64 `json:"runtimeNano"`
+	Direct       int64 `json:"direct"`
+	Shared       int64 `json:"shared"`
+	Incoming     int64 `json:"incoming"`
+	Outgoing     int64 `json:"outgoing"`
+	Net          int64 `json:"net"`
+	Budget       int64 `json:"budget"`
+	Variance     int64 `json:"variance"`
 }
 type Report struct {
 	TransfersPending bool                `json:"transfersPending"`
@@ -198,7 +201,16 @@ func (b Book) Compute(facts []Fact, now time.Time) (Report, error) {
 		if a.Meter > c.Meter {
 			return 1
 		}
-		return a.From.Compare(c.From)
+		if n := a.From.Compare(c.From); n != 0 {
+			return n
+		}
+		if a.ID < c.ID {
+			return -1
+		}
+		if a.ID > c.ID {
+			return 1
+		}
+		return 0
 	})
 	seen := map[[2]string]Fact{}
 	last := map[string]time.Time{}
@@ -214,7 +226,9 @@ func (b Book) Compute(facts []Fact, now time.Time) (Report, error) {
 			}
 			return Report{}, Conflict
 		}
-		if f.From.Before(last[f.Meter]) {
+		// Token receipts are independent events. Concurrent inferences
+		// can overlap. Counters and time slices still require disjoint windows.
+		if f.Source != TokenSource && f.From.Before(last[f.Meter]) {
 			return Report{}, Conflict
 		}
 		seen[k] = f
@@ -224,8 +238,8 @@ func (b Book) Compute(facts []Fact, now time.Time) (Report, error) {
 			e.Gap = "missing_rate"
 		} else {
 			amount, err := r.amount(f.Quantity)
-			if f.Source == RuntimeSource {
-				if f.Basis == nil {
+			if f.Source == RuntimeSource || f.Source == TokenSource {
+				if (f.Source == RuntimeSource) != (f.Basis != nil) {
 					return Report{}, Incomplete
 				}
 				// Carry the fraction within its beneficiary's period. Recomputing a
@@ -238,14 +252,19 @@ func (b Book) Compute(facts []Fact, now time.Time) (Report, error) {
 				for center := range owner {
 					row := report.Centers[center]
 					charge, priceErr := r.Nano(f.Quantity)
-					if priceErr != nil || charge > math.MaxInt64-row.RuntimeNano {
+					if priceErr != nil || row.RuntimeNano > math.MaxInt64-row.TokenNano || charge > math.MaxInt64-row.RuntimeNano-row.TokenNano {
 						return Report{}, Overflow
 					}
-					old, _ := scaled(row.RuntimeNano, 1, nanoPerMinor)
-					row.RuntimeNano += charge
-					next, _ := scaled(row.RuntimeNano, 1, nanoPerMinor)
+					old, _ := scaled(row.RuntimeNano+row.TokenNano, 1, nanoPerMinor)
+					if f.Source == TokenSource {
+						row.TokenNano += charge
+						e.TokenNano = &charge
+					} else {
+						row.RuntimeNano += charge
+						e.RuntimeNano = &charge
+					}
+					next, _ := scaled(row.RuntimeNano+row.TokenNano, 1, nanoPerMinor)
 					amount = next - old
-					e.RuntimeNano = &charge
 				}
 			}
 			if err != nil || amount > math.MaxInt64-report.Priced {

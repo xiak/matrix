@@ -186,7 +186,7 @@ func (s Service) Margin(ctx context.Context, g Grant, id string) (Statement, err
 	if err != nil {
 		return Statement{}, err
 	}
-	facts, err := s.DB.Facts(ctx, s.Policy.Book)
+	facts, _, err := s.DB.Facts(ctx, s.Policy.Book)
 	if err != nil {
 		return Statement{}, err
 	}
