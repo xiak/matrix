@@ -15,21 +15,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
-	"sync"
-
-	mysql "github.com/go-sql-driver/mysql"
-	amqp "github.com/rabbitmq/amqp091-go"
-	resp "github.com/xiak/matrix/test/managedserviceonboarding"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	mysql "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
+	amqp "github.com/rabbitmq/amqp091-go"
 	managed "github.com/xiak/matrix/api/managedservice/v1"
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
+	resp "github.com/xiak/matrix/test/managedserviceonboarding"
 )
 
 func TestSolutionApplicationCenter(t *testing.T) {
@@ -149,7 +148,7 @@ func decrypt(k *rsa.PrivateKey, b grant) (string, error) {
 	defer clear(plain)
 	return string(plain), err
 }
-func exerciseComposition(t *testing.T, ctx context.Context, db *pgx.Conn, runtime managedProductRuntime, iam, paas, admin, executionTenant string, catalog func(string) string) []string {
+func exerciseComposition(t *testing.T, ctx context.Context, db *pgx.Conn, runtime managedProductRuntime, iam, paas, admin, executionTenant string, catalog func(string) string, customer string) []string {
 	type doc = map[string]any
 	var secrets []string
 	base := paas + "/managed-services/v1/"
@@ -272,6 +271,7 @@ func exerciseComposition(t *testing.T, ctx context.Context, db *pgx.Conn, runtim
 		t.Fatal("existing usable resource hidden after closure")
 	}
 	t.Log("empty catalog has no purchase, closed sales block new MySQL but preserve Redis reuse")
+	exerciseWaves(t, ctx, a, customer, nodes[2:], private["nodes"].([]doc)[1])
 	if before != snapshot() {
 		t.Fatal("preflight modified quota or runtime")
 	}
@@ -465,6 +465,111 @@ func exerciseComposition(t *testing.T, ctx context.Context, db *pgx.Conn, runtim
 		assertManagedProductDeleted(t, ctx, runtime, fixtures[name], projects[name], *i.Endpoint)
 	}
 	return secrets
+}
+
+// Exercise the actual preflight result. The first wave is a readiness fixture:
+// this rehearsal cannot buy the listed products or grant native credentials.
+func exerciseWaves(t *testing.T, ctx context.Context, client centerClient, binary string, products []map[string]any, payment map[string]any) {
+	type doc = map[string]any
+	data, err := os.ReadFile(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifact := fmt.Sprintf("sha256:%x", sha256.Sum256(data))
+	unit := func(i int) string { return fmt.Sprintf("service-%02d", i) }
+	nodes := []doc{payment}
+	for _, product := range products {
+		n := doc{}
+		for k, v := range product {
+			n[k] = v
+		}
+		n["shared"] = n["key"] != "db"
+		nodes = append(nodes, n)
+	}
+	prerequisites := nodes
+	var links []doc
+	requires := map[string][]string{}
+	peers := map[string]string{}
+	ports := map[string]*reservedProcessAddress{}
+	endpoints := map[string]string{}
+	for i := 0; i < 50; i++ {
+		name := unit(i)
+		port := reserveProcessAddress(t)
+		defer port.close()
+		ports[name] = port
+		endpoints[name] = "http://" + port.address + "/ready/" + name
+		nodes = append(nodes, doc{"key": name, "source": "CUSTOMER", "version": "r1", "owner": "retail", "purpose": "shop", "domain": "sales", "verify": "ready", "artifact": artifact})
+		if i < 2 {
+			for _, n := range prerequisites {
+				if i == 0 || n["shared"] == true {
+					key := n["key"].(string)
+					links = append(links, doc{"kind": "BINDS", "from": key, "to": name, "version": n["version"], "input": key})
+					requires[name] = append(requires[name], key)
+				}
+			}
+		} else {
+			kind := []string{"REQUIRES", "RELEASE"}[i%2]
+			links = append(links, doc{"kind": kind, "from": unit(i - 2), "to": name, "version": "r1"})
+			requires[name] = []string{unit(i - 2)}
+		}
+		peers[name] = unit(i ^ 1)
+		links = append(links, doc{"kind": "CALLS", "from": name, "to": peers[name], "version": "r1", "timeoutMs": 500, "fallback": "defer"})
+	}
+	var plan struct {
+		Recordable bool
+		Batches    [][]string
+	}
+	client.request(t, "preflight", "", doc{"project": "retail", "system": "shop", "environment": "waves", "revision": 1, "region": "local-primary", "nodes": nodes, "links": links}, 200, &plan)
+	if !plan.Recordable || len(plan.Batches) != 26 || strings.Join(plan.Batches[0], ",") != "cache,db,events,pay" {
+		t.Fatal("invalid authenticated plan", plan)
+	}
+	started := time.Now()
+	ready := map[string]bool{}
+	mux := http.NewServeMux()
+	for _, n := range prerequisites {
+		mux.HandleFunc("GET /ready/"+n["key"].(string), func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	}
+	first := httptest.NewServer(mux)
+	defer first.Close()
+	for _, key := range plan.Batches[0] {
+		ready[key] = true
+		endpoints[key] = first.URL + "/ready/" + key
+	}
+	children := map[string]*childProcess{}
+	checks := 0
+	for _, batch := range plan.Batches[1:] {
+		for _, name := range batch {
+			port := ports[name]
+			if port == nil || children[name] != nil {
+				t.Fatal("unknown or duplicate service", name)
+			}
+			args := []string{"wave", name, port.address, endpoints[peers[name]]}
+			for _, from := range requires[name] {
+				if !ready[from] {
+					t.Fatal("premature service", name, from)
+				}
+				args = append(args, endpoints[from])
+				checks++
+			}
+			port.release(t)
+			cmd := exec.CommandContext(ctx, binary, args...)
+			cmd.Env = []string{} // Do not inherit test database access.
+			child := startChildCommand(t, cmd)
+			defer child.stop()
+			children[name] = child
+		}
+		for _, name := range batch {
+			waitHTTPStatus(t, ctx, children[name], endpoints[name], http.StatusNoContent)
+			ready[name] = true
+		}
+	}
+	if len(children) != 50 || checks != 54 {
+		t.Fatal("incomplete topology", len(children), checks)
+	}
+	for name, child := range children {
+		waitHTTPStatus(t, ctx, child, "http://"+ports[name].address+"/call", http.StatusNoContent)
+	}
+	t.Logf("26 waves, 50 HTTP services, 54 predecessor checks and 50 peer calls in %s", time.Since(started))
 }
 
 // Two customer HTTP services run with separate private keys. Neither gets

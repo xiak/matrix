@@ -1647,7 +1647,8 @@ func runAuthorityProcessMode(
 			waitHTTPStatus(t, ctx, child, endpoint+"/ready", http.StatusOK)
 			return endpoint
 		}
-		sensitive = append(sensitive, exerciseComposition(t, ctx, admin, managedRuntime, iamEndpoint, paasEndpoint, adminLogin.Credential, executionTenant, catalog)...)
+		customer := buildAuthorityBinary(t, ctx, root, temporary, "shop-units", "./test/authorityprocess/testdata/shop")
+		sensitive = append(sensitive, exerciseComposition(t, ctx, admin, managedRuntime, iamEndpoint, paasEndpoint, adminLogin.Credential, executionTenant, catalog, customer)...)
 		assertAuthorityPlaintextAbsent(t, ctx, admin, sensitive...)
 		return
 	}
