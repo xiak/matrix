@@ -1,0 +1,209 @@
+// Package postgres keeps approved accounting rules, measurements, quotes and
+// acknowledgements append-only for the runtime role.
+package postgres
+
+import (
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/xiak/matrix/app/service/commerce/internal/domain/cost"
+	"github.com/xiak/matrix/app/service/commerce/internal/domain/quote"
+	"github.com/xiak/matrix/app/service/commerce/internal/usecase"
+)
+
+//go:embed schema.sql
+var schema string
+
+type Database struct {
+	Pool        *pgxpool.Pool
+	fingerprint string
+	basis       cost.Book
+}
+
+func New(pool *pgxpool.Pool, p usecase.Policy) (Database, error) {
+	if !p.Valid() {
+		return Database{}, cost.Invalid
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return Database{}, err
+	}
+	hash := sha256.Sum256(raw)
+	return Database{pool, hex.EncodeToString(hash[:]), p.Book}, nil
+}
+
+// A new approved period seals earlier ones. Re-provisioning grants or
+// prices is allowed, rewriting a period's allocation rules is not.
+func (db Database) Provision(ctx context.Context) error {
+	b := db.basis
+	return pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(140301)"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, schema); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO commerce.periods(period,basis) VALUES($1,$2) ON CONFLICT DO NOTHING", b.Period, b); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO commerce.active(period,fingerprint)
+ SELECT period,$3 FROM commerce.periods WHERE period=$1 AND basis=$2::jsonb
+ ON CONFLICT (singleton) DO UPDATE SET period=excluded.period,fingerprint=excluded.fingerprint
+ WHERE commerce.active.period<=excluded.period`, b.Period, b, db.fingerprint)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return cost.Closed
+		}
+		return nil
+	})
+}
+
+func (db Database) Check(ctx context.Context) error {
+	var ok bool
+	err := db.Pool.QueryRow(ctx, `SELECT current_user='commerce_runtime' AND fingerprint=$1
+ AND NOT(rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
+ AND NOT has_schema_privilege(current_user,'commerce','CREATE')
+ AND NOT EXISTS(SELECT FROM pg_class t WHERE t.relnamespace='commerce'::regnamespace AND t.relkind='r'
+ AND has_table_privilege(current_user,t.oid,'UPDATE,DELETE,TRUNCATE'))
+ AND NOT has_table_privilege(current_user,'commerce.periods','INSERT')
+ AND NOT has_table_privilege(current_user,'commerce.active','INSERT')
+ FROM commerce.active,pg_roles WHERE rolname=current_user`, db.fingerprint).Scan(&ok)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return usecase.Denied
+	}
+	return nil
+}
+
+func (db Database) write(ctx context.Context, fn func(pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		// Provisioning and admissions use the same transaction lock. Recheck
+		// the policy after waiting for a concurrent policy change.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(140301)"); err != nil {
+			return err
+		}
+		var valid bool
+		if err := tx.QueryRow(ctx, "SELECT fingerprint=$1 FROM commerce.active", db.fingerprint).Scan(&valid); err != nil {
+			return err
+		}
+		if !valid {
+			return usecase.Denied
+		}
+		return fn(tx)
+	})
+}
+
+func (db Database) Issue(ctx context.Context, q quote.Trial) (usecase.Record, error) {
+	var r usecase.Record
+	err := db.write(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO commerce.quotes(buyer,id,snapshot,expires)
+ SELECT $1::text,$2::text,$3::jsonb,$4::timestamptz WHERE clock_timestamp()<$4
+ ON CONFLICT DO NOTHING`, q.Buyer, q.ID, q, q.Expires); err != nil {
+			return err
+		}
+		var err error
+		r, err = read(tx.QueryRow(ctx, lookup, q.Buyer, q.ID))
+		if err != nil {
+			return err
+		}
+		if r.Trial.Result.Fingerprint != q.Result.Fingerprint || r.Trial.IssuedBy != q.IssuedBy {
+			return quote.Stale
+		}
+		return nil
+	})
+	return r, err
+}
+
+const lookup = `SELECT q.snapshot,c.confirmed FROM commerce.quotes q
+ LEFT JOIN commerce.confirmations c USING (buyer,id) WHERE q.buyer=$1 AND q.id=$2`
+
+func read(row pgx.Row) (usecase.Record, error) {
+	var r usecase.Record
+	err := row.Scan(&r.Trial, &r.Confirmed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return r, usecase.Missing
+	}
+	return r, err
+}
+func (db Database) Lookup(ctx context.Context, buyer, id string) (usecase.Record, error) {
+	return read(db.Pool.QueryRow(ctx, lookup, buyer, id))
+}
+func (db Database) Confirm(ctx context.Context, q quote.Trial, actor string) (at time.Time, err error) {
+	err = db.write(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO commerce.confirmations(buyer,id,actor)
+ SELECT buyer,id,$3 FROM commerce.quotes WHERE buyer=$1 AND id=$2 AND snapshot=$4::jsonb
+ AND expires>clock_timestamp() ON CONFLICT DO NOTHING`, q.Buyer, q.ID, actor, q); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, "SELECT confirmed FROM commerce.confirmations WHERE buyer=$1 AND id=$2", q.Buyer, q.ID).Scan(&at)
+		if errors.Is(err, pgx.ErrNoRows) || !at.Before(q.Expires) && err == nil {
+			return quote.Stale
+		}
+		return err
+	})
+	return
+}
+
+func (db Database) Append(ctx context.Context, b cost.Book, f cost.Fact, actor string) error {
+	if b.Period != db.basis.Period {
+		return cost.Closed
+	}
+	f.From, f.Until = f.From.UTC(), f.Until.UTC()
+	return db.write(ctx, func(tx pgx.Tx) error {
+		// Serialize competing aliases for the same resource, including events
+		// with different source IDs that cover the same measurement window.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(140302,hashtext($1))", f.Meter); err != nil {
+			return err
+		}
+		var overlap bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM commerce.meter_facts WHERE period=$1 AND meter=$2
+ AND (source,id)<>($3,$4) AND (fact->>'from')::timestamptz<$6 AND (fact->>'until')::timestamptz>$5)`,
+			b.Period, f.Meter, f.Source, f.ID, f.From, f.Until).Scan(&overlap)
+		if err != nil {
+			return err
+		}
+		if overlap {
+			return cost.Conflict
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO commerce.meter_facts(source,id,period,meter,fact,actor)
+ VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, f.Source, f.ID, b.Period, f.Meter, f, actor)
+		if err != nil || tag.RowsAffected() == 1 {
+			return err
+		}
+		var same bool
+		if err := tx.QueryRow(ctx, "SELECT fact=$3::jsonb AND period=$4 FROM commerce.meter_facts WHERE source=$1 AND id=$2", f.Source, f.ID, f, b.Period).Scan(&same); err != nil {
+			return err
+		}
+		if !same {
+			return cost.Conflict
+		}
+		return nil
+	})
+}
+func (db Database) Facts(ctx context.Context, b cost.Book) ([]cost.Fact, error) {
+	rows, err := db.Pool.Query(ctx, "SELECT fact FROM commerce.meter_facts WHERE period=$1", b.Period)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[cost.Fact])
+}
+
+func (db Database) History(ctx context.Context, period string) (cost.Book, error) {
+	var b cost.Book
+	err := db.Pool.QueryRow(ctx, "SELECT basis FROM commerce.periods WHERE period=$1", period).Scan(&b)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return b, usecase.Missing
+	}
+	return b, err
+}

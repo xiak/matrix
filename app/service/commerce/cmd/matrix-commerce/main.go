@@ -1,0 +1,100 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/xiak/matrix/api/contractjson"
+	"github.com/xiak/matrix/app/service/commerce/internal/data/iam"
+	"github.com/xiak/matrix/app/service/commerce/internal/data/postgres"
+	"github.com/xiak/matrix/app/service/commerce/internal/service/nethttp"
+	"github.com/xiak/matrix/app/service/commerce/internal/usecase"
+	"github.com/xiak/matrix/app/service/internal/processconfig"
+	"github.com/xiak/matrix/app/service/internal/processhttp"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if run(ctx, os.Args[1:]) != nil {
+		fmt.Fprintln(os.Stderr, "commerce startup or execution failed")
+		os.Exit(1)
+	}
+}
+func run(ctx context.Context, args []string) error {
+	env := func(k string) string { return os.Getenv("MATRIX_COMMERCE_" + k) }
+	if len(args) == 1 && args[0] == "sample-postgres" {
+		raw, err := processconfig.ReadFile(env("SAMPLE_FILE"), 16384, true)
+		if err != nil {
+			return err
+		}
+		var input postgres.Sample
+		if err := contractjson.DecodeObjectBytes(raw, 16384, &input); err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		observation, err := input.Read(ctx)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(observation)
+	}
+	content, err := processconfig.ReadFile(env("POLICY_FILE"), 1<<20, true)
+	if err != nil {
+		return err
+	}
+	var policy usecase.Policy
+	if err = contractjson.DecodeObjectBytes(content, 1<<20, &policy); err != nil {
+		return err
+	}
+	dsn, err := processconfig.ReadText(env("DATABASE_DSN_FILE"), 16384, true)
+	if err != nil {
+		return err
+	}
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	db, err := postgres.New(pool, policy)
+	if err != nil {
+		return err
+	}
+	if len(args) == 1 && args[0] == "provision" {
+		return db.Provision(ctx)
+	}
+	if len(args) != 0 {
+		return errors.New("unknown commerce command")
+	}
+	if err = db.Check(ctx); err != nil {
+		return err
+	}
+	authority, err := iam.New(env("IAM_ENDPOINT"))
+	if err != nil {
+		return err
+	}
+	key, err := processconfig.ReadFile(env("TLS_KEY_FILE"), 32768, true)
+	if err != nil {
+		return err
+	}
+	defer clear(key)
+	cert, err := processconfig.ReadFile(env("TLS_CERT_FILE"), 65536, false)
+	if err != nil {
+		return err
+	}
+	pair, err := tls.X509KeyPair(cert, key)
+	if err != nil {
+		return err
+	}
+	h := nethttp.New(usecase.Service{Policy: policy, DB: db, Now: time.Now}, authority.Identity, db.Check)
+	return processhttp.ServeTLSWithBackground(ctx, env("LISTEN_ADDRESS"), h, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}}, func(ctx context.Context) error { <-ctx.Done(); return nil })
+}

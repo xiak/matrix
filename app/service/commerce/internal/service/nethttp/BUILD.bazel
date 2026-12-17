@@ -1,0 +1,25 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "nethttp",
+    srcs = ["handler.go"],
+    importpath = "github.com/xiak/matrix/app/service/commerce/internal/service/nethttp",
+    visibility = ["//app/service/commerce:__subpackages__"],
+    deps = [
+        "//api/contractjson",
+        "//app/service/commerce/internal/domain/cost",
+        "//app/service/commerce/internal/domain/quote",
+        "//app/service/commerce/internal/usecase",
+    ],
+)
+
+go_test(
+    name = "nethttp_test",
+    srcs = ["handler_test.go"],
+    embed = [":nethttp"],
+    deps = [
+        "//app/service/commerce/internal/domain/cost",
+        "//app/service/commerce/internal/usecase",
+    ],
+)

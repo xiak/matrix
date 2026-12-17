@@ -1,0 +1,32 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "postgres",
+    srcs = [
+        "sample.go",
+        "storage.go",
+    ],
+    embedsrcs = ["schema.sql"],
+    importpath = "github.com/xiak/matrix/app/service/commerce/internal/data/postgres",
+    visibility = ["//app/service/commerce:__subpackages__"],
+    deps = [
+        "//app/service/commerce/internal/domain/cost",
+        "//app/service/commerce/internal/domain/quote",
+        "//app/service/commerce/internal/usecase",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "postgres_test",
+    srcs = ["storage_test.go"],
+    embed = [":postgres"],
+    deps = [
+        "//app/service/commerce/internal/domain/cost",
+        "//app/service/commerce/internal/domain/quote",
+        "//app/service/commerce/internal/usecase",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

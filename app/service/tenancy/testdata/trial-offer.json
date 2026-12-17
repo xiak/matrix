@@ -1,0 +1,48 @@
+{
+  "product": "tenancy",
+  "revision": "pilot-v1",
+  "seller": "matrix-pilot",
+  "terms": "monthly-trial-no-payment",
+  "approval": "isolated-acceptance",
+  "region": "local-primary",
+  "isolation": "dedicated-db",
+  "rateVersion": "synthetic-1",
+  "currency": "CNY",
+  "from": "2026-01-01T00:00:00Z",
+  "until": "2027-01-01T00:00:00Z",
+  "discountBps": 0,
+  "dimensions": [
+    {
+      "id": "enterprises",
+      "unit": "enterprise",
+      "priceMinor": 900
+    },
+    {
+      "id": "retentionHours",
+      "unit": "hour",
+      "priceMinor": 5
+    }
+  ],
+  "profiles": [
+    {
+      "id": "sandbox",
+      "evidence": "saas-resource-accounts-tenancy",
+      "limits": {
+        "enterprises": {
+          "min": 1,
+          "max": 2,
+          "step": 1,
+          "preset": 1
+        },
+        "retentionHours": {
+          "min": 24,
+          "max": 24,
+          "step": 1,
+          "preset": 24
+        }
+      }
+    }
+  ],
+  "orders": [],
+  "estimates": []
+}

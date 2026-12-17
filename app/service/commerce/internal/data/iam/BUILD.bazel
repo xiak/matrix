@@ -1,0 +1,13 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "iam",
+    srcs = ["identity.go"],
+    importpath = "github.com/xiak/matrix/app/service/commerce/internal/data/iam",
+    visibility = ["//app/service/commerce:__subpackages__"],
+    deps = [
+        "//api/contractjson",
+        "//api/iam/v1:iam",
+        "//app/service/commerce/internal/usecase",
+    ],
+)
