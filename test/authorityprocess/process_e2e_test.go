@@ -457,6 +457,7 @@ const (
 	authorityProcessPermissionAwareBrowser
 	authorityProcessSessionActivityBrowser
 	authorityProcessManagedProducts
+	authorityProcessServiceTeams
 	authorityProcessCapacity
 	authorityProcessPasswordCapacity
 )
@@ -886,7 +887,7 @@ func runAuthorityProcessMode(
 		mode == authorityProcessAccessKeyRecoveryBrowser || mode == authorityProcessAccessKeyLifecycleBrowser || mode == authorityProcessRoleLifecycleBrowser ||
 		mode == authorityProcessPermissionAwareBrowser || mode == authorityProcessSessionActivityBrowser {
 		duration = authorityProcessBrowserObservation
-	} else if mode == authorityProcessManagedProducts {
+	} else if mode == authorityProcessManagedProducts || mode == authorityProcessServiceTeams {
 		duration = 18 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
@@ -915,7 +916,7 @@ func runAuthorityProcessMode(
 	// production worker, so preloading the synthetic machine fingerprint would
 	// correctly make its first host observation fail closed. Let that worker
 	// create the profile from the actual bounded Docker host instead.
-	if mode != authorityProcessBrowser && mode != authorityProcessCommandRecoveryBrowser && mode != authorityProcessManagedProducts {
+	if mode != authorityProcessBrowser && mode != authorityProcessCommandRecoveryBrowser && mode != authorityProcessManagedProducts && mode != authorityProcessServiceTeams {
 		seedProcessExecutionProfile(t, ctx, adminConfig)
 	}
 
@@ -1337,7 +1338,7 @@ func runAuthorityProcessMode(
 	paasProcess := start(binaries.paas, paasEnvironment(paasCredentialPath))
 	waitHTTPStatus(t, ctx, paasProcess, paasEndpoint+"/ready", http.StatusOK)
 	managedRuntime := managedProductRuntime{}
-	if mode == authorityProcessBrowser || mode == authorityProcessCommandRecoveryBrowser || mode == authorityProcessManagedProducts {
+	if mode == authorityProcessBrowser || mode == authorityProcessCommandRecoveryBrowser || mode == authorityProcessManagedProducts || mode == authorityProcessServiceTeams {
 		managedRuntime = startManagedProductWorker(
 			t, ctx, admin, adminConfig, root, temporary,
 			bootstrap.InstallationID, node.configurationPath, enrollmentAuthority,
@@ -1616,6 +1617,11 @@ func runAuthorityProcessMode(
 			t, ctx, admin, root, temporary,
 			iamEndpoint, auditEndpoint, paasEndpoint, adminLogin.Credential, start,
 		)...)
+		return
+	}
+	if mode == authorityProcessServiceTeams {
+		sensitive = append(sensitive, exerciseServiceTeams(t, ctx, root, temporary, managedRuntime, iamEndpoint, paasEndpoint, adminLogin.Credential)...)
+		assertAuthorityPlaintextAbsent(t, ctx, admin, sensitive...)
 		return
 	}
 	if mode == authorityProcessManagedProducts {

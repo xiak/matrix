@@ -1,0 +1,188 @@
+package authorityprocess
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	iamv1 "github.com/xiak/matrix/api/iam/v1"
+	managedservicev1 "github.com/xiak/matrix/api/managedservice/v1"
+)
+
+// The platform administrator creates two ordinary accounts only. All
+// activation, quota, installation and termination calls use their own roots.
+func TestSaaSResourceAccounts(t *testing.T) {
+	const key = "MATRIX_SERVICE_TEAMS_TEST_DSN"
+	if os.Getenv(key) == "" {
+		t.Skip("requires disposable PG18 and pinned managed product images")
+	}
+	runAuthorityProcessMode(t, authorityProcessServiceTeams, key, "matrix_authority_process_teams_", newProcessNodeFixture)
+}
+
+type serviceTeam struct {
+	name, credential, project string
+	resource                  managedProductFixture
+	installation              managedservicev1.ServiceInstallation
+	password                  []byte
+}
+
+func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, runtime managedProductRuntime, iam, paas, operator string) []string {
+	t.Helper()
+	base := paas + "/managed-services/v1"
+	teams := []serviceTeam{{name: "tenancy"}, {name: "business-audit"}}
+	var sensitive []string
+	for i := range teams {
+		team := &teams[i]
+		team.resource = managedPostgresFixture(t, team.name, runtime.images.postgres)
+		team.resource.tenantID = "team-" + team.name + "-" + newManagedHexSuffix(t)
+		defer cleanupManagedProduct(t, team.resource)
+	}
+	defer cleanupManagedProductWorker(t, runtime.workerContainer, runtime.volumeName)
+	for i := range teams {
+		team := &teams[i]
+		pg := team.resource
+		login := "team." + newManagedHexSuffix(t)
+		initial, rotated := "Init7!"+newManagedHexSuffix(t), "Use9!"+newManagedHexSuffix(t)
+		sensitive = append(sensitive, initial, rotated)
+		response := performJSON(t, http.MethodPost, iam+"/v1/accounts", operator, map[string]any{
+			"id": pg.tenantID, "displayName": team.name, "rootLoginName": login, "rootDisplayName": "Product owner", "initialPassword": initial, "requestId": "account-" + team.name})
+		var created iamv1.Account
+		if response.Status != 201 || json.Unmarshal(response.Body, &created) != nil || iamv1.ValidateAccount(created) != nil || string(created.ID) != pg.tenantID {
+			t.Fatalf("create ordinary %s account: %d", team.name, response.Status)
+		}
+		owner := loginIAM(t, iam, login, initial, "login-"+team.name)
+		changePasswordIAM(t, iam, owner.Credential, initial, rotated, "first-"+team.name)
+		team.credential = owner.Credential
+		key := team.credential
+		response = performJSON(t, http.MethodGet, base+"/services/"+pg.serviceID, key, nil)
+		var definition managedservicev1.ServiceDefinition
+		if response.Status != 200 || json.Unmarshal(response.Body, &definition) != nil {
+			t.Fatal("team service definition", response.Status)
+		}
+		activation := managedservicev1.ActivateServiceRequest{Service: managedservicev1.ServiceDefinitionReference{ID: definition.ID, Revision: definition.Revision, ContentDigest: definition.ContentDigest}}
+		response = performJSONWithIdempotency(t, http.MethodPost, base+"/service-activations", key, "activate-"+team.name, activation)
+		if response.Status != 201 {
+			t.Fatal("team activation", response.Status)
+		}
+		response = performJSONWithIdempotency(t, http.MethodPost, base+"/quota-entitlements", key, "quota-"+team.name, managedservicev1.ActivateQuotaRequest{OfferingID: pg.offeringID, QuotaShapeID: pg.quotaShapeID, InstanceCount: 1})
+		var quota managedservicev1.QuotaEntitlement
+		if response.Status != 201 || json.Unmarshal(response.Body, &quota) != nil || managedservicev1.ValidateQuotaEntitlement(quota) != nil {
+			t.Fatal("team quota", response.Status)
+		}
+		req := managedservicev1.CreateInstallationRequest{ID: pg.installationID, Name: "Product store " + team.name, OfferingID: pg.offeringID, QuotaEntitlementID: quota.ID, RegionID: "local-primary"}
+		response = performJSONWithIdempotency(t, http.MethodPost, base+"/service-installations", key, "service-"+team.name, req)
+		if response.Status != 202 {
+			t.Fatal("team installation", response.Status)
+		}
+		team.installation = waitManagedProductReady(t, ctx, paas, key, pg)
+		team.project = assertManagedProductRuntime(t, ctx, team.installation, runtime, pg)
+		var err error
+		team.password, err = readManagedProductCredential(ctx, runtime, pg, team.project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer clear(team.password)
+		sensitive = append(sensitive, key, string(team.password))
+		t.Logf("%s ordinary account ...%s installation ...%s operation ...%s", team.name, lastSix(pg.tenantID), lastSix(pg.installationID), lastSix(team.installation.Operation.ID))
+	}
+	if teams[0].project == teams[1].project || *teams[0].installation.Endpoint == *teams[1].installation.Endpoint || *teams[0].installation.CredentialReference == *teams[1].installation.CredentialReference {
+		t.Fatal("shared endpoint or authority")
+	}
+	for i, team := range teams {
+		other := teams[1-i]
+		path := base + "/service-installations/" + team.installation.ID
+		if r := performJSON(t, http.MethodGet, path, other.credential, nil); r.Status != 404 {
+			t.Fatal("cross-account discovery", r.Status)
+		}
+		if r := performJSONWithIdempotency(t, http.MethodPost, path+"/termination", other.credential, "foreign-"+team.name, nil); r.Status != 404 {
+			t.Fatal("cross-account retirement", r.Status)
+		}
+		address := url.URL{Scheme: "postgresql", Host: *team.installation.Endpoint, Path: "/service", RawQuery: "sslmode=disable", User: url.UserPassword("matrix_service", string(other.password))}
+		if conn, err := pgx.Connect(ctx, address.String()); err == nil {
+			conn.Close(ctx)
+			t.Fatal("foreign credential accepted")
+		} else {
+			var rejected *pgconn.PgError
+			if !errors.As(err, &rejected) || rejected.Code != "28P01" {
+				t.Fatal("missing PostgreSQL authentication rejection")
+			}
+		}
+		address.User = url.UserPassword("matrix_service", string(team.password))
+		sensitive = append(sensitive, provisionTeamProduct(t, ctx, root, dir, team.name, address)...)
+	}
+	for _, team := range teams {
+		path := base + "/service-installations/" + team.installation.ID + "/termination"
+		response := performJSONWithIdempotency(t, http.MethodPost, path, team.credential, "retire-"+team.name, nil)
+		if response.Status != 202 {
+			t.Fatal("team termination", response.Status)
+		}
+		waitManagedProductTerminated(t, ctx, paas, team.credential, team.resource)
+		assertManagedProductDeleted(t, ctx, runtime, team.resource, team.project, *team.installation.Endpoint)
+	}
+	return sensitive
+}
+
+func lastSix(id string) string { return id[max(0, len(id)-6):] }
+
+func provisionTeamProduct(t *testing.T, ctx context.Context, root, dir, name string, address url.URL) []string {
+	t.Helper()
+	admin, err := pgx.Connect(ctx, address.String())
+	if err != nil {
+		t.Fatal("own product database")
+	}
+	defer admin.Close(ctx)
+	secret := func() string {
+		var data [32]byte
+		if _, err := rand.Read(data[:]); err != nil {
+			t.Fatal(err)
+		}
+		return hex.EncodeToString(data[:])
+	}
+	application, role := "tenancy", "tenancy_runtime"
+	if name == "business-audit" {
+		application, role = "businessaudit", "audit_beta"
+	}
+	password := secret()
+	if _, err := admin.Exec(ctx, "CREATE ROLE "+role+" LOGIN PASSWORD '"+password+"'"); err != nil {
+		t.Fatal("application login")
+	}
+	executable := buildAuthorityBinary(t, ctx, root, dir, "matrix-"+name, "./app/service/"+application+"/cmd/matrix-"+name)
+	cmd := exec.CommandContext(ctx, executable, "provision")
+	ownerFile := writeProtectedFile(t, dir, name+"-provision", []byte(address.String()))
+	address.User = url.UserPassword(role, password)
+	sourceKey := secret()
+	if application == "tenancy" {
+		cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "MATRIX_TENANCY_INSTANCE=acceptance-teams", "MATRIX_TENANCY_AUDIENCE=contract", "MATRIX_TENANCY_DATABASE_DSN_FILE=" + ownerFile}
+	} else {
+		config, err := json.Marshal(map[string]any{"workspaces": []any{map[string]any{"id": "beta", "dsn": address.String(),
+			"plan":    map[string]any{"revision": "pilot", "eventsPerDay": 10, "eventsPerSecond": 2, "maxEventBytes": 1024, "maxPending": 3, "retentionDays": 30, "concurrentQueries": 2},
+			"sources": []any{map[string]any{"id": "contracts", "credential": sourceKey, "audience": "business-audit-ingest", "expiresAt": time.Now().Add(time.Hour), "actions": []string{"contract.approved"}}}}}})
+		if err != nil {
+			t.Fatal("product inputs")
+		}
+		cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "MATRIX_BUSINESS_AUDIT_PROVISION_DSN_FILE=" + ownerFile, "MATRIX_BUSINESS_AUDIT_POLICY_DIR=" + t.TempDir(), "MATRIX_BUSINESS_AUDIT_CONFIG_FILE=" + writeProtectedFile(t, dir, name+"-config", config)}
+	}
+	if err := cmd.Run(); err != nil {
+		t.Fatal(name, "product provisioning failed", err)
+	}
+	runtime, err := pgx.Connect(ctx, address.String())
+	if err != nil {
+		t.Fatal("own application login")
+	}
+	defer runtime.Close(ctx)
+	var tenant, audit bool
+	if err := runtime.QueryRow(ctx, `SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_schema='tenancy' AND table_name='installation'), EXISTS (SELECT FROM information_schema.tables WHERE left(table_schema,6)='audit_' AND table_name='evidence')`).Scan(&tenant, &audit); err != nil || tenant == audit || tenant != (application == "tenancy") {
+		t.Fatal("unexpected product data boundary")
+	}
+	return []string{password, sourceKey}
+}
