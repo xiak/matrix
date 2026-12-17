@@ -1,0 +1,15 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "usecase",
+    srcs = [
+        "center.go",
+        "credentials.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/composition/usecase",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = [
+        "//api/adapter/managedservice/v1:managedservice",
+        "//app/service/paas/internal/composition/domain",
+    ],
+)

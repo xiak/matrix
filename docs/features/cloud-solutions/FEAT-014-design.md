@@ -209,28 +209,35 @@ flowchart TB
 5. 生成采购项、复用项、客户前置、拓扑批次、责任方、假设和阻断项。技术可行、可报价与获准执行是三个独立判断。缺价格可评估依赖，无法出具正式报价。限额不足、售卖关闭或能力不符时停止相关新增操作。
 6. 锁定输入快照、规则版本、结构化清单和计算结果。拒绝重复 JSON 键。集合按稳定身份排序，金额和资源量只用规定单位的有界整数，时间使用 UTC。采用版本化规范编码和分域 SHA-256 摘要。布局坐标、翻译、请求时间与跟踪号不参与。改变任何条款、数量、授权目标或版本会产生新摘要。
 
-### 3.2 后续多服务方案样例
+### 3.2 多服务方案样例
 
-以下是 50 个服务中两个服务的**简化评审输入**，省略鉴权证据、摘要和实况。名称为示意值。技术档位可对照[现有目录](../../../app/service/paas/internal/managedservice/domain/catalog.go)。实际调用格式须经任务中的契约评审。
+以下是可直接交给[离线评估器](../../../app/service/paas/cmd/matrix-solution-plan/main.go)的两服务输入。标准输入只接收一个 JSON 对象。标准输出按 `SIMULATION` 标记结果，摘要和批次使用[同一套领域规则](../../../app/service/paas/internal/composition/domain/plan.go)。示例中的制品摘要和复用 ID 均为合成值，未登记消费公钥。
 
 ```json
 {
-  "design": "service-plan-poc",
-  "revision": 3,
+  "project": "retail",
+  "system": "shop",
   "environment": "poc",
+  "region": "local-primary",
+  "revision": 1,
   "nodes": [
-    {"key":"db","source":"NEW","offering":"mysql-8.4","shape":"mysql-medium","quantity":1},
-    {"key":"events","source":"NEW","offering":"rabbitmq-4.1","shape":"rabbitmq-small","quantity":1},
-    {"key":"cache","source":"REUSE","resource":"redis-poc","expectedVersion":12},
-    {"key":"pay","source":"CUSTOMER","contract":"payment-sandbox-v1"},
-    {"key":"orders","source":"CUSTOMER","unit":"orders-r8"},
-    {"key":"purchases","source":"CUSTOMER","unit":"purchases-r2"}
+    {"key":"db","source":"NEW","version":"8.4","owner":"buyer","purpose":"orders","offering":"mysql-8.4","shape":"mysql-medium","quantity":1},
+    {"key":"events","source":"NEW","version":"4.1.8","owner":"buyer","purpose":"notify","offering":"rabbitmq-4.1","shape":"rabbitmq-small","quantity":1,"shared":true},
+    {"key":"cache","source":"REUSE","version":"8.2.11","owner":"buyer","purpose":"session","offering":"redis-8.2","resource":"redis-poc","expectedVersion":12,"shared":true},
+    {"key":"pay","source":"CUSTOMER","version":"v1","owner":"buyer","purpose":"payment","contract":"payment-sandbox","verify":"sandbox-check"},
+    {"key":"orders","source":"CUSTOMER","version":"r8","owner":"buyer","purpose":"orders","domain":"retail","artifact":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","verify":"ready"},
+    {"key":"purchases","source":"CUSTOMER","version":"r2","owner":"buyer","purpose":"purchases","domain":"retail","artifact":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","verify":"ready"}
   ],
-  "requires": [
-    ["cache","orders"], ["cache","purchases"], ["db","orders"],
-    ["events","orders"], ["events","purchases"], ["pay","orders"]
-  ],
-  "calls": [["orders","purchases"], ["purchases","orders"]]
+  "links": [
+    {"kind":"BINDS","from":"db","to":"orders","version":"8.4","input":"db"},
+    {"kind":"BINDS","from":"events","to":"orders","version":"4.1.8","input":"events"},
+    {"kind":"BINDS","from":"events","to":"purchases","version":"4.1.8","input":"events"},
+    {"kind":"BINDS","from":"cache","to":"orders","version":"8.2.11","input":"cache"},
+    {"kind":"BINDS","from":"cache","to":"purchases","version":"8.2.11","input":"cache"},
+    {"kind":"BINDS","from":"pay","to":"orders","version":"v1","input":"pay"},
+    {"kind":"CALLS","from":"orders","to":"purchases","version":"r8","timeoutMs":500,"fallback":"defer"},
+    {"kind":"CALLS","from":"purchases","to":"orders","version":"r2","timeoutMs":500,"fallback":"defer"}
+  ]
 }
 ```
 
@@ -244,6 +251,22 @@ flowchart TB
 | 反例 | 把 orders → db 加入开通前置，拒绝 db → orders → db。缺失的实例、过期凭据或相同键的矛盾版本均不得自动修正 |
 
 本例显式复用甲的**演示**缓存。生产改用甲授权的生产资源，重新解析环境映射、凭据、容量和价格。演示数据、连接与授权均不复制。
+
+### 3.3 应用中心的交互契约
+
+[应用中心](../../../app/service/paas/internal/composition/service/nethttp/handler.go)位于托管产品入口 `/managed-services/v1/application-center/`，浏览器沿用控制台的同源 `/api` 前缀。控制台通过实例列表下的“应用中心”查看项目和系统，可从方案 JSON 预检、保存修订、绑定、刷新状态或确认解绑。操作主体来自当前 IAM 用户会话。项目在当前安装、账号、用户内命名，授权逐项重验。界面切换身份后清除已加载内容。
+
+| 方法与相对路径 | 请求与结果 |
+| --- | --- |
+| `POST preflight` | 输入上节方案。严格 JSON 上限 1 MiB，1–256 个节点、最多 2048 条边。按具体产品、实例与应用 ID 核验，不依赖目录分页完整性。返回 `recordable`、不可执行的清单、批次、阻断项、受限快照和摘要。容量只比较本次新增需求与已知区域上限，余量与真实配额在产品开通时核验 |
+| `POST revisions` | 提交 `design` 与 `expectedDigest`。重算一致后按环境从修订 1 逐次追加。每个系统最多 32 个环境、当前共 512 个节点。跨环境禁止沿用部署 ID、复用实例和工作负载公钥。存在未释放绑定的环境须先完成退出才能替换修订 |
+| `GET systems/{project}/{system}` | 逐环境返回当前意图、绑定回执、实况和观察时间。托管单元的 `hosting` 锁定 `application`、`revision`、`deployment`、`generation`。核对制品与实际代际，过期或缺测显示 `UNKNOWN`。自备依赖仅记录契约、责任人与核验方法 |
+| `POST bindings` | 提交 `target`（项目、系统、环境、修订、消费单元 `unit` 和输入 `input`）以及 `resource`、`version`。新购须在保存后通过产品流程实际创建并匹配规格。复用须精确匹配原 ID 和版本。客户自备契约由客户保管。绑定不接受端点或管理员凭据 |
+| `POST releases` | 指定 `project`、`system`、绑定 `id` 和 `expectedVersion`（读取的 `bindingVersion`）。进入 `RELEASING` 即停止交付密文，必须看到 `RELEASED` 才视为完成。实例终止由资源所有者另行发起 |
+
+写入必须携带 `Idempotency-Key`。命令与回执在同一事务提交，重试仍须通过权限核验。按环境和输入锁定消费身份。申请时重验实例的读取与使用权限，托管工作负载还需部署修改权限和最新健康证据。每个自研单元登记自己的 `workloadKey`（Base64 编码的 PKCS#1 RSA 公钥，3072–4096 位）。私钥留在工作负载。绑定回执提供 `user`、`namespace` 和 `sealed`。使用 RSA-OAEP、SHA-256、绑定 ID 作为标签解封原生凭据，连接地址通过获准的产品详情单独读取。MySQL 使用独立库，Redis 使用 `namespace:` 键前缀，RabbitMQ 使用 `matrix` 虚拟主机下的 `namespace.` 前缀。平台数据库不保存原生密码。
+
+[资源方事务](../../../app/service/paas/internal/managedservice/data/postgres/migrations/000002_consumers/up.sql)以实例行串行裁决绑定和终止。内部占用计数器使旧的串行化快照失效，不改变对外实例版本。worker 对已提交的待办按行加锁，以绑定版本确认原生结果。失败保持占用，按同一原生用户名重试，重新交付前更新未公开的密码。撤权只有 worker 可确认。Redis 新实例保存独立 ACL，旧安装不重写既有 ACL，不具备独立授权条件的实例只能评估。自备制品、外部服务与客户数据不属于清理对象。
 
 ## 4 业务租户
 

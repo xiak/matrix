@@ -3876,6 +3876,33 @@
       "unavailable": "暂不可用"
     }
   },
+  "ApplicationCenter": {
+    "title": "应用中心",
+    "hint": "查看同一业务系统各环境的部署与依赖。解绑仅撤销当前服务的访问权限。",
+    "project": "项目标识",
+    "system": "业务系统标识",
+    "load": "查看与刷新",
+    "import": "导入方案并预检",
+    "design": "方案 JSON",
+    "publicOnly": "只填写制品摘要、工作负载公钥和资源引用。请勿粘贴密码或私钥。",
+    "evaluate": "预检依赖与部署顺序",
+    "purchase": "待新购",
+    "reuse": "复用",
+    "customer": "客户自备",
+    "save": "保存修订（不购买资源）",
+    "pending": "正在核实当前权限和资源状态…",
+    "error": "操作未确认。请检查权限、资源版本和方案内容，并先刷新实况。",
+    "asOf": "最近核实于 {time}",
+    "ready": "已就绪",
+    "unavailable": "未就绪",
+    "confirm": "撤销 {service} 对 {resource} 的访问？资源和数据将保留。",
+    "release": "确认解绑",
+    "cancel": "取消",
+    "review": "解绑",
+    "resource": "实例标识",
+    "version": "资源版本",
+    "bind": "绑定该输入"
+  },
   "ManagedService": {
     "instanceInformation": "实例信息",
     "catalogVisibilityHelp": "哪些产品可以查看",

@@ -536,6 +536,16 @@ func assertAllowedDependency(
 	t.Helper()
 	_ = declaration
 
+	const solution = "app/service/paas/internal/composition/"
+	if strings.HasPrefix(source, solution) && !strings.HasSuffix(source, "_test.go") {
+		if strings.HasPrefix(source, solution+"domain/") && !slices.Contains([]string{"cmp", "crypto/rsa", "crypto/x509", "crypto/sha256", "encoding/base64", "encoding/json", "errors", "fmt", "regexp", "slices", "strings", "time"}, imported) {
+			t.Errorf("%s: solution calculations may not import %q", source, imported)
+		}
+		if strings.HasPrefix(source, solution+"usecase/") && (strings.Contains(imported, "/data/") || strings.Contains(imported, "/service/nethttp") || strings.HasPrefix(imported, "github.com/jackc/") || imported == "net/http" || imported == "os/exec") {
+			t.Errorf("%s: workflow must use ports for %q", source, imported)
+		}
+	}
+
 	if strings.HasPrefix(source, "api/") &&
 		(strings.HasPrefix(imported, modulePath+"app/") ||
 			strings.HasPrefix(imported, modulePath+"deploy/")) {

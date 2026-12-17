@@ -1,5 +1,6 @@
 import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type MutableRefObject } from "react";
 import { ConsoleLink as Link, useDirectoryQuery, DirectoryScope } from "../routes/ConsoleNavigation";
+import { ApplicationCenter } from "./ApplicationCenter";
 import { AccessContent } from "./AccessContent";
 import {
   ArrowRight,
@@ -813,7 +814,7 @@ function InstallationContent({ scene, preview, accountId }: {
     </section>;
   }
 
-  return (
+  return (<>
     <Card>
       <Card.Header>
         <div>
@@ -829,7 +830,8 @@ function InstallationContent({ scene, preview, accountId }: {
         {listed.length || !awaitingCreation ? <InstallationRows items={listed} onOpen={accountId ? openInstallation : undefined} triggerRefs={rowTriggers} /> : null}
       </DirectoryScope>
     </Card>
-  );
+    {!preview && accountId && <ApplicationCenter account={accountId} />}
+  </>);
 }
 
 function RegionContent({ scene }: { scene: Extract<ConsoleContentScene, { kind: "regions" }> }) {

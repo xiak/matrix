@@ -458,6 +458,7 @@ const (
 	authorityProcessSessionActivityBrowser
 	authorityProcessManagedProducts
 	authorityProcessServiceTeams
+	authorityProcessComposition
 	authorityProcessCapacity
 	authorityProcessPasswordCapacity
 )
@@ -891,7 +892,7 @@ func runAuthorityProcessMode(
 		// Allow for the fixed settling, warm-up and measurement windows
 		// in addition to the managed product setup and cleanup.
 		duration = (18 + settleMinutes + warmMinutes + billedMinutes) * time.Minute
-	} else if mode == authorityProcessManagedProducts || mode == authorityProcessServiceTeams {
+	} else if mode == authorityProcessManagedProducts || mode == authorityProcessServiceTeams || mode == authorityProcessComposition {
 		duration = 18 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
@@ -920,7 +921,7 @@ func runAuthorityProcessMode(
 	// production worker, so preloading the synthetic machine fingerprint would
 	// correctly make its first host observation fail closed. Let that worker
 	// create the profile from the actual bounded Docker host instead.
-	if mode != authorityProcessBrowser && mode != authorityProcessCommandRecoveryBrowser && mode != authorityProcessManagedProducts && mode != authorityProcessServiceTeams {
+	if mode != authorityProcessBrowser && mode != authorityProcessCommandRecoveryBrowser && mode != authorityProcessManagedProducts && mode != authorityProcessServiceTeams && mode != authorityProcessComposition {
 		seedProcessExecutionProfile(t, ctx, adminConfig)
 	}
 
@@ -1342,10 +1343,14 @@ func runAuthorityProcessMode(
 	paasProcess := start(binaries.paas, paasEnvironment(paasCredentialPath))
 	waitHTTPStatus(t, ctx, paasProcess, paasEndpoint+"/ready", http.StatusOK)
 	managedRuntime := managedProductRuntime{}
-	if mode == authorityProcessBrowser || mode == authorityProcessCommandRecoveryBrowser || mode == authorityProcessManagedProducts || mode == authorityProcessServiceTeams {
+	executionTenant := "organization-process"
+	if mode == authorityProcessComposition {
+		executionTenant = "team-" + newManagedHexSuffix(t)
+	}
+	if mode == authorityProcessBrowser || mode == authorityProcessCommandRecoveryBrowser || mode == authorityProcessManagedProducts || mode == authorityProcessServiceTeams || mode == authorityProcessComposition {
 		managedRuntime = startManagedProductWorker(
 			t, ctx, admin, adminConfig, root, temporary,
-			bootstrap.InstallationID, node.configurationPath, enrollmentAuthority,
+			bootstrap.InstallationID, executionTenant, node.configurationPath, enrollmentAuthority,
 			startWithArguments,
 		)
 	}
@@ -1621,6 +1626,29 @@ func runAuthorityProcessMode(
 			t, ctx, admin, root, temporary,
 			iamEndpoint, auditEndpoint, paasEndpoint, adminLogin.Credential, start,
 		)...)
+		return
+	}
+	if mode == authorityProcessComposition {
+		catalog := func(bindings string) string {
+			port := reserveProcessAddress(t)
+			defer port.close()
+			env := paasEnvironment(paasCredentialPath)
+			for i, item := range env {
+				if strings.HasPrefix(item, "MATRIX_PAAS_LISTEN_ADDRESS=") {
+					env[i] = "MATRIX_PAAS_LISTEN_ADDRESS=" + port.address
+				}
+				if item == managedProductBindings {
+					env[i] = "MATRIX_MANAGED_SERVICE_BINDINGS=" + bindings
+				}
+			}
+			endpoint := "http://" + port.address
+			port.release(t)
+			child := start(binaries.paas, env)
+			waitHTTPStatus(t, ctx, child, endpoint+"/ready", http.StatusOK)
+			return endpoint
+		}
+		sensitive = append(sensitive, exerciseComposition(t, ctx, admin, managedRuntime, iamEndpoint, paasEndpoint, adminLogin.Credential, executionTenant, catalog)...)
+		assertAuthorityPlaintextAbsent(t, ctx, admin, sensitive...)
 		return
 	}
 	if mode == authorityProcessServiceTeams {
@@ -2992,6 +3020,7 @@ type managedProductFixture struct {
 }
 
 type managedProductImages struct {
+	customer      string
 	postgres      string
 	mysql         string
 	endpoint      string
@@ -16394,12 +16423,18 @@ func startManagedProductWorker(
 	root string,
 	temporary string,
 	installationID string,
+	executionTenant string,
 	nodeConnections string,
 	enrollmentAuthority processEnrollmentAuthority,
 	startWithArguments func(string, []string, ...string) *childProcess,
 ) managedProductRuntime {
 	t.Helper()
 	images := managedProductImagesFromEnvironment(t)
+	artifact := images.postgres
+	if executionTenant != "organization-process" {
+		images.customer = customerImage(t, ctx, root, temporary, executionTenant)
+		artifact = images.customer
+	}
 	inputRoot := filepath.Join(temporary, "managed-worker-inputs")
 	if err := os.Mkdir(inputRoot, 0o700); err != nil {
 		t.Fatal("create private managed worker inputs")
@@ -16408,9 +16443,9 @@ func startManagedProductWorker(
 		APIVersion: apphostingv1.ArtifactCatalogAPIVersion,
 		Kind:       apphostingv1.ArtifactCatalogKind,
 		Entries: []apphostingv1.ArtifactCatalogEntry{{
-			ArtifactDigest: images.postgres,
-			LocalReference: images.postgres,
-			ImageIDs:       []string{images.postgres},
+			ArtifactDigest: artifact,
+			LocalReference: artifact,
+			ImageIDs:       []string{artifact},
 		}},
 	})
 	if err != nil {
@@ -16491,6 +16526,9 @@ func startManagedProductWorker(
 	worker := startWithArguments("docker", nil, "start", "--attach", workerContainer)
 	waitHTTPStatus(t, ctx, worker, "http://"+workerAddress+"/ready", http.StatusOK)
 	assertManagedWorkerContainer(t, ctx, workerContainer, workerImageID, volumeName, mountpoint, workerAddress, containerAddress)
+	if images.customer != "" {
+		assignCustomerProfile(t, ctx, database, adminConfig, installationID, executionTenant)
+	}
 	assertRuntimeProcessApplicationLogin(
 		t, ctx, database, paasWorkerLogin, managedProductWorkerApplicationName, 2,
 	)

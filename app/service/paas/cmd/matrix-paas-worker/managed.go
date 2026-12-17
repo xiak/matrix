@@ -25,7 +25,7 @@ import (
 // Resolve only the selected artifacts before opening provider state. The
 // environment can supply immutable identities but cannot enable a provider.
 func localProviders(ctx context.Context, root string, catalog domain.Catalog, runtime *composeadapter.LocalRuntime,
-	resolve func(context.Context, []string) (string, error)) (*reconcileinstallation.ProviderRegistry, error) {
+	resolve func(context.Context, []string) (string, error)) (*localRegistry, error) {
 	images := map[string]string{}
 	endpoints := map[string]string{}
 	roots := map[string]string{}
@@ -93,5 +93,18 @@ func localProviders(ctx context.Context, root string, catalog domain.Catalog, ru
 		}
 		providers[offering.ID] = provider
 	}
-	return reconcileinstallation.NewProviderRegistry(catalog, providers)
+	registry, err := reconcileinstallation.NewProviderRegistry(catalog, providers)
+	if err != nil {
+		return nil, err
+	}
+	allowed := map[string]string{}
+	for _, o := range catalog.List() {
+		allowed[o.ID] = images[o.Service.ID]
+	}
+	return &localRegistry{registry, localcontaineradapter.ConsumerRuntime{Root: root, Images: allowed}}, nil
+}
+
+type localRegistry struct {
+	*reconcileinstallation.ProviderRegistry
+	access localcontaineradapter.ConsumerRuntime
 }

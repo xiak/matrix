@@ -3,6 +3,7 @@
 package localredis
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -37,7 +38,7 @@ func New(config Config) (adapterv1.Provisioner, error) {
 	}
 	return localcontainer.New(localcontainer.Config{
 		Root: config.Root, ImageID: config.ImageID, ServiceName: "redis", EndpointServiceName: "redis-endpoint",
-		CredentialFiles:   []localcontainer.CredentialFile{{Name: "redis-password", Mode: 0o640}},
+		CredentialFiles:   []localcontainer.CredentialFile{{Name: "redis-password", Mode: 0o640}, {Name: "redis-acl-key", Mode: 0o600}},
 		DataDirectoryMode: os.ModeSticky | 0o777, Runtime: config.Runtime, NewSecret: config.NewSecret,
 		ValidateRequest: validateRequest, ValidateDeletion: validateDeletion,
 		CompileDocument: func(input localcontainer.DocumentInput) ([]byte, error) {
@@ -94,12 +95,34 @@ func compileDocument(input localcontainer.DocumentInput, endpointImageID string)
 	}
 	passwordDigest := sha256.Sum256(credential)
 	acl := []byte(fmt.Sprintf("user default off\nuser %s reset on #%x ~* &* -@all +@read +@write +@connection +@transaction +@pubsub -@admin -@dangerous -@scripting +ping +info +waitaof\n", BusinessUser, passwordDigest))
-	defer clear(acl)
 	aclPath := filepath.Join(directory, "users.acl")
+	// A predecessor project retains its immutable ACL, command, mounts and
+	// recovery identity. No admin access is retrofitted to existing data.
+	initial, readErr := localcontainer.ReadPrivate(aclPath, 0o640, 4096)
+	defer clear(initial)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return nil, readErr
+	}
+	aclFile := "/run/matrix/users.acl"
+	command := []string{"redis-server", "/run/matrix/redis.conf"}
+	if errors.Is(readErr, os.ErrNotExist) || bytes.Contains(initial, []byte("user matrix_acl ")) {
+		key, err := localcontainer.ReadPrivate(input.CredentialPaths["redis-acl-key"], 0o600, 256)
+		if err != nil {
+			return nil, err
+		}
+		hash := sha256.Sum256(key)
+		clear(key)
+		acl = fmt.Appendf(acl, "user matrix_acl reset on #%x -@all +ping +acl|setuser +acl|deluser +acl|save\n", hash)
+		// A writable ACL file is necessary for SAVE. Keep the bootstrap ACL
+		// immutable. On restart only the last persisted grants are loaded.
+		aclFile = "/data/matrix-users.acl"
+		command = []string{"sh", "-ec", "umask 077; if [ ! -e /data/matrix-users.acl ]; then cp /run/matrix/users.acl /data/matrix-users.tmp && mv /data/matrix-users.tmp /data/matrix-users.acl; fi; exec redis-server /run/matrix/redis.conf"}
+	}
+	defer clear(acl)
 	if err := localcontainer.WriteImmutable(aclPath, acl, 0o640); err != nil {
 		return nil, err
 	}
-	configuration := []byte(fmt.Sprintf("bind 0.0.0.0\nport 6379\nprotected-mode yes\ndaemonize no\npidfile \"\"\ndir /data\naclfile /run/matrix/users.acl\nappendonly yes\nappendfsync everysec\naof-load-truncated no\nsave \"\"\nmaxmemory %dmb\nmaxmemory-policy noeviction\nmaxclients 128\nlogfile \"\"\nenable-protected-configs no\nenable-debug-command no\nenable-module-command no\n", request.QuotaShape.MemoryMiB/2))
+	configuration := []byte(fmt.Sprintf("bind 0.0.0.0\nport 6379\nprotected-mode yes\ndaemonize no\npidfile \"\"\ndir /data\naclfile %s\nappendonly yes\nappendfsync everysec\naof-load-truncated no\nsave \"\"\nmaxmemory %dmb\nmaxmemory-policy noeviction\nmaxclients 128\nlogfile \"\"\nenable-protected-configs no\nenable-debug-command no\nenable-module-command no\n", aclFile, request.QuotaShape.MemoryMiB/2))
 	configPath := filepath.Join(directory, "redis.conf")
 	if err := localcontainer.WriteImmutable(configPath, configuration, 0o640); err != nil {
 		return nil, err
@@ -121,7 +144,7 @@ func compileDocument(input localcontainer.DocumentInput, endpointImageID string)
 				"image": input.ImageID, "pull_policy": "never", "restart": "unless-stopped",
 				"user": "999:999", "group_add": []string{fmt.Sprint(groupID)},
 				"read_only": true, "init": true, "networks": []string{"private"},
-				"command":  []string{"redis-server", "/run/matrix/redis.conf"},
+				"command":  command,
 				"cap_drop": []string{"ALL"}, "security_opt": []string{"no-new-privileges:true"},
 				"mem_limit": fmt.Sprintf("%dm", request.QuotaShape.MemoryMiB), "cpus": localcontainer.FormatCPUs(request.QuotaShape.CPUMillicores),
 				"pids_limit": 128, "tmpfs": []string{"/tmp:rw,noexec,nosuid,size=16m"},

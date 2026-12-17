@@ -6,7 +6,7 @@ BEGIN
       INTO missing
       FROM (VALUES
             ('service_activations'), ('quota_entitlements'), ('service_installations'),
-            ('operations'), ('audit_outbox')
+            ('operations'), ('audit_outbox'), ('consumer_bindings')
       ) AS required(name)
      WHERE to_regclass('managedservice.' || required.name) IS NULL;
     IF missing IS NOT NULL THEN
@@ -19,7 +19,7 @@ BEGIN
       JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = class.relnamespace
      WHERE namespace.nspname = 'managedservice'
        AND class.relname IN (
-            'service_activations', 'quota_entitlements', 'service_installations', 'operations', 'audit_outbox'
+            'service_activations', 'quota_entitlements', 'service_installations', 'operations', 'audit_outbox', 'consumer_bindings'
        )
        AND (NOT class.relrowsecurity OR NOT class.relforcerowsecurity);
     IF missing IS NOT NULL THEN
@@ -123,6 +123,18 @@ BEGIN
             'EXECUTE'
        ) THEN
         RAISE EXCEPTION 'managed-service command result function privileges are invalid';
+    END IF;
+
+    IF NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='managedservice.consumer_bindings'::regclass
+        AND tgname='protect_consumer' AND tgenabled IN ('O','A'))
+       OR (SELECT count(*) FROM pg_class WHERE oid IN ('composition.revisions'::regclass,'composition.receipts'::regclass)
+           AND relrowsecurity AND relforcerowsecurity)<>2
+       OR has_function_privilege('matrix_paas_api','managedservice.next_consumer()','EXECUTE')
+       OR has_table_privilege('matrix_paas_worker','managedservice.consumer_bindings','SELECT,UPDATE')
+       OR has_any_column_privilege('matrix_paas_api','managedservice.consumer_bindings','UPDATE')
+       OR NOT has_function_privilege('matrix_paas_api','managedservice.request_consumer_release(text,text,text,bigint)','EXECUTE')
+       OR has_table_privilege('matrix_paas_api','composition.revisions','UPDATE,DELETE') THEN
+        RAISE EXCEPTION 'application composition authority is invalid';
     END IF;
 
     IF has_schema_privilege('matrix_paas_api', 'managedservice', 'CREATE')

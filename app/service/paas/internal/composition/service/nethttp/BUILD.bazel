@@ -1,0 +1,14 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "nethttp",
+    srcs = ["handler.go"],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/composition/service/nethttp",
+    visibility = ["//app/service/paas:__subpackages__"],
+    deps = [
+        "//api/contractjson",
+        "//app/service/paas/internal/composition/data/authority",
+        "//app/service/paas/internal/composition/domain",
+        "//app/service/paas/internal/composition/usecase",
+    ],
+)

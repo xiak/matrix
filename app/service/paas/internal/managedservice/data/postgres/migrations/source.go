@@ -15,6 +15,8 @@ import (
 var (
 	//go:embed 000001_service_authority/up.sql
 	upSQL string
+	//go:embed 000002_consumers/up.sql
+	consumersSQL string
 	//go:embed 000001_service_authority/verify.sql
 	verifySQL string
 )
@@ -34,6 +36,7 @@ func Source() postgresmigration.Source {
 			catalogLiteral(offering.ID), catalogLiteral(offering.EngineVersion)))
 	}
 	rendered := strings.NewReplacer(
+		"{{managedservice.consumers}}", consumersSQL,
 		"{{managedservice.quota_catalog}}", strings.Join(quotas, " OR "),
 		"{{managedservice.engine_catalog}}", strings.Join(engines, " OR "),
 	).Replace(upSQL)
