@@ -1,0 +1,134 @@
+package nethttp
+
+import (
+	"context"
+	"encoding/json"
+	"mime"
+	"net/http"
+	"strings"
+
+	"github.com/xiak/matrix/api/contractjson"
+	"github.com/xiak/matrix/app/service/commerce/internal/domain/cost"
+	"github.com/xiak/matrix/app/service/commerce/internal/domain/quote"
+	"github.com/xiak/matrix/app/service/commerce/internal/usecase"
+)
+
+type Identity func(context.Context, string) (string, string, error)
+type endpoint func(*http.Request, usecase.Grant) (any, error)
+
+func New(s usecase.Service, identity Identity, ready func(context.Context) error) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
+		if ready(r.Context()) != nil {
+			w.WriteHeader(503)
+			return
+		}
+		w.WriteHeader(204)
+	})
+	route := func(pattern string, call endpoint) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			auth := r.Header.Values("Authorization")
+			if len(auth) != 1 || !strings.HasPrefix(auth[0], "Bearer ") || len(auth[0]) <= 7 || len(auth[0]) > 8192 || r.URL.RawQuery != "" {
+				reply(w, nil, usecase.Denied)
+				return
+			}
+			account, user, err := identity(r.Context(), auth[0][7:])
+			if err != nil {
+				reply(w, nil, err)
+				return
+			}
+			grant, err := s.Policy.Authorize(account, user, s.Now())
+			if err != nil {
+				reply(w, nil, err)
+				return
+			}
+			if err := ready(r.Context()); err != nil {
+				reply(w, nil, err)
+				return
+			}
+			result, err := call(r, grant)
+			reply(w, result, err)
+		})
+	}
+	route("GET /v1/offers", func(r *http.Request, g usecase.Grant) (any, error) {
+		if len(g.Products) == 0 {
+			return nil, usecase.Denied
+		}
+		return s.Catalog(g), nil
+	})
+	route("POST /v1/evaluations", func(r *http.Request, g usecase.Grant) (any, error) {
+		var in quote.Request
+		if !decode(r, &in) {
+			return nil, quote.Invalid
+		}
+		return s.Evaluate(g, in)
+	})
+	route("POST /v1/quotes", func(r *http.Request, g usecase.Grant) (any, error) {
+		var in quote.Selection
+		if !decode(r, &in) {
+			return nil, quote.Invalid
+		}
+		return s.Issue(r.Context(), g, in)
+	})
+	route("GET /v1/quotes/{id}", func(r *http.Request, g usecase.Grant) (any, error) {
+		return s.Lookup(r.Context(), g, r.PathValue("id"))
+	})
+	route("POST /v1/quotes/{id}/confirm", func(r *http.Request, g usecase.Grant) (any, error) {
+		var in struct {
+			Fingerprint string `json:"fingerprint"`
+		}
+		if !decode(r, &in) {
+			return nil, quote.Invalid
+		}
+		return s.Confirm(r.Context(), g, r.PathValue("id"), in.Fingerprint)
+	})
+	route("POST /v1/measurements", func(r *http.Request, g usecase.Grant) (any, error) {
+		f := cost.Fact{Quantity: -1}
+		if !decode(r, &f) {
+			return nil, cost.Invalid
+		}
+		return nil, s.Measure(r.Context(), g, f)
+	})
+	costs := func(r *http.Request, g usecase.Grant) (any, error) {
+		return s.Costs(r.Context(), g, r.PathValue("period"))
+	}
+	route("GET /v1/costs", costs)
+	route("GET /v1/costs/{period}", costs)
+	return mux
+}
+func decode(r *http.Request, out any) bool {
+	ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && ct == "application/json" && contractjson.DecodeObject(r.Body, 32768, out) == nil
+}
+func reply(w http.ResponseWriter, out any, err error) {
+	status := http.StatusOK
+	if err != nil {
+		status = 503
+		code := "unavailable"
+		switch err {
+		case usecase.Denied:
+			status = 403
+		case usecase.Missing:
+			status = 404
+		case quote.Invalid, cost.Invalid:
+			status = 400
+		case quote.Outside, quote.Overflow, cost.Overflow:
+			status = 422
+		case quote.Stale, quote.Unavailable, cost.Closed, cost.Conflict:
+			status = 409
+		}
+		if status != 503 {
+			code = err.Error()
+		}
+		out = map[string]string{"error": code}
+	}
+	if out == nil {
+		w.WriteHeader(204)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(out)
+}

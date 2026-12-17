@@ -13,6 +13,7 @@ go_test(
         "process_e2e_test.go",
         "profile_advance_test.go",
         "saas_accounts_test.go",
+        "saas_commerce_test.go",
         "totp_backup_test.go",
     ],
     deps = [

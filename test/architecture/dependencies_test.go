@@ -209,7 +209,7 @@ func TestAuthorityDomainsKeepPureDependencies(t *testing.T) {
 
 func TestAuthoritiesUsePragmaticDDDDependencies(t *testing.T) {
 	root := repositoryRoot(t)
-	for _, boundedContext := range []string{"iam", "audit", "tenancy", "businessaudit"} {
+	for _, boundedContext := range []string{"iam", "audit", "tenancy", "businessaudit", "commerce"} {
 		t.Run(boundedContext, func(t *testing.T) {
 			contextRoot := filepath.Join(root, "app", "service", boundedContext, "internal")
 			err := filepath.WalkDir(contextRoot, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -235,16 +235,24 @@ func TestAuthoritiesUsePragmaticDDDDependencies(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					if boundedContext == "tenancy" || boundedContext == "businessaudit" {
+					if boundedContext == "tenancy" || boundedContext == "businessaudit" || boundedContext == "commerce" {
 						pure := []string{"errors", "regexp", "strings", "time", "unicode", "unicode/utf8"}
-						if boundedContext == "businessaudit" {
+						if boundedContext == "commerce" {
+							pure = append(pure, "math/big")
+							for _, area := range []string{"cost", "quote"} {
+								if strings.HasPrefix(relative, sourcePrefix+"domain/"+area+"/") && strings.HasPrefix(imported, contextPrefix+"domain/") {
+									t.Errorf("%s: commercial domains must be independent of %q", relative, imported)
+								}
+							}
+						}
+						if boundedContext == "businessaudit" || boundedContext == "commerce" {
 							pure = append(pure, "crypto/sha256", "encoding/hex", "encoding/json", "math", "slices")
 						}
 						if strings.HasPrefix(relative, sourcePrefix+"domain/") && !slices.Contains(pure, imported) {
 							t.Errorf("%s: product domain cannot import %q", relative, imported)
 						}
 						if strings.HasPrefix(imported, modulePath+"app/service/") && !strings.HasPrefix(imported, contextPrefix) {
-							t.Errorf("%s: standalone SaaS cannot depend on another product %q", relative, imported)
+							t.Errorf("%s: isolated service cannot depend on another product %q", relative, imported)
 						}
 					}
 					switch {

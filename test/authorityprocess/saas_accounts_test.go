@@ -30,10 +30,10 @@ func TestSaaSResourceAccounts(t *testing.T) {
 }
 
 type serviceTeam struct {
-	name, credential, project string
-	resource                  managedProductFixture
-	installation              managedservicev1.ServiceInstallation
-	password                  []byte
+	name, credential, project, principal string
+	resource                             managedProductFixture
+	installation                         managedservicev1.ServiceInstallation
+	password                             []byte
 }
 
 func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, runtime managedProductRuntime, iam, paas, operator string) []string {
@@ -63,6 +63,7 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 		owner := loginIAM(t, iam, login, initial, "login-"+team.name)
 		changePasswordIAM(t, iam, owner.Credential, initial, rotated, "first-"+team.name)
 		team.credential = owner.Credential
+		team.principal = string(owner.Session.PrincipalID)
 		key := team.credential
 		response = performJSON(t, http.MethodGet, base+"/services/"+pg.serviceID, key, nil)
 		var definition managedservicev1.ServiceDefinition
@@ -98,6 +99,9 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 	if teams[0].project == teams[1].project || *teams[0].installation.Endpoint == *teams[1].installation.Endpoint || *teams[0].installation.CredentialReference == *teams[1].installation.CredentialReference {
 		t.Fatal("shared endpoint or authority")
 	}
+	commercial, keys := newCommercialTrial(t, ctx, root, dir, iam, operator, teams)
+	defer commercial.api.child.stop()
+	sensitive = append(sensitive, keys...)
 	for i, team := range teams {
 		other := teams[1-i]
 		path := base + "/service-installations/" + team.installation.ID
@@ -118,8 +122,19 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 			}
 		}
 		address.User = url.UserPassword("matrix_service", string(team.password))
-		sensitive = append(sensitive, provisionTeamProduct(t, ctx, root, dir, team.name, address)...)
+		if !t.Run(team.name, func(t *testing.T) {
+			if r := performJSON(t, http.MethodGet, path, commercial.buyer.key, nil); r.Status != 404 {
+				t.Fatal("buyer can see provider resources", r.Status)
+			}
+			sensitive = append(sensitive, provisionTeamProduct(t, ctx, root, dir, team, other, address, commercial)...)
+		}) {
+			t.FailNow()
+		}
 	}
+	if r := performJSON(t, "POST", iam+"/v1/auth/logout", commercial.buyer.key, iamv1.LogoutRequest{RequestID: "buyer-logout"}); r.Status != 200 {
+		t.Fatal("buyer logout", r.Status)
+	}
+	commercial.api.call(t, commercial.buyer.key, "quotes/trial-tenancy", nil, 403)
 	for _, team := range teams {
 		path := base + "/service-installations/" + team.installation.ID + "/termination"
 		response := performJSONWithIdempotency(t, http.MethodPost, path, team.credential, "retire-"+team.name, nil)
@@ -134,7 +149,9 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 
 func lastSix(id string) string { return id[max(0, len(id)-6):] }
 
-func provisionTeamProduct(t *testing.T, ctx context.Context, root, dir, name string, address url.URL) []string {
+func provisionTeamProduct(t *testing.T, ctx context.Context, root, dir string, team, other serviceTeam, address url.URL, commercial *commercialTrial) []string {
+	name := team.name
+	plan := commercial.quote(t, team)
 	t.Helper()
 	admin, err := pgx.Connect(ctx, address.String())
 	if err != nil {
@@ -161,16 +178,24 @@ func provisionTeamProduct(t *testing.T, ctx context.Context, root, dir, name str
 	ownerFile := writeProtectedFile(t, dir, name+"-provision", []byte(address.String()))
 	address.User = url.UserPassword(role, password)
 	sourceKey := secret()
+	var env []string
+	prefix := "MATRIX_TENANCY_"
+	appKey := secret()
 	if application == "tenancy" {
-		cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "MATRIX_TENANCY_INSTANCE=acceptance-teams", "MATRIX_TENANCY_AUDIENCE=contract", "MATRIX_TENANCY_DATABASE_DSN_FILE=" + ownerFile}
+		env = []string{"MATRIX_TENANCY_INSTANCE=acceptance-teams", "MATRIX_TENANCY_AUDIENCE=contract", "MATRIX_TENANCY_PLAN_FILE=" + writeProtectedFile(t, dir, "tenancy-plan", plan)}
+		cmd.Env = append([]string{"SystemRoot=" + os.Getenv("SystemRoot"), "MATRIX_TENANCY_DATABASE_DSN_FILE=" + ownerFile}, env...)
+		credentials, _ := json.Marshal(map[string]string{"operator": sourceKey, "application": appKey})
+		env = append(env, "MATRIX_TENANCY_DATABASE_DSN_FILE="+writeProtectedFile(t, dir, "tenancy-runtime", []byte(address.String())), "MATRIX_TENANCY_CREDENTIALS_FILE="+writeProtectedFile(t, dir, "tenancy-keys", credentials))
 	} else {
 		config, err := json.Marshal(map[string]any{"workspaces": []any{map[string]any{"id": "beta", "dsn": address.String(),
-			"plan":    map[string]any{"revision": "pilot", "eventsPerDay": 10, "eventsPerSecond": 2, "maxEventBytes": 1024, "maxPending": 3, "retentionDays": 30, "concurrentQueries": 2},
+			"plan":    plan,
 			"sources": []any{map[string]any{"id": "contracts", "credential": sourceKey, "audience": "business-audit-ingest", "expiresAt": time.Now().Add(time.Hour), "actions": []string{"contract.approved"}}}}}})
 		if err != nil {
 			t.Fatal("product inputs")
 		}
-		cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "MATRIX_BUSINESS_AUDIT_PROVISION_DSN_FILE=" + ownerFile, "MATRIX_BUSINESS_AUDIT_POLICY_DIR=" + t.TempDir(), "MATRIX_BUSINESS_AUDIT_CONFIG_FILE=" + writeProtectedFile(t, dir, name+"-config", config)}
+		prefix = "MATRIX_BUSINESS_AUDIT_"
+		env = []string{"MATRIX_BUSINESS_AUDIT_POLICY_DIR=" + t.TempDir(), "MATRIX_BUSINESS_AUDIT_CONFIG_FILE=" + writeProtectedFile(t, dir, name+"-config", config)}
+		cmd.Env = append([]string{"SystemRoot=" + os.Getenv("SystemRoot"), "MATRIX_BUSINESS_AUDIT_PROVISION_DSN_FILE=" + ownerFile}, env...)
 	}
 	if err := cmd.Run(); err != nil {
 		t.Fatal(name, "product provisioning failed", err)
@@ -184,5 +209,31 @@ func provisionTeamProduct(t *testing.T, ctx context.Context, root, dir, name str
 	if err := runtime.QueryRow(ctx, `SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_schema='tenancy' AND table_name='installation'), EXISTS (SELECT FROM information_schema.tables WHERE left(table_schema,6)='audit_' AND table_name='evidence')`).Scan(&tenant, &audit); err != nil || tenant == audit || tenant != (application == "tenancy") {
 		t.Fatal("unexpected product data boundary")
 	}
-	return []string{password, sourceKey}
+	api := runTrialAPI(t, ctx, executable, prefix, env)
+	defer api.child.stop()
+	api.call(t, commercial.buyer.key, "usage", nil, 403)
+	exerciseSelectedProduct(t, api, team, other, sourceKey, plan)
+	meterSecret := secret()
+	if _, err := admin.Exec(ctx, "CREATE ROLE commerce_meter LOGIN PASSWORD '"+meterSecret+"'"); err != nil {
+		t.Fatal("meter role")
+	}
+	meterInput := func(target url.URL) *exec.Cmd {
+		input, err := json.Marshal(map[string]string{"dsn": target.String(), "meter": name, "account": team.resource.tenantID, "resource": team.installation.ID, "id": team.installation.ID + "-sample"})
+		if err != nil {
+			t.Fatal("meter config")
+		}
+		cmd := exec.CommandContext(ctx, commercial.binary, "sample-postgres")
+		cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "MATRIX_COMMERCE_SAMPLE_FILE=" + writeProtectedFile(t, t.TempDir(), "input", input)}
+		return cmd
+	}
+	if err := meterInput(address).Run(); err == nil {
+		t.Fatal("business login must not be a meter")
+	}
+	address.User = url.UserPassword("commerce_meter", meterSecret)
+	observed, err := meterInput(address).Output()
+	if err != nil {
+		t.Fatal("isolated size meter", err)
+	}
+	commercial.measure(t, team, other, observed)
+	return []string{password, sourceKey, appKey, meterSecret}
 }
