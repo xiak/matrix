@@ -200,3 +200,46 @@ func TestProjectionUsesTheSameMetersWithoutPostingFacts(t *testing.T) {
 		t.Fatal("missing reservation")
 	}
 }
+
+func TestSolutionWindowComparisonRequiresMatchingEvidence(t *testing.T) {
+	first := Margin{Product: "tenancy", Currency: "CNY", BookVersion: "v1", From: start, Until: start.Add(300 * time.Second), MonthSeconds: 2678400, MonthlyMinor: 100, CostNano: 5000, RevenueNano: 11201}
+	other := first
+	other.Product = "business-audit"
+	other.MonthlyMinor, other.CostNano, other.RevenueNano = 900, 73445, 100863
+	data := []Margin{first, other}
+	report, err := CompareWindow(data, 1000, 6250000000, 3000)
+	if err != nil || report.MonthlyEquivalentNano != 78445*8928 || report.DeltaNano != 78445-report.ForecastNano || report.GrossNano != 33619 || report.ForecastGrossNano != 112064-report.ForecastNano || report.GrossBPS != 3000 || !report.BelowTarget {
+		t.Fatal("unrounded threshold or aggregation", report, err)
+	}
+	for _, change := range []func(*Margin){
+		func(m *Margin) { m.Until = m.Until.Add(time.Microsecond) },
+		func(m *Margin) { m.From = m.From.Add(time.Second) },
+		func(m *Margin) { m.Product = "tenancy" },
+		func(m *Margin) { m.BookVersion = "v2" },
+		func(m *Margin) { m.Currency = "USD" },
+		func(m *Margin) { m.CostNano = math.MaxInt64 },
+		func(m *Margin) { m.MonthlyMinor++ },
+	} {
+		m := other
+		change(&m)
+		if _, err := CompareWindow([]Margin{first, m}, 1000, 6250000000, 3000); err == nil {
+			t.Fatal("invalid reconciliation")
+		}
+	}
+}
+
+func TestForecastAllocationDoesNotMutateThePool(t *testing.T) {
+	f := Forecast{Items: []Projection{{Quantity: 11, Nano: 11}, {Quantity: 8, Nano: 8}}, TotalNano: 19}
+	one, err := f.Portion(8, 24)
+	if err != nil || one.TotalNano != 7 || f.TotalNano != 19 || f.Items[0].Nano != 11 {
+		t.Fatal("incorrect pool share", one, err)
+	}
+	if _, err = one.Portion(1, 2); err == nil {
+		t.Fatal("allocated twice")
+	}
+	for _, w := range []int64{-1, 0, 25} {
+		if _, err = f.Portion(w, 24); err == nil {
+			t.Fatal("invalid reservation")
+		}
+	}
+}

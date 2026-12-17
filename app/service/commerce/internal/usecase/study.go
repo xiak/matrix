@@ -223,6 +223,9 @@ func (s Service) Margin(ctx context.Context, g Grant, id string) (Statement, err
 			if err != nil {
 				return Statement{}, err
 			}
+			// A capacity reservation can raise the published floor above
+			// the catalogue baseline. Keep the floor the buyer accepted.
+			check.ApprovedMinimumMinor = r.Trial.Basis.Profile(p.Profile).MinimumMinor
 			p.Pricing = &check
 		}
 		out.Portions[v.ID] = p

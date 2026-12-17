@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/cost"
@@ -11,6 +12,7 @@ import (
 )
 
 type Workbench struct {
+	ELK          *SearchCapacity             `json:"elk,omitempty"`
 	Alias        string                      `json:"alias"`
 	Template     quote.Template              `json:"template"`
 	Reservations map[string]cost.Reservation `json:"reservations"`
@@ -30,12 +32,13 @@ type ResourceCost struct {
 	Assessment quote.Assessment `json:"assessment"`
 }
 type Estimate struct {
-	Plan      quote.Blueprint `json:"plan"`
-	Period    string          `json:"period"`
-	Resources []ResourceCost  `json:"resources"`
-	CostNano  int64           `json:"costNano"`
-	GrossNano int64           `json:"grossNano"`
-	Digest    string          `json:"digest"`
+	BudgetBlocked bool            `json:"budgetBlocked,omitempty"`
+	Plan          quote.Blueprint `json:"plan"`
+	Period        string          `json:"period"`
+	Resources     []ResourceCost  `json:"resources"`
+	CostNano      int64           `json:"costNano"`
+	GrossNano     int64           `json:"grossNano"`
+	Digest        string          `json:"digest"`
 }
 type Proposal struct {
 	Brief  quote.Brief  `json:"brief"`
@@ -51,11 +54,12 @@ type Sheet struct {
 	Fingerprint string          `json:"fingerprint"`
 }
 type Solution struct {
-	Buyer    string        `json:"buyer"`
-	Adviser  string        `json:"adviser"`
-	Estimate Estimate      `json:"estimate"`
-	Sheet    Sheet         `json:"sheet"`
-	Trials   []quote.Trial `json:"trials"`
+	Confirmed *time.Time    `json:"-"`
+	Buyer     string        `json:"buyer"`
+	Adviser   string        `json:"adviser"`
+	Estimate  Estimate      `json:"estimate"`
+	Sheet     Sheet         `json:"sheet"`
+	Trials    []quote.Trial `json:"trials"`
 }
 
 func (s Service) Workspace(g Grant) (any, error) {
@@ -86,46 +90,40 @@ func (s Service) estimate(g Grant, d Alternative, now time.Time) (Estimate, quot
 	if err != nil {
 		return out, none, err
 	}
-	plan, err := w.Template.Recommend(d.Brief, d.Option, tenant, audit, now)
+	plans, err := w.Template.Candidates(d.Brief, d.Option, tenant, audit, now)
 	if err != nil {
 		return out, none, err
 	}
-	out.Plan = plan.Blueprint
-	for _, item := range plan.Items {
-		study, ok := s.Policy.Studies[item.Product]
-		if !ok || study.Buyer != g.Advises || study.Scope.Product != item.Product || study.Scope.Environment != d.Brief.Environment || len(study.Pool) > 0 {
-			return out, none, Denied
-		}
-		volume, storage := item.Selected.Selection["enterprises"], int64(0)
-		if item.Product == "business-audit" {
-			volume = item.Selected.Selection["eventsPerDay"]
-			storage = item.Selected.Estimates["retainedRawLimit"]
-			if storage <= 0 {
-				return out, none, quote.Outside
+	for _, plan := range plans {
+		result := Estimate{Period: out.Period, Plan: plan.Blueprint}
+		valid := true
+		for _, item := range plan.Items {
+			line, err := s.Policy.projectedLine(g.Advises, item, audit, now)
+			if err != nil {
+				return out, none, err
 			}
+			if w.ELK != nil && line.Assessment.BelowTarget {
+				valid = false
+				break
+			}
+			if line.Forecast.TotalNano > math.MaxInt64-result.CostNano {
+				return out, none, cost.Overflow
+			}
+			result.CostNano += line.Forecast.TotalNano
+			result.Resources = append(result.Resources, line)
 		}
-		f, err := study.Scope.Forecast(s.Policy.Book, w.Reservations, volume, storage, now)
-		if err != nil {
-			return out, none, err
+		if !valid {
+			continue
 		}
-		if f.TotalNano > math.MaxInt64-out.CostNano || f.TotalNano == 0 {
+		if plan.MonthlyMinor > math.MaxInt64/10000000 {
 			return out, none, cost.Overflow
 		}
-		out.CostNano += f.TotalNano
-		budget := s.Policy.Book.Centers[study.Scope.Center].BudgetMinor
-		rule := quote.Pricing{TargetBPS: w.TargetBPS, ForecastMinor: 1 + (f.TotalNano-1)/10000000, BudgetMinor: budget}
-		assessment, err := rule.Assess(*item.Selected.TotalMinor, f.TotalNano, 1, 1)
-		if err != nil {
-			return out, none, err
-		}
-		out.Resources = append(out.Resources, ResourceCost{item.Product, f, assessment})
+		result.GrossNano = plan.MonthlyMinor*10000000 - result.CostNano
+		result.BudgetBlocked = w.ELK != nil && plan.BudgetDeltaMinor > 0
+		result.Digest = digest([]any{"matrix.workbench.v1", g.Account, g.Principal, g.Advises, w, result})
+		return result, plan, nil
 	}
-	if out.Plan.MonthlyMinor > math.MaxInt64/10000000 {
-		return out, none, cost.Overflow
-	}
-	out.GrossNano = out.Plan.MonthlyMinor*10000000 - out.CostNano
-	out.Digest = digest([]any{"matrix.workbench.v1", g.Account, g.Principal, g.Advises, w, out})
-	return out, plan, nil
+	return out, none, quote.Unavailable
 }
 func (s Service) Compare(g Grant, c Comparison) ([]Estimate, error) {
 	if len(c.Options) < 1 || len(c.Options) > 4 {
@@ -153,6 +151,9 @@ func (s Service) Publish(ctx context.Context, g Grant, p Proposal) (Sheet, error
 	internal, plan, err := s.estimate(g, Alternative{p.Brief, p.Option}, now)
 	if err != nil {
 		return Sheet{}, err
+	}
+	if internal.BudgetBlocked {
+		return Sheet{}, quote.Budget
 	}
 	if p.Digest != internal.Digest {
 		return Sheet{}, quote.Stale
@@ -220,7 +221,7 @@ func (s Service) Accept(ctx context.Context, g Grant, id, fingerprint string) (t
 		return time.Time{}, quote.Stale
 	}
 	internal, plan, err := s.estimate(s.Policy.Grants[index], Alternative{v.Sheet.Plan.Brief, v.Sheet.Plan.Option}, now)
-	if err != nil || internal.Digest != v.Estimate.Digest || plan.Fingerprint != v.Sheet.Plan.Fingerprint {
+	if err != nil || internal.BudgetBlocked || internal.Digest != v.Estimate.Digest || plan.Fingerprint != v.Sheet.Plan.Fingerprint {
 		return time.Time{}, quote.Stale
 	}
 	for i, t := range v.Trials {
@@ -231,4 +232,69 @@ func (s Service) Accept(ctx context.Context, g Grant, id, fingerprint string) (t
 		}
 	}
 	return s.DB.AcceptSolution(ctx, v, g.Principal)
+}
+
+// SolutionMargin starts from a finance-authorized onboarding study. Neither
+// buyer identifiers nor a list of potentially unrelated receipts are input.
+func (s Service) SolutionMargin(ctx context.Context, g Grant, id string) (cost.Comparison, error) {
+	var empty cost.Comparison
+	anchor, ok := s.Policy.Studies[id]
+	if !g.Finance {
+		return empty, Denied
+	}
+	number, found := strings.CutSuffix(anchor.Quote, "-tenancy")
+	if !ok || anchor.Scope.Product != "tenancy" || !found || !quote.ValidSolutionID(number) || anchor.Buyer == "" {
+		return empty, Missing
+	}
+	v, err := s.DB.Solution(ctx, anchor.Buyer, number)
+	if err != nil {
+		return empty, err
+	}
+	if v.Confirmed == nil || v.Buyer != anchor.Buyer || v.Sheet.ID != number || len(v.Sheet.Plan.Items) != 2 || len(v.Estimate.Resources) != 2 || v.Estimate.Period != s.Policy.Book.Period || v.Estimate.Plan.Fingerprint != v.Sheet.Plan.Fingerprint {
+		return empty, quote.Stale
+	}
+	var lines []cost.Margin
+	target := v.Estimate.Resources[0].Assessment.TargetBPS
+	for i, item := range v.Sheet.Plan.Items {
+		if item.Product != []string{"tenancy", "business-audit"}[i] || item.Selected.TotalMinor == nil || v.Estimate.Resources[i].Product != item.Product || v.Estimate.Resources[i].Assessment.TargetBPS != target {
+			return empty, quote.Stale
+		}
+		receipt := number + "-" + item.Product
+		confirmed, err := s.DB.Lookup(ctx, v.Buyer, receipt)
+		if err != nil {
+			return empty, err
+		}
+		if confirmed.Confirmed == nil || !v.Confirmed.Equal(*confirmed.Confirmed) || confirmed.Trial.Result.Fingerprint != item.Selected.Fingerprint {
+			return empty, quote.Stale
+		}
+		study, member := "", ""
+		for key, d := range s.Policy.Studies {
+			if d.Scope.Product != item.Product || d.Scope.Environment != v.Sheet.Plan.Brief.Environment {
+				continue
+			}
+			for _, purchase := range d.purchases() {
+				if purchase.Buyer == v.Buyer && purchase.Quote == receipt {
+					if study != "" {
+						return empty, cost.Conflict
+					}
+					study, member = key, purchase.ID
+				}
+			}
+		}
+		if study == "" {
+			return empty, cost.Incomplete
+		}
+		statement, err := s.Margin(ctx, g, study)
+		if err != nil {
+			return empty, err
+		}
+		part, ok := statement.Portions[member]
+		if !ok || part.Profile != item.Selected.Profile || part.MonthlyMinor != *item.Selected.TotalMinor {
+			return empty, quote.Stale
+		}
+		m := statement.Margin
+		m.MonthlyMinor, m.CostNano, m.RevenueNano = part.MonthlyMinor, part.CostNano, part.RevenueNano
+		lines = append(lines, m)
+	}
+	return cost.CompareWindow(lines, v.Sheet.Plan.MonthlyMinor, v.Estimate.CostNano, target)
 }

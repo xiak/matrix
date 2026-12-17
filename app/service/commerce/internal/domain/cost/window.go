@@ -354,3 +354,82 @@ func positivePrices(prices map[string]int64) map[string]int64 {
 	}
 	return p
 }
+
+// Comparison is one accepted solution in a common observation window.
+// The monthly equivalent is an extrapolation, never a new ledger fact.
+type Comparison struct {
+	Currency              string    `json:"currency"`
+	From                  time.Time `json:"from"`
+	Until                 time.Time `json:"until"`
+	MonthSeconds          int64     `json:"monthSeconds"`
+	MonthlyMinor          int64     `json:"monthlyMinor"`
+	MonthlyForecastNano   int64     `json:"monthlyForecastNano"`
+	MonthlyEquivalentNano int64     `json:"monthlyEquivalentNano"`
+	RevenueNano           int64     `json:"revenueNano"`
+	ForecastNano          int64     `json:"forecastNano"`
+	CostNano              int64     `json:"costNano"`
+	DeltaNano             int64     `json:"deltaNano"`
+	ForecastGrossNano     int64     `json:"forecastGrossNano"`
+	GrossNano             int64     `json:"grossNano"`
+	ForecastBPS           int64     `json:"forecastBps"`
+	GrossBPS              int64     `json:"grossBps"`
+	TargetBPS             int64     `json:"targetBps"`
+	BelowTarget           bool      `json:"belowTarget"`
+}
+
+func CompareWindow(parts []Margin, price, forecast, target int64) (Comparison, error) {
+	if len(parts) == 0 || price <= 0 || forecast <= 0 || target < 0 || target >= 10000 {
+		return Comparison{}, Invalid
+	}
+	first := parts[0]
+	out := Comparison{Currency: first.Currency, From: first.From, Until: first.Until, MonthSeconds: first.MonthSeconds, MonthlyForecastNano: forecast, TargetBPS: target}
+	duration := out.Until.Sub(out.From)
+	seconds := int64(duration / time.Second)
+	if seconds <= 0 || duration%time.Second != 0 || seconds > out.MonthSeconds || out.Currency == "" {
+		return Comparison{}, Invalid
+	}
+	seen := map[string]bool{}
+	for _, m := range parts {
+		if !m.From.Equal(out.From) || !m.Until.Equal(out.Until) || m.MonthSeconds != out.MonthSeconds || m.Currency != out.Currency || m.BookVersion != first.BookVersion || m.Product == "" || seen[m.Product] {
+			return Comparison{}, Incomplete
+		}
+		seen[m.Product] = true
+		if m.MonthlyMinor < 0 || m.CostNano < 0 || m.RevenueNano < 0 {
+			return Comparison{}, Invalid
+		}
+		if m.MonthlyMinor > math.MaxInt64-out.MonthlyMinor || m.CostNano > math.MaxInt64-out.CostNano || m.RevenueNano > math.MaxInt64-out.RevenueNano {
+			return Comparison{}, Overflow
+		}
+		out.MonthlyMinor += m.MonthlyMinor
+		out.RevenueNano += m.RevenueNano
+		out.CostNano += m.CostNano
+	}
+	if out.MonthlyMinor != price || out.RevenueNano == 0 {
+		return Comparison{}, Incomplete
+	}
+	var err error
+	out.ForecastNano, err = scaled(forecast, seconds, out.MonthSeconds)
+	if err != nil {
+		return Comparison{}, err
+	}
+	out.MonthlyEquivalentNano, err = scaled(out.CostNano, out.MonthSeconds, seconds)
+	if err != nil {
+		return Comparison{}, err
+	}
+	out.DeltaNano = out.CostNano - out.ForecastNano
+	out.GrossNano = out.RevenueNano - out.CostNano
+	out.ForecastGrossNano = out.RevenueNano - out.ForecastNano
+	ratio := func(gross int64) (int64, error) {
+		return rounded(new(big.Int).Mul(big.NewInt(gross), big.NewInt(10000)), out.RevenueNano)
+	}
+	out.ForecastBPS, err = ratio(out.ForecastGrossNano)
+	if err != nil {
+		return Comparison{}, err
+	}
+	out.GrossBPS, err = ratio(out.GrossNano)
+	if err != nil {
+		return Comparison{}, err
+	}
+	out.BelowTarget = new(big.Int).Mul(big.NewInt(out.GrossNano), big.NewInt(10000)).Cmp(new(big.Int).Mul(big.NewInt(out.RevenueNano), big.NewInt(target))) < 0
+	return out, nil
+}

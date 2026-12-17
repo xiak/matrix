@@ -47,7 +47,10 @@ async function exercise() {
     assert.notEqual(await choice.locator("path.active").getAttribute("d"), before);
     assert.match(await choice.locator("tbody tr:last-child td:first-child").textContent(), /客户应用/);
     await identity.selectOption("enterprise");
-    await page.fill("#quote", "retail-browser");
+    // Issue a separate proposal. The load test already owns "trial" and
+    // its buyer may have confirmed a different tier in a shared pool.
+    const reference = "retail-browser";
+    await page.fill("#quote", reference);
     await page.setViewportSize({ width: 1360, height: 1380 });
     await page.locator("#options").evaluate((node) => node.scrollIntoView({ block: "center" }));
     await capture("#options", "solution-topology");
@@ -56,15 +59,61 @@ async function exercise() {
     await page.click("#configure button");
     await page.waitForSelector("#results .amount");
     assert.equal(await page.locator("#results .amount").count(), 2);
-    assert.match(await page.locator("#results").innerText(), /28\.20/);
-    await page.fill("#budget", "24");
-    assert.equal(await page.locator("#results section").count(), 0);
-    await page.fill("#budget", "25");
-    await page.click("#configure button");
-    await page.waitForSelector("#results .amount");
-    await capture("#results", "solution-comparison");
-    step = "quote";
-    await page.locator("#results button").last().click();
+    if (input.tiers) {
+      const results = page.locator("#results section");
+      const recommended = results.first();
+      assert.match(await recommended.innerText(), /基础版 · 共享 ELK/);
+      assert.match(await recommended.innerText(), /35\.20/);
+      assert.match(await recommended.innerText(), /8 \/ 24/);
+      assert.match(await results.last().innerText(), /企业版 · 独享 ELK/);
+      assert.equal(await results.last().locator("button").count(), 0);
+      await capture("#results", "solution-comparison");
+      const compute = async () => {
+        assert.equal(await results.count(), 0);
+        await page.click("#configure button");
+        await page.waitForSelector("#results section");
+      };
+      const set = async (k, v) => page.fill("#requirements input[name=" + k + "]", String(v));
+      await page.selectOption("#placement", "dedicated");
+      await compute();
+      assert.match(await recommended.innerText(), /独享 ELK/);
+      assert.equal(await page.locator("#results button").count(), 0);
+      await page.selectOption("#placement", "auto");
+      await set("enterprises", 2);
+      await set("eventsPerDay", 16);
+      await set("eventsPerSecond", 4);
+      await set("retentionDays", 60);
+      await set("concurrentQueries", 2);
+      await page.fill("#budget", "70");
+      await compute();
+      assert.match(await recommended.innerText(), /专业版 · 共享 ELK/);
+      assert.match(await recommended.innerText(), /67\.20/);
+      await capture("#results", "solution-growth");
+      await set("eventsPerDay", 32);
+      await set("eventsPerSecond", 8);
+      await set("retentionDays", 90);
+      await set("concurrentQueries", 4);
+      await page.selectOption("#placement", "shared");
+      await compute();
+      assert.equal(await page.locator("#results .amount").count(), 0);
+      await page.selectOption("#placement", "auto");
+      await page.fill("#budget", "115");
+      await compute();
+      assert.match(await recommended.innerText(), /企业版 · 独享 ELK/);
+      assert.match(await recommended.innerText(), /112\.20/);
+      step = "quote";
+      await recommended.locator("button").click();
+    } else {
+      assert.match(await page.locator("#results").innerText(), /28\.20/);
+      await page.fill("#budget", "24");
+      assert.equal(await page.locator("#results section").count(), 0);
+      await page.fill("#budget", "25");
+      await page.click("#configure button");
+      await page.waitForSelector("#results .amount");
+      await capture("#results", "solution-comparison");
+      step = "quote";
+      await page.locator("#results button").last().click();
+    }
     await page.waitForSelector("#offer .amount");
     await page.click("#reset");
     assert.equal(await page.locator("#results").textContent(), "");
@@ -72,7 +121,7 @@ async function exercise() {
     step = "buyer";
     await page.selectOption("#role", "buyer");
     await page.fill("#credential", input.buyer);
-    await page.fill("#lookup", "retail-browser");
+    await page.fill("#lookup", reference);
     await page.click("#login button");
     await page.waitForSelector("#offer .amount");
     assert.ok(!/内部成本|毛利|synthetic-window/.test(await page.locator("body").innerText()));
@@ -85,9 +134,11 @@ async function exercise() {
     await page.locator("#offer button").click();
     const raw = fs.readFileSync(await (await ready).path(), "utf8");
     assert.ok(
-      !/forecast|costNano|grossNano|buyer|adviser|principal|synthetic-window|password/.test(raw),
+      !/weight|capacity|poolNano|forecast|costNano|grossNano|buyer|adviser|principal|synthetic-window|password/.test(
+        raw,
+      ),
     );
-    assert.equal(JSON.parse(raw).plan.monthlyMinor, 2820);
+    assert.equal(JSON.parse(raw).plan.monthlyMinor, input.tiers ? 11220 : 2820);
     step = "mobile";
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(

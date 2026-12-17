@@ -10,6 +10,12 @@ const names = {
   client: "客户应用",
   tenancy: "企业入驻",
   "business-audit": "业务审计",
+  basic: "基础版",
+  professional: "专业版",
+  enterprise: "企业版",
+  shared: "共享 ELK",
+  dedicated: "独享 ELK",
+  sandbox: "沙箱",
   enterprises: "企业数",
   retentionHours: "租户记录保留小时",
   eventsPerDay: "每日事件数",
@@ -89,6 +95,7 @@ const messages = {
   forbidden: "当前会话未获授权或已失效。",
   not_found: "报价不可用，请核对编号与账号。",
   invalid_requirement: "请填全需求，核对事件大小、在线天数和保留期限。",
+  solution_over_budget: "报价超出客户预算，调整需求或预算后重新评估。",
   outside_joint_evidence: "这组规格或峰值时长缺少联合验收依据，请调整规格或转人工评估。",
   amount_out_of_range: "数量或金额超出可计算范围。",
   selection_changed: "方案或报价已发生变化，请重新评估并使用新编号。",
@@ -134,6 +141,7 @@ function clear() {
   byId("studio").hidden = byId("reset").hidden = true;
   byId("access").hidden = false;
   variants.length = 0;
+  byId("placement").onchange = null;
   byId("quote").value = "";
   for (const key of Object.keys(demand)) delete demand[key];
   byId("budget").value = "25";
@@ -199,6 +207,9 @@ function topology(identity) {
 }
 function product(panel, offer, i) {
   const group = make("div");
+  const tiered = Boolean(workspace.template.auditIsolation);
+  const search = tiered && offer.product === "business-audit";
+  const alternative = search && i === 1;
   group.append(make("h3", unit(offer.product) + " · " + offer.revision));
   const mode = select(
     [
@@ -206,10 +217,10 @@ function product(panel, offer, i) {
       ["preset", "使用预设"],
       ["custom", "自选规格"],
     ],
-    i ? "custom" : "recommend",
+    tiered ? (alternative ? "preset" : "recommend") : i ? "custom" : "recommend",
   );
   const profile = select(
-    offer.profiles.map((p) => [p.id, p.id]),
+    offer.profiles.map((p) => [p.id, unit(p.id) + (p.placement ? " · " + unit(p.placement) : "")]),
     offer.profiles[0].id,
   );
   const inputs = make("div", undefined, "fields");
@@ -223,6 +234,20 @@ function product(panel, offer, i) {
       values[k] = input;
       inputs.append(field(unit(k), input));
     }
+  }
+  if (alternative) {
+    const fallback = () => {
+      const requested = byId("placement").value;
+      const list = offer.profiles.filter((p) => requested === "auto" || p.placement === requested);
+      profile.value = (
+        list.find((p) => p.placement === "dedicated") ||
+        list.at(-1) ||
+        offer.profiles[0]
+      ).id;
+      update();
+    };
+    byId("placement").onchange = fallback;
+    fallback();
   }
   mode.onchange = profile.onchange = update;
   update();
@@ -244,6 +269,14 @@ function product(panel, offer, i) {
 }
 function showDesign() {
   const t = workspace.template;
+  const tiered = Boolean(t.auditIsolation);
+  byId("placement").value = "auto";
+  byId("search-policy").hidden = !tiered;
+  if (tiered) {
+    byId("budget").value = "36";
+    byId("selection-policy").textContent =
+      "按容量和检索隔离筛选已验证规格，优先推荐达到目标毛利的最低月价。超预算可比较，调整后才能生成报价。";
+  }
   byId("studio").hidden = false;
   byId("context").replaceChildren(
     ...[
@@ -267,14 +300,27 @@ function showDesign() {
     concurrentQueries: 1,
     maxExport: 0,
   };
+  if (tiered) Object.assign(defaults, { eventsPerDay: 8, eventsPerSecond: 2, typicalBytes: 192 });
   for (const [k, v] of Object.entries(defaults)) {
     const input = number(v, k === "maxExport" ? 0 : 1);
+    input.name = k;
     demand[k] = input;
     byId("requirements").append(field(unit(k), input));
   }
   for (let i = 0; i < 2; i++) {
     const panel = make("section");
-    panel.append(make("h2", i ? "方案 B · 预留增长" : "方案 A · 满足当前需求"));
+    panel.append(
+      make(
+        "h2",
+        tiered
+          ? i
+            ? "方案 B · 指定档位对照"
+            : "方案 A · 需求选型"
+          : i
+            ? "方案 B · 预留增长"
+            : "方案 A · 满足当前需求",
+      ),
+    );
     const box = make("div");
     const identity = select(
       [
@@ -325,7 +371,7 @@ function bill(plan, box) {
       ["产品", "档位", "月报价"],
       plan.items.map((it) => [
         unit(it.product),
-        it.selected.profile,
+        unit(it.selected.profile) + (it.placement ? " · " + unit(it.placement) : ""),
         currency(it.selected.totalMinor / 100),
       ]),
     ),
@@ -352,6 +398,8 @@ function bill(plan, box) {
         ]),
       ),
     );
+    if (item.selected.adjustmentMinor)
+      details.append(make("small", "最低价补差 " + currency(item.selected.adjustmentMinor / 100)));
   }
   box.append(details);
 }
@@ -366,6 +414,7 @@ byId("configure").onsubmit = (event) => {
     template: t.version,
     region: t.region,
     isolation: t.isolation,
+    ...(t.auditIsolation ? { placement: byId("placement").value } : {}),
     recovery: "best-effort",
     environment: "sandbox",
     needs: Object.fromEntries(Object.entries(demand).map(([k, v]) => [k, v.valueAsNumber])),
@@ -373,11 +422,56 @@ byId("configure").onsubmit = (event) => {
   };
   const options = variants.map((read) => read());
   run(async (mark) => {
-    const results = await api("workbench/compare", { brief, options });
+    const results = t.auditIsolation
+      ? await Promise.all(
+          options.map(async (option) => {
+            try {
+              return (await api("workbench/compare", { brief, options: [option] }))[0];
+            } catch (e) {
+              if (e.message === "outside_joint_evidence" || e.message === "invalid_requirement")
+                return { blocked: messages[e.message] };
+              throw e;
+            }
+          }),
+        )
+      : await api("workbench/compare", { brief, options });
     if (mark !== revision) return;
     results.forEach((r, i) => {
       const box = make("section");
       box.append(make("h2", i ? "方案 B" : "方案 A"));
+      if (r.blocked) {
+        box.append(make("p", r.blocked, "warning"));
+        byId("results").append(box);
+        return;
+      }
+      const audit = r.plan.items.find((x) => x.product === "business-audit");
+      if (audit.placement) {
+        const v = audit.selected.selection;
+        const title =
+          options[i].audit.mode === "recommend" && options[i].tenancy.mode === "recommend"
+            ? r.budgetBlocked
+              ? "最低可行价"
+              : "推荐"
+            : "指定规格";
+        const tag = make(
+          "div",
+          title + " · " + unit(audit.selected.profile) + " · " + unit(audit.placement),
+          "placement",
+        );
+        box.append(
+          tag,
+          make(
+            "p",
+            "每日 " +
+              v.eventsPerDay +
+              " 条 · 峰值每秒 " +
+              v.eventsPerSecond +
+              " 条 · 保留 " +
+              v.retentionDays +
+              " 天",
+          ),
+        );
+      }
       bill(r.plan, box);
       box.append(
         make("h3", "内部成本 · 模拟费率 / " + r.period),
@@ -404,12 +498,28 @@ byId("configure").onsubmit = (event) => {
         ),
         make(
           "small",
-          "相对方案 " +
-            (i ? "A" : "B") +
-            " 的月报价差额 " +
-            currency((r.plan.monthlyMinor - results[1 - i].plan.monthlyMinor) / 100),
+          results[1 - i].blocked
+            ? "另一方案不满足约束"
+            : "相对方案 " +
+                (i ? "A" : "B") +
+                " 的月报价差额 " +
+                currency((r.plan.monthlyMinor - results[1 - i].plan.monthlyMinor) / 100),
         ),
       );
+      const allocation = r.resources.find((x) => x.product === "business-audit").forecast;
+      if (allocation.capacity)
+        box.append(
+          make(
+            "small",
+            "共享池按预留日额度分摊 " +
+              allocation.weight +
+              " / " +
+              allocation.capacity +
+              " · 全池月成本 " +
+              currency(allocation.poolNano / 1e9),
+          ),
+        );
+      else if (audit.placement) box.append(make("small", "独享方案承担整套审计资源成本。"));
       const cost = make("details");
       cost.append(
         make("summary", "查看资源与内部用量假设"),
@@ -425,22 +535,25 @@ byId("configure").onsubmit = (event) => {
           ),
         ),
       );
-      box.append(
-        cost,
-        button(
-          "生成方案 " + (i ? "B" : "A") + " 客户报价",
-          async (active) => {
-            const sheet = await api("solutions", {
-              brief,
-              option: options[i],
-              id: byId("quote").value,
-              digest: r.digest,
-            });
-            if (active === revision) showSheet(sheet, false);
-          },
-          "primary",
-        ),
-      );
+      box.append(cost);
+      if (r.budgetBlocked) {
+        box.append(make("p", "超出预算，暂不能生成报价。调整预算或需求后重新计算。", "budget-alert"));
+      } else
+        box.append(
+          button(
+            "生成方案 " + (i ? "B" : "A") + " 客户报价",
+            async (active) => {
+              const sheet = await api("solutions", {
+                brief,
+                option: options[i],
+                id: byId("quote").value,
+                digest: r.digest,
+              });
+              if (active === revision) showSheet(sheet, false);
+            },
+            "primary",
+          ),
+        );
       byId("results").append(box);
     });
     byId("results").scrollIntoView({ block: "nearest" });

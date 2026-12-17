@@ -12,6 +12,7 @@ import (
 type studyReceipts struct {
 	Storage
 	byBuyer map[string]Record
+	bundle  Solution
 }
 
 func (db studyReceipts) Lookup(_ context.Context, buyer, id string) (Record, error) {
@@ -20,6 +21,47 @@ func (db studyReceipts) Lookup(_ context.Context, buyer, id string) (Record, err
 		return Record{}, Missing
 	}
 	return r, nil
+}
+
+func (db studyReceipts) Solution(_ context.Context, buyer, id string) (Solution, error) {
+	if db.bundle.Buyer != buyer || db.bundle.Sheet.ID != id {
+		return Solution{}, Missing
+	}
+	return db.bundle, nil
+}
+
+func TestSolutionRequiresTheSameBuyerAndConfirmation(t *testing.T) {
+	now := time.Unix(1777777777, 0).UTC()
+	price := int64(1800)
+	line := quote.Candidate{Fingerprint: "agreed", TotalMinor: &price}
+	plan := quote.Blueprint{Fingerprint: "proposal", Items: []quote.LineItem{{Product: "tenancy", Selected: line}, {Product: "business-audit"}}}
+	order := Solution{Buyer: "a", Sheet: Sheet{ID: "trial", Plan: plan}, Estimate: Estimate{
+		Period: "2026-05", Plan: plan, Resources: []ResourceCost{{Product: "tenancy"}, {Product: "business-audit"}},
+	}}
+	db := &studyReceipts{bundle: order, byBuyer: map[string]Record{}}
+	service := Service{DB: db, Policy: Policy{Book: cost.Book{Period: order.Estimate.Period}, Studies: map[string]Study{
+		"a": {Buyer: "a", Quote: "trial-tenancy", Scope: cost.Scope{Product: "tenancy"}},
+		"b": {Buyer: "b", Quote: "trial-tenancy", Scope: cost.Scope{Product: "tenancy"}},
+	}}}
+	finance := Grant{Finance: true}
+	check := func(g Grant, center string, want error) {
+		t.Helper()
+		if _, err := service.SolutionMargin(t.Context(), g, center); err != want {
+			t.Fatalf("expected %v, got %v", want, err)
+		}
+	}
+	check(Grant{Advises: "a"}, "a", Denied)
+	check(finance, "b", Missing)
+	check(finance, "a", quote.Stale)
+	db.bundle.Confirmed = &now
+	check(finance, "a", Missing)
+	later := now.Add(time.Microsecond)
+	receipt := Record{Trial: quote.Trial{ID: "trial-tenancy", Result: line}, Confirmed: &later}
+	db.byBuyer["a"] = receipt
+	check(finance, "a", quote.Stale)
+	receipt.Confirmed, receipt.Trial.Result.Fingerprint = &now, "another"
+	db.byBuyer["a"] = receipt
+	check(finance, "a", quote.Stale)
 }
 
 func TestPoolBindsEachConfirmedReservationOnce(t *testing.T) {
@@ -83,5 +125,83 @@ func TestLowOccupancyAlertsWithoutRepricing(t *testing.T) {
 	if err != nil || row.CostNano != m.CostNano || row.GrossBPS == nil || *row.GrossBPS != 1000 ||
 		!a.OverBudget || !a.BelowTarget || a.ApprovedMinimumMinor != m.MonthlyMinor || a.RecommendedMinimumMinor != 5555 || row.MonthlyMinor != 4320 {
 		t.Fatal("low occupancy must alert finance and preserve the confirmed price", row, a, err)
+	}
+}
+
+func TestTieredSearchCostsFollowOccupiedReservations(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	b := cost.Book{Period: "2026-12", Version: "trial", Currency: "CNY", Centers: map[string]cost.Center{"audit": {Account: "provider", Payer: "company"}}, Meters: map[string]cost.Meter{}}
+	scope := cost.Scope{Center: "audit", Product: "business-audit", Environment: "sandbox", Seconds: 300}
+	capacity := SearchCapacity{AuditTariff: "published", SharedProfiles: []string{"base", "pro"}, Shared: map[string]cost.Reservation{}, Dedicated: map[string]cost.Reservation{}}
+	for _, name := range []string{"web", "postgres", "elasticsearch", "logstash", "kibana"} {
+		add := func(unit string, block int64) string {
+			id := name + "-" + unit
+			b.Meters[id] = cost.Meter{Source: cost.RuntimeSource, Account: "provider", Resource: name, Product: scope.Product, Environment: "sandbox", Unit: unit, Rate: &cost.Rate{Version: "one", Block: block, Minor: 1}}
+			return id
+		}
+		m := cost.ResourceMeters{Service: name, CPU: add("cpu-nanosecond", time.Hour.Nanoseconds()), Running: add("instance-millisecond", time.Hour.Milliseconds())}
+		if name == "postgres" {
+			m.Storage = add("byte-millisecond", 1000000000000)
+		}
+		scope.Resources = append(scope.Resources, m)
+		capacity.Shared[name] = cost.Reservation{MilliCPU: 10}
+		capacity.Dedicated[name] = cost.Reservation{MilliCPU: 5}
+	}
+	o := quote.Offer{Product: scope.Product, Isolation: "workspace", PricingVersion: "approved", Currency: b.Currency}
+	rules := map[string]quote.Pricing{}
+	fixed := func(v int64) quote.Limit { return quote.Limit{Min: v, Max: v, Step: 1, Preset: v} }
+	for i, id := range []string{"base", "pro", "enterprise"} {
+		place := "shared"
+		if i == 2 {
+			place = "dedicated"
+		}
+		o.Profiles = append(o.Profiles, quote.Profile{ID: id, Placement: place, Limits: map[string]quote.Limit{
+			"eventsPerDay": fixed(8 << i), "maxEventBytes": fixed(1024), "retentionDays": fixed(30),
+		}})
+		rules[id] = quote.Pricing{TargetBPS: 3000, MinimumMinor: 100, BudgetMinor: 10000, ForecastMinor: 1}
+	}
+	p := Policy{Book: b, Workbench: &Workbench{TargetBPS: 3000, Template: quote.Template{AuditIsolation: "workspace"}, ELK: &capacity}, Studies: map[string]Study{"published": {Scope: scope}}, Pricing: map[string]map[string]quote.Pricing{o.Product: rules}}
+	projected := func(i int) cost.Forecast {
+		t.Helper()
+		result, err := p.searchForecast(o, o.Profiles[i], now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	base, pro, solo := projected(0), projected(1), projected(2)
+	if base.Capacity != 24 || base.Weight != 8 || pro.Weight != 16 || base.TotalNano+pro.TotalNano != base.PoolNano || pro.PoolNano != base.PoolNano || solo.PoolNano != 0 {
+		t.Fatal("wrong occupancy")
+	}
+	approved, err := p.approved(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range []cost.Forecast{base, pro, solo} {
+		price := approved.Profiles[i].MinimumMinor
+		if price <= 100 || price*7000000 < f.TotalNano || o.Profiles[i].MinimumMinor != 0 {
+			t.Fatal("forecast failed to protect price", i)
+		}
+	}
+	capacity.SharedProfiles = nil
+	only := projected(0)
+	next, err := p.approved(o)
+	if err != nil || only.TotalNano != only.PoolNano || only.Capacity != 8 || next.Profiles[0].MinimumMinor <= approved.Profiles[0].MinimumMinor || projected(2).TotalNano != solo.TotalNano {
+		t.Fatal("empty pool subsidized by absent customers")
+	}
+	minimum := next.Profiles[0].MinimumMinor
+	item := quote.LineItem{Product: o.Product, Selected: quote.Candidate{Profile: "base", TotalMinor: &minimum}}
+	line, err := p.projectedLine("buyer", item, next, now)
+	if err != nil || line.Assessment.ApprovedMinimumMinor != minimum || line.Assessment.BelowTarget || line.Forecast.TotalNano != only.TotalNano {
+		t.Fatal("adviser's estimate diverged from the protected price", err)
+	}
+	capacity.SharedProfiles = []string{"enterprise"}
+	if _, err = p.approved(o); err == nil {
+		t.Fatal("dedicated subscriber counted in the shared pool")
+	}
+	capacity.SharedProfiles = nil
+	delete(capacity.Dedicated, "kibana")
+	if _, err = p.approved(o); err == nil {
+		t.Fatal("incomplete ELK estimate")
 	}
 }

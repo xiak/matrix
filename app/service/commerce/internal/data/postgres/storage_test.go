@@ -107,6 +107,9 @@ func TestTrialPersistence(t *testing.T) {
 	if _, err := db.AcceptSolution(ctx, v, "u"); !errors.Is(err, quote.Stale) {
 		t.Fatal("accepted duplicate receipt", err)
 	}
+	if pending, err := db.Solution(ctx, "a", "bundle"); err != nil || pending.Confirmed != nil {
+		t.Fatal("a failed purchase became chargeable", err)
+	}
 	if _, err := db.Lookup(ctx, "a", left.ID); !errors.Is(err, usecase.Missing) {
 		t.Fatal("partial quote")
 	}
@@ -133,6 +136,16 @@ func TestTrialPersistence(t *testing.T) {
 		if next := <-timestamps; next.IsZero() || !next.Equal(at) {
 			t.Fatal("duplicate bundle acknowledgement")
 		}
+	}
+	if err := owner.Provision(ctx); err != nil {
+		t.Fatal("reapply commerce schema", err)
+	}
+	accepted, err := db.Solution(ctx, "a", "corrected")
+	if err != nil || accepted.Confirmed == nil || !at.Equal(*accepted.Confirmed) || accepted.Estimate.Digest != bundle.Estimate.Digest {
+		t.Fatal("lost original approval or forecast", err)
+	}
+	if _, err := db.Solution(ctx, "other", "corrected"); err != usecase.Missing {
+		t.Fatal("another buyer saw an accepted solution")
 	}
 	for _, line := range v.Trials {
 		got, err := db.Lookup(ctx, "a", line.ID)

@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,15 +40,21 @@ func configureAuditStudy(t *testing.T, root string, study, pricing map[string]an
 		t.Fatal("trial internal pricing")
 	}
 	pricing["business-audit"] = json.RawMessage(raw)
+	quoted := func(tier string) string {
+		if placementTrial() {
+			return "trial-business-audit"
+		}
+		return "audit-" + tier
+	}
 	study["scope"].(map[string]any)["seconds"] = steadySeconds
 	switch auditExperiment() {
 	case "shared":
 		delete(study, "buyer")
 		delete(study, "quote")
 		study["dimension"] = "eventsPerDay"
-		study["pool"] = []map[string]string{{"id": "basic", "buyer": buyer.account, "quote": "audit-basic"}, {"id": "professional", "buyer": other.account, "quote": "audit-professional"}}
+		study["pool"] = []map[string]string{{"id": "basic", "buyer": buyer.account, "quote": quoted("basic")}, {"id": "professional", "buyer": other.account, "quote": quoted("professional")}}
 	case "enterprise":
-		study["quote"] = "audit-enterprise"
+		study["quote"] = quoted("enterprise")
 	default:
 		t.Fatal("unknown experiment")
 	}
@@ -63,6 +70,14 @@ func (c *commercialTrial) selectTier(t *testing.T, tier string, scale int, buyer
 	t.Helper()
 	size := 8 << scale
 	v := auditSubscriber{tier: tier, space: "company-" + tier, role: "audit_" + tier, password: testSecret(), source: testSecret(), verify: testSecret(), capacity: size}
+	if placementTrial() {
+		line, ok := c.plans[tier]
+		if !ok || line.Profile != tier {
+			t.Fatal("unconfirmed tier", tier)
+		}
+		v.plan, v.revision, v.monthly = line.Parameters, line.Revision, line.Price
+		return v
+	}
 	req := map[string]any{"product": "business-audit", "revision": "audit-tiers-v1", "region": "local-primary", "currency": "CNY", "isolation": "workspace", "mode": "preset", "profile": tier,
 		"needs": map[string]int{"eventsPerDay": size, "eventsPerSecond": 2 << scale, "retentionDays": 30 * (scale + 1), "maxPending": size, "maxEventBytes": 1024, "maxExport": 0, "concurrentQueries": 1 << scale}}
 	var options []struct {
@@ -289,7 +304,19 @@ func runTierTraffic(t *testing.T, api trialAPI, tenants []auditSubscriber, colle
 			t.Fatal("receipt boundary", v.tier)
 		}
 	}
+	sample := func() []json.RawMessage {
+		readings := make([]json.RawMessage, len(c.hosts)+1)
+		var wg sync.WaitGroup
+		for i, h := range c.hosts {
+			wg.Add(1)
+			go func() { defer wg.Done(); readings[i+1] = h.collect() }()
+		}
+		readings[0] = collect()
+		wg.Wait()
+		return readings
+	}
 	var start time.Time
+	var initial, final []json.RawMessage
 	var before, after, prev json.RawMessage
 	// A ready endpoint can still be doing first-start background work.
 	// Use a fixed settling period for both stacks, without selecting a
@@ -305,7 +332,8 @@ func runTierTraffic(t *testing.T, api trialAPI, tenants []auditSubscriber, colle
 	for minute := 0; minute < warmMinutes+billedMinutes; minute++ {
 		base := time.Now()
 		if minute == warmMinutes {
-			before = collect()
+			initial = sample()
+			before = initial[0]
 			prev = before
 			start = time.Now().UTC().Truncate(time.Microsecond)
 		}
@@ -317,6 +345,11 @@ func runTierTraffic(t *testing.T, api trialAPI, tenants []auditSubscriber, colle
 			for i, v := range tenants {
 				per := v.capacity / (warmMinutes + billedMinutes)
 				if j%(8/per) == 0 {
+					if len(c.hosts) > 0 {
+						h := c.hosts[i]
+						entity := []string{"one", "two"}[(minute*per+j/(8/per))%h.count]
+						h.api.call(t, h.key, "enterprises/"+entity, nil, 200)
+					}
 					pulse(v, minute*per+j/(8/per)+1)
 					if minute == 0 && j == 0 && i == 0 && len(tenants) > 1 {
 						api.call(t, tenants[1].source, "receipts/event-001", nil, 403)
@@ -335,7 +368,8 @@ func runTierTraffic(t *testing.T, api trialAPI, tenants []auditSubscriber, colle
 			t.Logf("warm-up minute %d no backlog", minute+1)
 			continue
 		}
-		after = collect()
+		final = sample()
+		after = final[0]
 		type snap map[string]struct {
 			CPUNanoseconds int64
 			At             time.Time
@@ -400,6 +434,11 @@ func runTierTraffic(t *testing.T, api trialAPI, tenants []auditSubscriber, colle
 		}
 	}
 	c.verifyTierBill(t, team, tenants, start, before, after)
+	for i, h := range c.hosts {
+		c.api.call(t, c.finance.key, "studies/"+h.team.center()+"/solution-margin", nil, 422)
+		c.verifyMargin(t, h.team, start, initial[i+1], final[i+1], h.revision)
+		c.verifyPlacement(t, h, tenants[i].tier, start)
+	}
 }
 
 func (c *commercialTrial) verifyTierBill(t *testing.T, team serviceTeam, tenants []auditSubscriber, start time.Time, before, after json.RawMessage) {
@@ -421,11 +460,8 @@ func (c *commercialTrial) verifyTierBill(t *testing.T, team serviceTeam, tenants
 	}
 	var bill struct {
 		CostNano, RevenueNano, GrossNano, MonthSeconds int64
-		Charges                                        []struct {
-			Meter, Service, Unit string
-			Nano, Quantity       int64
-		}
-		Portions map[string]struct {
+		Charges                                        []trialCharge
+		Portions                                       map[string]struct {
 			Profile                                                          string
 			MonthlyMinor, CostNano, RevenueNano, GrossNano, GrossBPS, Weight int64
 			ChargesNano                                                      map[string]int64
@@ -483,7 +519,7 @@ func (c *commercialTrial) verifyTierBill(t *testing.T, team serviceTeam, tenants
 		if unallocated != 0 {
 			t.Fatal("duplicate or omitted expense")
 		}
-		t.Logf("meter %s %s %d nano-CNY=%d", line.Service, line.Unit, line.Quantity, line.Nano)
+		line.verify(t, steadySeconds)
 	}
 	t.Logf("TOTAL seconds=%d monthSeconds=%d costNano=%d revenueNano=%d grossNano=%d", steadySeconds, bill.MonthSeconds, bill.CostNano, bill.RevenueNano, bill.GrossNano)
 }

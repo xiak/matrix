@@ -184,10 +184,16 @@ func TestSolutionRecommendationKeepsJointEvidenceAndAmounts(t *testing.T) {
 	}
 	tenant := offer("tenancy", "enterprises", "retentionHours")
 	audit := offer("business-audit", "eventsPerDay", "maxEventBytes", "eventsPerSecond", "retentionDays", "concurrentQueries", "maxExport", "maxPending")
-	template := Template{"trial", "r1", "solo", []Qualification{{"trial", "trial", "reviewed", 10, 30}}}
-	b := Brief{"trial", "r1", "solo", "sandbox", "best-effort", Values{"enterprises": 2, "retentionHours": 24, "eventsPerDay": 3, "maxEventBytes": 1000, "typicalBytes": 100, "eventsPerSecond": 1, "peakSeconds": 2, "retentionDays": 30, "onlineDays": 7, "concurrentQueries": 1, "maxExport": 0}, 2000}
+	template := Template{"trial", "r1", "solo", "", []Qualification{{"trial", "trial", "reviewed", 10, 30}}}
+	b := Brief{"trial", "r1", "solo", "sandbox", "best-effort", Values{"enterprises": 2, "retentionHours": 24, "eventsPerDay": 3, "maxEventBytes": 1000, "typicalBytes": 100, "eventsPerSecond": 1, "peakSeconds": 2, "retentionDays": 30, "onlineDays": 7, "concurrentQueries": 1, "maxExport": 0}, "", 2000}
 	opt := Option{Choice{Mode: "recommend"}, Choice{Mode: "recommend"}, "application"}
-	get := func() (Recommendation, error) { return template.Recommend(b, opt, tenant, audit, now) }
+	get := func() (Recommendation, error) {
+		all, err := template.Candidates(b, opt, tenant, audit, now)
+		if err != nil {
+			return Recommendation{}, err
+		}
+		return all[0], nil
+	}
 	a, err := get()
 	if err != nil || a.RawBytes["daily"] != 300 || a.RawBytes["online"] != 2100 || a.RawBytes["retained"] != 9000 || a.MonthlyMinor != 1065 {
 		t.Fatal(err, a)
@@ -196,6 +202,45 @@ func TestSolutionRecommendationKeepsJointEvidenceAndAmounts(t *testing.T) {
 	if z, err := get(); err != nil || a.Fingerprint == z.Fingerprint || a.MonthlyMinor != z.MonthlyMinor {
 		t.Fatal("identity source not bound")
 	}
+	weaker := tenant
+	weaker.Isolation = "pooled"
+	if _, err := template.Candidates(b, opt, weaker, audit, now); err != Unavailable {
+		t.Fatal("accepted a different onboarding isolation contract")
+	}
+	t.Run("hard placement versus cheapest eligible tier", func(t *testing.T) {
+		tpl, demand, tiers := template, b, audit
+		tpl.AuditIsolation, tiers.Isolation = "workspace", "workspace"
+		shared := audit.Profiles[0]
+		shared.Placement = "shared"
+		dedicated := shared
+		dedicated.ID, dedicated.Placement, dedicated.MinimumMinor = "isolated", "dedicated", 5000
+		tiers.Profiles = []Profile{shared, dedicated}
+		tpl.Pairs = []Qualification{{"trial", "isolated", "solo", 10, 30}, {"trial", "trial", "pool", 10, 30}}
+		for _, placement := range []string{"auto", "shared", "dedicated"} {
+			demand.Placement = placement
+			plans, err := tpl.Candidates(demand, opt, tenant, tiers, now)
+			if err != nil || len(plans) == 0 || (len(plans) > 1) != (placement == "auto") {
+				t.Fatal(placement, err)
+			}
+			first := plans[0]
+			if (first.Items[1].Placement == "dedicated") != (placement == "dedicated") || first.Requests[1].Isolation != "workspace" || first.Requests[0].Isolation != "solo" {
+				t.Fatal("placement or product authority")
+			}
+			if placement == "dedicated" && first.BudgetDeltaMinor <= 0 {
+				t.Fatal("downgraded to fit budget")
+			}
+		}
+		demand.Placement = "shared"
+		locked := opt
+		locked.Audit = Choice{Mode: "preset", Profile: "isolated"}
+		if _, err := tpl.Candidates(demand, locked, tenant, tiers, now); err != Outside {
+			t.Fatal("preset bypassed customer isolation")
+		}
+		demand.Placement = "unknown"
+		if _, err := tpl.Candidates(demand, opt, tenant, tiers, now); err != Invalid {
+			t.Fatal("unknown placement")
+		}
+	})
 	template.Pairs[0].Audit = "other"
 	if _, err := get(); err != Outside {
 		t.Fatal("independent capacity evidence was combined")

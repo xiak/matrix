@@ -19,7 +19,7 @@ import (
 	managedservicev1 "github.com/xiak/matrix/api/managedservice/v1"
 )
 
-// The platform administrator creates two ordinary accounts only. All
+// The platform administrator creates ordinary provider accounts. All
 // activation, quota, installation and termination calls use their own roots.
 func TestSaaSResourceAccounts(t *testing.T) {
 	const key = "MATRIX_SERVICE_TEAMS_TEST_DSN"
@@ -29,7 +29,15 @@ func TestSaaSResourceAccounts(t *testing.T) {
 	runAuthorityProcessMode(t, authorityProcessServiceTeams, key, "matrix_authority_process_teams_", newProcessNodeFixture)
 }
 
+func (s serviceTeam) center() string {
+	if s.allocation != "" {
+		return s.allocation
+	}
+	return s.name
+}
+
 type serviceTeam struct {
+	allocation                           string
 	name, credential, project, principal string
 	resource                             managedProductFixture
 	installation                         managedservicev1.ServiceInstallation
@@ -49,11 +57,14 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 	}
 	base := paas + "/managed-services/v1"
 	teams := []serviceTeam{{name: "tenancy"}, {name: "business-audit"}}
+	if placementTrial() && auditExperiment() == "shared" {
+		teams = append(teams, serviceTeam{name: "tenancy", allocation: "tenancy-pro"})
+	}
 	var sensitive []string
 	for i := range teams {
 		team := &teams[i]
-		team.resource = managedPostgresFixture(t, team.name, runtime.images.postgres)
-		team.resource.tenantID = "team-" + team.name + "-" + newManagedHexSuffix(t)
+		team.resource = managedPostgresFixture(t, team.center(), runtime.images.postgres)
+		team.resource.tenantID = "team-" + team.center() + "-" + newManagedHexSuffix(t)
 		defer cleanupManagedProduct(t, team.resource)
 	}
 	defer cleanupManagedProductWorker(t, runtime.workerContainer, runtime.volumeName)
@@ -64,13 +75,13 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 		initial, rotated := "Init7!"+newManagedHexSuffix(t), "Use9!"+newManagedHexSuffix(t)
 		sensitive = append(sensitive, initial, rotated)
 		response := performJSON(t, http.MethodPost, iam+"/v1/accounts", operator, map[string]any{
-			"id": pg.tenantID, "displayName": team.name, "rootLoginName": login, "rootDisplayName": "Product owner", "initialPassword": initial, "requestId": "account-" + team.name})
+			"id": pg.tenantID, "displayName": team.name, "rootLoginName": login, "rootDisplayName": "Product owner", "initialPassword": initial, "requestId": "account-" + team.center()})
 		var created iamv1.Account
 		if response.Status != 201 || json.Unmarshal(response.Body, &created) != nil || iamv1.ValidateAccount(created) != nil || string(created.ID) != pg.tenantID {
 			t.Fatalf("create ordinary %s account: %d", team.name, response.Status)
 		}
-		owner := loginIAM(t, iam, login, initial, "login-"+team.name)
-		changePasswordIAM(t, iam, owner.Credential, initial, rotated, "first-"+team.name)
+		owner := loginIAM(t, iam, login, initial, "login-"+team.center())
+		changePasswordIAM(t, iam, owner.Credential, initial, rotated, "first-"+team.center())
 		team.credential = owner.Credential
 		team.principal = string(owner.Session.PrincipalID)
 		key := team.credential
@@ -95,7 +106,7 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 	defer commercial.api.child.stop()
 	sensitive = append(sensitive, keys...)
 	for i, team := range teams {
-		other := teams[1-i]
+		other := teams[(i+1)%len(teams)]
 		path := base + "/service-installations/" + team.installation.ID
 		if r := performJSON(t, http.MethodGet, path, other.credential, nil); r.Status != 404 {
 			t.Fatal("cross-account discovery", r.Status)
@@ -121,10 +132,12 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 			if r := performJSON(t, http.MethodGet, path, commercial.buyer.key, nil); r.Status != 404 {
 				t.Fatal("buyer can see provider resources", r.Status)
 			}
-			if auditExperiment() != "" {
+			if placementTrial() {
+				sensitive = append(sensitive, exercisePlacement(t, ctx, root, dir, teams, address, commercial, paas, runtime)...)
+			} else if auditExperiment() != "" {
 				sensitive = append(sensitive, exerciseAuditTiers(t, ctx, root, dir, team, address, commercial, paas, runtime)...)
 			} else if runtimeStudy() {
-				sensitive = append(sensitive, hostedTrial(t, ctx, root, dir, team, other, address, commercial, paas, runtime)...)
+				sensitive = append(sensitive, hostedTrial(t, ctx, root, dir, team, other, address, commercial, paas, runtime, nil)...)
 			} else {
 				sensitive = append(sensitive, provisionTeamProduct(t, ctx, root, dir, team, other, address, commercial)...)
 			}
