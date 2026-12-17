@@ -250,3 +250,68 @@ func (db Database) History(ctx context.Context, period string) (cost.Book, error
 	}
 	return b, err
 }
+
+const solutionByBuyer = `SELECT snapshot FROM commerce.solution_offers WHERE buyer=$1 AND id=$2`
+
+func (db Database) Solution(ctx context.Context, buyer, id string) (usecase.Solution, error) {
+	var v usecase.Solution
+	err := db.Pool.QueryRow(ctx, solutionByBuyer, buyer, id).Scan(&v)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return v, usecase.Missing
+	}
+	return v, err
+}
+func (db Database) PublishSolution(ctx context.Context, v usecase.Solution) (out usecase.Solution, err error) {
+	err = db.write(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO commerce.solution_offers(buyer,id,snapshot,expires)
+ SELECT $1::text,$2::text,$3::jsonb,$4::timestamptz WHERE clock_timestamp()<$4 ON CONFLICT DO NOTHING`, v.Buyer, v.Sheet.ID, v, v.Sheet.Expires); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, solutionByBuyer, v.Buyer, v.Sheet.ID).Scan(&out); err != nil {
+			return err
+		}
+		if out.Estimate.Digest != v.Estimate.Digest || out.Adviser != v.Adviser {
+			return quote.Stale
+		}
+		return nil
+	})
+	return
+}
+func (db Database) AcceptSolution(ctx context.Context, v usecase.Solution, actor string) (at time.Time, err error) {
+	err = db.write(ctx, func(tx pgx.Tx) error {
+		// A concurrently accepted bundle has already materialized both product
+		// handoffs. Never adopt an unrelated individual quote under the same ID.
+		e := tx.QueryRow(ctx, `INSERT INTO commerce.solution_acceptances(buyer,id,actor)
+ SELECT buyer,id,$3 FROM commerce.solution_offers WHERE buyer=$1 AND id=$2 AND snapshot=$4::jsonb
+ AND expires>clock_timestamp() ON CONFLICT DO NOTHING RETURNING confirmed`, v.Buyer, v.Sheet.ID, actor, v).Scan(&at)
+		if errors.Is(e, pgx.ErrNoRows) {
+			if err := tx.QueryRow(ctx, `SELECT confirmed FROM commerce.solution_acceptances WHERE buyer=$1 AND id=$2`, v.Buyer, v.Sheet.ID).Scan(&at); err != nil {
+				return quote.Stale
+			}
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		if !at.Before(v.Sheet.Expires) {
+			return quote.Stale
+		}
+		for _, q := range v.Trials {
+			// Public product receipts identify the accepting buyer, not the adviser's
+			// internal IAM subject. The original attribution stays in the offer.
+			q.IssuedBy = actor
+			tag, err := tx.Exec(ctx, `INSERT INTO commerce.quotes(buyer,id,snapshot,expires) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, v.Buyer, q.ID, q, q.Expires)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return quote.Stale
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO commerce.confirmations(buyer,id,actor,confirmed) VALUES($1,$2,$3,$4)`, v.Buyer, q.ID, actor, at); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return
+}

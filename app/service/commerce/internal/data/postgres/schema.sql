@@ -63,3 +63,13 @@ GRANT USAGE ON SCHEMA commerce TO commerce_runtime;
 GRANT SELECT,INSERT ON commerce.token_estimates,commerce.token_receipts TO commerce_runtime;
 GRANT SELECT ON commerce.active,commerce.periods TO commerce_runtime;
 GRANT SELECT,INSERT ON commerce.quotes,commerce.confirmations,commerce.meter_facts TO commerce_runtime;
+
+CREATE TABLE IF NOT EXISTS commerce.solution_offers(
+ buyer text NOT NULL, id text NOT NULL, snapshot jsonb NOT NULL, expires timestamptz NOT NULL,
+ PRIMARY KEY(buyer,id)
+);
+CREATE TABLE IF NOT EXISTS commerce.solution_acceptances(
+ buyer text NOT NULL, id text NOT NULL, actor text NOT NULL, confirmed timestamptz NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY(buyer,id), FOREIGN KEY(buyer,id) REFERENCES commerce.solution_offers
+);
+GRANT SELECT,INSERT ON commerce.solution_offers,commerce.solution_acceptances TO commerce_runtime;

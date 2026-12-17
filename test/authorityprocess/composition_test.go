@@ -271,7 +271,7 @@ func exerciseComposition(t *testing.T, ctx context.Context, db *pgx.Conn, runtim
 		t.Fatal("existing usable resource hidden after closure")
 	}
 	t.Log("empty catalog has no purchase, closed sales block new MySQL but preserve Redis reuse")
-	exerciseWaves(t, ctx, a, customer, nodes[2:], private["nodes"].([]doc)[1])
+	exerciseWaves(t, ctx, a, customer, nodes[2:], private["nodes"].([]doc)[1], b, paas, runtime.images)
 	if before != snapshot() {
 		t.Fatal("preflight modified quota or runtime")
 	}
@@ -469,7 +469,7 @@ func exerciseComposition(t *testing.T, ctx context.Context, db *pgx.Conn, runtim
 
 // Exercise the actual preflight result. The first wave is a readiness fixture:
 // this rehearsal cannot buy the listed products or grant native credentials.
-func exerciseWaves(t *testing.T, ctx context.Context, client centerClient, binary string, products []map[string]any, payment map[string]any) {
+func exerciseWaves(t *testing.T, ctx context.Context, client centerClient, binary string, products []map[string]any, payment map[string]any, other centerClient, paas string, images managedProductImages) {
 	type doc = map[string]any
 	data, err := os.ReadFile(binary)
 	if err != nil {
@@ -570,6 +570,18 @@ func exerciseWaves(t *testing.T, ctx context.Context, client centerClient, binar
 		waitHTTPStatus(t, ctx, child, "http://"+ports[name].address+"/call", http.StatusNoContent)
 	}
 	t.Logf("26 waves, 50 HTTP services, 54 predecessor checks and 50 peer calls in %s", time.Since(started))
+	// Move the first two roles onto managed hosting. The other 48 customer
+	// processes keep their original listeners and PIDs through every rollout.
+	for _, key := range []string{unit(0), unit(1)} {
+		children[key].stop()
+		delete(children, key)
+	}
+	exerciseHostedRollout(t, ctx, client, other, paas, images, nodes[len(prerequisites):], links, func() {
+		for name, child := range children {
+			assertAuthorityProcessRunning(t, name, child)
+			waitHTTPStatus(t, ctx, child, "http://"+ports[name].address+"/call", http.StatusNoContent)
+		}
+	})
 }
 
 // Two customer HTTP services run with separate private keys. Neither gets
@@ -790,25 +802,26 @@ func runCustomerServices(t *testing.T, ctx context.Context, client centerClient,
 	t.Log("all four releases confirmed, three resources remain READY")
 }
 
-func customerImage(t *testing.T, ctx context.Context, root, temporary, tenant string) string {
+func customerImage(t *testing.T, ctx context.Context, root, temporary, tenant, version string) string {
 	t.Helper()
-	dir := filepath.Join(temporary, "customer-image")
+	dir := filepath.Join(temporary, "customer-"+version)
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	buildAuthorityLinuxBinary(t, ctx, root, dir, "shop", "./test/authorityprocess/testdata/shop")
 	file := "FROM scratch\nCOPY --chmod=0555 shop /shop\nUSER 65532:65532\nHEALTHCHECK --interval=2s --timeout=2s CMD [\"/shop\",\"check\"]\nENTRYPOINT [\"/shop\"]\n"
+	file += "ENV SHOP_REVISION=" + version + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(file), 0600); err != nil {
 		t.Fatal(err)
 	}
-	tag := "matrix-test-shop:" + tenant
+	tag := "matrix-test-shop:" + tenant + "-" + version
 	if err := exec.CommandContext(ctx, "docker", "build", "--network", "none", "--pull=false", "--tag", tag, dir).Run(); err != nil {
 		t.Fatal("build customer image")
 	}
 	t.Cleanup(func() {
 		clean, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		ids, err := exec.CommandContext(clean, "docker", "ps", "--all", "--quiet", "--no-trunc", "--filter", "label=com.xiak.matrix.tenant-id="+tenant, "--filter", "label=com.xiak.matrix.deployment-id=shop-deployment", "--filter", "ancestor="+tag).Output()
+		ids, err := exec.CommandContext(clean, "docker", "ps", "--all", "--quiet", "--no-trunc", "--filter", "label=com.xiak.matrix.tenant-id="+tenant, "--filter", "label=com.xiak.matrix.deployment-id", "--filter", "ancestor="+tag).Output()
 		if err != nil {
 			t.Error("inspect customer cleanup")
 			return
@@ -866,5 +879,190 @@ func assignCustomerProfile(t *testing.T, ctx context.Context, admin *pgx.Conn, s
 	err = tx.QueryRow(ctx, "SELECT paas.reconcile_local_execution_profile($1,$2,$3::jsonb,$4,$5::jsonb,0,$6::jsonb)", installation, pv, pool, tv, target, policy).Scan(&ok)
 	if err != nil || !ok || tx.Commit(ctx) != nil {
 		t.Fatal("customer placement profile", err)
+	}
+}
+
+// A controlled rollout changes the two hosted roles through the public PaaS
+// authority. The other 48 workloads are independently owned live HTTP peers.
+func exerciseHostedRollout(t *testing.T, ctx context.Context, a, b centerClient, paas string, images managedProductImages, nodes, edges []map[string]any, verifyPeers func()) {
+	type doc = map[string]any
+	type progress struct {
+		ID, State, Digest string
+		Version           int
+		Regression        []string
+		Steps             []struct {
+			Unit           string
+			Batch          int
+			Apply, Restore struct{ Operation, Result string }
+		}
+	}
+	const first, second = "service-00", "service-01"
+	if len(nodes) != 50 {
+		t.Fatal("missing customer workloads")
+	}
+	createPaaSApplication(t, paas, a.key, "rollout-app", "rollout-app", "create-rollout-app", 201)
+	missing := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("not-in-the-trusted-catalog")))
+	builds := map[string]string{"r1": images.customer, "r2": images.upgrade, "r3": images.next, "blocked": missing}
+	for _, version := range []string{"r1", "r2", "r3", "blocked"} {
+		spec := paasv1.ApplicationRevisionSpec{ApplicationID: "rollout-app", Revision: version, ContentDigest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("customer-"+version))), Components: []paasv1.ApplicationRevisionComponent{
+			{Name: "web", Artifact: paasv1.ArtifactRef{Kind: paasv1.ArtifactOCIImage, Locator: "registry.invalid/rollout/web", Digest: builds[version]}, Resources: paasv1.ResourceRequirements{CPUMillis: 100, MemoryBytes: 64 * 1024 * 1024}},
+		}}
+		req := paasv1.CreateApplicationRevisionRequest{ID: paasv1.ResourceID("app-" + version), Name: "app-" + version, Spec: spec}
+		if r := performJSONWithIdempotency(t, "POST", paas+"/v1/application-revisions", a.key, "revision-"+version, req); r.Status != 201 {
+			t.Fatal("register rollout image", version, r.Status)
+		}
+	}
+	service := func(name string) paasv1.Deployment {
+		r := performJSON(t, "GET", paas+"/v1/deployments/"+name, a.key, nil)
+		var d paasv1.Deployment
+		if r.Status != 200 || json.Unmarshal(r.Body, &d) != nil {
+			t.Fatal("deployment unavailable", r.Status)
+		}
+		return d
+	}
+	for i, name := range []string{first, second} {
+		spec := paasv1.DeploymentSpec{ApplicationRevisionID: "app-r1", PlacementPolicyID: "placement-policy-local", DesiredState: paasv1.DeploymentDesiredRunning, Components: []paasv1.DeploymentComponent{{Name: "web", Replicas: 1}}}
+		req := paasv1.CreateDeploymentRequest{ID: paasv1.ResourceID(name), Name: name, Spec: spec}
+		if r := performJSONWithIdempotency(t, "POST", paas+"/v1/deployments", a.key, "deploy-"+name, req); r.Status != 202 {
+			t.Fatal("create rollout deployment", r.Status)
+		}
+		nodes[i]["hosting"] = doc{"application": "rollout-app", "revision": "app-r1", "deployment": name, "generation": 1}
+		nodes[i]["artifact"] = images.customer
+	}
+	links := []doc{{"from": first, "to": second, "kind": "RELEASE", "version": "r1"}}
+	for _, l := range edges {
+		if l["kind"] == "BINDS" {
+			continue
+		}
+		if l["kind"] != "RELEASE" && (l["from"] == first || l["from"] == second) {
+			l["accepts"] = []string{"r1", "r2", "r3"}
+		}
+		links = append(links, l)
+	}
+	design := doc{"project": "retail", "system": "release", "environment": "poc", "region": "local-primary", "revision": 1, "nodes": nodes, "links": links}
+	a.save(t, design, 200)
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		var state inventory
+		a.request(t, "systems/retail/release", "", nil, 200, &state)
+		live := state.Environments[0].Live.Deployments
+		if live[first].Health == "HEALTHY" && live[second].Health == "HEALTHY" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("hosted units failed readiness", live)
+		}
+		time.Sleep(time.Second)
+	}
+	change := func(name, build, version string) doc {
+		return doc{"unit": name, "revision": "app-" + build, "version": version, "artifact": builds[build]}
+	}
+	proposal := func(rev int, changes ...doc) doc {
+		return doc{"project": "retail", "system": "release", "environment": "poc", "revision": rev, "changes": changes}
+	}
+	single := proposal(1, change(first, "r2", "r2"))
+	b.request(t, "rollouts/preview", "", single, 404, nil)
+	a.request(t, "rollouts/preview", "", proposal(1, change(first, "r2", "v9")), 422, nil)
+	run := func(id string, p doc, count int, fail bool) {
+		t.Helper()
+		var plan progress
+		a.request(t, "rollouts/preview", "", p, 200, &plan)
+		if len(plan.Steps) != count || len(plan.Regression) != 50 || plan.Steps[0].Unit != first || count > 1 && (plan.Steps[1].Unit != second || plan.Steps[1].Batch != 2) {
+			t.Fatal("bad rollout plan", plan)
+		}
+		approval := doc{"proposal": p, "digest": plan.Digest}
+		var r progress
+		a.request(t, "rollouts", id, approval, 200, &r)
+		b.request(t, "rollouts/advance", "foreign-"+id, doc{"project": "retail", "system": "release", "environment": "poc", "id": id, "version": r.Version}, 404, nil)
+		until := time.Now().Add(240 * time.Second)
+		before := service(second)
+		for seq := 0; seq < 500 && time.Now().Before(until); seq++ {
+			restore := r.State == "FAILED"
+			if restore && !fail {
+				t.Fatal("unexpected failure", id, r)
+			}
+			cmd := doc{"project": "retail", "system": "release", "environment": "poc", "id": id, "version": r.Version, "recover": restore}
+			last := r.Version
+			var result progress
+			a.request(t, "rollouts/advance", fmt.Sprintf("%s-%d", id, seq), cmd, 200, &result)
+			if result.Version != last {
+				t.Logf("%s v%d %s (%s %s)", id, result.Version, result.State, result.Steps[0].Apply.Result, result.Steps[0].Restore.Result)
+				if last == 1 {
+					a.request(t, "rollouts/advance", "stale-"+id, cmd, 409, nil)
+					replayKey := fmt.Sprintf("%s-%d", id, seq)
+					var replay progress
+					a.request(t, "rollouts/advance", replayKey, cmd, 200, &replay)
+					if replay.Version != result.Version || replay.ID != result.ID {
+						t.Fatal("lost advance receipt")
+					}
+					// Reuse the fence key for a different instruction. The conflict
+					// must be detected before the first real provider mutation.
+					generation := service(first).Generation
+					cmd["version"] = result.Version
+					a.request(t, "rollouts/advance", replayKey, cmd, 409, nil)
+					if service(first).Generation != generation {
+						t.Fatal("replayed key changed a live deployment")
+					}
+				}
+			} else {
+				time.Sleep(time.Second)
+			}
+			r = result
+			if r.Steps[0].Apply.Result != "HEALTHY" && service(second).Generation != before.Generation {
+				t.Fatal("second wave started early")
+			}
+			if r.State == "RECOVERY_FAILED" || r.State == "CANCELLED" {
+				t.Fatal("recovery lost", r)
+			}
+			if r.State == "SUCCEEDED" || r.State == "RESTORED" {
+				break
+			}
+		}
+		if !fail && r.State != "SUCCEEDED" || fail && (r.State != "RESTORED" || r.Steps[1].Apply.Result != "FAILED") {
+			t.Fatal("outcome", r)
+		}
+		for _, s := range r.Steps {
+			if s.Apply.Operation == "" || fail && (s.Restore.Operation == "" || s.Restore.Result != "HEALTHY") {
+				t.Fatal("missing provider receipt")
+			}
+		}
+		verifyPeers()
+	}
+	verify := func(ga, gb uint64, ra, rb string) {
+		da, db := service(first), service(second)
+		if da.Generation != ga || db.Generation != gb || string(da.Spec.ApplicationRevisionID) != "app-"+ra || string(db.Spec.ApplicationRevisionID) != "app-"+rb || da.Status.Phase != paasv1.DeploymentReady || db.Status.Phase != paasv1.DeploymentReady {
+			t.Fatal("wrong generations", da.Generation, db.Generation)
+		}
+		t.Logf("verified service-00 %s g%d, service-01 %s g%d, 48 unchanged live peers", ra, ga, rb, gb)
+	}
+	run("single", single, 1, false)
+	verify(2, 1, "r2", "r1")
+	a.request(t, "rollouts/preview", "", single, 409, nil)
+	run("together", proposal(2, change(second, "r2", "r2"), change(first, "r3", "r3")), 2, false)
+	verify(3, 2, "r3", "r2")
+	run("failure", proposal(3, change(first, "r1", "r1"), change(second, "blocked", "r3")), 2, true)
+	verify(5, 4, "r3", "r2")
+	for _, name := range []string{first, second} {
+		d := service(name)
+		d.Spec.DesiredState = paasv1.DeploymentDesiredStopped
+		res := performJSONWithHeaders(t, "PUT", paas+"/v1/deployments/"+name, a.key, "stop-"+name, d.Spec, map[string]string{"If-Match": fmt.Sprintf("\"%d\"", d.Metadata.ResourceVersion)})
+		if res.Status != 202 {
+			t.Fatal("stop", res.Status)
+		}
+	}
+	for _, name := range []string{first, second} {
+		until := time.Now().Add(time.Minute)
+		for service(name).Status.Phase != paasv1.DeploymentStopped {
+			if time.Now().After(until) {
+				t.Fatal("stop failed")
+			}
+			time.Sleep(time.Second)
+		}
+	}
+	// A separate operator stopped both deployments. The design is current, but
+	// neither generation is. The original plan must not restart either workload.
+	a.request(t, "rollouts/preview", "", proposal(4, change(first, "r2", "r2")), 409, nil)
+	if service(first).Generation != 6 || service(second).Generation != 5 {
+		t.Fatal("stale plan mutated a stopped deployment")
 	}
 }

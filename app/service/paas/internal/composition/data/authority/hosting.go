@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -36,24 +37,41 @@ func (r *response) Write(b []byte) (int, error) {
 }
 
 func (c *Current) get(ctx context.Context, path string, out any) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://paas-api:8080/v1/"+path, nil)
+	return c.exchange(ctx, http.MethodGet, path, 0, "", nil, out) == 200
+}
+func (c *Current) exchange(ctx context.Context, method, path string, version uint64, key string, body io.Reader, out any) int {
+	req, err := http.NewRequestWithContext(ctx, method, "http://paas-api:8080/v1/"+path, body)
 	if err != nil {
-		return false
+		return 0
+	}
+	if key != "" {
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		req.Header.Set("If-Match", fmt.Sprintf("\"%d\"", version))
+	}
+	decode := func(code int, b []byte) int {
+		if (code == 200 || code == 202) && json.Unmarshal(b, out) != nil {
+			return 0
+		}
+		return code
 	}
 	req.Header.Set("Authorization", c.credential)
 	req.RemoteAddr = c.remote
 	if c.Hosting != nil {
 		w := &response{header: http.Header{}}
 		c.Hosting.ServeHTTP(w, req)
-		return w.code == 200 && json.Unmarshal(w.body.Bytes(), out) == nil
+		return decode(w.code, w.body.Bytes())
 	}
 	res, err := peer.Do(req)
 	if err != nil {
-		return false
+		return 0
 	}
 	defer res.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(res.Body, (4<<20)+1))
-	return res.StatusCode == 200 && err == nil && len(b) <= 4<<20 && json.Unmarshal(b, out) == nil
+	if err != nil || len(b) > 4<<20 {
+		return 0
+	}
+	return decode(res.StatusCode, b)
 }
 
 func (c *Current) CanBindDeployment(ctx context.Context, id string) bool {

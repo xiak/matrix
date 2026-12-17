@@ -18,6 +18,7 @@ var (
 )
 
 type Grant struct {
+	Advises   string    `json:"advises,omitempty"`
 	Account   string    `json:"account"`
 	Principal string    `json:"principal"`
 	Until     time.Time `json:"until"`
@@ -27,15 +28,19 @@ type Grant struct {
 	Finance   bool      `json:"finance,omitempty"`
 }
 type Policy struct {
-	Tokens  map[string]TokenStudy               `json:"tokens,omitempty"`
-	Pricing map[string]map[string]quote.Pricing `json:"pricing,omitempty"`
-	Studies map[string]Study                    `json:"studies,omitempty"`
-	Offers  []quote.Offer                       `json:"offers"`
-	Book    cost.Book                           `json:"book"`
-	Grants  []Grant                             `json:"grants"`
+	Workbench *Workbench                          `json:"workbench,omitempty"`
+	Tokens    map[string]TokenStudy               `json:"tokens,omitempty"`
+	Pricing   map[string]map[string]quote.Pricing `json:"pricing,omitempty"`
+	Studies   map[string]Study                    `json:"studies,omitempty"`
+	Offers    []quote.Offer                       `json:"offers"`
+	Book      cost.Book                           `json:"book"`
+	Grants    []Grant                             `json:"grants"`
 }
 
 func (p Policy) Valid() bool {
+	if p.Workbench != nil && (!p.Workbench.Template.Valid() || !quote.ValidSolutionID(p.Workbench.Alias) || p.Workbench.TargetBPS < 0 || p.Workbench.TargetBPS >= 10000) {
+		return false
+	}
 	if len(p.Offers) == 0 || len(p.Grants) == 0 || !p.Book.Valid() {
 		return false
 	}
@@ -70,6 +75,9 @@ func (p Policy) Valid() bool {
 			return false
 		}
 		users[k] = true
+		if g.Advises != "" && (p.Workbench == nil || g.Account == g.Advises || g.Center != "" || g.Finance || len(g.Collect) > 0 || !slices.Contains(g.Products, "tenancy") || !slices.Contains(g.Products, "business-audit")) {
+			return false
+		}
 		if (g.Finance || g.Center != "") && len(g.Collect) > 0 {
 			return false
 		}
@@ -103,6 +111,9 @@ type Record struct {
 	Confirmed *time.Time  `json:"confirmed,omitempty"`
 }
 type Storage interface {
+	PublishSolution(context.Context, Solution) (Solution, error)
+	Solution(context.Context, string, string) (Solution, error)
+	AcceptSolution(context.Context, Solution, string) (time.Time, error)
 	Reserve(context.Context, TokenTrial, int64) error
 	Settle(context.Context, TokenTrial, []cost.Fact) error
 	TokenCalls(context.Context, string, string) ([]TokenTrial, error)

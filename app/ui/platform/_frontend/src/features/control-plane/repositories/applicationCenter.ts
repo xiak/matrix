@@ -17,7 +17,15 @@ export type Assessment = {
   design: Design; digest: string; batches: string[][]; recordable: boolean; blockers: string[];
   purchase: string[]; reuse: string[]; customer: string[];
 };
+export type Change = { unit: string; version: string; artifact: string; revision: string };
+type Delivery = { operation?: string; result?: string; resourceVersion?: number };
+export type Rollout = {
+  id: string; state: string; digest: string; version: number; regression: string[];
+  steps: (Change & { batch: number; deployment: string; generation: number; previousVersion: string;
+    previousRevision: string; previousArtifact: string; apply: Delivery; restore: Delivery })[];
+};
 export type Environment = {
+  rollout?: Rollout;
   design: Design; bindings: Binding[];
   live: {
     account: string;
@@ -54,6 +62,34 @@ export function applicationCenter(credential: string, account: string, signal: A
           Array.isArray(entry.design.nodes) && Array.isArray(entry.design.links) &&
           Array.isArray(entry.bindings))) throw new Error("unexpected scope");
       return result;
+    },
+    async preview(design: Design, changes: Change[]) {
+      const { project, system, environment, revision } = design;
+      const proposal = { project, system, environment, revision, changes };
+      const preview = await post<Rollout>("rollouts/preview", JSON.stringify(proposal));
+      if (preview.state !== "PREVIEW" || !/^sha256:[a-f0-9]{64}$/.test(preview.digest) ||
+        preview.steps.length !== changes.length || !preview.steps.every(step => changes.some(c =>
+          c.unit === step.unit && c.artifact === step.artifact && c.revision === step.revision && c.version === step.version))) {
+        throw new Error("invalid selection");
+      }
+      return { preview, proposal };
+    },
+    async deploy(design: Design, start: Rollout, changes?: Change[], recover = false) {
+      const { project, system, environment, revision } = design;
+      let current = start;
+      if (changes) current = await post<Rollout>("rollouts", JSON.stringify({
+        proposal: { project, system, environment, revision, changes }, digest: start.digest
+      }), true);
+      for (let n = 0; n < 180 && (recover || ["RUNNING", "RECOVERING"].includes(current.state)); n++) {
+        signal.throwIfAborted();
+        const next = await post<Rollout>("rollouts/advance", JSON.stringify({
+          project, system, environment, id: current.id, version: current.version, recover
+        }), true);
+        if (next.id !== current.id || next.digest !== current.digest) throw new Error("rollout changed");
+        recover = false;
+        if (next.version === current.version) await new Promise(resolve => setTimeout(resolve, 1200));
+        current = next;
+      }
     },
     save: (plan: Assessment) => post("revisions", JSON.stringify({ design: plan.design, expectedDigest: plan.digest }), true),
     bind: (design: Design, unit: string, input: string, resource: string, version: number) =>

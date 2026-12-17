@@ -50,6 +50,27 @@ func Handler(sources *authority.Sources, store usecase.Store) http.Handler {
 			reply(w, result, err)
 		})
 	}
+	register("POST "+Prefix+"rollouts/preview", false, func(c usecase.Center, r *http.Request, _ string) (any, error) {
+		var p domain.Proposal
+		if contractjson.DecodeObject(r.Body, 1<<20, &p) != nil {
+			return nil, domain.Invalid
+		}
+		return c.Preview(r.Context(), p)
+	})
+	register("POST "+Prefix+"rollouts", true, func(c usecase.Center, r *http.Request, key string) (any, error) {
+		var a usecase.Approval
+		if contractjson.DecodeObject(r.Body, 1<<20, &a) != nil {
+			return nil, domain.Invalid
+		}
+		return c.Approve(r.Context(), key, a)
+	})
+	register("POST "+Prefix+"rollouts/advance", true, func(c usecase.Center, r *http.Request, key string) (any, error) {
+		var a usecase.Advance
+		if contractjson.DecodeObject(r.Body, 8192, &a) != nil {
+			return nil, domain.Invalid
+		}
+		return c.Advance(r.Context(), key, a)
+	})
 	register("POST "+Prefix+"preflight", false, func(c usecase.Center, r *http.Request, _ string) (any, error) {
 		var d domain.Design
 		if contractjson.DecodeObject(r.Body, 1<<20, &d) != nil {
@@ -96,6 +117,8 @@ func reply(w http.ResponseWriter, result any, err error) {
 		w.WriteHeader(422)
 		_ = json.NewEncoder(w).Encode(cycle)
 		return
+	case errors.Is(err, domain.Incompatible):
+		status, code = 422, "INCOMPATIBLE_CONSUMER"
 	case errors.Is(err, domain.Invalid):
 		status, code = 400, "INVALID_ARGUMENT"
 	case errors.Is(err, domain.Unavailable):

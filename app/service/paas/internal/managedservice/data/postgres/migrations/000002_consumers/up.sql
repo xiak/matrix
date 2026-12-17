@@ -15,10 +15,23 @@ CREATE TABLE IF NOT EXISTS composition.receipts (
     result jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (tenant_id,principal,action,command_key)
 );
+-- Append-only release observations share the revision owner. No worker
+-- credential or caller token is required for a later manual resumption.
+CREATE TABLE IF NOT EXISTS composition.rollouts (
+    tenant_id text NOT NULL, principal text NOT NULL, project text NOT NULL,
+    system_id text NOT NULL, environment text NOT NULL, revision bigint NOT NULL,
+    id text NOT NULL, version bigint NOT NULL CHECK(version>0), record jsonb NOT NULL,
+    ordinal bigint GENERATED ALWAYS AS IDENTITY, created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY(tenant_id,principal,id,version),
+    FOREIGN KEY(tenant_id,principal,project,system_id,environment,revision)
+        REFERENCES composition.revisions(tenant_id,principal,project,system_id,environment,revision)
+);
+CREATE INDEX IF NOT EXISTS latest_rollout ON composition.rollouts
+    (tenant_id,principal,project,system_id,environment,ordinal DESC);
 DO $scope$
 DECLARE t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['revisions','receipts'] LOOP
+    FOREACH t IN ARRAY ARRAY['revisions','receipts','rollouts'] LOOP
         EXECUTE format('ALTER TABLE composition.%I ENABLE ROW LEVEL SECURITY',t);
         EXECUTE format('ALTER TABLE composition.%I FORCE ROW LEVEL SECURITY',t);
         EXECUTE format('DROP POLICY IF EXISTS actor ON composition.%I',t);

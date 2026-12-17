@@ -52,3 +52,31 @@ it("requires confirmation and releases only the selected binding with its observ
   expect(JSON.parse(String(api.mock.calls[1]?.[1].body))).toEqual({ project: "shop", system: "sales", id: binding.id, expectedVersion: 2 });
   expect(api.mock.calls.some(([path]) => path.endsWith("/termination"))).toBe(false);
 });
+
+it("separates review from release and discards approval after a selection changes", async () => {
+  const artifact = "sha256:" + "a".repeat(64);
+  const unit = { ...design.nodes[0], hosting: { application: "shop", deployment: "orders-deploy" } };
+  const changes = [{ unit: "orders", revision: "rev-2", version: "v2", artifact }];
+  const api = vi.fn(async (path: string, init: RequestInit) => {
+    if (path.endsWith("/rollouts/preview")) {
+      expect(JSON.parse(String(init.body)).changes).toEqual(changes);
+      return Response.json({ state: "PREVIEW", digest: artifact, regression: ["orders", "ledger"],
+        steps: [{ ...changes[0], batch: 1, apply: {}, restore: {} }] });
+    }
+    return Response.json({ ...data, environments: [{ design: { ...design, nodes: [unit] }, live, bindings: [] }] });
+  });
+  vi.stubGlobal("fetch", api);
+  render(page("a")); load();
+  fireEvent.click(await screen.findByText(/仅填写|Fill in only/));
+  const version = screen.getByLabelText(/接口版本|Interface version/);
+  fireEvent.change(version, { target: { value: "v2" } });
+  fireEvent.change(screen.getByLabelText(/目标应用修订|Target revision/), { target: { value: "rev-2" } });
+  fireEvent.change(screen.getByLabelText(/SHA-256/), { target: { value: artifact } });
+  fireEvent.click(screen.getByRole("button", { name: /检查发布影响|Review release impact/ }));
+  await screen.findByText(/orders, ledger/);
+  const approve = /确认按批次发布|Approve and deploy/;
+  expect(screen.getByRole("button", { name: approve })).not.toBeNull();
+  fireEvent.change(version, { target: { value: "v3" } });
+  expect(screen.queryByRole("button", { name: approve })).toBeNull();
+  expect(api).toHaveBeenCalledTimes(2);
+});

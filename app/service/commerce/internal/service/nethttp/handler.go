@@ -2,6 +2,7 @@ package nethttp
 
 import (
 	"context"
+	"embed"
 	"encoding/json"
 	"mime"
 	"net/http"
@@ -13,11 +14,39 @@ import (
 	"github.com/xiak/matrix/app/service/commerce/internal/usecase"
 )
 
+//go:embed workbench.html workbench.css workbench.js
+var workbench embed.FS
+
 type Identity func(context.Context, string) (string, string, error)
 type endpoint func(*http.Request, usecase.Grant) (any, error)
 
 func New(s usecase.Service, identity Identity, ready func(context.Context) error) http.Handler {
 	mux := http.NewServeMux()
+	if s.Policy.Workbench != nil {
+		for ext, typ := range map[string]string{".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8"} {
+			path := "/workbench" + ext
+			if ext == ".html" {
+				path = "/workbench"
+			}
+			mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.RawQuery != "" || r.URL.ForceQuery {
+					http.NotFound(w, r)
+					return
+				}
+				asset, err := workbench.ReadFile("workbench" + ext)
+				if err != nil {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", typ)
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+				w.Header().Set("Referrer-Policy", "no-referrer")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				_, _ = w.Write(asset)
+			})
+		}
+	}
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
 		if ready(r.Context()) != nil {
 			w.WriteHeader(503)
@@ -52,6 +81,34 @@ func New(s usecase.Service, identity Identity, ready func(context.Context) error
 			reply(w, result, err)
 		})
 	}
+	route("GET /v1/workbench", func(r *http.Request, g usecase.Grant) (any, error) { return s.Workspace(g) })
+	route("POST /v1/workbench/compare", func(r *http.Request, g usecase.Grant) (any, error) {
+		var v usecase.Comparison
+		if !decode(r, &v) {
+			return nil, quote.Invalid
+		}
+		return s.Compare(g, v)
+	})
+	route("POST /v1/solutions", func(r *http.Request, g usecase.Grant) (any, error) {
+		var v usecase.Proposal
+		if !decode(r, &v) {
+			return nil, quote.Invalid
+		}
+		return s.Publish(r.Context(), g, v)
+	})
+	route("GET /v1/solutions/{id}", func(r *http.Request, g usecase.Grant) (any, error) {
+		return s.Export(r.Context(), g, r.PathValue("id"))
+	})
+	route("POST /v1/solutions/{id}/accept", func(r *http.Request, g usecase.Grant) (any, error) {
+		var v struct {
+			Fingerprint string `json:"fingerprint"`
+		}
+		if !decode(r, &v) {
+			return nil, quote.Invalid
+		}
+		at, err := s.Accept(r.Context(), g, r.PathValue("id"), v.Fingerprint)
+		return map[string]any{"confirmed": at}, err
+	})
 	route("GET /v1/offers", func(r *http.Request, g usecase.Grant) (any, error) {
 		if len(g.Products) == 0 {
 			return nil, usecase.Denied

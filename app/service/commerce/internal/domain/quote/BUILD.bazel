@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "offer.go",
         "pricing.go",
+        "solution.go",
         "trial.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/commerce/internal/domain/quote",

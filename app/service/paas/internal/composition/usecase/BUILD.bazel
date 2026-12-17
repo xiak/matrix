@@ -5,6 +5,7 @@ matrix_go_library(
     srcs = [
         "center.go",
         "credentials.go",
+        "rollout.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/paas/internal/composition/usecase",
     visibility = ["//app/service/paas:__subpackages__"],

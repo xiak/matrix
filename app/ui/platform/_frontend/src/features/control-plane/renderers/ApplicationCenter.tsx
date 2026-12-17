@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Alert, Badge, Button, Card, FormField, Input, TextArea, Typography } from "@ui/xiak";
 import { useEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
-import { applicationCenter, type Assessment, type System } from "../repositories/applicationCenter";
+import { applicationCenter, type Assessment, type Environment, type System } from "../repositories/applicationCenter";
 import styles from "./ApplicationCenter.module.css";
 
 export function ApplicationCenter({ account }: { account: string }) {
@@ -96,11 +96,12 @@ function Workspace({ account, credential }: { account: string; credential: strin
       {pending && <span role="status">{t("pending")}</span>}
       {error && <Alert status="warning">{t("error")}</Alert>}
       {view && <Typography.Text tone="muted">{t("asOf", { time: view.observedAt })}</Typography.Text>}
-      {view?.environments.map(({ design, live, bindings }) => <section key={`${design.environment}/${design.revision}`} className={styles.environment}>
+      {view?.environments.map(({ design, live, bindings, rollout }) => <section key={`${design.environment}/${design.revision}`} className={styles.environment}>
         <div className={styles.row}>
           <Typography.Title as="h3" level={3}>{design.environment}</Typography.Title>
           <Badge status="info">{design.region} · r{design.revision}</Badge>
         </div>
+        {design.nodes.some(n => n.hosting) && <Releases design={design} rollout={rollout} pending={pending} run={run} refresh={refresh} />}
         {design.nodes.map((node) => {
           const deployment = live.deployments[node.key];
           const instance = live.instances[node.key];
@@ -140,4 +141,59 @@ function Workspace({ account, credential }: { account: string; credential: strin
       </section>)}
     </Card.Body>
   </Card>;
+}
+
+function Releases({ design, rollout, pending, run, refresh }: {
+  design: Environment["design"]; rollout?: Environment["rollout"]; pending: boolean;
+  run: (action: (client: Client) => Promise<void>) => Promise<void>;
+  refresh: (action: (client: Client) => Promise<unknown>) => void;
+}) {
+  const t = useTranslations("ApplicationCenter");
+  const [review, setReview] = useState<Awaited<ReturnType<Client["preview"]>>>();
+  const [restore, setRestore] = useState(false);
+  const plan = review?.preview ?? rollout;
+  const active = rollout && !["SUCCEEDED", "RESTORED", "CANCELLED"].includes(rollout.state);
+  return <div className={styles.rollout}>
+    <strong>{t("rollout")}</strong>
+    {!active && <details>
+      <summary>{t("chooseChanges")}</summary>
+      <form className={styles.content} onChange={() => setReview(undefined)} onSubmit={event => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        const changes = design.nodes.filter(n => n.hosting).map(({ key }) => ({
+          unit: key, revision: String(form.get(key + "/revision") ?? "").trim(),
+          version: String(form.get(key + "/version") ?? "").trim(), artifact: String(form.get(key + "/artifact") ?? "").trim()
+        })).filter(x => x.revision || x.version || x.artifact);
+        void run(async client => { setReview(await client.preview(design, changes)); });
+      }}>
+        {design.nodes.filter(n => n.hosting).map(n => <div key={n.key} className={styles.row}>
+          <strong>{n.key} · {n.version}</strong>
+          <FormField label={t("revision")}><Input disabled={pending} name={n.key + "/revision"} /></FormField>
+          <FormField label={t("contract")}><Input disabled={pending} name={n.key + "/version"} /></FormField>
+          <FormField label={t("artifact")}><Input disabled={pending} name={n.key + "/artifact"} /></FormField>
+        </div>)}
+        <Button disabled={pending} type="submit" variant="secondary">{t("preview")}</Button>
+      </form>
+    </details>}
+    {plan && <>
+      <div>{plan.id} · {plan.state}</div>
+      <div>{t("regression")} · {plan.regression.join(", ")}</div>
+      {plan.steps.map(s => <div key={s.unit} className={styles.node}>
+        <strong>{t("batch", { count: s.batch })} · {s.unit} · {s.deployment} #{s.generation}</strong>
+        <span>{s.previousRevision} ({s.previousVersion}) → {s.revision} ({s.version})</span>
+        <span>{s.previousArtifact} → {s.artifact}</span>
+        <span>{s.apply.operation ?? t("untouched")} {s.apply.result}</span>
+        {s.restore.operation && <span>{t("recovery")} · {s.restore.operation} {s.restore.result}</span>}
+      </div>)}
+      <div className={styles.row}>
+        {review && <Button disabled={pending} onClick={() => refresh(c => c.deploy(design, plan, review.proposal.changes))}>{t("approve")}</Button>}
+        {active && ["RUNNING", "RECOVERING"].includes(plan.state) &&
+          <Button disabled={pending} onClick={() => refresh(c => c.deploy(design, plan))}>{t("resume")}</Button>}
+        {active && (plan.state === "FAILED" || (plan.state === "RUNNING" && !plan.steps.some(s => s.apply.resourceVersion && !s.apply.result))) &&
+          (restore ? <><Button variant="danger" disabled={pending} onClick={() => refresh(c => c.deploy(design, plan, undefined, true))}>{t("confirmRestore")}</Button>
+            <Button disabled={pending} variant="ghost" onClick={() => setRestore(false)}>{t("cancel")}</Button></> :
+            <Button disabled={pending} variant="secondary" onClick={() => setRestore(true)}>{t("recovery")}</Button>)}
+      </div>
+    </>}
+  </div>;
 }
