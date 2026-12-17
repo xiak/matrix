@@ -14,6 +14,7 @@ matrix_go_library(
         "//api/adapter/apphosting/v1:apphosting",
         "//api/adapter/managedservice/v1:managedservice",
         "//api/adapter/node/v1:node",
+        "//api/managedservice/v1:managedservice",
         "//api/paas/v1:paas",
         "//app/adapter/apphosting/compose",
         "//app/adapter/infrastructure/localmachine",

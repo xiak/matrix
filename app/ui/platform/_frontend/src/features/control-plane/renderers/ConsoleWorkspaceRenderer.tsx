@@ -129,7 +129,9 @@ function InstallationOrder({
   const [id, setId] = useState("service-primary");
   const [elasticsearch, setElasticsearch] = useState<ElasticsearchReference | null>(null);
   const selectedEntitlement = scene.entitlementOptions.find((item) => item.entitlementId === entitlementId);
-  const requiresElasticsearch = selectedEntitlement?.offeringId === "kibana-8.19";
+  const [useSearchOutput, setUseSearchOutput] = useState(false);
+  const isPipeline = selectedEntitlement?.offeringId === "logstash-8.19";
+  const requiresElasticsearch = selectedEntitlement?.offeringId === "kibana-8.19" || (isPipeline && useSearchOutput);
   const eligibleDependencies = scene.elasticsearchOptions.filter((item) =>
     item.regionId === regionId && item.engineVersion === selectedEntitlement?.engineVersion && item.id !== id);
   const selectedDependency = eligibleDependencies.find((item) =>
@@ -185,13 +187,18 @@ function InstallationOrder({
             <Input onChange={(event) => setName(event.target.value)} required value={name} />
           </FormField>
           <FormField label={t("quota")}>
-            <Select onValueChange={(next) => { setEntitlementId(next); setElasticsearch(null); }} value={entitlementId}
+            <Select onValueChange={(next) => { setEntitlementId(next); setUseSearchOutput(false); setElasticsearch(null); }} value={entitlementId}
               options={scene.entitlementOptions.map((item) => ({ value: item.entitlementId, label: `${item.label} · ${t("available", { count: item.available })}` }))} />
           </FormField>
           <FormField label={t("installRegion")}>
             <Select onValueChange={(next) => { setRegionId(next); setElasticsearch(null); }} value={regionId}
               options={scene.regionOptions.map((item) => ({ value: item.id, label: item.label }))} />
           </FormField>
+          {isPipeline ? <FormField label={t("pipelineOutput")} hint={t("pipelineOutputHint")}>
+            <Select aria-label={t("pipelineOutput")} value={useSearchOutput ? "search" : "file"}
+              onValueChange={(next) => { setUseSearchOutput(next === "search"); setElasticsearch(null); }}
+              options={[{ value: "file", label: t("pipelineFile") }, { value: "search", label: t("pipelineSearch") }]} />
+          </FormField> : null}
           {requiresElasticsearch ? <>
             <FormField label={t("elasticsearch")} hint={t("elasticsearchHint")}>
               <Select aria-label={t("elasticsearch")} value={selectedDependency ? `${selectedDependency.id}@${selectedDependency.resourceVersion}` : ""}

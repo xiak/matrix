@@ -49,7 +49,7 @@ func TestKibanaRequiresAnExactElasticsearchReference(t *testing.T) {
 	for name, change := range map[string]func(*CreateInstallationRequest){
 		"missing":             func(v *CreateInstallationRequest) { v.Elasticsearch = nil },
 		"self":                func(v *CreateInstallationRequest) { v.Elasticsearch.InstallationID = v.ID },
-		"foreign offering":    func(v *CreateInstallationRequest) { v.OfferingID = LogstashOfferingID },
+		"foreign offering":    func(v *CreateInstallationRequest) { v.OfferingID = MySQLOfferingID },
 		"missing version":     func(v *CreateInstallationRequest) { v.Elasticsearch.ResourceVersion = 0 },
 		"unsafe version":      func(v *CreateInstallationRequest) { v.Elasticsearch.ResourceVersion = 9007199254740992 },
 		"not an installation": func(v *CreateInstallationRequest) { v.Elasticsearch.InstallationID = "URL:9200" },

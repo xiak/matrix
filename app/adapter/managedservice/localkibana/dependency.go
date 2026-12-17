@@ -4,110 +4,34 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
+
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strconv"
+
 	"strings"
 
 	adapterv1 "github.com/xiak/matrix/api/adapter/managedservice/v1"
-	managedv1 "github.com/xiak/matrix/api/managedservice/v1"
+
 	compose "github.com/xiak/matrix/app/adapter/apphosting/compose"
 	localcontainer "github.com/xiak/matrix/app/adapter/managedservice/localcontainer"
+	localelasticsearch "github.com/xiak/matrix/app/adapter/managedservice/localelasticsearch"
 )
-
-type elasticsearchTarget struct {
-	directory, containerID string
-	password               []byte
-}
 
 type tokenIntent struct {
 	Dependency adapterv1.ElasticsearchDependency
 	Name       string
 }
 
-func (p *Provisioner) resolveDependency(ctx context.Context, tenant string, dependency *adapterv1.ElasticsearchDependency) (elasticsearchTarget, error) {
-	empty := elasticsearchTarget{}
-	if dependency == nil || protectedDirectory(p.config.ElasticsearchRoot) != nil {
-		return empty, errDependency
-	}
-	projectName := localcontainer.ProjectName(tenant, dependency.InstallationID)
-	directory := filepath.Join(p.config.ElasticsearchRoot, projectName)
-	if protectedDirectory(directory) != nil {
-		return empty, errDependency
-	}
-	content, err := readPrivate(filepath.Join(directory, "compose.json"), 0o600, 65536)
-	if err != nil {
-		return empty, err
-	}
-	defer clear(content)
-	var document struct {
-		Name     string
-		Services map[string]struct {
-			Image           string
-			Labels          map[string]string
-			Networks, Ports []string
-		}
-	}
-	if json.Unmarshal(content, &document) != nil || document.Name != projectName || len(document.Services) != 2 {
-		return empty, errDependency
-	}
-	backend := document.Services["elasticsearch"]
-	endpoint := document.Services["elasticsearch-endpoint"]
-	if backend.Image != p.config.ElasticsearchImageID || len(backend.Ports) != 0 || len(backend.Networks) != 1 || backend.Networks[0] != "private" ||
-		!imageIdentity.MatchString(endpoint.Image) || len(endpoint.Ports) != 1 ||
-		backend.Labels["com.xiak.matrix.managed"] != "true" || backend.Labels["com.xiak.matrix.managedservice.installation"] != dependency.InstallationID ||
-		backend.Labels["com.xiak.matrix.managedservice.offering"] != managedv1.ElasticsearchOfferingID || backend.Labels["com.xiak.matrix.managedservice.region"] != dependency.RegionID {
-		return empty, errDependency
-	}
-	portBytes, err := readPrivate(filepath.Join(directory, "published-port"), 0o600, 5)
-	if err != nil {
-		return empty, err
-	}
-	port, err := strconv.Atoi(string(portBytes))
-	if err != nil || port < 20000 || port > 39999 || string(portBytes) != strconv.Itoa(port) || endpoint.Ports[0] != "127.0.0.1:"+strconv.Itoa(port)+":13306/tcp" {
-		return empty, errDependency
-	}
-	project := compose.RuntimeProject{Name: projectName, Directory: directory, EffectDocument: filepath.Join(directory, "compose.json"), ObservationDocument: filepath.Join(directory, "observe.json"), TimeoutSeconds: 120}
-	observed, err := p.config.Runtime.Observe(ctx, project)
-	if err != nil || len(observed) != 2 {
-		return empty, errDependency
-	}
-	expected := map[string]uint32{"elasticsearch": 0, "elasticsearch-endpoint": 1}
-	containerID := ""
-	for _, c := range observed {
-		ports, exists := expected[c.Service]
-		if !exists || c.Project != projectName || c.OneOff || c.State != "running" || c.Health != "healthy" || c.PublishedPorts != ports {
-			return empty, errDependency
-		}
-		for _, key := range []string{"com.xiak.matrix.managed", "com.xiak.matrix.managedservice.installation", "com.xiak.matrix.managedservice.offering", "com.xiak.matrix.managedservice.region"} {
-			if c.Labels[key] != backend.Labels[key] {
-				return empty, errDependency
-			}
-		}
-		delete(expected, c.Service)
-		if c.Service == "elasticsearch" {
-			containerID = c.ID
-		}
-	}
-	password, err := localcontainer.ReadProtectedSecret(filepath.Join(directory, "elasticsearch-password"))
-	if err != nil {
-		return empty, errDependency
-	}
-	return elasticsearchTarget{directory: directory, containerID: containerID, password: password}, nil
-}
-
 func (p *Provisioner) prepareConfiguration(ctx context.Context, input localcontainer.DocumentInput) error {
-	target, err := p.resolveDependency(ctx, input.Request.TenantID, input.Request.Elasticsearch)
+	target, err := localelasticsearch.Resolve(ctx, p.config.Runtime, p.config.ElasticsearchRoot, p.config.ElasticsearchImageID, input.Request.TenantID, input.Request.Elasticsearch)
 	if err != nil {
 		return err
 	}
-	defer clear(target.password)
+	defer target.Close()
 	directory := filepath.Dir(input.DataDirectory)
 	tokenPath := filepath.Join(directory, "kibana-service-token")
 	savedKey, reportingKey, err := p.savedObjectKeys(ctx, target)
@@ -189,7 +113,7 @@ func (p *Provisioner) prepareConfiguration(ctx context.Context, input localconta
 }
 
 func (p *Provisioner) releaseDependency(ctx context.Context, request adapterv1.DeprovisionRequest, directory string) error {
-	content, err := readPrivate(filepath.Join(directory, "kibana-token-intent.json"), 0o600, 4096)
+	content, err := localcontainer.ReadPrivate(filepath.Join(directory, "kibana-token-intent.json"), 0o600, 4096)
 	if errors.Is(err, os.ErrNotExist) {
 		if _, tokenErr := os.Lstat(filepath.Join(directory, "kibana-service-token")); errors.Is(tokenErr, os.ErrNotExist) {
 			return nil
@@ -204,11 +128,11 @@ func (p *Provisioner) releaseDependency(ctx context.Context, request adapterv1.D
 		intent.Name != localcontainer.ProjectName(request.TenantID, request.InstallationID) {
 		return errDependency
 	}
-	target, err := p.resolveDependency(ctx, request.TenantID, request.Elasticsearch)
+	target, err := localelasticsearch.Resolve(ctx, p.config.Runtime, p.config.ElasticsearchRoot, p.config.ElasticsearchImageID, request.TenantID, request.Elasticsearch)
 	if err != nil {
 		return err
 	}
-	defer clear(target.password)
+	defer target.Close()
 	if err := p.deleteToken(ctx, target, intent.Name); err != nil {
 		return err
 	}
@@ -228,7 +152,7 @@ func (p *Provisioner) releaseDependency(ctx context.Context, request adapterv1.D
 	return nil
 }
 
-func (p *Provisioner) deleteToken(ctx context.Context, target elasticsearchTarget, name string) error {
+func (p *Provisioner) deleteToken(ctx context.Context, target localelasticsearch.Target, name string) error {
 	status, body, err := p.callDependency(ctx, target, http.MethodDelete, "/_security/service/elastic/kibana/credential/token/"+name, nil)
 	defer clear(body)
 	var response struct{ Found *bool }
@@ -239,7 +163,7 @@ func (p *Provisioner) deleteToken(ctx context.Context, target elasticsearchTarge
 	return nil
 }
 
-func (p *Provisioner) verifyToken(ctx context.Context, target elasticsearchTarget, token []byte, name string) error {
+func (p *Provisioner) verifyToken(ctx context.Context, target localelasticsearch.Target, token []byte, name string) error {
 	status, body, err := p.callDependency(ctx, target, http.MethodGet, "/_security/_authenticate", token)
 	defer clear(body)
 	var response struct {
@@ -253,31 +177,15 @@ func (p *Provisioner) verifyToken(ctx context.Context, target elasticsearchTarge
 	return nil
 }
 
-func (p *Provisioner) callDependency(ctx context.Context, target elasticsearchTarget, method, path string, token []byte) (int, []byte, error) {
-	authorization := ""
-	if token == nil {
-		credential := append([]byte("elastic:"), target.password...)
-		authorization = "Basic " + base64.StdEncoding.EncodeToString(credential)
-		clear(credential)
-	} else {
-		authorization = "Bearer " + string(token)
+func (p *Provisioner) callDependency(ctx context.Context, target localelasticsearch.Target, method, path string, token []byte) (int, []byte, error) {
+	auth := ""
+	if token != nil {
+		auth = "Bearer " + string(token)
 	}
-	status, body, err := p.http.RequestContainerHTTP(ctx, compose.ContainerHTTPRequest{
-		ContainerID: target.containerID, Port: 9200, Method: method, Path: path, Authorization: authorization,
-	})
-	if err != nil {
-		clear(body)
-		return 0, nil, errDependency
-	}
-	if len(body) > 65536 {
-		clear(body)
-		return 0, nil, errDependency
-	}
-	return status, body, nil
+	return target.Request(ctx, method, path, auth, nil)
 }
-
-func (p *Provisioner) savedObjectKeys(ctx context.Context, target elasticsearchTarget) ([]byte, []byte, error) {
-	paths := []string{filepath.Join(target.directory, "kibana-saved-objects-key"), filepath.Join(target.directory, "kibana-reporting-key")}
+func (p *Provisioner) savedObjectKeys(ctx context.Context, target localelasticsearch.Target) ([]byte, []byte, error) {
+	paths := []string{filepath.Join(target.Directory, "kibana-saved-objects-key"), filepath.Join(target.Directory, "kibana-reporting-key")}
 	missing := false
 	for _, path := range paths {
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
@@ -336,25 +244,8 @@ func (p *Provisioner) savedObjectKeys(ctx context.Context, target elasticsearchT
 	return keys[0], keys[1], nil
 }
 
-func readPrivate(path string, mode os.FileMode, limit int64) ([]byte, error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, os.ErrNotExist
-	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > limit ||
-		(runtime.GOOS != "windows" && info.Mode().Perm() != mode) {
-		return nil, errDependency
-	}
-	content, err := os.ReadFile(path)
-	if err != nil || int64(len(content)) > limit {
-		clear(content)
-		return nil, errDependency
-	}
-	return content, nil
-}
-
 func readToken(path string) ([]byte, error) {
-	content, err := readPrivate(path, 0o600, 1024)
+	content, err := localcontainer.ReadPrivate(path, 0o600, 1024)
 	if err != nil {
 		return nil, err
 	}

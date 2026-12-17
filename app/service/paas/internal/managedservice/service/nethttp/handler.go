@@ -742,7 +742,7 @@ func writeWorkflowError(response http.ResponseWriter, requestID string, err erro
 			managedservicev1.ErrorDependencyUnavailable, "Dependency unavailable", "select a current ready Elasticsearch installation in the same account and region", false)
 	case errors.Is(err, usecase.ErrDependencyInUse):
 		writeProblem(response, requestID, http.StatusConflict,
-			managedservicev1.ErrorDependencyInUse, "Dependency in use", "terminate dependent Kibana installations and finish their cleanup first", false)
+			managedservicev1.ErrorDependencyInUse, "Dependency in use", "terminate dependent installations and finish their cleanup first", false)
 	case errors.Is(err, usecase.ErrInvalidState):
 		writeProblem(response, requestID, http.StatusConflict,
 			managedservicev1.ErrorResourceStateConflict, "Resource state conflict", "the service installation cannot perform this transition", false)

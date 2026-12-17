@@ -432,9 +432,10 @@ ELK 闭环后，再以 Redis 作为第二种产品家族复用相同接入路径
 
 ### Logstash 平台集成候选
 
-目录、worker、共享实例页面及签名制品组装已包含 Logstash `8.19.23`，配置仍固定为
-`http-json-file-v1`。复用已有服务开通、配额、Operation、IAM 和 Audit；不新增产品专属
-工作流或 IAM 求值分支。固定实现 `67a8dee905b060d24ec510609bcb0fac865f4e7a` 的
+目录、worker、共享实例页面及签名制品组装已包含 Logstash `8.19.23`。此处验收范围为
+`http-json-file-v1`，复用服务开通、配额、Operation、IAM 和 Audit。另见
+[可选受管输出及验收范围](cloud-solutions/FEAT-014-delivery.md#t03-受管输出与文件输出)。
+固定实现 `67a8dee905b060d24ec510609bcb0fac865f4e7a` 的
 [Verification](https://github.com/xiak/matrix/actions/runs/41420489245) 全部 19 项通过，
 含 2,141 项控制台测试和真实五产品生产进程门禁。签名 `.3` 已完成下述本机生命周期，
 该次证据接受私有候选的功能闭环；后续正式签名组合与发布状态统一见
@@ -5116,7 +5117,7 @@ unchanged platform lifecycle and recovery evidence remains owned by Gate C.
 ## Deferred
 
 Money movement, invoices, tax, discounts, metering-based billing, marketplace
-publishing, an automatically wired Logstash-to-Elasticsearch ingestion pipeline,
+publishing, unrestricted customer-defined Logstash pipelines,
 Redis Cluster/Sentinel, arbitrary Helm/Compose templates, customer
 images, public-cloud accounts, VM/network provisioning, Kubernetes,
 multi-region placement, high availability, read replicas, point-in-time

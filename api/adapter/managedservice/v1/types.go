@@ -39,7 +39,7 @@ type ProvisionRequest struct {
 	Elasticsearch *ElasticsearchDependency "json:\"elasticsearch,omitempty\""
 }
 
-// ElasticsearchDependency binds a Kibana installation to an immutable current
+// ElasticsearchDependency binds Kibana or a connected Logstash pipeline to an immutable current
 // object observation. The authority owns permission, existence and delete
 // protection; the provider cannot infer those facts from an endpoint.
 type ElasticsearchDependency struct {

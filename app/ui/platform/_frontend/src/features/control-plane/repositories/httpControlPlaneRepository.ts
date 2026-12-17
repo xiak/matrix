@@ -1,5 +1,5 @@
 import { requestJSON, requestJSONResponse } from "@/infrastructure/http/jsonRequest";
-import { validElasticsearchReference } from "../domain/managedServiceProduct";
+import { validElasticsearchReference, validInstallationDependency } from "../domain/managedServiceProduct";
 import {
   validApplicationCursor,
   validApplicationId,
@@ -527,9 +527,7 @@ function installationOperationMatchesResourcePhase(
 function parseInstallation(value: unknown): ServiceInstallation {
   const wire = record(value, "service installation");
   const installationId = text(wire.id, "installation id");
-  if (wire.offeringId === "kibana-8.19"
-    ? !validElasticsearchReference(wire.elasticsearch, installationId)
-    : wire.elasticsearch !== undefined) throw new Error("INVALID_INSTALLATION_DEPENDENCY_RESPONSE");
+  if (!validInstallationDependency(wire.offeringId, wire.elasticsearch, installationId)) throw new Error("INVALID_INSTALLATION_DEPENDENCY_RESPONSE");
   const operation = record(wire.operation, "installation operation");
   const phase = String(wire.phase);
   const operationKind = String(operation.kind);
@@ -833,9 +831,7 @@ export const httpControlPlaneRepository: ControlPlaneRepository = {
 
   async createInstallation(credential, command: CreateInstallationCommand, requestId) {
     if (!publicIdentifierPattern.test(requestId)) throw new Error("INVALID_INSTALLATION_CREATION_REQUEST");
-    if (command.offeringId === "kibana-8.19"
-      ? !validElasticsearchReference(command.elasticsearch, command.id)
-      : command.elasticsearch !== undefined) throw new Error("INVALID_INSTALLATION_DEPENDENCY_REQUEST");
+    if (!validInstallationDependency(command.offeringId, command.elasticsearch, command.id)) throw new Error("INVALID_INSTALLATION_DEPENDENCY_REQUEST");
     const value = await requestJSON<unknown>("/api/managed-services/v1/service-installations", {
       method: "POST",
       headers: {

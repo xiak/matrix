@@ -10,6 +10,7 @@ matrix_go_library(
         "endpoint.go",
         "network.go",
         "network_upgrade.go",
+        "protected.go",
         "provisioner.go",
         "recovery_inventory.go",
     ],

@@ -39,8 +39,8 @@ const serviceRoleCommands: ManagedServiceCommandIntent[] = [
 afterEach(() => localStorage.clear());
 
 describe("managedServiceCommandStorage", () => {
-  it("preserves the exact non-secret Kibana dependency in a recovered command", () => {
-    const intent = { ...command, payload: { ...command.payload, offeringId: "kibana-8.19",
+  it.each(["kibana-8.19", "logstash-8.19"])("recovers the exact non-secret dependency for %s", (offeringId) => {
+    const intent = { ...command, payload: { ...command.payload, offeringId,
       elasticsearch: { installationId: "es-primary", resourceVersion: 4 } } };
     const parsed = parseManagedServiceCommandIntent(intent);
     expect(parsed).toEqual(intent);
@@ -61,6 +61,14 @@ describe("managedServiceCommandStorage", () => {
     expect(parseManagedServiceCommandIntent({ ...command, payload: {
       ...command.payload, offeringId: "kibana-8.19", elasticsearch
     } })).toBeNull();
+  });
+
+  it("preserves file output and rejects malformed explicit Logstash targets", () => {
+    const payload = { ...command.payload, offeringId: "logstash-8.19" };
+    expect(parseManagedServiceCommandIntent({ ...command, payload })?.payload).toEqual(payload);
+    for (const elasticsearch of [null, { installationId: "es-primary", resourceVersion: 2, password: "forbidden" }]) {
+      expect(parseManagedServiceCommandIntent({ ...command, payload: { ...payload, elasticsearch } })).toBeNull();
+    }
   });
 
   it("rejects a dependency on products without that contract", () => {

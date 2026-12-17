@@ -30,3 +30,11 @@ export function validElasticsearchReference(value: unknown, installationId: stri
     /^[a-z0-9][a-z0-9._-]{0,61}[a-z0-9]$/.test(wire.installationId) && wire.installationId !== installationId &&
     typeof wire.resourceVersion === "number" && Number.isSafeInteger(wire.resourceVersion) && wire.resourceVersion > 0;
 }
+
+// File output is the default for Logstash. An explicit target must remain
+// pinned even when the product list is refreshed or a command is replayed.
+export function validInstallationDependency(offeringId: unknown, value: unknown, installationId: string): boolean {
+  if (value === undefined) return offeringId !== "kibana-8.19";
+  return (offeringId === "kibana-8.19" || offeringId === "logstash-8.19") &&
+    validElasticsearchReference(value, installationId);
+}

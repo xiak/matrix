@@ -144,7 +144,7 @@
       },
       "logstash": {
         "name": "Logstash 日志处理",
-        "description": "认证 HTTP JSON 输入、持久事件文件与实例管理",
+        "description": "认证 HTTP JSON 输入，支持文件或受管 Elasticsearch 输出",
         "keywords": "logstash elastic elk pipeline 日志 接收 处理 事件"
       },
       "rabbitmq": {
@@ -4188,7 +4188,11 @@
     "elasticsearchChanged": "所选实例已变化或不再匹配，请刷新列表并重新选择。",
     "elasticsearchEmpty": "没有匹配的 Elasticsearch。请先安装同版本、同区域的实例，确认拥有查看和使用权限，再刷新列表。",
     "selectElasticsearch": "选择 Elasticsearch 实例",
-    "elasticsearchHint": "仅显示当前账号中同版本、同区域且已就绪的实例。创建 Kibana 还需要该实例的使用权限；仅有查看权限不足以安装。",
+    "elasticsearchHint": "仅显示当前账号中同版本、同区域且已就绪的实例。连接需要目标实例的使用权限。",
+    "pipelineOutput": "日志输出目标",
+    "pipelineOutputHint": "创建后目标固定。选择 Elasticsearch 时，管道仅向专用索引追加符合格式的记录。删除管道会撤销写入权限并保留索引。",
+    "pipelineFile": "本地文件",
+    "pipelineSearch": "受管 Elasticsearch",
     "elasticsearch": "Elasticsearch 实例",
     "quotaEyebrow": "配额激活",
     "quotaTitle": "激活服务配额",

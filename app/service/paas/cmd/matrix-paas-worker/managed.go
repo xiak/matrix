@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	managedserviceadapterv1 "github.com/xiak/matrix/api/adapter/managedservice/v1"
+	managedservicev1 "github.com/xiak/matrix/api/managedservice/v1"
 	composeadapter "github.com/xiak/matrix/app/adapter/apphosting/compose"
 	localcontaineradapter "github.com/xiak/matrix/app/adapter/managedservice/localcontainer"
 	localelasticsearchadapter "github.com/xiak/matrix/app/adapter/managedservice/localelasticsearch"
@@ -77,7 +78,8 @@ func localProviders(ctx context.Context, root string, catalog domain.Catalog, ru
 		case domain.RabbitMQOfferingID:
 			provider, err = localrabbitmqadapter.New(localrabbitmqadapter.Config{Root: dir, ImageID: image, Runtime: runtime})
 		case domain.LogstashOfferingID:
-			provider, err = locallogstashadapter.New(locallogstashadapter.Config{Root: dir, ImageID: image, EndpointImageID: endpoint, Runtime: runtime})
+			provider, err = locallogstashadapter.New(locallogstashadapter.Config{Root: dir, ImageID: image, EndpointImageID: endpoint, Runtime: runtime,
+				ElasticsearchRoot: roots[managedservicev1.ElasticsearchServiceID], ElasticsearchImageID: images[managedservicev1.ElasticsearchServiceID]})
 		case domain.KibanaOfferingID:
 			provider, err = localkibanaadapter.New(localkibanaadapter.Config{Root: dir, ImageID: image, EndpointImageID: endpoint,
 				ElasticsearchRoot: roots[profile.Dependency], ElasticsearchImageID: images[profile.Dependency], Runtime: runtime})

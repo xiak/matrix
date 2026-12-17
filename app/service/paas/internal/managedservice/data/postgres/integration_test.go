@@ -962,260 +962,270 @@ func TestManagedServiceElasticsearchDependencyCustodyAndRaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	authorization := integrationAuthorization("dependency-account")
-	other := integrationAuthorization("dependency-other")
-	quota := func(actor port.Authorization, serviceID, offeringID, shapeID string) managedservicev1.QuotaEntitlement {
-		t.Helper()
-		definition, err := service.GetService(ctx, actor, serviceID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		key, _ := newID()
-		if _, _, err := service.ActivateService(ctx, usecase.ActivateServiceCommand{Authorization: actor, IdempotencyKey: key,
-			Request: managedservicev1.ActivateServiceRequest{Service: managedservicev1.ServiceDefinitionReference{
-				ID: definition.ID, Revision: definition.Revision, ContentDigest: definition.ContentDigest}}}); err != nil {
-			t.Fatal(err)
-		}
-		key, _ = newID()
-		value, _, err := service.ActivateQuota(ctx, usecase.ActivateQuotaCommand{Authorization: actor, IdempotencyKey: key,
-			Request: managedservicev1.ActivateQuotaRequest{OfferingID: offeringID, QuotaShapeID: shapeID, InstanceCount: 8}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return value
-	}
-	eQuota := quota(authorization, managedservicev1.ElasticsearchServiceID, managedservicev1.ElasticsearchOfferingID, "elasticsearch-small")
-	kQuota := quota(authorization, managedservicev1.KibanaServiceID, managedservicev1.KibanaOfferingID, "kibana-small")
-	otherQuota := quota(other, managedservicev1.ElasticsearchServiceID, managedservicev1.ElasticsearchOfferingID, "elasticsearch-small")
-	claim := func(id string, kind managedservicev1.InstallationOperationKind) reconcileinstallation.WorkItem {
-		t.Helper()
-		work, found, err := queue.Claim(ctx, "dependency-worker", time.Minute)
-		if err != nil || !found || work.Installation.ID != id || work.Kind != kind {
-			t.Fatalf("claim exact dependency operation %s: %v", id, err)
-		}
-		return work
-	}
-	createSearch := func(actor port.Authorization, entitlement managedservicev1.QuotaEntitlement, id string) managedservicev1.ServiceInstallation {
-		t.Helper()
-		if _, _, err := service.CreateInstallation(ctx, usecase.CreateInstallationCommand{Authorization: actor, IdempotencyKey: "create-" + id,
-			Request: managedservicev1.CreateInstallationRequest{ID: id, Name: id, OfferingID: entitlement.OfferingID, QuotaEntitlementID: entitlement.ID, RegionID: "local-primary"}}); err != nil {
-			t.Fatal(err)
-		}
-		work := claim(id, managedservicev1.InstallationOperationProvision)
-		if err := queue.CompleteProvision(ctx, work, managedserviceadapterv1.ProvisionResult{Endpoint: "http://127.0.0.1:27123", CredentialReference: "credential-" + id}); err != nil {
-			t.Fatal(err)
-		}
-		value, err := service.GetServiceInstallation(ctx, actor, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return value
-	}
-	search := createSearch(authorization, eQuota, "dependency-search")
-	foreign := createSearch(other, otherQuota, "foreign-search")
-	create := func(id string, dependency managedservicev1.ServiceInstallation) usecase.CreateInstallationCommand {
-		return usecase.CreateInstallationCommand{Authorization: authorization, Credential: authorization.TenantID, IdempotencyKey: "create-" + id,
-			Request: managedservicev1.CreateInstallationRequest{ID: id, Name: id, OfferingID: kQuota.OfferingID, QuotaEntitlementID: kQuota.ID, RegionID: "local-primary",
-				Elasticsearch: &managedservicev1.ElasticsearchReference{InstallationID: dependency.ID, ResourceVersion: dependency.ResourceVersion}}}
-	}
-	terminate := func(actor port.Authorization, id, key string) usecase.TerminateInstallationCommand {
-		return usecase.TerminateInstallationCommand{Authorization: actor, InstallationID: id, IdempotencyKey: key}
-	}
-	snapshot := func() (managedservicev1.QuotaEntitlement, int64, int64) {
-		t.Helper()
-		q, err := service.GetQuotaEntitlement(ctx, authorization, kQuota.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(context.Background())
-		if _, err := tx.Exec(ctx, "SELECT pg_catalog.set_config('matrix.tenant_id', $1, true)", authorization.TenantID); err != nil {
-			t.Fatal(err)
-		}
-		var operations, events int64
-		if err := tx.QueryRow(ctx, "SELECT count(*) FROM managedservice.operations").Scan(&operations); err != nil {
-			t.Fatal(err)
-		}
-		// Audit remains behind its bounded security-definer observer.
-		if err := workerPool.QueryRow(ctx, "SELECT pending_count + leased_count + retry_count + delivered_count + dead_letter_count FROM managedservice.audit_outbox_snapshot()").Scan(&events); err != nil {
-			t.Fatal(err)
-		}
-		return q, operations, events
-	}
-	beforeQuota, beforeOperations, beforeEvents := snapshot()
-	for _, name := range []string{"missing", "foreign", "stale"} {
-		command := create("rejected-kibana", search)
-		switch name {
-		case "missing":
-			command.Request.Elasticsearch.InstallationID = "absent-search"
-		case "foreign":
-			command.Request.Elasticsearch.InstallationID = foreign.ID
-		case "stale":
-			command.Request.Elasticsearch.ResourceVersion++
-		}
-		if _, _, err := service.CreateInstallation(ctx, command); !errors.Is(err, usecase.ErrDependencyUnavailable) {
-			t.Fatalf("%s dependency error=%v", name, err)
-		}
-	}
-	// Bypass the application check to prove the restricted SQL boundary itself.
-	for _, name := range []string{"foreign", "stale", "engine", "region"} {
-		tx, err := repository.Begin(ctx, authorization.TenantID, usecase.ReadWrite)
-		if err != nil {
-			t.Fatal(err)
-		}
-		draft := usecase.InstallationDraft{ID: "sql-rejected-kibana", Name: "SQL dependency probe", OfferingID: kQuota.OfferingID, EngineVersion: search.EngineVersion,
-			QuotaEntitlementID: kQuota.ID, RegionID: search.RegionID, OperationID: "sql-rejected-operation", IdempotencyKey: "sql-rejected-command",
-			RequestDigest: "sha256:" + strings.Repeat("a", 64), ActorType: port.SubjectUser, ActorID: authorization.Subject.ID, IAMDecisionID: authorization.DecisionID, RequestID: authorization.RequestID,
-			Elasticsearch: &managedservicev1.ElasticsearchReference{InstallationID: search.ID, ResourceVersion: search.ResourceVersion}}
-		switch name {
-		case "foreign":
-			draft.Elasticsearch.InstallationID = foreign.ID
-		case "stale":
-			draft.Elasticsearch.ResourceVersion++
-		case "engine":
-			draft.EngineVersion = "8.20.0"
-		case "region":
-			draft.RegionID = "other-region"
-		}
-		_, reserveErr := tx.ReserveInstallation(ctx, draft, beforeQuota.ResourceVersion)
-		_ = tx.Rollback(ctx)
-		if !errors.Is(reserveErr, usecase.ErrDependencyUnavailable) {
-			t.Fatalf("SQL %s dependency error=%v", name, reserveErr)
-		}
-	}
-	afterQuota, afterOperations, afterEvents := snapshot()
-	if beforeQuota != afterQuota || beforeOperations != afterOperations || beforeEvents != afterEvents {
-		t.Fatal("dependency rejection changed quota, operations or Audit")
-	}
+	for _, profile := range []struct{ service, offering, shape string }{
+		{managedservicev1.KibanaServiceID, managedservicev1.KibanaOfferingID, "kibana-small"},
+		{managedservicev1.LogstashServiceID, managedservicev1.LogstashOfferingID, "logstash-small"},
+	} {
+		t.Run(profile.service, func(t *testing.T) {
+			authorization := integrationAuthorization("dependency-account-" + profile.service)
+			other := integrationAuthorization("dependency-other-" + profile.service)
+			quota := func(actor port.Authorization, serviceID, offeringID, shapeID string) managedservicev1.QuotaEntitlement {
+				t.Helper()
+				definition, err := service.GetService(ctx, actor, serviceID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				key, _ := newID()
+				if _, _, err := service.ActivateService(ctx, usecase.ActivateServiceCommand{Authorization: actor, IdempotencyKey: key,
+					Request: managedservicev1.ActivateServiceRequest{Service: managedservicev1.ServiceDefinitionReference{
+						ID: definition.ID, Revision: definition.Revision, ContentDigest: definition.ContentDigest}}}); err != nil {
+					t.Fatal(err)
+				}
+				key, _ = newID()
+				value, _, err := service.ActivateQuota(ctx, usecase.ActivateQuotaCommand{Authorization: actor, IdempotencyKey: key,
+					Request: managedservicev1.ActivateQuotaRequest{OfferingID: offeringID, QuotaShapeID: shapeID, InstanceCount: 8}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return value
+			}
+			eQuota := quota(authorization, managedservicev1.ElasticsearchServiceID, managedservicev1.ElasticsearchOfferingID, "elasticsearch-small")
+			dependentQuota := quota(authorization, profile.service, profile.offering, profile.shape)
+			otherQuota := quota(other, managedservicev1.ElasticsearchServiceID, managedservicev1.ElasticsearchOfferingID, "elasticsearch-small")
+			claim := func(id string, kind managedservicev1.InstallationOperationKind) reconcileinstallation.WorkItem {
+				t.Helper()
+				work, found, err := queue.Claim(ctx, "dependency-worker", time.Minute)
+				if err != nil || !found || work.Installation.ID != id || work.Kind != kind {
+					t.Fatalf("claim exact dependency operation %s: %v", id, err)
+				}
+				return work
+			}
+			createSearch := func(actor port.Authorization, entitlement managedservicev1.QuotaEntitlement, id string) managedservicev1.ServiceInstallation {
+				t.Helper()
+				if _, _, err := service.CreateInstallation(ctx, usecase.CreateInstallationCommand{Authorization: actor, IdempotencyKey: "create-" + id,
+					Request: managedservicev1.CreateInstallationRequest{ID: id, Name: id, OfferingID: entitlement.OfferingID, QuotaEntitlementID: entitlement.ID, RegionID: "local-primary"}}); err != nil {
+					t.Fatal(err)
+				}
+				work := claim(id, managedservicev1.InstallationOperationProvision)
+				if err := queue.CompleteProvision(ctx, work, managedserviceadapterv1.ProvisionResult{Endpoint: "http://127.0.0.1:27123", CredentialReference: "credential-" + id}); err != nil {
+					t.Fatal(err)
+				}
+				value, err := service.GetServiceInstallation(ctx, actor, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return value
+			}
+			search := createSearch(authorization, eQuota, "dependency-search")
+			foreign := createSearch(other, otherQuota, "foreign-search")
+			create := func(id string, dependency managedservicev1.ServiceInstallation) usecase.CreateInstallationCommand {
+				return usecase.CreateInstallationCommand{Authorization: authorization, Credential: authorization.TenantID, IdempotencyKey: "create-" + id,
+					Request: managedservicev1.CreateInstallationRequest{ID: id, Name: id, OfferingID: dependentQuota.OfferingID, QuotaEntitlementID: dependentQuota.ID, RegionID: "local-primary",
+						Elasticsearch: &managedservicev1.ElasticsearchReference{InstallationID: dependency.ID, ResourceVersion: dependency.ResourceVersion}}}
+			}
+			terminate := func(actor port.Authorization, id, key string) usecase.TerminateInstallationCommand {
+				return usecase.TerminateInstallationCommand{Authorization: actor, InstallationID: id, IdempotencyKey: key}
+			}
+			snapshot := func() (managedservicev1.QuotaEntitlement, int64, int64) {
+				t.Helper()
+				q, err := service.GetQuotaEntitlement(ctx, authorization, dependentQuota.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tx, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(context.Background())
+				if _, err := tx.Exec(ctx, "SELECT pg_catalog.set_config('matrix.tenant_id', $1, true)", authorization.TenantID); err != nil {
+					t.Fatal(err)
+				}
+				var operations, events int64
+				if err := tx.QueryRow(ctx, "SELECT count(*) FROM managedservice.operations").Scan(&operations); err != nil {
+					t.Fatal(err)
+				}
+				// Audit remains behind its bounded security-definer observer.
+				if err := workerPool.QueryRow(ctx, "SELECT pending_count + leased_count + retry_count + delivered_count + dead_letter_count FROM managedservice.audit_outbox_snapshot()").Scan(&events); err != nil {
+					t.Fatal(err)
+				}
+				return q, operations, events
+			}
+			beforeQuota, beforeOperations, beforeEvents := snapshot()
+			for _, name := range []string{"missing", "foreign", "stale"} {
+				command := create("rejected-client", search)
+				switch name {
+				case "missing":
+					command.Request.Elasticsearch.InstallationID = "absent-search"
+				case "foreign":
+					command.Request.Elasticsearch.InstallationID = foreign.ID
+				case "stale":
+					command.Request.Elasticsearch.ResourceVersion++
+				}
+				if _, _, err := service.CreateInstallation(ctx, command); !errors.Is(err, usecase.ErrDependencyUnavailable) {
+					t.Fatalf("%s dependency error=%v", name, err)
+				}
+			}
+			// Bypass the application check to prove the restricted SQL boundary itself.
+			for _, name := range []string{"foreign", "stale", "engine", "region"} {
+				tx, err := repository.Begin(ctx, authorization.TenantID, usecase.ReadWrite)
+				if err != nil {
+					t.Fatal(err)
+				}
+				draft := usecase.InstallationDraft{ID: "sql-rejected-client", Name: "SQL dependency probe", OfferingID: dependentQuota.OfferingID, EngineVersion: search.EngineVersion,
+					QuotaEntitlementID: dependentQuota.ID, RegionID: search.RegionID, OperationID: "sql-rejected-operation", IdempotencyKey: "sql-rejected-command",
+					RequestDigest: "sha256:" + strings.Repeat("a", 64), ActorType: port.SubjectUser, ActorID: authorization.Subject.ID, IAMDecisionID: authorization.DecisionID, RequestID: authorization.RequestID,
+					Elasticsearch: &managedservicev1.ElasticsearchReference{InstallationID: search.ID, ResourceVersion: search.ResourceVersion}}
+				switch name {
+				case "foreign":
+					draft.Elasticsearch.InstallationID = foreign.ID
+				case "stale":
+					draft.Elasticsearch.ResourceVersion++
+				case "engine":
+					draft.EngineVersion = "8.20.0"
+				case "region":
+					draft.RegionID = "other-region"
+				}
+				_, reserveErr := tx.ReserveInstallation(ctx, draft, beforeQuota.ResourceVersion)
+				_ = tx.Rollback(ctx)
+				if !errors.Is(reserveErr, usecase.ErrDependencyUnavailable) {
+					t.Fatalf("SQL %s dependency error=%v", name, reserveErr)
+				}
+			}
+			afterQuota, afterOperations, afterEvents := snapshot()
+			if beforeQuota != afterQuota || beforeOperations != afterOperations || beforeEvents != afterEvents {
+				t.Fatal("dependency rejection changed quota, operations or Audit")
+			}
 
-	command := create("dependency-kibana", search)
-	created, replayed, err := service.CreateInstallation(ctx, command)
-	if err != nil || replayed || created.Elasticsearch == nil || *created.Elasticsearch != *command.Request.Elasticsearch {
-		t.Fatal("persist typed dependency", err)
-	}
-	wrongProduct := create("rejected-dependent-kibana", created)
-	if _, _, err := service.CreateInstallation(ctx, wrongProduct); !errors.Is(err, usecase.ErrDependencyUnavailable) {
-		t.Fatal("Kibana accepted another Kibana as Elasticsearch", err)
-	}
-	retained, err := service.GetServiceInstallation(ctx, authorization, created.ID)
-	if err != nil || !reflect.DeepEqual(retained, created) {
-		t.Fatal("dependency read differs from reservation", err)
-	}
-	denyDelete := func() {
-		t.Helper()
-		beforeQuota, beforeOperations, beforeEvents := snapshot()
-		if _, _, err := service.TerminateInstallation(ctx, terminate(authorization, search.ID, "delete-protected-search")); !errors.Is(err, usecase.ErrDependencyInUse) {
-			t.Fatal("live dependency failed to prevent Elasticsearch termination", err)
-		}
-		afterQuota, afterOperations, afterEvents := snapshot()
-		if beforeQuota != afterQuota || beforeOperations != afterOperations || beforeEvents != afterEvents {
-			t.Fatal("denied termination left partial effects")
-		}
-	}
-	denyDelete()
-	work := claim(created.ID, managedservicev1.InstallationOperationProvision)
-	if work.Installation.Elasticsearch == nil || *work.Installation.Elasticsearch != *command.Request.Elasticsearch {
-		t.Fatal("worker claim lost dependency binding")
-	}
-	if err := queue.FailCleanup(ctx, work, "PROVIDER_CLEANUP_FAILED"); err != nil {
-		t.Fatal(err)
-	}
-	denyDelete()
-	if _, _, err := service.TerminateInstallation(ctx, terminate(authorization, created.ID, "retry-kibana-cleanup")); err != nil {
-		t.Fatal("retry failed provisioning cleanup", err)
-	}
-	work = claim(created.ID, managedservicev1.InstallationOperationTerminate)
-	if err := queue.Fail(ctx, work, "PROVIDER_TERMINATION_FAILED"); err != nil {
-		t.Fatal(err)
-	}
-	denyDelete()
-	if _, _, err := service.TerminateInstallation(ctx, terminate(authorization, created.ID, "retry-kibana-cleanup-again")); err != nil {
-		t.Fatal("retry native credential revocation", err)
-	}
-	work = claim(created.ID, managedservicev1.InstallationOperationTerminate)
-	if err := queue.CompleteTermination(ctx, work); err != nil {
-		t.Fatal("release reserved quota after eventual cleanup", err)
-	}
-	retained, err = service.GetServiceInstallation(ctx, authorization, created.ID)
-	if err != nil || retained.Phase != managedservicev1.InstallationTerminated || retained.Elasticsearch == nil || *retained.Elasticsearch != *command.Request.Elasticsearch {
-		t.Fatal("terminal dependency history was lost", err)
-	}
-	cleanedQuota, _, _ := snapshot()
-	if cleanedQuota.ReservedCount != 0 || cleanedQuota.ConsumedCount != 0 {
-		t.Fatal("cleanup retried the wrong quota release")
-	}
-	finishSearch := func(actor port.Authorization, id string) {
-		t.Helper()
-		if _, _, err := service.TerminateInstallation(ctx, terminate(actor, id, "finish-"+id)); err != nil {
-			t.Fatal(err)
-		}
-		if err := queue.CompleteTermination(ctx, claim(id, managedservicev1.InstallationOperationTerminate)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	finishSearch(authorization, search.ID)
-	finishSearch(other, foreign.ID)
-
-	for _, winner := range []string{"create", "terminate"} {
-		t.Run("dependency-race-"+winner, func(t *testing.T) {
-			search := createSearch(authorization, eQuota, "race-search-"+winner)
-			barrier := &dependencyBarrierRepository{Repository: repository, winner: winner, held: make(chan struct{}), entered: make(chan struct{}, 1), release: make(chan struct{})}
-			racing, err := usecase.NewService(barrier, config)
-			if err != nil {
+			command := create("dependency-client", search)
+			created, replayed, err := service.CreateInstallation(ctx, command)
+			if err != nil || replayed || created.Elasticsearch == nil || *created.Elasticsearch != *command.Request.Elasticsearch {
+				t.Fatal("persist typed dependency", err)
+			}
+			wrongProduct := create("rejected-dependent-client", created)
+			if _, _, err := service.CreateInstallation(ctx, wrongProduct); !errors.Is(err, usecase.ErrDependencyUnavailable) {
+				t.Fatal("consumer accepted another consumer as Elasticsearch", err)
+			}
+			retained, err := service.GetServiceInstallation(ctx, authorization, created.ID)
+			if err != nil || !reflect.DeepEqual(retained, created) {
+				t.Fatal("dependency read differs from reservation", err)
+			}
+			denyDelete := func() {
+				t.Helper()
+				beforeQuota, beforeOperations, beforeEvents := snapshot()
+				if _, _, err := service.TerminateInstallation(ctx, terminate(authorization, search.ID, "delete-protected-search")); !errors.Is(err, usecase.ErrDependencyInUse) {
+					t.Fatal("live dependency failed to prevent Elasticsearch termination", err)
+				}
+				afterQuota, afterOperations, afterEvents := snapshot()
+				if beforeQuota != afterQuota || beforeOperations != afterOperations || beforeEvents != afterEvents {
+					t.Fatal("denied termination left partial effects")
+				}
+			}
+			denyDelete()
+			work := claim(created.ID, managedservicev1.InstallationOperationProvision)
+			if work.Installation.Elasticsearch == nil || *work.Installation.Elasticsearch != *command.Request.Elasticsearch {
+				t.Fatal("worker claim lost dependency binding")
+			}
+			if err := queue.FailCleanup(ctx, work, "PROVIDER_CLEANUP_FAILED"); err != nil {
 				t.Fatal(err)
 			}
-			createResult, terminateResult := make(chan error, 1), make(chan error, 1)
-			command := create("race-kibana-"+winner, search)
-			createCall := func() { _, _, err := racing.CreateInstallation(ctx, command); createResult <- err }
-			terminateCall := func() {
-				_, _, err := racing.TerminateInstallation(ctx, terminate(authorization, search.ID, "race-delete-"+winner))
-				terminateResult <- err
+			denyDelete()
+			if _, _, err := service.TerminateInstallation(ctx, terminate(authorization, created.ID, "retry-client-cleanup")); err != nil {
+				t.Fatal("retry failed provisioning cleanup", err)
 			}
-			if winner == "create" {
-				go createCall()
-			} else {
-				go terminateCall()
+			work = claim(created.ID, managedservicev1.InstallationOperationTerminate)
+			if err := queue.Fail(ctx, work, "PROVIDER_TERMINATION_FAILED"); err != nil {
+				t.Fatal(err)
 			}
-			select {
-			case <-barrier.held:
-			case <-ctx.Done():
-				t.Fatal("dependency winner did not acquire its row lock")
+			denyDelete()
+			if _, _, err := service.TerminateInstallation(ctx, terminate(authorization, created.ID, "retry-client-cleanup-again")); err != nil {
+				t.Fatal("retry native credential revocation", err)
 			}
-			if winner == "create" {
-				go terminateCall()
-			} else {
-				go createCall()
+			work = claim(created.ID, managedservicev1.InstallationOperationTerminate)
+			if err := queue.CompleteTermination(ctx, work); err != nil {
+				t.Fatal("release reserved quota after eventual cleanup", err)
 			}
-			select {
-			case <-barrier.entered:
-			case <-ctx.Done():
-				t.Fatal("dependency loser did not enter its conflicting transaction")
+			retained, err = service.GetServiceInstallation(ctx, authorization, created.ID)
+			if err != nil || retained.Phase != managedservicev1.InstallationTerminated || retained.Elasticsearch == nil || *retained.Elasticsearch != *command.Request.Elasticsearch {
+				t.Fatal("terminal dependency history was lost", err)
 			}
-			close(barrier.release)
-			createErr, terminateErr := <-createResult, <-terminateResult
-			if winner == "create" {
-				if createErr != nil || !errors.Is(terminateErr, usecase.ErrDependencyInUse) {
-					t.Fatalf("create winner create=%v terminate=%v", createErr, terminateErr)
-				}
-				if err := queue.Fail(ctx, claim(command.Request.ID, managedservicev1.InstallationOperationProvision), "CLEANED_FIXTURE"); err != nil {
+			cleanedQuota, _, _ := snapshot()
+			if cleanedQuota.ReservedCount != 0 || cleanedQuota.ConsumedCount != 0 {
+				t.Fatal("cleanup retried the wrong quota release")
+			}
+			finishSearch := func(actor port.Authorization, id string) {
+				t.Helper()
+				if _, _, err := service.TerminateInstallation(ctx, terminate(actor, id, "finish-"+id)); err != nil {
 					t.Fatal(err)
 				}
-				finishSearch(authorization, search.ID)
-			} else {
-				if terminateErr != nil || !errors.Is(createErr, usecase.ErrDependencyUnavailable) {
-					t.Fatalf("terminate winner create=%v terminate=%v", createErr, terminateErr)
-				}
-				if _, err := service.GetServiceInstallation(ctx, authorization, command.Request.ID); !errors.Is(err, usecase.ErrNotFound) {
-					t.Fatal("termination winner left dangling Kibana", err)
-				}
-				if err := queue.CompleteTermination(ctx, claim(search.ID, managedservicev1.InstallationOperationTerminate)); err != nil {
+				if err := queue.CompleteTermination(ctx, claim(id, managedservicev1.InstallationOperationTerminate)); err != nil {
 					t.Fatal(err)
 				}
+			}
+			finishSearch(authorization, search.ID)
+			finishSearch(other, foreign.ID)
+
+			for _, winner := range []string{"create", "terminate"} {
+				t.Run("dependency-race-"+winner, func(t *testing.T) {
+					search := createSearch(authorization, eQuota, "race-search-"+winner)
+					barrier := &dependencyBarrierRepository{Repository: repository, winner: winner, held: make(chan struct{}), entered: make(chan struct{}, 1), release: make(chan struct{})}
+					racing, err := usecase.NewService(barrier, config)
+					if err != nil {
+						t.Fatal(err)
+					}
+					createResult, terminateResult := make(chan error, 1), make(chan error, 1)
+					command := create("race-client-"+winner, search)
+					createCall := func() { _, _, err := racing.CreateInstallation(ctx, command); createResult <- err }
+					terminateCall := func() {
+						_, _, err := racing.TerminateInstallation(ctx, terminate(authorization, search.ID, "race-delete-"+winner))
+						terminateResult <- err
+					}
+					if winner == "create" {
+						go createCall()
+					} else {
+						go terminateCall()
+					}
+					select {
+					case <-barrier.held:
+					case <-ctx.Done():
+						t.Fatal("dependency winner did not acquire its row lock")
+					}
+					if winner == "create" {
+						go terminateCall()
+					} else {
+						go createCall()
+					}
+					select {
+					case <-barrier.entered:
+					case <-ctx.Done():
+						t.Fatal("dependency loser did not enter its conflicting transaction")
+					}
+					close(barrier.release)
+					createErr, terminateErr := <-createResult, <-terminateResult
+					if winner == "create" {
+						if createErr != nil || !errors.Is(terminateErr, usecase.ErrDependencyInUse) {
+							t.Fatalf("create winner create=%v terminate=%v", createErr, terminateErr)
+						}
+						if err := queue.Fail(ctx, claim(command.Request.ID, managedservicev1.InstallationOperationProvision), "CLEANED_FIXTURE"); err != nil {
+							t.Fatal(err)
+						}
+						finishSearch(authorization, search.ID)
+					} else {
+						if terminateErr != nil || !errors.Is(createErr, usecase.ErrDependencyUnavailable) {
+							t.Fatalf("terminate winner create=%v terminate=%v", createErr, terminateErr)
+						}
+						if _, err := service.GetServiceInstallation(ctx, authorization, command.Request.ID); !errors.Is(err, usecase.ErrNotFound) {
+							t.Fatal("termination winner left dangling consumer", err)
+						}
+						if err := queue.CompleteTermination(ctx, claim(search.ID, managedservicev1.InstallationOperationTerminate)); err != nil {
+							t.Fatal(err)
+						}
+					}
+				})
 			}
 		})
+		if t.Failed() {
+			return
+		}
 	}
 	adminPool, err := pgxpool.New(ctx, adminDSN)
 	if err != nil {
@@ -1240,7 +1250,7 @@ func TestManagedServiceElasticsearchDependencyCustodyAndRaces(t *testing.T) {
 type integrationDependencyAuthorizer struct{ port.Authorizer }
 
 func (integrationDependencyAuthorizer) Authorize(_ context.Context, request port.AuthorizationRequest) (port.Authorization, error) {
-	if port.ValidateAuthorizationRequest(request) != nil || request.Action != port.AuthorizeInstallationUse || request.Credential != "dependency-account" {
+	if port.ValidateAuthorizationRequest(request) != nil || request.Action != port.AuthorizeInstallationUse || (request.Credential != "dependency-account-kibana" && request.Credential != "dependency-account-logstash") {
 		return port.Authorization{}, port.ErrPermissionDenied
 	}
 	result := integrationAuthorization(request.Credential)

@@ -1,4 +1,4 @@
-// Package locallogstash owns the closed HTTP JSON to durable-file product.
+// Package locallogstash owns file and managed Elasticsearch output profiles.
 // Lifecycle, ownership, credentials and recovery use the shared Docker adapter.
 package locallogstash
 
@@ -20,18 +20,19 @@ const Version = "8.19.23"
 const ConfigurationRevision = "http-json-file-v1"
 
 type Config struct {
-	Root            string
-	ImageID         string
-	EndpointImageID string
-	Runtime         compose.Runtime
-	NewSecret       func() ([]byte, error)
+	ElasticsearchRoot, ElasticsearchImageID string
+	Root                                    string
+	ImageID                                 string
+	EndpointImageID                         string
+	Runtime                                 compose.Runtime
+	NewSecret                               func() ([]byte, error)
 }
 
 func New(config Config) (adapterv1.Provisioner, error) {
 	if !regexp.MustCompile("^sha256:[0-9a-f]{64}$").MatchString(config.EndpointImageID) {
 		return nil, errors.New("Logstash requires an immutable endpoint image")
 	}
-	return localcontainer.New(localcontainer.Config{
+	base := localcontainer.Config{
 		Root: config.Root, ImageID: config.ImageID, ServiceName: "logstash", EndpointServiceName: "logstash-endpoint",
 		CredentialFiles:   []localcontainer.CredentialFile{{Name: "logstash-secret", Mode: 0o640}},
 		DataDirectoryMode: os.ModeSticky | 0o777, Runtime: config.Runtime, NewSecret: config.NewSecret,
@@ -40,7 +41,32 @@ func New(config Config) (adapterv1.Provisioner, error) {
 			return compileDocument(input, config.EndpointImageID)
 		},
 		Endpoint: func(port int) string { return fmt.Sprintf("http://127.0.0.1:%d", port) },
-	})
+	}
+	files, err := localcontainer.New(base)
+	if err != nil {
+		return nil, err
+	}
+	p := &provider{config: config, files: files}
+	if config.ElasticsearchRoot == "" && config.ElasticsearchImageID == "" {
+		return p, nil
+	}
+	if !filepath.IsAbs(config.Root) || filepath.Base(config.Root) != "managed-logstash" ||
+		filepath.Base(config.ElasticsearchRoot) != "managed-elasticsearch" || filepath.Dir(config.Root) != filepath.Dir(config.ElasticsearchRoot) ||
+		filepath.Clean(config.ElasticsearchRoot) != config.ElasticsearchRoot || !regexp.MustCompile("^sha256:[0-9a-f]{64}$").MatchString(config.ElasticsearchImageID) {
+		return nil, errBinding
+	}
+	if _, ok := config.Runtime.(compose.ContainerHTTP); !ok {
+		return nil, errBinding
+	}
+	base.DependencyServiceName = relay
+	base.CredentialFiles = append(base.CredentialFiles, localcontainer.CredentialFile{Name: writerSecret, Mode: 0o600})
+	base.PrepareConfiguration = p.connect
+	base.ReleaseDependencies = p.disconnect
+	p.connected, err = localcontainer.New(base)
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 func compileDocument(input localcontainer.DocumentInput, endpointImageID string) ([]byte, error) {
@@ -56,6 +82,15 @@ func compileDocument(input localcontainer.DocumentInput, endpointImageID string)
 filter { mutate { remove_field => ["headers"] add_field => { "matrix_profile" => "http-json-file-v1" } } }
 output { file { path => "/usr/share/logstash/data/events.jsonl" codec => json_lines flush_interval => 0 } }
 `, secret))
+	if input.Request.Elasticsearch != nil {
+		writer, err := localcontainer.ReadProtectedSecret(input.CredentialPaths[writerSecret])
+		if err != nil {
+			return nil, err
+		}
+		defer clear(writer)
+		clear(pipeline)
+		pipeline = searchPipeline(input.ProjectName, secret, writer)
+	}
 	defer clear(pipeline)
 	pipelinePath := filepath.Join(filepath.Dir(input.DataDirectory), "logstash.conf")
 	if err := localcontainer.WriteImmutable(pipelinePath, pipeline, 0o640); err != nil {
@@ -80,15 +115,22 @@ output { file { path => "/usr/share/logstash/data/events.jsonl" codec => json_li
 		"test":     []string{"CMD-SHELL", `curl --max-time 1 --silent --fail http://127.0.0.1:9600/_node/pipelines/main >/dev/null && test "$(curl --max-time 1 --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/)" = 401`},
 		"interval": "5s", "timeout": "3s", "retries": 30, "start_period": "30s",
 	}
-	encoded, err := json.Marshal(map[string]any{
-		"name": input.ProjectName, "networks": localcontainer.PrivateNetworks(),
-		"services": map[string]any{
-			"logstash": service,
-			"logstash-endpoint": localcontainer.EndpointService(
-				endpointImageID, input.PublishedPort, "logstash", 8080, ownershipLabels(input.Request),
-			),
-		},
-	})
+	networks := localcontainer.PrivateNetworks()
+	labels := ownershipLabels(input.Request)
+	services := map[string]any{
+		"logstash":          service,
+		"logstash-endpoint": localcontainer.EndpointService(endpointImageID, input.PublishedPort, "logstash", 8080, labels),
+	}
+	if ref := input.Request.Elasticsearch; ref != nil {
+		proxy := localcontainer.EndpointService(endpointImageID, input.PublishedPort, "elasticsearch", 9200, labels)
+		delete(proxy, "ports")
+		delete(proxy, "depends_on")
+		proxy["networks"] = []string{"private", "dependency"}
+		networks["dependency"] = map[string]any{"external": true, "name": localcontainer.ProjectName(input.Request.TenantID, ref.InstallationID) + "_private"}
+		services[relay] = proxy
+		service["depends_on"] = map[string]any{relay: map[string]string{"condition": "service_healthy"}}
+	}
+	encoded, err := json.Marshal(map[string]any{"name": input.ProjectName, "networks": networks, "services": services})
 	if err != nil {
 		return nil, errors.New("Logstash deployment cannot be encoded")
 	}
@@ -119,10 +161,14 @@ func bindConfiguration(input localcontainer.DocumentInput) error {
 	request := input.Request
 	request.OperationID = ""
 	request.QuotaShape.DisplayName = "" // Presentation does not change a deployed configuration.
+	revision := ConfigurationRevision
+	if request.Elasticsearch != nil {
+		revision = searchRevision
+	}
 	content, err := json.Marshal(struct {
 		Revision, ImageID string
 		Request           adapterv1.ProvisionRequest
-	}{ConfigurationRevision, input.ImageID, request})
+	}{revision, input.ImageID, request})
 	if err != nil {
 		return errors.New("Logstash configuration cannot be encoded")
 	}

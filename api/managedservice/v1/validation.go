@@ -101,14 +101,17 @@ func ValidateCreateInstallationRequest(value CreateInstallationRequest) error {
 }
 
 func validateElasticsearchReference(offeringID, installationID string, value *ElasticsearchReference) error {
-	if offeringID != KibanaOfferingID {
+	if offeringID == LogstashOfferingID && value == nil {
+		return nil
+	}
+	if offeringID != KibanaOfferingID && offeringID != LogstashOfferingID {
 		if value != nil {
 			return errors.New("this offering does not accept an Elasticsearch dependency")
 		}
 		return nil
 	}
 	if value == nil || value.InstallationID == installationID {
-		return errors.New("Kibana requires another Elasticsearch installation")
+		return errors.New("a separate Elasticsearch installation is required")
 	}
 	return errors.Join(ValidateInstallationID(value.InstallationID), validateResourceVersion(value.ResourceVersion))
 }

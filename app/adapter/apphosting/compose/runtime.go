@@ -79,6 +79,7 @@ type ContainerHTTP interface {
 
 type ContainerHTTPRequest struct {
 	ContainerID, Method, Path, Authorization string
+	JSON                                     []byte
 	Port                                     uint16
 }
 
@@ -421,7 +422,7 @@ func requestContainerHTTP(ctx context.Context, request ContainerHTTPRequest,
 		!strings.HasPrefix(request.Path, "/") || strings.HasPrefix(request.Path, "//") || len(request.Path) > 2048 ||
 		strings.ContainsAny(request.Path, "\r\n\x00\\\"#") || request.Port == 0 || identityErr != nil || len(identity) != 32 ||
 		request.ContainerID != hex.EncodeToString(identity) ||
-		(request.Method != "GET" && request.Method != "POST" && request.Method != "DELETE") {
+		(request.Method != "GET" && request.Method != "POST" && request.Method != "DELETE" && request.Method != "PUT") {
 		return 0, nil, ErrRuntimeOutputInvalid
 	}
 	scheme, credential, found := strings.Cut(request.Authorization, " ")
@@ -439,6 +440,22 @@ func requestContainerHTTP(ctx context.Context, request ContainerHTTPRequest,
 	output.maximum = 65540 // bounded body plus newline and three-digit status
 	defer func() { clear(output.Bytes()) }()
 	configuration := []byte("header = \"Authorization: " + request.Authorization + "\"\n")
+	if len(request.JSON) != 0 {
+		var compact bytes.Buffer
+		if len(request.JSON) > 32768 || (request.Method != "POST" && request.Method != "PUT") || json.Compact(&compact, request.JSON) != nil || compact.Bytes()[0] != '{' {
+			clear(configuration)
+			return 0, nil, ErrRuntimeOutputInvalid
+		}
+		// Curl reads an escaped, single-line data-raw value. Never expose a secret
+		// as a command argument or interpret an @ path, URL or config directive.
+		encoded := strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(compact.String())
+		clear(compact.Bytes())
+		h := configuration
+		configuration = append(configuration, []byte("header = \"Content-Type: application/json\"\ndata-raw = \""+encoded+"\"\n")...)
+		if &h[0] != &configuration[0] {
+			clear(h)
+		}
+	}
 	defer clear(configuration)
 	_, err = run(requestContext, bytes.NewReader(configuration), &output,
 		"exec", "--interactive", request.ContainerID, "curl", "--disable", "--silent", "--show-error",

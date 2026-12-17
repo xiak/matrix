@@ -300,9 +300,19 @@
       "CreateInstallationRequest": {
         "additionalProperties": false,
         "else": {
-          "properties": {
-            "elasticsearch": false
-          }
+          "else": {
+            "properties": {
+              "elasticsearch": false
+            }
+          },
+          "if": {
+            "properties": {
+              "offeringId": {
+                "const": "logstash-8.19"
+              }
+            }
+          },
+          "then": {}
         },
         "if": {
           "properties": {
@@ -872,9 +882,19 @@
       "ServiceInstallation": {
         "additionalProperties": false,
         "else": {
-          "properties": {
-            "elasticsearch": false
-          }
+          "else": {
+            "properties": {
+              "elasticsearch": false
+            }
+          },
+          "if": {
+            "properties": {
+              "offeringId": {
+                "const": "logstash-8.19"
+              }
+            }
+          },
+          "then": {}
         },
         "if": {
           "properties": {
