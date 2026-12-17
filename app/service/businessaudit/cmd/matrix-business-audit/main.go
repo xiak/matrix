@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/signal"
@@ -37,7 +38,6 @@ func main() {
 
 type reviewConfig struct {
 	ExportKeyFile string            `json:"exportKeyFile,omitempty"`
-	MaxExport     int               `json:"maxExport,omitempty"`
 	Identity      identity.Binding  `json:"identity"`
 	Checkpoints   witness.Directory `json:"checkpoints"`
 	Query         elk.Access        `json:"query"`
@@ -48,11 +48,29 @@ type workspace struct {
 	ID         string        `json:"id"`
 	DSN        string        `json:"dsn"`
 	Plan       domain.Plan   `json:"plan"`
+	Approved   []domain.Plan `json:"approvedPlans,omitempty"`
 	Sources    []struct {
-		ID         string   `json:"id"`
-		Credential string   `json:"credential"`
-		Actions    []string `json:"actions"`
+		ID         string    `json:"id"`
+		Credential string    `json:"credential"`
+		Audience   string    `json:"audience"`
+		ExpiresAt  time.Time `json:"expiresAt"`
+		Actions    []string  `json:"actions"`
 	} `json:"sources"`
+}
+
+// Each revision has one immutable set of approved values. Changes may
+// select only a full reviewed tuple from the operator's protected config.
+func (w workspace) permits(plan domain.Plan) bool {
+	valid := plan == w.Plan
+	revisions := map[string]bool{w.Plan.Revision: true}
+	for _, candidate := range w.Approved {
+		if !candidate.Valid() || revisions[candidate.Revision] || (candidate.MaxExport > 0 && w.Plan.MaxExport == 0) {
+			return false
+		}
+		revisions[candidate.Revision] = true
+		valid = valid || candidate == plan
+	}
+	return valid && plan.Valid()
 }
 
 func env(key string) string { return os.Getenv("MATRIX_BUSINESS_AUDIT_" + key) }
@@ -76,7 +94,11 @@ func run(ctx context.Context, args []string) error {
 	}
 	rebuild := len(args) == 3 && args[0] == "rebuild"
 	var setup *pgxpool.Pool
-	if len(args) == 1 && args[0] == "provision" {
+	manage := len(args) == 2 && args[0] == "subscription"
+	if !manage && (env("CHANGE_FILE") != "" || env("ERASE_KEY_FILE") != "") {
+		return domain.Denied
+	}
+	if manage || len(args) == 1 && args[0] == "provision" {
 		dsn, err := processconfig.ReadText(env("PROVISION_DSN_FILE"), 16384, true)
 		if err != nil {
 			return err
@@ -114,7 +136,7 @@ func run(ctx context.Context, args []string) error {
 		keys[binding.Credential] = true
 	}
 	for _, ws := range cfg.Workspaces {
-		if _, ok := ledgers[ws.ID]; ok || !domain.ValidID(ws.ID) || !ws.Plan.Valid() || len(ws.Sources) == 0 || ws.DSN == "" {
+		if _, ok := ledgers[ws.ID]; ok || !domain.ValidID(ws.ID) || !ws.permits(ws.Plan) || len(ws.Sources) == 0 || ws.DSN == "" {
 			return domain.Invalid
 		}
 		pool, err := pgxpool.New(ctx, ws.DSN)
@@ -122,7 +144,10 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		defer pool.Close()
-		l := postgres.Ledger{Pool: pool, Space: ws.ID}
+		l := postgres.Ledger{Pool: pool, Space: ws.ID, Authority: postgres.Authority{Directory: env("POLICY_DIR")}}
+		if ws.Projection != nil {
+			l.Authority.Index = ws.Projection.Index
+		}
 		ledgers[ws.ID] = l
 		var projection *elk.Projection
 		if c := ws.Projection; c != nil {
@@ -136,6 +161,28 @@ func run(ctx context.Context, args []string) error {
 			defer projection.Close()
 			endpoints[c.Input], endpoints[c.Search] = true, true
 			keys[c.Ingest.Password], keys[c.Verify.Password] = true, true
+		}
+		if manage && args[1] == ws.ID {
+			var change domain.Change
+			if err = readCommand("CHANGE_FILE", &change); err != nil || change.Space != ws.ID {
+				return domain.Denied
+			}
+			if change.Terms != nil && !ws.permits(*change.Terms) {
+				return domain.Denied
+			}
+			var erase func(context.Context, string) error
+			if projection != nil && change.Action == "purge" {
+				var credential elk.Access
+				if err = readCommand("ERASE_KEY_FILE", &credential); err != nil {
+					return err
+				}
+				erase = func(ctx context.Context, index string) error { return projection.Erase(ctx, index, credential) }
+			}
+			result, err := usecase.ChangeSubscription(ctx, postgres.Operator{Admin: setup, Authority: l.Authority}, change, time.Now, erase)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(result)
 		}
 		if rc := ws.Review; rc != nil {
 			if projection == nil || !rc.Checkpoints.Valid() || keys[rc.Query.Password] {
@@ -159,10 +206,10 @@ func run(ctx context.Context, args []string) error {
 			for _, s := range ws.Sources {
 				sources = append(sources, s.ID)
 			}
-			reviewers[ws.ID] = usecase.Reviewer{Space: ws.ID, Sources: sources, Identity: idp, Store: l, Index: search, Witness: rc.Checkpoints, CursorKey: key}
+			reviewers[ws.ID] = usecase.Reviewer{Slots: new(usecase.QuerySlots), Space: ws.ID, Sources: sources, Identity: idp, Store: l, Index: search, Witness: rc.Checkpoints, CursorKey: key}
 			proofs[ws.ID] = rc.Checkpoints
-			if rc.MaxExport != 0 || rc.ExportKeyFile != "" {
-				if rc.MaxExport < 1 || rc.MaxExport > 4096 {
+			if ws.Plan.MaxExport != 0 || rc.ExportKeyFile != "" {
+				if ws.Plan.MaxExport == 0 || rc.ExportKeyFile == "" {
 					return domain.Invalid
 				}
 				if len(args) == 0 {
@@ -181,7 +228,7 @@ func run(ctx context.Context, args []string) error {
 						return domain.Invalid
 					}
 					keys[raw] = true
-					exporters[ws.ID] = usecase.Exporter{Review: reviewers[ws.ID], Jobs: l, SigningKey: pk, MaxRecords: rc.MaxExport, Now: time.Now}
+					exporters[ws.ID] = usecase.Exporter{Review: reviewers[ws.ID], Jobs: l, SigningKey: pk, MaxRecords: 4096, Now: time.Now}
 				}
 			}
 		}
@@ -194,7 +241,7 @@ func run(ctx context.Context, args []string) error {
 			if projection != nil {
 				deliveries = append(deliveries, usecase.Delivery{Store: l, Source: i.Source, Index: projection})
 			}
-			registrations = append(registrations, nethttp.Registration{Credential: src.Credential, Intake: i})
+			registrations = append(registrations, nethttp.Registration{Credential: src.Credential, Audience: src.Audience, ExpiresAt: src.ExpiresAt, Intake: i})
 		}
 	}
 	check := func(ctx context.Context) error {
@@ -209,10 +256,13 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if manage {
+		return domain.Denied
+	}
 	if setup != nil {
 		for _, ws := range cfg.Workspaces {
 			login := ledgers[ws.ID].Pool.Config().ConnConfig.User
-			if err := postgres.Provision(ctx, setup, ws.ID, login, ws.Plan); err != nil {
+			if err := postgres.Provision(ctx, setup, ws.ID, login, ws.Plan, ledgers[ws.ID].Authority); err != nil {
 				return err
 			}
 		}
@@ -279,4 +329,13 @@ func run(ctx context.Context, args []string) error {
 		workers.Wait()
 		return nil
 	})
+}
+
+func readCommand[T any](name string, v *T) error {
+	b, err := processconfig.ReadFile(env(name), 16384, true)
+	if err != nil {
+		return err
+	}
+	defer clear(b)
+	return contractjson.DecodeObjectBytes(b, 16384, v)
 }

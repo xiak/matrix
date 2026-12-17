@@ -13,8 +13,12 @@ import (
 
 func (l Ledger) Request(ctx context.Context, r usecase.ExportRequest) error {
 	return l.within(ctx, func(tx pgx.Tx) error {
-		if _, err := (transaction{ctx, tx}).LockSpace(r.Space); err != nil {
+		p, err := (transaction{l.Authority, ctx, tx}).LockSpace(r.Space)
+		if err != nil {
 			return err
+		}
+		if r.Count < 1 || r.Count > p.MaxExport {
+			return domain.Denied
 		}
 		b, err := json.Marshal(r)
 		if err != nil {
@@ -28,7 +32,7 @@ func (l Ledger) Request(ctx context.Context, r usecase.ExportRequest) error {
 func (l Ledger) Inspect(ctx context.Context, id string) (usecase.ExportOrder, error) {
 	var order usecase.ExportOrder
 	err := l.within(ctx, func(tx pgx.Tx) error {
-		if _, err := (transaction{ctx, tx}).LockSpace(l.Space); err != nil {
+		if _, err := (transaction{l.Authority, ctx, tx}).LockSpace(l.Space); err != nil {
 			return err
 		}
 		err := tx.QueryRow(ctx, "SELECT request,approver FROM exports WHERE id=$1 AND consumed_at IS NULL", id).Scan(&order.Request, &order.ApprovedBy)
@@ -45,8 +49,12 @@ func (l Ledger) Inspect(ctx context.Context, id string) (usecase.ExportOrder, er
 
 func (l Ledger) Approve(ctx context.Context, r usecase.ExportRequest, who domain.Principal, now time.Time) error {
 	return l.within(ctx, func(tx pgx.Tx) error {
-		if _, err := (transaction{ctx, tx}).LockSpace(r.Space); err != nil {
+		p, err := (transaction{l.Authority, ctx, tx}).LockSpace(r.Space)
+		if err != nil {
 			return err
+		}
+		if r.Count < 1 || r.Count > p.MaxExport {
+			return domain.Denied
 		}
 		result, err := tx.Exec(ctx, `UPDATE exports SET approver=$3,approved_at=$4 WHERE id=$1 AND request=$2 AND approver IS NULL
     AND expires>$4 AND consumed_at IS NULL`, r.ID, r, who, now)
@@ -63,8 +71,12 @@ func (l Ledger) Approve(ctx context.Context, r usecase.ExportRequest, who domain
 func (l Ledger) Consume(ctx context.Context, m usecase.Manifest) error {
 	return l.within(ctx, func(tx pgx.Tx) error {
 		r := m.Order.Request
-		if _, err := (transaction{ctx, tx}).LockSpace(r.Space); err != nil {
+		p, err := (transaction{l.Authority, ctx, tx}).LockSpace(r.Space)
+		if err != nil {
 			return err
+		}
+		if r.Count < 1 || r.Count > p.MaxExport {
+			return domain.Denied
 		}
 		result, err := tx.Exec(ctx, `UPDATE exports SET consumed_at=$4,content_digest=$5 WHERE id=$1 AND request=$2 AND approver=$3
     AND expires>$4 AND consumed_at IS NULL`, r.ID, r, m.Order.ApprovedBy, m.Generated, m.Content)

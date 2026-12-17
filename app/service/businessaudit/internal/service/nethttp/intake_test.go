@@ -21,8 +21,26 @@ func (unreachable) Within(context.Context, func(usecase.Transaction) error) erro
 func TestSourceOnly(t *testing.T) {
 	check := func(context.Context) error { return nil }
 	key := strings.Repeat("af", 32)
-	subject := Registration{key, usecase.Intake{Store: unreachable{}, Source: domain.Source{Space: "beta", ID: "contract", Actions: []string{"contract.approved"}}, Now: time.Now}}
+	subject := Registration{Credential: key, Audience: "business-audit-ingest", ExpiresAt: time.Now().Add(time.Hour), Intake: usecase.Intake{Store: unreachable{}, Source: domain.Source{Space: "beta", ID: "contract", Actions: []string{"contract.approved"}}, Now: time.Now}}
 	other := subject
+	other.Audience = "business-audit-review"
+	if _, err := New([]Registration{other}, check, nil, nil); err != domain.Invalid {
+		t.Fatal("wrong audience")
+	}
+	other = subject
+	other.ExpiresAt = time.Now().Add(-time.Second)
+	expired, err := New([]Registration{other}, check, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest("GET", "/v1/usage", nil)
+	request.Header.Set("Authorization", "Bearer "+key)
+	response := httptest.NewRecorder()
+	expired.ServeHTTP(response, request)
+	if response.Code != 403 {
+		t.Fatal("expired key", response.Code)
+	}
+	other = subject
 	other.Intake.Source.Space = "gamma"
 	if _, err := New([]Registration{subject, other}, check, nil, nil); !errors.Is(err, domain.Invalid) {
 		t.Fatal("credential reuse")

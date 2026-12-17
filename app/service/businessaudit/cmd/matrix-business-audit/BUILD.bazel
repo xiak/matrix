@@ -33,6 +33,7 @@ go_test(
         "export_test.go",
         "intake_test.go",
         "kibana_test.go",
+        "lifecycle_test.go",
         "products_test.go",
         "review_test.go",
     ],

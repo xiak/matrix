@@ -14,7 +14,7 @@ func (l Ledger) Next(ctx context.Context, source string) (domain.Record, bool, e
 	var record domain.Record
 	var found bool
 	err := l.within(ctx, func(tx pgx.Tx) error {
-		if _, err := (transaction{ctx, tx}).LockSpace(l.Space); err != nil {
+		if _, err := (transaction{l.Authority, ctx, tx}).LockSpace(l.Space); err != nil {
 			return err
 		}
 		var err error
@@ -50,7 +50,7 @@ func (l Ledger) next(ctx context.Context, tx pgx.Tx, source string) (domain.Reco
 
 func (l Ledger) Confirm(ctx context.Context, r domain.Record) error {
 	return l.within(ctx, func(tx pgx.Tx) error {
-		if _, err := (transaction{ctx, tx}).LockSpace(l.Space); err != nil {
+		if _, err := (transaction{l.Authority, ctx, tx}).LockSpace(l.Space); err != nil {
 			return err
 		}
 		head, found, err := l.next(ctx, tx, r.Receipt.Source)
@@ -77,7 +77,7 @@ func (l Ledger) Confirm(ctx context.Context, r domain.Record) error {
 // active leave its progress intact. Later receipts enter the regular queue.
 func (l Ledger) Rebuild(ctx context.Context, source string) error {
 	return l.within(ctx, func(tx pgx.Tx) error {
-		if _, err := (transaction{ctx, tx}).LockSpace(l.Space); err != nil {
+		if _, err := (transaction{l.Authority, ctx, tx}).LockSpace(l.Space); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO rebuilds(source,next_seq,through_seq)

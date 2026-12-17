@@ -139,8 +139,9 @@ func (p *products) tenant(t *testing.T, id string) *tenantFixture {
 	if _, err := p.admin.Exec(ctx, "CREATE USER "+role+" PASSWORD '"+password+"'"); err != nil {
 		t.Fatal("runtime login")
 	}
-	plan := domain.Plan{Revision: "pilot", EventsPerDay: 50, MaxEventBytes: 1024, MaxPending: 3}
-	if err := postgres.Provision(ctx, p.admin, id, role, plan); err != nil {
+	plan := domain.Plan{RetentionDays: 30, EventsPerSecond: 50, ConcurrentQueries: 2, MaxExport: 10, Revision: "pilot", EventsPerDay: 50, MaxEventBytes: 1024, MaxPending: 3}
+	control := postgres.Authority{Directory: t.TempDir(), Index: locallogstash.Index(p.team, id+"-logstash")}
+	if err := postgres.Provision(ctx, p.admin, id, role, plan, control); err != nil {
 		t.Fatal(err)
 	}
 	dsn := p.address
@@ -150,7 +151,7 @@ func (p *products) tenant(t *testing.T, id string) *tenantFixture {
 		t.Fatal("runtime pool")
 	}
 	t.Cleanup(pool.Close)
-	tn.ledger = postgres.Ledger{Pool: pool, Space: id}
+	tn.ledger = postgres.Ledger{Pool: pool, Space: id, Authority: control}
 	if err = tn.ledger.Check(ctx, plan); err != nil {
 		t.Fatal("runtime scope")
 	}

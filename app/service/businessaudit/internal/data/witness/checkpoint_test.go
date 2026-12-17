@@ -17,7 +17,7 @@ func TestIndependentPublishedPrefix(t *testing.T) {
 	}
 	d := Directory{t.TempDir(), hex.EncodeToString(pub)}
 	src := domain.Source{Space: "beta", ID: "app", Actions: []string{"approved"}}
-	plan := domain.Plan{Revision: "v1", EventsPerDay: 2, MaxPending: 2, MaxEventBytes: 4096}
+	plan := domain.Plan{RetentionDays: 30, EventsPerSecond: 50, ConcurrentQueries: 2, MaxExport: 10, Revision: "v1", EventsPerDay: 2, MaxPending: 2, MaxEventBytes: 4096}
 	var records []domain.Record
 	h := domain.Head{}
 	for _, id := range []string{"a", "b"} {

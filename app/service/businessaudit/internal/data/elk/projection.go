@@ -128,3 +128,24 @@ func (p *Projection) Read(ctx context.Context, id string) (domain.Record, bool, 
 	}
 	return s.Record, true, nil
 }
+
+// Erase is restricted to one previously bound dedicated index. The separate
+// disposition credential has delete_index and view_index_metadata only.
+func (p *Projection) Erase(ctx context.Context, index string, key Access) error {
+	if index != p.cfg.Index {
+		return domain.Denied
+	}
+	if _, err := p.Reader(key); err != nil {
+		return domain.Denied
+	}
+	target := p.cfg.Search + "/" + p.cfg.Index
+	status, _, err := p.request(ctx, "DELETE", target, key, nil)
+	if err != nil || (status != 200 && status != 404) {
+		return unavailable
+	}
+	status, _, err = p.request(ctx, "HEAD", target, key, nil)
+	if err != nil || status != 404 {
+		return unavailable
+	}
+	return nil
+}

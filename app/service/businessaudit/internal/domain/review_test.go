@@ -8,7 +8,7 @@ import (
 func TestInspectIncludesHiddenAndMissingEvidence(t *testing.T) {
 	now := time.Now().UTC()
 	src := Source{Space: "beta", ID: "app", Actions: []string{"contract.approved"}}
-	plan := Plan{Revision: "v1", EventsPerDay: 10, MaxPending: 10, MaxEventBytes: 1024}
+	plan := Plan{RetentionDays: 30, EventsPerSecond: 50, ConcurrentQueries: 2, MaxExport: 10, Revision: "v1", EventsPerDay: 10, MaxPending: 10, MaxEventBytes: 1024}
 	var rows []Record
 	h := Head{}
 	for _, id := range []string{"a", "b", "c"} {
