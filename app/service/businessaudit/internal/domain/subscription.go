@@ -91,7 +91,7 @@ func (s Subscription) Change(c Change, now time.Time) (Subscription, error) {
 		}
 		s.State = "purging"
 	case "resize":
-		if s.State != "active" || !c.Terms.Valid() || c.Terms.Revision == s.Terms.Revision || c.Terms.RetentionDays < s.Terms.RetentionDays {
+		if s.State != "active" || !c.Terms.Valid() || c.Terms.Tier != s.Terms.Tier || c.Terms.Revision == s.Terms.Revision || c.Terms.RetentionDays < s.Terms.RetentionDays {
 			return s, Denied
 		}
 		s.Terms = *c.Terms

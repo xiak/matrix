@@ -72,3 +72,25 @@ func TestInvalidAuditRecords(t *testing.T) {
 		}
 	}
 }
+
+func TestTierCannotChangeItsSearchBoundary(t *testing.T) {
+	for _, tier := range []string{"basic", "professional", "enterprise"} {
+		p := Plan{Tier: tier, Revision: "tier-1", EventsPerDay: 4, MaxEventBytes: 1024, MaxPending: 4, EventsPerSecond: 1, RetentionDays: 30, ConcurrentQueries: 1}
+		if !p.Valid() || p.PermitsSearch(false, false) || !p.PermitsSearch(true, tier != "enterprise") || p.PermitsSearch(true, tier == "enterprise") {
+			t.Fatal("isolation mismatch", tier)
+		}
+		other := p
+		other.Revision = "moved"
+		other.Tier = "enterprise"
+		if tier == "enterprise" {
+			other.Tier = "basic"
+		}
+		s := Subscription{State: "active", Generation: 1, Space: "one", Account: "team", Terms: p}
+		if _, err := s.Change(Change{Action: "resize", Terms: &other, Expected: 1, Reference: "resize", Space: s.Space}, time.Now()); err != Denied {
+			t.Fatal("in-place migration")
+		}
+	}
+	if (Plan{Tier: "unknown"}).PermitsSearch(true, true) {
+		t.Fatal("unknown placement")
+	}
+}

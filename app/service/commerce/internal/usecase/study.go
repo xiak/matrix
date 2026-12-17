@@ -5,38 +5,111 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"slices"
+	"time"
 
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/cost"
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/quote"
 )
 
-// The operator pins the customer, quotation and dedicated resource bill.
-// Neither the reader nor the sampling agent can choose the selling price.
+// A dedicated study names one confirmed quote. A shared study names every
+// beneficiary and the approved reservation dimension on those quotes.
+type Purchase struct {
+	ID    string `json:"id"`
+	Buyer string `json:"buyer"`
+	Quote string `json:"quote"`
+}
 type Study struct {
-	Buyer string     `json:"buyer"`
-	Quote string     `json:"quote"`
-	Scope cost.Scope `json:"scope"`
+	Buyer     string     `json:"buyer,omitempty"`
+	Quote     string     `json:"quote,omitempty"`
+	Scope     cost.Scope `json:"scope"`
+	Pool      []Purchase `json:"pool,omitempty"`
+	Dimension string     `json:"dimension,omitempty"`
 }
 
-// Same configuration may be quoted to multiple buyers. Rebinding a
-// study in a later policy must never relabel an earlier cost window.
-func (d Study) key(id string, r Record) string {
-	raw, _ := json.Marshal([]any{id, d, r.Trial.Issued.UTC(), r.Confirmed.UTC()})
+func (d Study) purchases() []Purchase {
+	if len(d.Pool) > 0 {
+		return d.Pool
+	}
+	return []Purchase{{"direct", d.Buyer, d.Quote}}
+}
+func (d Study) valid(bound map[[2]string]bool) bool {
+	if len(d.Pool) == 0 {
+		if d.Dimension != "" {
+			return false
+		}
+	} else if len(d.Pool) > 64 || d.Buyer != "" || d.Quote != "" || d.Dimension == "" {
+		return false
+	}
+	ids := map[string]bool{}
+	for _, v := range d.purchases() {
+		k := [2]string{v.Buyer, v.Quote}
+		if v.ID == "" || ids[v.ID] || v.Buyer == "" || v.Quote == "" || bound[k] {
+			return false
+		}
+		ids[v.ID], bound[k] = true, true
+	}
+	return true
+}
+
+type commitment struct {
+	key, revision   string
+	records         []Record
+	weights, prices map[string]int64
+	monthly         int64
+}
+
+func digest(v any) string {
+	raw, _ := json.Marshal(v)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
 
-func (s Service) confirmed(ctx context.Context, study Study) (Record, error) {
-	r, err := s.DB.Lookup(ctx, study.Buyer, study.Quote)
-	if err != nil {
-		return Record{}, err
+func (s Service) confirmed(ctx context.Context, id string, d Study) (commitment, error) {
+	c := commitment{weights: map[string]int64{}, prices: map[string]int64{}}
+	var fingerprints []string
+	var receipts []time.Time
+	for _, member := range d.purchases() {
+		r, err := s.DB.Lookup(ctx, member.Buyer, member.Quote)
+		if err != nil {
+			return commitment{}, err
+		}
+		t := r.Trial
+		if r.Confirmed == nil || t.Basis.Product != d.Scope.Product || t.Basis.Currency != s.Policy.Book.Currency || t.Buyer != member.Buyer || t.ID != member.Quote || t.Result.TotalMinor == nil {
+			return commitment{}, quote.Stale
+		}
+		profile := t.Basis.Profile(t.Result.Profile)
+		if profile.ID == "" || (profile.Placement == "shared") != (len(d.Pool) > 0) {
+			return commitment{}, quote.Stale
+		}
+		qty := int64(1)
+		if len(d.Pool) > 0 {
+			qty = t.Result.Selection[d.Dimension]
+		}
+		price := *t.Result.TotalMinor
+		if qty <= 0 || price < 0 || price > math.MaxInt64-c.monthly {
+			return commitment{}, cost.Invalid
+		}
+		c.prices[member.ID], c.weights[member.ID] = price, qty
+		c.monthly += price
+		c.records = append(c.records, r)
+		receipts = append(receipts, t.Issued.UTC(), r.Confirmed.UTC())
+		fingerprints = append(fingerprints, t.Result.Fingerprint)
 	}
-	if r.Confirmed == nil || r.Trial.Basis.Product != study.Scope.Product || r.Trial.Basis.Currency != s.Policy.Book.Currency ||
-		r.Trial.Result.TotalMinor == nil || r.Trial.Buyer != study.Buyer || r.Trial.ID != study.Quote {
-		return Record{}, quote.Stale
+	if len(d.Pool) == 0 {
+		c.revision = fingerprints[0]
+		c.key = digest([]any{id, d, receipts[0], receipts[1]})
+	} else {
+		// A shared pool with just its first or last subscriber is still a
+		// pool. Do not accept an individual contract as the pool revision.
+		c.revision = digest(fingerprints)
+		c.key = digest([]any{id, d, receipts})
 	}
-	return r, nil
+	if rules := s.Policy.Pricing[d.Scope.Product]; len(rules) > 0 {
+		c.key = digest([]any{c.key, rules})
+	}
+	return c, nil
 }
 
 func (s Service) Observe(ctx context.Context, g Grant, id string, o cost.Observation) error {
@@ -51,48 +124,108 @@ func (s Service) Observe(ctx context.Context, g Grant, id string, o cost.Observa
 			}
 		}
 	}
-	r, err := s.confirmed(ctx, study)
+	c, err := s.confirmed(ctx, id, study)
 	if err != nil {
 		return err
 	}
-	now := s.Now()
-	if o.Start.Before(*r.Confirmed) {
+	if o.Revision != c.revision {
 		return quote.Stale
 	}
+	now := s.Now()
 	offer, err := s.Policy.product(study.Scope.Product)
 	if err != nil {
 		return err
 	}
-	if err = r.Trial.Verify(offer, study.Buyer, o.Revision, now); err != nil {
+	for _, r := range c.records {
+		if o.Start.Before(*r.Confirmed) {
+			return quote.Stale
+		}
+		if err = r.Trial.Verify(offer, r.Trial.Buyer, r.Trial.Result.Fingerprint, now); err != nil {
+			return err
+		}
+	}
+	facts, err := study.Scope.Facts(s.Policy.Book, c.key, o, now)
+	if err != nil {
 		return err
 	}
-	facts, err := study.Scope.Facts(s.Policy.Book, study.key(id, r), o, now)
+	// Confirm that the entire pool can be priced and allocated before
+	// committing even the first meter. A malformed weight cannot strand a bill.
+	bill, err := study.Scope.Margin(s.Policy.Book, c.key, c.revision, c.monthly, facts, now)
 	if err != nil {
+		return err
+	}
+	if _, err = bill.Allocate(c.weights, c.prices); err != nil {
 		return err
 	}
 	return s.DB.Append(ctx, s.Policy.Book, facts, g.Principal)
 }
 
-func (s Service) Margin(ctx context.Context, g Grant, id string) (cost.Margin, error) {
-	study, ok := s.Policy.Studies[id]
+type Portion struct {
+	Profile      string            `json:"profile"`
+	Weight       int64             `json:"weight"`
+	MonthlyMinor int64             `json:"monthlyMinor"`
+	ChargesNano  map[string]int64  `json:"chargesNano"`
+	CostNano     int64             `json:"costNano"`
+	RevenueNano  int64             `json:"revenueNano"`
+	GrossNano    int64             `json:"grossNano"`
+	GrossBPS     *int64            `json:"grossBps,omitempty"`
+	Pricing      *quote.Assessment `json:"pricing,omitempty"`
+}
+type Statement struct {
+	cost.Margin
+	Dimension string             `json:"dimension,omitempty"`
+	Portions  map[string]Portion `json:"portions"`
+}
+
+func (s Service) Margin(ctx context.Context, g Grant, id string) (Statement, error) {
+	d, ok := s.Policy.Studies[id]
 	if !ok || !g.Finance {
-		return cost.Margin{}, Denied
+		return Statement{}, Denied
 	}
-	r, err := s.confirmed(ctx, study)
+	c, err := s.confirmed(ctx, id, d)
 	if err != nil {
-		return cost.Margin{}, err
+		return Statement{}, err
 	}
 	facts, err := s.DB.Facts(ctx, s.Policy.Book)
 	if err != nil {
-		return cost.Margin{}, err
+		return Statement{}, err
 	}
-	m, err := study.Scope.Margin(s.Policy.Book, study.key(id, r), r.Trial.Result.Fingerprint, *r.Trial.Result.TotalMinor, facts, s.Now())
-	if err == nil && (m.From.Before(*r.Confirmed) || m.Until.After(r.Trial.Expires)) {
-		return cost.Margin{}, quote.Stale
-	}
+	m, err := d.Scope.Margin(s.Policy.Book, c.key, c.revision, c.monthly, facts, s.Now())
 	if err != nil {
-		return cost.Margin{}, err
+		return Statement{}, err
 	}
 	m.Study = id
-	return m, nil
+	parts, err := m.Allocate(c.weights, c.prices)
+	if err != nil {
+		return Statement{}, err
+	}
+	out := Statement{Margin: m, Dimension: d.Dimension, Portions: map[string]Portion{}}
+	for i, v := range d.purchases() {
+		r := c.records[i]
+		if m.From.Before(*r.Confirmed) || m.Until.After(r.Trial.Expires) {
+			return Statement{}, quote.Stale
+		}
+		x := parts[v.ID]
+		p := Portion{Profile: r.Trial.Result.Profile, Weight: c.weights[v.ID], MonthlyMinor: x.MonthlyMinor, CostNano: x.CostNano, RevenueNano: x.RevenueNano, GrossNano: x.GrossNano, GrossBPS: x.GrossBPS, ChargesNano: map[string]int64{}}
+		for _, charge := range x.Charges {
+			p.ChargesNano[charge.Meter] = charge.Nano
+		}
+		if r.Trial.Basis.PricingVersion != "" {
+			o, err := s.Policy.product(m.Product)
+			if err != nil || o.PricingVersion != r.Trial.Basis.PricingVersion {
+				return Statement{}, quote.Stale
+			}
+			rule, ok := s.Policy.Pricing[m.Product][p.Profile]
+			if !ok {
+				return Statement{}, quote.Unavailable
+			}
+			check, err := rule.Assess(x.MonthlyMinor, x.CostNano, d.Scope.Seconds, x.MonthSeconds)
+			if err != nil {
+				return Statement{}, err
+			}
+			p.Pricing = &check
+		}
+		out.Portions[v.ID] = p
+	}
+	return out, nil
 }

@@ -1,11 +1,11 @@
 {
   "product": "business-audit",
-  "revision": "pilot-v1",
+  "revision": "audit-tiers-v1",
   "seller": "matrix-pilot",
   "terms": "monthly-trial-no-payment",
   "approval": "isolated-acceptance",
   "region": "local-primary",
-  "isolation": "dedicated-db",
+  "isolation": "workspace",
   "rateVersion": "synthetic-1",
   "currency": "CNY",
   "from": "2026-01-01T00:00:00Z",
@@ -50,51 +50,48 @@
   ],
   "profiles": [
     {
-      "id": "sandbox",
-      "evidence": "saas-resource-accounts-business-audit",
+      "id": "basic",
+      "tier": "basic",
+      "placement": "shared",
+      "evidence": "audit-tiers-basic",
       "limits": {
-        "eventsPerDay": {
-          "min": 1,
-          "max": 2,
-          "step": 1,
-          "preset": 1
-        },
-        "retentionDays": {
-          "min": 30,
-          "max": 30,
-          "step": 1,
-          "preset": 30
-        },
-        "eventsPerSecond": {
-          "min": 2,
-          "max": 2,
-          "step": 1,
-          "preset": 2
-        },
-        "maxPending": {
-          "min": 3,
-          "max": 3,
-          "step": 1,
-          "preset": 3
-        },
-        "maxEventBytes": {
-          "min": 1024,
-          "max": 1024,
-          "step": 1,
-          "preset": 1024
-        },
-        "concurrentQueries": {
-          "min": 2,
-          "max": 2,
-          "step": 1,
-          "preset": 2
-        },
-        "maxExport": {
-          "min": 0,
-          "max": 0,
-          "step": 1,
-          "preset": 0
-        }
+        "eventsPerDay": {"min": 8, "max": 8, "step": 1, "preset": 8},
+        "retentionDays": {"min": 30, "max": 30, "step": 1, "preset": 30},
+        "eventsPerSecond": {"min": 2, "max": 2, "step": 1, "preset": 2},
+        "maxPending": {"min": 8, "max": 8, "step": 1, "preset": 8},
+        "maxEventBytes": {"min": 1024, "max": 1024, "step": 1, "preset": 1024},
+        "concurrentQueries": {"min": 1, "max": 1, "step": 1, "preset": 1},
+        "maxExport": {"min": 0, "max": 0, "step": 1, "preset": 0}
+      }
+    },
+    {
+      "id": "professional",
+      "tier": "professional",
+      "placement": "shared",
+      "evidence": "audit-tiers-professional",
+      "limits": {
+        "eventsPerDay": {"min": 16, "max": 16, "step": 1, "preset": 16},
+        "retentionDays": {"min": 60, "max": 60, "step": 1, "preset": 60},
+        "eventsPerSecond": {"min": 4, "max": 4, "step": 1, "preset": 4},
+        "maxPending": {"min": 16, "max": 16, "step": 1, "preset": 16},
+        "maxEventBytes": {"min": 1024, "max": 1024, "step": 1, "preset": 1024},
+        "concurrentQueries": {"min": 2, "max": 2, "step": 1, "preset": 2},
+        "maxExport": {"min": 0, "max": 0, "step": 1, "preset": 0}
+      }
+    },
+    {
+      "id": "enterprise",
+      "tier": "enterprise",
+      "placement": "dedicated",
+      "evidence": "audit-tiers-enterprise",
+      "limits": {
+        "eventsPerDay": {"min": 32, "max": 32, "step": 1, "preset": 32},
+        "retentionDays": {"min": 90, "max": 90, "step": 1, "preset": 90},
+        "eventsPerSecond": {"min": 8, "max": 8, "step": 1, "preset": 8},
+        "maxPending": {"min": 32, "max": 32, "step": 1, "preset": 32},
+        "maxEventBytes": {"min": 1024, "max": 1024, "step": 1, "preset": 1024},
+        "concurrentQueries": {"min": 4, "max": 4, "step": 1, "preset": 4},
+        "maxExport": {"min": 0, "max": 0, "step": 1, "preset": 0}
       }
     }
   ],
@@ -122,5 +119,6 @@
       ],
       "unit": "byte"
     }
-  ]
+  ],
+  "pricingVersion": "margin-pilot-v1"
 }

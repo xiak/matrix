@@ -37,6 +37,7 @@ type Event struct {
 }
 
 type Plan struct {
+	Tier              string `json:"tier,omitempty"`
 	RetentionDays     int    `json:"retentionDays"`
 	EventsPerSecond   int64  `json:"eventsPerSecond"`
 	ConcurrentQueries int    `json:"concurrentQueries"`
@@ -48,10 +49,24 @@ type Plan struct {
 }
 
 func (p Plan) Valid() bool {
-	return ValidID(p.Revision) && p.EventsPerDay > 0 && p.EventsPerDay <= 4096 &&
+	return (p.Tier == "" || p.Tier == "basic" || p.Tier == "professional" || p.Tier == "enterprise") && ValidID(p.Revision) && p.EventsPerDay > 0 && p.EventsPerDay <= 4096 &&
 		p.MaxEventBytes > 0 && p.MaxEventBytes <= 4096 && p.MaxPending > 0 && p.MaxPending <= 4096 &&
 		p.RetentionDays >= 1 && p.RetentionDays <= 3650 && p.EventsPerSecond > 0 && p.EventsPerSecond <= 4096 &&
 		p.ConcurrentQueries > 0 && p.ConcurrentQueries <= 32 && p.MaxExport >= 0 && p.MaxExport <= 4096
+}
+
+// A resize cannot silently move a customer between isolation boundaries.
+// Existing individually provisioned subscriptions predate named tiers.
+func (p Plan) PermitsSearch(configured, shared bool) bool {
+	switch p.Tier {
+	case "basic", "professional":
+		return configured && shared
+	case "enterprise":
+		return configured && !shared
+	case "":
+		return !shared
+	}
+	return false
 }
 
 type Source struct {

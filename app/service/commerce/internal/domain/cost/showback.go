@@ -325,9 +325,21 @@ func (b Book) allocate(f Fact, amount int64) map[string]int64 {
 	if len(weights) == 0 {
 		return nil
 	}
+	for k := range weights {
+		if b.Centers[k].Account == "" {
+			return nil
+		}
+	}
+	return split(amount, weights)
+}
+
+func split(amount int64, weights map[string]int64) map[string]int64 {
+	if amount < 0 || len(weights) == 0 {
+		return nil
+	}
 	total := int64(0)
-	for k, w := range weights {
-		if b.Centers[k].Account == "" || w <= 0 || w > math.MaxInt64-total {
+	for _, w := range weights {
+		if w <= 0 || w > math.MaxInt64-total {
 			return nil
 		}
 		total += w

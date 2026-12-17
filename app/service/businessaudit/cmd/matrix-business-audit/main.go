@@ -69,7 +69,7 @@ func (w workspace) permits(plan domain.Plan) bool {
 	valid := plan == w.Plan
 	revisions := map[string]bool{w.Plan.Revision: true}
 	for _, candidate := range w.Approved {
-		if !candidate.Valid() || revisions[candidate.Revision] || (candidate.MaxExport > 0 && w.Plan.MaxExport == 0) {
+		if !candidate.Valid() || candidate.Tier != w.Plan.Tier || revisions[candidate.Revision] || (candidate.MaxExport > 0 && w.Plan.MaxExport == 0) {
 			return false
 		}
 		revisions[candidate.Revision] = true
@@ -126,6 +126,8 @@ func run(ctx context.Context, args []string) error {
 	exporters := map[string]usecase.Exporter{}
 	var deliveries []usecase.Delivery
 	endpoints := map[string]bool{}
+	var sharedPool *elk.Config
+	sharedIndexes := map[string]bool{}
 	keys := map[string]bool{}
 	// The same customer application can introspect sessions for several
 	// enterprises. Never share its credential with another client or issuer.
@@ -164,17 +166,64 @@ func run(ctx context.Context, args []string) error {
 			return (postgres.Operator{Admin: setup, Authority: l.Authority}).Upgrade(ctx, ws.ID, pool.Config().ConnConfig.User)
 		}
 		var projection *elk.Projection
+		if !ws.Plan.PermitsSearch(ws.Projection != nil, ws.Projection != nil && ws.Projection.Shared != nil) {
+			return domain.Invalid
+		}
 		if c := ws.Projection; c != nil {
-			if endpoints[c.Input] || endpoints[c.Search] || keys[c.Ingest.Password] || keys[c.Verify.Password] {
+			shared := c.Shared != nil
+			if shared && c.Shared.Space != ws.ID {
 				return domain.Invalid
+			}
+			// One explicitly bound shared pool per process. Every searchable
+			// index and client credential is private to a workspace.
+			reuse := shared && sharedPool != nil
+			if reuse && (sharedPool.Input != c.Input || sharedPool.Search != c.Search || sharedPool.Ingest != c.Ingest || sharedPool.Shared.Transit != c.Shared.Transit || sharedPool.Shared.Transfer != c.Shared.Transfer) {
+				return domain.Invalid
+			}
+			if !reuse {
+				if endpoints[c.Input] || endpoints[c.Search] || keys[c.Ingest.Password] {
+					return domain.Invalid
+				}
+				keys[c.Ingest.Password] = true
+				if shared {
+					if keys[c.Shared.Transfer.Password] {
+						return domain.Invalid
+					}
+					keys[c.Shared.Transfer.Password] = true
+					sharedPool = c
+				}
+			}
+			if keys[c.Verify.Password] {
+				return domain.Invalid
+			}
+			keys[c.Verify.Password] = true
+			if shared {
+				if sharedIndexes[c.Index] {
+					return domain.Invalid
+				}
+				sharedIndexes[c.Index] = true
+				for _, k := range []string{c.Shared.Append.Password, c.Shared.Key} {
+					if keys[k] {
+						return domain.Invalid
+					}
+					keys[k] = true
+				}
 			}
 			projection, err = elk.New(*c)
 			if err != nil {
 				return err
 			}
 			defer projection.Close()
+			if ws.Plan.Tier != "" && setup == nil {
+				var query *elk.Access
+				if ws.Review != nil {
+					query = &ws.Review.Query
+				}
+				if err := projection.CheckAccess(ctx, query); err != nil {
+					return err
+				}
+			}
 			endpoints[c.Input], endpoints[c.Search] = true, true
-			keys[c.Ingest.Password], keys[c.Verify.Password] = true, true
 		}
 		if manage && !switching && args[1] == ws.ID {
 			var change domain.Change

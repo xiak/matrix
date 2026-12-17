@@ -157,3 +157,28 @@ func TestFractionsAccumulateOnTheCenterBudget(t *testing.T) {
 		t.Fatal("different counter evidence under the same identity", err)
 	}
 }
+
+func TestPoolCostAndRevenueConservation(t *testing.T) {
+	m := Margin{MonthlyMinor: 100, RevenueNano: 101, CostNano: 103, MonthSeconds: 2678400, Charges: []Charge{{Meter: "cpu", Nano: 101}, {Meter: "host", Nano: 2}}}
+	weights := map[string]int64{"large": 2, "small": 1, "free": 1}
+	prices := map[string]int64{"large": 50, "small": 50, "free": 0}
+	parts, err := m.Allocate(weights, prices)
+	if err != nil || parts["free"].RevenueNano != 0 || parts["free"].GrossBPS != nil || parts["large"].RevenueNano != 51 || parts["large"].CostNano != 52 {
+		t.Fatal(parts, err)
+	}
+	var cost, revenue, gross int64
+	for _, p := range parts {
+		cost += p.CostNano
+		revenue += p.RevenueNano
+		gross += p.GrossNano
+	}
+	if cost != 103 || revenue != 101 || gross != -2 || m.Charges[0].Nano != 101 {
+		t.Fatal("pool was duplicated or mutated")
+	}
+	for _, w := range []int64{0, -1, math.MaxInt64} {
+		weights["large"] = w
+		if _, err := m.Allocate(weights, prices); err == nil {
+			t.Fatal("invalid weight")
+		}
+	}
+}

@@ -15,6 +15,7 @@ go_test(
         "saas_accounts_test.go",
         "saas_commerce_test.go",
         "saas_economics_test.go",
+        "saas_tiers_test.go",
         "totp_backup_test.go",
     ],
     deps = [

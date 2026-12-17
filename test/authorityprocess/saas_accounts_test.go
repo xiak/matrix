@@ -106,11 +106,16 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 			}
 		}
 		address.User = url.UserPassword("matrix_service", string(team.password))
+		if auditExperiment() != "" && team.name != "business-audit" {
+			continue
+		}
 		if !t.Run(team.name, func(t *testing.T) {
 			if r := performJSON(t, http.MethodGet, path, commercial.buyer.key, nil); r.Status != 404 {
 				t.Fatal("buyer can see provider resources", r.Status)
 			}
-			if runtimeStudy() {
+			if auditExperiment() != "" {
+				sensitive = append(sensitive, exerciseAuditTiers(t, ctx, root, dir, team, address, commercial, paas, runtime)...)
+			} else if runtimeStudy() {
 				sensitive = append(sensitive, hostedTrial(t, ctx, root, dir, team, other, address, commercial, paas, runtime)...)
 			} else {
 				sensitive = append(sensitive, provisionTeamProduct(t, ctx, root, dir, team, other, address, commercial)...)
