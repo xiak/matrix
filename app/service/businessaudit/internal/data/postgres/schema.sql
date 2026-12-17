@@ -1,0 +1,29 @@
+-- One schema per enterprise. Only the offline provisioning identity can
+-- change grants or the accepted limits.
+CREATE TABLE IF NOT EXISTS workspace(
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+ space text NOT NULL UNIQUE, plan_revision text NOT NULL,
+ daily_limit bigint NOT NULL CHECK(daily_limit>0),
+ max_event_bytes integer NOT NULL CHECK(max_event_bytes BETWEEN 1 AND 4096),
+ max_pending bigint NOT NULL CHECK(max_pending>0),
+ runtime_login text NOT NULL, closed_at timestamptz
+);
+CREATE TABLE IF NOT EXISTS evidence(
+ space text NOT NULL REFERENCES workspace(space), source text NOT NULL,
+ seq bigint NOT NULL CHECK(seq>0),
+ event_id text NOT NULL, received_at timestamptz NOT NULL,
+ payload jsonb NOT NULL, receipt jsonb NOT NULL,
+ digest text NOT NULL,
+ PRIMARY KEY(source,seq), UNIQUE(source,event_id),
+ CHECK ((receipt->>'sequence')::bigint=seq AND receipt->>'source'=source
+        AND receipt->>'workspace'=space AND receipt->>'eventId'=event_id
+        AND receipt->>'digest'=digest AND payload->>'eventId'=event_id)
+);
+CREATE TABLE IF NOT EXISTS consumption(
+ day date PRIMARY KEY, accepted bigint NOT NULL CHECK(accepted>0),
+ event_bytes bigint NOT NULL CHECK(event_bytes>0)
+);
+CREATE TABLE IF NOT EXISTS deliveries(
+ source text NOT NULL, seq bigint NOT NULL,
+ PRIMARY KEY(source,seq), FOREIGN KEY(source,seq) REFERENCES evidence
+);

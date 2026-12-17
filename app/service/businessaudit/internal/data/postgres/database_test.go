@@ -1,0 +1,191 @@
+package postgres
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
+	"github.com/xiak/matrix/app/service/businessaudit/internal/usecase"
+	"os"
+	"testing"
+	"time"
+)
+
+func openWorkspace(t *testing.T, plan domain.Plan) (Ledger, *pgxpool.Pool) {
+	t.Helper()
+	dsn := os.Getenv("MATRIX_BUSINESS_AUDIT_TEST_DSN")
+	if dsn == "" {
+		t.Skip("requires disposable PostgreSQL database")
+	}
+	ctx := t.Context()
+	admin, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(admin.Close)
+	id := fmt.Sprintf("w%d", time.Now().UnixNano())
+	login := "svc" + id
+	password := rand.Text()
+	if _, err := admin.Exec(ctx, "CREATE ROLE "+login+" LOGIN PASSWORD '"+password+"'"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+namespace(id)+" CASCADE; DROP ROLE "+login); err != nil {
+			t.Error(err)
+		}
+	})
+	for range 2 {
+		if err := Provision(ctx, admin, id, login, plan); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Provision(ctx, admin, id+"other", login, plan); !errors.Is(err, domain.Denied) {
+		t.Fatalf("reused role %v", err)
+	}
+	changed := plan
+	changed.EventsPerDay++
+	if err := Provision(ctx, admin, id, login, changed); !errors.Is(err, domain.Conflict) {
+		t.Fatalf("silent plan drift %v", err)
+	}
+	cfg := admin.Config()
+	cfg.ConnConfig.User = login
+	cfg.ConnConfig.Password = password
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	l := Ledger{pool, id}
+	if err := l.Check(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Check(ctx, changed); !errors.Is(err, domain.Denied) {
+		t.Fatal("unexpected runtime plan drift", err)
+	}
+	return l, admin
+}
+
+func TestLedger(t *testing.T) {
+	ctx := t.Context()
+	plan := domain.Plan{Revision: "trial", EventsPerDay: 1, MaxEventBytes: 1024, MaxPending: 2}
+	left, _ := openWorkspace(t, plan)
+	right, _ := openWorkspace(t, plan)
+	now := time.Date(2026, 12, 17, 23, 59, 59, 0, time.UTC)
+	app := func(l Ledger) usecase.Intake {
+		return usecase.Intake{Store: l, Source: domain.Source{Space: l.Space, ID: "contracts", Actions: []string{"contract.approved"}}, Now: func() time.Time { return now }}
+	}
+	a, b := app(left), app(right)
+	e := domain.Event{ID: "evt-42", OccurredAt: "2026-12-17T01:02:03Z", Actor: "staff-07", Action: "contract.approved", Target: "contract-31", Outcome: "success", Correlation: "approval-8"}
+
+	// Aborting after the final statement must roll back evidence, usage and queue together.
+	abort := errors.New("abort")
+	err := left.Within(ctx, func(tx usecase.Transaction) error {
+		p, err := tx.LockSpace(left.Space)
+		if err != nil {
+			return err
+		}
+		bad := e
+		bad.ID = "aborted"
+		r, err := domain.Accept(a.Source, p, domain.Head{}, nil, bad, now)
+		if err != nil {
+			return err
+		}
+		if err := tx.Append(bad, r); err != nil {
+			return err
+		}
+		return abort
+	})
+	if !errors.Is(err, abort) {
+		t.Fatal(err)
+	}
+	if _, err = a.Lookup(ctx, "aborted"); !errors.Is(err, domain.Denied) {
+		t.Fatal(err)
+	}
+	type result struct {
+		r   domain.Receipt
+		err error
+	}
+	results := make(chan result, 16)
+	for range cap(results) {
+		go func() { r, err := a.Receive(ctx, e); results <- result{r, err} }()
+	}
+	var first domain.Receipt
+	for i := range cap(results) {
+		v := <-results
+		if v.err != nil {
+			t.Fatal(v.err)
+		}
+		if i == 0 {
+			first = v.r
+		}
+		if v.r != first || v.r.Sequence != 1 || !v.r.Matches(e) {
+			t.Fatal("duplicate or invalid receipt")
+		}
+	}
+	if _, err = b.Lookup(ctx, e.ID); !errors.Is(err, domain.Denied) {
+		t.Fatal("foreign read", err)
+	}
+	other, err := b.Receive(ctx, e)
+	if err != nil || other.Sequence != 1 || other.Digest == first.Digest {
+		t.Fatal("independent space", err)
+	}
+	conflict := e
+	conflict.Actor = "staff-2"
+	if _, err = a.Receive(ctx, conflict); !errors.Is(err, domain.Conflict) {
+		t.Fatal(err)
+	}
+	next := e
+	next.ID = "new"
+	if _, err = a.Receive(ctx, next); !errors.Is(err, domain.Exhausted) {
+		t.Fatal(err)
+	}
+	if _, err = b.Receive(ctx, next); !errors.Is(err, domain.Exhausted) {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	for _, id := range []string{"next-one", "next-two"} {
+		go func() { input := e; input.ID = id; r, err := a.Receive(ctx, input); results <- result{r, err} }()
+	}
+	var wins, losses int
+	for range 2 {
+		v := <-results
+		switch {
+		case errors.Is(v.err, domain.Exhausted):
+			losses++
+		case v.err == nil && v.r.Sequence == 2 && v.r.Previous == first.Digest:
+			wins++
+		default:
+			t.Fatal(v.err)
+		}
+	}
+	if wins != 1 || losses != 1 {
+		t.Fatal("overspent daily budget")
+	}
+	now = now.AddDate(0, 0, 1)
+	if _, err = a.Receive(ctx, next); !errors.Is(err, domain.Backlog) {
+		t.Fatal("backpressure", err)
+	}
+	r, err := a.Receive(ctx, e)
+	if err != nil || r != first {
+		t.Fatal("replay at capacity", err)
+	}
+	if _, err = b.Receive(ctx, next); err != nil {
+		t.Fatal("retry after rejected day", err)
+	}
+	for _, sql := range []string{
+		"UPDATE " + namespace(left.Space) + ".evidence SET digest='x'",
+		"DELETE FROM " + namespace(left.Space) + ".evidence",
+		"TRUNCATE " + namespace(left.Space) + ".evidence CASCADE",
+		"UPDATE " + namespace(left.Space) + ".workspace SET daily_limit=9999",
+		"SELECT * FROM " + namespace(right.Space) + ".evidence",
+	} {
+		_, err := left.Pool.Exec(ctx, sql)
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "42501" {
+			t.Fatal("expected insufficient privilege", sql, err)
+		}
+	}
+}
