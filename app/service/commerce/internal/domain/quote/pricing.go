@@ -77,11 +77,17 @@ func (o Offer) WithPricing(rules map[string]Pricing) (Offer, error) {
 // Compare unrounded cost to both thresholds. An estimate based on an
 // observed window never changes a confirmed price.
 func (p Pricing) Assess(monthly, expenseNano, seconds, monthSeconds int64) (Assessment, error) {
-	if !p.valid() || monthly < 0 || expenseNano < 0 || seconds <= 0 || seconds > monthSeconds {
+	return p.AssessVolume(monthly, expenseNano, seconds, monthSeconds)
+}
+
+// AssessVolume applies the same protection to a sample of a monthly
+// allowance, whether the measured unit is a second or a completed call.
+func (p Pricing) AssessVolume(monthly, expenseNano, observed, allowance int64) (Assessment, error) {
+	if !p.valid() || monthly < 0 || expenseNano < 0 || observed <= 0 || observed > allowance {
 		return Assessment{}, Invalid
 	}
-	n := new(big.Int).Mul(big.NewInt(expenseNano), big.NewInt(monthSeconds))
-	d := new(big.Int).Mul(big.NewInt(seconds), big.NewInt(10000000))
+	n := new(big.Int).Mul(big.NewInt(expenseNano), big.NewInt(allowance))
+	d := new(big.Int).Mul(big.NewInt(observed), big.NewInt(10000000))
 	estimated, err := ceiling(n, d)
 	if err != nil {
 		return Assessment{}, err

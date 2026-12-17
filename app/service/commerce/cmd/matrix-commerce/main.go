@@ -31,6 +31,9 @@ func main() {
 }
 func run(ctx context.Context, args []string) error {
 	env := func(k string) string { return os.Getenv("MATRIX_COMMERCE_" + k) }
+	if len(args) == 1 && args[0] == "meter-tokens" {
+		return meterTokens(ctx, env("SAMPLE_FILE"), env("RECEIPT_FILE"))
+	}
 	if len(args) == 1 && args[0] == "sample-postgres" {
 		raw, err := processconfig.ReadFile(env("SAMPLE_FILE"), 16384, true)
 		if err != nil {

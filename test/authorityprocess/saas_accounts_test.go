@@ -39,6 +39,14 @@ type serviceTeam struct {
 
 func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, runtime managedProductRuntime, iam, paas, operator string) []string {
 	t.Helper()
+	switch mode := os.Getenv("MATRIX_TOKEN_STUDY"); mode {
+	case "ovhcloud", "offline":
+		defer cleanupManagedProductWorker(t, runtime.workerContainer, runtime.volumeName)
+		return exerciseModelCosts(t, ctx, root, dir, iam, operator, mode == "ovhcloud")
+	case "":
+	default:
+		t.Fatal("unknown token study")
+	}
 	base := paas + "/managed-services/v1"
 	teams := []serviceTeam{{name: "tenancy"}, {name: "business-audit"}}
 	var sensitive []string

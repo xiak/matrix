@@ -101,6 +101,28 @@ func New(s usecase.Service, identity Identity, ready func(context.Context) error
 	route("GET /v1/studies/{id}/margin", func(r *http.Request, g usecase.Grant) (any, error) {
 		return s.Margin(r.Context(), g, r.PathValue("id"))
 	})
+	route("POST /v1/token-studies/{id}/estimates", func(r *http.Request, g usecase.Grant) (any, error) {
+		var v usecase.TokenRequest
+		if !decode(r, &v) {
+			return nil, cost.Invalid
+		}
+		e, err := s.EstimateTokens(r.Context(), g, r.PathValue("id"), v)
+		if err != nil {
+			return nil, err
+		}
+		// A collector needs the approved cap, never the private price book.
+		return map[string]any{"call": e.Call, "limit": e.Limit, "expected": e.Expected}, nil
+	})
+	route("POST /v1/token-studies/{id}/usage", func(r *http.Request, g usecase.Grant) (any, error) {
+		u := cost.TokenUsage{Usage: cost.Tokens{Input: -1, Output: -1, Cached: -1}}
+		if !decode(r, &u) {
+			return nil, cost.Invalid
+		}
+		return nil, s.RecordTokens(r.Context(), g, r.PathValue("id"), u)
+	})
+	route("GET /v1/token-studies/{id}/margin", func(r *http.Request, g usecase.Grant) (any, error) {
+		return s.TokenMargin(r.Context(), g, r.PathValue("id"))
+	})
 	costs := func(r *http.Request, g usecase.Grant) (any, error) {
 		return s.Costs(r.Context(), g, r.PathValue("period"))
 	}

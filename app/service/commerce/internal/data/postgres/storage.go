@@ -161,6 +161,9 @@ func (db Database) Append(ctx context.Context, b cost.Book, facts []cost.Fact, a
 	}
 	return db.write(ctx, func(tx pgx.Tx) error {
 		for _, f := range facts {
+			if f.Source == cost.TokenSource {
+				return usecase.Denied
+			}
 			if err := appendFact(ctx, tx, b, f, actor); err != nil {
 				return err
 			}
@@ -172,20 +175,22 @@ func (db Database) Append(ctx context.Context, b cost.Book, facts []cost.Fact, a
 func appendFact(ctx context.Context, tx pgx.Tx, b cost.Book, f cost.Fact, actor string) error {
 	f.From, f.Until = f.From.UTC(), f.Until.UTC()
 
-	// Serialize competing aliases for the same resource, including events
-	// with different source IDs that cover the same measurement window.
-	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(140302,hashtext($1))", f.Meter); err != nil {
-		return err
-	}
-	var overlap bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM commerce.meter_facts WHERE period=$1 AND meter=$2
+	if f.Source != cost.TokenSource {
+		// Serialize competing aliases for the same resource, including events
+		// with different source IDs that cover the same measurement window.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(140302,hashtext($1))", f.Meter); err != nil {
+			return err
+		}
+		var overlap bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM commerce.meter_facts WHERE period=$1 AND meter=$2
  AND (source,id)<>($3,$4) AND (fact->>'from')::timestamptz<$6 AND (fact->>'until')::timestamptz>$5)`,
-		b.Period, f.Meter, f.Source, f.ID, f.From, f.Until).Scan(&overlap)
-	if err != nil {
-		return err
-	}
-	if overlap {
-		return cost.Conflict
+			b.Period, f.Meter, f.Source, f.ID, f.From, f.Until).Scan(&overlap)
+		if err != nil {
+			return err
+		}
+		if overlap {
+			return cost.Conflict
+		}
 	}
 	tag, err := tx.Exec(ctx, `INSERT INTO commerce.meter_facts(source,id,period,meter,fact,actor)
  VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, f.Source, f.ID, b.Period, f.Meter, f, actor)
@@ -201,12 +206,40 @@ func appendFact(ctx context.Context, tx pgx.Tx, b cost.Book, f cost.Fact, actor 
 	}
 	return nil
 }
-func (db Database) Facts(ctx context.Context, b cost.Book) ([]cost.Fact, error) {
-	rows, err := db.Pool.Query(ctx, "SELECT fact FROM commerce.meter_facts WHERE period=$1", b.Period)
-	if err != nil {
-		return nil, err
+
+// Read measured charges and pending requests at a single MVCC snapshot.
+// A racing settlement must never appear as both pending and charged.
+func (db Database) Facts(ctx context.Context, b cost.Book) ([]cost.Fact, map[string]int64, error) {
+	query := "SELECT fact,''::text,0::bigint FROM commerce.meter_facts WHERE period=$1"
+	for _, m := range b.Meters {
+		if m.Source == cost.TokenSource {
+			query += ` UNION ALL SELECT '{}'::jsonb,estimate->>'center',count(*) FROM commerce.token_estimates e
+ LEFT JOIN commerce.token_receipts r USING (binding,call_id)
+ WHERE estimate->>'period'=$1 AND r.receipt_id IS NULL GROUP BY 2`
+			break
+		}
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[cost.Fact])
+	rows, err := db.Pool.Query(ctx, query, b.Period)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var facts []cost.Fact
+	pending := map[string]int64{}
+	for rows.Next() {
+		var f cost.Fact
+		var center string
+		var count int64
+		if err := rows.Scan(&f, &center, &count); err != nil {
+			return nil, nil, err
+		}
+		if count > 0 {
+			pending[center] = count
+		} else {
+			facts = append(facts, f)
+		}
+	}
+	return facts, pending, rows.Err()
 }
 
 func (db Database) History(ctx context.Context, period string) (cost.Book, error) {

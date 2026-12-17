@@ -1,6 +1,7 @@
 package cost
 
 type Item struct {
+	TokenNano   *int64 `json:"tokenNano,omitempty"`
 	RuntimeNano *int64 `json:"runtimeNano,omitempty"`
 	Product     string `json:"product"`
 	Environment string `json:"environment"`
@@ -26,6 +27,7 @@ type Team struct {
 // A share in another account grants no access to its meter or rate.
 func (b Book) Project(r Report, center string) Team {
 	t := Team{Period: r.Period, Currency: r.Currency, Version: r.Version, Center: center, Summary: *r.Centers[center]}
+	t.Incomplete = t.Summary.PendingCalls > 0
 	if r.TransfersPending {
 		for _, x := range r.Transfers {
 			if x.From == center || x.To == center {
@@ -67,6 +69,7 @@ func (b Book) Project(r Report, center string) Team {
 		if assigned {
 			i.ShareMinor = &n
 			i.RuntimeNano = e.RuntimeNano
+			i.TokenNano = e.TokenNano
 		}
 		if own {
 			i.Resource = e.Resource.Resource

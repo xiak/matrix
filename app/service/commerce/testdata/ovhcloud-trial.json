@@ -1,0 +1,94 @@
+{
+  "offer": {
+    "product": "text-inference",
+    "revision": "text-trial-1",
+    "seller": "matrix-pilot",
+    "region": "eu",
+    "isolation": "account",
+    "terms": "monthly-trial-no-payment",
+    "approval": "isolated-acceptance",
+    "pricingVersion": "text-floor-1",
+    "rateVersion": "ovhcloud-eur-20261217",
+    "currency": "EUR",
+    "dimensions": [
+      {
+        "id": "calls",
+        "unit": "call",
+        "priceMinor": 0
+      },
+      {
+        "id": "inputTokens",
+        "unit": "token",
+        "priceMinor": 1
+      },
+      {
+        "id": "outputTokens",
+        "unit": "token",
+        "priceMinor": 3
+      },
+      {
+        "id": "maxOutputTokens",
+        "unit": "token",
+        "priceMinor": 0
+      }
+    ],
+    "profiles": [
+      {
+        "id": "Mistral-Small-3.2-24B-Instruct-2506",
+        "evidence": "ovhcloud-text-probe",
+        "limits": {
+          "calls": {
+            "min": 100000,
+            "max": 100000,
+            "step": 1,
+            "preset": 100000
+          },
+          "inputTokens": {
+            "min": 32,
+            "max": 32,
+            "step": 1,
+            "preset": 32
+          },
+          "outputTokens": {
+            "min": 24,
+            "max": 24,
+            "step": 1,
+            "preset": 24
+          },
+          "maxOutputTokens": {
+            "min": 96,
+            "max": 96,
+            "step": 1,
+            "preset": 96
+          }
+        }
+      }
+    ]
+  },
+  "pricing": {
+    "Mistral-Small-3.2-24B-Instruct-2506": {
+      "targetBps": 3000,
+      "budgetMinor": 110,
+      "minimumMinor": 100
+    }
+  },
+  "rates": {
+    "provider": "ovhcloud",
+    "model": "Mistral-Small-3.2-24B-Instruct-2506",
+    "center": "ai-team",
+    "input": "ovh-input",
+    "output": "ovh-output"
+  },
+  "meterRates": {
+    "ovh-input": {
+      "version": "ovhcloud-eur-20261217",
+      "block": 1000000,
+      "minor": 9
+    },
+    "ovh-output": {
+      "version": "ovhcloud-eur-20261217",
+      "block": 1000000,
+      "minor": 28
+    }
+  }
+}

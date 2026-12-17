@@ -36,6 +36,30 @@ CREATE TABLE IF NOT EXISTS commerce.meter_facts(
  PRIMARY KEY(source,id)
 );
 CREATE INDEX IF NOT EXISTS meter_period ON commerce.meter_facts(period,meter);
+-- One durable admission before dispatch. A timeout leaves an unmatched
+-- admission for reconciliation instead of permitting another paid request.
+CREATE TABLE IF NOT EXISTS commerce.token_estimates(
+ binding text NOT NULL,
+ call_id text NOT NULL,
+ ordinal bigint NOT NULL CHECK (ordinal>0),
+ estimate jsonb NOT NULL,
+ actor text NOT NULL,
+ PRIMARY KEY(binding,call_id),
+ UNIQUE(binding,ordinal)
+);
+CREATE INDEX IF NOT EXISTS token_period ON commerce.token_estimates((estimate->>'period'));
+CREATE TABLE IF NOT EXISTS commerce.token_receipts(
+ binding text NOT NULL,
+ call_id text NOT NULL,
+ provider text NOT NULL,
+ receipt_id text NOT NULL,
+ receipt jsonb NOT NULL,
+ settled timestamptz NOT NULL,
+ PRIMARY KEY(binding,call_id),
+ UNIQUE(provider,receipt_id),
+ FOREIGN KEY(binding,call_id) REFERENCES commerce.token_estimates
+);
 GRANT USAGE ON SCHEMA commerce TO commerce_runtime;
+GRANT SELECT,INSERT ON commerce.token_estimates,commerce.token_receipts TO commerce_runtime;
 GRANT SELECT ON commerce.active,commerce.periods TO commerce_runtime;
 GRANT SELECT,INSERT ON commerce.quotes,commerce.confirmations,commerce.meter_facts TO commerce_runtime;

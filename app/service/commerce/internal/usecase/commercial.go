@@ -27,6 +27,7 @@ type Grant struct {
 	Finance   bool      `json:"finance,omitempty"`
 }
 type Policy struct {
+	Tokens  map[string]TokenStudy               `json:"tokens,omitempty"`
 	Pricing map[string]map[string]quote.Pricing `json:"pricing,omitempty"`
 	Studies map[string]Study                    `json:"studies,omitempty"`
 	Offers  []quote.Offer                       `json:"offers"`
@@ -40,7 +41,7 @@ func (p Policy) Valid() bool {
 	}
 	seen := map[string]bool{}
 	for _, o := range p.Offers {
-		public, err := o.WithPricing(p.Pricing[o.Product])
+		public, err := p.approved(o)
 		if err != nil || !public.Valid() || seen[o.Product] {
 			return false
 		}
@@ -52,8 +53,13 @@ func (p Policy) Valid() bool {
 		}
 	}
 	bound := map[[2]string]bool{}
+	for name, t := range p.Tokens {
+		if name != t.Product || !cost.ValidTokenID(name) || !seen[t.Product] || !t.valid(bound) {
+			return false
+		}
+	}
 	for key, study := range p.Studies {
-		if key == "" || !seen[study.Scope.Product] || !study.Scope.Valid(p.Book) || !study.valid(bound) {
+		if _, token := p.Tokens[study.Scope.Product]; token || key == "" || !seen[study.Scope.Product] || !study.Scope.Valid(p.Book) || !study.valid(bound) {
 			return false
 		}
 	}
@@ -97,12 +103,15 @@ type Record struct {
 	Confirmed *time.Time  `json:"confirmed,omitempty"`
 }
 type Storage interface {
+	Reserve(context.Context, TokenTrial, int64) error
+	Settle(context.Context, TokenTrial, []cost.Fact) error
+	TokenCalls(context.Context, string, string) ([]TokenTrial, error)
 	Issue(context.Context, quote.Trial) (Record, error)
 	Lookup(context.Context, string, string) (Record, error)
 	Confirm(context.Context, quote.Trial, string) (time.Time, error)
 	Append(context.Context, cost.Book, []cost.Fact, string) error
 	History(context.Context, string) (cost.Book, error)
-	Facts(context.Context, cost.Book) ([]cost.Fact, error)
+	Facts(context.Context, cost.Book) ([]cost.Fact, map[string]int64, error)
 }
 type Service struct {
 	Policy Policy
@@ -115,7 +124,7 @@ func (s Service) Catalog(g Grant) []quote.Offer {
 	now := s.Now()
 	for _, o := range s.Policy.Offers {
 		if slices.Contains(g.Products, o.Product) && !now.Before(o.From) && now.Before(o.Until) {
-			if public, err := o.WithPricing(s.Policy.Pricing[o.Product]); err == nil {
+			if public, err := s.Policy.approved(o); err == nil {
 				list = append(list, public)
 			}
 		}
@@ -131,10 +140,17 @@ func (s Service) offer(g Grant, product string) (quote.Offer, error) {
 func (p Policy) product(product string) (quote.Offer, error) {
 	for _, o := range p.Offers {
 		if o.Product == product {
-			return o.WithPricing(p.Pricing[product])
+			return p.approved(o)
 		}
 	}
 	return quote.Offer{}, Missing
+}
+func (p Policy) approved(o quote.Offer) (quote.Offer, error) {
+	rules, err := p.priceRules(o)
+	if err != nil {
+		return quote.Offer{}, err
+	}
+	return o.WithPricing(rules)
 }
 func (s Service) Evaluate(g Grant, r quote.Request) ([]quote.Candidate, error) {
 	o, err := s.offer(g, r.Product)
@@ -206,7 +222,7 @@ func (s Service) Confirm(ctx context.Context, g Grant, id, fp string) (Handoff, 
 }
 
 func (s Service) Measure(ctx context.Context, g Grant, f cost.Fact) error {
-	if f.Source == cost.RuntimeSource || f.Basis != nil || !slices.Contains(g.Collect, f.Meter) {
+	if f.Source == cost.RuntimeSource || f.Source == cost.TokenSource || f.Basis != nil || !slices.Contains(g.Collect, f.Meter) {
 		return Denied
 	}
 	b := s.Policy.Book
@@ -234,13 +250,20 @@ func (s Service) Costs(ctx context.Context, g Grant, period string) (any, error)
 		}
 		b = prior
 	}
-	facts, err := s.DB.Facts(ctx, b)
+	facts, pending, err := s.DB.Facts(ctx, b)
 	if err != nil {
 		return nil, err
 	}
 	r, err := b.Compute(facts, s.Now())
 	if err != nil {
 		return nil, err
+	}
+	for key, count := range pending {
+		if r.Centers[key] == nil {
+			return nil, cost.Incomplete
+		}
+		r.Incomplete = true
+		r.Centers[key].PendingCalls = count
 	}
 	if g.Finance {
 		return r, nil

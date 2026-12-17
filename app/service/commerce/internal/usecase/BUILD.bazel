@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "commercial.go",
         "study.go",
+        "tokens.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/commerce/internal/usecase",
     visibility = ["//app/service/commerce:__subpackages__"],

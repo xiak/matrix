@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "sample.go",
         "storage.go",
+        "tokens.go",
     ],
     embedsrcs = ["schema.sql"],
     importpath = "github.com/xiak/matrix/app/service/commerce/internal/data/postgres",
