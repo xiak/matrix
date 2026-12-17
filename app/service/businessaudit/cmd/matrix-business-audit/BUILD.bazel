@@ -1,0 +1,35 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-business-audit_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/businessaudit/cmd/matrix-business-audit",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/contractjson",
+        "//app/service/businessaudit/internal/data/postgres",
+        "//app/service/businessaudit/internal/domain",
+        "//app/service/businessaudit/internal/service/nethttp",
+        "//app/service/businessaudit/internal/usecase",
+        "//app/service/internal/processconfig",
+        "//app/service/internal/processhttp",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_binary(
+    name = "matrix-business-audit",
+    embed = [":matrix-business-audit_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "matrix-business-audit_test",
+    srcs = ["intake_test.go"],
+    embed = [":matrix-business-audit_lib"],
+    deps = [
+        "//app/service/businessaudit/internal/domain",
+        "//app/service/businessaudit/internal/usecase",
+    ],
+)

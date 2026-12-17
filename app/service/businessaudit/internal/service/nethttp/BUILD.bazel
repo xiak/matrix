@@ -1,0 +1,24 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "nethttp",
+    srcs = ["intake.go"],
+    importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/service/nethttp",
+    visibility = ["//app/service/businessaudit:__subpackages__"],
+    deps = [
+        "//api/contractjson",
+        "//app/service/businessaudit/internal/domain",
+        "//app/service/businessaudit/internal/usecase",
+    ],
+)
+
+go_test(
+    name = "nethttp_test",
+    srcs = ["intake_test.go"],
+    embed = [":nethttp"],
+    deps = [
+        "//app/service/businessaudit/internal/domain",
+        "//app/service/businessaudit/internal/usecase",
+    ],
+)

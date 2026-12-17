@@ -4,17 +4,6 @@
 
 - Updated: 2026-12-17
 - Repository: https://github.com/xiak/matrix.git
-- Pushed implementation: `d4ff641682eb5fd4fd574be0f9bf3e7ebb50a66b` on `main` via [PR #57](https://github.com/xiak/matrix/pull/57)
-- Verified acceptance gate: `ec1c769779c70783304369b5cc5d3f40963b2629` on `main` via [PR #58](https://github.com/xiak/matrix/pull/58)
+- Main: `488cbe78c49fd29401f45262549b10b22a7e67a5` via [PR #63](https://github.com/xiak/matrix/pull/63), [integration](https://github.com/xiak/matrix/actions/runs/49970908809).
 
-Read [FEAT-010](../../docs/features/FEAT-010-product-foundation-shell.md#independent-product-lifecycle)
-for the independent product lifecycles, evidence and scope. Follow its links to
-the shared product boundary. Operator commands belong to the
-[installation runbook](../../docs/runbooks/platform-installation.md#独立接入和维护产品).
-The accepted exercise used disposable installations. No customer installation
-was converted and no release was published.
-
-Preserve the existing demo and local installation data. Live account and
-signing material stays outside the repository. See
-[FEAT-005](../../docs/features/FEAT-005-offline-platform-lifecycle.md)
-for the separate release and environment evidence.
+Continue [FEAT-014](../../docs/features/cloud-solutions/FEAT-014-delivery.md#5-证据与放行) at the independent business audit intake. The tenancy direct product and hosted adapter exercise are on main. Check the evidence limits before accepting either product. Keep runtime tests disposable and leave existing installations and releases untouched.
