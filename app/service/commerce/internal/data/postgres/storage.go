@@ -255,7 +255,8 @@ const solutionByBuyer = `SELECT snapshot FROM commerce.solution_offers WHERE buy
 
 func (db Database) Solution(ctx context.Context, buyer, id string) (usecase.Solution, error) {
 	var v usecase.Solution
-	err := db.Pool.QueryRow(ctx, solutionByBuyer, buyer, id).Scan(&v)
+	err := db.Pool.QueryRow(ctx, `SELECT o.snapshot,a.confirmed FROM commerce.solution_offers o
+ LEFT JOIN commerce.solution_acceptances a USING(buyer,id) WHERE o.buyer=$1 AND o.id=$2`, buyer, id).Scan(&v, &v.Confirmed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return v, usecase.Missing
 	}

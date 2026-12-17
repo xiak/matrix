@@ -31,7 +31,7 @@ func (t TokenStudy) valid(bound map[[2]string]bool) bool {
 // This slice sells a fixed monthly allowance, with an expected token mix
 // and a separate hard output cap. Forecast from the approved meter rates
 // before the existing quotation engine protects the discounted price.
-func (p Policy) priceRules(o quote.Offer) (map[string]quote.Pricing, error) {
+func (p Policy) tokenPrices(o quote.Offer) (map[string]quote.Pricing, error) {
 	rules := p.Pricing[o.Product]
 	t, ok := p.Tokens[o.Product]
 	if !ok {
@@ -109,7 +109,7 @@ func (s Service) tokenContract(ctx context.Context, g Grant, name string, financ
 		if raw.Product != name {
 			continue
 		}
-		rules, err := s.Policy.priceRules(raw)
+		rules, err := s.Policy.tokenPrices(raw)
 		if err != nil {
 			return tokenContract{}, err
 		}

@@ -155,6 +155,9 @@ func New(s usecase.Service, identity Identity, ready func(context.Context) error
 		}
 		return nil, s.Observe(r.Context(), g, r.PathValue("id"), observation)
 	})
+	route("GET /v1/studies/{id}/solution-margin", func(r *http.Request, g usecase.Grant) (any, error) {
+		return s.SolutionMargin(r.Context(), g, r.PathValue("id"))
+	})
 	route("GET /v1/studies/{id}/margin", func(r *http.Request, g usecase.Grant) (any, error) {
 		return s.Margin(r.Context(), g, r.PathValue("id"))
 	})
@@ -203,7 +206,7 @@ func reply(w http.ResponseWriter, out any, err error) {
 			status = 404
 		case quote.Invalid, cost.Invalid:
 			status = 400
-		case quote.Outside, quote.Overflow, cost.Overflow, cost.Incomplete:
+		case quote.Budget, quote.Outside, quote.Overflow, cost.Overflow, cost.Incomplete:
 			status = 422
 		case quote.Stale, quote.Unavailable, cost.Closed, cost.Conflict:
 			status = 409

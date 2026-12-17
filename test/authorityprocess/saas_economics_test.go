@@ -45,10 +45,10 @@ func trialStudy(team serviceTeam, buyer string, meters map[string]any, start tim
 	for _, p := range append([]managedProductFixture{{installationID: deployment, runtimeDirectory: "web"}, team.resource}, team.stack...) {
 		service := strings.TrimPrefix(p.runtimeDirectory, "managed-")
 		add := func(unit string, minor, block int64) string {
-			id := team.name + "-" + service + "-" + unit
+			id := team.center() + "-" + service + "-" + unit
 			keys = append(keys, id)
 			meters[id] = map[string]any{"source": "runtime", "account": team.resource.tenantID, "product": team.name, "resource": p.installationID, "unit": unit, "environment": "sandbox", "rate": map[string]any{"version": "synthetic-window-v1", "minor": minor, "block": block}}
-			rules = append(rules, map[string]any{"meter": id, "from": start, "until": start.AddDate(0, 1, 0), "weights": map[string]int{team.name: 1}})
+			rules = append(rules, map[string]any{"meter": id, "from": start, "until": start.AddDate(0, 1, 0), "weights": map[string]int{team.center(): 1}})
 			return id
 		}
 		r := map[string]string{"service": service, "cpu": add("cpu-nanosecond", 6, time.Hour.Nanoseconds()), "running": add("instance-millisecond", prices[service], (10 * time.Hour).Milliseconds())}
@@ -57,7 +57,7 @@ func trialStudy(team serviceTeam, buyer string, meters map[string]any, start tim
 		}
 		resources = append(resources, r)
 	}
-	scope := map[string]any{"center": team.name, "product": team.name, "environment": "sandbox", "seconds": windowSeconds, "resources": resources}
+	scope := map[string]any{"center": team.center(), "product": team.name, "environment": "sandbox", "seconds": windowSeconds, "resources": resources}
 	return map[string]any{"buyer": buyer, "quote": "trial-" + team.name, "scope": scope}, keys, rules
 }
 
@@ -239,7 +239,7 @@ func (p trialSearch) verify(t *testing.T, api trialAPI, key string) {
 	t.Logf("Logstash confirmed %d, Elasticsearch count %d, Kibana view matched", usage.ConfirmedThrough, count.Count)
 }
 
-func hostedTrial(t *testing.T, ctx context.Context, root, dir string, team, other serviceTeam, address url.URL, c *commercialTrial, paas string, runtime managedProductRuntime) []string {
+func hostedTrial(t *testing.T, ctx context.Context, root, dir string, team, other serviceTeam, address url.URL, c *commercialTrial, paas string, runtime managedProductRuntime, next func()) []string {
 	t.Helper()
 	plan := c.quote(t, team)
 	admin, err := pgx.Connect(ctx, address.String())
@@ -322,6 +322,19 @@ func hostedTrial(t *testing.T, ctx context.Context, root, dir string, team, othe
 		}
 		api.call(t, c.buyer.key, "usage", nil, 403)
 		collect := trialMeter(t, ctx, meter, image, meterDB, team)
+		if next != nil {
+			exerciseSelectedProduct(t, api, team, other, source, plan)
+			var selected struct {
+				Revision    string
+				Enterprises int
+			}
+			if json.Unmarshal(plan, &selected) != nil {
+				t.Fatal("tenant receipt")
+			}
+			c.hosts = append(c.hosts, tenantHost{team, api, source, selected.Revision, selected.Enterprises, collect})
+			next()
+			return
+		}
 		before := collect()
 		start := time.Now().UTC().Truncate(time.Microsecond)
 		exerciseSelectedProduct(t, api, team, other, source, plan)
@@ -383,15 +396,39 @@ func trialMeter(t *testing.T, ctx context.Context, meter, image, dsn string, tea
 		cmd.Stderr = &stderr
 		raw, err := cmd.Output()
 		if err != nil || !json.Valid(raw) || bytes.Contains(raw, []byte(dsn)) {
-			t.Fatal("meter", err, stderr.String())
+			t.Error("runtime meter failed", err)
+			return nil
 		}
 		return raw
 	}
 }
 
+type trialCharge struct {
+	Meter, Service, Unit string
+	Quantity, Nano       int64
+	Rate                 struct{ Block, Minor int64 }
+}
+
+func (line trialCharge) verify(t *testing.T, seconds int64) {
+	t.Helper()
+	if line.Rate.Block <= 0 || line.Rate.Minor <= 0 || line.Quantity < 0 {
+		t.Fatal("invalid meter or rate", line.Service)
+	}
+	v := new(big.Int).Mul(big.NewInt(line.Quantity), big.NewInt(line.Rate.Minor*10000000))
+	n := v.Add(v, big.NewInt(line.Rate.Block/2)).Quo(v, big.NewInt(line.Rate.Block))
+	if !n.IsInt64() || n.Int64() != line.Nano || line.Unit == "instance-millisecond" && line.Quantity != seconds*1000 {
+		t.Fatal("rate", line.Service)
+	}
+	t.Logf("meter %s %s %d nano-CNY=%d", line.Service, line.Unit, line.Quantity, line.Nano)
+}
+
 func (c *commercialTrial) verifyMargin(t *testing.T, team serviceTeam, start time.Time, before, after json.RawMessage, revision string) {
 	t.Helper()
-	path := "studies/" + team.name
+	seconds := int64(windowSeconds)
+	if placementTrial() {
+		seconds = steadySeconds
+	}
+	path := "studies/" + team.center()
 	body := map[string]any{"start": start, "revision": revision, "before": before, "after": after}
 	c.api.call(t, c.buyer.key, path+"/observations", body, 403)
 	c.api.call(t, c.collector.key, path+"/margin", nil, 403)
@@ -410,26 +447,17 @@ func (c *commercialTrial) verifyMargin(t *testing.T, team serviceTeam, start tim
 	var m struct {
 		GrossNano, CostNano, RevenueNano, MonthlyMinor, GrossBPS, MonthSeconds int64
 		Revision                                                               string
-		Charges                                                                []struct {
-			Service, Unit  string
-			Quantity, Nano int64
-			Rate           struct{ Block, Minor int64 }
-		}
+		Charges                                                                []trialCharge
 	}
 	raw := c.api.call(t, c.finance.key, path+"/margin", nil, 200)
 	if json.Unmarshal(raw, &m) != nil || m.Revision != revision || len(m.Charges) != 5+len(team.stack)*2 || m.RevenueNano <= 0 || m.CostNano <= 0 ||
-		m.RevenueNano != (m.MonthlyMinor*10000000*windowSeconds+m.MonthSeconds/2)/m.MonthSeconds || m.GrossNano != m.RevenueNano-m.CostNano {
+		m.RevenueNano != (m.MonthlyMinor*10000000*seconds+m.MonthSeconds/2)/m.MonthSeconds || m.GrossNano != m.RevenueNano-m.CostNano {
 		t.Fatal("margin")
 	}
 	total := int64(0)
 	for _, line := range m.Charges {
-		v := new(big.Int).Mul(big.NewInt(line.Quantity), big.NewInt(line.Rate.Minor*10000000))
-		n := v.Add(v, big.NewInt(line.Rate.Block/2)).Quo(v, big.NewInt(line.Rate.Block)).Int64()
-		if n != line.Nano || line.Unit == "instance-millisecond" && line.Quantity != windowSeconds*1000 {
-			t.Fatal("rate")
-		}
-		total += n
-		t.Logf("meter %s %s %d nano-CNY=%d", line.Service, line.Unit, line.Quantity, n)
+		line.verify(t, seconds)
+		total += line.Nano
 	}
 	var statement struct {
 		Incomplete bool
@@ -439,5 +467,5 @@ func (c *commercialTrial) verifyMargin(t *testing.T, team serviceTeam, start tim
 	if json.Unmarshal(c.api.call(t, team.credential, "costs", nil, 200), &statement) != nil || statement.Incomplete || statement.Summary.RuntimeNano != total || len(statement.Items) != len(m.Charges) || total != m.CostNano {
 		t.Fatal("team statement")
 	}
-	t.Logf("trial %s monthlyFen=%d window=%ds monthSeconds=%d revenueNano=%d costNano=%d grossNano=%d grossBPS=%d", team.name, m.MonthlyMinor, windowSeconds, m.MonthSeconds, m.RevenueNano, m.CostNano, m.GrossNano, m.GrossBPS)
+	t.Logf("trial %s monthlyFen=%d window=%ds monthSeconds=%d revenueNano=%d costNano=%d grossNano=%d grossBPS=%d", team.center(), m.MonthlyMinor, seconds, m.MonthSeconds, m.RevenueNano, m.CostNano, m.GrossNano, m.GrossBPS)
 }

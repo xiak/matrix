@@ -2,6 +2,7 @@ package cost
 
 import (
 	"math"
+	"slices"
 	"time"
 )
 
@@ -19,6 +20,9 @@ type Projection struct {
 	Nano     int64  `json:"nano"`
 }
 type Forecast struct {
+	PoolNano  int64        `json:"poolNano,omitempty"`
+	Weight    int64        `json:"weight,omitempty"`
+	Capacity  int64        `json:"capacity,omitempty"`
 	Items     []Projection `json:"items"`
 	TotalNano int64        `json:"totalNano"`
 }
@@ -62,4 +66,31 @@ func (s Scope) Forecast(b Book, assumptions map[string]Reservation, volume int64
 		}
 	}
 	return result, nil
+}
+
+// Portion assigns the customer's reservation in a reviewed pool scenario.
+// Actual billing still uses confirmed purchases and Margin.Allocate.
+func (f Forecast) Portion(weight, capacity int64) (Forecast, error) {
+	if weight < 1 || weight > capacity || f.Capacity != 0 || f.TotalNano <= 0 {
+		return Forecast{}, Invalid
+	}
+	out := Forecast{Items: slices.Clone(f.Items), PoolNano: f.TotalNano, Weight: weight, Capacity: capacity}
+	weights := map[string]int64{"selected": weight}
+	if weight < capacity {
+		weights["rest"] = capacity - weight
+	}
+	remaining := f.TotalNano
+	for i, row := range f.Items {
+		if row.Nano < 0 || row.Nano > remaining || row.Quantity < 0 {
+			return Forecast{}, Invalid
+		}
+		remaining -= row.Nano
+		out.Items[i].Nano = split(row.Nano, weights)["selected"]
+		out.Items[i].Quantity = split(row.Quantity, weights)["selected"]
+		out.TotalNano += out.Items[i].Nano
+	}
+	if remaining != 0 {
+		return Forecast{}, Invalid
+	}
+	return out, nil
 }

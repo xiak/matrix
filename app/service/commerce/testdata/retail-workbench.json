@@ -1,0 +1,59 @@
+{
+  "alias": "retail-pilot",
+  "targetBps": 3000,
+  "template": {
+    "version": "retail-search-v1",
+    "region": "local-primary",
+    "isolation": "dedicated-db",
+    "auditIsolation": "workspace",
+    "pairs": [
+      {
+        "tenancy": "sandbox",
+        "audit": "basic",
+        "evidence": "retail-basic-v1",
+        "maxPeakSeconds": 1,
+        "onlineDays": 30
+      },
+      {
+        "tenancy": "sandbox",
+        "audit": "professional",
+        "evidence": "retail-professional-v1",
+        "maxPeakSeconds": 1,
+        "onlineDays": 60
+      },
+      {
+        "tenancy": "sandbox",
+        "audit": "enterprise",
+        "evidence": "retail-enterprise-v1",
+        "maxPeakSeconds": 1,
+        "onlineDays": 90
+      }
+    ]
+  },
+  "reservations": {
+    "web": {"milliCpu": 2},
+    "postgres": {"milliCpu": 2, "baseBytes": 8388608}
+  },
+  "elk": {
+    "tenancyTariff": "tenancy",
+    "auditTariff": "business-audit",
+    "sharedProfiles": [
+      "basic",
+      "professional"
+    ],
+    "shared": {
+      "web": {"milliCpu": 23},
+      "postgres": {"milliCpu": 73, "baseBytes": 8388608},
+      "elasticsearch": {"milliCpu": 137},
+      "logstash": {"milliCpu": 70},
+      "kibana": {"milliCpu": 74}
+    },
+    "dedicated": {
+      "web": {"milliCpu": 7},
+      "postgres": {"milliCpu": 29, "baseBytes": 8388608},
+      "elasticsearch": {"milliCpu": 49},
+      "logstash": {"milliCpu": 27},
+      "kibana": {"milliCpu": 28}
+    }
+  }
+}

@@ -48,12 +48,22 @@
         <form id="configure">
           <section>
             <h2>客户需求</h2>
-            <p>按试点账户填写需求。容量、地域与隔离属于硬约束，预算用于提示差额。</p>
+            <p id="selection-policy">
+              按试点账户填写需求。容量、地域与隔离属于硬约束，预算用于提示差额。
+            </p>
             <div class="fields" id="requirements"></div>
             <div class="bar">
               <label
                 >月预算（元）<input id="budget" type="number" min="0.01" step="0.01" required value="25"
               /></label>
+              <label id="search-policy" hidden
+                >审计检索隔离
+                <select id="placement">
+                  <option value="auto">自动选型 · 允许共享或独享</option>
+                  <option value="shared">仅共享 ELK · 工作区隔离</option>
+                  <option value="dedicated">仅独享 ELK · 专属实例</option>
+                </select>
+              </label>
               <span>恢复目标 · 尽力恢复，无承诺时限</span>
             </div>
           </section>

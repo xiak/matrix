@@ -131,6 +131,8 @@ func trialIdentity(t *testing.T, iam, operator, label string) (trialParty, []str
 }
 
 type commercialTrial struct {
+	hosts                            []tenantHost
+	plans                            map[string]placementPlan
 	solution                         map[string]json.RawMessage
 	api                              trialAPI
 	buyer, other, collector, finance trialParty
@@ -187,18 +189,27 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
   }
 }]`)
 		}
-		offers = append(offers, offer)
+		if team.allocation == "" {
+			offers = append(offers, offer)
+		}
 		party := trialParty{team.resource.tenantID, team.principal, team.credential}
 		g := party.grant()
-		g["center"] = name
+		g["center"] = team.center()
 		grants = append(grants, g)
-		centers[name] = map[string]any{"account": party.account, "payer": "company", "budgetMinor": 1000}
+		centers[team.center()] = map[string]any{"account": party.account, "payer": "company", "budgetMinor": 1000}
 		if runtimeStudy() {
-			study, keys, rules := trialStudy(team, buyer.account, meters, start)
+			customer := buyer.account
+			if team.allocation != "" {
+				customer = other.account
+			}
+			study, keys, rules := trialStudy(team, customer, meters, start)
+			if placementTrial() {
+				study["scope"].(map[string]any)["seconds"] = steadySeconds
+			}
 			if auditExperiment() != "" && name == "business-audit" {
 				configureAuditStudy(t, root, study, pricing, buyer, other)
 			}
-			studies[name] = study
+			studies[team.center()] = study
 			assignments = append(assignments, rules...)
 			meterKeys = append(meterKeys, keys...)
 			continue
@@ -220,10 +231,10 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 		grants[2]["collect"] = meterKeys
 	}
 	config := map[string]any{"offers": offers, "book": book, "grants": grants, "studies": studies, "pricing": pricing}
-	var adviser trialParty
+	var adviser, secondAdviser trialParty
 	if os.Getenv("MATRIX_SOLUTION_STUDY") == "1" {
-		if !runtimeStudy() || auditExperiment() != "" {
-			t.Fatal("solution acceptance requires the two dedicated hosted studies")
+		if !runtimeStudy() {
+			t.Fatal("solution acceptance requires metering")
 		}
 		var private []string
 		adviser, private = trialIdentity(t, iam, operator, "adviser")
@@ -237,6 +248,20 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 				"pairs": []map[string]any{{"tenancy": "sandbox", "audit": "sandbox", "evidence": "onboarding-audit-v1", "maxPeakSeconds": 1, "onlineDays": 30}}},
 			"reservations": map[string]any{"web": map[string]int{"milliCpu": 2}, "postgres": map[string]int{"milliCpu": 2, "baseBytes": 8388608},
 				"elasticsearch": map[string]int{"milliCpu": 5}, "logstash": map[string]int{"milliCpu": 5}, "kibana": map[string]int{"milliCpu": 5}},
+		}
+		if placementTrial() {
+			if auditExperiment() == "shared" {
+				secondAdviser, private = trialIdentity(t, iam, operator, "second-adviser")
+				credentials = append(credentials, private...)
+				grant := secondAdviser.grant()
+				grant["products"], grant["advises"] = products, other.account
+				config["grants"] = append(config["grants"].([]map[string]any), grant)
+			}
+			raw, err := os.ReadFile(filepath.Join(root, "app", "service", "commerce", "testdata", "retail-workbench.json"))
+			if err != nil || !json.Valid(raw) {
+				t.Fatal("approved workbench configuration")
+			}
+			config["workbench"] = json.RawMessage(raw)
 		}
 	}
 	policy, err := json.Marshal(config)
@@ -253,11 +278,15 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 	}
 	trial := &commercialTrial{api: api, buyer: buyer, other: other, collector: collector, finance: finance, binary: binary}
 	if adviser.key != "" {
-		trial.acceptSolution(t, adviser)
+		if placementTrial() {
+			trial.acceptPlacements(t, adviser, secondAdviser)
+		} else {
+			trial.acceptSolution(t, adviser)
+		}
 		if browser := os.Getenv("MATRIX_SOLUTION_BROWSER"); browser != "" {
 			// Only ephemeral test principals cross this private pipe. Pin the
 			// exact loopback certificate without modifying the OS trust store.
-			input, err := json.Marshal(map[string]string{"endpoint": api.endpoint, "cert": string(api.certificate), "sa": adviser.key, "buyer": buyer.key})
+			input, err := json.Marshal(map[string]any{"endpoint": api.endpoint, "cert": string(api.certificate), "sa": adviser.key, "buyer": buyer.key, "tiers": placementTrial()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -322,7 +351,7 @@ func (c *commercialTrial) quote(t *testing.T, team serviceTeam) json.RawMessage 
 	t.Helper()
 	name := team.name
 	if c.solution != nil {
-		v := c.solution[name]
+		v := c.solution[team.center()]
 		if len(v) == 0 {
 			t.Fatal("missing accepted commercial line")
 		}
@@ -499,6 +528,9 @@ func exerciseSelectedProduct(t *testing.T, api trialAPI, team serviceTeam, other
 	limit := 2
 	if os.Getenv("MATRIX_SERVICE_TEAMS_TEST_PRESET") == "1" {
 		limit = 1
+	}
+	if placementTrial() && team.name == "tenancy" {
+		limit = int(want["enterprises"].(float64))
 	}
 	for n := 0; n <= limit; n++ {
 		status := 200

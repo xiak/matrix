@@ -38,7 +38,7 @@ type Policy struct {
 }
 
 func (p Policy) Valid() bool {
-	if p.Workbench != nil && (!p.Workbench.Template.Valid() || !quote.ValidSolutionID(p.Workbench.Alias) || p.Workbench.TargetBPS < 0 || p.Workbench.TargetBPS >= 10000) {
+	if p.Workbench != nil && !p.Workbench.valid(p) {
 		return false
 	}
 	if len(p.Offers) == 0 || len(p.Grants) == 0 || !p.Book.Valid() {
@@ -157,7 +157,13 @@ func (p Policy) product(product string) (quote.Offer, error) {
 	return quote.Offer{}, Missing
 }
 func (p Policy) approved(o quote.Offer) (quote.Offer, error) {
-	rules, err := p.priceRules(o)
+	rules := p.Pricing[o.Product]
+	var err error
+	if o.Product == "business-audit" && p.Workbench != nil && p.Workbench.ELK != nil {
+		rules, err = p.searchPrices(o)
+	} else if _, ok := p.Tokens[o.Product]; ok {
+		rules, err = p.tokenPrices(o)
+	}
 	if err != nil {
 		return quote.Offer{}, err
 	}
