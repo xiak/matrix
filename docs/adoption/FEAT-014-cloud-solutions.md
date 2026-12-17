@@ -4,6 +4,8 @@
 
 | 固定切片 | 决策 | 理由 |
 | --- | --- | --- |
+| `kernel/auditevidence/contract/auditeventpayload/contract.go` | REFERENCE | 参考事件格式的显式版本和内容摘要。客户的事件格式与控制面分别演进 |
+| `kernel/auditevidence/contract/auditeventpayload/event.go` | REJECT | 事件关联旧平台的操作与证据引用，不能要求客户应用先创建内部操作，也不能据此推断业务租户 |
 | `features/application/domain/records.go` | REFERENCE | 项目、应用和服务的显式引用有助于梳理归属。沿用当前 PaaS 的应用身份与修订语义，不再复制旧应用记录 |
 | `features/application/domain/create_validation.go` | ADAPT | 将调用方可声明的关系与提交时由拥有方证明的事实分开校验。设计阶段只判断可行性，绑定和交付重新核验当前状态 |
 | `features/application/domain/owner_command.go` | REFERENCE | 区分命令内容、版本与外部操作标识。交付命令由当前资源产品解释，保留其真实回执 |

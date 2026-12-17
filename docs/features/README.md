@@ -14,4 +14,4 @@
 - [FEAT-011: Mainline OCI publication](FEAT-011-mainline-oci-publication.md)
 - [FEAT-012: Application PaaS continuous delivery](FEAT-012-paas-continuous-delivery.md)
 - [FEAT-013: CODING connected execution provider](FEAT-013-coding-connected-provider.md)
-- [FEAT-014 云产品组合、业务租户、云市场与解决方案交付](cloud-solutions/README.md)
+- [FEAT-014 云产品组合、多租户服务、企业操作审计与解决方案交付](cloud-solutions/README.md)
