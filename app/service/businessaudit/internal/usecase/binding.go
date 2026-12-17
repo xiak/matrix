@@ -8,13 +8,13 @@ import (
 type IdentityLinks struct {
 	Space string
 	Store interface {
-		Active() (domain.Subscription, error)
+		Active(context.Context) (domain.Subscription, error)
 	}
 	Trusted map[string]Identity
 }
 
 func (l IdentityLinks) Authorize(ctx context.Context, token string, permission domain.Permission) (domain.Principal, error) {
-	s, err := l.Store.Active()
+	s, err := l.Store.Active(ctx)
 	if err != nil || s.Space != l.Space || s.Association == "" || l.Trusted[s.Identity] == nil {
 		return domain.Principal{}, domain.Denied
 	}
@@ -24,7 +24,7 @@ func (l IdentityLinks) Authorize(ctx context.Context, token string, permission d
 	if err != nil || principal.Enterprise != l.Space {
 		return domain.Principal{}, domain.Denied
 	}
-	if current, err := l.Store.Active(); err != nil || current != s {
+	if current, err := l.Store.Active(ctx); err != nil || current != s {
 		return domain.Principal{}, domain.Denied
 	}
 	principal.Binding = s.Association
@@ -32,12 +32,19 @@ func (l IdentityLinks) Authorize(ctx context.Context, token string, permission d
 }
 
 type MappingStore interface {
+	RecoverMapping(context.Context, domain.Mapping) (domain.Subscription, error)
 	Relink(context.Context, domain.Mapping, domain.Principal, domain.Principal) (domain.Subscription, error)
 }
 
 func (l IdentityLinks) Switch(ctx context.Context, store MappingStore, m domain.Mapping, previousToken, targetToken string) (domain.Subscription, error) {
-	s, err := l.Store.Active()
-	if err != nil || s.Space != l.Space || m.Space != s.Space || m.Prior == m.Target {
+	s, err := l.Store.Active(ctx)
+	if m.Space != l.Space || m.Prior == m.Target {
+		return s, domain.Denied
+	}
+	if err != nil {
+		return store.RecoverMapping(ctx, m)
+	}
+	if s.Space != l.Space {
 		return s, domain.Denied
 	}
 	if s.LastAction == "bind" && s.LastRequest == m.Digest() {

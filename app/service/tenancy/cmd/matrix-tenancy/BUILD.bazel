@@ -31,12 +31,12 @@ go_test(
     deps = [
         "//api/adapter/managedservice/v1:managedservice",
         "//api/managedservice/v1:managedservice",
-        "//api/paas/v1:paas",
         "//app/adapter/apphosting/compose",
         "//app/adapter/managedservice/localpostgres",
         "//app/service/tenancy/internal/data/postgres",
         "//app/service/tenancy/internal/domain",
         "//app/service/tenancy/internal/usecase",
+        "//test/saashosting",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

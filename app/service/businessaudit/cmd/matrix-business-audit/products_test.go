@@ -310,4 +310,34 @@ func TestManagedProjection(t *testing.T) {
 		t.Fatal("incomplete rebuild")
 	}
 	t.Log("damaged replica rejected, deleted test index rebuilt from five unchanged receipts without new charges")
+	// A rotation of the read-back identity must stop advancement even
+	// if Logstash is accepting requests. Replay uses the same receipt.
+	old := a.cfg.Verify
+	a.cfg.Verify.Password = fixtureKey()
+	a.native(t, "POST", "/_security/user/"+old.Username+"/_password", a.admin, map[string]string{"password": a.cfg.Verify.Password}, 200)
+	a.native(t, "GET", "/"+a.cfg.Index+"/_count", old, nil, 401)
+	sixth := a.receive(t, 47)
+	if ok, err := a.delivery.Advance(ctx); ok || err == nil {
+		t.Fatal("acknowledged with retired verifier")
+	}
+	if u, err := a.intake.Usage(ctx); err != nil || u.Pending != 1 || u.ConfirmedThrough != 5 || u.Accepted != 6 {
+		t.Fatal("credential rotation lost the backlog", err)
+	}
+	a.native(t, "GET", "/"+a.cfg.Index+"/_doc/"+sixth.DocumentID(), a.cfg.Verify, nil, 404)
+	replacement, err := elk.New(a.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacement.Close()
+	a.delivery.Index = replacement
+	a.drain(t, 6)
+	if repeat := a.receive(t, 47); repeat.Receipt != sixth.Receipt {
+		t.Fatal("charged a replay after verifier rotation")
+	}
+	a.native(t, "POST", "/"+a.cfg.Index+"/_refresh", a.admin, nil, 200)
+	count = a.native(t, "GET", "/"+a.cfg.Index+"/_count", a.cfg.Verify, nil, 200)
+	if !strings.Contains(string(count), `"count":6,`) {
+		t.Fatal("lost projection after verifier rotation")
+	}
+	t.Log("old verifier rejected, one outstanding event confirmed exactly once with the replacement")
 }

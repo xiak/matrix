@@ -102,7 +102,7 @@ func (l Ledger) Check(ctx context.Context, plan domain.Plan) error {
     AND NOT EXISTS(SELECT FROM pg_namespace ns WHERE left(nspname,6)='audit_' AND nspname<>$6 AND has_schema_privilege(r.oid,ns.oid,'USAGE'))
     AND NOT has_schema_privilege($6::text,'CREATE')
     AND has_table_privilege('exports','SELECT') AND has_table_privilege('rebuilds','SELECT') AND has_table_privilege('rebuilds','UPDATE')
-    AND NOT has_any_column_privilege('evidence','UPDATE') AND NOT has_table_privilege('evidence','DELETE,TRUNCATE') AND NOT has_column_privilege('workspace','closed_at','UPDATE')
+    AND NOT has_any_column_privilege('evidence','UPDATE') AND NOT has_table_privilege('evidence','DELETE,TRUNCATE') AND NOT has_column_privilege('workspace','closed_at','UPDATE') AND NOT has_column_privilege('workspace','admission_generation','UPDATE')
     FROM workspace,pg_roles r WHERE rolname=current_user`, l.Space, plan.Revision, plan.EventsPerDay, plan.MaxEventBytes, plan.MaxPending, namespace(l.Space)).Scan(&safe)
 		if err != nil {
 			return err
@@ -126,7 +126,8 @@ func (t transaction) LockSpace(space string) (domain.Plan, error) {
 
 func (t transaction) lockSubscription(space string) (domain.Subscription, error) {
 	var account string
-	err := t.tx.QueryRow(t.ctx, `SELECT runtime_login FROM workspace WHERE space=$1 AND closed_at IS NULL AND runtime_login=current_user FOR UPDATE`, space).Scan(&account)
+	var generation int64
+	err := t.tx.QueryRow(t.ctx, `SELECT runtime_login,admission_generation FROM workspace WHERE space=$1 AND closed_at IS NULL AND runtime_login=current_user FOR UPDATE`, space).Scan(&account, &generation)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = domain.Denied
@@ -134,7 +135,7 @@ func (t transaction) lockSubscription(space string) (domain.Subscription, error)
 		return domain.Subscription{}, err
 	}
 	s, err := t.control.Read(space)
-	if err != nil || s.Account != account || s.State != "active" {
+	if err != nil || s.Account != account || s.Generation != generation || s.State != "active" {
 		return domain.Subscription{}, domain.Denied
 	}
 	return s, nil
@@ -186,10 +187,15 @@ func (t transaction) Append(e domain.Event, r domain.Receipt) error {
 	return err
 }
 
-func (l Ledger) Active() (domain.Subscription, error) {
-	s, err := l.Authority.Read(l.Space)
-	if err != nil || s.State != "active" || s.Account != l.Pool.Config().ConnConfig.User {
-		return domain.Subscription{}, domain.Denied
+func (l Ledger) Active(ctx context.Context) (domain.Subscription, error) {
+	var s domain.Subscription
+	err := l.within(ctx, func(tx pgx.Tx) error {
+		var err error
+		s, err = (transaction{l.Authority, ctx, tx}).lockSubscription(l.Space)
+		return err
+	})
+	if err != nil {
+		return domain.Subscription{}, err
 	}
 	return s, nil
 }

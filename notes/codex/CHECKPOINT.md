@@ -4,6 +4,6 @@
 
 - Updated: 2026-12-17
 - Repository: https://github.com/xiak/matrix.git
-- Main: `31f0cb3915b92ad91383b6f901e8da6dff9eae88` via [PR #68](https://github.com/xiak/matrix/pull/68).
+- Main: `65013a2f217464158de96c122c792752af1e4a7c` via [PR #71](https://github.com/xiak/matrix/pull/71).
 
-Resume [FEAT-014](../../docs/features/cloud-solutions/FEAT-014-delivery.md#5-证据与放行) at the independent audit lifecycle and optional identity binding gates. Confirm the latest pushed branch and integration run. Keep runtime tests disposable. Existing installations, production keys, and releases remain out of scope.
+Consult [FEAT-014](../../docs/features/cloud-solutions/FEAT-014-delivery.md#5-证据与放行) for the independent SaaS lifecycle and composition evidence. Confirm the latest pushed branch and integration run before continuing. Keep runtime tests disposable. Existing installations, production keys, and releases remain out of scope.

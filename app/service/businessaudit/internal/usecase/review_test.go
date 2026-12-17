@@ -24,7 +24,7 @@ func (f *reviewFixture) Authorize(_ context.Context, token string, action domain
 	}
 	return domain.Principal{Issuer: "idp", Enterprise: "beta", Subject: token, Binding: "one"}, nil
 }
-func (f *reviewFixture) Active() (domain.Subscription, error) {
+func (f *reviewFixture) Active(context.Context) (domain.Subscription, error) {
 	return domain.Subscription{Terms: domain.Plan{ConcurrentQueries: 2}}, nil
 }
 func (f *reviewFixture) Records(context.Context, string) ([]domain.Record, error) {

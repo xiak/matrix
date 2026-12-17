@@ -91,3 +91,91 @@ func TestSubscriptionGuards(t *testing.T) {
 		t.Fatal("missing fence allowed access", err)
 	}
 }
+
+func TestStaleMountedPolicyAndLostCommit(t *testing.T) {
+	ctx := t.Context()
+	p := domain.Plan{Revision: "baseline", EventsPerDay: 20, EventsPerSecond: 10, MaxEventBytes: 512, MaxPending: 10, RetentionDays: 7, ConcurrentQueries: 1}
+	ledger, admin := openWorkspace(t, p)
+	initial, err := ledger.Active(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := ledger
+	stale.Authority.Directory = t.TempDir()
+	if err := stale.Authority.save(initial); err != nil {
+		t.Fatal(err)
+	}
+	op := Operator{Admin: admin, Authority: ledger.Authority}
+	p.Revision = "next"
+	p.MaxPending = 14
+	resize := domain.Change{Space: ledger.Space, Action: "resize", Expected: 1, Reference: "capacity-approved", Terms: &p}
+	changed, err := op.Apply(ctx, resize, time.Now)
+	if err != nil || changed.Generation != 2 {
+		t.Fatal("resize", err)
+	}
+	if _, err := stale.Active(ctx); err != domain.Denied {
+		t.Fatal("read via stale mount", err)
+	}
+	if _, err := stale.Records(ctx, "client"); err != domain.Denied {
+		t.Fatal("snapshot via stale mount", err)
+	}
+	if _, err := ledger.Pool.Exec(ctx, "UPDATE "+namespace(ledger.Space)+".workspace SET admission_generation=1"); err == nil {
+		t.Fatal("runtime reset the generation")
+	}
+	if _, err := (Operator{Admin: admin, Authority: stale.Authority}).Apply(ctx, domain.Change{Space: ledger.Space, Expected: 1, Reference: "superseded", Action: "pause"}, time.Now); err != domain.Denied {
+		t.Fatal("older operator overwrote a newer version", err)
+	}
+	// Simulate a failed database commit after publication on the separate volume.
+	if _, err := admin.Exec(ctx, "UPDATE "+namespace(ledger.Space)+".workspace SET admission_generation=1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := op.Upgrade(ctx, ledger.Space, initial.Account); err != domain.Conflict {
+		t.Fatal("upgrade overrode recovery fence", err)
+	}
+	if _, err := ledger.Active(ctx); err != domain.Denied {
+		t.Fatal("stale database accepted")
+	}
+	recovered, err := op.Apply(ctx, resize, time.Now)
+	if err != nil || recovered != changed {
+		t.Fatal("recovery failed", err)
+	}
+	if current, err := ledger.Active(ctx); err != nil || current != changed {
+		t.Fatal("fenced after recovery", err)
+	}
+}
+
+func TestInterruptedMappingCommit(t *testing.T) {
+	ctx := t.Context()
+	l, admin := openWorkspace(t, domain.Plan{Revision: "initial", EventsPerDay: 10, EventsPerSecond: 1, MaxPending: 10, MaxEventBytes: 256, RetentionDays: 30, ConcurrentQueries: 1})
+	s, err := l.Active(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Identity = "primary"
+	s.Association = "first"
+	if err := l.Authority.save(s); err != nil {
+		t.Fatal(err)
+	}
+	m := domain.Mapping{Space: l.Space, Expected: 1, Prior: "primary", Target: "second", Reference: "approved"}
+	before := domain.Principal{Issuer: "one", Subject: "owner", Enterprise: l.Space, Binding: "first"}
+	after := domain.Principal{Issuer: "two", Subject: "owner", Enterprise: l.Space, Binding: "next"}
+	published, err := s.Relink(m, before, after)
+	if err != nil || l.Authority.save(published) != nil {
+		t.Fatal("publish", err)
+	}
+	if _, err := l.Active(ctx); err != domain.Denied {
+		t.Fatal("admitted before commit", err)
+	}
+	op := Operator{Admin: admin, Authority: l.Authority}
+	changed := m
+	changed.Reference = "changed"
+	if _, err := op.RecoverMapping(ctx, changed); err != domain.Denied {
+		t.Fatal("unapproved repair")
+	}
+	if _, err := op.RecoverMapping(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	if final, err := l.Active(ctx); err != nil || final != published {
+		t.Fatal("could not resume", err)
+	}
+}

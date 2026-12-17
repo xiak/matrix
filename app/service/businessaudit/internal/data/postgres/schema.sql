@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS workspace(
  daily_limit bigint NOT NULL CHECK(daily_limit>0),
  max_event_bytes integer NOT NULL CHECK(max_event_bytes BETWEEN 1 AND 4096),
  max_pending bigint NOT NULL CHECK(max_pending>0),
+ admission_generation bigint NOT NULL DEFAULT 1 CHECK(admission_generation>0),
  runtime_login text NOT NULL, closed_at timestamptz
 );
 ALTER TABLE workspace ADD COLUMN IF NOT EXISTS admission_lock boolean NOT NULL DEFAULT true CHECK(admission_lock);
