@@ -40,6 +40,9 @@ func (c *commercialTrial) acceptPlacements(t *testing.T, first, second trialPart
 			if level == 0 {
 				budget, wanted, occupied = 6000, 5763, 8
 			}
+			if elasticTrial() && level == 0 {
+				budget, wanted = 7000, 6442
+			}
 			if poolTrial() == "professional" {
 				occupied = 16
 			}
@@ -65,7 +68,7 @@ func (c *commercialTrial) acceptPlacements(t *testing.T, first, second trialPart
 				Items                          []item
 			}
 			Resources []struct {
-				Forecast   struct{ TotalNano, PoolNano, Weight, Capacity, PricingBasisNano int64 }
+				Forecast   struct{ TotalNano, PoolNano, Weight, Capacity, PricingBasisNano, StandbyNano int64 }
 				Assessment struct {
 					BelowTarget bool
 					TargetBps   int
@@ -112,7 +115,7 @@ func (c *commercialTrial) acceptPlacements(t *testing.T, first, second trialPart
 				t.Fatal("target")
 			}
 		}
-		if level < 2 && (f1.Capacity != int64(occupied) || f1.Weight != int64(size) || f1.PoolNano < f1.TotalNano || (f1.PoolNano == f1.TotalNano) != (occupied == size)) || level == 2 && f1.PoolNano != 0 {
+		if level < 2 && (f1.Capacity != int64(occupied) || f1.Weight != int64(size) || f1.PoolNano < f1.TotalNano-f1.StandbyNano || (f1.PoolNano == f1.TotalNano-f1.StandbyNano) != (occupied == size)) || level == 2 && f1.PoolNano != 0 {
 			t.Fatal("forecast placement")
 		}
 		submit := doc{"id": "trial", "brief": brief, "option": option}

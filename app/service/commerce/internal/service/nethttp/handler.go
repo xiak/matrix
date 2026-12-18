@@ -156,6 +156,9 @@ func New(s usecase.Service, identity Identity, ready func(context.Context) error
 		}
 		return nil, s.Observe(r.Context(), g, r.PathValue("id"), observation)
 	})
+	route("GET /v1/studies/{id}/fleet-margin", func(r *http.Request, g usecase.Grant) (any, error) {
+		return s.FleetMargin(r.Context(), g, r.PathValue("id"))
+	})
 	route("GET /v1/studies/{id}/capacity", func(r *http.Request, g usecase.Grant) (any, error) {
 		return s.Capacity(r.Context(), g, r.PathValue("id"))
 	})

@@ -24,9 +24,10 @@ const standbyPool = "audit-reserve"
 func elasticTrial() bool { return poolTrial() == "elastic" }
 
 type poolStatus struct {
-	Phase   string
-	Version int
-	Current struct {
+	RetainedRevision string
+	Phase            string
+	Version          int
+	Current          struct {
 		Members int
 		Used    map[string]int
 	}
@@ -217,28 +218,6 @@ func ledgerMeter(t *testing.T, ctx context.Context, root string, team *serviceTe
 	return trialMeter(t, ctx, meter, "", team.reserveMeter, ledger)
 }
 
-func idleLedger(t *testing.T, before, after json.RawMessage, month int64) int64 {
-	type reading struct {
-		CPUNanoseconds, Bytes int64
-		At                    time.Time
-		Identity              string
-	}
-	var a, b map[string]reading
-	if json.Unmarshal(before, &a) != nil || json.Unmarshal(after, &b) != nil || len(a) != 1 || len(b) != 1 {
-		t.Fatal("idle measurement")
-	}
-	for k, x := range a {
-		y := b[k]
-		if x.Identity == "" || x.Identity != y.Identity || x.Bytes <= 0 || y.Bytes <= 0 || y.CPUNanoseconds < x.CPUNanoseconds || !y.At.After(x.At) {
-			t.Fatal("reserve PG restarted")
-		}
-		cpu := float64(y.CPUNanoseconds-x.CPUNanoseconds) / float64(y.At.Sub(x.At))
-		monthly := float64(month)/3600*(0.002+0.06*cpu) + 0.25*float64(x.Bytes+y.Bytes)/(2<<30)
-		return int64(monthly*1e9*steadySeconds/float64(month) + 0.5)
-	}
-	panic("empty ledger")
-}
-
 // Each bill is replayed again after scale-in. A separate, unbilled
 // calibration window separates two bills for the same primary occupants.
 func (c *commercialTrial) window(t *testing.T, name string, idle func() json.RawMessage, hosts ...*auditHost) func() {
@@ -338,9 +317,45 @@ func (c *commercialTrial) window(t *testing.T, name string, idle func() json.Raw
 		price += bill.MonthlyMinor
 	}
 	if idle != nil {
-		overhead = idleLedger(t, initial[len(hosts)], final[len(hosts)], month)
+		info := c.status(t, standbyPool)
+		if len(info.RetainedRevision) != 64 || info.Phase != "parked" {
+			t.Fatal("inactive ledger missing")
+		}
+		const path = "studies/" + standbyPool + "/"
+		body := map[string]any{"before": initial[len(hosts)], "after": final[len(hosts)], "revision": info.RetainedRevision, "start": start}
+		c.api.call(t, c.collector.key, path+"calibrations", body, 400)
+		c.api.call(t, c.collector.key, path+"observations", body, 204)
+		var bill struct {
+			CostNano, RevenueNano int64
+			Portions              map[string]any
+			Charges               []trialCharge
+		}
+		raw := c.api.call(t, c.finance.key, path+"margin", nil, 200)
+		if json.Unmarshal(raw, &bill) != nil || len(bill.Charges) != 3 || len(bill.Portions) != 0 || bill.RevenueNano != 0 || bill.CostNano <= 0 {
+			t.Fatal("reserve costs charged to tenant")
+		}
+		for _, line := range bill.Charges {
+			line.verify(t, steadySeconds)
+			overhead += line.Nano
+		}
+		if overhead != bill.CostNano {
+			t.Fatal("ledger cost")
+		}
+		history[path+"margin/"+strconv.Itoa(info.Version)] = raw
 	}
 	total := cost + overhead
+	const fleetPath = poolPath + "fleet-margin"
+	c.api.call(t, c.buyer.key, fleetPath, nil, 403)
+	var report struct {
+		Active                                                                                                                          int
+		RevenueNano, CostNano, RetainedNano, MonthlyMinor, MonthlyForecastNano, MonthlyEquivalentNano, ForecastBps, GrossBps, TargetBps int64
+		BelowTarget                                                                                                                     bool
+		Versions                                                                                                                        map[string]int
+	}
+	if json.Unmarshal(c.api.call(t, c.finance.key, fleetPath, nil, 200), &report) != nil || len(report.Versions) != 2 || report.Active != len(hosts) || report.RevenueNano != sales || report.CostNano != total || report.RetainedNano != overhead || report.MonthlyMinor != price || report.MonthlyForecastNano <= 0 || report.MonthlyEquivalentNano != total*month/steadySeconds || report.TargetBps != 3000 || report.BelowTarget {
+		t.Fatal("consolidated fleet margin")
+	}
+	t.Logf("PORTFOLIO window=%s estimateNano=%d monthlyNano=%d forecastBps=%d actualBps=%d", name, report.MonthlyForecastNano, report.MonthlyEquivalentNano, report.ForecastBps, report.GrossBps)
 	t.Logf("FLEET window=%s pools=%d events=%d monthSeconds=%d activeNano=%d retainedNano=%d costNano=%d revenueNano=%d quoteFen=%d bps=%d", name, len(hosts), events, month, cost, overhead, total, sales, price, (sales-total)*10000/sales)
 	if total*month > price*7000000*steadySeconds {
 		t.Fatal("fleet under target", name)

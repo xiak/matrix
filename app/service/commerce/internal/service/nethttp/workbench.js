@@ -541,6 +541,15 @@ byId("configure").onsubmit = (event) => {
         ),
       );
       const allocation = r.resources.find((x) => x.product === "business-audit").forecast;
+      if (allocation.standbyNano)
+        costs.append(
+          make(
+            "small",
+            "预估已含空闲资源成本 " +
+              currency(allocation.standbyNano / 1e9) +
+              "，按各池已预留日额度计算。",
+          ),
+        );
       if (allocation.pricingBasisNano > allocation.totalNano)
         costs.append(
           make(

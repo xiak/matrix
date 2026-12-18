@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"maps"
+	"math"
 	"slices"
 	"time"
 
@@ -54,6 +55,11 @@ func (p Policy) validFleet(w *SearchCapacity) bool {
 		for _, r := range d.Scope.Resources {
 			if seen[r.Service] || !slices.Contains([]string{"elasticsearch", "logstash", "kibana", "postgres", "web"}, r.Service) || (r.Storage != "") != (r.Service == "postgres") {
 				return false
+			}
+			for _, k := range r.Keys() {
+				if p.Book.Meters[k].Rate == nil {
+					return false
+				}
 			}
 			seen[r.Service] = true
 		}
@@ -149,4 +155,131 @@ func (p Policy) Reconcile(ctx context.Context, db PoolStore, driver PoolDriver, 
 	}
 	v.Version++
 	return db.ChangePool(ctx, v, actor)
+}
+
+func retainedRevision(id string, version int64) string {
+	return digest([]any{"parked-ledger-v1", id, version})
+}
+
+type FleetStatement struct {
+	cost.Comparison
+	Active       int              `json:"active"`
+	RetainedNano int64            `json:"retainedNano"`
+	Versions     map[string]int64 `json:"versions"`
+}
+
+// Finance only. Rebuild the whole roster at a single consistent cut.
+// No estimate or missing meter is permitted to replace an actual cost.
+func (s Service) FleetMargin(ctx context.Context, g Grant, primary string) (FleetStatement, error) {
+	var empty FleetStatement
+	if !g.Finance {
+		return empty, Denied
+	}
+	w := s.Policy.Workbench
+	if w == nil || w.ELK == nil || w.ELK.AuditTariff != primary || len(w.ELK.Elastic) == 0 {
+		return empty, Missing
+	}
+	o, err := s.Policy.product("business-audit")
+	if err != nil {
+		return empty, err
+	}
+	out := FleetStatement{Versions: map[string]int64{}}
+	var margins []cost.Margin
+	var forecast int64
+	for _, id := range w.ELK.pools() {
+		d, v, err := s.studyAt(ctx, id, 0)
+		if err != nil {
+			return empty, err
+		}
+		statement, err := s.MarginAt(ctx, g, id, v.Version)
+		if err != nil {
+			return empty, err
+		}
+		out.Versions[id] = v.Version
+		margins = append(margins, statement.Margin)
+		if d.retained {
+			if statement.CostNano > math.MaxInt64-out.RetainedNano {
+				return empty, cost.Overflow
+			}
+			out.RetainedNano += statement.CostNano
+		} else {
+			out.Active++
+		}
+		var storage int64
+		var mix []string
+		for _, m := range v.Members {
+			profile := o.Profile(m.Profile)
+			_, size, err := reserved(profile)
+			if err != nil || profile.Placement != "shared" || size > math.MaxInt64-storage {
+				return empty, quote.Stale
+			}
+			storage += size
+			mix = append(mix, m.Profile)
+		}
+		resources, _ := v.Sample.Apply(w.ELK.Shared, s.Policy.sampleBasis(id, mix), statement.From)
+		line, err := d.Scope.Forecast(s.Policy.Book, resources, 1, storage, statement.From)
+		if err != nil {
+			return empty, err
+		}
+		if line.TotalNano > math.MaxInt64-forecast {
+			return empty, cost.Overflow
+		}
+		forecast += line.TotalNano
+	}
+	for id, version := range out.Versions {
+		v, err := s.DB.PoolState(ctx, id, 0)
+		if err != nil {
+			return empty, err
+		}
+		if v.Version != version {
+			return empty, cost.Conflict
+		}
+	}
+	out.Comparison, err = cost.ComparePools(margins, forecast, w.TargetBPS)
+	if err != nil {
+		return empty, err
+	}
+	return out, nil
+}
+
+func ledgerScope(scope cost.Scope) cost.Scope {
+	for _, r := range scope.Resources {
+		if r.Service == "postgres" {
+			scope.Resources = []cost.ResourceMeters{r}
+			return scope
+		}
+	}
+	return cost.Scope{}
+}
+
+// Quote the post-admission state. The chosen stack is already costed
+// in full. Divide other vacant reservations over live committed units.
+// A pinned renewal neither gains nor loses its original weight.
+func (p Policy) withStandby(chosen string, line cost.Forecast, now time.Time) (cost.Forecast, error) {
+	v := p.placement
+	occupied := v.occupied
+	if v.renewal == "" {
+		if line.Weight > math.MaxInt64-occupied {
+			return cost.Forecast{}, cost.Overflow
+		}
+		occupied += line.Weight
+	}
+	for _, id := range v.vacant {
+		if id == chosen {
+			continue
+		}
+		scope := p.Studies[id].Scope
+		if id != p.Workbench.ELK.AuditTariff {
+			scope = ledgerScope(scope)
+		}
+		idle, err := scope.Forecast(p.Book, p.Workbench.ELK.Shared, 1, 0, now)
+		if err != nil {
+			return cost.Forecast{}, err
+		}
+		line, err = line.IncludeStandby(idle, occupied)
+		if err != nil {
+			return cost.Forecast{}, err
+		}
+	}
+	return line, nil
 }

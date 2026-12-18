@@ -183,6 +183,47 @@ func TestPoolCostAndRevenueConservation(t *testing.T) {
 	}
 }
 
+func TestPackBeforeWakingAndNeverEvict(t *testing.T) {
+	c := Capacity{MaxMembers: 2, Limits: map[string]int64{"daily": 24, "peak": 6}}
+	request := map[string]int64{"daily": 8, "peak": 2}
+	active := func(d, p int64) Slot {
+		return Slot{Phase: Ready, Load: ReservationLoad{Members: 1, Used: map[string]int64{"daily": d, "peak": p}}}
+	}
+	for _, tc := range []struct {
+		name  string
+		slots []Slot
+		want  int
+	}{
+		{"densest live fit", []Slot{active(8, 2), {Phase: Parked}, active(16, 4)}, 2},
+		{"stable equal fit", []Slot{active(8, 2), active(8, 2)}, 0},
+		{"peak binds independently", []Slot{active(8, 5), {Phase: Parked}}, 1},
+		{"cancel empty timer", []Slot{{Phase: Parked}, {Phase: Cooling}}, 1},
+		{"share pending activation", []Slot{{Phase: Parked}, {Phase: Starting, Load: active(8, 2).Load}}, 1},
+		{"shutdown fenced", []Slot{active(17, 4), {Phase: Stopping}, {}}, -1},
+	} {
+		i, load, err := c.Place(tc.slots, request, "daily")
+		if i != tc.want || i < 0 && err != Exhausted || i >= 0 && (err != nil || load.Members != tc.slots[i].Load.Members+1) {
+			t.Fatal(tc.name, i, err)
+		}
+	}
+	for _, phase := range []Phase{"", Stopping, "unknown"} {
+		if _, err := phase.Admit(); err != Exhausted {
+			t.Fatal("unavailable capacity sold", phase)
+		}
+	}
+	if phase, err := Cooling.Admit(); err != nil || phase != Ready {
+		t.Fatal("failed to cancel idle timer")
+	}
+	if phase, err := Starting.Empty(); err != nil || phase != Stopping {
+		t.Fatal("cancel during incomplete start must fence stale readiness")
+	}
+	for _, phase := range []Phase{Stopping, Cooling, Parked} {
+		if _, io, err := phase.Next(1, time.Hour, time.Minute); io || err != Conflict {
+			t.Fatal("occupied shutdown", phase)
+		}
+	}
+}
+
 func TestPoolReservationsAreAllOrNothing(t *testing.T) {
 	c := Capacity{MaxMembers: 2, Limits: map[string]int64{"daily": 24, "peak": 6, "queries": 3}}
 	low := map[string]int64{"daily": 8, "peak": 2, "queries": 1}
