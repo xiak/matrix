@@ -56,6 +56,9 @@ func (c *Continuity) Await(ctx context.Context, seq int64) error {
 	for {
 		c.mu.Lock()
 		ok := c.state.Term > 0 && c.state.Through >= seq
+		if c.changed == nil {
+			c.changed = make(chan struct{})
+		}
 		changed := c.changed
 		c.mu.Unlock()
 		if ok {
@@ -91,7 +94,7 @@ func (c *Continuity) follow(ctx context.Context, index int, results chan<- obser
 		if e == nil {
 			// A recovering replica may have to reconstruct an entire index.
 			limit := time.Duration(c.Policy.SilenceSeconds) * time.Second
-			if index != state.Serving() {
+			if index != state.Serving() && state.Through > 1024 {
 				limit = 125 * time.Second
 			}
 			req, cancel := context.WithTimeout(ctx, limit)
@@ -100,6 +103,9 @@ func (c *Continuity) follow(ctx context.Context, index int, results chan<- obser
 			if e == nil && (proof.Failed || proof.Epoch != state.Term || proof.Count != int64(len(rows)) || len(rows) > 0 && proof.Digest != rows[len(rows)-1].Receipt.Digest || len(rows) == 0 && proof.Digest != "") {
 				e = domain.Corrupt
 			}
+		}
+		if e != nil {
+			proof = domain.ProjectionReply{Epoch: state.Term, Failed: true}
 		}
 		select {
 		case results <- observation{index, proof, e}:
@@ -134,13 +140,21 @@ func (c *Continuity) Run(ctx context.Context) error {
 	var last time.Time
 	c.notify(state, last)
 	var sites [2]domain.Observation
-	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
-	defer func() { cancel(); workers.Wait() }()
-	results := make(chan observation)
-	for k := range c.Sites {
-		workers.Go(func() { c.follow(ctx, k, results) })
+	var retire context.CancelFunc
+	// Each term has its own reply channel. A carrier can delay or lose a
+	// batch. A takeover must not inherit a backfill deadline or stale proof.
+	startTerm := func() <-chan observation {
+		attempt, cancel := context.WithCancel(ctx)
+		retire = cancel
+		results := make(chan observation)
+		for k := range c.Sites {
+			workers.Go(func() { c.follow(attempt, k, results) })
+		}
+		return results
 	}
+	results := startTerm()
+	defer func() { retire(); workers.Wait() }()
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -185,11 +199,16 @@ func (c *Continuity) Run(ctx context.Context) error {
 		if err := c.Journal.Publish(ctx, c.Stream, state, next); err != nil {
 			return err
 		}
-		if next.Term != state.Term {
+		changed := next.Term != state.Term
+		if changed {
+			retire()
 			slog.Info("audit serving site changed", "term", next.Term, "through", next.Through)
 		}
 		state = next
 		c.notify(state, last)
+		if changed {
+			results = startTerm()
+		}
 	}
 }
 

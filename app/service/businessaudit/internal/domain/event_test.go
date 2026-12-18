@@ -94,3 +94,49 @@ func TestTierCannotChangeItsSearchBoundary(t *testing.T) {
 		t.Fatal("unknown placement")
 	}
 }
+
+func TestAutomaticSiteDecisionsRequireCoveredAndFreshProofs(t *testing.T) {
+	now := time.Now()
+	p := RecoveryPolicy{SilenceSeconds: 10, StabilitySeconds: 25}
+	state := Recovery{Term: 1, Through: 42}
+	var sites [2]Observation
+	since := now.Add(-time.Minute)
+	sites[1] = Observation{At: now, Term: 1, Through: 41, Consecutive: 1}
+	if p.Switch(state, sites, since, now) {
+		t.Fatal("gap")
+	}
+	sites[1].Through = 42
+	if !p.Switch(state, sites, since, now) {
+		t.Fatal("no takeover despite verified standby")
+	}
+	sites[0] = Observation{At: now.Add(-9 * time.Second), Term: 1}
+	if p.Switch(state, sites, since, now) {
+		t.Fatal("isolated late reply promoted standby")
+	}
+	sites[0] = Observation{}
+	if p.Switch(state, sites, since, now.Add(11*time.Second)) {
+		t.Fatal("expired standby proof")
+	}
+	state.Term = 2
+	sites[1] = Observation{At: now, Term: 2, Through: 44, Consecutive: 6}
+	sites[0] = Observation{At: now, Term: 1, Through: 44, Consecutive: 2}
+	if p.Switch(state, sites, since, now) {
+		t.Fatal("earlier term recovered")
+	}
+	sites[0].Term = 2
+	sites[0].Consecutive = 1
+	if p.Switch(state, sites, since, now) {
+		t.Fatal("unstable return")
+	}
+	sites[0].Consecutive = 2
+	if p.Switch(state, sites, now.Add(-20*time.Second), now) {
+		t.Fatal("dwell time skipped")
+	}
+	if !p.Switch(state, sites, since, now) {
+		t.Fatal("stable preferred site never restored")
+	}
+	sites[0].At = now.Add(3 * time.Second)
+	if p.Switch(state, sites, since, now) {
+		t.Fatal("future proof")
+	}
+}

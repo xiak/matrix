@@ -658,3 +658,43 @@ func TestMigrationPricingPinsBasisAndIncludesBothDirections(t *testing.T) {
 		t.Fatal("repeated source")
 	}
 }
+
+func TestProtectedWindowCountsStandbyAndAllTrafficOnce(t *testing.T) {
+	terms := migrationExample()
+	r := terms.Tariff.CPU
+	terms.Tariff.Protection = true
+	terms.Tariff.Running = map[string]cost.Rate{"web": r, "postgres": r, "index": r}
+	unit := cost.Effort{CPU: 100, Running: 100, Storage: 100}
+	terms.Plan = nil
+	for _, role := range []string{"primary", "standby", "edge"} {
+		s := cost.SiteUsage{Side: role, Route: terms.Route, Sent: 100, Active: map[string]cost.Effort{"web": unit, "postgres": unit}, Warm: map[string]cost.Effort{"postgres": unit}}
+		if role != "edge" {
+			s.Active["index"] = unit
+			s.Warm["index"] = unit
+		}
+		terms.Plan = append(terms.Plan, s)
+	}
+	offer, e := terms.Account(nil)
+	if e != nil || offer.Estimate.Total != 420000000 || offer.Estimate.Warm != 150000000 || offer.Estimate.Active != 240000000 || offer.Estimate.Network != 30000000 || offer.Estimate.Resilience != 270000000 || offer.QuoteMinor != 60 || offer.GrossBPS != 3000 {
+		t.Fatal("price", e, offer)
+	}
+	input := MigrationReceipt{Basis: offer.Basis, Sites: terms.Plan[:2]}
+	if _, e = terms.Account(&input); e != cost.Conflict {
+		t.Fatal("missing witness", e)
+	}
+	input.Sites = append([]cost.SiteUsage{}, terms.Plan...)
+	input.Sites[1].Sent = 2100
+	actual, e := terms.Account(&input)
+	if e != nil || actual.Actual.Resilience != 470000000 || actual.QuoteMinor != 60 || !actual.OverBudget || !actual.BelowTarget {
+		t.Fatal("unaccounted replay", e, actual)
+	}
+	input.Sites[1].Side = "primary"
+	if _, e = terms.Account(&input); e != cost.Incomplete {
+		t.Fatal("duplicate primary")
+	}
+	input.Sites[1] = terms.Plan[1]
+	input.Sites[2].Warm = nil
+	if _, e = terms.Account(&input); e != cost.Incomplete {
+		t.Fatal("missing witness warm-up")
+	}
+}

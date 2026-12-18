@@ -20,6 +20,11 @@ import (
 
 func openWorkspace(t *testing.T, plan domain.Plan) (Ledger, *pgxpool.Pool) {
 	t.Helper()
+	return openRecoveryWorkspace(t, plan, "")
+}
+
+func openRecoveryWorkspace(t *testing.T, plan domain.Plan, binding string) (Ledger, *pgxpool.Pool) {
+	t.Helper()
 	dsn := os.Getenv("MATRIX_BUSINESS_AUDIT_TEST_DSN")
 	if dsn == "" {
 		t.Skip("requires disposable PostgreSQL database")
@@ -41,7 +46,7 @@ func openWorkspace(t *testing.T, plan domain.Plan) (Ledger, *pgxpool.Pool) {
 			t.Error(err)
 		}
 	})
-	control := Authority{Directory: t.TempDir()}
+	control := Authority{Directory: t.TempDir(), Recovery: binding}
 	for range 2 {
 		if err := Provision(ctx, admin, id, login, plan, control); err != nil {
 			t.Fatal(err)
@@ -51,7 +56,11 @@ func openWorkspace(t *testing.T, plan domain.Plan) (Ledger, *pgxpool.Pool) {
 		t.Fatalf("reused role %v", err)
 	}
 	changed := plan
-	changed.EventsPerDay++
+	if changed.EventsPerDay == 4096 {
+		changed.EventsPerDay--
+	} else {
+		changed.EventsPerDay++
+	}
 	if err := Provision(ctx, admin, id, login, changed, control); !errors.Is(err, domain.Conflict) {
 		t.Fatalf("silent plan drift %v", err)
 	}
@@ -561,4 +570,95 @@ func TestRegionalCutoverRequeuesTailEvenWhenSourceDeliveredIt(t *testing.T) {
 		t.Fatal("duplicate evidence or lag", u, e)
 	}
 	step(3, "committed")
+}
+
+func TestRecoveryPreservesOneCommittedPrefixAcrossSiteTerms(t *testing.T) {
+	ctx := t.Context()
+	plan := domain.Plan{RetentionDays: 30, Tier: "professional", Revision: "keep", EventsPerSecond: 512, EventsPerDay: 4096, ConcurrentQueries: 2, MaxEventBytes: 1024, MaxPending: 4096}
+	l, _ := openRecoveryWorkspace(t, plan, fmt.Sprintf("%064d", 1))
+	stale := l
+	stale.Authority.Recovery = ""
+	if stale.Check(ctx, plan) == nil {
+		t.Fatal("unprotected runtime attached")
+	}
+	if _, err := stale.Active(ctx); err != domain.Denied {
+		t.Fatal("legacy writer attached", err)
+	}
+	site := domain.Source{Space: l.Space, ID: "contracts", Actions: []string{"contract.approved"}}
+	state, e := l.RecoveryState(ctx)
+	if e != nil || state.Term != 1 || state.Through != 0 {
+		t.Fatal("initial", e, state)
+	}
+	if e = l.Restore(ctx, site, 1, nil); e != nil {
+		t.Fatal("readiness", e)
+	}
+	var prefix []domain.Record
+	var head domain.Head
+	for n := 1; n <= 3; n++ {
+		ev := domain.Event{ID: fmt.Sprintf("signed-%d", n), OccurredAt: "2026-12-18T00:00:00Z", Actor: "clerk", Action: "contract.approved", Target: "invoice", Outcome: "success", Correlation: "invoice"}
+		receipt, err := domain.Accept(site, plan, head, nil, ev, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		head.Sequence, head.Previous = receipt.Sequence, receipt.Digest
+		prefix = append(prefix, domain.Record{Event: ev, Receipt: receipt})
+	}
+	wrong := site
+	wrong.Space = "foreign"
+	if e = l.Restore(ctx, wrong, 1, prefix); e != domain.Denied {
+		t.Fatal("foreign stream")
+	}
+	tampered := append([]domain.Record{}, prefix...)
+	tampered[1].Event.Actor = "other"
+	if e = l.Restore(ctx, site, 1, tampered); e != domain.Corrupt {
+		t.Fatal("broken chain", e)
+	}
+	if e = l.Restore(ctx, site, 1, prefix[:1]); e != nil {
+		t.Fatal("replicate", e)
+	}
+	// PG committed, projection interrupted. Restart and repeat with the same queue.
+	if e = l.Restore(ctx, site, 1, prefix[:1]); e != nil {
+		t.Fatal("resume", e)
+	}
+	next := state
+	next.Through = 1
+	next.Digest = prefix[1].Receipt.Digest
+	if e = l.Publish(ctx, site.ID, state, next); e != domain.Corrupt {
+		t.Fatal("forged proof", e)
+	}
+	next.Digest = prefix[0].Receipt.Digest
+	if e = l.Publish(ctx, site.ID, state, next); e != nil {
+		t.Fatal("publish", e)
+	}
+	if e = l.Publish(ctx, site.ID, state, next); e != domain.Conflict {
+		t.Fatal("lost fencing")
+	}
+	if e = l.Restore(ctx, site, 2, prefix); e != nil {
+		t.Fatal("resume at survivor", e)
+	}
+	if e = l.Restore(ctx, site, 1, prefix); e != domain.Conflict {
+		t.Fatal("stale receiver accepted")
+	}
+	if e = l.Restore(ctx, site, 2, prefix[:2]); e == nil {
+		t.Fatal("erased unconfirmed tail")
+	}
+	proof := domain.ProjectionReply{Epoch: 1, Count: 3, Digest: head.Previous}
+	if e = l.ConfirmSite(ctx, site.ID, proof); e != domain.Conflict {
+		t.Fatal("stale ack")
+	}
+	proof.Epoch = 2
+	if e = l.ConfirmSite(ctx, site.ID, proof); e != nil {
+		t.Fatal("survivor ack", e)
+	}
+	if e = l.Restore(ctx, site, 3, prefix); e != nil {
+		t.Fatal("return", e)
+	}
+	receipts, e := l.Records(ctx, site.ID)
+	if e != nil || len(receipts) != len(prefix) {
+		t.Fatal("retention", e)
+	}
+	u, e := (usecase.Intake{Store: l, Source: site, Now: time.Now}).Usage(ctx)
+	if e != nil || u.Accepted != 3 || u.ConfirmedThrough != 3 || u.Pending != 0 {
+		t.Fatal("replay charged twice", u, e)
+	}
 }

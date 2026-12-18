@@ -57,6 +57,7 @@ go_test(
         "//app/adapter/managedservice/locallogstash",
         "//app/adapter/managedservice/localpostgres",
         "//app/service/businessaudit/internal/data/elk",
+        "//app/service/businessaudit/internal/data/exchange",
         "//app/service/businessaudit/internal/data/identity",
         "//app/service/businessaudit/internal/data/postgres",
         "//app/service/businessaudit/internal/data/witness",

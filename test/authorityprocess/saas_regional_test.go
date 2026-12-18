@@ -33,7 +33,12 @@ const regionalSpace = "business-contracts"
 // artifacts. The workload never sees the provider transport credentials.
 func awaitRegional(t *testing.T, child *childProcess, cond func() bool) {
 	t.Helper()
-	for range 1800 {
+	for attempt := range 1800 {
+		if attempt%10 == 0 && os.Getenv("MATRIX_REGIONAL_SCENARIO") == "recovery" {
+			if _, err := os.Stat(filepath.Join(os.Getenv("MATRIX_REGIONAL_STUDY"), "relay-failed")); err == nil {
+				t.Fatal("recovery relay exited")
+			}
+		}
 		if child != nil {
 			assertAuthorityProcessRunning(t, "audit", child)
 		}
