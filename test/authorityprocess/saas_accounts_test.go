@@ -37,7 +37,7 @@ func (s serviceTeam) center() string {
 }
 
 type serviceTeam struct {
-	allocation                           string
+	allocation, reserveMeter             string
 	name, credential, project, principal string
 	resource                             managedProductFixture
 	installation                         managedservicev1.ServiceInstallation
@@ -59,6 +59,9 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 	teams := []serviceTeam{{name: "tenancy"}, {name: "business-audit"}}
 	if placementTrial() && twoSharedBuyers() {
 		teams = append(teams, serviceTeam{name: "tenancy", allocation: "tenancy-pro"})
+	}
+	if elasticTrial() {
+		teams = append(teams, serviceTeam{name: "business-audit", allocation: standbyPool})
 	}
 	var sensitive []string
 	for i := range teams {
@@ -100,7 +103,11 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 		t.Fatal("shared endpoint or authority")
 	}
 	if runtimeStudy() {
-		teams[1].stack = searchProducts(t, runtime, teams[1].resource.tenantID)
+		for i, team := range teams {
+			if team.name == "business-audit" {
+				teams[i].stack = searchProducts(t, runtime, team.resource.tenantID)
+			}
+		}
 	}
 	commercial, keys := newCommercialTrial(t, ctx, root, dir, iam, operator, teams)
 	defer commercial.api.child.stop()
@@ -111,7 +118,7 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 		if r := performJSON(t, http.MethodGet, path, other.credential, nil); r.Status != 404 {
 			t.Fatal("cross-account discovery", r.Status)
 		}
-		if r := performJSONWithIdempotency(t, http.MethodPost, path+"/termination", other.credential, "foreign-"+team.name, nil); r.Status != 404 {
+		if r := performJSONWithIdempotency(t, http.MethodPost, path+"/termination", other.credential, "foreign-"+team.center(), nil); r.Status != 404 {
 			t.Fatal("cross-account retirement", r.Status)
 		}
 		address := url.URL{Scheme: "postgresql", Host: *team.installation.Endpoint, Path: "/service", RawQuery: "sslmode=disable", User: url.UserPassword("matrix_service", string(other.password))}
@@ -125,14 +132,16 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 			}
 		}
 		address.User = url.UserPassword("matrix_service", string(team.password))
-		if auditExperiment() != "" && team.name != "business-audit" {
+		if auditExperiment() != "" && team.center() != "business-audit" {
 			continue
 		}
 		if !t.Run(team.name, func(t *testing.T) {
 			if r := performJSON(t, http.MethodGet, path, commercial.buyer.key, nil); r.Status != 404 {
 				t.Fatal("buyer can see provider resources", r.Status)
 			}
-			if placementTrial() {
+			if elasticTrial() {
+				sensitive = append(sensitive, exerciseFleet(t, ctx, root, dir, teams, address, commercial, paas, runtime)...)
+			} else if placementTrial() {
 				sensitive = append(sensitive, exercisePlacement(t, ctx, root, dir, teams, address, commercial, paas, runtime)...)
 			} else if auditExperiment() != "" {
 				sensitive = append(sensitive, exerciseAuditTiers(t, ctx, root, dir, team, address, commercial, paas, runtime)...)
@@ -151,7 +160,7 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 	commercial.api.call(t, commercial.buyer.key, "quotes/trial-tenancy", nil, 403)
 	for _, team := range teams {
 		path := base + "/service-installations/" + team.installation.ID + "/termination"
-		response := performJSONWithIdempotency(t, http.MethodPost, path, team.credential, "retire-"+team.name, nil)
+		response := performJSONWithIdempotency(t, http.MethodPost, path, team.credential, "retire-"+team.center(), nil)
 		if response.Status != 202 {
 			t.Fatal("team termination", response.Status)
 		}

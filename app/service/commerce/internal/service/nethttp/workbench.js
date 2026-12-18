@@ -618,7 +618,8 @@ function poolUsage(pool, placement, renew) {
   meter.value = next;
   meter.setAttribute("aria-label", "方案确认后共享日额度占用");
   const title = make("div", undefined, "pool-heading");
-  title.append(make("strong", "共享资源池"), make("strong", percent(used) + " → " + percent(next)));
+  const name = pool.ordinal ? "共享池 " + pool.ordinal : "共享资源池";
+  title.append(make("strong", name), make("strong", percent(used) + " → " + percent(next)));
   panel.append(
     title,
     meter,
@@ -637,6 +638,7 @@ function poolUsage(pool, placement, renew) {
     ),
   );
   if (placement === "shared") {
+    if (pool.scaleOut) panel.append(make("small", "确认后自动扩容，待备用池就绪后交付。"));
     panel.append(
       make(
         "small",

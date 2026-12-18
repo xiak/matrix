@@ -5,6 +5,7 @@ matrix_go_library(
     name = "usecase",
     srcs = [
         "commercial.go",
+        "fleet.go",
         "placement.go",
         "pool.go",
         "study.go",

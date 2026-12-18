@@ -66,7 +66,7 @@ func (p Policy) Valid() bool {
 		}
 	}
 	for key, study := range p.Studies {
-		if study.Capacity != nil && (p.Workbench == nil || p.Workbench.ELK == nil || p.Workbench.ELK.AuditTariff != key || !quote.ValidSolutionID(key) || !study.validSearchCapacity(p.Workbench.ELK)) {
+		if study.Capacity != nil && (p.Workbench == nil || p.Workbench.ELK == nil || !slices.Contains(p.Workbench.ELK.pools(), key) || !quote.ValidSolutionID(key) || !study.validSearchCapacity(p.Workbench.ELK)) {
 			return false
 		}
 		if _, token := p.Tokens[study.Scope.Product]; token || key == "" || !seen[study.Scope.Product] || !study.Scope.Valid(p.Book) || !study.valid(bound) {
@@ -243,12 +243,8 @@ func (s Service) Confirm(ctx context.Context, g Grant, id, fp string) (Handoff, 
 		if r.Confirmed == nil {
 			return Handoff{}, Denied
 		}
-		pool, err := s.DB.PoolState(ctx, s.Policy.Workbench.ELK.AuditTariff, 0)
-		if err != nil {
+		if err := s.deliveryReady(ctx, g.Account, id); err != nil {
 			return Handoff{}, err
-		}
-		if !pool.contains(g.Account, id) {
-			return Handoff{}, quote.Stale
 		}
 		o = t.Basis
 	}

@@ -12,6 +12,8 @@ import (
 // SearchCapacity records approved whole-stack reservations. The reference mix
 // models occupied slots, not spare capacity or a list of other customer IDs.
 type SearchCapacity struct {
+	Elastic        []string                    `json:"elastic,omitempty"`
+	IdleSeconds    int64                       `json:"idleSeconds,omitempty"`
 	TenancyTariff  string                      `json:"tenancyTariff"`
 	AuditTariff    string                      `json:"auditTariff"`
 	Shared         map[string]cost.Reservation `json:"shared"`
@@ -27,7 +29,7 @@ func (w Workbench) valid(p Policy) bool {
 		return w.Template.AuditIsolation == ""
 	}
 	tenant := p.Studies[w.ELK.TenancyTariff]
-	if w.TargetBPS == 0 || w.Template.AuditIsolation == "" || tenant.Scope.Product != "tenancy" || tenant.Scope.Environment != "sandbox" || len(tenant.Pool) > 0 || len(tenant.Scope.Resources) != 2 {
+	if !p.validFleet(w.ELK) || w.TargetBPS == 0 || w.Template.AuditIsolation == "" || tenant.Scope.Product != "tenancy" || tenant.Scope.Environment != "sandbox" || len(tenant.Pool) > 0 || len(tenant.Scope.Resources) != 2 {
 		return false
 	}
 	seen := map[string]bool{}
@@ -100,6 +102,9 @@ func (p Policy) searchForecast(o quote.Offer, profile quote.Profile, now time.Ti
 	if err != nil {
 		return empty, err
 	}
+	if state != nil {
+		scope = p.Studies[state.study].Scope
+	}
 	for _, id := range mix {
 		member := o.Profile(id)
 		if member.Placement != "shared" {
@@ -122,7 +127,7 @@ func (p Policy) searchForecast(o quote.Offer, profile quote.Profile, now time.Ti
 	}
 	// Until a second independent window confirms a decrease, give the
 	// previous comparable reservation equal weight for pricing only.
-	prior, err := scope.Forecast(p.Book, p.placement.snapshot.Sample.Prior, 1, storage, now)
+	prior, err := scope.Forecast(p.Book, state.sample.Prior, 1, storage, now)
 	if err != nil {
 		return empty, err
 	}

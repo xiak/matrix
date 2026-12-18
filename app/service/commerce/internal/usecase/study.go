@@ -202,7 +202,7 @@ func (s Service) record(ctx context.Context, g Grant, id string, o cost.Observat
 		for _, m := range pool.Members {
 			mix = append(mix, m.Profile)
 		}
-		basis := s.Policy.sampleBasis(mix)
+		basis := s.Policy.sampleBasis(id, mix)
 		prior, _ := pool.Sample.Apply(s.Policy.Workbench.ELK.Shared, basis, bill.Until)
 		pool.Sample = &cost.Calibration{From: bill.From, Until: bill.Until, Basis: basis, Observation: o, MilliCPU: cpu, Prior: prior}
 		pool.Version++

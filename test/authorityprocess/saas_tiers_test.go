@@ -23,7 +23,7 @@ import (
 )
 
 // Independent experiments keep the shared and dedicated installations on
-// separate team accounts. Only one ELK stack is needed on the host at a time.
+// separate team accounts. The elasticity trial runs two stacks together.
 func auditExperiment() string { return os.Getenv("MATRIX_AUDIT_TIERS") }
 
 const (
@@ -172,10 +172,27 @@ func exerciseAuditTiers(t *testing.T, ctx context.Context, root, dir string, tea
 	} else {
 		tenants = []auditSubscriber{c.selectTier(t, "enterprise", 2, c.buyer, c.other)}
 	}
+	cluster := openSearchTrial(t, ctx, team, paas, runtime)
+	return hostAudit(t, ctx, root, dir, team, address, c, tenants, cluster, func(h *auditHost) {
+		runTierTraffic(t, h.api, tenants, h.collect, cluster, team, c)
+	})
+}
+
+type auditHost struct {
+	team    serviceTeam
+	api     trialAPI
+	tenants []auditSubscriber
+	collect func() json.RawMessage
+	cluster trialSearch
+	sent    map[string]int
+	close   func(auditSubscriber)
+}
+
+func hostAudit(t *testing.T, ctx context.Context, root, dir string, team serviceTeam, address url.URL, c *commercialTrial, tenants []auditSubscriber, cluster trialSearch, exercise func(*auditHost)) []string {
+	shared := auditExperiment() == "shared"
 	binary := buildAuthorityBinary(t, ctx, root, dir, "matrix-business-audit", "./app/service/businessaudit/cmd/matrix-business-audit")
 	image := trialImage(t, ctx, root, "businessaudit", "business-audit")
 	meter := buildAuthorityBinary(t, ctx, root, t.TempDir(), "matrix-runtime-meter", "./app/service/commerce/cmd/matrix-runtime-meter")
-	cluster := openSearchTrial(t, ctx, team, paas, runtime)
 	db, err := pgx.Connect(ctx, address.String())
 	if err != nil {
 		t.Fatal("trial PostgreSQL")
@@ -200,7 +217,10 @@ func exerciseAuditTiers(t *testing.T, ctx context.Context, root, dir string, tea
 		}
 		return dsn.String()
 	}
-	meterDB := login("commerce_meter", meterKey)
+	meterDB := team.reserveMeter
+	if meterDB == "" {
+		meterDB = login("commerce_meter", meterKey)
+	}
 	var transfer map[string]string
 	if shared {
 		key := testSecret()
@@ -283,39 +303,51 @@ func exerciseAuditTiers(t *testing.T, ctx context.Context, root, dir string, tea
 			api.call(t, v.source, "usage?workspace=other", nil, 400)
 		}
 		collect := trialMeter(t, ctx, meter, image, meterDB, team)
-		runTierTraffic(t, api, tenants, collect, cluster, team, c)
+		exercise(&auditHost{team: team, api: api, tenants: tenants, collect: collect, cluster: cluster, sent: map[string]int{}, close: func(v auditSubscriber) {
+			input := encodeTrial(t, map[string]any{"space": v.space, "expectedGeneration": 1, "reference": "offboard-" + v.tier, "action": "close"})
+			op := exec.CommandContext(ctx, binary, "subscription", v.space)
+			op.Env = append(cmd.Env, "MATRIX_BUSINESS_AUDIT_CHANGE_FILE="+writeProtectedFile(t, t.TempDir(), "change", input))
+			out, err := op.Output()
+			var result struct {
+				State       string
+				RetainUntil time.Time
+			}
+			if err != nil || json.Unmarshal(out, &result) != nil || result.State != "closed" || !result.RetainUntil.After(time.Now()) {
+				t.Fatal("retaining subscription close", err)
+			}
+		}})
 	})
 	return credentials
 }
 
+func (api trialAPI) auditUsage(t *testing.T, v auditSubscriber, expected int) {
+	var state struct {
+		Accepted, ConfirmedThrough, Pending int
+		Plan                                struct{ Tier, Revision string }
+	}
+	if json.Unmarshal(api.call(t, v.source, "usage", nil, 200), &state) != nil || state.Plan.Tier != v.tier || state.Plan.Revision != v.revision || state.Accepted != expected || state.Pending != 0 || state.ConfirmedThrough != expected {
+		t.Fatal("delivery fell behind", v.tier, state.Accepted, state.ConfirmedThrough, state.Pending)
+	}
+}
+func (api trialAPI) pulse(t *testing.T, v auditSubscriber, n int) {
+	id := fmt.Sprintf("event-%03d", n)
+	event := map[string]string{"eventId": id, "occurredAt": time.Now().UTC().Format(time.RFC3339), "actorRef": "clerk-" + v.tier, "action": "contract.approved", "targetRef": "invoice", "outcome": "success", "correlationId": "approve"}
+	if n > v.capacity {
+		if !bytes.Contains(api.call(t, v.source, "events", event, 429), []byte("daily_limit")) {
+			t.Fatal("wrong quota")
+		}
+		return
+	}
+	receipt := api.call(t, v.source, "events", event, 200)
+	var got struct {
+		Workspace, EventID string
+		Sequence           int
+	}
+	if json.Unmarshal(receipt, &got) != nil || got.Workspace != v.space || got.EventID != id || got.Sequence != n || !bytes.Equal(receipt, api.call(t, v.source, "events", event, 200)) || !bytes.Equal(receipt, api.call(t, v.source, "receipts/"+id, nil, 200)) {
+		t.Fatal("receipt boundary", v.tier)
+	}
+}
 func runTierTraffic(t *testing.T, api trialAPI, tenants []auditSubscriber, collect func() json.RawMessage, cluster trialSearch, team serviceTeam, c *commercialTrial) {
-	usage := func(v auditSubscriber, expected int) {
-		var state struct {
-			Accepted, ConfirmedThrough, Pending int
-			Plan                                struct{ Tier, Revision string }
-		}
-		if json.Unmarshal(api.call(t, v.source, "usage", nil, 200), &state) != nil || state.Plan.Tier != v.tier || state.Plan.Revision != v.revision || state.Accepted != expected || state.Pending != 0 || state.ConfirmedThrough != expected {
-			t.Fatal("delivery fell behind", v.tier, state.Accepted, state.ConfirmedThrough, state.Pending)
-		}
-	}
-	pulse := func(v auditSubscriber, n int) {
-		id := fmt.Sprintf("event-%03d", n)
-		event := map[string]string{"eventId": id, "occurredAt": time.Now().UTC().Format(time.RFC3339), "actorRef": "clerk-" + v.tier, "action": "contract.approved", "targetRef": "invoice", "outcome": "success", "correlationId": "approve"}
-		if n > v.capacity {
-			if !bytes.Contains(api.call(t, v.source, "events", event, 429), []byte("daily_limit")) {
-				t.Fatal("wrong quota")
-			}
-			return
-		}
-		receipt := api.call(t, v.source, "events", event, 200)
-		var got struct {
-			Workspace, EventID string
-			Sequence           int
-		}
-		if json.Unmarshal(receipt, &got) != nil || got.Workspace != v.space || got.EventID != id || got.Sequence != n || !bytes.Equal(receipt, api.call(t, v.source, "events", event, 200)) || !bytes.Equal(receipt, api.call(t, v.source, "receipts/"+id, nil, 200)) {
-			t.Fatal("receipt boundary", v.tier)
-		}
-	}
 	sample := func() []json.RawMessage {
 		readings := make([]json.RawMessage, len(c.hosts)+1)
 		var wg sync.WaitGroup
@@ -337,7 +369,7 @@ func runTierTraffic(t *testing.T, api trialAPI, tenants []auditSubscriber, colle
 	for minute := 1; minute <= settleMinutes; minute++ {
 		time.Sleep(time.Until(ready.Add(time.Duration(minute) * time.Minute)))
 		for _, v := range tenants {
-			usage(v, 0)
+			api.auditUsage(t, v, 0)
 		}
 		t.Logf("settled minute %d", minute)
 	}
@@ -377,7 +409,7 @@ func runTierTraffic(t *testing.T, api trialAPI, tenants []auditSubscriber, colle
 						h.api.call(t, h.key, "enterprises/"+entity, nil, 200)
 					}
 					sent[i]++
-					pulse(v, sent[i])
+					api.pulse(t, v, sent[i])
 					if minute == 0 && j == 0 && i == 0 && len(tenants) > 1 {
 						api.call(t, tenants[1].source, "receipts/event-001", nil, 403)
 					}
@@ -388,7 +420,7 @@ func runTierTraffic(t *testing.T, api trialAPI, tenants []auditSubscriber, colle
 		// provisioning or the first index creation in the measured series.
 		time.Sleep(time.Until(base.Add(58 * time.Second)))
 		for i, v := range tenants {
-			usage(v, sent[i])
+			api.auditUsage(t, v, sent[i])
 			if index == billedMinutes-1 && minute >= warmMinutes {
 				expected := v.capacity
 				if minute < warmMinutes+extra {
@@ -432,8 +464,8 @@ func runTierTraffic(t *testing.T, api trialAPI, tenants []auditSubscriber, colle
 		prev = after
 	}
 	for i, v := range tenants {
-		pulse(v, v.capacity+1)
-		usage(v, v.capacity)
+		api.pulse(t, v, v.capacity+1)
+		api.auditUsage(t, v, v.capacity)
 		cluster.native(t, "POST", cluster.es, "/"+v.index+"/_refresh", nil)
 		var docs struct {
 			Hits struct {

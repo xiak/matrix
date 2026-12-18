@@ -323,7 +323,7 @@ func (s Service) SolutionMarginAt(ctx context.Context, g Grant, id string, versi
 				continue
 			}
 			if d.Capacity != nil {
-				if item.Placement != "shared" {
+				if item.Placement != "shared" || !v.Estimate.Pool.matches(s.Policy.Workbench.ELK, key) {
 					continue
 				}
 				d, _, err = s.studyAt(ctx, key, version)

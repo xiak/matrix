@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -358,8 +360,27 @@ func lockPool(ctx context.Context, tx pgx.Tx, id string, expected int64) error {
 	return nil
 }
 
+func (db Database) Fence(ctx context.Context, id string, version int64, step func() error) error {
+	return db.write(ctx, func(tx pgx.Tx) error {
+		if err := lockPool(ctx, tx, id, version); err != nil {
+			return err
+		}
+		return step()
+	})
+}
+
 func savePool(ctx context.Context, tx pgx.Tx, p usecase.PoolSnapshot, actor string) error {
-	if err := lockPool(ctx, tx, p.ID, p.Version-1); err != nil {
+	if len(p.Expected) > 0 {
+		v, ok := p.Expected[p.ID]
+		if !ok || v != p.Version-1 {
+			return cost.Conflict
+		}
+		for _, key := range slices.Sorted(maps.Keys(p.Expected)) {
+			if err := lockPool(ctx, tx, key, p.Expected[key]); err != nil {
+				return err
+			}
+		}
+	} else if err := lockPool(ctx, tx, p.ID, p.Version-1); err != nil {
 		return err
 	}
 	if p.Sample != nil {

@@ -1,0 +1,27 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-pool-worker_lib",
+    srcs = [
+        "main.go",
+        "standby.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/commerce/cmd/matrix-pool-worker",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/contractjson",
+        "//api/managedservice/v1:managedservice",
+        "//app/adapter/managedservice/localcontainer",
+        "//app/service/commerce/internal/data/postgres",
+        "//app/service/commerce/internal/usecase",
+        "//app/service/internal/processconfig",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_binary(
+    name = "matrix-pool-worker",
+    embed = [":matrix-pool-worker_lib"],
+    visibility = ["//visibility:public"],
+)
