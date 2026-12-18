@@ -486,10 +486,10 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 	defer func() { cancel(); workers.Wait() }()
 	type confirmation struct {
 		protectionReceipt
-		issued, received time.Time
-		elapsed          int64
-		attempts         int
-		endpoint         string
+		began, issued, received time.Time
+		elapsed                 int64
+		attempts                int
+		endpoint                string
 	}
 	out := make(chan confirmation, concurrency*4)
 	bad := make(chan string, concurrency+1)
@@ -554,17 +554,17 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 				select {
 				case <-ctx.Done():
 					return
-				case out <- confirmation{a, r.Attempted, at, at.Sub(began).Microseconds(), r.Attempts, r.Endpoint}:
+				case out <- confirmation{a, began, r.Attempted, at, at.Sub(began).Microseconds(), r.Attempts, r.Endpoint}:
 				}
 			}
 		})
 	}
 	type fault struct {
-		name                  string
-		after                 int
-		lost, first, restored time.Time
-		prior                 int
-		during                int
+		name                         string
+		after                        int
+		lost, first, fresh, restored time.Time
+		prior                        int
+		during                       int
 	}
 	events := []fault{{name: "entrance", after: writes / 12}, {name: "site", after: writes * 5 / 12}, {name: "combined", after: writes * 3 / 4}}
 	stage, retries, head := 0, 0, 1
@@ -618,8 +618,11 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 				if f.first.IsZero() || r.received.Before(f.first) {
 					f.first = r.received
 				}
+				if r.began.After(f.lost) && (f.fresh.IsZero() || r.received.Before(f.fresh)) {
+					f.fresh = r.received
+				}
 				f.during++
-				if f.during >= 500 && time.Since(f.lost) >= 2200*time.Millisecond {
+				if !f.fresh.IsZero() && f.during >= 500 && time.Since(f.lost) >= 2200*time.Millisecond {
 					// The prefix hash covers all events through the highest observed
 					// sequence. Compare before allowing either failed component to return.
 					if !bytes.Equal(control(1, "proof", strconv.Itoa(f.prior)), []byte(completions[f.prior].Digest)) {
@@ -631,9 +634,10 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 						control(2, "restore", "")
 					}
 				}
-			} else if !f.restored.IsZero() && r.endpoint == sites[0] && r.issued.After(f.restored) {
-				rto, back := f.first.Sub(f.lost), r.received.Sub(f.restored)
-				t.Logf("WAN fault=%s through=%d offlineWrites=%d rtoMs=%d returnMs=%d rpoMissing=0", f.name, f.prior, f.during, rto.Milliseconds(), back.Milliseconds())
+			} else if !f.restored.IsZero() && r.endpoint == sites[0] && r.began.After(f.restored) {
+				// Retries of an old request cannot satisfy the new write objective.
+				rto, back := f.fresh.Sub(f.lost), r.received.Sub(f.restored)
+				t.Logf("WAN fault=%s through=%d offlineWrites=%d retryOrFreshMs=%d rtoMs=%d returnMs=%d rpoMissing=0", f.name, f.prior, f.during, f.first.Sub(f.lost).Milliseconds(), rto.Milliseconds(), back.Milliseconds())
 				if rto <= 0 || rto >= 5*time.Second || back <= 0 || back >= 10*time.Second {
 					t.Error("recovery objective missed", f.name)
 				}
