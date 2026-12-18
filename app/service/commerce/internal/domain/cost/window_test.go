@@ -183,6 +183,46 @@ func TestPoolCostAndRevenueConservation(t *testing.T) {
 	}
 }
 
+func TestFleetAccountingIncludesUnallocatedLedger(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	m := Margin{Study: "base", Product: "audit", Currency: "CNY", BookVersion: "v1", From: start, Until: start.Add(time.Minute), MonthSeconds: 2678400, MonthlyMinor: 4464, RevenueNano: 1000000, CostNano: 600000}
+	idle := m
+	idle.Study, idle.CostNano, idle.MonthlyMinor, idle.RevenueNano = "spare", 100000, 0, 0
+	report, err := ComparePools([]Margin{m, idle}, 31248000000, 3000)
+	if err != nil || report.CostNano != 700000 || report.GrossBPS != 3000 || report.BelowTarget || report.MonthlyMinor != 4464 {
+		t.Fatal("parked cost missing", err)
+	}
+	idle.CostNano++
+	if v, e := ComparePools([]Margin{m, idle}, 31248000000, 3000); e != nil || !v.BelowTarget {
+		t.Fatal("hidden shortfall")
+	}
+	for _, change := range []func(*Margin){
+		func(x *Margin) { x.Study = m.Study },
+		func(x *Margin) { x.Product = "foreign" },
+		func(x *Margin) { x.From = x.From.Add(time.Microsecond) },
+		func(x *Margin) { x.BookVersion = "v2" },
+		func(x *Margin) { x.CostNano = math.MaxInt64 },
+	} {
+		other := idle
+		change(&other)
+		if _, e := ComparePools([]Margin{m, other}, 31248000000, 3000); e == nil {
+			t.Fatal("unreconciled charge")
+		}
+	}
+	if _, e := CompareWindow([]Margin{m, idle}, 4464, 31248000000, 3000); e == nil {
+		t.Fatal("duplicate product on accepted solution")
+	}
+	line := Forecast{TotalNano: 30, Weight: 8, Capacity: 24, PricingBasisNano: 40}
+	carry := Forecast{Items: []Projection{{Service: "postgres", Nano: 12}}, TotalNano: 12}
+	r, e := line.IncludeStandby(carry, 32)
+	if e != nil || r.TotalNano != 33 || r.PricingBasisNano != 43 || r.StandbyNano != 3 || line.TotalNano != 30 {
+		t.Fatal("standby price protection", e)
+	}
+	if _, e = line.IncludeStandby(carry, 0); e == nil {
+		t.Fatal("unreserved allowance")
+	}
+}
+
 func TestPackBeforeWakingAndNeverEvict(t *testing.T) {
 	c := Capacity{MaxMembers: 2, Limits: map[string]int64{"daily": 24, "peak": 6}}
 	request := map[string]int64{"daily": 8, "peak": 2}
