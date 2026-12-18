@@ -140,16 +140,25 @@ func (p *Projection) ProjectBatch(ctx context.Context, rows []domain.Record) err
 			dest[i] = ids[k]
 			records[i] = rows[k]
 		}
+		// Poll only missing envelopes. A slow tail cannot cause repeated
+		// decryption and validation of a whole window.
+		waiting := make([]int, len(keys))
+		for i := range waiting {
+			waiting[i] = i
+		}
 		for round := 0; ; round++ {
 			docs, e := p.getBatch(ctx, q.Transit, q.Transfer, keys)
 			if e != nil {
 				return e
 			}
 			var outgoing []envelope
-			pending := false
-			for i, d := range docs {
+			next := waiting[:0]
+			pending := keys[:0]
+			for j, d := range docs {
+				i := waiting[j]
 				if !*d.Found {
-					pending = true
+					next = append(next, i)
+					pending = append(pending, keys[j])
 					if round == 0 {
 						sealed, e := q.seal(p.cfg.Index, records[i])
 						if e != nil {
@@ -168,9 +177,10 @@ func (p *Projection) ProjectBatch(ctx context.Context, rows []domain.Record) err
 					return domain.Corrupt
 				}
 			}
-			if !pending {
+			if len(pending) == 0 {
 				break
 			}
+			waiting, keys = next, pending
 			if len(outgoing) > 0 {
 				b, e := json.Marshal(outgoing)
 				if e != nil {

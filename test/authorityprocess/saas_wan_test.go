@@ -591,6 +591,9 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 				continue
 			}
 			if f.restored.IsZero() && r.endpoint == sites[1] && r.issued.After(f.lost) {
+				if f.first.IsZero() {
+					t.Logf("WAN first=%s attemptStartMs=%d confirmationMs=%d attemptCount=%d", f.name, r.issued.Sub(f.lost).Milliseconds(), r.received.Sub(r.issued).Milliseconds(), r.attempts)
+				}
 				if f.first.IsZero() || r.received.Before(f.first) {
 					f.first = r.received
 				}
