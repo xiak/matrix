@@ -37,6 +37,7 @@ type Storage interface {
 }
 
 type read struct {
+	ctx   context.Context
 	token []byte
 	done  chan uint64
 }
@@ -122,7 +123,7 @@ func (v *Voter) Barrier(ctx context.Context) (uint64, error) {
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
-	r := read{make([]byte, 16), make(chan uint64, 1)}
+	r := read{ctx, make([]byte, 16), make(chan uint64, 1)}
 	if _, err := rand.Read(r.token); err != nil {
 		return 0, err
 	}
@@ -314,6 +315,16 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 				}
 			}
 			n.Advance(ready)
+			// A request forwarded to the lost leader may never receive a
+			// ReadState. Bind a new round to the same caller and deadline.
+			// The previous leader's delayed response must not satisfy it.
+			if ready.SoftState != nil && ready.Lead != 0 && pending.done != nil && pending.ctx.Err() == nil {
+				pending.token = make([]byte, 16)
+				if _, err := rand.Read(pending.token); err != nil {
+					return err
+				}
+				n.ReadIndex(pending.token)
+			}
 		}
 		select {
 		case <-ctx.Done():
