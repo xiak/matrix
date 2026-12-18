@@ -64,6 +64,7 @@ func configureAuditStudy(t *testing.T, root string, study, pricing map[string]an
 }
 
 type auditSubscriber struct {
+	reservation                                                                         string
 	tier, space, source, role, password, verify, appendKey, encryption, index, revision string
 	plan                                                                                json.RawMessage
 	capacity, monthly                                                                   int
@@ -179,13 +180,15 @@ func exerciseAuditTiers(t *testing.T, ctx context.Context, root, dir string, tea
 }
 
 type auditHost struct {
-	team    serviceTeam
-	api     trialAPI
-	tenants []auditSubscriber
-	collect func() json.RawMessage
-	cluster trialSearch
-	sent    map[string]int
-	close   func(auditSubscriber)
+	moved    *auditHost
+	resident func() json.RawMessage
+	team     serviceTeam
+	api      trialAPI
+	tenants  []auditSubscriber
+	collect  func() json.RawMessage
+	cluster  trialSearch
+	sent     map[string]int
+	close    func(auditSubscriber)
 }
 
 func hostAudit(t *testing.T, ctx context.Context, root, dir string, team serviceTeam, address url.URL, c *commercialTrial, tenants []auditSubscriber, cluster trialSearch, exercise func(*auditHost)) []string {
@@ -243,8 +246,12 @@ func hostAudit(t *testing.T, ctx context.Context, root, dir string, team service
 		projection["index"] = v.index
 		projection["verify"] = cluster.grantIndex(t, "read-"+v.tier, v.verify, v.index, "read")
 		credentials = append(credentials, v.source, v.password, v.verify)
-		workspaces = append(workspaces, map[string]any{"id": v.space, "dsn": login(v.role, v.password), "plan": v.plan, "projection": projection,
-			"sources": []any{map[string]any{"id": "contracts", "credential": v.source, "audience": "business-audit-ingest", "expiresAt": time.Now().Add(time.Hour), "actions": []string{"contract.approved"}}}})
+		ws := map[string]any{"id": v.space, "dsn": login(v.role, v.password), "plan": v.plan, "projection": projection,
+			"sources": []any{map[string]any{"id": "contracts", "credential": v.source, "audience": "business-audit-ingest", "expiresAt": time.Now().Add(time.Hour), "actions": []string{"contract.approved"}}}}
+		if c.transfer != nil {
+			credentials = append(credentials, c.transfer.prepare(t, c, ws, team.resource.tenantID, pair, v)...)
+		}
+		workspaces = append(workspaces, ws)
 	}
 	cluster.views(t, tenants)
 	files := map[string][]byte{"config": encodeTrial(t, map[string]any{"workspaces": workspaces}), "cert": cert, "private": private}
@@ -254,6 +261,9 @@ func hostAudit(t *testing.T, ctx context.Context, root, dir string, team service
 		"MATRIX_BUSINESS_AUDIT_POLICY_DIR=" + policyDir, "MATRIX_BUSINESS_AUDIT_CONFIG_FILE=" + writeProtectedFile(t, dir, "tier-config", files["config"])}
 	if err := cmd.Run(); err != nil {
 		t.Fatal("provision tier workspaces", err)
+	}
+	if c.transfer != nil {
+		c.transfer.route = map[string]string{"config": filepath.Join(dir, "tier-config"), "directory": policyDir, "dsnFile": filepath.Join(dir, "tier-admin"), "target": "business-audit", "reservation": tenants[0].reservation}
 	}
 	settings := map[string]string{"MATRIX_BUSINESS_AUDIT_LISTEN_ADDRESS": ":8443", "SSL_CERT_FILE": "/run/secrets/cert"}
 	for i, v := range tenants {
@@ -303,7 +313,13 @@ func hostAudit(t *testing.T, ctx context.Context, root, dir string, team service
 			api.call(t, v.source, "usage?workspace=other", nil, 400)
 		}
 		collect := trialMeter(t, ctx, meter, image, meterDB, team)
-		exercise(&auditHost{team: team, api: api, tenants: tenants, collect: collect, cluster: cluster, sent: map[string]int{}, close: func(v auditSubscriber) {
+		var resident func() json.RawMessage
+		if c.transfer != nil {
+			home := team
+			home.stack = nil
+			resident = trialMeter(t, ctx, meter, image, meterDB, home)
+		}
+		exercise(&auditHost{resident: resident, team: team, api: api, tenants: tenants, collect: collect, cluster: cluster, sent: map[string]int{}, close: func(v auditSubscriber) {
 			input := encodeTrial(t, map[string]any{"space": v.space, "expectedGeneration": 1, "reference": "offboard-" + v.tier, "action": "close"})
 			op := exec.CommandContext(ctx, binary, "subscription", v.space)
 			op.Env = append(cmd.Env, "MATRIX_BUSINESS_AUDIT_CHANGE_FILE="+writeProtectedFile(t, t.TempDir(), "change", input))

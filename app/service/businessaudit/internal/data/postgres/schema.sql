@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS workspace(
  runtime_login text NOT NULL, closed_at timestamptz
 );
 ALTER TABLE workspace ADD COLUMN IF NOT EXISTS admission_lock boolean NOT NULL DEFAULT true CHECK(admission_lock);
+ALTER TABLE workspace ADD COLUMN IF NOT EXISTS projection_move jsonb;
+ALTER TABLE workspace ADD COLUMN IF NOT EXISTS projection_reply jsonb;
 CREATE TABLE IF NOT EXISTS evidence(
  space text NOT NULL REFERENCES workspace(space), source text NOT NULL,
  seq bigint NOT NULL CHECK(seq>0),

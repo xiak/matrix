@@ -77,3 +77,9 @@ func (s Search) Visible(ctx context.Context, expected []domain.Record) (int, err
 	}
 	return matched, nil
 }
+
+// The verifier can check search visibility before routing reviews or
+// delivery. Caller-supplied queries still require a separate read identity.
+func (p *Projection) Visible(ctx context.Context, records []domain.Record) (int, error) {
+	return (Search{p, p.cfg.Verify}).Visible(ctx, records)
+}

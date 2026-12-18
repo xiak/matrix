@@ -24,9 +24,12 @@ func (v *PoolEstimate) matches(w *SearchCapacity, id string) bool {
 
 func (p Policy) validFleet(w *SearchCapacity) bool {
 	if len(w.Elastic) == 0 {
-		return w.IdleSeconds == 0
+		return w.IdleSeconds == 0 && w.Prediction == nil
 	}
 	primary := p.Studies[w.AuditTariff]
+	if w.Prediction != nil && !w.Prediction.Valid() {
+		return false
+	}
 	if len(w.Elastic) > 15 || w.IdleSeconds < 30 || w.IdleSeconds > 86400 || primary.Capacity == nil {
 		return false
 	}
@@ -130,13 +133,24 @@ func (p Policy) Reconcile(ctx context.Context, db PoolStore, driver PoolDriver, 
 		return cost.Conflict
 	}
 	const actor = "pool-worker"
+	if v.Transfer != nil {
+		return nil
+	}
+	rules := p.Workbench.ELK.Prediction
+	if v.Phase == cost.Parked && rules != nil {
+		return p.preheat(ctx, db, v, now)
+	}
 	if v.Version == 0 {
 		// The first action on an opted-in standby is to park it. The
 		// scheduler cannot sell this slot until parking is verified.
 		v.Binding = p.binding(id)
 		v.Phase = cost.Stopping
 	} else {
-		next, operate, err := v.Phase.Next(len(v.Members), now.Sub(v.Changed), time.Duration(p.Workbench.ELK.IdleSeconds)*time.Second)
+		grace := time.Duration(p.Workbench.ELK.IdleSeconds) * time.Second
+		if v.Phase == cost.Warm && rules != nil {
+			grace = time.Duration(rules.WarmSeconds) * time.Second
+		}
+		next, operate, err := v.Phase.Next(len(v.Members), now.Sub(v.Changed), grace)
 		if err != nil || next == v.Phase {
 			return err
 		}
@@ -144,7 +158,7 @@ func (p Policy) Reconcile(ctx context.Context, db PoolStore, driver PoolDriver, 
 			done := false
 			err = db.Fence(ctx, id, v.Version, func() error {
 				var e error
-				done, e = driver.Step(ctx, next == cost.Ready || next == cost.Maintenance)
+				done, e = driver.Step(ctx, next == cost.Warm || next == cost.Ready || next == cost.Maintenance)
 				return e
 			})
 			if err != nil || !done {
@@ -216,7 +230,7 @@ func (s Service) FleetMargin(ctx context.Context, g Grant, primary string) (Flee
 			storage += size
 			mix = append(mix, m.Profile)
 		}
-		resources, _ := v.Sample.Apply(w.ELK.Shared, s.Policy.sampleBasis(id, mix), statement.From)
+		resources, _ := v.Sample.Apply(d.forecastBase(w.ELK.Shared), s.Policy.sampleBasis(id, mix), statement.From)
 		line, err := d.Scope.Forecast(s.Policy.Book, resources, 1, storage, statement.From)
 		if err != nil {
 			return empty, err
@@ -242,14 +256,27 @@ func (s Service) FleetMargin(ctx context.Context, g Grant, primary string) (Flee
 	return out, nil
 }
 
-func ledgerScope(scope cost.Scope) cost.Scope {
+func (d Study) forecastBase(all map[string]cost.Reservation) map[string]cost.Reservation {
+	if !d.retained {
+		return all
+	}
+	m := map[string]cost.Reservation{}
+	for _, r := range d.Scope.Resources {
+		m[r.Service] = all[r.Service]
+	}
+	return m
+}
+
+// A moved subscriber keeps its original API and evidence ledger online.
+func standbyScope(scope cost.Scope, p PoolSnapshot) cost.Scope {
+	kept := []cost.ResourceMeters{}
 	for _, r := range scope.Resources {
-		if r.Service == "postgres" {
-			scope.Resources = []cost.ResourceMeters{r}
-			return scope
+		if r.Service == "postgres" || r.Service == "web" && p.Hosting || p.Phase == cost.Warm && r.Service != "web" {
+			kept = append(kept, r)
 		}
 	}
-	return cost.Scope{}
+	scope.Resources = kept
+	return scope
 }
 
 // Quote the post-admission state. The chosen stack is already costed
@@ -264,13 +291,14 @@ func (p Policy) withStandby(chosen string, line cost.Forecast, now time.Time) (c
 		}
 		occupied += line.Weight
 	}
-	for _, id := range v.vacant {
+	for _, slot := range v.vacant {
+		id := slot.ID
 		if id == chosen {
 			continue
 		}
 		scope := p.Studies[id].Scope
 		if id != p.Workbench.ELK.AuditTariff {
-			scope = ledgerScope(scope)
+			scope = standbyScope(scope, slot)
 		}
 		idle, err := scope.Forecast(p.Book, p.Workbench.ELK.Shared, 1, 0, now)
 		if err != nil {
@@ -303,7 +331,7 @@ func (s Service) MaintainPool(ctx context.Context, g Grant, id string, in Mainte
 	if err != nil {
 		return err
 	}
-	if p.Version != in.Version || !s.Policy.bound(p) {
+	if p.Version != in.Version || !s.Policy.bound(p) || p.Transfer != nil || p.Hosting {
 		return cost.Conflict
 	}
 	p.Phase, err = p.Phase.PrepareMaintenance(len(p.Members), in.Action)

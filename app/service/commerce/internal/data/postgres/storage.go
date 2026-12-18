@@ -408,3 +408,19 @@ func savePool(ctx context.Context, tx pgx.Tx, p usecase.PoolSnapshot, actor stri
 func (db Database) ChangePool(ctx context.Context, p usecase.PoolSnapshot, actor string) error {
 	return db.write(ctx, func(tx pgx.Tx) error { return savePool(ctx, tx, p, actor) })
 }
+
+// Append both sides under the same ordered locks used by solution approval.
+func (db Database) ChangePair(ctx context.Context, a, b usecase.PoolSnapshot, actor string) error {
+	if a.ID == b.ID {
+		return cost.Conflict
+	}
+	if a.ID > b.ID {
+		a, b = b, a
+	}
+	return db.write(ctx, func(tx pgx.Tx) error {
+		if err := savePool(ctx, tx, a, actor); err != nil {
+			return err
+		}
+		return savePool(ctx, tx, b, actor)
+	})
+}

@@ -154,6 +154,7 @@ func trialIdentity(t *testing.T, iam, operator, label string) (trialParty, []str
 }
 
 type commercialTrial struct {
+	transfer                         *movementTrial
 	overflow, delegate               trialParty
 	browser                          func(*testing.T, bool)
 	renewals                         []func(*testing.T, bool)
@@ -304,6 +305,9 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 					elk := wb["elk"].(map[string]any)
 					elk["elastic"] = []string{standbyPool}
 					elk["idleSeconds"] = 30
+					if predictiveTrial() {
+						elk["prediction"] = map[string]int{"leadSeconds": 1200, "warmSeconds": 1200, "mergeBps": 8000}
+					}
 					overflow, private = trialIdentity(t, iam, operator, "overflow")
 					credentials = append(credentials, private...)
 					delegate, private = trialIdentity(t, iam, operator, "delegate")

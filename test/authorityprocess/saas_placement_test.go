@@ -353,7 +353,7 @@ func (c *commercialTrial) readCapacity(t *testing.T, calibrated bool) int {
 		c.api.call(t, key, poolPath+"capacity", nil, 403)
 	}
 	raw := c.api.call(t, c.finance.key, poolPath+"capacity", nil, 200)
-	n := map[string]int{"basic": 8, "professional": 16, "both": 24, "elastic": 24}[poolTrial()]
+	n := map[string]int{"basic": 8, "professional": 16, "both": 24, "elastic": 24, "reactive": 24, "predictive": 24}[poolTrial()]
 	if json.Unmarshal(raw, &info) != nil || info.Capacity.Limits["eventsPerDay"] != 24 || info.Current.Used["eventsPerDay"] != n || info.Current.Members != len(c.plans) || info.Calibrated != calibrated || len(info.Reservations) != len(c.plans) {
 		t.Fatal("pool occupancy", info.Version, info.Current.Members, info.Calibrated)
 	}
