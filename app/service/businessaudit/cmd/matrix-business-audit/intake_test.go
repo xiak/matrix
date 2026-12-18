@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xiak/matrix/app/service/businessaudit/internal/data/exchange"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/usecase"
 )
@@ -121,5 +122,46 @@ func TestDirectIntake(t *testing.T) {
 			t.Fatal("incorrect metering", u)
 		}
 		t.Logf("workspace %s received %d events / %d bytes, %d remaining, %d pending", u.Space, u.Accepted, u.Bytes, u.Remaining, u.Pending)
+	}
+}
+
+func TestProtectedIntakePinsIndependentSitesAndEachChannel(t *testing.T) {
+	p := protection{Role: "edge", Credential: strings.Repeat("01", 32), ExpiresAt: time.Now().Add(time.Hour)}
+	c := &p.Contract
+	c.Space, c.Source, c.Actions, c.Index = "beta", "contract", []string{"approved"}, "matrix-0123456789abcdef01234567-events"
+	c.Policy = domain.RecoveryPolicy{SilenceSeconds: 15, StabilitySeconds: 45}
+	c.Plan = domain.Plan{Tier: "basic", Revision: "frozen", RetentionDays: 30, EventsPerSecond: 12, ConcurrentQueries: 1, EventsPerDay: 20, MaxEventBytes: 1024, MaxPending: 16}
+	c.Primary = exchange.Site{Host: "east-a", Region: "east"}
+	c.Standby = exchange.Site{Host: "west-a", Region: "west"}
+	c.Edge = exchange.Site{Host: "gate", Region: "other"}
+	p.Links = []exchange.Link{{From: c.Edge, To: c.Primary, Key: strings.Repeat("02", 32), Directory: t.TempDir()}, {From: c.Edge, To: c.Standby, Key: strings.Repeat("03", 32), Directory: t.TempDir()}}
+	route, boxes, e := p.channels()
+	if e != nil || len(boxes) != 2 || boxes[0].Binding() == boxes[1].Binding() {
+		t.Fatal("hidden common relay", e)
+	}
+	c.Policy.SilenceSeconds++
+	changed, _, e := p.channels()
+	if e != nil || changed == route {
+		t.Fatal("policy substitution")
+	}
+	for _, modify := range []func(*protection){
+		func(b *protection) {
+			b.Contract.Standby.Region = b.Contract.Primary.Region
+			b.Links[1].To = b.Contract.Standby
+		},
+		func(b *protection) { b.Links[0].Key = b.Links[1].Key },
+		func(b *protection) { b.Links[1].Key = b.Credential },
+		func(b *protection) { b.Links[0], b.Links[1] = b.Links[1], b.Links[0] },
+		func(b *protection) { b.Links[1].Directory = b.Links[0].Directory },
+		func(b *protection) { b.Contract.Primary = b.Contract.Edge },
+		func(b *protection) { b.Role = "primary" },
+		func(b *protection) { b.Contract.Plan.Tier = "enterprise" },
+	} {
+		other := p
+		other.Links = append([]exchange.Link{}, p.Links...)
+		modify(&other)
+		if _, _, e := other.channels(); e == nil {
+			t.Fatal("unapproved recovery route")
+		}
 	}
 }

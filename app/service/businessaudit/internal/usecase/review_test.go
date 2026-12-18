@@ -202,3 +202,129 @@ func TestRemoteReplicaChecksChainAndFullSearchBeforeAcknowledging(t *testing.T) 
 		t.Fatal("incorrect visibility proof", e)
 	}
 }
+
+type servingLedger struct {
+	*reviewFixture
+	state   domain.Recovery
+	changes chan domain.Recovery
+}
+
+func (l *servingLedger) RecoveryState(context.Context) (domain.Recovery, error) { return l.state, nil }
+func (l *servingLedger) Publish(_ context.Context, _ string, prev, next domain.Recovery) error {
+	if prev != l.state {
+		return domain.Conflict
+	}
+	l.state = next
+	l.changes <- next
+	return nil
+}
+
+func TestRecoveryHidesProposalsUntilServingSiteProof(t *testing.T) {
+	f, _, _ := reviewExample(t)
+	committed := domain.Recovery{Term: 1, Through: 1, Digest: f.records[0].Receipt.Digest}
+	journal := &servingLedger{f, committed, make(chan domain.Recovery, 3)}
+	approved := make(chan struct{})
+	observed := make(chan struct{}, 1)
+	site := func(primary bool) SiteLink {
+		return func(ctx context.Context, term int64, rows []domain.Record) (domain.ProjectionReply, error) {
+			proof := domain.ProjectionReply{Epoch: term, Count: int64(len(rows)), Digest: rows[len(rows)-1].Receipt.Digest}
+			if primary {
+				select {
+				case <-approved:
+				case <-ctx.Done():
+					return proof, ctx.Err()
+				}
+			} else {
+				select {
+				case observed <- struct{}{}:
+				default:
+				}
+			}
+			return proof, nil
+		}
+	}
+	c := Continuity{Journal: journal, Space: "beta", Stream: "app", Policy: domain.RecoveryPolicy{SilenceSeconds: 8, StabilitySeconds: 30}, Sites: [2]SiteLink{site(true), site(false)}}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+	select {
+	case <-observed:
+	case <-ctx.Done():
+		t.Fatal("no replica proof")
+	}
+	if err := c.Await(ctx, 1); err != nil {
+		t.Fatal("lost confirmed receipt")
+	}
+	short, stop := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer stop()
+	if c.Await(short, 2) != Pending || c.Ready() == nil {
+		t.Fatal("published during primary partition")
+	}
+	close(approved)
+	if c.Await(ctx, 3) != nil || c.Ready() != nil {
+		t.Fatal("serving proof not published")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if len(journal.changes) != 1 || journal.state.Term != 1 || journal.state.Through != 3 {
+		t.Fatal("double release")
+	}
+}
+
+func TestTakeoverCancelsBackfillAndIgnoresLateReply(t *testing.T) {
+	f, _, _ := reviewExample(t)
+	s := domain.Recovery{Term: 1, Through: 1, Digest: f.records[0].Receipt.Digest}
+	j := &servingLedger{f, s, make(chan domain.Recovery, 4)}
+	denied := make(chan struct{})
+	offline := func(ctx context.Context, _ int64, _ []domain.Record) (domain.ProjectionReply, error) {
+		<-ctx.Done()
+		return domain.ProjectionReply{}, ctx.Err()
+	}
+	first := true
+	standby := func(ctx context.Context, term int64, rows []domain.Record) (domain.ProjectionReply, error) {
+		proof := domain.ProjectionReply{Epoch: term, Count: 3, Digest: rows[2].Receipt.Digest}
+		if term == 1 {
+			if first {
+				first = false
+				select {
+				case <-ctx.Done():
+					return proof, ctx.Err()
+				case <-time.After(time.Second):
+				}
+				return proof, nil
+			}
+			<-ctx.Done()
+			close(denied)
+			// Transport delivers the old response even after cancellation.
+			return proof, nil
+		}
+		return proof, nil
+	}
+	c := Continuity{Journal: j, Space: "beta", Stream: "app", Policy: domain.RecoveryPolicy{SilenceSeconds: 3, StabilitySeconds: 6}, Sites: [2]SiteLink{offline, standby}}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+	if c.Await(ctx, 3) != nil {
+		t.Fatal("old backfill blocked takeover")
+	}
+	select {
+	case <-denied:
+	case <-ctx.Done():
+		t.Fatal("old term not stopped")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if len(j.changes) != 2 {
+		t.Fatal("stale renewal or lost decision")
+	}
+	takeover, published := <-j.changes, <-j.changes
+	if takeover.Term != 2 || takeover.Through != 1 || published.Term != 2 || published.Through != 3 {
+		t.Fatal("passive or stale proof released proposals")
+	}
+}

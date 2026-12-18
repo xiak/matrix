@@ -305,7 +305,7 @@ func runProtectedLoad(t *testing.T, ctx context.Context, db *pgx.Conn, api trial
 		return at
 	}
 	for !finished || returned.IsZero() || restored.IsZero() {
-		if ctx.Err() != nil || bad.Load() != 0 {
+		if ctx.Err() != nil || bad.Load() != 0 || received("relay-failed") {
 			t.Fatal("traffic", ctx.Err(), accepted.Load(), bad.Load(), last, observed)
 		}
 		term, count, _ := recoveryProgress(t, ctx, db)

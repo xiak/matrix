@@ -148,6 +148,9 @@ func (b Mailbox) write(name string, v any) error {
 
 func (b Mailbox) Send(ctx context.Context, epoch int64, rows []domain.Record) (domain.ProjectionReply, error) {
 	var reply domain.ProjectionReply
+	if ctx.Err() != nil {
+		return reply, ctx.Err()
+	}
 	until, ok := ctx.Deadline()
 	if !ok || epoch <= 0 || (!b.heartbeat && len(rows) == 0) || len(rows) > 4096 {
 		return reply, domain.Invalid
@@ -161,6 +164,9 @@ func (b Mailbox) Send(ctx context.Context, epoch int64, rows []domain.Record) (d
 		return reply, err
 	}
 	for {
+		if ctx.Err() != nil {
+			return reply, ctx.Err()
+		}
 		err := b.read(token+".proof", &reply)
 		if !errors.Is(err, os.ErrNotExist) {
 			return reply, err
