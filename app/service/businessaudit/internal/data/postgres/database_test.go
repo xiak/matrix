@@ -689,7 +689,9 @@ func TestDurableVoteReplayAndCommittedPrefix(t *testing.T) {
 	}
 	a.Close()
 	a = nil
-	b, e := l.OpenJournal(ctx)
+	session, stop := context.WithCancel(ctx)
+	defer stop()
+	b, e := l.OpenJournal(session)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -752,5 +754,12 @@ func TestDurableVoteReplayAndCommittedPrefix(t *testing.T) {
 	_, state, rows, e = l.Page(ctx, src.ID, -1)
 	if e != nil || state.Through != 2 || len(rows) != 0 {
 		t.Fatal("group proof", e)
+	}
+	stop()
+	if term, err := b.Term(3); err != nil || term != 3 {
+		t.Fatal("interrupted term read during shutdown", term, err)
+	}
+	if items, err := b.Entries(1, 4, 4096); err != nil || len(items) != 3 {
+		t.Fatal("interrupted entry read during shutdown", err)
 	}
 }

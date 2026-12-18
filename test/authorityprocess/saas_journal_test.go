@@ -480,7 +480,8 @@ func billJournal(t *testing.T, ctx context.Context, dir, route string) {
 
 type recordedWrite struct {
 	acknowledgedEvent
-	site string
+	site    string
+	attempt time.Time
 }
 type interruption struct {
 	name                        string
@@ -507,8 +508,8 @@ func journalTraffic(t *testing.T, parent context.Context, api trialAPI, token st
 				raw, _ := json.Marshal(map[string]string{"eventId": id, "occurredAt": time.Now().UTC().Format(time.RFC3339Nano), "actorRef": "clerk", "action": "contract.approved", "targetRef": "invoice", "outcome": "success", "correlationId": id})
 				begin := time.Now()
 				for ctx.Err() == nil {
-					call, stop := context.WithTimeout(ctx, 4800*time.Millisecond)
-					req, _ := http.NewRequestWithContext(call, "POST", api.endpoint+"/v1/events", bytes.NewReader(raw))
+					attempt := time.Now()
+					req, _ := http.NewRequestWithContext(ctx, "POST", api.endpoint+"/v1/events", bytes.NewReader(raw))
 					req.Header.Set("Content-Type", "application/json")
 					req.Header.Set("Authorization", "Bearer "+token)
 					r, e := api.client.Do(req)
@@ -519,7 +520,6 @@ func journalTraffic(t *testing.T, parent context.Context, api trialAPI, token st
 						data, e = io.ReadAll(io.LimitReader(r.Body, 8192))
 						r.Body.Close()
 					}
-					stop()
 					at := time.Now()
 					if e != nil || code == 0 || code == 503 || code == 502 || code == 504 {
 						retries.Add(1)
@@ -532,7 +532,7 @@ func journalTraffic(t *testing.T, parent context.Context, api trialAPI, token st
 						return
 					}
 					select {
-					case completed <- recordedWrite{acknowledgedEvent{a, at, begin, data}, r.Header.Get("X-Study-Site")}:
+					case completed <- recordedWrite{acknowledgedEvent{a, at, begin, data}, r.Header.Get("X-Study-Site"), attempt}:
 					case <-ctx.Done():
 						return
 					}
@@ -588,6 +588,16 @@ func journalTraffic(t *testing.T, parent context.Context, api trialAPI, token st
 			bySeq[r.Sequence] = r
 			if len(bySeq)%768 == 0 {
 				t.Log("JOURNAL confirmed", len(bySeq), r.site)
+				if fault != nil && !fault.restore.IsZero() {
+					h := sha256.Sum256([]byte("business-audit/v1/" + regionalSpace))
+					schema := "audit_" + hex.EncodeToString(h[:12])
+					var applied, committed, visible int64
+					err := sites[0].db.QueryRow(ctx, "SELECT applied,committed,(site_state->>'through')::bigint FROM "+schema+".ballot,"+schema+".workspace").Scan(&applied, &committed, &visible)
+					if err != nil {
+						t.Fatal("returning site unavailable")
+					}
+					t.Logf("JOURNAL returning applied=%d committed=%d visible=%d", applied, committed, visible)
+				}
 			}
 			if writes > protectedWrites && len(cuts) == 2 && fault == nil && len(bySeq) >= 7104 {
 				if referee.IsZero() {
@@ -621,8 +631,8 @@ func journalTraffic(t *testing.T, parent context.Context, api trialAPI, token st
 			if r.At.Before(fault.start) {
 				continue
 			}
-			if r.site == "s1" && fault.restore.IsZero() {
-				if fault.first.IsZero() {
+			if r.site == "s1" && r.attempt.After(fault.start) && fault.restore.IsZero() {
+				if fault.first.IsZero() || r.At.Before(fault.first) {
 					fault.first = r.At
 				}
 				fault.during++
@@ -705,6 +715,16 @@ func journalTraffic(t *testing.T, parent context.Context, api trialAPI, token st
 		}
 	}
 	for _, c := range cuts {
+		var lastBefore time.Time
+		for _, r := range bySeq {
+			if r.At.Before(c.start) && r.At.After(lastBefore) {
+				lastBefore = r.At
+			}
+		}
+		if lastBefore.IsZero() || c.first.IsZero() {
+			t.Fatal("outage outside traffic")
+		}
+		t.Logf("JOURNAL interruption=%s successGapMs=%d", c.name, c.first.Sub(lastBefore).Milliseconds())
 		if c.first.Sub(c.start) >= 10*time.Second || c.first.Before(c.start) || c.back.Before(c.restore) {
 			t.Error("write recovery missed target", c.name)
 		}

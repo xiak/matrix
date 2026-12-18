@@ -6,14 +6,15 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
-	"go.etcd.io/raft/v3"
-	pb "go.etcd.io/raft/v3/raftpb"
 	"math/big"
 	"net"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"go.etcd.io/raft/v3"
+	pb "go.etcd.io/raft/v3/raftpb"
 )
 
 type savedVotes struct{ *raft.MemoryStorage }
@@ -56,7 +57,7 @@ func TestThreeVotersRequireFreshMajority(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		peers = append(peers, Peer{Address: listener.Addr().String(), Region: "zone", Certificate: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw}))})
+		peers = append(peers, Peer{Address: listener.Addr().String(), Region: "zone-" + cert.SerialNumber.String(), Certificate: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw}))})
 		keys = append(keys, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))
 		t.Cleanup(func() { listener.Close() })
 		sockets = append(sockets, listener)
@@ -69,6 +70,11 @@ func TestThreeVotersRequireFreshMajority(t *testing.T) {
 	same[1].Certificate = same[0].Certificate
 	if _, e := New(1, same, keys[0], binding); e == nil {
 		t.Fatal("shared voter identity")
+	}
+	same = slices.Clone(peers)
+	same[2].Region = same[0].Region
+	if _, err := New(1, same, keys[0], binding); err == nil {
+		t.Fatal("one region holds a majority")
 	}
 	var nodes [3]*Voter
 	var halt [3]context.CancelFunc

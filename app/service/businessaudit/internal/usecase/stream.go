@@ -44,13 +44,14 @@ type Stream struct {
 	store    SegmentStore
 	log      OrderedLog
 	replica  *Replica
+	standby  bool
 	queue    chan request
 	progress atomic.Int64
 	healthy  atomic.Pointer[time.Time]
 }
 
-func NewStream(source domain.Source, store SegmentStore, log OrderedLog, replica *Replica) *Stream {
-	return &Stream{source: source, store: store, log: log, replica: replica, queue: make(chan request, domain.SegmentLimit*2)}
+func NewStream(source domain.Source, store SegmentStore, log OrderedLog, replica *Replica, standby bool) *Stream {
+	return &Stream{source: source, store: store, log: log, replica: replica, standby: standby, queue: make(chan request, domain.SegmentLimit*2)}
 }
 
 const readinessWindow = 3 * time.Second
@@ -230,6 +231,7 @@ func (s *Stream) write(ctx context.Context, batch []request) ([]answer, error) {
 
 func (s *Stream) Run(ctx context.Context) error {
 	recovered := false
+	var resume time.Time
 	for ctx.Err() == nil {
 		work, cancel := context.WithTimeout(ctx, 40*time.Second)
 		err := s.advance(work, !recovered || s.Ready() != nil)
@@ -249,6 +251,17 @@ func (s *Stream) Run(ctx context.Context) error {
 			continue
 		}
 		recovered = true
+		// Reserve catch-up capacity under sustained standby load. The first
+		// failover write is never delayed. Continue majority probes while
+		// queued writers coalesce and the preferred site replays the tail.
+		if pause := time.Until(resume); pause > 0 {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(pause):
+				continue
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return nil
@@ -271,8 +284,12 @@ func (s *Stream) Run(ctx context.Context) error {
 			}
 			delay.Stop()
 			work, cancel = context.WithTimeout(ctx, 9*time.Second)
+			started, before := time.Now(), s.progress.Load()
 			results, e := s.write(work, batch)
 			cancel()
+			if s.standby && e == nil && s.progress.Load()-before >= domain.SegmentLimit/4 {
+				resume = time.Now().Add(min(time.Since(started)/2, 1200*time.Millisecond))
+			}
 			for i, r := range batch {
 				if e != nil {
 					r.result <- answer{err: Pending}

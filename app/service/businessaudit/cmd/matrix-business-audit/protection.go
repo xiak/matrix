@@ -209,7 +209,7 @@ func (p protection) voter() (string, *quorum.Voter, error) {
 			id = uint64(i + 1)
 		}
 	}
-	if id == 0 || c.Primary.Region == c.Standby.Region {
+	if id == 0 {
 		return "", nil, domain.Invalid
 	}
 	if id == 3 {
@@ -249,7 +249,7 @@ func (p protection) runVoter(ctx context.Context, l postgres.Ledger, src domain.
 		defer index.Close()
 		replica = &usecase.Replica{Space: src.Space, Stream: src.ID, Index: index, Search: index, Complete: index.Complete, Check: func(ctx context.Context) error { return index.CheckAccess(ctx, nil) }}
 	}
-	stream := usecase.NewStream(src, l, v, replica)
+	stream := usecase.NewStream(src, l, v, replica, p.Role == "standby")
 	run := func(ctx context.Context) error {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()

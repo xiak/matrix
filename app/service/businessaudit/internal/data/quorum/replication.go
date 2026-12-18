@@ -88,7 +88,8 @@ func New(id uint64, peers []Peer, key []byte, binding string) (*Voter, error) {
 		}
 		seenKeys[string(cert.RawSubjectPublicKeyInfo)] = true
 		for j := 0; j < i; j++ {
-			if peers[j].Address == p.Address {
+			// A single region must never own a majority of durable votes.
+			if peers[j].Address == p.Address || peers[j].Region == p.Region {
 				return nil, domain.Invalid
 			}
 		}
@@ -253,11 +254,17 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 	var pending read
 	for {
 		for n.HasReady() {
+			if ctx.Err() != nil {
+				return nil
+			}
 			ready := n.Ready()
 			if !raft.IsEmptySnap(ready.Snapshot) {
 				return domain.Corrupt
 			}
 			if e = j.Save(ctx, ready.HardState, ready.Entries); e != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
 				return e
 			}
 			for _, m := range ready.Messages {
