@@ -328,3 +328,20 @@ func TestTakeoverCancelsBackfillAndIgnoresLateReply(t *testing.T) {
 		t.Fatal("passive or stale proof released proposals")
 	}
 }
+
+func TestSegmentRejectsTruncatedOrConcatenatedData(t *testing.T) {
+	b := domain.Segment{At: time.Now().UTC(), Events: []domain.Event{{ID: "e"}}}
+	raw, e := encodeSegment(b)
+	if e != nil {
+		t.Fatal(e)
+	}
+	got, e := decodeSegment(raw)
+	if e != nil || len(got.Events) != 1 || !got.At.Equal(b.At) {
+		t.Fatal("round trip", e)
+	}
+	for _, v := range [][]byte{raw[:len(raw)-1], append(append([]byte{}, raw...), raw...)} {
+		if _, e := decodeSegment(v); e != domain.Corrupt {
+			t.Fatal("invalid payload")
+		}
+	}
+}

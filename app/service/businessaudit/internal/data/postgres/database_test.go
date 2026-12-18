@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/usecase"
+	pb "go.etcd.io/raft/v3/raftpb"
+	"google.golang.org/protobuf/proto"
 	"os"
 	"testing"
 	"time"
@@ -660,5 +662,62 @@ func TestRecoveryPreservesOneCommittedPrefixAcrossSiteTerms(t *testing.T) {
 	u, e := (usecase.Intake{Store: l, Source: site, Now: time.Now}).Usage(ctx)
 	if e != nil || u.Accepted != 3 || u.ConfirmedThrough != 3 || u.Pending != 0 {
 		t.Fatal("replay charged twice", u, e)
+	}
+}
+
+func TestDurableVoteReplayAndCommittedPrefix(t *testing.T) {
+	ctx := t.Context()
+	plan := domain.Plan{Segmented: true, RetentionDays: 30, Tier: "professional", Revision: "fixed", EventsPerSecond: 512, EventsPerDay: 32768, ConcurrentQueries: 2, MaxEventBytes: 1024, MaxPending: 4096}
+	l, _ := openRecoveryWorkspace(t, plan, fmt.Sprintf("%064d", 3))
+	a, e := l.OpenJournal(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer func() {
+		if a != nil {
+			a.Close()
+		}
+	}()
+	if other, e := l.OpenJournal(ctx); e == nil {
+		other.Close()
+		t.Fatal("duplicate voter")
+	}
+	h := &pb.HardState{Commit: proto.Uint64(1), Term: proto.Uint64(2), Vote: proto.Uint64(2)}
+	entry := func(n, term uint64) *pb.Entry { return &pb.Entry{Index: &n, Term: &term, Data: []byte{byte(term)}} }
+	if e = a.Save(ctx, h, []*pb.Entry{entry(1, 1), entry(2, 2)}); e != nil {
+		t.Fatal(e)
+	}
+	a.Close()
+	a = nil
+	b, e := l.OpenJournal(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer b.Close()
+	before, _, e := b.InitialState()
+	if e != nil || !proto.Equal(h, before) {
+		t.Fatal("vote lost", e)
+	}
+	next := &pb.HardState{Commit: proto.Uint64(2), Term: proto.Uint64(3), Vote: proto.Uint64(1)}
+	if e = b.Save(ctx, next, []*pb.Entry{entry(1, 3)}); e != domain.Corrupt {
+		t.Fatal("replaced committed entry", e)
+	}
+	if e = b.Save(ctx, next, []*pb.Entry{entry(2, 3)}); e != nil {
+		t.Fatal(e)
+	}
+	page, e := b.Entries(1, 3, 1)
+	if e != nil || len(page) != 1 || page[0].GetTerm() != 1 {
+		t.Fatal("entry budget", e)
+	}
+	data, e := l.Committed(ctx, 0)
+	if e != nil || len(data) != 1 || data[0] != 1 {
+		t.Fatal("committed inbox", e)
+	}
+	src := domain.Source{Space: l.Space, ID: "src", Actions: []string{"approved"}}
+	if e = l.ApplySegment(ctx, src, 1, nil); e != nil {
+		t.Fatal(e)
+	}
+	if e = l.ApplySegment(ctx, src, 1, nil); e != domain.Conflict {
+		t.Fatal("double apply", e)
 	}
 }

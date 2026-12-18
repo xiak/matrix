@@ -140,3 +140,45 @@ func TestAutomaticSiteDecisionsRequireCoveredAndFreshProofs(t *testing.T) {
 		t.Fatal("future proof")
 	}
 }
+
+func TestConditionalSegmentExtendsPastPilotWithoutBypassingEntitlements(t *testing.T) {
+	src := Source{Space: "shop", ID: "stream", Actions: []string{"contract.approved"}}
+	p := Plan{Tier: "professional", RetentionDays: 30, EventsPerSecond: 1000, ConcurrentQueries: 1, Revision: "stream", EventsPerDay: 10000, MaxEventBytes: 1024, MaxPending: 256, Segmented: true}
+	prev := sum([]byte("retained"))
+	h := Head{Sequence: 4096, Previous: prev}
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	e := example()
+	r, err := Accept(src, p, h, nil, e, at)
+	if err != nil || r.Sequence != 4097 {
+		t.Fatal("segment split", err)
+	}
+	b := Segment{Through: h.Sequence, Previous: prev, Digest: r.Digest, Events: []Event{e}, At: at}
+	rows, err := b.Replay(src, p, h)
+	if err != nil || len(rows) != 1 || rows[0].Receipt != r {
+		t.Fatal("changed receipt", err)
+	}
+	h.Include(r)
+	if rows, e := b.Replay(src, p, h); e != nil || len(rows) > 0 {
+		t.Fatal("lost conditional race")
+	}
+	h.Sequence--
+	h.Previous = prev
+	b.Events[0].Target = "other"
+	if _, e := b.Replay(src, p, h); e != Corrupt {
+		t.Fatal("divergent segment")
+	}
+	b.Events = make([]Event, SegmentLimit+1)
+	if _, e := b.Replay(src, p, h); e != Corrupt {
+		t.Fatal("unbounded segment")
+	}
+	h.Used = p.EventsPerDay
+	if _, e := Accept(src, p, h, nil, e, at); e != Exhausted {
+		t.Fatal("daily allowance ignored")
+	}
+	h.Used = 0
+	p.Segmented = false
+	p.EventsPerDay = 4096
+	if _, e := Accept(src, p, h, nil, e, at); e != Backlog {
+		t.Fatal("legacy reader exceeded its inspection budget")
+	}
+}

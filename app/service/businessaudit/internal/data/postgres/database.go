@@ -26,7 +26,7 @@ func namespace(space string) string {
 // Provision is an explicit operator action against a dedicated database.
 // Runtime logins already exist and have no inherited roles or DDL privileges.
 func Provision(ctx context.Context, admin *pgxpool.Pool, space, login string, plan domain.Plan, control Authority) error {
-	if !domain.ValidID(space) || !domain.ValidID(login) || len(login) > 63 || !plan.Valid() {
+	if !domain.ValidID(space) || !domain.ValidID(login) || len(login) > 63 || !plan.Valid() || plan.Segmented && control.Recovery == "" {
 		return domain.Invalid
 	}
 	return pgx.BeginFunc(ctx, admin, func(tx pgx.Tx) error {
@@ -70,6 +70,11 @@ func Provision(ctx context.Context, admin *pgxpool.Pool, space, login string, pl
 				return domain.Invalid
 			}
 			if err := prepareRecovery(ctx, tx, role, control.Recovery, insert.RowsAffected() == 1); err != nil {
+				return err
+			}
+		}
+		if plan.Segmented {
+			if err = prepareSegments(ctx, tx, role, insert.RowsAffected() == 1); err != nil {
 				return err
 			}
 		}

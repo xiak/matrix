@@ -14,6 +14,7 @@ import (
 	"github.com/xiak/matrix/app/service/businessaudit/internal/data/elk"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/data/exchange"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/data/postgres"
+	"github.com/xiak/matrix/app/service/businessaudit/internal/data/quorum"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/service/nethttp"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/usecase"
@@ -27,7 +28,9 @@ type protection struct {
 	ExpiresAt  time.Time       `json:"expiresAt,omitempty"`
 	Projection *elk.Config     `json:"projection,omitempty"`
 	Links      []exchange.Link `json:"links"`
+	PeerKey    string          `json:"peerKey,omitempty"`
 	Contract   struct {
+		Voters  []quorum.Peer         `json:"voters,omitempty"`
 		Space   string                `json:"space"`
 		Source  string                `json:"source"`
 		Actions []string              `json:"actions"`
@@ -42,7 +45,7 @@ type protection struct {
 
 func (p protection) channels() (string, []exchange.Mailbox, error) {
 	c := p.Contract
-	if !c.Policy.Valid() || !c.Plan.Valid() || c.Plan.Tier == "" || !c.Plan.PermitsSearch(true, true) || c.Plan.MaxExport != 0 || !domain.ValidID(c.Space) || !domain.ValidID(c.Source) || len(c.Actions) == 0 ||
+	if c.Plan.Segmented || !c.Policy.Valid() || !c.Plan.Valid() || c.Plan.Tier == "" || !c.Plan.PermitsSearch(true, true) || c.Plan.MaxExport != 0 || !domain.ValidID(c.Space) || !domain.ValidID(c.Source) || len(c.Actions) == 0 ||
 		c.Primary.Host == c.Standby.Host || c.Edge.Host == c.Standby.Host || c.Edge.Host == c.Primary.Host || c.Primary.Region == c.Standby.Region {
 		return "", nil, domain.Invalid
 	}
@@ -102,7 +105,18 @@ func protect(ctx context.Context, raw []byte, command string) error {
 	if contractjson.DecodeObjectBytes(raw, 1<<20, &p) != nil || env("CHANGE_FILE") != "" || env("ERASE_KEY_FILE") != "" {
 		return domain.Invalid
 	}
-	route, channels, err := p.channels()
+	var route string
+	var channels []exchange.Mailbox
+	var voter *quorum.Voter
+	var err error
+	if p.Contract.Plan.Segmented {
+		route, voter, err = p.voter()
+	} else {
+		if len(p.Contract.Voters) > 0 || p.PeerKey != "" {
+			return domain.Invalid
+		}
+		route, channels, err = p.channels()
+	}
 	if err != nil {
 		return err
 	}
@@ -144,6 +158,9 @@ func protect(ctx context.Context, raw []byte, command string) error {
 		return domain.Denied
 	}
 	src := domain.Source{Space: c.Space, ID: c.Source, Actions: c.Actions}
+	if voter != nil {
+		return p.runVoter(ctx, l, src, voter)
+	}
 	if p.Role != "edge" {
 		if env("LISTEN_ADDRESS") != "" {
 			return domain.Denied
@@ -169,4 +186,106 @@ func protect(ctx context.Context, raw []byte, command string) error {
 		return err
 	}
 	return serveAudit(ctx, h, continuity.Run)
+}
+
+func (p protection) voter() (string, *quorum.Voter, error) {
+	c := p.Contract
+	if !c.Plan.Valid() || !c.Plan.Segmented || c.Policy != (domain.RecoveryPolicy{}) || len(c.Voters) != 3 || len(p.Links) != 0 || !domain.ValidID(c.Space) || !domain.ValidID(c.Source) || !domain.ValidID(c.Index) || len(c.Actions) == 0 {
+		return "", nil, domain.Invalid
+	}
+	for _, a := range c.Actions {
+		if !domain.ValidID(a) {
+			return "", nil, domain.Invalid
+		}
+	}
+	var id uint64
+	hosts := map[string]bool{}
+	for i, site := range []exchange.Site{c.Primary, c.Standby, c.Edge} {
+		if !domain.ValidID(site.Host) || hosts[site.Host] || site.Region != c.Voters[i].Region {
+			return "", nil, domain.Invalid
+		}
+		hosts[site.Host] = true
+		if p.Role == [3]string{"primary", "standby", "edge"}[i] {
+			id = uint64(i + 1)
+		}
+	}
+	if id == 0 || c.Primary.Region == c.Standby.Region {
+		return "", nil, domain.Invalid
+	}
+	if id == 3 {
+		if p.Credential != "" || p.Projection != nil || !p.ExpiresAt.IsZero() || env("LISTEN_ADDRESS") != "" {
+			return "", nil, domain.Denied
+		}
+	} else {
+		if p.Projection == nil || p.Projection.Shared == nil || p.Projection.Shared.Space != c.Space || p.Projection.Index != c.Index || p.Credential == "" || p.ExpiresAt.IsZero() {
+			return "", nil, domain.Denied
+		}
+		q := p.Projection
+		for _, key := range []string{q.Shared.Key, q.Ingest.Password, q.Verify.Password, q.Shared.Transfer.Password, q.Shared.Append.Password} {
+			if key == p.Credential {
+				return "", nil, domain.Denied
+			}
+		}
+	}
+	data, _ := json.Marshal(c)
+	hash := sha256.Sum256(append([]byte("matrix.audit.quorum.v1/"), data...))
+	route := hex.EncodeToString(hash[:])
+	v, err := quorum.New(id, c.Voters, []byte(p.PeerKey), route)
+	return route, v, err
+}
+
+func (p protection) runVoter(ctx context.Context, l postgres.Ledger, src domain.Source, v *quorum.Voter) error {
+	journal, err := l.OpenJournal(ctx)
+	if err != nil {
+		return err
+	}
+	defer journal.Close()
+	var replica *usecase.Replica
+	if p.Projection != nil {
+		index, e := elk.New(*p.Projection)
+		if e != nil {
+			return e
+		}
+		defer index.Close()
+		replica = &usecase.Replica{Space: src.Space, Stream: src.ID, Index: index, Search: index, Complete: index.Complete, Check: func(ctx context.Context) error { return index.CheckAccess(ctx, nil) }}
+	}
+	stream := usecase.NewStream(src, l, v, replica)
+	run := func(ctx context.Context) error {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		done := make(chan error, 2)
+		go func() {
+			if addr := env("PEER_LISTEN"); addr != "" {
+				done <- v.Listen(ctx, journal, addr)
+			} else {
+				done <- v.Run(ctx, journal)
+			}
+		}()
+		go func() { done <- stream.Run(ctx) }()
+		e := <-done
+		cancel()
+		other := <-done
+		if e != nil {
+			return e
+		}
+		return other
+	}
+	if replica == nil {
+		return run(ctx)
+	}
+	intake := usecase.Intake{Source: src, Store: l, Now: time.Now, Stream: stream}
+	reg := nethttp.Registration{Credential: p.Credential, Audience: "business-audit-ingest", ExpiresAt: p.ExpiresAt, Intake: intake}
+	h, e := nethttp.New([]nethttp.Registration{reg}, func(ctx context.Context) error {
+		if e := stream.Ready(); e != nil {
+			return e
+		}
+		if !time.Now().Before(p.ExpiresAt) {
+			return domain.Denied
+		}
+		return l.Check(ctx, p.Contract.Plan)
+	}, nil, nil)
+	if e != nil {
+		return e
+	}
+	return serveAudit(ctx, h, run)
 }

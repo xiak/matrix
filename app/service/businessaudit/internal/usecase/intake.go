@@ -18,6 +18,7 @@ type Transaction interface {
 }
 
 type Intake struct {
+	Stream     *Stream
 	Continuity *Continuity
 	Store      Ledger
 	Source     domain.Source
@@ -25,6 +26,9 @@ type Intake struct {
 }
 
 func (i Intake) Receive(ctx context.Context, e domain.Event) (domain.Receipt, error) {
+	if i.Stream != nil {
+		return i.Stream.submit(ctx, e)
+	}
 	var receipt domain.Receipt
 	err := i.Store.Within(ctx, func(tx Transaction) error {
 		plan, err := tx.LockSpace(i.Source.Space)
@@ -92,6 +96,9 @@ func (i Intake) Lookup(ctx context.Context, eventID string) (domain.Receipt, err
 	if err != nil {
 		return domain.Receipt{}, err
 	}
+	if i.Stream != nil && !i.Stream.visible(result.Sequence) {
+		return domain.Receipt{}, Pending
+	}
 	if i.Continuity != nil {
 		if err := i.Continuity.Await(ctx, result.Sequence); err != nil {
 			return domain.Receipt{}, err
@@ -139,6 +146,9 @@ func (i Intake) Usage(ctx context.Context) (Usage, error) {
 	})
 	if err != nil {
 		return Usage{}, err
+	}
+	if i.Stream != nil && !i.Stream.visible(u.LastSequence) {
+		return Usage{}, Pending
 	}
 	if i.Continuity != nil {
 		if err := i.Continuity.Await(ctx, u.LastSequence); err != nil {

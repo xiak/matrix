@@ -12,11 +12,15 @@ matrix_go_library(
         "regional.go",
         "relocation.go",
         "review.go",
+        "stream.go",
         "subscription.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/usecase",
     visibility = ["//app/service/businessaudit:__subpackages__"],
-    deps = ["//app/service/businessaudit/internal/domain"],
+    deps = [
+        "//api/contractjson",
+        "//app/service/businessaudit/internal/domain",
+    ],
 )
 
 go_test(

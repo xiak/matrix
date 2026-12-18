@@ -37,6 +37,7 @@ type Event struct {
 }
 
 type Plan struct {
+	Segmented         bool   `json:"segmented,omitempty"`
 	Tier              string `json:"tier,omitempty"`
 	RetentionDays     int    `json:"retentionDays"`
 	EventsPerSecond   int64  `json:"eventsPerSecond"`
@@ -49,7 +50,7 @@ type Plan struct {
 }
 
 func (p Plan) Valid() bool {
-	return (p.Tier == "" || p.Tier == "basic" || p.Tier == "professional" || p.Tier == "enterprise") && ValidID(p.Revision) && p.EventsPerDay > 0 && p.EventsPerDay <= 4096 &&
+	return (p.Tier == "" || p.Tier == "basic" || p.Tier == "professional" || p.Tier == "enterprise") && ValidID(p.Revision) && p.EventsPerDay > 0 && (p.EventsPerDay <= 4096 || p.Segmented) && (!p.Segmented || (p.MaxExport == 0 && (p.Tier == "basic" || p.Tier == "professional"))) &&
 		p.MaxEventBytes > 0 && p.MaxEventBytes <= 4096 && p.MaxPending > 0 && p.MaxPending <= 4096 &&
 		p.RetentionDays >= 1 && p.RetentionDays <= 3650 && p.EventsPerSecond > 0 && p.EventsPerSecond <= 4096 &&
 		p.ConcurrentQueries > 0 && p.ConcurrentQueries <= 32 && p.MaxExport >= 0 && p.MaxExport <= 4096
@@ -139,7 +140,7 @@ func Accept(source Source, plan Plan, head Head, prior *Receipt, e Event, now ti
 	if head.ThisSecond >= plan.EventsPerSecond {
 		return Receipt{}, RateLimited
 	}
-	if head.Sequence >= 4096 || head.Pending >= plan.MaxPending {
+	if !plan.Segmented && head.Sequence >= 4096 || head.Pending >= plan.MaxPending {
 		return Receipt{}, Backlog
 	}
 	r := Receipt{Space: source.Space, Source: source.ID, EventID: e.ID, Sequence: head.Sequence + 1, Received: now.UTC().Truncate(time.Microsecond),

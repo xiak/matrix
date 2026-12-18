@@ -10,6 +10,7 @@ matrix_go_library(
         "recovery.go",
         "relocation.go",
         "review.go",
+        "segment.go",
         "subscription.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/domain",

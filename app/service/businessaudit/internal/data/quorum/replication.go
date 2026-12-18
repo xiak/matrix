@@ -1,0 +1,325 @@
+// Package quorum transports a fixed three-voter audit journal. No subscriber
+// keys, ELK credentials or database logins cross the peer boundary.
+package quorum
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
+	"go.etcd.io/raft/v3"
+	pb "go.etcd.io/raft/v3/raftpb"
+	"google.golang.org/protobuf/proto"
+)
+
+type Peer struct {
+	Address     string `json:"address"`
+	Region      string `json:"region"`
+	Certificate string `json:"certificate"`
+}
+
+type Storage interface {
+	raft.Storage
+	Save(context.Context, *pb.HardState, []*pb.Entry) error
+}
+
+type read struct {
+	token []byte
+	done  chan uint64
+}
+type proposal struct {
+	data []byte
+	done chan error
+}
+
+type Voter struct {
+	id           uint64
+	peers        []Peer
+	tlsConfig    *tls.Config
+	certificates [][]byte
+	path         string
+	inbox        chan *pb.Message
+	queue        [3]chan []byte
+	failed       chan uint64
+	reads        chan read
+	writes       chan proposal
+	bytes        atomic.Int64
+	wire         atomic.Int64
+}
+
+func New(id uint64, peers []Peer, key []byte, binding string) (*Voter, error) {
+	if id < 1 || id > 3 || len(peers) != 3 {
+		return nil, domain.Invalid
+	}
+	if b, e := hex.DecodeString(binding); e != nil || len(b) != 32 {
+		return nil, domain.Invalid
+	}
+	certs := x509.NewCertPool()
+	v := &Voter{id: id, peers: peers, path: "/v1/replication/" + binding, inbox: make(chan *pb.Message, 64), failed: make(chan uint64, 16), reads: make(chan read), writes: make(chan proposal)}
+	own, e := tls.X509KeyPair([]byte(peers[id-1].Certificate), key)
+	if e != nil || len(own.Certificate) != 1 {
+		return nil, domain.Denied
+	}
+	for i, p := range peers {
+		host, port, e := net.SplitHostPort(p.Address)
+		if e != nil || port == "" || host == "" || !domain.ValidID(p.Region) {
+			return nil, domain.Invalid
+		}
+		cert, e := parseLeaf(p.Certificate)
+		if e != nil || cert.IsCA || cert.VerifyHostname(host) != nil || time.Now().After(cert.NotAfter) || time.Now().Before(cert.NotBefore) {
+			return nil, domain.Denied
+		}
+		for j := 0; j < i; j++ {
+			if peers[j].Address == p.Address || bytes.Equal(v.certificates[j], cert.Raw) {
+				return nil, domain.Invalid
+			}
+		}
+		if i != int(id-1) {
+			certs.AddCert(cert)
+		}
+		v.certificates = append(v.certificates, cert.Raw)
+		v.queue[i] = make(chan []byte, 32)
+	}
+	v.tlsConfig = &tls.Config{Certificates: []tls.Certificate{own}, MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: certs}
+	return v, nil
+}
+
+func parseLeaf(s string) (*x509.Certificate, error) {
+	block, rest := pem.Decode([]byte(s))
+	if block == nil || block.Type != "CERTIFICATE" || len(bytes.TrimSpace(rest)) != 0 {
+		return nil, domain.Invalid
+	}
+	return x509.ParseCertificate(block.Bytes)
+}
+
+func (v *Voter) Barrier(ctx context.Context) (uint64, error) {
+	r := read{make([]byte, 16), make(chan uint64, 1)}
+	if _, err := rand.Read(r.token); err != nil {
+		return 0, err
+	}
+	select {
+	case v.reads <- r:
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	select {
+	case i := <-r.done:
+		return i, nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+func (v *Voter) Propose(ctx context.Context, data []byte) error {
+	p := proposal{data, make(chan error, 1)}
+	select {
+	case v.writes <- p:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case e := <-p.done:
+		return e
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (v *Voter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.PeerCertificates) == 0 || r.Method != "POST" || r.URL.Path != v.path || r.URL.RawQuery != "" {
+		w.WriteHeader(403)
+		return
+	}
+	var m pb.Message
+	raw, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 2<<20))
+	if e != nil || proto.Unmarshal(raw, &m) != nil || m.GetFrom() < 1 || m.GetFrom() > 3 || m.GetFrom() == v.id || m.GetTo() != v.id || !bytes.Equal(v.certificates[m.GetFrom()-1], r.TLS.PeerCertificates[0].Raw) || raft.IsLocalMsg(m.GetType()) || m.GetSnapshot() != nil || len(m.Responses) != 0 {
+		w.WriteHeader(403)
+		return
+	}
+	for _, entry := range m.Entries {
+		if entry.GetType() != pb.EntryNormal {
+			w.WriteHeader(403)
+			return
+		}
+	}
+	select {
+	case v.inbox <- &m:
+		w.WriteHeader(204)
+	default:
+		w.WriteHeader(503)
+	}
+}
+
+func (v *Voter) send(ctx context.Context, i int) {
+	p := v.peers[i]
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM([]byte(p.Certificate))
+	dialer := net.Dialer{}
+	transport := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		c, e := dialer.DialContext(ctx, network, address)
+		if e != nil {
+			return nil, e
+		}
+		return countedConn{c, &v.wire}, nil
+	}, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: v.tlsConfig.Certificates, RootCAs: roots}, DisableCompression: true}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 650 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case data := <-v.queue[i]:
+			req, err := http.NewRequestWithContext(ctx, "POST", "https://"+p.Address+v.path, bytes.NewReader(data))
+			if err == nil {
+				v.bytes.Add(int64(len(data)))
+				resp, e := client.Do(req)
+				if e == nil {
+					resp.Body.Close()
+					if resp.StatusCode == 204 {
+						continue
+					}
+				}
+			}
+			select {
+			case v.failed <- uint64(i + 1):
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
+}
+
+func (v *Voter) Run(ctx context.Context, j Storage) error {
+	return v.Listen(ctx, j, v.peers[v.id-1].Address)
+}
+func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// Persistent committed entries are the state machine inbox. Projection
+	// advances a separate transactional cursor and can resume independently.
+	h, _, e := j.InitialState()
+	if e != nil {
+		return e
+	}
+	n, e := raft.NewRawNode(&raft.Config{ID: v.id, Storage: j, Applied: h.GetCommit(), ElectionTick: 10, HeartbeatTick: 1, MaxSizePerMsg: 512 << 10, MaxCommittedSizePerReady: 1 << 20, MaxInflightMsgs: 8, MaxUncommittedEntriesSize: 2 << 20, PreVote: true, CheckQuorum: true})
+	if e != nil {
+		return e
+	}
+	srv := http.Server{Handler: v, TLSConfig: v.tlsConfig, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second, MaxHeaderBytes: 8192}
+	listener, e := net.Listen("tcp", address)
+	if e != nil {
+		return e
+	}
+	stop := make(chan error, 1)
+	var workers sync.WaitGroup
+	workers.Go(func() { stop <- srv.ServeTLS(countedListener{listener, &v.wire}, "", "") })
+	for i := range v.peers {
+		if i != int(v.id-1) {
+			workers.Go(func() { v.send(ctx, i) })
+		}
+	}
+	defer func() {
+		cancel()
+		_ = srv.Close()
+		workers.Wait()
+		slog.Info("audit replication stopped", "outboundBytes", v.bytes.Load(), "tlsBytes", v.wire.Load())
+	}()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	// This adapter has one serial application consumer. A new read replaces
+	// a timed-out probe. Late ReadStates cannot authorize a newer request.
+	var pending read
+	for {
+		for n.HasReady() {
+			ready := n.Ready()
+			if !raft.IsEmptySnap(ready.Snapshot) {
+				return domain.Corrupt
+			}
+			if e = j.Save(ctx, ready.HardState, ready.Entries); e != nil {
+				return e
+			}
+			for _, m := range ready.Messages {
+				if m.GetTo() < 1 || m.GetTo() > 3 {
+					return domain.Corrupt
+				}
+				buf, err := proto.Marshal(m)
+				if err != nil {
+					return err
+				}
+				select {
+				case v.queue[m.GetTo()-1] <- buf:
+				default:
+					select {
+					case v.failed <- m.GetTo():
+					default:
+					}
+				}
+			}
+			for _, state := range ready.ReadStates {
+				if pending.done != nil && bytes.Equal(state.RequestCtx, pending.token) {
+					pending.done <- state.Index
+					pending = read{}
+				}
+			}
+			n.Advance(ready)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-stop:
+			if errors.Is(err, http.ErrServerClosed) {
+				return nil
+			}
+			return err
+		case <-ticker.C:
+			n.Tick()
+		case msg := <-v.inbox:
+			_ = n.Step(msg)
+		case id := <-v.failed:
+			n.ReportUnreachable(id)
+		case r := <-v.reads:
+			pending = r
+			n.ReadIndex(r.token)
+		case p := <-v.writes:
+			p.done <- n.Propose(p.data)
+		}
+	}
+}
+
+// Count encrypted writes in both directions at the socket, including
+// handshakes and HTTP acknowledgements. TCP/IP retransmits are not visible.
+type countedConn struct {
+	net.Conn
+	sent *atomic.Int64
+}
+
+func (c countedConn) Write(data []byte) (int, error) {
+	n, e := c.Conn.Write(data)
+	c.sent.Add(int64(n))
+	return n, e
+}
+
+type countedListener struct {
+	net.Listener
+	sent *atomic.Int64
+}
+
+func (l countedListener) Accept() (net.Conn, error) {
+	c, e := l.Listener.Accept()
+	if e != nil {
+		return nil, e
+	}
+	return countedConn{c, l.sent}, nil
+}
