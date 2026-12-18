@@ -72,6 +72,9 @@ type regionalEffort struct {
 }
 
 func accountRegional(t *testing.T, dir, role string, team serviceTeam, start, end regionalSnapshot, app *childProcess, at time.Time) {
+	recordRegional(t, dir, role, team, start, end, app, at, 0)
+}
+func recordRegional(t *testing.T, dir, role string, team serviceTeam, start, end regionalSnapshot, app *childProcess, at time.Time, sent int64) {
 	warm, active := map[string]regionalEffort{}, map[string]regionalEffort{}
 	for _, p := range append([]managedProductFixture{team.resource}, team.stack...) {
 		service := strings.TrimPrefix(p.runtimeDirectory, "managed-")
@@ -95,20 +98,22 @@ func accountRegional(t *testing.T, dir, role string, team serviceTeam, start, en
 	app.stop()
 	state := app.command.ProcessState
 	active["web"] = regionalEffort{(state.UserTime() + state.SystemTime()).Nanoseconds(), time.Since(at).Milliseconds(), 0}
-	var sent int64
-	packets := regionalFiles(t, dir, "out/*.*")
-	if role == "edge" || role == "primary" || role == "standby" {
-		packets = regionalFiles(t, dir, "*/out/*.*")
-	}
-	for _, f := range packets {
-		if !strings.HasSuffix(f, ".batch") && !strings.HasSuffix(f, ".proof") {
-			continue
+	var packets []string
+	if sent == 0 {
+		packets = regionalFiles(t, dir, "out/*.*")
+		if role == "edge" || role == "primary" || role == "standby" {
+			packets = regionalFiles(t, dir, "*/out/*.*")
 		}
-		info, err := os.Stat(f)
-		if err != nil {
-			t.Fatal(err)
+		for _, f := range packets {
+			if !strings.HasSuffix(f, ".batch") && !strings.HasSuffix(f, ".proof") {
+				continue
+			}
+			info, err := os.Stat(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent += info.Size()
 		}
-		sent += info.Size()
 	}
 	if sent <= 0 {
 		t.Fatal("network meter")
@@ -461,7 +466,8 @@ func regionalQuote(t *testing.T, ctx context.Context, root, dir, route string) s
 	}
 	costs := map[string]int64{"web": 3, "postgres": 2, "elasticsearch": 8, "logstash": 5, "kibana": 4}
 	running := doc{}
-	protected := os.Getenv("MATRIX_REGIONAL_SCENARIO") == "recovery"
+	mode := os.Getenv("MATRIX_AUDIT_SEGMENT_TRIAL")
+	protected := os.Getenv("MATRIX_REGIONAL_SCENARIO") == "recovery" || mode != ""
 	seconds, cpu := int64(180000), int64(45000000000)
 	if protected {
 		seconds, cpu = 420000, 85000000000
@@ -493,6 +499,16 @@ func regionalQuote(t *testing.T, ctx context.Context, root, dir, route string) s
 			delete(warm, k)
 		}
 		edge := doc{"route": route, "side": "edge", "active": active, "warm": warm, "sentBytes": 112 << 20}
+		if mode == "compare" || mode == "extended" {
+			// Reserve a per-voter network allowance before any traffic or election.
+			bytes := int64(3 << 20)
+			if mode == "extended" {
+				bytes = 7 << 20
+			}
+			for _, site := range []doc{source, target, edge} {
+				site["sentBytes"] = bytes
+			}
+		}
 		terms["tariff"].(doc)["protection"] = true
 		terms["budgetMinor"] = 16
 		terms["plan"] = []doc{source, target, edge}

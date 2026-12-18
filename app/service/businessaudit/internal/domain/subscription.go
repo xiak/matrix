@@ -49,7 +49,7 @@ func (s Subscription) Valid() bool {
 // A request can be replayed after a lost response, even for irreversible
 // actions. Changing any field at the same generation is a conflict.
 func (s Subscription) Change(c Change, now time.Time) (Subscription, error) {
-	if !s.Valid() || c.Space != s.Space || !ValidID(c.Reference) || now.IsZero() {
+	if s.Terms.Segmented || (c.Terms != nil && c.Terms.Segmented) || !s.Valid() || c.Space != s.Space || !ValidID(c.Reference) || now.IsZero() {
 		return s, Denied
 	}
 	raw, _ := json.Marshal(c)

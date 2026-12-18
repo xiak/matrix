@@ -1,0 +1,142 @@
+package quorum
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"go.etcd.io/raft/v3"
+	pb "go.etcd.io/raft/v3/raftpb"
+	"math/big"
+	"net"
+	"strings"
+	"testing"
+	"time"
+)
+
+type savedVotes struct{ *raft.MemoryStorage }
+
+func (m savedVotes) InitialState() (*pb.HardState, *pb.ConfState, error) {
+	h, _, err := m.MemoryStorage.InitialState()
+	return h, &pb.ConfState{Voters: []uint64{1, 2, 3}}, err
+}
+func (m savedVotes) Save(_ context.Context, h *pb.HardState, entries []*pb.Entry) error {
+	if e := m.Append(entries); e != nil {
+		return e
+	}
+	if !raft.IsEmptyHardState(h) {
+		return m.SetHardState(h)
+	}
+	return nil
+}
+func TestThreeVotersRequireFreshMajority(t *testing.T) {
+	if testing.Short() {
+		t.Skip("live quorum")
+	}
+	var peers []Peer
+	var sockets []net.Listener
+	var keys [][]byte
+	for i := 1; i <= 3; i++ {
+		listener, e := net.Listen("tcp", "127.0.0.1:0")
+		if e != nil {
+			t.Fatal(e)
+		}
+		pub, priv, e := ed25519.GenerateKey(rand.Reader)
+		if e != nil {
+			t.Fatal(e)
+		}
+		cert := &x509.Certificate{SerialNumber: big.NewInt(int64(i)), NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}}
+		raw, e := x509.CreateCertificate(rand.Reader, cert, cert, pub, priv)
+		if e != nil {
+			t.Fatal(e)
+		}
+		key, e := x509.MarshalPKCS8PrivateKey(priv)
+		if e != nil {
+			t.Fatal(e)
+		}
+		peers = append(peers, Peer{Address: listener.Addr().String(), Region: "zone", Certificate: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw}))})
+		keys = append(keys, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))
+		t.Cleanup(func() { listener.Close() })
+		sockets = append(sockets, listener)
+	}
+	binding := strings.Repeat("6", 64)
+	if _, e := New(1, peers, keys[2], binding); e == nil {
+		t.Fatal("wrong voter key")
+	}
+	var nodes [3]*Voter
+	var halt [3]context.CancelFunc
+	var stores [3]savedVotes
+	var done [3]chan error
+	for i := range peers {
+		node, e := New(uint64(i+1), peers, keys[i], binding)
+		if e != nil {
+			t.Fatal(e)
+		}
+		nodes[i] = node
+		stores[i] = savedVotes{raft.NewMemoryStorage()}
+		done[i] = make(chan error, 1)
+	}
+	for _, l := range sockets {
+		l.Close()
+	}
+	start := func(i int) {
+		ctx, cancel := context.WithCancel(t.Context())
+		halt[i] = cancel
+		go func() { done[i] <- nodes[i].Run(ctx, stores[i]) }()
+	}
+	stop := func(i int) {
+		halt[i]()
+		select {
+		case e := <-done[i]:
+			if e != nil {
+				t.Fatal(e)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("did not stop")
+		}
+	}
+	for i := range nodes {
+		start(i)
+	}
+	defer func() {
+		for _, cancel := range halt {
+			cancel()
+		}
+	}()
+	waitFor := func(i int, after uint64) uint64 {
+		limit := time.Now().Add(10 * time.Second)
+		for time.Now().Before(limit) {
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			n, err := nodes[i].Barrier(ctx)
+			cancel()
+			if err == nil && n > after {
+				return n
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatal("no durable majority", i, after)
+		return 0
+	}
+	startAt := waitFor(0, 0)
+	if e := nodes[0].Propose(t.Context(), []byte("first")); e != nil {
+		t.Fatal(e)
+	}
+	at := waitFor(1, startAt)
+	stop(0)
+	waitFor(1, 0)
+	if e := nodes[1].Propose(t.Context(), []byte("second")); e != nil {
+		t.Fatal(e)
+	}
+	waitFor(2, at)
+	stop(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 1900*time.Millisecond)
+	defer cancel()
+	if n, e := nodes[2].Barrier(ctx); e == nil {
+		t.Fatal("minority served", n)
+	}
+	start(0)
+	waitFor(0, at)
+	stop(0)
+	stop(2)
+}

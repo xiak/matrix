@@ -64,6 +64,13 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 	if elasticTrial() {
 		teams = append(teams, serviceTeam{name: "business-audit", allocation: standbyPool})
 	}
+	catalog := len(teams)
+	if os.Getenv("MATRIX_AUDIT_SEGMENT_TRIAL") != "" {
+		if !elasticTrial() {
+			t.Fatal("requires two independent audit sites")
+		}
+		teams = append(teams, serviceTeam{name: "business-audit", allocation: "audit-witness"})
+	}
 	var sensitive []string
 	for i := range teams {
 		team := &teams[i]
@@ -106,12 +113,12 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 	}
 	if runtimeStudy() {
 		for i, team := range teams {
-			if team.name == "business-audit" {
+			if team.name == "business-audit" && team.allocation != "audit-witness" {
 				teams[i].stack = searchProducts(t, runtime, team.resource.tenantID)
 			}
 		}
 	}
-	commercial, keys := newCommercialTrial(t, ctx, root, dir, iam, operator, teams)
+	commercial, keys := newCommercialTrial(t, ctx, root, dir, iam, operator, teams[:catalog])
 	defer commercial.api.child.stop()
 	sensitive = append(sensitive, keys...)
 	for i, team := range teams {
@@ -141,7 +148,9 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 			if r := performJSON(t, http.MethodGet, path, commercial.buyer.key, nil); r.Status != 404 {
 				t.Fatal("buyer can see provider resources", r.Status)
 			}
-			if path := os.Getenv("MATRIX_REGIONAL_STUDY"); path != "" {
+			if mode := os.Getenv("MATRIX_AUDIT_SEGMENT_TRIAL"); mode != "" {
+				sensitive = append(sensitive, exerciseJournalSites(t, ctx, root, mode, []serviceTeam{team, teams[catalog-1], teams[catalog]}, address, paas, runtime)...)
+			} else if path := os.Getenv("MATRIX_REGIONAL_STUDY"); path != "" {
 				sensitive = append(sensitive, exerciseRegional(t, ctx, root, path, team, address, paas, runtime)...)
 			} else if elasticTrial() {
 				sensitive = append(sensitive, exerciseFleet(t, ctx, root, dir, teams, address, commercial, paas, runtime)...)

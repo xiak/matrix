@@ -17,6 +17,7 @@ go_test(
         "saas_commerce_test.go",
         "saas_economics_test.go",
         "saas_fleet_test.go",
+        "saas_journal_test.go",
         "saas_movement_test.go",
         "saas_placement_test.go",
         "saas_protection_test.go",

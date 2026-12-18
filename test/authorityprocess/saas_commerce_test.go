@@ -53,6 +53,9 @@ func (a trialAPI) call(t *testing.T, key, path string, body any, want int) []byt
 }
 
 func trialTLS(t *testing.T) ([]byte, []byte, *x509.CertPool) {
+	return trialCertificate(t, false)
+}
+func trialCertificate(t *testing.T, peer bool) ([]byte, []byte, *x509.CertPool) {
 	t.Helper()
 	var key crypto.Signer
 	var err error
@@ -66,6 +69,9 @@ func trialTLS(t *testing.T) ([]byte, []byte, *x509.CertPool) {
 	}
 	now := time.Now()
 	cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour), DNSNames: []string{"host.docker.internal"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	if peer {
+		cert.ExtKeyUsage = append(cert.ExtKeyUsage, x509.ExtKeyUsageClientAuth)
+	}
 	if runtime.GOOS == "linux" && runtimeStudy() && os.Getenv("MATRIX_SERVICE_TEAMS_TEST_DSN") != "" {
 		cert.IPAddresses = append(cert.IPAddresses, trialBridge(t))
 	}

@@ -1,0 +1,25 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "quorum",
+    srcs = ["replication.go"],
+    importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/data/quorum",
+    visibility = ["//app/service/businessaudit:__subpackages__"],
+    deps = [
+        "//app/service/businessaudit/internal/domain",
+        "@io_etcd_go_raft_v3//:raft",
+        "@io_etcd_go_raft_v3//raftpb",
+        "@org_golang_google_protobuf//proto",
+    ],
+)
+
+go_test(
+    name = "quorum_test",
+    srcs = ["replication_test.go"],
+    embed = [":quorum"],
+    deps = [
+        "@io_etcd_go_raft_v3//:raft",
+        "@io_etcd_go_raft_v3//raftpb",
+    ],
+)
