@@ -89,7 +89,7 @@ func (w workspace) relocationWorker(l postgres.Ledger, primary, target *elk.Proj
 		}
 		keys[k] = true
 	}
-	m = usecase.Relocation{Space: w.ID, Store: l, Origin: primary, Target: target, Primary: primary, Replica: target, Check: func(ctx context.Context) error { return target.CheckAccess(ctx, r.Query) }}
+	m = usecase.Relocation{Space: w.ID, Store: l, Origin: primary, Target: target, Primary: primary, Replica: target, Complete: target.Complete, Check: func(ctx context.Context) error { return target.CheckAccess(ctx, r.Query) }}
 	if r.Query != nil {
 		reader, err := target.Reader(*r.Query)
 		if err != nil {

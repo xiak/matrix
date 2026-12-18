@@ -400,3 +400,76 @@ func TestIndependentExportApproval(t *testing.T) {
 		t.Fatal("expired download")
 	}
 }
+
+func TestProjectionCutoverOnlyAfterCurrentVisiblePrefix(t *testing.T) {
+	ctx := t.Context()
+	plan := domain.Plan{RetentionDays: 30, EventsPerSecond: 10, ConcurrentQueries: 2, MaxExport: 10, Revision: "trial", EventsPerDay: 10, MaxEventBytes: 1024, MaxPending: 8}
+	l, admin := openWorkspace(t, plan)
+	l.Authority.Route = "approved-route"
+	if err := Provision(ctx, admin, l.Space, l.Pool.Config().ConnConfig.User, plan, l.Authority); err != nil {
+		t.Fatal(err)
+	}
+	op := Operator{Admin: admin, Authority: l.Authority}
+	decide := func(epoch int64, want string) {
+		t.Helper()
+		state, err := op.Relocate(ctx, l.Space, plan.Revision, epoch)
+		if state != want || err != nil {
+			t.Fatalf("route state=%s want=%s err=%v", state, want, err)
+		}
+	}
+	read := func() domain.Route {
+		r, err := l.Route(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	app := usecase.Intake{Store: l, Source: domain.Source{Space: l.Space, ID: "contracts", Actions: []string{"contract.approved"}}, Now: func() time.Time { return now }}
+	write := func(id string) {
+		if _, err := app.Receive(ctx, domain.Event{ID: id, OccurredAt: now.Format(time.RFC3339), Actor: "staff", Action: "contract.approved", Target: "contract", Outcome: "success", Correlation: "approval"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("evt-1")
+	decide(3, "copying")
+	first := read()
+	if err := l.Reply(ctx, first, domain.ProjectionReply{Epoch: 3, Failed: true}); err != nil {
+		t.Fatal(err)
+	}
+	decide(3, "aborted")
+	decide(3, "aborted")
+	decide(5, "copying")
+	if err := l.Reply(ctx, first, domain.ProjectionReply{Epoch: 3, Count: 1}); err != domain.Conflict {
+		t.Fatal("stale proof", err)
+	}
+	if _, err := l.Pool.Exec(ctx, "UPDATE "+namespace(l.Space)+".workspace SET projection_move=NULL"); err == nil {
+		t.Fatal("runtime can reroute")
+	}
+	second := read()
+	if err := l.Reply(ctx, second, domain.ProjectionReply{Epoch: 5, Count: 1}); err != nil {
+		t.Fatal(err)
+	}
+	write("evt-2")
+	decide(5, "copying")
+	if err := l.Reply(ctx, second, domain.ProjectionReply{Epoch: 5, Count: 2}); err != nil {
+		t.Fatal(err)
+	}
+	decide(5, "committed")
+	write("evt-3")
+	decide(5, "committed")
+	stale := l
+	stale.Authority.Route = ""
+	if err := stale.Check(ctx, plan); err != domain.Denied {
+		t.Fatal("old route reactivated", err)
+	}
+	if _, err := op.Relocate(ctx, l.Space, plan.Revision, 3); err == nil {
+		t.Fatal("replayed old command")
+	}
+	if _, err := op.Relocate(ctx, l.Space, plan.Revision, 6); err == nil {
+		t.Fatal("replaced committed route")
+	}
+	if rows, err := l.Records(ctx, "contracts"); err != nil || len(rows) != 3 {
+		t.Fatal("lost evidence", err)
+	}
+}

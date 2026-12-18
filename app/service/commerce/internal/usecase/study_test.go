@@ -479,3 +479,124 @@ func TestElasticPurchaseAndSafeScaleIn(t *testing.T) {
 	p.Studies["spare"] = p.Studies["primary"]
 	tick(cost.Parked, cost.Conflict)
 }
+
+func TestForecastConsumesBurstOnlyOnce(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	units := map[string]int64{"daily": 8}
+	c := cost.Capacity{MaxMembers: 2, Limits: map[string]int64{"daily": 24}}
+	w := &SearchCapacity{AuditTariff: "main", Elastic: []string{"first", "second"}, IdleSeconds: 30, Prediction: &cost.Prediction{LeadSeconds: 120, WarmSeconds: 45}}
+	study := Study{Capacity: &c, Dimension: "daily"}
+	p := Policy{Workbench: &Workbench{ELK: w}, Studies: map[string]Study{"main": study, "first": study, "second": study}}
+	db := scaleStore{values: map[string]PoolSnapshot{}}
+	for _, name := range w.Elastic {
+		db.values[name] = PoolSnapshot{ID: name, Version: 2, Phase: cost.Parked, Binding: p.binding(name)}
+	}
+	driver := &scaleProbe{done: true}
+	tick := func(key string, want cost.Phase) {
+		t.Helper()
+		if err := p.Reconcile(ctx, db, driver, key, now); err != nil || db.values[key].Phase != want {
+			t.Fatal(key, want, db.values[key].Phase, err)
+		}
+	}
+	older := now.Add(-time.Minute)
+	last := now
+	main := PoolSnapshot{ID: "main", Version: 1, Members: []PoolMember{{Arrival: &older, Units: units}}}
+	db.values["main"] = main
+	tick("first", cost.Parked)
+	main.Version++
+	main.Members = append(main.Members, PoolMember{Arrival: &last, Units: units})
+	db.values["main"] = main
+	tick("second", cost.Parked)
+	tick("first", cost.Warming)
+	if db.values["first"].Expected["main"] != 2 || driver.calls != 0 {
+		t.Fatal("unfenced warm decision")
+	}
+	tick("second", cost.Parked)
+	tick("first", cost.Warm)
+	if !driver.online || len(db.values["first"].Members) != 0 {
+		t.Fatal("speculative seat")
+	}
+	now = now.Add(time.Minute)
+	tick("first", cost.Stopping)
+	tick("first", cost.Parked)
+	tick("first", cost.Parked)
+	tick("second", cost.Parked)
+	if driver.online || driver.calls != 2 {
+		t.Fatal("warm loop")
+	}
+}
+
+type transferFixture struct {
+	scaleStore
+	receipt Record
+}
+
+func (f transferFixture) Lookup(context.Context, string, string) (Record, error) {
+	return f.receipt, nil
+}
+func (f transferFixture) ChangePair(_ context.Context, a, b PoolSnapshot, _ string) error {
+	if a.Version != f.values[a.ID].Version+1 || b.Version != f.values[b.ID].Version+1 {
+		return cost.Conflict
+	}
+	a.Expected, b.Expected = nil, nil
+	f.values[a.ID], f.values[b.ID] = a, b
+	return nil
+}
+
+func TestMoveKeepsOnePurchaseAcrossUnknownOutcomeAndReplay(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now()
+	units := map[string]int64{"daily": 8}
+	w := &SearchCapacity{AuditTariff: "main", Elastic: []string{"spare"}, IdleSeconds: 30, Prediction: &cost.Prediction{LeadSeconds: 120, WarmSeconds: 45, MergeBPS: 8000}}
+	study := Study{Capacity: &cost.Capacity{MaxMembers: 2, Limits: map[string]int64{"daily": 24}}, Dimension: "daily"}
+	p := Policy{Workbench: &Workbench{ELK: w}, Studies: map[string]Study{"main": study, "spare": study}}
+	member := PoolMember{Purchase: Purchase{ID: digest("seat"), Buyer: "moving", Quote: "paid"}, Profile: "basic", Units: units}
+	db := transferFixture{scaleStore: scaleStore{values: map[string]PoolSnapshot{
+		"main":  {ID: "main", Version: 1, Members: []PoolMember{{Units: units}}},
+		"spare": {ID: "spare", Phase: cost.Ready, Binding: p.binding("spare"), Version: 3, Members: []PoolMember{member}, Changed: now},
+	}}}
+	db.receipt.Confirmed = &now
+	db.receipt.Trial.Result.Profile = "basic"
+	db.receipt.Trial.Result.Fingerprint = digest("revision")
+	s := Service{Policy: p, DB: db}
+	var requests []Transfer
+	call := func(moved bool, unknown error) {
+		t.Helper()
+		err := p.Consolidate(ctx, db, "spare", "main", member.ID, now, func(_ context.Context, req Transfer) (bool, error) {
+			requests = append(requests, req)
+			return moved, unknown
+		})
+		if err != unknown {
+			t.Fatal(err)
+		}
+	}
+	call(false, nil)
+	if db.values["main"].Transfer != nil {
+		t.Fatal("no cooldown")
+	}
+	now = now.Add(time.Minute)
+	call(false, nil)
+	if len(requests) != 0 || db.values["main"].Transfer == nil {
+		t.Fatal("no durable hold")
+	}
+	if e := s.Release(ctx, Grant{ReleasePools: []string{"spare"}}, "spare", ReleaseReservation{Version: 4, Reservation: member.ID}); e != cost.Conflict {
+		t.Fatal("released moving seat", e)
+	}
+	call(false, context.DeadlineExceeded)
+	if db.values["spare"].Transfer == nil || s.deliveryReady(ctx, "moving", "paid") != nil {
+		t.Fatal("lost service on timeout")
+	}
+	call(false, nil)
+	if db.values["main"].Transfer != nil || len(db.values["main"].Members) != 1 || db.values["spare"].LastMove != "aborted" || requests[0] != requests[1] {
+		t.Fatal("unconfirmed rollback")
+	}
+	call(false, nil)
+	call(true, nil)
+	if len(requests) != 3 || requests[2].Epoch <= requests[0].Epoch || len(db.values["spare"].Members) != 0 || !db.values["spare"].Hosting || db.values["spare"].Phase != cost.Cooling || s.deliveryReady(ctx, "moving", "paid") != nil {
+		t.Fatal("cutover")
+	}
+	if e := s.Release(ctx, Grant{ReleasePools: []string{"main"}}, "main", ReleaseReservation{Version: db.values["main"].Version, Reservation: member.ID}); e != nil || db.values["spare"].Hosting {
+		t.Fatal("unreleased retained application", e)
+	}
+}

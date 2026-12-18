@@ -200,6 +200,9 @@ func (s Service) FleetMargin(ctx context.Context, g Grant, primary string) (Flee
 	out := FleetStatement{Versions: map[string]int64{}}
 	var margins []cost.Margin
 	var forecast int64
+	// The primary is visited first. Store evidence at the home tariff,
+	// including when its engines have been parked or reused.
+	homeStorage := map[string]int64{}
 	for _, id := range w.ELK.pools() {
 		d, v, err := s.studyAt(ctx, id, 0)
 		if err != nil {
@@ -212,6 +215,9 @@ func (s Service) FleetMargin(ctx context.Context, g Grant, primary string) (Flee
 		out.Versions[id] = v.Version
 		margins = append(margins, statement.Margin)
 		if d.retained {
+			if v.Phase == cost.Warm {
+				out.Active++
+			}
 			if statement.CostNano > math.MaxInt64-out.RetainedNano {
 				return empty, cost.Overflow
 			}
@@ -219,7 +225,11 @@ func (s Service) FleetMargin(ctx context.Context, g Grant, primary string) (Flee
 		} else {
 			out.Active++
 		}
-		var storage int64
+		storage, hosted := homeStorage[id]
+		if v.Hosting != hosted {
+			return empty, cost.Conflict
+		}
+		delete(homeStorage, id)
 		var mix []string
 		for _, m := range v.Members {
 			profile := o.Profile(m.Profile)
@@ -227,7 +237,14 @@ func (s Service) FleetMargin(ctx context.Context, g Grant, primary string) (Flee
 			if err != nil || profile.Placement != "shared" || size > math.MaxInt64-storage {
 				return empty, quote.Stale
 			}
-			storage += size
+			if m.Home != "" {
+				if _, ok := homeStorage[m.Home]; ok || id != primary {
+					return empty, cost.Conflict
+				}
+				homeStorage[m.Home] = size
+			} else {
+				storage += size
+			}
 			mix = append(mix, m.Profile)
 		}
 		resources, _ := v.Sample.Apply(d.forecastBase(w.ELK.Shared), s.Policy.sampleBasis(id, mix), statement.From)
@@ -239,6 +256,9 @@ func (s Service) FleetMargin(ctx context.Context, g Grant, primary string) (Flee
 			return empty, cost.Overflow
 		}
 		forecast += line.TotalNano
+	}
+	if len(homeStorage) > 0 {
+		return empty, cost.Conflict
 	}
 	for id, version := range out.Versions {
 		v, err := s.DB.PoolState(ctx, id, 0)

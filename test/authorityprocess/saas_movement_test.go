@@ -30,11 +30,8 @@ type movementTrial struct {
 
 // Fault only the target search response, after the actual managed Logstash
 // and Elasticsearch accepted the copy. No staging index is mocked.
-func (m *movementTrial) prepare(t *testing.T, c *commercialTrial, ws map[string]any, account string, pair tls.Certificate, v *auditSubscriber) []string {
+func (m *movementTrial) prepare(t *testing.T, ws map[string]any, account string, pair tls.Certificate, v *auditSubscriber) []string {
 	type doc = map[string]any
-	for k := range c.status(t, standbyPool).Reservations {
-		v.reservation = k
-	}
 	target := m.primary.cluster
 	target.native(t, "PUT", target.es, "/"+v.index, doc{"settings": map[string]int{"number_of_shards": 1, "number_of_replicas": 0}, "mappings": doc{"dynamic": false, "properties": doc{"submission": doc{"properties": doc{"record": doc{"type": "flattened"}, "documentId": doc{"type": "keyword"}}}}}})
 	target.views(t, []auditSubscriber{{tier: "moved", index: v.index}})
@@ -82,6 +79,9 @@ func (m *movementTrial) prepare(t *testing.T, c *commercialTrial, ws map[string]
 
 func (c *commercialTrial) exerciseMovement(t *testing.T, ctx context.Context, root, dir string, spare *spareStack, h, second *auditHost) int {
 	v, a := second.tenants[0], h.tenants[0]
+	time.Sleep(45 * time.Second)
+	h.confirm(t)
+	second.confirm(t)
 	high := c.window(t, "burst", nil, h, second)
 	c.exit(t, h, c.other)
 	var resident func() json.RawMessage

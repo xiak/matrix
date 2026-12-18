@@ -83,3 +83,20 @@ func (s Search) Visible(ctx context.Context, expected []domain.Record) (int, err
 func (p *Projection) Visible(ctx context.Context, records []domain.Record) (int, error) {
 	return (Search{p, p.cfg.Verify}).Visible(ctx, records)
 }
+
+// Visible has matched every authorized ID. Reject additional documents,
+// including a pre-existing tenant index with an overlapping subset.
+func (p *Projection) Complete(ctx context.Context, expected int64) error {
+	status, raw, err := p.request(ctx, "GET", p.cfg.Search+"/"+p.cfg.Index+"/_count", p.cfg.Verify, nil)
+	var result struct {
+		Count  int64
+		Shards struct{ Failed int } `json:"_shards"`
+	}
+	if err != nil || status != 200 || json.Unmarshal(raw, &result) != nil || result.Shards.Failed != 0 {
+		return unavailable
+	}
+	if expected <= 0 || result.Count != expected {
+		return domain.Corrupt
+	}
+	return nil
+}

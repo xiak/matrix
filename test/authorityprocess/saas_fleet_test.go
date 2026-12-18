@@ -173,7 +173,14 @@ func (c *commercialTrial) overflowOrder(t *testing.T, spare spareStack) auditSub
 		t.Fatal("overflow handoff")
 	}
 	t.Logf("SCALE full=24 admitted=8 seconds=%.2f priceFen=%d estimateNano=%d", time.Since(start).Seconds(), line.Selected.TotalMinor, r.Forecast.TotalNano)
-	return auditSubscriber{tier: "basic", space: "company-extra", role: "audit_extra", source: testSecret(), password: testSecret(), verify: testSecret(), capacity: 8, monthly: line.Selected.TotalMinor, plan: ack.Parameters, revision: plan.Revision}
+	var reservation string
+	for k := range c.status(t, standbyPool).Reservations {
+		reservation = k
+	}
+	if reservation == "" {
+		t.Fatal("missing elastic receipt")
+	}
+	return auditSubscriber{reservation: reservation, tier: "basic", space: "company-extra", role: "audit_extra", source: testSecret(), password: testSecret(), verify: testSecret(), capacity: 8, monthly: line.Selected.TotalMinor, plan: ack.Parameters, revision: plan.Revision}
 }
 
 func (h *auditHost) send(t *testing.T, v auditSubscriber) {
@@ -201,7 +208,7 @@ func (c *commercialTrial) exit(t *testing.T, h *auditHost, buyer trialParty) {
 	info := c.status(t, id)
 	var reservation string
 	for key, tier := range info.Reservations {
-		if tier == v.tier {
+		if tier == v.tier && key == v.reservation {
 			reservation = key
 		}
 	}
@@ -280,11 +287,24 @@ func (c *commercialTrial) window(t *testing.T, name string, idle func() json.Raw
 	time.Sleep(time.Until(start.Add(steadySeconds * time.Second)))
 	final := sample()
 	var sales, cost, price, month, overhead int64
+	var cpu, elkCPU int64
+	var seats, reserved int
+	account := func(l trialCharge) {
+		l.verify(t, steadySeconds)
+		if l.Unit == "cpu-nanosecond" {
+			cpu += l.Quantity
+			if l.Service == "elasticsearch" || l.Service == "kibana" || l.Service == "logstash" {
+				elkCPU += l.Quantity
+			}
+		}
+	}
 	history := map[string][]byte{}
 	for i, h := range hosts {
 		id := h.team.center()
 		path := "studies/" + id + "/"
 		info := c.status(t, id)
+		seats += info.Current.Members
+		reserved += info.Current.Used["eventsPerDay"]
 		var roster []auditSubscriber
 		for _, peer := range h.participants() {
 			roster = append(roster, peer.tenants...)
@@ -319,12 +339,12 @@ func (c *commercialTrial) window(t *testing.T, name string, idle func() json.Raw
 		history[path+"margin/"+strconv.Itoa(info.Version)] = raw
 		var net, expense, allocated int64
 		for _, line := range bill.Charges {
-			line.verify(t, steadySeconds)
+			account(line)
 			expense += line.Nano
 		}
 		for _, v := range roster {
 			for member, tier := range info.Reservations {
-				if tier != v.tier || v.reservation != "" && v.reservation != member {
+				if tier != v.tier || v.reservation != member {
 					continue
 				}
 				p := bill.Portions[member]
@@ -373,7 +393,7 @@ func (c *commercialTrial) window(t *testing.T, name string, idle func() json.Raw
 			t.Fatal("reserve costs charged to tenant")
 		}
 		for _, line := range bill.Charges {
-			line.verify(t, steadySeconds)
+			account(line)
 			overhead += line.Nano
 		}
 		if overhead != bill.CostNano {
@@ -396,6 +416,7 @@ func (c *commercialTrial) window(t *testing.T, name string, idle func() json.Raw
 	if json.Unmarshal(c.api.call(t, c.finance.key, fleetPath, nil, 200), &report) != nil || len(report.Versions) != 2 || report.Active != len(hosts) || report.RevenueNano != sales || report.CostNano != total || report.RetainedNano != overhead || report.MonthlyMinor != price || report.MonthlyForecastNano <= 0 || report.MonthlyEquivalentNano != total*month/steadySeconds || report.TargetBps != 3000 || report.BelowTarget {
 		t.Fatal("consolidated fleet margin")
 	}
+	t.Logf("UTIL window=%s seats=%d/%d quota=%d/%d totalCpuNS=%d elkCpuNS=%d", name, seats, 2*len(hosts), reserved, 24*len(hosts), cpu, elkCPU)
 	t.Logf("PORTFOLIO window=%s estimateNano=%d monthlyNano=%d forecastBps=%d actualBps=%d", name, report.MonthlyForecastNano, report.MonthlyEquivalentNano, report.ForecastBps, report.GrossBps)
 	t.Logf("FLEET window=%s pools=%d events=%d monthSeconds=%d activeNano=%d retainedNano=%d costNano=%d revenueNano=%d quoteFen=%d bps=%d", name, len(hosts), events, month, cost, overhead, total, sales, price, (sales-total)*10000/sales)
 	if total*month > price*7000000*steadySeconds {
@@ -430,6 +451,12 @@ func exerciseFleet(t *testing.T, ctx context.Context, root, dir string, teams []
 	}
 	on := openSearchTrial(t, ctx, &primary, paas, runtime)
 	subs := []auditSubscriber{c.selectTier(t, "basic", 0, c.buyer, c.other), c.selectTier(t, "professional", 1, c.other, c.buyer)}
+	for i := range subs {
+		subs[i].reservation = c.shareKey(subs[i].tier)
+		if subs[i].reservation == "" {
+			t.Fatal("missing primary purchase")
+		}
+	}
 	var sensitive []string
 	first := hostAudit(t, ctx, root, t.TempDir(), primary, db, c, subs, on, func(h *auditHost) {
 		for _, v := range h.tenants {

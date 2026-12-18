@@ -21,7 +21,7 @@ func (l Ledger) Route(ctx context.Context) (domain.Route, error) {
 
 func (l Ledger) Reply(ctx context.Context, r domain.Route, proof domain.ProjectionReply) error {
 	return l.within(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "UPDATE workspace SET projection_reply=$1 WHERE space=$2 AND runtime_login=current_user AND projection_move=$3", proof, l.Space, r)
+		tag, err := tx.Exec(ctx, "UPDATE workspace SET projection_reply=$1 WHERE space=$2 AND runtime_login=current_user AND projection_move=$3 AND (projection_reply IS NULL OR projection_reply->>'failed'='false')", proof, l.Space, r)
 		if err == nil && tag.RowsAffected() != 1 {
 			return domain.Conflict
 		}

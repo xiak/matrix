@@ -351,7 +351,11 @@ func (s Service) Capacity(ctx context.Context, g Grant, id string) (any, error) 
 		keys[m.ID] = m.Profile
 		mix = append(mix, m.Profile)
 	}
-	_, calibrated := p.Sample.Apply(s.Policy.Workbench.ELK.Shared, s.Policy.sampleBasis(id, mix), s.Now())
+	if p.Hosting && p.Phase == cost.Parked {
+		d.Scope = standbyScope(d.Scope, p)
+		d.retained = true
+	}
+	_, calibrated := p.Sample.Apply(d.forecastBase(s.Policy.Workbench.ELK.Shared), s.Policy.sampleBasis(id, mix), s.Now())
 	result := map[string]any{"capacity": d.Capacity, "version": p.Version, "current": load, "reservations": keys, "calibrated": calibrated}
 	if p.Transfer != nil {
 		result["moving"] = true

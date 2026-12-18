@@ -58,7 +58,10 @@ func (db Database) Provision(ctx context.Context) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO commerce.active(period,fingerprint)
  SELECT period,$3 FROM commerce.periods WHERE period=$1 AND basis=$2::jsonb
  ON CONFLICT (singleton) DO UPDATE SET period=excluded.period,fingerprint=excluded.fingerprint
- WHERE commerce.active.period<=excluded.period`, b.Period, b, db.fingerprint)
+ WHERE commerce.active.period<=excluded.period
+ AND (commerce.active.fingerprint=excluded.fingerprint OR NOT EXISTS (
+    SELECT FROM (SELECT DISTINCT ON(pool) snapshot FROM commerce.pool_history ORDER BY pool,revision DESC) latest
+    WHERE snapshot ? 'transfer'))`, b.Period, b, db.fingerprint)
 		if err != nil {
 			return err
 		}
