@@ -894,6 +894,9 @@ func runAuthorityProcessMode(
 		duration = (18 + settleMinutes + warmMinutes + billedMinutes) * time.Minute
 		if elasticTrial() {
 			duration = 49 * time.Minute // two independent installations and four windows
+			if os.Getenv("MATRIX_AUDIT_WAN_DIR") != "" {
+				duration = 160 * time.Minute
+			}
 		} else if poolTrial() != "" {
 			duration += billedMinutes * time.Minute // independent calibration window
 		}

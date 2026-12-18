@@ -471,13 +471,19 @@ func regionalQuote(t *testing.T, ctx context.Context, root, dir, route string) s
 	costs := map[string]int64{"web": 3, "postgres": 2, "elasticsearch": 8, "logstash": 5, "kibana": 4}
 	running := doc{}
 	mode := os.Getenv("MATRIX_AUDIT_SEGMENT_TRIAL")
-	protected := os.Getenv("MATRIX_REGIONAL_SCENARIO") == "recovery" || mode != ""
+	wan := os.Getenv("MATRIX_AUDIT_WAN_DIR") != ""
+	protected := wan || os.Getenv("MATRIX_REGIONAL_SCENARIO") == "recovery" || mode != ""
 	seconds, cpu := int64(180000), int64(45000000000)
 	if protected {
 		seconds, cpu = 420000, 85000000000
 	}
 	effort := func(warm bool) doc {
 		result := doc{}
+		seconds, cpu := seconds, cpu
+		storage := int64(1 << 27)
+		if wan && !warm {
+			seconds, cpu, storage = 2400000, 700000000000, 3<<30
+		}
 		for k, price := range costs {
 			if warm && k == "web" {
 				continue
@@ -485,7 +491,7 @@ func regionalQuote(t *testing.T, ctx context.Context, root, dir, route string) s
 			running[k] = rate(price, 36000000)
 			u := doc{"cpuNs": cpu, "runningMs": seconds}
 			if k == "postgres" {
-				u["byteMs"] = int64(1<<27) * seconds
+				u["byteMs"] = storage * seconds
 			}
 			result[k] = u
 		}
@@ -515,6 +521,12 @@ func regionalQuote(t *testing.T, ctx context.Context, root, dir, route string) s
 		}
 		terms["tariff"].(doc)["protection"] = true
 		terms["budgetMinor"] = 16
+		if wan {
+			terms["budgetMinor"] = 150
+			for _, v := range []doc{source, target, edge} {
+				v["sentBytes"] = int64(256 << 20)
+			}
+		}
 		terms["plan"] = []doc{source, target, edge}
 	}
 	binary := buildAuthorityBinary(t, ctx, root, dir, "matrix-commerce", "./app/service/commerce/cmd/matrix-commerce")

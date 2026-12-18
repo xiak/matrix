@@ -148,7 +148,16 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 			if r := performJSON(t, http.MethodGet, path, commercial.buyer.key, nil); r.Status != 404 {
 				t.Fatal("buyer can see provider resources", r.Status)
 			}
-			if mode := os.Getenv("MATRIX_AUDIT_SEGMENT_TRIAL"); mode != "" {
+			if os.Getenv("MATRIX_AUDIT_WAN_DIR") != "" {
+				sensitive = append(sensitive, exerciseWANSite(t, ctx, root, &team, address, paas, runtime)...)
+				for k := range teams {
+					teams[k].credential = teams[k].newSession(t)
+					sensitive = append(sensitive, teams[k].credential)
+				}
+				team.credential = teams[i].credential
+				commercial.buyer.key = commercial.buyer.newSession(t)
+				sensitive = append(sensitive, commercial.buyer.key)
+			} else if mode := os.Getenv("MATRIX_AUDIT_SEGMENT_TRIAL"); mode != "" {
 				sensitive = append(sensitive, exerciseJournalSites(t, ctx, root, mode, []serviceTeam{team, teams[catalog-1], teams[catalog]}, address, paas, runtime)...)
 			} else if path := os.Getenv("MATRIX_REGIONAL_STUDY"); path != "" {
 				sensitive = append(sensitive, exerciseRegional(t, ctx, root, path, team, address, paas, runtime)...)

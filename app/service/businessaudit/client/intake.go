@@ -1,0 +1,232 @@
+// Package client connects a producer directly to two independent audit
+// entrances. Every producer owns its routing state, with no central proxy.
+package client
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"sync/atomic"
+	"time"
+
+	"github.com/xiak/matrix/api/contractjson"
+	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
+)
+
+var Unavailable = errors.New("audit intake unavailable")
+
+type route struct {
+	index int
+	live  context.Context
+	stop  context.CancelFunc
+}
+
+type Client struct {
+	sites    [2]string
+	token    string
+	data     *http.Client
+	current  atomic.Pointer[route]
+	lifetime context.Context
+}
+
+// Result retains transport attempt counts even if recovery was transparent
+// to the application. HTTP authorization and quota decisions are terminal.
+type Result struct {
+	Status, Attempts int
+	Body             []byte
+	Endpoint         string
+	Attempted        time.Time
+}
+
+// New accepts only provider-configured HTTPS origins. Cancel the lifetime
+// to stop all probes and requests. The private roots are shared exclusively
+// by the two approved endpoints.
+func New(ctx context.Context, sites [2]string, roots *x509.CertPool, credential string) (*Client, error) {
+	if roots == nil || len(credential) < 32 || sites[0] == sites[1] {
+		return nil, domain.Invalid
+	}
+	for _, site := range sites {
+		u, e := url.Parse(site)
+		if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || site != "https://"+u.Host {
+			return nil, domain.Invalid
+		}
+	}
+	pool := roots.Clone()
+	channel := func() *http.Client {
+		return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}, ForceAttemptHTTP2: true, MaxConnsPerHost: 32, MaxIdleConnsPerHost: 32, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
+	c := &Client{sites: sites, token: credential, data: channel(), lifetime: ctx}
+	go c.monitor(channel())
+	return c, nil
+}
+
+func (c *Client) monitor(check *http.Client) {
+	defer check.CloseIdleConnections()
+	defer c.data.CloseIdleConnections()
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+	var streak [2]int
+	for {
+		var ok [2]bool
+		done := make(chan int, 2)
+		for i, site := range c.sites {
+			go func() {
+				ctx, cancel := context.WithTimeout(c.lifetime, 420*time.Millisecond)
+				defer cancel()
+				req, _ := http.NewRequestWithContext(ctx, "GET", site+"/ready", nil)
+				res, err := check.Do(req)
+				if err == nil {
+					res.Body.Close()
+					if res.StatusCode == 204 {
+						done <- i
+						return
+					}
+				}
+				done <- -1
+			}()
+		}
+		for range 2 {
+			if i := <-done; i >= 0 {
+				ok[i] = true
+			}
+		}
+		for i, up := range ok {
+			if up {
+				streak[i]++
+			} else {
+				streak[i] = 0
+			}
+		}
+		old := c.current.Load()
+		next := -1
+		switch {
+		case ok[0] && (!ok[1] || old == nil || old.index == 0 || streak[0] >= 3):
+			next = 0
+		case ok[1]:
+			next = 1
+		}
+		if old == nil || old.index != next {
+			var r *route
+			if next >= 0 {
+				ctx, cancel := context.WithCancel(c.lifetime)
+				r = &route{next, ctx, cancel}
+			}
+			c.current.Store(r)
+			// Interrupt requests stuck on a failed socket. A healthy standby
+			// drains requests already sent to it during a planned return.
+			if old != nil {
+				if !ok[old.index] {
+					old.stop()
+				} else {
+					time.AfterFunc(7*time.Second, old.stop)
+				}
+			}
+		}
+		select {
+		case <-c.lifetime.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (c *Client) Active() string {
+	if r := c.current.Load(); r != nil && r.live.Err() == nil {
+		return c.sites[r.index]
+	}
+	return ""
+}
+
+// Submit freezes the exact body once. No generic HTTP method or user URL
+// can be replayed, and an ambiguous success always keeps its original ID.
+func (c *Client) Submit(ctx context.Context, body []byte) (Result, error) {
+	body = bytes.Clone(body)
+	var event domain.Event
+	if contractjson.DecodeObjectBytes(body, 4096, &event) != nil || !domain.ValidID(event.ID) {
+		return Result{}, domain.Invalid
+	}
+	return c.call(ctx, "POST", "/v1/events", body)
+}
+
+func (c *Client) Receipt(ctx context.Context, id string) (Result, error) {
+	if !domain.ValidID(id) || id == "." || id == ".." {
+		return Result{}, domain.Invalid
+	}
+	return c.call(ctx, "GET", "/v1/receipts/"+url.PathEscape(id), nil)
+}
+
+func (c *Client) Usage(ctx context.Context) (Result, error) {
+	return c.call(ctx, "GET", "/v1/usage", nil)
+}
+
+func (c *Client) call(ctx context.Context, method, path string, body []byte) (Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(c.lifetime, cancel)
+	defer stop()
+	var result Result
+	for ctx.Err() == nil {
+		r := c.current.Load()
+		if r != nil && r.live.Err() == nil {
+			result.Endpoint = c.sites[r.index]
+			result.Attempts++
+			result.Attempted = time.Now()
+			status, data, err := c.attempt(ctx, r, method, result.Endpoint+path, body)
+			if err == nil && status != 502 && status != 503 && status != 504 {
+				result.Status, result.Body = status, data
+				return result, nil
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			if c.current.Load() != r {
+				continue
+			}
+		}
+		pause := min(25*time.Millisecond<<min(result.Attempts, 4), 400*time.Millisecond)
+		select {
+		case <-ctx.Done():
+		case <-time.After(pause):
+		}
+	}
+	if c.lifetime.Err() != nil {
+		return result, c.lifetime.Err()
+	}
+	if ctx.Err() != nil {
+		return result, ctx.Err()
+	}
+	return result, Unavailable
+}
+func (c *Client) attempt(parent context.Context, r *route, method, target string, body []byte) (int, []byte, error) {
+	timeout := 7 * time.Second
+	if method == "GET" {
+		timeout = 800 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	stop := context.AfterFunc(r.live, cancel)
+	defer stop()
+	req, e := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
+	if e != nil {
+		return 0, nil, e
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if method == "POST" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, e := c.data.Do(req)
+	if e != nil {
+		return 0, nil, e
+	}
+	defer resp.Body.Close()
+	raw, e := io.ReadAll(io.LimitReader(resp.Body, 8193))
+	if e != nil || len(raw) > 8192 {
+		return 0, nil, Unavailable
+	}
+	return resp.StatusCode, raw, nil
+}
