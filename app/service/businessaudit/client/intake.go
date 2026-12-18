@@ -32,7 +32,8 @@ type route struct {
 // Bound the number of ambiguous writes if a site disappears. Queueing
 // belongs to the caller's deadline and does not consume a network attempt.
 // Reads and probes never compete for these slots.
-const maxOutstandingWrites = 512
+// Leave room for the next partial segment while replies cross the WAN.
+const maxOutstandingWrites = 896
 
 type Client struct {
 	dispatch chan struct{}

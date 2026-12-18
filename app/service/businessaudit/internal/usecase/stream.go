@@ -18,7 +18,7 @@ import (
 // The log orders conditional proposals. It cannot decide what constitutes
 // an acceptable audit event, or whether an index is safe to serve.
 type OrderedLog interface {
-	Changes() <-chan struct{}
+	Changes() <-chan uint64
 	Barrier(context.Context) (uint64, error)
 	Propose(context.Context, []byte) error
 }
@@ -203,13 +203,14 @@ func (s *Stream) write(ctx context.Context, batch []request) ([]answer, error) {
 	// durable change and always obtain a fresh quorum proof. The timer
 	// bounds missed notifications, including a discarded proposal.
 	for s.progress.Load() == b.Through {
+		var durable uint64
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-s.log.Changes():
+		case durable = <-s.log.Changes():
 		case <-time.After(150 * time.Millisecond):
 		}
-		if e = s.advance(ctx, s.Ready() != nil); e != nil {
+		if e = s.advance(ctx, s.Ready() != nil, durable); e != nil {
 			return nil, e
 		}
 		// An election marker can overtake a proposal forwarded to a lost
@@ -271,7 +272,7 @@ func (s *Stream) Run(ctx context.Context) error {
 		var err error
 		if !justPublished || s.Ready() != nil {
 			work, cancel := context.WithTimeout(ctx, deadline)
-			err = s.advance(work, !recovered || s.Ready() != nil)
+			err = s.advance(work, !recovered || s.Ready() != nil, 0)
 			cancel()
 		}
 		justPublished = false
@@ -326,7 +327,7 @@ func (s *Stream) Run(ctx context.Context) error {
 			// Under sustained load the queue is usually one partial window
 			// short of capacity. Do not wait for a WAN round trip to fill it.
 			coalesce := 45 * time.Millisecond
-			if len(s.queue) >= limit*3/4 {
+			if len(s.queue) >= limit*3/4 || limit > domain.SegmentLimit && len(s.queue) >= limit/2 {
 				coalesce = 3 * time.Millisecond
 			}
 			delay := time.NewTimer(coalesce)
@@ -397,9 +398,52 @@ func (s *Stream) probe(ctx context.Context) (uint64, *time.Time, error) {
 	return n, &at, err
 }
 
-func (s *Stream) advance(ctx context.Context, recovering bool) error {
+func (s *Stream) replayNext(ctx context.Context, after uint64) error {
+	data, err := s.store.Committed(ctx, after)
+	if err != nil {
+		return err
+	}
+	b, err := decodeSegment(data)
+	if err != nil {
+		return err
+	}
+	return s.store.ApplySegment(ctx, s.source, after+1, b)
+}
+
+// A durable notification allows us to stage the next committed entry
+// while ReadIndex is in flight. The journal enforces the applied cursor
+// and committed bound in storage. No search publication, routing change
+// or receipt release is allowed until the fresh proof covers that entry.
+func (s *Stream) stageAndProbe(ctx context.Context, durable uint64) (uint64, *time.Time, error) {
+	after := s.applied.Load()
+	if durable <= after || s.capacity <= domain.SegmentLimit || s.Ready() != nil {
+		return s.probe(ctx)
+	}
+	work, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.replayNext(work, after) }()
+	target, proof, err := s.probe(ctx)
+	if err != nil {
+		cancel()
+	}
+	local := <-done
+	if local != nil && !errors.Is(local, context.Canceled) {
+		return 0, nil, local
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	if local != nil || target <= after {
+		return 0, nil, Pending
+	}
+	return target, proof, nil
+}
+
+func (s *Stream) advance(ctx context.Context, recovering bool, durable uint64) error {
 	for {
-		target, probe, e := s.probe(ctx)
+		target, probe, e := s.stageAndProbe(ctx, durable)
+		durable = 0
 		if e != nil {
 			return e
 		}
@@ -473,15 +517,7 @@ func (s *Stream) drain(ctx context.Context, target uint64) (domain.Recovery, err
 		if n < target && len(rows) < domain.ProjectionLimit && (segments > 1 || len(rows) == 0) {
 			// Do not block on a future commit after reaching the read barrier.
 			for count := 0; n < target && count < segments; count++ {
-				data, err := s.store.Committed(ctx, n)
-				if err != nil {
-					return position, err
-				}
-				b, err := decodeSegment(data)
-				if err != nil {
-					return position, err
-				}
-				err = s.store.ApplySegment(ctx, s.source, n+1, b)
+				err := s.replayNext(ctx, n)
 				if errors.Is(err, domain.Backlog) {
 					break
 				}

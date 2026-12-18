@@ -356,7 +356,7 @@ func (c observedCommit) Barrier(context.Context) (uint64, error) {
 	}
 	return uint64(c), nil
 }
-func (c observedCommit) Changes() <-chan struct{}              { return nil }
+func (c observedCommit) Changes() <-chan uint64                { return nil }
 func (c observedCommit) Propose(context.Context, []byte) error { return domain.Denied }
 
 func TestSearchDelayCannotKeepAnIsolatedOrLaggingEntranceReady(t *testing.T) {
@@ -384,6 +384,58 @@ func TestSearchDelayCannotKeepAnIsolatedOrLaggingEntranceReady(t *testing.T) {
 					t.Fatal("incorrect visibility or quorum readiness", err, s.Ready())
 				}
 			})
+		})
+	}
+}
+
+type committedEntry struct {
+	SegmentStore
+	observedCommit
+	staged    chan struct{}
+	allowRead chan struct{}
+}
+
+func (p *committedEntry) Committed(context.Context, uint64) ([]byte, error) {
+	return nil, nil // election marker
+}
+func (p *committedEntry) ApplySegment(context.Context, domain.Source, uint64, *domain.Segment) error {
+	close(p.staged)
+	return nil
+}
+func (p *committedEntry) Barrier(ctx context.Context) (uint64, error) {
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-p.allowRead:
+		return p.observedCommit.Barrier(ctx)
+	}
+}
+func TestDurableReplayCannotAdvanceReceiptsBeforeFreshMajority(t *testing.T) {
+	for _, through := range []observedCommit{0, 1, 2} {
+		synctest.Test(t, func(t *testing.T) {
+			entry := &committedEntry{observedCommit: through, staged: make(chan struct{}), allowRead: make(chan struct{})}
+			stream := NewStream(domain.Source{ID: "app", Space: "team"}, entry, entry, nil, false, domain.Plan{EventsPerSegment: 512})
+			now := time.Now()
+			stream.applied.Store(1)
+			stream.healthy.Store(&now)
+			reply := make(chan error, 1)
+			go func() {
+				_, _, err := stream.stageAndProbe(t.Context(), 2)
+				reply <- err
+			}()
+			synctest.Wait()
+			select {
+			case <-entry.staged:
+			default:
+				t.Fatal("committed replay blocked on the network")
+			}
+			if len(reply) != 0 || stream.applied.Load() != 1 || stream.visible(1) {
+				t.Fatal("published without a proof")
+			}
+			close(entry.allowRead)
+			if err := <-reply; (through == 2) != (err == nil) {
+				t.Fatal("incorrect quorum coverage", through, err)
+			}
 		})
 	}
 }
@@ -482,7 +534,7 @@ func TestRejoinValidatesBoundaryTailAndSearch(t *testing.T) {
 type raceForPrefix struct {
 	SegmentStore
 	proposals []string
-	changes   chan struct{}
+	changes   chan uint64
 	winner    domain.Record
 	committed atomic.Bool
 	plan      domain.Plan
@@ -496,7 +548,7 @@ func (p *raceForPrefix) Admission(context.Context, domain.Source, time.Time, []s
 	}
 	return p.plan, domain.Head{}, known, nil
 }
-func (p *raceForPrefix) Changes() <-chan struct{} { return p.changes }
+func (p *raceForPrefix) Changes() <-chan uint64 { return p.changes }
 func (p *raceForPrefix) Propose(_ context.Context, raw []byte) error {
 	p.proposals = append(p.proposals, string(raw))
 	b, err := decodeSegment(raw)
@@ -510,7 +562,7 @@ func (p *raceForPrefix) Propose(_ context.Context, raw []byte) error {
 		}
 		p.winner = rows[0]
 	}
-	p.changes <- struct{}{} // An unrelated notification before majority commitment.
+	p.changes <- 0 // An unrelated notification before majority commitment.
 	return nil
 }
 func (p *raceForPrefix) Barrier(context.Context) (uint64, error) {
@@ -533,7 +585,7 @@ func TestWriteRequiresConfirmedPrefixEvenAfterWakeup(t *testing.T) {
 				f, _, _ := reviewExample(t)
 				e := f.records[0].Event
 				p := &raceForPrefix{
-					changes: make(chan struct{}, 1),
+					changes: make(chan uint64, 1),
 					source:  domain.Source{Space: "beta", ID: "app", Actions: []string{e.Action}},
 					plan:    domain.Plan{Tier: "professional", RetentionDays: 30, EventsPerSecond: 1000, ConcurrentQueries: 1, Revision: "stream", EventsPerDay: 10000, MaxEventBytes: 1024, MaxPending: 256, Segmented: true},
 				}
@@ -579,7 +631,7 @@ func TestWriteRequiresConfirmedPrefixEvenAfterWakeup(t *testing.T) {
 				}
 				p.committed.Store(true)
 				if scenario != "lost hint" {
-					p.changes <- struct{}{}
+					p.changes <- 0
 					synctest.Wait()
 					if len(done) == 0 {
 						t.Fatal("durable progress did not wake the writer")
