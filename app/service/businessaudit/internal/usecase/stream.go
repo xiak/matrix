@@ -194,6 +194,8 @@ func (s *Stream) write(ctx context.Context, batch []request) ([]answer, error) {
 	if err != nil {
 		return nil, err
 	}
+	proposedAt := s.applied.Load()
+	resent := false
 	if err = s.log.Propose(ctx, raw); err != nil {
 		return nil, err
 	}
@@ -209,6 +211,15 @@ func (s *Stream) write(ctx context.Context, batch []request) ([]answer, error) {
 		}
 		if e = s.advance(ctx, s.Ready() != nil); e != nil {
 			return nil, e
+		}
+		// An election marker can overtake a proposal forwarded to a lost
+		// leader. Resend the same conditional append once, only after a
+		// fresh majority proves the log moved without extending this chain.
+		if !resent && s.progress.Load() == b.Through && s.applied.Load() > proposedAt && s.verified.Digest == b.Previous {
+			if err = s.log.Propose(ctx, raw); err != nil {
+				return nil, err
+			}
+			resent = true
 		}
 	}
 	// drain read back the persisted rows, verified every linked receipt
@@ -346,7 +357,13 @@ func (s *Stream) Run(ctx context.Context) error {
 				justPublished = localThrough > before
 			}
 			if s.standby && e == nil && s.progress.Load()-before >= domain.SegmentLimit/4 && (s.capacity == domain.SegmentLimit || len(batch) > 64) {
-				resume = time.Now().Add(min(time.Since(started)/2, 1200*time.Millisecond))
+				pause := min(time.Since(started)/2, 1200*time.Millisecond)
+				if s.capacity > domain.SegmentLimit {
+					// A slow election consumes no replay capacity. Keep a
+					// catch-up interval, without repeating the election delay.
+					pause = min(time.Since(started)/3, 300*time.Millisecond)
+				}
+				resume = time.Now().Add(pause)
 			}
 			for i, r := range batch {
 				if e != nil {

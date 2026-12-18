@@ -162,14 +162,27 @@ func (q Shared) verifyGroup(index string, d document, rows []domain.Record) erro
 	}
 	for i, r := range rows {
 		id := r.DocumentID()
-		k, _, _, err := q.binding(index, id)
+		_, aad, aead, err := q.binding(index, id)
 		if err != nil {
 			return err
 		}
-		e := envelope{ID: k}
-		e.Record.Sealed = g.Record.Sealed[i]
-		v, err := q.open(index, id, e)
-		if err != nil || v != r {
+		// The ordered group already binds the document IDs. Authenticate
+		// each ciphertext against its own tenant, index and document, then
+		// compare the whole plaintext to the validated record. Older formatted
+		// payloads still go through the closed-schema decoder.
+		sealed := g.Record.Sealed[i]
+		if len(sealed) < aead.Overhead() || r.Receipt.Space != q.Space || !r.Receipt.Matches(r.Event) {
+			return domain.Corrupt
+		}
+		raw, err := aead.Open(nil, nil, sealed, aad)
+		if err != nil || len(raw) > 32768 {
+			return domain.Corrupt
+		}
+		if canonical, err := json.Marshal(r); err == nil && bytes.Equal(raw, canonical) {
+			continue
+		}
+		var actual domain.Record
+		if contractjson.DecodeObjectBytes(raw, 32768, &actual) != nil || actual != r {
 			return domain.Corrupt
 		}
 	}

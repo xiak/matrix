@@ -29,7 +29,13 @@ type route struct {
 	admitted      <-chan struct{}
 }
 
+// Bound the number of ambiguous writes if a site disappears. Queueing
+// belongs to the caller's deadline and does not consume a network attempt.
+// Reads and probes never compete for these slots.
+const maxOutstandingWrites = 512
+
 type Client struct {
+	dispatch chan struct{}
 	sites    [2]string
 	token    string
 	channel  func() *http.Client
@@ -63,14 +69,14 @@ func New(ctx context.Context, sites [2]string, roots *x509.CertPool, credential 
 	channel := func() *http.Client {
 		return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}, ForceAttemptHTTP2: true, MaxConnsPerHost: 32, MaxIdleConnsPerHost: 32, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	c := &Client{sites: sites, token: credential, channel: channel, lifetime: ctx}
+	c := &Client{sites: sites, token: credential, channel: channel, lifetime: ctx, dispatch: make(chan struct{}, maxOutstandingWrites)}
 	go c.monitor(channel())
 	return c, nil
 }
 
 func (c *Client) monitor(check *http.Client) {
 	defer check.CloseIdleConnections()
-	ticker := time.NewTicker(150 * time.Millisecond)
+	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	var streak [2]int
 	var draining *route
@@ -79,7 +85,7 @@ func (c *Client) monitor(check *http.Client) {
 		done := make(chan int, 2)
 		for i, site := range c.sites {
 			go func() {
-				ctx, cancel := context.WithTimeout(c.lifetime, 420*time.Millisecond)
+				ctx, cancel := context.WithTimeout(c.lifetime, 280*time.Millisecond)
 				defer cancel()
 				req, _ := http.NewRequestWithContext(ctx, "GET", site+"/ready", nil)
 				res, err := check.Do(req)
@@ -222,11 +228,19 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 					case <-r.admitted:
 					}
 				}
+				select {
+				case c.dispatch <- struct{}{}:
+				case <-ctx.Done():
+					continue
+				case <-r.live.Done():
+					continue
+				}
 				r.writing.Add(1)
 				// Recheck after registration so a concurrent handover either
 				// sees this attempt or excludes it before any bytes are sent.
 				if c.current.Load() != r || ctx.Err() != nil {
 					r.writing.Add(-1)
+					<-c.dispatch
 					continue
 				}
 			}
@@ -236,6 +250,7 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 			status, data, err := c.attempt(ctx, r, method, result.Endpoint+path, body)
 			if method == "POST" {
 				r.writing.Add(-1)
+				<-c.dispatch
 			}
 			if err == nil && status != 502 && status != 503 && status != 504 {
 				result.Status, result.Body = status, data
