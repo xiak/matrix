@@ -131,6 +131,25 @@ func TestThreeVotersRequireFreshMajority(t *testing.T) {
 		return 0
 	}
 	startAt := waitFor(0, 0)
+	// Receipt lookup and the stream may ask the same voter for a
+	// fresh prefix concurrently. Neither may steal another reply.
+	results := make(chan error, 8)
+	round, finish := context.WithTimeout(t.Context(), 3*time.Second)
+	defer finish()
+	for range cap(results) {
+		go func() {
+			n, err := nodes[0].Barrier(round)
+			if err == nil && n < startAt {
+				t.Error("regressed read watermark")
+			}
+			results <- err
+		}()
+	}
+	for range cap(results) {
+		if err := <-results; err != nil {
+			t.Error("concurrent read", err)
+		}
+	}
 	if e := nodes[0].Propose(t.Context(), []byte("first")); e != nil {
 		t.Fatal(e)
 	}
