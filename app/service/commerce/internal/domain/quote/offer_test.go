@@ -185,7 +185,7 @@ func TestSolutionRecommendationKeepsJointEvidenceAndAmounts(t *testing.T) {
 	tenant := offer("tenancy", "enterprises", "retentionHours")
 	audit := offer("business-audit", "eventsPerDay", "maxEventBytes", "eventsPerSecond", "retentionDays", "concurrentQueries", "maxExport", "maxPending")
 	template := Template{"trial", "r1", "solo", "", []Qualification{{"trial", "trial", "reviewed", 10, 30}}}
-	b := Brief{"trial", "r1", "solo", "sandbox", "best-effort", Values{"enterprises": 2, "retentionHours": 24, "eventsPerDay": 3, "maxEventBytes": 1000, "typicalBytes": 100, "eventsPerSecond": 1, "peakSeconds": 2, "retentionDays": 30, "onlineDays": 7, "concurrentQueries": 1, "maxExport": 0}, "", 2000}
+	b := Brief{"", "trial", "r1", "solo", "sandbox", "best-effort", Values{"enterprises": 2, "retentionHours": 24, "eventsPerDay": 3, "maxEventBytes": 1000, "typicalBytes": 100, "eventsPerSecond": 1, "peakSeconds": 2, "retentionDays": 30, "onlineDays": 7, "concurrentQueries": 1, "maxExport": 0}, "", 2000}
 	opt := Option{Choice{Mode: "recommend"}, Choice{Mode: "recommend"}, "application"}
 	get := func() (Recommendation, error) {
 		all, err := template.Candidates(b, opt, tenant, audit, now)

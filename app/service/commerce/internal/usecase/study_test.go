@@ -13,6 +13,14 @@ type studyReceipts struct {
 	Storage
 	byBuyer map[string]Record
 	bundle  Solution
+	pool    PoolSnapshot
+}
+
+func (db studyReceipts) PoolState(_ context.Context, id string, version int64) (PoolSnapshot, error) {
+	if id != db.pool.ID || (version != 0 && version != db.pool.Version) {
+		return PoolSnapshot{}, Missing
+	}
+	return db.pool, nil
 }
 
 func (db studyReceipts) Lookup(_ context.Context, buyer, id string) (Record, error) {
@@ -156,7 +164,7 @@ func TestTieredSearchCostsFollowOccupiedReservations(t *testing.T) {
 			place = "dedicated"
 		}
 		o.Profiles = append(o.Profiles, quote.Profile{ID: id, Placement: place, Limits: map[string]quote.Limit{
-			"eventsPerDay": fixed(8 << i), "maxEventBytes": fixed(1024), "retentionDays": fixed(30),
+			"eventsPerDay": fixed(8 << i), "eventsPerSecond": fixed(2 << i), "concurrentQueries": fixed(1 << i), "maxEventBytes": fixed(1024), "retentionDays": fixed(30),
 		}})
 		rules[id] = quote.Pricing{TargetBPS: 3000, MinimumMinor: 100, BudgetMinor: 10000, ForecastMinor: 1}
 	}
@@ -200,6 +208,56 @@ func TestTieredSearchCostsFollowOccupiedReservations(t *testing.T) {
 		t.Fatal("dedicated subscriber counted in the shared pool")
 	}
 	capacity.SharedProfiles = nil
+	// The only allowed replacement is the buyer's own live slot. A new
+	// member (even of the same tier) changes the mix and must be costed cold.
+	d := p.Studies["published"]
+	d.Capacity = &cost.Capacity{MaxMembers: 2, Limits: map[string]int64{"eventsPerDay": 24, "eventsPerSecond": 6, "concurrentQueries": 3}}
+	d.Dimension = "eventsPerDay"
+	p.Studies["published"] = d
+	slot := PoolMember{Purchase: Purchase{ID: "one", Buyer: "a", Quote: "order-business-audit"}, Profile: "base", Units: poolUnits(o.Profiles[0], d.Capacity.Limits)}
+	sample := &cost.Calibration{From: now.Add(-5 * time.Minute), Until: now, Basis: p.sampleBasis([]string{"base"}), Prior: capacity.Shared, MilliCPU: map[string]int64{}}
+	for k := range capacity.Shared {
+		sample.MilliCPU[k] = 1
+	}
+	db := studyReceipts{pool: PoolSnapshot{ID: "published", Version: 2, Members: []PoolMember{slot}, Sample: sample}}
+	source := Service{DB: db, Policy: p}
+	if _, err = source.forPlacement(t.Context(), "b", "order", now); err != Missing {
+		t.Fatal("foreign renewal", err)
+	}
+	renew, err := source.forPlacement(t.Context(), "a", "order", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calibrated, err := renew.Policy.searchForecast(o, o.Profiles[0], now)
+	if err != nil || calibrated.TotalNano >= only.TotalNano || calibrated.Capacity != 8 || calibrated.PricingBasisNano != only.TotalNano-(only.TotalNano-calibrated.TotalNano)/2 {
+		t.Fatal("valid calibration not used", err)
+	}
+	repriced, err := renew.Policy.approved(o)
+	if err != nil || repriced.Profiles[0].MinimumMinor >= minimum || repriced.Profiles[0].MinimumMinor*7000000 < calibrated.PricingBasisNano {
+		t.Fatal("renewal floor", err)
+	}
+	if _, err = renew.Policy.searchForecast(o, o.Profiles[1], now); err != quote.Outside {
+		t.Fatal("renewal changed tier")
+	}
+	other, err := source.forPlacement(t.Context(), "b", "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := other.Policy.searchForecast(o, o.Profiles[1], now)
+	if err != nil || two.TotalNano != pro.TotalNano || two.Capacity != 24 {
+		t.Fatal("applied mismatched mix", err)
+	}
+	for _, change := range []string{"expiration", "tariff"} {
+		when := now.Add(24 * time.Hour)
+		if change == "tariff" {
+			when = now
+			renew.Policy.Book.Version = "new"
+		}
+		actual, err := renew.Policy.searchForecast(o, o.Profiles[0], when)
+		if err != nil || actual.TotalNano != only.TotalNano {
+			t.Fatal(change, err)
+		}
+	}
 	delete(capacity.Dedicated, "kibana")
 	if _, err = p.approved(o); err == nil {
 		t.Fatal("incomplete ELK estimate")

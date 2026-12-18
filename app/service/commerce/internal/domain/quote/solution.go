@@ -43,6 +43,7 @@ func (t Template) Valid() bool {
 }
 
 type Brief struct {
+	Renew       string `json:"renew,omitempty"`
 	Template    string `json:"template"`
 	Region      string `json:"region"`
 	Isolation   string `json:"isolation"`

@@ -156,10 +156,18 @@ func (db Database) Confirm(ctx context.Context, q quote.Trial, actor string) (at
 }
 
 func (db Database) Append(ctx context.Context, b cost.Book, facts []cost.Fact, actor string) error {
+	return db.AppendPool(ctx, "", 0, b, facts, actor)
+}
+func (db Database) AppendPool(ctx context.Context, id string, version int64, b cost.Book, facts []cost.Fact, actor string) error {
 	if b.Period != db.basis.Period {
 		return cost.Closed
 	}
 	return db.write(ctx, func(tx pgx.Tx) error {
+		if id != "" {
+			if err := lockPool(ctx, tx, id, version); err != nil {
+				return err
+			}
+		}
 		for _, f := range facts {
 			if f.Source == cost.TokenSource {
 				return usecase.Denied
@@ -297,6 +305,11 @@ func (db Database) AcceptSolution(ctx context.Context, v usecase.Solution, actor
 		if !at.Before(v.Sheet.Expires) {
 			return quote.Stale
 		}
+		if v.Admission != nil {
+			if err := savePool(ctx, tx, *v.Admission, actor); err != nil {
+				return err
+			}
+		}
 		for _, q := range v.Trials {
 			// Public product receipts identify the accepting buyer, not the adviser's
 			// internal IAM subject. The original attribution stays in the offer.
@@ -315,4 +328,62 @@ func (db Database) AcceptSolution(ctx context.Context, v usecase.Solution, actor
 		return nil
 	})
 	return
+}
+
+func (db Database) PoolState(ctx context.Context, id string, version int64) (usecase.PoolSnapshot, error) {
+	var p usecase.PoolSnapshot
+	var at time.Time
+	err := db.Pool.QueryRow(ctx, `SELECT snapshot,changed FROM commerce.pool_history WHERE pool=$1 AND ($2::bigint=0 OR revision=$2) ORDER BY revision DESC LIMIT 1`, id, version).Scan(&p, &at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if version != 0 {
+			return p, usecase.Missing
+		}
+		return usecase.PoolSnapshot{ID: id}, nil
+	}
+	p.Changed = at.UTC()
+	return p, err
+}
+
+func lockPool(ctx context.Context, tx pgx.Tx, id string, expected int64) error {
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(140303,hashtext($1))", id); err != nil {
+		return err
+	}
+	var current int64
+	if err := tx.QueryRow(ctx, "SELECT coalesce(max(revision),0) FROM commerce.pool_history WHERE pool=$1", id).Scan(&current); err != nil {
+		return err
+	}
+	if current != expected {
+		return cost.Conflict
+	}
+	return nil
+}
+
+func savePool(ctx context.Context, tx pgx.Tx, p usecase.PoolSnapshot, actor string) error {
+	if err := lockPool(ctx, tx, p.ID, p.Version-1); err != nil {
+		return err
+	}
+	if p.Sample != nil {
+		// A calibration cannot consume the same runtime interval as a bill.
+		var overlap bool
+		var resources []string
+		var account string
+		for key, reading := range p.Sample.Observation.Before {
+			account = reading.Account
+			resources = append(resources, key)
+		}
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM commerce.meter_facts WHERE source='runtime'
+   AND fact->>'account'=$4 AND fact->>'resource'=ANY($1::text[]) AND (fact->>'from')::timestamptz<$2 AND (fact->>'until')::timestamptz>$3)`, resources, p.Sample.Until, p.Sample.From, account).Scan(&overlap)
+		if err != nil {
+			return err
+		}
+		if overlap {
+			return cost.Conflict
+		}
+	}
+	_, err := tx.Exec(ctx, "INSERT INTO commerce.pool_history(pool,revision,snapshot,actor) VALUES($1,$2,$3,$4)", p.ID, p.Version, p, actor)
+	return err
+}
+
+func (db Database) ChangePool(ctx context.Context, p usecase.PoolSnapshot, actor string) error {
+	return db.write(ctx, func(tx pgx.Tx) error { return savePool(ctx, tx, p, actor) })
 }

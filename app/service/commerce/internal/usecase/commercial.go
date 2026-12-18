@@ -18,16 +18,18 @@ var (
 )
 
 type Grant struct {
-	Advises   string    `json:"advises,omitempty"`
-	Account   string    `json:"account"`
-	Principal string    `json:"principal"`
-	Until     time.Time `json:"until"`
-	Products  []string  `json:"products,omitempty"`
-	Center    string    `json:"center,omitempty"`
-	Collect   []string  `json:"collect,omitempty"`
-	Finance   bool      `json:"finance,omitempty"`
+	ReleasePools []string  `json:"releasePools,omitempty"`
+	Advises      string    `json:"advises,omitempty"`
+	Account      string    `json:"account"`
+	Principal    string    `json:"principal"`
+	Until        time.Time `json:"until"`
+	Products     []string  `json:"products,omitempty"`
+	Center       string    `json:"center,omitempty"`
+	Collect      []string  `json:"collect,omitempty"`
+	Finance      bool      `json:"finance,omitempty"`
 }
 type Policy struct {
+	placement *poolPlacement
 	Workbench *Workbench                          `json:"workbench,omitempty"`
 	Tokens    map[string]TokenStudy               `json:"tokens,omitempty"`
 	Pricing   map[string]map[string]quote.Pricing `json:"pricing,omitempty"`
@@ -64,6 +66,9 @@ func (p Policy) Valid() bool {
 		}
 	}
 	for key, study := range p.Studies {
+		if study.Capacity != nil && (p.Workbench == nil || p.Workbench.ELK == nil || p.Workbench.ELK.AuditTariff != key || !quote.ValidSolutionID(key) || !study.validSearchCapacity(p.Workbench.ELK)) {
+			return false
+		}
 		if _, token := p.Tokens[study.Scope.Product]; token || key == "" || !seen[study.Scope.Product] || !study.Scope.Valid(p.Book) || !study.valid(bound) {
 			return false
 		}
@@ -83,6 +88,12 @@ func (p Policy) Valid() bool {
 		}
 		if g.Center != "" && p.Book.Centers[g.Center].Account != g.Account {
 			return false
+		}
+		for _, pool := range g.ReleasePools {
+			d := p.Studies[pool]
+			if d.Capacity == nil || g.Center != d.Scope.Center || g.Finance || g.Advises != "" || len(g.Products) > 0 {
+				return false
+			}
 		}
 		for _, pr := range g.Products {
 			if !seen[pr] {
@@ -111,6 +122,9 @@ type Record struct {
 	Confirmed *time.Time  `json:"confirmed,omitempty"`
 }
 type Storage interface {
+	PoolState(context.Context, string, int64) (PoolSnapshot, error)
+	ChangePool(context.Context, PoolSnapshot, string) error
+	AppendPool(context.Context, string, int64, cost.Book, []cost.Fact, string) error
 	PublishSolution(context.Context, Solution) (Solution, error)
 	Solution(context.Context, string, string) (Solution, error)
 	AcceptSolution(context.Context, Solution, string) (time.Time, error)
@@ -185,6 +199,10 @@ func (s Service) Issue(ctx context.Context, g Grant, in quote.Selection) (Record
 	if err != nil {
 		return Record{}, err
 	}
+	if s.Policy.managed(t.Basis) && t.Basis.Profile(t.Result.Profile).Placement == "shared" {
+		// Capacity is reserved in the atomic solution acceptance only.
+		return Record{}, Denied
+	}
 	return s.DB.Issue(ctx, t)
 }
 func (s Service) Lookup(ctx context.Context, g Grant, id string) (Record, error) {
@@ -220,6 +238,19 @@ func (s Service) Confirm(ctx context.Context, g Grant, id, fp string) (Handoff, 
 	o, err := s.offer(g, t.Request.Product)
 	if err != nil {
 		return Handoff{}, err
+	}
+	if s.Policy.managed(o) && t.Basis.Profile(t.Result.Profile).Placement == "shared" {
+		if r.Confirmed == nil {
+			return Handoff{}, Denied
+		}
+		pool, err := s.DB.PoolState(ctx, s.Policy.Workbench.ELK.AuditTariff, 0)
+		if err != nil {
+			return Handoff{}, err
+		}
+		if !pool.contains(g.Account, id) {
+			return Handoff{}, quote.Stale
+		}
+		o = t.Basis
 	}
 	if err = t.Verify(o, g.Account, fp, s.Now()); err != nil {
 		return Handoff{}, err

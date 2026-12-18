@@ -59,6 +59,44 @@ async function exercise() {
     await page.click("#configure button");
     await page.waitForSelector("#results .amount");
     assert.equal(await page.locator("#results .amount").count(), 2);
+    if (input.pool) {
+      const first = page.locator("#results section").first();
+      const suffix = input.pool + (input.calibrated ? "-after" : "-before");
+      if (input.pool === "both") {
+        assert.match(await first.innerText(), /独享 ELK/);
+        assert.equal(await first.locator("button").count(), 0);
+        if (!input.calibrated) await capture("#results", "pool-full");
+      }
+      await page.fill("#renew", "trial");
+      if (input.pool === "professional") {
+        for (const [key, value] of Object.entries({
+          eventsPerDay: 16,
+          enterprises: 2,
+          eventsPerSecond: 4,
+          retentionDays: 60,
+          concurrentQueries: 2,
+        }))
+          await page.fill("#requirements input[name=" + key + "]", String(value));
+        await page.fill("#budget", "70");
+      } else await page.fill("#budget", "60");
+      assert.equal(await page.locator("#results section").count(), 0);
+      await page.click("#configure button");
+      await page.waitForSelector("#results .pool");
+      assert.match(await first.innerText(), /同档续订/);
+      assert.match(await first.innerText(), input.calibrated ? /已校准/ : /按核准预留/);
+      const used = { basic: 8, professional: 16, both: 24 }[input.pool];
+      assert.equal(await first.locator("progress").getAttribute("value"), String(used));
+      assert.equal(await first.locator("progress").getAttribute("max"), "24");
+      await first.locator(".pool summary").click();
+      await capture("#results", "pool-" + suffix);
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.equal(
+        await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
+        false,
+      );
+      assert.equal(errors.length, 0);
+      return;
+    }
     if (input.tiers) {
       const results = page.locator("#results section");
       const recommended = results.first();

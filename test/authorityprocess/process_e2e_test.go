@@ -892,6 +892,9 @@ func runAuthorityProcessMode(
 		// Allow for the fixed settling, warm-up and measurement windows
 		// in addition to the managed product setup and cleanup.
 		duration = (18 + settleMinutes + warmMinutes + billedMinutes) * time.Minute
+		if poolTrial() != "" {
+			duration += billedMinutes * time.Minute // independent calibration window
+		}
 	} else if mode == authorityProcessManagedProducts || mode == authorityProcessServiceTeams || mode == authorityProcessComposition {
 		duration = 18 * time.Minute
 	}
@@ -16865,7 +16868,13 @@ func waitManagedProductReady(
 	product managedProductFixture,
 ) managedservicev1.ServiceInstallation {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Minute)
+	timeout := 3 * time.Minute
+	if poolTrial() != "" && placementTrial() {
+		// Dependency binding can queue behind a service's initial health
+		// checks. Still fail immediately on a terminal failure.
+		timeout = 6 * time.Minute
+	}
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		response := performJSON(t, http.MethodGet,
 			paasEndpoint+"/managed-services/v1/service-installations/"+product.installationID,

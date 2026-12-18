@@ -57,7 +57,7 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 	}
 	base := paas + "/managed-services/v1"
 	teams := []serviceTeam{{name: "tenancy"}, {name: "business-audit"}}
-	if placementTrial() && auditExperiment() == "shared" {
+	if placementTrial() && twoSharedBuyers() {
 		teams = append(teams, serviceTeam{name: "tenancy", allocation: "tenancy-pro"})
 	}
 	var sensitive []string

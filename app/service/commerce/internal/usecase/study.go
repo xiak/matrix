@@ -21,11 +21,13 @@ type Purchase struct {
 	Quote string `json:"quote"`
 }
 type Study struct {
-	Buyer     string     `json:"buyer,omitempty"`
-	Quote     string     `json:"quote,omitempty"`
-	Scope     cost.Scope `json:"scope"`
-	Pool      []Purchase `json:"pool,omitempty"`
-	Dimension string     `json:"dimension,omitempty"`
+	revision  int64
+	Capacity  *cost.Capacity `json:"capacity,omitempty"`
+	Buyer     string         `json:"buyer,omitempty"`
+	Quote     string         `json:"quote,omitempty"`
+	Scope     cost.Scope     `json:"scope"`
+	Pool      []Purchase     `json:"pool,omitempty"`
+	Dimension string         `json:"dimension,omitempty"`
 }
 
 func (d Study) purchases() []Purchase {
@@ -35,6 +37,9 @@ func (d Study) purchases() []Purchase {
 	return []Purchase{{"direct", d.Buyer, d.Quote}}
 }
 func (d Study) valid(bound map[[2]string]bool) bool {
+	if d.Capacity != nil {
+		return d.Capacity.Valid() && d.Capacity.Limits[d.Dimension] > 0 && len(d.Pool) == 0 && d.Quote == "" && d.Buyer == "" && d.Scope.Seconds >= 300
+	}
 	if len(d.Pool) == 0 {
 		if d.Dimension != "" {
 			return false
@@ -109,10 +114,19 @@ func (s Service) confirmed(ctx context.Context, id string, d Study) (commitment,
 	if rules := s.Policy.Pricing[d.Scope.Product]; len(rules) > 0 {
 		c.key = digest([]any{c.key, rules})
 	}
+	if d.Capacity != nil {
+		c.key = digest([]any{c.key, d.revision})
+	}
 	return c, nil
 }
 
 func (s Service) Observe(ctx context.Context, g Grant, id string, o cost.Observation) error {
+	return s.record(ctx, g, id, o, false)
+}
+func (s Service) Calibrate(ctx context.Context, g Grant, id string, o cost.Observation) error {
+	return s.record(ctx, g, id, o, true)
+}
+func (s Service) record(ctx context.Context, g Grant, id string, o cost.Observation, calibrate bool) error {
 	study, ok := s.Policy.Studies[id]
 	if !ok {
 		return Denied
@@ -122,6 +136,21 @@ func (s Service) Observe(ctx context.Context, g Grant, id string, o cost.Observa
 			if !slices.Contains(g.Collect, k) {
 				return Denied
 			}
+		}
+	}
+	if calibrate && study.Capacity == nil {
+		return cost.Invalid
+	}
+	study, pool, err := s.studyAt(ctx, id, 0)
+	if err != nil {
+		return err
+	}
+	if study.Capacity != nil {
+		if calibrate && pool.Sample != nil && digest(o) == digest(pool.Sample.Observation) {
+			return nil
+		}
+		if o.Start.Before(pool.Changed) || (pool.Sample != nil && o.Start.Before(pool.Sample.Until)) {
+			return cost.Conflict
 		}
 	}
 	c, err := s.confirmed(ctx, id, study)
@@ -140,7 +169,14 @@ func (s Service) Observe(ctx context.Context, g Grant, id string, o cost.Observa
 		if o.Start.Before(*r.Confirmed) {
 			return quote.Stale
 		}
-		if err = r.Trial.Verify(offer, r.Trial.Buyer, r.Trial.Result.Fingerprint, now); err != nil {
+		approved := offer
+		if study.Capacity != nil {
+			if offer.Revision != r.Trial.Basis.Revision || offer.PricingVersion != r.Trial.Basis.PricingVersion {
+				return quote.Stale
+			}
+			approved = r.Trial.Basis
+		}
+		if err = r.Trial.Verify(approved, r.Trial.Buyer, r.Trial.Result.Fingerprint, now); err != nil {
 			return err
 		}
 	}
@@ -156,6 +192,24 @@ func (s Service) Observe(ctx context.Context, g Grant, id string, o cost.Observa
 	}
 	if _, err = bill.Allocate(c.weights, c.prices); err != nil {
 		return err
+	}
+	if calibrate {
+		cpu, err := bill.Calibrate(1000)
+		if err != nil {
+			return err
+		}
+		var mix []string
+		for _, m := range pool.Members {
+			mix = append(mix, m.Profile)
+		}
+		basis := s.Policy.sampleBasis(mix)
+		prior, _ := pool.Sample.Apply(s.Policy.Workbench.ELK.Shared, basis, bill.Until)
+		pool.Sample = &cost.Calibration{From: bill.From, Until: bill.Until, Basis: basis, Observation: o, MilliCPU: cpu, Prior: prior}
+		pool.Version++
+		return s.DB.ChangePool(ctx, pool, g.Principal)
+	}
+	if study.Capacity != nil {
+		return s.DB.AppendPool(ctx, id, pool.Version, s.Policy.Book, facts, g.Principal)
 	}
 	return s.DB.Append(ctx, s.Policy.Book, facts, g.Principal)
 }
@@ -178,9 +232,15 @@ type Statement struct {
 }
 
 func (s Service) Margin(ctx context.Context, g Grant, id string) (Statement, error) {
-	d, ok := s.Policy.Studies[id]
-	if !ok || !g.Finance {
+	return s.MarginAt(ctx, g, id, 0)
+}
+func (s Service) MarginAt(ctx context.Context, g Grant, id string, version int64) (Statement, error) {
+	if !g.Finance {
 		return Statement{}, Denied
+	}
+	d, _, err := s.studyAt(ctx, id, version)
+	if err != nil {
+		return Statement{}, err
 	}
 	c, err := s.confirmed(ctx, id, d)
 	if err != nil {

@@ -95,6 +95,8 @@ const messages = {
   forbidden: "当前会话未获授权或已失效。",
   not_found: "报价不可用，请核对编号与账号。",
   invalid_requirement: "请填全需求，核对事件大小、在线天数和保留期限。",
+  shared_capacity_exhausted: "共享池剩余容量无法满足本次预留。请调整需求或选择独享方案。",
+  conflicting_measurement: "资源池已更新，请重新计算并使用新报价编号。",
   solution_over_budget: "报价超出客户预算，调整需求或预算后重新评估。",
   outside_joint_evidence: "这组规格或峰值时长缺少联合验收依据，请调整规格或转人工评估。",
   amount_out_of_range: "数量或金额超出可计算范围。",
@@ -137,6 +139,7 @@ function clear() {
   workspace = undefined;
   byId("credential").value = "";
   byId("lookup").value = "";
+  byId("renew").value = "";
   ["requirements", "options", "context"].forEach((id) => byId(id).replaceChildren());
   byId("studio").hidden = byId("reset").hidden = true;
   byId("access").hidden = false;
@@ -272,10 +275,15 @@ function showDesign() {
   const tiered = Boolean(t.auditIsolation);
   byId("placement").value = "auto";
   byId("search-policy").hidden = !tiered;
+  byId("renewal").hidden = !workspace.managedPool;
   if (tiered) {
     byId("budget").value = "36";
     byId("selection-policy").textContent =
       "按容量和检索隔离筛选已验证规格，优先推荐达到目标毛利的最低月价。超预算可比较，调整后才能生成报价。";
+  }
+  if (workspace.managedPool) {
+    byId("selection-policy").textContent =
+      "新增方案会检查共享池剩余容量。续订请填写已确认的原报价编号，保留同档席位。报价在买方确认时才占用容量。";
   }
   byId("studio").hidden = false;
   byId("context").replaceChildren(
@@ -415,6 +423,9 @@ byId("configure").onsubmit = (event) => {
     region: t.region,
     isolation: t.isolation,
     ...(t.auditIsolation ? { placement: byId("placement").value } : {}),
+    ...(workspace.managedPool && byId("renew").value.trim()
+      ? { renew: byId("renew").value.trim() }
+      : {}),
     recovery: "best-effort",
     environment: "sandbox",
     needs: Object.fromEntries(Object.entries(demand).map(([k, v]) => [k, v.valueAsNumber])),
@@ -428,16 +439,27 @@ byId("configure").onsubmit = (event) => {
             try {
               return (await api("workbench/compare", { brief, options: [option] }))[0];
             } catch (e) {
-              if (e.message === "outside_joint_evidence" || e.message === "invalid_requirement")
-                return { blocked: messages[e.message] };
+              if (
+                e.message === "shared_capacity_exhausted" ||
+                e.message === "outside_joint_evidence" ||
+                e.message === "invalid_requirement"
+              )
+                return {
+                  blocked:
+                    brief.renew && e.message === "outside_joint_evidence"
+                      ? "同档续订需使用原共享档位。"
+                      : messages[e.message],
+                };
               throw e;
             }
           }),
         )
       : await api("workbench/compare", { brief, options });
     if (mark !== revision) return;
+    const single = workspace.managedPool && results.filter((v) => v.blocked).length === 1;
     results.forEach((r, i) => {
-      const box = make("section");
+      if (single && r.blocked) return;
+      const box = make(single ? "div" : "section");
       box.append(make("h2", i ? "方案 B" : "方案 A"));
       if (r.blocked) {
         box.append(make("p", r.blocked, "warning"));
@@ -473,7 +495,17 @@ byId("configure").onsubmit = (event) => {
         );
       }
       bill(r.plan, box);
-      box.append(
+      let costs = box;
+      let panel = box;
+      if (single) {
+        panel = make("section", undefined, "single-result pair");
+        costs = make("div");
+        panel.append(box, costs);
+        box.append(
+          make("p", (i ? "方案 A" : "方案 B") + " 不可用 · " + results[1 - i].blocked, "budget-alert"),
+        );
+      }
+      costs.append(
         make("h3", "内部成本 · 模拟费率 / " + r.period),
         grid(
           ["产品", "预估成本", "建议底价", "预警"],
@@ -499,7 +531,9 @@ byId("configure").onsubmit = (event) => {
         make(
           "small",
           results[1 - i].blocked
-            ? "另一方案不满足约束"
+            ? single
+              ? "本次仅一项方案符合容量和隔离要求。"
+              : "另一方案不满足约束"
             : "相对方案 " +
                 (i ? "A" : "B") +
                 " 的月报价差额 " +
@@ -507,8 +541,19 @@ byId("configure").onsubmit = (event) => {
         ),
       );
       const allocation = r.resources.find((x) => x.product === "business-audit").forecast;
+      if (allocation.pricingBasisNano > allocation.totalNano)
+        costs.append(
+          make(
+            "p",
+            "审计定价成本 " +
+              currency(allocation.pricingBasisNano / 1e9) +
+              " · 预估下降，按本次与上次成本依据的均值保护底价。",
+          ),
+        );
+
+      if (r.pool) costs.append(poolUsage(r.pool, audit.placement, Boolean(brief.renew)));
       if (allocation.capacity)
-        box.append(
+        costs.append(
           make(
             "small",
             "共享池按预留日额度分摊 " +
@@ -519,7 +564,7 @@ byId("configure").onsubmit = (event) => {
               currency(allocation.poolNano / 1e9),
           ),
         );
-      else if (audit.placement) box.append(make("small", "独享方案承担整套审计资源成本。"));
+      else if (audit.placement) costs.append(make("small", "独享方案承担整套审计资源成本。"));
       const cost = make("details");
       cost.append(
         make("summary", "查看资源与内部用量假设"),
@@ -535,7 +580,7 @@ byId("configure").onsubmit = (event) => {
           ),
         ),
       );
-      box.append(cost);
+      costs.append(cost);
       if (r.budgetBlocked) {
         box.append(make("p", "超出预算，暂不能生成报价。调整预算或需求后重新计算。", "budget-alert"));
       } else
@@ -554,11 +599,72 @@ byId("configure").onsubmit = (event) => {
             "primary",
           ),
         );
-      byId("results").append(box);
+      byId("results").append(panel);
     });
     byId("results").scrollIntoView({ block: "nearest" });
   });
 };
+function poolUsage(pool, placement, renew) {
+  const panel = make("div", undefined, "pool");
+  const { current, proposed, capacity } = pool;
+  const daily = capacity.limits.eventsPerDay;
+  const used = current.used?.eventsPerDay || 0;
+  const next = proposed.used?.eventsPerDay || 0;
+  const available = daily - next;
+  const percent = (value) =>
+    ((value * 100) / daily).toLocaleString("zh-CN", { maximumFractionDigits: 1 }) + "%";
+  const meter = make("progress");
+  meter.max = daily;
+  meter.value = next;
+  meter.setAttribute("aria-label", "方案确认后共享日额度占用");
+  const title = make("div", undefined, "pool-heading");
+  title.append(make("strong", "共享资源池"), make("strong", percent(used) + " → " + percent(next)));
+  panel.append(
+    title,
+    meter,
+    make(
+      "small",
+      "日额度 " +
+        next +
+        " / " +
+        daily +
+        " · 余 " +
+        available +
+        " 条 · 席位 " +
+        proposed.members +
+        " / " +
+        capacity.maxMembers,
+    ),
+  );
+  if (placement === "shared") {
+    panel.append(
+      make(
+        "small",
+        (renew ? "同档续订 · " : "新增预留 · ") +
+          (pool.calibrated ? "已校准 · CPU 预留 10% 余量" : "按核准预留估算"),
+      ),
+    );
+    if (pool.sampleEnd)
+      panel.append(make("small", "样本截止 " + new Date(pool.sampleEnd).toLocaleString("zh-CN")));
+  } else {
+    panel.append(make("small", "独享方案不占用共享池。"));
+  }
+  const details = make("details");
+  details.append(
+    make("summary", "查看各项容量"),
+    grid(
+      ["维度", "当前", "确认后", "上限"],
+      Object.keys(capacity.limits).map((k) => [
+        unit(k),
+        current.used?.[k] || 0,
+        proposed.used?.[k] || 0,
+        capacity.limits[k],
+      ]),
+    ),
+  );
+  panel.append(details);
+  return panel;
+}
 function showSheet(sheet, buyer) {
   const box = byId("offer");
   box.hidden = false;
@@ -573,6 +679,7 @@ function showSheet(sheet, buyer) {
         " / " +
         sheet.plan.brief.template,
     ),
+    ...(sheet.plan.brief.renew ? [make("p", "同档续订 · 原报价 " + sheet.plan.brief.renew)] : []),
     topology(sheet.plan.option.identity),
   );
   bill(sheet.plan, box);
