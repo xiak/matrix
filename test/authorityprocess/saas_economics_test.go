@@ -472,7 +472,7 @@ func trialMeter(t *testing.T, ctx context.Context, meter, image, dsn string, tea
 		targets = append(targets, target)
 	}
 	config := writeProtectedFile(t, t.TempDir(), "targets", encodeTrial(t, map[string]any{"targets": targets}))
-	return func() json.RawMessage {
+	collect := func() json.RawMessage {
 		cmd := exec.CommandContext(ctx, meter)
 		cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "MATRIX_RUNTIME_METER_FILE=" + config}
 		var stderr bytes.Buffer
@@ -484,6 +484,12 @@ func trialMeter(t *testing.T, ctx context.Context, meter, image, dsn string, tea
 		}
 		return raw
 	}
+	// Fail before a long warm-up if the host cannot read this component.
+	// Readiness observations are never submitted as calibration or billing.
+	if poolTrial() != "" && collect() == nil {
+		t.Fatal("pool meter preflight failed", team.name)
+	}
+	return collect
 }
 
 type trialCharge struct {
