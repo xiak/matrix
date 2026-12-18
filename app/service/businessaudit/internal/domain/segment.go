@@ -6,6 +6,10 @@ import "time"
 // same prefix. Only the first committed extension of that prefix takes effect.
 const SegmentLimit = 256
 
+// Combine at most four adjacent segments for one local search visibility
+// barrier. The workspace delivery limit may require a smaller group.
+const ProjectionLimit = 4 * SegmentLimit
+
 type Segment struct {
 	Through  int64     `json:"through"`
 	Previous string    `json:"previous"`
@@ -26,8 +30,11 @@ func (s Segment) Replay(source Source, p Plan, h Head) ([]Record, error) {
 	}
 	rows := make([]Record, 0, len(s.Events))
 	seen := map[string]bool{}
-	// Delivery queues are local. The proposer enforces its backlog. Followers
-	// apply only one segment at a time, after draining the preceding one.
+	// The proposer always starts with an empty queue. A returning site
+	// may already hold committed events awaiting local publication.
+	if h.Pending > 0 && h.Pending+int64(len(s.Events)) > min(p.MaxPending, ProjectionLimit) {
+		return nil, Backlog
+	}
 	for _, e := range s.Events {
 		if seen[e.ID] {
 			return nil, Corrupt

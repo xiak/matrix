@@ -242,7 +242,7 @@ func (p protection) runVoter(ctx context.Context, l postgres.Ledger, src domain.
 	defer journal.Close()
 	var replica *usecase.Replica
 	if p.Projection != nil {
-		index, e := elk.New(*p.Projection)
+		index, e := elk.NewSegmentProjection(*p.Projection)
 		if e != nil {
 			return e
 		}

@@ -720,4 +720,37 @@ func TestDurableVoteReplayAndCommittedPrefix(t *testing.T) {
 	if e = l.ApplySegment(ctx, src, 1, nil); e != domain.Conflict {
 		t.Fatal("double apply", e)
 	}
+
+	// A restart between local commits and projection must leave the entire
+	// suffix pending, without prematurely acknowledging either segment.
+	next.Commit = proto.Uint64(3)
+	if e = b.Save(ctx, next, []*pb.Entry{entry(3, 3)}); e != nil {
+		t.Fatal(e)
+	}
+	var head domain.Head
+	for i := 2; i <= 3; i++ {
+		at := time.Now().UTC().Truncate(time.Microsecond)
+		event := domain.Event{ID: fmt.Sprintf("approved-%d", i), OccurredAt: "2026-12-18T00:00:00Z", Actor: "clerk", Action: "approved", Target: "order", Outcome: "success", Correlation: "order"}
+		receipt, err := domain.Accept(src, plan, head, nil, event, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		segment := &domain.Segment{At: at, Through: head.Sequence, Previous: head.Previous, Digest: receipt.Digest, Events: []domain.Event{event}}
+		if e = l.ApplySegment(ctx, src, uint64(i), segment); e != nil {
+			t.Fatal(e)
+		}
+		head.Include(receipt)
+	}
+	index, state, rows, e := l.Page(ctx, src.ID, -1)
+	if e != nil || index != 3 || state.Through != 0 || len(rows) != 2 || rows[1].Receipt.Digest != head.Previous {
+		t.Fatal("unpublished suffix", e)
+	}
+	proof := domain.ProjectionReply{Epoch: state.Term, Count: head.Sequence, Digest: head.Previous}
+	if e = l.ConfirmSite(ctx, src.ID, proof); e != nil {
+		t.Fatal(e)
+	}
+	_, state, rows, e = l.Page(ctx, src.ID, -1)
+	if e != nil || state.Through != 2 || len(rows) != 0 {
+		t.Fatal("group proof", e)
+	}
 }

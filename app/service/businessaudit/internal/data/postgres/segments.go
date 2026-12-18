@@ -3,13 +3,14 @@ package postgres
 import (
 	"context"
 	"errors"
+	"time"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
 	"go.etcd.io/raft/v3"
 	pb "go.etcd.io/raft/v3/raftpb"
 	"google.golang.org/protobuf/proto"
-	"time"
 )
 
 // Keep voting state and the compressed, indexed journal in the same durable
@@ -72,7 +73,7 @@ func (l Ledger) OpenJournal(ctx context.Context) (*Journal, error) {
 
 func (j *Journal) Close() { _ = j.conn.Hijack().Close(context.Background()) }
 func (j *Journal) InitialState() (*pb.HardState, *pb.ConfState, error) {
-	return j.state, &pb.ConfState{Voters: []uint64{1, 2, 3}}, nil
+	return proto.CloneOf(j.state), &pb.ConfState{Voters: []uint64{1, 2, 3}}, nil
 }
 func (j *Journal) FirstIndex() (uint64, error) { return 1, nil }
 func (j *Journal) LastIndex() (uint64, error)  { return j.last, nil }
@@ -180,7 +181,7 @@ func (j *Journal) Save(ctx context.Context, h *pb.HardState, entries []*pb.Entry
 	})
 	if e == nil {
 		j.last = last
-		j.state = h
+		j.state = proto.CloneOf(h)
 	}
 	return e
 }
@@ -222,7 +223,7 @@ func (l Ledger) ApplySegment(ctx context.Context, src domain.Source, index uint6
 		if err != nil {
 			return err
 		}
-		if s.Through != h.Sequence || s.Digest != h.Previous || h.Pending != 0 {
+		if s.Through != h.Confirmed || h.Sequence-s.Through != h.Pending || h.Pending == 0 && s.Digest != h.Previous {
 			return domain.Corrupt
 		}
 		rows, err := b.Replay(src, p, h)
@@ -247,13 +248,15 @@ func (l Ledger) Page(ctx context.Context, src string, after int64) (index uint64
 			return domain.Denied
 		}
 		s = current
+		limit := domain.SegmentLimit
 		if after < 0 {
+			limit = domain.ProjectionLimit
 			after = s.Through
 		}
 		if err := t.tx.QueryRow(ctx, "SELECT applied FROM ballot").Scan(&index); err != nil {
 			return err
 		}
-		rows, err := t.tx.Query(ctx, "SELECT seq,space,source,event_id,received_at,digest,payload,receipt FROM evidence WHERE source=$1 AND seq>$2 ORDER BY seq LIMIT $3", src, after, domain.SegmentLimit)
+		rows, err := t.tx.Query(ctx, "SELECT seq,space,source,event_id,received_at,digest,payload,receipt FROM evidence WHERE source=$1 AND seq>$2 ORDER BY seq LIMIT $3", src, after, limit)
 		if err != nil {
 			return err
 		}

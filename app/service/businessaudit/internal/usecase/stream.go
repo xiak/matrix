@@ -293,63 +293,103 @@ func (s *Stream) Run(ctx context.Context) error {
 }
 
 func (s *Stream) advance(ctx context.Context, recovering bool) error {
-	// Age a quorum proof from the request, never from the time it is
-	// consumed. SIGSTOP or a stalled projector can outlive the entire readiness window.
-	probe := time.Now()
-	read, cancel := context.WithTimeout(ctx, 1300*time.Millisecond)
-	target, e := s.log.Barrier(read)
-	if e == nil {
-		e = read.Err()
-	}
-	cancel()
-	if e != nil {
-		return e
-	}
-	if recovering && s.replica != nil {
-		if e = s.replica.Check(ctx); e != nil {
+	for {
+		// Age the majority proof from the request, never from the time
+		// it is consumed. A suspended voter may resume with a stale response.
+		probe := time.Now()
+		read, cancel := context.WithTimeout(ctx, 1300*time.Millisecond)
+		target, e := s.log.Barrier(read)
+		if e == nil {
+			e = read.Err()
+		}
+		cancel()
+		if e != nil {
 			return e
 		}
+		if !recovering && s.healthy.Load() != nil {
+			if s.Ready() != nil {
+				recovering = true
+			} else {
+				// A new quorum round renews routing for the verified prefix.
+				// Never advance a receipt watermark before search visibility.
+				s.healthy.Store(&probe)
+			}
+		}
+		if recovering {
+			s.healthy.Store(nil)
+			if s.replica != nil {
+				if e = s.replica.Check(ctx); e != nil {
+					return e
+				}
+			}
+		}
+		position, e := s.drain(ctx, target)
+		if e != nil {
+			return e
+		}
+		if recovering {
+			if e = s.verify(ctx, position); e != nil {
+				return e
+			}
+			// Recheck the moving tail without re-reading all history if
+			// the site is still catching up. Keep routing disabled.
+			recovering = false
+			continue
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if time.Since(probe) >= readinessWindow {
+			recovering = s.healthy.Load() != nil
+			continue
+		}
+		s.progress.Store(position.Through)
+		s.healthy.Store(&probe)
+		return nil
 	}
+}
+
+// A recovering site must drain faster than sustained intake. Persist each
+// committed segment independently, then wait for search once per bounded
+// group. A crash leaves the entire unpublished suffix in the delivery queue.
+func (s *Stream) drain(ctx context.Context, target uint64) (domain.Recovery, error) {
 	for {
 		n, position, rows, e := s.store.Page(ctx, s.source.ID, -1)
 		if e != nil {
-			return e
+			return position, e
+		}
+		if n >= target && len(rows) == 0 {
+			return position, nil
+		}
+		if n < target && len(rows) < domain.ProjectionLimit {
+			// Do not block on a future commit after reaching the read barrier.
+			for count := 0; n < target && count < 4; count++ {
+				data, err := s.store.Committed(ctx, n)
+				if err != nil {
+					return position, err
+				}
+				b, err := decodeSegment(data)
+				if err != nil {
+					return position, err
+				}
+				err = s.store.ApplySegment(ctx, s.source, n+1, b)
+				if errors.Is(err, domain.Backlog) {
+					break
+				}
+				if err != nil {
+					return position, err
+				}
+				n++
+			}
+			_, position, rows, e = s.store.Page(ctx, s.source.ID, -1)
+			if e != nil {
+				return position, e
+			}
 		}
 		if len(rows) != 0 {
 			if e = s.apply(ctx, position, rows); e != nil {
-				return e
+				return position, e
 			}
-			continue
-		}
-		if n >= target {
-			if recovering {
-				if e = s.verify(ctx, position); e != nil {
-					return e
-				}
-				// A slow return may have accumulated more commits while rechecking
-				// history. Stay out of service until a fresh read has been satisfied.
-				return s.advance(ctx, false)
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if time.Since(probe) >= readinessWindow {
-				return Pending
-			}
-			s.progress.Store(position.Through)
-			s.healthy.Store(&probe)
-			return nil
-		}
-		data, e := s.store.Committed(ctx, n)
-		if e != nil {
-			return e
-		}
-		b, e := decodeSegment(data)
-		if e != nil {
-			return e
-		}
-		if e = s.store.ApplySegment(ctx, s.source, n+1, b); e != nil {
-			return e
 		}
 	}
 }
@@ -363,7 +403,7 @@ func (s *Stream) apply(ctx context.Context, pos domain.Recovery, rows []domain.R
 		pos.Digest = r.Receipt.Digest
 	}
 	if s.replica != nil {
-		if e := s.replica.project(ctx, rows); e != nil {
+		if e := s.replica.project(ctx, rows, 80); e != nil {
 			return e
 		}
 		for {
