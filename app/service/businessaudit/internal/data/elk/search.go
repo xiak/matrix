@@ -30,7 +30,7 @@ func (s Search) Visible(ctx context.Context, expected []domain.Record) (int, err
 	p := s.projection
 	matched := 0
 	for len(expected) > 0 {
-		chunk := expected[:min(12, len(expected))]
+		chunk := expected[:min(max(12, p.window), len(expected))]
 		ids := make([]string, len(chunk))
 		positions := map[string]int{}
 		for i, r := range chunk {
@@ -38,7 +38,7 @@ func (s Search) Visible(ctx context.Context, expected []domain.Record) (int, err
 			positions[ids[i]] = i
 		}
 		data, _ := json.Marshal(map[string]any{"size": len(ids), "query": map[string]any{"ids": map[string]any{"values": ids}}, "_source": []string{"submission"}})
-		status, body, err := p.request(ctx, "POST", p.cfg.Search+"/"+p.cfg.Index+"/_search", s.access, data)
+		status, body, err := p.exchange(ctx, "POST", p.cfg.Search+"/"+p.cfg.Index+"/_search", s.access, data, int64(len(ids))*8192+8192)
 		if err != nil || status != 200 {
 			return matched, unavailable
 		}
