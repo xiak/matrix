@@ -157,6 +157,13 @@ func TestConditionalSegmentExtendsPastPilotWithoutBypassingEntitlements(t *testi
 	if err != nil || len(rows) != 1 || rows[0].Receipt != r {
 		t.Fatal("changed receipt", err)
 	}
+	if !b.ConfirmedBy(Recovery{Through: r.Sequence, Digest: r.Digest}) ||
+		b.ConfirmedBy(Recovery{Through: r.Sequence, Digest: prev}) ||
+		b.ConfirmedBy(Recovery{Through: h.Sequence, Digest: r.Digest}) ||
+		b.ConfirmedBy(Recovery{Through: r.Sequence + 1, Digest: r.Digest}) ||
+		(Segment{}).ConfirmedBy(Recovery{}) {
+		t.Fatal("only the exact verified segment end can confirm its receipts")
+	}
 	h.Include(r)
 	if rows, e := b.Replay(src, p, h); e != nil || len(rows) > 0 {
 		t.Fatal("lost conditional race")

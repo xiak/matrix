@@ -150,9 +150,32 @@ func TestThreeVotersRequireFreshMajority(t *testing.T) {
 			t.Error("concurrent read", err)
 		}
 	}
+	// Wait out the election marker. A hint is useful only after the
+	// corresponding commitment has reached local durable storage.
+	waitStored := func(minimum uint64) {
+		t.Helper()
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case <-nodes[1].Changes():
+				h, _, err := stores[1].InitialState()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if h.GetCommit() >= minimum {
+					return
+				}
+			case <-timer.C:
+				t.Fatal("committed proposal did not wake the replica", minimum)
+			}
+		}
+	}
+	waitStored(startAt)
 	if e := nodes[0].Propose(t.Context(), []byte("first")); e != nil {
 		t.Fatal(e)
 	}
+	waitStored(startAt + 1)
 	at := waitFor(1, startAt)
 	stop(0)
 	prior := waitFor(1, 0)

@@ -337,3 +337,37 @@ func TestSharedBatchReconcilesConflictsBeforeDeletingTransit(t *testing.T) {
 		t.Fatal("retry", err)
 	}
 }
+
+func TestSubmissionRequiresCompleteIdentityAndClosedSchema(t *testing.T) {
+	row := domain.Record{Event: domain.Event{ID: "receipt-1", Actor: "alpha"}, Receipt: domain.Receipt{Sequence: 31, Digest: "verified"}}
+	doc := submission{"tenant-doc", row}
+	plain, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	formatted, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range [][]byte{plain, formatted} {
+		if !exactSubmission(raw, doc.ID, row) || exactSubmission(raw, "other", row) {
+			t.Fatal("incorrect document identity")
+		}
+		wrong := row
+		wrong.Receipt.Sequence++
+		if exactSubmission(raw, doc.ID, wrong) {
+			t.Fatal("changed receipt accepted")
+		}
+	}
+	for _, raw := range []string{
+		`{"documentId":"tenant-doc",` + string(plain[1:]),
+		`{"unexpected":true,` + string(plain[1:]),
+		strings.Replace(string(plain), "alpha", "beta", 1),
+		strings.Repeat(" ", 8192) + string(plain),
+		string(plain) + "{}",
+	} {
+		if exactSubmission([]byte(raw), doc.ID, row) {
+			t.Fatal("corrupt document accepted")
+		}
+	}
+}

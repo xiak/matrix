@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -475,5 +476,111 @@ func TestRejoinValidatesBoundaryTailAndSearch(t *testing.T) {
 	f.records[0].Event.Actor = "changed"
 	if err := s.verify(t.Context(), head); err != domain.Corrupt {
 		t.Fatal("cold restart skipped old records", err)
+	}
+}
+
+type raceForPrefix struct {
+	SegmentStore
+	changes   chan struct{}
+	winner    domain.Record
+	committed atomic.Bool
+	plan      domain.Plan
+	source    domain.Source
+}
+
+func (p *raceForPrefix) Admission(context.Context, domain.Source, time.Time, []string) (domain.Plan, domain.Head, map[string]domain.Receipt, error) {
+	known := map[string]domain.Receipt{}
+	if p.committed.Load() {
+		known[p.winner.Event.ID] = p.winner.Receipt
+	}
+	return p.plan, domain.Head{}, known, nil
+}
+func (p *raceForPrefix) Changes() <-chan struct{} { return p.changes }
+func (p *raceForPrefix) Propose(_ context.Context, raw []byte) error {
+	b, err := decodeSegment(raw)
+	if err != nil {
+		return err
+	}
+	if p.winner.Receipt.Sequence == 0 {
+		rows, err := b.Replay(p.source, p.plan, domain.Head{})
+		if err != nil {
+			return err
+		}
+		p.winner = rows[0]
+	}
+	p.changes <- struct{}{} // An unrelated notification before majority commitment.
+	return nil
+}
+func (p *raceForPrefix) Barrier(context.Context) (uint64, error) {
+	if p.committed.Load() {
+		return 2, nil
+	}
+	return 1, nil
+}
+func (p *raceForPrefix) Page(context.Context, string, int64) (uint64, domain.Recovery, []domain.Record, error) {
+	if !p.committed.Load() {
+		return 1, domain.Recovery{}, nil, nil
+	}
+	return 2, domain.Recovery{Through: 1, Digest: p.winner.Receipt.Digest}, nil, nil
+}
+
+func TestWriteRequiresConfirmedPrefixEvenAfterWakeup(t *testing.T) {
+	for _, scenario := range []string{"own", "lost hint", "competing content", "competing event"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, _, _ := reviewExample(t)
+				e := f.records[0].Event
+				p := &raceForPrefix{
+					changes: make(chan struct{}, 1),
+					source:  domain.Source{Space: "beta", ID: "app", Actions: []string{e.Action}},
+					plan:    domain.Plan{Tier: "professional", RetentionDays: 30, EventsPerSecond: 1000, ConcurrentQueries: 1, Revision: "stream", EventsPerDay: 10000, MaxEventBytes: 1024, MaxPending: 256, Segmented: true},
+				}
+				var want error
+				switch scenario {
+				case "competing content":
+					p.winner = f.records[0]
+					e.Target = "changed"
+					want = domain.Conflict
+				case "competing event":
+					p.winner = f.records[0]
+					e.ID = "other"
+					want = Pending
+				}
+				s := NewStream(p.source, p, p, nil, false, p.plan)
+				now := time.Now()
+				s.healthy.Store(&now)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				done := make(chan []answer, 1)
+				go func() {
+					got, err := s.write(ctx, []request{{event: e}, {event: e}})
+					if err != nil {
+						t.Error(err)
+					}
+					done <- got
+				}()
+				synctest.Wait()
+				if len(done) != 0 || s.visible(1) {
+					t.Fatal("hint published an uncommitted receipt")
+				}
+				p.committed.Store(true)
+				if scenario != "lost hint" {
+					p.changes <- struct{}{}
+					synctest.Wait()
+					if len(done) == 0 {
+						t.Fatal("durable progress did not wake the writer")
+					}
+				}
+				got := <-done
+				if len(got) != 2 {
+					t.Fatal("incomplete reply")
+				}
+				for _, a := range got {
+					if a.err != want || want == nil && a.receipt != p.winner.Receipt || want != nil && a.receipt.Sequence != 0 {
+						t.Fatal("returned an unverified receipt", a)
+					}
+				}
+			})
+		})
 	}
 }

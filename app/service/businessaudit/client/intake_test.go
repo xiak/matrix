@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -185,4 +186,107 @@ func TestQuorumElectionPreservesPendingAcknowledgement(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("unnecessary wait for a new route")
 	}
+}
+
+func TestFailbackDrainsPendingWritesWithoutBlockingQueries(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	var returned atomic.Bool
+	var primaryWrites atomic.Int32
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	var sites [2]string
+	roots := x509.NewCertPool()
+	for i := range sites {
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/ready":
+				if i == 0 && !returned.Load() {
+					w.WriteHeader(503)
+					return
+				}
+				w.WriteHeader(204)
+			case r.Method == "GET":
+				_, _ = io.WriteString(w, "prior receipt")
+			default:
+				_, _ = io.Copy(io.Discard, r.Body)
+				if i == 0 {
+					primaryWrites.Add(1)
+				} else {
+					select {
+					case started <- struct{}{}:
+					case <-r.Context().Done():
+						return
+					}
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				_, _ = io.WriteString(w, "confirmed")
+			}
+		}))
+		server.EnableHTTP2 = true
+		server.StartTLS()
+		defer server.Close()
+		sites[i] = server.URL
+		roots.AddCert(server.Certificate())
+	}
+	defer cancel()
+	c, err := New(ctx, sites, roots, strings.Repeat("k", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan Result, 1)
+	go func() {
+		r, _ := c.Submit(ctx, []byte(`{"eventId":"pending"}`))
+		done <- r
+	}()
+	select {
+	case <-started:
+		returned.Store(true)
+	case <-ctx.Done():
+		t.Fatal("standby unavailable")
+	}
+	for c.Active() != sites[0] && ctx.Err() == nil {
+		time.Sleep(10 * time.Millisecond)
+	}
+	short, stop := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer stop()
+	receipt, err := c.Receipt(short, "prior")
+	if err != nil || receipt.Endpoint != sites[0] || string(receipt.Body) != "prior receipt" {
+		t.Fatal("query stalled on pending standby write", receipt, err)
+	}
+	if r, err := c.Submit(short, []byte(`{"eventId":"cancelled"}`)); err == nil || r.Attempts != 0 || primaryWrites.Load() != 0 {
+		t.Fatal("cancelled request crossed the handover", r, err)
+	}
+	close(release)
+	if r := <-done; r.Endpoint != sites[1] || r.Attempts != 1 || string(r.Body) != "confirmed" {
+		t.Fatal("lost pending acknowledgement", r)
+	}
+	quick, finish := context.WithTimeout(ctx, 600*time.Millisecond)
+	defer finish()
+	r, err := c.Submit(quick, []byte(`{"eventId":"next"}`))
+	if err != nil || r.Attempts != 1 || r.Endpoint != sites[0] || r.Status != 200 || primaryWrites.Load() != 1 {
+		t.Fatal("new write blocked after drain", r, err)
+	}
+}
+
+func TestStalledStandbyCannotBlockFailback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		standby := new(route)
+		standby.writing.Add(1)
+		open := make(chan struct{})
+		go standby.drain(t.Context(), open)
+		synctest.Wait()
+		select {
+		case <-open:
+			t.Fatal("in-flight write was ignored")
+		default:
+		}
+		select {
+		case <-open:
+		case <-time.After(1250 * time.Millisecond):
+			t.Fatal("stalled standby consumed the failback budget")
+		}
+	})
 }
