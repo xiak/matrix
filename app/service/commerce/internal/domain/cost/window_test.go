@@ -183,6 +183,37 @@ func TestPoolCostAndRevenueConservation(t *testing.T) {
 	}
 }
 
+func TestPredictionNeedsFreshDemandAndHeadroom(t *testing.T) {
+	p := Prediction{LeadSeconds: 60, WarmSeconds: 90, MergeBPS: 8000}
+	last := time.Now()
+	prev := last.Add(-80 * time.Second)
+	if p.Due(last, prev, last) || p.Due(last.Add(time.Minute+time.Second), prev, last) || p.Due(last, time.Time{}, last) || p.Due(last, last, last) || p.Due(last.Add(-time.Second), prev, last) || !p.Due(last.Add(20*time.Second), prev, last) {
+		t.Fatal("lead horizon")
+	}
+	c := Capacity{MaxMembers: 3, Limits: map[string]int64{"daily": 100, "query": 4}}
+	load := ReservationLoad{Members: 1, Used: map[string]int64{"daily": 50, "query": 2}}
+	for _, v := range []struct {
+		daily, q int64
+		ok       bool
+	}{{30, 2, true}, {31, 2, false}, {20, 3, false}, {1, 0, false}} {
+		if p.CanFold(c, load, map[string]int64{"daily": v.daily, "query": v.q}, "daily") != v.ok {
+			t.Fatalf("merge %+v", v)
+		}
+	}
+	if got, e := Warming.Admit(); got != Starting || e != nil {
+		t.Fatal("warming passed as ready")
+	}
+	if got, e := Warm.Admit(); got != Ready || e != nil {
+		t.Fatal("warm did not activate")
+	}
+	if phase, effect, e := Warm.Next(0, 89*time.Second, 90*time.Second); phase != Warm || effect || e != nil {
+		t.Fatal("early expiry")
+	}
+	if phase, effect, e := Warm.Next(0, 90*time.Second, 90*time.Second); phase != Stopping || effect || e != nil {
+		t.Fatal("standby leaked")
+	}
+}
+
 func TestFleetAccountingIncludesUnallocatedLedger(t *testing.T) {
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	m := Margin{Study: "base", Product: "audit", Currency: "CNY", BookVersion: "v1", From: start, Until: start.Add(time.Minute), MonthSeconds: 2678400, MonthlyMinor: 4464, RevenueNano: 1000000, CostNano: 600000}

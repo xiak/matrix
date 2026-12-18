@@ -99,3 +99,86 @@ func TestConcurrentReviewBudget(t *testing.T) {
 		t.Fatal("capacity not released", err)
 	}
 }
+
+type movingLedger struct {
+	*reviewFixture
+	state string
+}
+
+func (l *movingLedger) Route(context.Context) (domain.Route, error) {
+	return domain.Route{State: l.state}, nil
+}
+func (l *movingLedger) Reply(context.Context, domain.Route, domain.ProjectionReply) error { return nil }
+
+type copyIndex map[string]domain.Record
+
+func (idx copyIndex) Read(_ context.Context, id string) (domain.Record, bool, error) {
+	r, ok := idx[id]
+	return r, ok, nil
+}
+func (idx copyIndex) Send(_ context.Context, r domain.Record) error {
+	if _, ok := idx[r.DocumentID()]; ok {
+		return domain.Conflict
+	}
+	idx[r.DocumentID()] = r
+	return nil
+}
+
+func TestReviewDuringCopyAndCutover(t *testing.T) {
+	f, reviewer, q := reviewExample(t)
+	src, dst := copyIndex{}, copyIndex{}
+	l := &movingLedger{f, "copying"}
+	target := &reviewFixture{visible: 3}
+	ctx := t.Context()
+	m := Relocation{Space: "beta", Sources: []string{"app"}, Store: l, Origin: src, Target: dst, Primary: f, Replica: target, Complete: func(_ context.Context, total int64) error {
+		if total != int64(len(dst)) {
+			return domain.Corrupt
+		}
+		return nil
+	}, Check: func(context.Context) error { return nil }}
+	reviewer.Index = m
+	first, err := reviewer.Search(ctx, "alice", q)
+	if err != nil || first.Next == "" {
+		t.Fatal("source unavailable", err)
+	}
+	done := map[string]int{}
+	original := f.records
+	f.records = original[:2]
+	if n, e := m.catchUp(ctx, done); n != 2 || e != nil {
+		t.Fatal("prefix", n, e)
+	}
+	f.records = original
+	if n, e := m.catchUp(ctx, done); n != 3 || e != nil || len(dst) != 3 {
+		t.Fatal("suffix", n, e)
+	}
+	l.state = "aborted"
+	target.visible = 0
+	if n, e := m.Visible(ctx, original); e != nil || n != 3 {
+		t.Fatal("switched after abort")
+	}
+	l.state = "committed"
+	f.visible = 0
+	target.visible = 3
+	q.Cursor = first.Next
+	page, e := reviewer.Search(ctx, "alice", q)
+	if e != nil || page.Visible != 3 || len(page.Rows) != 1 {
+		t.Fatal("cursor not continuous", e)
+	}
+	for _, r := range original {
+		got, ok, e := m.Read(ctx, r.DocumentID())
+		if !ok || e != nil || got != r {
+			t.Fatal("read route", e)
+		}
+	}
+	dst[original[0].DocumentID()] = original[1]
+	if _, e := m.catchUp(ctx, map[string]int{}); e != domain.Corrupt {
+		t.Fatal("conflicting copy accepted", e)
+	}
+	m.Space = "other"
+	if e := m.Send(ctx, original[0]); e != domain.Denied {
+		t.Fatal("foreign document", e)
+	}
+	if _, e := m.catchUp(ctx, map[string]int{}); e != domain.Corrupt {
+		t.Fatal("foreign workspace", e)
+	}
+}

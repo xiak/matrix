@@ -17,6 +17,7 @@ type RouteLedger interface {
 // A route changes only the secondary projection. Receipts, quotas, exports
 // and the evidence chain never move or pass through a second intake.
 type Relocation struct {
+	Complete         func(context.Context, int64) error
 	Space            string
 	Sources          []string
 	Store            RouteLedger
@@ -139,18 +140,18 @@ func (m Relocation) catchUp(ctx context.Context, done map[string]int) (int64, er
 	if total == 0 {
 		return 0, domain.Conflict
 	}
-	return total, nil
+	return total, m.Complete(ctx, total)
 }
 
 func (m Relocation) Run(ctx context.Context) {
-	var epoch int64
+	var epoch, failed int64
 	var done map[string]int
 	for ctx.Err() == nil {
 		r, err := m.Store.Route(ctx)
 		if err == nil && r.State == "committed" {
 			return
 		}
-		if err == nil && r.State == "copying" && time.Now().Before(r.Deadline) {
+		if err == nil && r.State == "copying" && failed != r.Epoch && time.Now().Before(r.Deadline) {
 			if r.Epoch != epoch {
 				done = map[string]int{}
 				epoch = r.Epoch
@@ -161,10 +162,18 @@ func (m Relocation) Run(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			_ = m.Store.Reply(ctx, r, domain.ProjectionReply{Epoch: epoch, Count: count, Failed: e != nil})
+			if err := m.Store.Reply(ctx, r, domain.ProjectionReply{Epoch: epoch, Count: count, Failed: e != nil}); err == nil && e != nil {
+				failed = epoch
+			}
 		}
-		if wait(ctx) != nil {
+		delay := time.Second
+		if r.State == "copying" {
+			delay = 250 * time.Millisecond
+		}
+		select {
+		case <-ctx.Done():
 			return
+		case <-time.After(delay):
 		}
 	}
 }

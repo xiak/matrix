@@ -249,7 +249,7 @@ func hostAudit(t *testing.T, ctx context.Context, root, dir string, team service
 		ws := map[string]any{"id": v.space, "dsn": login(v.role, v.password), "plan": v.plan, "projection": projection,
 			"sources": []any{map[string]any{"id": "contracts", "credential": v.source, "audience": "business-audit-ingest", "expiresAt": time.Now().Add(time.Hour), "actions": []string{"contract.approved"}}}}
 		if c.transfer != nil {
-			credentials = append(credentials, c.transfer.prepare(t, c, ws, team.resource.tenantID, pair, v)...)
+			credentials = append(credentials, c.transfer.prepare(t, ws, team.resource.tenantID, pair, v)...)
 		}
 		workspaces = append(workspaces, ws)
 	}

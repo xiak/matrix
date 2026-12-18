@@ -120,7 +120,7 @@ func (o Operator) locked(ctx context.Context, space string, fn func(pgx.Tx, doma
 		}
 		var account string
 		var generation int64
-		if err := tx.QueryRow(ctx, `SELECT runtime_login,admission_generation FROM workspace WHERE space=$1 AND current_user=pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid='workspace'::regclass)) FOR UPDATE`, space).Scan(&account, &generation); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT runtime_login,admission_generation FROM workspace WHERE space=$1 AND coalesce(to_jsonb(workspace)->'projection_move'->>'binding',$2::text)=$2 AND current_user=pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid='workspace'::regclass)) FOR UPDATE`, space, o.Authority.Route).Scan(&account, &generation); err != nil {
 			return domain.Denied
 		}
 		s, err := o.Authority.Read(space)

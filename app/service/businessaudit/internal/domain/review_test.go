@@ -56,3 +56,21 @@ func TestInspectIncludesHiddenAndMissingEvidence(t *testing.T) {
 		t.Fatal("forged filtered record")
 	}
 }
+
+func TestRouteFencesStaleOrUnverifiedEvidence(t *testing.T) {
+	now := time.Now()
+	r := Route{State: "copying", Epoch: 9, Generation: 3, Deadline: now.Add(time.Minute)}
+	sub := Subscription{Generation: 3, State: "active"}
+	proof := ProjectionReply{Epoch: 9, Count: 12}
+	if r.Decide(now, sub, proof, 12) != "committed" || r.Decide(now, sub, proof, 13) != "copying" || r.Decide(now, sub, proof, 11) != "aborted" || r.Decide(r.Deadline, sub, proof, 12) != "aborted" {
+		t.Fatal("evidence fence")
+	}
+	proof.Epoch = 8
+	if r.Decide(now, sub, proof, 12) != "copying" {
+		t.Fatal("stale decision")
+	}
+	sub.Generation++
+	if r.Decide(now, sub, proof, 12) != "aborted" {
+		t.Fatal("subscription changed")
+	}
+}

@@ -202,8 +202,10 @@ func (s Service) record(ctx context.Context, g Grant, id string, o cost.Observat
 	if study.retained && !calibrate {
 		return s.DB.AppendPool(ctx, id, pool.Version, s.Policy.Book, facts, g.Principal)
 	}
-	if _, err = bill.Allocate(c.weights, c.prices); !study.retained && err != nil {
-		return err
+	if !study.retained {
+		if _, err = bill.Allocate(c.weights, c.prices); err != nil {
+			return err
+		}
 	}
 	if calibrate {
 		cpu, err := bill.Calibrate(1000)

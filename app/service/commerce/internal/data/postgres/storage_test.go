@@ -237,6 +237,37 @@ func TestTrialPersistence(t *testing.T) {
 			t.Fatal("current effect rejected", err)
 		}
 	}
+	t.Run("pair revisions commit together", func(t *testing.T) {
+		src, e := db.PoolState(ctx, "reserve", 0)
+		if e != nil {
+			t.Fatal(e)
+		}
+		dst, e := db.PoolState(ctx, "shared", 0)
+		if e != nil {
+			t.Fatal(e)
+		}
+		src.Version++
+		dst.Members, src.Members = src.Members, nil
+		if e = db.ChangePair(ctx, src, dst, "u"); e != cost.Conflict {
+			t.Fatal("stale destination", e)
+		}
+		if got, e := db.PoolState(ctx, "reserve", 0); e != nil || len(got.Members) != 1 || got.Version != 1 {
+			t.Fatal("partial move", e)
+		}
+		dst.Version++
+		if e = db.ChangePair(ctx, src, dst, "u"); e != nil {
+			t.Fatal(e)
+		}
+		if e = db.ChangePair(ctx, dst, src, "u"); e != cost.Conflict {
+			t.Fatal("stale pair replay", e)
+		}
+		for _, pool := range []usecase.PoolSnapshot{src, dst} {
+			got, e := db.PoolState(ctx, pool.ID, 0)
+			if e != nil || len(got.Members) != len(pool.Members) || got.Version != pool.Version {
+				t.Fatal("lost move", e)
+			}
+		}
+	})
 	if err = db.AppendPool(ctx, "shared", 1, b, nil, "u"); err != cost.Conflict {
 		t.Fatal("outdated sample")
 	}
