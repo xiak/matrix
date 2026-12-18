@@ -73,3 +73,15 @@ CREATE TABLE IF NOT EXISTS commerce.solution_acceptances(
  PRIMARY KEY(buyer,id), FOREIGN KEY(buyer,id) REFERENCES commerce.solution_offers
 );
 GRANT SELECT,INSERT ON commerce.solution_offers,commerce.solution_acceptances TO commerce_runtime;
+
+-- Admission, release and metering evidence are immutable. The revision
+-- checked by the buyer advances atomically with the two product receipts.
+CREATE TABLE IF NOT EXISTS commerce.pool_history(
+ pool text NOT NULL,
+ revision bigint NOT NULL CHECK(revision>0),
+ snapshot jsonb NOT NULL,
+ actor text NOT NULL,
+ changed timestamptz NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY(pool,revision)
+);
+GRANT SELECT,INSERT ON commerce.pool_history TO commerce_runtime;

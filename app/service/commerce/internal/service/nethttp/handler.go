@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/xiak/matrix/api/contractjson"
@@ -87,7 +88,7 @@ func New(s usecase.Service, identity Identity, ready func(context.Context) error
 		if !decode(r, &v) {
 			return nil, quote.Invalid
 		}
-		return s.Compare(g, v)
+		return s.Compare(r.Context(), g, v)
 	})
 	route("POST /v1/solutions", func(r *http.Request, g usecase.Grant) (any, error) {
 		var v usecase.Proposal
@@ -155,6 +156,37 @@ func New(s usecase.Service, identity Identity, ready func(context.Context) error
 		}
 		return nil, s.Observe(r.Context(), g, r.PathValue("id"), observation)
 	})
+	route("GET /v1/studies/{id}/capacity", func(r *http.Request, g usecase.Grant) (any, error) {
+		return s.Capacity(r.Context(), g, r.PathValue("id"))
+	})
+	route("POST /v1/studies/{id}/releases", func(r *http.Request, g usecase.Grant) (any, error) {
+		var input usecase.ReleaseReservation
+		if !decode(r, &input) {
+			return nil, quote.Invalid
+		}
+		return nil, s.Release(r.Context(), g, r.PathValue("id"), input)
+	})
+	route("POST /v1/studies/{id}/calibrations", func(r *http.Request, g usecase.Grant) (any, error) {
+		var input cost.Observation
+		if !decode(r, &input) {
+			return nil, quote.Invalid
+		}
+		return nil, s.Calibrate(r.Context(), g, r.PathValue("id"), input)
+	})
+	route("GET /v1/studies/{id}/margin/{version}", func(r *http.Request, g usecase.Grant) (any, error) {
+		version, err := strconv.ParseInt(r.PathValue("version"), 10, 64)
+		if err != nil || version <= 0 {
+			return nil, quote.Invalid
+		}
+		return s.MarginAt(r.Context(), g, r.PathValue("id"), version)
+	})
+	route("GET /v1/studies/{id}/solution-margin/{version}", func(r *http.Request, g usecase.Grant) (any, error) {
+		version, err := strconv.ParseInt(r.PathValue("version"), 10, 64)
+		if err != nil || version <= 0 {
+			return nil, quote.Invalid
+		}
+		return s.SolutionMarginAt(r.Context(), g, r.PathValue("id"), version)
+	})
 	route("GET /v1/studies/{id}/solution-margin", func(r *http.Request, g usecase.Grant) (any, error) {
 		return s.SolutionMargin(r.Context(), g, r.PathValue("id"))
 	})
@@ -206,7 +238,7 @@ func reply(w http.ResponseWriter, out any, err error) {
 			status = 404
 		case quote.Invalid, cost.Invalid:
 			status = 400
-		case quote.Budget, quote.Outside, quote.Overflow, cost.Overflow, cost.Incomplete:
+		case cost.Exhausted, quote.Budget, quote.Outside, quote.Overflow, cost.Overflow, cost.Incomplete:
 			status = 422
 		case quote.Stale, quote.Unavailable, cost.Closed, cost.Conflict:
 			status = 409

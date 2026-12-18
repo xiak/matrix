@@ -53,7 +53,7 @@ func TestTrialPersistence(t *testing.T) {
 	if owner.Check(ctx) == nil {
 		t.Fatal("owner can serve")
 	}
-	for _, sql := range []string{"DELETE FROM commerce.quotes", "TRUNCATE commerce.meter_facts", "UPDATE commerce.active SET period='2026-02'", "DELETE FROM commerce.solution_offers", "TRUNCATE commerce.solution_acceptances"} {
+	for _, sql := range []string{"DELETE FROM commerce.quotes", "TRUNCATE commerce.meter_facts", "UPDATE commerce.active SET period='2026-02'", "DELETE FROM commerce.solution_offers", "TRUNCATE commerce.solution_acceptances", "DELETE FROM commerce.pool_history"} {
 		if _, err := runtime.Exec(ctx, sql); err == nil {
 			t.Fatal("mutable history")
 		}
@@ -152,6 +152,70 @@ func TestTrialPersistence(t *testing.T) {
 		if err != nil || got.Confirmed == nil || !got.Confirmed.Equal(at) {
 			t.Fatal("inconsistent bundle receipt", err)
 		}
+	}
+	// Two proposals observe the same final seat. Only the winning
+	// acceptance and its two receipts may survive the commit.
+	candidates := make([]usecase.Solution, 2)
+	for i, name := range []string{"one", "two"} {
+		copy := bundle
+		copy.Sheet.ID = name
+		copy.Trials = []quote.Trial{left, right}
+		for k := range copy.Trials {
+			copy.Trials[k].ID = name + "-" + copy.Trials[k].ID
+		}
+		candidates[i], err = db.PublishSolution(ctx, copy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidates[i].Admission = &usecase.PoolSnapshot{ID: "shared", Version: 1, Members: []usecase.PoolMember{{Purchase: usecase.Purchase{ID: name, Buyer: copy.Buyer, Quote: copy.Trials[1].ID}}}}
+	}
+	outcomes := make(chan error, 2)
+	for _, candidate := range candidates {
+		go func() { _, err := db.AcceptSolution(ctx, candidate, "u"); outcomes <- err }()
+	}
+	won, conflicts := 0, 0
+	for range 2 {
+		switch e := <-outcomes; e {
+		case nil:
+			won++
+		case cost.Conflict:
+			conflicts++
+		default:
+			t.Fatal(e)
+		}
+	}
+	pool, err := db.PoolState(ctx, "shared", 0)
+	if err != nil || won != 1 || conflicts != 1 || pool.Version != 1 || len(pool.Members) != 1 {
+		t.Fatal("oversubscribed", err)
+	}
+	for _, candidate := range candidates {
+		winner := pool.Members[0].ID == candidate.Sheet.ID
+		stored, e := db.Solution(ctx, candidate.Buyer, candidate.Sheet.ID)
+		if e != nil || (stored.Confirmed != nil) != winner {
+			t.Fatal("partial purchase", e)
+		}
+		for _, trial := range candidate.Trials {
+			record, e := db.Lookup(ctx, candidate.Buyer, trial.ID)
+			if winner && (e != nil || record.Confirmed == nil) || !winner && e != usecase.Missing {
+				t.Fatal("orphan receipt", e)
+			}
+		}
+	}
+	if err = db.ChangePool(ctx, pool, "u"); err != cost.Conflict {
+		t.Fatal("stale write", err)
+	}
+	if err = db.ChangePool(ctx, usecase.PoolSnapshot{ID: "shared", Version: 2}, "u"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.AppendPool(ctx, "shared", 1, b, nil, "u"); err != cost.Conflict {
+		t.Fatal("outdated sample")
+	}
+	if err = owner.Provision(ctx); err != nil {
+		t.Fatal(err)
+	}
+	prior, e := db.PoolState(ctx, "shared", 1)
+	if e != nil || len(prior.Members) != 1 || prior.Changed.IsZero() || prior.Members[0].ID != pool.Members[0].ID {
+		t.Fatal("historical reservation lost", e)
 	}
 	f := cost.Fact{Account: "one", Resource: "pg", Source: "test", ID: "obs", Meter: "testing", Unit: "byte", From: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), Until: time.Date(2026, 1, 2, 1, 0, 0, 0, time.UTC), Quantity: 32}
 	for range 2 {

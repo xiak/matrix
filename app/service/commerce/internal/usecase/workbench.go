@@ -32,6 +32,7 @@ type ResourceCost struct {
 	Assessment quote.Assessment `json:"assessment"`
 }
 type Estimate struct {
+	Pool          *PoolEstimate   `json:"pool,omitempty"`
 	BudgetBlocked bool            `json:"budgetBlocked,omitempty"`
 	Plan          quote.Blueprint `json:"plan"`
 	Period        string          `json:"period"`
@@ -54,6 +55,7 @@ type Sheet struct {
 	Fingerprint string          `json:"fingerprint"`
 }
 type Solution struct {
+	Admission *PoolSnapshot `json:"-"`
 	Confirmed *time.Time    `json:"-"`
 	Buyer     string        `json:"buyer"`
 	Adviser   string        `json:"adviser"`
@@ -73,7 +75,11 @@ func (s Service) Workspace(g Grant) (any, error) {
 			return nil, quote.Unavailable
 		}
 	}
-	return map[string]any{"alias": w.Alias, "template": w.Template, "offers": offers, "period": s.Policy.Book.Period, "targetBps": w.TargetBPS}, nil
+	out := map[string]any{"alias": w.Alias, "template": w.Template, "offers": offers, "period": s.Policy.Book.Period, "targetBps": w.TargetBPS}
+	if w.ELK != nil && s.Policy.Studies[w.ELK.AuditTariff].Capacity != nil {
+		out["managedPool"] = true
+	}
+	return out, nil
 }
 func (s Service) estimate(g Grant, d Alternative, now time.Time) (Estimate, quote.Recommendation, error) {
 	out := Estimate{Period: s.Policy.Book.Period}
@@ -94,8 +100,19 @@ func (s Service) estimate(g Grant, d Alternative, now time.Time) (Estimate, quot
 	if err != nil {
 		return out, none, err
 	}
+	var rejected error = quote.Unavailable
 	for _, plan := range plans {
 		result := Estimate{Period: out.Period, Plan: plan.Blueprint}
+		if s.Policy.placement != nil {
+			_, _, result.Pool, err = s.Policy.candidate(audit, audit.Profile(plan.Items[1].Selected.Profile), now)
+			if err == quote.Outside || err == cost.Exhausted {
+				rejected = err
+				continue
+			}
+			if err != nil {
+				return out, none, err
+			}
+		}
 		valid := true
 		for _, item := range plan.Items {
 			line, err := s.Policy.projectedLine(g.Advises, item, audit, now)
@@ -123,13 +140,20 @@ func (s Service) estimate(g Grant, d Alternative, now time.Time) (Estimate, quot
 		result.Digest = digest([]any{"matrix.workbench.v1", g.Account, g.Principal, g.Advises, w, result})
 		return result, plan, nil
 	}
-	return out, none, quote.Unavailable
+	return out, none, rejected
 }
-func (s Service) Compare(g Grant, c Comparison) ([]Estimate, error) {
+func (s Service) Compare(ctx context.Context, g Grant, c Comparison) ([]Estimate, error) {
 	if len(c.Options) < 1 || len(c.Options) > 4 {
 		return nil, quote.Invalid
 	}
+	if g.Advises == "" {
+		return nil, Denied
+	}
 	now := s.Now().UTC()
+	s, err := s.forPlacement(ctx, g.Advises, c.Brief.Renew, now)
+	if err != nil {
+		return nil, err
+	}
 	var out []Estimate
 	for _, choice := range c.Options {
 		result, _, err := s.estimate(g, Alternative{c.Brief, choice}, now)
@@ -146,6 +170,16 @@ func (s Service) Compare(g Grant, c Comparison) ([]Estimate, error) {
 func (s Service) Publish(ctx context.Context, g Grant, p Proposal) (Sheet, error) {
 	now := s.Now().UTC()
 	if !quote.ValidSolutionID(p.ID) {
+		return Sheet{}, quote.Invalid
+	}
+	if g.Advises == "" {
+		return Sheet{}, Denied
+	}
+	s, err := s.forPlacement(ctx, g.Advises, p.Brief.Renew, now)
+	if err != nil {
+		return Sheet{}, err
+	}
+	if p.Brief.Renew == p.ID {
 		return Sheet{}, quote.Invalid
 	}
 	internal, plan, err := s.estimate(g, Alternative{p.Brief, p.Option}, now)
@@ -220,6 +254,13 @@ func (s Service) Accept(ctx context.Context, g Grant, id, fingerprint string) (t
 	if index < 0 {
 		return time.Time{}, quote.Stale
 	}
+	if v.Confirmed != nil && v.Estimate.Pool != nil {
+		return *v.Confirmed, nil
+	}
+	s, err = s.forPlacement(ctx, g.Account, v.Sheet.Plan.Brief.Renew, now)
+	if err != nil {
+		return time.Time{}, err
+	}
 	internal, plan, err := s.estimate(s.Policy.Grants[index], Alternative{v.Sheet.Plan.Brief, v.Sheet.Plan.Option}, now)
 	if err != nil || internal.BudgetBlocked || internal.Digest != v.Estimate.Digest || plan.Fingerprint != v.Sheet.Plan.Fingerprint {
 		return time.Time{}, quote.Stale
@@ -231,12 +272,20 @@ func (s Service) Accept(ctx context.Context, g Grant, id, fingerprint string) (t
 			return time.Time{}, quote.Stale
 		}
 	}
+	v.Admission, err = s.admission(v)
+	if err != nil {
+		return time.Time{}, err
+	}
 	return s.DB.AcceptSolution(ctx, v, g.Principal)
 }
 
 // SolutionMargin starts from a finance-authorized onboarding study. Neither
 // buyer identifiers nor a list of potentially unrelated receipts are input.
 func (s Service) SolutionMargin(ctx context.Context, g Grant, id string) (cost.Comparison, error) {
+	return s.SolutionMarginAt(ctx, g, id, 0)
+}
+
+func (s Service) SolutionMarginAt(ctx context.Context, g Grant, id string, version int64) (cost.Comparison, error) {
 	var empty cost.Comparison
 	anchor, ok := s.Policy.Studies[id]
 	if !g.Finance {
@@ -268,23 +317,36 @@ func (s Service) SolutionMargin(ctx context.Context, g Grant, id string) (cost.C
 			return empty, quote.Stale
 		}
 		study, member := "", ""
+		var revision int64
 		for key, d := range s.Policy.Studies {
 			if d.Scope.Product != item.Product || d.Scope.Environment != v.Sheet.Plan.Brief.Environment {
 				continue
+			}
+			if d.Capacity != nil {
+				if item.Placement != "shared" {
+					continue
+				}
+				d, _, err = s.studyAt(ctx, key, version)
+				if err != nil {
+					return empty, err
+				}
 			}
 			for _, purchase := range d.purchases() {
 				if purchase.Buyer == v.Buyer && purchase.Quote == receipt {
 					if study != "" {
 						return empty, cost.Conflict
 					}
-					study, member = key, purchase.ID
+					study, member, revision = key, purchase.ID, d.revision
 				}
 			}
 		}
 		if study == "" {
 			return empty, cost.Incomplete
 		}
-		statement, err := s.Margin(ctx, g, study)
+		if version != 0 && item.Product == "business-audit" && revision == 0 {
+			return empty, Missing
+		}
+		statement, err := s.MarginAt(ctx, g, study, revision)
 		if err != nil {
 			return empty, err
 		}

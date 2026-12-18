@@ -20,11 +20,12 @@ type Projection struct {
 	Nano     int64  `json:"nano"`
 }
 type Forecast struct {
-	PoolNano  int64        `json:"poolNano,omitempty"`
-	Weight    int64        `json:"weight,omitempty"`
-	Capacity  int64        `json:"capacity,omitempty"`
-	Items     []Projection `json:"items"`
-	TotalNano int64        `json:"totalNano"`
+	PricingBasisNano int64        `json:"pricingBasisNano,omitempty"`
+	PoolNano         int64        `json:"poolNano,omitempty"`
+	Weight           int64        `json:"weight,omitempty"`
+	Capacity         int64        `json:"capacity,omitempty"`
+	Items            []Projection `json:"items"`
+	TotalNano        int64        `json:"totalNano"`
 }
 
 func (s Scope) Forecast(b Book, assumptions map[string]Reservation, volume int64, storage int64, now time.Time) (Forecast, error) {
@@ -66,6 +67,19 @@ func (s Scope) Forecast(b Book, assumptions map[string]Reservation, volume int64
 		}
 	}
 	return result, nil
+}
+
+// ProtectPrice uses two observations to confirm a fall, never to delay a
+// rise. Keep this commercial allowance separate from the cost estimate.
+func (f Forecast) ProtectPrice(prior Forecast) (Forecast, error) {
+	if f.TotalNano <= 0 || prior.TotalNano <= 0 || f.Capacity != prior.Capacity || f.Weight != prior.Weight {
+		return Forecast{}, Invalid
+	}
+	f.PricingBasisNano = f.TotalNano
+	if prior.TotalNano > f.TotalNano {
+		f.PricingBasisNano = prior.TotalNano - (prior.TotalNano-f.TotalNano)/2
+	}
+	return f, nil
 }
 
 // Portion assigns the customer's reservation in a reviewed pool scenario.

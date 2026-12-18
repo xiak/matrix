@@ -96,9 +96,9 @@ func (p Policy) searchForecast(o quote.Offer, profile quote.Profile, now time.Ti
 	var total, storage int64
 	// Never assume extra subscribers for a placement not in the approved
 	// mix. A first or last customer must cover the entire stack.
-	mix := config.SharedProfiles
-	if !slices.Contains(mix, profile.ID) {
-		mix = []string{profile.ID}
+	mix, resources, state, err := p.candidate(o, profile, now)
+	if err != nil {
+		return empty, err
 	}
 	for _, id := range mix {
 		member := o.Profile(id)
@@ -112,11 +112,25 @@ func (p Policy) searchForecast(o quote.Offer, profile quote.Profile, now time.Ti
 		total += amount
 		storage += bytes
 	}
-	f, err := scope.Forecast(p.Book, config.Shared, 1, storage, now)
+	f, err := scope.Forecast(p.Book, resources, 1, storage, now)
 	if err != nil {
 		return empty, err
 	}
-	return f.Portion(daily, total)
+	portion, err := f.Portion(daily, total)
+	if err != nil || state == nil || !state.Calibrated {
+		return portion, err
+	}
+	// Until a second independent window confirms a decrease, give the
+	// previous comparable reservation equal weight for pricing only.
+	prior, err := scope.Forecast(p.Book, p.placement.snapshot.Sample.Prior, 1, storage, now)
+	if err != nil {
+		return empty, err
+	}
+	previous, err := prior.Portion(daily, total)
+	if err != nil {
+		return empty, err
+	}
+	return portion.ProtectPrice(previous)
 }
 
 // All readers, including the downstream receipt verifier, must use the
@@ -126,6 +140,9 @@ func (p Policy) searchPrices(o quote.Offer) (map[string]quote.Pricing, error) {
 	now, err := time.Parse("2006-01", p.Book.Period)
 	if err != nil || o.PricingVersion == "" || len(rules) != len(o.Profiles) {
 		return nil, quote.Unavailable
+	}
+	if p.placement != nil {
+		now = p.placement.at
 	}
 	for _, slot := range p.Workbench.ELK.SharedProfiles {
 		if o.Profile(slot).Placement != "shared" {
@@ -139,13 +156,17 @@ func (p Policy) searchPrices(o quote.Offer) (map[string]quote.Pricing, error) {
 			return nil, quote.Unavailable
 		}
 		f, err := p.searchForecast(o, profile, now)
+		if (err == quote.Outside || err == cost.Exhausted) && p.placement != nil {
+			out[profile.ID] = rule
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
 		if f.TotalNano <= 0 {
 			return nil, quote.Unavailable
 		}
-		rule.ForecastMinor = max(rule.ForecastMinor, 1+(f.TotalNano-1)/10000000)
+		rule.ForecastMinor = max(rule.ForecastMinor, 1+(max(f.TotalNano, f.PricingBasisNano)-1)/10000000)
 		out[profile.ID] = rule
 	}
 	return out, nil

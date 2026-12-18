@@ -52,6 +52,10 @@ func configureAuditStudy(t *testing.T, root string, study, pricing map[string]an
 		delete(study, "buyer")
 		delete(study, "quote")
 		study["dimension"] = "eventsPerDay"
+		if poolTrial() != "" {
+			study["capacity"] = map[string]any{"maxMembers": 2, "limits": map[string]int{"eventsPerDay": 24, "eventsPerSecond": 6, "concurrentQueries": 3}}
+			return
+		}
 		study["pool"] = []map[string]string{{"id": "basic", "buyer": buyer.account, "quote": quoted("basic")}, {"id": "professional", "buyer": other.account, "quote": quoted("professional")}}
 	case "enterprise":
 		study["quote"] = quoted("enterprise")
@@ -158,7 +162,14 @@ func exerciseAuditTiers(t *testing.T, ctx context.Context, root, dir string, tea
 	var tenants []auditSubscriber
 	shared := auditExperiment() == "shared"
 	if shared {
-		tenants = []auditSubscriber{c.selectTier(t, "basic", 0, c.buyer, c.other), c.selectTier(t, "professional", 1, c.other, c.buyer)}
+		if poolTrial() == "professional" {
+			tenants = []auditSubscriber{c.selectTier(t, "professional", 1, c.buyer, c.other)}
+		} else {
+			tenants = []auditSubscriber{c.selectTier(t, "basic", 0, c.buyer, c.other)}
+			if twoSharedBuyers() {
+				tenants = append(tenants, c.selectTier(t, "professional", 1, c.other, c.buyer))
+			}
+		}
 	} else {
 		tenants = []auditSubscriber{c.selectTier(t, "enterprise", 2, c.buyer, c.other)}
 	}
@@ -237,13 +248,15 @@ func exerciseAuditTiers(t *testing.T, ctx context.Context, root, dir string, tea
 		}
 		files[[]string{"terms", "second"}[i]] = raw
 		if shared {
+			cluster.restricted(t, "GET", "/"+cluster.index+"/_search", "read-"+v.tier, v.verify, nil, 403)
+		}
+		if len(tenants) > 1 {
 			peer := tenants[1-i]
 			var allowed bool
 			if db.QueryRow(ctx, "select has_schema_privilege($1,$2,'usage')", peer.role, schema).Scan(&allowed) != nil || allowed {
 				t.Fatal("cross-schema grant")
 			}
 			cluster.restricted(t, "GET", "/"+v.index+"/_search", "read-"+peer.tier, peer.verify, nil, 403)
-			cluster.restricted(t, "GET", "/"+cluster.index+"/_search", "read-"+peer.tier, peer.verify, nil, 403)
 			cluster.restricted(t, "PUT", "/"+v.index+"/_create/probe", "add-"+peer.tier, peer.appendKey, map[string]string{"probe": "wrong"}, 403)
 			cluster.restricted(t, "DELETE", "/"+v.index, "add-"+peer.tier, peer.appendKey, nil, 403)
 		}
@@ -329,28 +342,43 @@ func runTierTraffic(t *testing.T, api trialAPI, tenants []auditSubscriber, colle
 		}
 		t.Logf("settled minute %d", minute)
 	}
-	for minute := 0; minute < warmMinutes+billedMinutes; minute++ {
+	extra := 0
+	if poolTrial() != "" {
+		extra = billedMinutes
+	}
+	sent := make([]int, len(tenants))
+	for minute := 0; minute < warmMinutes+billedMinutes+extra; minute++ {
+		index := (minute - warmMinutes) % billedMinutes
 		base := time.Now()
-		if minute == warmMinutes {
+		if minute >= warmMinutes && index == 0 {
+			if minute > warmMinutes {
+				c.learn(t, tenants, start, before, after)
+			}
 			initial = sample()
 			before = initial[0]
 			prev = before
 			start = time.Now().UTC().Truncate(time.Microsecond)
 		}
 		if minute >= warmMinutes {
-			base = start.Add(time.Duration(minute-warmMinutes) * time.Minute)
+			base = start.Add(time.Duration(index) * time.Minute)
 		}
 		for j := range 8 {
 			time.Sleep(time.Until(base.Add(time.Duration(j) * time.Minute / 8)))
 			for i, v := range tenants {
 				per := v.capacity / (warmMinutes + billedMinutes)
+				// Keep the original daily allowance. In a calibration study
+				// replay the same three bursts in both five-minute windows.
+				if extra != 0 && (minute == 1 || (minute >= warmMinutes && index%2 != 0)) {
+					continue
+				}
 				if j%(8/per) == 0 {
 					if len(c.hosts) > 0 {
 						h := c.hosts[i]
-						entity := []string{"one", "two"}[(minute*per+j/(8/per))%h.count]
+						entity := []string{"one", "two"}[sent[i]%h.count]
 						h.api.call(t, h.key, "enterprises/"+entity, nil, 200)
 					}
-					pulse(v, minute*per+j/(8/per)+1)
+					sent[i]++
+					pulse(v, sent[i])
 					if minute == 0 && j == 0 && i == 0 && len(tenants) > 1 {
 						api.call(t, tenants[1].source, "receipts/event-001", nil, 403)
 					}
@@ -360,8 +388,17 @@ func runTierTraffic(t *testing.T, api trialAPI, tenants []auditSubscriber, colle
 		// Confirm the same workload every minute, without including stack
 		// provisioning or the first index creation in the measured series.
 		time.Sleep(time.Until(base.Add(58 * time.Second)))
-		for _, v := range tenants {
-			usage(v, (minute+1)*v.capacity/(warmMinutes+billedMinutes))
+		for i, v := range tenants {
+			usage(v, sent[i])
+			if index == billedMinutes-1 && minute >= warmMinutes {
+				expected := v.capacity
+				if minute < warmMinutes+extra {
+					expected = 5 * v.capacity / 8
+				}
+				if sent[i] != expected {
+					t.Fatal("traffic pattern", sent[i], expected)
+				}
+			}
 		}
 		time.Sleep(time.Until(base.Add(time.Minute)))
 		if minute < warmMinutes {
@@ -388,7 +425,11 @@ func runTierTraffic(t *testing.T, api trialAPI, tenants []auditSubscriber, colle
 			}
 			cpu += float64(r.CPUNanoseconds-l.CPUNanoseconds) * 60 / duration / 1e9
 		}
-		t.Logf("steady minute %d totalCPU=%.6f backlog=0", minute-warmMinutes+1, cpu)
+		stage := "steady"
+		if minute < warmMinutes+extra {
+			stage = "reference"
+		}
+		t.Logf("%s minute %d totalCPU=%.6f backlog=0", stage, index+1, cpu)
 		prev = after
 	}
 	for i, v := range tenants {
@@ -426,7 +467,7 @@ func runTierTraffic(t *testing.T, api trialAPI, tenants []auditSubscriber, colle
 		}
 		t.Logf("tier=%s indexed=%d excess=429 replay=stable", v.tier, v.capacity)
 	}
-	if len(tenants) > 1 {
+	if auditExperiment() == "shared" {
 		cluster.native(t, "POST", cluster.es, "/"+cluster.index+"/_refresh", nil)
 		var n struct{ Count int }
 		if json.Unmarshal(cluster.native(t, "GET", cluster.es, "/"+cluster.index+"/_count", nil), &n) != nil || n.Count != 0 {
@@ -439,15 +480,26 @@ func runTierTraffic(t *testing.T, api trialAPI, tenants []auditSubscriber, colle
 		c.verifyMargin(t, h.team, start, initial[i+1], final[i+1], h.revision)
 		c.verifyPlacement(t, h, tenants[i].tier, start)
 	}
+	if poolTrial() != "" {
+		c.releasePool(t, tenants, team.credential)
+	}
+}
+
+func auditRevision(t *testing.T, tenants []auditSubscriber) string {
+	if auditExperiment() != "shared" {
+		return tenants[0].revision
+	}
+	var revisions []string
+	for _, v := range tenants {
+		revisions = append(revisions, v.revision)
+	}
+	h := sha256.Sum256(encodeTrial(t, revisions))
+	return hex.EncodeToString(h[:])
 }
 
 func (c *commercialTrial) verifyTierBill(t *testing.T, team serviceTeam, tenants []auditSubscriber, start time.Time, before, after json.RawMessage) {
 	path := "studies/business-audit"
-	rev := tenants[0].revision
-	if len(tenants) > 1 {
-		h := sha256.Sum256(encodeTrial(t, []string{rev, tenants[1].revision}))
-		rev = hex.EncodeToString(h[:])
-	}
+	rev := auditRevision(t, tenants)
 	body := map[string]any{"before": before, "after": after, "revision": strings.Repeat("a", 64), "start": start}
 	c.api.call(t, c.collector.key, path+"/observations", body, 409)
 	body["revision"] = rev
@@ -483,10 +535,7 @@ func (c *commercialTrial) verifyTierBill(t *testing.T, team serviceTeam, tenants
 	}
 	remaining, income := bill.CostNano, bill.RevenueNano
 	for _, v := range tenants {
-		id := v.tier
-		if len(tenants) == 1 {
-			id = "direct"
-		}
+		id := c.shareKey(v.tier)
 		row := bill.Portions[id]
 		price := row.Pricing
 		amount := int64(0)

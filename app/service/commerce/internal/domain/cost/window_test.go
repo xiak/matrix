@@ -183,6 +183,94 @@ func TestPoolCostAndRevenueConservation(t *testing.T) {
 	}
 }
 
+func TestPoolReservationsAreAllOrNothing(t *testing.T) {
+	c := Capacity{MaxMembers: 2, Limits: map[string]int64{"daily": 24, "peak": 6, "queries": 3}}
+	low := map[string]int64{"daily": 8, "peak": 2, "queries": 1}
+	load, err := c.Reserve(ReservationLoad{}, low)
+	if err != nil || load.Members != 1 {
+		t.Fatal(err)
+	}
+	for _, request := range []map[string]int64{
+		{"daily": 17, "peak": 4, "queries": 2},
+		{"daily": 16, "peak": 5, "queries": 2},
+		{"daily": 16, "peak": 4, "queries": 3},
+		{"daily": 16, "peak": 4},
+		{"daily": 16, "peak": 4, "queries": 2, "unapproved": 1},
+		{"daily": math.MaxInt64, "peak": 1, "queries": 1},
+	} {
+		if _, err := c.Reserve(load, request); err == nil {
+			t.Fatal("capacity ignored", request)
+		}
+	}
+	full, err := c.Reserve(load, map[string]int64{"daily": 16, "peak": 4, "queries": 2})
+	if err != nil || full.Used["daily"] != 24 || load.Used["daily"] != 8 {
+		t.Fatal("failed reservation modified the pool")
+	}
+	if _, err := c.Reserve(full, low); err != Exhausted {
+		t.Fatal("member ceiling")
+	}
+}
+
+func TestCalibrateIndependentOfTariffAndOccupancyChanges(t *testing.T) {
+	m := Margin{From: start, Until: start.Add(300 * time.Second), Charges: []Charge{
+		{Service: "index", Unit: "cpu-nanosecond", Quantity: 3000000001},
+		{Service: "index", Unit: "instance-millisecond", Quantity: 300000},
+	}}
+	sample, err := m.Calibrate(1000)
+	if err != nil || sample["index"] != 12 {
+		t.Fatal("expected ceil of 10.000000003 millicores plus 10%", sample, err)
+	}
+	cal := Calibration{From: start, Until: m.Until, Basis: "pool-a", MilliCPU: sample}
+	base := map[string]Reservation{"index": {MilliCPU: 80, BaseBytes: 1024}}
+	projected, ok := cal.Apply(base, "pool-a", m.Until)
+	if !ok || projected["index"].MilliCPU != 12 || projected["index"].BaseBytes != 1024 || base["index"].MilliCPU != 80 {
+		t.Fatal("mutated baseline")
+	}
+	for _, tc := range []struct {
+		basis string
+		at    time.Time
+	}{{"pool-b", m.Until}, {"pool-a", start}, {"pool-a", m.Until.Add(24 * time.Hour)}} {
+		if res, ok := cal.Apply(base, tc.basis, tc.at); ok || res["index"].MilliCPU != 80 {
+			t.Fatal("invalid evidence reused")
+		}
+	}
+	m.Until = m.Until.Add(-time.Second)
+	if _, err := m.Calibrate(1000); err == nil {
+		t.Fatal("accepted short measurement")
+	}
+	m.Until = m.Until.Add(time.Second)
+	m.Charges[0].Quantity = math.MaxInt64
+	if _, err := m.Calibrate(1000); err == nil {
+		t.Fatal("overflow")
+	}
+}
+
+func TestPricingConfirmsDecreasesWithoutHidingTheEstimate(t *testing.T) {
+	// With the observed first 8/24 window, pricing directly at 30% on
+	// 27.71 would have missed the target on the subsequent 28.14 cost.
+	cold := Forecast{TotalNano: 33199290345, Capacity: 8, Weight: 8}
+	fresh := Forecast{TotalNano: 27708570345, Capacity: 8, Weight: 8}
+	guarded, err := fresh.ProtectPrice(cold)
+	if err != nil || guarded.TotalNano != fresh.TotalNano || guarded.PricingBasisNano != 30453930345 {
+		t.Fatal(guarded, err)
+	}
+	if confirmed, err := fresh.ProtectPrice(fresh); err != nil || confirmed.PricingBasisNano != fresh.TotalNano {
+		t.Fatal("did not release prior allowance", err)
+	}
+	if rise, err := cold.ProtectPrice(fresh); err != nil || rise.PricingBasisNano != cold.TotalNano {
+		t.Fatal("deferred cost increase", err)
+	}
+	cold.TotalNano = math.MaxInt64
+	fresh.TotalNano = math.MaxInt64 - 3
+	if rounded, err := fresh.ProtectPrice(cold); err != nil || rounded.PricingBasisNano != math.MaxInt64-1 {
+		t.Fatal("overflow or rounded down", err)
+	}
+	fresh.Weight = 4
+	if _, err := fresh.ProtectPrice(cold); err == nil {
+		t.Fatal("different shares")
+	}
+}
+
 func TestProjectionUsesTheSameMetersWithoutPostingFacts(t *testing.T) {
 	b, s, o := measured()
 	a := map[string]Reservation{"db": {MilliCPU: 1, BaseBytes: 5}}

@@ -131,6 +131,9 @@ func trialIdentity(t *testing.T, iam, operator, label string) (trialParty, []str
 }
 
 type commercialTrial struct {
+	browser                          func(*testing.T, bool)
+	renewals                         []func(*testing.T, bool)
+	poolMembers                      map[string]string
 	hosts                            []tenantHost
 	plans                            map[string]placementPlan
 	solution                         map[string]json.RawMessage
@@ -195,6 +198,9 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 		party := trialParty{team.resource.tenantID, team.principal, team.credential}
 		g := party.grant()
 		g["center"] = team.center()
+		if name == "business-audit" && poolTrial() != "" {
+			g["releasePools"] = []string{"business-audit"}
+		}
 		grants = append(grants, g)
 		centers[team.center()] = map[string]any{"account": party.account, "payer": "company", "budgetMinor": 1000}
 		if runtimeStudy() {
@@ -250,7 +256,7 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 				"elasticsearch": map[string]int{"milliCpu": 5}, "logstash": map[string]int{"milliCpu": 5}, "kibana": map[string]int{"milliCpu": 5}},
 		}
 		if placementTrial() {
-			if auditExperiment() == "shared" {
+			if twoSharedBuyers() {
 				secondAdviser, private = trialIdentity(t, iam, operator, "second-adviser")
 				credentials = append(credentials, private...)
 				grant := secondAdviser.grant()
@@ -261,7 +267,16 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 			if err != nil || !json.Valid(raw) {
 				t.Fatal("approved workbench configuration")
 			}
-			config["workbench"] = json.RawMessage(raw)
+			if poolTrial() != "" {
+				var wb map[string]any
+				if json.Unmarshal(raw, &wb) != nil {
+					t.Fatal("pool workbench")
+				}
+				delete(wb["elk"].(map[string]any), "sharedProfiles")
+				config["workbench"] = wb
+			} else {
+				config["workbench"] = json.RawMessage(raw)
+			}
 		}
 	}
 	policy, err := json.Marshal(config)
@@ -284,26 +299,33 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 			trial.acceptSolution(t, adviser)
 		}
 		if browser := os.Getenv("MATRIX_SOLUTION_BROWSER"); browser != "" {
-			// Only ephemeral test principals cross this private pipe. Pin the
-			// exact loopback certificate without modifying the OS trust store.
-			input, err := json.Marshal(map[string]any{"endpoint": api.endpoint, "cert": string(api.certificate), "sa": adviser.key, "buyer": buyer.key, "tiers": placementTrial()})
-			if err != nil {
-				t.Fatal(err)
+			trial.browser = func(t *testing.T, calibrated bool) {
+				// Only ephemeral test principals cross this private pipe. Pin the
+				// exact loopback certificate without modifying the OS trust store.
+				input, err := json.Marshal(map[string]any{"endpoint": api.endpoint, "cert": string(api.certificate), "sa": adviser.key, "buyer": buyer.key, "tiers": placementTrial(), "pool": poolTrial(), "calibrated": calibrated})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer clear(input)
+				ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, "node", filepath.Join(root, "test", "authorityprocess", "testdata", "workbench.cjs"), browser, os.Getenv("MATRIX_SOLUTION_SCREENSHOTS"))
+				cmd.Env = []string{}
+				for _, k := range []string{"PATH", "NODE_PATH", "SystemRoot", "TEMP", "TMP", "USERPROFILE", "HOME", "LOCALAPPDATA"} {
+					cmd.Env = append(cmd.Env, k+"="+os.Getenv(k))
+				}
+				cmd.Stdin = bytes.NewReader(input)
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("workbench browser failed at %s", safeBrowserStep(out))
+				}
+				if poolTrial() == "" {
+					t.Log("workbench browser passed graph, comparison, buyer acceptance and export")
+				} else {
+					t.Logf("workbench browser checked capacity, renewal and placement calibrated=%t", calibrated)
+				}
 			}
-			defer clear(input)
-			ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, "node", filepath.Join(root, "test", "authorityprocess", "testdata", "workbench.cjs"), browser, os.Getenv("MATRIX_SOLUTION_SCREENSHOTS"))
-			cmd.Env = []string{}
-			for _, k := range []string{"PATH", "NODE_PATH", "SystemRoot", "TEMP", "TMP", "USERPROFILE", "HOME", "LOCALAPPDATA"} {
-				cmd.Env = append(cmd.Env, k+"="+os.Getenv(k))
-			}
-			cmd.Stdin = bytes.NewReader(input)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("workbench browser failed at %s", safeBrowserStep(out))
-			}
-			t.Log("workbench browser passed graph, comparison, buyer acceptance and export")
+			trial.browser(t, false)
 		}
 	}
 	return trial, append(credentials, pw)
