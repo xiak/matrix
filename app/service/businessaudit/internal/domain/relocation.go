@@ -5,6 +5,7 @@ import "time"
 // Epoch is the source reservation fence. The operator alone advances the
 // route. Only the serving process can attest visibility through its own path.
 type Route struct {
+	Basis      string    `json:"basis,omitempty"`
 	Stream     string    `json:"stream,omitempty"`
 	Barrier    int64     `json:"barrier,omitempty"`
 	Through    int64     `json:"through,omitempty"`

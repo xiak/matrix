@@ -134,7 +134,8 @@ func (t transaction) LockSpace(space string) (domain.Plan, error) {
 func (t transaction) lockSubscription(space string) (domain.Subscription, error) {
 	var account string
 	var generation int64
-	err := t.tx.QueryRow(t.ctx, `SELECT runtime_login,admission_generation FROM workspace WHERE space=$1 AND closed_at IS NULL AND runtime_login=current_user FOR UPDATE`, space).Scan(&account, &generation)
+	err := t.tx.QueryRow(t.ctx, `SELECT runtime_login,admission_generation FROM workspace WHERE space=$1 AND closed_at IS NULL AND runtime_login=current_user
+   AND coalesce(to_jsonb(workspace)->'projection_move'->>'binding',$2::text)=$2 FOR UPDATE`, space, t.control.Route).Scan(&account, &generation)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = domain.Denied

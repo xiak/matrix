@@ -68,7 +68,13 @@ func (w workspace) relocate(ctx context.Context, db *pgxpool.Pool, authority pos
 		request.Reservation != r.Reservation || request.Revision != w.Plan.Revision || request.Epoch < 1 {
 		return domain.Denied
 	}
-	if r.Link != nil && (request.Route != authority.Route || len(request.Basis) != 64) || r.Link == nil && (request.Route != "" || request.Basis != "") {
+	if r.Link != nil {
+		basis, err := hex.DecodeString(request.Basis)
+		if request.Route != authority.Route || err != nil || len(basis) != 32 {
+			return domain.Denied
+		}
+		authority.Basis = request.Basis
+	} else if request.Route != "" || request.Basis != "" {
 		return domain.Denied
 	}
 	op := postgres.Operator{Admin: db, Authority: authority}
@@ -124,7 +130,7 @@ func (w workspace) mailbox() (exchange.Mailbox, error) {
 		!w.Plan.PermitsSearch(true, true) {
 		return exchange.Mailbox{}, domain.Invalid
 	}
-	return r.Link.Open(r.From, r.To, r.Reservation, w.ID, w.Sources[0].ID, w.Projection.Index, w.Plan.Revision)
+	return r.Link.Open(r.From, r.To, r.Reservation, w.ID, w.Sources[0].ID, w.Projection.Index, w.Plan.Revision, w.Review != nil)
 }
 
 // The regional receiver is not an intake or an operator. Its protected
@@ -150,7 +156,7 @@ func receive(ctx context.Context, raw []byte) error {
 			return domain.Denied
 		}
 	}
-	b, err := r.Link.Open(r.From, r.To, r.Reservation, r.Space, r.Source, r.Projection.Index, r.Revision)
+	b, err := r.Link.Open(r.From, r.To, r.Reservation, r.Space, r.Source, r.Projection.Index, r.Revision, r.Query != nil)
 	if err != nil {
 		return err
 	}

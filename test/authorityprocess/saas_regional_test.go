@@ -112,7 +112,8 @@ func accountRegional(t *testing.T, dir, role string, team serviceTeam, start, en
 func exerciseRegional(t *testing.T, ctx context.Context, root, dir string, team serviceTeam, address url.URL, paas string, runtime managedProductRuntime) []string {
 	type doc = map[string]any
 	role := os.Getenv("MATRIX_REGIONAL_SIDE")
-	if (role != "source" && role != "target") || !filepath.IsAbs(dir) || auditExperiment() != "shared" {
+	scenario := os.Getenv("MATRIX_REGIONAL_SCENARIO")
+	if (scenario != "planned" && scenario != "failover") || (role != "source" && role != "target") || !filepath.IsAbs(dir) || auditExperiment() != "shared" {
 		t.Fatal("invalid regional gate")
 	}
 	read := func(name string) string {
@@ -247,9 +248,11 @@ func exerciseRegional(t *testing.T, ctx context.Context, root, dir string, team 
 	campaign := startRegionalLoad(t, ctx, api, credential)
 	defer campaign.cancel()
 	awaitRegional(t, child, func() bool { return campaign.accepted.Load() >= 64 })
+	rollback := time.Now()
 	if decide(31) != "aborted" || decide(31) != "aborted" {
 		t.Fatal("target rejection was not durable")
 	}
+	rollbackDuration := time.Since(rollback)
 	awaitRegional(t, child, func() bool { return received("restored") })
 	deny()
 	cluster.native(t, "POST", cluster.es, "/"+index+"/_refresh", nil)
@@ -257,7 +260,7 @@ func exerciseRegional(t *testing.T, ctx context.Context, root, dir string, team 
 	if json.Unmarshal(cluster.native(t, "GET", cluster.es, "/"+index+"/_count", nil), &old) != nil || old.Count < 1 {
 		t.Fatal("rollback lost source")
 	}
-	t.Logf("REGIONAL rollback=retained local=%d writes=%d", old.Count, campaign.accepted.Load())
+	t.Logf("REGIONAL rollback=retained ms=%d local=%d writes=%d", rollbackDuration.Milliseconds(), old.Count, campaign.accepted.Load())
 	var es string
 	for _, p := range team.stack {
 		if p.runtimeDirectory == "managed-elasticsearch" {
@@ -269,30 +272,35 @@ func exerciseRegional(t *testing.T, ctx context.Context, root, dir string, team 
 	}
 	func() {
 		started := time.Now()
-		saashosting.Docker(t, "pause", es)
-		defer saashosting.Docker(t, "unpause", es)
-		check := &http.Client{Timeout: time.Second}
-		if res, e := check.Get(cluster.es); e == nil {
-			res.Body.Close()
-			t.Fatal("source still reachable")
+		if scenario == "failover" {
+			saashosting.Docker(t, "pause", es)
+			defer saashosting.Docker(t, "unpause", es)
+			check := &http.Client{Timeout: time.Second}
+			if res, e := check.Get(cluster.es); e == nil {
+				res.Body.Close()
+				t.Fatal("source still reachable")
+			}
 		}
 		before := campaign.accepted.Load()
-		if decide(33) != "committed" || decide(33) != "committed" {
+		result := decide(33)
+		cutDuration := time.Since(started)
+		if result != "committed" || decide(33) != "committed" {
 			t.Fatal("regional failover")
 		}
 		successes := campaign.accepted.Load()
 		if successes <= before || successes >= regionalWrites {
 			t.Fatal("cutover outside active traffic", before, successes)
 		}
-		t.Logf("REGIONAL failoverMs=%d writesDuring=%d writesAtCut=%d pending=%d", time.Since(started).Milliseconds(), successes-before, successes, pendingRegional(t, api, credential))
+		t.Logf("REGIONAL mode=%s cutoverMs=%d writesDuring=%d writesAtCut=%d pending=%d", scenario, cutDuration.Milliseconds(), successes-before, successes, pendingRegional(t, api, credential))
 	}()
 	<-campaign.done
-	tail := time.Now()
 	awaitRegional(t, child, func() bool { return pendingRegional(t, api, credential) == 0 })
+	lag := time.Since(campaign.ended)
 	campaign.finish(t)
 	api.auditUsage(t, v, regionalWrites+1)
 	verifyRegionalLedger(t, ctx, db, regionalWrites+1)
-	t.Logf("REGIONAL consistency=verified rows=%d lagAfterLastWriteMs=%d", regionalWrites+1, time.Since(tail).Milliseconds())
+	t.Logf("REGIONAL consistency=verified rows=%d lagAfterLastWriteMs=%d", regionalWrites+1, lag.Milliseconds())
+	deny()
 	signal("verified")
 	accountRegional(t, dir, role, team, begin, collect(), child, at)
 	return secrets

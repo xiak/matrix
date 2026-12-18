@@ -182,3 +182,23 @@ func TestReviewDuringCopyAndCutover(t *testing.T) {
 		t.Fatal("foreign workspace", e)
 	}
 }
+
+func TestRemoteReplicaChecksChainAndFullSearchBeforeAcknowledging(t *testing.T) {
+	f, _, _ := reviewExample(t)
+	dst := copyIndex{}
+	ctx := t.Context()
+	p := Replica{Space: "beta", Stream: "app", Index: dst, Search: &reviewFixture{}, Check: func(context.Context) error { return nil }, Complete: func(context.Context, int64) error { return domain.Corrupt }}
+	if reply, e := p.Apply(ctx, 1, f.records[1:]); e == nil || !reply.Failed || len(dst) != 0 {
+		t.Fatal("bad origin chain")
+	}
+	// Advertise only a previously verified prefix. A mismatched count
+	// still rejects the attempt even though those documents are visible.
+	p.Search = f
+	if reply, e := p.Apply(ctx, 2, f.records); e == nil || !reply.Failed {
+		t.Fatal("partial index")
+	}
+	p.Complete = func(context.Context, int64) error { return nil }
+	if reply, e := p.Apply(ctx, 3, f.records); e != nil || reply.Epoch != 3 || reply.Count != 3 || reply.Digest != f.records[2].Receipt.Digest {
+		t.Fatal("incorrect visibility proof", e)
+	}
+}
