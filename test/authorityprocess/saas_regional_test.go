@@ -120,6 +120,11 @@ func recordRegional(t *testing.T, dir, role string, team serviceTeam, start, end
 	}
 	if len(packets) == 0 {
 		t.Logf("REGIONAL site=%s sent=%d webMs=%d", role, sent, active["web"].Running)
+		if os.Getenv("MATRIX_AUDIT_WAN_DIR") != "" {
+			for name, x := range active {
+				t.Logf("WAN component=%s cpuNs=%d activeMs=%d byteMs=%d", name, x.CPU, x.Running, x.Storage)
+			}
+		}
 	} else {
 		t.Logf("REGIONAL site=%s packets=%d sent=%d webMs=%d", role, len(packets), sent, active["web"].Running)
 	}
@@ -524,7 +529,8 @@ func regionalQuote(t *testing.T, ctx context.Context, root, dir, route string) s
 		if wan {
 			terms["budgetMinor"] = 150
 			for _, v := range []doc{source, target, edge} {
-				v["sentBytes"] = int64(256 << 20)
+				// The three votes share a 192 MiB forecast for one million events.
+				v["sentBytes"] = int64(64 << 20)
 			}
 		}
 		terms["plan"] = []doc{source, target, edge}

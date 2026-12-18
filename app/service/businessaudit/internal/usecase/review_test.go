@@ -421,3 +421,58 @@ func TestLaggingReplicaCannotDenyAnAcknowledgedReceipt(t *testing.T) {
 		t.Fatal("unconfirmed proof", err)
 	}
 }
+
+type retainedPage struct {
+	SegmentStore
+	rows []domain.Record
+	head domain.Recovery
+}
+
+func (p retainedPage) Page(_ context.Context, _ string, after int64) (uint64, domain.Recovery, []domain.Record, error) {
+	return 7, p.head, p.rows[after:], nil
+}
+
+func TestRejoinValidatesBoundaryTailAndSearch(t *testing.T) {
+	f, _, _ := reviewExample(t)
+	head := domain.Recovery{Binding: "site", Term: 1, Through: 3, Digest: f.records[2].Receipt.Digest}
+	store := retainedPage{rows: f.records, head: head}
+	s := &Stream{capacity: 1024, store: store, source: domain.Source{Space: "beta", ID: "app"}, replica: &Replica{Search: f, Complete: func(_ context.Context, n int64) error {
+		if n != 3 {
+			return domain.Corrupt
+		}
+		return nil
+	}}}
+	proof := domain.Recovery{Binding: "site", Term: 1, Through: 2, Digest: f.records[1].Receipt.Digest}
+	s.verified = proof
+	if err := s.verify(t.Context(), head); err != nil {
+		t.Fatal(err)
+	}
+	for _, alter := range []func(*domain.Recovery){
+		func(r *domain.Recovery) { r.Through = 4 },
+		func(r *domain.Recovery) { r.Digest = f.records[0].Receipt.Digest },
+		func(r *domain.Recovery) { r.Binding = "other" },
+		func(r *domain.Recovery) { r.Term = 2 },
+	} {
+		s.verified = proof
+		alter(&s.verified)
+		if err := s.verify(t.Context(), head); err != domain.Corrupt {
+			t.Fatal("accepted different history", err)
+		}
+	}
+	s.verified = proof
+	f.visible = 1
+	if err := s.verify(t.Context(), head); err != domain.Corrupt {
+		t.Fatal("incomplete search", err)
+	}
+	f.visible = 3
+	f.records[2].Event.Target = "changed"
+	if err := s.verify(t.Context(), head); err != domain.Corrupt {
+		t.Fatal("altered tail", err)
+	}
+	f.records[2].Event.Target = "policy"
+	s.verified = domain.Recovery{}
+	f.records[0].Event.Actor = "changed"
+	if err := s.verify(t.Context(), head); err != domain.Corrupt {
+		t.Fatal("cold restart skipped old records", err)
+	}
+}

@@ -247,6 +247,10 @@ func exerciseWANSite(t *testing.T, ctx context.Context, root string, team *servi
 		case <-ctx.Done():
 			t.Fatal("trial timed out")
 		}
+		if op.op == "/abort" {
+			op.response <- []byte("stopping")
+			t.Fatal("driver aborted the run")
+		}
 		if op.op != "/finish" {
 			assertAuthorityProcessRunning(t, role, s.app)
 		}
@@ -376,6 +380,21 @@ func TestRegionalProducers(t *testing.T) {
 	trust := wanRoots(t, v.Hosts[0].Entrance, v.Hosts[1].Entrance)
 	control := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: wanRoots(t, v.Hosts[0].Control, v.Hosts[1].Control, v.Hosts[2].Control), Certificates: []tls.Certificate{wanIdentity(t, dir, "control", v.Hosts[3].Control)}}}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Timeout: 12 * time.Minute}
 	defer control.CloseIdleConnections()
+	var running [3]bool
+	defer func() {
+		// A failed driver must not strand healthy test hosts until the job timeout.
+		for i, active := range running {
+			if !active {
+				continue
+			}
+			cleanup, stop := context.WithTimeout(context.Background(), 3*time.Second)
+			req, _ := http.NewRequestWithContext(cleanup, "POST", "https://"+v.Hosts[i].IP+":18303/abort", nil)
+			if res, err := control.Do(req); err == nil {
+				res.Body.Close()
+			}
+			stop()
+		}
+	}()
 	call := func(site int, op, value string) []byte {
 		endpoint := "https://" + v.Hosts[site].IP + ":18303/" + op
 		deadline := time.Now().Add(12 * time.Minute)
@@ -404,6 +423,7 @@ func TestRegionalProducers(t *testing.T) {
 			auth = ""
 		}
 		key := string(call(i, "start", auth))
+		running[i] = true
 		if len(key) != 64 || i > 0 && key != route {
 			t.Fatal("different contract")
 		}
@@ -454,6 +474,7 @@ func TestRegionalProducers(t *testing.T) {
 		b := call(i, "usage", "")
 		writeProtectedFile(t, work, role+"-usage.json", b)
 		call(i, "finish", "")
+		running[i] = false
 	}
 	billJournal(t, ctx, work, route)
 }
