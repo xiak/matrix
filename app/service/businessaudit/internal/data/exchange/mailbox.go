@@ -33,9 +33,10 @@ type Link struct {
 }
 
 type Mailbox struct {
-	dir     string
-	binding string
-	aead    cipher.AEAD
+	heartbeat bool
+	dir       string
+	binding   string
+	aead      cipher.AEAD
 }
 
 func (l Link) Open(from, to, reservation, space, stream, index, revision string, review bool) (Mailbox, error) {
@@ -68,6 +69,13 @@ func (l Link) Open(from, to, reservation, space, stream, index, revision string,
 	return b, nil
 }
 
+// For site protection even an empty journal proves PG and index readiness.
+// Domain-separate heartbeats from projection migration commands.
+func (b Mailbox) ForRecovery() Mailbox {
+	b.binding = "site-v1/" + b.binding
+	b.heartbeat = true
+	return b
+}
 func (b Mailbox) Binding() string { return b.binding }
 
 const maxBatch = 16 << 20
@@ -141,7 +149,7 @@ func (b Mailbox) write(name string, v any) error {
 func (b Mailbox) Send(ctx context.Context, epoch int64, rows []domain.Record) (domain.ProjectionReply, error) {
 	var reply domain.ProjectionReply
 	until, ok := ctx.Deadline()
-	if !ok || epoch <= 0 || len(rows) == 0 || len(rows) > 4096 {
+	if !ok || epoch <= 0 || (!b.heartbeat && len(rows) == 0) || len(rows) > 4096 {
 		return reply, domain.Invalid
 	}
 	var id [16]byte
@@ -192,7 +200,7 @@ func (b Mailbox) Receive(ctx context.Context, apply func(context.Context, int64,
 				return err
 			}
 			var batch shipment
-			if b.read(f.Name(), &batch) != nil || batch.Epoch < 1 || len(batch.Rows) == 0 || time.Until(batch.Until) <= 0 || time.Until(batch.Until) > 3*time.Minute {
+			if b.read(f.Name(), &batch) != nil || batch.Epoch < 1 || (!b.heartbeat && len(batch.Rows) == 0) || time.Until(batch.Until) <= 0 || time.Until(batch.Until) > 3*time.Minute {
 				continue
 			}
 			attempt, cancel := context.WithDeadline(ctx, batch.Until)

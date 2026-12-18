@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"sync"
@@ -88,6 +89,10 @@ func run(ctx context.Context, args []string) error {
 	raw, err := processconfig.ReadFile(env("CONFIG_FILE"), 1<<20, true)
 	if err != nil {
 		return err
+	}
+	if len(args) == 1 && (args[0] == "protect" || args[0] == "provision-protection" || args[0] == "protection-route") {
+		defer clear(raw)
+		return protect(ctx, raw, args[0])
 	}
 	if len(args) == 1 && args[0] == "receive" {
 		defer clear(raw)
@@ -465,6 +470,20 @@ func run(ctx context.Context, args []string) error {
 		}
 		return domain.Invalid
 	}
+	return serveAudit(ctx, handler, func(ctx context.Context) error {
+		var workers sync.WaitGroup
+		for _, m := range moves {
+			workers.Go(func() { m.Run(ctx) })
+		}
+		for _, d := range deliveries {
+			workers.Go(func() { d.Run(ctx) })
+		}
+		<-ctx.Done()
+		workers.Wait()
+		return nil
+	})
+}
+func serveAudit(ctx context.Context, handler http.Handler, background func(context.Context) error) error {
 	key, err := processconfig.ReadFile(env("TLS_KEY_FILE"), 32768, true)
 	if err != nil {
 		return err
@@ -480,18 +499,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	return processhttp.ServeTLSWithBackground(ctx, env("LISTEN_ADDRESS"), handler, &tls.Config{
 		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair},
-	}, func(ctx context.Context) error {
-		var workers sync.WaitGroup
-		for _, m := range moves {
-			workers.Go(func() { m.Run(ctx) })
-		}
-		for _, d := range deliveries {
-			workers.Go(func() { d.Run(ctx) })
-		}
-		<-ctx.Done()
-		workers.Wait()
-		return nil
-	})
+	}, background)
 }
 
 func readCommand[T any](name string, v *T) error {

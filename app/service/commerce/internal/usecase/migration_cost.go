@@ -53,7 +53,7 @@ func (t MigrationTerms) Account(r *MigrationReceipt) (MigrationStatement, error)
 	m := MigrationStatement{Basis: digest(t), Estimate: estimate, Currency: t.Currency, QuoteMinor: initial.ApprovedMinimumMinor, TargetBPS: t.TargetBPS}
 	expense := estimate.Total
 	if r != nil {
-		if r.Basis != m.Basis || len(r.Sites) != 2 {
+		if r.Basis != m.Basis || len(r.Sites) != len(t.Plan) {
 			return empty, cost.Conflict
 		}
 		for i, plan := range t.Plan {

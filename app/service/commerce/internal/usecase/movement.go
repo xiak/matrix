@@ -122,7 +122,7 @@ func (p Policy) Consolidate(ctx context.Context, db TransferStore, from, to, res
 	var route, basis string
 	if terms != nil {
 		bill, e := terms.Account(nil)
-		if e != nil || terms.TargetBPS != p.Workbench.TargetBPS || terms.Currency != p.Book.Currency || bill.BelowTarget || bill.OverBudget {
+		if e != nil || terms.Tariff.Protection || terms.TargetBPS != p.Workbench.TargetBPS || terms.Currency != p.Book.Currency || bill.BelowTarget || bill.OverBudget {
 			return Denied
 		}
 		route, basis = terms.Route, bill.Basis

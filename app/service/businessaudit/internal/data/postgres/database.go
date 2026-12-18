@@ -65,6 +65,14 @@ func Provision(ctx context.Context, admin *pgxpool.Pool, space, login string, pl
 		if err = control.open(space, login, plan, insert.RowsAffected() == 1); err != nil {
 			return err
 		}
+		if control.Recovery != "" {
+			if control.Route != "" {
+				return domain.Invalid
+			}
+			if err := prepareRecovery(ctx, tx, role, control.Recovery, insert.RowsAffected() == 1); err != nil {
+				return err
+			}
+		}
 		if control.Route != "" {
 			if _, err := tx.Exec(ctx, "GRANT UPDATE(projection_reply) ON workspace TO "+role); err != nil {
 				return err
@@ -106,11 +114,12 @@ func (l Ledger) Check(ctx context.Context, plan domain.Plan) error {
     AND NOT EXISTS(SELECT FROM pg_auth_members WHERE member=r.oid)
     AND NOT EXISTS(SELECT FROM pg_namespace ns WHERE left(nspname,6)='audit_' AND nspname<>$6 AND has_schema_privilege(r.oid,ns.oid,'USAGE'))
     AND coalesce(to_jsonb(workspace)->'projection_move'->>'binding',$7::text)=$7
+    AND coalesce(to_jsonb(workspace)->'site_state'->>'binding','')=$8
     AND NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='workspace'::regclass AND attname='projection_move' AND has_column_privilege(attrelid,attnum,'UPDATE'))
     AND NOT has_schema_privilege($6::text,'CREATE')
     AND has_table_privilege('exports','SELECT') AND has_table_privilege('rebuilds','SELECT') AND has_table_privilege('rebuilds','UPDATE')
     AND NOT has_any_column_privilege('evidence','UPDATE') AND NOT has_table_privilege('evidence','DELETE,TRUNCATE') AND NOT has_column_privilege('workspace','closed_at','UPDATE') AND NOT has_column_privilege('workspace','admission_generation','UPDATE')
-    FROM workspace,pg_roles r WHERE rolname=current_user`, l.Space, plan.Revision, plan.EventsPerDay, plan.MaxEventBytes, plan.MaxPending, namespace(l.Space), l.Authority.Route).Scan(&safe)
+    FROM workspace,pg_roles r WHERE rolname=current_user`, l.Space, plan.Revision, plan.EventsPerDay, plan.MaxEventBytes, plan.MaxPending, namespace(l.Space), l.Authority.Route, l.Authority.Recovery).Scan(&safe)
 		if err != nil {
 			return err
 		}
@@ -135,7 +144,7 @@ func (t transaction) lockSubscription(space string) (domain.Subscription, error)
 	var account string
 	var generation int64
 	err := t.tx.QueryRow(t.ctx, `SELECT runtime_login,admission_generation FROM workspace WHERE space=$1 AND closed_at IS NULL AND runtime_login=current_user
-   AND coalesce(to_jsonb(workspace)->'projection_move'->>'binding',$2::text)=$2 FOR UPDATE`, space, t.control.Route).Scan(&account, &generation)
+   AND coalesce(to_jsonb(workspace)->'projection_move'->>'binding',$2::text)=$2 AND coalesce(to_jsonb(workspace)->'site_state'->>'binding','')=$3 FOR UPDATE`, space, t.control.Route, t.control.Recovery).Scan(&account, &generation)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = domain.Denied

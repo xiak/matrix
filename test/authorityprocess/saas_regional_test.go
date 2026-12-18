@@ -76,7 +76,7 @@ func accountRegional(t *testing.T, dir, role string, team serviceTeam, start, en
 		}
 		run := after.At.Sub(before.At).Milliseconds()
 		active[service] = regionalEffort{after.CPU - before.CPU, run, run * max(after.Bytes, before.Bytes)}
-		if role == "target" {
+		if role != "source" {
 			id := saashosting.Docker(t, "ps", "--no-trunc", "-q", "--filter", "label=com.docker.compose.project="+localcontainer.ProjectName(p.tenantID, p.installationID), "--filter", "label=com.docker.compose.service="+service)
 			started, e := time.Parse(time.RFC3339Nano, saashosting.Docker(t, "inspect", "--format", "{{.State.StartedAt}}", id))
 			if e != nil || !started.Before(before.At) {
@@ -92,6 +92,9 @@ func accountRegional(t *testing.T, dir, role string, team serviceTeam, start, en
 	active["web"] = regionalEffort{(state.UserTime() + state.SystemTime()).Nanoseconds(), time.Since(at).Milliseconds(), 0}
 	var sent int64
 	packets := regionalFiles(t, dir, "out/*.*")
+	if role == "edge" || role == "primary" || role == "standby" {
+		packets = regionalFiles(t, dir, "*/out/*.*")
+	}
 	for _, f := range packets {
 		if !strings.HasSuffix(f, ".batch") && !strings.HasSuffix(f, ".proof") {
 			continue
@@ -113,6 +116,9 @@ func exerciseRegional(t *testing.T, ctx context.Context, root, dir string, team 
 	type doc = map[string]any
 	role := os.Getenv("MATRIX_REGIONAL_SIDE")
 	scenario := os.Getenv("MATRIX_REGIONAL_SCENARIO")
+	if scenario == "recovery" {
+		return exerciseProtection(t, ctx, root, dir, team, address, paas, runtime)
+	}
 	if (scenario != "planned" && scenario != "failover") || (role != "source" && role != "target") || !filepath.IsAbs(dir) || auditExperiment() != "shared" {
 		t.Fatal("invalid regional gate")
 	}
@@ -137,25 +143,10 @@ func exerciseRegional(t *testing.T, ctx context.Context, root, dir string, team 
 	}
 	defer db.Close(ctx)
 	index := "matrix-" + sharedID("index")[:24] + "-events"
-	peer := "matrix-" + sharedID("peer")[:24] + "-events"
-	for _, id := range []string{index, peer} {
-		cluster.native(t, "PUT", cluster.es, "/"+id, doc{"settings": map[string]int{"number_of_shards": 1, "number_of_replicas": 0}, "mappings": doc{"dynamic": false, "properties": doc{"submission": doc{"properties": doc{"record": doc{"type": "flattened"}, "documentId": doc{"type": "keyword"}}}}}})
-	}
-	cluster.views(t, []auditSubscriber{{tier: "regional", index: index}})
-	key, transit, writer, reader, foreign := testSecret(), testSecret(), testSecret(), testSecret(), testSecret()
-	secrets := []string{shared, cluster.writer, cluster.admin, key, transit, writer, reader, foreign}
+	projection, deny, writer, secrets := regionalProjection(t, cluster, index)
+	secrets = append(secrets, shared)
 	source := "contracts"
 	reservation, revision := sharedID("seat"), sharedID("plan")
-	add := cluster.grantIndex(t, "regional-add", writer, index, "create_doc")
-	check := cluster.grantIndex(t, "regional-read", reader, index, "read")
-	cluster.grantIndex(t, "regional-peer", foreign, peer, "read")
-	deny := func() {
-		cluster.restricted(t, "GET", "/"+index+"/_search", "regional-peer", foreign, nil, 403)
-		cluster.restricted(t, "GET", "/"+peer+"/_search", "regional-read", reader, nil, 403)
-		cluster.restricted(t, "PUT", "/"+peer+"/_create/attempt", "regional-add", writer, doc{"test": "rejected"}, 403)
-	}
-	deny()
-	projection := doc{"index": index, "search": cluster.es, "input": cluster.ls, "ingest": doc{"username": "matrix", "password": cluster.writer}, "verify": check, "shared": doc{"space": regionalSpace, "key": key, "append": add, "transit": cluster.index, "transfer": cluster.grantIndex(t, "regional-transfer", transit, cluster.index, "read", "delete")}}
 	link := doc{"from": doc{"host": read("source-id"), "region": "origin-zone"}, "to": doc{"host": read("target-id"), "region": "destination-zone"}, "directory": dir, "key": shared}
 	startApp := func(command string, env []string) *childProcess {
 		cmd := exec.CommandContext(ctx, binary)
@@ -325,7 +316,7 @@ func ledgerAndELK(t *testing.T, ctx context.Context, team serviceTeam, address u
 	sample := trialMeter(t, ctx, meter, "", address.String(), team)
 	return func() regionalSnapshot {
 		var out regionalSnapshot
-		if json.Unmarshal(sample(), &out) != nil || len(out) != 4 {
+		if json.Unmarshal(sample(), &out) != nil || len(out) != 1+len(team.stack) {
 			t.Fatal("regional meters")
 		}
 		return out
@@ -465,6 +456,11 @@ func regionalQuote(t *testing.T, ctx context.Context, root, dir, route string) s
 	}
 	costs := map[string]int64{"web": 3, "postgres": 2, "elasticsearch": 8, "logstash": 5, "kibana": 4}
 	running := doc{}
+	protected := os.Getenv("MATRIX_REGIONAL_SCENARIO") == "recovery"
+	seconds, cpu := int64(180000), int64(45000000000)
+	if protected {
+		seconds, cpu = 420000, 85000000000
+	}
 	effort := func(warm bool) doc {
 		result := doc{}
 		for k, price := range costs {
@@ -472,9 +468,9 @@ func regionalQuote(t *testing.T, ctx context.Context, root, dir, route string) s
 				continue
 			}
 			running[k] = rate(price, 36000000)
-			u := doc{"cpuNs": int64(45000000000), "runningMs": 180000}
+			u := doc{"cpuNs": cpu, "runningMs": seconds}
 			if k == "postgres" {
-				u["byteMs"] = int64(1<<27) * 180000
+				u["byteMs"] = int64(1<<27) * seconds
 			}
 			result[k] = u
 		}
@@ -483,6 +479,19 @@ func regionalQuote(t *testing.T, ctx context.Context, root, dir, route string) s
 	source := doc{"route": route, "side": "source", "active": effort(false), "sentBytes": 16 << 20}
 	target := doc{"route": route, "side": "target", "active": effort(false), "warm": effort(true), "sentBytes": 8192}
 	terms := doc{"currency": "CNY", "route": route, "targetBps": 3000, "budgetMinor": 5, "minimumMinor": 0, "plan": []doc{source, target}, "tariff": doc{"cpu": rate(6, time.Hour.Nanoseconds()), "egress": rate(50, 1<<30), "storage": rate(25, (1<<30)*int64(744*3600000)), "running": running}}
+	if protected {
+		source["side"], source["warm"], source["sentBytes"] = "primary", effort(true), 16384
+		target["side"], target["sentBytes"] = "standby", 16384
+		active, warm := effort(false), effort(true)
+		for _, k := range []string{"elasticsearch", "logstash", "kibana"} {
+			delete(active, k)
+			delete(warm, k)
+		}
+		edge := doc{"route": route, "side": "edge", "active": active, "warm": warm, "sentBytes": 112 << 20}
+		terms["tariff"].(doc)["protection"] = true
+		terms["budgetMinor"] = 16
+		terms["plan"] = []doc{source, target, edge}
+	}
 	binary := buildAuthorityBinary(t, ctx, root, dir, "matrix-commerce", "./app/service/commerce/cmd/matrix-commerce")
 	file := writeProtectedFile(t, dir, "fees.json", encodeTrial(t, terms))
 	cmd := exec.CommandContext(ctx, binary, "migration-cost")
@@ -499,4 +508,27 @@ func regionalQuote(t *testing.T, ctx context.Context, root, dir, route string) s
 	writeProtectedFile(t, dir, "quote.json", data)
 	t.Logf("REGIONAL quotedBeforeMigrationFen=%d", result.QuoteMinor)
 	return result.Basis
+}
+
+func regionalProjection(t *testing.T, cluster trialSearch, index string) (map[string]any, func(), string, []string) {
+	type doc = map[string]any
+	peer := "matrix-" + sharedID("peer")[:24] + "-events"
+	for _, id := range []string{index, peer} {
+		cluster.native(t, "PUT", cluster.es, "/"+id, doc{"settings": map[string]int{"number_of_shards": 1, "number_of_replicas": 0}, "mappings": doc{"dynamic": false, "properties": doc{"submission": doc{"properties": doc{"record": doc{"type": "flattened"}, "documentId": doc{"type": "keyword"}}}}}})
+	}
+	cluster.views(t, []auditSubscriber{{tier: "regional", index: index}})
+	key, transit, writer, reader, foreign := testSecret(), testSecret(), testSecret(), testSecret(), testSecret()
+	secrets := []string{cluster.writer, cluster.admin, key, transit, writer, reader, foreign}
+	add := cluster.grantIndex(t, "regional-add", writer, index, "create_doc")
+	check := cluster.grantIndex(t, "regional-read", reader, index, "read")
+	cluster.grantIndex(t, "regional-peer", foreign, peer, "read")
+	deny := func() {
+		cluster.restricted(t, "GET", "/"+index+"/_search", "regional-peer", foreign, nil, 403)
+		cluster.restricted(t, "GET", "/"+peer+"/_search", "regional-read", reader, nil, 403)
+		cluster.restricted(t, "PUT", "/"+peer+"/_create/attempt", "regional-add", writer, doc{"test": "rejected"}, 403)
+	}
+	deny()
+	projection := doc{"index": index, "search": cluster.es, "input": cluster.ls, "ingest": doc{"username": "matrix", "password": cluster.writer}, "verify": check, "shared": doc{"space": regionalSpace, "key": key, "append": add, "transit": cluster.index, "transfer": cluster.grantIndex(t, "regional-transfer", transit, cluster.index, "read", "delete")}}
+
+	return projection, deny, writer, secrets
 }

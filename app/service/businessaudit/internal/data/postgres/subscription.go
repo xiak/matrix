@@ -20,6 +20,7 @@ import (
 // mount. The workspace row serializes policy writes with admission, including
 // when the evidence store is rolled back under a recovery fence.
 type Authority struct {
+	Recovery        string
 	Basis           string
 	Stream          string
 	Route           string
@@ -122,7 +123,7 @@ func (o Operator) locked(ctx context.Context, space string, fn func(pgx.Tx, doma
 		}
 		var account string
 		var generation int64
-		if err := tx.QueryRow(ctx, `SELECT runtime_login,admission_generation FROM workspace WHERE space=$1 AND coalesce(to_jsonb(workspace)->'projection_move'->>'binding',$2::text)=$2 AND current_user=pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid='workspace'::regclass)) FOR UPDATE`, space, o.Authority.Route).Scan(&account, &generation); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT runtime_login,admission_generation FROM workspace WHERE space=$1 AND coalesce(to_jsonb(workspace)->'projection_move'->>'binding',$2::text)=$2 AND coalesce(to_jsonb(workspace)->'site_state'->>'binding','')=$3 AND current_user=pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid='workspace'::regclass)) FOR UPDATE`, space, o.Authority.Route, o.Authority.Recovery).Scan(&account, &generation); err != nil {
 			return domain.Denied
 		}
 		s, err := o.Authority.Read(space)

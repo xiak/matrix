@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "binding.go",
         "main.go",
+        "protection.go",
         "relocation.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/businessaudit/cmd/matrix-business-audit",
