@@ -207,6 +207,36 @@ func TestTrialPersistence(t *testing.T) {
 	if err = db.ChangePool(ctx, usecase.PoolSnapshot{ID: "shared", Version: 2}, "u"); err != nil {
 		t.Fatal(err)
 	}
+	// The losing quote targets a different, unchanged pool. A newer
+	// primary version must still roll back the whole proposed purchase.
+	for _, candidate := range candidates {
+		if candidate.Sheet.ID == pool.Members[0].ID {
+			continue
+		}
+		candidate.Admission.ID = "reserve"
+		candidate.Admission.Expected = map[string]int64{"shared": 1, "reserve": 0}
+		if _, e := db.AcceptSolution(ctx, candidate, "u"); e != cost.Conflict {
+			t.Fatal("accepted changed fleet", e)
+		}
+		if s, e := db.PoolState(ctx, "reserve", 0); e != nil || s.Version != 0 {
+			t.Fatal("partial reserve write", e)
+		}
+		candidate.Admission.Expected["shared"] = 2
+		if _, e := db.AcceptSolution(ctx, candidate, "u"); e != nil {
+			t.Fatal("fresh multi-pool snapshot", e)
+		}
+		if s, e := db.PoolState(ctx, "reserve", 0); e != nil || s.Version != 1 || len(s.Members) != 1 || len(s.Expected) > 0 {
+			t.Fatal("missing committed reservation", e)
+		}
+		called := false
+		fn := func() error { called = true; return nil }
+		if err := db.Fence(ctx, "reserve", 0, fn); err != cost.Conflict || called {
+			t.Fatal("stale effect escaped fence", err)
+		}
+		if err := db.Fence(ctx, "reserve", 1, fn); err != nil || !called {
+			t.Fatal("current effect rejected", err)
+		}
+	}
 	if err = db.AppendPool(ctx, "shared", 1, b, nil, "u"); err != cost.Conflict {
 		t.Fatal("outdated sample")
 	}

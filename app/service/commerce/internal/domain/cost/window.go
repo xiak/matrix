@@ -355,7 +355,7 @@ func positivePrices(prices map[string]int64) map[string]int64 {
 	return p
 }
 
-// Comparison is one accepted solution in a common observation window.
+// Comparison reconciles accepted prices in one common observation window.
 // The monthly equivalent is an extrapolation, never a new ledger fact.
 type Comparison struct {
 	Currency              string    `json:"currency"`
@@ -378,7 +378,20 @@ type Comparison struct {
 }
 
 func CompareWindow(parts []Margin, price, forecast, target int64) (Comparison, error) {
-	if len(parts) == 0 || price <= 0 || forecast <= 0 || target < 0 || target >= 10000 {
+	if price <= 0 {
+		return Comparison{}, Invalid
+	}
+	return compareWindow(parts, &price, forecast, target)
+}
+
+// ComparePools aggregates one product across its approved studies. Parked
+// ledgers have operating costs but no revenue and no subscriber allocation.
+func ComparePools(parts []Margin, forecast, target int64) (Comparison, error) {
+	return compareWindow(parts, nil, forecast, target)
+}
+
+func compareWindow(parts []Margin, price *int64, forecast, target int64) (Comparison, error) {
+	if len(parts) == 0 || forecast <= 0 || target < 0 || target >= 10000 {
 		return Comparison{}, Invalid
 	}
 	first := parts[0]
@@ -390,10 +403,17 @@ func CompareWindow(parts []Margin, price, forecast, target int64) (Comparison, e
 	}
 	seen := map[string]bool{}
 	for _, m := range parts {
-		if !m.From.Equal(out.From) || !m.Until.Equal(out.Until) || m.MonthSeconds != out.MonthSeconds || m.Currency != out.Currency || m.BookVersion != first.BookVersion || m.Product == "" || seen[m.Product] {
+		key := m.Product
+		if price == nil {
+			if m.Product != first.Product || m.Study == "" {
+				return Comparison{}, Incomplete
+			}
+			key = m.Study
+		}
+		if !m.From.Equal(out.From) || !m.Until.Equal(out.Until) || m.MonthSeconds != out.MonthSeconds || m.Currency != out.Currency || m.BookVersion != first.BookVersion || m.Product == "" || seen[key] {
 			return Comparison{}, Incomplete
 		}
-		seen[m.Product] = true
+		seen[key] = true
 		if m.MonthlyMinor < 0 || m.CostNano < 0 || m.RevenueNano < 0 {
 			return Comparison{}, Invalid
 		}
@@ -404,7 +424,7 @@ func CompareWindow(parts []Margin, price, forecast, target int64) (Comparison, e
 		out.RevenueNano += m.RevenueNano
 		out.CostNano += m.CostNano
 	}
-	if out.MonthlyMinor != price || out.RevenueNano == 0 {
+	if (price != nil && out.MonthlyMinor != *price) || out.RevenueNano == 0 {
 		return Comparison{}, Incomplete
 	}
 	var err error

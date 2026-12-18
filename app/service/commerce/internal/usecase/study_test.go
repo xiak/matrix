@@ -263,3 +263,132 @@ func TestTieredSearchCostsFollowOccupiedReservations(t *testing.T) {
 		t.Fatal("incomplete ELK estimate")
 	}
 }
+
+type scaleStore struct {
+	Storage
+	values map[string]PoolSnapshot
+}
+
+func (db scaleStore) PoolState(_ context.Context, id string, _ int64) (PoolSnapshot, error) {
+	v, ok := db.values[id]
+	if !ok {
+		return PoolSnapshot{ID: id}, nil
+	}
+	return v, nil
+}
+
+func (db scaleStore) ChangePool(_ context.Context, p PoolSnapshot, _ string) error {
+	if current := db.values[p.ID]; p.Version != current.Version+1 {
+		return cost.Conflict
+	}
+	db.values[p.ID] = p
+	return nil
+}
+
+func (db scaleStore) Fence(_ context.Context, id string, v int64, step func() error) error {
+	if db.values[id].Version != v {
+		return cost.Conflict
+	}
+	return step()
+}
+
+type scaleProbe struct {
+	online, done bool
+	calls        int
+	err          error
+}
+
+func (d *scaleProbe) Step(_ context.Context, online bool) (bool, error) {
+	d.online = online
+	d.calls++
+	return d.done, d.err
+}
+
+func TestElasticPurchaseAndSafeScaleIn(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now()
+	db := scaleStore{values: map[string]PoolSnapshot{}}
+	w := &SearchCapacity{AuditTariff: "primary", Elastic: []string{"spare"}, IdleSeconds: 60}
+	c := cost.Capacity{MaxMembers: 1, Limits: map[string]int64{"daily": 8}}
+	p := Policy{Workbench: &Workbench{ELK: w}, Studies: map[string]Study{"primary": {Capacity: &c, Dimension: "daily"}, "spare": {Capacity: &c, Dimension: "daily", Scope: cost.Scope{Center: "team"}}}}
+	s := Service{DB: db, Policy: p}
+	driver := &scaleProbe{done: true}
+	if err := p.Reconcile(ctx, db, driver, "primary", now); err != Denied {
+		t.Fatal("primary shrink", err)
+	}
+	tick := func(want cost.Phase, expected error) {
+		t.Helper()
+		if err := p.Reconcile(ctx, db, driver, "spare", now); err != expected || db.values["spare"].Phase != want {
+			t.Fatal("reconcile", err, db.values["spare"].Phase)
+		}
+	}
+	tick(cost.Stopping, nil)
+	tick(cost.Parked, nil)
+	units := map[string]int64{"daily": 8}
+	db.values["primary"] = PoolSnapshot{ID: "primary", Version: 1, Members: []PoolMember{{Purchase: Purchase{ID: "old", Buyer: "first", Quote: "original-business-audit"}, Profile: "base", Units: units}}}
+	o := quote.Offer{Profiles: []quote.Profile{{ID: "base", Placement: "shared", Limits: map[string]quote.Limit{"daily": {Preset: 8}}}}}
+	request := func(renew string) (Service, *PoolEstimate) {
+		t.Helper()
+		service, err := s.forPlacement(ctx, "new", renew, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, report, err := service.Policy.candidate(o, o.Profiles[0], now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return service, report
+	}
+	service, report := request("")
+	if report.Ordinal != 2 || !report.ScaleOut || report.Proposed.Members != 1 || driver.calls != 1 || driver.online {
+		t.Fatal("standby plan")
+	}
+	order := Solution{Estimate: Estimate{Pool: report}, Buyer: "new", Sheet: Sheet{ID: "order", Plan: quote.Blueprint{Items: []quote.LineItem{{}, {Placement: "shared", Selected: quote.Candidate{Profile: "base", Selection: units}}}}}}
+	next, err := service.admission(order)
+	if err != nil || next.ID != "spare" || next.Phase != cost.Starting || len(next.Expected) != 2 || db.ChangePool(ctx, *next, "customer") != nil {
+		t.Fatal("admission", err)
+	}
+	driver.err = cost.Incomplete
+	tick(cost.Starting, cost.Incomplete)
+	if err = s.deliveryReady(ctx, "new", "order-business-audit"); err != cost.Conflict {
+		t.Fatal("early handoff", err)
+	}
+	driver.done, driver.err = false, nil
+	tick(cost.Starting, nil)
+	driver.done = true
+	tick(cost.Ready, nil)
+	if !driver.online || s.deliveryReady(ctx, "new", "order-business-audit") != nil {
+		t.Fatal("failed to recover")
+	}
+	delete(db.values, "primary")
+	_, pinned := request("order")
+	if pinned.Ordinal != 2 || pinned.ScaleOut || pinned.Reference != report.Reference {
+		t.Fatal("renewal migrated")
+	}
+	grant := Grant{Center: "team", ReleasePools: []string{"spare"}}
+	current := db.values["spare"]
+	if e := s.Release(ctx, grant, "spare", ReleaseReservation{Version: current.Version, Reservation: current.Members[0].ID}); e != nil {
+		t.Fatal(e)
+	}
+	since := db.values["spare"]
+	since.Changed = now
+	db.values["spare"] = since
+	calls := driver.calls
+	now = now.Add(59 * time.Second)
+	tick(cost.Cooling, nil)
+	if driver.calls != calls {
+		t.Fatal("early stop")
+	}
+	now = now.Add(time.Second)
+	tick(cost.Stopping, nil)
+	if driver.calls != calls {
+		t.Fatal("decision and effect not fenced")
+	}
+	tick(cost.Parked, nil)
+	tick(cost.Parked, nil)
+	if driver.online || driver.calls != calls+1 || s.deliveryReady(ctx, "new", "order-business-audit") != quote.Stale {
+		t.Fatal("release replay")
+	}
+	p.Studies["spare"] = p.Studies["primary"]
+	tick(cost.Parked, cost.Conflict)
+}

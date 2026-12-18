@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"maps"
+	"math"
 	"slices"
 	"time"
 
@@ -49,6 +50,8 @@ type PoolEstimate struct {
 }
 
 type poolPlacement struct {
+	vacant   []string
+	occupied int64
 	at       time.Time
 	views    []poolView
 	versions map[string]int64
@@ -110,6 +113,14 @@ func (s Service) forPlacement(ctx context.Context, buyer, renew string, now time
 		view.current, err = d.load(view.keep)
 		if err != nil {
 			return Service{}, err
+		}
+		n := view.current.Used[d.Dimension]
+		if n > math.MaxInt64-v.occupied {
+			return Service{}, cost.Overflow
+		}
+		v.occupied += n
+		if view.current.Members == 0 {
+			v.vacant = append(v.vacant, id)
 		}
 		view.base = view.current
 		if renew != "" {
@@ -275,6 +286,16 @@ func (s Service) studyAt(ctx context.Context, id string, version int64) (Study, 
 	if err != nil {
 		return d, p, err
 	}
+	if p.Phase != "" && !s.Policy.bound(p) {
+		return d, p, cost.Conflict
+	}
+	if p.Phase == cost.Parked && len(p.Members) == 0 {
+		// The elastic search engines and the customer-facing process
+		// have stopped. The isolated evidence ledger remains chargeable.
+		d.Scope = ledgerScope(d.Scope)
+		d.revision, d.retained = p.Version, true
+		return d, p, nil
+	}
 	if len(p.Members) == 0 || !p.ready() {
 		return d, p, cost.Incomplete
 	}
@@ -309,6 +330,9 @@ func (s Service) Capacity(ctx context.Context, g Grant, id string) (any, error) 
 	}
 	_, calibrated := p.Sample.Apply(s.Policy.Workbench.ELK.Shared, s.Policy.sampleBasis(id, mix), s.Now())
 	result := map[string]any{"capacity": d.Capacity, "version": p.Version, "current": load, "reservations": keys, "calibrated": calibrated}
+	if p.Phase == cost.Parked {
+		result["retainedRevision"] = retainedRevision(id, p.Version)
+	}
 	if p.Phase != "" {
 		result["phase"] = p.Phase
 		result["changed"] = p.Changed
@@ -332,7 +356,7 @@ func (s Service) Release(ctx context.Context, g Grant, id string, in ReleaseRese
 	if err != nil {
 		return err
 	}
-	if p.Version != in.Version {
+	if p.Version != in.Version || !s.Policy.bound(p) {
 		return cost.Conflict
 	}
 	i := slices.IndexFunc(p.Members, func(m PoolMember) bool { return m.ID == in.Reservation })

@@ -122,20 +122,26 @@ func (p Policy) searchForecast(o quote.Offer, profile quote.Profile, now time.Ti
 		return empty, err
 	}
 	portion, err := f.Portion(daily, total)
-	if err != nil || state == nil || !state.Calibrated {
+	if err != nil || state == nil {
 		return portion, err
 	}
-	// Until a second independent window confirms a decrease, give the
-	// previous comparable reservation equal weight for pricing only.
-	prior, err := scope.Forecast(p.Book, state.sample.Prior, 1, storage, now)
-	if err != nil {
-		return empty, err
+	if state.Calibrated {
+		// Until a second independent window confirms a decrease, give the
+		// previous comparable reservation equal weight for pricing only.
+		prior, err := scope.Forecast(p.Book, state.sample.Prior, 1, storage, now)
+		if err != nil {
+			return empty, err
+		}
+		previous, err := prior.Portion(daily, total)
+		if err != nil {
+			return empty, err
+		}
+		portion, err = portion.ProtectPrice(previous)
+		if err != nil {
+			return empty, err
+		}
 	}
-	previous, err := prior.Portion(daily, total)
-	if err != nil {
-		return empty, err
-	}
-	return portion.ProtectPrice(previous)
+	return p.withStandby(state.study, portion, now)
 }
 
 // All readers, including the downstream receipt verifier, must use the

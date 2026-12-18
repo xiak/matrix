@@ -21,6 +21,7 @@ type Purchase struct {
 	Quote string `json:"quote"`
 }
 type Study struct {
+	retained  bool
 	revision  int64
 	Capacity  *cost.Capacity `json:"capacity,omitempty"`
 	Buyer     string         `json:"buyer,omitempty"`
@@ -73,6 +74,11 @@ func digest(v any) string {
 
 func (s Service) confirmed(ctx context.Context, id string, d Study) (commitment, error) {
 	c := commitment{weights: map[string]int64{}, prices: map[string]int64{}}
+	if d.retained {
+		c.revision = retainedRevision(id, d.revision)
+		c.key = digest([]any{c.revision, d.Scope})
+		return c, nil
+	}
 	var fingerprints []string
 	var receipts []time.Time
 	for _, member := range d.purchases() {
@@ -146,6 +152,9 @@ func (s Service) record(ctx context.Context, g Grant, id string, o cost.Observat
 		return err
 	}
 	if study.Capacity != nil {
+		if study.retained && calibrate {
+			return cost.Invalid
+		}
 		if calibrate && pool.Sample != nil && digest(o) == digest(pool.Sample.Observation) {
 			return nil
 		}
@@ -189,6 +198,9 @@ func (s Service) record(ctx context.Context, g Grant, id string, o cost.Observat
 	bill, err := study.Scope.Margin(s.Policy.Book, c.key, c.revision, c.monthly, facts, now)
 	if err != nil {
 		return err
+	}
+	if study.retained {
+		return s.DB.AppendPool(ctx, id, pool.Version, s.Policy.Book, facts, g.Principal)
 	}
 	if _, err = bill.Allocate(c.weights, c.prices); err != nil {
 		return err
@@ -255,6 +267,9 @@ func (s Service) MarginAt(ctx context.Context, g Grant, id string, version int64
 		return Statement{}, err
 	}
 	m.Study = id
+	if d.retained {
+		return Statement{Margin: m}, nil
+	}
 	parts, err := m.Allocate(c.weights, c.prices)
 	if err != nil {
 		return Statement{}, err

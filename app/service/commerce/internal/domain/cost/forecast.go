@@ -20,6 +20,7 @@ type Projection struct {
 	Nano     int64  `json:"nano"`
 }
 type Forecast struct {
+	StandbyNano      int64        `json:"standbyNano,omitempty"`
 	PricingBasisNano int64        `json:"pricingBasisNano,omitempty"`
 	PoolNano         int64        `json:"poolNano,omitempty"`
 	Weight           int64        `json:"weight,omitempty"`
@@ -107,4 +108,23 @@ func (f Forecast) Portion(weight, capacity int64) (Forecast, error) {
 		return Forecast{}, Invalid
 	}
 	return out, nil
+}
+
+// IncludeStandby adds an allowance only to the internal sales estimate.
+// The provider, not an absent subscriber, owns actual idle ledger costs.
+func (f Forecast) IncludeStandby(standby Forecast, occupied int64) (Forecast, error) {
+	share, err := standby.Portion(f.Weight, occupied)
+	if err != nil {
+		return Forecast{}, err
+	}
+	if share.TotalNano > math.MaxInt64-max(f.TotalNano, f.PricingBasisNano) {
+		return Forecast{}, Overflow
+	}
+	f.TotalNano += share.TotalNano
+	f.StandbyNano += share.TotalNano
+	if f.PricingBasisNano > 0 {
+		f.PricingBasisNano += share.TotalNano
+	}
+	f.Items = append(f.Items, share.Items...)
+	return f, nil
 }
