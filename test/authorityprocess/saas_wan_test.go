@@ -495,6 +495,11 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 	bad := make(chan string, concurrency+1)
 	var readOK, readErrors, readRetries, recentReads atomic.Int64
 	var recent atomic.Pointer[protectionReceipt]
+	type readSample struct {
+		start, end time.Time
+		extra      int
+	}
+	var queries []readSample
 	var longestRead time.Duration
 	var first protectionReceipt
 	if json.Unmarshal(initial, &first) != nil || first.Sequence != 1 {
@@ -536,10 +541,12 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 			}
 			started := time.Now()
 			r, e := producer.Receipt(ctx, target.EventID)
-			longestRead = max(longestRead, time.Since(started))
+			finished := time.Now()
 			if ctx.Err() != nil {
 				return
 			}
+			longestRead = max(longestRead, finished.Sub(started))
+			queries = append(queries, readSample{started, finished, r.Attempts - 1})
 			if r.Attempts > 1 {
 				readRetries.Add(int64(r.Attempts - 1))
 			}
@@ -582,6 +589,8 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 		lost, first, fresh, restored time.Time
 		prior                        int
 		during                       int
+		writes, pending              []int64
+		extra, affected, maxAttempts int
 	}
 	events := []fault{{name: "entrance", after: writes / 12}, {name: "site", after: writes * 5 / 12}, {name: "combined", after: writes * 3 / 4}}
 	stage, retries, head := 0, 0, 1
@@ -604,6 +613,24 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 			}
 			retries += r.attempts - 1
 			timings = append(timings, r.elapsed)
+			// Count business calls overlapping the same ten-second interval
+			// in each run. Keep their full latency, including the queue,
+			// even if the acknowledgement came after the interval closed.
+			for i := range events {
+				f := &events[i]
+				if f.lost.IsZero() || r.received.Before(f.lost) || !r.began.Before(f.lost.Add(10*time.Second)) {
+					continue
+				}
+				f.writes = append(f.writes, r.elapsed)
+				if r.began.Before(f.lost) {
+					f.pending = append(f.pending, r.elapsed)
+				}
+				if r.attempts > 1 {
+					f.affected++
+					f.extra += r.attempts - 1
+				}
+				f.maxAttempts = max(f.maxAttempts, r.attempts)
+			}
 			if ok%25000 == 0 || ok == 1000 || ok%5000 == 0 && writes < 100000 {
 				t.Logf("WAN accepted=%d elapsed=%.2f attemptsBeyondFirst=%d reads=%d", ok, time.Since(start).Seconds(), retries, readOK.Load())
 			}
@@ -667,6 +694,27 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 	workers.Wait()
 	if stage != len(events) || readErrors.Load() != 0 || recentReads.Load() == 0 {
 		t.Fatal("unfinished failure sequence", stage)
+	}
+	for _, f := range events {
+		var reads []int64
+		extra := 0
+		for _, q := range queries {
+			if q.end.Before(f.lost) || !q.start.Before(f.lost.Add(10*time.Second)) {
+				continue
+			}
+			reads = append(reads, q.end.Sub(q.start).Microseconds())
+			extra += q.extra
+		}
+		if len(reads) == 0 || len(f.writes) == 0 || len(f.pending) == 0 {
+			t.Fatal("missing fault samples", f.name)
+		}
+		p99 := func(times []int64) int64 {
+			slices.Sort(times)
+			return times[len(times)*99/100] / 1000
+		}
+		t.Logf("WAN window=%s calls=%d p99Ms=%d worstMs=%d pending=%d pendingP99Ms=%d retried=%d retries=%d maxAttempts=%d queries=%d readP99Ms=%d readMaxMs=%d readRetries=%d",
+			f.name, len(f.writes), p99(f.writes), slices.Max(f.writes)/1000, len(f.pending), p99(f.pending), f.affected, f.extra, f.maxAttempts,
+			len(reads), p99(reads), slices.Max(reads)/1000, extra)
 	}
 	slices.Sort(timings)
 	t.Logf("WAN latestQueries=%d maxQueryMs=%d", recentReads.Load(), longestRead.Milliseconds())
