@@ -145,12 +145,13 @@ func (p trialSearch) native(t *testing.T, method, endpoint, path string, body an
 	return result
 }
 
-func openSearchTrial(t *testing.T, ctx context.Context, team serviceTeam, paas string, runtime managedProductRuntime) trialSearch {
+// Cleanup uses the provider session current at retirement time.
+func openSearchTrial(t *testing.T, ctx context.Context, team *serviceTeam, paas string, runtime managedProductRuntime) trialSearch {
 	var products trialSearch
 	var ref *managed.ElasticsearchReference
 	for _, p := range team.stack {
 		t.Cleanup(func() { cleanupManagedProduct(t, p) })
-		inst := orderTrialResource(t, ctx, paas, team, p, ref)
+		inst := orderTrialResource(t, ctx, paas, *team, p, ref)
 		project := localcontainer.ProjectName(p.tenantID, p.installationID)
 		t.Cleanup(func() {
 			path := paas + "/managed-services/v1/service-installations/" + inst.ID + "/termination"
@@ -363,7 +364,7 @@ func hostedTrial(t *testing.T, ctx context.Context, root, dir string, team, othe
 		settings["MATRIX_TENANCY_AUDIENCE"] = "contract"
 		provision.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "MATRIX_TENANCY_INSTANCE=acceptance-teams", "MATRIX_TENANCY_AUDIENCE=contract", "MATRIX_TENANCY_DATABASE_DSN_FILE=" + owner, "MATRIX_TENANCY_PLAN_FILE=" + writeProtectedFile(t, dir, "hosted-plan", plan)}
 	} else {
-		search = openSearchTrial(t, ctx, team, paas, runtime)
+		search = openSearchTrial(t, ctx, &team, paas, runtime)
 		tlsCert, err := tls.X509KeyPair(cert, private)
 		if err != nil {
 			t.Fatal(err)

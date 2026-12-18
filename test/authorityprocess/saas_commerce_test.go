@@ -115,7 +115,25 @@ func runTrialAPI(t *testing.T, ctx context.Context, binary, prefix string, env [
 	return trialAPI{}
 }
 
+// A long physical fleet exercise can outlast the ordinary session.
+// Authenticate again with the rotated secret and check that the original
+// mandate still belongs to exactly the same principal. No IAM overrides.
+func fleetLogin(iam, login, password, label, principal string) func(*testing.T) string {
+	if !elasticTrial() {
+		return nil
+	}
+	return func(t *testing.T) string {
+		t.Helper()
+		session := loginIAM(t, iam, login, password, "resume-"+label)
+		if string(session.Session.PrincipalID) != principal {
+			t.Fatal("principal changed on login")
+		}
+		return session.Credential
+	}
+}
+
 type trialParty struct {
+	newSession              func(*testing.T) string
 	account, principal, key string
 }
 
@@ -131,7 +149,8 @@ func trialIdentity(t *testing.T, iam, operator, label string) (trialParty, []str
 	}
 	session := loginIAM(t, iam, name, initial, "login-"+label)
 	changePasswordIAM(t, iam, session.Credential, initial, rotated, "rotate-"+label)
-	return trialParty{name, string(session.Session.PrincipalID), session.Credential}, []string{initial, rotated, session.Credential}
+	principal := string(session.Session.PrincipalID)
+	return trialParty{account: name, principal: principal, key: session.Credential, newSession: fleetLogin(iam, name, rotated, label, principal)}, []string{initial, rotated, session.Credential}
 }
 
 type commercialTrial struct {
@@ -200,7 +219,7 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 		if team.allocation == "" {
 			offers = append(offers, offer)
 		}
-		party := trialParty{team.resource.tenantID, team.principal, team.credential}
+		party := trialParty{account: team.resource.tenantID, principal: team.principal, key: team.credential}
 		g := party.grant()
 		g["center"] = team.center()
 		if name == "business-audit" && poolTrial() != "" {

@@ -37,6 +37,7 @@ func (s serviceTeam) center() string {
 }
 
 type serviceTeam struct {
+	newSession                           func(*testing.T) string
 	allocation, reserveMeter             string
 	name, credential, project, principal string
 	resource                             managedProductFixture
@@ -87,6 +88,7 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 		changePasswordIAM(t, iam, owner.Credential, initial, rotated, "first-"+team.center())
 		team.credential = owner.Credential
 		team.principal = string(owner.Session.PrincipalID)
+		team.newSession = fleetLogin(iam, login, rotated, team.center(), team.principal)
 		key := team.credential
 		team.installation = orderTrialResource(t, ctx, paas, *team, pg, nil)
 		team.project = assertManagedProductRuntime(t, ctx, team.installation, runtime, pg)
