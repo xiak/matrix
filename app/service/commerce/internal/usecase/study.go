@@ -152,7 +152,7 @@ func (s Service) record(ctx context.Context, g Grant, id string, o cost.Observat
 		return err
 	}
 	if study.Capacity != nil {
-		if study.retained && calibrate {
+		if study.retained && calibrate && (!pool.Hosting || pool.Phase != cost.Parked) {
 			return cost.Invalid
 		}
 		if calibrate && pool.Sample != nil && digest(o) == digest(pool.Sample.Observation) {
@@ -199,10 +199,10 @@ func (s Service) record(ctx context.Context, g Grant, id string, o cost.Observat
 	if err != nil {
 		return err
 	}
-	if study.retained {
+	if study.retained && !calibrate {
 		return s.DB.AppendPool(ctx, id, pool.Version, s.Policy.Book, facts, g.Principal)
 	}
-	if _, err = bill.Allocate(c.weights, c.prices); err != nil {
+	if _, err = bill.Allocate(c.weights, c.prices); !study.retained && err != nil {
 		return err
 	}
 	if calibrate {
@@ -215,7 +215,7 @@ func (s Service) record(ctx context.Context, g Grant, id string, o cost.Observat
 			mix = append(mix, m.Profile)
 		}
 		basis := s.Policy.sampleBasis(id, mix)
-		prior, _ := pool.Sample.Apply(s.Policy.Workbench.ELK.Shared, basis, bill.Until)
+		prior, _ := pool.Sample.Apply(study.forecastBase(s.Policy.Workbench.ELK.Shared), basis, bill.Until)
 		pool.Sample = &cost.Calibration{From: bill.From, Until: bill.Until, Basis: basis, Observation: o, MilliCPU: cpu, Prior: prior}
 		pool.Version++
 		return s.DB.ChangePool(ctx, pool, g.Principal)

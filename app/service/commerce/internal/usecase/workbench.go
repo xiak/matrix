@@ -323,7 +323,18 @@ func (s Service) SolutionMarginAt(ctx context.Context, g Grant, id string, versi
 				continue
 			}
 			if d.Capacity != nil {
-				if item.Placement != "shared" || !v.Estimate.Pool.matches(s.Policy.Workbench.ELK, key) {
+				if item.Placement != "shared" {
+					continue
+				}
+				if version == 0 {
+					snap, e := s.DB.PoolState(ctx, key, 0)
+					if e != nil {
+						return empty, e
+					}
+					if !snap.contains(v.Buyer, receipt) {
+						continue
+					}
+				} else if !v.Estimate.Pool.matches(s.Policy.Workbench.ELK, key) {
 					continue
 				}
 				d, _, err = s.studyAt(ctx, key, version)

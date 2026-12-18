@@ -12,6 +12,7 @@ import (
 // SearchCapacity records approved whole-stack reservations. The reference mix
 // models occupied slots, not spare capacity or a list of other customer IDs.
 type SearchCapacity struct {
+	Prediction     *cost.Prediction            `json:"prediction,omitempty"`
 	Elastic        []string                    `json:"elastic,omitempty"`
 	IdleSeconds    int64                       `json:"idleSeconds,omitempty"`
 	TenancyTariff  string                      `json:"tenancyTariff"`

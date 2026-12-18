@@ -21,9 +21,14 @@ import (
 
 const standbyPool = "audit-reserve"
 
-func elasticTrial() bool { return poolTrial() == "elastic" }
+func predictiveTrial() bool { return poolTrial() == "predictive" }
+func movementStudy() bool   { return predictiveTrial() || poolTrial() == "reactive" }
+func elasticTrial() bool    { return poolTrial() == "elastic" || movementStudy() }
 
 type poolStatus struct {
+	Moving, Hosting  bool
+	LastMove         string
+	Changed          time.Time
 	RetainedRevision string
 	Phase            string
 	Version          int
@@ -48,8 +53,14 @@ type spareStack struct {
 	ids    []string
 }
 
-func startStandby(t *testing.T, ctx context.Context, root, dir string, team serviceTeam) spareStack {
-	binary := buildAuthorityBinary(t, ctx, root, t.TempDir(), "matrix-pool-worker", "./app/service/commerce/cmd/matrix-pool-worker")
+func startStandby(t *testing.T, ctx context.Context, root, dir string, team serviceTeam, route ...map[string]string) spareStack {
+	bin := t.TempDir()
+	cfg := map[string]any{"pool": standbyPool}
+	if len(route) == 1 {
+		cfg["relocation"] = route[0]
+		bin = filepath.Dir(route[0]["config"])
+	}
+	binary := buildAuthorityBinary(t, ctx, root, bin, "matrix-pool-worker", "./app/service/commerce/cmd/matrix-pool-worker")
 	pins := map[string]any{}
 	var ids []string
 	for _, p := range team.stack {
@@ -61,11 +72,12 @@ func startStandby(t *testing.T, ctx context.Context, root, dir string, team serv
 		ids = append(ids, id)
 		pins[name] = map[string]string{"container": id, "image": p.imageID}
 	}
+	cfg["engines"] = pins
 	command := exec.CommandContext(ctx, binary)
 	command.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"),
 		"MATRIX_COMMERCE_POLICY_FILE=" + filepath.Join(dir, "commercial-policy"),
 		"MATRIX_COMMERCE_DATABASE_DSN_FILE=" + filepath.Join(dir, "trial-conn"),
-		"MATRIX_COMMERCE_STANDBY_FILE=" + writeProtectedFile(t, t.TempDir(), "pins", encodeTrial(t, map[string]any{"pool": standbyPool, "engines": pins}))}
+		"MATRIX_COMMERCE_STANDBY_FILE=" + writeProtectedFile(t, t.TempDir(), "pins", encodeTrial(t, cfg))}
 	return spareStack{worker: startChildCommand(t, command), ids: ids}
 }
 
@@ -77,7 +89,7 @@ func (stack spareStack) wait(t *testing.T, c *commercialTrial, want string) {
 		if v.Phase == want {
 			for _, id := range stack.ids {
 				status := saashosting.Docker(t, "inspect", "--format", "{{.State.Status}}", id)
-				if want == "parked" && (status != "exited" || v.Current.Members != 0) || (want == "ready" || want == "maintenance") && (status != "running" || saashosting.Docker(t, "inspect", "--format", "{{.State.Health.Status}}", id) != "healthy") {
+				if want == "parked" && (status != "exited" || v.Current.Members != 0) || (want == "ready" || want == "maintenance" || want == "warm") && (status != "running" || saashosting.Docker(t, "inspect", "--format", "{{.State.Health.Status}}", id) != "healthy") {
 					t.Fatal("ELK observation did not converge")
 				}
 			}
@@ -124,16 +136,20 @@ func (c *commercialTrial) overflowOrder(t *testing.T, spare spareStack) auditSub
 	}
 	sa, buyer := c.delegate.key, c.overflow.key
 	raw := c.api.call(t, sa, "workbench/compare", doc{"brief": brief, "options": []doc{option}}, 200)
-	if json.Unmarshal(raw, &result) != nil || len(result) != 1 || len(result[0].Plan.Items) != 2 || len(result[0].Resources) != 2 || result[0].Pool.Ordinal != 2 || !result[0].Pool.ScaleOut || bytes.Contains(raw, []byte(standbyPool)) {
+	if json.Unmarshal(raw, &result) != nil || len(result) != 1 || len(result[0].Plan.Items) != 2 || len(result[0].Resources) != 2 || result[0].Pool.Ordinal != 2 || result[0].Pool.ScaleOut == predictiveTrial() || bytes.Contains(raw, []byte(standbyPool)) {
 		t.Fatal("standby placement")
 	}
 	line, r := result[0].Plan.Items[1], result[0].Resources[1]
 	if line.Placement != "shared" || line.Selected.Profile != "basic" || r.Assessment.BelowTarget || r.Assessment.TargetBps != 3000 || int64(line.Selected.TotalMinor)*7000000 < r.Forecast.TotalNano {
 		t.Fatal("uncovered capacity")
 	}
+	standby := "parked"
+	if predictiveTrial() {
+		standby = "warm"
+	}
 	var sheet struct{ Fingerprint string }
 	raw = c.api.call(t, sa, "solutions", doc{"id": "trial", "brief": brief, "option": option, "digest": result[0].Digest}, 200)
-	if json.Unmarshal(raw, &sheet) != nil || bytes.Contains(raw, []byte("scaleOut")) || bytes.Contains(raw, []byte("reference")) || bytes.Contains(raw, []byte(standbyPool)) || c.status(t, standbyPool).Phase != "parked" {
+	if json.Unmarshal(raw, &sheet) != nil || bytes.Contains(raw, []byte("scaleOut")) || bytes.Contains(raw, []byte("reference")) || bytes.Contains(raw, []byte(standbyPool)) || c.status(t, standbyPool).Phase != standby {
 		t.Fatal("disclosed or started standby before approval")
 	}
 	start := time.Now()
@@ -142,9 +158,13 @@ func (c *commercialTrial) overflowOrder(t *testing.T, spare spareStack) auditSub
 	}
 	key := doc{"fingerprint": line.Selected.Fingerprint}
 	const path = "quotes/trial-business-audit/confirm"
-	c.api.call(t, buyer, path, key, 409)
-	if p := c.status(t, standbyPool); p.Phase != "starting" || p.Current.Members != 1 {
-		t.Fatal("missing starting reservation")
+	if !predictiveTrial() {
+		c.api.call(t, buyer, path, key, 409)
+		if p := c.status(t, standbyPool); p.Phase != "starting" || p.Current.Members != 1 {
+			t.Fatal("missing starting reservation")
+		}
+	} else if p := c.status(t, standbyPool); p.Phase != "ready" || p.Current.Members != 1 {
+		t.Fatal("warm capacity not ready")
 	}
 	spare.wait(t, c, "ready")
 	var ack struct{ Parameters json.RawMessage }
@@ -240,16 +260,20 @@ func (c *commercialTrial) window(t *testing.T, name string, idle func() json.Raw
 	for i := range 5 {
 		time.Sleep(time.Until(start.Add(time.Duration(i) * time.Minute)))
 		for _, h := range hosts {
-			for _, v := range h.tenants {
-				if i == 0 || name != "low" && i == 2 || name == "expanded" && (v.tier == "professional" || h.team.center() == standbyPool) {
-					h.send(t, v)
-					events++
+			for _, peer := range h.participants() {
+				for _, v := range peer.tenants {
+					if i == 0 || !movementStudy() && name != "low" && i == 2 || name == "expanded" && (v.tier == "professional" || h.team.center() == standbyPool) {
+						peer.send(t, v)
+						events++
+					}
 				}
 			}
 		}
 		time.Sleep(time.Until(start.Add(time.Duration(i)*time.Minute + 50*time.Second)))
 		for _, h := range hosts {
-			h.confirm(t)
+			for _, peer := range h.participants() {
+				peer.confirm(t)
+			}
 		}
 		t.Logf("LOAD window=%s minute=%d delivered=%d pending=0", name, i+1, events)
 	}
@@ -261,13 +285,17 @@ func (c *commercialTrial) window(t *testing.T, name string, idle func() json.Raw
 		id := h.team.center()
 		path := "studies/" + id + "/"
 		info := c.status(t, id)
-		body := map[string]any{"before": initial[i], "after": final[i], "revision": auditRevision(t, h.tenants), "start": start}
+		var roster []auditSubscriber
+		for _, peer := range h.participants() {
+			roster = append(roster, peer.tenants...)
+		}
+		body := map[string]any{"before": initial[i], "after": final[i], "revision": auditRevision(t, roster), "start": start}
 		if name == "calibration" {
 			c.api.call(t, c.collector.key, path+"calibrations", body, 204)
-			if c.readCapacity(t, true) != info.Version+1 {
+			if c.status(t, id).Version != info.Version+1 {
 				t.Fatal("calibration missing")
 			}
-			return nil
+			continue
 		}
 		for range 2 {
 			c.api.call(t, c.collector.key, path+"observations", body, 204)
@@ -285,7 +313,7 @@ func (c *commercialTrial) window(t *testing.T, name string, idle func() json.Raw
 			}
 		}
 		raw := c.api.call(t, c.finance.key, path+"margin", nil, 200)
-		if json.Unmarshal(raw, &bill) != nil || len(bill.Portions) != len(h.tenants) || len(bill.Charges) != 11 || bill.MonthSeconds <= 0 || bill.RevenueNano <= 0 {
+		if json.Unmarshal(raw, &bill) != nil || len(bill.Portions) != len(roster) || len(bill.Charges) != 11 || bill.MonthSeconds <= 0 || bill.RevenueNano <= 0 {
 			t.Fatal("fleet bill")
 		}
 		history[path+"margin/"+strconv.Itoa(info.Version)] = raw
@@ -294,9 +322,9 @@ func (c *commercialTrial) window(t *testing.T, name string, idle func() json.Raw
 			line.verify(t, steadySeconds)
 			expense += line.Nano
 		}
-		for _, v := range h.tenants {
+		for _, v := range roster {
 			for member, tier := range info.Reservations {
-				if tier != v.tier {
+				if tier != v.tier || v.reservation != "" && v.reservation != member {
 					continue
 				}
 				p := bill.Portions[member]
@@ -323,7 +351,13 @@ func (c *commercialTrial) window(t *testing.T, name string, idle func() json.Raw
 		}
 		const path = "studies/" + standbyPool + "/"
 		body := map[string]any{"before": initial[len(hosts)], "after": final[len(hosts)], "revision": info.RetainedRevision, "start": start}
-		c.api.call(t, c.collector.key, path+"calibrations", body, 400)
+		if name == "calibration" && info.Hosting {
+			c.api.call(t, c.collector.key, path+"calibrations", body, 204)
+			return nil
+		}
+		if !info.Hosting {
+			c.api.call(t, c.collector.key, path+"calibrations", body, 400)
+		}
 		c.api.call(t, c.collector.key, path+"observations", body, 204)
 		var bill struct {
 			CostNano, RevenueNano int64
@@ -331,7 +365,11 @@ func (c *commercialTrial) window(t *testing.T, name string, idle func() json.Raw
 			Charges               []trialCharge
 		}
 		raw := c.api.call(t, c.finance.key, path+"margin", nil, 200)
-		if json.Unmarshal(raw, &bill) != nil || len(bill.Charges) != 3 || len(bill.Portions) != 0 || bill.RevenueNano != 0 || bill.CostNano <= 0 {
+		want := 3
+		if info.Hosting {
+			want = 5
+		}
+		if json.Unmarshal(raw, &bill) != nil || len(bill.Charges) != want || len(bill.Portions) != 0 || bill.RevenueNano != 0 || bill.CostNano <= 0 {
 			t.Fatal("reserve costs charged to tenant")
 		}
 		for _, line := range bill.Charges {
@@ -342,6 +380,9 @@ func (c *commercialTrial) window(t *testing.T, name string, idle func() json.Raw
 			t.Fatal("ledger cost")
 		}
 		history[path+"margin/"+strconv.Itoa(info.Version)] = raw
+	}
+	if name == "calibration" {
+		return nil
 	}
 	total := cost + overhead
 	const fleetPath = poolPath + "fleet-margin"
@@ -379,7 +420,7 @@ func exerciseFleet(t *testing.T, ctx context.Context, root, dir string, teams []
 	const sentinel = "retention-sentinel"
 	extra.native(t, "PUT", extra.es, "/"+sentinel+"/_doc/1?refresh=true", map[string]string{"owner": "reserved"})
 	spare := startStandby(t, ctx, root, dir, reserve)
-	defer spare.worker.stop()
+	defer func() { spare.worker.stop() }()
 	spare.wait(t, c, "parked")
 	if c.browser != nil {
 		c.browser(t, false)
@@ -396,7 +437,18 @@ func exerciseFleet(t *testing.T, ctx context.Context, root, dir string, teams []
 		}
 		time.Sleep(90 * time.Second)
 		h.confirm(t)
-		full := c.window(t, "full", idle, h)
+		full := func() {}
+		if !movementStudy() {
+			full = c.window(t, "full", idle, h)
+		}
+		if predictiveTrial() {
+			v := c.status(t, standbyPool)
+			if v.Phase != "warm" {
+				t.Fatalf("forecast not ready at scheduled order: %s", v.Phase)
+			}
+			spare.wait(t, c, "warm")
+			t.Logf("PREDICT healthyLeadSeconds=%.2f", time.Since(v.Changed).Seconds())
+		}
 		for i := range teams {
 			teams[i].credential = teams[i].newSession(t)
 			sensitive = append(sensitive, teams[i].credential)
@@ -415,11 +467,19 @@ func exerciseFleet(t *testing.T, ctx context.Context, root, dir string, teams []
 		var retainedIndex string
 		var retainedEvents int
 		const maintenance = "studies/" + standbyPool + "/maintenance"
+		if predictiveTrial() {
+			c.transfer = &movementTrial{primary: h}
+		}
 		keys := hostAudit(t, ctx, root, t.TempDir(), reserve, dsn, c, []auditSubscriber{v}, extra, func(second *auditHost) {
 			c.api.call(t, reserve.credential, maintenance, map[string]any{"version": c.status(t, standbyPool).Version, "action": "enter"}, 409)
 			second.send(t, second.tenants[0])
 			h.api.call(t, v.source, "usage", nil, 403)
 			second.api.call(t, h.tenants[0].source, "usage", nil, 403)
+			if movementStudy() {
+				retainedIndex = second.tenants[0].index
+				retainedEvents = c.exerciseMovement(t, ctx, root, dir, &spare, h, second)
+				return
+			}
 			c.window(t, "calibration", nil, h)
 			second.confirm(t)
 			expanded := c.window(t, "expanded", nil, h, second)
@@ -438,8 +498,11 @@ func exerciseFleet(t *testing.T, ctx context.Context, root, dir string, teams []
 			expanded()
 		})
 		sensitive = append(sensitive, keys...)
-		c.exit(t, h, c.other)
-		low := c.window(t, "low", idle, h)
+		low := func() {}
+		if !movementStudy() {
+			c.exit(t, h, c.other)
+			low = c.window(t, "low", idle, h)
+		}
 		c.exit(t, h, c.buyer)
 		full()
 		low()
@@ -456,7 +519,7 @@ func exerciseFleet(t *testing.T, ctx context.Context, root, dir string, teams []
 		c.api.call(t, reserve.credential, maintenance, req, 409)
 		spare.wait(t, c, "maintenance")
 		var proof struct{ Count int }
-		if retainedEvents == 0 || json.Unmarshal(extra.native(t, "GET", extra.es, "/"+retainedIndex+"/_count", nil), &proof) != nil || proof.Count != retainedEvents {
+		if retainedEvents == 0 || json.Unmarshal(extra.native(t, "GET", extra.es, "/"+retainedIndex+"/_count", nil), &proof) != nil || (proof.Count != retainedEvents && (!predictiveTrial() || proof.Count != retainedEvents+1)) {
 			t.Fatal("evidence not preserved across scale-in")
 		}
 		c.api.call(t, c.overflow.key, "quotes/trial-business-audit/confirm", map[string]string{"fingerprint": v.revision}, 409)

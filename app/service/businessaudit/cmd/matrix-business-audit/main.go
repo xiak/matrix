@@ -48,6 +48,7 @@ type reviewConfig struct {
 	Query         elk.Access         `json:"query"`
 }
 type workspace struct {
+	Relocation *relocation   `json:"relocation,omitempty"`
 	Review     *reviewConfig `json:"review,omitempty"`
 	Projection *elk.Config   `json:"projection,omitempty"`
 	ID         string        `json:"id"`
@@ -105,7 +106,8 @@ func run(ctx context.Context, args []string) error {
 		return domain.Denied
 	}
 	upgrade := len(args) == 2 && args[0] == "upgrade"
-	if manage || upgrade || len(args) == 1 && args[0] == "provision" {
+	relocate := len(args) == 1 && args[0] == "relocate"
+	if relocate || manage || upgrade || len(args) == 1 && args[0] == "provision" {
 		dsn, err := processconfig.ReadText(env("PROVISION_DSN_FILE"), 16384, true)
 		if err != nil {
 			return err
@@ -125,6 +127,7 @@ func run(ctx context.Context, args []string) error {
 	proofs := map[string]witness.Directory{}
 	exporters := map[string]usecase.Exporter{}
 	var deliveries []usecase.Delivery
+	var moves []*usecase.Relocation
 	endpoints := map[string]bool{}
 	var sharedPool *elk.Config
 	sharedIndexes := map[string]bool{}
@@ -161,11 +164,23 @@ func run(ctx context.Context, args []string) error {
 		if ws.Review != nil {
 			l.Authority.InitialIdentity = ws.Review.Identity.ID()
 		}
+		l.Authority.Route, err = ws.binding()
+		if err != nil {
+			return err
+		}
+		if ws.Relocation != nil && len(cfg.Workspaces) != 1 {
+			return domain.Invalid
+		}
+		if relocate {
+			return ws.relocate(ctx, setup, l.Authority)
+		}
 		ledgers[ws.ID] = l
 		if upgrade && args[1] == ws.ID {
 			return (postgres.Operator{Admin: setup, Authority: l.Authority}).Upgrade(ctx, ws.ID, pool.Config().ConnConfig.User)
 		}
-		var projection *elk.Projection
+		var projection, replica *elk.Projection
+		var moving *usecase.Relocation
+		var index usecase.Projection
 		if !ws.Plan.PermitsSearch(ws.Projection != nil, ws.Projection != nil && ws.Projection.Shared != nil) {
 			return domain.Invalid
 		}
@@ -214,12 +229,42 @@ func run(ctx context.Context, args []string) error {
 				return err
 			}
 			defer projection.Close()
+			index = projection
+			selected := projection
+			var targetQuery *elk.Access
+			if alt := ws.Relocation; alt != nil {
+				replica, err = elk.New(alt.Projection)
+				if err != nil {
+					return err
+				}
+				defer replica.Close()
+				route, err := ws.relocationWorker(l, projection, replica, keys)
+				if err != nil {
+					return err
+				}
+				moving = &route
+				moves = append(moves, moving)
+				index = moving
+				if setup == nil {
+					active, e := route.Selected(ctx)
+					if e != nil {
+						return e
+					}
+					if active {
+						selected = replica
+						targetQuery = alt.Query
+					}
+				}
+			}
 			if ws.Plan.Tier != "" && setup == nil {
 				var query *elk.Access
 				if ws.Review != nil {
 					query = &ws.Review.Query
 				}
-				if err := projection.CheckAccess(ctx, query); err != nil {
+				if targetQuery != nil {
+					query = targetQuery
+				}
+				if err := selected.CheckAccess(ctx, query); err != nil {
 					return err
 				}
 			}
@@ -239,7 +284,20 @@ func run(ctx context.Context, args []string) error {
 				if err = readCommand("ERASE_KEY_FILE", &credential); err != nil {
 					return err
 				}
-				erase = func(ctx context.Context, index string) error { return projection.Erase(ctx, index, credential) }
+				var second elk.Access
+				if replica != nil {
+					if err := readCommand("REPLICA_ERASE_KEY_FILE", &second); err != nil {
+						return err
+					}
+				}
+				erase = func(ctx context.Context, index string) error {
+					if replica != nil {
+						if err := replica.Erase(ctx, index, second); err != nil {
+							return err
+						}
+					}
+					return projection.Erase(ctx, index, credential)
+				}
 			}
 			result, err := usecase.ChangeSubscription(ctx, postgres.Operator{Admin: setup, Authority: l.Authority}, change, time.Now, erase)
 			if err != nil {
@@ -272,7 +330,12 @@ func run(ctx context.Context, args []string) error {
 			for _, s := range ws.Sources {
 				sources = append(sources, s.ID)
 			}
-			reviewers[ws.ID] = usecase.Reviewer{Slots: new(usecase.QuerySlots), Space: ws.ID, Sources: sources, Identity: idp, Store: l, Index: search, Witness: rc.Checkpoints, CursorKey: key}
+			var view usecase.IndexView = search
+			if moving != nil {
+				moving.Primary = search
+				view = moving
+			}
+			reviewers[ws.ID] = usecase.Reviewer{Slots: new(usecase.QuerySlots), Space: ws.ID, Sources: sources, Identity: idp, Store: l, Index: view, Witness: rc.Checkpoints, CursorKey: key}
 			proofs[ws.ID] = rc.Checkpoints
 			if ws.Plan.MaxExport != 0 || rc.ExportKeyFile != "" {
 				if ws.Plan.MaxExport == 0 || rc.ExportKeyFile == "" {
@@ -305,7 +368,7 @@ func run(ctx context.Context, args []string) error {
 			keys[src.Credential] = true
 			i := usecase.Intake{Store: l, Source: domain.Source{Space: ws.ID, ID: src.ID, Actions: src.Actions}, Now: time.Now}
 			if projection != nil {
-				deliveries = append(deliveries, usecase.Delivery{Store: l, Source: i.Source, Index: projection})
+				deliveries = append(deliveries, usecase.Delivery{Store: l, Source: i.Source, Index: index})
 			}
 			registrations = append(registrations, nethttp.Registration{Credential: src.Credential, Audience: src.Audience, ExpiresAt: src.ExpiresAt, Intake: i})
 		}
@@ -388,6 +451,9 @@ func run(ctx context.Context, args []string) error {
 		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair},
 	}, func(ctx context.Context) error {
 		var workers sync.WaitGroup
+		for _, m := range moves {
+			workers.Go(func() { m.Run(ctx) })
+		}
 		for _, d := range deliveries {
 			workers.Go(func() { d.Run(ctx) })
 		}

@@ -3,13 +3,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"syscall"
 	"time"
@@ -39,11 +43,52 @@ func read(name string, dst any) error {
 	return contractjson.DecodeObjectBytes(raw, 1<<20, dst)
 }
 
+type relocation struct {
+	Reservation string `json:"reservation"`
+	Target      string `json:"target"`
+	Config      string `json:"config"`
+	Directory   string `json:"directory"`
+	DSNFile     string `json:"dsnFile"`
+}
+
+// Only the sibling product binary can authorize a route. No customer
+// input selects executable, credentials, endpoints or command arguments.
+func (r relocation) project(ctx context.Context, move usecase.Transfer) (bool, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return false, err
+	}
+	if !filepath.IsAbs(r.Config) || !filepath.IsAbs(r.Directory) || !filepath.IsAbs(r.DSNFile) {
+		return false, usecase.Denied
+	}
+	program := filepath.Join(filepath.Dir(path), "matrix-business-audit"+filepath.Ext(path))
+	cmd := exec.CommandContext(ctx, program, "relocate")
+	cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "MATRIX_BUSINESS_AUDIT_CONFIG_FILE=" + r.Config, "MATRIX_BUSINESS_AUDIT_POLICY_DIR=" + r.Directory, "MATRIX_BUSINESS_AUDIT_PROVISION_DSN_FILE=" + r.DSNFile}
+	b, err := json.Marshal(move)
+	if err != nil {
+		return false, err
+	}
+	cmd.Stdin = bytes.NewReader(b)
+	out, err := cmd.Output()
+	if err != nil {
+		return false, err
+	}
+	switch string(out) {
+	case "committed\n":
+		return true, nil
+	case "aborted\n":
+		return false, nil
+	default:
+		return false, usecase.Denied
+	}
+}
+
 func run(ctx context.Context) error {
 	var p usecase.Policy
 	var pins struct {
-		Pool    string               `json:"pool"`
-		Engines map[string]enginePin `json:"engines"`
+		Relocation *relocation          `json:"relocation,omitempty"`
+		Pool       string               `json:"pool"`
+		Engines    map[string]enginePin `json:"engines"`
 	}
 	if read("POLICY", &p) != nil || !p.Valid() || p.Workbench == nil || p.Workbench.ELK == nil ||
 		read("STANDBY", &pins) != nil || !slices.Contains(p.Workbench.ELK.Elastic, pins.Pool) {
@@ -73,6 +118,9 @@ func run(ctx context.Context) error {
 	for {
 		attempt, cancel := context.WithTimeout(ctx, 35*time.Second)
 		err := p.Reconcile(attempt, db, driver, pins.Pool, time.Now().UTC())
+		if r := pins.Relocation; err == nil && r != nil {
+			err = p.Consolidate(attempt, db, pins.Pool, r.Target, r.Reservation, time.Now().UTC(), r.project)
+		}
 		cancel()
 		if errors.Is(err, usecase.Denied) {
 			return err

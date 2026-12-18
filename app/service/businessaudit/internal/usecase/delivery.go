@@ -38,30 +38,37 @@ func (d Delivery) Advance(ctx context.Context) (bool, error) {
 	if r.Space != d.Source.Space || r.Source != d.Source.ID || !r.Matches(record.Event) {
 		return false, domain.Corrupt
 	}
-	// A response may have been lost after the previous write.
-	actual, exists, err := d.Index.Read(ctx, record.DocumentID())
-	if err != nil {
+	if err := project(ctx, d.Index, record); err != nil {
 		return false, err
-	}
-	if !exists {
-		if err := d.Index.Send(ctx, record); err != nil {
-			return false, err
-		}
-		actual, exists, err = d.Index.Read(ctx, record.DocumentID())
-		if err != nil {
-			return false, err
-		}
-		if !exists {
-			return false, Pending
-		}
-	}
-	if record != actual {
-		return false, domain.Corrupt
 	}
 	if err := d.Store.Confirm(ctx, record); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+func project(ctx context.Context, index Projection, record domain.Record) error {
+	// A response may have been lost after the previous write.
+	actual, exists, err := index.Read(ctx, record.DocumentID())
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := index.Send(ctx, record); err != nil {
+			return err
+		}
+		actual, exists, err = index.Read(ctx, record.DocumentID())
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return Pending
+		}
+	}
+	if record != actual {
+		return domain.Corrupt
+	}
+	return nil
 }
 
 func (d Delivery) Run(ctx context.Context) {

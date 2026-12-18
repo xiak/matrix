@@ -65,6 +65,11 @@ func Provision(ctx context.Context, admin *pgxpool.Pool, space, login string, pl
 		if err = control.open(space, login, plan, insert.RowsAffected() == 1); err != nil {
 			return err
 		}
+		if control.Route != "" {
+			if _, err := tx.Exec(ctx, "GRANT UPDATE(projection_reply) ON workspace TO "+role); err != nil {
+				return err
+			}
+		}
 		_, err = tx.Exec(ctx, "GRANT USAGE ON SCHEMA "+n+" TO "+role+"; REVOKE UPDATE(closed_at) ON workspace FROM "+role+"; GRANT SELECT, UPDATE(admission_lock) ON workspace TO "+role+
 			"; GRANT SELECT, INSERT ON evidence TO "+role+"; GRANT SELECT, INSERT, UPDATE ON consumption TO "+role+
 			"; GRANT SELECT, INSERT, UPDATE(approver,approved_at,consumed_at,content_digest) ON exports TO "+role+"; GRANT SELECT, INSERT, UPDATE, DELETE ON rebuilds TO "+role+"; GRANT SELECT, INSERT, DELETE ON deliveries TO "+role)
@@ -100,10 +105,12 @@ func (l Ledger) Check(ctx context.Context, plan domain.Plan) error {
     AND runtime_login=current_user AND NOT (rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole OR rolreplication)
     AND NOT EXISTS(SELECT FROM pg_auth_members WHERE member=r.oid)
     AND NOT EXISTS(SELECT FROM pg_namespace ns WHERE left(nspname,6)='audit_' AND nspname<>$6 AND has_schema_privilege(r.oid,ns.oid,'USAGE'))
+    AND coalesce(to_jsonb(workspace)->'projection_move'->>'binding',$7::text)=$7
+    AND NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='workspace'::regclass AND attname='projection_move' AND has_column_privilege(attrelid,attnum,'UPDATE'))
     AND NOT has_schema_privilege($6::text,'CREATE')
     AND has_table_privilege('exports','SELECT') AND has_table_privilege('rebuilds','SELECT') AND has_table_privilege('rebuilds','UPDATE')
     AND NOT has_any_column_privilege('evidence','UPDATE') AND NOT has_table_privilege('evidence','DELETE,TRUNCATE') AND NOT has_column_privilege('workspace','closed_at','UPDATE') AND NOT has_column_privilege('workspace','admission_generation','UPDATE')
-    FROM workspace,pg_roles r WHERE rolname=current_user`, l.Space, plan.Revision, plan.EventsPerDay, plan.MaxEventBytes, plan.MaxPending, namespace(l.Space)).Scan(&safe)
+    FROM workspace,pg_roles r WHERE rolname=current_user`, l.Space, plan.Revision, plan.EventsPerDay, plan.MaxEventBytes, plan.MaxPending, namespace(l.Space), l.Authority.Route).Scan(&safe)
 		if err != nil {
 			return err
 		}

@@ -60,6 +60,8 @@ func (c Capacity) Reserve(load ReservationLoad, requested map[string]int64) (Res
 type Phase string
 
 const (
+	Warming     Phase = "warming"
+	Warm        Phase = "warm"
 	Ready       Phase = "ready"
 	Starting    Phase = "starting"
 	Cooling     Phase = "cooling"
@@ -71,9 +73,9 @@ const (
 
 func (p Phase) Admit() (Phase, error) {
 	switch p {
-	case Ready, Cooling:
+	case Ready, Cooling, Warm:
 		return Ready, nil
-	case Parked, Starting:
+	case Parked, Starting, Warming:
 		return Starting, nil
 	default:
 		return p, Exhausted
@@ -112,6 +114,13 @@ func (p Phase) PrepareMaintenance(members int, action string) (Phase, error) {
 // It is safe to repeat the same physical operation until it is observed.
 func (p Phase) Next(members int, idle, grace time.Duration) (next Phase, operate bool, err error) {
 	switch {
+	case p == Warming && members == 0:
+		return Warm, true, nil
+	case p == Warm && members == 0 && grace > 0:
+		if idle >= grace {
+			return Stopping, false, nil
+		}
+		return p, false, nil
 	case p == Restoring && members == 0:
 		return Maintenance, true, nil
 	case p == Maintenance && members == 0:
@@ -150,9 +159,9 @@ func (c Capacity) Place(slots []Slot, requested map[string]int64, dimension stri
 		switch s.Phase {
 		case Ready:
 			priority = 4
-		case Cooling:
+		case Cooling, Warm:
 			priority = 3
-		case Starting:
+		case Starting, Warming:
 			priority = 2
 		case Parked:
 			priority = 1

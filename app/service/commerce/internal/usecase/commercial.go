@@ -130,6 +130,7 @@ type Record struct {
 type Storage interface {
 	PoolState(context.Context, string, int64) (PoolSnapshot, error)
 	ChangePool(context.Context, PoolSnapshot, string) error
+	ChangePair(context.Context, PoolSnapshot, PoolSnapshot, string) error
 	AppendPool(context.Context, string, int64, cost.Book, []cost.Fact, string) error
 	PublishSolution(context.Context, Solution) (Solution, error)
 	Solution(context.Context, string, string) (Solution, error)

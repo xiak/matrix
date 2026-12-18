@@ -14,12 +14,18 @@ import (
 // A purchase owns one reservation. Provider-side statistics never expose
 // buyer, quote or meter identities to the adviser or the customer.
 type PoolMember struct {
+	Arrival *time.Time `json:"arrival,omitempty"`
+	Home    string     `json:"home,omitempty"`
 	Purchase
 	Profile string           `json:"profile"`
 	Units   map[string]int64 `json:"units"`
 }
 
 type PoolSnapshot struct {
+	Signal   string            `json:"signal,omitempty"`
+	Transfer *Transfer         `json:"transfer,omitempty"`
+	Hosting  bool              `json:"hosting,omitempty"`
+	LastMove string            `json:"lastMove,omitempty"`
 	Expected map[string]int64  `json:"-"`
 	Phase    cost.Phase        `json:"phase,omitempty"`
 	Binding  string            `json:"binding,omitempty"`
@@ -50,7 +56,7 @@ type PoolEstimate struct {
 }
 
 type poolPlacement struct {
-	vacant   []string
+	vacant   []PoolSnapshot
 	occupied int64
 	at       time.Time
 	views    []poolView
@@ -120,7 +126,7 @@ func (s Service) forPlacement(ctx context.Context, buyer, renew string, now time
 		}
 		v.occupied += n
 		if view.current.Members == 0 {
-			v.vacant = append(v.vacant, id)
+			v.vacant = append(v.vacant, snap)
 		}
 		view.base = view.current
 		if renew != "" {
@@ -128,7 +134,7 @@ func (s Service) forPlacement(ctx context.Context, buyer, renew string, now time
 			if j < 0 {
 				continue
 			}
-			if v.renewal != "" || !snap.ready() {
+			if v.renewal != "" || !snap.ready() || snap.Transfer != nil {
 				return Service{}, cost.Conflict
 			}
 			v.renewal = view.keep[j].Profile
@@ -187,6 +193,9 @@ func (p Policy) candidate(o quote.Offer, profile quote.Profile, now time.Time) (
 		if x.slot == 1 {
 			phase = cost.Ready
 		}
+		if x.snapshot.Transfer != nil {
+			phase = cost.Stopping
+		}
 		slots[i] = cost.Slot{Phase: phase, Load: x.base}
 	}
 	i, proposed, err := cap.Place(slots, poolUnits(profile, cap.Limits), d.Dimension)
@@ -234,6 +243,9 @@ func (s Service) admission(v Solution) (*PoolSnapshot, error) {
 	if len(fleet.versions) > 1 {
 		snap.Expected = fleet.versions
 	}
+	if snap.Transfer != nil {
+		return nil, cost.Conflict
+	}
 	if view.slot > 1 {
 		phase, err := snap.Phase.Admit()
 		if err != nil {
@@ -261,7 +273,17 @@ func (s Service) admission(v Solution) (*PoolSnapshot, error) {
 		}
 	}
 	key := digest([]string{v.Buyer, receipt})
-	snap.Members = append(slices.Clone(view.keep), PoolMember{Purchase: Purchase{ID: key, Buyer: v.Buyer, Quote: receipt}, Profile: item.Profile, Units: units})
+	member := PoolMember{Purchase: Purchase{ID: key, Buyer: v.Buyer, Quote: receipt}, Profile: item.Profile, Units: units}
+	if fleet.renewal != "" {
+		for _, old := range snap.Members {
+			if old.Buyer == v.Buyer && old.Quote == v.Sheet.Plan.Brief.Renew+"-business-audit" {
+				member.Home = old.Home
+			}
+		}
+	} else if s.Policy.Workbench.ELK.Prediction != nil {
+		member.Arrival = &fleet.at
+	}
+	snap.Members = append(slices.Clone(view.keep), member)
 	if fleet.renewal == "" {
 		snap.Sample = nil
 	}
@@ -289,10 +311,11 @@ func (s Service) studyAt(ctx context.Context, id string, version int64) (Study, 
 	if p.Phase != "" && !s.Policy.bound(p) {
 		return d, p, cost.Conflict
 	}
-	if p.Phase == cost.Parked && len(p.Members) == 0 {
-		// The elastic search engines and the customer-facing process
-		// have stopped. The isolated evidence ledger remains chargeable.
-		d.Scope = ledgerScope(d.Scope)
+	if p.Transfer != nil {
+		return d, p, cost.Conflict
+	}
+	if (p.Phase == cost.Parked || p.Phase == cost.Warm) && len(p.Members) == 0 {
+		d.Scope = standbyScope(d.Scope, p)
 		d.revision, d.retained = p.Version, true
 		return d, p, nil
 	}
@@ -330,7 +353,16 @@ func (s Service) Capacity(ctx context.Context, g Grant, id string) (any, error) 
 	}
 	_, calibrated := p.Sample.Apply(s.Policy.Workbench.ELK.Shared, s.Policy.sampleBasis(id, mix), s.Now())
 	result := map[string]any{"capacity": d.Capacity, "version": p.Version, "current": load, "reservations": keys, "calibrated": calibrated}
-	if p.Phase == cost.Parked {
+	if p.Transfer != nil {
+		result["moving"] = true
+	}
+	if p.LastMove != "" {
+		result["lastMove"] = p.LastMove
+	}
+	if p.Hosting {
+		result["hosting"] = true
+	}
+	if p.Phase == cost.Parked || p.Phase == cost.Warm {
 		result["retainedRevision"] = retainedRevision(id, p.Version)
 	}
 	if p.Phase != "" {
@@ -356,13 +388,14 @@ func (s Service) Release(ctx context.Context, g Grant, id string, in ReleaseRese
 	if err != nil {
 		return err
 	}
-	if p.Version != in.Version || !s.Policy.bound(p) {
+	if p.Version != in.Version || !s.Policy.bound(p) || p.Transfer != nil {
 		return cost.Conflict
 	}
 	i := slices.IndexFunc(p.Members, func(m PoolMember) bool { return m.ID == in.Reservation })
 	if i < 0 {
 		return Missing
 	}
+	home := p.Members[i].Home
 	p.Members = slices.Delete(slices.Clone(p.Members), i, i+1)
 	if p.Phase != "" && len(p.Members) == 0 {
 		p.Phase, err = p.Phase.Empty()
@@ -372,5 +405,18 @@ func (s Service) Release(ctx context.Context, g Grant, id string, in ReleaseRese
 	}
 	p.Sample = nil
 	p.Version++
+	if home != "" {
+		h, err := s.DB.PoolState(ctx, home, 0)
+		if err != nil {
+			return err
+		}
+		if !h.Hosting || !s.Policy.bound(h) || h.Transfer != nil {
+			return cost.Conflict
+		}
+		h.Hosting = false
+		h.Sample = nil
+		h.Version++
+		return s.DB.ChangePair(ctx, p, h, g.Principal)
+	}
 	return s.DB.ChangePool(ctx, p, g.Principal)
 }
