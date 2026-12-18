@@ -473,3 +473,92 @@ func TestProjectionCutoverOnlyAfterCurrentVisiblePrefix(t *testing.T) {
 		t.Fatal("lost evidence", err)
 	}
 }
+
+func TestRegionalCutoverRequeuesTailEvenWhenSourceDeliveredIt(t *testing.T) {
+	ctx := t.Context()
+	plan := domain.Plan{RetentionDays: 30, EventsPerSecond: 100, ConcurrentQueries: 2, Revision: "trial", EventsPerDay: 30, MaxEventBytes: 1024, MaxPending: 8}
+	l, admin := openWorkspace(t, plan)
+	l.Authority.Route, l.Authority.Stream = "regional-proof", "contracts"
+	if err := Provision(ctx, admin, l.Space, l.Pool.Config().ConnConfig.User, plan, l.Authority); err != nil {
+		t.Fatal(err)
+	}
+	op := Operator{Admin: admin, Authority: l.Authority}
+	step := func(epoch int64, want string) domain.Route {
+		t.Helper()
+		if state, e := op.Relocate(ctx, l.Space, plan.Revision, epoch); e != nil || state != want {
+			t.Fatalf("want %s got %s error %v", want, state, e)
+		}
+		route, e := l.Route(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return route
+	}
+	app := usecase.Intake{Store: l, Source: domain.Source{Space: l.Space, ID: "contracts", Actions: []string{"contract.approved"}}, Now: time.Now}
+	write := func(id string) domain.Record {
+		t.Helper()
+		ev := domain.Event{ID: id, OccurredAt: time.Now().UTC().Format(time.RFC3339), Actor: "staff", Action: "contract.approved", Target: "circle", Outcome: "success", Correlation: "purchase"}
+		receipt, e := app.Receive(ctx, ev)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return domain.Record{Event: ev, Receipt: receipt}
+	}
+	op.Authority.Basis = fmt.Sprintf("%064d", 1)
+	a := write("first")
+	old := step(2, "copying")
+	other := op
+	other.Authority.Basis = fmt.Sprintf("%064d", 2)
+	if _, err := other.Relocate(ctx, l.Space, plan.Revision, 2); err != domain.Denied {
+		t.Fatal("changed price basis accepted on replay", err)
+	}
+	if err := l.Reply(ctx, old, domain.ProjectionReply{Epoch: 2, Count: 1, Digest: fmt.Sprintf("%064d", 0)}); err != nil {
+		t.Fatal(err)
+	}
+	step(2, "aborted")
+	r := step(3, "copying")
+	if r.Barrier != 1 {
+		t.Fatal("missing stable prefix")
+	}
+	b := write("second")
+	for _, v := range []domain.Record{a, b} {
+		if err := l.Confirm(ctx, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Reply(ctx, r, domain.ProjectionReply{Epoch: 3, Count: 1, Digest: a.Receipt.Digest}); err != nil {
+		t.Fatal(err)
+	}
+	moved := step(3, "committed")
+	if head, through, e := l.Progress(ctx, moved); head != 2 || through != 1 || e != nil {
+		t.Fatal("cut not preserved", head, through, e)
+	}
+	if e := l.Confirm(ctx, b); e != domain.Conflict {
+		t.Fatal("old delivery still active", e)
+	}
+	stale := l
+	stale.Authority.Stream, stale.Authority.Route = "", ""
+	if e := stale.Confirm(ctx, b); e != domain.Denied {
+		t.Fatal("stale process acknowledged the tail", e)
+	}
+	if u, e := app.Usage(ctx); e != nil || u.ConfirmedThrough != 1 || u.Pending != 1 {
+		t.Fatal("missing tail", u, e)
+	}
+	c := write("third")
+	if e := l.AdvanceReplica(ctx, moved, domain.ProjectionReply{Epoch: 3, Count: 3, Digest: a.Receipt.Digest}); e != domain.Corrupt {
+		t.Fatal("accepted wrong digest", e)
+	}
+	proof := domain.ProjectionReply{Epoch: 3, Count: 3, Digest: c.Receipt.Digest}
+	for range 2 {
+		if e := l.AdvanceReplica(ctx, moved, proof); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e := l.AdvanceReplica(ctx, moved, domain.ProjectionReply{Epoch: 3, Count: 2, Digest: b.Receipt.Digest}); e != domain.Conflict {
+		t.Fatal("watermark reversed", e)
+	}
+	if u, e := app.Usage(ctx); e != nil || u.ConfirmedThrough != 3 || u.Pending != 0 || u.Accepted != 3 {
+		t.Fatal("duplicate evidence or lag", u, e)
+	}
+	step(3, "committed")
+}

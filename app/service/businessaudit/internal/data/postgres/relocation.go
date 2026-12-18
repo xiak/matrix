@@ -43,6 +43,9 @@ func (o Operator) Relocate(ctx context.Context, space, revision string, epoch in
 		if epoch <= 0 || epoch < route.Epoch || o.Authority.Route == "" || route.Binding != "" && route.Binding != o.Authority.Route {
 			return domain.Denied
 		}
+		if epoch == route.Epoch && route.Basis != o.Authority.Basis {
+			return domain.Denied
+		}
 		if route.Epoch != epoch {
 			if route.State != "" && route.State != "aborted" {
 				return domain.Conflict
@@ -51,7 +54,7 @@ func (o Operator) Relocate(ctx context.Context, space, revision string, epoch in
 			if s.State != "active" || s.Terms.Revision != revision || s.Index != o.Authority.Index {
 				state = "aborted"
 			}
-			route = domain.Route{Binding: o.Authority.Route, Epoch: epoch, Generation: s.Generation, Deadline: now.UTC().Add(3 * time.Minute), State: state, Stream: o.Authority.Stream}
+			route = domain.Route{Basis: o.Authority.Basis, Binding: o.Authority.Route, Epoch: epoch, Generation: s.Generation, Deadline: now.UTC().Add(3 * time.Minute), State: state, Stream: o.Authority.Stream}
 			if route.Stream != "" {
 				var others bool
 				if err := tx.QueryRow(ctx, "SELECT count(*),coalesce(bool_or(source<>$1),false) FROM evidence", route.Stream).Scan(&route.Barrier, &others); err != nil {

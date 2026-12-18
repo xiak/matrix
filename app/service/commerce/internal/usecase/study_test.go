@@ -545,12 +545,21 @@ func (f transferFixture) ChangePair(_ context.Context, a, b PoolSnapshot, _ stri
 }
 
 func TestMoveKeepsOnePurchaseAcrossUnknownOutcomeAndReplay(t *testing.T) {
+	t.Run("local", func(t *testing.T) { checkMove(t, nil) })
+	t.Run("regional", func(t *testing.T) { terms := migrationExample(); checkMove(t, &terms) })
+}
+
+func checkMove(t *testing.T, terms *MigrationTerms) {
 	ctx := t.Context()
 	now := time.Now()
 	units := map[string]int64{"daily": 8}
 	w := &SearchCapacity{AuditTariff: "main", Elastic: []string{"spare"}, IdleSeconds: 30, Prediction: &cost.Prediction{LeadSeconds: 120, WarmSeconds: 45, MergeBPS: 8000}}
 	study := Study{Capacity: &cost.Capacity{MaxMembers: 2, Limits: map[string]int64{"daily": 24}}, Dimension: "daily"}
 	p := Policy{Workbench: &Workbench{ELK: w}, Studies: map[string]Study{"main": study, "spare": study}}
+	if terms != nil {
+		p.Book.Currency = terms.Currency
+		p.Workbench.TargetBPS = terms.TargetBPS
+	}
 	member := PoolMember{Purchase: Purchase{ID: digest("seat"), Buyer: "moving", Quote: "paid"}, Profile: "basic", Units: units}
 	db := transferFixture{scaleStore: scaleStore{values: map[string]PoolSnapshot{
 		"main":  {ID: "main", Version: 1, Members: []PoolMember{{Units: units}}},
@@ -566,7 +575,7 @@ func TestMoveKeepsOnePurchaseAcrossUnknownOutcomeAndReplay(t *testing.T) {
 		err := p.Consolidate(ctx, db, "spare", "main", member.ID, now, func(_ context.Context, req Transfer) (bool, error) {
 			requests = append(requests, req)
 			return moved, unknown
-		}, nil)
+		}, terms)
 		if err != unknown {
 			t.Fatal(err)
 		}
@@ -583,6 +592,21 @@ func TestMoveKeepsOnePurchaseAcrossUnknownOutcomeAndReplay(t *testing.T) {
 	if e := s.Release(ctx, Grant{ReleasePools: []string{"spare"}}, "spare", ReleaseReservation{Version: 4, Reservation: member.ID}); e != cost.Conflict {
 		t.Fatal("released moving seat", e)
 	}
+	if terms != nil {
+		before := *db.values["main"].Transfer
+		if before.Route != terms.Route || before.Basis != digest(*terms) {
+			t.Fatal("terms not pinned")
+		}
+		terms.MinimumMinor++
+		call(false, cost.Conflict)
+		terms.MinimumMinor--
+		terms.TargetBPS--
+		call(false, Denied)
+		terms.TargetBPS++
+		if len(requests) != 0 || *db.values["main"].Transfer != before {
+			t.Fatal("changed terms reached product")
+		}
+	}
 	call(false, context.DeadlineExceeded)
 	if db.values["spare"].Transfer == nil || s.deliveryReady(ctx, "moving", "paid") != nil {
 		t.Fatal("lost service on timeout")
@@ -598,5 +622,39 @@ func TestMoveKeepsOnePurchaseAcrossUnknownOutcomeAndReplay(t *testing.T) {
 	}
 	if e := s.Release(ctx, Grant{ReleasePools: []string{"main"}}, "main", ReleaseReservation{Version: db.values["main"].Version, Reservation: member.ID}); e != nil || db.values["spare"].Hosting {
 		t.Fatal("unreleased retained application", e)
+	}
+}
+
+func migrationExample() MigrationTerms {
+	r := cost.Rate{Version: "test", Minor: 1, Block: 100}
+	terms := MigrationTerms{Route: digest("authorized"), Currency: "CNY", TargetBPS: 3000, BudgetMinor: 50, Tariff: cost.MigrationTariff{CPU: r, Egress: r, Storage: r, Running: map[string]cost.Rate{"engine": r}}}
+	unit := map[string]cost.Effort{"engine": {CPU: 100, Running: 100, Storage: 100}}
+	terms.Plan = []cost.SiteUsage{{Route: terms.Route, Side: "source", Sent: 100, Active: unit}, {Route: terms.Route, Side: "target", Sent: 100, Warm: unit, Active: unit}}
+	return terms
+}
+func TestMigrationPricingPinsBasisAndIncludesBothDirections(t *testing.T) {
+	terms := migrationExample()
+	offer, e := terms.Account(nil)
+	if e != nil || offer.QuoteMinor != 16 || offer.Estimate.Total != 110000000 || offer.GrossBPS < 3000 {
+		t.Fatal("unprotected quote", offer, e)
+	}
+	usage := MigrationReceipt{Basis: offer.Basis, Sites: append([]cost.SiteUsage{}, terms.Plan...)}
+	usage.Sites[1].Sent = 5100
+	actual, e := terms.Account(&usage)
+	if e != nil || actual.QuoteMinor != offer.QuoteMinor || actual.Actual.Network != 520000000 || !actual.OverBudget || !actual.BelowTarget || actual.GrossNano >= 0 {
+		t.Fatal("hidden retry cost", actual, e)
+	}
+	terms.TargetBPS++
+	if _, e = terms.Account(&usage); e != cost.Conflict {
+		t.Fatal("changed tariff accepted", e)
+	}
+	terms.TargetBPS--
+	usage.Sites[1].Warm = nil
+	if _, e = terms.Account(&usage); e != cost.Incomplete {
+		t.Fatal("missing warm meter")
+	}
+	usage.Sites[1] = usage.Sites[0]
+	if _, e = terms.Account(&usage); e != cost.Incomplete {
+		t.Fatal("repeated source")
 	}
 }

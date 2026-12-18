@@ -38,7 +38,7 @@ type Mailbox struct {
 	aead    cipher.AEAD
 }
 
-func (l Link) Open(from, to, reservation, space, stream, index, revision string) (Mailbox, error) {
+func (l Link) Open(from, to, reservation, space, stream, index, revision string, review bool) (Mailbox, error) {
 	var b Mailbox
 	for _, s := range []string{l.From.Host, l.From.Region, l.To.Host, l.To.Region, from, to, space, stream, index, revision} {
 		if !domain.ValidID(s) {
@@ -61,7 +61,7 @@ func (l Link) Open(from, to, reservation, space, stream, index, revision string)
 	if err != nil {
 		return b, err
 	}
-	raw, _ := json.Marshal([]any{"matrix.audit.movement.v1", l.From, l.To, from, to, reservation, space, stream, index, revision})
+	raw, _ := json.Marshal([]any{"matrix.audit.movement.v1", l.From, l.To, from, to, reservation, space, stream, index, revision, review})
 	digest := sha256.Sum256(raw)
 	b.binding = hex.EncodeToString(digest[:])
 	b.dir = l.Directory
@@ -95,7 +95,7 @@ func (b Mailbox) read(name string, v any) error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxBatch || info.Size() < int64(b.aead.Overhead()) {
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > maxBatch || info.Size() < int64(b.aead.Overhead()) {
 		return domain.Corrupt
 	}
 	raw, err := os.ReadFile(path)
