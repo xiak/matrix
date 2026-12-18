@@ -79,6 +79,8 @@ func (p Policy) preheat(ctx context.Context, db PoolStore, standby PoolSnapshot,
 // A single, provider-pinned route can drain the last tenant of a spare.
 // No transfer can change the purchase, issuer, evidence custodian or price.
 type Transfer struct {
+	Route       string `json:"route,omitempty"`
+	Basis       string `json:"basis,omitempty"`
 	From        string `json:"from"`
 	To          string `json:"to"`
 	Reservation string `json:"reservation"`
@@ -94,7 +96,7 @@ type TransferStore interface {
 
 // A communication failure is not a rollback. Keep both pools online and
 // fenced until replay of this epoch returns a durable product decision.
-func (p Policy) Consolidate(ctx context.Context, db TransferStore, from, to, reservation string, now time.Time, project func(context.Context, Transfer) (bool, error)) error {
+func (p Policy) Consolidate(ctx context.Context, db TransferStore, from, to, reservation string, now time.Time, project func(context.Context, Transfer) (bool, error), terms *MigrationTerms) error {
 	if p.Workbench == nil || p.Workbench.ELK == nil || project == nil {
 		return Denied
 	}
@@ -117,6 +119,14 @@ func (p Policy) Consolidate(ctx context.Context, db TransferStore, from, to, res
 		return cost.Conflict
 	}
 	m := a.Members[0]
+	var route, basis string
+	if terms != nil {
+		bill, e := terms.Account(nil)
+		if e != nil || terms.TargetBPS != p.Workbench.TargetBPS || terms.Currency != p.Book.Currency || bill.BelowTarget || bill.OverBudget {
+			return Denied
+		}
+		route, basis = terms.Route, bill.Basis
+	}
 	if a.Transfer == nil {
 		grace := time.Duration(w.IdleSeconds) * time.Second
 		if b.Transfer != nil || now.Sub(b.Changed) < grace || now.Sub(a.Changed) < grace || b.contains(m.Buyer, m.Quote) {
@@ -139,12 +149,12 @@ func (p Policy) Consolidate(ctx context.Context, db TransferStore, from, to, res
 		}
 		a.Version++
 		b.Version++
-		a.Transfer = &Transfer{From: from, To: to, Reservation: m.ID, Revision: r.Trial.Result.Fingerprint, Epoch: a.Version}
+		a.Transfer = &Transfer{Route: route, Basis: basis, From: from, To: to, Reservation: m.ID, Revision: r.Trial.Result.Fingerprint, Epoch: a.Version}
 		b.Transfer = a.Transfer
 		return db.ChangePair(ctx, a, b, "pool-reserve")
 	}
 	move := *a.Transfer
-	if b.Transfer == nil || *b.Transfer != move || move.From != from || move.To != to || move.Epoch != a.Version || move.Reservation != reservation {
+	if b.Transfer == nil || *b.Transfer != move || move.From != from || move.To != to || move.Epoch != a.Version || move.Reservation != reservation || move.Route != route || move.Basis != basis {
 		return cost.Conflict
 	}
 	committed, err := project(ctx, move)

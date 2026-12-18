@@ -89,10 +89,25 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if len(args) == 1 && args[0] == "receive" {
+		defer clear(raw)
+		return receive(ctx, raw)
+	}
 	err = contractjson.DecodeObjectBytes(raw, 1<<20, &cfg)
 	clear(raw)
 	if err != nil || len(cfg.Workspaces) == 0 {
 		return domain.Invalid
+	}
+	if len(args) == 1 && args[0] == "route" {
+		if len(cfg.Workspaces) != 1 || cfg.Workspaces[0].Relocation == nil || cfg.Workspaces[0].Relocation.Link == nil {
+			return domain.Denied
+		}
+		route, err := cfg.Workspaces[0].binding()
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(os.Stdout, route)
+		return err
 	}
 	seal := len(args) == 3 && args[0] == "checkpoint"
 	if !seal && env("CHECKPOINT_SEED_FILE") != "" {
@@ -171,6 +186,9 @@ func run(ctx context.Context, args []string) error {
 		if ws.Relocation != nil && len(cfg.Workspaces) != 1 {
 			return domain.Invalid
 		}
+		if ws.Relocation != nil && ws.Relocation.Link != nil {
+			l.Authority.Stream = ws.Sources[0].ID
+		}
 		if relocate {
 			return ws.relocate(ctx, setup, l.Authority)
 		}
@@ -233,14 +251,24 @@ func run(ctx context.Context, args []string) error {
 			selected := projection
 			var targetQuery *elk.Access
 			if alt := ws.Relocation; alt != nil {
-				replica, err = elk.New(alt.Projection)
-				if err != nil {
-					return err
-				}
-				defer replica.Close()
-				route, err := ws.relocationWorker(l, projection, replica, keys)
-				if err != nil {
-					return err
+				var route usecase.Relocation
+				if alt.Link != nil {
+					box, e := ws.mailbox()
+					if e != nil || keys[alt.Link.Key] {
+						return domain.Denied
+					}
+					keys[alt.Link.Key] = true
+					route = usecase.Relocation{Space: ws.ID, Store: l, Origin: projection, Regional: &usecase.Regional{Store: l, Replicate: box.Send}}
+				} else {
+					replica, err = elk.New(alt.Projection)
+					if err != nil {
+						return err
+					}
+					defer replica.Close()
+					route, err = ws.relocationWorker(l, projection, replica, keys)
+					if err != nil {
+						return err
+					}
 				}
 				moving = &route
 				moves = append(moves, moving)
@@ -256,7 +284,7 @@ func run(ctx context.Context, args []string) error {
 					}
 				}
 			}
-			if ws.Plan.Tier != "" && setup == nil {
+			if ws.Plan.Tier != "" && setup == nil && selected != nil {
 				var query *elk.Access
 				if ws.Review != nil {
 					query = &ws.Review.Query
@@ -280,6 +308,9 @@ func run(ctx context.Context, args []string) error {
 			}
 			var erase func(context.Context, string) error
 			if projection != nil && change.Action == "purge" {
+				if l.Authority.Stream != "" {
+					return domain.Denied
+				}
 				var credential elk.Access
 				if err = readCommand("ERASE_KEY_FILE", &credential); err != nil {
 					return err

@@ -8,6 +8,7 @@ matrix_go_library(
         "delivery.go",
         "export.go",
         "intake.go",
+        "regional.go",
         "relocation.go",
         "review.go",
         "subscription.go",

@@ -12,23 +12,32 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xiak/matrix/api/contractjson"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/data/elk"
+	"github.com/xiak/matrix/app/service/businessaudit/internal/data/exchange"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/data/postgres"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/usecase"
 )
 
 type relocation struct {
-	From        string      `json:"from"`
-	To          string      `json:"to"`
-	Reservation string      `json:"reservation"`
-	Projection  elk.Config  `json:"projection"`
-	Query       *elk.Access `json:"query,omitempty"`
+	Link        *exchange.Link `json:"link,omitempty"`
+	From        string         `json:"from"`
+	To          string         `json:"to"`
+	Reservation string         `json:"reservation"`
+	Projection  elk.Config     `json:"projection"`
+	Query       *elk.Access    `json:"query,omitempty"`
 }
 
 func (w workspace) binding() (string, error) {
 	r := w.Relocation
 	if r == nil {
 		return "", nil
+	}
+	if r.Link != nil {
+		box, err := w.mailbox()
+		if err != nil {
+			return "", err
+		}
+		return box.Binding(), nil
 	}
 	a, b := w.Projection, r.Projection
 	id, err := hex.DecodeString(r.Reservation)
@@ -46,6 +55,8 @@ func (w workspace) binding() (string, error) {
 
 func (w workspace) relocate(ctx context.Context, db *pgxpool.Pool, authority postgres.Authority) error {
 	var request struct {
+		Route       string `json:"route,omitempty"`
+		Basis       string `json:"basis,omitempty"`
 		From        string `json:"from"`
 		To          string `json:"to"`
 		Reservation string `json:"reservation"`
@@ -55,6 +66,9 @@ func (w workspace) relocate(ctx context.Context, db *pgxpool.Pool, authority pos
 	r := w.Relocation
 	if r == nil || contractjson.DecodeObject(os.Stdin, 2048, &request) != nil || request.From != r.From || request.To != r.To ||
 		request.Reservation != r.Reservation || request.Revision != w.Plan.Revision || request.Epoch < 1 {
+		return domain.Denied
+	}
+	if r.Link != nil && (request.Route != authority.Route || len(request.Basis) != 64) || r.Link == nil && (request.Route != "" || request.Basis != "") {
 		return domain.Denied
 	}
 	op := postgres.Operator{Admin: db, Authority: authority}
@@ -101,4 +115,59 @@ func (w workspace) relocationWorker(l postgres.Ledger, primary, target *elk.Proj
 		m.Sources = append(m.Sources, s.ID)
 	}
 	return m, nil
+}
+
+func (w workspace) mailbox() (exchange.Mailbox, error) {
+	r := w.Relocation
+	if len(w.Sources) != 1 || w.Projection == nil || w.Projection.Shared == nil || w.Projection.Shared.Space != w.ID ||
+		r.Query != nil || r.Projection != (elk.Config{}) || w.Plan.Tier == "" ||
+		!w.Plan.PermitsSearch(true, true) {
+		return exchange.Mailbox{}, domain.Invalid
+	}
+	return r.Link.Open(r.From, r.To, r.Reservation, w.ID, w.Sources[0].ID, w.Projection.Index, w.Plan.Revision)
+}
+
+// The regional receiver is not an intake or an operator. Its protected
+// file contains neither the source's credentials nor a database login.
+func receive(ctx context.Context, raw []byte) error {
+	var r struct {
+		Link        exchange.Link `json:"link"`
+		Projection  elk.Config    `json:"projection"`
+		Query       *elk.Access   `json:"query,omitempty"`
+		From        string        `json:"from"`
+		To          string        `json:"to"`
+		Space       string        `json:"space"`
+		Source      string        `json:"source"`
+		Revision    string        `json:"revision"`
+		Reservation string        `json:"reservation"`
+	}
+	if contractjson.DecodeObjectBytes(raw, 1<<20, &r) != nil || r.Projection.Shared == nil || r.Projection.Shared.Space != r.Space || env("PROVISION_DSN_FILE") != "" || env("CHANGE_FILE") != "" {
+		return domain.Denied
+	}
+	q := r.Projection.Shared
+	for _, key := range []string{r.Projection.Ingest.Password, r.Projection.Verify.Password, q.Key, q.Append.Password, q.Transfer.Password} {
+		if r.Link.Key == key {
+			return domain.Denied
+		}
+	}
+	b, err := r.Link.Open(r.From, r.To, r.Reservation, r.Space, r.Source, r.Projection.Index, r.Revision)
+	if err != nil {
+		return err
+	}
+	projection, err := elk.New(r.Projection)
+	if err != nil {
+		return err
+	}
+	defer projection.Close()
+	worker := usecase.Replica{Space: r.Space, Stream: r.Source, Index: projection, Search: projection, Complete: projection.Complete, Check: func(ctx context.Context) error { return projection.CheckAccess(ctx, r.Query) }}
+	if r.Query != nil {
+		if r.Link.Key == r.Query.Password {
+			return domain.Denied
+		}
+		worker.Search, err = projection.Reader(*r.Query)
+		if err != nil {
+			return err
+		}
+	}
+	return b.Receive(ctx, worker.Apply)
 }

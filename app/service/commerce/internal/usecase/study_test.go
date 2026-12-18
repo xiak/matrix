@@ -566,7 +566,7 @@ func TestMoveKeepsOnePurchaseAcrossUnknownOutcomeAndReplay(t *testing.T) {
 		err := p.Consolidate(ctx, db, "spare", "main", member.ID, now, func(_ context.Context, req Transfer) (bool, error) {
 			requests = append(requests, req)
 			return moved, unknown
-		})
+		}, nil)
 		if err != unknown {
 			t.Fatal(err)
 		}

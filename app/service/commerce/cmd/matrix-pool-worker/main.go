@@ -44,11 +44,12 @@ func read(name string, dst any) error {
 }
 
 type relocation struct {
-	Reservation string `json:"reservation"`
-	Target      string `json:"target"`
-	Config      string `json:"config"`
-	Directory   string `json:"directory"`
-	DSNFile     string `json:"dsnFile"`
+	Terms       *usecase.MigrationTerms `json:"terms,omitempty"`
+	Reservation string                  `json:"reservation"`
+	Target      string                  `json:"target"`
+	Config      string                  `json:"config"`
+	Directory   string                  `json:"directory"`
+	DSNFile     string                  `json:"dsnFile"`
 }
 
 // Only the sibling product binary can authorize a route. No customer
@@ -119,7 +120,7 @@ func run(ctx context.Context) error {
 		attempt, cancel := context.WithTimeout(ctx, 35*time.Second)
 		err := p.Reconcile(attempt, db, driver, pins.Pool, time.Now().UTC())
 		if r := pins.Relocation; err == nil && r != nil {
-			err = p.Consolidate(attempt, db, pins.Pool, r.Target, r.Reservation, time.Now().UTC(), r.project)
+			err = p.Consolidate(attempt, db, pins.Pool, r.Target, r.Reservation, time.Now().UTC(), r.project, r.Terms)
 		}
 		cancel()
 		if errors.Is(err, usecase.Denied) {
