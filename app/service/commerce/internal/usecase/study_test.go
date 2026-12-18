@@ -258,6 +258,73 @@ func TestTieredSearchCostsFollowOccupiedReservations(t *testing.T) {
 			t.Fatal(change, err)
 		}
 	}
+	t.Run("validate independent capacity and price the selected provider", func(t *testing.T) {
+		fleet := capacity
+		fleet.Elastic = []string{"backup"}
+		fleet.IdleSeconds = 30
+		bad := p
+		bad.Studies = map[string]Study{"published": d, "backup": d}
+		if bad.validFleet(&fleet) {
+			t.Fatal("two pools refer to one stack")
+		}
+		standby := d
+		standby.Scope.Resources = nil
+		standby.Scope.Center = "separate"
+		b.Centers["separate"] = cost.Center{Account: "another", Payer: "company"}
+		replace := func(key string) string {
+			if key == "" {
+				return ""
+			}
+			meter := b.Meters[key]
+			meter.Account = "another"
+			rate := *meter.Rate
+			rate.Minor *= 2
+			meter.Rate = &rate
+			b.Meters["external-"+key] = meter
+			return "external-" + key
+		}
+		for _, r := range d.Scope.Resources {
+			r.CPU, r.Running, r.Storage = replace(r.CPU), replace(r.Running), replace(r.Storage)
+			standby.Scope.Resources = append(standby.Scope.Resources, r)
+		}
+		work := *p.Workbench
+		work.ELK = &fleet
+		multi := Policy{Book: b, Workbench: &work, Studies: map[string]Study{"published": d, "backup": standby}, Pricing: p.Pricing}
+		if !multi.validFleet(&fleet) {
+			t.Fatal("independent standby")
+		}
+		invalid := fleet
+		invalid.Elastic = []string{"backup", "backup"}
+		if multi.validFleet(&invalid) {
+			t.Fatal("duplicate pool")
+		}
+		invalid = fleet
+		invalid.IdleSeconds = 0
+		if multi.validFleet(&invalid) {
+			t.Fatal("no hysteresis")
+		}
+		config := scaleStore{values: map[string]PoolSnapshot{
+			"backup": {ID: "backup", Version: 2, Phase: cost.Parked, Binding: multi.binding("backup")},
+		}}
+		buy := Service{Policy: multi, DB: config}
+		current, e := buy.forPlacement(t.Context(), "buyer", "", now)
+		if e != nil {
+			t.Fatal(e)
+		}
+		solo, e := current.Policy.searchForecast(o, o.Profiles[0], now)
+		if e != nil || solo.StandbyNano <= 0 || solo.TotalNano != only.TotalNano+solo.StandbyNano {
+			t.Fatal("omitted standby", e)
+		}
+		config.values["published"] = PoolSnapshot{ID: "published", Version: 2, Members: []PoolMember{slot, slot}}
+		overflow, e := buy.forPlacement(t.Context(), "buyer", "", now)
+		if e != nil {
+			t.Fatal(e)
+		}
+		spill, e := overflow.Policy.searchForecast(o, o.Profiles[0], now)
+		if e != nil || spill.StandbyNano != 0 || spill.TotalNano < only.TotalNano*2-5 || spill.TotalNano > only.TotalNano*2+5 {
+			t.Fatal("wrong price book or standby counted twice", e)
+		}
+	})
 	delete(capacity.Dedicated, "kibana")
 	if _, err = p.approved(o); err == nil {
 		t.Fatal("incomplete ELK estimate")

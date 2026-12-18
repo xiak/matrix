@@ -1,4 +1,4 @@
-load("@rules_go//go:def.bzl", "go_binary")
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
 load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
@@ -24,4 +24,14 @@ go_binary(
     name = "matrix-pool-worker",
     embed = [":matrix-pool-worker_lib"],
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "matrix-pool-worker_test",
+    srcs = ["standby_test.go"],
+    embed = [":matrix-pool-worker_lib"],
+    deps = [
+        "//app/service/commerce/internal/domain/cost",
+        "//app/service/commerce/internal/usecase",
+    ],
 )
