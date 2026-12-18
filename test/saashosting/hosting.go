@@ -44,6 +44,9 @@ func Exercise(t *testing.T, ctx context.Context, team, image string, config map[
 	}
 	names := slices.Sorted(maps.Keys(files))
 	secrets := t.TempDir()
+	if err := os.Chmod(secrets, 0700); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range names {
 		contents := files[name]
 		path := filepath.Join(secrets, "secret-"+name)

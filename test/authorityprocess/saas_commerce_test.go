@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -65,6 +66,9 @@ func trialTLS(t *testing.T) ([]byte, []byte, *x509.CertPool) {
 	}
 	now := time.Now()
 	cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour), DNSNames: []string{"host.docker.internal"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	if runtime.GOOS == "linux" && runtimeStudy() && os.Getenv("MATRIX_SERVICE_TEAMS_TEST_DSN") != "" {
+		cert.IPAddresses = append(cert.IPAddresses, trialBridge(t))
+	}
 	raw, err := x509.CreateCertificate(rand.Reader, cert, cert, key.Public(), key)
 	if err != nil {
 		t.Fatal(err)
