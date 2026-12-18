@@ -73,6 +73,7 @@ func New(id uint64, peers []Peer, key []byte, binding string) (*Voter, error) {
 	if e != nil || len(own.Certificate) != 1 {
 		return nil, domain.Denied
 	}
+	seenKeys := map[string]bool{}
 	for i, p := range peers {
 		host, port, e := net.SplitHostPort(p.Address)
 		if e != nil || port == "" || host == "" || !domain.ValidID(p.Region) {
@@ -82,8 +83,12 @@ func New(id uint64, peers []Peer, key []byte, binding string) (*Voter, error) {
 		if e != nil || cert.IsCA || cert.VerifyHostname(host) != nil || time.Now().After(cert.NotAfter) || time.Now().Before(cert.NotBefore) {
 			return nil, domain.Denied
 		}
+		if seenKeys[string(cert.RawSubjectPublicKeyInfo)] {
+			return nil, domain.Invalid
+		}
+		seenKeys[string(cert.RawSubjectPublicKeyInfo)] = true
 		for j := 0; j < i; j++ {
-			if peers[j].Address == p.Address || bytes.Equal(v.certificates[j], cert.Raw) {
+			if peers[j].Address == p.Address {
 				return nil, domain.Invalid
 			}
 		}
@@ -213,7 +218,7 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 	if e != nil {
 		return e
 	}
-	n, e := raft.NewRawNode(&raft.Config{ID: v.id, Storage: j, Applied: h.GetCommit(), ElectionTick: 10, HeartbeatTick: 1, MaxSizePerMsg: 512 << 10, MaxCommittedSizePerReady: 1 << 20, MaxInflightMsgs: 8, MaxUncommittedEntriesSize: 2 << 20, PreVote: true, CheckQuorum: true})
+	n, e := raft.NewRawNode(&raft.Config{ID: v.id, Storage: j, Applied: h.GetCommit(), ElectionTick: 10, HeartbeatTick: 2, MaxSizePerMsg: 512 << 10, MaxCommittedSizePerReady: 1 << 20, MaxInflightMsgs: 8, MaxUncommittedEntriesSize: 2 << 20, PreVote: true, CheckQuorum: true})
 	if e != nil {
 		return e
 	}
@@ -227,7 +232,12 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 	workers.Go(func() { stop <- srv.ServeTLS(countedListener{listener, &v.wire}, "", "") })
 	for i := range v.peers {
 		if i != int(v.id-1) {
-			workers.Go(func() { v.send(ctx, i) })
+			// Do not serialize all AppendEntries, ReadIndex and heartbeat
+			// acknowledgements behind one WAN round trip. The Raft state
+			// machine already tolerates loss and reordering.
+			for range 3 {
+				workers.Go(func() { v.send(ctx, i) })
+			}
 		}
 	}
 	defer func() {

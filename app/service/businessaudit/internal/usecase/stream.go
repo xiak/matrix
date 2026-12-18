@@ -53,9 +53,11 @@ func NewStream(source domain.Source, store SegmentStore, log OrderedLog, replica
 	return &Stream{source: source, store: store, log: log, replica: replica, queue: make(chan request, domain.SegmentLimit*2)}
 }
 
+const readinessWindow = 3 * time.Second
+
 func (s *Stream) Ready() error {
 	t := s.healthy.Load()
-	if t == nil || time.Since(*t) > 3*time.Second {
+	if t == nil || time.Since(*t) >= readinessWindow {
 		return Pending
 	}
 	return nil
@@ -194,9 +196,9 @@ func (s *Stream) write(ctx context.Context, batch []request) ([]answer, error) {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(30 * time.Millisecond):
+		case <-time.After(110 * time.Millisecond):
 		}
-		if e = s.advance(ctx, false); e != nil {
+		if e = s.advance(ctx, s.Ready() != nil); e != nil {
 			return nil, e
 		}
 	}
@@ -250,7 +252,7 @@ func (s *Stream) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(300 * time.Millisecond):
 			continue
 		case first := <-s.queue:
 			batch := []request{first}
@@ -291,8 +293,14 @@ func (s *Stream) Run(ctx context.Context) error {
 }
 
 func (s *Stream) advance(ctx context.Context, recovering bool) error {
+	// Age a quorum proof from the request, never from the time it is
+	// consumed. SIGSTOP or a stalled projector can outlive the entire readiness window.
+	probe := time.Now()
 	read, cancel := context.WithTimeout(ctx, 1300*time.Millisecond)
 	target, e := s.log.Barrier(read)
+	if e == nil {
+		e = read.Err()
+	}
 	cancel()
 	if e != nil {
 		return e
@@ -325,9 +333,11 @@ func (s *Stream) advance(ctx context.Context, recovering bool) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			if time.Since(probe) >= readinessWindow {
+				return Pending
+			}
 			s.progress.Store(position.Through)
-			now := time.Now()
-			s.healthy.Store(&now)
+			s.healthy.Store(&probe)
 			return nil
 		}
 		data, e := s.store.Committed(ctx, n)
