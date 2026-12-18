@@ -355,6 +355,7 @@ func (c observedCommit) Barrier(context.Context) (uint64, error) {
 	}
 	return uint64(c), nil
 }
+func (c observedCommit) Changes() <-chan struct{}              { return nil }
 func (c observedCommit) Propose(context.Context, []byte) error { return domain.Denied }
 
 func TestSearchDelayCannotKeepAnIsolatedOrLaggingEntranceReady(t *testing.T) {

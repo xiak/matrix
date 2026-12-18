@@ -18,6 +18,7 @@ import (
 // The log orders conditional proposals. It cannot decide what constitutes
 // an acceptable audit event, or whether an index is safe to serve.
 type OrderedLog interface {
+	Changes() <-chan struct{}
 	Barrier(context.Context) (uint64, error)
 	Propose(context.Context, []byte) error
 }
@@ -196,18 +197,28 @@ func (s *Stream) write(ctx context.Context, batch []request) ([]answer, error) {
 	if err = s.log.Propose(ctx, raw); err != nil {
 		return nil, err
 	}
-	// A proposal is only accepted for forwarding. Concurrent proposals
-	// may win any predecessor. Re-read actual receipts before replying.
+	// A proposal can be forwarded without being committed. Wake on a
+	// durable change and always obtain a fresh quorum proof. The timer
+	// bounds missed notifications, including a discarded proposal.
 	for s.progress.Load() == b.Through {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(70 * time.Millisecond):
+		case <-s.log.Changes():
+		case <-time.After(150 * time.Millisecond):
 		}
 		if e = s.advance(ctx, s.Ready() != nil); e != nil {
 			return nil, e
 		}
 	}
+	// drain read back the persisted rows, verified every linked receipt
+	// and the tenant index, and persisted the confirmed publication.
+	// Only that exact prefix can confirm these prepared receipts.
+	if b.ConfirmedBy(s.verified) {
+		return results, nil
+	}
+	// A competing proposal may have won, or another segment followed it.
+	// Reconcile identities against the actual ledger in either case.
 	ids := make([]string, 0, len(batch))
 	for i, a := range results {
 		if a.err == nil {
@@ -238,18 +249,21 @@ func (s *Stream) Run(ctx context.Context) error {
 	recovered := false
 	var resume time.Time
 	var localThrough int64
-	poll := 300 * time.Millisecond
-	if s.capacity > domain.SegmentLimit && s.replica != nil {
-		poll = 75 * time.Millisecond
-	}
+	// A successful write has already crossed a fresh barrier. Serve the
+	// next queued batch from this verified prefix unless new work arrived.
+	justPublished := false
 	for ctx.Err() == nil {
 		deadline := 40 * time.Second
 		if !recovered && s.verified.Through == 0 {
 			deadline = 30 * time.Minute
 		}
-		work, cancel := context.WithTimeout(ctx, deadline)
-		err := s.advance(work, !recovered || s.Ready() != nil)
-		cancel()
+		var err error
+		if !justPublished || s.Ready() != nil {
+			work, cancel := context.WithTimeout(ctx, deadline)
+			err = s.advance(work, !recovered || s.Ready() != nil)
+			cancel()
+		}
+		justPublished = false
 		if err != nil {
 			s.healthy.Store(nil)
 			if errors.Is(err, domain.Corrupt) || errors.Is(err, domain.Denied) {
@@ -279,7 +293,9 @@ func (s *Stream) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(poll):
+		case <-s.log.Changes():
+			continue
+		case <-time.After(300 * time.Millisecond):
 			continue
 		case first := <-s.queue:
 			// Never spend the first post-election batch on a queue of
@@ -296,7 +312,13 @@ func (s *Stream) Run(ctx context.Context) error {
 			if limit > domain.SegmentLimit && (localThrough == 0 || s.progress.Load() != localThrough) {
 				limit = 64
 			}
-			delay := time.NewTimer(45 * time.Millisecond)
+			// Under sustained load the queue is usually one partial window
+			// short of capacity. Do not wait for a WAN round trip to fill it.
+			coalesce := 45 * time.Millisecond
+			if len(s.queue) >= limit*3/4 {
+				coalesce = 3 * time.Millisecond
+			}
+			delay := time.NewTimer(coalesce)
 		gather:
 			for len(batch) < limit {
 				select {
@@ -315,12 +337,13 @@ func (s *Stream) Run(ctx context.Context) error {
 			if len(batch) == 0 {
 				continue
 			}
-			work, cancel = context.WithTimeout(ctx, 9*time.Second)
+			work, cancel := context.WithTimeout(ctx, 9*time.Second)
 			started, before := time.Now(), s.progress.Load()
 			results, e := s.write(work, batch)
 			cancel()
 			if e == nil {
 				localThrough = s.progress.Load()
+				justPublished = localThrough > before
 			}
 			if s.standby && e == nil && s.progress.Load()-before >= domain.SegmentLimit/4 && (s.capacity == domain.SegmentLimit || len(batch) > 64) {
 				resume = time.Now().Add(min(time.Since(started)/2, 1200*time.Millisecond))

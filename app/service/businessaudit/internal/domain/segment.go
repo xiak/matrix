@@ -21,6 +21,13 @@ type Segment struct {
 	Digest   string    `json:"digest"`
 }
 
+// ConfirmedBy requires the exact verified end of the proposed chain.
+// The final commitment binds every receipt through its predecessor.
+func (s Segment) ConfirmedBy(at Recovery) bool {
+	return len(s.Events) > 0 && s.Digest != "" && s.Through >= 0 && at.Through > s.Through &&
+		at.Through-s.Through == int64(len(s.Events)) && at.Digest == s.Digest
+}
+
 func (s Segment) Replay(source Source, p Plan, h Head) ([]Record, error) {
 	if !p.Segmented || s.At.IsZero() || s.Through < 0 || len(s.Events) == 0 || len(s.Events) > p.SegmentCapacity() {
 		return nil, Corrupt

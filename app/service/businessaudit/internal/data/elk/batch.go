@@ -45,6 +45,21 @@ func (p *Projection) getBatch(ctx context.Context, index string, a Access, ids [
 	return result.Docs, nil
 }
 
+// A byte-for-byte match with the complete known document requires no
+// second decode. Elasticsearch may reformat _source, so compare such
+// responses with the same closed schema and identity rules as before.
+func exactSubmission(raw json.RawMessage, id string, r domain.Record) bool {
+	if len(raw) > 8192 {
+		return false
+	}
+	expected := submission{id, r}
+	if canonical, err := json.Marshal(expected); err == nil && bytes.Equal(canonical, raw) {
+		return true
+	}
+	var got submission
+	return contractjson.DecodeObjectBytes(raw, 8192, &got) == nil && got == expected
+}
+
 func (p *Projection) existing(ctx context.Context, ids []string, rows []domain.Record) ([]int, error) {
 	docs, e := p.getBatch(ctx, p.cfg.Index, p.cfg.Verify, ids)
 	if e != nil {
@@ -56,8 +71,7 @@ func (p *Projection) existing(ctx context.Context, ids []string, rows []domain.R
 			missing = append(missing, i)
 			continue
 		}
-		var v submission
-		if contractjson.DecodeObjectBytes(d.Source.Submission, 8192, &v) != nil || v.ID != ids[i] || v.Record != rows[i] {
+		if !exactSubmission(d.Source.Submission, ids[i], rows[i]) {
 			return nil, domain.Corrupt
 		}
 	}
@@ -215,7 +229,7 @@ func (p *Projection) transfer(ctx context.Context, keys []string, rows []domain.
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(55 * time.Millisecond):
+		case <-time.After((15 << min(round, 2)) * time.Millisecond):
 		}
 	}
 	return nil
