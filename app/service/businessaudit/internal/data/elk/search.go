@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/xiak/matrix/api/contractjson"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
 )
 
@@ -61,8 +60,7 @@ func (s Search) Visible(ctx context.Context, expected []domain.Record) (int, err
 		present := make([]bool, len(chunk))
 		for _, hit := range result.Hits.Hits {
 			i, ok := positions[hit.ID]
-			var v submission
-			if !ok || present[i] || hit.Index != p.cfg.Index || contractjson.DecodeObjectBytes(hit.Source.Submission, 8192, &v) != nil || v.ID != hit.ID || v.Record != chunk[i] {
+			if !ok || present[i] || hit.Index != p.cfg.Index || !exactSubmission(hit.Source.Submission, hit.ID, chunk[i]) {
 				return matched, domain.Corrupt
 			}
 			present[i] = true

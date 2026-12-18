@@ -25,6 +25,8 @@ type route struct {
 	live          context.Context
 	stop          context.CancelFunc
 	writes, reads *http.Client
+	writing       atomic.Int64
+	admitted      <-chan struct{}
 }
 
 type Client struct {
@@ -122,7 +124,17 @@ func (c *Client) monitor(check *http.Client) {
 				context.AfterFunc(ctx, func() { writes.CloseIdleConnections(); reads.CloseIdleConnections() })
 				r = &route{index: next, live: ctx, stop: cancel, writes: writes, reads: reads}
 			}
-			c.current.Store(r)
+			// A planned return may race the last standby proposal. Fence new
+			// submissions briefly while allowing receipts and probes to flow.
+			// Loss of the active entrance must never wait for this drain.
+			if old != nil && old.index == 1 && next == 0 && ok[1] {
+				open := make(chan struct{})
+				r.admitted = open
+				c.current.Store(r)
+				go old.drain(r.live, open)
+			} else {
+				c.current.Store(r)
+			}
 			// If neither site is admitting traffic during an election,
 			// withdraw the route without discarding an in-flight reply.
 			// Cancel a dead socket as soon as there is a working alternate.
@@ -141,6 +153,23 @@ func (c *Client) monitor(check *http.Client) {
 		case <-c.lifetime.Done():
 			return
 		case <-ticker.C:
+		}
+	}
+}
+
+func (r *route) drain(ctx context.Context, open chan<- struct{}) {
+	defer close(open)
+	deadline := time.NewTimer(1200 * time.Millisecond)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for r.writing.Load() > 0 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline.C:
+			return
+		case <-tick.C:
 		}
 	}
 }
@@ -183,10 +212,31 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 	for ctx.Err() == nil {
 		r := c.current.Load()
 		if r != nil && r.live.Err() == nil {
+			if method == "POST" {
+				if r.admitted != nil {
+					select {
+					case <-ctx.Done():
+						continue
+					case <-r.live.Done():
+						continue
+					case <-r.admitted:
+					}
+				}
+				r.writing.Add(1)
+				// Recheck after registration so a concurrent handover either
+				// sees this attempt or excludes it before any bytes are sent.
+				if c.current.Load() != r || ctx.Err() != nil {
+					r.writing.Add(-1)
+					continue
+				}
+			}
 			result.Endpoint = c.sites[r.index]
 			result.Attempts++
 			result.Attempted = time.Now()
 			status, data, err := c.attempt(ctx, r, method, result.Endpoint+path, body)
+			if method == "POST" {
+				r.writing.Add(-1)
+			}
 			if err == nil && status != 502 && status != 503 && status != 504 {
 				result.Status, result.Body = status, data
 				return result, nil
