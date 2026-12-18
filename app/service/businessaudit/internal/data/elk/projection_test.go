@@ -233,7 +233,7 @@ func TestSharedBatchReconcilesConflictsBeforeDeletingTransit(t *testing.T) {
 	index := "matrix-" + strings.Repeat("e", 24) + "-events"
 	var records []domain.Record
 	var ids []string
-	var transfer []envelope
+
 	head := domain.Head{}
 	for _, id := range []string{"prior", "unconfirmed"} {
 		event := domain.Event{ID: id, OccurredAt: "2026-01-02T03:00:00Z", Action: "read", Target: "item", Actor: "operator", Outcome: "success", Correlation: "trace"}
@@ -242,16 +242,28 @@ func TestSharedBatchReconcilesConflictsBeforeDeletingTransit(t *testing.T) {
 			t.Fatal(err)
 		}
 		row := domain.Record{Event: event, Receipt: r}
-		v, err := q.seal(index, row)
-		if err != nil {
-			t.Fatal(err)
-		}
 		ids = append(ids, row.DocumentID())
 		records = append(records, row)
-		transfer = append(transfer, v)
+
 		head.Sequence, head.Previous = r.Sequence, r.Digest
 	}
 
+	key, err := q.groupID(index, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := q.group(index, key, records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Record.Sealed[0], g.Record.Sealed[1] = g.Record.Sealed[1], g.Record.Sealed[0]
+	var forged document
+	forged.ID = key
+	forged.Source.Submission, _ = json.Marshal(g)
+	if q.verifyGroup(index, forged, records) != domain.Corrupt {
+		t.Fatal("reordered ciphertext accepted")
+	}
+	g.Record.Sealed[0], g.Record.Sealed[1] = g.Record.Sealed[1], g.Record.Sealed[0]
 	var conflict, correct atomic.Bool
 	var deletes, requests atomic.Int32
 	search := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -280,7 +292,7 @@ func TestSharedBatchReconcilesConflictsBeforeDeletingTransit(t *testing.T) {
 			if user != "relay" {
 				t.Error("transfer privilege")
 			}
-			respond(obj{"docs": []obj{doc(q.Transit, transfer[1].ID, transfer[1])}})
+			respond(obj{"docs": []obj{doc(q.Transit, key, g)}})
 		case "/" + index + "/_bulk":
 			b, _ := io.ReadAll(r.Body)
 			if user != "append" || !bytes.Contains(b, []byte(`"create"`)) || bytes.Contains(b, []byte(ids[0])) {
@@ -293,9 +305,9 @@ func TestSharedBatchReconcilesConflictsBeforeDeletingTransit(t *testing.T) {
 				t.Error("premature removal")
 			}
 			n := deletes.Add(1)
-			items := []obj{{"delete": obj{"_index": q.Transit, "_id": transfer[0].ID, "status": 404, "result": "not_found"}}}
+			var items []obj
 			if n > 1 {
-				items = append(items, obj{"delete": obj{"_index": q.Transit, "_id": transfer[1].ID, "status": 200, "result": "deleted"}})
+				items = append(items, obj{"delete": obj{"_index": q.Transit, "_id": key, "status": 404, "result": "not_found"}})
 			}
 			respond(obj{"items": items})
 		default:

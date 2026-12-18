@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/xiak/matrix/api/contractjson"
@@ -22,7 +23,11 @@ type document struct {
 // Multi-get is ordered. Reject partial errors, aliases and substituted IDs.
 func (p *Projection) getBatch(ctx context.Context, index string, a Access, ids []string) ([]document, error) {
 	b, _ := json.Marshal(map[string][]string{"ids": ids})
-	code, raw, e := p.exchange(ctx, "POST", p.cfg.Search+"/"+index+"/_mget?_source=submission", a, b, int64(len(ids))*8192+8192)
+	size := len(ids)
+	if p.cfg.Shared != nil && index == p.cfg.Shared.Transit {
+		size = min(domain.ProjectionLimit, size*relaySize)
+	}
+	code, raw, e := p.exchange(ctx, "POST", p.cfg.Search+"/"+index+"/_mget?_source=submission", a, b, int64(size)*8192+8192)
 	var result struct {
 		Docs []document `json:"docs"`
 	}
@@ -107,95 +112,150 @@ func (p *Projection) bulk(ctx context.Context, ids []string, rows []domain.Recor
 	return nil
 }
 
+// Logstash transports opaque groups. Every event still carries its own
+// tenant- and document-bound ciphertext. Group identity and membership
+// follow the committed segment, never the subset left after a partial write.
+const relaySize = 32
+
+type sealedGroup struct {
+	ID     string `json:"documentId"`
+	Record struct {
+		Sealed [][]byte `json:"sealed"`
+	} `json:"record"`
+}
+
+func (q Shared) groupID(index string, ids []string) (string, error) {
+	k, _, _, err := q.binding(index, "audit-group/v1/"+strings.Join(ids, "/"))
+	return k, err
+}
+
+func (q Shared) group(index, key string, rows []domain.Record) (sealedGroup, error) {
+	g := sealedGroup{ID: key}
+	for _, r := range rows {
+		e, err := q.seal(index, r)
+		if err != nil {
+			return sealedGroup{}, err
+		}
+		g.Record.Sealed = append(g.Record.Sealed, e.Record.Sealed)
+	}
+	return g, nil
+}
+
+func (q Shared) verifyGroup(index string, d document, rows []domain.Record) error {
+	var g sealedGroup
+	if contractjson.DecodeObjectBytes(d.Source.Submission, relaySize*8192, &g) != nil || g.ID != d.ID || len(g.Record.Sealed) != len(rows) {
+		return domain.Corrupt
+	}
+	for i, r := range rows {
+		id := r.DocumentID()
+		k, _, _, err := q.binding(index, id)
+		if err != nil {
+			return err
+		}
+		e := envelope{ID: k}
+		e.Record.Sealed = g.Record.Sealed[i]
+		v, err := q.open(index, id, e)
+		if err != nil || v != r {
+			return domain.Corrupt
+		}
+	}
+	return nil
+}
+
+func (p *Projection) transfer(ctx context.Context, keys []string, rows []domain.Record) error {
+	q := p.cfg.Shared
+	waiting := make([]int, len(keys))
+	for i := range waiting {
+		waiting[i] = i
+	}
+	for round := 0; len(waiting) > 0; round++ {
+		ids := make([]string, len(waiting))
+		for i, j := range waiting {
+			ids[i] = keys[j]
+		}
+		docs, err := p.getBatch(ctx, q.Transit, q.Transfer, ids)
+		if err != nil {
+			return err
+		}
+		var outgoing []sealedGroup
+		next := waiting[:0]
+		for i, d := range docs {
+			j := waiting[i]
+			start := j * relaySize
+			group := rows[start:min(start+relaySize, len(rows))]
+			if *d.Found {
+				if err = q.verifyGroup(p.cfg.Index, d, group); err != nil {
+					return err
+				}
+				continue
+			}
+			next = append(next, j)
+			if round == 0 {
+				g, err := q.group(p.cfg.Index, keys[j], group)
+				if err != nil {
+					return err
+				}
+				outgoing = append(outgoing, g)
+			}
+		}
+		if len(next) == 0 {
+			return nil
+		}
+		waiting = next
+		if len(outgoing) > 0 {
+			payload, err := json.Marshal(outgoing)
+			if err != nil {
+				return err
+			}
+			code, _, err := p.request(ctx, "POST", p.cfg.Input+"/", p.cfg.Ingest, payload)
+			if err != nil || code != 200 {
+				return unavailable
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(55 * time.Millisecond):
+		}
+	}
+	return nil
+}
+
 // ProjectBatch retains the independent Logstash path and tenant authorities.
-// Retry after interruption reconciles the receiver before removing any copy.
+// Retry reconciles all stored documents before removing any transport copy.
 func (p *Projection) ProjectBatch(ctx context.Context, rows []domain.Record) error {
 	q := p.cfg.Shared
 	if q == nil || len(rows) == 0 || len(rows) > domain.ProjectionLimit {
 		return domain.Invalid
 	}
 	ids := make([]string, len(rows))
-	relay := make([]string, len(rows))
 	for i, r := range rows {
 		if r.Receipt.Space != q.Space || !r.Receipt.Matches(r.Event) {
 			return domain.Denied
 		}
 		ids[i] = r.DocumentID()
-		k, _, _, e := q.binding(p.cfg.Index, ids[i])
-		if e != nil {
-			return e
+	}
+	var relay []string
+	for i := 0; i < len(rows); i += relaySize {
+		key, err := q.groupID(p.cfg.Index, ids[i:min(i+relaySize, len(rows))])
+		if err != nil {
+			return err
 		}
-		relay[i] = k
+		relay = append(relay, key)
 	}
 	missing, e := p.existing(ctx, ids, rows)
 	if e != nil {
 		return e
 	}
 	if len(missing) > 0 {
-		keys := make([]string, len(missing))
+		if e = p.transfer(ctx, relay, rows); e != nil {
+			return e
+		}
 		dest := make([]string, len(missing))
 		records := make([]domain.Record, len(missing))
 		for i, k := range missing {
-			keys[i] = relay[k]
 			dest[i] = ids[k]
 			records[i] = rows[k]
-		}
-		// Poll only missing envelopes. A slow tail cannot cause repeated
-		// decryption and validation of a whole window.
-		waiting := make([]int, len(keys))
-		for i := range waiting {
-			waiting[i] = i
-		}
-		for round := 0; ; round++ {
-			docs, e := p.getBatch(ctx, q.Transit, q.Transfer, keys)
-			if e != nil {
-				return e
-			}
-			var outgoing []envelope
-			next := waiting[:0]
-			pending := keys[:0]
-			for j, d := range docs {
-				i := waiting[j]
-				if !*d.Found {
-					next = append(next, i)
-					pending = append(pending, keys[j])
-					if round == 0 {
-						sealed, e := q.seal(p.cfg.Index, records[i])
-						if e != nil {
-							return e
-						}
-						outgoing = append(outgoing, sealed)
-					}
-					continue
-				}
-				var sealed envelope
-				if contractjson.DecodeObjectBytes(d.Source.Submission, 8192, &sealed) != nil {
-					return domain.Corrupt
-				}
-				v, e := q.open(p.cfg.Index, dest[i], sealed)
-				if e != nil || v != records[i] {
-					return domain.Corrupt
-				}
-			}
-			if len(pending) == 0 {
-				break
-			}
-			waiting, keys = next, pending
-			if len(outgoing) > 0 {
-				b, e := json.Marshal(outgoing)
-				if e != nil {
-					return e
-				}
-				code, _, e := p.request(ctx, "POST", p.cfg.Input+"/", p.cfg.Ingest, b)
-				if e != nil || code != 200 {
-					return unavailable
-				}
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(55 * time.Millisecond):
-			}
 		}
 		if e = p.bulk(ctx, dest, records); e != nil {
 			return e
