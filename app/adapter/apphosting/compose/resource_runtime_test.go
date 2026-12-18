@@ -337,18 +337,50 @@ func runtimeResourceProject(t *testing.T) RuntimeProject {
 
 func TestWindowCounterRequiresStableOwner(t *testing.T) {
 	target := CounterTarget{Container: strings.Repeat("a", 64), Image: "sha256:" + strings.Repeat("e", 64), Labels: map[string]string{"account": "owner"}}
-	for _, fault := range []string{"", "no-counter", "mixed-id", "restarted", "wrong-owner", "not-healthy"} {
+	for _, fault := range []string{"", "no-counter", "mixed-id", "restarted", "wrong-owner", "not-healthy", "legacy", "legacy-restart", "legacy-stale", "legacy-drop", "legacy-foreign", "legacy-unknown", "legacy-future"} {
 		t.Run(fault, func(t *testing.T) {
-			var visits atomic.Int32
+			var visits, reads atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "GET" {
 					t.Error("unexpected write")
+				}
+				if r.URL.Path == "/version" {
+					version := "28.0.4"
+					if fault == "legacy-unknown" {
+						version = "29.0.0"
+					}
+					_ = json.NewEncoder(w).Encode(map[string]string{"Version": version, "Os": "linux"})
+					return
+				}
+				if !strings.HasPrefix(r.URL.Path, "/containers/"+target.Container+"/") {
+					t.Error("unbound container")
 				}
 				stamp := time.Unix(100, 0)
 				if strings.HasSuffix(r.URL.Path, "/stats") {
 					id := target.Container
 					if fault == "mixed-id" {
 						id = "other"
+					}
+					if strings.HasPrefix(fault, "legacy") {
+						n := reads.Add(1)
+						ts := time.Now()
+						if fault == "legacy-stale" {
+							ts = stamp
+						}
+						if fault == "legacy-future" {
+							ts = ts.Add(time.Hour)
+						}
+						data := map[string]any{"read": ts}
+						if n == 2 && fault == "legacy-foreign" {
+							data["id"] = "other"
+						}
+						cpu := int64(0)
+						if fault == "legacy-drop" && n == 1 {
+							cpu = 42
+						}
+						data["cpu_stats"] = map[string]any{"cpu_usage": map[string]int64{"total_usage": cpu}}
+						_ = json.NewEncoder(w).Encode(data)
+						return
 					}
 					data := map[string]any{"id": id, "read": stamp.Add(time.Minute)}
 					if fault != "no-counter" {
@@ -357,7 +389,7 @@ func TestWindowCounterRequiresStableOwner(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(data)
 					return
 				}
-				if visits.Add(1) == 2 && fault == "restarted" {
+				if visits.Add(1) == 2 && (fault == "restarted" || fault == "legacy-restart") {
 					stamp = stamp.Add(time.Second)
 				}
 				labels := target.Labels
@@ -372,7 +404,7 @@ func TestWindowCounterRequiresStableOwner(t *testing.T) {
 			}))
 			defer srv.Close()
 			c, err := target.read(t.Context(), &dockerEngineClient{http: srv.Client(), endpoint: srv.URL})
-			if (fault == "") != (err == nil) || err == nil && (c.Generation == "" || c.Nanoseconds != 0) {
+			if (fault == "" || fault == "legacy") != (err == nil) || err == nil && (c.Generation == "" || c.Nanoseconds != 0) {
 				t.Fatal(c, err)
 			}
 		})
