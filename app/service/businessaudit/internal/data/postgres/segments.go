@@ -47,7 +47,10 @@ func (l Ledger) OpenJournal(ctx context.Context) (*Journal, error) {
 	if e != nil {
 		return nil, e
 	}
-	j := &Journal{conn: c, ctx: ctx}
+	// Raft treats an interrupted storage read as corruption and panics.
+	// Finish the current state transition on shutdown. The voting session
+	// remains fenced until Close and each read has an independent deadline.
+	j := &Journal{conn: c, ctx: context.WithoutCancel(ctx)}
 	ok := false
 	defer func() {
 		if !ok {
@@ -88,7 +91,9 @@ func (j *Journal) Term(i uint64) (uint64, error) {
 		return 0, raft.ErrUnavailable
 	}
 	var term uint64
-	e := j.conn.QueryRow(j.ctx, "SELECT term FROM segments WHERE ordinal=$1", i).Scan(&term)
+	ctx, cancel := context.WithTimeout(j.ctx, 30*time.Second)
+	defer cancel()
+	e := j.conn.QueryRow(ctx, "SELECT term FROM segments WHERE ordinal=$1", i).Scan(&term)
 	return term, e
 }
 func (j *Journal) Entries(lo, hi, size uint64) ([]*pb.Entry, error) {
@@ -99,7 +104,9 @@ func (j *Journal) Entries(lo, hi, size uint64) ([]*pb.Entry, error) {
 		return nil, nil
 	}
 	// Limit the read itself, including during catch-up from an empty replica.
-	rows, e := j.conn.Query(j.ctx, "SELECT ordinal,term,payload FROM segments WHERE ordinal >= $1 AND ordinal < $2 ORDER BY ordinal LIMIT 64", lo, hi)
+	ctx, cancel := context.WithTimeout(j.ctx, 30*time.Second)
+	defer cancel()
+	rows, e := j.conn.Query(ctx, "SELECT ordinal,term,payload FROM segments WHERE ordinal >= $1 AND ordinal < $2 ORDER BY ordinal LIMIT 64", lo, hi)
 	if e != nil {
 		return nil, e
 	}
