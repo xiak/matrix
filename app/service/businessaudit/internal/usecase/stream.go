@@ -309,17 +309,22 @@ func (s *Stream) Run(ctx context.Context) error {
 	return nil
 }
 
+// Age a quorum proof from the request, never from the time it is
+// consumed. A suspended voter may resume with a stale response.
+func (s *Stream) probe(ctx context.Context) (uint64, *time.Time, error) {
+	at := time.Now()
+	read, cancel := context.WithTimeout(ctx, 1300*time.Millisecond)
+	defer cancel()
+	n, err := s.log.Barrier(read)
+	if err == nil {
+		err = read.Err()
+	}
+	return n, &at, err
+}
+
 func (s *Stream) advance(ctx context.Context, recovering bool) error {
 	for {
-		// Age the majority proof from the request, never from the time
-		// it is consumed. A suspended voter may resume with a stale response.
-		probe := time.Now()
-		read, cancel := context.WithTimeout(ctx, 1300*time.Millisecond)
-		target, e := s.log.Barrier(read)
-		if e == nil {
-			e = read.Err()
-		}
-		cancel()
+		target, probe, e := s.probe(ctx)
 		if e != nil {
 			return e
 		}
@@ -329,7 +334,7 @@ func (s *Stream) advance(ctx context.Context, recovering bool) error {
 			} else {
 				// A new quorum round renews routing for the verified prefix.
 				// Never advance a receipt watermark before search visibility.
-				s.healthy.Store(&probe)
+				s.healthy.Store(probe)
 			}
 		}
 		if recovering {
@@ -356,12 +361,15 @@ func (s *Stream) advance(ctx context.Context, recovering bool) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if time.Since(probe) >= readinessWindow {
+		if fresh := s.healthy.Load(); fresh != nil && fresh.After(*probe) {
+			probe = fresh
+		}
+		if time.Since(*probe) >= readinessWindow {
 			recovering = s.healthy.Load() != nil
 			continue
 		}
 		s.progress.Store(position.Through)
-		s.healthy.Store(&probe)
+		s.healthy.Store(probe)
 		return nil
 	}
 }
@@ -404,11 +412,43 @@ func (s *Stream) drain(ctx context.Context, target uint64) (domain.Recovery, err
 			}
 		}
 		if len(rows) != 0 {
-			if e = s.apply(ctx, position, rows); e != nil {
+			if e = s.publish(ctx, target, position, rows); e != nil {
 				return position, e
 			}
 		}
 	}
+}
+
+// A slow search refresh alone must not evict both entrances. Only renew
+// an already healthy route, at the exact same majority position, for two
+// rounds. A suspended process, a newer commit or a stuck projector cannot
+// extend this indefinitely. The receipt watermark advances only in advance.
+func (s *Stream) publish(ctx context.Context, target uint64, pos domain.Recovery, rows []domain.Record) error {
+	if s.replica == nil || s.Ready() != nil {
+		return s.apply(ctx, pos, rows)
+	}
+	probes, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- s.apply(ctx, pos, rows)
+		cancel()
+	}()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for range 2 {
+		select {
+		case err := <-done:
+			return err
+		case <-tick.C:
+			n, at, err := s.probe(probes)
+			if err != nil || n != target || s.Ready() != nil {
+				return <-done
+			}
+			s.healthy.Store(at)
+		}
+	}
+	return <-done
 }
 
 func (s *Stream) apply(ctx context.Context, pos domain.Recovery, rows []domain.Record) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
@@ -343,5 +344,44 @@ func TestSegmentRejectsTruncatedOrConcatenatedData(t *testing.T) {
 		if _, e := decodeSegment(v); e != domain.Corrupt {
 			t.Fatal("invalid payload")
 		}
+	}
+}
+
+type observedCommit uint64
+
+func (c observedCommit) Barrier(context.Context) (uint64, error) {
+	if c == 0 {
+		return 0, Pending
+	}
+	return uint64(c), nil
+}
+func (c observedCommit) Propose(context.Context, []byte) error { return domain.Denied }
+
+func TestSearchDelayCannotKeepAnIsolatedOrLaggingEntranceReady(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		commit  observedCommit
+		delay   time.Duration
+		healthy bool
+	}{
+		{"current", 5, 3800 * time.Millisecond, true},
+		{"newer majority", 6, 3800 * time.Millisecond, false},
+		{"lost majority", 0, 3800 * time.Millisecond, false},
+		{"stalled index", 5, 7 * time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, _, _ := reviewExample(t)
+				row := f.records[0]
+				r := &Replica{Index: copyIndex{row.DocumentID(): row}, Search: f, Complete: func(context.Context, int64) error { time.Sleep(tc.delay); return Pending }}
+				s := NewStream(domain.Source{Space: "beta", ID: "app"}, nil, tc.commit, r, false)
+				at := time.Now()
+				s.healthy.Store(&at)
+				err := s.publish(t.Context(), 5, domain.Recovery{}, f.records[:1])
+				if err != Pending || s.visible(1) || (s.Ready() == nil) != tc.healthy {
+					t.Fatal("incorrect visibility or quorum readiness", err, s.Ready())
+				}
+			})
+		})
 	}
 }
