@@ -24,6 +24,7 @@ go_test(
         "saas_regional_test.go",
         "saas_tiers_test.go",
         "saas_tokens_test.go",
+        "saas_wan_test.go",
         "totp_backup_test.go",
     ],
     deps = [
@@ -39,6 +40,7 @@ go_test(
         "//app/adapter/managedservice/locallogstash",
         "//app/adapter/node/https",
         "//app/service/audit/migration",
+        "//app/service/businessaudit/client",
         "//app/service/devops/migration",
         "//app/service/iam/migration",
         "//app/service/installation/nodeconfig",
