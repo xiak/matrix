@@ -205,6 +205,9 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 		g["center"] = team.center()
 		if name == "business-audit" && poolTrial() != "" {
 			g["releasePools"] = []string{team.center()}
+			if team.center() == standbyPool {
+				g["maintainPools"] = []string{standbyPool}
+			}
 		}
 		grants = append(grants, g)
 		centers[team.center()] = map[string]any{"account": party.account, "payer": "company", "budgetMinor": 1000}

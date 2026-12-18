@@ -60,11 +60,13 @@ func (c Capacity) Reserve(load ReservationLoad, requested map[string]int64) (Res
 type Phase string
 
 const (
-	Ready    Phase = "ready"
-	Starting Phase = "starting"
-	Cooling  Phase = "cooling"
-	Stopping Phase = "stopping"
-	Parked   Phase = "parked"
+	Ready       Phase = "ready"
+	Starting    Phase = "starting"
+	Cooling     Phase = "cooling"
+	Stopping    Phase = "stopping"
+	Parked      Phase = "parked"
+	Restoring   Phase = "restoring"
+	Maintenance Phase = "maintenance"
 )
 
 func (p Phase) Admit() (Phase, error) {
@@ -89,10 +91,31 @@ func (p Phase) Empty() (Phase, error) {
 	}
 }
 
+// PrepareMaintenance lets the provider verify retained evidence and
+// revoke dependent service credentials before a separately authorized
+// retirement. Neither restoring nor maintenance accepts reservations.
+func (p Phase) PrepareMaintenance(members int, action string) (Phase, error) {
+	if members != 0 {
+		return p, Conflict
+	}
+	switch {
+	case p == Parked && action == "enter":
+		return Restoring, nil
+	case (p == Maintenance || p == Restoring) && action == "leave":
+		return Stopping, nil
+	default:
+		return p, Conflict
+	}
+}
+
 // Next separates the decision to fence admissions from the side effect.
 // It is safe to repeat the same physical operation until it is observed.
 func (p Phase) Next(members int, idle, grace time.Duration) (next Phase, operate bool, err error) {
 	switch {
+	case p == Restoring && members == 0:
+		return Maintenance, true, nil
+	case p == Maintenance && members == 0:
+		return p, false, nil
 	case p == Starting && members > 0:
 		return Ready, true, nil
 	case p == Cooling && members == 0 && grace > 0:

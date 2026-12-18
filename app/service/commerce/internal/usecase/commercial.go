@@ -18,15 +18,16 @@ var (
 )
 
 type Grant struct {
-	ReleasePools []string  `json:"releasePools,omitempty"`
-	Advises      string    `json:"advises,omitempty"`
-	Account      string    `json:"account"`
-	Principal    string    `json:"principal"`
-	Until        time.Time `json:"until"`
-	Products     []string  `json:"products,omitempty"`
-	Center       string    `json:"center,omitempty"`
-	Collect      []string  `json:"collect,omitempty"`
-	Finance      bool      `json:"finance,omitempty"`
+	MaintainPools []string  `json:"maintainPools,omitempty"`
+	ReleasePools  []string  `json:"releasePools,omitempty"`
+	Advises       string    `json:"advises,omitempty"`
+	Account       string    `json:"account"`
+	Principal     string    `json:"principal"`
+	Until         time.Time `json:"until"`
+	Products      []string  `json:"products,omitempty"`
+	Center        string    `json:"center,omitempty"`
+	Collect       []string  `json:"collect,omitempty"`
+	Finance       bool      `json:"finance,omitempty"`
 }
 type Policy struct {
 	placement *poolPlacement
@@ -89,7 +90,12 @@ func (p Policy) Valid() bool {
 		if g.Center != "" && p.Book.Centers[g.Center].Account != g.Account {
 			return false
 		}
-		for _, pool := range g.ReleasePools {
+		for _, id := range g.MaintainPools {
+			if p.Workbench == nil || p.Workbench.ELK == nil || !slices.Contains(p.Workbench.ELK.Elastic, id) {
+				return false
+			}
+		}
+		for _, pool := range slices.Concat(g.ReleasePools, g.MaintainPools) {
 			d := p.Studies[pool]
 			if d.Capacity == nil || g.Center != d.Scope.Center || g.Finance || g.Advises != "" || len(g.Products) > 0 {
 				return false

@@ -144,7 +144,7 @@ func (p Policy) Reconcile(ctx context.Context, db PoolStore, driver PoolDriver, 
 			done := false
 			err = db.Fence(ctx, id, v.Version, func() error {
 				var e error
-				done, e = driver.Step(ctx, next == cost.Ready)
+				done, e = driver.Step(ctx, next == cost.Ready || next == cost.Maintenance)
 				return e
 			})
 			if err != nil || !done {
@@ -282,4 +282,34 @@ func (p Policy) withStandby(chosen string, line cost.Forecast, now time.Time) (c
 		}
 	}
 	return line, nil
+}
+
+type MaintenanceRequest struct {
+	Version int64  `json:"version"`
+	Action  string `json:"action"`
+}
+
+// Maintenance changes availability, never data ownership or retention.
+// Actual retirement still requires the product owner's own authorization.
+func (s Service) MaintainPool(ctx context.Context, g Grant, id string, in MaintenanceRequest) error {
+	if !slices.Contains(g.MaintainPools, id) || g.Center != s.Policy.Studies[id].Scope.Center ||
+		s.Policy.Workbench == nil || s.Policy.Workbench.ELK == nil || !slices.Contains(s.Policy.Workbench.ELK.Elastic, id) {
+		return Denied
+	}
+	if in.Version < 1 || (in.Action != "enter" && in.Action != "leave") {
+		return cost.Invalid
+	}
+	p, err := s.DB.PoolState(ctx, id, 0)
+	if err != nil {
+		return err
+	}
+	if p.Version != in.Version || !s.Policy.bound(p) {
+		return cost.Conflict
+	}
+	p.Phase, err = p.Phase.PrepareMaintenance(len(p.Members), in.Action)
+	if err != nil {
+		return err
+	}
+	p.Version++
+	return s.DB.ChangePool(ctx, p, g.Principal)
 }

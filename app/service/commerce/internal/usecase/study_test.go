@@ -456,6 +456,26 @@ func TestElasticPurchaseAndSafeScaleIn(t *testing.T) {
 	if driver.online || driver.calls != calls+1 || s.deliveryReady(ctx, "new", "order-business-audit") != quote.Stale {
 		t.Fatal("release replay")
 	}
+	maintenance := MaintenanceRequest{Version: db.values["spare"].Version, Action: "enter"}
+	if err := s.MaintainPool(ctx, grant, "spare", maintenance); err != Denied {
+		t.Fatal("release alone granted maintenance")
+	}
+	grant.MaintainPools = []string{"spare"}
+	if err := s.MaintainPool(ctx, grant, "spare", maintenance); err != nil {
+		t.Fatal("recovery", err)
+	}
+	if err := s.MaintainPool(ctx, grant, "spare", maintenance); err != cost.Conflict {
+		t.Fatal("stale maintenance", err)
+	}
+	tick(cost.Maintenance, nil)
+	if !driver.online || db.values["spare"].ready() {
+		t.Fatal("maintenance became sellable")
+	}
+	maintenance = MaintenanceRequest{Version: db.values["spare"].Version, Action: "leave"}
+	if err := s.MaintainPool(ctx, grant, "spare", maintenance); err != nil {
+		t.Fatal("returning standby", err)
+	}
+	tick(cost.Parked, nil)
 	p.Studies["spare"] = p.Studies["primary"]
 	tick(cost.Parked, cost.Conflict)
 }

@@ -246,10 +246,16 @@ func TestPackBeforeWakingAndNeverEvict(t *testing.T) {
 			t.Fatal(tc.name, i, err)
 		}
 	}
-	for _, phase := range []Phase{"", Stopping, "unknown"} {
+	for _, phase := range []Phase{"", Stopping, Restoring, Maintenance, "unknown"} {
 		if _, err := phase.Admit(); err != Exhausted {
 			t.Fatal("unavailable capacity sold", phase)
 		}
+	}
+	if _, e := Ready.PrepareMaintenance(1, "enter"); e != Conflict {
+		t.Fatal("occupied maintenance")
+	}
+	if _, e := Parked.PrepareMaintenance(1, "enter"); e != Conflict {
+		t.Fatal("inconsistent state")
 	}
 	if phase, err := Cooling.Admit(); err != nil || phase != Ready {
 		t.Fatal("failed to cancel idle timer")
