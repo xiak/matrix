@@ -130,7 +130,14 @@ func TestThreeVotersRequireFreshMajority(t *testing.T) {
 		t.Fatal("no durable majority", i, after)
 		return 0
 	}
-	startAt := waitFor(0, 0)
+	// A single read submitted during election must survive discovery of
+	// the leader. Do not mask dropped forwarding by polling from the test.
+	firstRead, endRead := context.WithTimeout(t.Context(), 8*time.Second)
+	startAt, err := nodes[0].Barrier(firstRead)
+	endRead()
+	if err != nil || startAt == 0 {
+		t.Fatal("read stranded during election", startAt, err)
+	}
 	// Receipt lookup and the stream may ask the same voter for a
 	// fresh prefix concurrently. Neither may steal another reply.
 	results := make(chan error, 8)

@@ -290,3 +290,69 @@ func TestStalledStandbyCannotBlockFailback(t *testing.T) {
 		}
 	})
 }
+
+type stalledWrite struct {
+	calls atomic.Int32
+}
+
+func (s *stalledWrite) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == "POST" {
+		s.calls.Add(1)
+		if r.URL.Host == "primary.test" {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("receipt"))}, nil
+}
+
+func TestQueuedCallsCrossFailureWithoutSendingToTheLostEntrance(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		client := &Client{lifetime: ctx, sites: [2]string{"https://primary.test", "https://standby.test"}, dispatch: make(chan struct{}, 2)}
+		primary, standby := new(stalledWrite), new(stalledWrite)
+		live, lose := context.WithCancel(ctx)
+		defer lose()
+		a, b := &http.Client{Transport: primary}, &http.Client{Transport: standby}
+		client.current.Store(&route{index: 0, live: live, reads: a, writes: a})
+		done := make(chan Result, 5)
+		for _, id := range []string{"one", "two", "three", "four", "five"} {
+			go func() {
+				got, err := client.Submit(ctx, []byte(`{"eventId":"`+id+`"}`))
+				if err != nil {
+					t.Error(err)
+				}
+				done <- got
+			}()
+		}
+		synctest.Wait()
+		if primary.calls.Load() != 2 || len(done) != 0 {
+			t.Fatal("unbounded dispatch", primary.calls.Load())
+		}
+		if got, err := client.Receipt(ctx, "previous"); err != nil || got.Status != 200 || got.Attempts != 1 {
+			t.Fatal("reads starved by writes", got, err)
+		}
+		short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		if got, err := client.Submit(short, []byte(`{"eventId":"expired"}`)); !errors.Is(err, context.DeadlineExceeded) || got.Attempts != 0 {
+			t.Fatal("queue time did not consume the original deadline", got, err)
+		}
+		client.current.Store(&route{index: 1, live: ctx, reads: b, writes: b})
+		lose()
+		synctest.Wait()
+		if len(done) != 5 || primary.calls.Load() != 2 || standby.calls.Load() != 5 {
+			t.Fatal("lost or excess submissions", len(done), primary.calls.Load(), standby.calls.Load())
+		}
+		retried := 0
+		for range 5 {
+			got := <-done
+			if got.Status != 200 || got.Endpoint != client.sites[1] || got.Attempts < 1 || got.Attempts > 2 {
+				t.Fatal(got)
+			}
+			retried += got.Attempts - 1
+		}
+		if retried != 2 {
+			t.Fatal("only requests sent before interruption may retry", retried)
+		}
+	})
+}
