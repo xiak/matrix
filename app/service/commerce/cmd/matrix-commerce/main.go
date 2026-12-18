@@ -31,6 +31,32 @@ func main() {
 }
 func run(ctx context.Context, args []string) error {
 	env := func(k string) string { return os.Getenv("MATRIX_COMMERCE_" + k) }
+	if len(args) == 1 && args[0] == "migration-cost" {
+		read := func(key string, dst any) error {
+			raw, err := processconfig.ReadFile(env(key), 1<<20, true)
+			if err != nil {
+				return err
+			}
+			defer clear(raw)
+			return contractjson.DecodeObjectBytes(raw, 1<<20, dst)
+		}
+		var terms usecase.MigrationTerms
+		if err := read("MIGRATION_FILE", &terms); err != nil {
+			return err
+		}
+		var receipt *usecase.MigrationReceipt
+		if env("RECEIPT_FILE") != "" {
+			receipt = new(usecase.MigrationReceipt)
+			if err := read("RECEIPT_FILE", receipt); err != nil {
+				return err
+			}
+		}
+		bill, err := terms.Account(receipt)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(bill)
+	}
 	if len(args) == 1 && args[0] == "meter-tokens" {
 		return meterTokens(ctx, env("SAMPLE_FILE"), env("RECEIPT_FILE"))
 	}

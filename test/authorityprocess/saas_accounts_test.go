@@ -141,7 +141,9 @@ func exerciseServiceTeams(t *testing.T, ctx context.Context, root, dir string, r
 			if r := performJSON(t, http.MethodGet, path, commercial.buyer.key, nil); r.Status != 404 {
 				t.Fatal("buyer can see provider resources", r.Status)
 			}
-			if elasticTrial() {
+			if path := os.Getenv("MATRIX_REGIONAL_STUDY"); path != "" {
+				sensitive = append(sensitive, exerciseRegional(t, ctx, root, path, team, address, paas, runtime)...)
+			} else if elasticTrial() {
 				sensitive = append(sensitive, exerciseFleet(t, ctx, root, dir, teams, address, commercial, paas, runtime)...)
 			} else if placementTrial() {
 				sensitive = append(sensitive, exercisePlacement(t, ctx, root, dir, teams, address, commercial, paas, runtime)...)

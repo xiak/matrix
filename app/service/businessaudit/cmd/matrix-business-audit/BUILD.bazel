@@ -13,6 +13,7 @@ matrix_go_library(
     deps = [
         "//api/contractjson",
         "//app/service/businessaudit/internal/data/elk",
+        "//app/service/businessaudit/internal/data/exchange",
         "//app/service/businessaudit/internal/data/identity",
         "//app/service/businessaudit/internal/data/postgres",
         "//app/service/businessaudit/internal/data/witness",

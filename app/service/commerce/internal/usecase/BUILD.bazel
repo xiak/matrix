@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "commercial.go",
         "fleet.go",
+        "migration_cost.go",
         "movement.go",
         "placement.go",
         "pool.go",

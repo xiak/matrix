@@ -20,6 +20,7 @@ import (
 // mount. The workspace row serializes policy writes with admission, including
 // when the evidence store is rolled back under a recovery fence.
 type Authority struct {
+	Stream          string
 	Route           string
 	InitialIdentity string
 	Directory       string

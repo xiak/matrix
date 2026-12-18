@@ -17,6 +17,7 @@ type RouteLedger interface {
 // A route changes only the secondary projection. Receipts, quotas, exports
 // and the evidence chain never move or pass through a second intake.
 type Relocation struct {
+	Regional         *Regional
 	Complete         func(context.Context, int64) error
 	Space            string
 	Sources          []string
@@ -45,6 +46,9 @@ func (m Relocation) Read(ctx context.Context, id string) (domain.Record, bool, e
 		return domain.Record{}, false, err
 	}
 	if moved {
+		if m.Regional != nil {
+			return domain.Record{}, false, Pending
+		}
 		return m.Target.Read(ctx, id)
 	}
 	return m.Origin.Read(ctx, id)
@@ -58,6 +62,9 @@ func (m Relocation) Send(ctx context.Context, r domain.Record) error {
 		return err
 	}
 	if moved {
+		if m.Regional != nil {
+			return Pending
+		}
 		return m.Target.Send(ctx, r)
 	}
 	return m.Origin.Send(ctx, r)
@@ -68,6 +75,22 @@ func (m Relocation) Visible(ctx context.Context, rows []domain.Record) (int, err
 		return 0, err
 	}
 	if moved {
+		if m.Regional != nil {
+			r, e := m.Store.Route(ctx)
+			if e != nil {
+				return 0, e
+			}
+			_, through, e := m.Regional.Store.Progress(ctx, r)
+			if e != nil {
+				return 0, e
+			}
+			for _, row := range rows {
+				if row.Receipt.Space != m.Space || row.Receipt.Source != r.Stream {
+					return 0, domain.Denied
+				}
+			}
+			return min(len(rows), int(through)), nil
+		}
 		return m.Replica.Visible(ctx, rows)
 	}
 	return m.Primary.Visible(ctx, rows)
@@ -144,6 +167,10 @@ func (m Relocation) catchUp(ctx context.Context, done map[string]int) (int64, er
 }
 
 func (m Relocation) Run(ctx context.Context) {
+	if m.Regional != nil {
+		m.Regional.run(ctx, m.Space)
+		return
+	}
 	var epoch, failed int64
 	var done map[string]int
 	for ctx.Err() == nil {

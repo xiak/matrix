@@ -19,6 +19,7 @@ go_test(
         "saas_fleet_test.go",
         "saas_movement_test.go",
         "saas_placement_test.go",
+        "saas_regional_test.go",
         "saas_tiers_test.go",
         "saas_tokens_test.go",
         "totp_backup_test.go",

@@ -1,0 +1,12 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "exchange",
+    srcs = ["mailbox.go"],
+    importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/data/exchange",
+    visibility = ["//app/service/businessaudit:__subpackages__"],
+    deps = [
+        "//api/contractjson",
+        "//app/service/businessaudit/internal/domain",
+    ],
+)

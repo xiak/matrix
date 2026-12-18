@@ -5,6 +5,9 @@ import "time"
 // Epoch is the source reservation fence. The operator alone advances the
 // route. Only the serving process can attest visibility through its own path.
 type Route struct {
+	Stream     string    `json:"stream,omitempty"`
+	Barrier    int64     `json:"barrier,omitempty"`
+	Through    int64     `json:"through,omitempty"`
 	Binding    string    `json:"binding"`
 	Epoch      int64     `json:"epoch"`
 	Generation int64     `json:"generation"`
@@ -13,9 +16,10 @@ type Route struct {
 }
 
 type ProjectionReply struct {
-	Epoch  int64 `json:"epoch"`
-	Count  int64 `json:"count"`
-	Failed bool  `json:"failed"`
+	Digest string `json:"digest,omitempty"`
+	Epoch  int64  `json:"epoch"`
+	Count  int64  `json:"count"`
+	Failed bool   `json:"failed"`
 }
 
 // Decide under the admission lock. The ledger is append-only, so an
@@ -32,6 +36,14 @@ func (r Route) Decide(now time.Time, s Subscription, reply ProjectionReply, rows
 	}
 	if reply.Failed || reply.Count < 0 || reply.Count > rows {
 		return "aborted"
+	}
+	// A regional stream can stay busy forever. Every item beyond the
+	// verified head is re-enqueued atomically with this decision.
+	if r.Stream != "" {
+		if !ValidID(r.Stream) || r.Barrier <= 0 || reply.Count < r.Barrier || len(reply.Digest) != 64 || rows-reply.Count > s.Terms.MaxPending {
+			return "aborted"
+		}
+		return "committed"
 	}
 	if rows > 0 && reply.Count == rows {
 		return "committed"

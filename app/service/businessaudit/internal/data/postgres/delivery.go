@@ -17,6 +17,9 @@ func (l Ledger) Next(ctx context.Context, source string) (domain.Record, bool, e
 		if _, err := (transaction{l.Authority, ctx, tx}).LockSpace(l.Space); err != nil {
 			return err
 		}
+		if err := l.local(ctx, tx); err != nil {
+			return err
+		}
 		var err error
 		record, found, err = l.next(ctx, tx, source)
 		return err
@@ -51,6 +54,9 @@ func (l Ledger) next(ctx context.Context, tx pgx.Tx, source string) (domain.Reco
 func (l Ledger) Confirm(ctx context.Context, r domain.Record) error {
 	return l.within(ctx, func(tx pgx.Tx) error {
 		if _, err := (transaction{l.Authority, ctx, tx}).LockSpace(l.Space); err != nil {
+			return err
+		}
+		if err := l.local(ctx, tx); err != nil {
 			return err
 		}
 		head, found, err := l.next(ctx, tx, r.Receipt.Source)
