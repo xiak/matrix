@@ -71,6 +71,7 @@ func (c *Client) monitor(check *http.Client) {
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
 	var streak [2]int
+	var draining *route
 	for {
 		var ok [2]bool
 		done := make(chan int, 2)
@@ -110,7 +111,7 @@ func (c *Client) monitor(check *http.Client) {
 		case ok[1]:
 			next = 1
 		}
-		if old == nil || old.index != next {
+		if old == nil && next >= 0 || old != nil && old.index != next {
 			var r *route
 			if next >= 0 {
 				ctx, cancel := context.WithCancel(c.lifetime)
@@ -122,14 +123,18 @@ func (c *Client) monitor(check *http.Client) {
 				r = &route{index: next, live: ctx, stop: cancel, writes: writes, reads: reads}
 			}
 			c.current.Store(r)
-			// Interrupt requests stuck on a failed socket. A healthy standby
-			// drains requests already sent to it during a planned return.
+			// If neither site is admitting traffic during an election,
+			// withdraw the route without discarding an in-flight reply.
+			// Cancel a dead socket as soon as there is a working alternate.
 			if old != nil {
-				if !ok[old.index] {
-					old.stop()
-				} else {
-					time.AfterFunc(7*time.Second, old.stop)
+				draining = old
+				time.AfterFunc(7*time.Second, old.stop)
+			}
+			if next >= 0 && draining != nil {
+				if next != draining.index && !ok[draining.index] {
+					draining.stop()
 				}
+				draining = nil
 			}
 		}
 		select {
