@@ -155,7 +155,7 @@ func exerciseWANSite(t *testing.T, ctx context.Context, root string, team *servi
 	runtimeDB := address
 	runtimeDB.User = url.UserPassword("journal_runtime", password)
 	index := "matrix-" + sharedID("wan-index")[:24] + "-events"
-	plan := doc{"revision": sharedID("wan-plan"), "tier": "professional", "retentionDays": 30, "maxPending": 4096, "eventsPerSecond": 4096, "maxEventBytes": 1024, "eventsPerDay": 1200000, "concurrentQueries": 8, "maxExport": 0, "segmented": true, "eventsPerSegment": 1024}
+	plan := doc{"revision": sharedID("wan-plan"), "tier": "professional", "retentionDays": 30, "maxPending": 4096, "eventsPerSecond": 4096, "maxEventBytes": 1024, "eventsPerDay": 1200000, "concurrentQueries": 8, "maxExport": 0, "segmented": true, "eventsPerSegment": 512}
 	contract := doc{"space": regionalSpace, "source": "contracts", "actions": []string{"contract.approved"}, "index": index, "plan": plan}
 	var voters []doc
 	for k, h := range v.Hosts[:3] {
@@ -504,6 +504,23 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 	completions[1] = first
 	var timings []int64
 	start := time.Now()
+	workers.Go(func() {
+		tick := time.NewTicker(30 * time.Millisecond)
+		defer tick.Stop()
+		prev := -2
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				site := slices.Index(sites[:], producer.Active())
+				if site != prev {
+					t.Logf("WAN active=%d elapsedMs=%d", site, time.Since(start).Milliseconds())
+					prev = site
+				}
+			}
+		}
+	})
 	workers.Go(func() {
 		tick := time.NewTicker(100 * time.Millisecond)
 		defer tick.Stop()
