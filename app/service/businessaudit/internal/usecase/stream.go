@@ -236,6 +236,7 @@ func (s *Stream) write(ctx context.Context, batch []request) ([]answer, error) {
 func (s *Stream) Run(ctx context.Context) error {
 	recovered := false
 	var resume time.Time
+	var localThrough int64
 	for ctx.Err() == nil {
 		deadline := 40 * time.Second
 		if !recovered && s.verified.Through == 0 {
@@ -277,9 +278,16 @@ func (s *Stream) Run(ctx context.Context) error {
 			continue
 		case first := <-s.queue:
 			batch := []request{first}
+			// A new ingress should not wait for a full projection window
+			// before confirming its first requests. Once it has advanced
+			// the prefix itself, use the subscribed window again.
+			limit := s.capacity
+			if limit > domain.SegmentLimit && (localThrough == 0 || s.progress.Load() != localThrough) {
+				limit = 64
+			}
 			delay := time.NewTimer(45 * time.Millisecond)
 		gather:
-			for len(batch) < s.capacity {
+			for len(batch) < limit {
 				select {
 				case r := <-s.queue:
 					batch = append(batch, r)
@@ -295,6 +303,9 @@ func (s *Stream) Run(ctx context.Context) error {
 			started, before := time.Now(), s.progress.Load()
 			results, e := s.write(work, batch)
 			cancel()
+			if e == nil {
+				localThrough = s.progress.Load()
+			}
 			if s.standby && e == nil && s.progress.Load()-before >= domain.SegmentLimit/4 {
 				resume = time.Now().Add(min(time.Since(started)/2, 1200*time.Millisecond))
 			}

@@ -55,6 +55,7 @@ type Voter struct {
 	queue        [3]chan []byte
 	failed       chan uint64
 	reads        chan read
+	reading      chan struct{}
 	writes       chan proposal
 	bytes        atomic.Int64
 	wire         atomic.Int64
@@ -68,7 +69,7 @@ func New(id uint64, peers []Peer, key []byte, binding string) (*Voter, error) {
 		return nil, domain.Invalid
 	}
 	certs := x509.NewCertPool()
-	v := &Voter{id: id, peers: peers, path: "/v1/replication/" + binding, inbox: make(chan *pb.Message, 64), failed: make(chan uint64, 16), reads: make(chan read), writes: make(chan proposal)}
+	v := &Voter{id: id, peers: peers, path: "/v1/replication/" + binding, inbox: make(chan *pb.Message, 64), failed: make(chan uint64, 16), reads: make(chan read), reading: make(chan struct{}, 1), writes: make(chan proposal)}
 	own, e := tls.X509KeyPair([]byte(peers[id-1].Certificate), key)
 	if e != nil || len(own.Certificate) != 1 {
 		return nil, domain.Denied
@@ -112,6 +113,14 @@ func parseLeaf(s string) (*x509.Certificate, error) {
 }
 
 func (v *Voter) Barrier(ctx context.Context) (uint64, error) {
+	// Progress checks and receipt misses share one ReadIndex waiter.
+	// A second caller cannot displace the first unexpired proof.
+	select {
+	case v.reading <- struct{}{}:
+		defer func() { <-v.reading }()
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
 	r := read{make([]byte, 16), make(chan uint64, 1)}
 	if _, err := rand.Read(r.token); err != nil {
 		return 0, err
@@ -249,7 +258,7 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 	}()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-	// This adapter has one serial application consumer. A new read replaces
+	// Barrier serializes callers. A new read replaces
 	// a timed-out probe. Late ReadStates cannot authorize a newer request.
 	var pending read
 	for {
