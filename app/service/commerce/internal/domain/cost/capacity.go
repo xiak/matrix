@@ -55,6 +55,104 @@ func (c Capacity) Reserve(load ReservationLoad, requested map[string]int64) (Res
 	return next, nil
 }
 
+// Elastic pools are registered parked. Only an empty, cooling pool can
+// start a shutdown. Stopping is a fence, even after a worker restart.
+type Phase string
+
+const (
+	Ready    Phase = "ready"
+	Starting Phase = "starting"
+	Cooling  Phase = "cooling"
+	Stopping Phase = "stopping"
+	Parked   Phase = "parked"
+)
+
+func (p Phase) Admit() (Phase, error) {
+	switch p {
+	case Ready, Cooling:
+		return Ready, nil
+	case Parked, Starting:
+		return Starting, nil
+	default:
+		return p, Exhausted
+	}
+}
+
+func (p Phase) Empty() (Phase, error) {
+	switch p {
+	case Ready:
+		return Cooling, nil
+	case Starting:
+		return Stopping, nil
+	default:
+		return p, Conflict
+	}
+}
+
+// Next separates the decision to fence admissions from the side effect.
+// It is safe to repeat the same physical operation until it is observed.
+func (p Phase) Next(members int, idle, grace time.Duration) (next Phase, operate bool, err error) {
+	switch {
+	case p == Starting && members > 0:
+		return Ready, true, nil
+	case p == Cooling && members == 0 && grace > 0:
+		if idle >= grace {
+			return Stopping, false, nil
+		}
+		return p, false, nil
+	case p == Stopping && members == 0:
+		return Parked, true, nil
+	case p == Parked && members == 0, p == Ready && members > 0:
+		return p, false, nil
+	default:
+		return p, false, Conflict
+	}
+}
+
+type Slot struct {
+	Phase Phase
+	Load  ReservationLoad
+}
+
+// Place packs equal-sized pools by committed quota. Keep enough room in
+// other pools for larger requests. Ties follow approved order, primary first.
+func (c Capacity) Place(slots []Slot, requested map[string]int64, dimension string) (int, ReservationLoad, error) {
+	if c.Limits[dimension] <= 0 {
+		return -1, ReservationLoad{}, Invalid
+	}
+	best, rank := -1, 0
+	var load ReservationLoad
+	for i, s := range slots {
+		priority := 0
+		switch s.Phase {
+		case Ready:
+			priority = 4
+		case Cooling:
+			priority = 3
+		case Starting:
+			priority = 2
+		case Parked:
+			priority = 1
+		default:
+			continue
+		}
+		next, err := c.Reserve(s.Load, requested)
+		if err == Exhausted {
+			continue
+		}
+		if err != nil {
+			return -1, ReservationLoad{}, err
+		}
+		if priority > rank || priority == rank && next.Used[dimension] > load.Used[dimension] {
+			best, rank, load = i, priority, next
+		}
+	}
+	if best < 0 {
+		return -1, load, Exhausted
+	}
+	return best, load, nil
+}
+
 // Calibration is evidence for forecasting only. Only the time and the
 // resulting forecast are visible to the adviser. Raw samples stay internal.
 type Calibration struct {

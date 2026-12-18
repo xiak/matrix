@@ -56,12 +56,18 @@ async function exercise() {
     await capture("#options", "solution-topology");
     await page.setViewportSize({ width: 1360, height: 980 });
     step = "comparison";
+    if (input.pool === "elastic") await page.fill("#budget", "60");
     await page.click("#configure button");
     await page.waitForSelector("#results .amount");
     assert.equal(await page.locator("#results .amount").count(), 2);
     if (input.pool) {
       const first = page.locator("#results section").first();
       const suffix = input.pool + (input.calibrated ? "-after" : "-before");
+      if (input.pool === "elastic") {
+        assert.match(await first.innerText(), /共享池 2/);
+        assert.match(await first.innerText(), /自动扩容/);
+        await capture("#results", "pool-expand");
+      }
       if (input.pool === "both") {
         assert.match(await first.innerText(), /独享 ELK/);
         assert.equal(await first.locator("button").count(), 0);
@@ -84,7 +90,7 @@ async function exercise() {
       await page.waitForSelector("#results .pool");
       assert.match(await first.innerText(), /同档续订/);
       assert.match(await first.innerText(), input.calibrated ? /已校准/ : /按核准预留/);
-      const used = { basic: 8, professional: 16, both: 24 }[input.pool];
+      const used = { basic: 8, professional: 16, both: 24, elastic: 24 }[input.pool];
       assert.equal(await first.locator("progress").getAttribute("value"), String(used));
       assert.equal(await first.locator("progress").getAttribute("max"), "24");
       await first.locator(".pool summary").click();

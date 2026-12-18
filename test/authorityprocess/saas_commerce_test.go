@@ -135,6 +135,7 @@ func trialIdentity(t *testing.T, iam, operator, label string) (trialParty, []str
 }
 
 type commercialTrial struct {
+	overflow, delegate               trialParty
 	browser                          func(*testing.T, bool)
 	renewals                         []func(*testing.T, bool)
 	poolMembers                      map[string]string
@@ -203,7 +204,7 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 		g := party.grant()
 		g["center"] = team.center()
 		if name == "business-audit" && poolTrial() != "" {
-			g["releasePools"] = []string{"business-audit"}
+			g["releasePools"] = []string{team.center()}
 		}
 		grants = append(grants, g)
 		centers[team.center()] = map[string]any{"account": party.account, "payer": "company", "budgetMinor": 1000}
@@ -241,7 +242,7 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 		grants[2]["collect"] = meterKeys
 	}
 	config := map[string]any{"offers": offers, "book": book, "grants": grants, "studies": studies, "pricing": pricing}
-	var adviser, secondAdviser trialParty
+	var adviser, secondAdviser, overflow, delegate trialParty
 	if os.Getenv("MATRIX_SOLUTION_STUDY") == "1" {
 		if !runtimeStudy() {
 			t.Fatal("solution acceptance requires metering")
@@ -277,6 +278,18 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 					t.Fatal("pool workbench")
 				}
 				delete(wb["elk"].(map[string]any), "sharedProfiles")
+				if elasticTrial() {
+					elk := wb["elk"].(map[string]any)
+					elk["elastic"] = []string{standbyPool}
+					elk["idleSeconds"] = 30
+					overflow, private = trialIdentity(t, iam, operator, "overflow")
+					credentials = append(credentials, private...)
+					delegate, private = trialIdentity(t, iam, operator, "delegate")
+					credentials = append(credentials, private...)
+					account, mandate := overflow.grant(), delegate.grant()
+					account["products"], mandate["products"], mandate["advises"] = products, products, overflow.account
+					config["grants"] = append(config["grants"].([]map[string]any), account, mandate)
+				}
 				config["workbench"] = wb
 			} else {
 				config["workbench"] = json.RawMessage(raw)
@@ -295,7 +308,7 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 	if json.Unmarshal(api.call(t, buyer.key, "offers", nil, 200), &list) != nil || len(list) != 2 {
 		t.Fatal("catalog")
 	}
-	trial := &commercialTrial{api: api, buyer: buyer, other: other, collector: collector, finance: finance, binary: binary}
+	trial := &commercialTrial{overflow: overflow, delegate: delegate, api: api, buyer: buyer, other: other, collector: collector, finance: finance, binary: binary}
 	if adviser.key != "" {
 		if placementTrial() {
 			trial.acceptPlacements(t, adviser, secondAdviser)
@@ -329,7 +342,9 @@ func newCommercialTrial(t *testing.T, ctx context.Context, root, dir, iam, opera
 					t.Logf("workbench browser checked capacity, renewal and placement calibrated=%t", calibrated)
 				}
 			}
-			trial.browser(t, false)
+			if !elasticTrial() {
+				trial.browser(t, false)
+			}
 		}
 	}
 	return trial, append(credentials, pw)

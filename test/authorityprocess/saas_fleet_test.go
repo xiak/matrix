@@ -1,0 +1,419 @@
+package authorityprocess
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/xiak/matrix/app/adapter/managedservice/localcontainer"
+	"github.com/xiak/matrix/test/saashosting"
+)
+
+const standbyPool = "audit-reserve"
+
+func elasticTrial() bool { return poolTrial() == "elastic" }
+
+type poolStatus struct {
+	Phase   string
+	Version int
+	Current struct {
+		Members int
+		Used    map[string]int
+	}
+	Reservations map[string]string
+}
+
+func (c *commercialTrial) status(t *testing.T, id string) poolStatus {
+	t.Helper()
+	var v poolStatus
+	if json.Unmarshal(c.api.call(t, c.finance.key, "studies/"+id+"/capacity", nil, 200), &v) != nil || v.Current.Members != len(v.Reservations) {
+		t.Fatal("pool snapshot")
+	}
+	return v
+}
+
+type spareStack struct {
+	worker *childProcess
+	ids    []string
+}
+
+func startStandby(t *testing.T, ctx context.Context, root, dir string, team serviceTeam) spareStack {
+	binary := buildAuthorityBinary(t, ctx, root, t.TempDir(), "matrix-pool-worker", "./app/service/commerce/cmd/matrix-pool-worker")
+	pins := map[string]any{}
+	var ids []string
+	for _, p := range team.stack {
+		name := strings.TrimPrefix(p.runtimeDirectory, "managed-")
+		id := saashosting.Docker(t, "ps", "--no-trunc", "-q", "--filter", "label=com.docker.compose.project="+localcontainer.ProjectName(p.tenantID, p.installationID), "--filter", "label=com.docker.compose.service="+name)
+		if len(id) != 64 {
+			t.Fatal("engine identity")
+		}
+		ids = append(ids, id)
+		pins[name] = map[string]string{"container": id, "image": p.imageID}
+	}
+	command := exec.CommandContext(ctx, binary)
+	command.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"),
+		"MATRIX_COMMERCE_POLICY_FILE=" + filepath.Join(dir, "commercial-policy"),
+		"MATRIX_COMMERCE_DATABASE_DSN_FILE=" + filepath.Join(dir, "trial-conn"),
+		"MATRIX_COMMERCE_STANDBY_FILE=" + writeProtectedFile(t, t.TempDir(), "pins", encodeTrial(t, map[string]any{"pool": standbyPool, "engines": pins}))}
+	return spareStack{worker: startChildCommand(t, command), ids: ids}
+}
+
+func (stack spareStack) wait(t *testing.T, c *commercialTrial, want string) {
+	t.Helper()
+	for n := 0; n < 210; n++ {
+		assertAuthorityProcessRunning(t, "pool-worker", stack.worker)
+		v := c.status(t, standbyPool)
+		if v.Phase == want {
+			for _, id := range stack.ids {
+				status := saashosting.Docker(t, "inspect", "--format", "{{.State.Status}}", id)
+				if want == "parked" && (status != "exited" || v.Current.Members != 0) || want == "ready" && (status != "running" || saashosting.Docker(t, "inspect", "--format", "{{.State.Health.Status}}", id) != "healthy") {
+					t.Fatal("ELK observation did not converge")
+				}
+			}
+			t.Logf("SCALE phase=%s version=%d members=%d engines=3", want, v.Version, v.Current.Members)
+			return
+		}
+		if n%15 == 0 {
+			t.Logf("SCALE waiting=%s current=%s", want, v.Phase)
+		}
+		time.Sleep(2 * time.Second)
+	}
+	t.Fatal("pool reconciliation timeout", want)
+}
+
+// An independent IAM buyer and mandate consume the next pool. Filling
+// the primary, comparing or publishing a quote must never wake a standby.
+func (c *commercialTrial) overflowOrder(t *testing.T, spare spareStack) auditSubscriber {
+	type doc = map[string]any
+	brief := doc{"template": "retail-search-v1", "environment": "sandbox", "region": "local-primary", "isolation": "dedicated-db", "placement": "auto", "recovery": "best-effort", "budgetMinor": 6000,
+		"needs": doc{"enterprises": 1, "retentionHours": 24, "eventsPerDay": 8, "typicalBytes": 192, "maxEventBytes": 1024, "eventsPerSecond": 2, "peakSeconds": 1, "onlineDays": 7, "retentionDays": 30, "concurrentQueries": 1, "maxExport": 0}}
+	option := doc{"identity": "application", "tenancy": doc{"mode": "recommend"}, "audit": doc{"mode": "recommend"}}
+	var result []struct {
+		Pool struct {
+			Ordinal  int
+			ScaleOut bool
+		}
+		Plan struct {
+			Items []struct {
+				Placement string
+				Selected  struct {
+					Profile, Fingerprint string
+					TotalMinor           int
+				}
+			}
+		}
+		Resources []struct {
+			Forecast   struct{ TotalNano int64 }
+			Assessment struct {
+				BelowTarget bool
+				TargetBps   int
+			}
+		}
+		Digest string
+	}
+	sa, buyer := c.delegate.key, c.overflow.key
+	raw := c.api.call(t, sa, "workbench/compare", doc{"brief": brief, "options": []doc{option}}, 200)
+	if json.Unmarshal(raw, &result) != nil || len(result) != 1 || len(result[0].Plan.Items) != 2 || len(result[0].Resources) != 2 || result[0].Pool.Ordinal != 2 || !result[0].Pool.ScaleOut || bytes.Contains(raw, []byte(standbyPool)) {
+		t.Fatal("standby placement")
+	}
+	line, r := result[0].Plan.Items[1], result[0].Resources[1]
+	if line.Placement != "shared" || line.Selected.Profile != "basic" || r.Assessment.BelowTarget || r.Assessment.TargetBps != 3000 || int64(line.Selected.TotalMinor)*7000000 < r.Forecast.TotalNano {
+		t.Fatal("uncovered capacity")
+	}
+	var sheet struct{ Fingerprint string }
+	raw = c.api.call(t, sa, "solutions", doc{"id": "trial", "brief": brief, "option": option, "digest": result[0].Digest}, 200)
+	if json.Unmarshal(raw, &sheet) != nil || bytes.Contains(raw, []byte("scaleOut")) || bytes.Contains(raw, []byte("reference")) || bytes.Contains(raw, []byte(standbyPool)) || c.status(t, standbyPool).Phase != "parked" {
+		t.Fatal("disclosed or started standby before approval")
+	}
+	start := time.Now()
+	for range 2 {
+		c.api.call(t, buyer, "solutions/trial/accept", doc{"fingerprint": sheet.Fingerprint}, 200)
+	}
+	key := doc{"fingerprint": line.Selected.Fingerprint}
+	const path = "quotes/trial-business-audit/confirm"
+	c.api.call(t, buyer, path, key, 409)
+	if p := c.status(t, standbyPool); p.Phase != "starting" || p.Current.Members != 1 {
+		t.Fatal("missing starting reservation")
+	}
+	spare.wait(t, c, "ready")
+	var ack struct{ Parameters json.RawMessage }
+	var plan struct{ Tier, Revision string }
+	if json.Unmarshal(c.api.call(t, buyer, path, key, 200), &ack) != nil || json.Unmarshal(ack.Parameters, &plan) != nil || plan.Tier != "basic" || plan.Revision != line.Selected.Fingerprint {
+		t.Fatal("overflow handoff")
+	}
+	t.Logf("SCALE full=24 admitted=8 seconds=%.2f priceFen=%d estimateNano=%d", time.Since(start).Seconds(), line.Selected.TotalMinor, r.Forecast.TotalNano)
+	return auditSubscriber{tier: "basic", space: "company-extra", role: "audit_extra", source: testSecret(), password: testSecret(), verify: testSecret(), capacity: 8, monthly: line.Selected.TotalMinor, plan: ack.Parameters, revision: plan.Revision}
+}
+
+func (h *auditHost) send(t *testing.T, v auditSubscriber) {
+	h.sent[v.space]++
+	h.api.pulse(t, v, h.sent[v.space])
+}
+
+func (h *auditHost) confirm(t *testing.T) {
+	t.Helper()
+	for _, v := range h.tenants {
+		h.api.auditUsage(t, v, h.sent[v.space])
+		h.cluster.native(t, "POST", h.cluster.es, "/"+v.index+"/_refresh", nil)
+		var count struct{ Count int }
+		if json.Unmarshal(h.cluster.native(t, "GET", h.cluster.es, "/"+v.index+"/_count", nil), &count) != nil || count.Count != h.sent[v.space] {
+			t.Fatal("index lag", v.tier, count.Count)
+		}
+	}
+}
+
+func (c *commercialTrial) exit(t *testing.T, h *auditHost, buyer trialParty) {
+	h.confirm(t)
+	id := h.team.center()
+	v := h.tenants[len(h.tenants)-1]
+	h.close(v)
+	info := c.status(t, id)
+	var reservation string
+	for key, tier := range info.Reservations {
+		if tier == v.tier {
+			reservation = key
+		}
+	}
+	if reservation == "" {
+		t.Fatal("reservation missing")
+	}
+	req := map[string]any{"version": info.Version, "reservation": reservation}
+	path := "studies/" + id + "/releases"
+	c.api.call(t, buyer.key, path, req, 403)
+	c.api.call(t, h.team.credential, path, req, 204)
+	c.api.call(t, h.team.credential, path, req, 409)
+	c.api.call(t, buyer.key, "quotes/trial-business-audit/confirm", map[string]string{"fingerprint": v.revision}, 409)
+	h.tenants = h.tenants[:len(h.tenants)-1]
+	t.Logf("EXIT pool=%s tier=%s retained=true remaining=%d", id, v.tier, len(h.tenants))
+}
+
+// A parked stack retains its ledger. Report this expense separately; no
+// absent customer may absorb it. Use the same synthetic PG tariff as trialStudy.
+func ledgerMeter(t *testing.T, ctx context.Context, root string, team *serviceTeam, address url.URL) func() json.RawMessage {
+	conn, err := pgx.Connect(ctx, address.String())
+	if err != nil {
+		t.Fatal("standby ledger")
+	}
+	defer conn.Close(ctx)
+	key := testSecret()
+	if _, err := conn.Exec(ctx, "CREATE ROLE commerce_meter LOGIN PASSWORD '"+key+"'"); err != nil {
+		t.Fatal("reserve meter")
+	}
+	address.User = url.UserPassword("commerce_meter", key)
+	team.reserveMeter = address.String()
+	ledger := *team
+	ledger.stack = nil
+	meter := buildAuthorityBinary(t, ctx, root, t.TempDir(), "matrix-runtime-meter", "./app/service/commerce/cmd/matrix-runtime-meter")
+	return trialMeter(t, ctx, meter, "", team.reserveMeter, ledger)
+}
+
+func idleLedger(t *testing.T, before, after json.RawMessage, month int64) int64 {
+	type reading struct {
+		CPUNanoseconds, Bytes int64
+		At                    time.Time
+		Identity              string
+	}
+	var a, b map[string]reading
+	if json.Unmarshal(before, &a) != nil || json.Unmarshal(after, &b) != nil || len(a) != 1 || len(b) != 1 {
+		t.Fatal("idle measurement")
+	}
+	for k, x := range a {
+		y := b[k]
+		if x.Identity == "" || x.Identity != y.Identity || x.Bytes <= 0 || y.Bytes <= 0 || y.CPUNanoseconds < x.CPUNanoseconds || !y.At.After(x.At) {
+			t.Fatal("reserve PG restarted")
+		}
+		cpu := float64(y.CPUNanoseconds-x.CPUNanoseconds) / float64(y.At.Sub(x.At))
+		monthly := float64(month)/3600*(0.002+0.06*cpu) + 0.25*float64(x.Bytes+y.Bytes)/(2<<30)
+		return int64(monthly*1e9*steadySeconds/float64(month) + 0.5)
+	}
+	panic("empty ledger")
+}
+
+// Each bill is replayed again after scale-in. A separate, unbilled
+// calibration window separates two bills for the same primary occupants.
+func (c *commercialTrial) window(t *testing.T, name string, idle func() json.RawMessage, hosts ...*auditHost) func() {
+	sample := func() []json.RawMessage {
+		values := make([]json.RawMessage, len(hosts)+1)
+		var wg sync.WaitGroup
+		for i, h := range hosts {
+			wg.Add(1)
+			go func() { defer wg.Done(); values[i] = h.collect() }()
+		}
+		if idle != nil {
+			values[len(hosts)] = idle()
+		}
+		wg.Wait()
+		return values
+	}
+	initial := sample()
+	start := time.Now().UTC().Truncate(time.Microsecond)
+	events := 0
+	for i := range 5 {
+		time.Sleep(time.Until(start.Add(time.Duration(i) * time.Minute)))
+		for _, h := range hosts {
+			for _, v := range h.tenants {
+				if i == 0 || name != "low" && i == 2 || name == "expanded" && (v.tier == "professional" || h.team.center() == standbyPool) {
+					h.send(t, v)
+					events++
+				}
+			}
+		}
+		time.Sleep(time.Until(start.Add(time.Duration(i)*time.Minute + 50*time.Second)))
+		for _, h := range hosts {
+			h.confirm(t)
+		}
+		t.Logf("LOAD window=%s minute=%d delivered=%d pending=0", name, i+1, events)
+	}
+	time.Sleep(time.Until(start.Add(steadySeconds * time.Second)))
+	final := sample()
+	var sales, cost, price, month, overhead int64
+	history := map[string][]byte{}
+	for i, h := range hosts {
+		id := h.team.center()
+		path := "studies/" + id + "/"
+		info := c.status(t, id)
+		body := map[string]any{"before": initial[i], "after": final[i], "revision": auditRevision(t, h.tenants), "start": start}
+		if name == "calibration" {
+			c.api.call(t, c.collector.key, path+"calibrations", body, 204)
+			if c.readCapacity(t, true) != info.Version+1 {
+				t.Fatal("calibration missing")
+			}
+			return nil
+		}
+		for range 2 {
+			c.api.call(t, c.collector.key, path+"observations", body, 204)
+		}
+		var bill struct {
+			CostNano, RevenueNano, MonthSeconds, MonthlyMinor int64
+			Charges                                           []trialCharge
+			Portions                                          map[string]struct {
+				Profile                                       string
+				MonthlyMinor, CostNano, RevenueNano, GrossBps int64
+				Pricing                                       struct {
+					TargetBps   int
+					BelowTarget bool
+				}
+			}
+		}
+		raw := c.api.call(t, c.finance.key, path+"margin", nil, 200)
+		if json.Unmarshal(raw, &bill) != nil || len(bill.Portions) != len(h.tenants) || len(bill.Charges) != 11 || bill.MonthSeconds <= 0 || bill.RevenueNano <= 0 {
+			t.Fatal("fleet bill")
+		}
+		history[path+"margin/"+strconv.Itoa(info.Version)] = raw
+		var net, expense, allocated int64
+		for _, line := range bill.Charges {
+			line.verify(t, steadySeconds)
+			expense += line.Nano
+		}
+		for _, v := range h.tenants {
+			for member, tier := range info.Reservations {
+				if tier != v.tier {
+					continue
+				}
+				p := bill.Portions[member]
+				if p.Profile != tier || p.MonthlyMinor != int64(v.monthly) || p.CostNano <= 0 || p.Pricing.TargetBps != 3000 || p.Pricing.BelowTarget != (p.CostNano*bill.MonthSeconds > p.MonthlyMinor*7000000*steadySeconds) {
+					t.Fatal("fleet allocation/alert", tier)
+				}
+				net += p.RevenueNano
+				allocated += p.CostNano
+				t.Logf("SHARE window=%s pool=%s tier=%s priceFen=%d costNano=%d bps=%d alert=%t", name, id, tier, p.MonthlyMinor, p.CostNano, p.GrossBps, p.Pricing.BelowTarget)
+			}
+		}
+		if net != bill.RevenueNano || expense != bill.CostNano || allocated != expense {
+			t.Fatal("fleet conservation")
+		}
+		cost += expense
+		sales += net
+		month = bill.MonthSeconds
+		price += bill.MonthlyMinor
+	}
+	if idle != nil {
+		overhead = idleLedger(t, initial[len(hosts)], final[len(hosts)], month)
+	}
+	total := cost + overhead
+	t.Logf("FLEET window=%s pools=%d events=%d monthSeconds=%d activeNano=%d retainedNano=%d costNano=%d revenueNano=%d quoteFen=%d bps=%d", name, len(hosts), events, month, cost, overhead, total, sales, price, (sales-total)*10000/sales)
+	if total*month > price*7000000*steadySeconds {
+		t.Fatal("fleet under target", name)
+	}
+	return func() {
+		for path, raw := range history {
+			if !bytes.Equal(raw, c.api.call(t, c.finance.key, path, nil, 200)) {
+				t.Fatal("pool history changed")
+			}
+		}
+	}
+}
+
+func exerciseFleet(t *testing.T, ctx context.Context, root, dir string, teams []serviceTeam, db url.URL, c *commercialTrial, paas string, runtime managedProductRuntime) []string {
+	primary, reserve := teams[1], teams[len(teams)-1]
+	dsn := db
+	dsn.Host = *reserve.installation.Endpoint
+	dsn.User = url.UserPassword("matrix_service", string(reserve.password))
+	idle := ledgerMeter(t, ctx, root, &reserve, dsn)
+	extra := openSearchTrial(t, ctx, reserve, paas, runtime)
+	const sentinel = "retention-sentinel"
+	extra.native(t, "PUT", extra.es, "/"+sentinel+"/_doc/1?refresh=true", map[string]string{"owner": "reserved"})
+	spare := startStandby(t, ctx, root, dir, reserve)
+	defer spare.worker.stop()
+	spare.wait(t, c, "parked")
+	if c.browser != nil {
+		c.browser(t, false)
+	}
+	if c.status(t, "business-audit").Current.Used["eventsPerDay"] != 24 {
+		t.Fatal("primary not full")
+	}
+	on := openSearchTrial(t, ctx, primary, paas, runtime)
+	subs := []auditSubscriber{c.selectTier(t, "basic", 0, c.buyer, c.other), c.selectTier(t, "professional", 1, c.other, c.buyer)}
+	var sensitive []string
+	first := hostAudit(t, ctx, root, t.TempDir(), primary, db, c, subs, on, func(h *auditHost) {
+		for _, v := range h.tenants {
+			h.send(t, v)
+		}
+		time.Sleep(90 * time.Second)
+		h.confirm(t)
+		full := c.window(t, "full", idle, h)
+		v := c.overflowOrder(t, spare)
+		if !bytes.Contains(extra.native(t, "GET", extra.es, "/"+sentinel+"/_doc/1", nil), []byte("reserved")) {
+			t.Fatal("retained document")
+		}
+		keys := hostAudit(t, ctx, root, t.TempDir(), reserve, dsn, c, []auditSubscriber{v}, extra, func(second *auditHost) {
+			second.send(t, second.tenants[0])
+			h.api.call(t, v.source, "usage", nil, 403)
+			second.api.call(t, h.tenants[0].source, "usage", nil, 403)
+			c.window(t, "calibration", nil, h)
+			second.confirm(t)
+			expanded := c.window(t, "expanded", nil, h, second)
+			start := time.Now()
+			c.exit(t, second, c.overflow)
+			if c.status(t, standbyPool).Phase != "cooling" {
+				t.Fatal("missing grace")
+			}
+			spare.wait(t, c, "parked")
+			if time.Since(start) < 30*time.Second {
+				t.Fatal("early park")
+			}
+			t.Logf("SCALE parkedAfterSeconds=%.2f preservedDocument=true", time.Since(start).Seconds())
+			expanded()
+		})
+		sensitive = append(sensitive, keys...)
+		c.exit(t, h, c.other)
+		low := c.window(t, "low", idle, h)
+		c.exit(t, h, c.buyer)
+		full()
+		low()
+		h.cluster.native(t, "GET", on.es, "/_cluster/health", nil)
+		spare.wait(t, c, "parked")
+		t.Log("FLEET verified history stable, protected primary healthy and elastic engines parked")
+	})
+	return append(first, sensitive...)
+}

@@ -460,8 +460,11 @@ func trialMeter(t *testing.T, ctx context.Context, meter, image, dsn string, tea
 		return id
 	}
 	account := team.resource.tenantID
-	targets := []map[string]string{{"account": account, "resource": deployment, "generation": "1", "image": image, "component": "web",
-		"container": filter("com.xiak.matrix.tenant-id="+account, "com.xiak.matrix.deployment-id="+deployment)}}
+	var targets []map[string]string
+	if image != "" {
+		targets = []map[string]string{{"account": account, "resource": deployment, "generation": "1", "image": image, "component": "web",
+			"container": filter("com.xiak.matrix.tenant-id="+account, "com.xiak.matrix.deployment-id="+deployment)}}
+	}
 	for _, p := range append([]managedProductFixture{team.resource}, team.stack...) {
 		service := strings.TrimPrefix(p.runtimeDirectory, "managed-")
 		id := filter("com.docker.compose.project="+localcontainer.ProjectName(account, p.installationID), "com.docker.compose.service="+service)

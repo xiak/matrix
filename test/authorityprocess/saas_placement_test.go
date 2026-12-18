@@ -13,7 +13,7 @@ import (
 
 func poolTrial() string { return os.Getenv("MATRIX_POOL_OCCUPANCY") }
 func twoSharedBuyers() bool {
-	return auditExperiment() == "shared" && (poolTrial() == "" || poolTrial() == "both")
+	return auditExperiment() == "shared" && (poolTrial() == "" || poolTrial() == "both" || elasticTrial())
 }
 func placementTrial() bool {
 	return os.Getenv("MATRIX_SOLUTION_STUDY") == "1" && auditExperiment() != ""
@@ -227,7 +227,7 @@ func (c *commercialTrial) acceptPlacements(t *testing.T, first, second trialPart
 		}
 		t.Logf("SA tier=%s placement=%s budgetFen=%d priceFen=%d tenantPriceFen=%d auditPriceFen=%d forecastNano=%d tenantNano=%d auditNano=%d grossNano=%d", expected, placement, budget, b.MonthlyMinor, item0.Selected.TotalMinor, item1.Selected.TotalMinor, result.CostNano, f0.TotalNano, f1.TotalNano, result.GrossNano)
 	}
-	if poolTrial() != "" && (auditExperiment() != "shared" || (poolTrial() != "basic" && poolTrial() != "professional" && poolTrial() != "both")) {
+	if poolTrial() != "" && (auditExperiment() != "shared" || (poolTrial() != "basic" && poolTrial() != "professional" && poolTrial() != "both" && !elasticTrial())) {
 		t.Fatal("unknown occupancy")
 	}
 	if auditExperiment() == "shared" {
@@ -350,7 +350,7 @@ func (c *commercialTrial) readCapacity(t *testing.T, calibrated bool) int {
 		c.api.call(t, key, poolPath+"capacity", nil, 403)
 	}
 	raw := c.api.call(t, c.finance.key, poolPath+"capacity", nil, 200)
-	n := map[string]int{"basic": 8, "professional": 16, "both": 24}[poolTrial()]
+	n := map[string]int{"basic": 8, "professional": 16, "both": 24, "elastic": 24}[poolTrial()]
 	if json.Unmarshal(raw, &info) != nil || info.Capacity.Limits["eventsPerDay"] != 24 || info.Current.Used["eventsPerDay"] != n || info.Current.Members != len(c.plans) || info.Calibrated != calibrated || len(info.Reservations) != len(c.plans) {
 		t.Fatal("pool occupancy", info.Version, info.Current.Members, info.Calibrated)
 	}

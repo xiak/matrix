@@ -215,7 +215,7 @@ func TestTieredSearchCostsFollowOccupiedReservations(t *testing.T) {
 	d.Dimension = "eventsPerDay"
 	p.Studies["published"] = d
 	slot := PoolMember{Purchase: Purchase{ID: "one", Buyer: "a", Quote: "order-business-audit"}, Profile: "base", Units: poolUnits(o.Profiles[0], d.Capacity.Limits)}
-	sample := &cost.Calibration{From: now.Add(-5 * time.Minute), Until: now, Basis: p.sampleBasis([]string{"base"}), Prior: capacity.Shared, MilliCPU: map[string]int64{}}
+	sample := &cost.Calibration{From: now.Add(-5 * time.Minute), Until: now, Basis: p.sampleBasis("published", []string{"base"}), Prior: capacity.Shared, MilliCPU: map[string]int64{}}
 	for k := range capacity.Shared {
 		sample.MilliCPU[k] = 1
 	}

@@ -892,7 +892,9 @@ func runAuthorityProcessMode(
 		// Allow for the fixed settling, warm-up and measurement windows
 		// in addition to the managed product setup and cleanup.
 		duration = (18 + settleMinutes + warmMinutes + billedMinutes) * time.Minute
-		if poolTrial() != "" {
+		if elasticTrial() {
+			duration = 49 * time.Minute // two independent installations and four windows
+		} else if poolTrial() != "" {
 			duration += billedMinutes * time.Minute // independent calibration window
 		}
 	} else if mode == authorityProcessManagedProducts || mode == authorityProcessServiceTeams || mode == authorityProcessComposition {
