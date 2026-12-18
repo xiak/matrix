@@ -182,3 +182,32 @@ func TestConditionalSegmentExtendsPastPilotWithoutBypassingEntitlements(t *testi
 		t.Fatal("legacy reader exceeded its inspection budget")
 	}
 }
+
+func TestSegmentWindowIsExplicitAndFitsPendingAllowance(t *testing.T) {
+	p := Plan{RetentionDays: 30, EventsPerSecond: 10, ConcurrentQueries: 1, Revision: "r", EventsPerDay: 4000, MaxEventBytes: 1024, MaxPending: 1024, Tier: "professional"}
+	if !p.Valid() {
+		t.Fatal("legacy plan")
+	}
+	p.EventsPerSegment = 1024
+	if p.Valid() {
+		t.Fatal("not segmented")
+	}
+	p.Segmented = true
+	for _, n := range []int{0, 256, 512, 1024} {
+		p.EventsPerSegment = n
+		if !p.Valid() {
+			t.Fatal("window", n)
+		}
+	}
+	for _, n := range []int{-1, 1, 255, 1025} {
+		p.EventsPerSegment = n
+		if p.Valid() {
+			t.Fatal("unbounded", n)
+		}
+	}
+	p.EventsPerSegment = 1024
+	p.MaxPending = 512
+	if p.Valid() {
+		t.Fatal("cannot back full window")
+	}
+}

@@ -1,3 +1,4 @@
+load("@rules_go//go:def.bzl", "go_test")
 load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
@@ -9,4 +10,10 @@ matrix_go_library(
         "//api/contractjson",
         "//app/service/businessaudit/internal/domain",
     ],
+)
+
+go_test(
+    name = "client_test",
+    srcs = ["intake_test.go"],
+    embed = [":client"],
 )

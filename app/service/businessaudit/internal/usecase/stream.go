@@ -49,6 +49,7 @@ type Stream struct {
 	capacity int
 	verified domain.Recovery
 	progress atomic.Int64
+	applied  atomic.Uint64
 	healthy  atomic.Pointer[time.Time]
 }
 
@@ -377,6 +378,7 @@ func (s *Stream) advance(ctx context.Context, recovering bool) error {
 		}
 		s.verified = position
 		s.progress.Store(position.Through)
+		s.applied.Store(target)
 		s.healthy.Store(probe)
 		return nil
 	}

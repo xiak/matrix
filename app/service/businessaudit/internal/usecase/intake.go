@@ -79,6 +79,14 @@ func (i Intake) Lookup(ctx context.Context, eventID string) (domain.Receipt, err
 	if !domain.ValidID(eventID) {
 		return result, domain.Invalid
 	}
+	// Snapshot before opening the local transaction. A missing event on a
+	// catching-up entrance must not turn a previously signed receipt into
+	// a definitive denial. Known immutable receipts need no extra round.
+	var watermark uint64
+	if i.Stream != nil {
+		watermark = i.Stream.applied.Load()
+	}
+	missing := false
 	err := i.Store.Within(ctx, func(tx Transaction) error {
 		if _, err := tx.LockSpace(i.Source.Space); err != nil {
 			return err
@@ -87,12 +95,22 @@ func (i Intake) Lookup(ctx context.Context, eventID string) (domain.Receipt, err
 		if err != nil {
 			return err
 		}
-		if receipt == nil || receipt.Space != i.Source.Space || receipt.Source != i.Source.ID {
+		if receipt == nil {
+			missing = true
+			return domain.Denied
+		}
+		if receipt.Space != i.Source.Space || receipt.Source != i.Source.ID {
 			return domain.Denied
 		}
 		result = *receipt
 		return nil
 	})
+	if missing && i.Stream != nil && i.Stream.capacity > domain.SegmentLimit {
+		target, _, probeErr := i.Stream.probe(ctx)
+		if probeErr != nil || watermark < target {
+			return domain.Receipt{}, Pending
+		}
+	}
 	if err != nil {
 		return domain.Receipt{}, err
 	}
