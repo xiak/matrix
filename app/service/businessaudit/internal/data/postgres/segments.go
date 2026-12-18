@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -237,12 +238,27 @@ func (l Ledger) ApplySegment(ctx context.Context, src domain.Source, index uint6
 		if err != nil {
 			return err
 		}
-		for _, r := range rows {
-			if err = t.Append(r.Event, r.Receipt); err != nil {
-				return err
-			}
+		if len(rows) == 0 {
+			return nil
 		}
-		return nil
+		payload, err := json.Marshal(rows)
+		if err != nil {
+			return err
+		}
+		// The domain has checked every link and quota. Record the whole
+		// extension, including its delivery queue and charge, atomically.
+		_, err = t.tx.Exec(ctx, `WITH written AS (
+ INSERT INTO evidence(space,source,seq,event_id,received_at,payload,receipt,digest)
+ SELECT $1,$2,(receipt->>'sequence')::bigint,receipt->>'eventId',$3,event,receipt,receipt->>'digest'
+ FROM jsonb_to_recordset($4::jsonb) AS v(event jsonb,receipt jsonb)
+ RETURNING source,seq,(receipt->>'eventBytes')::bigint AS bytes
+), queued AS (
+ INSERT INTO deliveries(source,seq) SELECT source,seq FROM written
+)
+INSERT INTO consumption(day,accepted,event_bytes)
+ SELECT $5::text::date,count(*),sum(bytes) FROM written
+ ON CONFLICT(day) DO UPDATE SET accepted=consumption.accepted+excluded.accepted,event_bytes=consumption.event_bytes+excluded.event_bytes`, src.Space, src.ID, b.At, payload, b.At.UTC().Format(time.DateOnly))
+		return err
 	})
 }
 
@@ -281,6 +297,44 @@ func (l Ledger) Page(ctx context.Context, src string, after int64) (index uint64
 			}
 			after = n
 			out = append(out, v)
+		}
+		return rows.Err()
+	})
+	return
+}
+
+// Admission reads a single consistent head and all candidate identities.
+// The conditional append still resolves competing entrances after this read.
+func (l Ledger) Admission(ctx context.Context, src domain.Source, at time.Time, ids []string) (p domain.Plan, h domain.Head, prior map[string]domain.Receipt, err error) {
+	if len(ids) > domain.ProjectionLimit || src.Space != l.Space {
+		return p, h, nil, domain.Invalid
+	}
+	prior = make(map[string]domain.Receipt, len(ids))
+	err = l.lockedRecovery(ctx, func(t transaction, plan domain.Plan, _ domain.Recovery) error {
+		if !plan.Segmented {
+			return domain.Denied
+		}
+		p = plan
+		var e error
+		if h, e = t.Head(src.ID, at); e != nil {
+			return e
+		}
+		rows, e := t.tx.Query(ctx, "SELECT event_id,receipt,payload FROM evidence WHERE source=$1 AND event_id=ANY($2::text[])", src.ID, ids)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			var r domain.Receipt
+			var ev domain.Event
+			if e = rows.Scan(&id, &r, &ev); e != nil {
+				return e
+			}
+			if id != r.EventID || r.Source != src.ID || r.Space != src.Space || !r.Matches(ev) {
+				return domain.Corrupt
+			}
+			prior[id] = r
 		}
 		return rows.Err()
 	})

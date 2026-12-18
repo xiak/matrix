@@ -23,7 +23,7 @@ type OrderedLog interface {
 }
 
 type SegmentStore interface {
-	Ledger
+	Admission(context.Context, domain.Source, time.Time, []string) (domain.Plan, domain.Head, map[string]domain.Receipt, error)
 	Committed(context.Context, uint64) ([]byte, error)
 	ApplySegment(context.Context, domain.Source, uint64, *domain.Segment) error
 	Page(context.Context, string, int64) (uint64, domain.Recovery, []domain.Record, error)
@@ -46,12 +46,14 @@ type Stream struct {
 	replica  *Replica
 	standby  bool
 	queue    chan request
+	capacity int
+	verified domain.Recovery
 	progress atomic.Int64
 	healthy  atomic.Pointer[time.Time]
 }
 
-func NewStream(source domain.Source, store SegmentStore, log OrderedLog, replica *Replica, standby bool) *Stream {
-	return &Stream{source: source, store: store, log: log, replica: replica, standby: standby, queue: make(chan request, domain.SegmentLimit*2)}
+func NewStream(source domain.Source, store SegmentStore, log OrderedLog, replica *Replica, standby bool, plan domain.Plan) *Stream {
+	return &Stream{source: source, capacity: plan.SegmentCapacity(), store: store, log: log, replica: replica, standby: standby, queue: make(chan request, domain.ProjectionLimit*2)}
 }
 
 const readinessWindow = 3 * time.Second
@@ -125,115 +127,120 @@ func decodeSegment(raw []byte) (*domain.Segment, error) {
 	return &b, nil
 }
 
+// One conditional proposal protects the entire admission window. An earlier
+// admitted ID in this window is also an idempotency candidate.
 func (s *Stream) prepare(ctx context.Context, batch []request) (domain.Segment, []answer, error) {
 	var b domain.Segment
+	ids := make([]string, 0, len(batch))
+	for _, req := range batch {
+		if domain.ValidID(req.event.ID) {
+			ids = append(ids, req.event.ID)
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	plan, h, known, err := s.store.Admission(ctx, s.source, now, ids)
+	if err != nil {
+		return b, nil, err
+	}
+	if !plan.Segmented {
+		return b, nil, domain.Denied
+	}
+	if h.Pending != 0 || h.Sequence != s.progress.Load() {
+		return b, nil, Pending
+	}
+	b = domain.Segment{At: now, Through: h.Sequence, Previous: h.Previous}
+	var size int
 	results := make([]answer, len(batch))
-	err := s.store.Within(ctx, func(tx Transaction) error {
-		plan, e := tx.LockSpace(s.source.Space)
-		if e != nil {
-			return e
+	for i, req := range batch {
+		ev := req.event
+		var prior *domain.Receipt
+		if old, ok := known[ev.ID]; ok {
+			prior = &old
 		}
-		if !plan.Segmented {
-			return domain.Denied
+		r, e := domain.Accept(s.source, plan, h, prior, ev, now)
+		switch e {
+		case domain.Exhausted:
+			e = &DailyLimit{RetryAt: now.Truncate(24 * time.Hour).Add(24 * time.Hour)}
+		case domain.RateLimited:
+			e = &PeakLimit{RetryAt: now.Truncate(time.Second).Add(time.Second)}
 		}
-		b.At = time.Now().UTC().Truncate(time.Microsecond)
-		h, e := tx.Head(s.source.ID, b.At)
-		if e != nil {
-			return e
+		results[i] = answer{r, e}
+		if e != nil || prior != nil {
+			continue
 		}
-		if h.Pending != 0 || h.Sequence != s.progress.Load() {
-			return Pending
+		// Keep even incompressible inputs within the wire frame budget.
+		if size+r.Bytes > 480<<10 {
+			results[i] = answer{err: Pending}
+			continue
 		}
-		b.Through, b.Previous = h.Sequence, h.Previous
-		known := map[string]*domain.Receipt{}
-		for i, req := range batch {
-			ev := req.event
-			if !domain.ValidID(ev.ID) {
-				results[i].err = domain.Invalid
-				continue
-			}
-			prior := known[ev.ID]
-			if prior == nil {
-				prior, e = tx.Prior(s.source.ID, ev.ID)
-				if e != nil {
-					return e
-				}
-			}
-			r, e := domain.Accept(s.source, plan, h, prior, ev, b.At)
-			switch e {
-			case domain.Exhausted:
-				e = &DailyLimit{RetryAt: b.At.Truncate(24 * time.Hour).Add(24 * time.Hour)}
-			case domain.RateLimited:
-				e = &PeakLimit{RetryAt: b.At.Truncate(time.Second).Add(time.Second)}
-			}
-			results[i] = answer{r, e}
-			if e == nil && prior == nil {
-				known[ev.ID] = &r
-				b.Events = append(b.Events, ev)
-				h.Include(r)
-			}
-		}
-		b.Digest = h.Previous
-		return nil
-	})
-	return b, results, err
+		size += r.Bytes
+		b.Events = append(b.Events, ev)
+		b.Digest = r.Digest
+		known[ev.ID] = r
+		h.Include(r)
+	}
+	return b, results, nil
 }
 
-// A successful proposal call only means the local voter accepted it for
-// forwarding. Re-read the committed prefix, even on the original proposer.
 func (s *Stream) write(ctx context.Context, batch []request) ([]answer, error) {
 	b, results, e := s.prepare(ctx, batch)
 	if e != nil || len(b.Events) == 0 {
 		return results, e
 	}
-	raw, e := encodeSegment(b)
-	if e != nil {
-		return nil, e
+	raw, err := encodeSegment(b)
+	if err != nil {
+		return nil, err
 	}
-	if e = s.log.Propose(ctx, raw); e != nil {
-		return nil, e
+	if err = s.log.Propose(ctx, raw); err != nil {
+		return nil, err
 	}
+	// A proposal is only accepted for forwarding. Concurrent proposals
+	// may win any predecessor. Re-read actual receipts before replying.
 	for s.progress.Load() == b.Through {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(110 * time.Millisecond):
+		case <-time.After(70 * time.Millisecond):
 		}
 		if e = s.advance(ctx, s.Ready() != nil); e != nil {
 			return nil, e
 		}
 	}
-	// Another healthy entrance may have won the same prefix. Never return a
-	// locally computed digest from the losing branch, even for duplicate IDs.
-	return results, s.store.Within(ctx, func(tx Transaction) error {
-		if _, err := tx.LockSpace(s.source.Space); err != nil {
-			return err
+	ids := make([]string, 0, len(batch))
+	for i, a := range results {
+		if a.err == nil {
+			ids = append(ids, batch[i].event.ID)
 		}
-		for i, a := range results {
-			if a.err != nil {
-				continue
-			}
-			r, err := tx.Prior(s.source.ID, batch[i].event.ID)
-			if err != nil {
-				return err
-			}
-			if r == nil || !s.visible(r.Sequence) {
-				results[i] = answer{err: Pending}
-			} else if !r.Matches(batch[i].event) {
-				results[i] = answer{err: domain.Conflict}
-			} else {
-				results[i].receipt = *r
-			}
+	}
+	_, _, confirmed, e := s.store.Admission(ctx, s.source, time.Now(), ids)
+	if e != nil {
+		return nil, e
+	}
+	for i, a := range results {
+		if a.err != nil {
+			continue
 		}
-		return nil
-	})
+		r, ok := confirmed[batch[i].event.ID]
+		if !ok || !s.visible(r.Sequence) {
+			results[i] = answer{err: Pending}
+		} else if !r.Matches(batch[i].event) {
+			results[i] = answer{err: domain.Conflict}
+		} else {
+			results[i].receipt = r
+		}
+	}
+	return results, nil
 }
 
 func (s *Stream) Run(ctx context.Context) error {
 	recovered := false
 	var resume time.Time
 	for ctx.Err() == nil {
-		work, cancel := context.WithTimeout(ctx, 40*time.Second)
+		deadline := 40 * time.Second
+		if !recovered && s.verified.Through == 0 {
+			deadline = 30 * time.Minute
+		}
+		work, cancel := context.WithTimeout(ctx, deadline)
 		err := s.advance(work, !recovered || s.Ready() != nil)
 		cancel()
 		if err != nil {
@@ -271,7 +278,7 @@ func (s *Stream) Run(ctx context.Context) error {
 			batch := []request{first}
 			delay := time.NewTimer(45 * time.Millisecond)
 		gather:
-			for len(batch) < domain.SegmentLimit {
+			for len(batch) < s.capacity {
 				select {
 				case r := <-s.queue:
 					batch = append(batch, r)
@@ -368,6 +375,7 @@ func (s *Stream) advance(ctx context.Context, recovering bool) error {
 			recovering = s.healthy.Load() != nil
 			continue
 		}
+		s.verified = position
 		s.progress.Store(position.Through)
 		s.healthy.Store(probe)
 		return nil
@@ -460,7 +468,11 @@ func (s *Stream) apply(ctx context.Context, pos domain.Recovery, rows []domain.R
 		pos.Digest = r.Receipt.Digest
 	}
 	if s.replica != nil {
-		if e := s.replica.project(ctx, rows, 80); e != nil {
+		if s.replica.ProjectBatch != nil {
+			if e := s.replica.ProjectBatch(ctx, rows); e != nil {
+				return e
+			}
+		} else if e := s.replica.project(ctx, rows, 80); e != nil {
 			return e
 		}
 		for {
@@ -471,8 +483,10 @@ func (s *Stream) apply(ctx context.Context, pos domain.Recovery, rows []domain.R
 			if n == len(rows) {
 				break
 			}
-			if e = wait(ctx); e != nil {
-				return e
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(45 * time.Millisecond):
 			}
 		}
 		if e := s.replica.Complete(ctx, pos.Through); e != nil {
@@ -482,11 +496,27 @@ func (s *Stream) apply(ctx context.Context, pos domain.Recovery, rows []domain.R
 	return s.store.ConfirmSite(ctx, s.source.ID, domain.ProjectionReply{Epoch: pos.Term, Count: pos.Through, Digest: pos.Digest})
 }
 
-// Recheck all retained links and tenant-scoped documents in bounded pages
-// before rejoining. An intact last row alone cannot prove an intact history.
+// Check retained links and tenant-scoped documents in bounded pages.
 func (s *Stream) verify(ctx context.Context, pos domain.Recovery) error {
 	var n int64
 	digest := ""
+	// Only an uninterrupted process has a trusted local cursor. A cold
+	// start always checks the entire retained chain. On warm return also
+	// read the boundary record so a reset or fork cannot reuse the cursor.
+	if s.capacity > domain.SegmentLimit && s.verified.Through > 0 {
+		last := s.verified
+		if last.Through > pos.Through || last.Binding != pos.Binding || last.Term != pos.Term {
+			return domain.Corrupt
+		}
+		_, state, page, err := s.store.Page(ctx, s.source.ID, last.Through-1)
+		if err != nil {
+			return err
+		}
+		if state != pos || len(page) == 0 || page[0].Receipt.Digest != last.Digest {
+			return domain.Corrupt
+		}
+		n, digest = last.Through-1, page[0].Receipt.Previous
+	}
 	for n < pos.Through {
 		_, state, rows, e := s.store.Page(ctx, s.source.ID, n)
 		if e != nil {

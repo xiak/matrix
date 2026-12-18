@@ -37,6 +37,7 @@ type Event struct {
 }
 
 type Plan struct {
+	EventsPerSegment  int    `json:"eventsPerSegment,omitempty"`
 	Segmented         bool   `json:"segmented,omitempty"`
 	Tier              string `json:"tier,omitempty"`
 	RetentionDays     int    `json:"retentionDays"`
@@ -50,7 +51,7 @@ type Plan struct {
 }
 
 func (p Plan) Valid() bool {
-	return (p.Tier == "" || p.Tier == "basic" || p.Tier == "professional" || p.Tier == "enterprise") && ValidID(p.Revision) && p.EventsPerDay > 0 && (p.EventsPerDay <= 4096 || p.Segmented) && (!p.Segmented || (p.MaxExport == 0 && (p.Tier == "basic" || p.Tier == "professional"))) &&
+	return (p.EventsPerSegment == 0 || p.Segmented && p.EventsPerSegment >= SegmentLimit && p.EventsPerSegment <= ProjectionLimit && int64(p.EventsPerSegment) <= p.MaxPending) && (p.Tier == "" || p.Tier == "basic" || p.Tier == "professional" || p.Tier == "enterprise") && ValidID(p.Revision) && p.EventsPerDay > 0 && (p.EventsPerDay <= 4096 || p.Segmented) && (!p.Segmented || (p.MaxExport == 0 && (p.Tier == "basic" || p.Tier == "professional"))) &&
 		p.MaxEventBytes > 0 && p.MaxEventBytes <= 4096 && p.MaxPending > 0 && p.MaxPending <= 4096 &&
 		p.RetentionDays >= 1 && p.RetentionDays <= 3650 && p.EventsPerSecond > 0 && p.EventsPerSecond <= 4096 &&
 		p.ConcurrentQueries > 0 && p.ConcurrentQueries <= 32 && p.MaxExport >= 0 && p.MaxExport <= 4096

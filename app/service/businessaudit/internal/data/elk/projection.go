@@ -39,6 +39,7 @@ type Config struct {
 type Projection struct {
 	cfg    Config
 	client *http.Client
+	window int
 }
 
 func validEndpoint(value string) bool {
@@ -67,7 +68,11 @@ func newProjection(c Config, connections, idle int) (*Projection, error) {
 	if c.Shared != nil && !c.Shared.valid(c) {
 		return nil, domain.Invalid
 	}
-	return &Projection{cfg: c, client: &http.Client{
+	window := 12
+	if connections > 4 {
+		window = domain.ProjectionLimit
+	}
+	return &Projection{cfg: c, window: window, client: &http.Client{
 		Transport:     &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, MaxConnsPerHost: connections, MaxIdleConnsPerHost: idle, IdleConnTimeout: 30 * time.Second},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Timeout: 8 * time.Second,
 	}}, nil
@@ -80,6 +85,9 @@ type submission struct {
 }
 
 func (p *Projection) request(ctx context.Context, method, path string, key Access, body []byte) (int, []byte, error) {
+	return p.exchange(ctx, method, path, key, body, 65536)
+}
+func (p *Projection) exchange(ctx context.Context, method, path string, key Access, body []byte, limit int64) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, path, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, unavailable
@@ -91,8 +99,8 @@ func (p *Projection) request(ctx context.Context, method, path string, key Acces
 		return 0, nil, unavailable
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
-	if err != nil || len(raw) > 65536 {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || int64(len(raw)) > limit {
 		return 0, nil, unavailable
 	}
 	return resp.StatusCode, raw, nil

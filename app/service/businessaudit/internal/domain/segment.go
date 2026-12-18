@@ -10,6 +10,9 @@ const SegmentLimit = 256
 // barrier. The workspace delivery limit may require a smaller group.
 const ProjectionLimit = 4 * SegmentLimit
 
+// The previous immutable contract omitted this setting.
+func (p Plan) SegmentCapacity() int { return max(SegmentLimit, p.EventsPerSegment) }
+
 type Segment struct {
 	Through  int64     `json:"through"`
 	Previous string    `json:"previous"`
@@ -19,7 +22,7 @@ type Segment struct {
 }
 
 func (s Segment) Replay(source Source, p Plan, h Head) ([]Record, error) {
-	if !p.Segmented || s.At.IsZero() || s.Through < 0 || len(s.Events) == 0 || len(s.Events) > SegmentLimit {
+	if !p.Segmented || s.At.IsZero() || s.Through < 0 || len(s.Events) == 0 || len(s.Events) > p.SegmentCapacity() {
 		return nil, Corrupt
 	}
 	if s.Through < h.Sequence {

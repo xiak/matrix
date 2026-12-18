@@ -374,7 +374,7 @@ func TestSearchDelayCannotKeepAnIsolatedOrLaggingEntranceReady(t *testing.T) {
 				f, _, _ := reviewExample(t)
 				row := f.records[0]
 				r := &Replica{Index: copyIndex{row.DocumentID(): row}, Search: f, Complete: func(context.Context, int64) error { time.Sleep(tc.delay); return Pending }}
-				s := NewStream(domain.Source{Space: "beta", ID: "app"}, nil, tc.commit, r, false)
+				s := NewStream(domain.Source{Space: "beta", ID: "app"}, nil, tc.commit, r, false, domain.Plan{})
 				at := time.Now()
 				s.healthy.Store(&at)
 				err := s.publish(t.Context(), 5, domain.Recovery{}, f.records[:1])
