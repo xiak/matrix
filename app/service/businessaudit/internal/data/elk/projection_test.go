@@ -225,3 +225,103 @@ func TestLostSearchWriteResponseRecoversBeforeRemovingTransit(t *testing.T) {
 		t.Fatal("recovery was not idempotent", err)
 	}
 }
+
+func TestSharedBatchReconcilesConflictsBeforeDeletingTransit(t *testing.T) {
+	src := domain.Source{Space: "shop", ID: "orders", Actions: []string{"read"}}
+	plan := domain.Plan{Tier: "professional", Revision: "batch", RetentionDays: 30, EventsPerDay: 8, EventsPerSecond: 2, MaxPending: 8, MaxEventBytes: 1024, ConcurrentQueries: 1}
+	q := Shared{Space: src.Space, Key: strings.Repeat("a", 64), Transit: "matrix-" + strings.Repeat("b", 24) + "-events", Transfer: Access{"relay", strings.Repeat("c", 32)}, Append: Access{"append", strings.Repeat("d", 32)}}
+	index := "matrix-" + strings.Repeat("e", 24) + "-events"
+	var records []domain.Record
+	var ids []string
+	var transfer []envelope
+	head := domain.Head{}
+	for _, id := range []string{"prior", "unconfirmed"} {
+		event := domain.Event{ID: id, OccurredAt: "2026-01-02T03:00:00Z", Action: "read", Target: "item", Actor: "operator", Outcome: "success", Correlation: "trace"}
+		r, err := domain.Accept(src, plan, head, nil, event, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := domain.Record{Event: event, Receipt: r}
+		v, err := q.seal(index, row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, row.DocumentID())
+		records = append(records, row)
+		transfer = append(transfer, v)
+		head.Sequence, head.Previous = r.Sequence, r.Digest
+	}
+
+	var conflict, correct atomic.Bool
+	var deletes, requests atomic.Int32
+	search := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		user, _, _ := r.BasicAuth()
+		type obj = map[string]any
+		doc := func(index, id string, v any) obj {
+			return obj{"_index": index, "_id": id, "found": v != nil, "_source": obj{"submission": v}}
+		}
+		respond := func(x obj) { _ = json.NewEncoder(w).Encode(x) }
+		switch r.URL.Path {
+		case "/" + index + "/_mget":
+			if user != "verify" {
+				t.Error("verify privilege")
+			}
+			var found any
+			if conflict.Load() {
+				rec := records[1]
+				if !correct.Load() {
+					rec.Event.Actor = "substituted"
+				}
+				found = submission{ids[1], rec}
+			}
+			respond(obj{"docs": []obj{doc(index, ids[0], submission{ids[0], records[0]}), doc(index, ids[1], found)}})
+		case "/" + q.Transit + "/_mget":
+			if user != "relay" {
+				t.Error("transfer privilege")
+			}
+			respond(obj{"docs": []obj{doc(q.Transit, transfer[1].ID, transfer[1])}})
+		case "/" + index + "/_bulk":
+			b, _ := io.ReadAll(r.Body)
+			if user != "append" || !bytes.Contains(b, []byte(`"create"`)) || bytes.Contains(b, []byte(ids[0])) {
+				t.Error("unsafe replay")
+			}
+			conflict.Store(true)
+			respond(obj{"items": []obj{{"create": obj{"_index": index, "_id": ids[1], "status": 409}}}})
+		case "/" + q.Transit + "/_bulk":
+			if user != "relay" || !correct.Load() {
+				t.Error("premature removal")
+			}
+			n := deletes.Add(1)
+			items := []obj{{"delete": obj{"_index": q.Transit, "_id": transfer[0].ID, "status": 404, "result": "not_found"}}}
+			if n > 1 {
+				items = append(items, obj{"delete": obj{"_index": q.Transit, "_id": transfer[1].ID, "status": 200, "result": "deleted"}})
+			}
+			respond(obj{"items": items})
+		default:
+			t.Error("unexpected target")
+			w.WriteHeader(403)
+		}
+	}))
+	defer search.Close()
+	p, err := NewSegmentProjection(Config{Input: "http://127.0.0.1:3123", Search: search.URL, Index: index, Ingest: Access{"matrix", strings.Repeat("f", 32)}, Verify: Access{"verify", strings.Repeat("1", 32)}, Shared: &q})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	other := records[1]
+	other.Receipt.Space = "foreign"
+	if err := p.ProjectBatch(t.Context(), []domain.Record{records[0], other}); err != domain.Denied || requests.Load() != 0 {
+		t.Fatal("tenant isolation", err)
+	}
+	if err := p.ProjectBatch(t.Context(), records); err != domain.Corrupt || deletes.Load() != 0 {
+		t.Fatal("forged duplicate", err)
+	}
+	correct.Store(true)
+	if err := p.ProjectBatch(t.Context(), records); err == nil || deletes.Load() != 1 {
+		t.Fatal("ignored incomplete delete response", err)
+	}
+	if err := p.ProjectBatch(t.Context(), records); err != nil || deletes.Load() != 2 {
+		t.Fatal("retry", err)
+	}
+}

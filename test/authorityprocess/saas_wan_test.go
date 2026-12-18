@@ -472,7 +472,9 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 	}
 	out := make(chan confirmation, concurrency*4)
 	bad := make(chan string, concurrency+1)
-	var readOK, readErrors, readRetries atomic.Int64
+	var readOK, readErrors, readRetries, recentReads atomic.Int64
+	var recent atomic.Pointer[protectionReceipt]
+	var longestRead time.Duration
 	var first protectionReceipt
 	if json.Unmarshal(initial, &first) != nil || first.Sequence != 1 {
 		t.Fatal("invalid initial receipt")
@@ -490,17 +492,27 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 				return
 			case <-tick.C:
 			}
-			r, e := producer.Receipt(ctx, first.EventID)
+			target := &first
+			if latest := recent.Load(); latest != nil && readOK.Load()%2 == 1 {
+				target = latest
+			}
+			started := time.Now()
+			r, e := producer.Receipt(ctx, target.EventID)
+			longestRead = max(longestRead, time.Since(started))
 			if ctx.Err() != nil {
 				return
 			}
 			if r.Attempts > 1 {
 				readRetries.Add(int64(r.Attempts - 1))
 			}
-			if e != nil || r.Status != 200 || !bytes.Equal(r.Body, initial) {
+			var actual protectionReceipt
+			if e != nil || r.Status != 200 || json.Unmarshal(r.Body, &actual) != nil || actual != *target || (target == &first && !bytes.Equal(r.Body, initial)) {
 				readErrors.Add(1)
 				bad <- fmt.Sprintf("query failure status=%d attempts=%d", r.Status, r.Attempts)
 				return
+			}
+			if target != &first {
+				recentReads.Add(1)
 			}
 			readOK.Add(1)
 		}
@@ -548,7 +560,10 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 			}
 			completions[r.Sequence] = r.protectionReceipt
 			ok++
-			head = max(head, r.Sequence)
+			if r.Sequence > head {
+				head = r.Sequence
+				recent.Store(&completions[head])
+			}
 			retries += r.attempts - 1
 			timings = append(timings, r.elapsed)
 			if ok%25000 == 0 || ok == 1000 || ok%5000 == 0 && writes < 100000 {
@@ -605,10 +620,11 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 	elapsed := time.Since(start)
 	cancel()
 	workers.Wait()
-	if stage != len(events) || readErrors.Load() != 0 || readOK.Load() == 0 {
+	if stage != len(events) || readErrors.Load() != 0 || recentReads.Load() == 0 {
 		t.Fatal("unfinished failure sequence", stage)
 	}
 	slices.Sort(timings)
+	t.Logf("WAN latestQueries=%d maxQueryMs=%d", recentReads.Load(), longestRead.Milliseconds())
 	t.Logf("WAN clients=%d writes=%d elapsedMs=%d p99Ms=%d retries=%d queries=%d readRetries=%d failures=%d", concurrency, writes, elapsed.Milliseconds(), timings[len(timings)*99/100]/1000, retries, readOK.Load(), readRetries.Load(), readErrors.Load())
 	sum := sha256.New()
 	for i, r := range completions[1:] {

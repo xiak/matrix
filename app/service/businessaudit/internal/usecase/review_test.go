@@ -385,3 +385,39 @@ func TestSearchDelayCannotKeepAnIsolatedOrLaggingEntranceReady(t *testing.T) {
 		})
 	}
 }
+
+type receiptLookup struct {
+	Transaction
+	receipt *domain.Receipt
+}
+
+func (l receiptLookup) Within(_ context.Context, f func(Transaction) error) error { return f(l) }
+func (l receiptLookup) LockSpace(string) (domain.Plan, error)                     { return domain.Plan{}, nil }
+func (l receiptLookup) Prior(string, string) (*domain.Receipt, error)             { return l.receipt, nil }
+
+func TestLaggingReplicaCannotDenyAnAcknowledgedReceipt(t *testing.T) {
+	s := &Stream{capacity: 1024, log: observedCommit(7)}
+	s.applied.Store(6)
+	s.progress.Store(8)
+	i := Intake{Stream: s, Source: domain.Source{Space: "shop", ID: "orders"}, Store: receiptLookup{}}
+	if _, err := i.Lookup(t.Context(), "confirmation"); err != Pending {
+		t.Fatal("stale denial", err)
+	}
+	s.applied.Store(7)
+	if _, err := i.Lookup(t.Context(), "unknown"); err != domain.Denied {
+		t.Fatal("real absence", err)
+	}
+	s.log = observedCommit(0)
+	if _, err := i.Lookup(t.Context(), "confirmation"); err != Pending {
+		t.Fatal("minority denial", err)
+	}
+	r := domain.Receipt{Space: "shop", Source: "orders", Sequence: 8, EventID: "confirmation"}
+	i.Store = receiptLookup{receipt: &r}
+	if current, err := i.Lookup(t.Context(), "confirmation"); err != nil || current != r {
+		t.Fatal("lost immutable proof", err)
+	}
+	s.progress.Store(7)
+	if _, err := i.Lookup(t.Context(), "confirmation"); err != Pending {
+		t.Fatal("unconfirmed proof", err)
+	}
+}
