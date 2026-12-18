@@ -118,7 +118,11 @@ func recordRegional(t *testing.T, dir, role string, team serviceTeam, start, end
 	if sent <= 0 {
 		t.Fatal("network meter")
 	}
-	t.Logf("REGIONAL site=%s packets=%d sent=%d webMs=%d", role, len(packets), sent, active["web"].Running)
+	if len(packets) == 0 {
+		t.Logf("REGIONAL site=%s sent=%d webMs=%d", role, sent, active["web"].Running)
+	} else {
+		t.Logf("REGIONAL site=%s packets=%d sent=%d webMs=%d", role, len(packets), sent, active["web"].Running)
+	}
 	writeProtectedFile(t, dir, "usage.json", encodeTrial(t, map[string]any{"side": role, "active": active, "warm": warm, "sentBytes": sent}))
 }
 

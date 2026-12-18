@@ -10,6 +10,7 @@ import (
 	pb "go.etcd.io/raft/v3/raftpb"
 	"math/big"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,11 @@ func TestThreeVotersRequireFreshMajority(t *testing.T) {
 	binding := strings.Repeat("6", 64)
 	if _, e := New(1, peers, keys[2], binding); e == nil {
 		t.Fatal("wrong voter key")
+	}
+	same := slices.Clone(peers)
+	same[1].Certificate = same[0].Certificate
+	if _, e := New(1, same, keys[0], binding); e == nil {
+		t.Fatal("shared voter identity")
 	}
 	var nodes [3]*Voter
 	var halt [3]context.CancelFunc
@@ -124,11 +130,11 @@ func TestThreeVotersRequireFreshMajority(t *testing.T) {
 	}
 	at := waitFor(1, startAt)
 	stop(0)
-	waitFor(1, 0)
+	prior := waitFor(1, 0)
 	if e := nodes[1].Propose(t.Context(), []byte("second")); e != nil {
 		t.Fatal(e)
 	}
-	waitFor(2, at)
+	second := waitFor(2, max(at, prior))
 	stop(1)
 	ctx, cancel := context.WithTimeout(t.Context(), 1900*time.Millisecond)
 	defer cancel()
@@ -136,7 +142,34 @@ func TestThreeVotersRequireFreshMajority(t *testing.T) {
 		t.Fatal("minority served", n)
 	}
 	start(0)
-	waitFor(0, at)
+	waitFor(0, second-1)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		h, _, e := stores[0].InitialState()
+		if e != nil {
+			t.Fatal(e)
+		}
+		if h.GetCommit() >= second {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("returning voter did not catch up")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	entries, err := stores[0].Entries(1, second+1, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var commands []string
+	for _, op := range entries {
+		if len(op.Data) > 0 {
+			commands = append(commands, string(op.Data))
+		}
+	}
+	if !slices.Equal(commands, []string{"first", "second"}) {
+		t.Fatal("committed data lost", commands)
+	}
 	stop(0)
 	stop(2)
 }

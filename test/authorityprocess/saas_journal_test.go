@@ -32,6 +32,7 @@ import (
 const journalLongWrites = 48 * protectedClients
 
 type journalSite struct {
+	outbound                     atomic.Int64
 	role, dir, listener, private string
 	env                          []string
 	db                           *pgx.Conn
@@ -91,7 +92,41 @@ func delayingLink(t *testing.T, destination string) string {
 }
 
 // Preserve the existing file transport for the matched full-prefix run.
-func localMail(ctx context.Context, from, to string) {
+func localMail(ctx context.Context, from, to string, sent *atomic.Int64) {
+	ln, e := net.Listen("tcp", "127.0.0.1:0")
+	if e != nil {
+		return
+	}
+	defer ln.Close()
+	// Only encrypted payloads cross the socket. Account for each write,
+	// including attempts for which the receiving side could not prove delivery.
+	relay := func(path, dst string) bool {
+		raw, e := os.ReadFile(path)
+		if e != nil {
+			return false
+		}
+		out, e := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+		if e != nil {
+			return false
+		}
+		defer out.Close()
+		in, e := ln.Accept()
+		if e != nil {
+			return false
+		}
+		defer in.Close()
+		deadline := time.Now().Add(3 * time.Second)
+		_ = in.SetReadDeadline(deadline)
+		_ = out.SetWriteDeadline(deadline)
+		done := make(chan error, 1)
+		go func() { n, e := out.Write(raw); sent.Add(int64(n)); done <- e }()
+		data := make([]byte, len(raw))
+		_, e = io.ReadFull(in, data)
+		if <-done != nil || e != nil || !bytes.Equal(data, raw) {
+			return false
+		}
+		return os.WriteFile(dst+".part", data, 0600) == nil && os.Rename(dst+".part", dst) == nil
+	}
 	for ctx.Err() == nil {
 		entries, _ := os.ReadDir(filepath.Join(from, "out"))
 		for _, f := range entries {
@@ -103,7 +138,9 @@ func localMail(ctx context.Context, from, to string) {
 				continue
 			}
 			time.Sleep(20 * time.Millisecond)
-			_ = os.Link(filepath.Join(from, "out", f.Name()), dst)
+			if !relay(filepath.Join(from, "out", f.Name()), dst) {
+				return
+			}
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
@@ -144,7 +181,7 @@ func exerciseJournalSites(t *testing.T, ctx context.Context, root, mode string, 
 	}
 	old := mode == "baseline"
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	t.Cleanup(cancel)
 	dir := t.TempDir()
 	binary := buildAuthorityBinary(t, ctx, root, dir, "matrix-business-audit", "./app/service/businessaudit/cmd/matrix-business-audit")
 	meter := buildAuthorityBinary(t, ctx, root, dir, "matrix-runtime-meter", "./app/service/commerce/cmd/matrix-runtime-meter")
@@ -242,8 +279,8 @@ func exerciseJournalSites(t *testing.T, ctx context.Context, root, mode string, 
 				links = append(links, doc{"from": contract["edge"], "to": contract[peer], "directory": linkdir, "key": keys[k]})
 				if i == 2 {
 					other := filepath.Join(sites[k].dir, peer)
-					go localMail(ctx, linkdir, other)
-					go localMail(ctx, other, linkdir)
+					go localMail(ctx, linkdir, other, &s.outbound)
+					go localMail(ctx, other, linkdir, &sites[k].outbound)
 				}
 			}
 			cfg["links"] = links
@@ -290,11 +327,17 @@ func exerciseJournalSites(t *testing.T, ctx context.Context, root, mode string, 
 	}
 	var servers strings.Builder
 	for k, addr := range backends {
+		if old {
+			// Existing clients use the stable single entrance during site takeover,
+			// including for reads while it has no healthy writer.
+			fmt.Fprintf(&servers, "  server s%d %s ssl verify required ca-file %s\n", k, addr, certFile)
+			continue
+		}
 		backup := ""
 		if k > 0 {
 			backup = " backup"
 		}
-		fmt.Fprintf(&servers, "  server s%d %s check inter 250ms fall 2 rise 3 ssl verify required ca-file %s%s\n", k, addr, certFile, backup)
+		fmt.Fprintf(&servers, "  server s%d %s check inter 250ms fall 2 rise 3 on-marked-down shutdown-sessions ssl verify required ca-file %s%s\n", k, addr, certFile, backup)
 	}
 	config := fmt.Sprintf("global\n  maxconn 2048\ndefaults\n  mode http\n  timeout connect 700ms\n  timeout check 700ms\n  timeout client 40s\n  timeout server 35s\nfrontend intake\n  bind %s ssl crt %s ssl-min-ver TLSv1.3\n  default_backend sites\nbackend sites\n  option httpchk GET /ready\n  http-check expect status 204\n  http-response set-header X-Study-Site %%[srv_name]\n%s", front, pemFile, servers.String())
 	balancer := startChildCommand(t, exec.CommandContext(ctx, "haproxy", "-db", "-f", writeProtectedFile(t, dir, "proxy.cfg", []byte(config))))
@@ -368,7 +411,13 @@ func exerciseJournalSites(t *testing.T, ctx context.Context, root, mode string, 
 		s := &sites[i]
 		end := s.collect()
 		var sent int64
-		if !old {
+		if old {
+			sent = s.outbound.Load()
+			if sent <= 0 {
+				t.Fatal("no encrypted TCP transfer")
+			}
+			t.Logf("JOURNAL traffic site=%s sealed=%d", s.role, sent)
+		} else {
 			if e := s.app.command.Process.Signal(os.Interrupt); e != nil {
 				t.Fatal(e)
 			}
@@ -500,7 +549,9 @@ func journalTraffic(t *testing.T, parent context.Context, api trialAPI, token st
 	var fault *interruption
 	var resume func()
 	next := 384
-	var probes int
+	var probes, probeMiss int
+	var referee, refereeFirst time.Time
+	var resumeReferee func()
 	tick := time.NewTicker(180 * time.Millisecond)
 	defer tick.Stop()
 	for len(bySeq) < writes {
@@ -517,6 +568,7 @@ func journalTraffic(t *testing.T, parent context.Context, api trialAPI, token st
 			req, _ := http.NewRequestWithContext(probe, "GET", api.endpoint+"/v1/receipts/event-001", nil)
 			req.Header.Set("Authorization", "Bearer "+token)
 			resp, e := api.client.Do(req)
+			probeMiss++
 			if e == nil {
 				body, err := io.ReadAll(resp.Body)
 				resp.Body.Close()
@@ -525,6 +577,7 @@ func journalTraffic(t *testing.T, parent context.Context, api trialAPI, token st
 						t.Fatal("receipt mutation")
 					}
 					probes++
+					probeMiss--
 				}
 			}
 			stop()
@@ -535,6 +588,22 @@ func journalTraffic(t *testing.T, parent context.Context, api trialAPI, token st
 			bySeq[r.Sequence] = r
 			if len(bySeq)%768 == 0 {
 				t.Log("JOURNAL confirmed", len(bySeq), r.site)
+			}
+			if writes > protectedWrites && len(cuts) == 2 && fault == nil && len(bySeq) >= 7104 {
+				if referee.IsZero() {
+					referee = time.Now()
+					resumeReferee = sites[2].fault(t, true)
+				} else if r.Start.After(referee) && resumeReferee != nil {
+					if refereeFirst.IsZero() {
+						refereeFirst = r.At
+					}
+					if len(bySeq) >= 7680 && time.Since(referee) >= 3*time.Second {
+						verifyDuringOutage(t, ctx, sites[0].db, bySeq, referee, initial)
+						resumeReferee()
+						resumeReferee = nil
+						t.Logf("JOURNAL witnessWriteMs=%d", refereeFirst.Sub(referee).Milliseconds())
+					}
+				}
 			}
 			if fault == nil && len(bySeq) >= next && r.site == "s0" {
 				name := "site"
@@ -558,6 +627,7 @@ func journalTraffic(t *testing.T, parent context.Context, api trialAPI, token st
 				}
 				fault.during++
 				if fault.during >= 384 && time.Since(fault.start) >= 4*time.Second {
+					verifyDuringOutage(t, ctx, sites[1].db, bySeq, fault.start, initial)
 					resume()
 					fault.restore = time.Now()
 					t.Log("JOURNAL restoring", fault.name, len(bySeq))
@@ -576,6 +646,9 @@ func journalTraffic(t *testing.T, parent context.Context, api trialAPI, token st
 		}
 	}
 	workers.Wait()
+	if writes > protectedWrites && (refereeFirst.IsZero() || resumeReferee != nil || refereeFirst.Sub(referee) >= 10*time.Second) {
+		t.Fatal("third voter outage not covered")
+	}
 	if fault != nil || len(cuts) == 0 || writes > protectedWrites && len(cuts) != 2 {
 		t.Fatal("incomplete return during writes")
 	}
@@ -585,7 +658,7 @@ func journalTraffic(t *testing.T, parent context.Context, api trialAPI, token st
 		times = append(times, r.At.Sub(r.Start).Milliseconds())
 	}
 	slices.Sort(times)
-	t.Logf("JOURNAL clients=%d writes=%d elapsedMs=%d p99Ms=%d retries=%d probes=%d", n, len(bySeq), ended.Sub(started).Milliseconds(), times[len(times)*99/100], retries.Load(), probes)
+	t.Logf("JOURNAL clients=%d writes=%d elapsedMs=%d p99Ms=%d retries=%d probes=%d readFailures=%d", n, len(bySeq), ended.Sub(started).Milliseconds(), times[len(times)*99/100], retries.Load(), probes, probeMiss)
 	h := sha256.Sum256([]byte("business-audit/v1/" + regionalSpace))
 	schema := "audit_" + hex.EncodeToString(h[:12])
 	for i := range sites {
@@ -636,4 +709,40 @@ func journalTraffic(t *testing.T, parent context.Context, api trialAPI, token st
 			t.Error("write recovery missed target", c.name)
 		}
 	}
+}
+
+// Prove RPO on the serving side while its peer is still stopped.
+func verifyDuringOutage(t *testing.T, ctx context.Context, db *pgx.Conn, got map[int]recordedWrite, at time.Time, first []byte) {
+	var prior protectionReceipt
+	if json.Unmarshal(first, &prior) != nil {
+		t.Fatal("missing sentinel")
+	}
+	expected := map[int]protectionReceipt{1: prior}
+	for seq, r := range got {
+		if r.At.Before(at) {
+			expected[seq] = r.protectionReceipt
+		}
+	}
+	_, through, _ := recoveryProgress(t, ctx, db)
+	n := len(expected)
+	id := sha256.Sum256([]byte("business-audit/v1/" + regionalSpace))
+	rows, e := db.Query(ctx, "SELECT seq,event_id,digest FROM audit_"+hex.EncodeToString(id[:12])+".evidence WHERE seq<=$1", through)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var seq int
+		var key, digest string
+		if e := rows.Scan(&seq, &key, &digest); e != nil {
+			t.Fatal(e)
+		}
+		if want, ok := expected[seq]; ok && want.EventID == key && want.Digest == digest {
+			delete(expected, seq)
+		}
+	}
+	if rows.Err() != nil || len(expected) != 0 {
+		t.Fatal("committed receipts unavailable before return", len(expected))
+	}
+	t.Logf("JOURNAL offlineVerified=%d confirmedThrough=%d missing=0", n, through)
 }
