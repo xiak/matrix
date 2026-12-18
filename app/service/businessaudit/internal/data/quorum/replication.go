@@ -58,7 +58,7 @@ type Voter struct {
 	reads        chan read
 	reading      chan struct{}
 	writes       chan proposal
-	changed      chan struct{}
+	changed      chan uint64
 	bytes        atomic.Int64
 	wire         atomic.Int64
 }
@@ -71,7 +71,7 @@ func New(id uint64, peers []Peer, key []byte, binding string) (*Voter, error) {
 		return nil, domain.Invalid
 	}
 	certs := x509.NewCertPool()
-	v := &Voter{id: id, peers: peers, path: "/v1/replication/" + binding, inbox: make(chan *pb.Message, 64), failed: make(chan uint64, 16), reads: make(chan read), reading: make(chan struct{}, 1), writes: make(chan proposal), changed: make(chan struct{}, 1)}
+	v := &Voter{id: id, peers: peers, path: "/v1/replication/" + binding, inbox: make(chan *pb.Message, 64), failed: make(chan uint64, 16), reads: make(chan read), reading: make(chan struct{}, 1), writes: make(chan proposal), changed: make(chan uint64, 1)}
 	own, e := tls.X509KeyPair([]byte(peers[id-1].Certificate), key)
 	if e != nil || len(own.Certificate) != 1 {
 		return nil, domain.Denied
@@ -142,7 +142,7 @@ func (v *Voter) Barrier(ctx context.Context) (uint64, error) {
 
 // Changes is a coalesced wake-up. It never replaces ReadIndex or the
 // database's committed cursor. A failed journal save cannot signal it.
-func (v *Voter) Changes() <-chan struct{} { return v.changed }
+func (v *Voter) Changes() <-chan uint64 { return v.changed }
 
 func (v *Voter) Propose(ctx context.Context, data []byte) error {
 	p := proposal{data, make(chan error, 1)}
@@ -269,6 +269,11 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 	// a timed-out probe. Late ReadStates cannot authorize a newer request.
 	var pending read
 	committed := h.GetCommit()
+	// The first contracted voter is the preferred write entrance. On a
+	// pristine journal give it a head start to avoid forwarding every
+	// proposal across regions. Never preempt an established leader.
+	bootstrap := v.id == 1 && h.GetTerm() == 0 && committed == 0
+	ticks := 0
 	for {
 		for n.HasReady() {
 			if ctx.Err() != nil {
@@ -287,7 +292,7 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 			if n := ready.HardState.GetCommit(); n > committed {
 				committed = n
 				select {
-				case v.changed <- struct{}{}:
+				case v.changed <- n:
 				default:
 				}
 			}
@@ -336,6 +341,17 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 			return err
 		case <-ticker.C:
 			n.Tick()
+			if bootstrap {
+				ticks++
+				if ticks == 3 {
+					bootstrap = false
+					if st := n.BasicStatus(); st.GetTerm() == 0 && st.Lead == 0 {
+						if err := n.Campaign(); err != nil {
+							return err
+						}
+					}
+				}
+			}
 		case msg := <-v.inbox:
 			_ = n.Step(msg)
 		case id := <-v.failed:
