@@ -481,6 +481,7 @@ func TestRejoinValidatesBoundaryTailAndSearch(t *testing.T) {
 
 type raceForPrefix struct {
 	SegmentStore
+	proposals []string
 	changes   chan struct{}
 	winner    domain.Record
 	committed atomic.Bool
@@ -497,6 +498,7 @@ func (p *raceForPrefix) Admission(context.Context, domain.Source, time.Time, []s
 }
 func (p *raceForPrefix) Changes() <-chan struct{} { return p.changes }
 func (p *raceForPrefix) Propose(_ context.Context, raw []byte) error {
+	p.proposals = append(p.proposals, string(raw))
 	b, err := decodeSegment(raw)
 	if err != nil {
 		return err
@@ -525,7 +527,7 @@ func (p *raceForPrefix) Page(context.Context, string, int64) (uint64, domain.Rec
 }
 
 func TestWriteRequiresConfirmedPrefixEvenAfterWakeup(t *testing.T) {
-	for _, scenario := range []string{"own", "lost hint", "competing content", "competing event"} {
+	for _, scenario := range []string{"own", "election", "lost hint", "competing content", "competing event"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f, _, _ := reviewExample(t)
@@ -547,6 +549,9 @@ func TestWriteRequiresConfirmedPrefixEvenAfterWakeup(t *testing.T) {
 					want = Pending
 				}
 				s := NewStream(p.source, p, p, nil, false, p.plan)
+				if scenario != "election" {
+					s.applied.Store(1)
+				}
 				now := time.Now()
 				s.healthy.Store(&now)
 				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -562,6 +567,15 @@ func TestWriteRequiresConfirmedPrefixEvenAfterWakeup(t *testing.T) {
 				synctest.Wait()
 				if len(done) != 0 || s.visible(1) {
 					t.Fatal("hint published an uncommitted receipt")
+				}
+				// Only an advanced log with the same chain prefix can
+				// justify replay. The conditional bytes must stay identical.
+				if scenario == "election" {
+					if len(p.proposals) != 2 || p.proposals[0] != p.proposals[1] {
+						t.Fatal("changed or lost proposal during election")
+					}
+				} else if len(p.proposals) != 1 {
+					t.Fatal("resent without a new log position")
 				}
 				p.committed.Store(true)
 				if scenario != "lost hint" {

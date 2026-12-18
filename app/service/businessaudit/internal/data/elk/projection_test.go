@@ -264,6 +264,36 @@ func TestSharedBatchReconcilesConflictsBeforeDeletingTransit(t *testing.T) {
 		t.Fatal("reordered ciphertext accepted")
 	}
 	g.Record.Sealed[0], g.Record.Sealed[1] = g.Record.Sealed[1], g.Record.Sealed[0]
+	_, aad, aead, err := q.binding(index, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := g.Record.Sealed[0]
+	formatted, err := json.MarshalIndent(records[0], "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		sealed []byte
+		want   error
+	}{
+		{"truncated", original[:1], domain.Corrupt},
+		{"prior formatting", aead.Seal(nil, nil, formatted, aad), nil},
+		{"other tenant", original, domain.Corrupt},
+		{"unexpected field", aead.Seal(nil, nil, append([]byte(`{"unknown":true,`), formatted[1:]...), aad), domain.Corrupt},
+	} {
+		check := q
+		if tc.name == "other tenant" {
+			check.Space = "other"
+		}
+		g.Record.Sealed[0] = tc.sealed
+		forged.Source.Submission, _ = json.Marshal(g)
+		if got := check.verifyGroup(index, forged, records); got != tc.want {
+			t.Fatal(tc.name, got)
+		}
+	}
+	g.Record.Sealed[0] = original
 	var conflict, correct atomic.Bool
 	var deletes, requests atomic.Int32
 	search := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
