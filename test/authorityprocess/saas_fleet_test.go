@@ -77,7 +77,7 @@ func (stack spareStack) wait(t *testing.T, c *commercialTrial, want string) {
 		if v.Phase == want {
 			for _, id := range stack.ids {
 				status := saashosting.Docker(t, "inspect", "--format", "{{.State.Status}}", id)
-				if want == "parked" && (status != "exited" || v.Current.Members != 0) || want == "ready" && (status != "running" || saashosting.Docker(t, "inspect", "--format", "{{.State.Health.Status}}", id) != "healthy") {
+				if want == "parked" && (status != "exited" || v.Current.Members != 0) || (want == "ready" || want == "maintenance") && (status != "running" || saashosting.Docker(t, "inspect", "--format", "{{.State.Health.Status}}", id) != "healthy") {
 					t.Fatal("ELK observation did not converge")
 				}
 			}
@@ -401,13 +401,19 @@ func exerciseFleet(t *testing.T, ctx context.Context, root, dir string, teams []
 		if !bytes.Contains(extra.native(t, "GET", extra.es, "/"+sentinel+"/_doc/1", nil), []byte("reserved")) {
 			t.Fatal("retained document")
 		}
+		var retainedIndex string
+		var retainedEvents int
+		const maintenance = "studies/" + standbyPool + "/maintenance"
 		keys := hostAudit(t, ctx, root, t.TempDir(), reserve, dsn, c, []auditSubscriber{v}, extra, func(second *auditHost) {
+			c.api.call(t, reserve.credential, maintenance, map[string]any{"version": c.status(t, standbyPool).Version, "action": "enter"}, 409)
 			second.send(t, second.tenants[0])
 			h.api.call(t, v.source, "usage", nil, 403)
 			second.api.call(t, h.tenants[0].source, "usage", nil, 403)
 			c.window(t, "calibration", nil, h)
 			second.confirm(t)
 			expanded := c.window(t, "expanded", nil, h, second)
+			retainedIndex = second.tenants[0].index
+			retainedEvents = second.sent[v.space]
 			start := time.Now()
 			c.exit(t, second, c.overflow)
 			if c.status(t, standbyPool).Phase != "cooling" {
@@ -428,7 +434,23 @@ func exerciseFleet(t *testing.T, ctx context.Context, root, dir string, teams []
 		low()
 		h.cluster.native(t, "GET", on.es, "/_cluster/health", nil)
 		spare.wait(t, c, "parked")
-		t.Log("FLEET verified history stable, protected primary healthy and elastic engines parked")
+		// Termination must revoke Kibana's token and Logstash's ES grants.
+		// Verify the old evidence before allowing the disposable PaaS
+		// installations to go through their normal independent cleanup.
+		req := map[string]any{"version": c.status(t, standbyPool).Version, "action": "enter"}
+		for _, key := range []string{primary.credential, c.overflow.key, c.finance.key, c.collector.key} {
+			c.api.call(t, key, maintenance, req, 403)
+		}
+		c.api.call(t, reserve.credential, maintenance, req, 204)
+		c.api.call(t, reserve.credential, maintenance, req, 409)
+		spare.wait(t, c, "maintenance")
+		var proof struct{ Count int }
+		if retainedEvents == 0 || json.Unmarshal(extra.native(t, "GET", extra.es, "/"+retainedIndex+"/_count", nil), &proof) != nil || proof.Count != retainedEvents {
+			t.Fatal("evidence not preserved across scale-in")
+		}
+		c.api.call(t, c.overflow.key, "quotes/trial-business-audit/confirm", map[string]string{"fingerprint": v.revision}, 409)
+		low()
+		t.Logf("FLEET verified history stable, protected primary healthy, retained=%d after maintenance recovery", proof.Count)
 	})
 	return append(first, sensitive...)
 }

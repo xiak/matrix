@@ -162,6 +162,13 @@ func New(s usecase.Service, identity Identity, ready func(context.Context) error
 	route("GET /v1/studies/{id}/capacity", func(r *http.Request, g usecase.Grant) (any, error) {
 		return s.Capacity(r.Context(), g, r.PathValue("id"))
 	})
+	route("POST /v1/studies/{id}/maintenance", func(r *http.Request, g usecase.Grant) (any, error) {
+		var input usecase.MaintenanceRequest
+		if !decode(r, &input) {
+			return nil, cost.Invalid
+		}
+		return nil, s.MaintainPool(r.Context(), g, r.PathValue("id"), input)
+	})
 	route("POST /v1/studies/{id}/releases", func(r *http.Request, g usecase.Grant) (any, error) {
 		var input usecase.ReleaseReservation
 		if !decode(r, &input) {
