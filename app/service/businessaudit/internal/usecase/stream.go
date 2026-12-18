@@ -306,7 +306,7 @@ func (s *Stream) Run(ctx context.Context) error {
 			if e == nil {
 				localThrough = s.progress.Load()
 			}
-			if s.standby && e == nil && s.progress.Load()-before >= domain.SegmentLimit/4 {
+			if s.standby && e == nil && s.progress.Load()-before >= domain.SegmentLimit/4 && (s.capacity == domain.SegmentLimit || len(batch) > 64) {
 				resume = time.Now().Add(min(time.Since(started)/2, 1200*time.Millisecond))
 			}
 			for i, r := range batch {

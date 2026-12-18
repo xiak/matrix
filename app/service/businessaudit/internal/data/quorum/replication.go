@@ -228,7 +228,7 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 	if e != nil {
 		return e
 	}
-	n, e := raft.NewRawNode(&raft.Config{ID: v.id, Storage: j, Applied: h.GetCommit(), ElectionTick: 10, HeartbeatTick: 2, MaxSizePerMsg: 512 << 10, MaxCommittedSizePerReady: 1 << 20, MaxInflightMsgs: 8, MaxUncommittedEntriesSize: 2 << 20, PreVote: true, CheckQuorum: true})
+	n, e := raft.NewRawNode(&raft.Config{ID: v.id, Storage: j, Applied: h.GetCommit(), ElectionTick: 8, HeartbeatTick: 2, MaxSizePerMsg: 512 << 10, MaxCommittedSizePerReady: 1 << 20, MaxInflightMsgs: 8, MaxUncommittedEntriesSize: 2 << 20, PreVote: true, CheckQuorum: true})
 	if e != nil {
 		return e
 	}
