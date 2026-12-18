@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net"
+	"strings"
 	"time"
 )
 
@@ -62,7 +63,7 @@ func (t CounterTarget) read(ctx context.Context, engine *dockerEngineClient) (CP
 	if err != nil {
 		return CPUCounter{}, err
 	}
-	var sample struct {
+	type reading struct {
 		ID   string    `json:"id"`
 		Read time.Time `json:"read"`
 		CPU  struct {
@@ -71,11 +72,39 @@ func (t CounterTarget) read(ctx context.Context, engine *dockerEngineClient) (CP
 			} `json:"cpu_usage"`
 		} `json:"cpu_stats"`
 	}
-	if err := engine.getJSON(ctx, path+"/stats?stream=false&one-shot=true", maximumDockerStatsBytes, &sample); err != nil {
+	stats := func() (reading, error) {
+		var v reading
+		if err := engine.getJSON(ctx, path+"/stats?stream=false&one-shot=true", maximumDockerStatsBytes, &v); err != nil {
+			return v, err
+		}
+		if v.Read.IsZero() || v.CPU.Usage.Total == nil || *v.CPU.Usage.Total < 0 || v.ID != "" && v.ID != t.Container {
+			return v, ErrRuntimeOutputInvalid
+		}
+		return v, nil
+	}
+	since := time.Now()
+	sample, err := stats()
+	if err != nil {
 		return CPUCounter{}, err
 	}
+	if sample.ID == "" {
+		// Moby 28.0 returns GetContainerStats directly for one-shot reads,
+		// without filling in ID. Only the local Linux engine can use this
+		// path. Bind both fresh counters to the full-ID URL between two
+		// inspections of the same running image, labels and start time.
+		var daemon struct{ Version, Os string }
+		if !dockerContainerIDPattern.MatchString(t.Container) || sample.Read.Before(since) || sample.Read.After(time.Now()) ||
+			engine.getJSON(ctx, "/version", 65536, &daemon) != nil || daemon.Os != "linux" || !strings.HasPrefix(daemon.Version, "28.0.") {
+			return CPUCounter{}, ErrRuntimeOutputInvalid
+		}
+		again, err := stats()
+		if err != nil || !again.Read.After(sample.Read) || again.Read.After(time.Now()) || *again.CPU.Usage.Total < *sample.CPU.Usage.Total {
+			return CPUCounter{}, ErrRuntimeOutputInvalid
+		}
+		sample = again
+	}
 	after, err := inspect()
-	if err != nil || before != after || sample.ID != t.Container || sample.Read.IsZero() || sample.CPU.Usage.Total == nil || *sample.CPU.Usage.Total < 0 {
+	if err != nil || before != after {
 		return CPUCounter{}, ErrRuntimeOutputInvalid
 	}
 	return CPUCounter{before, sample.Read.UTC(), *sample.CPU.Usage.Total}, nil
