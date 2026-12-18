@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -89,6 +91,14 @@ func trialImage(t *testing.T, ctx context.Context, root, app, name string) strin
 	buildAuthorityLinuxBinary(t, ctx, root, dir, "matrix-product-endpoint", "./app/service/paas/cmd/matrix-product-endpoint")
 	for _, file := range []string{"Dockerfile", "serve.sh"} {
 		data, err := os.ReadFile(filepath.Join(root, pkg, "testdata", file))
+		if runtime.GOOS == "linux" && file == "Dockerfile" {
+			// Linux bind mounts preserve the host's 0600 ownership. Run the
+			// disposable workload as the unprivileged test user's numeric ID.
+			if os.Getuid() <= 0 || os.Getgid() <= 0 {
+				t.Fatal("Linux hosting tests require a non-root account")
+			}
+			data = append(data, []byte(fmt.Sprintf("\nUSER %d:%d\n", os.Getuid(), os.Getgid()))...)
+		}
 		if err != nil || os.WriteFile(filepath.Join(dir, file), data, 0600) != nil {
 			t.Fatal("hosted image inputs")
 		}
@@ -179,9 +189,86 @@ func openSearchTrial(t *testing.T, ctx context.Context, team serviceTeam, paas s
 	return products
 }
 
+// On Linux there is no Docker Desktop loopback translation. Bind only to
+// the local private bridge and accept only the named team's web container.
+// No workload gets the host network, an engine socket or a published port.
+func trialBridge(t *testing.T) net.IP {
+	t.Helper()
+	dev, err := net.InterfaceByName("docker0")
+	if err != nil {
+		t.Fatal("local Docker bridge required")
+	}
+	addrs, err := dev.Addrs()
+	if err == nil {
+		for _, addr := range addrs {
+			if v, ok := addr.(*net.IPNet); ok && v.IP.To4() != nil && v.IP.IsPrivate() {
+				return v.IP
+			}
+		}
+	}
+	t.Fatal("no private bridge address")
+	return nil
+}
+
+func trialGateway(t *testing.T, team, local string) string {
+	t.Helper()
+	host, port, err := net.SplitHostPort(local)
+	if err != nil || host != "127.0.0.1" || port == "" || team == "" {
+		t.Fatal("expected local provider endpoint")
+	}
+	if runtime.GOOS != "linux" {
+		return net.JoinHostPort("host.docker.internal", port)
+	}
+	ln, err := net.Listen("tcp4", net.JoinHostPort(trialBridge(t).String(), "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(func() { cancel(); ln.Close() })
+	go func() {
+		peer := ""
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			if peer == "" {
+				// The container is first known when the app starts. Require
+				// exactly one resource with the team and component labels.
+				query, stop := context.WithTimeout(ctx, 5*time.Second)
+				raw, e := exec.CommandContext(query, "docker", "ps", "-q", "--filter", "label=com.xiak.matrix.tenant-id="+team, "--filter", "label=com.xiak.matrix.component=web").Output()
+				ids := strings.Fields(string(raw))
+				if e == nil && len(ids) == 1 {
+					addr, e := exec.CommandContext(query, "docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", ids[0]).Output()
+					if e == nil {
+						peer = strings.TrimSpace(string(addr))
+					}
+				}
+				stop()
+			}
+			ip, _, err := net.SplitHostPort(client.RemoteAddr().String())
+			if err != nil || ip == "" || ip != peer {
+				client.Close()
+				continue
+			}
+			go func() {
+				defer client.Close()
+				up, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", local)
+				if err != nil {
+					return
+				}
+				defer up.Close()
+				go func() { io.Copy(up, client); up.Close() }()
+				io.Copy(client, up)
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
 // The hosted application verifies TLS to a fixed loopback-only test
 // endpoint. Each relay has one provider destination, never a client URL.
-func trialRelay(t *testing.T, endpoint string, cert tls.Certificate) string {
+func trialRelay(t *testing.T, team, endpoint string, cert tls.Certificate) string {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.User != nil {
 		t.Fatal("unexpected service endpoint")
@@ -192,18 +279,14 @@ func trialRelay(t *testing.T, endpoint string, cert tls.Certificate) string {
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return "https://host.docker.internal:" + port
+	return "https://" + trialGateway(t, team, srv.Listener.Addr().String())
 }
 
-func (p trialSearch) projection(t *testing.T, cert tls.Certificate, verify string) map[string]any {
+func (p trialSearch) projection(t *testing.T, team string, cert tls.Certificate, verify string) map[string]any {
 	username := "window-verify"
 	p.native(t, "PUT", p.es, "/_security/role/"+username, map[string]any{"indices": []any{map[string]any{"names": []string{p.index}, "privileges": []string{"read"}}}})
 	p.native(t, "PUT", p.es, "/_security/user/"+username, map[string]any{"password": verify, "roles": []string{username}})
-	return map[string]any{"input": trialRelay(t, p.ls, cert), "search": trialRelay(t, p.es, cert), "index": p.index,
+	return map[string]any{"input": trialRelay(t, team, p.ls, cert), "search": trialRelay(t, team, p.es, cert), "index": p.index,
 		"ingest": map[string]string{"username": "matrix", "password": p.writer}, "verify": map[string]string{"username": username, "password": verify}}
 }
 
@@ -266,7 +349,7 @@ func hostedTrial(t *testing.T, ctx context.Context, root, dir string, team, othe
 	address.User = url.UserPassword("commerce_meter", meterKey)
 	meterDB := address.String()
 	address.User = url.UserPassword(role, password)
-	address.Host = net.JoinHostPort("host.docker.internal", address.Port())
+	address.Host = trialGateway(t, team.resource.tenantID, address.Host)
 	cert, private, trust := trialTLS(t)
 	files := map[string][]byte{"cert": cert, "private": private}
 	settings := map[string]string{}
@@ -286,7 +369,7 @@ func hostedTrial(t *testing.T, ctx context.Context, root, dir string, team, othe
 			t.Fatal(err)
 		}
 		sourceConfig := map[string]any{"id": "contracts", "credential": source, "audience": "business-audit-ingest", "expiresAt": time.Now().Add(time.Hour), "actions": []string{"contract.approved"}}
-		files["config"] = encodeTrial(t, map[string]any{"workspaces": []any{map[string]any{"id": "beta", "dsn": address.String(), "plan": plan, "projection": search.projection(t, tlsCert, aux), "sources": []any{sourceConfig}}}})
+		files["config"] = encodeTrial(t, map[string]any{"workspaces": []any{map[string]any{"id": "beta", "dsn": address.String(), "plan": plan, "projection": search.projection(t, team.resource.tenantID, tlsCert, aux), "sources": []any{sourceConfig}}}})
 		policyDir = t.TempDir()
 		provision.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "MATRIX_BUSINESS_AUDIT_PROVISION_DSN_FILE=" + owner, "MATRIX_BUSINESS_AUDIT_POLICY_DIR=" + policyDir, "MATRIX_BUSINESS_AUDIT_CONFIG_FILE=" + writeProtectedFile(t, dir, "hosted-config", files["config"])}
 		settings["MATRIX_BUSINESS_AUDIT_LISTEN_ADDRESS"] = ":8443"

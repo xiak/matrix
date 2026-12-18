@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -187,7 +186,7 @@ func exerciseAuditTiers(t *testing.T, ctx context.Context, root, dir string, tea
 	if err != nil {
 		t.Fatal("tls")
 	}
-	search, input := trialRelay(t, cluster.es, pair), trialRelay(t, cluster.ls, pair)
+	search, input := trialRelay(t, team.resource.tenantID, cluster.es, pair), trialRelay(t, team.resource.tenantID, cluster.ls, pair)
 	meterKey := testSecret()
 	credentials := []string{cluster.admin, cluster.writer, meterKey}
 	login := func(name, key string) string {
@@ -197,7 +196,7 @@ func exerciseAuditTiers(t *testing.T, ctx context.Context, root, dir string, tea
 		dsn := address
 		dsn.User = url.UserPassword(name, key)
 		if name != "commerce_meter" {
-			dsn.Host = net.JoinHostPort("host.docker.internal", address.Port())
+			dsn.Host = trialGateway(t, team.resource.tenantID, address.Host)
 		}
 		return dsn.String()
 	}
