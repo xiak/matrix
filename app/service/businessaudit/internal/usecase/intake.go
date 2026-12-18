@@ -18,9 +18,10 @@ type Transaction interface {
 }
 
 type Intake struct {
-	Store  Ledger
-	Source domain.Source
-	Now    func() time.Time
+	Continuity *Continuity
+	Store      Ledger
+	Source     domain.Source
+	Now        func() time.Time
 }
 
 func (i Intake) Receive(ctx context.Context, e domain.Event) (domain.Receipt, error) {
@@ -61,6 +62,11 @@ func (i Intake) Receive(ctx context.Context, e domain.Event) (domain.Receipt, er
 	if err != nil {
 		return domain.Receipt{}, err
 	}
+	if i.Continuity != nil {
+		if err := i.Continuity.Await(ctx, receipt.Sequence); err != nil {
+			return domain.Receipt{}, err
+		}
+	}
 	return receipt, nil
 }
 
@@ -85,6 +91,11 @@ func (i Intake) Lookup(ctx context.Context, eventID string) (domain.Receipt, err
 	})
 	if err != nil {
 		return domain.Receipt{}, err
+	}
+	if i.Continuity != nil {
+		if err := i.Continuity.Await(ctx, result.Sequence); err != nil {
+			return domain.Receipt{}, err
+		}
 	}
 	return result, nil
 }
@@ -128,6 +139,11 @@ func (i Intake) Usage(ctx context.Context) (Usage, error) {
 	})
 	if err != nil {
 		return Usage{}, err
+	}
+	if i.Continuity != nil {
+		if err := i.Continuity.Await(ctx, u.LastSequence); err != nil {
+			return Usage{}, err
+		}
 	}
 	return u, nil
 }
