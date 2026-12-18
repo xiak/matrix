@@ -21,15 +21,16 @@ import (
 var Unavailable = errors.New("audit intake unavailable")
 
 type route struct {
-	index int
-	live  context.Context
-	stop  context.CancelFunc
+	index         int
+	live          context.Context
+	stop          context.CancelFunc
+	writes, reads *http.Client
 }
 
 type Client struct {
 	sites    [2]string
 	token    string
-	data     *http.Client
+	channel  func() *http.Client
 	current  atomic.Pointer[route]
 	lifetime context.Context
 }
@@ -60,14 +61,13 @@ func New(ctx context.Context, sites [2]string, roots *x509.CertPool, credential 
 	channel := func() *http.Client {
 		return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}, ForceAttemptHTTP2: true, MaxConnsPerHost: 32, MaxIdleConnsPerHost: 32, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	c := &Client{sites: sites, token: credential, data: channel(), lifetime: ctx}
+	c := &Client{sites: sites, token: credential, channel: channel, lifetime: ctx}
 	go c.monitor(channel())
 	return c, nil
 }
 
 func (c *Client) monitor(check *http.Client) {
 	defer check.CloseIdleConnections()
-	defer c.data.CloseIdleConnections()
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
 	var streak [2]int
@@ -114,7 +114,12 @@ func (c *Client) monitor(check *http.Client) {
 			var r *route
 			if next >= 0 {
 				ctx, cancel := context.WithCancel(c.lifetime)
-				r = &route{next, ctx, cancel}
+				// Reusing a socket after a black hole can strand new requests
+				// behind TCP retransmissions. Reads also need an independent
+				// connection budget during a burst of retried submissions.
+				writes, reads := c.channel(), c.channel()
+				context.AfterFunc(ctx, func() { writes.CloseIdleConnections(); reads.CloseIdleConnections() })
+				r = &route{index: next, live: ctx, stop: cancel, writes: writes, reads: reads}
 			}
 			c.current.Store(r)
 			// Interrupt requests stuck on a failed socket. A healthy standby
@@ -219,7 +224,11 @@ func (c *Client) attempt(parent context.Context, r *route, method, target string
 	if method == "POST" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, e := c.data.Do(req)
+	transport := r.writes
+	if method == "GET" {
+		transport = r.reads
+	}
+	resp, e := transport.Do(req)
 	if e != nil {
 		return 0, nil, e
 	}

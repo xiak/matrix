@@ -237,6 +237,10 @@ func (s *Stream) Run(ctx context.Context) error {
 	recovered := false
 	var resume time.Time
 	var localThrough int64
+	poll := 300 * time.Millisecond
+	if s.capacity > domain.SegmentLimit && s.replica != nil {
+		poll = 75 * time.Millisecond
+	}
 	for ctx.Err() == nil {
 		deadline := 40 * time.Second
 		if !recovered && s.verified.Through == 0 {
@@ -274,7 +278,7 @@ func (s *Stream) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(poll):
 			continue
 		case first := <-s.queue:
 			batch := []request{first}
@@ -407,9 +411,16 @@ func (s *Stream) drain(ctx context.Context, target uint64) (domain.Recovery, err
 		if n >= target && len(rows) == 0 {
 			return position, nil
 		}
-		if n < target && len(rows) < domain.ProjectionLimit {
+		// The high-volume transport groups ciphertext by committed
+		// segment. After a crash, finish that exact segment before
+		// applying another, even if the log has advanced meanwhile.
+		segments := 4
+		if s.capacity > domain.SegmentLimit {
+			segments = 1
+		}
+		if n < target && len(rows) < domain.ProjectionLimit && (segments > 1 || len(rows) == 0) {
 			// Do not block on a future commit after reaching the read barrier.
-			for count := 0; n < target && count < 4; count++ {
+			for count := 0; n < target && count < segments; count++ {
 				data, err := s.store.Committed(ctx, n)
 				if err != nil {
 					return position, err
