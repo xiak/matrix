@@ -50,6 +50,15 @@ func validEndpoint(value string) bool {
 	return u.Scheme == "https" || u.Scheme == "http" && ip != nil && ip.IsLoopback()
 }
 func New(c Config) (*Projection, error) {
+	return newProjection(c, 4, 2)
+}
+
+// Keep a bounded warm connection pool during concurrent segment replay.
+func NewSegmentProjection(c Config) (*Projection, error) {
+	return newProjection(c, 16, 16)
+}
+
+func newProjection(c Config, connections, idle int) (*Projection, error) {
 	if !validEndpoint(c.Input) || !validEndpoint(c.Search) || c.Input == c.Search || !indexName.MatchString(c.Index) || c.Ingest.Username != "matrix" ||
 		!domain.ValidID(c.Verify.Username) || strings.Contains(c.Verify.Username, ":") || c.Verify.Username == "elastic" ||
 		c.Verify.Username == c.Ingest.Username || len(c.Ingest.Password) < 32 || len(c.Verify.Password) < 32 || c.Ingest.Password == c.Verify.Password {
@@ -59,7 +68,7 @@ func New(c Config) (*Projection, error) {
 		return nil, domain.Invalid
 	}
 	return &Projection{cfg: c, client: &http.Client{
-		Transport:     &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, MaxConnsPerHost: 4, IdleConnTimeout: 30 * time.Second},
+		Transport:     &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, MaxConnsPerHost: connections, MaxIdleConnsPerHost: idle, IdleConnTimeout: 30 * time.Second},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Timeout: 8 * time.Second,
 	}}, nil
 }

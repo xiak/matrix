@@ -103,7 +103,7 @@ func (p Replica) Apply(ctx context.Context, epoch int64, rows []domain.Record) (
 	}
 	// Concurrent document creation is safe: IDs are stable and access is
 	// create-only. Verify the ordered prefix again before issuing a proof.
-	if err := p.project(ctx, rows[n:]); err != nil {
+	if err := p.project(ctx, rows[n:], 24); err != nil {
 		return failed, err
 	}
 	for {
@@ -124,11 +124,10 @@ func (p Replica) Apply(ctx context.Context, epoch int64, rows []domain.Record) (
 	return domain.ProjectionReply{Epoch: epoch, Count: int64(n), Digest: rows[n-1].Receipt.Digest}, nil
 }
 
-func (p Replica) project(ctx context.Context, rows []domain.Record) error {
+func (p Replica) project(ctx context.Context, rows []domain.Record, parallel int) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var wg sync.WaitGroup
-	const parallel = 24
 	errors := make(chan error, parallel)
 	for i := 0; i < min(parallel, len(rows)); i++ {
 		wg.Go(func() {
