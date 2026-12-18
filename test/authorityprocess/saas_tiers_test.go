@@ -172,7 +172,7 @@ func exerciseAuditTiers(t *testing.T, ctx context.Context, root, dir string, tea
 	} else {
 		tenants = []auditSubscriber{c.selectTier(t, "enterprise", 2, c.buyer, c.other)}
 	}
-	cluster := openSearchTrial(t, ctx, team, paas, runtime)
+	cluster := openSearchTrial(t, ctx, &team, paas, runtime)
 	return hostAudit(t, ctx, root, dir, team, address, c, tenants, cluster, func(h *auditHost) {
 		runTierTraffic(t, h.api, tenants, h.collect, cluster, team, c)
 	})

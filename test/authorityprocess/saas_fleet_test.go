@@ -375,7 +375,7 @@ func exerciseFleet(t *testing.T, ctx context.Context, root, dir string, teams []
 	dsn.Host = *reserve.installation.Endpoint
 	dsn.User = url.UserPassword("matrix_service", string(reserve.password))
 	idle := ledgerMeter(t, ctx, root, &reserve, dsn)
-	extra := openSearchTrial(t, ctx, reserve, paas, runtime)
+	extra := openSearchTrial(t, ctx, &reserve, paas, runtime)
 	const sentinel = "retention-sentinel"
 	extra.native(t, "PUT", extra.es, "/"+sentinel+"/_doc/1?refresh=true", map[string]string{"owner": "reserved"})
 	spare := startStandby(t, ctx, root, dir, reserve)
@@ -387,7 +387,7 @@ func exerciseFleet(t *testing.T, ctx context.Context, root, dir string, teams []
 	if c.status(t, "business-audit").Current.Used["eventsPerDay"] != 24 {
 		t.Fatal("primary not full")
 	}
-	on := openSearchTrial(t, ctx, primary, paas, runtime)
+	on := openSearchTrial(t, ctx, &primary, paas, runtime)
 	subs := []auditSubscriber{c.selectTier(t, "basic", 0, c.buyer, c.other), c.selectTier(t, "professional", 1, c.other, c.buyer)}
 	var sensitive []string
 	first := hostAudit(t, ctx, root, t.TempDir(), primary, db, c, subs, on, func(h *auditHost) {
@@ -397,6 +397,17 @@ func exerciseFleet(t *testing.T, ctx context.Context, root, dir string, teams []
 		time.Sleep(90 * time.Second)
 		h.confirm(t)
 		full := c.window(t, "full", idle, h)
+		for i := range teams {
+			teams[i].credential = teams[i].newSession(t)
+			sensitive = append(sensitive, teams[i].credential)
+		}
+		primary.credential, reserve.credential = teams[1].credential, teams[len(teams)-1].credential
+		h.team.credential = primary.credential
+		for _, p := range []*trialParty{&c.buyer, &c.other, &c.finance, &c.collector, &c.overflow, &c.delegate} {
+			p.key = p.newSession(t)
+			sensitive = append(sensitive, p.key)
+		}
+		t.Log("SCALE providers and customers reauthenticated under the original grants")
 		v := c.overflowOrder(t, spare)
 		if !bytes.Contains(extra.native(t, "GET", extra.es, "/"+sentinel+"/_doc/1", nil), []byte("reserved")) {
 			t.Fatal("retained document")
