@@ -31,6 +31,7 @@ type SegmentStore interface {
 }
 
 type request struct {
+	ctx    context.Context
 	event  domain.Event
 	result chan answer
 }
@@ -76,7 +77,7 @@ func (s *Stream) submit(ctx context.Context, e domain.Event) (domain.Receipt, er
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	req := request{e, make(chan answer, 1)}
+	req := request{ctx, e, make(chan answer, 1)}
 	select {
 	case s.queue <- req:
 	default:
@@ -281,7 +282,13 @@ func (s *Stream) Run(ctx context.Context) error {
 		case <-time.After(poll):
 			continue
 		case first := <-s.queue:
-			batch := []request{first}
+			// Never spend the first post-election batch on a queue of
+			// abandoned attempts. Once proposed, an event is always
+			// reconciled regardless of caller cancellation.
+			var batch []request
+			if first.ctx.Err() == nil {
+				batch = append(batch, first)
+			}
 			// A new ingress should not wait for a full projection window
 			// before confirming its first requests. Once it has advanced
 			// the prefix itself, use the subscribed window again.
@@ -294,7 +301,9 @@ func (s *Stream) Run(ctx context.Context) error {
 			for len(batch) < limit {
 				select {
 				case r := <-s.queue:
-					batch = append(batch, r)
+					if r.ctx.Err() == nil {
+						batch = append(batch, r)
+					}
 				case <-delay.C:
 					break gather
 				case <-ctx.Done():
@@ -303,6 +312,9 @@ func (s *Stream) Run(ctx context.Context) error {
 				}
 			}
 			delay.Stop()
+			if len(batch) == 0 {
+				continue
+			}
 			work, cancel = context.WithTimeout(ctx, 9*time.Second)
 			started, before := time.Now(), s.progress.Load()
 			results, e := s.write(work, batch)

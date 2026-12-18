@@ -123,3 +123,66 @@ func TestOnlyConfiguredOrigins(t *testing.T) {
 		}
 	}
 }
+
+func TestQuorumElectionPreservesPendingAcknowledgement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	var unavailable atomic.Bool
+	started, finish := make(chan struct{}), make(chan struct{})
+	callEnded := make(chan struct{})
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ready" {
+			if unavailable.Load() {
+				w.WriteHeader(503)
+			} else {
+				w.WriteHeader(204)
+			}
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		close(started)
+		select {
+		case <-finish:
+			_, _ = io.WriteString(w, "committed")
+		case <-r.Context().Done():
+			close(callEnded)
+		}
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	standby := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }))
+	defer standby.Close()
+	defer cancel()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	roots.AddCert(standby.Certificate())
+	c, err := New(ctx, [2]string{server.URL, standby.URL}, roots, strings.Repeat("k", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan Result, 1)
+	go func() {
+		r, _ := c.Submit(ctx, []byte("{\"eventId\":\"approved-1\"}"))
+		result <- r
+	}()
+	select {
+	case <-started:
+		unavailable.Store(true)
+	case <-ctx.Done():
+		t.Fatal("no submission")
+	}
+	for c.Active() != "" && ctx.Err() == nil {
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(finish)
+	select {
+	case <-callEnded:
+		t.Fatal("canceled the only pending proof")
+	case r := <-result:
+		if r.Status != 200 || r.Attempts != 1 || string(r.Body) != "committed" {
+			t.Fatal("lost acknowledgement", r)
+		}
+	case <-ctx.Done():
+		t.Fatal("unnecessary wait for a new route")
+	}
+}
