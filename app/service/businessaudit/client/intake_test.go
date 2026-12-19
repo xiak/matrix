@@ -446,6 +446,67 @@ func (f windowTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
+func TestPausedRouteWithholdsNewWritesAndKeepsOutstandingReceipts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var paused atomic.Bool
+		started, release := make(chan struct{}), make(chan struct{})
+		var attempts atomic.Int32
+		channel := func() *http.Client {
+			return &http.Client{Transport: windowTransport(func(req *http.Request) (*http.Response, error) {
+				status := 204
+				if req.URL.Path == "/ready" {
+					if req.URL.Host == "a.test" && paused.Load() {
+						status = 503
+					}
+				} else {
+					if attempts.Add(1) == 1 {
+						close(started)
+						select {
+						case <-release:
+						case <-req.Context().Done():
+							return nil, req.Context().Err()
+						}
+					}
+					status = 200
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("receipt"))}, nil
+			})}
+		}
+		c := &Client{lifetime: ctx, sites: [2]string{"https://a.test", "https://b.test"}, dispatch: make(chan struct{}, 2), channel: channel}
+		go c.monitor(channel())
+		synctest.Wait()
+		done := make(chan Result, 2)
+		submit := func() { r, _ := c.Submit(ctx, []byte(`{"eventId":"one"}`)); done <- r }
+		go submit()
+		<-started
+		paused.Store(true)
+		time.Sleep(250 * time.Millisecond)
+		if c.Active() != "" {
+			t.Fatal("paused entrance continued to admit writes")
+		}
+		go submit()
+		time.Sleep(100 * time.Millisecond)
+		if attempts.Load() != 1 {
+			t.Fatal("premature replay")
+		}
+		paused.Store(false)
+		time.Sleep(150 * time.Millisecond)
+		close(release)
+		for range 2 {
+			if r := <-done; r.Attempts != 1 || r.Status != 200 || r.Endpoint != c.sites[0] {
+				t.Fatal("lost live receipt", r)
+			}
+		}
+		paused.Store(true)
+		time.Sleep(950 * time.Millisecond)
+		if c.Active() != c.sites[1] {
+			t.Fatal("persistent pause did not switch")
+		}
+	})
+}
+
 func TestWindowPreservesPerEventResultsAndAttemptBudgets(t *testing.T) {
 	for _, mode := range []string{"mixed", "reordered", "substituted", "truncated", "old server", "authority denied"} {
 		t.Run(mode, func(t *testing.T) {

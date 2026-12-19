@@ -249,16 +249,17 @@ func (p *Projection) transfer(ctx context.Context, keys []string, rows []domain.
 }
 
 // ProjectBatch retains the independent Logstash path and tenant authorities.
-// Retry reconciles all stored documents before removing any transport copy.
-func (p *Projection) ProjectBatch(ctx context.Context, rows []domain.Record) error {
+// The returned verification can run alongside the independent search
+// proof. Only a matching real-time read can release transport copies.
+func (p *Projection) ProjectBatch(ctx context.Context, rows []domain.Record) (func(context.Context) error, error) {
 	q := p.cfg.Shared
 	if q == nil || len(rows) == 0 || len(rows) > domain.ProjectionLimit {
-		return domain.Invalid
+		return nil, domain.Invalid
 	}
 	ids := make([]string, len(rows))
 	for i, r := range rows {
 		if r.Receipt.Space != q.Space || !r.Receipt.Matches(r.Event) {
-			return domain.Denied
+			return nil, domain.Denied
 		}
 		ids[i] = r.DocumentID()
 	}
@@ -266,17 +267,17 @@ func (p *Projection) ProjectBatch(ctx context.Context, rows []domain.Record) err
 	for i := 0; i < len(rows); i += relaySize {
 		key, err := q.groupID(p.cfg.Index, ids[i:min(i+relaySize, len(rows))])
 		if err != nil {
-			return err
+			return nil, err
 		}
 		relay = append(relay, key)
 	}
 	missing, e := p.existing(ctx, ids, rows)
 	if e != nil {
-		return e
+		return nil, e
 	}
 	if len(missing) > 0 {
 		if e = p.transfer(ctx, relay, rows); e != nil {
-			return e
+			return nil, e
 		}
 		dest := make([]string, len(missing))
 		records := make([]domain.Record, len(missing))
@@ -285,14 +286,19 @@ func (p *Projection) ProjectBatch(ctx context.Context, rows []domain.Record) err
 			records[i] = rows[k]
 		}
 		if e = p.bulk(ctx, dest, records); e != nil {
-			return e
-		}
-		if missing, e = p.existing(ctx, ids, rows); e != nil {
-			return e
-		}
-		if len(missing) != 0 {
-			return unavailable
+			return nil, e
 		}
 	}
-	return p.bulk(ctx, relay, nil)
+	return func(ctx context.Context) error {
+		if len(missing) > 0 {
+			absent, err := p.existing(ctx, ids, rows)
+			if err != nil {
+				return err
+			}
+			if len(absent) != 0 {
+				return unavailable
+			}
+		}
+		return p.bulk(ctx, relay, nil)
+	}, nil
 }
