@@ -344,6 +344,23 @@ func (s *Stream) writeWindow(ctx context.Context, batch []request, retryMissing 
 	return results, nil
 }
 
+// A warm return has to replay the tail and recheck the tenant index
+// while the standby continues accepting writes. Reserve catch-up time
+// after a substantial publication, never before the first acknowledgement.
+// Bound the reservation even when the batch included a slow election.
+func (s *Stream) replayReserve(submitted int, published int64, elapsed time.Duration) time.Duration {
+	if !s.standby || published < domain.SegmentLimit/4 {
+		return 0
+	}
+	if s.capacity <= domain.SegmentLimit {
+		return min(elapsed/2, 1200*time.Millisecond)
+	}
+	if submitted <= 64 {
+		return 0
+	}
+	return max(340*time.Millisecond, min(elapsed/2, 520*time.Millisecond))
+}
+
 func (s *Stream) Run(ctx context.Context) error {
 	recovered := false
 	var resume time.Time
@@ -475,15 +492,7 @@ func (s *Stream) Run(ctx context.Context) error {
 			if e == nil {
 				localThrough = s.progress.Load()
 				justPublished = localThrough > before
-			}
-			if s.standby && e == nil && s.progress.Load()-before >= domain.SegmentLimit/4 && (s.capacity == domain.SegmentLimit || len(batch) > 64) {
-				pause := min(time.Since(started)/2, 1200*time.Millisecond)
-				if s.capacity > domain.SegmentLimit {
-					// A slow election consumes no replay capacity. Keep a
-					// catch-up interval, without repeating the election delay.
-					pause = min(time.Since(started)/4, 220*time.Millisecond)
-				}
-				resume = time.Now().Add(pause)
+				resume = time.Now().Add(s.replayReserve(len(batch), localThrough-before, time.Since(started)))
 			}
 			for i, r := range batch {
 				if e != nil {
@@ -804,22 +813,16 @@ func (s *Stream) verifySearch(ctx context.Context, rows []domain.Record, through
 func (s *Stream) verify(ctx context.Context, pos domain.Recovery) error {
 	var n int64
 	digest := ""
+	warm := s.capacity > domain.SegmentLimit && s.verified.Through > 0
 	// Only an uninterrupted process has a trusted local cursor. A cold
 	// start always checks the entire retained chain. On warm return also
 	// read the boundary record so a reset or fork cannot reuse the cursor.
-	if s.capacity > domain.SegmentLimit && s.verified.Through > 0 {
+	if warm {
 		last := s.verified
 		if last.Through > pos.Through || last.Binding != pos.Binding || last.Term != pos.Term {
 			return domain.Corrupt
 		}
-		_, state, page, err := s.store.Page(ctx, s.source.ID, last.Through-1)
-		if err != nil {
-			return err
-		}
-		if state != pos || len(page) == 0 || page[0].Receipt.Digest != last.Digest {
-			return domain.Corrupt
-		}
-		n, digest = last.Through-1, page[0].Receipt.Previous
+		n = last.Through - 1
 	}
 	for n < pos.Through {
 		_, state, rows, e := s.store.Page(ctx, s.source.ID, n)
@@ -828,6 +831,15 @@ func (s *Stream) verify(ctx context.Context, pos domain.Recovery) error {
 		}
 		if state != pos || len(rows) == 0 {
 			return domain.Corrupt
+		}
+		if warm {
+			// Validate the boundary and the first recovered suffix in
+			// the same locked page. Do not fetch the boundary twice.
+			if rows[0].Receipt.Digest != s.verified.Digest {
+				return domain.Corrupt
+			}
+			digest = rows[0].Receipt.Previous
+			warm = false
 		}
 		for _, r := range rows {
 			if !r.Follows(s.source.Space, s.source.ID, n+1, digest) {
