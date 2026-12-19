@@ -139,6 +139,17 @@ func TestQuorumElectionPreservesPendingAcknowledgement(t *testing.T) {
 			}
 			return
 		}
+		if r.Method == "GET" {
+			if r.Header.Get("Authorization") != "Bearer "+strings.Repeat("k", 64) {
+				t.Error("missing lookup grant")
+			}
+			if r.URL.Path == "/v1/receipts/previous" {
+				_, _ = io.WriteString(w, "confirmed")
+			} else {
+				w.WriteHeader(403)
+			}
+			return
+		}
 		_, _ = io.Copy(io.Discard, r.Body)
 		close(started)
 		select {
@@ -174,6 +185,19 @@ func TestQuorumElectionPreservesPendingAcknowledgement(t *testing.T) {
 	}
 	for c.Active() != "" && ctx.Err() == nil {
 		time.Sleep(10 * time.Millisecond)
+	}
+	read, stopRead := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer stopRead()
+	if got, err := c.Receipt(read, "previous"); err != nil || got.Attempts != 1 || string(got.Body) != "confirmed" {
+		t.Fatal("verified read lost during election", got, err)
+	}
+	if got, err := c.Receipt(read, "revoked"); err != nil || got.Status != 403 || got.Attempts != 1 {
+		t.Fatal("authorization bypass", got, err)
+	}
+	short, expire := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer expire()
+	if got, err := c.Usage(short); !errors.Is(err, context.DeadlineExceeded) || got.Attempts != 0 {
+		t.Fatal("usage bypassed admission", got, err)
 	}
 	close(finish)
 	select {
@@ -355,4 +379,59 @@ func TestQueuedCallsCrossFailureWithoutSendingToTheLostEntrance(t *testing.T) {
 			t.Fatal("only requests sent before interruption may retry", retried)
 		}
 	})
+}
+
+func TestTransientProbeFailureDoesNotReplayAPendingWrite(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	proof := make(chan struct{})
+	var started atomic.Bool
+	var probes atomic.Int32
+	var attempts atomic.Int32
+	primary := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ready" {
+			if started.Load() {
+				switch probes.Add(1) {
+				case 1:
+					w.WriteHeader(503)
+					return
+				case 3:
+					close(proof)
+				}
+			}
+			w.WriteHeader(204)
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		attempts.Add(1)
+		started.Store(true)
+		select {
+		case <-proof:
+			_, _ = io.WriteString(w, "confirmed")
+		case <-r.Context().Done():
+		}
+	}))
+	primary.EnableHTTP2 = true
+	primary.StartTLS()
+	defer primary.Close()
+	standby := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ready" {
+			w.WriteHeader(204)
+			return
+		}
+		attempts.Add(1)
+		_, _ = io.WriteString(w, "unneeded retry")
+	}))
+	defer standby.Close()
+	defer cancel()
+	roots := x509.NewCertPool()
+	roots.AddCert(primary.Certificate())
+	roots.AddCert(standby.Certificate())
+	c, err := New(ctx, [2]string{primary.URL, standby.URL}, roots, strings.Repeat("k", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Submit(ctx, []byte(`{"eventId":"one"}`))
+	if err != nil || got.Status != 200 || got.Endpoint != primary.URL || got.Attempts != 1 || attempts.Load() != 1 || string(got.Body) != "confirmed" {
+		t.Fatal("unnecessary handover", got, err, attempts.Load())
+	}
 }

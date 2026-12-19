@@ -1,7 +1,10 @@
 package usecase
 
 import (
+	"bytes"
+	"compress/zlib"
 	"context"
+	"encoding/json"
 	"errors"
 	"sync/atomic"
 	"testing"
@@ -341,7 +344,28 @@ func TestSegmentRejectsTruncatedOrConcatenatedData(t *testing.T) {
 	if e != nil || len(got.Events) != 1 || !got.At.Equal(b.At) {
 		t.Fatal("round trip", e)
 	}
-	for _, v := range [][]byte{raw[:len(raw)-1], append(append([]byte{}, raw...), raw...)} {
+	compress := func(data []byte) []byte {
+		var out bytes.Buffer
+		zw := zlib.NewWriter(&out)
+		if _, err := zw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return out.Bytes()
+	}
+	formatted, err := json.MarshalIndent(b, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := decodeSegment(compress(formatted)); err != nil || !got.At.Equal(b.At) || len(got.Events) != 1 || got.Events[0] != b.Events[0] {
+		t.Fatal("existing log unreadable", err)
+	}
+	inject := func(fields string) []byte {
+		return compress(append(append([]byte("{"+fields+","), formatted[1:]...), '\n'))
+	}
+	for _, v := range [][]byte{raw[:len(raw)-1], append(append([]byte{}, raw...), raw...), inject(`"through":1`), inject(`"forged":true`)} {
 		if _, e := decodeSegment(v); e != domain.Corrupt {
 			t.Fatal("invalid payload")
 		}
