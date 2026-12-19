@@ -54,6 +54,7 @@ type Stream struct {
 	applied         atomic.Uint64
 	peerPublication uint64
 	healthy         atomic.Pointer[time.Time]
+	reconciling     atomic.Pointer[chan struct{}]
 }
 
 func NewStream(source domain.Source, store SegmentStore, log OrderedLog, replica *Replica, standby bool, plan domain.Plan) *Stream {
@@ -86,6 +87,14 @@ func (s *Stream) ReceiveWindow(ctx context.Context, events []domain.Event) []Adm
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	waiting := make([]chan AdmissionResult, len(events))
+	// Requests already crossing the WAN during a transient reconciliation
+	// can join its outcome, but they may not enter an unready queue.
+	if pending := s.reconciling.Load(); pending != nil {
+		select {
+		case <-*pending:
+		case <-ctx.Done():
+		}
+	}
 	ready := s.replica != nil && s.Ready() == nil
 	for i, e := range events {
 		out[i].Err = Pending
@@ -291,7 +300,17 @@ func (s *Stream) writeWindow(ctx context.Context, batch []request, retryMissing 
 		return results, e
 	}
 	if e = s.commitWindow(ctx, parts); e != nil {
-		return nil, e
+		// A lost reply or interrupted projection may leave the complete
+		// batch durable. Resolve that ambiguity once inside the original
+		// budget. Never resubmit a proposal on the basis of an error.
+		if !retryMissing || s.replica == nil || ctx.Err() != nil || errors.Is(e, domain.Corrupt) ||
+			errors.Is(e, domain.Denied) || errors.Is(e, domain.Invalid) || errors.Is(e, context.Canceled) {
+			return nil, e
+		}
+		if err := s.reconcilePublication(ctx); err != nil {
+			return nil, err
+		}
+		retryMissing = false
 	}
 	// drain read back the persisted rows, verified every linked receipt
 	// and the tenant index, and persisted the confirmed publication.
@@ -343,6 +362,19 @@ func (s *Stream) writeWindow(ctx context.Context, batch []request, retryMissing 
 		}
 	}
 	return results, nil
+}
+
+func (s *Stream) reconcilePublication(ctx context.Context) error {
+	resolved := make(chan struct{})
+	s.reconciling.Store(&resolved)
+	s.healthy.Store(nil)
+	defer func() {
+		s.reconciling.Store(nil)
+		close(resolved)
+	}()
+	check, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	defer cancel()
+	return s.advance(check, true, 0)
 }
 
 // A warm return has to replay the tail and recheck the tenant index
