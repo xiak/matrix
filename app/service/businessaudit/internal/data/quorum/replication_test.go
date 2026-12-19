@@ -225,6 +225,81 @@ func TestThreeVotersRequireFreshMajority(t *testing.T) {
 	if !slices.Equal(commands, []string{"first", "second"}) {
 		t.Fatal("committed data lost", commands)
 	}
+	// Restore a healthy majority without the preferred entrance. Read
+	// proofs alone must not preempt it. Under sustained local demand the
+	// incumbent can voluntarily transfer and all entries must survive.
 	stop(0)
+	start(1)
+	prefix := waitFor(1, second-1)
+	start(0)
+	prefix = waitFor(0, prefix-1)
+	for _, value := range []string{"third", "fourth", "fifth"} {
+		if e := nodes[0].Propose(t.Context(), []byte(value)); e != nil {
+			t.Fatal(e)
+		}
+		prefix = waitFor(0, prefix)
+		// A ReadIndex may arrive before the follower's local save.
+		deadline := time.Now().Add(4 * time.Second)
+		for {
+			state, _, err := stores[0].InitialState()
+			if err != nil || time.Now().After(deadline) {
+				t.Fatal("forwarded entry not durable", err)
+			}
+			if state.GetCommit() >= prefix {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		waitFor(0, prefix-1)
+	}
+	after := waitFor(0, prefix)
+	state, _, err := stores[0].InitialState()
+	if err != nil || state.GetVote() != 1 || state.GetCommit() < after {
+		t.Fatal("preferred entrance did not regain leadership", err, state, after)
+	}
+	entries, err = stores[0].Entries(second+1, after+1, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands = nil
+	for _, op := range entries {
+		if len(op.Data) > 0 {
+			commands = append(commands, string(op.Data))
+		}
+	}
+	if !slices.Equal(commands, []string{"third", "fourth", "fifth"}) {
+		t.Fatal("handoff lost forwarded data", commands)
+	}
+	stop(0)
+	stop(1)
 	stop(2)
+}
+
+func TestForwardingNeedsSustainedLocalDemandAndFreshDurability(t *testing.T) {
+	var f forwarding
+	if f.caughtUp(3, 8, 8, 8) {
+		t.Fatal("idle follower")
+	}
+	for _, term := range []uint64{3, 4} {
+		for i := uint64(8); i < 10; i++ {
+			f.proposal(term, i)
+			f.proposal(term, i)
+			if f.caughtUp(term, i+1, i+1, i+1) || f.caughtUp(term, i+1, i+1, i+1) {
+				t.Fatal("failed to distinguish sustained traffic from one forwarded burst")
+			}
+		}
+	}
+	f.proposal(4, 10)
+	if f.caughtUp(3, 11, 11, 11) || f.caughtUp(4, 10, 10, 10) || f.caughtUp(4, 11, 10, 11) || f.caughtUp(4, 11, 11, 12) {
+		t.Fatal("stale, uncommitted or incomplete local prefix")
+	}
+	if !f.caughtUp(4, 11, 11, 11) {
+		t.Fatal("sustained forwarding did not request handoff")
+	}
+	for i := uint64(11); i < 16; i++ {
+		f.proposal(4, i)
+		if f.caughtUp(4, i+1, i+1, i+1) {
+			t.Fatal("repeated transfer in same term")
+		}
+	}
 }

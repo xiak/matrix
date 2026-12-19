@@ -402,6 +402,19 @@ func (s *Stream) Run(ctx context.Context) error {
 			// intake. Stage its next durable entry during the WAN proof too.
 			if !justPublished {
 				durable = n
+				// Two proposals in one admission can reach a follower a
+				// WAN round trip apart. Avoid two independent projections
+				// when the second commit is already on its way. Never hold
+				// local proposals, cold recovery or a backlog for grouping.
+				if s.replica != nil && s.capacity > domain.SegmentLimit && n == s.applied.Load()+1 && s.Ready() == nil && len(s.queue) == 0 {
+					select {
+					case next := <-s.log.Changes():
+						durable = max(durable, next)
+					case <-time.After(95 * time.Millisecond):
+					case <-ctx.Done():
+						return nil
+					}
+				}
 			}
 			continue
 		case <-time.After(300 * time.Millisecond):
@@ -439,8 +452,8 @@ func (s *Stream) Run(ctx context.Context) error {
 						batch = append(batch, r)
 						// Once a sustained burst arrives, stop waiting for an
 						// impossible full window. Never extend its first deadline.
-						if limit > domain.SegmentLimit && len(batch) == limit*3/4 && time.Until(closeAt) > 6*time.Millisecond {
-							delay.Reset(6 * time.Millisecond)
+						if limit > domain.SegmentLimit && len(batch) == limit*3/4 && time.Until(closeAt) > 16*time.Millisecond {
+							delay.Reset(16 * time.Millisecond)
 						}
 					}
 				case <-delay.C:
@@ -547,7 +560,23 @@ func (s *Stream) stageAndProbe(ctx context.Context, durable uint64) (uint64, *ti
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- s.replayNext(work, after) }()
+	// Both entries must already be locally committed. Stage sequentially
+	// under the storage cursor, overlapping only the independent proof.
+	staged := after
+	go func() {
+		for staged < min(durable, after+2) {
+			err := s.replayNext(work, staged)
+			if staged > after && errors.Is(err, domain.Backlog) {
+				break
+			}
+			if err != nil {
+				done <- err
+				return
+			}
+			staged++
+		}
+		done <- nil
+	}()
 	target, proof, err := s.probe(ctx)
 	if err != nil {
 		cancel()
@@ -559,12 +588,12 @@ func (s *Stream) stageAndProbe(ctx context.Context, durable uint64) (uint64, *ti
 	if err != nil {
 		return 0, nil, err
 	}
-	if local != nil || target <= after {
+	if local != nil || target < staged {
 		return 0, nil, Pending
 	}
-	// Only this freshly staged entry has not yet been sent to search.
-	// The proof can cover more than the coalesced notification.
-	if err := s.replayRange(ctx, after+1, target, segmentsPerPage-1); err != nil {
+	// The proof can cover more than the coalesced notification. Never
+	// extend the page beyond the original replay or delivery budget.
+	if err := s.replayRange(ctx, staged, target, segmentsPerPage-int(staged-after)); err != nil {
 		return 0, nil, err
 	}
 	return target, proof, nil
