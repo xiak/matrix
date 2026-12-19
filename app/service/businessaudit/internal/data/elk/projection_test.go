@@ -351,19 +351,26 @@ func TestSharedBatchReconcilesConflictsBeforeDeletingTransit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
+	project := func(rows []domain.Record) error {
+		verify, err := p.ProjectBatch(t.Context(), rows)
+		if err != nil {
+			return err
+		}
+		return verify(t.Context())
+	}
 	other := records[1]
 	other.Receipt.Space = "foreign"
-	if err := p.ProjectBatch(t.Context(), []domain.Record{records[0], other}); err != domain.Denied || requests.Load() != 0 {
+	if err := project([]domain.Record{records[0], other}); err != domain.Denied || requests.Load() != 0 {
 		t.Fatal("tenant isolation", err)
 	}
-	if err := p.ProjectBatch(t.Context(), records); err != domain.Corrupt || deletes.Load() != 0 {
+	if err := project(records); err != domain.Corrupt || deletes.Load() != 0 {
 		t.Fatal("forged duplicate", err)
 	}
 	correct.Store(true)
-	if err := p.ProjectBatch(t.Context(), records); err == nil || deletes.Load() != 1 {
+	if err := project(records); err == nil || deletes.Load() != 1 {
 		t.Fatal("ignored incomplete delete response", err)
 	}
-	if err := p.ProjectBatch(t.Context(), records); err != nil || deletes.Load() != 2 {
+	if err := project(records); err != nil || deletes.Load() != 2 {
 		t.Fatal("retry", err)
 	}
 }

@@ -82,16 +82,16 @@ func New(ctx context.Context, sites [2]string, roots *x509.CertPool, credential 
 	return c, nil
 }
 
-func (c *Client) ready(check *http.Client, site string, budget time.Duration) (bool, bool) {
+func (c *Client) ready(check *http.Client, site string, budget time.Duration) (ready, windows, paused bool) {
 	ctx, cancel := context.WithTimeout(c.lifetime, budget)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", site+"/ready", nil)
 	res, err := check.Do(req)
 	if err != nil {
-		return false, false
+		return false, false, false
 	}
 	res.Body.Close()
-	return res.StatusCode == http.StatusNoContent, res.Header.Get("Accept-Post") == intakewire.MediaType
+	return res.StatusCode == http.StatusNoContent, res.Header.Get("Accept-Post") == intakewire.MediaType, res.StatusCode == http.StatusServiceUnavailable
 }
 
 func (c *Client) monitor(check *http.Client) {
@@ -100,11 +100,12 @@ func (c *Client) monitor(check *http.Client) {
 	defer ticker.Stop()
 	var streak [2]int
 	var draining *route
+	var reconsider time.Time
 	for {
-		var ok, windows [2]bool
+		var ok, windows, paused [2]bool
 		var probes sync.WaitGroup
 		for i, site := range c.sites {
-			probes.Go(func() { ok[i], windows[i] = c.ready(check, site, 240*time.Millisecond) })
+			probes.Go(func() { ok[i], windows[i], paused[i] = c.ready(check, site, 240*time.Millisecond) })
 		}
 		probes.Wait()
 		old := c.current.Load()
@@ -112,7 +113,7 @@ func (c *Client) monitor(check *http.Client) {
 			// A stalled probe connection must not cancel a whole window
 			// of writes. Confirm loss on an independent, bounded connection.
 			confirm := c.channel()
-			ok[old.index], windows[old.index] = c.ready(confirm, c.sites[old.index], 200*time.Millisecond)
+			ok[old.index], windows[old.index], paused[old.index] = c.ready(confirm, c.sites[old.index], 200*time.Millisecond)
 			confirm.CloseIdleConnections()
 		}
 		for i, up := range ok {
@@ -128,6 +129,19 @@ func (c *Client) monitor(check *http.Client) {
 			next = 0
 		case ok[1]:
 			next = 1
+		}
+		// A reachable but paused entrance can be refreshing a quorum
+		// proof. Withdraw new submissions immediately, but give the
+		// original route a short opportunity to return its receipts.
+		// A transport outage never waits for this grace period.
+		if old != nil {
+			reconsider = time.Time{}
+			if paused[old.index] && next >= 0 && next != old.index {
+				reconsider = time.Now().Add(550 * time.Millisecond)
+				next = -1
+			}
+		} else if draining != nil && paused[draining.index] && time.Now().Before(reconsider) {
+			next = -1
 		}
 		if old == nil && next >= 0 || old != nil && old.index != next {
 			var r *route
@@ -300,6 +314,11 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 			}
 		}
 		pause := min(25*time.Millisecond<<min(result.Attempts, 4), 400*time.Millisecond)
+		if method == "POST" && result.Attempts > 0 && routeForCall() == r && r != nil {
+			// Give the health loop a full observation before a rejected
+			// admission is replayed on the same entrance.
+			pause = max(pause, 150*time.Millisecond)
+		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(pause):

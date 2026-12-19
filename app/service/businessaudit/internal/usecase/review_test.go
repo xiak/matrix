@@ -575,6 +575,39 @@ func TestDurableReplayRequiresProofForBothStagedEntries(t *testing.T) {
 	}
 }
 
+func TestPublicationJoinsSearchAndRealtimeVerification(t *testing.T) {
+	for _, tc := range []struct {
+		realtime, search, want error
+	}{{nil, nil, nil}, {domain.Corrupt, nil, domain.Corrupt}, {Pending, nil, Pending}, {nil, Pending, Pending}, {Pending, domain.Corrupt, domain.Corrupt}} {
+		synctest.Test(t, func(t *testing.T) {
+			f, _, _ := reviewExample(t)
+			store := &pendingProjection{rows: f.records, applied: 1}
+			realtime, search := make(chan struct{}), make(chan struct{})
+			r := &Replica{Search: f,
+				ProjectBatch: func(context.Context, []domain.Record) (func(context.Context) error, error) {
+					return func(context.Context) error {
+						close(realtime)
+						<-search
+						if store.published.Through != 0 {
+							t.Error("premature confirmation")
+						}
+						return tc.realtime
+					}, nil
+				},
+				Complete: func(context.Context, int64) error {
+					<-realtime
+					close(search)
+					return tc.search
+				},
+			}
+			stream := NewStream(domain.Source{Space: "beta", ID: "app"}, store, observedCommit(1), r, false, domain.Plan{EventsPerSegment: 512})
+			if err := stream.apply(t.Context(), domain.Recovery{}, f.records[:1]); err != tc.want || (store.published.Through == 1) != (tc.want == nil) {
+				t.Fatal("incorrect publication", err, store.published)
+			}
+		})
+	}
+}
+
 func TestDurableReplayPreservesInterruptedProjectionMembership(t *testing.T) {
 	for _, hint := range []uint64{0, 1} {
 		f, _, _ := reviewExample(t)
@@ -584,12 +617,12 @@ func TestDurableReplayPreservesInterruptedProjectionMembership(t *testing.T) {
 		interrupted := true
 		var pages [][]domain.Record
 		replica := &Replica{Search: f, Complete: func(context.Context, int64) error { return nil },
-			ProjectBatch: func(_ context.Context, rows []domain.Record) error {
+			ProjectBatch: func(_ context.Context, rows []domain.Record) (func(context.Context) error, error) {
 				pages = append(pages, rows)
 				if interrupted {
-					return Pending
+					return nil, Pending
 				}
-				return nil
+				return func(context.Context) error { return nil }, nil
 			},
 		}
 		open := func() *Stream {
@@ -789,7 +822,10 @@ func TestTwoSegmentAdmissionRequiresCommittedPredecessorAndExactReceipts(t *test
 		j := &competingJournal{plan: p, changes: make(chan uint64, 1), competeAt: race}
 		f.visible = 1024
 		var pages []int
-		rep := &Replica{Search: f, ProjectBatch: func(_ context.Context, rows []domain.Record) error { pages = append(pages, len(rows)); return nil }, Complete: func(context.Context, int64) error { return nil }}
+		rep := &Replica{Search: f, ProjectBatch: func(_ context.Context, rows []domain.Record) (func(context.Context) error, error) {
+			pages = append(pages, len(rows))
+			return func(context.Context) error { return nil }, nil
+		}, Complete: func(context.Context, int64) error { return nil }}
 		s := NewStream(src, j, j, rep, false, p)
 		now := time.Now()
 		s.healthy.Store(&now)
