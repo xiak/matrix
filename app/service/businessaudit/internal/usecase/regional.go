@@ -79,12 +79,13 @@ func (p Regional) run(ctx context.Context, space string) {
 // The receiver has no access to the source ledger or customer credentials.
 // Validate the entire chain before sending any data to the local ELK.
 type Replica struct {
-	Space, Stream string
-	Index         Projection
-	Search        IndexView
-	ProjectBatch  func(context.Context, []domain.Record) (verify func(context.Context) error, err error)
-	Check         func(context.Context) error
-	Complete      func(context.Context, int64) error
+	Space, Stream  string
+	Index          Projection
+	Search         IndexView
+	ReportProgress func(uint64) uint64
+	ProjectBatch   func(context.Context, []domain.Record) (verify func(context.Context) error, err error)
+	Check          func(context.Context) error
+	Complete       func(context.Context, int64) error
 }
 
 func (p Replica) Apply(ctx context.Context, epoch int64, rows []domain.Record) (domain.ProjectionReply, error) {
