@@ -46,6 +46,35 @@ type proposal struct {
 	done chan error
 }
 
+// A remote leader can remain in place after a successful service failback.
+// Only the preferred entrance asks for a voluntary Raft transfer, after
+// sustained forwarding and fresh proof of its local durable position.
+type forwarding struct {
+	term, since          uint64
+	forwarded, requested bool
+	rounds               int
+}
+
+func (f *forwarding) proposal(term, committed uint64) {
+	if f.term != term {
+		*f = forwarding{term: term}
+	}
+	if !f.forwarded {
+		f.since = committed
+		f.forwarded = true
+	}
+}
+
+func (f *forwarding) caughtUp(term, index, committed, last uint64) bool {
+	if !f.forwarded || f.requested || term != f.term || index <= f.since || index != committed || last != committed {
+		return false
+	}
+	f.forwarded = false
+	f.rounds++
+	f.requested = f.rounds >= 3
+	return f.requested
+}
+
 type Voter struct {
 	id           uint64
 	peers        []Peer
@@ -271,9 +300,10 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 	committed := h.GetCommit()
 	// The first contracted voter is the preferred write entrance. On a
 	// pristine journal give it a head start to avoid forwarding every
-	// proposal across regions. Never preempt an established leader.
+	// proposal across regions. Existing terms never use this campaign.
 	bootstrap := v.id == 1 && h.GetTerm() == 0 && committed == 0
 	ticks := 0
+	var forwarded forwarding
 	for {
 		for n.HasReady() {
 			if ctx.Err() != nil {
@@ -313,13 +343,29 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 					}
 				}
 			}
+			transfer := false
 			for _, state := range ready.ReadStates {
 				if pending.done != nil && bytes.Equal(state.RequestCtx, pending.token) {
+					if v.id == 1 && forwarded.forwarded && !forwarded.requested && pending.ctx.Err() == nil {
+						st := n.BasicStatus()
+						if st.Lead != 0 && st.Lead != v.id {
+							last, err := j.LastIndex()
+							if err != nil {
+								return err
+							}
+							transfer = forwarded.caughtUp(st.GetTerm(), state.Index, committed, last)
+						}
+					}
 					pending.done <- state.Index
 					pending = read{}
 				}
 			}
 			n.Advance(ready)
+			if transfer {
+				// The incumbent decides whether to hand off. Neither the
+				// request nor a new term authorizes any receipt.
+				n.TransferLeader(v.id)
+			}
 			// A request forwarded to the lost leader may never receive a
 			// ReadState. Bind a new round to the same caller and deadline.
 			// The previous leader's delayed response must not satisfy it.
@@ -360,7 +406,13 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 			pending = r
 			n.ReadIndex(r.token)
 		case p := <-v.writes:
-			p.done <- n.Propose(p.data)
+			err := n.Propose(p.data)
+			if err == nil && v.id == 1 {
+				if st := n.BasicStatus(); st.Lead != 0 && st.Lead != v.id {
+					forwarded.proposal(st.GetTerm(), committed)
+				}
+			}
+			p.done <- err
 		}
 	}
 }

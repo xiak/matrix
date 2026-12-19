@@ -557,6 +557,24 @@ func (p *pendingProjection) ConfirmSite(_ context.Context, _ string, proof domai
 	return nil
 }
 
+func TestDurableReplayRequiresProofForBothStagedEntries(t *testing.T) {
+	for _, tc := range []struct {
+		committed        observedCommit
+		capacity, staged int64
+		want             error
+	}{{1, 3, 2, Pending}, {2, 3, 2, nil}, {2, 1, 1, nil}, {3, 3, 3, nil}} {
+		f, _, _ := reviewExample(t)
+		store := &pendingProjection{rows: f.records, capacity: tc.capacity}
+		stream := NewStream(domain.Source{Space: "beta", ID: "app"}, store, tc.committed, nil, true, domain.Plan{EventsPerSegment: 512})
+		now := time.Now()
+		stream.healthy.Store(&now)
+		target, _, err := stream.stageAndProbe(t.Context(), 2)
+		if err != tc.want || err == nil && target != uint64(tc.committed) || int64(store.applied) != tc.staged || store.published.Through != 0 || stream.applied.Load() != 0 {
+			t.Fatal("staged prefix escaped its proof or projection budget", tc, target, err, store.applied, store.published)
+		}
+	}
+}
+
 func TestDurableReplayPreservesInterruptedProjectionMembership(t *testing.T) {
 	for _, hint := range []uint64{0, 1} {
 		f, _, _ := reviewExample(t)
