@@ -34,11 +34,11 @@ type SegmentStore interface {
 type request struct {
 	ctx    context.Context
 	event  domain.Event
-	result chan answer
+	result chan AdmissionResult
 }
-type answer struct {
-	receipt domain.Receipt
-	err     error
+type AdmissionResult struct {
+	Receipt domain.Receipt
+	Err     error
 }
 
 type Stream struct {
@@ -73,23 +73,42 @@ func (s *Stream) visible(n int64) bool {
 }
 
 func (s *Stream) submit(ctx context.Context, e domain.Event) (domain.Receipt, error) {
-	if s.replica == nil || s.Ready() != nil {
-		return domain.Receipt{}, Pending
-	}
+	a := s.ReceiveWindow(ctx, []domain.Event{e})[0]
+	return a.Receipt, a.Err
+}
+
+// ReceiveWindow shares transport overhead only. Every event still owns an
+// independent admission decision, quota check, identity and receipt. Queue
+// the whole input before waiting so a slow confirmation cannot serialize it.
+func (s *Stream) ReceiveWindow(ctx context.Context, events []domain.Event) []AdmissionResult {
+	out := make([]AdmissionResult, len(events))
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	req := request{ctx, e, make(chan answer, 1)}
-	select {
-	case s.queue <- req:
-	default:
-		return domain.Receipt{}, Pending
+	waiting := make([]chan AdmissionResult, len(events))
+	ready := s.replica != nil && s.Ready() == nil
+	for i, e := range events {
+		out[i].Err = Pending
+		if !ready || ctx.Err() != nil {
+			continue
+		}
+		result := make(chan AdmissionResult, 1)
+		select {
+		case s.queue <- request{ctx, e, result}:
+			waiting[i] = result
+		default:
+		}
 	}
-	select {
-	case a := <-req.result:
-		return a.receipt, a.err
-	case <-ctx.Done():
-		return domain.Receipt{}, Pending
+	for i, result := range waiting {
+		if result == nil {
+			continue
+		}
+		select {
+		case out[i] = <-result:
+		case <-ctx.Done():
+			return out
+		}
 	}
+	return out
 }
 
 func encodeSegment(segment domain.Segment) ([]byte, error) {
@@ -144,7 +163,7 @@ func decodeSegment(raw []byte) (*domain.Segment, error) {
 
 // Both segments use the same locked head and UTC quota bucket. An earlier
 // event in either part is also an idempotency candidate.
-func (s *Stream) prepare(ctx context.Context, batch []request) ([]domain.Segment, []answer, error) {
+func (s *Stream) prepare(ctx context.Context, batch []request) ([]domain.Segment, []AdmissionResult, error) {
 	ids := make([]string, 0, len(batch))
 	for _, req := range batch {
 		if domain.ValidID(req.event.ID) {
@@ -167,7 +186,7 @@ func (s *Stream) prepare(ctx context.Context, batch []request) ([]domain.Segment
 	}
 	var parts []domain.Segment
 	var size int
-	results := make([]answer, len(batch))
+	results := make([]AdmissionResult, len(batch))
 	for i, req := range batch {
 		ev := req.event
 		var prior *domain.Receipt
@@ -181,7 +200,7 @@ func (s *Stream) prepare(ctx context.Context, batch []request) ([]domain.Segment
 		case domain.RateLimited:
 			e = &PeakLimit{RetryAt: now.Truncate(time.Second).Add(time.Second)}
 		}
-		results[i] = answer{r, e}
+		results[i] = AdmissionResult{r, e}
 		if e != nil || prior != nil {
 			continue
 		}
@@ -191,7 +210,7 @@ func (s *Stream) prepare(ctx context.Context, batch []request) ([]domain.Segment
 			size = 0
 		}
 		if size+r.Bytes > 480<<10 {
-			results[i] = answer{err: Pending}
+			results[i] = AdmissionResult{Err: Pending}
 			continue
 		}
 		size += r.Bytes
@@ -261,11 +280,11 @@ func (s *Stream) commitWindow(ctx context.Context, parts []domain.Segment) error
 	return nil
 }
 
-func (s *Stream) write(ctx context.Context, batch []request) ([]answer, error) {
+func (s *Stream) write(ctx context.Context, batch []request) ([]AdmissionResult, error) {
 	return s.writeWindow(ctx, batch, s.capacity > domain.SegmentLimit)
 }
 
-func (s *Stream) writeWindow(ctx context.Context, batch []request, retryMissing bool) ([]answer, error) {
+func (s *Stream) writeWindow(ctx context.Context, batch []request, retryMissing bool) ([]AdmissionResult, error) {
 	parts, results, e := s.prepare(ctx, batch)
 	if e != nil || len(parts) == 0 {
 		return results, e
@@ -283,7 +302,7 @@ func (s *Stream) writeWindow(ctx context.Context, batch []request, retryMissing 
 	// Reconcile identities against the actual ledger in either case.
 	ids := make([]string, 0, len(batch))
 	for i, a := range results {
-		if a.err == nil {
+		if a.Err == nil {
 			ids = append(ids, batch[i].event.ID)
 		}
 	}
@@ -294,20 +313,20 @@ func (s *Stream) writeWindow(ctx context.Context, batch []request, retryMissing 
 	var missing []request
 	var positions []int
 	for i, a := range results {
-		if a.err != nil {
+		if a.Err != nil {
 			continue
 		}
 		r, ok := confirmed[batch[i].event.ID]
 		if !ok || !s.visible(r.Sequence) {
-			results[i] = answer{err: Pending}
+			results[i] = AdmissionResult{Err: Pending}
 			if !ok && retryMissing && batch[i].ctx.Err() == nil {
 				missing = append(missing, batch[i])
 				positions = append(positions, i)
 			}
 		} else if !r.Matches(batch[i].event) {
-			results[i] = answer{err: domain.Conflict}
+			results[i] = AdmissionResult{Err: domain.Conflict}
 		} else {
-			results[i].receipt = r
+			results[i].Receipt = r
 		}
 	}
 	// On handover, a competing prefix can leave some proposals absent.
@@ -410,6 +429,7 @@ func (s *Stream) Run(ctx context.Context) error {
 			} else if busy && limit > domain.SegmentLimit && len(s.queue) < limit/2 {
 				coalesce = 130 * time.Millisecond
 			}
+			closeAt := time.Now().Add(coalesce)
 			delay := time.NewTimer(coalesce)
 		gather:
 			for len(batch) < limit {
@@ -417,6 +437,11 @@ func (s *Stream) Run(ctx context.Context) error {
 				case r := <-s.queue:
 					if r.ctx.Err() == nil {
 						batch = append(batch, r)
+						// Once a sustained burst arrives, stop waiting for an
+						// impossible full window. Never extend its first deadline.
+						if limit > domain.SegmentLimit && len(batch) == limit*3/4 && time.Until(closeAt) > 6*time.Millisecond {
+							delay.Reset(6 * time.Millisecond)
+						}
 					}
 				case <-delay.C:
 					break gather
@@ -449,7 +474,7 @@ func (s *Stream) Run(ctx context.Context) error {
 			}
 			for i, r := range batch {
 				if e != nil {
-					r.result <- answer{err: Pending}
+					r.result <- AdmissionResult{Err: Pending}
 				} else {
 					r.result <- results[i]
 				}

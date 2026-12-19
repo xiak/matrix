@@ -1,0 +1,8 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "intakewire",
+    srcs = ["window.go"],
+    importpath = "github.com/xiak/matrix/app/service/businessaudit/internal/service/intakewire",
+    visibility = ["//app/service/businessaudit:__subpackages__"],
+)

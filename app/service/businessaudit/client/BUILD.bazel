@@ -3,12 +3,16 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "client",
-    srcs = ["intake.go"],
+    srcs = [
+        "intake.go",
+        "window.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/businessaudit/client",
     visibility = ["//visibility:public"],
     deps = [
         "//api/contractjson",
         "//app/service/businessaudit/internal/domain",
+        "//app/service/businessaudit/internal/service/intakewire",
     ],
 )
 
@@ -16,4 +20,5 @@ go_test(
     name = "client_test",
     srcs = ["intake_test.go"],
     embed = [":client"],
+    deps = ["//app/service/businessaudit/internal/service/intakewire"],
 )
