@@ -250,6 +250,7 @@ func (p protection) runVoter(ctx context.Context, l postgres.Ledger, src domain.
 		replica = &usecase.Replica{Space: src.Space, Stream: src.ID, Index: index, Search: index, Complete: index.Complete, Check: func(ctx context.Context) error { return index.CheckAccess(ctx, nil) }}
 		if p.Contract.Plan.EventsPerSegment > domain.SegmentLimit {
 			replica.ProjectBatch = index.ProjectBatch
+			replica.ReportProgress = v.ReportProgress
 		}
 	}
 	stream := usecase.NewStream(src, l, v, replica, p.Role == "standby", p.Contract.Plan)
