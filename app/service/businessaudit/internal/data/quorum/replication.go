@@ -324,6 +324,13 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 				select {
 				case v.changed <- n:
 				default:
+					// Preserve the newest durable upper bound. A slow
+					// projector must not mistake a backlog for one arrival.
+					select {
+					case <-v.changed:
+					default:
+					}
+					v.changed <- n // single journal writer
 				}
 			}
 			for _, m := range ready.Messages {

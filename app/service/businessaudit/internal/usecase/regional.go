@@ -82,7 +82,7 @@ type Replica struct {
 	Space, Stream string
 	Index         Projection
 	Search        IndexView
-	ProjectBatch  func(context.Context, []domain.Record) error
+	ProjectBatch  func(context.Context, []domain.Record) (verify func(context.Context) error, err error)
 	Check         func(context.Context) error
 	Complete      func(context.Context, int64) error
 }

@@ -732,32 +732,72 @@ func (s *Stream) apply(ctx context.Context, pos domain.Recovery, rows []domain.R
 		pos.Digest = r.Receipt.Digest
 	}
 	if s.replica != nil {
-		if s.replica.ProjectBatch != nil {
-			if e := s.replica.ProjectBatch(ctx, rows); e != nil {
-				return e
-			}
-		} else if e := s.replica.project(ctx, rows, 80); e != nil {
-			return e
-		}
-		for round := 0; ; round++ {
-			n, e := s.replica.Search.Visible(ctx, rows)
-			if e != nil {
-				return e
-			}
-			if n == len(rows) {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Duration(min(18+round*4, 45)) * time.Millisecond):
-			}
-		}
-		if e := s.replica.Complete(ctx, pos.Through); e != nil {
-			return e
+		if err := s.projectAndVerify(ctx, rows, pos.Through); err != nil {
+			return err
 		}
 	}
 	return s.store.ConfirmSite(ctx, s.source.ID, domain.ProjectionReply{Epoch: pos.Term, Count: pos.Through, Digest: pos.Digest})
+}
+
+// A create response is never sufficient. Reconcile real-time documents
+// and the relay while search catches up. Join both proofs before allowing
+// publication, including on cancellation or partial projection failure.
+func (s *Stream) projectAndVerify(ctx context.Context, rows []domain.Record, through int64) error {
+	if s.replica.ProjectBatch == nil {
+		if err := s.replica.project(ctx, rows, 80); err != nil {
+			return err
+		}
+		return s.verifySearch(ctx, rows, through)
+	}
+	verify, err := s.replica.ProjectBatch(ctx, rows)
+	if err != nil {
+		return err
+	}
+	if verify == nil {
+		return Pending
+	}
+	work, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		err := verify(work)
+		if err != nil {
+			cancel()
+		}
+		done <- err
+	}()
+	search := s.verifySearch(work, rows, through)
+	if search != nil {
+		cancel()
+	}
+	confirmed := <-done
+	if errors.Is(search, domain.Corrupt) || errors.Is(confirmed, domain.Corrupt) {
+		return domain.Corrupt
+	}
+	if search != nil && !errors.Is(search, context.Canceled) {
+		return search
+	}
+	if confirmed != nil {
+		return confirmed
+	}
+	return search
+}
+
+func (s *Stream) verifySearch(ctx context.Context, rows []domain.Record, through int64) error {
+	for round := 0; ; round++ {
+		n, e := s.replica.Search.Visible(ctx, rows)
+		if e != nil {
+			return e
+		}
+		if n == len(rows) {
+			return s.replica.Complete(ctx, through)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(min(18+round*4, 45)) * time.Millisecond):
+		}
+	}
 }
 
 // Check retained links and tenant-scoped documents in bounded pages.
