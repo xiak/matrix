@@ -434,6 +434,25 @@ func (s *Stream) replayNext(ctx context.Context, after uint64) error {
 	return s.store.ApplySegment(ctx, s.source, after+1, b)
 }
 
+const segmentsPerPage = 4
+
+// Fill a fresh projection page with adjacent committed segments. Each
+// transaction enforces the workspace backlog and projection row limits.
+// Never extend an old, possibly partially delivered, high-volume page.
+func (s *Stream) replayRange(ctx context.Context, after, target uint64, slots int) error {
+	for ; after < target && slots > 0; slots-- {
+		err := s.replayNext(ctx, after)
+		if errors.Is(err, domain.Backlog) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		after++
+	}
+	return nil
+}
+
 // A durable notification allows us to stage the next committed entry
 // while ReadIndex is in flight. The journal enforces the applied cursor
 // and committed bound in storage. No search publication, routing change
@@ -460,6 +479,11 @@ func (s *Stream) stageAndProbe(ctx context.Context, durable uint64) (uint64, *ti
 	}
 	if local != nil || target <= after {
 		return 0, nil, Pending
+	}
+	// Only this freshly staged entry has not yet been sent to search.
+	// The proof can cover more than the coalesced notification.
+	if err := s.replayRange(ctx, after+1, target, segmentsPerPage-1); err != nil {
+		return 0, nil, err
 	}
 	return target, proof, nil
 }
@@ -528,31 +552,24 @@ func (s *Stream) drain(ctx context.Context, target uint64) (domain.Recovery, err
 		if e != nil {
 			return position, e
 		}
-		if n >= target && len(rows) == 0 {
+		if n > target {
+			return position, Pending
+		}
+		if n == target && len(rows) == 0 {
 			return position, nil
 		}
-		// The high-volume transport groups ciphertext by committed
-		// segment. After a crash, finish that exact segment before
-		// applying another, even if the log has advanced meanwhile.
-		segments := 4
-		if s.capacity > domain.SegmentLimit {
-			segments = 1
-		}
-		if n < target && len(rows) < domain.ProjectionLimit && (segments > 1 || len(rows) == 0) {
-			// Do not block on a future commit after reaching the read barrier.
-			for count := 0; n < target && count < segments; count++ {
-				err := s.replayNext(ctx, n)
-				if errors.Is(err, domain.Backlog) {
-					break
-				}
-				if err != nil {
-					return position, err
-				}
-				n++
+		// A crash can leave an entire page awaiting confirmation.
+		// Replay that exact relay membership before extending the suffix.
+		if n < target && len(rows) < domain.ProjectionLimit && (s.capacity <= domain.SegmentLimit || len(rows) == 0) {
+			if err := s.replayRange(ctx, n, target, segmentsPerPage); err != nil {
+				return position, err
 			}
-			_, position, rows, e = s.store.Page(ctx, s.source.ID, -1)
+			n, position, rows, e = s.store.Page(ctx, s.source.ID, -1)
 			if e != nil {
 				return position, e
+			}
+			if n > target {
+				return position, Pending
 			}
 		}
 		if len(rows) != 0 {

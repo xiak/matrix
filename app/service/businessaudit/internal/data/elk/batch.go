@@ -128,7 +128,7 @@ func (p *Projection) bulk(ctx context.Context, ids []string, rows []domain.Recor
 
 // Logstash transports opaque groups. Every event still carries its own
 // tenant- and document-bound ciphertext. Group identity and membership
-// follow the committed segment, never the subset left after a partial write.
+// follow the persisted delivery page, never the subset left after a partial write.
 const relaySize = 32
 
 type sealedGroup struct {
