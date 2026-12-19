@@ -249,6 +249,17 @@ func exerciseWANSite(t *testing.T, ctx context.Context, root string, team *servi
 		}
 		if op.op == "/abort" {
 			op.response <- []byte("stopping")
+			if v.Local == 1 {
+				// Distinguish replication lag from an unavailable ingress.
+				// Report cursors only, after the driver stopped measuring.
+				probe, stop := context.WithTimeout(ctx, time.Second)
+				var committed, applied, visible int64
+				err := db.QueryRow(probe, "SELECT committed,applied,(site_state->>'through')::bigint FROM "+schema+".ballot,"+schema+".workspace").Scan(&committed, &applied, &visible)
+				stop()
+				if err == nil {
+					t.Logf("WAN standby committed=%d applied=%d visibleEvents=%d", committed, applied, visible)
+				}
+			}
 			t.Fatal("driver aborted the run")
 		}
 		if op.op != "/finish" {
