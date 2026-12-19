@@ -276,6 +276,7 @@ func (s *Stream) Run(ctx context.Context) error {
 	recovered := false
 	var resume time.Time
 	var localThrough int64
+	var durable uint64
 	// A successful write has already crossed a fresh barrier. Serve the
 	// next queued batch from this verified prefix unless new work arrived.
 	justPublished := false
@@ -287,9 +288,10 @@ func (s *Stream) Run(ctx context.Context) error {
 		var err error
 		if !justPublished || s.Ready() != nil {
 			work, cancel := context.WithTimeout(ctx, deadline)
-			err = s.advance(work, !recovered || s.Ready() != nil, 0)
+			err = s.advance(work, !recovered || s.Ready() != nil, durable)
 			cancel()
 		}
+		durable = 0
 		justPublished = false
 		if err != nil {
 			s.healthy.Store(nil)
@@ -323,6 +325,11 @@ func (s *Stream) Run(ctx context.Context) error {
 		case n := <-s.log.Changes():
 			// A read may already have covered this coalesced notification.
 			justPublished = n != 0 && n <= s.applied.Load()
+			// A follower with no local submissions must keep pace with
+			// intake. Stage its next durable entry during the WAN proof too.
+			if !justPublished {
+				durable = n
+			}
 			continue
 		case <-time.After(300 * time.Millisecond):
 			continue
