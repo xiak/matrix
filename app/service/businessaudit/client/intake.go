@@ -34,7 +34,7 @@ type route struct {
 // belongs to the caller's deadline and does not consume a network attempt.
 // Reads and probes never compete for these slots.
 // Leave room for the next partial segment while replies cross the WAN.
-const maxOutstandingWrites = 960
+const maxOutstandingWrites = 896
 
 type Client struct {
 	dispatch chan struct{}
