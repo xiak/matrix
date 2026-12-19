@@ -206,6 +206,12 @@ func TestSegmentWindowIsExplicitAndFitsPendingAllowance(t *testing.T) {
 			t.Fatal("window", n)
 		}
 	}
+	for _, c := range []struct{ segment, pending, window int }{{0, 4096, 256}, {512, 600, 600}, {384, 1024, 768}, {512, 4096, 1024}, {1024, 4096, 1024}} {
+		p.EventsPerSegment, p.MaxPending = c.segment, int64(c.pending)
+		if !p.Valid() || p.AdmissionWindow() != c.window {
+			t.Fatal("intake crossed a quota or projection boundary", c)
+		}
+	}
 	for _, n := range []int{-1, 1, 255, 1025} {
 		p.EventsPerSegment = n
 		if p.Valid() {

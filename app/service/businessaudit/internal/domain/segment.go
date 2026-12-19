@@ -13,6 +13,16 @@ const ProjectionLimit = 4 * SegmentLimit
 // The previous immutable contract omitted this setting.
 func (p Plan) SegmentCapacity() int { return max(SegmentLimit, p.EventsPerSegment) }
 
+// AdmissionWindow bounds an intake turn, not a log entry. At most two
+// contracted high-volume segments may share the same publication proof.
+func (p Plan) AdmissionWindow() int {
+	n := p.SegmentCapacity()
+	if n == SegmentLimit {
+		return n
+	}
+	return max(n, min(2*n, ProjectionLimit, int(p.MaxPending)))
+}
+
 type Segment struct {
 	Through  int64     `json:"through"`
 	Previous string    `json:"previous"`

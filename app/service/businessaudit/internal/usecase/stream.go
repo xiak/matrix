@@ -56,7 +56,7 @@ type Stream struct {
 }
 
 func NewStream(source domain.Source, store SegmentStore, log OrderedLog, replica *Replica, standby bool, plan domain.Plan) *Stream {
-	return &Stream{source: source, capacity: plan.SegmentCapacity(), store: store, log: log, replica: replica, standby: standby, queue: make(chan request, domain.ProjectionLimit*2)}
+	return &Stream{source: source, capacity: plan.AdmissionWindow(), store: store, log: log, replica: replica, standby: standby, queue: make(chan request, domain.ProjectionLimit*2)}
 }
 
 const readinessWindow = 3 * time.Second
@@ -142,10 +142,9 @@ func decodeSegment(raw []byte) (*domain.Segment, error) {
 	return &b, nil
 }
 
-// One conditional proposal protects the entire admission window. An earlier
-// admitted ID in this window is also an idempotency candidate.
-func (s *Stream) prepare(ctx context.Context, batch []request) (domain.Segment, []answer, error) {
-	var b domain.Segment
+// Both segments use the same locked head and UTC quota bucket. An earlier
+// event in either part is also an idempotency candidate.
+func (s *Stream) prepare(ctx context.Context, batch []request) ([]domain.Segment, []answer, error) {
 	ids := make([]string, 0, len(batch))
 	for _, req := range batch {
 		if domain.ValidID(req.event.ID) {
@@ -155,15 +154,18 @@ func (s *Stream) prepare(ctx context.Context, batch []request) (domain.Segment, 
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	plan, h, known, err := s.store.Admission(ctx, s.source, now, ids)
 	if err != nil {
-		return b, nil, err
+		return nil, nil, err
 	}
 	if !plan.Segmented {
-		return b, nil, domain.Denied
+		return nil, nil, domain.Denied
 	}
 	if h.Pending != 0 || h.Sequence != s.progress.Load() {
-		return b, nil, Pending
+		return nil, nil, Pending
 	}
-	b = domain.Segment{At: now, Through: h.Sequence, Previous: h.Previous}
+	if len(batch) > plan.AdmissionWindow() {
+		return nil, nil, Pending
+	}
+	var parts []domain.Segment
 	var size int
 	results := make([]answer, len(batch))
 	for i, req := range batch {
@@ -183,65 +185,98 @@ func (s *Stream) prepare(ctx context.Context, batch []request) (domain.Segment, 
 		if e != nil || prior != nil {
 			continue
 		}
-		// Keep even incompressible inputs within the wire frame budget.
+		// The wire frame bound applies to each independent log entry.
+		if len(parts) == 0 || len(parts[len(parts)-1].Events) == plan.SegmentCapacity() {
+			parts = append(parts, domain.Segment{At: now, Through: h.Sequence, Previous: h.Previous})
+			size = 0
+		}
 		if size+r.Bytes > 480<<10 {
 			results[i] = answer{err: Pending}
 			continue
 		}
 		size += r.Bytes
+		b := &parts[len(parts)-1]
 		b.Events = append(b.Events, ev)
 		b.Digest = r.Digest
 		known[ev.ID] = r
 		h.Include(r)
 	}
-	return b, results, nil
+	return parts, results, nil
+}
+
+// The next conditional proposal depends on the exact committed predecessor.
+// A forwarded proposal, a wake-up, or a concurrent append at the same index
+// is insufficient. Only the last publication releases receipts.
+func (s *Stream) commitWindow(ctx context.Context, parts []domain.Segment) error {
+	proposedAt := s.applied.Load()
+	for i, part := range parts {
+		raw, err := encodeSegment(part)
+		if err != nil {
+			return err
+		}
+		if err = s.log.Propose(ctx, raw); err != nil {
+			return err
+		}
+		resent := false
+		for s.progress.Load() <= part.Through {
+			var durable uint64
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case durable = <-s.log.Changes():
+				if durable != 0 && durable <= s.applied.Load() {
+					continue
+				}
+			case <-time.After(150 * time.Millisecond):
+			}
+			if i+1 < len(parts) && durable == proposedAt+1 && s.Ready() == nil {
+				stored, err := s.store.Committed(ctx, proposedAt)
+				if err != nil {
+					return err
+				}
+				if bytes.Equal(stored, raw) {
+					proposedAt = durable
+					break
+				}
+			}
+			if err = s.advance(ctx, s.Ready() != nil, durable); err != nil {
+				return err
+			}
+			// A leadership marker can overtake a forwarded proposal.
+			// Reissue it once only after a fresh proof of the same prefix.
+			if !resent && s.progress.Load() == part.Through && s.applied.Load() > proposedAt && s.verified.Digest == part.Previous {
+				if err = s.log.Propose(ctx, raw); err != nil {
+					return err
+				}
+				resent = true
+			}
+		}
+		if s.progress.Load() > part.Through {
+			if !part.ConfirmedBy(s.verified) {
+				return nil // Reconcile against the winning prefix.
+			}
+			proposedAt = s.applied.Load()
+		}
+	}
+	return nil
 }
 
 func (s *Stream) write(ctx context.Context, batch []request) ([]answer, error) {
-	b, results, e := s.prepare(ctx, batch)
-	if e != nil || len(b.Events) == 0 {
+	return s.writeWindow(ctx, batch, s.capacity > domain.SegmentLimit)
+}
+
+func (s *Stream) writeWindow(ctx context.Context, batch []request, retryMissing bool) ([]answer, error) {
+	parts, results, e := s.prepare(ctx, batch)
+	if e != nil || len(parts) == 0 {
 		return results, e
 	}
-	raw, err := encodeSegment(b)
-	if err != nil {
-		return nil, err
-	}
-	proposedAt := s.applied.Load()
-	resent := false
-	if err = s.log.Propose(ctx, raw); err != nil {
-		return nil, err
-	}
-	// A proposal can be forwarded without being committed. Wake on a
-	// durable change and always obtain a fresh quorum proof. The timer
-	// bounds missed notifications, including a discarded proposal.
-	for s.progress.Load() == b.Through {
-		var durable uint64
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case durable = <-s.log.Changes():
-			if durable != 0 && durable <= s.applied.Load() {
-				continue
-			}
-		case <-time.After(150 * time.Millisecond):
-		}
-		if e = s.advance(ctx, s.Ready() != nil, durable); e != nil {
-			return nil, e
-		}
-		// An election marker can overtake a proposal forwarded to a lost
-		// leader. Resend the same conditional append once, only after a
-		// fresh majority proves the log moved without extending this chain.
-		if !resent && s.progress.Load() == b.Through && s.applied.Load() > proposedAt && s.verified.Digest == b.Previous {
-			if err = s.log.Propose(ctx, raw); err != nil {
-				return nil, err
-			}
-			resent = true
-		}
+	if e = s.commitWindow(ctx, parts); e != nil {
+		return nil, e
 	}
 	// drain read back the persisted rows, verified every linked receipt
 	// and the tenant index, and persisted the confirmed publication.
 	// Only that exact prefix can confirm these prepared receipts.
-	if b.ConfirmedBy(s.verified) {
+	if parts[len(parts)-1].ConfirmedBy(s.verified) {
 		return results, nil
 	}
 	// A competing proposal may have won, or another segment followed it.
@@ -256,6 +291,8 @@ func (s *Stream) write(ctx context.Context, batch []request) ([]answer, error) {
 	if e != nil {
 		return nil, e
 	}
+	var missing []request
+	var positions []int
 	for i, a := range results {
 		if a.err != nil {
 			continue
@@ -263,10 +300,26 @@ func (s *Stream) write(ctx context.Context, batch []request) ([]answer, error) {
 		r, ok := confirmed[batch[i].event.ID]
 		if !ok || !s.visible(r.Sequence) {
 			results[i] = answer{err: Pending}
+			if !ok && retryMissing && batch[i].ctx.Err() == nil {
+				missing = append(missing, batch[i])
+				positions = append(positions, i)
+			}
 		} else if !r.Matches(batch[i].event) {
 			results[i] = answer{err: domain.Conflict}
 		} else {
 			results[i].receipt = r
+		}
+	}
+	// On handover, a competing prefix can leave some proposals absent.
+	// Re-admit only those live requests, once, using the new head, quotas
+	// and original budget. Never retry a conflict or an invisible receipt.
+	if len(missing) != 0 && s.Ready() == nil {
+		recovered, err := s.writeWindow(ctx, missing, false)
+		if err != nil {
+			return nil, err
+		}
+		for i, pos := range positions {
+			results[pos] = recovered[i]
 		}
 	}
 	return results, nil
@@ -276,6 +329,7 @@ func (s *Stream) Run(ctx context.Context) error {
 	recovered := false
 	var resume time.Time
 	var localThrough int64
+	var busy bool
 	var durable uint64
 	// A successful write has already crossed a fresh barrier. Serve the
 	// next queued batch from this verified prefix unless new work arrived.
@@ -348,11 +402,13 @@ func (s *Stream) Run(ctx context.Context) error {
 			if limit > domain.SegmentLimit && (localThrough == 0 || s.progress.Load() != localThrough) {
 				limit = 64
 			}
-			// Under sustained load the queue is usually one partial window
-			// short of capacity. Do not wait for a WAN round trip to fill it.
+			// After a large publication, allow its receipts to reach the
+			// producer before closing a nearly empty successor window.
 			coalesce := 45 * time.Millisecond
-			if len(s.queue) >= limit*3/4 || limit > domain.SegmentLimit && len(s.queue) >= limit/2 {
+			if len(s.queue) >= limit*3/4 {
 				coalesce = 3 * time.Millisecond
+			} else if busy && limit > domain.SegmentLimit && len(s.queue) < limit/2 {
+				coalesce = 130 * time.Millisecond
 			}
 			delay := time.NewTimer(coalesce)
 		gather:
@@ -376,6 +432,7 @@ func (s *Stream) Run(ctx context.Context) error {
 			work, cancel := context.WithTimeout(ctx, 9*time.Second)
 			started, before := time.Now(), s.progress.Load()
 			results, e := s.write(work, batch)
+			busy = e == nil && len(batch) > domain.SegmentLimit
 			cancel()
 			if e == nil {
 				localThrough = s.progress.Load()

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -682,6 +683,123 @@ func TestRejoinValidatesBoundaryTailAndSearch(t *testing.T) {
 	f.records[0].Event.Actor = "changed"
 	if err := s.verify(t.Context(), head); err != domain.Corrupt {
 		t.Fatal("cold restart skipped old records", err)
+	}
+}
+
+type competingJournal struct {
+	rows      []domain.Record
+	applied   uint64
+	published domain.Recovery
+	plan      domain.Plan
+	entries   [][]byte
+	changes   chan uint64
+	head      domain.Head
+	competeAt int
+}
+
+func (j *competingJournal) Page(context.Context, string, int64) (uint64, domain.Recovery, []domain.Record, error) {
+	return j.applied, j.published, j.rows[j.published.Through:], nil
+}
+func (j *competingJournal) ConfirmSite(_ context.Context, _ string, proof domain.ProjectionReply) error {
+	if proof.Count != j.head.Sequence || proof.Digest != j.head.Previous {
+		return domain.Corrupt
+	}
+	j.published.Through, j.published.Digest = proof.Count, proof.Digest
+	return nil
+}
+func (j *competingJournal) Changes() <-chan uint64 { return j.changes }
+func (j *competingJournal) Barrier(context.Context) (uint64, error) {
+	return uint64(len(j.entries)), nil
+}
+func (j *competingJournal) Admission(context.Context, domain.Source, time.Time, []string) (domain.Plan, domain.Head, map[string]domain.Receipt, error) {
+	prior := map[string]domain.Receipt{}
+	for _, r := range j.rows {
+		prior[r.Event.ID] = r.Receipt
+	}
+	j.head.Pending = j.head.Sequence - j.published.Through
+	return j.plan, j.head, prior, nil
+}
+func (j *competingJournal) Propose(_ context.Context, raw []byte) error {
+	b, e := decodeSegment(raw)
+	if e != nil {
+		return e
+	}
+	if len(j.entries)+1 == j.competeAt {
+		// A shorter committed prefix can win either conditional append.
+		b.Events = b.Events[:1]
+		r, err := domain.Accept(domain.Source{Space: "beta", ID: "app", Actions: []string{"contract.approved"}}, j.plan, domain.Head{Sequence: b.Through, Previous: b.Previous}, nil, b.Events[0], b.At)
+		if err != nil {
+			return err
+		}
+		b.Digest = r.Digest
+		raw, e = encodeSegment(*b)
+		if e != nil {
+			return e
+		}
+	}
+	j.entries = append(j.entries, raw)
+	j.changes <- uint64(len(j.entries))
+	return nil
+}
+func (j *competingJournal) Committed(_ context.Context, after uint64) ([]byte, error) {
+	if after != j.applied || after >= uint64(len(j.entries)) {
+		return nil, domain.Corrupt
+	}
+	return j.entries[after], nil
+}
+func (j *competingJournal) ApplySegment(_ context.Context, source domain.Source, n uint64, part *domain.Segment) error {
+	if n != j.applied+1 {
+		return domain.Corrupt
+	}
+	rows, err := part.Replay(source, j.plan, j.head)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		j.head.Include(r.Receipt)
+	}
+	j.rows = append(j.rows, rows...)
+	j.applied = n
+	return nil
+}
+
+func TestTwoSegmentAdmissionRequiresCommittedPredecessorAndExactReceipts(t *testing.T) {
+	for _, race := range []int{0, 1, 2} {
+		f, _, _ := reviewExample(t)
+		src := domain.Source{Space: "beta", ID: "app", Actions: []string{"contract.approved"}}
+		p := domain.Plan{Tier: "professional", Revision: "batch", EventsPerDay: 900, EventsPerSecond: 1024, ConcurrentQueries: 1, RetentionDays: 30, MaxEventBytes: 1024, MaxPending: 1024, Segmented: true, EventsPerSegment: 512}
+		j := &competingJournal{plan: p, changes: make(chan uint64, 1), competeAt: race}
+		f.visible = 1024
+		var pages []int
+		rep := &Replica{Search: f, ProjectBatch: func(_ context.Context, rows []domain.Record) error { pages = append(pages, len(rows)); return nil }, Complete: func(context.Context, int64) error { return nil }}
+		s := NewStream(src, j, j, rep, false, p)
+		now := time.Now()
+		s.healthy.Store(&now)
+		ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+		batch := make([]request, 903)
+		for i := range batch {
+			ev := f.records[0].Event
+			ev.ID = "event-" + strconv.Itoa(i)
+			batch[i] = request{ctx: ctx, event: ev}
+		}
+		batch[900], batch[901] = batch[0], batch[0]
+		batch[901].event.Target = "changed"
+		got, err := s.write(ctx, batch)
+		stop()
+		if err != nil || len(got) != len(batch) || len(j.rows) != 900 || j.published.Through != 900 || !s.visible(900) || s.visible(901) {
+			t.Fatal("incomplete admission", race, err, len(j.rows), len(j.entries), j.applied, j.published.Through, s.progress.Load(), pages)
+		}
+		if race == 0 && (len(pages) != 1 || pages[0] != 900 || len(j.entries) != 2) {
+			t.Fatal("expected a single verified page spanning two committed segments", pages)
+		}
+		for i, a := range got[:900] {
+			if a.err != nil || a.receipt != j.rows[i].Receipt || !a.receipt.Matches(batch[i].event) || a.receipt.Sequence != int64(i+1) {
+				t.Fatal("receipt diverged on conditional append", race, i, a.err)
+			}
+		}
+		if got[900] != got[0] || got[901].err != domain.Conflict || !errors.Is(got[902].err, domain.Exhausted) {
+			t.Fatal("duplicate, conflict or quota crossed the segment boundary")
+		}
 	}
 }
 
