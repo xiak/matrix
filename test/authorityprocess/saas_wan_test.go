@@ -83,6 +83,70 @@ func wanIdentity(t *testing.T, dir, name, cert string) tls.Certificate {
 	return c
 }
 
+// The driver brackets the write workload. Snapshot the VM separately
+// from the chargeable component meters, which also include verification.
+type hostReading struct {
+	total, busy, app, memory, ram int64
+}
+
+func readHost(t *testing.T, pid int) hostReading {
+	t.Helper()
+	read := func(path string) string {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal("host meter", err)
+		}
+		return string(raw)
+	}
+	decimal := func(s string) int64 {
+		v, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || v < 0 {
+			t.Fatal("host counter")
+		}
+		return v
+	}
+	// user and nice already include the guest counters. Exclude idle,
+	// I/O wait and stolen time from the CPU consumed by the VM.
+	var r hostReading
+	line, _, _ := strings.Cut(read("/proc/stat"), "\n")
+	cpu := strings.Fields(line)
+	if len(cpu) < 9 || cpu[0] != "cpu" {
+		t.Fatal("missing processor counters")
+	}
+	for i, s := range cpu[1:9] {
+		v := decimal(s)
+		r.total += v
+		if i != 3 && i != 4 && i != 7 {
+			r.busy += v
+		}
+	}
+	stat := read(fmt.Sprintf("/proc/%d/stat", pid))
+	// Skip pid and the command (which may contain spaces).
+	fields := strings.Fields(stat[strings.LastIndex(stat, ")")+1:])
+	if len(fields) < 13 {
+		t.Fatal("missing process counters")
+	}
+	r.app = decimal(fields[11]) + decimal(fields[12])
+	var available int64
+	for _, l := range strings.Split(read("/proc/meminfo"), "\n") {
+		f := strings.Fields(l)
+		if len(f) != 3 || f[2] != "kB" {
+			continue
+		}
+		switch f[0] {
+		case "MemTotal:":
+			r.ram = decimal(f[1])
+		case "MemAvailable:":
+			available = decimal(f[1])
+		}
+	}
+	if available <= 0 || available >= r.ram {
+		t.Fatal("invalid available memory")
+	}
+	r.memory = r.ram - available
+	return r
+}
+
 type siteCommand struct {
 	op       string
 	value    []byte
@@ -240,10 +304,34 @@ func exerciseWANSite(t *testing.T, ctx context.Context, root string, team *servi
 	h := sha256.Sum256([]byte("business-audit/v1/" + regionalSpace))
 	schema := "audit_" + hex.EncodeToString(h[:12])
 	var resume func()
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	var measuring bool
+	var started time.Time
+	var initial hostReading
+	var memory, samples, peak int64
+	var gaps []int64
 	for {
 		var op siteCommand
 		select {
 		case op = <-ops:
+		case <-tick.C:
+			if measuring {
+				current := readHost(t, s.app.command.Process.Pid)
+				samples++
+				memory += current.memory
+				peak = max(peak, current.memory)
+				// No probes of a deliberately paused database. The application
+				// and OS counters still cover the full outage.
+				if resume == nil {
+					var gap int64
+					if err := db.QueryRow(ctx, "SELECT committed-applied FROM "+schema+".ballot").Scan(&gap); err != nil || gap < 0 {
+						t.Fatal("invalid replay gap", err)
+					}
+					gaps = append(gaps, gap)
+				}
+			}
+			continue
 		case <-ctx.Done():
 			t.Fatal("trial timed out")
 		}
@@ -266,6 +354,25 @@ func exerciseWANSite(t *testing.T, ctx context.Context, root string, team *servi
 			assertAuthorityProcessRunning(t, role, s.app)
 		}
 		switch op.op {
+		case "/measure":
+			if v.Local > 1 || !started.IsZero() {
+				t.Fatal("invalid meter start")
+			}
+			started = time.Now()
+			initial = readHost(t, s.app.command.Process.Pid)
+			measuring = true
+		case "/measured":
+			if !measuring || samples == 0 || len(gaps) == 0 {
+				t.Fatal("missing host samples")
+			}
+			measuring = false
+			end := readHost(t, s.app.command.Process.Pid)
+			total := end.total - initial.total
+			if total <= 0 || end.busy <= initial.busy || end.app <= initial.app || end.ram != initial.ram {
+				t.Fatal("discontinuous host counters")
+			}
+			slices.Sort(gaps)
+			t.Logf("WAN hostStats=%s spanMs=%d samples=%d cpuTicks=%d busyTicks=%d appTicks=%d memoryKB=%d peakKB=%d ramKB=%d gapSamples=%d gapP99=%d gapMax=%d", role, time.Since(started).Milliseconds(), samples, total, end.busy-initial.busy, end.app-initial.app, memory/samples, peak, end.ram, len(gaps), gaps[len(gaps)*99/100], gaps[len(gaps)-1])
 		case "/entrance":
 			if resume != nil || v.Local != 0 {
 				t.Fatal("invalid entrance loss")
@@ -518,7 +625,15 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 	}
 	completions := make([]protectionReceipt, writes+2)
 	completions[1] = first
-	var timings []int64
+	var timings, steady []int64
+	var opened time.Time
+	var duration time.Duration
+	var extraAttempts int
+	if writes == 1000000 {
+		for site := range 2 {
+			control(site, "measure", "")
+		}
+	}
 	start := time.Now()
 	workers.Go(func() {
 		tick := time.NewTicker(30 * time.Millisecond)
@@ -624,6 +739,21 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 			}
 			retries += r.attempts - 1
 			timings = append(timings, r.elapsed)
+			// Fixed completion ranges, chosen before the run. All calls
+			// including failures, transitions and drain still count globally.
+			if writes == 1000000 {
+				if !opened.IsZero() {
+					steady = append(steady, r.elapsed)
+					extraAttempts += r.attempts - 1
+				}
+				switch ok {
+				case 150000, 500000, 800000:
+					opened = time.Now()
+				case 350000, 700000, 950000:
+					duration += time.Since(opened)
+					opened = time.Time{}
+				}
+			}
 			// Count business calls overlapping the same ten-second interval
 			// in each run. Keep their full latency, including the queue,
 			// even if the acknowledgement came after the interval closed.
@@ -703,6 +833,16 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 	elapsed := time.Since(start)
 	cancel()
 	workers.Wait()
+	if writes == 1000000 {
+		for site := range 2 {
+			control(site, "measured", "")
+		}
+		if len(steady) != 550000 || duration <= 0 {
+			t.Fatal("incomplete steady ranges")
+		}
+		slices.Sort(steady)
+		t.Logf("WAN steady=%d elapsedMs=%d p99Ms=%d retries=%d", len(steady), duration.Milliseconds(), steady[len(steady)*99/100]/1000, extraAttempts)
+	}
 	if stage != len(events) || readErrors.Load() != 0 || recentReads.Load() == 0 {
 		t.Fatal("unfinished failure sequence", stage)
 	}
