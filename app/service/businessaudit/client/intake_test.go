@@ -1,8 +1,10 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -12,6 +14,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/xiak/matrix/app/service/businessaudit/internal/service/intakewire"
 )
 
 func TestAmbiguousSubmissionAndGuardedReturn(t *testing.T) {
@@ -434,4 +438,123 @@ func TestTransientProbeFailureDoesNotReplayAPendingWrite(t *testing.T) {
 	if err != nil || got.Status != 200 || got.Endpoint != primary.URL || got.Attempts != 1 || attempts.Load() != 1 || string(got.Body) != "confirmed" {
 		t.Fatal("unnecessary handover", got, err, attempts.Load())
 	}
+}
+
+type windowTransport func(*http.Request) (*http.Response, error)
+
+func (f windowTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestWindowPreservesPerEventResultsAndAttemptBudgets(t *testing.T) {
+	for _, mode := range []string{"mixed", "reordered", "substituted", "truncated", "old server", "authority denied"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				input := []string{`{"eventId":"one"}`, `{ "eventId":"one","targetRef":"conflict" }`, `{"eventId":"quota"}`}
+				want := map[string]int{input[0]: 400, input[1]: 409, input[2]: 429}
+				var windows, singles atomic.Int32
+				send := windowTransport(func(req *http.Request) (*http.Response, error) {
+					response := func(status int, body []byte) (*http.Response, error) {
+						return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewReader(body))}, nil
+					}
+					if req.URL.Host != "a.test" || req.URL.Path != "/v1/events" || req.Method != "POST" || req.Header.Get("Authorization") != "Bearer test" {
+						t.Error("unexpected request")
+					}
+					if req.Header.Get("Content-Type") == "application/json" {
+						singles.Add(1)
+						body, _ := io.ReadAll(req.Body)
+						return response(want[string(body)], body)
+					}
+					var q intakewire.Window
+					if req.Header.Get("Content-Type") != intakewire.MediaType || json.NewDecoder(req.Body).Decode(&q) != nil || len(q.Events) != 3 {
+						t.Error("unexpected event count")
+						return response(403, nil)
+					}
+					n := windows.Add(1)
+					var reply intakewire.Reply
+					for _, body := range q.Events {
+						reply.Results = append(reply.Results, intakewire.Result{Input: intakewire.Input(body), Status: want[string(body)], Body: body})
+					}
+					if n == 1 {
+						switch mode {
+						case "reordered":
+							reply.Results[0], reply.Results[1] = reply.Results[1], reply.Results[0]
+						case "substituted":
+							reply.Results[1].Status = 200
+						case "truncated":
+							reply.Results = reply.Results[:2]
+						case "old server":
+							return response(415, nil)
+						case "authority denied":
+							return response(403, nil)
+						}
+					}
+					body, _ := json.Marshal(reply)
+					return response(200, body)
+				})
+				c := &Client{lifetime: ctx, token: "test", sites: [2]string{"https://a.test", "https://b.test"}, dispatch: make(chan struct{}, 4)}
+				r := &route{live: ctx, writes: &http.Client{Transport: send}}
+				r.windows.Store(true)
+				c.current.Store(r)
+				done := make(chan struct{}, len(input))
+				for _, ev := range input {
+					go func() {
+						defer func() { done <- struct{}{} }()
+						res, e := c.Submit(ctx, []byte(ev))
+						if mode == "authority denied" {
+							if e != nil || res.Status != 403 || res.Attempts != 1 {
+								t.Error("denial retried")
+							}
+							return
+						}
+						attempts := 2
+						if mode == "mixed" {
+							attempts = 1
+						}
+						if e != nil || res.Status != want[ev] || string(res.Body) != ev || res.Attempts != attempts {
+							t.Error("altered submission or reply", res.Status, res.Attempts, e)
+						}
+					}()
+				}
+				for range input {
+					<-done
+				}
+				if mode == "old server" && (windows.Load() != 1 || singles.Load() != 3 || r.windows.Load()) {
+					t.Fatal("no downgrade")
+				}
+				if mode != "old server" && singles.Load() != 0 {
+					t.Fatal("unexpected fallback")
+				}
+			})
+		})
+	}
+}
+
+func TestWindowDropsExpiredAndRetiredCallsWithoutSending(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &Client{lifetime: t.Context(), sites: [2]string{"https://a.test", "https://b.test"}, dispatch: make(chan struct{}, 2)}
+		send := windowTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host != "b.test" || r.Header.Get("Content-Type") != "application/json" {
+				t.Error("crossed route generation")
+			}
+			return &http.Response{StatusCode: 409, Body: io.NopCloser(strings.NewReader("conflict"))}, nil
+		})
+		r := &route{live: t.Context(), writes: &http.Client{Transport: send}}
+		r.windows.Store(true)
+		c.current.Store(r)
+		short, cancel := context.WithCancel(t.Context())
+		expired, live := make(chan Result, 1), make(chan Result, 1)
+		go func() { got, _ := c.Submit(short, []byte(`{"eventId":"expired"}`)); expired <- got }()
+		go func() { got, _ := c.Submit(t.Context(), []byte(`{"eventId":"live"}`)); live <- got }()
+		synctest.Wait()
+		cancel()
+		c.current.Store(&route{live: t.Context(), index: 1, writes: r.writes})
+		if got := <-expired; got.Attempts != 0 {
+			t.Fatal("expired call sent")
+		}
+		if got := <-live; got.Attempts != 1 || got.Status != 409 || got.Endpoint != c.sites[1] {
+			t.Fatal("call lost", got)
+		}
+	})
 }

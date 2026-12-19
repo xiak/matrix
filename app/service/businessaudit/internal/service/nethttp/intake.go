@@ -16,6 +16,7 @@ import (
 
 	"github.com/xiak/matrix/api/contractjson"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
+	"github.com/xiak/matrix/app/service/businessaudit/internal/service/intakewire"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/usecase"
 )
 
@@ -39,6 +40,7 @@ func New(registrations []Registration, check func(context.Context) error, review
 	if len(registrations) == 0 || check == nil {
 		return nil, domain.Invalid
 	}
+	streamed := true
 	sources := map[[32]byte]Registration{}
 	seen := map[[2]string]bool{}
 	for _, reg := range registrations {
@@ -55,6 +57,7 @@ func New(registrations []Registration, check func(context.Context) error, review
 				return nil, domain.Invalid
 			}
 		}
+		streamed = streamed && reg.Intake.Stream != nil
 		sources[id] = reg
 		seen[ref] = true
 	}
@@ -74,6 +77,9 @@ func New(registrations []Registration, check func(context.Context) error, review
 		if err := check(r.Context()); err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
+		}
+		if streamed {
+			w.Header().Set("Accept-Post", intakewire.MediaType)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -99,6 +105,9 @@ func New(registrations []Registration, check func(context.Context) error, review
 	}
 	route("POST /v1/events", func(i usecase.Intake, r *http.Request) (any, error) {
 		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err == nil && media == intakewire.MediaType && streamed {
+			return receiveWindow(i, r)
+		}
 		var e domain.Event
 		if err != nil || media != "application/json" || contractjson.DecodeObject(r.Body, 4096, &e) != nil {
 			return nil, domain.Invalid
@@ -180,7 +189,35 @@ func New(registrations []Registration, check func(context.Context) error, review
 	}), nil
 }
 
-func reply(w http.ResponseWriter, value any, err error) {
+func receiveWindow(i usecase.Intake, r *http.Request) (any, error) {
+	var window intakewire.Window
+	if contractjson.DecodeObject(r.Body, intakewire.MaxRequest, &window) != nil || len(window.Events) == 0 || len(window.Events) > intakewire.Limit {
+		return nil, domain.Invalid
+	}
+	events := make([]domain.Event, len(window.Events))
+	for k, raw := range window.Events {
+		if contractjson.DecodeObjectBytes(raw, 4096, &events[k]) != nil {
+			return nil, domain.Invalid
+		}
+	}
+	decisions := i.Stream.ReceiveWindow(r.Context(), events)
+	out := intakewire.Reply{Results: make([]intakewire.Result, len(events))}
+	for k, a := range decisions {
+		if errors.Is(a.Err, domain.Conflict) {
+			slog.Warn("audit event identity conflict", "workspace", i.Source.Space, "source", i.Source.ID)
+		}
+		status, value, _ := response(a.Receipt, a.Err)
+		body, e := json.Marshal(value)
+		if e != nil {
+			return nil, e
+		}
+		out.Results[k] = intakewire.Result{Input: intakewire.Input(window.Events[k]), Status: status, Body: append(body, '\n')}
+	}
+	return out, nil
+}
+
+func response(value any, err error) (int, any, string) {
+	var retry string
 	status := http.StatusOK
 	if err != nil {
 		var limit *usecase.DailyLimit
@@ -196,22 +233,30 @@ func reply(w http.ResponseWriter, value any, err error) {
 			code, status = "conflict", http.StatusConflict
 		case errors.As(err, &peak):
 			code, status = "peak_limit", http.StatusTooManyRequests
-			w.Header().Set("Retry-After", peak.RetryAt.UTC().Format(http.TimeFormat))
+			retry = peak.RetryAt.UTC().Format(http.TimeFormat)
 		case errors.As(err, &limit):
 			code, status = "daily_limit", http.StatusTooManyRequests
-			w.Header().Set("Retry-After", limit.RetryAt.UTC().Format(http.TimeFormat))
+			retry = limit.RetryAt.UTC().Format(http.TimeFormat)
 		case errors.Is(err, domain.Corrupt):
 			code, status = "integrity_failure", http.StatusConflict
 		case errors.Is(err, usecase.QueryBusy):
 			code, status = "query_capacity", http.StatusTooManyRequests
-			w.Header().Set("Retry-After", "1")
+			retry = "1"
 		case errors.Is(err, usecase.Pending):
 			code = "index_pending"
 		case errors.Is(err, domain.Backlog):
 			code = "delivery_capacity"
-			w.Header().Set("Retry-After", "60")
+			retry = "60"
 		}
 		value = map[string]string{"error": code}
+	}
+	return status, value, retry
+}
+
+func reply(w http.ResponseWriter, value any, err error) {
+	status, value, retry := response(value, err)
+	if retry != "" {
+		w.Header().Set("Retry-After", retry)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

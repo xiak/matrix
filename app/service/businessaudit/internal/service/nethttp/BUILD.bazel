@@ -14,6 +14,7 @@ matrix_go_library(
     deps = [
         "//api/contractjson",
         "//app/service/businessaudit/internal/domain",
+        "//app/service/businessaudit/internal/service/intakewire",
         "//app/service/businessaudit/internal/usecase",
     ],
 )
@@ -24,6 +25,7 @@ go_test(
     embed = [":nethttp"],
     deps = [
         "//app/service/businessaudit/internal/domain",
+        "//app/service/businessaudit/internal/service/intakewire",
         "//app/service/businessaudit/internal/usecase",
     ],
 )

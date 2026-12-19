@@ -1,7 +1,9 @@
 package nethttp
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
+	"github.com/xiak/matrix/app/service/businessaudit/internal/service/intakewire"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/usecase"
 )
 
@@ -80,5 +83,62 @@ func TestSourceOnly(t *testing.T) {
 	reply(w, nil, errors.New("private connection detail"))
 	if w.Code != 503 || strings.Contains(w.Body.String(), "private") {
 		t.Fatal("diagnostic leak")
+	}
+}
+
+func TestWindowBindsOneSourceAndRejectsMalformedEnvelopes(t *testing.T) {
+	token := strings.Repeat("af", 32)
+	reg := Registration{Credential: token, Audience: "business-audit-ingest", ExpiresAt: time.Now().Add(time.Hour), Intake: usecase.Intake{Store: unreachable{}, Source: domain.Source{Space: "team", ID: "orders", Actions: []string{"approve"}}, Now: time.Now}}
+	for _, active := range []bool{false, true} {
+		if active {
+			reg.Intake.Stream = &usecase.Stream{}
+		}
+		h, err := New([]Registration{reg}, func(context.Context) error { return nil }, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/ready", nil))
+		if (w.Header().Get("Accept-Post") == intakewire.MediaType) != active {
+			t.Fatal("unsupported advertisement")
+		}
+		send := func(raw []byte, key, tenant string, want int) []byte {
+			r := httptest.NewRequest("POST", "/v1/events", bytes.NewReader(raw))
+			r.Header.Set("Content-Type", intakewire.MediaType)
+			r.Header.Set("Authorization", "Bearer "+key)
+			if tenant != "" {
+				r.Header.Set("X-Tenant-ID", tenant)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != want || strings.Contains(w.Body.String(), token) {
+				t.Fatal("invalid window admission", w.Code, want)
+			}
+			return w.Body.Bytes()
+		}
+		pack := func(ev ...[]byte) []byte {
+			b, e := json.Marshal(intakewire.Window{Events: ev})
+			if e != nil {
+				t.Fatal(e)
+			}
+			return b
+		}
+		a, b := []byte(`{"eventId":"one"}`), []byte(`{"eventId":"two"}`)
+		if !active {
+			send(pack(a, b), token, "", 400)
+			continue
+		}
+		send(pack(a, b), "other", "", 403)
+		send(pack(a, b), token, "foreign", 400)
+		send([]byte(`{"events":[],"events":[]}`), token, "", 400)
+		send(pack(a, []byte(`{"eventId":"one","eventId":"two"}`)), token, "", 400)
+		send(pack(a, []byte(`{"Workspace":"other"}`)), token, "", 400)
+		send(pack(a, bytes.Repeat([]byte(" "), 4097)), token, "", 400)
+		send(pack(make([][]byte, intakewire.Limit+1)...), token, "", 400)
+		send(bytes.Repeat([]byte(" "), intakewire.MaxRequest+1), token, "", 400)
+		var reply intakewire.Reply
+		if json.Unmarshal(send(pack(a, b), token, "", 200), &reply) != nil || len(reply.Results) != 2 || reply.Results[0].Input != intakewire.Input(a) || reply.Results[1].Input != intakewire.Input(b) || reply.Results[0].Status != 503 || reply.Results[1].Status != 503 {
+			t.Fatal("an unready stream gave a misleading receipt")
+		}
 	}
 }

@@ -12,11 +12,13 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/xiak/matrix/api/contractjson"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
+	"github.com/xiak/matrix/app/service/businessaudit/internal/service/intakewire"
 )
 
 var Unavailable = errors.New("audit intake unavailable")
@@ -28,13 +30,16 @@ type route struct {
 	writes, reads *http.Client
 	writing       atomic.Int64
 	admitted      <-chan struct{}
+	windows       atomic.Bool
+	mu            sync.Mutex
+	waiting       *writeWindow
 }
 
 // Bound the number of ambiguous writes if a site disappears. Queueing
 // belongs to the caller's deadline and does not consume a network attempt.
 // Reads and probes never compete for these slots.
 // Leave room for the next partial segment while replies cross the WAN.
-const maxOutstandingWrites = 896
+const maxOutstandingWrites = 832
 
 type Client struct {
 	dispatch chan struct{}
@@ -77,16 +82,16 @@ func New(ctx context.Context, sites [2]string, roots *x509.CertPool, credential 
 	return c, nil
 }
 
-func (c *Client) ready(check *http.Client, site string, budget time.Duration) bool {
+func (c *Client) ready(check *http.Client, site string, budget time.Duration) (bool, bool) {
 	ctx, cancel := context.WithTimeout(c.lifetime, budget)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", site+"/ready", nil)
 	res, err := check.Do(req)
 	if err != nil {
-		return false
+		return false, false
 	}
 	res.Body.Close()
-	return res.StatusCode == http.StatusNoContent
+	return res.StatusCode == http.StatusNoContent, res.Header.Get("Accept-Post") == intakewire.MediaType
 }
 
 func (c *Client) monitor(check *http.Client) {
@@ -96,28 +101,18 @@ func (c *Client) monitor(check *http.Client) {
 	var streak [2]int
 	var draining *route
 	for {
-		var ok [2]bool
-		done := make(chan int, 2)
+		var ok, windows [2]bool
+		var probes sync.WaitGroup
 		for i, site := range c.sites {
-			go func() {
-				if c.ready(check, site, 240*time.Millisecond) {
-					done <- i
-					return
-				}
-				done <- -1
-			}()
+			probes.Go(func() { ok[i], windows[i] = c.ready(check, site, 240*time.Millisecond) })
 		}
-		for range 2 {
-			if i := <-done; i >= 0 {
-				ok[i] = true
-			}
-		}
+		probes.Wait()
 		old := c.current.Load()
 		if old != nil && !ok[old.index] && ok[1-old.index] {
 			// A stalled probe connection must not cancel a whole window
 			// of writes. Confirm loss on an independent, bounded connection.
 			confirm := c.channel()
-			ok[old.index] = c.ready(confirm, c.sites[old.index], 200*time.Millisecond)
+			ok[old.index], windows[old.index] = c.ready(confirm, c.sites[old.index], 200*time.Millisecond)
 			confirm.CloseIdleConnections()
 		}
 		for i, up := range ok {
@@ -144,6 +139,7 @@ func (c *Client) monitor(check *http.Client) {
 				writes, reads := c.channel(), c.channel()
 				context.AfterFunc(ctx, func() { writes.CloseIdleConnections(); reads.CloseIdleConnections() })
 				r = &route{index: next, live: ctx, stop: cancel, writes: writes, reads: reads}
+				r.windows.Store(windows[next])
 			}
 			if r != nil {
 				c.lastRead.Store(r)
@@ -272,10 +268,22 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 					continue
 				}
 			}
-			result.Endpoint = c.sites[r.index]
-			result.Attempts++
-			result.Attempted = time.Now()
-			status, data, err := c.attempt(ctx, r, method, result.Endpoint+path, body)
+			endpoint := c.sites[r.index]
+			var status int
+			var data []byte
+			var err error
+			var sent time.Time
+			if method == "POST" && r.windows.Load() {
+				status, data, sent, err = c.collect(ctx, r, body)
+			} else {
+				sent = time.Now()
+				status, data, err = c.attempt(ctx, r, method, endpoint+path, body, "application/json", 8192)
+			}
+			if !sent.IsZero() {
+				result.Endpoint = endpoint
+				result.Attempts++
+				result.Attempted = sent
+			}
 			if method == "POST" {
 				r.writing.Add(-1)
 				<-c.dispatch
@@ -305,7 +313,7 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 	}
 	return result, Unavailable
 }
-func (c *Client) attempt(parent context.Context, r *route, method, target string, body []byte) (int, []byte, error) {
+func (c *Client) attempt(parent context.Context, r *route, method, target string, body []byte, media string, limit int64) (int, []byte, error) {
 	timeout := 7 * time.Second
 	if method == "GET" {
 		timeout = 800 * time.Millisecond
@@ -320,7 +328,7 @@ func (c *Client) attempt(parent context.Context, r *route, method, target string
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	if method == "POST" {
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", media)
 	}
 	transport := r.writes
 	if method == "GET" {
@@ -331,8 +339,8 @@ func (c *Client) attempt(parent context.Context, r *route, method, target string
 		return 0, nil, e
 	}
 	defer resp.Body.Close()
-	raw, e := io.ReadAll(io.LimitReader(resp.Body, 8193))
-	if e != nil || len(raw) > 8192 {
+	raw, e := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if e != nil || int64(len(raw)) > limit {
 		return 0, nil, Unavailable
 	}
 	return resp.StatusCode, raw, nil

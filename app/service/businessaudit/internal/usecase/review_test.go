@@ -793,11 +793,11 @@ func TestTwoSegmentAdmissionRequiresCommittedPredecessorAndExactReceipts(t *test
 			t.Fatal("expected a single verified page spanning two committed segments", pages)
 		}
 		for i, a := range got[:900] {
-			if a.err != nil || a.receipt != j.rows[i].Receipt || !a.receipt.Matches(batch[i].event) || a.receipt.Sequence != int64(i+1) {
-				t.Fatal("receipt diverged on conditional append", race, i, a.err)
+			if a.Err != nil || a.Receipt != j.rows[i].Receipt || !a.Receipt.Matches(batch[i].event) || a.Receipt.Sequence != int64(i+1) {
+				t.Fatal("receipt diverged on conditional append", race, i, a.Err)
 			}
 		}
-		if got[900] != got[0] || got[901].err != domain.Conflict || !errors.Is(got[902].err, domain.Exhausted) {
+		if got[900] != got[0] || got[901].Err != domain.Conflict || !errors.Is(got[902].Err, domain.Exhausted) {
 			t.Fatal("duplicate, conflict or quota crossed the segment boundary")
 		}
 	}
@@ -880,7 +880,7 @@ func TestWriteRequiresConfirmedPrefixEvenAfterWakeup(t *testing.T) {
 				s.healthy.Store(&now)
 				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 				defer cancel()
-				done := make(chan []answer, 1)
+				done := make(chan []AdmissionResult, 1)
 				go func() {
 					got, err := s.write(ctx, []request{{event: e}, {event: e}})
 					if err != nil {
@@ -914,7 +914,7 @@ func TestWriteRequiresConfirmedPrefixEvenAfterWakeup(t *testing.T) {
 					t.Fatal("incomplete reply")
 				}
 				for _, a := range got {
-					if a.err != want || want == nil && a.receipt != p.winner.Receipt || want != nil && a.receipt.Sequence != 0 {
+					if a.Err != want || want == nil && a.Receipt != p.winner.Receipt || want != nil && a.Receipt.Sequence != 0 {
 						t.Fatal("returned an unverified receipt", a)
 					}
 				}
