@@ -480,6 +480,32 @@ func (p *followingLog) Page(context.Context, string, int64) (uint64, domain.Reco
 	}
 }
 
+func TestStandbyReplayReserveRequiresPublishedProgress(t *testing.T) {
+	s := &Stream{capacity: domain.ProjectionLimit}
+	if s.replayReserve(830, 830, time.Second) != 0 {
+		t.Fatal("preferred site throttled")
+	}
+	s.standby = true
+	for _, tc := range []struct {
+		calls         int
+		advanced      int64
+		elapsed, want time.Duration
+	}{
+		{64, 64, 2 * time.Second, 0}, {830, 0, time.Second, 0}, {830, 40, time.Second, 0},
+		{830, 820, 300 * time.Millisecond, 340 * time.Millisecond},
+		{830, 820, 900 * time.Millisecond, 450 * time.Millisecond},
+		{830, 820, 4 * time.Second, 520 * time.Millisecond},
+	} {
+		if got := s.replayReserve(tc.calls, tc.advanced, tc.elapsed); got != tc.want {
+			t.Fatal("unsafe reserve", tc, got)
+		}
+	}
+	s.capacity = domain.SegmentLimit
+	if s.replayReserve(128, 128, 300*time.Millisecond) != 150*time.Millisecond {
+		t.Fatal("existing segment contract changed")
+	}
+}
+
 func TestDurableReplayKeepsIdleStandbyCurrent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ready := make(chan struct{})
