@@ -123,8 +123,20 @@ func decodeSegment(raw []byte) (*domain.Segment, error) {
 	}
 	defer zr.Close()
 	data, e := io.ReadAll(io.LimitReader(zr, 1<<20+1))
+	if e != nil || in.Len() != 0 || len(data) > 1<<20 {
+		return nil, domain.Corrupt
+	}
+	// Locally encoded segments have a single canonical representation.
+	// Equality covers every key, value and delimiter. Noncanonical frames
+	// still need the closed-schema check, including duplicate member checks.
 	var b domain.Segment
-	if e != nil || in.Len() != 0 || contractjson.DecodeObjectBytes(data, 1<<20, &b) != nil {
+	if len(data) > 0 && data[len(data)-1] == '\n' && json.Unmarshal(data, &b) == nil {
+		if canonical, err := json.Marshal(b); err == nil && bytes.Equal(canonical, data[:len(data)-1]) {
+			return &b, nil
+		}
+	}
+	b = domain.Segment{}
+	if contractjson.DecodeObjectBytes(data, 1<<20, &b) != nil {
 		return nil, domain.Corrupt
 	}
 	return &b, nil
@@ -208,6 +220,9 @@ func (s *Stream) write(ctx context.Context, batch []request) ([]answer, error) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case durable = <-s.log.Changes():
+			if durable != 0 && durable <= s.applied.Load() {
+				continue
+			}
 		case <-time.After(150 * time.Millisecond):
 		}
 		if e = s.advance(ctx, s.Ready() != nil, durable); e != nil {
@@ -305,7 +320,9 @@ func (s *Stream) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-s.log.Changes():
+		case n := <-s.log.Changes():
+			// A read may already have covered this coalesced notification.
+			justPublished = n != 0 && n <= s.applied.Load()
 			continue
 		case <-time.After(300 * time.Millisecond):
 			continue
@@ -362,7 +379,7 @@ func (s *Stream) Run(ctx context.Context) error {
 				if s.capacity > domain.SegmentLimit {
 					// A slow election consumes no replay capacity. Keep a
 					// catch-up interval, without repeating the election delay.
-					pause = min(time.Since(started)/3, 300*time.Millisecond)
+					pause = min(time.Since(started)/4, 220*time.Millisecond)
 				}
 				resume = time.Now().Add(pause)
 			}
@@ -587,7 +604,7 @@ func (s *Stream) apply(ctx context.Context, pos domain.Recovery, rows []domain.R
 		} else if e := s.replica.project(ctx, rows, 80); e != nil {
 			return e
 		}
-		for {
+		for round := 0; ; round++ {
 			n, e := s.replica.Search.Visible(ctx, rows)
 			if e != nil {
 				return e
@@ -598,7 +615,7 @@ func (s *Stream) apply(ctx context.Context, pos domain.Recovery, rows []domain.R
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(45 * time.Millisecond):
+			case <-time.After(time.Duration(min(18+round*4, 45)) * time.Millisecond):
 			}
 		}
 		if e := s.replica.Complete(ctx, pos.Through); e != nil {

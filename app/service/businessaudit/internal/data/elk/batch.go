@@ -242,7 +242,7 @@ func (p *Projection) transfer(ctx context.Context, keys []string, rows []domain.
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After((15 << min(round, 2)) * time.Millisecond):
+		case <-time.After(time.Duration(min(15+round*5, 60)) * time.Millisecond):
 		}
 	}
 	return nil
