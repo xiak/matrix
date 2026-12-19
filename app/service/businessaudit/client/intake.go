@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -33,7 +34,7 @@ type route struct {
 // belongs to the caller's deadline and does not consume a network attempt.
 // Reads and probes never compete for these slots.
 // Leave room for the next partial segment while replies cross the WAN.
-const maxOutstandingWrites = 896
+const maxOutstandingWrites = 960
 
 type Client struct {
 	dispatch chan struct{}
@@ -41,6 +42,7 @@ type Client struct {
 	token    string
 	channel  func() *http.Client
 	current  atomic.Pointer[route]
+	lastRead atomic.Pointer[route]
 	lifetime context.Context
 }
 
@@ -68,11 +70,23 @@ func New(ctx context.Context, sites [2]string, roots *x509.CertPool, credential 
 	}
 	pool := roots.Clone()
 	channel := func() *http.Client {
-		return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}, ForceAttemptHTTP2: true, MaxConnsPerHost: 32, MaxIdleConnsPerHost: 32, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}, ForceAttemptHTTP2: true, MaxConnsPerHost: 8, MaxIdleConnsPerHost: 8, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	c := &Client{sites: sites, token: credential, channel: channel, lifetime: ctx, dispatch: make(chan struct{}, maxOutstandingWrites)}
 	go c.monitor(channel())
 	return c, nil
+}
+
+func (c *Client) ready(check *http.Client, site string, budget time.Duration) bool {
+	ctx, cancel := context.WithTimeout(c.lifetime, budget)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", site+"/ready", nil)
+	res, err := check.Do(req)
+	if err != nil {
+		return false
+	}
+	res.Body.Close()
+	return res.StatusCode == http.StatusNoContent
 }
 
 func (c *Client) monitor(check *http.Client) {
@@ -86,16 +100,9 @@ func (c *Client) monitor(check *http.Client) {
 		done := make(chan int, 2)
 		for i, site := range c.sites {
 			go func() {
-				ctx, cancel := context.WithTimeout(c.lifetime, 280*time.Millisecond)
-				defer cancel()
-				req, _ := http.NewRequestWithContext(ctx, "GET", site+"/ready", nil)
-				res, err := check.Do(req)
-				if err == nil {
-					res.Body.Close()
-					if res.StatusCode == 204 {
-						done <- i
-						return
-					}
+				if c.ready(check, site, 240*time.Millisecond) {
+					done <- i
+					return
 				}
 				done <- -1
 			}()
@@ -105,6 +112,14 @@ func (c *Client) monitor(check *http.Client) {
 				ok[i] = true
 			}
 		}
+		old := c.current.Load()
+		if old != nil && !ok[old.index] && ok[1-old.index] {
+			// A stalled probe connection must not cancel a whole window
+			// of writes. Confirm loss on an independent, bounded connection.
+			confirm := c.channel()
+			ok[old.index] = c.ready(confirm, c.sites[old.index], 200*time.Millisecond)
+			confirm.CloseIdleConnections()
+		}
 		for i, up := range ok {
 			if up {
 				streak[i]++
@@ -112,7 +127,6 @@ func (c *Client) monitor(check *http.Client) {
 				streak[i] = 0
 			}
 		}
-		old := c.current.Load()
 		next := -1
 		switch {
 		case ok[0] && (!ok[1] || old == nil || old.index == 0 || streak[0] >= 3):
@@ -130,6 +144,9 @@ func (c *Client) monitor(check *http.Client) {
 				writes, reads := c.channel(), c.channel()
 				context.AfterFunc(ctx, func() { writes.CloseIdleConnections(); reads.CloseIdleConnections() })
 				r = &route{index: next, live: ctx, stop: cancel, writes: writes, reads: reads}
+			}
+			if r != nil {
+				c.lastRead.Store(r)
 			}
 			// A planned return may race the last standby proposal. Fence new
 			// submissions briefly while allowing receipts and probes to flow.
@@ -216,8 +233,18 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 	stop := context.AfterFunc(c.lifetime, cancel)
 	defer stop()
 	var result Result
-	for ctx.Err() == nil {
+	routeForCall := func() *route {
 		r := c.current.Load()
+		// During an election the last reachable site may still serve
+		// immutable receipts from its verified prefix. It must authorize
+		// each lookup. Never use this fallback for writes or usage.
+		if r == nil && method == "GET" && strings.HasPrefix(path, "/v1/receipts/") {
+			return c.lastRead.Load()
+		}
+		return r
+	}
+	for ctx.Err() == nil {
+		r := routeForCall()
 		if r != nil && r.live.Err() == nil {
 			if method == "POST" {
 				if r.admitted != nil {
@@ -260,7 +287,7 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 			if ctx.Err() != nil {
 				break
 			}
-			if c.current.Load() != r {
+			if routeForCall() != r {
 				continue
 			}
 		}
