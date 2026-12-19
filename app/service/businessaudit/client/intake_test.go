@@ -487,8 +487,8 @@ func TestPausedRouteWithholdsNewWritesAndKeepsOutstandingReceipts(t *testing.T) 
 			t.Fatal("paused entrance continued to admit writes")
 		}
 		go submit()
-		time.Sleep(100 * time.Millisecond)
-		if attempts.Load() != 1 {
+		time.Sleep(560 * time.Millisecond)
+		if attempts.Load() != 1 || c.Active() != "" {
 			t.Fatal("premature replay")
 		}
 		paused.Store(false)

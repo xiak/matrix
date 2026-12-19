@@ -786,8 +786,11 @@ type competingJournal struct {
 	competeAt int
 }
 
-func (j *competingJournal) Page(context.Context, string, int64) (uint64, domain.Recovery, []domain.Record, error) {
-	return j.applied, j.published, j.rows[j.published.Through:], nil
+func (j *competingJournal) Page(_ context.Context, _ string, after int64) (uint64, domain.Recovery, []domain.Record, error) {
+	if after < 0 {
+		after = j.published.Through
+	}
+	return j.applied, j.published, j.rows[after:], nil
 }
 func (j *competingJournal) ConfirmSite(_ context.Context, _ string, proof domain.ProjectionReply) error {
 	if proof.Count != j.head.Sequence || proof.Digest != j.head.Previous {
@@ -850,6 +853,44 @@ func (j *competingJournal) ApplySegment(_ context.Context, source domain.Source,
 	j.rows = append(j.rows, rows...)
 	j.applied = n
 	return nil
+}
+
+func TestPublicationRecoveryDoesNotResubmitOrBypassProof(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		interruption, check, want error
+	}{{"committed before interruption", Pending, nil, nil}, {"access revoked", Pending, domain.Denied, domain.Denied}, {"integrity failure", domain.Corrupt, nil, domain.Corrupt}, {"proof timed out", Pending, context.DeadlineExceeded, context.DeadlineExceeded}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _, _ := reviewExample(t)
+			src := domain.Source{Space: "beta", ID: "app", Actions: []string{"contract.approved"}}
+			p := domain.Plan{Tier: "professional", Revision: "batch", EventsPerDay: 900, EventsPerSecond: 1024, ConcurrentQueries: 1, RetentionDays: 30, MaxEventBytes: 1024, MaxPending: 1024, Segmented: true, EventsPerSegment: 512}
+			j := &competingJournal{plan: p, changes: make(chan uint64, 1)}
+			interrupted := false
+			r := &Replica{Search: f, Check: func(context.Context) error { return tc.check }, Complete: func(context.Context, int64) error { return nil },
+				ProjectBatch: func(context.Context, []domain.Record) (func(context.Context) error, error) {
+					if !interrupted {
+						interrupted = true
+						return nil, tc.interruption
+					}
+					return func(context.Context) error { return nil }, nil
+				}}
+			s := NewStream(src, j, j, r, false, p)
+			now := time.Now()
+			s.healthy.Store(&now)
+			a := request{ctx: t.Context(), event: f.records[0].Event}
+			got, err := s.write(t.Context(), []request{a, a})
+			if !interrupted || len(j.entries) != 1 || len(j.rows) != 1 || err != tc.want || s.reconciling.Load() != nil {
+				t.Fatal("incorrect resolution", err, len(j.entries), len(j.rows))
+			}
+			if tc.want != nil {
+				if len(got) != 0 || s.visible(1) {
+					t.Fatal("unverified receipt")
+				}
+			} else if len(got) != 2 || got[0].Receipt != j.rows[0].Receipt || got[0] != got[1] || got[0].Err != nil || !s.visible(1) {
+				t.Fatal("durable receipt lost", got)
+			}
+		})
+	}
 }
 
 func TestTwoSegmentAdmissionRequiresCommittedPredecessorAndExactReceipts(t *testing.T) {

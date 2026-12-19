@@ -137,7 +137,11 @@ func (c *Client) monitor(check *http.Client) {
 		if old != nil {
 			reconsider = time.Time{}
 			if paused[old.index] && next >= 0 && next != old.index {
-				reconsider = time.Now().Add(550 * time.Millisecond)
+				grace := 550 * time.Millisecond
+				if old.writing.Load() > 0 {
+					grace = 1200 * time.Millisecond
+				}
+				reconsider = time.Now().Add(grace)
 				next = -1
 			}
 		} else if draining != nil && paused[draining.index] && time.Now().Before(reconsider) {
