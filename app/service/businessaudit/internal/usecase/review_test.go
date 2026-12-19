@@ -520,6 +520,80 @@ func TestDurableReplayKeepsIdleStandbyCurrent(t *testing.T) {
 	})
 }
 
+type pendingProjection struct {
+	SegmentStore
+	capacity  int64
+	rows      []domain.Record
+	applied   uint64
+	published domain.Recovery
+}
+
+func (p *pendingProjection) Committed(_ context.Context, after uint64) ([]byte, error) {
+	if p.applied != after || after >= uint64(len(p.rows)) {
+		return nil, domain.Corrupt
+	}
+	r := p.rows[after]
+	return encodeSegment(domain.Segment{Through: int64(after), Previous: r.Receipt.Previous, At: r.Receipt.Received, Events: []domain.Event{r.Event}, Digest: r.Receipt.Digest})
+}
+func (p *pendingProjection) ApplySegment(_ context.Context, _ domain.Source, n uint64, segment *domain.Segment) error {
+	if n != p.applied+1 || !segment.ConfirmedBy(domain.Recovery{Through: int64(n), Digest: p.rows[n-1].Receipt.Digest}) {
+		return domain.Corrupt
+	}
+	if int64(n)-p.published.Through > p.capacity {
+		return domain.Backlog
+	}
+	p.applied = n
+	return nil
+}
+func (p *pendingProjection) Page(context.Context, string, int64) (uint64, domain.Recovery, []domain.Record, error) {
+	return p.applied, p.published, p.rows[p.published.Through:p.applied], nil
+}
+func (p *pendingProjection) ConfirmSite(_ context.Context, _ string, proof domain.ProjectionReply) error {
+	if proof.Count != int64(p.applied) || proof.Digest != p.rows[p.applied-1].Receipt.Digest {
+		return domain.Corrupt
+	}
+	p.published.Through, p.published.Digest = proof.Count, proof.Digest
+	return nil
+}
+
+func TestDurableReplayPreservesInterruptedProjectionMembership(t *testing.T) {
+	for _, hint := range []uint64{0, 1} {
+		f, _, _ := reviewExample(t)
+		// Cover both a shorter proof and a quota-limited page. Only
+		// the former could accidentally admit the next row on retry.
+		store := &pendingProjection{rows: f.records, capacity: 3 - int64(hint)}
+		interrupted := true
+		var pages [][]domain.Record
+		replica := &Replica{Search: f, Complete: func(context.Context, int64) error { return nil },
+			ProjectBatch: func(_ context.Context, rows []domain.Record) error {
+				pages = append(pages, rows)
+				if interrupted {
+					return Pending
+				}
+				return nil
+			},
+		}
+		open := func() *Stream {
+			return NewStream(domain.Source{Space: "beta", ID: "app"}, store, observedCommit(2+hint), replica, true, domain.Plan{EventsPerSegment: 512})
+		}
+		ctx := t.Context()
+		stream := open()
+		now := time.Now()
+		stream.healthy.Store(&now)
+		if err := stream.advance(ctx, false, hint); err != Pending || stream.visible(1) || store.published.Through != 0 || len(pages) != 1 || len(pages[0]) != 2 {
+			t.Fatal("premature receipt or unbounded page", err, store.applied)
+		}
+		stream = open()
+		interrupted = false
+		if _, err := stream.drain(ctx, 1); err != Pending || len(pages) != 1 {
+			t.Fatal("partial quorum proof authorized a larger page", err)
+		}
+		if _, err := stream.drain(ctx, 3); err != nil || len(pages) != 3 || len(pages[1]) != 2 || pages[1][0] != pages[0][0] || pages[1][1] != pages[0][1] || len(pages[2]) != 1 || pages[2][0] != f.records[2] || store.published.Through != 3 {
+			t.Fatal("changed the interrupted page or lost its successor", err)
+		}
+	}
+}
+
 type receiptLookup struct {
 	Transaction
 	receipt *domain.Receipt
