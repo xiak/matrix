@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.etcd.io/raft/v3"
@@ -252,6 +253,7 @@ func TestThreeVotersRequireFreshMajority(t *testing.T) {
 		}
 		waitFor(0, prefix-1)
 	}
+	nodes[1].ReportProgress(startAt)
 	after := waitFor(0, prefix)
 	state, _, err := stores[0].InitialState()
 	if err != nil || state.GetVote() != 1 || state.GetCommit() < after {
@@ -269,6 +271,13 @@ func TestThreeVotersRequireFreshMajority(t *testing.T) {
 	}
 	if !slices.Equal(commands, []string{"third", "fourth", "fifth"}) {
 		t.Fatal("handoff lost forwarded data", commands)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for nodes[0].ReportProgress(after) != startAt {
+		if time.Now().After(deadline) {
+			t.Fatal("missing published standby position over authenticated peer link")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	stop(0)
 	stop(1)
@@ -302,4 +311,29 @@ func TestForwardingNeedsSustainedLocalDemandAndFreshDurability(t *testing.T) {
 			t.Fatal("repeated transfer in same term")
 		}
 	}
+}
+
+func TestStandbyPositionIsOnlyAFreshBoundedHint(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &Voter{id: 1}
+		for _, raw := range []string{"", "-1", "0", "bad", "18446744073709551616"} {
+			p.observeStandby(raw)
+			if p.ReportProgress(42) != 0 {
+				t.Fatal("invalid peer hint")
+			}
+		}
+		p.observeStandby("29")
+		p.observeStandby("20")
+		if p.ReportProgress(42) != 29 || p.ReportProgress(28) != 0 {
+			t.Fatal("stale or future publication")
+		}
+		time.Sleep(time.Second)
+		if p.ReportProgress(42) != 0 {
+			t.Fatal("stale progress paced a healthy writer")
+		}
+		p.observeStandby("21")
+		if p.ReportProgress(42) != 21 {
+			t.Fatal("fresh peer continuity")
+		}
+	})
 }

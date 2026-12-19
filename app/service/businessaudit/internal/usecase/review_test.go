@@ -485,6 +485,18 @@ func TestStandbyReplayReserveRequiresPublishedProgress(t *testing.T) {
 	if s.replayReserve(830, 830, time.Second) != 0 {
 		t.Fatal("preferred site throttled")
 	}
+	s.applied.Store(18)
+	for _, tick := range []struct {
+		peer uint64
+		want time.Duration
+	}{
+		{0, 0}, {20, 0}, {18, 0}, {14, 0}, {12, 160 * time.Millisecond}, {1, 320 * time.Millisecond},
+	} {
+		s.peerPublication = tick.peer
+		if reserve := s.replayReserve(864, 864, time.Second); reserve != tick.want || s.replayReserve(64, 64, time.Second) != 0 || s.replayReserve(864, 0, time.Second) != 0 {
+			t.Fatal("unsafe pacing", tick, reserve)
+		}
+	}
 	s.standby = true
 	for _, tc := range []struct {
 		calls         int

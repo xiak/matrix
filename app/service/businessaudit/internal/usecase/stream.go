@@ -42,17 +42,18 @@ type AdmissionResult struct {
 }
 
 type Stream struct {
-	source   domain.Source
-	store    SegmentStore
-	log      OrderedLog
-	replica  *Replica
-	standby  bool
-	queue    chan request
-	capacity int
-	verified domain.Recovery
-	progress atomic.Int64
-	applied  atomic.Uint64
-	healthy  atomic.Pointer[time.Time]
+	source          domain.Source
+	store           SegmentStore
+	log             OrderedLog
+	replica         *Replica
+	standby         bool
+	queue           chan request
+	capacity        int
+	verified        domain.Recovery
+	progress        atomic.Int64
+	applied         atomic.Uint64
+	peerPublication uint64
+	healthy         atomic.Pointer[time.Time]
 }
 
 func NewStream(source domain.Source, store SegmentStore, log OrderedLog, replica *Replica, standby bool, plan domain.Plan) *Stream {
@@ -349,8 +350,18 @@ func (s *Stream) writeWindow(ctx context.Context, batch []request, retryMissing 
 // after a substantial publication, never before the first acknowledgement.
 // Bound the reservation even when the batch included a slow election.
 func (s *Stream) replayReserve(submitted int, published int64, elapsed time.Duration) time.Duration {
-	if !s.standby || published < domain.SegmentLimit/4 {
+	if published < domain.SegmentLimit/4 {
 		return 0
+	}
+	if !s.standby {
+		// Allow two in-flight pairs for normal WAN propagation. Only a
+		// recent report can pace the next large admission, never an
+		// acknowledgement. A missing or slow peer cannot block intake.
+		index, peer := s.applied.Load(), s.peerPublication
+		if s.capacity <= domain.SegmentLimit || submitted <= 64 || peer == 0 || index <= peer || index-peer <= 4 {
+			return 0
+		}
+		return time.Duration(min(index-peer-4, 4)) * 80 * time.Millisecond
 	}
 	if s.capacity <= domain.SegmentLimit {
 		return min(elapsed/2, 1200*time.Millisecond)
@@ -658,6 +669,9 @@ func (s *Stream) advance(ctx context.Context, recovering bool, durable uint64) e
 		s.verified = position
 		s.progress.Store(position.Through)
 		s.applied.Store(target)
+		if s.replica != nil && s.replica.ReportProgress != nil {
+			s.peerPublication = s.replica.ReportProgress(target)
+		}
 		s.healthy.Store(probe)
 		return nil
 	}

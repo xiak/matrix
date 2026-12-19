@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -75,6 +76,13 @@ func (f *forwarding) caughtUp(term, index, committed, last uint64) bool {
 	return f.requested
 }
 
+const publicationHeader = "X-Matrix-Audit-Published"
+
+type publication struct {
+	index uint64
+	at    time.Time
+}
+
 type Voter struct {
 	id           uint64
 	peers        []Peer
@@ -90,6 +98,8 @@ type Voter struct {
 	changed      chan uint64
 	bytes        atomic.Int64
 	wire         atomic.Int64
+	published    atomic.Uint64
+	standby      atomic.Pointer[publication]
 }
 
 func New(id uint64, peers []Peer, key []byte, binding string) (*Voter, error) {
@@ -188,6 +198,37 @@ func (v *Voter) Propose(ctx context.Context, data []byte) error {
 	}
 }
 
+// ReportProgress exchanges an advisory cursor only. It cannot satisfy a
+// quorum, advance the local log, certify a receipt or gate availability.
+func (v *Voter) ReportProgress(index uint64) uint64 {
+	if v.id == 2 {
+		v.published.Store(index)
+	}
+	if v.id == 1 {
+		if p := v.standby.Load(); p != nil && time.Since(p.at) < time.Second && p.index <= index {
+			return p.index
+		}
+	}
+	return 0
+}
+
+func (v *Voter) observeStandby(raw string) {
+	index, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil || index == 0 {
+		return
+	}
+	now := time.Now()
+	for {
+		prev := v.standby.Load()
+		if prev != nil && (prev.index > index && now.Sub(prev.at) < time.Second || prev.at.After(now)) {
+			return
+		}
+		if v.standby.CompareAndSwap(prev, &publication{index, now}) {
+			return
+		}
+	}
+}
+
 func (v *Voter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.PeerCertificates) == 0 || r.Method != "POST" || r.URL.Path != v.path || r.URL.RawQuery != "" {
 		w.WriteHeader(403)
@@ -207,6 +248,11 @@ func (v *Voter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	select {
 	case v.inbox <- &m:
+		if v.id == 2 && m.GetFrom() == 1 {
+			if index := v.published.Load(); index != 0 {
+				w.Header().Set(publicationHeader, strconv.FormatUint(index, 10))
+			}
+		}
 		w.WriteHeader(204)
 	default:
 		w.WriteHeader(503)
@@ -239,6 +285,11 @@ func (v *Voter) send(ctx context.Context, i int) {
 				if e == nil {
 					resp.Body.Close()
 					if resp.StatusCode == 204 {
+						// Only a response on the pinned standby connection is
+						// eligible. Old voters need not send this extension.
+						if v.id == 1 && i == 1 && len(resp.Header.Values(publicationHeader)) == 1 {
+							v.observeStandby(resp.Header.Get(publicationHeader))
+						}
 						continue
 					}
 				}
