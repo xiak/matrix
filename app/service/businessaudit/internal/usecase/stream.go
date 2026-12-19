@@ -393,7 +393,7 @@ func (s *Stream) replayReserve(submitted int, published int64, elapsed time.Dura
 		if s.capacity <= domain.SegmentLimit || submitted <= 64 || peer == 0 || index <= peer || index-peer <= 4 {
 			return 0
 		}
-		return time.Duration(min(index-peer-4, 4)) * 80 * time.Millisecond
+		return time.Duration(min(index-peer-4, 4)) * 230 * time.Millisecond
 	}
 	if s.capacity <= domain.SegmentLimit {
 		return min(elapsed/2, 1200*time.Millisecond)
@@ -402,6 +402,35 @@ func (s *Stream) replayReserve(submitted int, published int64, elapsed time.Dura
 		return 0
 	}
 	return max(340*time.Millisecond, min(elapsed/2, 520*time.Millisecond))
+}
+
+// The local hint may move during a pause. Recheck the already received
+// status without sending additional WAN requests. Keep the original hard
+// deadline even if progress stops, and release as soon as the peer catches
+// up or stops reporting. Standby admission has a separate fixed reserve.
+func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration) {
+	deadline := time.NewTimer(pause)
+	defer deadline.Stop()
+	var changes <-chan time.Time
+	if !s.standby {
+		recheck := time.NewTicker(40 * time.Millisecond)
+		defer recheck.Stop()
+		changes = recheck.C
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline.C:
+			return
+		case <-changes:
+			index := s.applied.Load()
+			peer := s.replica.ReportProgress(index)
+			if peer == 0 || index <= peer || index-peer <= 4 {
+				return
+			}
+		}
+	}
 }
 
 func (s *Stream) Run(ctx context.Context) error {
@@ -441,16 +470,12 @@ func (s *Stream) Run(ctx context.Context) error {
 			continue
 		}
 		recovered = true
-		// Reserve catch-up capacity under sustained standby load. The first
-		// failover write is never delayed. Continue majority probes while
-		// queued writers coalesce and the preferred site replays the tail.
+		// A reservation ends with a fresh quorum check. Never extend it
+		// by starting a new timer for the remaining interval.
 		if pause := time.Until(resume); pause > 0 {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(pause):
-				continue
-			}
+			s.waitForReplay(ctx, pause)
+			resume = time.Time{}
+			continue
 		}
 		select {
 		case <-ctx.Done():
