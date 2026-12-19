@@ -464,6 +464,62 @@ func TestDurableReplayCannotAdvanceReceiptsBeforeFreshMajority(t *testing.T) {
 	}
 }
 
+type followingLog struct {
+	*committedEntry
+	changes chan uint64
+}
+
+func (p *followingLog) Changes() <-chan uint64 { return p.changes }
+func (p *followingLog) Page(context.Context, string, int64) (uint64, domain.Recovery, []domain.Record, error) {
+	select {
+	case <-p.staged:
+		return 2, domain.Recovery{}, nil, nil
+	default:
+		return 1, domain.Recovery{}, nil, nil
+	}
+}
+
+func TestDurableReplayKeepsIdleStandbyCurrent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ready := make(chan struct{})
+		close(ready)
+		log := &followingLog{
+			committedEntry: &committedEntry{observedCommit: 1, staged: make(chan struct{}), allowRead: ready},
+			changes:        make(chan uint64, 1),
+		}
+		stream := NewStream(domain.Source{ID: "app", Space: "team"}, log, log, nil, true, domain.Plan{EventsPerSegment: 512})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- stream.Run(ctx) }()
+		synctest.Wait()
+		if stream.applied.Load() != 1 || stream.Ready() != nil {
+			t.Fatal("standby not ready")
+		}
+		log.allowRead = make(chan struct{})
+		log.observedCommit = 2
+		log.changes <- 2
+		synctest.Wait()
+		select {
+		case <-log.staged:
+		default:
+			t.Fatal("standby did not stage a durable entry while waiting for quorum")
+		}
+		if stream.applied.Load() != 1 || stream.visible(1) {
+			t.Fatal("unverified advance")
+		}
+		close(log.allowRead)
+		synctest.Wait()
+		if stream.applied.Load() != 2 || stream.Ready() != nil {
+			t.Fatal("standby did not catch up")
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 type receiptLookup struct {
 	Transaction
 	receipt *domain.Receipt
