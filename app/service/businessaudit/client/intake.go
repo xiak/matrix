@@ -337,6 +337,13 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 						continue
 					case <-*gate:
 					}
+					// A returning primary closes the old standby gate to
+					// release its waiters. Do not register them as in flight
+					// on the retired entrance while its drain is counting.
+					// The post-registration check below still fences a new race.
+					if c.current.Load() != r || r.admitted.Load() != gate {
+						continue
+					}
 				}
 				select {
 				case c.dispatch <- struct{}{}:
