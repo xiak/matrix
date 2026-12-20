@@ -450,11 +450,11 @@ func (s *Stream) replayReserve(submitted int, published int64, elapsed time.Dura
 }
 
 // The local hint may move during a pause. Recheck the already received
-// status without sending additional WAN requests. Keep the original hard
-// deadline even if progress stops, and release as soon as the peer catches
-// up. The standby may release its reserve only for a matching return
-// position. A missing peer keeps the bounded recovery allowance.
-func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration) {
+// status without sending additional WAN requests. A recovering primary
+// may be applying two log entries from one publication. Distinguish this
+// page from an older backlog without inferring progress from entry counts.
+func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration, prior uint64) {
+	started := time.Now()
 	deadline := time.NewTimer(pause)
 	defer deadline.Stop()
 	var changes <-chan time.Time
@@ -474,6 +474,14 @@ func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration) {
 			peer := s.replica.ReportProgress(index)
 			if s.standby {
 				if index != 0 && peer == index {
+					return
+				}
+				// Give a warm peer at least one heartbeat to report
+				// the current page. If it still covers the whole previous
+				// prefix, pace one page at a time. A stalled peer will
+				// fall outside this bound on the very next admission.
+				if s.capacity > domain.SegmentLimit && prior != 0 && index > prior && index-prior <= 2 &&
+					peer >= prior && peer < index && time.Since(started) >= 160*time.Millisecond {
 					return
 				}
 			} else if peer == 0 || index <= peer || index-peer <= replayHeadroom {
@@ -585,6 +593,7 @@ gather:
 func (s *Stream) Run(ctx context.Context) error {
 	recovered := false
 	var resume time.Time
+	var priorPublication uint64
 	var localThrough int64
 	var previous int
 	var carried bool
@@ -623,7 +632,7 @@ func (s *Stream) Run(ctx context.Context) error {
 		// A reservation ends with a fresh quorum check. Never extend it
 		// by starting a new timer for the remaining interval.
 		if pause := time.Until(resume); pause > 0 {
-			s.waitForReplay(ctx, pause)
+			s.waitForReplay(ctx, pause, priorPublication)
 			resume = time.Time{}
 			continue
 		}
@@ -651,6 +660,7 @@ func (s *Stream) Run(ctx context.Context) error {
 			}
 			work, cancel := context.WithTimeout(ctx, 9*time.Second)
 			started, before := time.Now(), s.progress.Load()
+			priorPublication = s.applied.Load()
 			results, e := s.write(work, batch)
 			cancel()
 			previous = 0
