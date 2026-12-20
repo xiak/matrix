@@ -51,6 +51,7 @@ type Stream struct {
 	enqueue         sync.Mutex
 	queue           chan request
 	capacity        int
+	segmentSize     int
 	verified        domain.Recovery
 	progress        atomic.Int64
 	applied         atomic.Uint64
@@ -60,7 +61,7 @@ type Stream struct {
 }
 
 func NewStream(source domain.Source, store SegmentStore, log OrderedLog, replica *Replica, standby bool, plan domain.Plan) *Stream {
-	return &Stream{source: source, capacity: plan.AdmissionWindow(), store: store, log: log, replica: replica, standby: standby, queue: make(chan request, domain.ProjectionLimit*2)}
+	return &Stream{source: source, capacity: plan.AdmissionWindow(), segmentSize: plan.SegmentCapacity(), store: store, log: log, replica: replica, standby: standby, queue: make(chan request, domain.ProjectionLimit*2)}
 }
 
 const readinessWindow = 3 * time.Second
@@ -476,6 +477,22 @@ func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration) {
 	}
 }
 
+// A full second segment can share a publication. A partial one
+// adds another sequential WAN vote and holds the first segment's
+// callers until all the trailing documents are searchable.
+func (s *Stream) admissionLimit(localThrough int64, queued int) int {
+	if s.capacity <= domain.SegmentLimit {
+		return s.capacity
+	}
+	if localThrough == 0 || s.progress.Load() != localThrough {
+		return 64
+	}
+	if s.segmentSize > domain.SegmentLimit && queued < s.capacity {
+		return s.segmentSize
+	}
+	return s.capacity
+}
+
 // Collect the next bounded admission. A cold stream and a takeover
 // keep the short deadline, independently of the configured segment size.
 func (s *Stream) gather(ctx context.Context, first request, limit, previous int, carried bool) []request {
@@ -597,10 +614,7 @@ func (s *Stream) Run(ctx context.Context) error {
 			// A new ingress should not wait for a full projection window
 			// before confirming its first requests. Once it has advanced
 			// the prefix itself, use the subscribed window again.
-			limit := s.capacity
-			if limit > domain.SegmentLimit && (localThrough == 0 || s.progress.Load() != localThrough) {
-				limit = 64
-			}
+			limit := s.admissionLimit(localThrough, 1+len(s.queue))
 			batch := s.gather(ctx, first, limit, previous, carried)
 			carried = false
 			if len(batch) == 0 {

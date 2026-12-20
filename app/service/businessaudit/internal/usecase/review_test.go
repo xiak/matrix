@@ -480,6 +480,25 @@ func (p *followingLog) Page(context.Context, string, int64) (uint64, domain.Reco
 	}
 }
 
+func TestAdmissionReservesASecondVoteForAnAlreadyFullWindow(t *testing.T) {
+	for _, c := range []struct {
+		size         int
+		pending      int64
+		queued, want int
+	}{
+		{256, 1024, 2048, 256}, {512, 1024, 832, 512}, {512, 1024, 1024, 1024}, {512, 800, 800, 800}, {768, 1024, 832, 768}, {1024, 1024, 832, 1024},
+	} {
+		s := NewStream(domain.Source{}, nil, nil, nil, false, domain.Plan{EventsPerSegment: c.size, MaxPending: c.pending})
+		s.progress.Store(81)
+		if got := s.admissionLimit(81, c.queued); got != c.want {
+			t.Fatal("incorrect admission window", c, got)
+		}
+		if c.size > domain.SegmentLimit && (s.admissionLimit(0, c.queued) != 64 || s.admissionLimit(80, c.queued) != 64) {
+			t.Fatal("takeover delayed")
+		}
+	}
+}
+
 func TestGatherBoundsTheRoundTripAndDropsAbandonedCalls(t *testing.T) {
 	for _, tc := range []struct {
 		name                   string
