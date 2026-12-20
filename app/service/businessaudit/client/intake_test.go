@@ -508,6 +508,57 @@ func (f windowTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
+func TestActiveProbeRechecksAStallOnlyWithAHealthyPeer(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		peer, first, second            int
+		wantUp, wantPause, independent bool
+	}{
+		{"both transports stalled", 204, 0, 0, false, false, true},
+		{"only original stalled", 204, 0, 204, true, false, true},
+		{"no alternate", 503, 0, 204, false, false, false},
+		{"first confirmed", 204, 204, 0, true, false, true},
+		{"paused confirmation", 204, 0, 503, false, true, true},
+		{"late explicit pause", 204, 503, 204, false, true, true},
+		{"concurrent explicit pause", 204, 204, 503, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var extra atomic.Int32
+				probe := func(code int, delay time.Duration, corroborate bool) *http.Client {
+					return &http.Client{Transport: windowTransport(func(req *http.Request) (*http.Response, error) {
+						if req.Header.Get("Authorization") != "" || req.URL.Path != "/ready" {
+							t.Error("probe exceeded its authority")
+						}
+						if corroborate {
+							extra.Add(1)
+							if req.URL.Host != "a.test" {
+								t.Error("wrong recheck target")
+							}
+						}
+						if code == 0 {
+							<-req.Context().Done()
+							return nil, req.Context().Err()
+						}
+						time.Sleep(delay)
+						return &http.Response{StatusCode: code, Body: http.NoBody}, nil
+					})}
+				}
+				c := &Client{lifetime: t.Context(), sites: [2]string{"https://a.test", "https://b.test"}, channel: func() *http.Client { return probe(tc.second, 0, true) }}
+				check := [2]*http.Client{probe(tc.first, 175*time.Millisecond, false), probe(tc.peer, 0, false)}
+				start := time.Now()
+				ok, _, paused := c.probeEntrances(&check, &route{index: 0})
+				if ok[0] != tc.wantUp || paused[0] != tc.wantPause || ok[1] != (tc.peer == 204) || (extra.Load() == 1) != tc.independent || extra.Load() > 1 {
+					t.Fatal("incorrect probe result", ok, paused, extra.Load())
+				}
+				if elapsed := time.Since(start); elapsed > 300*time.Millisecond || tc.first == 0 && elapsed < 240*time.Millisecond {
+					t.Fatal("checks were serialized or active request abandoned", elapsed)
+				}
+			})
+		})
+	}
+}
+
 func TestReturningEntranceEscapesAStalledProbeConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())

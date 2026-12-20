@@ -518,8 +518,8 @@ func TestStandbySharesPublicationOnlyForBackloggedHealthyPeer(t *testing.T) {
 		peer         uint64
 		queued, want int
 	}{
-		{0, 832, 512}, {18, 832, 512}, {21, 832, 512}, {19, 767, 512},
-		{19, 768, 1024}, {20, 832, 1024}, {0, 1024, 1024},
+		{0, 832, 512}, {18, 832, 512}, {21, 832, 512}, {19, 682, 512},
+		{19, 683, 1024}, {20, 704, 1024}, {20, 832, 1024}, {0, 1024, 1024},
 	} {
 		s.peerPublication = tc.peer
 		if got := s.admissionLimit(81, tc.queued); got != tc.want || s.admissionLimit(0, tc.queued) != 64 || s.admissionLimit(80, tc.queued) != 64 {
@@ -599,7 +599,7 @@ func TestStandbyReplayReserveRequiresPublishedProgress(t *testing.T) {
 		peer uint64
 		want time.Duration
 	}{
-		{0, 0}, {20, 0}, {18, 0}, {16, 0}, {15, 230 * time.Millisecond}, {14, 460 * time.Millisecond}, {1, 920 * time.Millisecond},
+		{0, 0}, {20, 0}, {18, 0}, {16, 0}, {15, 100 * time.Millisecond}, {14, 200 * time.Millisecond}, {1, 400 * time.Millisecond},
 	} {
 		s.peerPublication = tick.peer
 		if reserve := s.replayReserve(864, 864, time.Second); reserve != tick.want || s.replayReserve(64, 64, time.Second) != 0 || s.replayReserve(864, 0, time.Second) != 0 {

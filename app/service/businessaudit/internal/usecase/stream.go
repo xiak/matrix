@@ -430,7 +430,9 @@ func (s *Stream) replayReserve(submitted int, published int64, elapsed time.Dura
 		if s.capacity <= domain.SegmentLimit || submitted <= 64 || peer == 0 || index <= peer || index-peer <= replayHeadroom {
 			return 0
 		}
-		return time.Duration(min(index-peer-replayHeadroom, 4)) * 230 * time.Millisecond
+		// Spread catch-up across subsequent admissions. A single slow
+		// publication must not add a second-long pause to every queued call.
+		return time.Duration(min(index-peer-replayHeadroom, 4)) * 100 * time.Millisecond
 	}
 	if s.capacity <= domain.SegmentLimit {
 		return min(elapsed/2, 1200*time.Millisecond)
@@ -494,7 +496,9 @@ func (s *Stream) admissionLimit(localThrough int64, queued int) int {
 	if s.segmentSize <= domain.SegmentLimit || queued >= s.capacity {
 		return s.capacity
 	}
-	if s.standby && queued >= s.segmentSize+(s.capacity-s.segmentSize+1)/2 {
+	// Share the next refresh if at least a third of the trailing
+	// segment is already waiting after the short takeover batch.
+	if s.standby && queued >= s.segmentSize+(s.capacity-s.segmentSize+2)/3 {
 		// A missing or lagging primary needs a bounded suffix to recover.
 		// This hint affects batching only, never proof or visibility.
 		index, peer := s.applied.Load(), s.peerPublication
