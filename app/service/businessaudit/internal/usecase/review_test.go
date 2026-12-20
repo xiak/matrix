@@ -468,6 +468,17 @@ func TestDurableReplayCannotAdvanceReceiptsBeforeFreshMajority(t *testing.T) {
 type followingLog struct {
 	*committedEntry
 	changes chan uint64
+	probing chan struct{}
+}
+
+func (p *followingLog) Barrier(ctx context.Context) (uint64, error) {
+	if p.probing != nil {
+		select {
+		case p.probing <- struct{}{}:
+		default:
+		}
+	}
+	return p.committedEntry.Barrier(ctx)
 }
 
 func (p *followingLog) Changes() <-chan uint64 { return p.changes }
@@ -495,6 +506,24 @@ func TestAdmissionReservesASecondVoteForAnAlreadyFullWindow(t *testing.T) {
 		}
 		if c.size > domain.SegmentLimit && (s.admissionLimit(0, c.queued) != 64 || s.admissionLimit(80, c.queued) != 64) {
 			t.Fatal("takeover delayed")
+		}
+	}
+}
+
+func TestStandbySharesPublicationOnlyForBackloggedHealthyPeer(t *testing.T) {
+	s := NewStream(domain.Source{}, nil, nil, nil, true, domain.Plan{EventsPerSegment: 512, MaxPending: 1024})
+	s.applied.Store(20)
+	s.progress.Store(81)
+	for _, tc := range []struct {
+		peer         uint64
+		queued, want int
+	}{
+		{0, 832, 512}, {18, 832, 512}, {21, 832, 512}, {19, 767, 512},
+		{19, 768, 1024}, {20, 832, 1024}, {0, 1024, 1024},
+	} {
+		s.peerPublication = tc.peer
+		if got := s.admissionLimit(81, tc.queued); got != tc.want || s.admissionLimit(0, tc.queued) != 64 || s.admissionLimit(80, tc.queued) != 64 {
+			t.Fatal("unbounded handover admission", tc, got)
 		}
 	}
 }
@@ -659,7 +688,8 @@ func TestDurableReplayKeepsIdleStandbyCurrent(t *testing.T) {
 			committedEntry: &committedEntry{observedCommit: 1, staged: make(chan struct{}), allowRead: ready},
 			changes:        make(chan uint64, 1),
 		}
-		stream := NewStream(domain.Source{ID: "app", Space: "team"}, log, log, nil, true, domain.Plan{EventsPerSegment: 512})
+		replica := &Replica{Check: func(context.Context) error { return nil }, Complete: func(context.Context, int64) error { return nil }}
+		stream := NewStream(domain.Source{ID: "app", Space: "team"}, log, log, replica, true, domain.Plan{EventsPerSegment: 512})
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan error, 1)
@@ -669,6 +699,7 @@ func TestDurableReplayKeepsIdleStandbyCurrent(t *testing.T) {
 			t.Fatal("standby not ready")
 		}
 		log.allowRead = make(chan struct{})
+		log.probing = make(chan struct{}, 1)
 		log.observedCommit = 2
 		log.changes <- 2
 		synctest.Wait()
@@ -676,6 +707,9 @@ func TestDurableReplayKeepsIdleStandbyCurrent(t *testing.T) {
 		case <-log.staged:
 		default:
 			t.Fatal("standby did not stage a durable entry while waiting for quorum")
+		}
+		if len(log.probing) != 1 {
+			t.Fatal("a lone durable entry must start its quorum read without waiting for another commit")
 		}
 		if stream.applied.Load() != 1 || stream.visible(1) {
 			t.Fatal("unverified advance")
