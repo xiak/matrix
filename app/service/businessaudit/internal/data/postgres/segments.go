@@ -271,9 +271,13 @@ func (l Ledger) Page(ctx context.Context, src string, after int64) (index uint64
 			return domain.Denied
 		}
 		s = current
+		// Recheck a returning site's retained tail in the same bounded
+		// pages as publication. Keep the original small-workspace limit.
 		limit := domain.SegmentLimit
-		if after < 0 {
+		if after < 0 || p.AdmissionWindow() > domain.SegmentLimit {
 			limit = domain.ProjectionLimit
+		}
+		if after < 0 {
 			after = s.Through
 		}
 		if err := t.tx.QueryRow(ctx, "SELECT applied FROM ballot").Scan(&index); err != nil {

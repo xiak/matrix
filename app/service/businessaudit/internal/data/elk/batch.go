@@ -27,7 +27,14 @@ func (p *Projection) getBatch(ctx context.Context, index string, a Access, ids [
 	if p.cfg.Shared != nil && index == p.cfg.Shared.Transit {
 		size = min(domain.ProjectionLimit, size*relaySize)
 	}
-	code, raw, e := p.exchange(ctx, "POST", p.cfg.Search+"/"+index+"/_mget?_source=submission", a, b, int64(size)*8192+8192)
+	// A final bulk document only contains submission. Ask for its original
+	// bytes so the verifier can compare the exact encoding without an
+	// intermediate source rewrite. The Logstash index has other fields.
+	path := p.cfg.Search + "/" + index + "/_mget"
+	if index != p.cfg.Index {
+		path += "?_source=submission"
+	}
+	code, raw, e := p.exchange(ctx, "POST", path, a, b, int64(size)*8192+8192)
 	var result struct {
 		Docs []document `json:"docs"`
 	}
