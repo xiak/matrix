@@ -692,7 +692,7 @@ func TestReplayReserveEndsOnProgressLossOrDeadline(t *testing.T) {
 				return peer
 			}}
 			pause := s.replayReserve(864, 864, time.Second)
-			s.waitForReplay(t.Context(), pause)
+			s.waitForReplay(t.Context(), pause, 0)
 			elapsed := time.Since(start)
 			if peer > 0 && peer < 18 && elapsed != pause || (peer == 0 || peer == 18) && (elapsed < 100*time.Millisecond || elapsed > 140*time.Millisecond) {
 				t.Fatal("unbounded or unnecessary delay", peer, elapsed)
@@ -708,9 +708,40 @@ func TestStandbyReserveNeedsExactReturnProgress(t *testing.T) {
 			s.applied.Store(20)
 			start := time.Now()
 			pause := s.replayReserve(832, 832, time.Second)
-			s.waitForReplay(t.Context(), pause)
+			s.waitForReplay(t.Context(), pause, 0)
 			if elapsed := time.Since(start); peer != 20 && elapsed != pause || peer == 20 && elapsed >= pause || s.visible(1) || s.Ready() == nil {
 				t.Fatal("peer hint changed proof or recovery budget", peer, elapsed)
+			}
+		})
+	}
+}
+
+func TestWarmReturnPacesOneActualPublication(t *testing.T) {
+	for _, tc := range []struct {
+		prior, peer uint64
+		want        time.Duration
+	}{
+		{19, 19, 160 * time.Millisecond}, // one segment
+		{18, 18, 160 * time.Millisecond}, // two segments in the same page
+		{18, 19, 160 * time.Millisecond},
+		{19, 18, 800 * time.Millisecond}, // more than the latest page
+		{17, 19, 800 * time.Millisecond}, // a catch-up spanning extra log entries
+		{18, 0, 800 * time.Millisecond},
+		{18, 21, 800 * time.Millisecond},
+		{18, 20, 40 * time.Millisecond},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			s := &Stream{standby: true, capacity: domain.ProjectionLimit, replica: &Replica{ReportProgress: func(index uint64) uint64 {
+				if index != 20 {
+					t.Fatal("pacing advanced publication")
+				}
+				return tc.peer
+			}}}
+			s.applied.Store(20)
+			start := time.Now()
+			s.waitForReplay(t.Context(), 800*time.Millisecond, tc.prior)
+			if elapsed := time.Since(start); elapsed != tc.want || s.visible(1) || s.Ready() == nil {
+				t.Fatal("unexpected return allowance or readiness", tc, elapsed)
 			}
 		})
 	}
