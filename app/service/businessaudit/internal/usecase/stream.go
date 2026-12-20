@@ -300,7 +300,7 @@ func (s *Stream) commitWindow(ctx context.Context, parts []domain.Segment) error
 					break
 				}
 			}
-			if err = s.advance(ctx, s.Ready() != nil, replayWindow{durable: durable, staged: staged}); err != nil {
+			if err = s.advance(ctx, s.Ready() != nil, replayWindow{durable: durable, staged: staged, frame: raw, local: &parts[i]}); err != nil {
 				return err
 			}
 			// A leadership marker can overtake a forwarded proposal.
@@ -432,6 +432,12 @@ func (s *Stream) replayReserve(submitted int, published int64, elapsed time.Dura
 	}
 	if submitted <= 64 {
 		return 0
+	}
+	// A restarted peer with a fresh, lagging cursor may need to
+	// recheck the boundary and a full page before accepting traffic.
+	// Do not penalize a disconnected peer or delay the first receipt.
+	if peer, index := s.peerPublication, s.applied.Load(); peer != 0 && index > peer && index-peer >= 2 {
+		return max(550*time.Millisecond, min(elapsed, 800*time.Millisecond))
 	}
 	return max(340*time.Millisecond, min(elapsed/2, 520*time.Millisecond))
 }
@@ -647,10 +653,15 @@ func (s *Stream) probe(ctx context.Context) (uint64, *time.Time, error) {
 	return n, &at, err
 }
 
-func (s *Stream) replayNext(ctx context.Context, after uint64) error {
+func (s *Stream) replayNext(ctx context.Context, after uint64, proposal *replayWindow) error {
 	data, err := s.store.Committed(ctx, after)
 	if err != nil {
 		return err
+	}
+	// A local proposal is just a decoding shortcut. A different
+	// winner, including a leadership marker, must replay its own bytes.
+	if proposal != nil && proposal.local != nil && len(proposal.frame) > 0 && bytes.Equal(data, proposal.frame) {
+		return s.store.ApplySegment(ctx, s.source, after+1, proposal.local)
 	}
 	b, err := decodeSegment(data)
 	if err != nil {
@@ -666,7 +677,7 @@ const segmentsPerPage = 4
 // Never extend an old, possibly partially delivered, high-volume page.
 func (s *Stream) replayRange(ctx context.Context, after, target uint64, slots int) error {
 	for ; after < target && slots > 0; slots-- {
-		err := s.replayNext(ctx, after)
+		err := s.replayNext(ctx, after, nil)
 		if errors.Is(err, domain.Backlog) {
 			break
 		}
@@ -683,6 +694,8 @@ func (s *Stream) replayRange(ctx context.Context, after, target uint64, slots in
 type replayWindow struct {
 	durable, staged uint64
 	follower        bool
+	frame           []byte
+	local           *domain.Segment
 }
 
 // A durable notification allows us to stage the next committed entry
@@ -700,7 +713,7 @@ func (s *Stream) stageAndProbe(ctx context.Context, w replayWindow) (uint64, *ti
 	if w.follower && s.replica != nil && w.durable == after+1 && len(s.queue) == 0 {
 		deadline := time.NewTimer(95 * time.Millisecond)
 		defer deadline.Stop()
-		if err := s.replayNext(ctx, after); err != nil {
+		if err := s.replayNext(ctx, after, nil); err != nil {
 			return 0, nil, err
 		}
 		staged++
@@ -719,7 +732,7 @@ func (s *Stream) stageAndProbe(ctx context.Context, w replayWindow) (uint64, *ti
 	// committed entries can pass the storage cursor.
 	go func() {
 		for staged < min(w.durable, after+2) {
-			err := s.replayNext(work, staged)
+			err := s.replayNext(work, staged, &w)
 			if staged > after && errors.Is(err, domain.Backlog) {
 				break
 			}

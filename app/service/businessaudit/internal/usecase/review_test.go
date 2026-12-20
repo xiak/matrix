@@ -546,6 +546,19 @@ func TestStandbyReplayReserveRequiresPublishedProgress(t *testing.T) {
 	}
 	s.standby = true
 	for _, tc := range []struct {
+		peer uint64
+		want time.Duration
+	}{
+		{0, 500 * time.Millisecond}, {18, 500 * time.Millisecond}, {17, 500 * time.Millisecond},
+		{16, 800 * time.Millisecond}, {1, 800 * time.Millisecond}, {20, 500 * time.Millisecond},
+	} {
+		s.peerPublication = tc.peer
+		if got := s.replayReserve(832, 832, time.Second); got != tc.want {
+			t.Fatal("unexpected recovery reserve", tc, got)
+		}
+	}
+	s.peerPublication = 0
+	for _, tc := range []struct {
 		calls         int
 		advanced      int64
 		elapsed, want time.Duration
