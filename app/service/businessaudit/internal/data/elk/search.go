@@ -41,6 +41,12 @@ func (s Search) Visible(ctx context.Context, expected []domain.Record) (int, err
 		// the original source. Review identities keep the restricted view.
 		if p.cfg.Shared == nil || p.window != domain.ProjectionLimit || s.access != p.cfg.Verify {
 			bodyQuery["_source"] = []string{"submission"}
+		} else {
+			// Only membership matters for publication. Reconstruct the
+			// ordered prefix by ID below, and count the entire tenant index
+			// separately in Complete. Review searches keep their own view.
+			bodyQuery["sort"] = "_doc"
+			bodyQuery["track_total_hits"] = false
 		}
 		data, _ := json.Marshal(bodyQuery)
 		status, body, err := p.exchange(ctx, "POST", p.cfg.Search+"/"+p.cfg.Index+"/_search", s.access, data, int64(len(ids))*8192+8192)

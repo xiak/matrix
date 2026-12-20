@@ -410,6 +410,10 @@ func (s *Stream) reconcilePublication(ctx context.Context) error {
 	return s.advance(check, true, replayWindow{})
 }
 
+// A page spans at most two full segments for the wide intake. Don't
+// wait for the normal overlap of the peer and the next admission.
+const replayHeadroom = 2
+
 // A warm return has to replay the tail and recheck the tenant index
 // while the standby continues accepting writes. Reserve catch-up time
 // after a substantial publication, never before the first acknowledgement.
@@ -419,14 +423,14 @@ func (s *Stream) replayReserve(submitted int, published int64, elapsed time.Dura
 		return 0
 	}
 	if !s.standby {
-		// Allow two in-flight pairs for normal WAN propagation. Only a
+		// Allow a pair of positions for normal WAN propagation. Only a
 		// recent report can pace the next large admission, never an
 		// acknowledgement. A missing or slow peer cannot block intake.
 		index, peer := s.applied.Load(), s.peerPublication
-		if s.capacity <= domain.SegmentLimit || submitted <= 64 || peer == 0 || index <= peer || index-peer <= 4 {
+		if s.capacity <= domain.SegmentLimit || submitted <= 64 || peer == 0 || index <= peer || index-peer <= replayHeadroom {
 			return 0
 		}
-		return time.Duration(min(index-peer-4, 4)) * 230 * time.Millisecond
+		return time.Duration(min(index-peer-replayHeadroom, 4)) * 230 * time.Millisecond
 	}
 	if s.capacity <= domain.SegmentLimit {
 		return min(elapsed/2, 1200*time.Millisecond)
@@ -470,7 +474,7 @@ func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration) {
 				if index != 0 && peer == index {
 					return
 				}
-			} else if peer == 0 || index <= peer || index-peer <= 4 {
+			} else if peer == 0 || index <= peer || index-peer <= replayHeadroom {
 				return
 			}
 		}
