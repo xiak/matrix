@@ -477,9 +477,9 @@ func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration) {
 	}
 }
 
-// A full second segment can share a publication. A partial one
-// adds another sequential WAN vote and holds the first segment's
-// callers until all the trailing documents are searchable.
+// Prefer one segment unless two are already queued. During handover
+// the standby can share a refresh for a substantial second segment:
+// the producer may already be draining and never fill the rest.
 func (s *Stream) admissionLimit(localThrough int64, queued int) int {
 	if s.capacity <= domain.SegmentLimit {
 		return s.capacity
@@ -487,10 +487,18 @@ func (s *Stream) admissionLimit(localThrough int64, queued int) int {
 	if localThrough == 0 || s.progress.Load() != localThrough {
 		return 64
 	}
-	if s.segmentSize > domain.SegmentLimit && queued < s.capacity {
-		return s.segmentSize
+	if s.segmentSize <= domain.SegmentLimit || queued >= s.capacity {
+		return s.capacity
 	}
-	return s.capacity
+	if s.standby && queued >= s.segmentSize+(s.capacity-s.segmentSize+1)/2 {
+		// A missing or lagging primary needs a bounded suffix to recover.
+		// This hint affects batching only, never proof or visibility.
+		index, peer := s.applied.Load(), s.peerPublication
+		if peer > 0 && peer <= index && index-peer <= 1 {
+			return s.capacity
+		}
+	}
+	return s.segmentSize
 }
 
 // Collect the next bounded admission. A cold stream and a takeover
@@ -608,7 +616,7 @@ func (s *Stream) Run(ctx context.Context) error {
 			// A read may already have covered this coalesced notification.
 			justPublished = n != 0 && n <= s.applied.Load()
 			if !justPublished {
-				pending = replayWindow{durable: n, follower: true}
+				pending = replayWindow{durable: n}
 			}
 			continue
 		case <-time.After(300 * time.Millisecond):
@@ -710,7 +718,6 @@ func (s *Stream) replayRange(ctx context.Context, after, target uint64, slots in
 // may already be applied locally. Neither cursor is a publication proof.
 type replayWindow struct {
 	durable, staged uint64
-	follower        bool
 	frame           []byte
 	local           *domain.Segment
 }
@@ -725,23 +732,9 @@ func (s *Stream) stageAndProbe(ctx context.Context, w replayWindow) (uint64, *ti
 		return s.probe(ctx)
 	}
 	staged := max(w.staged, after)
-	// Use the existing grouping interval for useful work on the follower.
-	// A backlog, recovery or a local proposal must never wait for grouping.
-	if w.follower && s.replica != nil && w.durable == after+1 && len(s.queue) == 0 {
-		deadline := time.NewTimer(95 * time.Millisecond)
-		defer deadline.Stop()
-		if err := s.replayNext(ctx, after, nil); err != nil {
-			return 0, nil, err
-		}
-		staged++
-		select {
-		case next := <-s.log.Changes():
-			w.durable = max(next, w.durable)
-		case <-deadline.C:
-		case <-ctx.Done():
-			return 0, nil, ctx.Err()
-		}
-	}
+	// Start the proof as soon as the first durable entry arrives. If the
+	// barrier already covers a successor, replayRange below folds it into
+	// the same page. A later commit keeps its own wake-up and proof.
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
