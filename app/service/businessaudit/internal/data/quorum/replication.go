@@ -305,6 +305,18 @@ func (v *Voter) send(ctx context.Context, i int) {
 	}
 }
 
+// Queue saturation is a lost transmission, never a vote.
+func (v *Voter) enqueue(to uint64, data []byte) {
+	select {
+	case v.queue[to-1] <- data:
+	default:
+		select {
+		case v.failed <- to:
+		default:
+		}
+	}
+}
+
 func (v *Voter) Run(ctx context.Context, j Storage) error {
 	return v.Listen(ctx, j, v.peers[v.id-1].Address)
 }
@@ -317,7 +329,11 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 	if e != nil {
 		return e
 	}
-	n, e := raft.NewRawNode(&raft.Config{ID: v.id, Storage: j, Applied: h.GetCommit(), ElectionTick: 8, HeartbeatTick: 2, MaxSizePerMsg: 512 << 10, MaxCommittedSizePerReady: 1 << 20, MaxInflightMsgs: 8, MaxUncommittedEntriesSize: 2 << 20, PreVote: true, CheckQuorum: true})
+	// Leave room inside the 1.3s publication probe for voting and a
+	// new ReadIndex. The randomized election interval is 500–950ms,
+	// with a 150ms heartbeat. Keep pre-voting and quorum checks enabled.
+	const tick = 50 * time.Millisecond
+	n, e := raft.NewRawNode(&raft.Config{ID: v.id, Storage: j, Applied: h.GetCommit(), ElectionTick: 10, HeartbeatTick: 3, MaxSizePerMsg: 512 << 10, MaxCommittedSizePerReady: 1 << 20, MaxInflightMsgs: 8, MaxUncommittedEntriesSize: 2 << 20, PreVote: true, CheckQuorum: true})
 	if e != nil {
 		return e
 	}
@@ -345,7 +361,7 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 		workers.Wait()
 		slog.Info("audit replication stopped", "outboundBytes", v.bytes.Load(), "tlsBytes", v.wire.Load())
 	}()
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
 	// Barrier serializes callers. A new read replaces
 	// a timed-out probe. Late ReadStates cannot authorize a newer request.
@@ -357,6 +373,12 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 	bootstrap := v.id == 1 && h.GetTerm() == 0 && committed == 0
 	ticks := 0
 	var forwarded forwarding
+	// Bias a two-survivor election towards the serving site. Defer
+	// only the witness's own pre-vote requests. It must reply to
+	// incoming votes immediately and can still win with a newer log.
+	var fallback <-chan time.Time
+	var campaign [2][]byte
+	var campaignTerm uint64
 	for {
 		for n.HasReady() {
 			if ctx.Err() != nil {
@@ -394,14 +416,16 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 				if err != nil {
 					return err
 				}
-				select {
-				case v.queue[m.GetTo()-1] <- buf:
-				default:
-					select {
-					case v.failed <- m.GetTo():
-					default:
+				if v.id == 3 && m.GetType() == pb.MsgPreVote && m.GetTo() != v.id {
+					if fallback == nil {
+						// Cover the 450ms election spread and one WAN round trip.
+						fallback = time.After(600 * time.Millisecond)
+						campaignTerm = m.GetTerm()
 					}
+					campaign[m.GetTo()-1] = buf
+					continue
 				}
+				v.enqueue(m.GetTo(), buf)
 			}
 			transfer := false
 			for _, state := range ready.ReadStates {
@@ -421,6 +445,10 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 				}
 			}
 			n.Advance(ready)
+			if fallback != nil && ready.SoftState != nil && ready.RaftState != raft.StatePreCandidate {
+				// A live leader or a new vote supersedes this campaign.
+				fallback, campaign = nil, [2][]byte{}
+			}
 			if transfer {
 				// The incumbent decides whether to hand off. Neither the
 				// request nor a new term authorizes any receipt.
@@ -445,11 +473,20 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 				return nil
 			}
 			return err
+		case <-fallback:
+			if st := n.BasicStatus(); st.RaftState == raft.StatePreCandidate && st.GetTerm()+1 == campaignTerm {
+				for i, data := range campaign {
+					if data != nil {
+						v.enqueue(uint64(i+1), data)
+					}
+				}
+			}
+			fallback, campaign = nil, [2][]byte{}
 		case <-ticker.C:
 			n.Tick()
 			if bootstrap {
 				ticks++
-				if ticks == 3 {
+				if time.Duration(ticks)*tick == 300*time.Millisecond {
 					bootstrap = false
 					if st := n.BasicStatus(); st.GetTerm() == 0 && st.Lead == 0 {
 						if err := n.Campaign(); err != nil {

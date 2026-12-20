@@ -186,7 +186,14 @@ func TestThreeVotersRequireFreshMajority(t *testing.T) {
 	waitStored(startAt + 1)
 	at := waitFor(1, startAt)
 	stop(0)
-	prior := waitFor(1, 0)
+	// A single read sent to the lost primary must survive the change
+	// of leadership. Repeated application reads could mask a lost proof.
+	takeover, stopTakeover := context.WithTimeout(t.Context(), 5*time.Second)
+	prior, err := nodes[1].Barrier(takeover)
+	stopTakeover()
+	if err != nil || prior <= at {
+		t.Fatal("standby did not prove a new term", prior, at, err)
+	}
 	if e := nodes[1].Propose(t.Context(), []byte("second")); e != nil {
 		t.Fatal(e)
 	}
@@ -197,8 +204,15 @@ func TestThreeVotersRequireFreshMajority(t *testing.T) {
 	if n, e := nodes[2].Barrier(ctx); e == nil {
 		t.Fatal("minority served", n)
 	}
+	// Only the witness has the second command among the survivors.
+	// Its lower pre-vote priority must not prevent it from taking over.
 	start(0)
-	waitFor(0, second-1)
+	rejoin, stopRejoin := context.WithTimeout(t.Context(), 5*time.Second)
+	restored, err := nodes[0].Barrier(rejoin)
+	stopRejoin()
+	if err != nil || restored <= second {
+		t.Fatal("witness with newer log could not lead", restored, second, err)
+	}
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		h, _, e := stores[0].InitialState()
