@@ -299,6 +299,68 @@ func TestFailbackDrainsPendingWritesWithoutBlockingQueries(t *testing.T) {
 	}
 }
 
+func TestFailbackDrainsDuringProbesAndReopensOnAFalseReturn(t *testing.T) {
+	for _, stable := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var up atomic.Bool
+			var sends atomic.Int32
+			wire := windowTransport(func(r *http.Request) (*http.Response, error) {
+				code := 200
+				if r.URL.Path == "/ready" {
+					code = 204
+					if r.URL.Host == "primary.test" && !up.Load() {
+						code = 503
+					}
+				} else if r.Method == http.MethodPost {
+					sends.Add(1)
+				}
+				return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader("receipt"))}, nil
+			})
+			c := &Client{lifetime: ctx, sites: [2]string{"https://primary.test", "https://standby.test"}, dispatch: make(chan struct{}, 1), channel: func() *http.Client { return &http.Client{Transport: wire} }}
+			go c.monitor()
+			synctest.Wait()
+			if c.Active() != c.sites[1] {
+				t.Fatal("missing standby")
+			}
+			pending := c.current.Load()
+			pending.writing.Add(1)
+			up.Store(true)
+			time.Sleep(100 * time.Millisecond)
+			synctest.Wait()
+			done := make(chan Result, 1)
+			go func() { r, _ := c.Submit(ctx, []byte(`{"eventId":"next"}`)); done <- r }()
+			synctest.Wait()
+			read, err := c.Receipt(ctx, "already-confirmed")
+			if sends.Load() != 0 || err != nil || read.Endpoint != c.sites[1] || read.Status != 200 {
+				t.Fatal("early switch or stalled receipt", sends.Load(), err, read)
+			}
+			up.Store(stable)
+			pending.writing.Add(-1)
+			time.Sleep(100 * time.Millisecond)
+			synctest.Wait()
+			want := 1
+			if stable {
+				if sends.Load() != 0 {
+					t.Fatal("sent before third successful probe")
+				}
+				time.Sleep(100 * time.Millisecond)
+				synctest.Wait()
+				want = 0
+			}
+			select {
+			case r := <-done:
+				if sends.Load() != 1 || r.Attempts != 1 || r.Endpoint != c.sites[want] || r.Status != 200 {
+					t.Fatal("lost, duplicated or misrouted call", r, sends.Load())
+				}
+			default:
+				t.Fatal("write gate stranded a new submission", stable)
+			}
+		})
+	}
+}
+
 func TestStalledStandbyCannotBlockFailback(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		standby := new(route)
