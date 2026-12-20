@@ -446,6 +446,52 @@ func (f windowTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
+func TestReturningEntranceEscapesAStalledProbeConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var lost atomic.Bool
+		channel := func() *http.Client {
+			var stalled atomic.Bool
+			return &http.Client{Transport: windowTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host == "preferred.test" {
+					if lost.Load() {
+						stalled.Store(true)
+					}
+					if stalled.Load() {
+						<-r.Context().Done()
+						return nil, r.Context().Err()
+					}
+					if r.Header.Get("Authorization") != "" {
+						t.Error("credentials on probe")
+					}
+				}
+				return &http.Response{StatusCode: 204, Header: http.Header{}, Body: http.NoBody}, nil
+			})}
+		}
+		c := &Client{lifetime: ctx, sites: [2]string{"https://preferred.test", "https://standby.test"}, channel: channel}
+		go c.monitor()
+		synctest.Wait()
+		if c.Active() != c.sites[0] {
+			t.Fatal("missing initial route")
+		}
+		lost.Store(true)
+		time.Sleep(650 * time.Millisecond)
+		if c.Active() != c.sites[1] {
+			t.Fatal("did not switch")
+		}
+		lost.Store(false)
+		time.Sleep(150 * time.Millisecond)
+		if c.Active() != c.sites[1] {
+			t.Fatal("premature return")
+		}
+		time.Sleep(700 * time.Millisecond)
+		if c.Active() != c.sites[0] {
+			t.Fatal("old connection blocked return")
+		}
+	})
+}
+
 func TestPausedRouteWithholdsNewWritesAndKeepsOutstandingReceipts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -475,7 +521,7 @@ func TestPausedRouteWithholdsNewWritesAndKeepsOutstandingReceipts(t *testing.T) 
 			})}
 		}
 		c := &Client{lifetime: ctx, sites: [2]string{"https://a.test", "https://b.test"}, dispatch: make(chan struct{}, 2), channel: channel}
-		go c.monitor(channel())
+		go c.monitor()
 		synctest.Wait()
 		done := make(chan Result, 2)
 		submit := func() { r, _ := c.Submit(ctx, []byte(`{"eventId":"one"}`)); done <- r }

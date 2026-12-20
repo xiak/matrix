@@ -39,7 +39,7 @@ type route struct {
 // belongs to the caller's deadline and does not consume a network attempt.
 // Reads and probes never compete for these slots.
 // Leave room for the next partial segment while replies cross the WAN.
-const maxOutstandingWrites = 864
+const maxOutstandingWrites = 832
 
 type Client struct {
 	dispatch chan struct{}
@@ -78,7 +78,7 @@ func New(ctx context.Context, sites [2]string, roots *x509.CertPool, credential 
 		return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}, ForceAttemptHTTP2: true, MaxConnsPerHost: 8, MaxIdleConnsPerHost: 8, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	c := &Client{sites: sites, token: credential, channel: channel, lifetime: ctx, dispatch: make(chan struct{}, maxOutstandingWrites)}
-	go c.monitor(channel())
+	go c.monitor()
 	return c, nil
 }
 
@@ -94,8 +94,16 @@ func (c *Client) ready(check *http.Client, site string, budget time.Duration) (r
 	return res.StatusCode == http.StatusNoContent, res.Header.Get("Accept-Post") == intakewire.MediaType, res.StatusCode == http.StatusServiceUnavailable
 }
 
-func (c *Client) monitor(check *http.Client) {
-	defer check.CloseIdleConnections()
+func (c *Client) monitor() {
+	// A black-holed HTTP/2 probe connection can outlive its request
+	// deadline. Retire it independently of the still reachable site, so
+	// the next recovery probe does not wait behind TCP retransmissions.
+	check := [2]*http.Client{c.channel(), c.channel()}
+	defer func() {
+		for _, p := range check {
+			p.CloseIdleConnections()
+		}
+	}()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	var streak [2]int
@@ -105,9 +113,15 @@ func (c *Client) monitor(check *http.Client) {
 		var ok, windows, paused [2]bool
 		var probes sync.WaitGroup
 		for i, site := range c.sites {
-			probes.Go(func() { ok[i], windows[i], paused[i] = c.ready(check, site, 240*time.Millisecond) })
+			probes.Go(func() { ok[i], windows[i], paused[i] = c.ready(check[i], site, 240*time.Millisecond) })
 		}
 		probes.Wait()
+		for i := range check {
+			if !ok[i] && !paused[i] {
+				check[i].CloseIdleConnections()
+				check[i] = c.channel()
+			}
+		}
 		old := c.current.Load()
 		if old != nil && !ok[old.index] && ok[1-old.index] {
 			// A stalled probe connection must not cancel a whole window

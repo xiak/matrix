@@ -36,7 +36,13 @@ func (s Search) Visible(ctx context.Context, expected []domain.Record) (int, err
 			ids[i] = r.DocumentID()
 			positions[ids[i]] = i
 		}
-		data, _ := json.Marshal(map[string]any{"size": len(ids), "query": map[string]any{"ids": map[string]any{"values": ids}}, "_source": []string{"submission"}})
+		bodyQuery := map[string]any{"size": len(ids), "query": map[string]any{"ids": map[string]any{"values": ids}}}
+		// Only the verifier of our segmented, create-only destination reads
+		// the original source. Review identities keep the restricted view.
+		if p.cfg.Shared == nil || p.window != domain.ProjectionLimit || s.access != p.cfg.Verify {
+			bodyQuery["_source"] = []string{"submission"}
+		}
+		data, _ := json.Marshal(bodyQuery)
 		status, body, err := p.exchange(ctx, "POST", p.cfg.Search+"/"+p.cfg.Index+"/_search", s.access, data, int64(len(ids))*8192+8192)
 		if err != nil || status != 200 {
 			return matched, unavailable

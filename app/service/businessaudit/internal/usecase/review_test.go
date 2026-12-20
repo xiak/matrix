@@ -445,7 +445,7 @@ func TestDurableReplayCannotAdvanceReceiptsBeforeFreshMajority(t *testing.T) {
 			stream.healthy.Store(&now)
 			reply := make(chan error, 1)
 			go func() {
-				_, _, err := stream.stageAndProbe(t.Context(), 2)
+				_, _, err := stream.stageAndProbe(t.Context(), replayWindow{durable: 2})
 				reply <- err
 			}()
 			synctest.Wait()
@@ -543,6 +543,21 @@ func TestReplayReserveEndsOnProgressLossOrDeadline(t *testing.T) {
 	}
 }
 
+func TestStandbyReserveNeedsExactReturnProgress(t *testing.T) {
+	for _, peer := range []uint64{0, 18, 19, 20, 21} {
+		synctest.Test(t, func(t *testing.T) {
+			s := &Stream{standby: true, capacity: 1024, replica: &Replica{ReportProgress: func(uint64) uint64 { return peer }}}
+			s.applied.Store(20)
+			start := time.Now()
+			pause := s.replayReserve(832, 832, time.Second)
+			s.waitForReplay(t.Context(), pause)
+			if elapsed := time.Since(start); peer != 20 && elapsed != pause || peer == 20 && elapsed >= pause || s.visible(1) || s.Ready() == nil {
+				t.Fatal("peer hint changed proof or recovery budget", peer, elapsed)
+			}
+		})
+	}
+}
+
 func TestDurableReplayKeepsIdleStandbyCurrent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ready := make(chan struct{})
@@ -631,7 +646,7 @@ func TestDurableReplayRequiresProofForBothStagedEntries(t *testing.T) {
 		stream := NewStream(domain.Source{Space: "beta", ID: "app"}, store, tc.committed, nil, true, domain.Plan{EventsPerSegment: 512})
 		now := time.Now()
 		stream.healthy.Store(&now)
-		target, _, err := stream.stageAndProbe(t.Context(), 2)
+		target, _, err := stream.stageAndProbe(t.Context(), replayWindow{durable: 2})
 		if err != tc.want || err == nil && target != uint64(tc.committed) || int64(store.applied) != tc.staged || store.published.Through != 0 || stream.applied.Load() != 0 {
 			t.Fatal("staged prefix escaped its proof or projection budget", tc, target, err, store.applied, store.published)
 		}
@@ -695,7 +710,7 @@ func TestDurableReplayPreservesInterruptedProjectionMembership(t *testing.T) {
 		stream := open()
 		now := time.Now()
 		stream.healthy.Store(&now)
-		if err := stream.advance(ctx, false, hint); err != Pending || stream.visible(1) || store.published.Through != 0 || len(pages) != 1 || len(pages[0]) != 2 {
+		if err := stream.advance(ctx, false, replayWindow{durable: hint}); err != Pending || stream.visible(1) || store.published.Through != 0 || len(pages) != 1 || len(pages[0]) != 2 {
 			t.Fatal("premature receipt or unbounded page", err, store.applied)
 		}
 		stream = open()
@@ -958,6 +973,99 @@ func TestTwoSegmentAdmissionRequiresCommittedPredecessorAndExactReceipts(t *test
 		if got[900] != got[0] || got[901].Err != domain.Conflict || !errors.Is(got[902].Err, domain.Exhausted) {
 			t.Fatal("duplicate, conflict or quota crossed the segment boundary")
 		}
+	}
+}
+
+// The second append is accepted for replication but has no local
+// commitment until the test releases it. A lost proof must strand only
+// unpublished rows and leave the same page recoverable.
+type delayedCommit struct {
+	*competingJournal
+	next  []byte
+	proof uint64
+}
+
+func (d *delayedCommit) Propose(ctx context.Context, raw []byte) error {
+	if len(d.entries) == 0 {
+		return d.competingJournal.Propose(ctx, raw)
+	}
+	d.next = raw
+	return nil
+}
+
+func (d *delayedCommit) Barrier(context.Context) (uint64, error) { return d.proof, nil }
+
+func TestCommittedPredecessorCanBeStagedButNotPublished(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, _, _ := reviewExample(t)
+		f.visible = 1024
+		src := domain.Source{Space: "beta", ID: "app", Actions: []string{"contract.approved"}}
+		p := domain.Plan{Tier: "professional", Revision: "batch", EventsPerDay: 900, EventsPerSecond: 1024, ConcurrentQueries: 1, RetentionDays: 30, MaxEventBytes: 1024, MaxPending: 1024, Segmented: true, EventsPerSegment: 512}
+		log := &delayedCommit{competingJournal: &competingJournal{plan: p, changes: make(chan uint64, 1)}, proof: 1}
+		checked := 0
+		rep := &Replica{Search: f, ProjectBatch: func(_ context.Context, rs []domain.Record) (func(context.Context) error, error) {
+			checked += len(rs)
+			return func(context.Context) error { return nil }, nil
+		}, Complete: func(context.Context, int64) error { return nil }}
+		s := NewStream(src, log, log, rep, false, p)
+		now := time.Now()
+		s.healthy.Store(&now)
+		batch := make([]request, 544)
+		for i := range batch {
+			ev := f.records[0].Event
+			ev.ID = "arrival-" + strconv.Itoa(i)
+			batch[i] = request{ctx: t.Context(), event: ev}
+		}
+		parts, _, e := s.prepare(t.Context(), batch)
+		if e != nil || len(parts) != 2 {
+			t.Fatal("invalid admission", e)
+		}
+		done := make(chan error, 1)
+		go func() { done <- s.commitWindow(t.Context(), parts) }()
+		synctest.Wait()
+		if len(log.next) == 0 || log.applied != 1 || len(log.rows) != 512 || s.visible(1) || checked != 0 || len(done) != 0 {
+			t.Fatal("predecessor was delayed or escaped its commitment")
+		}
+		if err := log.competingJournal.Propose(t.Context(), log.next); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != Pending || log.applied != 2 || s.visible(1) || checked != 0 || log.published.Through != 0 {
+			t.Fatal("incomplete majority authorized the page", err)
+		}
+		log.proof = 2
+		if err := s.advance(t.Context(), false, replayWindow{}); err != nil || checked != len(batch) || !s.visible(int64(len(batch))) || len(log.entries) != 2 {
+			t.Fatal("unable to recover the original page", err)
+		}
+	})
+}
+
+type partialSearch struct{ verified bool }
+
+func (p *partialSearch) Visible(_ context.Context, rows []domain.Record) (int, error) {
+	if len(rows) == 1 {
+		return 1, nil
+	}
+	if !p.verified {
+		return 0, domain.Corrupt
+	}
+	return len(rows), nil
+}
+
+func TestSearchableTailCannotConfirmAnIncompletePage(t *testing.T) {
+	view := new(partialSearch)
+	r := &Replica{Search: view, ProjectBatch: func(context.Context, []domain.Record) (func(context.Context) error, error) {
+		return func(context.Context) error { return nil }, nil
+	},
+		Complete: func(context.Context, int64) error { return nil }}
+	s := &Stream{replica: r}
+	page := make([]domain.Record, 96)
+	if err := s.projectAndVerify(t.Context(), page, 96); err != domain.Corrupt {
+		t.Fatal("unchecked prefix", err)
+	}
+	view.verified = true
+	r.Complete = func(context.Context, int64) error { return domain.Corrupt }
+	if err := s.projectAndVerify(t.Context(), page, 96); err != domain.Corrupt {
+		t.Fatal("unchecked count", err)
 	}
 }
 

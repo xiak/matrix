@@ -279,6 +279,17 @@ func TestThreeVotersRequireFreshMajority(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// Promote and recover without giving the witness any publishing role.
+	deadline = time.Now().Add(3 * time.Second)
+	for nodes[1].ReportProgress(after) != after {
+		if time.Now().After(deadline) {
+			t.Fatal("returning site did not report its published position")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if nodes[2].ReportProgress(after) != 0 || nodes[2].published.Load() != 0 {
+		t.Fatal("witness reported search progress")
+	}
 	stop(0)
 	stop(1)
 	stop(2)
@@ -313,17 +324,17 @@ func TestForwardingNeedsSustainedLocalDemandAndFreshDurability(t *testing.T) {
 	}
 }
 
-func TestStandbyPositionIsOnlyAFreshBoundedHint(t *testing.T) {
+func TestPeerPositionIsOnlyAFreshBoundedHint(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := &Voter{id: 1}
 		for _, raw := range []string{"", "-1", "0", "bad", "18446744073709551616"} {
-			p.observeStandby(raw)
+			p.observePartner(raw)
 			if p.ReportProgress(42) != 0 {
 				t.Fatal("invalid peer hint")
 			}
 		}
-		p.observeStandby("29")
-		p.observeStandby("20")
+		p.observePartner("29")
+		p.observePartner("20")
 		if p.ReportProgress(42) != 29 || p.ReportProgress(28) != 0 {
 			t.Fatal("stale or future publication")
 		}
@@ -331,7 +342,7 @@ func TestStandbyPositionIsOnlyAFreshBoundedHint(t *testing.T) {
 		if p.ReportProgress(42) != 0 {
 			t.Fatal("stale progress paced a healthy writer")
 		}
-		p.observeStandby("21")
+		p.observePartner("21")
 		if p.ReportProgress(42) != 21 {
 			t.Fatal("fresh peer continuity")
 		}

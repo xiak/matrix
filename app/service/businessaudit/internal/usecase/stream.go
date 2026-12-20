@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -47,6 +48,7 @@ type Stream struct {
 	log             OrderedLog
 	replica         *Replica
 	standby         bool
+	enqueue         sync.Mutex
 	queue           chan request
 	capacity        int
 	verified        domain.Recovery
@@ -95,6 +97,11 @@ func (s *Stream) ReceiveWindow(ctx context.Context, events []domain.Event) []Adm
 		case <-ctx.Done():
 		}
 	}
+	// Keep each transport window contiguous in the queue. Interleaving
+	// many windows during takeover could leave every response waiting
+	// for a later page even after the first 64 events were confirmed.
+	// No I/O or blocking channel operation is inside this critical section.
+	s.enqueue.Lock()
 	ready := s.replica != nil && s.Ready() == nil
 	for i, e := range events {
 		out[i].Err = Pending
@@ -108,6 +115,7 @@ func (s *Stream) ReceiveWindow(ctx context.Context, events []domain.Event) []Adm
 		default:
 		}
 	}
+	s.enqueue.Unlock()
 	for i, result := range waiting {
 		if result == nil {
 			continue
@@ -238,6 +246,7 @@ func (s *Stream) prepare(ctx context.Context, batch []request) ([]domain.Segment
 // is insufficient. Only the last publication releases receipts.
 func (s *Stream) commitWindow(ctx context.Context, parts []domain.Segment) error {
 	proposedAt := s.applied.Load()
+	var prior *domain.Segment
 	for i, part := range parts {
 		raw, err := encodeSegment(part)
 		if err != nil {
@@ -246,6 +255,17 @@ func (s *Stream) commitWindow(ctx context.Context, parts []domain.Segment) error
 		if err = s.log.Propose(ctx, raw); err != nil {
 			return err
 		}
+		// Once the successor is in flight, replay its already durable
+		// predecessor. The byte comparison below proves this is exactly
+		// the persisted frame. Do not move either public watermark here.
+		var staged uint64
+		if prior != nil {
+			if err := s.store.ApplySegment(ctx, s.source, proposedAt, prior); err != nil {
+				return err
+			}
+			staged = proposedAt
+			prior = nil
+		}
 		resent := false
 		for s.progress.Load() <= part.Through {
 			var durable uint64
@@ -253,7 +273,7 @@ func (s *Stream) commitWindow(ctx context.Context, parts []domain.Segment) error
 			case <-ctx.Done():
 				return ctx.Err()
 			case durable = <-s.log.Changes():
-				if durable != 0 && durable <= s.applied.Load() {
+				if durable != 0 && durable <= max(s.applied.Load(), staged) {
 					continue
 				}
 			case <-time.After(150 * time.Millisecond):
@@ -264,11 +284,11 @@ func (s *Stream) commitWindow(ctx context.Context, parts []domain.Segment) error
 					return err
 				}
 				if bytes.Equal(stored, raw) {
-					proposedAt = durable
+					proposedAt, prior = durable, &parts[i]
 					break
 				}
 			}
-			if err = s.advance(ctx, s.Ready() != nil, durable); err != nil {
+			if err = s.advance(ctx, s.Ready() != nil, replayWindow{durable: durable, staged: staged}); err != nil {
 				return err
 			}
 			// A leadership marker can overtake a forwarded proposal.
@@ -374,7 +394,7 @@ func (s *Stream) reconcilePublication(ctx context.Context) error {
 	}()
 	check, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 	defer cancel()
-	return s.advance(check, true, 0)
+	return s.advance(check, true, replayWindow{})
 }
 
 // A warm return has to replay the tail and recheck the tenant index
@@ -407,12 +427,13 @@ func (s *Stream) replayReserve(submitted int, published int64, elapsed time.Dura
 // The local hint may move during a pause. Recheck the already received
 // status without sending additional WAN requests. Keep the original hard
 // deadline even if progress stops, and release as soon as the peer catches
-// up or stops reporting. Standby admission has a separate fixed reserve.
+// up. The standby may release its reserve only for a matching return
+// position. A missing peer keeps the bounded recovery allowance.
 func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration) {
 	deadline := time.NewTimer(pause)
 	defer deadline.Stop()
 	var changes <-chan time.Time
-	if !s.standby {
+	if s.replica != nil && s.replica.ReportProgress != nil {
 		recheck := time.NewTicker(40 * time.Millisecond)
 		defer recheck.Stop()
 		changes = recheck.C
@@ -426,7 +447,11 @@ func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration) {
 		case <-changes:
 			index := s.applied.Load()
 			peer := s.replica.ReportProgress(index)
-			if peer == 0 || index <= peer || index-peer <= 4 {
+			if s.standby {
+				if index != 0 && peer == index {
+					return
+				}
+			} else if peer == 0 || index <= peer || index-peer <= 4 {
 				return
 			}
 		}
@@ -438,7 +463,7 @@ func (s *Stream) Run(ctx context.Context) error {
 	var resume time.Time
 	var localThrough int64
 	var busy bool
-	var durable uint64
+	var pending replayWindow
 	// A successful write has already crossed a fresh barrier. Serve the
 	// next queued batch from this verified prefix unless new work arrived.
 	justPublished := false
@@ -450,10 +475,10 @@ func (s *Stream) Run(ctx context.Context) error {
 		var err error
 		if !justPublished || s.Ready() != nil {
 			work, cancel := context.WithTimeout(ctx, deadline)
-			err = s.advance(work, !recovered || s.Ready() != nil, durable)
+			err = s.advance(work, !recovered || s.Ready() != nil, pending)
 			cancel()
 		}
-		durable = 0
+		pending = replayWindow{}
 		justPublished = false
 		if err != nil {
 			s.healthy.Store(nil)
@@ -483,23 +508,8 @@ func (s *Stream) Run(ctx context.Context) error {
 		case n := <-s.log.Changes():
 			// A read may already have covered this coalesced notification.
 			justPublished = n != 0 && n <= s.applied.Load()
-			// A follower with no local submissions must keep pace with
-			// intake. Stage its next durable entry during the WAN proof too.
 			if !justPublished {
-				durable = n
-				// Two proposals in one admission can reach a follower a
-				// WAN round trip apart. Avoid two independent projections
-				// when the second commit is already on its way. Never hold
-				// local proposals, cold recovery or a backlog for grouping.
-				if s.replica != nil && s.capacity > domain.SegmentLimit && n == s.applied.Load()+1 && s.Ready() == nil && len(s.queue) == 0 {
-					select {
-					case next := <-s.log.Changes():
-						durable = max(durable, next)
-					case <-time.After(95 * time.Millisecond):
-					case <-ctx.Done():
-						return nil
-					}
-				}
+				pending = replayWindow{durable: n, follower: true}
 			}
 			continue
 		case <-time.After(300 * time.Millisecond):
@@ -625,23 +635,47 @@ func (s *Stream) replayRange(ctx context.Context, after, target uint64, slots in
 	return nil
 }
 
+// A wake-up can refer to two contiguous entries, the first of which
+// may already be applied locally. Neither cursor is a publication proof.
+type replayWindow struct {
+	durable, staged uint64
+	follower        bool
+}
+
 // A durable notification allows us to stage the next committed entry
 // while ReadIndex is in flight. The journal enforces the applied cursor
 // and committed bound in storage. No search publication, routing change
 // or receipt release is allowed until the fresh proof covers that entry.
-func (s *Stream) stageAndProbe(ctx context.Context, durable uint64) (uint64, *time.Time, error) {
+func (s *Stream) stageAndProbe(ctx context.Context, w replayWindow) (uint64, *time.Time, error) {
 	after := s.applied.Load()
-	if durable <= after || s.capacity <= domain.SegmentLimit || s.Ready() != nil {
+	if w.durable <= after || s.capacity <= domain.SegmentLimit || s.Ready() != nil {
 		return s.probe(ctx)
+	}
+	staged := max(w.staged, after)
+	// Use the existing grouping interval for useful work on the follower.
+	// A backlog, recovery or a local proposal must never wait for grouping.
+	if w.follower && s.replica != nil && w.durable == after+1 && len(s.queue) == 0 {
+		deadline := time.NewTimer(95 * time.Millisecond)
+		defer deadline.Stop()
+		if err := s.replayNext(ctx, after); err != nil {
+			return 0, nil, err
+		}
+		staged++
+		select {
+		case next := <-s.log.Changes():
+			w.durable = max(next, w.durable)
+		case <-deadline.C:
+		case <-ctx.Done():
+			return 0, nil, ctx.Err()
+		}
 	}
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
-	// Both entries must already be locally committed. Stage sequentially
-	// under the storage cursor, overlapping only the independent proof.
-	staged := after
+	// The remaining stage overlaps the independent proof. Only locally
+	// committed entries can pass the storage cursor.
 	go func() {
-		for staged < min(durable, after+2) {
+		for staged < min(w.durable, after+2) {
 			err := s.replayNext(work, staged)
 			if staged > after && errors.Is(err, domain.Backlog) {
 				break
@@ -676,10 +710,10 @@ func (s *Stream) stageAndProbe(ctx context.Context, durable uint64) (uint64, *ti
 	return target, proof, nil
 }
 
-func (s *Stream) advance(ctx context.Context, recovering bool, durable uint64) error {
+func (s *Stream) advance(ctx context.Context, recovering bool, pending replayWindow) error {
 	for {
-		target, probe, e := s.stageAndProbe(ctx, durable)
-		durable = 0
+		target, probe, e := s.stageAndProbe(ctx, pending)
+		pending = replayWindow{}
 		if e != nil {
 			return e
 		}
@@ -864,18 +898,29 @@ func (s *Stream) projectAndVerify(ctx context.Context, rows []domain.Record, thr
 }
 
 func (s *Stream) verifySearch(ctx context.Context, rows []domain.Record, through int64) error {
+	// Until even the last document is searchable, a full multi-shard
+	// page cannot be complete. This small probe is only a wait hint.
+	// Always verify the entire page again, even on a successful hint.
+	probe := rows
+	if s.replica.ProjectBatch != nil && len(rows) > 64 {
+		probe = rows[len(rows)-1:]
+	}
 	for round := 0; ; round++ {
-		n, e := s.replica.Search.Visible(ctx, rows)
+		n, e := s.replica.Search.Visible(ctx, probe)
 		if e != nil {
 			return e
 		}
-		if n == len(rows) {
-			return s.replica.Complete(ctx, through)
+		if n == len(probe) {
+			if len(probe) == len(rows) {
+				return s.replica.Complete(ctx, through)
+			}
+			probe = rows
+			continue
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Duration(min(18+round*4, 45)) * time.Millisecond):
+		case <-time.After(time.Duration(min(12+round*3, 24)) * time.Millisecond):
 		}
 	}
 }
