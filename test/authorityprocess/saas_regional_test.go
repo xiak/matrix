@@ -477,6 +477,14 @@ func regionalQuote(t *testing.T, ctx context.Context, root, dir, route string) s
 	running := doc{}
 	mode := os.Getenv("MATRIX_AUDIT_SEGMENT_TRIAL")
 	wan := os.Getenv("MATRIX_AUDIT_WAN_DIR") != ""
+	// Reserve the same active capacity per million, but pay for warm-up
+	// once per continuous installation. Lock the quote before traffic.
+	volume := int64(1_000_000)
+	if wan {
+		v, _ := readTopology(t)
+		volume = max(volume, int64(v.Writes))
+	}
+	reserve := func(perMillion int64) int64 { return (perMillion*volume + 999999) / 1000000 }
 	protected := wan || os.Getenv("MATRIX_REGIONAL_SCENARIO") == "recovery" || mode != ""
 	seconds, cpu := int64(180000), int64(45000000000)
 	if protected {
@@ -487,7 +495,7 @@ func regionalQuote(t *testing.T, ctx context.Context, root, dir, route string) s
 		seconds, cpu := seconds, cpu
 		storage := int64(1 << 27)
 		if wan && !warm {
-			seconds, cpu, storage = 2400000, 700000000000, 3<<30
+			seconds, cpu, storage = reserve(2400000), reserve(700000000000), reserve(3<<30)
 		}
 		for k, price := range costs {
 			if warm && k == "web" {
@@ -527,10 +535,10 @@ func regionalQuote(t *testing.T, ctx context.Context, root, dir, route string) s
 		terms["tariff"].(doc)["protection"] = true
 		terms["budgetMinor"] = 16
 		if wan {
-			terms["budgetMinor"] = 150
+			terms["budgetMinor"] = reserve(150)
 			for _, v := range []doc{source, target, edge} {
-				// The three votes share a 192 MiB forecast for one million events.
-				v["sentBytes"] = int64(64 << 20)
+				// The three voters share a 192 MiB forecast per million events.
+				v["sentBytes"] = reserve(64 << 20)
 			}
 		}
 		terms["plan"] = []doc{source, target, edge}
