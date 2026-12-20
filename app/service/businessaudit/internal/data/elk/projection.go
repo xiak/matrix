@@ -73,7 +73,13 @@ func newProjection(c Config, connections, idle int) (*Projection, error) {
 		window = domain.ProjectionLimit
 	}
 	return &Projection{cfg: c, window: window, client: &http.Client{
-		Transport:     &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, MaxConnsPerHost: connections, MaxIdleConnsPerHost: idle, IdleConnTimeout: 30 * time.Second},
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, MaxConnsPerHost: connections, MaxIdleConnsPerHost: idle, IdleConnTimeout: 30 * time.Second,
+			// Both plain HTTP endpoints have already been restricted
+			// to loopback. Avoid compressing megabytes of local readback
+			// on the critical path. Preserve negotiation for remote peers.
+			DisableCompression: window == domain.ProjectionLimit && strings.HasPrefix(c.Input, "http://") && strings.HasPrefix(c.Search, "http://"),
+		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Timeout: 8 * time.Second,
 	}}, nil
 }

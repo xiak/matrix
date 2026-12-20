@@ -344,6 +344,9 @@ func TestSharedBatchReconcilesConflictsBeforeDeletingTransit(t *testing.T) {
 			}
 			respond(obj{"docs": []obj{doc(index, ids[0], submission{ids[0], records[0]}), doc(index, ids[1], found)}})
 		case "/" + q.Transit + "/_mget":
+			if r.Header.Get("Accept-Encoding") != "" {
+				t.Error("compression on local segmented relay")
+			}
 			if user != "relay" {
 				t.Error("transfer privilege")
 			}

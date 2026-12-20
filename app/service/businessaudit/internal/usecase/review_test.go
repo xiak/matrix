@@ -490,6 +490,7 @@ func TestGatherBoundsTheRoundTripAndDropsAbandonedCalls(t *testing.T) {
 		{"sustained", 1024, 432, 400, 140 * time.Millisecond, 832},
 		{"slow producer", 1024, 432, 400, 300 * time.Millisecond, 400},
 		{"isolated", 1024, 832, 1, 70 * time.Millisecond, 1},
+		{"carried", 1024, 831, 1, 154 * time.Millisecond, 433},
 		{"takeover", 64, 832, 1, 70 * time.Millisecond, 1},
 		{"small subscription", 256, 0, 128, 70 * time.Millisecond, 128},
 	} {
@@ -512,7 +513,7 @@ func TestGatherBoundsTheRoundTripAndDropsAbandonedCalls(t *testing.T) {
 						s.queue <- call
 					}
 				})
-				batch := s.gather(ctx, call, tc.limit, tc.previous)
+				batch := s.gather(ctx, call, tc.limit, tc.previous, tc.name == "carried")
 				if len(batch) != tc.want || time.Since(at) > 260*time.Millisecond || tc.name == "sustained" && time.Since(at) > 180*time.Millisecond {
 					t.Fatal("fragmented or delayed batch", len(batch), time.Since(at))
 				}
