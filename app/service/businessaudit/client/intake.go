@@ -31,6 +31,8 @@ type route struct {
 	writing       atomic.Int64
 	admitted      atomic.Pointer[chan struct{}]
 	windows       atomic.Bool
+	warmed        *http.Client
+	batches       atomic.Uint64
 	mu            sync.Mutex
 	waiting       *writeWindow
 }
@@ -204,13 +206,21 @@ func (c *Client) monitor() {
 			var r *route
 			if next >= 0 {
 				ctx, cancel := context.WithCancel(c.lifetime)
-				// Reusing a socket after a black hole can strand new requests
-				// behind TCP retransmissions. Reads also need an independent
-				// connection budget during a burst of retried submissions.
-				writes, reads := c.channel(), c.channel()
-				context.AfterFunc(ctx, func() { writes.CloseIdleConnections(); reads.CloseIdleConnections() })
-				r = &route{index: next, live: ctx, stop: cancel, writes: writes, reads: reads}
-				r.windows.Store(windows[next])
+				// Retire the old route's sockets. Only a successful probe of
+				// the new origin can donate its connection to this generation.
+				// Immediately move future probes to a separate transport.
+				r = &route{index: next, live: ctx, stop: cancel, writes: c.channel(), reads: c.channel()}
+				if windows[next] {
+					r.warmed, check[next] = check[next], c.channel()
+					r.windows.Store(true)
+				}
+				context.AfterFunc(ctx, func() {
+					r.writes.CloseIdleConnections()
+					r.reads.CloseIdleConnections()
+					if r.warmed != nil {
+						r.warmed.CloseIdleConnections()
+					}
+				})
 			}
 			if r != nil {
 				c.lastRead.Store(r)
@@ -431,6 +441,11 @@ func (c *Client) attempt(parent context.Context, r *route, method, target string
 	transport := r.writes
 	if method == "GET" {
 		transport = r.reads
+	} else if media == intakewire.MediaType && r.warmed != nil && r.batches.Add(1)%2 == 1 {
+		// Let the first window use the already verified TLS connection.
+		// Independent batches can progress during a lost packet or a
+		// handshake on the other connection. Never race the same batch.
+		transport = r.warmed
 	}
 	resp, e := transport.Do(req)
 	if e != nil {

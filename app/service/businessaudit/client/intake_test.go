@@ -666,6 +666,71 @@ func TestPausedRouteWithholdsNewWritesAndKeepsOutstandingReceipts(t *testing.T) 
 	})
 }
 
+func TestVerifiedEntranceKeepsBatchesMovingWithoutBlockingProbes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var attempts, probes atomic.Int32
+		first, release := make(chan struct{}), make(chan struct{})
+		channel := func() *http.Client {
+			var checked, writing atomic.Bool
+			return &http.Client{Transport: windowTransport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/ready" {
+					if writing.Load() || req.Header.Get("Authorization") != "" {
+						t.Error("write connection or credential reused by probe")
+					}
+					if req.URL.Host == "primary.test" {
+						checked.Store(true)
+						probes.Add(1)
+					}
+					return &http.Response{StatusCode: 204, Header: http.Header{"Accept-Post": {intakewire.MediaType}}, Body: http.NoBody}, nil
+				}
+				if req.URL.Host != "primary.test" || req.Header.Get("Authorization") != "Bearer tenant" ||
+					req.Header.Get("Content-Type") != intakewire.MediaType {
+					t.Error("unexpected write authority")
+				}
+				if writing.Swap(true) {
+					t.Error("both windows stalled on one transport")
+				}
+				if attempts.Add(1) == 1 {
+					if !checked.Load() {
+						t.Error("cold first batch")
+					}
+					close(first)
+					<-release
+				}
+				return &http.Response{StatusCode: 403, Body: http.NoBody}, nil
+			})}
+		}
+		c := &Client{lifetime: ctx, sites: [2]string{"https://primary.test", "https://other.test"}, token: "tenant", dispatch: make(chan struct{}, 4), channel: channel}
+		go c.monitor()
+		synctest.Wait()
+		results := make(chan Result, 4)
+		send := func() {
+			for range 2 {
+				go func() {
+					r, err := c.Submit(ctx, []byte(`{"eventId":"test"}`))
+					if err != nil || r.Attempts != 1 || r.Status != 403 {
+						t.Error("replayed or lost denial", err, r)
+					}
+					results <- r
+				}()
+			}
+		}
+		send()
+		<-first
+		send()
+		time.Sleep(250 * time.Millisecond)
+		if len(results) != 2 || attempts.Load() != 2 || probes.Load() < 3 {
+			t.Fatal("stalled connection prevented independent progress")
+		}
+		close(release)
+		for range 4 {
+			<-results
+		}
+	})
+}
+
 func TestWindowPreservesPerEventResultsAndAttemptBudgets(t *testing.T) {
 	for _, mode := range []string{"mixed", "reordered", "substituted", "truncated", "old server", "authority denied"} {
 		t.Run(mode, func(t *testing.T) {
