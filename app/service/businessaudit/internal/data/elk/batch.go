@@ -138,11 +138,17 @@ func (p *Projection) bulk(ctx context.Context, ids []string, rows []domain.Recor
 // follow the persisted delivery page, never the subset left after a partial write.
 const relaySize = 32
 
+// Logstash requires a record. Only this low-cardinality marker belongs
+// in its flattened mapping. The ciphertext stays in the unmapped part
+// of submission, still present in _source for authenticated readback.
+const groupFormat = "sealed-group-v2"
+
 type sealedGroup struct {
 	ID     string `json:"documentId"`
 	Record struct {
-		Sealed [][]byte `json:"sealed"`
+		Format string `json:"format"`
 	} `json:"record"`
+	Sealed [][]byte `json:"sealed"`
 }
 
 func (q Shared) groupID(index string, ids []string) (string, error) {
@@ -151,20 +157,38 @@ func (q Shared) groupID(index string, ids []string) (string, error) {
 }
 
 func (q Shared) group(index, key string, rows []domain.Record) (sealedGroup, error) {
-	g := sealedGroup{ID: key}
+	g := sealedGroup{ID: key, Sealed: make([][]byte, 0, len(rows))}
+	g.Record.Format = groupFormat
 	for _, r := range rows {
 		e, err := q.seal(index, r)
 		if err != nil {
 			return sealedGroup{}, err
 		}
-		g.Record.Sealed = append(g.Record.Sealed, e.Record.Sealed)
+		g.Sealed = append(g.Sealed, e.Record.Sealed)
 	}
 	return g, nil
 }
 
 func (q Shared) verifyGroup(index string, d document, rows []domain.Record) error {
 	var g sealedGroup
-	if contractjson.DecodeObjectBytes(d.Source.Submission, relaySize*8192, &g) != nil || g.ID != d.ID || len(g.Record.Sealed) != len(rows) {
+	if contractjson.DecodeObjectBytes(d.Source.Submission, relaySize*8192, &g) != nil {
+		// A restart during upgrade may find a create-only group that
+		// was already delivered. Require the complete previous shape,
+		// with the same group ID, membership and per-event proof.
+		var pending struct {
+			ID     string `json:"documentId"`
+			Record struct {
+				Sealed [][]byte `json:"sealed"`
+			} `json:"record"`
+		}
+		if contractjson.DecodeObjectBytes(d.Source.Submission, relaySize*8192, &pending) != nil {
+			return domain.Corrupt
+		}
+		g.ID, g.Sealed = pending.ID, pending.Record.Sealed
+	} else if g.Record.Format != groupFormat {
+		return domain.Corrupt
+	}
+	if g.ID != d.ID || len(g.Sealed) != len(rows) {
 		return domain.Corrupt
 	}
 	for i, r := range rows {
@@ -177,7 +201,7 @@ func (q Shared) verifyGroup(index string, d document, rows []domain.Record) erro
 		// each ciphertext against its own tenant, index and document, then
 		// compare the whole plaintext to the validated record. Older formatted
 		// payloads still go through the closed-schema decoder.
-		sealed := g.Record.Sealed[i]
+		sealed := g.Sealed[i]
 		if len(sealed) < aead.Overhead() || r.Receipt.Space != q.Space || !r.Receipt.Matches(r.Event) {
 			return domain.Corrupt
 		}

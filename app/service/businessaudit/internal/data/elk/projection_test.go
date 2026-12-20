@@ -256,19 +256,19 @@ func TestSharedBatchReconcilesConflictsBeforeDeletingTransit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.Record.Sealed[0], g.Record.Sealed[1] = g.Record.Sealed[1], g.Record.Sealed[0]
+	g.Sealed[0], g.Sealed[1] = g.Sealed[1], g.Sealed[0]
 	var forged document
 	forged.ID = key
 	forged.Source.Submission, _ = json.Marshal(g)
 	if q.verifyGroup(index, forged, records) != domain.Corrupt {
 		t.Fatal("reordered ciphertext accepted")
 	}
-	g.Record.Sealed[0], g.Record.Sealed[1] = g.Record.Sealed[1], g.Record.Sealed[0]
+	g.Sealed[0], g.Sealed[1] = g.Sealed[1], g.Sealed[0]
 	_, aad, aead, err := q.binding(index, ids[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	original := g.Record.Sealed[0]
+	original := g.Sealed[0]
 	formatted, err := json.MarshalIndent(records[0], "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -287,13 +287,38 @@ func TestSharedBatchReconcilesConflictsBeforeDeletingTransit(t *testing.T) {
 		if tc.name == "other tenant" {
 			check.Space = "other"
 		}
-		g.Record.Sealed[0] = tc.sealed
+		g.Sealed[0] = tc.sealed
 		forged.Source.Submission, _ = json.Marshal(g)
 		if got := check.verifyGroup(index, forged, records); got != tc.want {
 			t.Fatal(tc.name, got)
 		}
 	}
-	g.Record.Sealed[0] = original
+	g.Sealed[0] = original
+	// Simulate a restart after the original Logstash delivery. The
+	// identity stays the same. Accept only one complete representation.
+	old := map[string]any{"documentId": key, "record": map[string]any{"sealed": g.Sealed}}
+	forged.Source.Submission, _ = json.Marshal(old)
+	if err := q.verifyGroup(index, forged, records); err != nil {
+		t.Fatal("pending transfer after upgrade", err)
+	}
+	for _, invalid := range []any{
+		map[string]any{"documentId": key, "record": old["record"], "sealed": g.Sealed},
+		map[string]any{"documentId": key, "record": map[string]string{"format": "unknown"}, "sealed": g.Sealed},
+		map[string]any{"documentId": key, "record": map[string]any{"sealed": g.Sealed[:1]}},
+		map[string]any{"documentId": key, "record": map[string]any{"sealed": [][]byte{g.Sealed[1], g.Sealed[0]}}},
+	} {
+		forged.Source.Submission, _ = json.Marshal(invalid)
+		if q.verifyGroup(index, forged, records) != domain.Corrupt {
+			t.Fatal("unverified transit layout")
+		}
+	}
+	raw, _ := json.Marshal(g)
+	var mapped struct {
+		Record map[string]string `json:"record"`
+	}
+	if json.Unmarshal(raw, &mapped) != nil || len(mapped.Record) != 1 || mapped.Record["format"] != groupFormat || bytes.Contains(raw, []byte("operator")) {
+		t.Fatal("indexed ciphertext or exposed payload")
+	}
 	var conflict, correct atomic.Bool
 	var deletes, requests atomic.Int32
 	search := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -322,7 +347,7 @@ func TestSharedBatchReconcilesConflictsBeforeDeletingTransit(t *testing.T) {
 			if user != "relay" {
 				t.Error("transfer privilege")
 			}
-			respond(obj{"docs": []obj{doc(q.Transit, key, g)}})
+			respond(obj{"docs": []obj{doc(q.Transit, key, old)}})
 		case "/" + index + "/_bulk":
 			b, _ := io.ReadAll(r.Body)
 			if user != "append" || !bytes.Contains(b, []byte(`"create"`)) || bytes.Contains(b, []byte(ids[0])) {
