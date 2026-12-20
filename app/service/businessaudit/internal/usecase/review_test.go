@@ -575,6 +575,42 @@ func TestGatherBoundsTheRoundTripAndDropsAbandonedCalls(t *testing.T) {
 	}
 }
 
+func TestPrimaryWaitsOnlyForAnImminentSingleSegmentRefill(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		previous         int
+		carried, standby bool
+		arrival          time.Duration
+		want             int
+	}{
+		{"returning wave", 384, true, false, 48 * time.Millisecond, 512},
+		{"late producer", 384, true, false, 80 * time.Millisecond, 384},
+		{"new burst", 384, false, false, 48 * time.Millisecond, 384},
+		{"small previous batch", 240, true, false, 48 * time.Millisecond, 384},
+		{"standby draining", 384, true, true, 48 * time.Millisecond, 384},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := &Stream{standby: tc.standby, segmentSize: 512, queue: make(chan request, 512)}
+				call := request{ctx: t.Context()}
+				for range 383 {
+					s.queue <- call
+				}
+				time.AfterFunc(tc.arrival, func() {
+					for range 128 {
+						s.queue <- call
+					}
+				})
+				at := time.Now()
+				batch := s.gather(t.Context(), call, 512, tc.previous, tc.carried)
+				if len(batch) != tc.want || time.Since(at) > 64*time.Millisecond {
+					t.Fatal("fragmented or delayed refill", len(batch), time.Since(at))
+				}
+			})
+		})
+	}
+}
+
 func TestStandbyFlushesAnOccupiedHandoverQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &Stream{standby: true, peerPublication: 18, queue: make(chan request, 128)}
