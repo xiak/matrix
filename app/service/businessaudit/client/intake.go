@@ -38,8 +38,9 @@ type route struct {
 // Bound the number of ambiguous writes if a site disappears. Queueing
 // belongs to the caller's deadline and does not consume a network attempt.
 // Reads and probes never compete for these slots.
-// Leave room for the next partial segment while replies cross the WAN.
-const maxOutstandingWrites = 832
+// Budget one 512-event segment plus half of its successor on the
+// high-volume plan. The waiting callers keep their original deadline.
+const maxOutstandingWrites = 24 * intakewire.Limit
 
 type Client struct {
 	dispatch chan struct{}
@@ -94,6 +95,62 @@ func (c *Client) ready(check *http.Client, site string, budget time.Duration) (r
 	return res.StatusCode == http.StatusNoContent, res.Header.Get("Accept-Post") == intakewire.MediaType, res.StatusCode == http.StatusServiceUnavailable
 }
 
+// A black-holed connection consumes the entire probe budget. Once the
+// alternate is ready, use the next probe tick for one independent check
+// of a stalled active entrance. Join both checks before retiring a route.
+// The extra connection is never used for writes or counted as a return
+// probe, and an isolated transport error cannot displace a healthy site.
+func (c *Client) probeEntrances(check *[2]*http.Client, old *route) (ok, windows, paused [2]bool) {
+	active := 0
+	if old != nil {
+		active = old.index
+	}
+	peer := 1 - active
+	poll := func(i int) {
+		ok[i], windows[i], paused[i] = c.ready(check[i], c.sites[i], 240*time.Millisecond)
+		if !ok[i] && !paused[i] {
+			check[i].CloseIdleConnections()
+			check[i] = c.channel()
+		}
+	}
+	recheckAt := time.Now().Add(probeInterval)
+	done := make(chan struct{})
+	go func() { defer close(done); poll(active) }()
+	poll(peer)
+	if old == nil || !ok[peer] {
+		<-done
+		return
+	}
+
+	select {
+	case <-done:
+	case <-time.After(time.Until(recheckAt)):
+	}
+	overlap := false
+	select {
+	case <-done:
+		if ok[active] {
+			return
+		}
+	default:
+		overlap = true
+	}
+	confirm := c.channel()
+	up, accept, held := c.ready(confirm, c.sites[active], 200*time.Millisecond)
+	confirm.CloseIdleConnections()
+	<-done
+	// Concurrent replies cannot be ordered. Honor an explicit pause
+	// on either connection, keeping the outstanding receipts alive.
+	if overlap && (held || paused[active]) {
+		ok[active], windows[active], paused[active] = false, false, true
+	} else if !ok[active] {
+		ok[active], windows[active], paused[active] = up, accept, held
+	}
+	return
+}
+
+const probeInterval = 100 * time.Millisecond
+
 func (c *Client) monitor() {
 	// A black-holed HTTP/2 probe connection can outlive its request
 	// deadline. Retire it independently of the still reachable site, so
@@ -104,32 +161,14 @@ func (c *Client) monitor() {
 			p.CloseIdleConnections()
 		}
 	}()
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(probeInterval)
 	defer ticker.Stop()
 	var streak [2]int
 	var draining *route
 	var reconsider time.Time
 	for {
-		var ok, windows, paused [2]bool
-		var probes sync.WaitGroup
-		for i, site := range c.sites {
-			probes.Go(func() { ok[i], windows[i], paused[i] = c.ready(check[i], site, 240*time.Millisecond) })
-		}
-		probes.Wait()
-		for i := range check {
-			if !ok[i] && !paused[i] {
-				check[i].CloseIdleConnections()
-				check[i] = c.channel()
-			}
-		}
 		old := c.current.Load()
-		if old != nil && !ok[old.index] && ok[1-old.index] {
-			// A stalled probe connection must not cancel a whole window
-			// of writes. Confirm loss on an independent, bounded connection.
-			confirm := c.channel()
-			ok[old.index], windows[old.index], paused[old.index] = c.ready(confirm, c.sites[old.index], 200*time.Millisecond)
-			confirm.CloseIdleConnections()
-		}
+		ok, windows, paused := c.probeEntrances(&check, old)
 		for i, up := range ok {
 			if up {
 				streak[i]++
