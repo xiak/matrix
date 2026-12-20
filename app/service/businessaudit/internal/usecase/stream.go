@@ -523,10 +523,14 @@ func (s *Stream) gather(ctx context.Context, first request, limit, previous int,
 	// After a large publication, allow its receipts to reach the
 	// producer before closing a nearly empty successor window.
 	coalesce := 45 * time.Millisecond
-	// As soon as the peer reports progress, avoid waiting another
-	// round trip to fill an already queued handover batch. The producer
-	// may have stopped forwarding new work to this standby.
-	if queued >= limit*3/4 || s.standby && limit > domain.SegmentLimit && s.peerPublication > 0 && queued >= 64 {
+	// A busy producer sends the next wave as the previous receipts
+	// arrive. Two alternating partial pages can each require their own
+	// WAN vote and index refresh. On a sustained primary segment allow
+	// the returning wave to finish, but never wait for a second segment.
+	refill := !s.standby && limit == s.segmentSize && limit > domain.SegmentLimit &&
+		carried && previous > domain.SegmentLimit && previous+queued+len(batch) >= limit+limit/4
+	// An occupied standby may already be draining for failback.
+	if (!refill && queued >= limit*3/4) || (s.standby && limit > domain.SegmentLimit && s.peerPublication > 0 && queued >= 64) {
 		coalesce = 3 * time.Millisecond
 	} else if (queued > 0 || carried) && limit > domain.SegmentLimit && previous > domain.SegmentLimit {
 		// Under sustained load the rest of this window is still waiting
@@ -549,8 +553,14 @@ gather:
 				batch = append(batch, r)
 				// Once a sustained burst arrives, stop waiting for an
 				// impossible full window. Never extend its first deadline.
-				if limit > domain.SegmentLimit && len(batch) == limit*3/4 && time.Until(closeAt) > 16*time.Millisecond {
-					delay.Reset(16 * time.Millisecond)
+				if limit > domain.SegmentLimit && len(batch) == limit*3/4 {
+					grace := 16 * time.Millisecond
+					if refill {
+						grace = 64 * time.Millisecond
+					}
+					if time.Until(closeAt) > grace {
+						delay.Reset(grace)
+					}
 				}
 			}
 		case <-delay.C:
