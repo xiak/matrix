@@ -472,7 +472,7 @@ func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration) {
 
 // Collect the next bounded admission. A cold stream and a takeover
 // keep the short deadline, independently of the configured segment size.
-func (s *Stream) gather(ctx context.Context, first request, limit, previous int) []request {
+func (s *Stream) gather(ctx context.Context, first request, limit, previous int, carried bool) []request {
 	// Never spend the first post-election batch on a queue of
 	// abandoned attempts. Once proposed, an event is always
 	// reconciled regardless of caller cancellation.
@@ -486,7 +486,7 @@ func (s *Stream) gather(ctx context.Context, first request, limit, previous int)
 	coalesce := 45 * time.Millisecond
 	if queued >= limit*3/4 {
 		coalesce = 3 * time.Millisecond
-	} else if queued > 0 && limit > domain.SegmentLimit && previous > domain.SegmentLimit {
+	} else if (queued > 0 || carried) && limit > domain.SegmentLimit && previous > domain.SegmentLimit {
 		// Under sustained load the rest of this window is still waiting
 		// for the previous receipts to cross the WAN. A hard 45 ms cut
 		// on a half-full queue can force another full index refresh.
@@ -535,6 +535,7 @@ func (s *Stream) Run(ctx context.Context) error {
 	var resume time.Time
 	var localThrough int64
 	var previous int
+	var carried bool
 	var pending replayWindow
 	// A successful write has already crossed a fresh barrier. Serve the
 	// next queued batch from this verified prefix unless new work arrived.
@@ -594,7 +595,8 @@ func (s *Stream) Run(ctx context.Context) error {
 			if limit > domain.SegmentLimit && (localThrough == 0 || s.progress.Load() != localThrough) {
 				limit = 64
 			}
-			batch := s.gather(ctx, first, limit, previous)
+			batch := s.gather(ctx, first, limit, previous, carried)
+			carried = false
 			if len(batch) == 0 {
 				continue
 			}
@@ -605,6 +607,10 @@ func (s *Stream) Run(ctx context.Context) error {
 			previous = 0
 			if e == nil {
 				previous = len(batch)
+				// A single leftover is still a backlog. Check before
+				// releasing any replies. After receiving that one call,
+				// len(queue) alone cannot distinguish it from idle intake.
+				carried = len(s.queue) > 0
 				localThrough = s.progress.Load()
 				justPublished = localThrough > before
 				resume = time.Now().Add(s.replayReserve(len(batch), localThrough-before, time.Since(started)))
