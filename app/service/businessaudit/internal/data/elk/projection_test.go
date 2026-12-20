@@ -403,6 +403,52 @@ func TestSharedBatchReconcilesConflictsBeforeDeletingTransit(t *testing.T) {
 	}
 }
 
+func TestPublicationChecksPrefixRegardlessOfSearchOrder(t *testing.T) {
+	index := "matrix-" + strings.Repeat("e", 24) + "-events"
+	rows := []domain.Record{
+		{Receipt: domain.Receipt{Space: "orders", Source: "app", Sequence: 1}},
+		{Receipt: domain.Receipt{Space: "orders", Source: "app", Sequence: 2}},
+	}
+	type obj = map[string]any
+	hit := func(i int, target string) obj {
+		id := rows[i].DocumentID()
+		return obj{"_index": target, "_id": id, "_source": obj{"submission": submission{id, rows[i]}}}
+	}
+	for _, tc := range []struct {
+		name string
+		hits []obj
+		want int
+		err  error
+	}{
+		{"reverse", []obj{hit(1, index), hit(0, index)}, 2, nil},
+		{"gap", []obj{hit(1, index)}, 0, nil},
+		{"duplicate", []obj{hit(1, index), hit(1, index)}, 0, domain.Corrupt},
+		{"wrong tenant", []obj{hit(0, index), hit(1, "another")}, 0, domain.Corrupt},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/" + index + "/_search":
+					// No hit total, no score and no ordering guarantee.
+					_ = json.NewEncoder(w).Encode(obj{"hits": obj{"hits": tc.hits}})
+				case "/" + index + "/_count":
+					_ = json.NewEncoder(w).Encode(obj{"count": 3})
+				default:
+					w.WriteHeader(http.StatusForbidden)
+				}
+			}))
+			defer server.Close()
+			p := &Projection{client: server.Client(), window: domain.ProjectionLimit, cfg: Config{Index: index, Search: server.URL, Shared: &Shared{}}}
+			if n, err := p.Visible(t.Context(), rows); n != tc.want || err != tc.err {
+				t.Fatal("invalid verified prefix", n, err)
+			}
+			if tc.want == len(rows) && p.Complete(t.Context(), int64(len(rows))) != domain.Corrupt {
+				t.Fatal("matching page hid an additional indexed record")
+			}
+		})
+	}
+}
+
 func TestSubmissionRequiresCompleteIdentityAndClosedSchema(t *testing.T) {
 	row := domain.Record{Event: domain.Event{ID: "receipt-1", Actor: "alpha"}, Receipt: domain.Receipt{Sequence: 31, Digest: "verified"}}
 	doc := submission{"tenant-doc", row}
