@@ -196,6 +196,99 @@ func siteControl(t *testing.T, v topology, dir string) <-chan siteCommand {
 	return ops
 }
 
+// Only the isolated WAN database has these probes. Deferred triggers timestamp
+// the end of the local transaction. NOTIFY is delivered only on commit. No
+// customer bodies, identifiers or credentials leave the database.
+func tracePublications(t *testing.T, ctx context.Context, db *pgx.Conn, schema string) {
+	t.Helper()
+	ns := pgx.Identifier{schema}.Sanitize()
+	_, err := db.Exec(ctx, strings.ReplaceAll(`
+LISTEN matrix_wan;
+CREATE FUNCTION @.trace_delivery() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $timing$
+DECLARE
+ slot bigint;
+ phase text;
+ n bigint := 0;
+BEGIN
+ IF TG_TABLE_NAME = 'workspace' THEN
+   SELECT applied INTO STRICT slot FROM @.ballot;
+   n := (NEW.site_state->>'through')::bigint;
+   phase := 'visible';
+ ELSIF NEW.applied > OLD.applied THEN
+   slot := NEW.applied;
+   phase := 'applied';
+ ELSIF NEW.committed > OLD.committed THEN
+   slot := NEW.committed;
+   phase := 'committed';
+ ELSE
+   RETURN NULL;
+ END IF;
+ PERFORM pg_notify('matrix_wan',concat_ws(' ',phase,slot,n,(extract(epoch FROM clock_timestamp())*1000000)::bigint));
+ RETURN NULL;
+END $timing$;
+CREATE CONSTRAINT TRIGGER measure_journal AFTER UPDATE ON @.ballot
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION @.trace_delivery();
+CREATE CONSTRAINT TRIGGER measure_delivery AFTER UPDATE OF site_state ON @.workspace
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION @.trace_delivery();`, "@", ns))
+	if err != nil {
+		t.Fatal("cannot observe publication", err)
+	}
+}
+
+// Use the last durable log position of each published page. The first
+// fixed lookup event is excluded. Do not infer event counts from log positions.
+func publicationTimes(t *testing.T, ctx context.Context, db *pgx.Conn, role string, writes int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var committed, through, first, second int64
+	starts, applied := map[int64]int64{}, map[int64]int64{}
+	var delays []int64
+	for through < int64(writes)+1 {
+		msg, err := db.WaitForNotification(ctx)
+		if err != nil {
+			t.Fatal("missing committed timing", through, err)
+		}
+		var phase string
+		var index, n, at int64
+		if count, e := fmt.Sscan(msg.Payload, &phase, &index, &n, &at); e != nil || count != 4 || msg.Channel != "matrix_wan" || index <= 0 || at <= 0 {
+			t.Fatal("invalid journal timing")
+		}
+		switch phase {
+		case "committed":
+			if index <= committed {
+				t.Fatal("regressed journal timing")
+			}
+			for committed < index {
+				committed++
+				starts[committed] = at
+			}
+		case "applied":
+			applied[index] = at
+		case "visible":
+			began, stored := starts[index], applied[index]
+			if began <= 0 || stored < began || at < stored || n <= through || n > int64(writes)+1 {
+				t.Fatal("invalid page timing", index, through, n)
+			}
+			if through > 0 {
+				first += stored - began
+				second += at - stored
+				delays = append(delays, at-began)
+			} else if n != 1 {
+				t.Fatal("missing initial page")
+			}
+			through = n
+		default:
+			t.Fatal("unknown journal timing")
+		}
+	}
+	if len(delays) == 0 {
+		t.Fatal("no measured publication")
+	}
+	slices.Sort(delays)
+	t.Logf("WAN publication=%s pages=%d events=%d commitToApplyUs=%d applyToVisibleUs=%d totalP50Us=%d totalP99Us=%d", role, len(delays), writes, first, second, delays[len(delays)/2], delays[len(delays)*99/100])
+}
+
 func exerciseWANSite(t *testing.T, ctx context.Context, root string, team *serviceTeam, address url.URL, paas string, runtime managedProductRuntime) []string {
 	type doc = map[string]any
 	v, dir := readTopology(t)
@@ -294,6 +387,11 @@ func exerciseWANSite(t *testing.T, ctx context.Context, root string, team *servi
 	if e != nil || len(data) != 65 {
 		t.Fatal("route fingerprint")
 	}
+	h := sha256.Sum256([]byte("business-audit/v1/" + regionalSpace))
+	schema := "audit_" + hex.EncodeToString(h[:12])
+	if v.Local < 2 && v.Writes == 1000000 {
+		tracePublications(t, ctx, db, schema)
+	}
 	s.sample = s.collect()
 	cmd := exec.CommandContext(ctx, binary, "protect")
 	cmd.Env = s.env
@@ -301,8 +399,6 @@ func exerciseWANSite(t *testing.T, ctx context.Context, root string, team *servi
 	s.app = startChildCommand(t, cmd)
 	init.response <- bytes.TrimSpace(data)
 	t.Log("WAN voter started", role, me.Zone)
-	h := sha256.Sum256([]byte("business-audit/v1/" + regionalSpace))
-	schema := "audit_" + hex.EncodeToString(h[:12])
 	var resume func()
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
@@ -434,6 +530,9 @@ func exerciseWANSite(t *testing.T, ctx context.Context, root string, team *servi
 				t.Fatal("ledger length", n)
 			}
 			if v.Local < 2 {
+				if v.Writes == 1000000 {
+					publicationTimes(t, ctx, db, role, v.Writes)
+				}
 				s.deny()
 				var count struct{ Count int }
 				if json.Unmarshal(s.search.native(t, "GET", s.search.es, "/"+index+"/_count", nil), &count) != nil || count.Count != n {
