@@ -129,18 +129,30 @@ func (s *Stream) ReceiveWindow(ctx context.Context, events []domain.Event) []Adm
 	return out
 }
 
+// Each frame is still a complete independent stream. Reuse only the
+// compressor workspace, never the output retained by the journal.
+var compressors sync.Pool
+
 func encodeSegment(segment domain.Segment) ([]byte, error) {
 	var buf bytes.Buffer
-	zw, e := zlib.NewWriterLevel(&buf, zlib.BestSpeed)
-	if e != nil {
+	zw, _ := compressors.Get().(*zlib.Writer)
+	if zw == nil {
+		var err error
+		zw, err = zlib.NewWriterLevel(&buf, zlib.BestSpeed)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		zw.Reset(&buf)
+	}
+	if e := json.NewEncoder(zw).Encode(segment); e != nil {
 		return nil, e
 	}
-	if e = json.NewEncoder(zw).Encode(segment); e != nil {
+	if e := zw.Close(); e != nil {
 		return nil, e
 	}
-	if e = zw.Close(); e != nil {
-		return nil, e
-	}
+	zw.Reset(io.Discard)
+	compressors.Put(zw)
 	if buf.Len() > 512<<10 {
 		return nil, domain.Invalid
 	}
@@ -458,11 +470,71 @@ func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration) {
 	}
 }
 
+// Collect the next bounded admission. A cold stream and a takeover
+// keep the short deadline, independently of the configured segment size.
+func (s *Stream) gather(ctx context.Context, first request, limit, previous int) []request {
+	// Never spend the first post-election batch on a queue of
+	// abandoned attempts. Once proposed, an event is always
+	// reconciled regardless of caller cancellation.
+	queued := len(s.queue)
+	batch := make([]request, 0, min(limit, 1+queued))
+	if first.ctx.Err() == nil {
+		batch = append(batch, first)
+	}
+	// After a large publication, allow its receipts to reach the
+	// producer before closing a nearly empty successor window.
+	coalesce := 45 * time.Millisecond
+	if queued >= limit*3/4 {
+		coalesce = 3 * time.Millisecond
+	} else if queued > 0 && limit > domain.SegmentLimit && previous > domain.SegmentLimit {
+		// Under sustained load the rest of this window is still waiting
+		// for the previous receipts to cross the WAN. A hard 45 ms cut
+		// on a half-full queue can force another full index refresh.
+		// Reserve one more round trip only for a demonstrated backlog.
+		if previous+queued+len(batch) >= limit*3/4 {
+			coalesce = 260 * time.Millisecond
+		} else if queued < limit/2 {
+			coalesce = 130 * time.Millisecond
+		}
+	}
+	closeAt := time.Now().Add(coalesce)
+	delay := time.NewTimer(coalesce)
+gather:
+	for len(batch) < limit {
+		select {
+		case r := <-s.queue:
+			if r.ctx.Err() == nil {
+				batch = append(batch, r)
+				// Once a sustained burst arrives, stop waiting for an
+				// impossible full window. Never extend its first deadline.
+				if limit > domain.SegmentLimit && len(batch) == limit*3/4 && time.Until(closeAt) > 16*time.Millisecond {
+					delay.Reset(16 * time.Millisecond)
+				}
+			}
+		case <-delay.C:
+			break gather
+		case <-ctx.Done():
+			delay.Stop()
+			return nil
+		}
+	}
+	delay.Stop()
+	// A route may have been withdrawn while the rest of the wave was
+	// crossing the network. Only unproposed calls can still be discarded.
+	live := batch[:0]
+	for _, r := range batch {
+		if r.ctx.Err() == nil {
+			live = append(live, r)
+		}
+	}
+	return live
+}
+
 func (s *Stream) Run(ctx context.Context) error {
 	recovered := false
 	var resume time.Time
 	var localThrough int64
-	var busy bool
+	var previous int
 	var pending replayWindow
 	// A successful write has already crossed a fresh barrier. Serve the
 	// next queued batch from this verified prefix unless new work arrived.
@@ -515,13 +587,6 @@ func (s *Stream) Run(ctx context.Context) error {
 		case <-time.After(300 * time.Millisecond):
 			continue
 		case first := <-s.queue:
-			// Never spend the first post-election batch on a queue of
-			// abandoned attempts. Once proposed, an event is always
-			// reconciled regardless of caller cancellation.
-			var batch []request
-			if first.ctx.Err() == nil {
-				batch = append(batch, first)
-			}
 			// A new ingress should not wait for a full projection window
 			// before confirming its first requests. Once it has advanced
 			// the prefix itself, use the subscribed window again.
@@ -529,45 +594,17 @@ func (s *Stream) Run(ctx context.Context) error {
 			if limit > domain.SegmentLimit && (localThrough == 0 || s.progress.Load() != localThrough) {
 				limit = 64
 			}
-			// After a large publication, allow its receipts to reach the
-			// producer before closing a nearly empty successor window.
-			coalesce := 45 * time.Millisecond
-			if len(s.queue) >= limit*3/4 {
-				coalesce = 3 * time.Millisecond
-			} else if busy && limit > domain.SegmentLimit && len(s.queue) < limit/2 {
-				coalesce = 130 * time.Millisecond
-			}
-			closeAt := time.Now().Add(coalesce)
-			delay := time.NewTimer(coalesce)
-		gather:
-			for len(batch) < limit {
-				select {
-				case r := <-s.queue:
-					if r.ctx.Err() == nil {
-						batch = append(batch, r)
-						// Once a sustained burst arrives, stop waiting for an
-						// impossible full window. Never extend its first deadline.
-						if limit > domain.SegmentLimit && len(batch) == limit*3/4 && time.Until(closeAt) > 16*time.Millisecond {
-							delay.Reset(16 * time.Millisecond)
-						}
-					}
-				case <-delay.C:
-					break gather
-				case <-ctx.Done():
-					delay.Stop()
-					return nil
-				}
-			}
-			delay.Stop()
+			batch := s.gather(ctx, first, limit, previous)
 			if len(batch) == 0 {
 				continue
 			}
 			work, cancel := context.WithTimeout(ctx, 9*time.Second)
 			started, before := time.Now(), s.progress.Load()
 			results, e := s.write(work, batch)
-			busy = e == nil && len(batch) > domain.SegmentLimit
 			cancel()
+			previous = 0
 			if e == nil {
+				previous = len(batch)
 				localThrough = s.progress.Load()
 				justPublished = localThrough > before
 				resume = time.Now().Add(s.replayReserve(len(batch), localThrough-before, time.Since(started)))

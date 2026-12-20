@@ -480,6 +480,52 @@ func (p *followingLog) Page(context.Context, string, int64) (uint64, domain.Reco
 	}
 }
 
+func TestGatherBoundsTheRoundTripAndDropsAbandonedCalls(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		limit, previous, ready int
+		delay                  time.Duration
+		want                   int
+	}{
+		{"sustained", 1024, 432, 400, 140 * time.Millisecond, 832},
+		{"slow producer", 1024, 432, 400, 300 * time.Millisecond, 400},
+		{"isolated", 1024, 832, 1, 70 * time.Millisecond, 1},
+		{"takeover", 64, 832, 1, 70 * time.Millisecond, 1},
+		{"small subscription", 256, 0, 128, 70 * time.Millisecond, 128},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				call := request{ctx: ctx}
+				s := &Stream{queue: make(chan request, 1024)}
+				for i := 1; i < tc.ready; i++ {
+					s.queue <- call
+				}
+				if tc.ready > 1 {
+					expired, cancel := context.WithCancel(ctx)
+					s.queue <- request{ctx: expired}
+					time.AfterFunc(time.Millisecond, cancel)
+				}
+				at := time.Now()
+				time.AfterFunc(tc.delay, func() {
+					for range 432 {
+						s.queue <- call
+					}
+				})
+				batch := s.gather(ctx, call, tc.limit, tc.previous)
+				if len(batch) != tc.want || time.Since(at) > 260*time.Millisecond || tc.name == "sustained" && time.Since(at) > 180*time.Millisecond {
+					t.Fatal("fragmented or delayed batch", len(batch), time.Since(at))
+				}
+				for _, v := range batch {
+					if v.ctx.Err() != nil {
+						t.Fatal("abandoned call was admitted")
+					}
+				}
+			})
+		})
+	}
+}
+
 func TestStandbyReplayReserveRequiresPublishedProgress(t *testing.T) {
 	s := &Stream{capacity: domain.ProjectionLimit}
 	if s.replayReserve(830, 830, time.Second) != 0 {
