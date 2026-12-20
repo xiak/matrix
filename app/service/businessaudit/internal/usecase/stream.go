@@ -507,7 +507,10 @@ func (s *Stream) gather(ctx context.Context, first request, limit, previous int,
 	// After a large publication, allow its receipts to reach the
 	// producer before closing a nearly empty successor window.
 	coalesce := 45 * time.Millisecond
-	if queued >= limit*3/4 {
+	// As soon as the peer reports progress, avoid waiting another
+	// round trip to fill an already queued handover batch. The producer
+	// may have stopped forwarding new work to this standby.
+	if queued >= limit*3/4 || s.standby && limit > domain.SegmentLimit && s.peerPublication > 0 && queued >= 64 {
 		coalesce = 3 * time.Millisecond
 	} else if (queued > 0 || carried) && limit > domain.SegmentLimit && previous > domain.SegmentLimit {
 		// Under sustained load the rest of this window is still waiting

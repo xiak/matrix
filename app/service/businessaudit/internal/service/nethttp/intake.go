@@ -2,6 +2,7 @@
 package nethttp
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -189,6 +190,36 @@ func New(registrations []Registration, check func(context.Context) error, review
 	}), nil
 }
 
+// A complete typed event or a lexicographically ordered object is
+// common in machine-produced windows. Exact byte equality with a fresh
+// encoding proves the field set, spelling and absence of duplicate keys.
+// Other valid encodings retain the normal closed-schema checks.
+func decodeWindowEvent(raw []byte, out *domain.Event) error {
+	if len(raw) > 4096 {
+		return domain.Invalid
+	}
+	typed := bytes.HasPrefix(raw, []byte(`{"eventId":`))
+	ordered := bytes.HasPrefix(raw, []byte(`{"action":`))
+	var event domain.Event
+	if (typed || ordered) && json.Unmarshal(raw, &event) == nil {
+		var exact []byte
+		if typed {
+			exact, _ = json.Marshal(event)
+		} else {
+			exact, _ = json.Marshal(map[string]string{
+				"eventId": event.ID, "occurredAt": event.OccurredAt, "actorRef": event.Actor,
+				"action": event.Action, "targetRef": event.Target, "outcome": event.Outcome,
+				"correlationId": event.Correlation,
+			})
+		}
+		if bytes.Equal(exact, raw) {
+			*out = event
+			return nil
+		}
+	}
+	return contractjson.DecodeObjectBytes(raw, 4096, out)
+}
+
 func receiveWindow(i usecase.Intake, r *http.Request) (any, error) {
 	var window intakewire.Window
 	if contractjson.DecodeObject(r.Body, intakewire.MaxRequest, &window) != nil || len(window.Events) == 0 || len(window.Events) > intakewire.Limit {
@@ -196,7 +227,7 @@ func receiveWindow(i usecase.Intake, r *http.Request) (any, error) {
 	}
 	events := make([]domain.Event, len(window.Events))
 	for k, raw := range window.Events {
-		if contractjson.DecodeObjectBytes(raw, 4096, &events[k]) != nil {
+		if decodeWindowEvent(raw, &events[k]) != nil {
 			return nil, domain.Invalid
 		}
 	}

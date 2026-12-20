@@ -86,6 +86,34 @@ func TestSourceOnly(t *testing.T) {
 	}
 }
 
+func TestWindowEventKeepsTheSingleSubmissionSchema(t *testing.T) {
+	event := domain.Event{ID: "invoice-123", OccurredAt: "2026-12-20T09:45:24Z", Actor: "clerk", Action: "invoice.paid", Target: "bill", Outcome: "success", Correlation: "id-123"}
+	raw, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]string
+	if err = json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	ordered, _ := json.Marshal(fields)
+	formatted, _ := json.MarshalIndent(fields, "", "  ")
+	for _, body := range [][]byte{raw, ordered, formatted, append(append([]byte{}, raw...), bytes.Repeat([]byte(" "), 4096-len(raw))...)} {
+		var got domain.Event
+		if e := decodeWindowEvent(body, &got); e != nil || got != event {
+			t.Fatal("valid event changed", got, e)
+		}
+	}
+	for _, valid := range [][]byte{raw, ordered} {
+		for _, suffix := range []string{`,"eventId":"invoice-123"}`, `,"event\u0049d":"invoice-123"}`, `,"tenant":"foreign"}`, `,"ACTION":"invoice.paid"}`, `}{}`, `}` + strings.Repeat(" ", 4097-len(valid))} {
+			body := append(bytes.Clone(valid[:len(valid)-1]), suffix...)
+			if decodeWindowEvent(body, new(domain.Event)) == nil {
+				t.Fatal("ambiguous, unknown or oversized input")
+			}
+		}
+	}
+}
+
 func TestWindowBindsOneSourceAndRejectsMalformedEnvelopes(t *testing.T) {
 	token := strings.Repeat("af", 32)
 	reg := Registration{Credential: token, Audience: "business-audit-ingest", ExpiresAt: time.Now().Add(time.Hour), Intake: usecase.Intake{Store: unreachable{}, Source: domain.Source{Space: "team", ID: "orders", Actions: []string{"approve"}}, Now: time.Now}}

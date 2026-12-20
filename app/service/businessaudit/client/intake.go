@@ -29,7 +29,7 @@ type route struct {
 	stop          context.CancelFunc
 	writes, reads *http.Client
 	writing       atomic.Int64
-	admitted      <-chan struct{}
+	admitted      atomic.Pointer[chan struct{}]
 	windows       atomic.Bool
 	mu            sync.Mutex
 	waiting       *writeWindow
@@ -181,7 +181,7 @@ func (c *Client) monitor() {
 			// Loss of the active entrance must never wait for this drain.
 			if old != nil && old.index == 1 && next == 0 && ok[1] {
 				open := make(chan struct{})
-				r.admitted = open
+				r.admitted.Store(&open)
 				c.current.Store(r)
 				go old.drain(r.live, open)
 			} else {
@@ -199,6 +199,20 @@ func (c *Client) monitor() {
 					draining.stop()
 				}
 				draining = nil
+			}
+		}
+		// Start draining an occupied standby on the first successful
+		// return probe. Do not route to the primary until all three
+		// probes pass. If it falters, resume the same standby immediately.
+		// Readers and already dispatched attempts do not use this gate.
+		if old != nil && old.index == 1 {
+			if next == 1 && ok[0] && ok[1] {
+				if old.admitted.Load() == nil && old.writing.Load() > 0 {
+					resume := make(chan struct{})
+					old.admitted.Store(&resume)
+				}
+			} else if gate := old.admitted.Swap(nil); gate != nil {
+				close(*gate)
 			}
 		}
 		select {
@@ -275,13 +289,14 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 		r := routeForCall()
 		if r != nil && r.live.Err() == nil {
 			if method == "POST" {
-				if r.admitted != nil {
+				gate := r.admitted.Load()
+				if gate != nil {
 					select {
 					case <-ctx.Done():
 						continue
 					case <-r.live.Done():
 						continue
-					case <-r.admitted:
+					case <-*gate:
 					}
 				}
 				select {
@@ -294,7 +309,7 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 				r.writing.Add(1)
 				// Recheck after registration so a concurrent handover either
 				// sees this attempt or excludes it before any bytes are sent.
-				if c.current.Load() != r || ctx.Err() != nil {
+				if c.current.Load() != r || r.admitted.Load() != gate || ctx.Err() != nil {
 					r.writing.Add(-1)
 					<-c.dispatch
 					continue

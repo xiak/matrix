@@ -546,6 +546,20 @@ func TestGatherBoundsTheRoundTripAndDropsAbandonedCalls(t *testing.T) {
 	}
 }
 
+func TestStandbyFlushesAnOccupiedHandoverQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Stream{standby: true, peerPublication: 18, queue: make(chan request, 128)}
+		for range 128 {
+			s.queue <- request{ctx: t.Context()}
+		}
+		at := time.Now()
+		batch := s.gather(t.Context(), request{ctx: t.Context()}, 512, 512, true)
+		if len(batch) != 129 || time.Since(at) > 45*time.Millisecond {
+			t.Fatal("waiting for more traffic during return", len(batch), time.Since(at))
+		}
+	})
+}
+
 func TestStandbyReplayReserveRequiresPublishedProgress(t *testing.T) {
 	s := &Stream{capacity: domain.ProjectionLimit}
 	if s.replayReserve(830, 830, time.Second) != 0 {
