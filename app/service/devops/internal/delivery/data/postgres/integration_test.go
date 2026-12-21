@@ -421,6 +421,23 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		if _, err := ledger.Assign(ctx, access, secondaryPipelineID, paused); err != nil {
 			t.Fatalf("pause: %v", err)
 		}
+		// Dispatch runs as the function owner before selecting a tenant. A pause
+		// which is visible only to the API is not an effective scheduling fence.
+		func() {
+			tx, err := admin.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err = tx.Exec(ctx, "SET LOCAL ROLE matrix_devops_owner"); err != nil {
+				t.Fatal(err)
+			}
+			var stopped bool
+			if err := tx.QueryRow(ctx, `SELECT paused FROM delivery.executor_assignments
+    WHERE tenant_id=$1 AND pipeline_id=$2 AND revision_digest=$3 ORDER BY version DESC LIMIT 1`, access.TenantID, secondaryPipelineID, cmd.Revision).Scan(&stopped); err != nil || !stopped {
+				t.Fatalf("dispatch cannot observe pause: %v", err)
+			}
+		}()
 		if _, err := ledger.Assign(ctx, access, secondaryPipelineID, cmd); !errors.Is(err, mainline.ErrStale) {
 			t.Fatal("stale assignment accepted")
 		}

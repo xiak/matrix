@@ -178,3 +178,21 @@ func TestEngineAndDockerVersionsAreStrict(t *testing.T) {
 		t.Fatal("Engine API compatibility check is not closed")
 	}
 }
+
+func TestCompileCommandOnlyPassesAnApprovedPackageAsData(t *testing.T) {
+	for _, pkg := range []string{"", "./cmd/orders", "./cmd/my_api"} {
+		if !validCompileCommand(compileCommand(pkg)) {
+			t.Fatalf("valid package %q rejected", pkg)
+		}
+	}
+	for _, pkg := range []string{"../orders", "./cmd/../key", "./...", "./cmd/app;env", "-exec", "./cmd/a\n", "./cmd/$(date)"} {
+		if validCompileCommand(compileCommand(pkg)) {
+			t.Fatalf("untrusted package %q accepted", pkg)
+		}
+	}
+	changed := compileCommand("./cmd/orders")
+	changed[2] = "go build"
+	if validCompileCommand(changed) || validCompileCommand(append(compileCommand(""), "anything")) {
+		t.Fatal("compile command must be fixed")
+	}
+}
