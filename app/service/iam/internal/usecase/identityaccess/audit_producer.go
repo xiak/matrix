@@ -2,6 +2,7 @@ package identityaccess
 
 import (
 	"context"
+	"regexp"
 	"strings"
 
 	auditv1 "github.com/xiak/matrix/api/audit/v1"
@@ -154,6 +155,8 @@ func closedSourceSystemFact(source auditv1.Source, event auditv1.Event) bool {
 		len(contract.SystemActorIDs) > 0 && event.Actor.Type == auditv1.ActorSystem
 }
 
+var pipelineRunRef = regexp.MustCompile("^pipeline-run-[0-9a-f]{48}$")
+
 func auditDecisionTarget(event auditv1.Event, decisionAction iamv1.Action, decisionResourceID string, contractVersion int) (iamv1.Action, string, iamv1.AuthorizationResourceMode, iamv1.AuthorizationCollectionUsage) {
 	records, chain := "collection", "collection"
 	if contractVersion == 1 {
@@ -229,7 +232,14 @@ func auditDecisionTarget(event auditv1.Event, decisionAction iamv1.Action, decis
 		// As with collection creates, IAM does not claim to prove that payload.
 		return iamv1.ActionDevOpsPipelineActivate, decisionResourceID, iamv1.AuthorizationResourceInstance, ""
 	case auditv1.ActionDevOpsPipelineRunReplayed:
-		return iamv1.ActionDevOpsRunReplay, event.Target.ID, iamv1.AuthorizationResourceInstance, ""
+		// The historical decision protects the source run. The DevOps
+		// transaction binds its distinct result to that source, input and
+		// operation in the same commit as this outbox entry.
+		if !pipelineRunRef.MatchString(decisionResourceID) || !pipelineRunRef.MatchString(event.Target.ID) ||
+			decisionResourceID == event.Target.ID {
+			return "", "", "", ""
+		}
+		return iamv1.ActionDevOpsRunReplay, decisionResourceID, iamv1.AuthorizationResourceInstance, ""
 	case auditv1.ActionDevOpsPipelineRunCancellationRequested:
 		return iamv1.ActionDevOpsRunCancel, event.Target.ID, iamv1.AuthorizationResourceInstance, ""
 	case auditv1.ActionDevOpsPipelineRunLogsRead:
