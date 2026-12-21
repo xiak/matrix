@@ -740,7 +740,8 @@ func TestPrimaryRechecksTheSamePageWithinOneBudget(t *testing.T) {
 			published, peer uint64
 			want            time.Duration
 		}{
-			{20, 20, 0}, {20, 0, 0}, {20, 21, 0}, {21, 19, 0}, {20, 19, 228 * time.Millisecond},
+			{20, 20, 0}, {20, 0, 0}, {20, 21, 0}, {21, 19, 0},
+			{20, 18, 228 * time.Millisecond}, {20, 19, 78 * time.Millisecond},
 		} {
 			s.applied.Store(tc.published)
 			s.peerPublication = tc.peer
@@ -749,7 +750,7 @@ func TestPrimaryRechecksTheSamePageWithinOneBudget(t *testing.T) {
 			}
 		}
 		s.waitForReplay(t.Context(), s.remainingReplay(20, deadline), 19)
-		if time.Now() != deadline || s.remainingReplay(20, deadline) != 0 || s.visible(1) || s.Ready() == nil {
+		if time.Until(deadline) != 150*time.Millisecond || s.remainingReplay(20, deadline) != 0 || s.visible(1) || s.Ready() == nil {
 			t.Fatal("lag changed proof or extended reservation")
 		}
 	})
@@ -780,6 +781,7 @@ func TestWarmReturnPacesOneActualPublication(t *testing.T) {
 		{18, 19, 160 * time.Millisecond},
 		{19, 18, 800 * time.Millisecond}, // more than the latest page
 		{17, 19, 800 * time.Millisecond}, // a catch-up spanning extra log entries
+		{19, 0, 160 * time.Millisecond},  // one entry with no peer
 		{18, 0, 800 * time.Millisecond},
 		{18, 21, 800 * time.Millisecond},
 		{18, 20, 40 * time.Millisecond},
@@ -796,6 +798,28 @@ func TestWarmReturnPacesOneActualPublication(t *testing.T) {
 			s.waitForReplay(t.Context(), 800*time.Millisecond, tc.prior)
 			if elapsed := time.Since(start); elapsed != tc.want || s.visible(1) || s.Ready() == nil {
 				t.Fatal("unexpected return allowance or readiness", tc, elapsed)
+			}
+		})
+	}
+}
+
+func TestStandbyDoesNotMistakeExpiredRecoveryForAnAbsentPeer(t *testing.T) {
+	for _, initial := range []uint64{0, 15} {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			s := &Stream{standby: true, capacity: domain.ProjectionLimit, peerPublication: initial, replica: &Replica{
+				ReportProgress: func(uint64) uint64 {
+					if initial == 0 && time.Since(start) <= 80*time.Millisecond {
+						return 15
+					}
+					return 0
+				},
+			}}
+			s.applied.Store(20)
+			pause := s.replayReserve(512, 512, time.Second)
+			s.waitForReplay(t.Context(), pause, 19)
+			if time.Since(start) != pause || s.visible(1) || s.Ready() == nil {
+				t.Fatal("lost recovery allowance after a stale report")
 			}
 		})
 	}
