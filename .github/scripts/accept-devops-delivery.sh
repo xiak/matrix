@@ -534,32 +534,32 @@ publish_mainline() {
   [[ "$merge" != "$head" && "$(gitea "$repo/branches/main" | jq -er .commit.id)" == "$merge" ]]
   echo 'PASS protected mainline and verified merge'
   next_phase devops-artifact-release
-  local restored=0 phase="" tick
+  local restored=0 delivery_state="" tick
   for tick in $(seq 1 150); do
     kill -0 "$watcher" || return 1
-    phase="$(delivery_sql 'SELECT phase FROM delivery.mainline_history ORDER BY version DESC LIMIT 1')"
-    if [[ "$phase" == PUBLISH_FAILED && "$restored" == 0 ]]; then
+    delivery_state="$(delivery_sql 'SELECT phase FROM delivery.mainline_history ORDER BY version DESC LIMIT 1')"
+    if [[ "$delivery_state" == PUBLISH_FAILED && "$restored" == 0 ]]; then
       [[ "$(delivery_sql 'SELECT count(*) FROM delivery.artifact_versions')" == 0 ]]
       install -m 600 "$zot_root/zot-password" "$node/registry-writer"
       restored=1
       echo 'PASS denied publication left no confirmed artifact, restored registry credential'
     fi
-    [[ "$phase" != DEPLOYED ]] || break
-    if [[ "$phase" == DEPLOY_FAILED || "$phase" == SUPERSEDED ]]; then
-      printf 'Unexpected handoff phase %s\n' "$phase"
+    [[ "$delivery_state" != DEPLOYED ]] || break
+    if [[ "$delivery_state" == DEPLOY_FAILED || "$delivery_state" == SUPERSEDED ]]; then
+      printf 'Unexpected handoff phase %s\n' "$delivery_state"
       curl --silent --show-error --fail "${tls[@]}" --max-time 15 -H "@$delivery/api-auth" "$hosted" |
         jq -c '{generation, observed:.status.observedGeneration, phase:.status.phase}' || true
       return 1
     fi
     if [[ "$(( tick % 15 ))" == 0 ]]; then
-      printf 'Mainline event count %s, phase %s\n' "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_events')" "$phase"
+      printf 'Mainline event count %s, phase %s\n' "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_events')" "$delivery_state"
       tail -3 "$delivery/watcher-log" || true
     fi
     sleep 2
   done
   kill -TERM "$watcher"
   wait "$watcher"
-  [[ "$phase" == DEPLOYED && "$restored" == 1 ]]
+  [[ "$delivery_state" == DEPLOYED && "$restored" == 1 ]]
   "$delivery/mainline" reconcile "$node"
   curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H "@$delivery/api-auth" "$timeline" |
     jq -ec --arg run "$run" --arg merge "$merge" '
