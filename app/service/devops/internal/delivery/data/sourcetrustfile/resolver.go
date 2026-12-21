@@ -83,7 +83,7 @@ func (resolver *Resolver) Resolve(
 	}
 	defer clear(content)
 	observedAt := resolver.now().UTC()
-	pool, err := sourcetrust.CertPool(content, observedAt)
+	pool, err := sourcetrust.EndpointPool(endpointOrigin, content, observedAt)
 	if err != nil {
 		return nil, false, errors.New("source trust bundle is invalid")
 	}

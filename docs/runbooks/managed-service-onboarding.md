@@ -1,7 +1,8 @@
-# 受管产品接入验证：ELK 与 Redis
+# 受管产品接入验证
 
 本运行手册负责可执行检查与排错命令。接入顺序见[产品接入手册](../product-guide/managed-service-onboarding.md)，
-契约、验收要求和实际结果由 [FEAT-007](../features/FEAT-007-control-plane-console.md#产品团队接入契约)维护。
+通用接入契约由 [FEAT-007](../features/FEAT-007-control-plane-console.md#产品团队接入契约)维护。
+托管 Git 与 OCI 的验收范围和证据见 [FEAT-015](../features/devops/FEAT-015-delivery.md#6-实施与证据)。
 
 真实门禁需要 Linux/amd64 进程、同一主机上的 Docker Engine、Docker Compose 与 Go 1.26。
 使用宿主机 Docker，不启动 DinD。执行前按安装运行手册完成
@@ -20,7 +21,7 @@ go test -count=1 ./api/adapter/managedservice/v1 ./test/managedserviceonboarding
 这一步不启动产品。`TestProductRuntime` 的跳过提示是预期结果，不能把它当作真实验收。
 文件权限和符号链接检查最终须在 Linux 上通过。
 
-## 准备固定制品
+## 准备 ELK 与 Redis 固定制品
 
 显式联网准备四种样例镜像，然后核对本地可用性：
 
@@ -36,7 +37,7 @@ go run ./test/managedserviceonboarding/cmd/prepare
 
 ## 真实运行验收
 
-在原生 Linux Docker 主机上，从仓库根目录执行。下面的临时目录属于当前验收；
+在原生 Linux Docker 主机上，从仓库根目录执行 ELK 与 Redis 验收。下面的临时目录属于当前验收，
 程序只在其中创建独立运行目录，不接管既有产品实例。
 
 ```sh
@@ -59,6 +60,28 @@ Redis 包含密码与管理命令限制、实际读写和 TTL、AOF 确认落盘
 镜像仍须提前准备，适配器不会自行构建或下载。临时入口镜像按本次归属标签清理。
 Kibana 的 Elasticsearch 依赖先被证明仍在，再由依赖自身的清理流程删除。
 无法证明精确清理成功时，测试失败并保留本次运行目录，不全局清理 Docker。
+
+## Gitea 与 Zot 独立协议验收
+
+分别在 Linux/amd64 的工具环境内执行。`TMPDIR` 必须满足上面的同路径挂载要求。
+按[发行清单](../../deploy/releasebuild/specs.go)预先导入所测产品的固定镜像，准备本次源码构建的
+`matrix-product-endpoint` 镜像。将入口镜像的本地 ID 导出为 `MATRIX_PRODUCT_ENDPOINT_IMAGE_ID`。
+以下变量都使用 Docker 本地镜像 ID，不能直接填写标签或仓库的清单摘要。
+
+测试 Gitea 时导出 `MATRIX_GITEA_IMAGE_ID`，工具环境还需要 Git。
+
+```sh
+go test -timeout 10m -count=1 -v ./test/managedserviceonboarding -run '^TestGiteaRuntime$'
+```
+
+测试 Zot 时导出 `MATRIX_ZOT_IMAGE_ID`。
+
+```sh
+go test -timeout 10m -count=1 -v ./test/managedserviceonboarding -run '^TestZotRuntime$'
+```
+
+逐项核对指定测试的 `--- PASS`。未设置产品镜像变量会跳过对应测试，包级 `ok` 不足以证明通过。
+两项都直接调用各自的真实适配器，不依赖 DevOps，也不计入 ELK 与 Redis 报告。
 
 ## Docker Desktop 上执行
 
@@ -135,3 +158,8 @@ docker volume rm $taskVolume
 准备交付时，在目标 `main` 提交上手动运行[重型验收](../../.github/workflows/heavy-acceptance.yml)。
 其中的 `managed-product-contract` 使用宿主机 Docker 验证真实产品并保存非秘密报告。
 本机报告和 CI 报告都应对应交付源码；平台正式上架还需完成 owning FEAT 的 P1/P2。
+
+使用[离线安装验收](../../.github/workflows/offline-release.yml)验证独立签名安装时，
+选择 `profile=dynamic`，关闭 `prepare_release`，留空 `accepted_run_id`。
+每次只选一个 `service_id`。`gitea` 与 `zot` 分别验收各自的生命周期。
+`DEVOPS` 默认使用外部 Gitea。验证托管产品组合时仅对 `DEVOPS` 启用 `compose_delivery`。

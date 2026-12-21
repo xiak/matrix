@@ -139,23 +139,6 @@ func (fetcher *Fetcher) Fetch(
 		return sourceacquisition.ArchiveContent{}, fetchFailure(ctx, err)
 	}
 	defer closeClient()
-	authentication := &githttp.BasicAuth{
-		Username: gitAuthenticationUsername,
-		Password: string(credential.Current),
-	}
-	defer func() { authentication.Password = "" }()
-
-	storage := memory.NewStorage()
-	repository, err := git.Init(storage, nil)
-	if err != nil {
-		return sourceacquisition.ArchiveContent{}, sourceacquisition.ErrSourceUnavailable
-	}
-	remote, err := repository.CreateRemote(&gitconfig.RemoteConfig{
-		Name: "origin", URLs: []string{repositoryURL},
-	})
-	if err != nil {
-		return sourceacquisition.ArchiveContent{}, sourceacquisition.ErrSourceUnavailable
-	}
 	baseSource := plumbing.ReferenceName(
 		"refs/heads/" + command.BindingRevision.Spec.TrustedDefaultBranch,
 	)
@@ -169,26 +152,9 @@ func (fetcher *Fetcher) Fetch(
 		gitconfig.RefSpec("+" + baseSource.String() + ":" + localBaseReference.String()),
 		gitconfig.RefSpec("+" + headSource.String() + ":" + localHeadReference.String()),
 	}
-	for _, refspec := range refspecs {
-		if refspec.Validate() != nil {
-			return sourceacquisition.ArchiveContent{}, sourceacquisition.ErrSourceUnavailable
-		}
-	}
-
-	closedClient := *providerClient
-	closedClient.Transport = &closedGitTransport{
-		base: providerClient.Transport, endpointOrigin: command.Connection.Spec.EndpointOrigin,
-		repositoryPath: repositoryPath,
-	}
-	err = fetchWithHTTPSClient(&closedClient, func() error {
-		return remote.FetchContext(ctx, &git.FetchOptions{
-			RefSpecs: refspecs, Depth: 1, Auth: authentication,
-			Tags: git.NoTags, Force: true,
-		})
-	})
-	closedClient.CloseIdleConnections()
-	if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
-		return sourceacquisition.ArchiveContent{}, fetchFailure(ctx, err)
+	repository, err := fetchReferences(ctx, providerClient, command.Connection.Spec.EndpointOrigin, repositoryURL, repositoryPath, credential.Current, refspecs)
+	if err != nil {
+		return sourceacquisition.ArchiveContent{}, err
 	}
 	expectedHead := plumbing.NewHash(headCommit)
 	expectedBase := plumbing.NewHash(baseCommit)
@@ -435,4 +401,46 @@ func (reader *boundedReadCloser) Read(buffer []byte) (int, error) {
 
 func (reader *boundedReadCloser) Close() error {
 	return reader.source.Close()
+}
+func fetchReferences(ctx context.Context, providerClient *http.Client, origin, repositoryURL, repositoryPath string, token []byte, refspecs []gitconfig.RefSpec) (*git.Repository, error) {
+	authentication := &githttp.BasicAuth{
+		Username: gitAuthenticationUsername,
+		Password: string(token),
+	}
+	defer func() { authentication.Password = "" }()
+
+	storage := memory.NewStorage()
+	repository, err := git.Init(storage, nil)
+	if err != nil {
+		return nil, sourceacquisition.ErrSourceUnavailable
+	}
+	remote, err := repository.CreateRemote(&gitconfig.RemoteConfig{
+		Name: "origin", URLs: []string{repositoryURL},
+	})
+	if err != nil {
+		return nil, sourceacquisition.ErrSourceUnavailable
+	}
+	for _, refspec := range refspecs {
+		if refspec.Validate() != nil {
+			return nil, sourceacquisition.ErrSourceUnavailable
+		}
+	}
+
+	closedClient := *providerClient
+	closedClient.Transport = &closedGitTransport{
+		base: providerClient.Transport, endpointOrigin: origin,
+		repositoryPath: repositoryPath,
+	}
+	err = fetchWithHTTPSClient(&closedClient, func() error {
+		return remote.FetchContext(ctx, &git.FetchOptions{
+			RefSpecs: refspecs, Depth: 1, Auth: authentication,
+			Tags: git.NoTags, Force: true,
+		})
+	})
+	closedClient.CloseIdleConnections()
+	if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
+		return nil, fetchFailure(ctx, err)
+	}
+
+	return repository, nil
 }

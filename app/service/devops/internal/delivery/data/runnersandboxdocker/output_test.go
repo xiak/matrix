@@ -12,6 +12,28 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/runnerlog"
 )
 
+func TestMainlineOnlyAcceptsBoundedExecutableFramesFromStdout(t *testing.T) {
+	encoded := dockerLogStream(
+		logFrame{stream: stdoutStream, content: []byte("f0V")},
+		logFrame{stream: stdoutStream, content: []byte("MRg==\n")},
+	)
+	if raw, err := readExecutable(bytes.NewReader(encoded)); err != nil || string(raw) != "\x7fELF" {
+		t.Fatalf("split executable: %v", err)
+	}
+	for name, stream := range map[string][]byte{
+		"empty":        nil,
+		"stderr":       dockerLogStream(logFrame{stream: stderrStream, content: []byte("f0VMRg==")}),
+		"oversize":     {1, 0, 0, 0, 3, 0, 0, 1},
+		"padding":      dockerLogStream(logFrame{stream: stdoutStream, content: []byte("f0VMRh==")}),
+		"truncated":    encoded[:len(encoded)-1],
+		"extra stream": append(bytes.Clone(encoded), 2),
+	} {
+		if raw, err := readExecutable(bytes.NewReader(stream)); err == nil || raw != nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
 func TestLogBudgetDecodesSplitMultiplexedOutputIntoRunSequence(t *testing.T) {
 	budget := NewLogBudget()
 	first := dockerLogStream(

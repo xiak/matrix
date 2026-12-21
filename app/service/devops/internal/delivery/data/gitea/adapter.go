@@ -18,6 +18,7 @@ import (
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/sourceingress"
+	"github.com/xiak/matrix/app/service/devops/sourcetrust"
 )
 
 const (
@@ -176,6 +177,7 @@ func sameRepository(left, right hookRepository) bool {
 }
 
 func repositoryUsesEndpointOrigin(repository hookRepository, endpointOrigin string) bool {
+	endpointOrigin, _ = sourcetrust.PublicOrigin(endpointOrigin)
 	if endpointOrigin == "" {
 		return false
 	}

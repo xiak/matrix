@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "adapter.go",
         "fetcher.go",
+        "mainline.go",
         "observer.go",
         "reporter.go",
         "trust.go",
@@ -22,6 +23,7 @@ matrix_go_library(
         "//app/service/devops/internal/delivery/usecase/sourceingress",
         "//app/service/devops/internal/delivery/usecase/sourceobservation",
         "//app/service/devops/sourcecredential",
+        "//app/service/devops/sourcetrust",
         "@com_github_go_git_go_git_v5//:go-git",
         "@com_github_go_git_go_git_v5//config",
         "@com_github_go_git_go_git_v5//plumbing",
@@ -38,6 +40,7 @@ go_test(
     srcs = [
         "adapter_test.go",
         "fetcher_test.go",
+        "mainline_test.go",
         "observer_integration_test.go",
         "observer_test.go",
         "reporter_test.go",
