@@ -165,6 +165,11 @@ enable_native_events() {
     --noproxy '*' -o /dev/null -w '%{http_code}' "http://$relay_ip:8181/gitea")"
   [[ "$probe" == 404 ]]
   echo 'PASS private webhook listener reachable from Gitea'
+  # Complete queued pushes from fixture setup before opening the MR. A late
+  # branch update can otherwise notify a PR that did not exist at push time.
+  timeout 75s docker exec -e SSL_CERT_FILE=/run/matrix/server.crt "$engine" \
+    gitea manager flush-queues --config /tmp/gitea/active.ini --timeout 60s >/dev/null
+  echo 'PASS Gitea processed branch setup before MR creation'
   jq -nc --rawfile key "$delivery/webhook" '{
     type:"gitea",active:true,events:["pull_request","push"],branch_filter:"main",
     config:{content_type:"json",url:"http://matrix-events:8181/gitea",secret:$key}
@@ -205,7 +210,9 @@ submit_change() {
     if [[ "$(delivery_sql 'SELECT count(*) FROM delivery.source_events')" != 1 ]]; then
       gitea "$repo/hooks/$(cat "$delivery/hook-id")" |
         jq -c '{active, last_status: (.last_status | select(.=="success" or .=="failure" or .==""))}' || true
-      delivery_sql 'SELECT count(*) FROM delivery.source_events UNION ALL SELECT count(*) FROM delivery.pipeline_runs'
+      delivery_sql "SELECT 'events',count(*) FROM delivery.source_events UNION ALL SELECT 'runs',count(*) FROM delivery.pipeline_runs"
+      delivery_sql "SELECT document#>>'{input,change,action}',left(document#>>'{input,change,headCommit}',12),count(*) FROM delivery.pipeline_runs GROUP BY 1,2" |
+        grep -E '^[A-Z_]+\|[a-f0-9]{12}\|[0-9]+$' || true
       docker logs "$native_relay" 2>&1 | grep -Eo 'webhook response [1-5][0-9]{2}' | tail -4 || true
       return 1
     fi
