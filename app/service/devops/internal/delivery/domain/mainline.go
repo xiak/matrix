@@ -12,11 +12,15 @@ import (
 // Enrollment binds the operator's receipt signer and destination to one
 // activated revision. Rotation requires a new revision, never a silent edit.
 type Enrollment struct {
-	Destination Destination `json:"destination"`
-	PublicKey   string      `json:"publicKey"`
+	Target      DeliveryTarget `json:"target,omitzero"`
+	Destination Destination    `json:"destination"`
+	PublicKey   string         `json:"publicKey"`
 }
 
 func (p Enrollment) Validate() error {
+	if t := p.Target; t != (DeliveryTarget{}) && (devops.ValidateID("deploymentId", string(t.Deployment)) != nil || devops.ValidateID("applicationId", string(t.Application)) != nil || devops.ValidateID("component", t.Component) != nil || t.Generation == 0 || t.Version == 0 || t.Version > devops.MaximumContractInteger || t.Generation >= devops.MaximumContractInteger) {
+		return ErrPublicationDenied
+	}
 	key, err := hex.DecodeString(p.PublicKey)
 	if err != nil || len(key) != ed25519.PublicKeySize || hex.EncodeToString(key) != p.PublicKey || p.Destination.Validate() != nil {
 		return ErrPublicationDenied
@@ -24,16 +28,42 @@ func (p Enrollment) Validate() error {
 	return nil
 }
 
+type DeliveryTarget struct {
+	Application devops.ResourceID `json:"applicationId"`
+	Deployment  devops.ResourceID `json:"deploymentId"`
+	Component   string            `json:"component"`
+	Generation  uint64            `json:"generation"`
+	Version     uint64            `json:"resourceVersion"`
+}
+
+// A handoff freezes the exact precondition and rollback generation before
+// any PaaS call. The observed version is recorded only on a terminal receipt.
+type Handoff struct {
+	SourceGeneration uint64            `json:"sourceGeneration"`
+	Previous         devops.ResourceID `json:"previousRevisionId"`
+	Expected         uint64            `json:"expectedResourceVersion"`
+	Generation       uint64            `json:"generation"`
+	Operation        devops.ResourceID `json:"operationId,omitempty"`
+	Revision         devops.ResourceID `json:"applicationRevisionId,omitempty"`
+	Observed         uint64            `json:"observedResourceVersion,omitempty"`
+}
+
 type DeliveryPhase string
 
 const (
-	Pending       DeliveryPhase = "PENDING"
-	Building      DeliveryPhase = "BUILDING"
-	Publishing    DeliveryPhase = "PUBLISHING"
-	Published     DeliveryPhase = "PUBLISHED"
-	BuildFailed   DeliveryPhase = "BUILD_FAILED"
-	PublishFailed DeliveryPhase = "PUBLISH_FAILED"
-	Superseded    DeliveryPhase = "SUPERSEDED"
+	Pending        DeliveryPhase = "PENDING"
+	Building       DeliveryPhase = "BUILDING"
+	Publishing     DeliveryPhase = "PUBLISHING"
+	Published      DeliveryPhase = "PUBLISHED"
+	BuildFailed    DeliveryPhase = "BUILD_FAILED"
+	PublishFailed  DeliveryPhase = "PUBLISH_FAILED"
+	Superseded     DeliveryPhase = "SUPERSEDED"
+	Deploying      DeliveryPhase = "DEPLOYING"
+	Deployed       DeliveryPhase = "DEPLOYED"
+	DeployFailed   DeliveryPhase = "DEPLOY_FAILED"
+	RollingBack    DeliveryPhase = "ROLLING_BACK"
+	RolledBack     DeliveryPhase = "ROLLED_BACK"
+	RollbackFailed DeliveryPhase = "ROLLBACK_FAILED"
 )
 
 // A candidate is eligible only when the two independent source events match
@@ -53,6 +83,7 @@ type Candidate struct {
 }
 
 type Delivery struct {
+	Handoff    Handoff          `json:"handoff,omitzero"`
 	Candidate  Candidate        `json:"candidate"`
 	Phase      DeliveryPhase    `json:"phase"`
 	Version    uint64           `json:"version"`
@@ -63,6 +94,7 @@ type Delivery struct {
 }
 
 type Transition struct {
+	Handoff  Handoff           `json:"handoff,omitzero"`
 	RunID    devops.ResourceID `json:"runId"`
 	Commit   string            `json:"mergeCommit"`
 	Expected uint64            `json:"expectedVersion"`
@@ -119,6 +151,13 @@ func (d Delivery) Advance(e Enrollment, change Transition, now time.Time) (Deliv
 	next.ObservedAt = now.UTC()
 	next.Version++
 	next.Phase = change.Phase
+	if change.Handoff != (Handoff{}) {
+		if d.Artifact == nil || e.Target == (DeliveryTarget{}) || !d.acceptHandoff(e, change) {
+			return Delivery{}, ErrPublicationDenied
+		}
+		next.Handoff = change.Handoff
+		return next, nil
+	}
 	if change.Phase == Building {
 		if !d.Claimable(now) {
 			return Delivery{}, ErrPublicationDenied
@@ -154,4 +193,33 @@ func (d Delivery) Advance(e Enrollment, change Transition, now time.Time) (Deliv
 		next.LeaseUntil = time.Time{}
 	}
 	return next, nil
+}
+
+func (d Delivery) acceptHandoff(e Enrollment, t Transition) bool {
+	h := t.Handoff
+	empty := h.Operation == "" && h.Observed == 0 && h.Revision == ""
+	if h.SourceGeneration < e.Target.Generation || h.Expected < e.Target.Version || h.Expected >= devops.MaximumContractInteger ||
+		h.SourceGeneration >= devops.MaximumContractInteger || h.Generation > devops.MaximumContractInteger ||
+		devops.ValidateID("previousRevisionId", string(h.Previous)) != nil {
+		return false
+	}
+	switch t.Phase {
+	case Deploying:
+		return d.Phase == Published && empty && h.Generation == h.SourceGeneration+1
+	case RollingBack:
+		return (d.Phase == Deployed || d.Phase == DeployFailed) && empty && h.SourceGeneration == d.Handoff.SourceGeneration && h.Previous == d.Handoff.Previous && h.Generation == d.Handoff.Generation+1 && h.Expected == d.Handoff.Observed
+	case Deployed, DeployFailed, RolledBack, RollbackFailed:
+		if (d.Phase != Deploying && d.Phase != RollingBack) || (d.Phase == Deploying) != (t.Phase == Deployed || t.Phase == DeployFailed) || h.Observed <= h.Expected ||
+			h.Observed > devops.MaximumContractInteger || devops.ValidateID("operation", string(h.Operation)) != nil || devops.ValidateID("revision", string(h.Revision)) != nil {
+			return false
+		}
+		if (d.Phase == RollingBack) != (h.Revision == h.Previous) {
+			return false
+		}
+		h.Operation = ""
+		h.Revision = ""
+		h.Observed = 0
+		return h == d.Handoff
+	}
+	return false
 }

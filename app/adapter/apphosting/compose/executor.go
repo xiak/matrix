@@ -24,21 +24,23 @@ const (
 type Clock func() time.Time
 
 type Config struct {
-	BindingRef  string
-	BindingRoot string
-	Artifacts   ArtifactResolver
-	Secrets     SecretResolver
-	Runtime     Runtime
-	Clock       Clock
+	BindingRef     string
+	BindingRoot    string
+	Artifacts      ArtifactResolver
+	HostedRegistry bool
+	Secrets        SecretResolver
+	Runtime        Runtime
+	Clock          Clock
 }
 
 type Executor struct {
-	bindingRef string
-	root       string
-	compiler   *Compiler
-	secrets    SecretResolver
-	runtime    Runtime
-	clock      Clock
+	bindingRef     string
+	root           string
+	compiler       *Compiler
+	hostedRegistry bool
+	secrets        SecretResolver
+	runtime        Runtime
+	clock          Clock
 }
 
 func New(config Config) (*Executor, error) {
@@ -69,7 +71,8 @@ func New(config Config) (*Executor, error) {
 	}
 	return &Executor{
 		bindingRef: config.BindingRef, root: root, compiler: compiler,
-		secrets: config.Secrets, runtime: config.Runtime, clock: config.Clock,
+		hostedRegistry: config.HostedRegistry,
+		secrets:        config.Secrets, runtime: config.Runtime, clock: config.Clock,
 	}, nil
 }
 
@@ -121,7 +124,7 @@ func (executor *Executor) ValidateDeployment(
 		return paasv1.AdapterResult{}, err
 	}
 	defer cancel()
-	plan, err := executor.compiler.Compile(operationContext, request)
+	plan, err := executor.compile(operationContext, request)
 	if err != nil {
 		return paasv1.AdapterResult{}, invalidRequestFault()
 	}
@@ -167,7 +170,7 @@ func (executor *Executor) apply(
 		return paasv1.AdapterResult{}, err
 	}
 	defer cancel()
-	plan, err := executor.compiler.Compile(operationContext, request)
+	plan, err := executor.compile(operationContext, request)
 	if err != nil {
 		return paasv1.AdapterResult{}, invalidRequestFault()
 	}

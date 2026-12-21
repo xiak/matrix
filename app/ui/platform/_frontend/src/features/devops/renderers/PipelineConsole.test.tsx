@@ -63,6 +63,23 @@ it("blocks paths, foreign receipts and expired sessions without retaining the pr
   expect(screen.queryByText("native provider diagnostic")).toBeNull();
 });
 
+it("shows the observed rollback and removes it if the revision no longer matches", async () => {
+  const target = { applicationId: "quotes", deploymentId: "store", component: "web", generation: 1, resourceVersion: 2 };
+  const reply = (revision: string) => Response.json({ ...state, enrollment: { destination, target }, deliveries: [{
+    ...state.deliveries[0], phase: "ROLLED_BACK", handoff: { generation: 3, sourceGeneration: 1, expectedResourceVersion: 4,
+      observedResourceVersion: 6, operationId: "restore-23", previousRevisionId: "revision-1", applicationRevisionId: revision }
+  }] });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(reply("revision-1")).mockResolvedValueOnce(reply("revision-2")));
+  render(view());
+  load();
+  await screen.findByText("restore-23");
+  expect(screen.getByText("quotes / store / web")).toBeTruthy();
+  expect(screen.getByText("revision-1")).toBeTruthy();
+  load();
+  await screen.findByText(/无法确认交付|could not be verified/);
+  expect(screen.queryByText("restore-23")).toBeNull();
+});
+
 it("ignores a delayed reply after switching the pipeline", async () => {
   let finish!: (value: Response) => void;
   const pending = new Promise<Response>((resolve) => { finish = resolve; });

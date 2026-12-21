@@ -358,7 +358,7 @@ jobs:
               fi
               services=("$MATRIX_DYNAMIC_SERVICE")
               if [[ "$MATRIX_DYNAMIC_SERVICE" == DEVOPS && -n "$MATRIX_COMPOSE_DELIVERY" ]]; then
-                services=(DEVOPS gitea zot)
+                services=(DEVOPS gitea zot APPLICATION_PAAS)
               fi
               if [[ "$MATRIX_DYNAMIC_SERVICE" == kibana ]]; then services=(elasticsearch kibana); fi
               for service in "${services[@]}"; do

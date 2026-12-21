@@ -5380,10 +5380,14 @@ func verifyIndependentApplication(ctx context.Context, root, id, phase string) e
 		return fail("independent-secret-custody")
 	}
 	hash := sha256.Sum256(secret)
-	if err := g.assertWorkload(ctx, bundle.Manifest, deployment, 1, "1", settingOne, "sha256:"+hex.EncodeToString(hash[:])); err != nil {
+	expectedGeneration := uint64(1)
+	if phase == "rollback-verified" {
+		expectedGeneration = 3
+	}
+	if err := g.assertWorkload(ctx, bundle.Manifest, deployment, expectedGeneration, "1", settingOne, "sha256:"+hex.EncodeToString(hash[:])); err != nil {
 		return err
 	}
-	if phase == "terminate" {
+	if phase == "terminate" || phase == "rollback-verified" {
 		if _, err := g.stopApplication(ctx, bearer, deployment); err != nil {
 			return err
 		}

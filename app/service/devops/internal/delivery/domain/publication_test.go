@@ -66,6 +66,48 @@ func TestMainlineReceiptFencesConcurrentWorkAndBindsPublishedBytes(t *testing.T)
 	}
 }
 
+func TestApplicationHandoffFreezesIntentAndRestoresOnlyThePriorRevision(t *testing.T) {
+	digest := ContentDigest([]byte("registry"))
+	e := Enrollment{PublicKey: strings.Repeat("ab", 32), Destination: Destination{Scope: devops.ResourceScope{TenantID: "tenant-one"}, ProjectID: "orders", PipelineID: "pipeline-one", Repository: "team/orders", RegistryPin: digest, RevisionDigest: digest}}
+	d := Delivery{Candidate: Candidate{RunID: "run-1", Commit: strings.Repeat("a", 40), Revision: digest}, Phase: Published, Artifact: &ArtifactVersion{ManifestDigest: digest}}
+	advance := func(p DeliveryPhase, h Handoff, allowed bool) {
+		t.Helper()
+		change := Transition{RunID: d.Candidate.RunID, Commit: d.Candidate.Commit, Expected: d.Version, Phase: p, Handoff: h}
+		next, err := d.Advance(e, change, domainTime())
+		if (err == nil) != allowed {
+			t.Fatalf("%s -> %s %v expected %v: %v", d.Phase, p, h, allowed, err)
+		}
+		if allowed {
+			if next.Artifact != d.Artifact || next.Handoff != h || next.Version != d.Version+1 {
+				t.Fatal("receipt or artifact lost")
+			}
+			d = next
+		}
+	}
+	h := Handoff{SourceGeneration: 2, Expected: 5, Previous: "baseline", Generation: 3}
+	advance(Deploying, h, false)
+	e.Target = DeliveryTarget{Application: "orders", Deployment: "api", Component: "web", Generation: 2, Version: 5}
+	bad := h
+	bad.Generation++
+	advance(Deploying, bad, false)
+	advance(Deploying, h, true)
+	advance(Deployed, h, false)
+	h.Operation, h.Revision, h.Observed = "operation-3", "updated", 8
+	bad = h
+	bad.Previous = "foreign"
+	advance(Deployed, bad, false)
+	advance(Deployed, h, true)
+	restore := Handoff{SourceGeneration: 2, Expected: 7, Previous: "baseline", Generation: 4}
+	advance(RollingBack, restore, false)
+	restore.Expected = 8
+	advance(RollingBack, restore, true)
+	restore.Operation, restore.Revision, restore.Observed = "operation-4", "wrong", 11
+	advance(RolledBack, restore, false)
+	restore.Revision = "baseline"
+	advance(RolledBack, restore, true)
+	advance(RollingBack, restore, false)
+}
+
 func TestMainlineRequiresTheActiveRevisionAndExactMerge(t *testing.T) {
 	pending := lifecycleRunAtState(t, devops.PipelineRunReporting)
 	run, err := AdvancePipelineRun(pending, devops.PipelineRunSucceeded, devops.PipelineRunReasonCompleted, pending.UpdatedAt.Add(time.Microsecond))

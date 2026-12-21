@@ -82,7 +82,7 @@ func (l Ledger) Activate(ctx context.Context, a port.Authorization, id devops.Re
 func (l Ledger) Report(ctx context.Context, a port.Authorization, id devops.ResourceID, signed domain.SignedTransition) (domain.Delivery, error) {
 	var out domain.Delivery
 	if port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsPipelineActivate, iam.ResourcePipeline, id) != nil ||
-		(l.SalesClosed && signed.Change.Phase == domain.Building) {
+		(l.SalesClosed && (signed.Change.Phase == domain.Building || signed.Change.Phase == domain.Deploying)) {
 		return out, domain.ErrPublicationDenied
 	}
 	err := l.Store.WithinMainline(ctx, a, func(tx Transaction, now time.Time) error {
@@ -99,7 +99,7 @@ func (l Ledger) Report(ctx context.Context, a port.Authorization, id devops.Reso
 				continue
 			}
 			// A lost acknowledgement can only replay the same transition and result.
-			if d.Version == c.Expected+1 && d.Phase == c.Phase && ((d.Artifact == nil && c.Artifact == nil) || (d.Artifact != nil && c.Artifact != nil && *d.Artifact == *c.Artifact)) {
+			if d.Version == c.Expected+1 && d.Phase == c.Phase && d.Handoff == c.Handoff && ((c.Handoff != (domain.Handoff{}) && c.Artifact == nil) || (d.Artifact == nil && c.Artifact == nil) || (d.Artifact != nil && c.Artifact != nil && *d.Artifact == *c.Artifact)) {
 				out = d
 				return nil
 			}

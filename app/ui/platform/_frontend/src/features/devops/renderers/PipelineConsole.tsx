@@ -24,8 +24,9 @@ type Notice = "denied" | "unavailable" | "invalid" | "missing";
 
 function State({ value }: { value: Timeline["checks"][number]["state"] | Timeline["deliveries"][number]["phase"] }) {
   const t = useTranslations("PipelineConsole");
-  const tone = ["SUCCEEDED", "PUBLISHED"].includes(value) ? "success" :
-    ["FAILED", "BUILD_FAILED", "PUBLISH_FAILED", "MANUAL_INTERVENTION"].includes(value) ? "danger" :
+  const tone = ["SUCCEEDED", "PUBLISHED", "DEPLOYED"].includes(value) ? "success" :
+    ["FAILED", "BUILD_FAILED", "PUBLISH_FAILED", "DEPLOY_FAILED", "ROLLBACK_FAILED", "MANUAL_INTERVENTION"].includes(value) ? "danger" :
+    value === "ROLLED_BACK" ? "warning" :
     ["CANCELLED", "SUPERSEDED"].includes(value) ? "neutral" : "info";
   return <Badge status={tone}>{t(value)}</Badge>;
 }
@@ -109,6 +110,15 @@ function Workspace({ tenant, credential }: Props) {
         <div><span><Boxes />{t("latestArtifact")}</span>{artifact ?
           <strong>{artifact.input.destination.repository} <code>{artifact.manifestDigest.slice(7, 19)}</code></strong> : t("empty")}</div>
       </div>
+      {latest?.handoff && result.enrollment?.target && <>
+        <h3><Boxes aria-hidden />{t("hosting")}</h3>
+        <dl className={styles.properties}>
+          <dt>{t("target")}</dt><dd>{result.enrollment.target.applicationId} / {result.enrollment.target.deploymentId} / {result.enrollment.target.component}</dd>
+          <dt>{t("generation")}</dt><dd>{latest.handoff.sourceGeneration} → {latest.handoff.generation} · <State value={latest.phase} /></dd>
+          {latest.handoff.operationId && <><dt>{t("operation")}</dt><dd>{latest.handoff.operationId}</dd>
+            <dt>{t("revision")}</dt><dd>{latest.handoff.applicationRevisionId}</dd></>}
+        </dl>
+      </>}
       <h3><CheckCheck aria-hidden />{t("checks")}</h3>
       {!result.checks.length && <p>{t("empty")}</p>}
       {result.checks.map((check) => <div key={check.runId}>

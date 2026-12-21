@@ -210,6 +210,17 @@
     "navigationHint": "Dashboard · 平台概况"
   },
   "PipelineConsole": {
+    "hosting": "应用托管",
+    "target": "应用 / 部署 / 组件",
+    "generation": "部署代次",
+    "operation": "操作 ID",
+    "revision": "应用修订",
+    "DEPLOYING": "部署中",
+    "DEPLOYED": "已部署",
+    "DEPLOY_FAILED": "部署失败",
+    "ROLLING_BACK": "回滚中",
+    "ROLLED_BACK": "已回滚",
+    "ROLLBACK_FAILED": "回滚失败",
     "title": "流水线控制台",
     "scope": "每栏最多展示最近 24 条记录，刷新可获取最新结果。",
     "pipeline": "流水线 ID",

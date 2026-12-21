@@ -5,6 +5,7 @@ matrix_go_library(
     name = "compose",
     srcs = [
         "artifact.go",
+        "availability.go",
         "compiler.go",
         "executor.go",
         "filesystem.go",
@@ -80,6 +81,7 @@ go_test(
     name = "compose_test",
     srcs = [
         "artifact_test.go",
+        "availability_test.go",
         "compiler_test.go",
         "executor_e2e_test.go",
         "executor_test.go",

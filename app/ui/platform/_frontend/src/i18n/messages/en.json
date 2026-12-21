@@ -210,6 +210,17 @@
     "navigationHint": "Platform overview"
   },
   "PipelineConsole": {
+    "hosting": "Application hosting",
+    "target": "Application / deployment / component",
+    "generation": "Generation",
+    "operation": "Operation ID",
+    "revision": "Application revision",
+    "DEPLOYING": "Deploying",
+    "DEPLOYED": "Deployed",
+    "DEPLOY_FAILED": "Deployment failed",
+    "ROLLING_BACK": "Rolling back",
+    "ROLLED_BACK": "Rolled back",
+    "ROLLBACK_FAILED": "Rollback failed",
     "title": "Pipeline console",
     "scope": "Up to 24 recent records per section. Refresh to see new results.",
     "pipeline": "Pipeline ID",

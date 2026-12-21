@@ -1,6 +1,6 @@
 # FEAT-015　评审决策、任务与验收
 
-**当前状态　分批实施。** [设计评审](https://github.com/xiak/matrix/pull/92)已通过。代码托管和 OCI 仓库已分别独立交付。受限 Go 流水线已完成从托管仓库到可执行镜像的组合验收。每个任务按下方证据限定适用的版本、安装形态和能力。
+**当前状态　分批实施。** [设计评审](https://github.com/xiak/matrix/pull/92)已通过。代码托管和 OCI 仓库已分别独立交付。受限 Go 流水线已完成 Gitea 原生事件、主干自动构建、Zot 发布与制品台账的组合验收。每个任务按下方证据限定适用的版本、安装形态和能力。
 
 [需求编号](FEAT-015-requirements.md) · [整体架构](../../architecture/ADR-0006-devops-composition.md) · [独立服务](FEAT-015-services.md) · [详细设计](FEAT-015-design.md) · [采用记录](../../adoption/FEAT-015-devops.md)
 
@@ -111,11 +111,17 @@
 
 D01 的安装态重放与取消恢复已在[外部 Gitea 验收](https://github.com/xiak/matrix/actions/runs/50750811069)通过。审计授权、恢复证据及剩余浏览器矩阵见 [FEAT-009](../FEAT-009-repository-delivery.md)。
 
-组合验收覆盖 D04、D05、D06、D08、D09 的受限场景。独立的测试发送器为真实 Gitea MR 内容签名，Matrix 取源并在隔离环境执行固定 Go 任务，回写检查。另一名用户评审并合并，运营方按[单次授权契约](../FEAT-011-mainline-oci-publication.md#implemented-delivery-profile)指定准确主干提交和 Zot 目的地。验收拒绝把 MR 头冒充主干，核对合并父提交、流水线修订与审批，按摘要取回清单、配置和镜像层，离线运行样例，重复授权只保留一份确认回执。卸载 DevOps 后再次核对 Git 主干及 OCI 清单。
+原生托管路径覆盖 D04、D05、D06、D08、D09 的受限场景，外接 Gitea 另保留独立验收。操作员为一个激活修订登记签名公钥、租户、项目、仓库和制品目标，在合并前启动受信代理。事件和制品契约见 [FEAT-011](../FEAT-011-mainline-oci-publication.md#implemented-delivery-profile)。
 
-[组合交付 #96](https://github.com/xiak/matrix/pull/96) 的[签名安装验收](https://github.com/xiak/matrix/actions/runs/50753129622)用时 18 分 59 秒，Runner 累计 1,134 秒。[主干集成](https://github.com/xiak/matrix/actions/runs/50755948933)提交 `6b5cdc300` 与受验提交 `00bb81b60` 的 Git 文件树一致。样例 `team/sum` 按 `sha256:8aa74fc40074422791aa52c8bfa16b0ca95444f34d0c9c046418be2e349e4d16` 读回，在无网络、无仓库凭据、只读文件系统的非特权沙箱中输出 `11`。重放审计送达两条。卸载 DevOps 后，主干与清单再次核对成功。该摘要只标识临时验收实例中的制品。
+| 边界 | 实际断言 | 验收证据 |
+| --- | --- | --- |
+| 事件与准入 | Gitea 1.27.3 的原生 MR 事件经过独立网络中继，使用原始请求体验签。以保留的 MR 记录验证停止执行器、取消与恢复 | [#98](https://github.com/xiak/matrix/pull/98) · [签名安装](https://github.com/xiak/matrix/actions/runs/50764823253) · [主干集成](https://github.com/xiak/matrix/actions/runs/50768183101) |
+| 自动主干与台账 | MR 头不能触发发布。独立评审、受保护主干、合并与推送事件匹配后自动构建。故意拒绝第一次 Zot 写入，未产生成功回执。恢复授权后重试，结果只有一条制品版本，按摘要取回并隔离执行。移除 DevOps 后 Git 主干和 OCI 清单仍可读 | [#99](https://github.com/xiak/matrix/pull/99) · [签名安装](https://github.com/xiak/matrix/actions/runs/50768849255) · [主干集成](https://github.com/xiak/matrix/actions/runs/50771973208) |
+| 流水线控制台 | 卸载重装后，从服务清单打开控制台，核对一个交付回执、一份制品及其在 Zot 中的完整摘要。浏览器在 360 像素宽度下无横向溢出。已确认记录的展示不依赖代码源当前是否就绪 | [#100](https://github.com/xiak/matrix/pull/100) · [签名安装](https://github.com/xiak/matrix/actions/runs/50782724228) · [主干集成](https://github.com/xiak/matrix/actions/runs/50785623776) |
 
-本阶段限 Linux/amd64、双亲合并、固定离线 Go 工具链与本地回执。Gitea 原生事件投递、所有写入口的强制准入、自动主干触发、线上制品台账与控制台、应用部署和完整 A01–A14 矩阵仍需分别验收。
+控制台从服务清单进入，按租户和流水线读取最近的 MR 检查、分页日志、合并提交、发布尝试与制品摘要。应用托管为可选交付目标。[部署和回滚契约](../FEAT-012-paas-continuous-delivery.md#implemented-delivery-profile)规定目标版本、操作回执与回滚约束。组合安装使用独立的 Gitea、Zot、DevOps 和应用托管包。
+
+本阶段限 Linux/amd64、双亲合并、固定离线 Go 工具链与受信运行节点。强制覆盖所有写入口、独立的机器身份授权、图形化流水线设计和完整 A01–A14 矩阵仍需另行验收。验收使用的制品和凭据仅属于临时实例。
 
 ### 6.2 严格权限下的开通与重试
 
