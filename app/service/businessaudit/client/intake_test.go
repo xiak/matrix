@@ -396,6 +396,102 @@ func (s *stalledWrite) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("receipt"))}, nil
 }
 
+func TestSingleEventEntranceHandsTheProbeToReadsOnly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var probes atomic.Int32
+		channel := func() *http.Client {
+			var checked, used atomic.Bool
+			return &http.Client{Transport: windowTransport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/ready" {
+					if used.Load() || req.Header.Get("Authorization") != "" {
+						t.Error("business connection reused for probes")
+					}
+					checked.Store(true)
+					probes.Add(1)
+					return &http.Response{StatusCode: 204, Body: http.NoBody}, nil
+				}
+				used.Store(true)
+				if checked.Load() != (req.Method == "GET") || req.Header.Get("Authorization") != "Bearer tenant" {
+					t.Error("wrong handover connection or credentials")
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+			})}
+		}
+		c := &Client{lifetime: ctx, token: "tenant", sites: [2]string{"https://a.test", "https://b.test"}, dispatch: make(chan struct{}, 1), channel: channel}
+		go c.monitor()
+		synctest.Wait()
+		if v, err := c.Receipt(ctx, "previous"); err != nil || v.Status != 200 {
+			t.Fatal(v, err)
+		}
+		if v, err := c.Submit(ctx, []byte(`{"eventId":"next"}`)); err != nil || v.Status != 200 {
+			t.Fatal(v, err)
+		}
+		time.Sleep(2 * probeInterval)
+		if probes.Load() < 4 {
+			t.Fatal("health probes stopped after handover")
+		}
+	})
+}
+
+func TestOnlyBatchedStandbyCanUseTheRestOfThePage(t *testing.T) {
+	for _, tc := range []struct {
+		site    int
+		grouped bool
+		want    int64
+	}{{0, true, 2}, {1, false, 2}, {1, true, 4}} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := t.Context()
+			c := &Client{lifetime: ctx, sites: [2]string{"https://a.test", "https://b.test"}, dispatch: make(chan struct{}, 2), takeover: make(chan struct{}, 2)}
+			release := make(chan struct{})
+			var admitted atomic.Int64
+			wire := windowTransport(func(req *http.Request) (*http.Response, error) {
+				count := 1
+				if req.Header.Get("Content-Type") == intakewire.MediaType {
+					var w intakewire.Window
+					if err := json.NewDecoder(req.Body).Decode(&w); err != nil {
+						t.Error(err)
+					}
+					count = len(w.Events)
+				}
+				admitted.Add(int64(count))
+				<-release
+				return &http.Response{StatusCode: 409, Body: io.NopCloser(strings.NewReader("conflict"))}, nil
+			})
+			r := &route{live: ctx, index: tc.site, writes: &http.Client{Transport: wire}}
+			r.windows.Store(tc.grouped)
+			c.current.Store(r)
+			done := make(chan Result, 5)
+			for _, id := range []string{"a", "b", "c", "d", "e"} {
+				go func() {
+					got, err := c.Submit(ctx, []byte(`{"eventId":"`+id+`"}`))
+					if err != nil {
+						t.Error(err)
+					}
+					done <- got
+				}()
+			}
+			synctest.Wait()
+			time.Sleep(3 * time.Millisecond)
+			synctest.Wait()
+			if admitted.Load() != tc.want || len(done) != 0 {
+				t.Error("unbounded or stalled intake", tc, admitted.Load())
+			}
+			close(release)
+			for range 5 {
+				if got := <-done; got.Attempts != 1 || got.Status != 409 {
+					t.Fatal("unexpected receipt or duplicate attempt", got)
+				}
+			}
+			synctest.Wait()
+			if len(c.dispatch)+len(c.takeover) != 0 || admitted.Load() != 5 || r.writing.Load() != 0 {
+				t.Fatal("leaked a slot or replayed an event")
+			}
+		})
+	}
+}
+
 func TestQueuedCallsCrossFailureWithoutSendingToTheLostEntrance(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
@@ -508,6 +604,57 @@ func (f windowTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
+func TestActiveProbeRechecksAStallOnlyWithAHealthyPeer(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		peer, first, second            int
+		wantUp, wantPause, independent bool
+	}{
+		{"both transports stalled", 204, 0, 0, false, false, true},
+		{"only original stalled", 204, 0, 204, true, false, true},
+		{"no alternate", 503, 0, 204, false, false, false},
+		{"first confirmed", 204, 204, 0, true, false, true},
+		{"paused confirmation", 204, 0, 503, false, true, true},
+		{"late explicit pause", 204, 503, 204, false, true, true},
+		{"concurrent explicit pause", 204, 204, 503, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var extra atomic.Int32
+				probe := func(code int, delay time.Duration, corroborate bool) *http.Client {
+					return &http.Client{Transport: windowTransport(func(req *http.Request) (*http.Response, error) {
+						if req.Header.Get("Authorization") != "" || req.URL.Path != "/ready" {
+							t.Error("probe exceeded its authority")
+						}
+						if corroborate {
+							extra.Add(1)
+							if req.URL.Host != "a.test" {
+								t.Error("wrong recheck target")
+							}
+						}
+						if code == 0 {
+							<-req.Context().Done()
+							return nil, req.Context().Err()
+						}
+						time.Sleep(delay)
+						return &http.Response{StatusCode: code, Body: http.NoBody}, nil
+					})}
+				}
+				c := &Client{lifetime: t.Context(), sites: [2]string{"https://a.test", "https://b.test"}, channel: func() *http.Client { return probe(tc.second, 0, true) }}
+				check := [2]*http.Client{probe(tc.first, 175*time.Millisecond, false), probe(tc.peer, 0, false)}
+				start := time.Now()
+				ok, _, paused := c.probeEntrances(&check, &route{index: 0})
+				if ok[0] != tc.wantUp || paused[0] != tc.wantPause || ok[1] != (tc.peer == 204) || (extra.Load() == 1) != tc.independent || extra.Load() > 1 {
+					t.Fatal("incorrect probe result", ok, paused, extra.Load())
+				}
+				if elapsed := time.Since(start); elapsed > 300*time.Millisecond || tc.first == 0 && elapsed < 240*time.Millisecond {
+					t.Fatal("checks were serialized or active request abandoned", elapsed)
+				}
+			})
+		})
+	}
+}
+
 func TestReturningEntranceEscapesAStalledProbeConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -611,6 +758,71 @@ func TestPausedRouteWithholdsNewWritesAndKeepsOutstandingReceipts(t *testing.T) 
 		time.Sleep(950 * time.Millisecond)
 		if c.Active() != c.sites[1] {
 			t.Fatal("persistent pause did not switch")
+		}
+	})
+}
+
+func TestVerifiedEntranceKeepsBatchesMovingWithoutBlockingProbes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var attempts, probes atomic.Int32
+		first, release := make(chan struct{}), make(chan struct{})
+		channel := func() *http.Client {
+			var checked, writing atomic.Bool
+			return &http.Client{Transport: windowTransport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/ready" {
+					if writing.Load() || req.Header.Get("Authorization") != "" {
+						t.Error("write connection or credential reused by probe")
+					}
+					if req.URL.Host == "primary.test" {
+						checked.Store(true)
+						probes.Add(1)
+					}
+					return &http.Response{StatusCode: 204, Header: http.Header{"Accept-Post": {intakewire.MediaType}}, Body: http.NoBody}, nil
+				}
+				if req.URL.Host != "primary.test" || req.Header.Get("Authorization") != "Bearer tenant" ||
+					req.Header.Get("Content-Type") != intakewire.MediaType {
+					t.Error("unexpected write authority")
+				}
+				if writing.Swap(true) {
+					t.Error("both windows stalled on one transport")
+				}
+				if attempts.Add(1) == 1 {
+					if !checked.Load() {
+						t.Error("cold first batch")
+					}
+					close(first)
+					<-release
+				}
+				return &http.Response{StatusCode: 403, Body: http.NoBody}, nil
+			})}
+		}
+		c := &Client{lifetime: ctx, sites: [2]string{"https://primary.test", "https://other.test"}, token: "tenant", dispatch: make(chan struct{}, 4), channel: channel}
+		go c.monitor()
+		synctest.Wait()
+		results := make(chan Result, 4)
+		send := func() {
+			for range 2 {
+				go func() {
+					r, err := c.Submit(ctx, []byte(`{"eventId":"test"}`))
+					if err != nil || r.Attempts != 1 || r.Status != 403 {
+						t.Error("replayed or lost denial", err, r)
+					}
+					results <- r
+				}()
+			}
+		}
+		send()
+		<-first
+		send()
+		time.Sleep(250 * time.Millisecond)
+		if len(results) != 2 || attempts.Load() != 2 || probes.Load() < 3 {
+			t.Fatal("stalled connection prevented independent progress")
+		}
+		close(release)
+		for range 4 {
+			<-results
 		}
 	})
 }

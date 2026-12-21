@@ -31,6 +31,8 @@ type route struct {
 	writing       atomic.Int64
 	admitted      atomic.Pointer[chan struct{}]
 	windows       atomic.Bool
+	warmed        *http.Client
+	batches       atomic.Uint64
 	mu            sync.Mutex
 	waiting       *writeWindow
 }
@@ -38,11 +40,16 @@ type route struct {
 // Bound the number of ambiguous writes if a site disappears. Queueing
 // belongs to the caller's deadline and does not consume a network attempt.
 // Reads and probes never compete for these slots.
-// Leave room for the next partial segment while replies cross the WAN.
-const maxOutstandingWrites = 832
+// Budget one 512-event segment plus half of its successor on the
+// high-volume plan. The waiting callers keep their original deadline.
+const preferredOutstanding = 24 * intakewire.Limit
 
 type Client struct {
 	dispatch chan struct{}
+	// An advertised standby can accept the rest of one projection page
+	// during handover. Share these slots across route generations, and
+	// never borrow them for primary, legacy or unbatched requests.
+	takeover chan struct{}
 	sites    [2]string
 	token    string
 	channel  func() *http.Client
@@ -77,7 +84,11 @@ func New(ctx context.Context, sites [2]string, roots *x509.CertPool, credential 
 	channel := func() *http.Client {
 		return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}, ForceAttemptHTTP2: true, MaxConnsPerHost: 8, MaxIdleConnsPerHost: 8, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	c := &Client{sites: sites, token: credential, channel: channel, lifetime: ctx, dispatch: make(chan struct{}, maxOutstandingWrites)}
+	c := &Client{
+		sites: sites, token: credential, channel: channel, lifetime: ctx,
+		dispatch: make(chan struct{}, preferredOutstanding),
+		takeover: make(chan struct{}, domain.ProjectionLimit-preferredOutstanding),
+	}
 	go c.monitor()
 	return c, nil
 }
@@ -94,6 +105,62 @@ func (c *Client) ready(check *http.Client, site string, budget time.Duration) (r
 	return res.StatusCode == http.StatusNoContent, res.Header.Get("Accept-Post") == intakewire.MediaType, res.StatusCode == http.StatusServiceUnavailable
 }
 
+// A black-holed connection consumes the entire probe budget. Once the
+// alternate is ready, use the next probe tick for one independent check
+// of a stalled active entrance. Join both checks before retiring a route.
+// The extra connection is never used for writes or counted as a return
+// probe, and an isolated transport error cannot displace a healthy site.
+func (c *Client) probeEntrances(check *[2]*http.Client, old *route) (ok, windows, paused [2]bool) {
+	active := 0
+	if old != nil {
+		active = old.index
+	}
+	peer := 1 - active
+	poll := func(i int) {
+		ok[i], windows[i], paused[i] = c.ready(check[i], c.sites[i], 240*time.Millisecond)
+		if !ok[i] && !paused[i] {
+			check[i].CloseIdleConnections()
+			check[i] = c.channel()
+		}
+	}
+	recheckAt := time.Now().Add(probeInterval)
+	done := make(chan struct{})
+	go func() { defer close(done); poll(active) }()
+	poll(peer)
+	if old == nil || !ok[peer] {
+		<-done
+		return
+	}
+
+	select {
+	case <-done:
+	case <-time.After(time.Until(recheckAt)):
+	}
+	overlap := false
+	select {
+	case <-done:
+		if ok[active] {
+			return
+		}
+	default:
+		overlap = true
+	}
+	confirm := c.channel()
+	up, accept, held := c.ready(confirm, c.sites[active], 200*time.Millisecond)
+	confirm.CloseIdleConnections()
+	<-done
+	// Concurrent replies cannot be ordered. Honor an explicit pause
+	// on either connection, keeping the outstanding receipts alive.
+	if overlap && (held || paused[active]) {
+		ok[active], windows[active], paused[active] = false, false, true
+	} else if !ok[active] {
+		ok[active], windows[active], paused[active] = up, accept, held
+	}
+	return
+}
+
+const probeInterval = 100 * time.Millisecond
+
 func (c *Client) monitor() {
 	// A black-holed HTTP/2 probe connection can outlive its request
 	// deadline. Retire it independently of the still reachable site, so
@@ -104,32 +171,14 @@ func (c *Client) monitor() {
 			p.CloseIdleConnections()
 		}
 	}()
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(probeInterval)
 	defer ticker.Stop()
 	var streak [2]int
 	var draining *route
 	var reconsider time.Time
 	for {
-		var ok, windows, paused [2]bool
-		var probes sync.WaitGroup
-		for i, site := range c.sites {
-			probes.Go(func() { ok[i], windows[i], paused[i] = c.ready(check[i], site, 240*time.Millisecond) })
-		}
-		probes.Wait()
-		for i := range check {
-			if !ok[i] && !paused[i] {
-				check[i].CloseIdleConnections()
-				check[i] = c.channel()
-			}
-		}
 		old := c.current.Load()
-		if old != nil && !ok[old.index] && ok[1-old.index] {
-			// A stalled probe connection must not cancel a whole window
-			// of writes. Confirm loss on an independent, bounded connection.
-			confirm := c.channel()
-			ok[old.index], windows[old.index], paused[old.index] = c.ready(confirm, c.sites[old.index], 200*time.Millisecond)
-			confirm.CloseIdleConnections()
-		}
+		ok, windows, paused := c.probeEntrances(&check, old)
 		for i, up := range ok {
 			if up {
 				streak[i]++
@@ -165,13 +214,27 @@ func (c *Client) monitor() {
 			var r *route
 			if next >= 0 {
 				ctx, cancel := context.WithCancel(c.lifetime)
-				// Reusing a socket after a black hole can strand new requests
-				// behind TCP retransmissions. Reads also need an independent
-				// connection budget during a burst of retried submissions.
-				writes, reads := c.channel(), c.channel()
-				context.AfterFunc(ctx, func() { writes.CloseIdleConnections(); reads.CloseIdleConnections() })
-				r = &route{index: next, live: ctx, stop: cancel, writes: writes, reads: reads}
-				r.windows.Store(windows[next])
+				// Retire the old route's sockets. Only a successful probe of
+				// the new origin can donate its connection to this generation.
+				// Immediately move future probes to a separate transport.
+				r = &route{index: next, live: ctx, stop: cancel, writes: c.channel()}
+				if windows[next] {
+					r.warmed, r.reads = check[next], c.channel()
+					r.windows.Store(true)
+				} else {
+					// Single-event entrances have no grouped write to warm.
+					// Reuse the successful handshake for receipt lookups,
+					// which may run while the previous route is draining.
+					r.reads = check[next]
+				}
+				check[next] = c.channel()
+				context.AfterFunc(ctx, func() {
+					r.writes.CloseIdleConnections()
+					r.reads.CloseIdleConnections()
+					if r.warmed != nil {
+						r.warmed.CloseIdleConnections()
+					}
+				})
 			}
 			if r != nil {
 				c.lastRead.Store(r)
@@ -288,6 +351,8 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 	for ctx.Err() == nil {
 		r := routeForCall()
 		if r != nil && r.live.Err() == nil {
+			batched := method == "POST" && r.windows.Load()
+			var slot chan struct{}
 			if method == "POST" {
 				gate := r.admitted.Load()
 				if gate != nil {
@@ -298,9 +363,23 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 						continue
 					case <-*gate:
 					}
+					// A returning primary closes the old standby gate to
+					// release its waiters. Do not register them as in flight
+					// on the retired entrance while its drain is counting.
+					// The post-registration check below still fences a new race.
+					if c.current.Load() != r || r.admitted.Load() != gate {
+						continue
+					}
+				}
+				var extra chan struct{}
+				if r.index == 1 && batched {
+					extra = c.takeover
 				}
 				select {
 				case c.dispatch <- struct{}{}:
+					slot = c.dispatch
+				case extra <- struct{}{}:
+					slot = extra
 				case <-ctx.Done():
 					continue
 				case <-r.live.Done():
@@ -309,9 +388,9 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 				r.writing.Add(1)
 				// Recheck after registration so a concurrent handover either
 				// sees this attempt or excludes it before any bytes are sent.
-				if c.current.Load() != r || r.admitted.Load() != gate || ctx.Err() != nil {
+				if c.current.Load() != r || r.admitted.Load() != gate || ctx.Err() != nil || (batched && !r.windows.Load()) {
 					r.writing.Add(-1)
-					<-c.dispatch
+					<-slot
 					continue
 				}
 			}
@@ -320,7 +399,7 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 			var data []byte
 			var err error
 			var sent time.Time
-			if method == "POST" && r.windows.Load() {
+			if batched {
 				status, data, sent, err = c.collect(ctx, r, body)
 			} else {
 				sent = time.Now()
@@ -333,7 +412,7 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 			}
 			if method == "POST" {
 				r.writing.Add(-1)
-				<-c.dispatch
+				<-slot
 			}
 			if err == nil && status != 502 && status != 503 && status != 504 {
 				result.Status, result.Body = status, data
@@ -385,6 +464,11 @@ func (c *Client) attempt(parent context.Context, r *route, method, target string
 	transport := r.writes
 	if method == "GET" {
 		transport = r.reads
+	} else if media == intakewire.MediaType && r.warmed != nil && r.batches.Add(1)%2 == 1 {
+		// Let the first window use the already verified TLS connection.
+		// Independent batches can progress during a lost packet or a
+		// handshake on the other connection. Never race the same batch.
+		transport = r.warmed
 	}
 	resp, e := transport.Do(req)
 	if e != nil {

@@ -468,6 +468,17 @@ func TestDurableReplayCannotAdvanceReceiptsBeforeFreshMajority(t *testing.T) {
 type followingLog struct {
 	*committedEntry
 	changes chan uint64
+	probing chan struct{}
+}
+
+func (p *followingLog) Barrier(ctx context.Context) (uint64, error) {
+	if p.probing != nil {
+		select {
+		case p.probing <- struct{}{}:
+		default:
+		}
+	}
+	return p.committedEntry.Barrier(ctx)
 }
 
 func (p *followingLog) Changes() <-chan uint64 { return p.changes }
@@ -495,6 +506,50 @@ func TestAdmissionReservesASecondVoteForAnAlreadyFullWindow(t *testing.T) {
 		}
 		if c.size > domain.SegmentLimit && (s.admissionLimit(0, c.queued) != 64 || s.admissionLimit(80, c.queued) != 64) {
 			t.Fatal("takeover delayed")
+		}
+	}
+}
+
+func TestStandbySharesPublicationOnlyForBackloggedHealthyPeer(t *testing.T) {
+	s := NewStream(domain.Source{}, nil, nil, nil, true, domain.Plan{EventsPerSegment: 512, MaxPending: 1024})
+	s.applied.Store(20)
+	s.progress.Store(81)
+	for _, tc := range []struct {
+		peer         uint64
+		queued, want int
+	}{
+		{0, 832, 512}, {18, 832, 512}, {21, 832, 512}, {19, 682, 512},
+		{19, 683, 1024}, {20, 704, 1024}, {20, 832, 1024}, {0, 1024, 1024},
+	} {
+		s.peerPublication = tc.peer
+		if got := s.admissionLimit(81, tc.queued); got != tc.want {
+			t.Fatal("unbounded handover admission", tc, got)
+		}
+	}
+}
+
+func TestOnlyAnAlignedWarmPrefixCanTakeOverWithOneSegment(t *testing.T) {
+	for _, standby := range []bool{false, true} {
+		for _, tc := range []struct {
+			segment     int
+			index, peer uint64
+			through     int64
+			want        int
+		}{
+			{256, 20, 20, 81, 256}, // ordinary plan
+			{512, 0, 0, 0, 64}, {512, 20, 20, 0, 64},
+			{512, 20, 0, 81, 64}, {512, 20, 19, 81, 64}, {512, 20, 21, 81, 64},
+			{384, 20, 20, 81, 384}, {512, 20, 20, 81, 512}, {1024, 20, 20, 81, 512},
+		} {
+			s := NewStream(domain.Source{}, nil, nil, nil, standby, domain.Plan{EventsPerSegment: tc.segment, MaxPending: 1024})
+			s.applied.Store(tc.index)
+			s.progress.Store(tc.through)
+			s.peerPublication = tc.peer
+			for _, prior := range []int64{0, 80} {
+				if got := s.admissionLimit(prior, 1024); got != tc.want || s.visible(tc.through+1) || s.Ready() == nil {
+					t.Fatal("warm admission changed authority or exceeded one segment", standby, tc, prior, got)
+				}
+			}
 		}
 	}
 }
@@ -546,6 +601,42 @@ func TestGatherBoundsTheRoundTripAndDropsAbandonedCalls(t *testing.T) {
 	}
 }
 
+func TestPrimaryWaitsOnlyForAnImminentSingleSegmentRefill(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		previous         int
+		carried, standby bool
+		arrival          time.Duration
+		want             int
+	}{
+		{"returning wave", 384, true, false, 48 * time.Millisecond, 512},
+		{"late producer", 384, true, false, 80 * time.Millisecond, 384},
+		{"new burst", 384, false, false, 48 * time.Millisecond, 384},
+		{"small previous batch", 240, true, false, 48 * time.Millisecond, 384},
+		{"standby draining", 384, true, true, 48 * time.Millisecond, 384},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := &Stream{standby: tc.standby, segmentSize: 512, queue: make(chan request, 512)}
+				call := request{ctx: t.Context()}
+				for range 383 {
+					s.queue <- call
+				}
+				time.AfterFunc(tc.arrival, func() {
+					for range 128 {
+						s.queue <- call
+					}
+				})
+				at := time.Now()
+				batch := s.gather(t.Context(), call, 512, tc.previous, tc.carried)
+				if len(batch) != tc.want || time.Since(at) > 64*time.Millisecond {
+					t.Fatal("fragmented or delayed refill", len(batch), time.Since(at))
+				}
+			})
+		})
+	}
+}
+
 func TestStandbyFlushesAnOccupiedHandoverQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &Stream{standby: true, peerPublication: 18, queue: make(chan request, 128)}
@@ -570,7 +661,8 @@ func TestStandbyReplayReserveRequiresPublishedProgress(t *testing.T) {
 		peer uint64
 		want time.Duration
 	}{
-		{0, 0}, {20, 0}, {18, 0}, {14, 0}, {12, 460 * time.Millisecond}, {1, 920 * time.Millisecond},
+		{0, 0}, {20, 0}, {18, 0}, {17, 100 * time.Millisecond}, {16, 200 * time.Millisecond},
+		{15, 300 * time.Millisecond}, {14, 400 * time.Millisecond}, {1, 400 * time.Millisecond},
 	} {
 		s.peerPublication = tick.peer
 		if reserve := s.replayReserve(864, 864, time.Second); reserve != tick.want || s.replayReserve(64, 64, time.Second) != 0 || s.replayReserve(864, 0, time.Second) != 0 {
@@ -612,7 +704,7 @@ func TestStandbyReplayReserveRequiresPublishedProgress(t *testing.T) {
 }
 
 func TestReplayReserveEndsOnProgressLossOrDeadline(t *testing.T) {
-	for _, peer := range []uint64{0, 4, 16} {
+	for _, peer := range []uint64{0, 4, 17, 18, 19, 20, 21} {
 		synctest.Test(t, func(t *testing.T) {
 			s := &Stream{capacity: domain.ProjectionLimit, peerPublication: 4}
 			s.applied.Store(20)
@@ -627,13 +719,41 @@ func TestReplayReserveEndsOnProgressLossOrDeadline(t *testing.T) {
 				return peer
 			}}
 			pause := s.replayReserve(864, 864, time.Second)
-			s.waitForReplay(t.Context(), pause)
+			s.waitForReplay(t.Context(), pause, 0)
 			elapsed := time.Since(start)
-			if peer == 4 && elapsed != pause || peer != 4 && (elapsed < 100*time.Millisecond || elapsed > 140*time.Millisecond) {
+			if peer > 0 && peer < 20 && elapsed != pause || (peer == 0 || peer >= 20) && (elapsed < 100*time.Millisecond || elapsed > 140*time.Millisecond) {
 				t.Fatal("unbounded or unnecessary delay", peer, elapsed)
 			}
 		})
 	}
+}
+
+func TestPrimaryRechecksTheSamePageWithinOneBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Stream{capacity: domain.ProjectionLimit, peerPublication: 19}
+		s.applied.Store(20)
+		deadline := time.Now().Add(primaryReplayBudget)
+		s.waitForReplay(t.Context(), s.replayReserve(512, 512, time.Second), 19)
+		// The independent quorum round consumes the same catch-up budget.
+		time.Sleep(72 * time.Millisecond)
+		for _, tc := range []struct {
+			published, peer uint64
+			want            time.Duration
+		}{
+			{20, 20, 0}, {20, 0, 0}, {20, 21, 0}, {21, 19, 0},
+			{20, 18, 228 * time.Millisecond}, {20, 19, 78 * time.Millisecond},
+		} {
+			s.applied.Store(tc.published)
+			s.peerPublication = tc.peer
+			if got := s.remainingReplay(20, deadline); got != tc.want {
+				t.Fatal("stale or extended primary reservation", tc, got)
+			}
+		}
+		s.waitForReplay(t.Context(), s.remainingReplay(20, deadline), 19)
+		if time.Until(deadline) != 150*time.Millisecond || s.remainingReplay(20, deadline) != 0 || s.visible(1) || s.Ready() == nil {
+			t.Fatal("lag changed proof or extended reservation")
+		}
+	})
 }
 
 func TestStandbyReserveNeedsExactReturnProgress(t *testing.T) {
@@ -643,9 +763,63 @@ func TestStandbyReserveNeedsExactReturnProgress(t *testing.T) {
 			s.applied.Store(20)
 			start := time.Now()
 			pause := s.replayReserve(832, 832, time.Second)
-			s.waitForReplay(t.Context(), pause)
+			s.waitForReplay(t.Context(), pause, 0)
 			if elapsed := time.Since(start); peer != 20 && elapsed != pause || peer == 20 && elapsed >= pause || s.visible(1) || s.Ready() == nil {
 				t.Fatal("peer hint changed proof or recovery budget", peer, elapsed)
+			}
+		})
+	}
+}
+
+func TestWarmReturnPacesOneActualPublication(t *testing.T) {
+	for _, tc := range []struct {
+		prior, peer uint64
+		want        time.Duration
+	}{
+		{19, 19, 40 * time.Millisecond},  // one segment
+		{18, 18, 160 * time.Millisecond}, // two segments in the same page
+		{18, 19, 160 * time.Millisecond},
+		{19, 18, 800 * time.Millisecond}, // more than the latest page
+		{17, 19, 800 * time.Millisecond}, // a catch-up spanning extra log entries
+		{19, 0, 160 * time.Millisecond},  // one entry with no peer
+		{18, 0, 800 * time.Millisecond},
+		{18, 21, 800 * time.Millisecond},
+		{18, 20, 40 * time.Millisecond},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			s := &Stream{standby: true, capacity: domain.ProjectionLimit, replica: &Replica{ReportProgress: func(index uint64) uint64 {
+				if index != 20 {
+					t.Fatal("pacing advanced publication")
+				}
+				return tc.peer
+			}}}
+			s.applied.Store(20)
+			start := time.Now()
+			s.waitForReplay(t.Context(), 800*time.Millisecond, tc.prior)
+			if elapsed := time.Since(start); elapsed != tc.want || s.visible(1) || s.Ready() == nil {
+				t.Fatal("unexpected return allowance or readiness", tc, elapsed)
+			}
+		})
+	}
+}
+
+func TestStandbyDoesNotMistakeExpiredRecoveryForAnAbsentPeer(t *testing.T) {
+	for _, initial := range []uint64{0, 15} {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			s := &Stream{standby: true, capacity: domain.ProjectionLimit, peerPublication: initial, replica: &Replica{
+				ReportProgress: func(uint64) uint64 {
+					if initial == 0 && time.Since(start) <= 80*time.Millisecond {
+						return 15
+					}
+					return 0
+				},
+			}}
+			s.applied.Store(20)
+			pause := s.replayReserve(512, 512, time.Second)
+			s.waitForReplay(t.Context(), pause, 19)
+			if time.Since(start) != pause || s.visible(1) || s.Ready() == nil {
+				t.Fatal("lost recovery allowance after a stale report")
 			}
 		})
 	}
@@ -659,7 +833,8 @@ func TestDurableReplayKeepsIdleStandbyCurrent(t *testing.T) {
 			committedEntry: &committedEntry{observedCommit: 1, staged: make(chan struct{}), allowRead: ready},
 			changes:        make(chan uint64, 1),
 		}
-		stream := NewStream(domain.Source{ID: "app", Space: "team"}, log, log, nil, true, domain.Plan{EventsPerSegment: 512})
+		replica := &Replica{Check: func(context.Context) error { return nil }, Complete: func(context.Context, int64) error { return nil }}
+		stream := NewStream(domain.Source{ID: "app", Space: "team"}, log, log, replica, true, domain.Plan{EventsPerSegment: 512})
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan error, 1)
@@ -669,6 +844,7 @@ func TestDurableReplayKeepsIdleStandbyCurrent(t *testing.T) {
 			t.Fatal("standby not ready")
 		}
 		log.allowRead = make(chan struct{})
+		log.probing = make(chan struct{}, 1)
 		log.observedCommit = 2
 		log.changes <- 2
 		synctest.Wait()
@@ -676,6 +852,9 @@ func TestDurableReplayKeepsIdleStandbyCurrent(t *testing.T) {
 		case <-log.staged:
 		default:
 			t.Fatal("standby did not stage a durable entry while waiting for quorum")
+		}
+		if len(log.probing) != 1 {
+			t.Fatal("a lone durable entry must start its quorum read without waiting for another commit")
 		}
 		if stream.applied.Load() != 1 || stream.visible(1) {
 			t.Fatal("unverified advance")

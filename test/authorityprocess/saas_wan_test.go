@@ -41,12 +41,20 @@ type topology struct {
 	Writes int
 }
 
+// Soak runs keep the same journal, quotas, indexes and callers across
+// both cycles. The extra combined outage in each cycle tests a warm return
+// followed by another loss of the entrance and the third voter.
+const wanCycle = 1_200_000
+const wanSoakWrites = 2 * wanCycle
+
+func (v topology) dailyLimit() int { return max(wanCycle, v.Writes+1) }
+
 func readTopology(t *testing.T) (topology, string) {
 	t.Helper()
 	dir := os.Getenv("MATRIX_AUDIT_WAN_DIR")
 	b, e := os.ReadFile(filepath.Join(dir, "topology.json"))
 	var v topology
-	if !filepath.IsAbs(dir) || e != nil || json.Unmarshal(b, &v) != nil || len(v.Hosts) != 4 || v.Local < 0 || v.Local > 3 || (v.Writes != 1000000 && v.Writes != 24000) || os.Getenv("MATRIX_REGIONAL_TRIAL_ID") == "" {
+	if !filepath.IsAbs(dir) || e != nil || json.Unmarshal(b, &v) != nil || len(v.Hosts) != 4 || v.Local < 0 || v.Local > 3 || (v.Writes != 1000000 && v.Writes != wanSoakWrites && v.Writes != 24000) || os.Getenv("MATRIX_REGIONAL_TRIAL_ID") == "" {
 		t.Fatal("isolated trial topology")
 	}
 	for i, h := range v.Hosts {
@@ -243,7 +251,11 @@ func publicationTimes(t *testing.T, ctx context.Context, db *pgx.Conn, role stri
 	defer cancel()
 	var committed, through, first, second int64
 	starts, applied := map[int64]int64{}, map[int64]int64{}
-	var delays []int64
+	var delays, replay, delivery []int64
+	var blocks [6][]int64
+	var slow int
+	var previousVisible, overlapUs int64
+	var overlapped, slowOverlap int
 	for through < int64(writes)+1 {
 		msg, err := db.WaitForNotification(ctx)
 		if err != nil {
@@ -274,10 +286,31 @@ func publicationTimes(t *testing.T, ctx context.Context, db *pgx.Conn, role stri
 				first += stored - began
 				second += at - stored
 				delays = append(delays, at-began)
+				replay = append(replay, stored-began)
+				delivery = append(delivery, at-stored)
+				if at-began >= time.Second.Microseconds() {
+					slow++
+				}
+				// The end of this page can commit while the previous
+				// publication is still outstanding. Attribute only the
+				// overlapping interval on the same database clock.
+				if began < previousVisible {
+					overlapped++
+					overlapUs += previousVisible - began
+					if at-began >= time.Second.Microseconds() {
+						slowOverlap++
+					}
+				}
+				if writes == wanSoakWrites {
+					// Assign a page crossing a block boundary by its last
+					// event, excluding the separate initial receipt.
+					b := (n - 2) / int64(wanSoakWrites/len(blocks))
+					blocks[b] = append(blocks[b], at-began)
+				}
 			} else if n != 1 {
 				t.Fatal("missing initial page")
 			}
-			through = n
+			through, previousVisible = n, at
 		default:
 			t.Fatal("unknown journal timing")
 		}
@@ -286,6 +319,20 @@ func publicationTimes(t *testing.T, ctx context.Context, db *pgx.Conn, role stri
 		t.Fatal("no measured publication")
 	}
 	slices.Sort(delays)
+	slices.Sort(replay)
+	slices.Sort(delivery)
+	if writes == wanSoakWrites {
+		for i, block := range blocks {
+			if len(block) == 0 {
+				t.Fatal("missing soak block", i)
+			}
+			slices.Sort(block)
+			t.Logf("WAN block=%d site=%s pages=%d p50Us=%d p99Us=%d", i+1, role, len(block), block[len(block)/2], block[len(block)*99/100])
+		}
+	}
+	t.Logf("WAN dispersion=%s p95Us=%d spreadUs=%d maxUs=%d slowPages=%d replayP99Us=%d deliveryP99Us=%d", role,
+		delays[len(delays)*95/100], delays[len(delays)*99/100]-delays[len(delays)/2], delays[len(delays)-1], slow, replay[len(replay)*99/100], delivery[len(delivery)*99/100])
+	t.Logf("WAN overlap=%s pages=%d slowPages=%d overlapUs=%d", role, overlapped, slowOverlap, overlapUs)
 	t.Logf("WAN publication=%s pages=%d events=%d commitToApplyUs=%d applyToVisibleUs=%d totalP50Us=%d totalP99Us=%d", role, len(delays), writes, first, second, delays[len(delays)/2], delays[len(delays)*99/100])
 }
 
@@ -312,7 +359,7 @@ func exerciseWANSite(t *testing.T, ctx context.Context, root string, team *servi
 	runtimeDB := address
 	runtimeDB.User = url.UserPassword("journal_runtime", password)
 	index := "matrix-" + sharedID("wan-index")[:24] + "-events"
-	plan := doc{"revision": sharedID("wan-plan"), "tier": "professional", "retentionDays": 30, "maxPending": 4096, "eventsPerSecond": 4096, "maxEventBytes": 1024, "eventsPerDay": 1200000, "concurrentQueries": 8, "maxExport": 0, "segmented": true, "eventsPerSegment": 512}
+	plan := doc{"revision": sharedID("wan-plan"), "tier": "professional", "retentionDays": 30, "maxPending": 4096, "eventsPerSecond": 4096, "maxEventBytes": 1024, "eventsPerDay": v.dailyLimit(), "concurrentQueries": 8, "maxExport": 0, "segmented": true, "eventsPerSegment": 512}
 	contract := doc{"space": regionalSpace, "source": "contracts", "actions": []string{"contract.approved"}, "index": index, "plan": plan}
 	var voters []doc
 	for k, h := range v.Hosts[:3] {
@@ -389,7 +436,7 @@ func exerciseWANSite(t *testing.T, ctx context.Context, root string, team *servi
 	}
 	h := sha256.Sum256([]byte("business-audit/v1/" + regionalSpace))
 	schema := "audit_" + hex.EncodeToString(h[:12])
-	if v.Local < 2 && v.Writes == 1000000 {
+	if v.Local < 2 && v.Writes >= 1000000 {
 		tracePublications(t, ctx, db, schema)
 	}
 	s.sample = s.collect()
@@ -530,7 +577,7 @@ func exerciseWANSite(t *testing.T, ctx context.Context, root string, team *servi
 				t.Fatal("ledger length", n)
 			}
 			if v.Local < 2 {
-				if v.Writes == 1000000 {
+				if v.Writes >= 1000000 {
 					publicationTimes(t, ctx, db, role, v.Writes)
 				}
 				s.deny()
@@ -655,7 +702,7 @@ func TestRegionalProducers(t *testing.T) {
 	api := trialAPI{endpoint: sites[0], client: &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: trust}}, Timeout: 4 * time.Second}}
 	defer api.client.CloseIdleConnections()
 	api.call(t, testSecret(), "usage", nil, 403)
-	sub := auditSubscriber{source: token, space: regionalSpace, revision: sharedID("wan-plan"), tier: "professional", index: "matrix-" + sharedID("wan-index")[:24] + "-events", capacity: 1200000}
+	sub := auditSubscriber{source: token, space: regionalSpace, revision: sharedID("wan-plan"), tier: "professional", index: "matrix-" + sharedID("wan-index")[:24] + "-events", capacity: v.dailyLimit()}
 	api.pulse(t, sub, 1)
 	initial := api.call(t, token, "receipts/event-001", nil, 200)
 	for _, site := range sites {
@@ -728,7 +775,7 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 	var opened time.Time
 	var duration time.Duration
 	var extraAttempts int
-	if writes == 1000000 {
+	if writes >= 1000000 {
 		for site := range 2 {
 			control(site, "measure", "")
 		}
@@ -814,10 +861,22 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 		lost, first, fresh, restored time.Time
 		prior                        int
 		during                       int
-		writes, pending              []int64
+		writes, pending, freshCalls  []int64
 		extra, affected, maxAttempts int
 	}
 	events := []fault{{name: "entrance", after: writes / 12}, {name: "site", after: writes * 5 / 12}, {name: "combined", after: writes * 3 / 4}}
+	wantSteady := 550000
+	if writes == wanSoakWrites {
+		wantSteady = 2 * (550000 + 100000)
+		events = nil
+		for _, offset := range []int{0, wanCycle} {
+			events = append(events,
+				fault{name: "entrance", after: offset + 83333},
+				fault{name: "site", after: offset + 416666},
+				fault{name: "combined", after: offset + 750000},
+				fault{name: "combined", after: offset + 1000000})
+		}
+	}
 	stage, retries, head := 0, 0, 1
 	ok := 0
 	for ok < writes {
@@ -840,15 +899,15 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 			timings = append(timings, r.elapsed)
 			// Fixed completion ranges, chosen before the run. All calls
 			// including failures, transitions and drain still count globally.
-			if writes == 1000000 {
+			if writes >= 1000000 {
 				if !opened.IsZero() {
 					steady = append(steady, r.elapsed)
 					extraAttempts += r.attempts - 1
 				}
-				switch ok {
-				case 150000, 500000, 800000:
+				switch ok % wanCycle {
+				case 150000, 500000, 800000, 1050000:
 					opened = time.Now()
-				case 350000, 700000, 950000:
+				case 350000, 700000, 950000, 1150000:
 					duration += time.Since(opened)
 					opened = time.Time{}
 				}
@@ -864,6 +923,8 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 				f.writes = append(f.writes, r.elapsed)
 				if r.began.Before(f.lost) {
 					f.pending = append(f.pending, r.elapsed)
+				} else {
+					f.freshCalls = append(f.freshCalls, r.elapsed)
 				}
 				if r.attempts > 1 {
 					f.affected++
@@ -932,11 +993,11 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 	elapsed := time.Since(start)
 	cancel()
 	workers.Wait()
-	if writes == 1000000 {
+	if writes >= 1000000 {
 		for site := range 2 {
 			control(site, "measured", "")
 		}
-		if len(steady) != 550000 || duration <= 0 {
+		if len(steady) != wantSteady || !opened.IsZero() || duration <= 0 {
 			t.Fatal("incomplete steady ranges")
 		}
 		slices.Sort(steady)
@@ -955,16 +1016,16 @@ func regionalTraffic(t *testing.T, parent context.Context, writes int, producer 
 			reads = append(reads, q.end.Sub(q.start).Microseconds())
 			extra += q.extra
 		}
-		if len(reads) == 0 || len(f.writes) == 0 || len(f.pending) == 0 {
+		if len(reads) == 0 || len(f.writes) == 0 || len(f.pending) == 0 || len(f.freshCalls) == 0 {
 			t.Fatal("missing fault samples", f.name)
 		}
 		p99 := func(times []int64) int64 {
 			slices.Sort(times)
 			return times[len(times)*99/100] / 1000
 		}
-		t.Logf("WAN window=%s calls=%d p99Ms=%d worstMs=%d pending=%d pendingP99Ms=%d retried=%d retries=%d maxAttempts=%d queries=%d readP99Ms=%d readMaxMs=%d readRetries=%d",
+		t.Logf("WAN window=%s calls=%d p99Ms=%d worstMs=%d pending=%d pendingP99Ms=%d retried=%d retries=%d maxAttempts=%d queries=%d readP99Ms=%d readMaxMs=%d readRetries=%d after=%d freshCalls=%d freshP99Ms=%d",
 			f.name, len(f.writes), p99(f.writes), slices.Max(f.writes)/1000, len(f.pending), p99(f.pending), f.affected, f.extra, f.maxAttempts,
-			len(reads), p99(reads), slices.Max(reads)/1000, extra)
+			len(reads), p99(reads), slices.Max(reads)/1000, extra, f.after, len(f.freshCalls), p99(f.freshCalls))
 	}
 	slices.Sort(timings)
 	t.Logf("WAN latestQueries=%d maxQueryMs=%d", recentReads.Load(), longestRead.Milliseconds())

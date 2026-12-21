@@ -419,14 +419,17 @@ func (s *Stream) replayReserve(submitted int, published int64, elapsed time.Dura
 		return 0
 	}
 	if !s.standby {
-		// Allow two in-flight pairs for normal WAN propagation. Only a
-		// recent report can pace the next large admission, never an
-		// acknowledgement. A missing or slow peer cannot block intake.
+		// While the next requests arrive, let the peer finish the page
+		// just published. Waiting until multiple pages were outstanding
+		// let a single slow refresh delay a whole succession of commits.
+		// A late or missing report cannot extend the original deadline.
 		index, peer := s.applied.Load(), s.peerPublication
-		if s.capacity <= domain.SegmentLimit || submitted <= 64 || peer == 0 || index <= peer || index-peer <= 4 {
+		if s.capacity <= domain.SegmentLimit || submitted <= 64 || peer == 0 || index <= peer {
 			return 0
 		}
-		return time.Duration(min(index-peer-4, 4)) * 230 * time.Millisecond
+		// Spread catch-up across subsequent admissions. A single slow
+		// publication must not add a second-long pause to every queued call.
+		return time.Duration(min(index-peer, 4)) * 100 * time.Millisecond
 	}
 	if s.capacity <= domain.SegmentLimit {
 		return min(elapsed/2, 1200*time.Millisecond)
@@ -443,14 +446,36 @@ func (s *Stream) replayReserve(submitted int, published int64, elapsed time.Dura
 	return max(340*time.Millisecond, min(elapsed/2, 520*time.Millisecond))
 }
 
+const (
+	primaryReplayBudget = 400 * time.Millisecond
+	// One outstanding entry needs at most one heartbeat after its
+	// initial 100 ms reservation. Count the quorum round against it.
+	singleEntryReplayBudget = 250 * time.Millisecond
+)
+
+// After the first reservation, a fresh majority read may have brought
+// a newer published cursor. If the same page is still outstanding, let
+// the peer finish within the original budget. A new local publication
+// supersedes the old reservation, even if the peer is further behind.
+func (s *Stream) remainingReplay(index uint64, until time.Time) time.Duration {
+	if index == 0 || s.applied.Load() != index || s.peerPublication == 0 || s.peerPublication >= index {
+		return 0
+	}
+	if index-s.peerPublication == 1 {
+		until = until.Add(singleEntryReplayBudget - primaryReplayBudget)
+	}
+	return max(0, time.Until(until))
+}
+
 // The local hint may move during a pause. Recheck the already received
-// status without sending additional WAN requests. Keep the original hard
-// deadline even if progress stops, and release as soon as the peer catches
-// up. The standby may release its reserve only for a matching return
-// position. A missing peer keeps the bounded recovery allowance.
-func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration) {
+// status without sending additional WAN requests. A recovering primary
+// may be applying two log entries from one publication. Distinguish this
+// page from an older backlog without inferring progress from entry counts.
+func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration, prior uint64) {
+	started := time.Now()
 	deadline := time.NewTimer(pause)
 	defer deadline.Stop()
+	silent := s.peerPublication == 0
 	var changes <-chan time.Time
 	if s.replica != nil && s.replica.ReportProgress != nil {
 		recheck := time.NewTicker(40 * time.Millisecond)
@@ -467,30 +492,64 @@ func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration) {
 			index := s.applied.Load()
 			peer := s.replica.ReportProgress(index)
 			if s.standby {
+				silent = silent && peer == 0
 				if index != 0 && peer == index {
 					return
 				}
-			} else if peer == 0 || index <= peer || index-peer <= 4 {
+				// An absent primary cannot use a full catch-up allowance.
+				// After a single entry, give it one heartbeat to return.
+				// A lagging or previously seen peer keeps its protection
+				// even when its progress expires during this pause.
+				if silent && s.capacity > domain.SegmentLimit && prior != 0 && index > prior &&
+					index-prior == 1 && time.Since(started) >= 160*time.Millisecond {
+					return
+				}
+				// With a single new entry, the next quorum check can
+				// start on the first tick. A two-entry page gives the
+				// peer a full heartbeat to catch up. A stalled peer falls
+				// outside either bound on the very next admission.
+				if s.capacity > domain.SegmentLimit && prior != 0 && index > prior && index-prior <= 2 &&
+					peer >= prior && peer < index && (index-prior == 1 || time.Since(started) >= 160*time.Millisecond) {
+					return
+				}
+			} else if peer == 0 || index <= peer {
 				return
 			}
 		}
 	}
 }
 
-// A full second segment can share a publication. A partial one
-// adds another sequential WAN vote and holds the first segment's
-// callers until all the trailing documents are searchable.
+// Prefer one segment unless two are already queued. During handover
+// the standby can share a refresh for a substantial second segment:
+// the producer may already be draining and never fill the rest.
 func (s *Stream) admissionLimit(localThrough int64, queued int) int {
 	if s.capacity <= domain.SegmentLimit {
 		return s.capacity
 	}
 	if localThrough == 0 || s.progress.Load() != localThrough {
+		// A warm switch with the same published prefix on both sites
+		// can admit one segment without an extra search refresh for a
+		// small first batch. Never wait for a second segment on takeover.
+		index := s.applied.Load()
+		if index > 0 && s.progress.Load() > 0 && s.peerPublication == index && s.segmentSize > domain.SegmentLimit {
+			return min(s.segmentSize, domain.ProjectionLimit/2)
+		}
 		return 64
 	}
-	if s.segmentSize > domain.SegmentLimit && queued < s.capacity {
-		return s.segmentSize
+	if s.segmentSize <= domain.SegmentLimit || queued >= s.capacity {
+		return s.capacity
 	}
-	return s.capacity
+	// Share the next refresh if at least a third of the trailing
+	// segment is already waiting after the short takeover batch.
+	if s.standby && queued >= s.segmentSize+(s.capacity-s.segmentSize+2)/3 {
+		// A missing or lagging primary needs a bounded suffix to recover.
+		// This hint affects batching only, never proof or visibility.
+		index, peer := s.applied.Load(), s.peerPublication
+		if peer > 0 && peer <= index && index-peer <= 1 {
+			return s.capacity
+		}
+	}
+	return s.segmentSize
 }
 
 // Collect the next bounded admission. A cold stream and a takeover
@@ -507,10 +566,14 @@ func (s *Stream) gather(ctx context.Context, first request, limit, previous int,
 	// After a large publication, allow its receipts to reach the
 	// producer before closing a nearly empty successor window.
 	coalesce := 45 * time.Millisecond
-	// As soon as the peer reports progress, avoid waiting another
-	// round trip to fill an already queued handover batch. The producer
-	// may have stopped forwarding new work to this standby.
-	if queued >= limit*3/4 || s.standby && limit > domain.SegmentLimit && s.peerPublication > 0 && queued >= 64 {
+	// A busy producer sends the next wave as the previous receipts
+	// arrive. Two alternating partial pages can each require their own
+	// WAN vote and index refresh. On a sustained primary segment allow
+	// the returning wave to finish, but never wait for a second segment.
+	refill := !s.standby && limit == s.segmentSize && limit > domain.SegmentLimit &&
+		carried && previous > domain.SegmentLimit && previous+queued+len(batch) >= limit+limit/4
+	// An occupied standby may already be draining for failback.
+	if (!refill && queued >= limit*3/4) || (s.standby && limit > domain.SegmentLimit && s.peerPublication > 0 && queued >= 64) {
 		coalesce = 3 * time.Millisecond
 	} else if (queued > 0 || carried) && limit > domain.SegmentLimit && previous > domain.SegmentLimit {
 		// Under sustained load the rest of this window is still waiting
@@ -533,8 +596,14 @@ gather:
 				batch = append(batch, r)
 				// Once a sustained burst arrives, stop waiting for an
 				// impossible full window. Never extend its first deadline.
-				if limit > domain.SegmentLimit && len(batch) == limit*3/4 && time.Until(closeAt) > 16*time.Millisecond {
-					delay.Reset(16 * time.Millisecond)
+				if limit > domain.SegmentLimit && len(batch) == limit*3/4 {
+					grace := 16 * time.Millisecond
+					if refill {
+						grace = 64 * time.Millisecond
+					}
+					if time.Until(closeAt) > grace {
+						delay.Reset(grace)
+					}
 				}
 			}
 		case <-delay.C:
@@ -558,7 +627,8 @@ gather:
 
 func (s *Stream) Run(ctx context.Context) error {
 	recovered := false
-	var resume time.Time
+	var resume, until time.Time
+	var priorPublication, paced uint64
 	var localThrough int64
 	var previous int
 	var carried bool
@@ -594,12 +664,23 @@ func (s *Stream) Run(ctx context.Context) error {
 			continue
 		}
 		recovered = true
-		// A reservation ends with a fresh quorum check. Never extend it
-		// by starting a new timer for the remaining interval.
+		// Each pause ends with a fresh quorum check. Only the preferred
+		// site can use the remainder of the same fixed budget, once.
 		if pause := time.Until(resume); pause > 0 {
-			s.waitForReplay(ctx, pause)
+			if !s.standby && resume.Before(until) {
+				paced = s.applied.Load()
+			}
+			s.waitForReplay(ctx, pause, priorPublication)
 			resume = time.Time{}
 			continue
+		}
+		if paced != 0 {
+			pause := s.remainingReplay(paced, until)
+			paced = 0
+			if pause > 0 {
+				s.waitForReplay(ctx, pause, priorPublication)
+				continue
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -608,15 +689,20 @@ func (s *Stream) Run(ctx context.Context) error {
 			// A read may already have covered this coalesced notification.
 			justPublished = n != 0 && n <= s.applied.Load()
 			if !justPublished {
-				pending = replayWindow{durable: n, follower: true}
+				pending = replayWindow{durable: n}
 			}
 			continue
 		case <-time.After(300 * time.Millisecond):
 			continue
 		case first := <-s.queue:
-			// A new ingress should not wait for a full projection window
-			// before confirming its first requests. Once it has advanced
-			// the prefix itself, use the subscribed window again.
+			// Do not carry a previous producer wave across a handover.
+			// Refresh only the advisory hint for the verified prefix.
+			if localThrough == 0 || s.progress.Load() != localThrough {
+				previous, carried = 0, false
+				if s.replica != nil && s.replica.ReportProgress != nil {
+					s.peerPublication = s.replica.ReportProgress(s.applied.Load())
+				}
+			}
 			limit := s.admissionLimit(localThrough, 1+len(s.queue))
 			batch := s.gather(ctx, first, limit, previous, carried)
 			carried = false
@@ -625,6 +711,7 @@ func (s *Stream) Run(ctx context.Context) error {
 			}
 			work, cancel := context.WithTimeout(ctx, 9*time.Second)
 			started, before := time.Now(), s.progress.Load()
+			priorPublication = s.applied.Load()
 			results, e := s.write(work, batch)
 			cancel()
 			previous = 0
@@ -636,7 +723,9 @@ func (s *Stream) Run(ctx context.Context) error {
 				carried = len(s.queue) > 0
 				localThrough = s.progress.Load()
 				justPublished = localThrough > before
-				resume = time.Now().Add(s.replayReserve(len(batch), localThrough-before, time.Since(started)))
+				now := time.Now()
+				resume = now.Add(s.replayReserve(len(batch), localThrough-before, now.Sub(started)))
+				until = now.Add(primaryReplayBudget)
 			}
 			for i, r := range batch {
 				if e != nil {
@@ -710,7 +799,6 @@ func (s *Stream) replayRange(ctx context.Context, after, target uint64, slots in
 // may already be applied locally. Neither cursor is a publication proof.
 type replayWindow struct {
 	durable, staged uint64
-	follower        bool
 	frame           []byte
 	local           *domain.Segment
 }
@@ -725,23 +813,9 @@ func (s *Stream) stageAndProbe(ctx context.Context, w replayWindow) (uint64, *ti
 		return s.probe(ctx)
 	}
 	staged := max(w.staged, after)
-	// Use the existing grouping interval for useful work on the follower.
-	// A backlog, recovery or a local proposal must never wait for grouping.
-	if w.follower && s.replica != nil && w.durable == after+1 && len(s.queue) == 0 {
-		deadline := time.NewTimer(95 * time.Millisecond)
-		defer deadline.Stop()
-		if err := s.replayNext(ctx, after, nil); err != nil {
-			return 0, nil, err
-		}
-		staged++
-		select {
-		case next := <-s.log.Changes():
-			w.durable = max(next, w.durable)
-		case <-deadline.C:
-		case <-ctx.Done():
-			return 0, nil, ctx.Err()
-		}
-	}
+	// Start the proof as soon as the first durable entry arrives. If the
+	// barrier already covers a successor, replayRange below folds it into
+	// the same page. A later commit keeps its own wake-up and proof.
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
