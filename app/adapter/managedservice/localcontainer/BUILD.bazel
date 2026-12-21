@@ -9,6 +9,7 @@ matrix_go_library(
         "credential_group_unix.go",
         "credential_group_windows.go",
         "endpoint.go",
+        "https.go",
         "network.go",
         "network_upgrade.go",
         "protected.go",

@@ -36,6 +36,9 @@ const (
 	RedisReference                 = "redis:8.2.11-bookworm"
 	RedisManifestDigest            = "sha256:8faf1ffc0fa573b9b0f5a8f886e45e27b498cdd5e9c7ee3c611856d30d0d4401"
 	RedisPinnedReference           = RedisReference + "@" + RedisManifestDigest
+	GiteaReference                 = "docker.gitea.com/gitea:1.27.3-rootless"
+	GiteaManifestDigest            = "sha256:95b0ae18fb99b4a579b3dd383ea5ad8d8f77534c030c1fe554e6378ac8a5c496"
+	GiteaPinnedReference           = GiteaReference + "@" + GiteaManifestDigest
 	RabbitMQReference              = "rabbitmq:4.1.8"
 	RabbitMQManifestDigest         = "sha256:a82b5a24f4434a33cd15e1e47c444d1e07440261358e46c179539998557d4e29"
 	RabbitMQPinnedReference        = RabbitMQReference + "@" + RabbitMQManifestDigest
@@ -64,6 +67,7 @@ var baseImageSpecifications = []baseImageSpecification{
 	{LogstashPinnedReference, "docker.elastic.co/logstash/logstash", LogstashManifestDigest},
 	{KibanaPinnedReference, "docker.elastic.co/kibana/kibana", KibanaManifestDigest},
 	{RedisPinnedReference, "redis", RedisManifestDigest},
+	{GiteaPinnedReference, "docker.gitea.com/gitea", GiteaManifestDigest},
 	{RunnerToolchainReference, "golang", RunnerToolchainSourceID},
 }
 
@@ -122,6 +126,7 @@ var prebuiltImages = map[string]string{
 	"logstash":      LogstashPinnedReference,
 	"kibana":        KibanaPinnedReference,
 	"redis":         RedisPinnedReference,
+	"gitea":         GiteaPinnedReference,
 }
 
 type buildInputs struct {

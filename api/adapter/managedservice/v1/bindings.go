@@ -41,6 +41,8 @@ type ProviderProfile struct {
 	Component  string
 	Dependency string
 	Endpoint   string
+	// ExplicitOnly keeps a newly introduced product out of existing default bundles.
+	ExplicitOnly bool
 }
 
 func (p ProviderProfile) ImageEnvironment() string {
@@ -57,6 +59,7 @@ func (p ProviderProfile) EndpointEnvironment() string {
 func ProviderProfiles() []ProviderProfile {
 	return []ProviderProfile{
 		{ID: managedservicev1.ElasticsearchServiceID, Component: "elasticsearch", Endpoint: "product"},
+		{ID: managedservicev1.GiteaServiceID, Component: "gitea", Endpoint: "product", ExplicitOnly: true},
 		{ID: managedservicev1.KibanaServiceID, Component: "kibana", Dependency: managedservicev1.ElasticsearchServiceID, Endpoint: "product"},
 		{ID: managedservicev1.LogstashServiceID, Component: "logstash", Endpoint: "product"},
 		{ID: managedservicev1.MySQLServiceID, Component: "mysql", Endpoint: "mysql"},

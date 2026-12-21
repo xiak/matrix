@@ -12,6 +12,7 @@ import (
 	composeadapter "github.com/xiak/matrix/app/adapter/apphosting/compose"
 	localcontaineradapter "github.com/xiak/matrix/app/adapter/managedservice/localcontainer"
 	localelasticsearchadapter "github.com/xiak/matrix/app/adapter/managedservice/localelasticsearch"
+	"github.com/xiak/matrix/app/adapter/managedservice/localgitea"
 	localkibanaadapter "github.com/xiak/matrix/app/adapter/managedservice/localkibana"
 	locallogstashadapter "github.com/xiak/matrix/app/adapter/managedservice/locallogstash"
 	localmysqladapter "github.com/xiak/matrix/app/adapter/managedservice/localmysql"
@@ -61,6 +62,8 @@ func localProviders(ctx context.Context, root string, catalog domain.Catalog, ru
 		var provider managedserviceadapterv1.Provisioner
 		var err error
 		switch offering.ID {
+		case domain.GiteaOfferingID:
+			provider, err = localgitea.New(localgitea.Config{Root: dir, ImageID: image, EndpointImageID: endpoint, Runtime: runtime})
 		case domain.PostgreSQLOfferingID:
 			provider, err = localpostgresadapter.New(localpostgresadapter.Config{Root: dir, ImageID: image, Runtime: runtime})
 		case domain.MySQLOfferingID:

@@ -15,6 +15,8 @@ type ErrorCode string
 const MaxCommandResultItems = 100
 
 const (
+	GiteaServiceID          = "gitea"
+	GiteaOfferingID         = "gitea-1.27"
 	PostgreSQLServiceID     = "postgresql"
 	PostgreSQLOfferingID    = "postgresql-18"
 	MySQLServiceID          = "mysql"

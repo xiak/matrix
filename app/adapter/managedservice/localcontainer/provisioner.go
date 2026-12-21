@@ -102,7 +102,7 @@ func New(config Config) (*Provisioner, error) {
 		(config.EndpointServiceName != "" && (!serviceNamePattern.MatchString(config.EndpointServiceName) || config.EndpointServiceName == config.ServiceName)) ||
 		(config.DependencyServiceName != "" && (!serviceNamePattern.MatchString(config.DependencyServiceName) ||
 			config.EndpointServiceName == "" || config.DependencyServiceName == config.ServiceName || config.DependencyServiceName == config.EndpointServiceName)) ||
-		len(config.CredentialFiles) == 0 || len(config.CredentialFiles) > 4 ||
+		len(config.CredentialFiles) == 0 || len(config.CredentialFiles) > 5 ||
 		config.Runtime == nil || config.ValidateRequest == nil ||
 		config.CompileDocument == nil || config.Endpoint == nil {
 		return nil, errors.New("local managed-service provider configuration is invalid")

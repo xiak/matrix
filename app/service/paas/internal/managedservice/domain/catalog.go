@@ -15,6 +15,7 @@ const RabbitMQOfferingID = managedservicev1.RabbitMQOfferingID
 const LogstashOfferingID = managedservicev1.LogstashOfferingID
 const KibanaOfferingID = managedservicev1.KibanaOfferingID
 const RedisOfferingID = managedservicev1.RedisOfferingID
+const GiteaOfferingID = managedservicev1.GiteaOfferingID
 
 // ElasticsearchMatches checks the immutable product dependency selection.
 // Account ownership, current use permission and concurrent deletion are
@@ -42,6 +43,7 @@ func SupportedCatalog() Catalog {
 		newDefinition(managedservicev1.LogstashServiceID, "Logstash", "由 Matrix 管理的日志接收与处理服务。"),
 		newDefinition(managedservicev1.KibanaServiceID, "Kibana", "连接本账号 Elasticsearch 的可视化分析服务。"),
 		newDefinition(managedservicev1.RedisServiceID, "Redis", "由 Matrix 管理、带密码认证与持久化的缓存服务。"),
+		newDefinition(managedservicev1.GiteaServiceID, "代码托管", "独立的 Gitea 私有代码空间，支持 HTTPS Git 和合并请求。"),
 	}
 	references := make(map[string]managedservicev1.ServiceDefinitionReference, len(definitions))
 	for _, definition := range definitions {
@@ -108,6 +110,14 @@ func SupportedCatalog() Catalog {
 			QuotaShapes: []managedservicev1.QuotaShape{
 				{ID: "redis-small", DisplayName: "开发型", CPUMillicores: 500, MemoryMiB: 512, StorageGiB: 10},
 				{ID: "redis-medium", DisplayName: "标准型", CPUMillicores: 1000, MemoryMiB: 1024, StorageGiB: 20},
+			},
+		},
+		{
+			ID: GiteaOfferingID, Service: references[managedservicev1.GiteaServiceID],
+			DisplayName: "Gitea 1.27", Description: "独立代码仓库、权限和评审记录，内置 CI 关闭。",
+			EngineFamily: "gitea", EngineVersion: "1.27.3", State: managedservicev1.OfferingAvailable,
+			QuotaShapes: []managedservicev1.QuotaShape{
+				{ID: "gitea-small", DisplayName: "开发型", CPUMillicores: 1000, MemoryMiB: 1024, StorageGiB: 10},
 			},
 		},
 		{
