@@ -395,7 +395,13 @@ FAULT
   # A retired product keeps its existing tenant authority and starts closed.
   # Reopening is explicit, and cannot resurrect a terminated resource.
   product install 7 success "${initial[@]}"
-  selection_browser dynamic-reattach dynamic-reattached
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then
+    MATRIX_VERIFY_LEDGER="$(jq -er '.manifestDigest' "$work/evidence/artifact.json")" selection_browser dynamic-reattach dynamic-reattached
+    jq -e '.execution.ledgerVerified == true' "$work/evidence/dynamic-reattach/report.json" >/dev/null
+    echo 'PASS pipeline console retained the exact Zot artifact on reattach'
+  else
+    selection_browser dynamic-reattach dynamic-reattached
+  fi
   if [[ "$native" == true ]]; then probe_product reattached; fi
   if [[ "$service" == DEVOPS ]]; then retained_run | cmp "$work/evidence/run-before.sha256" -; fi
   product open-sales 8 success

@@ -1,0 +1,72 @@
+import { requestJSON } from "@/infrastructure/http/jsonRequest";
+
+export const pipelineID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const run = /^pipeline-run-[a-f0-9]{48}$/;
+const commit = /^[a-f0-9]{40}([a-f0-9]{24})?$/;
+const digest = /^sha256:[a-f0-9]{64}$/;
+
+type Destination = { scope: { tenantId: string }; projectId: string; pipelineId: string; repository: string; revisionDigest: string };
+type Candidate = { runId: string; changeNumber: number; headCommit: string; mergeCommit: string; revisionDigest: string };
+export type Artifact = {
+  id: string; manifestDigest: string; input: { runId: string; mergeCommit: string; destination: Destination };
+};
+export type Timeline = {
+  projectId: string;
+  pipelineId: string;
+  revisionDigest: string;
+  enrollment?: { destination: Destination };
+  checks: { runId: string; state: typeof states[number]; changeNumber: number; headCommit: string; updatedAt: string }[];
+  deliveries: { candidate: Candidate; phase: typeof phases[number]; attempt: number; observedAt: string; artifact?: Artifact }[];
+  artifacts: Artifact[];
+};
+
+const states = ["QUEUED", "FETCHING", "VERIFYING", "REPORTING", "SUCCEEDED", "FAILED", "CANCELLED", "RECONCILING", "MANUAL_INTERVENTION"] as const;
+const phases = ["PENDING", "BUILDING", "PUBLISHING", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "PUBLISHED"] as const;
+const valid = (pattern: RegExp, input: unknown) => typeof input === "string" && pattern.test(input);
+const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
+function reject(): never { throw new Error("INVALID_DELIVERY_TIMELINE"); }
+
+export function deliveryClient(tenant: string, credential: string) {
+  const read = <T,>(resource: string, signal: AbortSignal) =>
+    requestJSON<T>("/api/platform/devops/v1/" + resource, { signal, headers: { Authorization: "Bearer " + credential } });
+  return {
+    async timeline(id: string, signal: AbortSignal) {
+      if (!tenant || !pipelineID.test(id)) reject();
+      const result = await read<Timeline>("pipelines/" + id + "/delivery", signal);
+      const authorized = (d: Destination) => d.scope.tenantId === tenant && d.projectId === result.projectId && d.pipelineId === id &&
+        valid(digest, d.revisionDigest) && valid(/^team\/[a-z0-9]+([._-][a-z0-9]+)*$/, d.repository) && d.repository.length <= 128;
+      const hasRevision = (result.revisionDigest === "" || valid(digest, result.revisionDigest));
+      if (result.pipelineId !== id || !valid(pipelineID, result.projectId) || !hasRevision ||
+          [result.checks, result.artifacts, result.deliveries].some((rows) => !Array.isArray(rows) || rows.length > 24)) reject();
+      if (result.enrollment && (!authorized(result.enrollment.destination) || result.enrollment.destination.revisionDigest !== result.revisionDigest)) reject();
+      for (const check of result.checks) {
+        if (!states.includes(check.state) || !positive(check.changeNumber) || !valid(commit, check.headCommit) ||
+            !valid(run, check.runId) || !Number.isFinite(Date.parse(check.updatedAt))) reject();
+      }
+      const accepted = (artifact: Artifact) => valid(/^artifact-[0-9a-f]{64}$/, artifact.id) && valid(digest, artifact.manifestDigest) &&
+        valid(run, artifact.input.runId) && valid(commit, artifact.input.mergeCommit) && authorized(artifact.input.destination);
+      if (!result.artifacts.every(accepted)) reject();
+      for (const item of result.deliveries) {
+        const c = item.candidate;
+        if (!result.enrollment || !phases.includes(item.phase) || !Number.isSafeInteger(item.attempt) || item.attempt < 0 || item.attempt > 3 ||
+            !valid(run, c.runId) || c.revisionDigest !== result.revisionDigest || !positive(c.changeNumber) ||
+            !valid(commit, c.headCommit) || !valid(commit, c.mergeCommit) || !Number.isFinite(Date.parse(item.observedAt)) ||
+            (item.phase === "PUBLISHED") !== Boolean(item.artifact) || (item.artifact && (!accepted(item.artifact) ||
+              item.artifact.input.runId !== c.runId || item.artifact.input.mergeCommit !== c.mergeCommit ||
+              item.artifact.input.destination.repository !== result.enrollment.destination.repository))) reject();
+      }
+      return result;
+    },
+    async log(runId: string, cursor: number, signal: AbortSignal) {
+      if (!run.test(runId) || !Number.isSafeInteger(cursor) || cursor < 0) reject();
+      const page = await read<{ runId: string; afterSequence: number; nextSequence: number; chunks: { content: string; sequence: number }[]; hasMore: boolean; truncated: boolean }>(
+        "runs/" + runId + "/logs?afterSequence=" + cursor, signal);
+      if (page.runId !== runId || page.afterSequence !== cursor || !Number.isSafeInteger(page.nextSequence) ||
+          page.nextSequence < cursor || (page.hasMore && page.nextSequence === cursor) ||
+          !Array.isArray(page.chunks) || typeof page.truncated !== "boolean" || typeof page.hasMore !== "boolean" ||
+          page.chunks.some((chunk) => !positive(chunk.sequence) || chunk.sequence <= cursor || chunk.sequence > page.nextSequence ||
+            typeof chunk.content !== "string")) reject();
+      return { content: page.chunks.map((chunk) => chunk.content).join(""), next: page.hasMore ? page.nextSequence : null, truncated: page.truncated };
+    }
+  };
+}
