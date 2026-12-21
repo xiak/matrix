@@ -3022,7 +3022,7 @@ func TestAuditProofClosedHistoricalMappings(t *testing.T) {
 		{auditv1.ActionDevOpsRepositoryBindingRecheckScheduled, iamv1.ActionDevOpsRepositoryBindingRecheck, "resource-proof"},
 		{auditv1.ActionDevOpsPipelineCreated, iamv1.ActionDevOpsPipelineCreate, "resource-proof"},
 		{auditv1.ActionDevOpsPipelineDraftUpdated, iamv1.ActionDevOpsPipelineUpdate, "resource-proof"},
-		{auditv1.ActionDevOpsPipelineRunReplayed, iamv1.ActionDevOpsRunReplay, "resource-proof"},
+		{auditv1.ActionDevOpsPipelineRunReplayed, iamv1.ActionDevOpsRunReplay, "pipeline-run-" + strings.Repeat("a", 48)},
 		{auditv1.ActionDevOpsPipelineRunCancellationRequested, iamv1.ActionDevOpsRunCancel, "resource-proof"},
 		{auditv1.ActionDevOpsPipelineRunLogsRead, iamv1.ActionDevOpsLogRead, "resource-proof"},
 		{auditv1.ActionAuditRecordsRead, iamv1.ActionAuditRecordRead, "records"},
@@ -3032,6 +3032,10 @@ func TestAuditProofClosedHistoricalMappings(t *testing.T) {
 	} {
 		t.Run(string(mapping.event), func(t *testing.T) {
 			identity, event, evidence := historicalAuditFixture(mapping.event, mapping.action, mapping.resource)
+			if mapping.event == auditv1.ActionDevOpsPipelineRunReplayed {
+				event.Target.ID = "pipeline-run-" + strings.Repeat("b", 48)
+				event.OperationID = auditv1.OperationID("operation-" + strings.Repeat("c", 64))
+			}
 			_, expected, err := auditv1.CanonicalizeEvent(mustAuditSource(t, mapping.event), event)
 			got, proofErr := auditContentDigest(identity, event, evidence)
 			if err != nil || proofErr != nil || got != expected {
@@ -3220,6 +3224,22 @@ func TestAuditProofClosedHistoricalMappings(t *testing.T) {
 			wrongTarget := event
 			wrongTarget.Target.ID = "resource-forged"
 			_, err = auditContentDigest(identity, wrongTarget, evidence)
+			if mapping.event == auditv1.ActionDevOpsPipelineRunReplayed {
+				if !errors.Is(err, ErrForbidden) {
+					t.Fatal("accepted malformed replay result")
+				}
+				wrongTarget.Target.ID = mapping.resource
+				if _, err := auditContentDigest(identity, wrongTarget, evidence); !errors.Is(err, ErrForbidden) {
+					t.Fatal("replay did not create a distinct run")
+				}
+				mismatch := evidence
+				wrongDecision := *evidence.Decision
+				wrongDecision.Action = iamv1.ActionDevOpsRunCancel
+				mismatch.Decision = &wrongDecision
+				if _, err := auditContentDigest(identity, event, mismatch); !errors.Is(err, ErrForbidden) {
+					t.Fatal("cancellation authority was reused for replay")
+				}
+			}
 			if mapping.resource == "resource-proof" && !errors.Is(err, ErrForbidden) {
 				t.Fatal("exact-target decision admitted a substituted resource")
 			}
