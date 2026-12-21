@@ -263,10 +263,13 @@ GO
   printf 'DevOps admitted %s\n' "$state"
   [[ "$state" == VERIFYING ]]
   if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then
-    # A live runner must not receive new work while its assignment is paused.
-    sleep 5
+    # Require a healthy runner across a complete 10 s idle poll with work pending.
+    curl --noproxy '*' --fail --silent --show-error --retry 5 --retry-connrefused --retry-delay 1 \
+      --max-time 3 http://127.0.0.1:18987/ready >/dev/null
+    sleep 12
     kill -0 "$runner_pid"
-    [[ "$(delivery_sql "SELECT count(*) FROM delivery.pipeline_run_tasks WHERE stage='VERIFY' AND fencing_token>0")" == 0 ]]
+    curl --noproxy '*' --fail --silent --show-error --max-time 3 http://127.0.0.1:18987/ready >/dev/null
+    [[ "$(delivery_sql "SELECT count(*),max(fencing_token) FROM delivery.pipeline_run_tasks WHERE stage='VERIFY'")" == '1|0' ]]
     MATRIX_CONSOLE_ACTION=resume selection_browser resume-executor dynamic-retained
     jq -e '.execution.consoleStage=="ready"' "$work/evidence/resume-executor/report.json" >/dev/null
     [[ "$(delivery_sql 'SELECT count(*) FROM delivery.executor_assignments')" == 3 ]]
@@ -361,9 +364,9 @@ start_runner() {
   runner_pid=$!
 }
 
-run_delivery() {
+verify_original() {
   next_phase devops-execution
-  local state check
+  local state
   if [[ -z "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then start_runner; fi
   for tick in $(seq 1 150); do
     state="$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')"
@@ -383,7 +386,12 @@ run_delivery() {
   gitea "$repo/statuses/$commit" | jq -er 'select(length==1 and .[0].status=="success") | .[0].id' > "$delivery/status-id"
   retained_run > "$work/evidence/run-before.sha256"
   printf 'PASS real isolated Go verification and one provider status\n'
-  local original
+}
+
+replay_delivery() {
+  next_phase devops-replay
+  local original state check
+  retained_run | cmp "$work/evidence/run-before.sha256" -
   original="$(delivery_sql "SELECT id FROM delivery.pipeline_runs WHERE state='SUCCEEDED'")"
   [[ "$original" =~ ^pipeline-run-[a-f0-9]{48}$ ]]
   MATRIX_REPLAY_SOURCE="$original" selection_browser replay-denied dynamic-maintained
