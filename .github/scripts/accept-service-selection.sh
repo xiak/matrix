@@ -171,7 +171,7 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
           jq -r 'select(.Actor.Attributes["com.xiak.matrix.role"] // "" | test("^(managed-|matrix-managed-|product-db|migration-|devops-|paas-)")) |
             [.Actor.Attributes["com.xiak.matrix.role"],.Action,.Actor.Attributes.exitCode] | @tsv' |
           grep -E '^[a-z-]+[[:space:]]+(create|start|stop|destroy|die|health_status: [a-z]+)[[:space:]]*[0-9]*$' | tail -30 || true
-        docker ps -a --format '{{.Label "com.docker.compose.service"}} {{.Status}}' | grep -E '^(product-db|matrix-managed-api|managed-worker|managed-audit) ' || true
+        docker ps -a --format '{{.Label "com.docker.compose.service"}} {{.Status}}' | grep -E '^(product-db|matrix-managed-api|managed-worker|managed-audit|devops-[a-z-]+) ' || true
         return 1
       fi
       [[ ! -s "$work/private/product-stderr" && -s "$output" ]]

@@ -256,7 +256,7 @@ start_runner() {
 
 run_delivery() {
   next_phase devops-execution
-  local runner_pid state
+  local runner_pid state check
   start_runner
   for _ in $(seq 1 150); do
     state="$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')"
@@ -311,8 +311,16 @@ run_delivery() {
   [[ "$state" == SUCCEEDED ]]
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 3 ]]
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.source_archives')" == 3 ]]
+  delivery_sql "SELECT r.state, r.stage, COALESCE(b.conclusion,'NONE') FROM delivery.pipeline_runs r LEFT JOIN delivery.build_receipts b ON b.run_id=r.id" |
+    grep -E '^[A-Z_]+\|[A-Z_]+\|[A-Z_]+$'
+  for check in build_worker_readiness source_fetcher_readiness check_reporter_readiness readiness; do
+    printf 'DevOps %s ' "$check"
+    delivery_sql "SELECT ready FROM delivery.$check()" | grep -x t
+  done
+  delivery_sql "SELECT status, count(*) FROM delivery.audit_outbox GROUP BY status" | grep -E '^[A-Z_]+\|[0-9]+$'
   [[ "$(docker inspect -f '{{.RestartCount}}' "$(docker ps -q --filter label=com.docker.compose.service=devops-source-fetcher)")" == 0 ]]
   retained_run | cmp "$work/evidence/run-before.sha256" -
+  echo 'PASS original, cancellation and second-generation verification receipts'
   product close-sales 7 success
   offset=$((offset+2))
   echo 'PASS manual replay with stopped runner, cancellation, second-generation replay and original receipts'
