@@ -1651,6 +1651,7 @@ func verifyIndependentProduct(ctx context.Context, root, id, phase string) error
 		// Explicitly selected repository services do not belong to the
 		// signed combined predecessor used by the other acceptance profiles.
 		products = append(products, signedManagedProduct{name: "Gitea", component: "gitea", serviceID: managedservicev1.GiteaServiceID, offeringID: managedservicev1.GiteaOfferingID, quotaShapeID: "gitea-small", engineVersion: "1.27.3", runtimeDirectory: "managed-gitea", credentialFile: "gitea-password", credentialMode: 0o640})
+		products = append(products, signedManagedProduct{name: "Zot", component: "zot", serviceID: managedservicev1.ZotServiceID, offeringID: managedservicev1.ZotOfferingID, quotaShapeID: "zot-small", engineVersion: "2.1.24", runtimeDirectory: "managed-zot", credentialFile: "zot-password", credentialMode: 0o640})
 		i := slices.IndexFunc(products, func(p signedManagedProduct) bool { return p.serviceID == service })
 		if i < 0 {
 			return fail("independent-product")
@@ -1690,10 +1691,18 @@ func verifyIndependentProduct(ctx context.Context, root, id, phase string) error
 			password, name, err := value.assertSignedManagedProductRuntime(ctx, receipt.Tenant, instance, product)
 			if err == nil {
 				project = name
-				if product.serviceID == managedservicev1.GiteaServiceID {
-					cert := filepath.Join(value.config.root, filepath.FromSlash(layout.ExecutorRoot), product.runtimeDirectory, project, "server.crt")
+				cert := filepath.Join(value.config.root, filepath.FromSlash(layout.ExecutorRoot), product.runtimeDirectory, project, "server.crt")
+				switch product.serviceID {
+				case managedservicev1.GiteaServiceID:
 					err = probeSignedGitea(ctx, *instance.Endpoint, cert, password, phase != "initial")
-				} else {
+				case managedservicev1.ZotServiceID:
+					var client *http.Client
+					client, err = privateRepositoryClient(cert)
+					if err == nil {
+						err = onboarding.VerifyRegistry(ctx, client, *instance.Endpoint, "matrix_publisher", password, phase != "initial")
+						client.CloseIdleConnections()
+					}
+				default:
 					err = value.assertSignedManagedProductProtocol(ctx, instance, product, password, phase != "initial")
 				}
 				clear(password)

@@ -289,7 +289,7 @@ try {
       const closed = ["dynamic-closed", "dynamic-terminate", "dynamic-maintained", "dynamic-reattached"].includes(mode);
       const version = mode === "dynamic-upgrade" ? "v1.3.1" : "v1.3.0";
       const product = process.env.MATRIX_DYNAMIC_SERVICE.toLowerCase().replaceAll("_", "-");
-      assert.ok(["application-paas", "devops", "mysql", "postgresql", "rabbitmq", "elasticsearch", "logstash", "kibana", "redis", "gitea"].includes(product));
+      assert.ok(["application-paas", "devops", "mysql", "postgresql", "rabbitmq", "elasticsearch", "logstash", "kibana", "redis", "gitea", "zot"].includes(product));
       await page.getByText(product, { exact: true }).first().waitFor();
       const { receipt, ...facts } = await page.evaluate(async ({ product, mode, closed, version }) => {
         const transport = { "Matrix-Browser-Transport": "cookie" };

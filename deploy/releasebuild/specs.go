@@ -39,6 +39,9 @@ const (
 	GiteaReference                 = "docker.gitea.com/gitea:1.27.3-rootless"
 	GiteaManifestDigest            = "sha256:95b0ae18fb99b4a579b3dd383ea5ad8d8f77534c030c1fe554e6378ac8a5c496"
 	GiteaPinnedReference           = GiteaReference + "@" + GiteaManifestDigest
+	ZotReference                   = "ghcr.io/project-zot/zot:v2.1.24-nonroot"
+	ZotManifestDigest              = "sha256:972acf1fab87f0dbd9ea5096553bfa79823bf4959b6c48badd884dd1278938ad"
+	ZotPinnedReference             = ZotReference + "@" + ZotManifestDigest
 	RabbitMQReference              = "rabbitmq:4.1.8"
 	RabbitMQManifestDigest         = "sha256:a82b5a24f4434a33cd15e1e47c444d1e07440261358e46c179539998557d4e29"
 	RabbitMQPinnedReference        = RabbitMQReference + "@" + RabbitMQManifestDigest
@@ -68,6 +71,7 @@ var baseImageSpecifications = []baseImageSpecification{
 	{KibanaPinnedReference, "docker.elastic.co/kibana/kibana", KibanaManifestDigest},
 	{RedisPinnedReference, "redis", RedisManifestDigest},
 	{GiteaPinnedReference, "docker.gitea.com/gitea", GiteaManifestDigest},
+	{ZotPinnedReference, "ghcr.io/project-zot/zot", ZotManifestDigest},
 	{RunnerToolchainReference, "golang", RunnerToolchainSourceID},
 }
 
@@ -127,6 +131,7 @@ var prebuiltImages = map[string]string{
 	"kibana":        KibanaPinnedReference,
 	"redis":         RedisPinnedReference,
 	"gitea":         GiteaPinnedReference,
+	"zot":           ZotPinnedReference,
 }
 
 type buildInputs struct {

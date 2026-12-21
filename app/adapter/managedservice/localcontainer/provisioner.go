@@ -54,6 +54,9 @@ type Config struct {
 	Root        string
 	ImageID     string
 	ServiceName string
+	// CleanupImageID is the installation-owned utility image for a distroless
+	// engine that cannot perform the bounded data purge itself.
+	CleanupImageID string
 	// EndpointServiceName names a trusted ingress process when the product
 	// itself has no published port. It is fixed by the product adapter.
 	EndpointServiceName string
@@ -79,6 +82,7 @@ type Config struct {
 type Provisioner struct {
 	root                  string
 	imageID               string
+	cleanupImageID        string
 	serviceName           string
 	endpointServiceName   string
 	dependencyServiceName string
@@ -97,6 +101,12 @@ type Provisioner struct {
 }
 
 func New(config Config) (*Provisioner, error) {
+	if config.CleanupImageID == "" {
+		config.CleanupImageID = config.ImageID
+	}
+	if !imageIDPattern.MatchString(config.CleanupImageID) {
+		return nil, errors.New("invalid cleanup image")
+	}
 	if !imageIDPattern.MatchString(config.ImageID) ||
 		!serviceNamePattern.MatchString(config.ServiceName) ||
 		(config.EndpointServiceName != "" && (!serviceNamePattern.MatchString(config.EndpointServiceName) || config.EndpointServiceName == config.ServiceName)) ||
@@ -138,6 +148,7 @@ func New(config Config) (*Provisioner, error) {
 	}
 	return &Provisioner{
 		root: root, imageID: config.ImageID, serviceName: config.ServiceName,
+		cleanupImageID:        config.CleanupImageID,
 		endpointServiceName:   config.EndpointServiceName,
 		dependencyServiceName: config.DependencyServiceName,
 		credentialFiles:       credentialFiles, dataDirectoryMode: dataMode,
@@ -278,7 +289,7 @@ func (provisioner *Provisioner) Delete(
 			return errors.New("local managed-service dependency cleanup is unavailable")
 		}
 	}
-	if err := provisioner.dataPurger.PurgeData(ctx, project, provisioner.imageID); err != nil {
+	if err := provisioner.dataPurger.PurgeData(ctx, project, provisioner.cleanupImageID); err != nil {
 		return errors.New("local managed-service data cleanup is unavailable")
 	}
 	if err := os.RemoveAll(directory); err != nil {

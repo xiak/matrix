@@ -1,0 +1,25 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "localzot",
+    srcs = [
+        "ingress.go",
+        "provisioner.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/adapter/managedservice/localzot",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//api/adapter/managedservice/v1:managedservice",
+        "//api/managedservice/v1:managedservice",
+        "//app/adapter/apphosting/compose",
+        "//app/adapter/managedservice/localcontainer",
+        "@org_golang_x_crypto//bcrypt",
+    ],
+)
+
+go_test(
+    name = "localzot_test",
+    srcs = ["ingress_test.go"],
+    embed = [":localzot"],
+)

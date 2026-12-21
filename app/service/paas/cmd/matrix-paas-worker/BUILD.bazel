@@ -27,6 +27,7 @@ matrix_go_library(
         "//app/adapter/managedservice/localpostgres",
         "//app/adapter/managedservice/localrabbitmq",
         "//app/adapter/managedservice/localredis",
+        "//app/adapter/managedservice/localzot",
         "//app/adapter/node/https",
         "//app/service/installation/nodeconfig",
         "//app/service/internal/processconfig",
