@@ -108,6 +108,8 @@ func validateContainerPlan(plan ContainerPlan) error {
 	ordinal := "1"
 	if strings.HasSuffix(plan.name, "-step-2") {
 		ordinal = "2"
+	} else if strings.HasSuffix(plan.name, "-step-3") {
+		ordinal = "3"
 	}
 	effect := strings.TrimSuffix(plan.name, "-step-"+ordinal)
 	if plan.request.Labels["com.xiak.matrix.devops.effect"] != effect ||
@@ -134,11 +136,15 @@ func NewStepPlan(
 	default:
 		return ContainerPlan{}, ErrInvalid
 	}
+	return stepPlan(effectID, strconv.FormatUint(uint64(step.Ordinal), 10), sourceRoot, command)
+}
+
+func stepPlan(effectID, ordinal, sourceRoot string, command []string) (ContainerPlan, error) {
 	request := fixedContainerRequest(command, stepWorkingDir)
 	request.HostConfig.LogConfig = fixedStepLogConfig()
 	request.Labels = map[string]string{
 		"com.xiak.matrix.devops.effect": effectID,
-		"com.xiak.matrix.devops.step":   strconv.FormatUint(uint64(step.Ordinal), 10),
+		"com.xiak.matrix.devops.step":   ordinal,
 	}
 	request.HostConfig.Mounts = []mount{
 		{
@@ -153,7 +159,7 @@ func NewStepPlan(
 		},
 	}
 	plan := ContainerPlan{
-		name:    effectID + "-step-" + strconv.FormatUint(uint64(step.Ordinal), 10),
+		name:    effectID + "-step-" + ordinal,
 		request: request,
 	}
 	if validateContainerRequest(plan.request) != nil {
@@ -450,7 +456,8 @@ func validateContainerRequest(value containerCreateRequest) error {
 		if len(value.Labels) != 2 || !validEffectID(effect) ||
 			(ordinal == "1" && !equalStrings(value.Cmd, []string{"go", "test", "-mod=vendor", "-count=1", "./..."})) ||
 			(ordinal == "2" && !equalStrings(value.Cmd, []string{"go", "vet", "-mod=vendor", "./..."})) ||
-			(ordinal != "1" && ordinal != "2") {
+			(ordinal == "3" && !equalStrings(value.Cmd, compileCommand())) ||
+			(ordinal != "1" && ordinal != "2" && ordinal != "3") {
 			return ErrInvalid
 		}
 	} else if value.WorkingDir != probeWorkingDir ||
@@ -526,6 +533,7 @@ func validProbeName(value string) bool {
 func validContainerName(value string) bool {
 	return validProbeName(value) ||
 		(strings.HasSuffix(value, "-step-1") && validEffectID(strings.TrimSuffix(value, "-step-1"))) ||
+		(strings.HasSuffix(value, "-step-3") && validEffectID(strings.TrimSuffix(value, "-step-3"))) ||
 		(strings.HasSuffix(value, "-step-2") && validEffectID(strings.TrimSuffix(value, "-step-2")))
 }
 

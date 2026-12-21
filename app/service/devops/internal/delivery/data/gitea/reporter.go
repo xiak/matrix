@@ -17,6 +17,7 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/checkreporting"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runlifecycle"
 	"github.com/xiak/matrix/app/service/devops/sourcecredential"
+	"github.com/xiak/matrix/app/service/devops/sourcetrust"
 )
 
 const maximumObservedStatuses = 50
@@ -401,6 +402,7 @@ func decodeStrictProviderJSON(content []byte, target any) error {
 }
 
 func validCheckStatus(status checkStatus, endpointOrigin, requestPath string) bool {
+	endpointOrigin, _ = sourcetrust.PublicOrigin(endpointOrigin)
 	if status.ID < 1 || uint64(status.ID) > devopsv1.MaximumContractInteger ||
 		!validCommitStatusState(status.Status) ||
 		!validProviderText(status.Context, 1, 255) ||

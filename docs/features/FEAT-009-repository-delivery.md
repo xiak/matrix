@@ -40,9 +40,9 @@
   deliberately unresolvable provider, including APISIX administrator/viewer/
   foreign-tenant boundaries and real host restart, is runtime-accepted; the
   signed local-provider source-to-check journey with its dedicated runner is
-  also runtime-accepted at `5acf2a6`, while the complete browser role/state/
-  accessibility UI matrix and one signed-runtime manual-Replay recovery defect
-  remain pending
+  also runtime-accepted at `5acf2a6`. The signed manual replay and cancellation
+  recovery path is verified below. The complete browser role, state and
+  accessibility matrix remains pending.
 - Target product: Matrix DevOps v0.1
 - Contract: `devops.matrix.xiak.com/v1`
 - Target design date: 2026-09-07
@@ -1556,9 +1556,8 @@ signed local-provider source-to-check journey is now accepted runtime
 capability by the signed evidence recorded below.
 
 Gate A and Gate B's specified gates remain complete. The signed local-provider
-runtime journey closes Gate C item 3, but Gate C and final release remain open
-for the complete browser role/state/accessibility matrix and the signed-runtime
-manual-Replay recovery defect recorded below.
+runtime journey closes Gate C item 3. Gate C and final release remain open
+for the complete browser role, state and accessibility matrix.
 
 Current verification evidence:
 
@@ -2051,26 +2050,20 @@ Current verification evidence:
   and every gate-owned control host, provider, runner, network, worktree,
   signing artifact, and cache was removed after acceptance. This closes Gate C
   item 3 without claiming the remaining browser matrix
-- one distinct signed-runtime defect remains open before final release. In an
-  earlier disposable run, stopping the runner node during `VERIFYING` correctly
-  converged the source run to terminal failure. The bodyless public
-  `POST /v1/runs/{sourceRunId}/replay` then created its guarded replay result,
-  but the source-fetcher repeatedly terminated at `FETCH` before any Gitea
-  request and reached restart count 5; guarded cancellation could not converge
-  while that process crash-looped. Code inspection identifies the exact
-  contradiction: `ReplayPipelineRun` correctly preserves the original immutable
-  SourceEvent input while assigning the descendant its later replay creation
-  time, but `sourceacquisition.ValidateCommand` unconditionally requires
-  `SourceEvent.ReceivedAt == PipelineRun.CreatedAt`. The PostgreSQL claim
-  therefore decodes the replay command and rejects it before the provider
-  adapter runs; the process loop treats that claim error as fatal and exits.
-  Existing manual-Replay tests create, read, replay, and cancel descendants but
-  never claim one through the source-acquisition boundary. No database bypass
-  was used. This is not the equal provider-delivery replay proved above. The
-  implementation owner must replace the original-only time equality with an
-  explicit original-versus-replay temporal invariant, add unit and PostgreSQL
-  coverage that drives a replay through source acquisition, and prove
-  installed-runtime replay plus cancellation recovery before final release
+- [Manual replay and cancellation recovery](https://github.com/xiak/matrix/pull/95)
+  passed the [signed external Gitea installation](https://github.com/xiak/matrix/actions/runs/50750811069)
+  with [main integration at `28033d6b1`](https://github.com/xiak/matrix/actions/runs/50753005109).
+  For initial admission, `SourceEvent.ReceivedAt` equals the run creation time.
+  Replays preserve the original event after or at revision activation and
+  strictly before the new run. PostgreSQL 18 tests claim replayed source tasks
+  and verify fenced cancellation. A recovery worker observes the original
+  start and deadline. A terminal cancellation receipt can retain the `VERIFY`
+  stage without disabling the worker. DevOps package changes refresh the
+  readiness function through the signed migration. IAM validates the original
+  run's historical authority. The DevOps transaction binds the distinct
+  result run and its audit record. The signed gate checked closed sales,
+  disconnected execution, cancellation after reconnect, successful replay of
+  that child, original receipts, audit delivery, engine restart and reattachment.
 - selected-product installation and topology tests proving journal-stable PKI
   issuance time, three disjoint P-256 authorities, exact gateway and
   build-worker identities, canonical write-once authority storage,

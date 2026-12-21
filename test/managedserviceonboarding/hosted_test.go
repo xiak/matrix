@@ -204,7 +204,24 @@ func TestGiteaRuntime(t *testing.T) {
 	git(orders, "push", "origin", "feat/total")
 	api("POST", repo+"/pulls", `{"title":"Order total","base":"main","head":"feat/total"}`, 201)
 	merge := fmt.Sprintf(`{"Do":"merge","head_commit_id":"%s"}`, head)
-	api("POST", repo+"/pulls/1/merge", merge, 403, 405, 409)
+	// A transient mergeability calculation can return the same HTTP status
+	// as an enforced review rule. Only the latter proves the protected branch.
+	for attempt := 0; ; attempt++ {
+		var rejection struct {
+			Message string `json:"message"`
+		}
+		response := api("POST", repo+"/pulls/1/merge", merge, 403, 405, 409)
+		if json.Unmarshal(response, &rejection) != nil {
+			t.Fatal("invalid merge rejection")
+		}
+		if rejection.Message == "Does not have enough approvals" {
+			break
+		}
+		if rejection.Message != "Please try again later" || attempt >= 14 {
+			t.Fatal("missing approval did not block the merge")
+		}
+		time.Sleep(time.Second)
+	}
 	review := fmt.Sprintf(`{"event":"APPROVED","body":"Checked the total","commit_id":"%s"}`, head)
 	a.request(t, ctx, reviewer, reviewPassword, "POST", "/api/v1"+repo+"/pulls/1/reviews", "application/json", []byte(review), 200, 201)
 	api("POST", repo+"/pulls/1/merge", merge, 200, 204)

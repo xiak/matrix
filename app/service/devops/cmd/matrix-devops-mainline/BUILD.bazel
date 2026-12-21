@@ -1,0 +1,33 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-devops-mainline_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/devops/cmd/matrix-devops-mainline",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/data/gitea",
+        "//app/service/devops/internal/delivery/data/mainlinefile",
+        "//app/service/devops/internal/delivery/data/oci",
+        "//app/service/devops/internal/delivery/data/runnersandboxdocker",
+        "//app/service/devops/internal/delivery/data/runnerworkspacefile",
+        "//app/service/devops/internal/delivery/domain",
+        "//app/service/devops/internal/delivery/usecase/mainline",
+        "//app/service/devops/sourcetrust",
+        "//app/service/internal/processconfig",
+    ],
+)
+
+go_binary(
+    name = "matrix-devops-mainline",
+    embed = [":matrix-devops-mainline_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "matrix-devops-mainline_test",
+    srcs = ["main_test.go"],
+    embed = [":matrix-devops-mainline_lib"],
+)

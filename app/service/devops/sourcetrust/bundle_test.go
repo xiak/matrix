@@ -9,11 +9,50 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"testing"
 	"time"
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 )
+
+func TestManagedPinNeverBecomesAnExternalCAOrSurvivesReplacement(t *testing.T) {
+	now := time.Now().UTC()
+	leaf := func() []byte {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		template := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour), IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+		raw, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw})
+	}
+	pin := leaf()
+	origin, err := ManagedOrigin(24567, pin, now)
+	if err != nil || devopsv1.ValidateEndpointOrigin(origin) != nil || ValidateStored(pin) != nil {
+		t.Fatal("managed endpoint rejected", err)
+	}
+	if name, ok := PublicOrigin(origin); !ok || name != "https://127.0.0.1:24567" {
+		t.Fatal("incorrect public endpoint")
+	}
+	if _, err := EndpointPool(origin, pin, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range [][]byte{leaf(), append(bytes.Clone(pin), pin...), append(bytes.Clone(pin), '\n'), newTestRoot(t, 1, now.Add(-time.Hour), now.Add(time.Hour))} {
+		if _, err := EndpointPool(origin, invalid, now); err == nil {
+			t.Fatal("changed pin accepted")
+		}
+	}
+	if _, err := EndpointBundle("https://external.example.com", pin, now); err == nil {
+		t.Fatal("leaf accepted as external root")
+	}
+	if _, err := EndpointPool(origin, pin, now.Add(time.Hour)); err == nil {
+		t.Fatal("expired pin accepted")
+	}
+}
 
 func TestCanonicalBundleAndCustomOnlyPool(t *testing.T) {
 	now := time.Date(2026, 9, 10, 8, 0, 0, 0, time.UTC)

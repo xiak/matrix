@@ -89,6 +89,7 @@ var binarySpecifications = []binarySpecification{
 	{name: "matrix-devops-build-worker", target: "//app/service/devops/cmd/matrix-devops-build-worker"},
 	{name: "matrix-devops-check-reporter", target: "//app/service/devops/cmd/matrix-devops-check-reporter"},
 	{name: "matrix-devops-executor-gateway", target: "//app/service/devops/cmd/matrix-devops-executor-gateway"},
+	{name: "matrix-devops-mainline", target: "//app/service/devops/cmd/matrix-devops-mainline"},
 	{name: "matrix-devops-migrate", target: "//app/service/devops/cmd/matrix-devops-migrate"},
 	{name: "matrix-devops-runner", target: "//app/service/devops/cmd/matrix-devops-runner"},
 	{name: "matrix-devops-source-fetcher", target: "//app/service/devops/cmd/matrix-devops-source-fetcher"},
@@ -286,7 +287,7 @@ var imageRecipes = []imageRecipe{
 		component: "devops", baseReference: "scratch",
 		binaries: []string{
 			"matrix-devops", "matrix-devops-audit-dispatcher", "matrix-devops-build-worker",
-			"matrix-devops-check-reporter", "matrix-devops-executor-gateway", "matrix-devops-migrate",
+			"matrix-devops-check-reporter", "matrix-devops-executor-gateway", "matrix-devops-mainline", "matrix-devops-migrate",
 			"matrix-devops-source-fetcher", "matrix-devops-source-observer", "matrix-health",
 		},
 		systemRoots: true,
