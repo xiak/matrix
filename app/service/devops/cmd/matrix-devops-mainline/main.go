@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -34,10 +33,10 @@ import (
 
 type operator struct{ root string }
 type request struct {
-	mainline.Approval
-	Gateway  string `json:"gateway"`
-	Registry string `json:"registry"`
-	Socket   string `json:"runnerSocket"`
+	mainline.Approval `json:"approval"`
+	Gateway           string `json:"gateway"`
+	Registry          string `json:"registry"`
+	Socket            string `json:"runnerSocket"`
 }
 
 var gateway = regexp.MustCompile(`^https?://127\.0\.0\.1:[1-9][0-9]{0,4}$`)
@@ -52,9 +51,7 @@ func (o operator) grant() (request, error) {
 	if err != nil {
 		return req, domain.ErrPublicationDenied
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&req) != nil || decoder.Decode(new(any)) != io.EOF || !gateway.MatchString(req.Gateway) ||
+	if devops.Decode(bytes.NewReader(raw), &req) != nil || !gateway.MatchString(req.Gateway) ||
 		req.Destination.Validate() != nil || devops.ValidatePipelineRunID("runId", req.RunID) != nil || !filepath.IsAbs(req.Socket) || filepath.Clean(req.Socket) != req.Socket {
 		return request{}, domain.ErrPublicationDenied
 	}
@@ -62,7 +59,14 @@ func (o operator) grant() (request, error) {
 }
 
 func client(roots *x509.CertPool) *http.Client {
-	return &http.Client{Timeout: 2 * time.Minute, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}, ResponseHeaderTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &http.Client{
+		Timeout: 2 * time.Minute,
+		Transport: &http.Transport{
+			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
+			ResponseHeaderTimeout: 30 * time.Second,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
 func (o operator) source(ctx context.Context, grant request) (mainline.Approval, mainline.Source, error) {
@@ -104,13 +108,7 @@ func (o operator) source(ctx context.Context, grant request) (mainline.Approval,
 		if resp.StatusCode != 200 {
 			return false
 		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		if err != nil || len(data) >= 1<<20 {
-			return false
-		}
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.DisallowUnknownFields()
-		return decoder.Decode(dst) == nil && decoder.Decode(new(any)) == io.EOF
+		return devops.Decode(resp.Body, dst) == nil
 	}
 	if !get("runs", req.RunID, &s.Run) || devops.ValidatePipelineRun(s.Run) != nil ||
 		!get("pipelines", req.Destination.PipelineID, &s.Pipeline) ||

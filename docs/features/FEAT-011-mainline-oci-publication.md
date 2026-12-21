@@ -1,6 +1,8 @@
 # FEAT-011: Mainline OCI publication
 
-- Status: Proposed; UX and architecture complete; implementation not started
+- The operator-approved delivery profile is implemented for hosted Gitea and
+  Zot. Automatic push admission, durable service-side publication records and
+  the console are pending. The gates below apply to the complete product.
 - Target product: Matrix DevOps v0.1
 - Contract: `devops.matrix.xiak.com/v1`
 - Target design date: 2026-09-07
@@ -18,6 +20,46 @@ This slice ends at a verified registry artifact. It does not deploy an
 application, approve a release, promote between environments, scan arbitrary
 package ecosystems, host a generic artifact repository, or expose registry
 credentials to build code.
+
+## Implemented delivery profile
+
+The signed DevOps package provides `matrix-devops-mainline` on Linux amd64.
+It takes the absolute path of a private operator directory (0700). A trusted
+operator supplies one approval independently of the repository. That person
+must control the local engine, source and registry access material, and hold
+Matrix permission to read the project resources. Possession of a run ID alone
+confers no write authority.
+
+| Operator input | Scope |
+| --- | --- |
+| `request.json` | Loopback `gateway` and `registry` origins, a dedicated `runnerSocket` and an `approval` object containing `runId`, `mergeCommit` and `destination`. The destination binds `scope.tenantId`, `projectId`, `pipelineId`, `revisionDigest`, `registryPin` (SHA-256 of the exact certificate PEM) and `repository` under `team/`. |
+| `gateway-token` and optional `gateway.crt` | Matrix access to the successful run, its pipeline, repository binding and source connection. Plain HTTP is restricted to the local installation's loopback gateway. |
+| `git.crt` and `fetch` | Instance-bound public leaf and read-only Git token. The operator route and the private source-network route must refer to the same Gitea instance. |
+| `registry.crt`, `registry-reader` and `registry-writer` | Pinned Zot endpoint and separate identities. Only the trusted publishing adapter resolves these files after verification. |
+
+All inputs are private regular files. Keep the directory and its receipts
+outside the source tree. The operator must preserve it across retries. The
+command reads the approved run through the gateway, requires its active
+revision and ready bindings, and verifies the merged PR through Gitea.
+The current protection must disable direct pushes, dismiss stale reviews and
+require at least one independent official approval on the exact head. Incomplete
+review pages are rejected. The actual default-branch tip must match the
+approved commit and its two ordered parents must match the verified base and
+head. Squash, rebase and an intervening mainline commit require new evidence.
+This is a post-merge check. Administrative bypass prevention and enforcement
+on every provider write path remain separate acceptance work.
+
+The fixed offline toolchain runs tests, vet and compilation in separate
+networkless sandboxes. The only input mount is the read-only source tree.
+The published image has one fixed executable, no base image and a numeric
+non-root user. The operator process rechecks source and authority before
+recording a local write-once intent. It verifies the config, layer and
+manifest bytes by digest through the reader before recording a confirmed
+`artifact-*.json`. Repeating an approval rechecks the inputs and remote
+bytes. A conflicting build or damaged receipt fails closed. The journal is
+local to this operator directory. The tenant-scoped PostgreSQL publication
+transaction, Audit outbox, retention coordination and UI projection described
+below are still required for unattended publication.
 
 ## Boundary and ownership
 

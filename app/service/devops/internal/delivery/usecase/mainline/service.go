@@ -60,7 +60,11 @@ func (s Service) Deliver(ctx context.Context) (domain.ArtifactVersion, error) {
 	if err != nil || len(archive) == 0 {
 		return none, ErrSource
 	}
-	input := domain.MainlineInput{Destination: a.Destination, RunID: a.RunID, InputDigest: source.Run.InputDigest, BindingDigest: source.Binding.ContentDigest, MergeCommit: a.MergeCommit, SourceDigest: domain.ContentDigest(archive), Toolchain: devops.Go126OfflineToolchainImageDigest}
+	input := domain.MainlineInput{
+		Destination: a.Destination, RunID: a.RunID, InputDigest: source.Run.InputDigest,
+		BindingDigest: source.Binding.ContentDigest, MergeCommit: a.MergeCommit,
+		SourceDigest: domain.ContentDigest(archive), Toolchain: devops.Go126OfflineToolchainImageDigest,
+	}
 	id, err := input.CommandID()
 	if err != nil {
 		return none, err

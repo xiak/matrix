@@ -53,15 +53,27 @@ type ArtifactVersion struct {
 	ManifestDigest string `json:"manifestDigest"`
 }
 
-func AuthorizeMainline(d Destination, run devops.PipelineRun, pipeline devops.Pipeline, binding devops.RepositoryBinding, connection devops.SourceConnection) error {
-	if d.Validate() != nil || devops.ValidatePipelineRun(run) != nil || devops.ValidatePipeline(pipeline) != nil || devops.ValidateRepositoryBinding(binding) != nil || devops.ValidateSourceConnection(connection) != nil ||
-		run.Status.State != devops.PipelineRunSucceeded || run.Status.CancellationRequestedAt != nil ||
-		run.ProjectID != d.ProjectID || run.Scope != d.Scope || run.PipelineID != d.PipelineID || run.Input.PipelineRevisionDigest != d.RevisionDigest ||
+func AuthorizeMainline(
+	d Destination, run devops.PipelineRun, pipeline devops.Pipeline,
+	binding devops.RepositoryBinding, connection devops.SourceConnection,
+) error {
+	if d.Validate() != nil || devops.ValidatePipelineRun(run) != nil || devops.ValidatePipeline(pipeline) != nil ||
+		devops.ValidateRepositoryBinding(binding) != nil || devops.ValidateSourceConnection(connection) != nil {
+		return ErrPublicationDenied
+	}
+	if run.Status.State != devops.PipelineRunSucceeded || run.Status.CancellationRequestedAt != nil ||
+		run.ProjectID != d.ProjectID || run.Scope != d.Scope || run.PipelineID != d.PipelineID ||
+		run.Input.PipelineRevisionDigest != d.RevisionDigest ||
 		pipeline.Metadata.Scope != d.Scope || pipeline.Metadata.ID != d.PipelineID || pipeline.ProjectID != d.ProjectID ||
-		pipeline.ActiveRevision == nil || pipeline.ActiveRevision.ID != run.Input.PipelineRevisionID || pipeline.ActiveRevision.ContentDigest != d.RevisionDigest ||
-		binding.Metadata.Scope != d.Scope || binding.ProjectID != d.ProjectID || binding.Metadata.ID != run.Input.RepositoryBindingID ||
+		pipeline.ActiveRevision == nil || pipeline.ActiveRevision.ID != run.Input.PipelineRevisionID ||
+		pipeline.ActiveRevision.ContentDigest != d.RevisionDigest {
+		return ErrPublicationDenied
+	}
+	if binding.Metadata.Scope != d.Scope || binding.ProjectID != d.ProjectID ||
+		binding.Metadata.ID != run.Input.RepositoryBindingID ||
 		binding.ContentDigest != run.Input.RepositoryBindingDigest || binding.Status.Health != devops.RepositoryBindingReady ||
-		connection.Metadata.ID != binding.Spec.SourceConnectionID || connection.Metadata.Scope != d.Scope || connection.Status.Health != devops.SourceConnectionReady {
+		connection.Metadata.ID != binding.Spec.SourceConnectionID || connection.Metadata.Scope != d.Scope ||
+		connection.Status.Health != devops.SourceConnectionReady {
 		return ErrPublicationDenied
 	}
 	return nil

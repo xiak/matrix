@@ -390,11 +390,12 @@ publish_mainline() {
   digest="$(sha256sum "$node/registry.crt" | cut -d' ' -f1)"
   curl --silent --show-error --fail "${tls[@]}" --max-time 15 -H "@$delivery/api-auth" "$MATRIX_PHASE1_EDGE/api/platform/devops/v1/runs/$run" |
     jq -ec --arg gateway "$MATRIX_PHASE1_EDGE" --arg registry "$registry" --arg pin "sha256:$digest" --arg merge "$merge" '
-      select(.status.state=="SUCCEEDED") | {gateway:$gateway,registry:$registry,runnerSocket:"/run/delivery.sock",runId:.id,mergeCommit:$merge,
-      destination:{scope:.scope,projectId:.projectId,pipelineId:.pipelineId,revisionDigest:.input.pipelineRevisionDigest,registryPin:$pin,repository:"team/sum"}}' > "$node/request.json"
+      select(.status.state=="SUCCEEDED") | {gateway:$gateway,registry:$registry,runnerSocket:"/run/delivery.sock",
+      approval:{runId:.id,mergeCommit:$merge,destination:{scope:.scope,projectId:.projectId,pipelineId:.pipelineId,
+      revisionDigest:.input.pipelineRevisionDigest,registryPin:$pin,repository:"team/sum"}}}' > "$node/request.json"
   chmod 600 "$node/request.json" "$node/gateway-token"
   cp "$node/request.json" "$delivery/approved"
-  jq --arg wrong "$head" '.mergeCommit=$wrong' "$delivery/approved" > "$node/request.json"
+  jq --arg wrong "$head" '.approval.mergeCommit=$wrong' "$delivery/approved" > "$node/request.json"
   if "$delivery/mainline" "$node" > /dev/null 2>"$delivery/denied"; then return 1; fi
   if ! grep -qx 'mainline source verification failed' "$delivery/denied"; then
     grep -E '^(mainline [a-z ]+|registry [a-z ]+)$' "$delivery/denied" || true
@@ -407,21 +408,59 @@ publish_mainline() {
   "$delivery/mainline" "$node" > "$delivery/rechecked"
   cmp "$work/evidence/artifact.json" "$delivery/rechecked"
   [[ "$(find "$node" -name 'artifact-*.json' -type f | wc -l)" == 1 ]]
+  run_published_artifact
   printf 'PASS approved mainline build, exact OCI pull and replay %s\n' "$(jq -r .manifestDigest "$work/evidence/artifact.json")"
 }
 
+read_registry_object() {
+  local node="$delivery/publication" registry kind=$1 digest=$2 target=$3
+  registry="$(jq -er '.registry' "$node/request.json")"
+  [[ "$registry" =~ ^https://127\.0\.0\.1:[23][0-9]{4}$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+  [[ "$kind" == manifests || "$kind" == blobs ]]
+  { printf 'machine 127.0.0.1 login matrix_reader password '; cat "$node/registry-reader"; printf '\n'; } > "$delivery/reader"
+  curl --silent --show-error --fail --max-time 25 --max-filesize 34603008 --noproxy '*' --cacert "$node/registry.crt" \
+    --netrc-file "$delivery/reader" -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/octet-stream' \
+    "$registry/v2/team/sum/$kind/$digest" > "$target"
+  [[ "sha256:$(sha256sum "$target" | cut -d' ' -f1)" == "$digest" ]]
+}
+
+run_published_artifact() {
+  local dir="$delivery/consumer" receipt="$work/evidence/artifact.json" config layer result loaded
+  mkdir -m 700 "$dir"
+  read_registry_object manifests "$(jq -er .manifestDigest "$receipt")" "$dir/manifest"
+  config="$(jq -er '.config.digest' "$dir/manifest")"
+  layer="$(jq -er 'select(.layers|length==1) | .layers[0].digest' "$dir/manifest")"
+  read_registry_object blobs "$config" "$dir/config.json"
+  read_registry_object blobs "$layer" "$dir/layer.tar"
+  jq -e --arg layer "$layer" --arg merge "$(jq -er .mergeCommit "$receipt")" --arg id "$(jq -er .id "$receipt")" '
+    .os=="linux" and .architecture=="amd64" and .rootfs.diff_ids==[$layer] and
+    .config.User=="65532:65532" and .config.Entrypoint==["/app"] and
+    .config.Labels["org.opencontainers.image.revision"]==$merge and .config.Labels["com.xiak.matrix.artifact"]==$id' \
+    "$dir/config.json" >/dev/null
+  # The isolated engine has no route to Zot. Supply the exact config and
+  # layer under a Docker archive envelope, without credentials or tags.
+  printf '%s\n' '[{"Config":"config.json","RepoTags":[],"Layers":["layer.tar"]}]' > "$dir/manifest.json"
+  (
+    export PATH="$delivery/runtime/docker:$PATH" DOCKER_HOST=unix:///run/delivery.sock
+    loaded="$(tar -C "$dir" -cf - manifest.json config.json layer.tar | docker load | sed -n 's/^Loaded image ID: //p')"
+    [[ "$loaded" =~ ^sha256:[0-9a-f]{64}$ ]]
+    # Engine stores differ in whether the local ID addresses a config or
+    # a manifest. Verify the unpacked rootfs and execution identity directly.
+    docker image inspect "$loaded" | jq -e --arg layer "$layer" --arg id "$(jq -er .id "$receipt")" '
+      length==1 and .[0].RootFS.Layers==[$layer] and .[0].Config.User=="65532:65532" and
+      .[0].Config.Entrypoint==["/app"] and .[0].Config.Labels["com.xiak.matrix.artifact"]==$id' >/dev/null
+    result="$(timeout 30s docker run --rm --pull=never --runtime=runsc --network=none --read-only --cap-drop=ALL \
+      --security-opt=no-new-privileges=true --pids-limit=64 --memory=128m --cpus=1 "$loaded")"
+    [[ "$result" == 11 ]]
+  )
+  echo 'PASS pulled sum application returned 11 without source, registry or host access'
+}
+
 probe_retained_delivery() {
-  local node="$delivery/publication" registry digest merge
+  local merge
   merge="$(jq -er '.mergeCommit' "$work/evidence/artifact.json")"
   gitea "$repo/branches/main" | jq -e --arg merge "$merge" '.commit.id==$merge' >/dev/null
-  registry="$(jq -er '.registry' "$node/request.json")"
-  digest="$(jq -er '.manifestDigest' "$work/evidence/artifact.json")"
-  [[ "$registry" =~ ^https://127\.0\.0\.1:[23][0-9]{4}$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-  { printf 'machine 127.0.0.1 login matrix_reader password '; cat "$node/registry-reader"; printf '\n'; } > "$delivery/reader"
-  curl --silent --show-error --fail --max-time 25 --noproxy '*' --cacert "$node/registry.crt" \
-    --netrc-file "$delivery/reader" -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-    "$registry/v2/team/sum/manifests/$digest" > "$delivery/retained-manifest"
-  [[ "sha256:$(sha256sum "$delivery/retained-manifest" | cut -d' ' -f1)" == "$digest" ]]
+  read_registry_object manifests "$(jq -er .manifestDigest "$work/evidence/artifact.json")" "$delivery/retained-manifest"
   echo 'PASS independent Git branch and OCI digest after DevOps removal'
 }
 

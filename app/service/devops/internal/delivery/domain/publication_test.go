@@ -1,10 +1,11 @@
 package domain
 
 import (
-	devops "github.com/xiak/matrix/api/devops/v1"
 	"strings"
 	"testing"
 	"time"
+
+	devops "github.com/xiak/matrix/api/devops/v1"
 )
 
 func TestMainlineRequiresTheActiveRevisionAndExactMerge(t *testing.T) {
