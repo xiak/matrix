@@ -1,0 +1,152 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { useLocale, useTranslations } from "next-intl";
+import { Boxes, CheckCheck, GitMerge, GitPullRequest, RefreshCw } from "lucide-react";
+import { Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
+import { useEffectiveCredential, useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
+import { HttpProblem } from "@/infrastructure/http/jsonRequest";
+import { deliveryClient, pipelineID, type Timeline } from "../repositories/delivery";
+import styles from "./PipelineConsole.module.css";
+
+export function LivePipelineConsole({ tenant }: { tenant: string }) {
+  const credential = useEffectiveCredential();
+  return credential ? <PipelineConsole tenant={tenant} credential={credential} /> : null;
+}
+
+type Props = { tenant: string; credential: string };
+export default function PipelineConsole(props: Props) {
+  return <Workspace key={JSON.stringify([props.tenant, props.credential])} {...props} />;
+}
+
+type LogView = { id: string; content: string; next: number | null; truncated: boolean };
+type Notice = "denied" | "unavailable" | "invalid" | "missing";
+
+function State({ value }: { value: Timeline["checks"][number]["state"] | Timeline["deliveries"][number]["phase"] }) {
+  const t = useTranslations("PipelineConsole");
+  const tone = ["SUCCEEDED", "PUBLISHED"].includes(value) ? "success" :
+    ["FAILED", "BUILD_FAILED", "PUBLISH_FAILED", "MANUAL_INTERVENTION"].includes(value) ? "danger" :
+    ["CANCELLED", "SUPERSEDED"].includes(value) ? "neutral" : "info";
+  return <Badge status={tone}>{t(value)}</Badge>;
+}
+
+function Workspace({ tenant, credential }: Props) {
+  const t = useTranslations("PipelineConsole");
+  const locale = useLocale();
+  const expire = useExpireEffectiveCredential();
+  const client = deliveryClient(tenant, credential);
+  const [query, setQuery] = useState("");
+  const [result, setResult] = useState<Timeline>();
+  const [log, setLog] = useState<LogView>();
+  const [notice, setNotice] = useState<Notice>();
+  const [pending, setPending] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+  const date = (value: string) => new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "medium" });
+  function clear() {
+    active.current?.abort();
+    setPending(false);
+    setLog(undefined);
+    setResult(undefined);
+    setNotice(undefined);
+  }
+  async function load(id?: string, cursor = 0) {
+    if (!pipelineID.test(query)) { clear(); setNotice("invalid"); return; }
+    active.current?.abort();
+    const request = new AbortController();
+    active.current = request;
+    const timeout = setTimeout(() => {
+      request.abort();
+      if (active.current === request) { clear(); setNotice("unavailable"); }
+    }, 15000);
+    setPending(true);
+    setLog(undefined);
+    setNotice(undefined);
+    if (!id) setResult(undefined);
+    try {
+      if (id) {
+        const page = await client.log(id, cursor, request.signal);
+        if (!request.signal.aborted) setLog({ ...page, id });
+      } else {
+        const page = await client.timeline(query, request.signal);
+        if (!request.signal.aborted) setResult(page);
+      }
+    } catch (e) {
+      if (request.signal.aborted) return;
+      setResult(undefined);
+      const status = e instanceof HttpProblem ? e.status : 0;
+      if (status === 401) expire(credential);
+      setNotice(status === 401 || status === 403 ? "denied" : status === 404 ? "missing" : "unavailable");
+    } finally {
+      clearTimeout(timeout);
+      if (active.current === request && !request.signal.aborted) setPending(false);
+    }
+  }
+  const latest = result?.deliveries[0];
+  const artifact = result?.artifacts[0];
+  return <section className={styles.panel} aria-label={t("title")} aria-busy={pending}>
+    <div className={styles.header}>
+      <div><Typography.Title as="h2" level={3}>{t("title")}</Typography.Title>
+        <Typography.Text tone="muted">{t("scope")}</Typography.Text></div>
+      <form className={styles.lookup} onSubmit={(e) => { e.preventDefault(); void load(); }}>
+        <FormField label={t("pipeline")}><Input name="pipeline" required maxLength={128} autoComplete="off" value={query}
+          onChange={(e) => { clear(); setQuery(e.currentTarget.value); }} /></FormField>
+        <Button type="submit" disabled={pending || !query}><RefreshCw size={15} aria-hidden />{result ? t("refresh") : t("open")}</Button>
+      </form>
+    </div>
+    {pending && <p role="status">{t("loading")}</p>}
+    {notice && <Alert status="warning">{t(notice)}</Alert>}
+    {result && <>
+      <div className={styles.context}><strong>{result.projectId} / {result.pipelineId}</strong>
+        <code title={result.revisionDigest}>{result.revisionDigest.slice(0, 19)}</code>
+        <Badge status={result.enrollment ? "success" : "neutral"}>{result.enrollment ? t("enabled") : t("disabled")}</Badge>
+      </div>
+      <div className={styles.summary}>
+        <div><span><GitPullRequest />{t("latestCheck")}</span>{result.checks[0] ?
+          <strong>#{result.checks[0].changeNumber} <State value={result.checks[0].state} /></strong> : t("empty")}</div>
+        <div><span><GitMerge />{t("main")}</span>{latest ?
+          <strong><code>{latest.candidate.mergeCommit.slice(0, 12)}</code> <State value={latest.phase} /></strong> : t("waiting")}</div>
+        <div><span><Boxes />{t("latestArtifact")}</span>{artifact ?
+          <strong>{artifact.input.destination.repository} <code>{artifact.manifestDigest.slice(7, 19)}</code></strong> : t("empty")}</div>
+      </div>
+      <h3><CheckCheck aria-hidden />{t("checks")}</h3>
+      {!result.checks.length && <p>{t("empty")}</p>}
+      {result.checks.map((check) => <div key={check.runId}>
+        <div className={styles.line}>
+          <strong>MR #{check.changeNumber}</strong><State value={check.state} />
+          <code title={check.headCommit}>{check.headCommit.slice(0, 12)}</code>
+          <time dateTime={check.updatedAt}>{date(check.updatedAt)}</time>
+          <Button variant="ghost" disabled={pending} onClick={() => log?.id === check.runId ? setLog(undefined) : void load(check.runId)}
+            aria-expanded={log?.id === check.runId}>{t("logs")}</Button>
+        </div>
+        {log?.id === check.runId && <div className={styles.log}>
+          <code>{check.runId}</code>{log.truncated && <p>{t("expired")}</p>}
+          <pre>{log.content || t("noLog")}</pre>
+          {log.next !== null && <Button onClick={() => void load(log.id, log.next ?? 0)}>{t("next")}</Button>}
+        </div>}
+      </div>)}
+      <h3><GitMerge aria-hidden />{t("main")}</h3>
+      {!result.deliveries.length && <p>{result.enrollment ? t("waiting") : t("disabled")}</p>}
+      {result.deliveries.map((item) => <details key={item.candidate.runId}>
+        <summary><strong>MR #{item.candidate.changeNumber}</strong> · <code>{item.candidate.mergeCommit.slice(0, 12)}</code> · <State value={item.phase} /> · {t("attempt", { count: item.attempt })}</summary>
+        <dl className={styles.properties}>
+          <dt>{t("run")}</dt><dd>{item.candidate.runId}</dd>
+          <dt>{t("merge")}</dt><dd>{item.candidate.mergeCommit}</dd>
+          <dt>{t("observed")}</dt><dd>{date(item.observedAt)}</dd>
+          {item.artifact && <><dt>{t("digest")}</dt><dd>{item.artifact.manifestDigest}</dd></>}
+        </dl>
+      </details>)}
+      <h3><Boxes aria-hidden />{t("artifacts")}</h3>
+      {!result.artifacts.length && <p>{t("noArtifact")}</p>}
+      {result.artifacts.map((version) => <details key={version.id}>
+        <summary><strong>{version.input.destination.repository}</strong> · <code>{version.manifestDigest.slice(0, 23)}</code></summary>
+        <dl className={styles.properties}>
+          <dt>{t("digest")}</dt><dd>{version.manifestDigest}</dd>
+          <dt>{t("merge")}</dt><dd>{version.input.mergeCommit}</dd>
+          <dt>{t("run")}</dt><dd>{version.input.runId}</dd>
+          <dt>{t("version")}</dt><dd>{version.id}</dd>
+        </dl>
+      </details>)}
+    </>}
+  </section>;
+}

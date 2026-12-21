@@ -559,6 +559,25 @@ try {
       }, { product, mode, closed, version, composed, replaySource });
       report.execution = { ...facts, product, version, closed };
       assert.equal(facts.stage, "passed");
+      if (product === "devops" && composed && mode === "dynamic-reattached") {
+        const digest = process.env.MATRIX_VERIFY_LEDGER;
+        assert.match(digest, /^sha256:[a-f0-9]{64}$/);
+        const title = /流水线控制台|Pipeline console/;
+        await page.getByRole("button", { name: title }).click();
+        const workspace = page.getByRole("region", { name: title });
+        await workspace.locator('input[name="pipeline"]').fill("phase1-pipeline");
+        const loaded = page.waitForResponse((response) =>
+          new URL(response.url()).pathname === "/api/platform/devops/v1/pipelines/phase1-pipeline/delivery");
+        await workspace.locator('button[type="submit"]').click();
+        assert.equal((await loaded).status(), 200);
+        const entry = workspace.locator("details").filter({ hasText: "team/sum" });
+        await entry.locator("summary").click();
+        await entry.getByText(digest, { exact: true }).waitFor();
+        await workspace.getByText(/已发布|Published/, { exact: true }).first().waitFor();
+        await page.setViewportSize({ width: 360, height: 800 });
+        assert.ok(await workspace.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+        report.execution.ledgerVerified = true;
+      }
       if (mode === "dynamic-order" && receipt) {
         await writeFile(path.join(path.dirname(retentionPath), "instances.json"), JSON.stringify(receipt), { flag: "wx", mode: 0o600 });
       }
