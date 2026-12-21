@@ -250,7 +250,11 @@ run_delivery() {
   local original
   original="$(delivery_sql "SELECT id FROM delivery.pipeline_runs WHERE state='SUCCEEDED'")"
   [[ "$original" =~ ^pipeline-run-[a-f0-9]{48}$ ]]
-  MATRIX_REPLAY_SOURCE="$original" selection_browser replay dynamic-maintained
+  MATRIX_REPLAY_SOURCE="$original" selection_browser replay-denied dynamic-maintained
+  jq -e '.execution.replayDenied==true' "$work/evidence/replay-denied/report.json" >/dev/null
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 1 ]]
+  product open-sales 6 success
+  MATRIX_REPLAY_SOURCE="$original" selection_browser replay dynamic-reopened
   jq -e '.execution.replayCancelled==true' "$work/evidence/replay/report.json" >/dev/null
   start_runner
   for _ in $(seq 1 150); do
@@ -269,6 +273,8 @@ run_delivery() {
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.source_archives')" == 3 ]]
   [[ "$(docker inspect -f '{{.RestartCount}}' "$(docker ps -q --filter label=com.docker.compose.service=devops-source-fetcher)")" == 0 ]]
   retained_run | cmp "$work/evidence/run-before.sha256" -
+  product close-sales 7 success
+  offset=$((offset+2))
   echo 'PASS manual replay with stopped runner, cancellation, second-generation replay and original receipts'
 }
 

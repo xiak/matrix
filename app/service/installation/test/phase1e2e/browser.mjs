@@ -399,6 +399,17 @@ try {
                 result.stage = "original-completed";
                 const source = await read(replaySource);
                 demand(source.run.status.state === "SUCCEEDED");
+                if (closed) {
+                  result.stage = "new-replay-denied";
+                  const denied = await fetch(runs + replaySource + "/replay", {
+                    method: "POST", headers: { ...headers, "If-Match": source.etag, "Idempotency-Key": "accept-closed-replay" }
+                  });
+                  result.status = denied.status;
+                  demand(denied.status === 409 && (await denied.json()).title === "Sales closed");
+                  result.replayDenied = true;
+                  result.stage = "passed";
+                  return result;
+                }
                 const first = await command(source, "replay", "accept-replay-first");
                 demand((await command(source, "replay", "accept-replay-first")).id === first.id);
                 const active = await waitFor(first.id, "VERIFYING");
