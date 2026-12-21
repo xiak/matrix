@@ -8,6 +8,7 @@ matrix_go_library(
         "protocol.go",
         "run_control.go",
         "source_ingress.go",
+        "webhook_relay.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/service/nethttp",
     visibility = ["//app/service/devops:__subpackages__"],
@@ -28,6 +29,7 @@ go_test(
     srcs = [
         "handler_test.go",
         "source_ingress_test.go",
+        "webhook_relay_test.go",
     ],
     embed = [":nethttp"],
     deps = [

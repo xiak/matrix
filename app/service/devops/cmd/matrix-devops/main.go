@@ -52,6 +52,13 @@ func main() {
 }
 
 func run(ctx context.Context) error {
+	if len(os.Args) == 4 && os.Args[1] == "webhook-relay" {
+		relay, err := devopshttp.NewWebhookRelay(devopsv1.TenantID(os.Args[2]), devopsv1.ResourceID(os.Args[3]))
+		if err != nil {
+			return err
+		}
+		return processhttp.Serve(ctx, "0.0.0.0:8181", relay)
+	}
 	config, err := loadConfiguration()
 	if err != nil {
 		return err
