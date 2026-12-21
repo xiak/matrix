@@ -200,6 +200,11 @@ jobs:
           profile="$MATRIX_ACCEPTANCE_PROFILE"
           if [[ "$profile" == dynamic ]]; then profile="dynamic/$MATRIX_DYNAMIC_SERVICE"; fi
           "$fixture" "$work/private" "$profile"
+          if [[ "$profile" == dynamic/DEVOPS && -n "$MATRIX_COMPOSE_DELIVERY" ]]; then
+            for extra in APPLICATION_PAAS gitea zot; do
+              "$fixture" "$work/private/prepared-$extra" "service/$extra"
+            done
+          fi
           if [[ "${#lifecycle[@]}" != 0 ]]; then
             install "$work/programs/app/service/installation/test/phase1e2e/phase1e2e_test" "$work/phase1.test"
           fi
@@ -214,6 +219,8 @@ jobs:
             docker tag "$upstream" matrix.local/test-gitea:1.27.3
             docker save -o "$work/private/gitea.tar" matrix.local/test-gitea:1.27.3
             (cd "$work/private" && sha256sum gitea.tar > gitea.sha256)
+          fi
+          if [[ "$MATRIX_DYNAMIC_SERVICE" == DEVOPS ]]; then
             # Use the approved runner engine without changing the Actions host.
             curl --fail --location --retry 3 --output "$work/private/runner-engine.tgz" \
               https://download.docker.com/linux/static/stable/x86_64/docker-29.6.2.tgz
