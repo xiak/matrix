@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "executor.go",
         "ledger.go",
+        "registration.go",
         "release.go",
         "service.go",
     ],

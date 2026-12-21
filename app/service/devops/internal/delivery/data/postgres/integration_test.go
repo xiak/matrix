@@ -365,6 +365,64 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		observe := auth(iamv1.ActionDevOpsSourceConnectionUpdate, iamv1.ResourceSourceConnection, connectionID)
 		discover := auth(iamv1.ActionDevOpsSourceConnectionRead, iamv1.ResourceSourceConnection, connectionID)
 		access := auth(iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, secondaryPipelineID)
+		offer := domain.CapacityObservation{Capacity: domain.Capacity{Scope: push.Scope, Connection: connectionID, PublicKey: h.Profile.PublicKey,
+			Source: h.Profile.Source, RegistryPin: h.Profile.RegistryPin, Repositories: []devopsv1.RepositoryBindingSpec{h.Profile.Binding}, Hosting: true},
+			ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
+		offer.Signature = hex.EncodeToString(ed25519.Sign(key, offer.SigningBytes()))
+		catalog, err := ledger.Capacities(ctx, observe, connectionID, &offer)
+		if err != nil || !catalog.Online || catalog.Registered != nil || catalog.Digest != offer.Capacity.Digest() {
+			t.Fatalf("unregistered capacity: %v", err)
+		}
+		if _, err = ledger.Capacities(ctx, observe, connectionID, &offer); !errors.Is(err, mainline.ErrStale) {
+			t.Fatalf("replayed catalog: %v", err)
+		}
+		if _, err = ledger.Capacities(ctx, discover, connectionID, &offer); !errors.Is(err, domain.ErrPublicationDenied) {
+			t.Fatalf("reader signed: %v", err)
+		}
+		grant := domain.Registration{CapacityDigest: catalog.Digest, Executor: h.Profile.ID, RepositoryID: h.Profile.Binding.ExternalRepositoryID,
+			Authorized: true, Repository: h.Profile.Repository, Target: h.Profile.Target}
+		for _, mutate := range []func(*domain.Registration){
+			func(c *domain.Registration) { c.Authorized = false }, func(c *domain.Registration) { c.RepositoryID = "777777" },
+			func(c *domain.Registration) { c.Repository = "team/../foreign" }, func(c *domain.Registration) { c.CapacityDigest = domain.ContentDigest([]byte("stale")) },
+		} {
+			denied := grant
+			mutate(&denied)
+			if _, err := ledger.Register(ctx, observe, connectionID, denied); err == nil {
+				t.Fatal("unsafe grant accepted")
+			}
+		}
+		other := observe
+		other.Subject.ID = "other-user"
+		if _, err := ledger.Register(ctx, other, connectionID, grant); err == nil {
+			t.Fatal("foreign subject claimed capacity")
+		}
+		if _, err := ledger.Register(ctx, discover, connectionID, grant); err == nil {
+			t.Fatal("read-only subject registered")
+		}
+		if rows, err := ledger.Pool(ctx, discover, connectionID); err != nil || len(rows) != 0 {
+			t.Fatal("registration leaked before approval")
+		}
+		for range 2 {
+			profile, err := ledger.Register(ctx, observe, connectionID, grant)
+			if err != nil || profile != h.Profile {
+				t.Fatalf("registration idempotency: %v", err)
+			}
+		}
+		changed := grant
+		changed.Target.Version++
+		if _, err = ledger.Register(ctx, observe, connectionID, changed); !errors.Is(err, mainline.ErrStale) {
+			t.Fatalf("changed grant: %v", err)
+		}
+		if rows, err := ledger.Pool(ctx, discover, connectionID); err != nil || len(rows) != 0 {
+			t.Fatal("unacknowledged node visible")
+		}
+		wrong := h
+		wrong.Profile.Repository = "team/other"
+		wrong.ObservedAt = time.Now().UTC().Truncate(time.Microsecond)
+		wrong.Signature = hex.EncodeToString(ed25519.Sign(key, wrong.SigningBytes()))
+		if _, err := ledger.Observe(ctx, observe, connectionID, wrong); !errors.Is(err, mainline.ErrStale) {
+			t.Fatalf("grant bypass: %v", err)
+		}
 		beat := func(ready string) mainline.Executor {
 			h.ObservedAt = time.Now().UTC().Truncate(time.Microsecond)
 			h.ReadyFor = ready

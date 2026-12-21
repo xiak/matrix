@@ -8,16 +8,20 @@ import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSe
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { Timeline } from "../repositories/delivery";
 import { entryPattern, namePattern, setupClient, type Slot, type Stage } from "../repositories/provisioning";
+import { registrationClient, type Catalog, type Registration } from "../repositories/registration";
 import styles from "./PipelineConsole.module.css";
 
 type Props = { tenant: string; credential: string; onClose: () => void; onReady: (result: Timeline) => void };
-type Failure = "invalidSetup" | "changed" | "denied" | "unavailable" | "noSlots" | "observeFailed" | "hookPending";
+type Failure = "registrationPending" | "deploymentPending" | "invalidSetup" | "changed" | "denied" | "unavailable" | "noSlots" | "observeFailed" | "hookPending";
 export function PipelineSetup({ tenant, credential, onClose, onReady }: Props) {
   const t = useTranslations("PipelineConsole");
   const expire = useExpireEffectiveCredential();
   const current = useRef<AbortController | null>(null);
   const [alias, setAlias] = useState("");
   const [pool, setPool] = useState<Slot[]>([]);
+  const [catalog, setCatalog] = useState<Catalog>();
+  const [selection, setSelection] = useState<Registration>({ executorId: "", repository: "", externalRepositoryId: "",
+    authorizeRepository: false, hosting: "none", applicationId: "", deploymentId: "", component: "web" });
   const [slot, setSlot] = useState<Slot>();
   const [draft, setDraft] = useState({ project: "", binding: "", pipeline: "", entry: ".", deploy: false });
   const [stage, setStage] = useState<Stage | "discover">();
@@ -38,13 +42,24 @@ export function PipelineSetup({ tenant, credential, onClose, onReady }: Props) {
     setFailure(undefined);
     try {
       const client = setupClient(tenant, credential, signal);
-      if (!slot) {
+      const environment = registrationClient(tenant, credential, signal);
+      if (catalog) {
+        const registered = await environment.register(selection, catalog, (s) => { if (!signal.aborted) setStage(s); });
+        if (!signal.aborted) {
+          setCatalog(undefined);
+          setSlot(registered);
+          setDraft((value) => ({ ...value, deploy: Boolean(registered.profile.target) }));
+        }
+      } else if (!slot) {
         setStage("discover");
         const slots = await client.pool(alias);
-        if (!signal.aborted) {
-          setPool(slots);
-          if (!slots.length) setFailure("noSlots");
-        }
+        if (!slots.length) {
+          const available = await environment.catalog(alias);
+          if (!signal.aborted) {
+            setSelection((current) => ({ ...current, externalRepositoryId: "", authorizeRepository: false, hosting: "none" }));
+            setCatalog(available);
+          }
+        } else if (!signal.aborted) setPool(slots);
       } else {
         const timeline = await client.create(draft, slot, (s) => { if (!signal.aborted) setStage(s); });
         if (!signal.aborted) onReady(timeline);
@@ -54,7 +69,8 @@ export function PipelineSetup({ tenant, credential, onClose, onReady }: Props) {
       const problem = error instanceof HttpProblem ? error : undefined;
       if (problem?.status === 401) expire(credential);
       setFailure(problem?.status === 401 || problem?.status === 403 ? "denied" :
-        problem?.status === 409 ? "changed" : problem?.status === 400 ? "invalidSetup" :
+        problem?.code === "REGISTRATION_PENDING" ? "registrationPending" : problem?.code === "DEPLOYMENT_PENDING" ? "deploymentPending" :
+        !slot && !catalog && problem?.status === 409 && problem.code !== "SETUP_CHANGED" ? "noSlots" : problem?.status === 409 ? "changed" : problem?.status === 400 ? "invalidSetup" :
         problem?.code === "SOURCE_NOT_READY" ? "observeFailed" : problem?.code === "EXECUTOR_NOT_READY" ? "hookPending" : "unavailable");
     } finally {
       clearTimeout(deadline);
@@ -72,7 +88,8 @@ export function PipelineSetup({ tenant, credential, onClose, onReady }: Props) {
       <li aria-current={slot && !busy ? "step" : undefined}>{t("buildTarget")}</li>
       <li aria-current={slot && busy ? "step" : undefined}>{t("activate")}</li>
     </ol>
-    {!profile ? <>
+    {catalog ? <RegistrationFields value={selection} change={setSelection} catalog={catalog} busy={busy}
+      back={() => { setCatalog(undefined); setFailure(undefined); }} /> : !profile ? <>
       <div className={styles.lookup}>
         <FormField label={t("connection")}><Input name="connection" value={alias} pattern={namePattern} required
           maxLength={63} autoComplete="off" disabled={busy} placeholder="team-gitea"
@@ -135,4 +152,62 @@ export function PipelineSetup({ tenant, credential, onClose, onReady }: Props) {
     {stage && <p role="status">{t(stage)}…</p>}
     {failure && <Alert status="warning">{t(failure)}</Alert>}
   </form>;
+}
+
+function RegistrationFields({ catalog, value, change, busy, back }: {
+  catalog: Catalog; value: Registration; change: (value: Registration) => void; busy: boolean; back: () => void;
+}) {
+  const t = useTranslations("PipelineConsole");
+  const options = catalog.capacity;
+  const patch = (v: Partial<Registration>) => change({ ...value, ...v });
+  const selected = options.repositories.find((item) => item.externalRepositoryId === value.externalRepositoryId);
+  const field = (key: "executorId" | "applicationId" | "deploymentId" | "component", hint: string) =>
+    <FormField key={key} label={t(key)}><Input name={key} autoComplete="off" required disabled={busy} pattern={namePattern}
+      maxLength={key === "applicationId" && value.hosting === "new" ? 50 : 63} placeholder={hint}
+      value={value[key]} onChange={(e) => patch({ [key]: e.currentTarget.value })}/></FormField>;
+  return <>
+    <div className={styles.header}><strong><Server aria-hidden /> {t("register")}</strong>
+      <Button type="button" disabled={busy} variant="ghost" onClick={back}>{t("change")}</Button></div>
+    <Typography.Text tone="muted">{t("registerHint")}</Typography.Text>
+    <div className={styles.fields}>
+      {field("executorId", "orders-runner")}
+      <FormField label={t("zotPath")}><Input name="repository" required maxLength={128} autoComplete="off"
+        disabled={busy} placeholder="team/orders" pattern="team/[a-z0-9]+(?:[._\-][a-z0-9]+)*"
+        value={value.repository} onChange={(e) => patch({ repository: e.currentTarget.value })} /></FormField>
+      <div><strong>{t("environment")}</strong><code>{options.sourceConnectionId} · Linux/amd64</code>
+        <code title={options.registryPin}>Zot · {options.registryPin.slice(0, 19)}…</code></div>
+    </div>
+    <fieldset className={styles.choices} disabled={busy}>
+      <legend>{t("permission")}</legend>
+      {options.repositories.map((b) => <label key={b.externalRepositoryId} className={styles.choice}>
+        <input type="radio" name="repositoryId" value={b.externalRepositoryId} required
+          checked={b.externalRepositoryId === value.externalRepositoryId}
+          onChange={() => patch({ externalRepositoryId: b.externalRepositoryId, authorizeRepository: false })} />
+        <strong>{b.repositoryPath}</strong><code>{b.trustedDefaultBranch}</code>
+      </label>)}
+      <label className={styles.consent}>
+        <input type="checkbox" name="authorizeRepository" required disabled={!selected} checked={value.authorizeRepository}
+          onChange={(e) => patch({ authorizeRepository: e.currentTarget.checked })} />
+        <span>{t("authorizeRepository")}</span>
+      </label>
+    </fieldset>
+    <div className={styles.actions}>
+      <strong>{t("target")}</strong>
+      {(["none","existing","new"] as const).map((mode) => <Button key={mode} type="button"
+        disabled={busy || (mode !== "none" && !options.hosting) || (mode === "new" && !options.starter)}
+        variant={mode === value.hosting ? "primary" : "ghost"} aria-pressed={mode === value.hosting}
+        onClick={() => patch({ hosting: mode })}>{t(mode === "new" ? "newApp" : mode === "existing" ? "liveApp" : "publishOnly")}</Button>)}
+    </div>
+    {value.hosting !== "none" && <>
+      <div className={styles.fields}>{field("applicationId","orders")}{field("deploymentId","orders-production")}{field("component","web")}</div>
+      {value.hosting === "new" && options.starter ? <div className={styles.line}>
+        <Typography.Text tone="muted">{t("starterHint")}</Typography.Text>
+        <code>{options.starter.placementPolicyId} · {options.starter.digest.slice(0,19)}…</code>
+        <code>{options.starter.secretId} / {options.starter.secretVersion}</code>
+      </div> : <Typography.Text tone="muted">{t("liveHint")}</Typography.Text>}
+    </>}
+    <div className={styles.actions}>
+      <Button type="submit" disabled={busy || !value.authorizeRepository}>{t("grant")}<ArrowRight aria-hidden /></Button>
+    </div>
+  </>;
 }

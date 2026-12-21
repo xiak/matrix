@@ -8,7 +8,8 @@ import { useEffectiveCredential, useExpireEffectiveCredential } from "@/features
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { deliveryClient, pipelineID, type Timeline } from "../repositories/delivery";
 import { PipelineSetup } from "./PipelineSetup";
-import { setupClient } from "../repositories/provisioning";
+import { registrationClient } from "../repositories/registration";
+import { setupClient, pause } from "../repositories/provisioning";
 import styles from "./PipelineConsole.module.css";
 
 export function LivePipelineConsole({ tenant }: { tenant: string }) {
@@ -43,11 +44,13 @@ function Workspace({ tenant, credential }: Props) {
   const [result, setResult] = useState<Timeline>();
   const [log, setLog] = useState<LogView>();
   const [notice, setNotice] = useState<Notice>();
+  const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
   const date = (value: string) => new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "medium" });
   function clear() {
+    setConfirming(false);
     active.current?.abort();
     setPending(false);
     setLog(undefined);
@@ -55,6 +58,7 @@ function Workspace({ tenant, credential }: Props) {
     setNotice(undefined);
   }
   async function load(id?: string, cursor = 0) {
+    setConfirming(false);
     if (!pipelineID.test(query)) { clear(); setNotice("invalid"); return; }
     active.current?.abort();
     const request = new AbortController();
@@ -87,6 +91,7 @@ function Workspace({ tenant, credential }: Props) {
     }
   }
   async function toggle() {
+    setConfirming(false);
     if (!result?.executor || pending) return;
     active.current?.abort();
     const request = new AbortController();
@@ -108,6 +113,40 @@ function Workspace({ tenant, credential }: Props) {
     } finally {
       clearTimeout(timeout);
       if (active.current === request && !request.signal.aborted) setPending(false);
+    }
+  }
+  async function restore() {
+    if (!result || !confirming || pending) return;
+    active.current?.abort();
+    const request = new AbortController();
+    active.current = request;
+    const { signal } = request;
+    setNotice(undefined);
+    setPending(true);
+    setConfirming(false);
+    const timeout = setTimeout(() => {
+      request.abort();
+      if (active.current === request) { clear(); setNotice("unavailable"); }
+    }, 150000);
+    try {
+      const receipt = await registrationClient(tenant, credential, signal).rollback(result);
+      if (!signal.aborted) setResult({ ...result, rollbackRequest: receipt });
+      for (let i = 0; i < 78; i++) {
+        await pause(signal);
+        const page = await client.timeline(result.pipelineId, signal);
+        if (signal.aborted) return;
+        setResult(page);
+        if (page.deliveries[0]?.candidate.runId !== receipt.runId ||
+            ["ROLLED_BACK","ROLLBACK_FAILED"].includes(page.deliveries[0].phase)) break;
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      const status = error instanceof HttpProblem ? error.status : 0;
+      if (status === 401) expire(credential);
+      setNotice(status === 401 || status === 403 ? "denied" : status === 409 ? "changed" : "unavailable");
+    } finally {
+      clearTimeout(timeout);
+      if (active.current === request && !signal.aborted) setPending(false);
     }
   }
   const slot = result?.executor;
@@ -145,6 +184,21 @@ function Workspace({ tenant, credential }: Props) {
           <time dateTime={slot.lastSeen}>{t("heartbeat")} {date(slot.lastSeen)}</time></div>
         <Typography.Text tone="muted">{slot.command.paused ? t("pauseHint") : slot.ready ? t("nextMR") : t("refreshHint")}</Typography.Text>
       </section>}
+      {slot && result.enrollment?.target && latest?.handoff && latest.artifact && latest.version > 0 &&
+        ["DEPLOYED","DEPLOY_FAILED"].includes(latest.phase) && <section className={styles.restore} aria-label={t("rollback")}>
+          <div className={styles.header}>
+            <strong>{t("generation")} {latest.handoff.generation} · {result.enrollment.target.deploymentId} / {result.enrollment.target.component}</strong>
+            {result.rollbackRequest ? <Badge status="info">{t("rollbackQueued")}</Badge> :
+              !confirming && <Button type="button" disabled={pending || !slot.online} variant="ghost"
+                onClick={() => setConfirming(true)}>{t("rollback")}</Button>}
+          </div>
+          {confirming && <div role="group" aria-label={t("confirmRollback")}>
+            <p>{t("previous")} <code>{latest.handoff.previousRevisionId}</code> · {t("generation")} {latest.handoff.sourceGeneration}</p>
+            <p>{t("restoreHint")}</p>
+            <div className={styles.actions}><Button type="button" onClick={() => void restore()} disabled={pending}>{t("confirmRollback")}</Button>
+              <Button type="button" variant="ghost" onClick={() => setConfirming(false)}>{t("noRollback")}</Button></div>
+          </div>}
+        </section>}
       <div className={styles.summary}>
         <div><span><GitPullRequest />{t("latestCheck")}</span>{result.checks[0] ?
           <strong>#{result.checks[0].changeNumber} <State value={result.checks[0].state} /></strong> : t("empty")}</div>

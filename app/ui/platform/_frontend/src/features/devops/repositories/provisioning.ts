@@ -1,7 +1,7 @@
 import { HttpProblem, requestJSON, requestToken } from "@/infrastructure/http/jsonRequest";
 import { deliveryClient, pipelineID, type Timeline, checkSlot, type BuildCommand, type SlotStatus } from "./delivery";
 
-type Location = { applicationId: string; deploymentId: string; component: string; generation: number; resourceVersion: number };
+export type Location = { applicationId: string; deploymentId: string; component: string; generation: number; resourceVersion: number };
 export type Slot = {
   digest: string; online: boolean; lastSeen: string; assignment?: { pipelineId: string; command: BuildCommand };
   profile: {
@@ -12,7 +12,7 @@ export type Slot = {
   };
 };
 export type Setup = { project: string; binding: string; pipeline: string; entry: string; deploy: boolean };
-export type Stage = "resources" | "observe" | "activate" | "hook";
+export type Stage = "establish" | "registering" | "resources" | "observe" | "activate" | "hook";
 type Resource = {
   metadata: { id: string; scope: { tenantId: string }; resourceVersion: number };
   projectId?: string; spec?: Record<string, string>; status?: { health: string };
@@ -25,7 +25,7 @@ export const namePattern = "[a-z0-9](?:[a-z0-9\\-]{0,61}[a-z0-9])?";
 export const entryPattern = "\\.(/cmd/[a-zA-Z0-9][a-zA-Z0-9_\\-]{0,62})?";
 function conflict(): never { throw new HttpProblem(409, "SETUP_CHANGED"); }
 
-async function pause(signal: AbortSignal) {
+export async function pause(signal: AbortSignal) {
   await new Promise<void>((resolve, reject) => {
     signal.throwIfAborted();
     const stop = () => { clearTimeout(timer); reject(signal.reason); };

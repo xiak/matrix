@@ -1602,6 +1602,55 @@ ALTER TABLE delivery.delivery_executors ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.delivery_executors FORCE ROW LEVEL SECURITY;
 ALTER TABLE delivery.executor_assignments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.executor_assignments FORCE ROW LEVEL SECURITY;
+-- One account-bound node offers unassigned capacity. The first user
+-- authorization freezes its profile. Liveness never changes the grant.
+CREATE TABLE IF NOT EXISTS delivery.executor_capacity (
+    tenant_id text COLLATE "C" NOT NULL,
+    connection_id text COLLATE "C" NOT NULL,
+    principal jsonb NOT NULL,
+    public_key text COLLATE "C" NOT NULL CHECK (public_key ~ '^[a-f0-9]{64}$'),
+    document jsonb NOT NULL,
+    seen_at timestamptz NOT NULL,
+    PRIMARY KEY (tenant_id,connection_id,principal),
+    UNIQUE (tenant_id,public_key),
+    CHECK ((document->>'sourceConnectionId'=connection_id AND document#>>'{scope,tenantId}'=tenant_id
+        AND document->>'publicKey'=public_key) IS TRUE)
+);
+CREATE TABLE IF NOT EXISTS delivery.executor_registrations (
+    tenant_id text COLLATE "C" NOT NULL,
+    connection_id text COLLATE "C" NOT NULL,
+    principal jsonb NOT NULL,
+    executor_id text COLLATE "C" NOT NULL,
+    document jsonb NOT NULL,
+    decision_id text COLLATE "C" NOT NULL,
+    request_id text COLLATE "C" NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant_id,connection_id,principal),
+    UNIQUE (tenant_id,executor_id),
+    FOREIGN KEY (tenant_id,connection_id,principal) REFERENCES delivery.executor_capacity,
+    CHECK ((document->>'id'=executor_id AND document#>>'{scope,tenantId}'=tenant_id
+        AND document#>>'{binding,sourceConnectionId}'=connection_id) IS TRUE)
+);
+CREATE TABLE IF NOT EXISTS delivery.rollback_requests (
+    tenant_id text COLLATE "C" NOT NULL,
+    pipeline_id text COLLATE "C" NOT NULL,
+    revision_digest text COLLATE "C" NOT NULL,
+    run_id text COLLATE "C" NOT NULL,
+    principal jsonb NOT NULL,
+    document jsonb NOT NULL,
+    decision_id text COLLATE "C" NOT NULL,
+    request_id text COLLATE "C" NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant_id,pipeline_id,run_id),
+    FOREIGN KEY (tenant_id,pipeline_id,revision_digest) REFERENCES delivery.mainline_enrollments,
+    CHECK ((document->>'runId'=run_id AND (document->>'version')::bigint>0) IS TRUE)
+);
+ALTER TABLE delivery.executor_capacity ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.executor_capacity FORCE ROW LEVEL SECURITY;
+ALTER TABLE delivery.executor_registrations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.executor_registrations FORCE ROW LEVEL SECURITY;
+ALTER TABLE delivery.rollback_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.rollback_requests FORCE ROW LEVEL SECURITY;
 CREATE TABLE IF NOT EXISTS delivery.mainline_history (
     tenant_id text COLLATE "C" NOT NULL,
     pipeline_id text COLLATE "C" NOT NULL,
@@ -1699,6 +1748,7 @@ BEGIN
         'mutations', 'audit_operations',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
+        'executor_capacity', 'executor_registrations', 'rollback_requests',
         'mainline_enrollments', 'mainline_history', 'artifact_versions'
     ]
     LOOP
@@ -8610,6 +8660,8 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
     FROM matrix_devops_api, matrix_devops_source_fetcher,
          matrix_devops_worker, matrix_devops_source_observer,
          matrix_devops_check_reporter;
+GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests TO matrix_devops_api;
+GRANT UPDATE (seen_at,document) ON delivery.executor_capacity TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.delivery_executors, delivery.executor_assignments TO matrix_devops_api;
 GRANT UPDATE (seen_at,ready_for) ON delivery.delivery_executors TO matrix_devops_api;
 GRANT SELECT ON delivery.projects TO matrix_devops_api;

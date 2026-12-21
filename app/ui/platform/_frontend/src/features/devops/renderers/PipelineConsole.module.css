@@ -97,3 +97,28 @@
   .setup { padding: 0.75rem; }
   .setup .lookup > :first-child { min-width: 0; flex-basis: 100%; }
 }
+
+.choices {
+  display: grid;
+  gap: .65rem;
+  min-width: 0;
+  margin: 0;
+  padding: .8rem 1rem;
+  border: var(--xiak-border-subtle);
+  border-radius: var(--xiak-radius-small);
+}
+.choices legend { font-weight: 600; padding-inline: .35rem; }
+.choice, .consent {
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  min-width: 0;
+}
+.choice { flex-wrap: wrap; }
+.consent { align-items: baseline; font-size: .9rem; }
+.choices input { margin: 0; flex: none; accent-color: var(--xiak-color-accent-text); }
+.choices code, .setup code { overflow-wrap: anywhere; white-space: normal; }
+.restore { padding: 1rem; border: var(--xiak-border-subtle); border-radius: var(--xiak-radius-small); overflow-wrap: anywhere; }
+.restore p { margin: .5rem 0; }

@@ -5346,6 +5346,23 @@ func verifyIndependentApplication(ctx context.Context, root, id, phase string) e
 		}
 		return nil
 	}
+	if phase == "starter" && os.Getenv("MATRIX_COMPOSE_DELIVERY") != "" {
+		// Only installation-owned material is staged. Application, configuration,
+		// revision and deployment must first be created by the console user.
+		secret, _, err := g.provisionSecret()
+		defer clear(secret)
+		image, ok := workloadImage(bundle.Manifest)
+		if err != nil || !ok {
+			return fail("starter-material")
+		}
+		metadata, err := json.Marshal(map[string]string{
+			"locator": "offline.matrix.invalid/verification", "digest": image.SourceDigest, "placementPolicyId": string(placementPolicyID),
+			"secretId": string(secretID), "secretVersion": secretVersion, "setting": settingOne})
+		if err != nil || os.WriteFile(filepath.Join(work, "private", "starter.json"), metadata, 0600) != nil {
+			return fail("starter-template")
+		}
+		return nil
+	}
 	if phase == "initial" {
 		secret, _, err := g.provisionSecret()
 		defer clear(secret)

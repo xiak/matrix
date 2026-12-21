@@ -317,7 +317,7 @@ prepare_runner() {
   server="$(jq -er '.result.serverCAFingerprint' "$delivery/mx.json")"
   runner="$(jq -er '.result.runnerCAFingerprint' "$delivery/mx.json")"
   devops_command runner-node request --root "$node" --release "$delivery/export" --trust-key "$work/trust.json" \
-    --installation "mxi-${control_project#matrix-}" --node runner-one --slots 1 --gateway-origin https://127.0.0.1:8444 \
+    --installation "mxi-${control_project#matrix-}" --node managed-slot-host --slots 1 --gateway-origin https://127.0.0.1:8444 \
     --server-ca-fingerprint "$server" --runner-ca-fingerprint "$runner"
   devops_command runner-node enroll --root "$MATRIX_PHASE1_ROOT" --request "$node/enrollment-request.json" --output "$delivery/issued.json"
   # Run the signed binary with the same isolated credential and storage
@@ -484,59 +484,54 @@ prepare_console() {
   product_id=APPLICATION_PAAS product install 1 success --bundle "$work/APPLICATION_PAAS-v1.3.0" --trust-key "$work/APPLICATION_PAAS-trust.json"
   offset=$((offset+1))
   export MATRIX_CONSOLE_HOSTING=1
-  MATRIX_DYNAMIC_SERVICE=APPLICATION_PAAS probe_product initial
+  MATRIX_DYNAMIC_SERVICE=APPLICATION_PAAS probe_product starter
   worker="$(docker ps -q --filter label=com.docker.compose.service=paas-worker)"
   [[ "$worker" =~ ^[a-f0-9]{12}$ ]]
   worker_root="$(docker inspect "$worker" | jq -er '.[0].Config.Env[] | select(startswith("MATRIX_PAAS_WORKER_BINDING_ROOT=")) | split("=")[1]')"
   [[ "$worker_root" == "$MATRIX_PHASE1_ROOT/"* && -d "$worker_root" ]]
   install -d -m 700 "$worker_root/registry-grants"
-  jq -nc --rawfile cert "$zot_root/server.crt" --rawfile reader "$zot_root/zot-reader" '{
-    tenant:"organization-default",application:"phase1-application",deployment:"phase1-deployment",
-    component:"web",repository:"team/sum",certificate:$cert,reader:$reader
-  }' > "$worker_root/registry-grants/$digest.json"
-  chmod 600 "$worker_root/registry-grants/$digest.json"
+  [[ ! -e "$worker_root/registry-grants/$digest.json" ]]
   net="mx-artifacts-${digest:0:16}"
   docker network create --internal "$net" >/dev/null
   docker network connect --alias "mx-oci-${digest:0:32}" "$net" "$zot_ingress"
   docker network connect "$net" "$worker"
   hosted="$MATRIX_PHASE1_EDGE/api/platform/paas/v1/deployments/phase1-deployment"
-  deployment="$(curl --silent --show-error --fail "${tls[@]}" --max-time 20 -H "@$delivery/api-auth" "$hosted" |
-    jq -ec 'select(.generation==1 and .status.phase=="READY" and .status.observedGeneration==1) |
-    {applicationId:"phase1-application",deploymentId:.metadata.id,component:"web",generation:.generation,resourceVersion:.metadata.resourceVersion}')"
+  for resource in applications/phase1-application deployments/phase1-deployment; do
+    [[ "$(curl -sS "${tls[@]}" --max-time 20 -H "@$delivery/api-auth" --output /dev/null --write-out '%{http_code}' "$MATRIX_PHASE1_EDGE/api/platform/paas/v1/$resource")" == 404 ]]
+  done
   jq -c '{loginName:"admin",password:(.AdministratorPassword | @base64d),requestId:"hosting-admission"}' "$work/private/retained.json" |
     curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H 'Content-Type: application/json' --data-binary @- \
       "$MATRIX_PHASE1_EDGE/api/iam/v1/auth/login" | jq -jer '.credential | select(length>32)' > "$node/hosting-token"
   chmod 600 "$node/hosting-token"
-  echo 'PASS application baseline generation 1 and scoped registry reader'
+  echo 'PASS no application, deployment or scoped registry permission before the browser session'
   seed_prices
   enable_native_events
   flush_source
-  # Installation policy describes the authorized resources of this account.
-  # It contains no project, pipeline, selected build package, revision or commit.
-  jq -nc --argjson target "$deployment" --arg gateway "$MATRIX_PHASE1_EDGE" --arg registry "$registry" \
-    --arg origin "$origin" --arg pin "sha256:$digest" '{
-    gateway:$gateway,registry:$registry,runnerSocket:"/run/delivery.sock",
-    profile:{id:"runner-one",scope:{tenantId:"organization-default"},publicKey:"",
-      source:{adapterId:"source-adapter-gitea-v1",endpointOrigin:$origin,webhookSecretRef:"phase1-webhook",
-        fetchCredentialRef:"phase1-fetch",reportCredentialRef:"phase1-report"},
-      binding:{sourceConnectionId:"phase1-source",externalRepositoryId:"1",repositoryPath:"matrix_owner/service",trustedDefaultBranch:"main"},
-      registryPin:$pin,repository:"team/sum",target:$target}}' > "$node/pool.json"
+  # An account connector holds only infrastructure and product-scoped credentials.
+  # The linked Gitea account and the template are independent of the user's choices.
+  jq -nc --arg gateway "$MATRIX_PHASE1_EDGE" --arg registry "$registry" --arg grantRoot "$worker_root/registry-grants" \
+    --arg origin "$origin" --slurpfile starter "$work/private/starter.json" '{
+    gateway:$gateway,registry:$registry,runnerSocket:"/run/delivery.sock",registryGrantRoot:$grantRoot,starter:$starter[0],
+    scope:{tenantId:"organization-default"},sourceConnectionId:"phase1-source",
+    source:{adapterId:"source-adapter-gitea-v1",endpointOrigin:$origin,webhookSecretRef:"phase1-webhook",
+      fetchCredentialRef:"phase1-fetch",reportCredentialRef:"phase1-report"}}' > "$node/environment.json"
   install -m 600 "$delivery/webhook" "$node/webhook"
   jq -nc '{name:"matrix-hook",scopes:["write:repository","read:user"]}' |
     gitea "/api/v1/users/$owner/tokens" --data-binary @- | jq -jer '.sha1 | select(length>=32)' > "$node/hook-token"
   openssl rand -hex 32 | tr -d '\n' > "$node/signer"
   openssl rand -hex 32 | tr -d '\n' > "$node/registry-writer"
-  chmod 600 "$node/pool.json" "$node/gateway-token" "$node/signer" "$node/hook-token" "$node/registry-writer"
+  chmod 600 "$node/environment.json" "$node/gateway-token" "$node/signer" "$node/hook-token" "$node/registry-writer"
   "$delivery/mainline" serve "$node" 2>"$delivery/watcher-log" &
   watcher=$!
   for _ in $(seq 1 45); do
     kill -0 "$watcher"
-    if [[ "$(delivery_sql 'SELECT count(*) FROM delivery.delivery_executors')" == 1 ]]; then break; fi
+    if [[ "$(delivery_sql 'SELECT count(*) FROM delivery.executor_capacity')" == 1 ]]; then break; fi
     sleep 1
   done
-  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.delivery_executors')" == 1 ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.executor_capacity')" == 1 ]]
   [[ "$(delivery_sql 'SELECT (SELECT count(*) FROM delivery.projects)+(SELECT count(*) FROM delivery.source_connections)+(SELECT count(*) FROM delivery.repository_bindings)+(SELECT count(*) FROM delivery.pipelines)+(SELECT count(*) FROM delivery.mainline_enrollments)')" == 0 ]]
-  [[ ! -e "$node/request.json" ]]
+  [[ ! -e "$node/request.json" && ! -e "$node/pool.json" ]]
+  [[ "$(delivery_sql 'SELECT (SELECT count(*) FROM delivery.delivery_executors)+(SELECT count(*) FROM delivery.executor_registrations)+(SELECT count(*) FROM delivery.rollback_requests)')" == 0 ]]
   gitea "$repo/hooks" | jq -e 'length==0' >/dev/null
   next_phase devops-console-setup
   MATRIX_CONSOLE_ACTION=create selection_browser create-pipeline dynamic-order || {
@@ -546,6 +541,12 @@ prepare_console() {
     return 1
   }
   jq -e '.execution.consoleStage=="paused"' "$work/evidence/create-pipeline/report.json" >/dev/null
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.executor_registrations')" == 1 ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.delivery_executors')" == 1 ]]
+  jq -e '.profile.id=="runner-one" and .profile.repository=="team/sum" and .profile.binding.repositoryPath=="matrix_owner/service" and .profile.target.deploymentId=="phase1-deployment"' "$node/pool.json" >/dev/null
+  jq -e '.application=="phase1-application" and .deployment=="phase1-deployment" and .component=="web" and .repository=="team/sum"' "$worker_root/registry-grants/$digest.json" >/dev/null
+  MATRIX_DYNAMIC_SERVICE=APPLICATION_PAAS probe_product baseline
+  echo 'PASS browser registration, Gitea consent, new application generation 1 and scoped registry reader'
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_enrollments')" == 1 ]]
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.executor_assignments')" == 2 ]]
   gitea "$repo/hooks" | jq -er 'select(length==1 and .[0].active==true) | .[0].id' > "$delivery/hook-id"
@@ -621,10 +622,7 @@ publish_mainline() {
     fi
     sleep 2
   done
-  kill -TERM "$watcher"
-  wait "$watcher"
   [[ "$delivery_state" == DEPLOYED && "$restored" == 1 ]]
-  "$delivery/mainline" reconcile "$node"
   curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H "@$delivery/api-auth" "$timeline" |
     jq -ec --arg run "$run" --arg merge "$merge" '
       select((.deliveries|length)==1 and .deliveries[0].attempt==2 and .deliveries[0].phase=="DEPLOYED" and .deliveries[0].handoff.generation==2 and
@@ -661,8 +659,13 @@ publish_mainline() {
   echo 'PASS hosted order discount threshold and 2000-cent cap, five prices on generation 2'
   echo 'PASS rejected negative, malformed and out-of-range order amounts'
   next_phase devops-hosted-rollback
-  "$delivery/mainline" rollback "$node"
-  "$delivery/mainline" rollback "$node"
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.rollback_requests')" == 0 ]]
+  MATRIX_CONSOLE_ACTION=rollback selection_browser rollback-deployment dynamic-reopened
+  jq -e '.execution.consoleStage=="rolled-back" and .execution.rollbackRequests==2' "$work/evidence/rollback-deployment/report.json" >/dev/null
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.rollback_requests')" == 1 ]]
+  kill -TERM "$watcher"
+  wait "$watcher"
+  echo 'PASS two browser confirmations, one rollback request and one observed operation'
   [[ "$(delivery_sql 'SELECT phase FROM delivery.mainline_history ORDER BY version DESC LIMIT 1')" == ROLLED_BACK ]]
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_history')" == 10 ]]
   curl --silent --show-error --fail "${tls[@]}" --max-time 20 -H "@$delivery/api-auth" "$hosted" |

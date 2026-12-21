@@ -111,6 +111,9 @@ func (o operator) bind(grant request) error {
 
 func (o operator) synchronize(ctx context.Context, key ed25519.PrivateKey, c capacity, ready string) (string, bool, error) {
 	p := c.Profile
+	if ready == "paused" {
+		ready = ""
+	}
 	h := domain.ExecutorHeartbeat{Profile: p, ObservedAt: time.Now().UTC().Truncate(time.Microsecond), ReadyFor: ready}
 	h.Signature = hex.EncodeToString(ed25519.Sign(key, h.SigningBytes()))
 	var state mainline.Executor
@@ -129,7 +132,7 @@ func (o operator) synchronize(ctx context.Context, key ed25519.PrivateKey, c cap
 		return "", false, err
 	}
 	if a.Command.Paused {
-		return "", false, nil
+		return "paused", false, nil
 	}
 	if ready == a.Digest() && state.Ready {
 		return ready, true, nil
@@ -167,6 +170,9 @@ func (o operator) serve(ctx context.Context) error {
 		return err
 	}
 	defer clear(key)
+	if err := o.register(ctx, key); err != nil {
+		return err
+	}
 	c, err := o.capacity(key)
 	if err != nil {
 		return err
@@ -200,9 +206,13 @@ func (o operator) serve(ctx context.Context) error {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "executor observation pending")
 		}
-		if enabled && !running {
+		if err == nil && !running && (enabled || ready == "paused") {
 			running = true
-			go func() { done <- o.reconcile(ctx, "reconcile") }()
+			mode := "reconcile"
+			if !enabled {
+				mode = "recovery"
+			}
+			go func() { done <- o.reconcile(ctx, mode) }()
 		}
 		select {
 		case <-ctx.Done():

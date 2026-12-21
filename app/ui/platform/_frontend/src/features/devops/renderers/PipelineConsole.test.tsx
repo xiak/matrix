@@ -165,3 +165,48 @@ it("enables a confirmed revision through the form and drains the selected execut
   expect(JSON.parse(posts[5]![1].body)).toEqual({ ...command, expectedVersion: 1, paused: true });
   for (const [, init] of posts) expect(init.headers["Idempotency-Key"]).toBeTruthy();
 });
+
+it("needs explicit repository consent and refuses a stale hosting generation before registering", async () => {
+  const capacity = { scope: { tenantId: "tenant" }, sourceConnectionId: "source", registryPin: digest,
+    repositories: [slot.profile.binding], hosting: true };
+  const stale = { metadata: { id: "prod", scope: { tenantId: "tenant" }, resourceVersion: 4 },
+    generation: 3, status: { phase: "READY", observedGeneration: 2, observedApplicationRevisionId: "previous" },
+    spec: { applicationRevisionId: "current", components: [{ name: "web", replicas: 1 }] } };
+  const requests = vi.fn().mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json({ online: true, digest, capacity }))
+    .mockResolvedValueOnce(Response.json(stale));
+  vi.stubGlobal("fetch", requests);
+  render(view());
+  const fill = (key: string, value: string) => fireEvent.change(document.querySelector('input[name="' + key + '"]')!, { target: { value } });
+  fireEvent.click(screen.getByRole("button", { name: /创建流水线|Create pipeline/ }));
+  fill("connection","source");
+  fireEvent.click(screen.getByRole("button", { name: /查找仓库|Find repositories/ }));
+  const confirm = await screen.findByRole("button", { name: /授权并注册|Authorize and register/ });
+  fill("executorId","node-one");
+  fill("repository","team/orders");
+  fireEvent.click(screen.getByRole("radio"));
+  expect((confirm as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: /关联已有|Link existing/ }));
+  fill("applicationId","orders");
+  fill("deploymentId","prod");
+  fireEvent.click(confirm);
+  await screen.findByText(/同名资源不匹配|existing resource differs/);
+  expect(requests).toHaveBeenCalledTimes(3);
+  for (const [,init] of requests.mock.calls) expect(init.method).not.toBe("POST");
+});
+
+it("requires a separate rollback confirmation and discards that confirmation on a query change", async () => {
+  const delivery = { ...state.deliveries[0], phase: "DEPLOYED", version: 8, handoff: {
+    sourceGeneration: 1, generation: 2, expectedResourceVersion: 3, observedResourceVersion: 5,
+    previousRevisionId: "orders-r1", operationId: "deploy-one", applicationRevisionId: "orders-r2"
+  } };
+  const f = vi.fn().mockResolvedValueOnce(Response.json({ ...configured, deliveries: [delivery], artifacts: [artifact] }));
+  vi.stubGlobal("fetch", f);
+  render(view());
+  load();
+  fireEvent.click(await screen.findByRole("button", { name: /回滚部署|Roll back deployment/ }));
+  await screen.findByRole("button", { name: /确认回滚|Confirm rollback/ });
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "another-pipeline" } });
+  expect(screen.queryByRole("button", { name: /确认回滚|Confirm rollback/ })).toBeNull();
+  expect(f).toHaveBeenCalledTimes(1);
+});

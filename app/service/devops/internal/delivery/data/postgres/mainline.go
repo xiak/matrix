@@ -168,6 +168,18 @@ func (t mainlineTx) Snapshot(ctx context.Context) (mainline.Timeline, error) {
 	if err := rows.Err(); err != nil {
 		return state, err
 	}
+	if len(state.Deliveries) > 0 {
+		err = t.tx.QueryRow(ctx, `SELECT document FROM delivery.rollback_requests WHERE tenant_id=$1 AND pipeline_id=$2 AND revision_digest=$3 AND run_id=$4`, tenant, id, state.Revision, state.Deliveries[0].Candidate.RunID).Scan(&raw)
+		if err == nil {
+			var r domain.RollbackRequest
+			if decodeDocument("RollbackRequest", raw, &r) != nil || r.RunID != state.Deliveries[0].Candidate.RunID {
+				return state, domain.ErrPublicationDenied
+			}
+			state.Rollback = &r
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return state, err
+		}
+	}
 	state.Executor, err = t.executorStatus(ctx, state)
 	return state, err
 }

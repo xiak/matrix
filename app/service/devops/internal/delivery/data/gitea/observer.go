@@ -271,8 +271,9 @@ type repositoryResponse struct {
 }
 
 type permission struct {
-	Pull bool `json:"pull"`
-	Push bool `json:"push"`
+	Admin bool `json:"admin"`
+	Pull  bool `json:"pull"`
+	Push  bool `json:"push"`
 }
 
 func providerJSON(

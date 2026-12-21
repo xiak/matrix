@@ -20,6 +20,7 @@ type Check struct {
 }
 
 type Timeline struct {
+	Rollback   *domain.RollbackRequest  `json:"rollbackRequest,omitempty"`
 	Executor   *ExecutorStatus          `json:"executor,omitempty"`
 	PipelineID devops.ResourceID        `json:"pipelineId"`
 	ProjectID  devops.ResourceID        `json:"projectId"`
@@ -31,6 +32,10 @@ type Timeline struct {
 }
 
 type Transaction interface {
+	RequestRollback(context.Context, domain.RollbackRequest) error
+	Advertise(context.Context, domain.CapacityObservation) error
+	Catalog(context.Context) (Catalog, error)
+	Register(context.Context, domain.ExecutorProfile) error
 	ExecutorStore
 	Snapshot(context.Context) (Timeline, error)
 	Activate(context.Context, domain.Enrollment) error
@@ -107,6 +112,9 @@ func (l Ledger) Report(ctx context.Context, a port.Authorization, id devops.Reso
 				return nil
 			}
 			if state.Executor != nil && !state.Executor.Ready && (c.Phase == domain.Building || c.Phase == domain.Deploying) {
+				return ErrStale
+			}
+			if c.Phase == domain.RollingBack && state.Executor != nil && (state.Rollback == nil || !state.Rollback.Matches(*state.Enrollment, d)) {
 				return ErrStale
 			}
 			next, err := d.Advance(*state.Enrollment, c, now)

@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
@@ -87,4 +89,40 @@ func EnsureNativeHook(ctx context.Context, client *http.Client, p domain.Executo
 		return domain.ErrPublicationDenied
 	}
 	return nil
+}
+
+// ManagedRepositories lists only repositories owned and administered by
+// the linked Gitea account. A collaborator cannot authorize a foreign hook.
+func ManagedRepositories(ctx context.Context, client *http.Client, source devops.SourceConnectionSpec, id devops.ResourceID, token []byte) ([]devops.RepositoryBindingSpec, error) {
+	origin, ok := sourcetrust.PublicOrigin(source.EndpointOrigin)
+	if !ok || client == nil || client.CheckRedirect == nil || len(token) < 32 {
+		return nil, domain.ErrPublicationDenied
+	}
+	var actor userResponse
+	code, err := providerJSON(ctx, client, origin, "/api/v1/user", token, &actor)
+	if err != nil || code != http.StatusOK || !validUser(actor) {
+		return nil, domain.ErrPublicationDenied
+	}
+	var candidates []repositoryResponse
+	code, err = providerJSON(ctx, client, origin, "/api/v1/user/repos?limit=50", token, &candidates)
+	if err != nil || code != http.StatusOK {
+		return nil, domain.ErrPublicationDenied
+	}
+	var out []devops.RepositoryBindingSpec
+	for _, r := range candidates {
+		if r.Permissions == nil || !r.Permissions.Admin || !r.Permissions.Push || !r.Permissions.Pull || !strings.HasPrefix(r.FullName, actor.Login+"/") {
+			continue
+		}
+		b := devops.RepositoryBindingSpec{SourceConnectionID: id, ExternalRepositoryID: devops.ResourceID(strconv.FormatInt(r.ID, 10)), RepositoryPath: r.FullName, TrustedDefaultBranch: r.DefaultBranch}
+		if devops.ValidateRepositoryBindingSpec(b) == nil && repositoryMatches(devops.SourceConnection{Spec: source}, devops.RepositoryBinding{Spec: b}, r) {
+			out = append(out, b)
+		}
+	}
+	if len(out) == 0 {
+		return nil, domain.ErrPublicationDenied
+	}
+	slices.SortFunc(out, func(a, b devops.RepositoryBindingSpec) int {
+		return strings.Compare(a.RepositoryPath, b.RepositoryPath)
+	})
+	return out, nil
 }
