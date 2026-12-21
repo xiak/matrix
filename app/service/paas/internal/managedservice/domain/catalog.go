@@ -16,6 +16,7 @@ const LogstashOfferingID = managedservicev1.LogstashOfferingID
 const KibanaOfferingID = managedservicev1.KibanaOfferingID
 const RedisOfferingID = managedservicev1.RedisOfferingID
 const GiteaOfferingID = managedservicev1.GiteaOfferingID
+const ZotOfferingID = managedservicev1.ZotOfferingID
 
 // ElasticsearchMatches checks the immutable product dependency selection.
 // Account ownership, current use permission and concurrent deletion are
@@ -44,6 +45,7 @@ func SupportedCatalog() Catalog {
 		newDefinition(managedservicev1.KibanaServiceID, "Kibana", "连接本账号 Elasticsearch 的可视化分析服务。"),
 		newDefinition(managedservicev1.RedisServiceID, "Redis", "由 Matrix 管理、带密码认证与持久化的缓存服务。"),
 		newDefinition(managedservicev1.GiteaServiceID, "代码托管", "独立的 Gitea 私有代码空间，支持 HTTPS Git 和合并请求。"),
+		newDefinition(managedservicev1.ZotServiceID, "OCI 制品仓库", "独立的 Zot 镜像仓库，分离发布与只读访问。"),
 	}
 	references := make(map[string]managedservicev1.ServiceDefinitionReference, len(definitions))
 	for _, definition := range definitions {
@@ -129,6 +131,14 @@ func SupportedCatalog() Catalog {
 			QuotaShapes: []managedservicev1.QuotaShape{
 				{ID: "rabbitmq-small", DisplayName: "开发型", CPUMillicores: 500, MemoryMiB: 768, StorageGiB: 10},
 				{ID: "rabbitmq-medium", DisplayName: "标准型", CPUMillicores: 1000, MemoryMiB: 1536, StorageGiB: 20},
+			},
+		},
+		{
+			ID: ZotOfferingID, Service: references[managedservicev1.ZotServiceID],
+			DisplayName: "Zot 2.1", Description: "私有 OCI 仓库，按摘要存取并保留镜像。",
+			EngineFamily: "zot", EngineVersion: "2.1.24", State: managedservicev1.OfferingAvailable,
+			QuotaShapes: []managedservicev1.QuotaShape{
+				{ID: "zot-small", DisplayName: "开发型", CPUMillicores: 1000, MemoryMiB: 1024, StorageGiB: 10},
 			},
 		},
 	})

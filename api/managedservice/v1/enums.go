@@ -31,6 +31,8 @@ const (
 	KibanaOfferingID        = "kibana-8.19"
 	RedisServiceID          = "redis"
 	RedisOfferingID         = "redis-8.2"
+	ZotServiceID            = "zot"
+	ZotOfferingID           = "zot-2.1"
 )
 
 const (

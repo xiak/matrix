@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +25,7 @@ import (
 	"github.com/xiak/matrix/app/adapter/apphosting/compose"
 	"github.com/xiak/matrix/app/adapter/managedservice/localcontainer"
 	"github.com/xiak/matrix/app/adapter/managedservice/localgitea"
+	"github.com/xiak/matrix/app/adapter/managedservice/localzot"
 )
 
 type hostedInstance struct {
@@ -241,4 +244,116 @@ func TestGiteaRuntime(t *testing.T) {
 	a.delete(t, ctx)
 	b.request(t, ctx, owner, peer, "GET", "/api/v1/user", "", nil, 200)
 	b.delete(t, ctx)
+}
+
+func TestZotRuntime(t *testing.T) {
+	image := os.Getenv("MATRIX_ZOT_IMAGE_ID")
+	if image == "" {
+		t.Skip("requires pinned Zot and product endpoint images")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+	root := t.TempDir()
+	space := func(n int) *hostedInstance {
+		c := InstallationConfig{Root: filepath.Join(root, "managed-zot"), ImageID: image, EndpointImageID: os.Getenv("MATRIX_PRODUCT_ENDPOINT_IMAGE_ID"), Runtime: &lostResponseRuntime{LocalRuntime: compose.NewLocalRuntime(), loseNextApply: n == 1}, Request: requestFor("zot")}
+		c.Request.TenantID = fmt.Sprintf("registry-%d-%d", time.Now().UnixNano(), n)
+		p, err := localzot.New(localzot.Config{Root: c.Root, ImageID: c.ImageID, EndpointImageID: c.EndpointImageID, Runtime: c.Runtime})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return startHosted(t, ctx, c, p)
+	}
+	a := space(1)
+	publisher := a.password(t, "zot-password")
+	reader := a.password(t, "zot-reader")
+	if err := VerifyRegistry(ctx, a.client, a.result.Endpoint, localzot.Publisher, []byte(publisher), false); err != nil {
+		t.Fatal(err)
+	}
+	const write = "/v2/team/orders/blobs/uploads/"
+	a.request(t, ctx, localzot.Reader, reader, "POST", write, "", nil, 401, 403)
+	a.request(t, ctx, localzot.Publisher, publisher, "POST", "/v2/other/orders/blobs/uploads/", "", nil, 401, 403)
+	a.request(t, ctx, "", "", "GET", "/v2/team/orders/tags/list", "", nil, 401, 403)
+	a.request(t, ctx, localzot.Publisher, publisher, "DELETE", "/v2/team/orders/manifests/stable", "", nil, 405)
+	b := space(2)
+	b.request(t, ctx, localzot.Publisher, publisher, "POST", write, "", nil, 401, 403)
+	b.request(t, ctx, localzot.Reader, b.password(t, "zot-reader"), "GET", "/v2/team/orders/tags/list", "", nil, 404)
+	a.recover(t, ctx)
+	a.competeForSpace(t, ctx, publisher)
+	if err := VerifyRegistry(ctx, a.client, a.result.Endpoint, localzot.Reader, []byte(reader), true); err != nil {
+		t.Fatal(err)
+	}
+	a.delete(t, ctx)
+	if err := VerifyRegistry(ctx, b.client, b.result.Endpoint, localzot.Publisher, []byte(b.password(t, "zot-password")), false); err != nil {
+		t.Fatal(err)
+	}
+	b.delete(t, ctx)
+}
+
+func (h *hostedInstance) competeForSpace(t *testing.T, ctx context.Context, publisher string) {
+	t.Helper()
+	const uploads = "/v2/team/orders/blobs/uploads/"
+	var commits []*http.Request
+	for n := byte(1); n <= 2; n++ {
+		start, err := http.NewRequestWithContext(ctx, "POST", h.result.Endpoint+uploads, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start.SetBasicAuth(localzot.Publisher, publisher)
+		r, err := h.client.Do(start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		u, err := url.Parse(r.Header.Get("Location"))
+		if err != nil || r.StatusCode != 202 || u.IsAbs() || u.Host != "" || !strings.HasPrefix(u.Path, uploads) {
+			t.Fatal("invalid upload ticket")
+		}
+		body := bytes.Repeat([]byte{n}, 768<<10)
+		q := u.Query()
+		q.Set("digest", fmt.Sprintf("sha256:%x", sha256.Sum256(body)))
+		u.RawQuery = q.Encode()
+		req, err := http.NewRequestWithContext(ctx, "PUT", h.result.Endpoint+u.RequestURI(), bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/octet-stream")
+		req.SetBasicAuth(localzot.Publisher, publisher)
+		commits = append(commits, req)
+	}
+	// Leave one MiB of logical space in this disposable store. A sparse
+	// file exercises the real limit without writing ten GiB to the runner.
+	store := filepath.Join(h.project.Directory, "data")
+	available := int64(h.config.Request.QuotaShape.StorageGiB) << 30
+	if err := filepath.Walk(store, func(_ string, info os.FileInfo, err error) error {
+		if err == nil && info.Mode().IsRegular() {
+			available -= info.Size()
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(store, ".quota-probe"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.Truncate(available - (1 << 20))
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		t.Fatal("could not reserve test space")
+	}
+	results := make(chan int, len(commits))
+	for _, req := range commits {
+		go func() {
+			r, err := h.client.Do(req)
+			if err != nil {
+				results <- 0
+				return
+			}
+			r.Body.Close()
+			results <- r.StatusCode
+		}()
+	}
+	a, b := <-results, <-results
+	if min(a, b) != 201 || max(a, b) != 413 {
+		t.Fatalf("concurrent blob commits returned %d and %d", a, b)
+	}
 }

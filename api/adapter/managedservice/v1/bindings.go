@@ -66,6 +66,7 @@ func ProviderProfiles() []ProviderProfile {
 		{ID: managedservicev1.PostgreSQLServiceID, Component: "postgres"},
 		{ID: managedservicev1.RabbitMQServiceID, Component: "rabbitmq"},
 		{ID: managedservicev1.RedisServiceID, Component: "redis", Endpoint: "product"},
+		{ID: managedservicev1.ZotServiceID, Component: "zot", Endpoint: "product", ExplicitOnly: true},
 	}
 }
 

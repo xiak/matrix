@@ -136,7 +136,7 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
   case "$service" in
     APPLICATION_PAAS) native=true; api=paas-api; database=paas-db; project=mx-paas; schema=paas; product_root=hosting ;;
     DEVOPS) native=true; api=devops-api; database=devops-db; project=mx-devops; schema=delivery; product_root=devops ;;
-    mysql|postgresql|rabbitmq|redis|elasticsearch|logstash|kibana|gitea) ;;
+    mysql|postgresql|rabbitmq|redis|elasticsearch|logstash|kibana|gitea|zot) ;;
     *) exit 2 ;;
   esac
   offset=0
