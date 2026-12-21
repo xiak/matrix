@@ -138,7 +138,12 @@ func (e *Effects) reconcileApplication(ctx context.Context, plan platformcommand
 		}
 		return run("down", "--timeout", "30")
 	}
-	if !target.ExistingAuthority {
+	// A DevOps package change can replace its SQL worker checks. Replay the
+	// signed, idempotent migration under the existing migration identity.
+	// Sales changes and same-package recovery remain verification-only.
+	changeDevOps := id == release.ProductDevOps && target.Predecessor != nil &&
+		current.Digest != target.Predecessor.Digest
+	if !target.ExistingAuthority || changeDevOps {
 		if err := migrate("apply"); err != nil {
 			return err
 		}
