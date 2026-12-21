@@ -112,7 +112,14 @@ func ValidateCommand(value Command) error {
 		!validStageCommandID(value.Archive.CommandID, run.ID, "fetch") {
 		problems = append(problems, errors.New("source archive does not bind the PipelineRun"))
 	}
-	if value.StartedAt.Before(run.UpdatedAt) ||
+	// Cancellation advances the run version and fences the original worker.
+	// An observer must cancel the *same* request, including its start and
+	// deadline, even though the cancellation was recorded after task creation.
+	startValid := !value.StartedAt.Before(run.UpdatedAt)
+	if cancelledAt := run.Status.CancellationRequestedAt; cancelledAt != nil && lease.Mode == runlifecycle.ClaimObserve {
+		startValid = !value.StartedAt.Before(run.CreatedAt) && !value.StartedAt.After(*cancelledAt)
+	}
+	if !startValid ||
 		!value.StartedAt.Before(lease.LeaseExpiresAt) ||
 		value.DeadlineAt.Sub(value.StartedAt) != ExecutionDeadline {
 		problems = append(problems, errors.New("build execution time boundary is invalid"))
