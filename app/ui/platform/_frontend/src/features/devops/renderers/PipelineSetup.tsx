@@ -202,7 +202,7 @@ function RegistrationFields({ catalog, value, change, busy, back }: {
       <div className={styles.fields}>{field("applicationId","orders")}{field("deploymentId","orders-production")}{field("component","web")}</div>
       {value.hosting === "new" && options.starter ? <div className={styles.line}>
         <Typography.Text tone="muted">{t("starterHint")}</Typography.Text>
-        <code>{options.starter.placementPolicyId} · {options.starter.digest.slice(0,19)}…</code>
+        <code>{options.starter.placementPolicyId} · {options.starter.locator} · {options.starter.digest.slice(0,19)}…</code>
         <code>{options.starter.secretId} / {options.starter.secretVersion}</code>
       </div> : <Typography.Text tone="muted">{t("liveHint")}</Typography.Text>}
     </>}
