@@ -7940,7 +7940,15 @@ AS $function$
                AND archive.run_id = receipt.run_id
              WHERE task.stage <> 'VERIFY'
                 OR task.status <> 'COMPLETED'
-                OR run.stage = 'VERIFY'
+                -- A terminal cancellation retains VERIFY and the exact runner
+                -- receipt. An in-flight VERIFY must still have no receipt.
+                OR (run.stage = 'VERIFY' AND NOT (
+                    (run.state = 'CANCELLED' AND run.reason = 'CANCELLED'
+                        AND run.cancellation_requested_at IS NOT NULL)
+                    OR (run.state = 'FAILED' AND run.reason IN (
+                            'DEADLINE_EXCEEDED', 'EXECUTOR_UNAVAILABLE'
+                        ) AND receipt.conclusion = 'CANCELLED')
+                ))
                 OR receipt.source_archive_digest <> archive.archive_digest
                 OR receipt.pipeline_revision_id <> run.pipeline_revision_id
                 OR receipt.pipeline_revision_digest <> run.pipeline_revision_digest

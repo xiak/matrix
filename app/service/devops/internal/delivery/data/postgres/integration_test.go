@@ -805,9 +805,17 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}
 			result, err := buildRepository.Complete(ctx, buildexecution.Completion{
 				Command: recovered, State: devopsv1.PipelineRunCancelled, Reason: devopsv1.PipelineRunReasonCancelled,
+				Receipt: buildReceipt(recovered, devopsbuildv1.ConclusionCancelled),
 			})
 			if err != nil || result.Status.State != devopsv1.PipelineRunCancelled {
 				t.Fatalf("settle replay cancellation: %v", err)
+			}
+			if _, err := buildRepository.Heartbeat(ctx, "build-worker-current"); err != nil {
+				t.Fatal(err)
+			}
+			ready, err := buildRepository.Readiness(ctx)
+			if err != nil || ready.State != devopsv1.ReadinessReady {
+				t.Fatalf("cancelled execution receipt poisoned build readiness: %s %v", ready.State, err)
 			}
 			break
 		}
@@ -928,7 +936,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	// tasks, one cancellation request and exactly one terminal audit fact.
 	expectedFacts := 91 + failedEarlierFetches + 2
 	if mutationCount != 27 || sourceEventCount != 16 || runCount != 34 || runTaskCount != 10+failedEarlierFetches+2 ||
-		operationCount != expectedFacts || auditCount != expectedFacts || buildReceiptCount != 2 ||
+		operationCount != expectedFacts || auditCount != expectedFacts || buildReceiptCount != 3 ||
 		bindingRevisionCount != 2 || pipelineRevisionCount != 3 {
 		t.Fatalf(
 			"evidence counts mutation=%d event=%d run=%d task=%d operation=%d audit=%d build=%d binding=%d pipeline=%d",
@@ -2402,6 +2410,8 @@ func buildReceipt(
 	second := devopsbuildv1.StepConclusionPassed
 	if conclusion == devopsbuildv1.ConclusionFailed {
 		second = devopsbuildv1.StepConclusionFailed
+	} else if conclusion == devopsbuildv1.ConclusionCancelled {
+		first, second = devopsbuildv1.StepConclusionCancelled, devopsbuildv1.StepConclusionNotRun
 	}
 	receipt := devopsbuildv1.Receipt{
 		TenantID:               command.Lease.TenantID,
