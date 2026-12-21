@@ -446,7 +446,12 @@ func (s *Stream) replayReserve(submitted int, published int64, elapsed time.Dura
 	return max(340*time.Millisecond, min(elapsed/2, 520*time.Millisecond))
 }
 
-const primaryReplayBudget = 400 * time.Millisecond
+const (
+	primaryReplayBudget = 400 * time.Millisecond
+	// One outstanding entry needs at most one heartbeat after its
+	// initial 100 ms reservation. Count the quorum round against it.
+	singleEntryReplayBudget = 250 * time.Millisecond
+)
 
 // After the first reservation, a fresh majority read may have brought
 // a newer published cursor. If the same page is still outstanding, let
@@ -455,6 +460,9 @@ const primaryReplayBudget = 400 * time.Millisecond
 func (s *Stream) remainingReplay(index uint64, until time.Time) time.Duration {
 	if index == 0 || s.applied.Load() != index || s.peerPublication == 0 || s.peerPublication >= index {
 		return 0
+	}
+	if index-s.peerPublication == 1 {
+		until = until.Add(singleEntryReplayBudget - primaryReplayBudget)
 	}
 	return max(0, time.Until(until))
 }
@@ -467,6 +475,7 @@ func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration, prior u
 	started := time.Now()
 	deadline := time.NewTimer(pause)
 	defer deadline.Stop()
+	silent := s.peerPublication == 0
 	var changes <-chan time.Time
 	if s.replica != nil && s.replica.ReportProgress != nil {
 		recheck := time.NewTicker(40 * time.Millisecond)
@@ -483,7 +492,16 @@ func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration, prior u
 			index := s.applied.Load()
 			peer := s.replica.ReportProgress(index)
 			if s.standby {
+				silent = silent && peer == 0
 				if index != 0 && peer == index {
+					return
+				}
+				// An absent primary cannot use a full catch-up allowance.
+				// After a single entry, give it one heartbeat to return.
+				// A lagging or previously seen peer keeps its protection
+				// even when its progress expires during this pause.
+				if silent && s.capacity > domain.SegmentLimit && prior != 0 && index > prior &&
+					index-prior == 1 && time.Since(started) >= 160*time.Millisecond {
 					return
 				}
 				// With a single new entry, the next quorum check can
