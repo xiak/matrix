@@ -166,24 +166,18 @@ docker volume rm $taskVolume
 
 `DEVOPS` 默认使用外部 Gitea。验证[托管交付](../features/devops/FEAT-015-delivery.md#61-组合交付边界)时，在同一工作流选择 `profile=dynamic`、`service_id=DEVOPS`，启用 `compose_delivery`，关闭 `prepare_release`，留空 `accepted_run_id`。工作流在断网的临时安装内准备独立签名包、受保护分支、私网中继和受信运行节点。
 
-[组合验收脚本](../../.github/scripts/accept-devops-delivery.sh)按[主干授权契约](../features/FEAT-011-mainline-oci-publication.md#implemented-delivery-profile)和[托管目标契约](../features/FEAT-012-paas-continuous-delivery.md#implemented-delivery-profile)准备私有目录 `$node`。签名包中的代理 `$delivery/mainline` 在控制台创建项目之前启动。此时目录中已有 `pool.json` 和节点凭据，尚无 `request.json`。
+[组合验收脚本](../../.github/scripts/accept-devops-delivery.sh)按[主干授权契约](../features/FEAT-011-mainline-oci-publication.md#implemented-delivery-profile)和[托管目标契约](../features/FEAT-012-paas-continuous-delivery.md#implemented-delivery-profile)准备私有目录 `$node`。签名包中的代理 `$delivery/mainline` 在控制台创建项目之前启动。此时只有平台侧连接配置 `environment.json` 和节点凭据，尚无 `pool.json`、`request.json` 和应用拉取授权。
 
 ```sh
 "$delivery/mainline" serve "$node" 2>"$delivery/watcher-log" &
 ```
 
-检查 `create-pipeline/report.json` 和 `resume-executor/report.json`。浏览器完成配置并暂停时，前者的 `execution.consoleStage` 为 `paused`。恢复后，后者为 `ready`。代理从分配结果生成 `request.json`，在重试和恢复期间保留该目录。
+核对下列浏览器证据。交付过程中保持代理运行，回滚由浏览器确认，代理通过应用托管 API 执行。
 
-验收脚本在部署确认后停止监听，使用原目录执行单次核对。该命令可以继续未完成的交付。
-
-```sh
-"$delivery/mainline" reconcile "$node"
-```
-
-仅当需要恢复到本次交付之前的已观测版本时，才执行回滚。
-
-```sh
-"$delivery/mainline" rollback "$node"
-```
+| 验收报告 | 核对内容 |
+| --- | --- |
+| `create-pipeline/report.json` | `execution.consoleRequests` 显示应用和部署由浏览器创建，登记执行器后完成流水线配置。代理生成 `pool.json` 和 `request.json`。`execution.consoleStage` 为 `paused` |
+| `resume-executor/report.json` | `execution.consoleStage` 为 `ready` |
+| `rollback-deployment/report.json` | `execution.consoleStage` 为 `rolled-back`，`execution.rollbackRequests` 为 2。核对同一回滚意图仅生成一条记录 |
 
 按 `phases.tsv` 定位失败阶段，重装后查看 `dynamic-reattach/report.json` 中的 `execution.ledgerStage`、`receipts`、`versions` 和 `ledgerVerified`。只保留验收证据，禁止上传节点私有目录、凭据及原始请求。

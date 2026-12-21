@@ -23,14 +23,18 @@ promotion, strategies, or direct provider deployment.
 
 ## Implemented delivery profile
 
-The operator can offer a single ready deployment and component to the
-[console](devops/FEAT-015-design.md#64-从空白项目启用受管交付) in `profile.target`.
-The user can publish to Zot alone or opt into that deployment. The console
-checks the live generation and resource version before provisioning. The
-agent freezes the selected target in the enrollment for the active revision.
+The [console](devops/FEAT-015-design.md#64-从空白项目启用受管交付)
+can publish to Zot alone, link an existing ready deployment or create a
+new application and its first deployment. The user chooses the application,
+deployment and component. A new application starts from a trusted offline
+image. The console issues PaaS commands for the application, configuration,
+configuration revision, application revision and deployment with stable
+request keys. The browser and agent each verify the live generation and
+component. The agent pins that decision for the active pipeline revision.
+
 The trusted agent uses a separate hosting credential and the public PaaS
-API. The gate uses independent temporary sessions. The current API requires both Deployment
-update and ApplicationRevision creation decisions for the same subject,
+API. The gate uses independent temporary sessions. The current API requires
+both Deployment update and ApplicationRevision creation decisions for the same subject,
 installation and tenant. Dedicated service identity and the narrower action
 below remain separate admission work.
 
@@ -40,7 +44,15 @@ has two additional inputs for hosting. `request.json` contains a `target` with
 The last two values are taken from the same ready deployment. `hosting-token`
 is private to the operator, separate from the publication and build credentials.
 
-On the selected PaaS worker the operator provisions a private
+In the managed environment, `registryGrantRoot` is an existing private
+directory dedicated to the selected PaaS worker. The optional `starter`
+names the installed image locator and digest, placement policy, initial
+non-secret setting and versioned credential reference. The fixed template
+uses a single replica, a private HTTP endpoint on 8080, 100 millicores
+and 32 MiB of memory. The initial revision remains available for rollback.
+The agent checks the observed application revision, deployment, generation
+and component and creates the reader grant without replacing an existing
+different grant. On the worker this file is
 `registry-grants/<pin>.json` under the binding root. The file binds `tenant`,
 `application`, `deployment`, `component` and `repository` to the Zot endpoint's
 `certificate` (exact PEM) and `reader` credential. The filename uses the
@@ -62,14 +74,18 @@ and local image identity before Compose may apply with pulls disabled.
 The signed delivery ledger records intent before either mutation. A restart
 reuses the saved precondition and key. The agent confirms the operation,
 observed generation, revision and artifact digest before recording success.
-An operator can request rollback to the recorded source generation. PaaS
+A console rollback requires explicit confirmation. The persisted intent
+binds the current run, artifact, receipt version, deployment, generation
+and previous revision. Only the enrolled agent signs the transition. PaaS
 creates a new generation and must report the original revision as ready.
 Version conflicts and ambiguous replies cannot advance the success state.
 Rollback does not undo application data writes or remove published artifacts.
 
-The console presents delivery status and evidence. Enrollment, worker
-supervision, registry grants and rollback remain operator actions. The current
-profile supports a fixed Go executable on Linux amd64.
+The console polls for a terminal receipt with a bounded timeout. Repeating
+the same confirmation for the current delivery returns the original intent
+without creating another deployment generation. The installation owns
+physical runner enrollment, engine supervision and provider credentials.
+The current profile supports a fixed Go executable on Linux amd64.
 
 ## Cross-product contract
 
