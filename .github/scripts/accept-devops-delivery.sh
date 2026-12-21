@@ -144,7 +144,8 @@ enable_native_events() {
   engine="$(docker ps -q --filter label=com.xiak.matrix.managedservice.installation=live-gitea --filter label=com.docker.compose.service=gitea)"
   [[ "$api" =~ ^[0-9a-f]{12}$ && "$engine" =~ ^[0-9a-f]{12}$ ]]
   private="$(docker inspect "$engine" | jq -er '.[0].NetworkSettings.Networks | keys | select(length==1 and (.[0]|endswith("_private"))) | .[0]')"
-  control="$(docker inspect "$api" | jq -er '.[0].NetworkSettings.Networks | keys | select(length==1) | .[0]')"
+  control="${source_network%_source}_control"
+  docker inspect "$api" | jq -e --arg name "$control" '.[0].NetworkSettings.Networks[$name].Aliases | index("devops-api") != null' >/dev/null
   image="$(docker inspect --format '{{.Image}}' "$api")"
   # No operator token, signing material, socket, host mount or published port.
   native_relay="$(docker create --pull never --network "$control" --read-only --user 65532:65532 \
