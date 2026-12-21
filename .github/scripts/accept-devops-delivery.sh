@@ -351,7 +351,22 @@ publish_mainline() {
   gitea "$repo/branch_protections" -d '{"rule_name":"main","enable_push":false,"required_approvals":1,"dismiss_stale_approvals":true}' >/dev/null
   jq -nc --arg head "$head" '{event:"APPROVED",body:"Verified sum",commit_id:$head}' |
     source_login="$delivery/reviewer" gitea "$repo/pulls/1/reviews" --data-binary @- >/dev/null
-  jq -nc --arg head "$head" '{Do:"merge",head_commit_id:$head}' | gitea "$repo/pulls/1/merge" --data-binary @- >/dev/null
+  # Updating branch protection schedules a new mergeability calculation.
+  # Gitea 1.27 reports a transient 405 while that calculation is pending.
+  # Never retry a rejected approval, a changed head or an ambiguous write.
+  local merge_status
+  jq -nc --arg head "$head" '{Do:"merge",head_commit_id:$head}' > "$delivery/merge.json"
+  for _ in $(seq 1 15); do
+    gitea "$repo/pulls/1" | jq -e --arg head "$head" '.merged==false and .head.sha==$head and .base.ref=="main"' >/dev/null
+    gitea "$repo/pulls/1/reviews" | jq -e --arg head "$head" 'any(.[]; .state=="APPROVED" and .official==true and
+      .user.login=="matrix_reviewer" and .commit_id==$head and (.stale|not) and (.dismissed|not))' >/dev/null
+    merge_status="$(gitea "$repo/pulls/1/merge" --no-fail --data-binary "@$delivery/merge.json" \
+      --output "$delivery/merge-response" -w '%{http_code}')"
+    if [[ "$merge_status" == 200 || "$merge_status" == 204 ]]; then break; fi
+    [[ "$merge_status" == 405 ]] && jq -e '.message=="Please try again later"' "$delivery/merge-response" >/dev/null || return 1
+    sleep 2
+  done
+  [[ "$merge_status" == 200 || "$merge_status" == 204 ]]
   merge="$(gitea "$repo/pulls/1" | jq -er 'select(.merged==true) | .merge_commit_sha | select(test("^[0-9a-f]{40}$"))')"
   [[ "$merge" != "$head" && "$(gitea "$repo/branches/main" | jq -er .commit.id)" == "$merge" ]]
   echo 'PASS protected mainline and verified merge'
