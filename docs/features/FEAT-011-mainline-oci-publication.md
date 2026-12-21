@@ -24,16 +24,20 @@ credentials to build code.
 ## Implemented delivery profile
 
 The signed DevOps package provides `matrix-devops-mainline` on Linux amd64.
-The operator enrolls a single active revision and starts its watcher before
-merging. Both use an absolute path to a private directory (0700). The agent
-requires Matrix read and activation authority. Pipeline activation permission
-alone cannot sign a transition for an existing enrollment. Replacing the
-destination or key requires a new revision. The operator maintains the
-gateway credential and the isolated engine outside the build workspace.
+The agent runs outside the build workspace in an absolute, private directory
+(0700). For [console provisioning](devops/FEAT-015-design.md#64-从空白项目启用受管交付)
+the operator authorizes a Gitea repository, Zot destination and optional
+hosting target before any project or pipeline exists. The signed agent and
+the console user act for the same tenant and principal. The agent needs
+source connection update access for heartbeats and read access to the
+bound resources. Assignment requires pipeline activation authority.
+Activation alone cannot sign delivery transitions.
 
-| Operator input | Scope |
+| Private file | Scope |
 | --- | --- |
-| `request.json` | Loopback `gateway` and `registry` origins, a dedicated `runnerSocket` and a `destination`. The destination binds `scope.tenantId`, `projectId`, `pipelineId`, `revisionDigest`, `registryPin` (SHA-256 of the exact certificate PEM) and `repository` under `team/`. The policy cannot select a run or commit. |
+| `pool.json` | Loopback `gateway` and `registry` origins, absolute `runnerSocket` and one `profile`. The profile includes `id`, `scope.tenantId`, empty `publicKey` (derived locally), Gitea `source` and `binding` specifications, `registryPin` (SHA-256 of the certificate PEM), a `repository` under `team/` and an optional [hosting target](FEAT-012-paas-continuous-delivery.md#implemented-delivery-profile). No project, build input, pipeline, revision or commit is assigned here. |
+| `hook-token` and `webhook` | Gitea hook management token and shared secret for the private relay path. The agent rechecks the active binding before configuring the hook. The console receives neither secret. |
+| `request.json` | The agent freezes the origins, socket, `destination` and optional `target` after assignment. The destination records tenant scope, project, pipeline, active revision digest, Zot certificate pin and repository. An omitted `package` selects the module root. A named entry selects one `./cmd/<name>` package. Existing operator-enrolled installations supply this file directly. Neither path accepts a run or commit selector. |
 | `signer` | Private Ed25519 seed encoded as 64 hex digits. Only its public key is enrolled. |
 | `gateway-token` and optional `gateway.crt` | Matrix access to the successful run, its pipeline, repository binding and source connection. Plain HTTP is restricted to the local installation's loopback gateway. |
 | `git.crt` and `fetch` | Instance-bound public leaf and read-only Git token. The operator route and the private source-network route must refer to the same Gitea instance. |
@@ -52,7 +56,9 @@ This is a post-merge check. Administrative bypass prevention and enforcement
 on every provider write path remain separate acceptance work.
 
 The fixed offline toolchain runs tests, vet and compilation in separate
-networkless sandboxes. The only input mount is the read-only source tree.
+networkless sandboxes. Selecting a build package only changes compilation.
+Tests and vet still cover `./...` using vendored dependencies. The only input
+mount is the read-only source tree.
 The published image has one fixed executable, no base image and a numeric
 non-root user. The operator process rechecks source and authority before
 recording a local write-once intent. It verifies the config, layer and
