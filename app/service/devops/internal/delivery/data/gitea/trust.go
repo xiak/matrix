@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/sourcetrust"
 )
 
 // TrustResolver selects either the system trust store or one custom-only pool
@@ -49,6 +50,18 @@ func providerHTTPClient(
 	}
 	transport := base.Clone()
 	tlsConfig := base.TLSClientConfig.Clone()
+	if _, managed := sourcetrust.PublicOrigin(endpointOrigin); managed {
+		if !custom {
+			return nil, nil, errors.New("missing managed source pin")
+		}
+		tlsConfig.ServerName = "127.0.0.1"
+		tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
+			if len(state.VerifiedChains) != 1 || len(state.VerifiedChains[0]) != 1 {
+				return errors.New("unverified managed source")
+			}
+			return nil
+		}
+	}
 	if custom {
 		tlsConfig.RootCAs = roots
 	} else {

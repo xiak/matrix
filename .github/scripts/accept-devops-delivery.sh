@@ -8,6 +8,7 @@ delivery="$work/private/delivery"
 mkdir -m 700 "$delivery"
 source_network="mx-devops-${control_project#matrix-}_source"
 origin=https://gitea.phase1.invalid:3000
+owner=matrix
 repo=/api/v1/repos/matrix/service
 
 delivery_sql() {
@@ -26,11 +27,10 @@ gitea() {
   if [[ -f "$delivery/login" ]]; then login=(--netrc-file "$delivery/login"); fi
   curl --silent --show-error --fail --max-time 25 --noproxy '*' --cacert "$delivery/trust.crt" \
     --connect-to gitea.phase1.invalid:3000:127.0.0.1:13000 "${login[@]}" \
-    -H 'Content-Type: application/json' "$origin$1" "${@:2}"
+    -H 'Content-Type: application/json' "${public_origin:-$origin}$1" "${@:2}"
 }
 
-setup_source() {
-  next_phase devops-source
+setup_external_source() {
   (cd "$work/private" && sha256sum --check gitea.sha256)
   docker load -i "$work/private/gitea.tar" > /dev/null
   local image
@@ -90,15 +90,44 @@ INI
     --password "$password" --email ci@matrix.invalid --must-change-password=false >"$delivery/create.log" 2>&1
   printf 'machine gitea.phase1.invalid login matrix password %s\n' "$password" > "$delivery/login"
   unset password
+}
+
+setup_hosted_source() {
+  local engine port fingerprint alias
+  source_ingress="$(docker ps -q --filter label=com.xiak.matrix.managedservice.installation=live-gitea --filter label=com.docker.compose.service=gitea-endpoint)"
+  engine="$(docker ps -q --filter label=com.xiak.matrix.managedservice.installation=live-gitea --filter label=com.docker.compose.service=gitea)"
+  [[ "$engine" =~ ^[0-9a-f]{12}$ && "$source_ingress" =~ ^[0-9a-f]{12}$ ]]
+  port="$(docker port "$source_ingress" 13306/tcp | sed -n 's/^127\.0\.0\.1://p')"
+  [[ "$port" =~ ^[23][0-9]{4}$ ]]
+  public_origin="https://127.0.0.1:$port"
+  owner=matrix_owner
+  repo="/api/v1/repos/$owner/service"
+  docker cp "$engine:/run/matrix/server.crt" "$delivery/trust.crt"
+  chmod 600 "$delivery/trust.crt"
+  fingerprint="$(openssl x509 -in "$delivery/trust.crt" -outform der | sha256sum | cut -c1-48)"
+  alias="git-$port-$fingerprint.managed.matrix.invalid"
+  origin="https://$alias:13306"
+  export MATRIX_HOSTED_SOURCE="$origin"
+  # Only the unprivileged TLS ingress joins this network. Never attach the
+  # engine, mount its data or hand its owner password to a DevOps process.
+  docker network connect --alias "$alias" "$source_network" "$source_ingress"
+  { printf 'machine 127.0.0.1 login matrix_owner password '; docker exec "$engine" cat /run/matrix/password; printf '\n'; } > "$delivery/login"
+  chmod 600 "$delivery/login"
+  gitea /api/v1/version | jq -e '.version=="1.27.3"' >/dev/null
+}
+
+setup_source() {
+  next_phase devops-source
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then setup_hosted_source; else setup_external_source; fi
   gitea /api/v1/user/repos -d '{"name":"service","auto_init":true,"private":true,"default_branch":"main"}' > "$delivery/repo"
-  jq -e '.id==1 and .full_name=="matrix/service" and .default_branch=="main"' "$delivery/repo" >/dev/null
+  jq -e --arg name "$owner/service" '.id==1 and .full_name==$name and .default_branch=="main"' "$delivery/repo" >/dev/null
   openssl rand -hex 32 | tr -d '\n' > "$delivery/webhook"
   local permission purpose
   for purpose in fetch report; do
     permission=read
     if [[ "$purpose" == report ]]; then permission=write; fi
     jq -nc --arg p "$purpose" --arg s "$permission:repository" '{name:$p,scopes:[$s,"read:user"]}' |
-      gitea /api/v1/users/matrix/tokens --data-binary @- | jq -jer '.sha1 | select(length>=32)' > "$delivery/$purpose"
+      gitea "/api/v1/users/$owner/tokens" --data-binary @- | jq -jer '.sha1 | select(length>=32)' > "$delivery/$purpose"
   done
   devops_command source-trust apply --root "$MATRIX_PHASE1_ROOT" --tenant organization-default \
     --endpoint-origin "$origin" --from-file "$delivery/trust.crt"

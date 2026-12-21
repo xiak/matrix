@@ -291,7 +291,8 @@ try {
       const product = process.env.MATRIX_DYNAMIC_SERVICE.toLowerCase().replaceAll("_", "-");
       assert.ok(["application-paas", "devops", "mysql", "postgresql", "rabbitmq", "elasticsearch", "logstash", "kibana", "redis", "gitea", "zot"].includes(product));
       await page.getByText(product, { exact: true }).first().waitFor();
-      const { receipt, ...facts } = await page.evaluate(async ({ product, mode, closed, version }) => {
+      const composed = process.env.MATRIX_COMPOSE_DELIVERY === "1";
+      const { receipt, ...facts } = await page.evaluate(async ({ product, mode, closed, version, composed }) => {
         const transport = { "Matrix-Browser-Transport": "cookie" };
         const restore = await fetch("/api/iam/v1/auth/browser-session", { headers: transport });
         const session = await restore.json();
@@ -303,7 +304,8 @@ try {
           demand(restore.status === 200);
           const shell = await fetch("/api/platform/v1/installed-products", { headers });
           const list = await shell.json();
-          const ids = product === "kibana" ? ["elasticsearch", product] : [product];
+          const ids = composed ? (product === "devops" ? ["devops","gitea","zot"] : ["gitea","zot"]) :
+            product === "kibana" ? ["elasticsearch", product] : [product];
           demand(shell.status === 200 && list.products.length === 0 && list.services?.length === ids.length);
           for (const id of ids) {
             const entry = list.services.find((item) => item.id === id);
@@ -345,7 +347,7 @@ try {
             const hosting = product === "application-paas";
             const url = "/api/platform/" + (hosting ? "paas/v1/deployments/phase1-deployment" : "devops/v1/pipelines/phase1-pipeline");
             demand((await fetch(url)).status === 401);
-            demand((await fetch(root + "services", { headers })).status === 404);
+            demand((await fetch(root + "services", { headers })).status === (composed ? 200 : 404));
             if (mode !== "dynamic-order") {
               result.stage = "existing-work";
               const response = await fetch(url, { headers });
@@ -483,7 +485,7 @@ try {
           result.stage = "passed";
         } catch { /* Return safe coordinates only. */ }
         return result;
-      }, { product, mode, closed, version });
+      }, { product, mode, closed, version, composed });
       report.execution = { ...facts, product, version, closed };
       assert.equal(facts.stage, "passed");
       if (mode === "dynamic-order" && receipt) {

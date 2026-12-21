@@ -39,7 +39,7 @@ func (effects *Effects) ApplySourceTrust(
 		return "", errors.Join(sourcetrustcommand.ErrEffectInput, err)
 	}
 	defer clear(content)
-	canonical, err := sourcetrust.Canonicalize(content, time.Now().UTC())
+	canonical, err := sourcetrust.EndpointBundle(plan.EndpointOrigin, content, time.Now().UTC())
 	if err != nil {
 		return "", errors.Join(sourcetrustcommand.ErrEffectInput, err)
 	}
@@ -73,7 +73,7 @@ func (effects *Effects) ApplySourceTrust(
 		return "", errors.Join(sourcetrustcommand.ErrEffectConflict, err)
 	}
 	defer clear(stored)
-	if _, err := sourcetrust.CertPool(stored, time.Time{}); err != nil {
+	if _, err := sourcetrust.EndpointPool(plan.EndpointOrigin, stored, time.Time{}); err != nil {
 		return "", errors.Join(sourcetrustcommand.ErrEffectVerification, err)
 	}
 	if bytes.Equal(stored, canonical) {
@@ -131,7 +131,7 @@ func (effects *Effects) RemoveSourceTrust(
 			return "", errors.Join(sourcetrustcommand.ErrEffectConflict, err)
 		}
 		defer clear(stored)
-		if _, err := sourcetrust.CertPool(stored, time.Time{}); err != nil {
+		if _, err := sourcetrust.EndpointPool(plan.EndpointOrigin, stored, time.Time{}); err != nil {
 			return "", errors.Join(sourcetrustcommand.ErrEffectVerification, err)
 		}
 	}
@@ -316,7 +316,7 @@ func inspectRecoveredSourceTrust(
 				if readErr != nil {
 					return nil, "", errManagedConflict
 				}
-				_, poolErr := sourcetrust.CertPool(content, time.Time{})
+				poolErr := sourcetrust.ValidateStored(content)
 				clear(content)
 				if poolErr != nil {
 					return nil, "", errManagedConflict

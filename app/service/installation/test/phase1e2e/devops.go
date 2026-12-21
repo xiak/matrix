@@ -547,8 +547,15 @@ func (value *gate) createDevOpsConfiguration(
 	}
 
 	endpoint, repositoryID := devOpsSourceEndpoint, devopsv1.ResourceID("repository-phase1")
+	repositoryPath := "matrix/service"
 	if value.edge.independent {
 		endpoint = "https://gitea.phase1.invalid:3000"
+		if hosted := os.Getenv("MATRIX_HOSTED_SOURCE"); hosted != "" {
+			if _, ok := sourcetrust.PublicOrigin(hosted); !ok {
+				return fail("hosted-source-origin")
+			}
+			endpoint, repositoryPath = hosted, "matrix_owner/service"
+		}
 		repositoryID = "1"
 	}
 	connection, err := createDevOpsResource(
@@ -589,7 +596,7 @@ func (value *gate) createDevOpsConfiguration(
 			ID: devOpsRepositoryBindingID, Name: "phase1-repository", ProjectID: devOpsProjectID,
 			Spec: devopsv1.RepositoryBindingSpec{
 				SourceConnectionID:   devOpsSourceConnectionID,
-				ExternalRepositoryID: repositoryID, RepositoryPath: "matrix/service",
+				ExternalRepositoryID: repositoryID, RepositoryPath: repositoryPath,
 				TrustedDefaultBranch: "main",
 			},
 		},

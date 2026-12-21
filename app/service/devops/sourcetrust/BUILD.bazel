@@ -3,7 +3,10 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "sourcetrust",
-    srcs = ["bundle.go"],
+    srcs = [
+        "bundle.go",
+        "managed.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/devops/sourcetrust",
     visibility = ["//visibility:public"],
     deps = ["//api/devops/v1:devops"],
