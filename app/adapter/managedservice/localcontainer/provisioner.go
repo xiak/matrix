@@ -125,8 +125,8 @@ func New(config Config) (*Provisioner, error) {
 	credentialNames := make(map[string]struct{}, len(config.CredentialFiles))
 	for index, credential := range config.CredentialFiles {
 		credential.Mode = credential.Mode.Perm()
-		if !fileNamePattern.MatchString(credential.Name) || credential.Mode == 0 ||
-			credential.Mode&0o022 != 0 || credential.Mode&0o111 != 0 {
+		if !fileNamePattern.MatchString(credential.Name) ||
+			(credential.Mode != 0o600 && credential.Mode != 0o640) {
 			return nil, errors.New("local managed-service credential configuration is invalid")
 		}
 		if _, duplicate := credentialNames[credential.Name]; duplicate {
@@ -386,16 +386,10 @@ func (provisioner *Provisioner) ensureCredential(path string, mode os.FileMode) 
 		return errors.New("local managed-service credential cannot be generated")
 	}
 	defer clear(secret)
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-	if err != nil {
-		return errors.New("local managed-service credential cannot be created")
-	}
-	_, writeErr := file.Write(secret)
-	closeErr := file.Close()
-	if writeErr != nil || closeErr != nil {
-		return errors.New("local managed-service credential cannot be committed")
-	}
-	return nil
+	// The worker's umask may remove the group read needed by a non-root
+	// container. Set the requested mode on a private file before publication,
+	// without changing the process umask or repairing an existing credential.
+	return WriteImmutable(path, secret, mode)
 }
 
 func (provisioner *Provisioner) ready(
