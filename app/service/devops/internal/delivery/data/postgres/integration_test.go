@@ -33,6 +33,7 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/auditdispatch"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/buildexecution"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/checkreporting"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/pipelineconfiguration"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runadmission"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runcontrol"
@@ -337,6 +338,57 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	if _, err := ingressUsecase.Receive(ctx, changedReplay); !errors.Is(err, runadmission.ErrReplayConflict) {
 		t.Fatalf("changed source replay error=%v", err)
 	}
+
+	push := sourceingress.MainlineEvent{Scope: ingressConnection.Metadata.Scope, ConnectionID: connectionID, Version: observedConnectionVersion,
+		RepositoryID: updatedBinding.Value.Spec.ExternalRepositoryID, DeliveryID: "523e4567-e89b-42d3-a456-426614174000",
+		PayloadDigest: domain.ContentDigest([]byte("push")), Signal: domain.MainlineSignal{Commit: strings.Repeat("c", 40), Base: strings.Repeat("f", 40), Branch: updatedBinding.Value.Spec.TrustedDefaultBranch}}
+	for range 2 {
+		if err := repository.RecordMainline(ctx, push); err != nil {
+			t.Fatalf("idempotent push %v", err)
+		}
+	}
+	wrong := push
+	wrong.PayloadDigest = domain.ContentDigest([]byte("different"))
+	if err := repository.RecordMainline(ctx, wrong); !errors.Is(err, runadmission.ErrReplayConflict) {
+		t.Fatalf("changed push %v", err)
+	}
+	wrong = push
+	wrong.Scope.TenantID = "tenant-other"
+	if err := repository.RecordMainline(ctx, wrong); !errors.Is(err, sourceingress.ErrPrecondition) {
+		t.Fatalf("cross-tenant push %v", err)
+	}
+	ledger := mainline.Ledger{Store: repository}
+	read := auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, pipelineID)
+	activate := auth(iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, pipelineID)
+	state, err := ledger.Read(ctx, read, pipelineID)
+	if err != nil || len(state.Checks) != 1 || len(state.Deliveries) != 0 || state.Enrollment != nil {
+		t.Fatalf("pre-enrollment snapshot checks=%d err=%v", len(state.Checks), err)
+	}
+	e := domain.Enrollment{PublicKey: strings.Repeat("a", 64), Destination: domain.Destination{Scope: push.Scope, PipelineID: pipelineID, ProjectID: state.ProjectID, RevisionDigest: state.Revision, RegistryPin: domain.ContentDigest([]byte("zot")), Repository: "team/sum"}}
+	if err := ledger.Activate(ctx, read, pipelineID, e); !errors.Is(err, domain.ErrPublicationDenied) {
+		t.Errorf("read-only activation=%v", err)
+	}
+	for range 2 {
+		if err := ledger.Activate(ctx, activate, pipelineID, e); err != nil {
+			t.Fatalf("idempotent activation: %v", err)
+		}
+	}
+	other := e
+	other.Destination.Repository = "team/other"
+	if err := ledger.Activate(ctx, activate, pipelineID, other); !errors.Is(err, mainline.ErrStale) {
+		t.Errorf("redirected enrollment=%v", err)
+	}
+	state, err = ledger.Read(ctx, read, pipelineID)
+	if err != nil || state.Enrollment == nil || *state.Enrollment != e || len(state.Deliveries) != 0 {
+		t.Fatalf("ineligible delivery: %v", err)
+	}
+	if _, err := ledger.Report(ctx, activate, pipelineID, domain.SignedTransition{}); !errors.Is(err, domain.ErrPublicationDenied) {
+		t.Errorf("unsigned receipt=%v", err)
+	}
+	assertDenied(t, func() error {
+		_, err := pool.Exec(ctx, `DELETE FROM delivery.mainline_enrollments WHERE false`)
+		return err
+	})
 
 	for index := 2; index <= 15; index++ {
 		command := sourceAdmissionCommand(

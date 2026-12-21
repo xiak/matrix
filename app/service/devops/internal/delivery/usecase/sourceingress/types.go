@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runadmission"
 )
 
@@ -53,12 +54,29 @@ type ProviderRequest struct {
 // scope, connection identity/version, delivery identity, and payload digest
 // are supplied by the use case rather than trusted from an adapter result.
 type ProviderChange struct {
+	Mainline             *domain.MainlineSignal
 	ExternalRepositoryID devopsv1.ResourceID
 	TrustedBaseBranch    string
 	Change               devopsv1.ChangeIdentity
 }
 
-type ConnectionReader interface {
+type Receipt struct {
+	runadmission.Result
+	RecordedMainline bool
+}
+
+type MainlineEvent struct {
+	Scope         devopsv1.ResourceScope
+	ConnectionID  devopsv1.ResourceID
+	Version       uint64
+	RepositoryID  devopsv1.ResourceID
+	DeliveryID    string
+	PayloadDigest string
+	Signal        domain.MainlineSignal
+}
+
+type SourceRepository interface {
+	RecordMainline(context.Context, MainlineEvent) error
 	ReadSourceConnection(
 		context.Context,
 		devopsv1.ResourceScope,

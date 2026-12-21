@@ -24,7 +24,7 @@ var (
 	_ runadmission.Transaction          = (*admissionTransaction)(nil)
 	_ runcontrol.Repository             = (*ControlPlaneRepository)(nil)
 	_ runcontrol.Transaction            = (*runControlTransaction)(nil)
-	_ sourceingress.ConnectionReader    = (*ControlPlaneRepository)(nil)
+	_ sourceingress.SourceRepository    = (*ControlPlaneRepository)(nil)
 )
 
 // ControlPlaneRepository owns configuration and authenticated source-admission

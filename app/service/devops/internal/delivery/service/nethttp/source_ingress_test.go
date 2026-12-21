@@ -146,11 +146,11 @@ type fakeSourceIngress struct {
 func (value *fakeSourceIngress) Receive(
 	_ context.Context,
 	command sourceingress.Command,
-) (runadmission.Result, error) {
+) (sourceingress.Receipt, error) {
 	value.calls++
 	value.command = command
 	value.command.Body = append([]byte(nil), command.Body...)
-	return value.result, value.err
+	return sourceingress.Receipt{Result: value.result}, value.err
 }
 
 func sourceIngressHandler(t *testing.T, authorizer *fakeAuthorizer, ingress *fakeSourceIngress) http.Handler {

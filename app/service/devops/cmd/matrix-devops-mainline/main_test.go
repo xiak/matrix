@@ -17,10 +17,9 @@ func TestOnlyAnUnambiguousPrivateApprovalCanSelectResources(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("1", 64)
 	document := fmt.Sprintf(`{
   "gateway":%q,"registry":%q,"runnerSocket":%q,
-  "approval":{"runId":"pipeline-run-%s","mergeCommit":"%s",
   "destination":{"scope":{"tenantId":"tenant-one"},"projectId":"project-one","pipelineId":"pipeline-one",
-  "revisionDigest":%q,"registryPin":%q,"repository":"team/sum"}}
- }`, control, registry, socket, strings.Repeat("2", 48), strings.Repeat("3", 40), digest, digest)
+  "revisionDigest":%q,"registryPin":%q,"repository":"team/sum"}
+ }`, control, registry, socket, digest, digest)
 	read := func(raw string) (request, error) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(root, "request.json"), []byte(raw), 0600); err != nil {
@@ -33,10 +32,11 @@ func TestOnlyAnUnambiguousPrivateApprovalCanSelectResources(t *testing.T) {
 		t.Fatal("denied exact request", err)
 	}
 	for reason, invalid := range map[string]string{
-		"duplicate":  strings.Replace(document, `"approval":`, `"gateway":"http://127.0.0.1:4444","approval":`, 1),
-		"case alias": strings.Replace(document, "runId", "RunId", 1),
+		"duplicate":  strings.Replace(document, `"destination":`, `"gateway":"http://127.0.0.1:4444","destination":`, 1),
+		"case alias": strings.Replace(document, "pipelineId", "PipelineId", 1),
+		"manual":     strings.Replace(document, `"destination":`, `"mergeCommit":"fake","destination":`, 1),
 		"extra":      document + "{}",
-		"command":    strings.Replace(document, `"runId"`, `"command":"make","runId"`, 1),
+		"command":    strings.Replace(document, `"pipelineId"`, `"command":"make","pipelineId"`, 1),
 		"escape":     strings.Replace(document, "team/sum", "team/../other", 1),
 		"gateway":    strings.Replace(document, control, "http://example.invalid:8080", 1),
 		"registry":   strings.Replace(document, registry, "http://127.0.0.1:22001", 1),

@@ -16,14 +16,15 @@ import (
 )
 
 type Usecase struct {
-	connections ConnectionReader
+	connections SourceRepository
 	secrets     WebhookSecretResolver
 	admission   AdmissionWorkflow
+	SalesClosed bool
 	adapters    map[devopsv1.ResourceID]ProviderAdapter
 }
 
 func NewUsecase(
-	connections ConnectionReader,
+	connections SourceRepository,
 	secrets WebhookSecretResolver,
 	admission AdmissionWorkflow,
 	adapters ...ProviderAdapter,
@@ -46,46 +47,46 @@ func NewUsecase(
 	}, nil
 }
 
-func (usecase *Usecase) Receive(ctx context.Context, command Command) (runadmission.Result, error) {
+func (usecase *Usecase) Receive(ctx context.Context, command Command) (Receipt, error) {
 	if usecase == nil || usecase.connections == nil || usecase.secrets == nil || usecase.admission == nil {
-		return runadmission.Result{}, ErrUnavailable
+		return Receipt{}, ErrUnavailable
 	}
 	if ctx == nil {
-		return runadmission.Result{}, fmt.Errorf("%w: context is nil", ErrInvalidArgument)
+		return Receipt{}, fmt.Errorf("%w: context is nil", ErrInvalidArgument)
 	}
 	if err := validateCommand(command); err != nil {
-		return runadmission.Result{}, err
+		return Receipt{}, err
 	}
 	connection, found, err := usecase.connections.ReadSourceConnection(
 		ctx, command.Scope, command.SourceConnectionID,
 	)
 	if err != nil {
-		return runadmission.Result{}, mapUnavailable(ctx, err)
+		return Receipt{}, mapUnavailable(ctx, err)
 	}
 	if !found {
-		return runadmission.Result{}, ErrUnauthenticated
+		return Receipt{}, ErrUnauthenticated
 	}
 	if devopsv1.ValidateSourceConnection(connection) != nil ||
 		connection.Metadata.Scope != command.Scope ||
 		connection.Metadata.ID != command.SourceConnectionID {
-		return runadmission.Result{}, ErrUnavailable
+		return Receipt{}, ErrUnavailable
 	}
 	adapter, found := usecase.adapters[connection.Spec.AdapterID]
 	if !found {
-		return runadmission.Result{}, ErrPrecondition
+		return Receipt{}, ErrPrecondition
 	}
 	secrets, err := usecase.secrets.ResolveWebhookSecrets(
 		ctx, command.Scope, connection.Spec.WebhookSecretRef,
 	)
 	if err != nil {
 		if errors.Is(err, ErrSecretNotFound) {
-			return runadmission.Result{}, ErrUnauthenticated
+			return Receipt{}, ErrUnauthenticated
 		}
-		return runadmission.Result{}, mapUnavailable(ctx, err)
+		return Receipt{}, mapUnavailable(ctx, err)
 	}
 	defer secrets.Clear()
 	if !secrets.valid() {
-		return runadmission.Result{}, ErrUnavailable
+		return Receipt{}, ErrUnavailable
 	}
 
 	body := append([]byte(nil), command.Body...)
@@ -99,13 +100,26 @@ func (usecase *Usecase) Receive(ctx context.Context, command Command) (runadmiss
 		switch {
 		case errors.Is(err, ErrUnauthenticated), errors.Is(err, ErrInvalidArgument),
 			errors.Is(err, ErrUnsupportedEvent), errors.Is(err, ErrPrecondition):
-			return runadmission.Result{}, err
+			return Receipt{}, err
 		default:
-			return runadmission.Result{}, mapUnavailable(ctx, err)
+			return Receipt{}, mapUnavailable(ctx, err)
 		}
 	}
+	if signal := providerChange.Mainline; signal != nil {
+		if usecase.SalesClosed || connection.Status.Health != devopsv1.SourceConnectionReady || signal.Validate() != nil ||
+			devopsv1.ValidateID("externalRepositoryId", string(providerChange.ExternalRepositoryID)) != nil {
+			return Receipt{}, ErrPrecondition
+		}
+		event := MainlineEvent{Scope: command.Scope, ConnectionID: command.SourceConnectionID,
+			Version: connection.Metadata.ResourceVersion, RepositoryID: providerChange.ExternalRepositoryID,
+			DeliveryID: command.DeliveryID, PayloadDigest: "sha256:" + hex.EncodeToString(digest[:]), Signal: *signal}
+		if err := usecase.connections.RecordMainline(ctx, event); err != nil {
+			return Receipt{}, err
+		}
+		return Receipt{RecordedMainline: true}, nil
+	}
 	if validateProviderChange(providerChange) != nil {
-		return runadmission.Result{}, ErrUnavailable
+		return Receipt{}, ErrUnavailable
 	}
 	normalized := domain.NormalizedChange{
 		Scope:                           command.Scope,
@@ -122,9 +136,9 @@ func (usecase *Usecase) Receive(ctx context.Context, command Command) (runadmiss
 		CorrelationID: command.CorrelationID, TraceParent: command.TraceParent,
 	})
 	if err != nil {
-		return runadmission.Result{}, err
+		return Receipt{}, err
 	}
-	return result, nil
+	return Receipt{Result: result}, nil
 }
 
 func validateCommand(value Command) error {

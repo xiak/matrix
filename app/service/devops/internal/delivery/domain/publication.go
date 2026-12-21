@@ -26,6 +26,30 @@ type Destination struct {
 var deliveryPath = regexp.MustCompile(`^team/[a-z0-9]+([._-][a-z0-9]+)*$`)
 var gitCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// A provider may deliver either fact first. A push proves the branch moved
+// from Base to Commit. A merge identifies the reviewed head, never its base.
+type MainlineSignal struct {
+	Branch string
+	Commit string
+	Base   string
+	Head   string
+	Number uint64
+}
+
+func (signal MainlineSignal) Validate() error {
+	const zero = "0000000000000000000000000000000000000000"
+	if devops.ValidateTrustedDefaultBranch(signal.Branch) != nil || !gitCommit.MatchString(signal.Commit) || signal.Commit == zero {
+		return ErrPublicationDenied
+	}
+	if signal.Number == 0 && signal.Head == "" && gitCommit.MatchString(signal.Base) && signal.Base != signal.Commit && signal.Base != zero {
+		return nil
+	}
+	if signal.Base == "" && signal.Number > 0 && signal.Number <= devops.MaximumContractInteger && gitCommit.MatchString(signal.Head) && signal.Head != zero && signal.Head != signal.Commit {
+		return nil
+	}
+	return ErrPublicationDenied
+}
+
 func (d Destination) Validate() error {
 	if devops.ValidateResourceScope(d.Scope) != nil || devops.ValidateID("projectId", string(d.ProjectID)) != nil ||
 		devops.ValidateID("pipelineId", string(d.PipelineID)) != nil || devops.ValidateDigest("revision", d.RevisionDigest) != nil ||
@@ -48,8 +72,8 @@ type MainlineInput struct {
 }
 
 type ArtifactVersion struct {
-	ID string `json:"id"`
-	MainlineInput
+	ID             string `json:"id"`
+	MainlineInput  `json:"input"`
 	ManifestDigest string `json:"manifestDigest"`
 }
 
