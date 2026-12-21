@@ -162,4 +162,27 @@ docker volume rm $taskVolume
 使用[离线安装验收](../../.github/workflows/offline-release.yml)验证独立签名安装时，
 选择 `profile=dynamic`，关闭 `prepare_release`，留空 `accepted_run_id`。
 每次只选一个 `service_id`。`gitea` 与 `zot` 分别验收各自的生命周期。
-`DEVOPS` 默认使用外部 Gitea。验证托管产品组合时仅对 `DEVOPS` 启用 `compose_delivery`。
+## 托管交付复验
+
+`DEVOPS` 默认使用外部 Gitea。验证[托管交付](../features/devops/FEAT-015-delivery.md#61-组合交付边界)时，在同一工作流选择 `profile=dynamic`、`service_id=DEVOPS`，启用 `compose_delivery`，关闭 `prepare_release`，留空 `accepted_run_id`。工作流在断网的临时安装内准备独立签名包、受保护分支、私网中继和受信运行节点。
+
+[组合验收脚本](../../.github/scripts/accept-devops-delivery.sh)在临时环境中使用以下命令。先按[主干授权契约](../features/FEAT-011-mainline-oci-publication.md#implemented-delivery-profile)和[托管目标契约](../features/FEAT-012-paas-continuous-delivery.md#implemented-delivery-profile)核对节点目录。`$delivery/mainline` 是从签名包提取的代理，`$node` 是该流水线的私有目录。合并前登记目标并启动监听进程。
+
+```sh
+"$delivery/mainline" enroll "$node"
+"$delivery/mainline" watch "$node" 2>"$delivery/watcher-log" &
+```
+
+验收脚本在部署确认后停止监听，使用原目录执行单次核对。该命令可以继续未完成的交付。
+
+```sh
+"$delivery/mainline" reconcile "$node"
+```
+
+仅当需要恢复到本次交付之前的已观测版本时，才执行回滚。
+
+```sh
+"$delivery/mainline" rollback "$node"
+```
+
+按 `phases.tsv` 定位失败阶段，重装后查看 `dynamic-reattach/report.json` 中的 `execution.ledgerStage`、`receipts`、`versions` 和 `ledgerVerified`。只保留验收证据，禁止上传节点私有目录、凭据及原始请求。

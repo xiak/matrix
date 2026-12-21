@@ -1,6 +1,6 @@
 # FEAT-015　评审决策、任务与验收
 
-**当前状态　分批实施。** [设计评审](https://github.com/xiak/matrix/pull/92)已通过。代码托管和 OCI 仓库已分别独立交付。受限 Go 流水线已完成 Gitea 原生事件、主干自动构建、Zot 发布与制品台账的组合验收。每个任务按下方证据限定适用的版本、安装形态和能力。
+**当前状态　分批实施。** [设计评审](https://github.com/xiak/matrix/pull/92)已通过。代码托管和 OCI 仓库已分别独立交付。已通过受限 Go 流水线从 Gitea 原生 MR 到 Zot 制品、应用托管自动部署与回滚的组合验收。每个任务按下方证据限定适用的版本、安装形态和能力。
 
 [需求编号](FEAT-015-requirements.md) · [整体架构](../../architecture/ADR-0006-devops-composition.md) · [独立服务](FEAT-015-services.md) · [详细设计](FEAT-015-design.md) · [采用记录](../../adoption/FEAT-015-devops.md)
 
@@ -118,6 +118,11 @@ D01 的安装态重放与取消恢复已在[外部 Gitea 验收](https://github.
 | 事件与准入 | Gitea 1.27.3 的原生 MR 事件经过独立网络中继，使用原始请求体验签。以保留的 MR 记录验证停止执行器、取消与恢复 | [#98](https://github.com/xiak/matrix/pull/98) · [签名安装](https://github.com/xiak/matrix/actions/runs/50764823253) · [主干集成](https://github.com/xiak/matrix/actions/runs/50768183101) |
 | 自动主干与台账 | MR 头不能触发发布。独立评审、受保护主干、合并与推送事件匹配后自动构建。故意拒绝第一次 Zot 写入，未产生成功回执。恢复授权后重试，结果只有一条制品版本，按摘要取回并隔离执行。移除 DevOps 后 Git 主干和 OCI 清单仍可读 | [#99](https://github.com/xiak/matrix/pull/99) · [签名安装](https://github.com/xiak/matrix/actions/runs/50768849255) · [主干集成](https://github.com/xiak/matrix/actions/runs/50771973208) |
 | 流水线控制台 | 卸载重装后，从服务清单打开控制台，核对一个交付回执、一份制品及其在 Zot 中的完整摘要。浏览器在 360 像素宽度下无横向溢出。已确认记录的展示不依赖代码源当前是否就绪 | [#100](https://github.com/xiak/matrix/pull/100) · [签名安装](https://github.com/xiak/matrix/actions/runs/50782724228) · [主干集成](https://github.com/xiak/matrix/actions/runs/50785623776) |
+| 托管发布与恢复 | 订单折扣 MR 经独立评审后自动发布，Zot 首次拒绝写入，恢复授权后确认一份制品。托管第二代通过六个 HTTP 用例。两次回滚请求只推进到第三代，验证原修订、配置、密钥与服务响应。DevOps 重装后控制台仍能核对回滚状态和制品摘要 | [#101](https://github.com/xiak/matrix/pull/101) · [MR 检查](https://github.com/xiak/matrix/actions/runs/50785732235) · [签名安装](https://github.com/xiak/matrix/actions/runs/50785725718) · [主干集成](https://github.com/xiak/matrix/actions/runs/50789794936) |
+
+订单按分计价，满 5,000 分抵扣金额的十分之一，抵扣额向下取整。输入 4,999、5,000 和 12,345 分时，实际应付分别为 4,999、4,500 和 11,111 分。负数、非数字和超过 100,000,000 分的金额均返回 HTTP 400。原版本恢复通过应用托管自身的运行探测核验，回滚不回退持久化业务数据。
+
+受验提交 `d1bfdd8d9` 与主干 `6c7dec681` 的 Git 文件树相同。签名验收覆盖独立安装、故障注入、交付、重启、重装和移除，用时 22 分 54 秒，Runner 累计 1,364 秒。临时实例发布到 `team/sum`，清单摘要为 `sha256:d15a401628e7a95284418af271c9574a7ef71b3502a59efa8d11875ec4de7f86`。[复验入口](../../runbooks/managed-service-onboarding.md#托管交付复验)
 
 控制台从服务清单进入，按租户和流水线读取最近的 MR 检查、分页日志、合并提交、发布尝试与制品摘要。应用托管为可选交付目标。[部署和回滚契约](../FEAT-012-paas-continuous-delivery.md#implemented-delivery-profile)规定目标版本、操作回执与回滚约束。组合安装使用独立的 Gitea、Zot、DevOps 和应用托管包。
 
