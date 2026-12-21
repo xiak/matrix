@@ -24,7 +24,7 @@ devops_command() {
 
 gitea() {
   local login=()
-  if [[ -f "$delivery/login" ]]; then login=(--netrc-file "$delivery/login"); fi
+  if [[ -f "$delivery/login" ]]; then login=(--netrc-file "${source_login:-$delivery/login}"); fi
   curl --silent --show-error --fail --max-time 25 --noproxy '*' --cacert "$delivery/trust.crt" \
     --connect-to gitea.phase1.invalid:3000:127.0.0.1:13000 "${login[@]}" \
     -H 'Content-Type: application/json' "${public_origin:-$origin}$1" "${@:2}"
@@ -154,8 +154,8 @@ submit_change() {
   for name in go.mod sum.go sum_test.go; do
     case "$name" in
       go.mod) printf 'module example.invalid/sum\n\ngo 1.26\n' ;;
-      sum.go) printf 'package sum\n\nfunc Add(a, b int) int { return a + b }\n' ;;
-      sum_test.go) printf 'package sum\n\nimport "testing"\n\nfunc TestSum(t *testing.T) {\n\tif Add(4, 7) != 11 {\n\t\tt.Fatal("sum")\n\t}\n}\n' ;;
+      sum.go) printf 'package main\n\nimport "fmt"\n\nfunc Add(a, b int) int { return a + b }\nfunc main(){fmt.Println(Add(4,7))}\n' ;;
+      sum_test.go) printf 'package main\n\nimport ("testing"; "os"; "net"; "time")\n\nfunc TestSum(t *testing.T) {\n\tif Add(4, 7) != 11 {t.Fatal("sum")}\n\tfor _,p:=range []string{"/run/delivery.sock","/var/run/docker.sock","/workspace/registry-writer","/workspace/src/../gateway-token"} { if _,e:=os.Stat(p);!os.IsNotExist(e){t.Fatal("privileged mount")} }\n\tif c,e:=net.DialTimeout("tcp","127.0.0.1:5000",time.Second);e==nil {c.Close();t.Fatal("registry visible")}\n}\n' ;;
     esac | base64 -w0 | jq -Rsc --arg branch "$branch" '{branch:$branch,content:.,message:"Verify sum"} + (if $branch=="main" then {new_branch:"feat/sum"} else {} end)' |
       gitea "$repo/contents/$name" --data-binary @- > /dev/null
     branch=feat/sum
@@ -301,6 +301,9 @@ run_delivery() {
   done
   kill -TERM "$runner_pid"
   wait "$runner_pid" || true
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" && "$state" == SUCCEEDED ]]; then
+    publish_mainline
+  fi
   kill -TERM "$delivery_engine"
   wait "$delivery_engine" || true
   printf 'DevOps replay completed %s\n' "$state"
@@ -313,6 +316,72 @@ run_delivery() {
   product close-sales 7 success
   offset=$((offset+2))
   echo 'PASS manual replay with stopped runner, cancellation, second-generation replay and original receipts'
+}
+
+publish_mainline() {
+  local node="$delivery/publication" git_container zot_ingress zot_root registry digest run merge head api_container
+  mkdir -m 700 "$node"
+  git_container="$(docker ps -q --filter label=com.xiak.matrix.managedservice.installation=live-gitea --filter label=com.docker.compose.service=gitea)"
+  zot_ingress="$(docker ps -q --filter label=com.xiak.matrix.managedservice.installation=live-zot --filter label=com.docker.compose.service=zot-endpoint)"
+  api_container="$(docker ps -q --filter label=com.docker.compose.service=devops-api)"
+  [[ "$api_container" =~ ^[0-9a-f]{12}$ && "$git_container" =~ ^[0-9a-f]{12}$ && "$zot_ingress" =~ ^[0-9a-f]{12}$ ]]
+  docker cp "$api_container:/matrix/bin/matrix-devops-mainline" "$delivery/mainline"
+  chmod 500 "$delivery/mainline"
+  # First establish a real, independently reviewed merge. The checks must
+  # already have been written by Matrix for this exact commit.
+  head="$(jq -er '.head.sha' "$delivery/pull")"
+  run="$(delivery_sql "SELECT id FROM delivery.pipeline_runs WHERE state='SUCCEEDED' ORDER BY created_at LIMIT 1")"
+  [[ "$run" =~ ^pipeline-run-[a-f0-9]{48}$ ]]
+  gitea "$repo/statuses/$head" | jq -e --arg id "matrix/phase1-pipeline/$run" 'any(.[]; .context==$id and .status=="success")' >/dev/null
+  { printf 'machine 127.0.0.1 login matrix_operator password '; docker exec "$git_container" cat /run/matrix/admin; printf '\n'; } > "$delivery/operator"
+  openssl rand -hex 30 | tr -d '\n' > "$delivery/reviewer-password"
+  printf '!1aA' >> "$delivery/reviewer-password"
+  jq -nc --rawfile password "$delivery/reviewer-password" '{username:"matrix_reviewer",password:$password,email:"reviewer@matrix.invalid",must_change_password:false}' |
+    source_login="$delivery/operator" gitea /api/v1/admin/users --data-binary @- > /dev/null
+  { printf 'machine 127.0.0.1 login matrix_reviewer password '; cat "$delivery/reviewer-password"; printf '\n'; } > "$delivery/reviewer"
+  gitea "$repo/collaborators/matrix_reviewer" -X PUT -d '{"permission":"write"}' >/dev/null
+  gitea "$repo/branch_protections" -d '{"rule_name":"main","enable_push":false,"required_approvals":1,"dismiss_stale_approvals":true}' >/dev/null
+  jq -nc --arg head "$head" '{event:"APPROVED",body:"Verified sum",commit_id:$head}' |
+    source_login="$delivery/reviewer" gitea "$repo/pulls/1/reviews" --data-binary @- >/dev/null
+  jq -nc --arg head "$head" '{Do:"merge",head_commit_id:$head}' | gitea "$repo/pulls/1/merge" --data-binary @- >/dev/null
+  merge="$(gitea "$repo/pulls/1" | jq -er 'select(.merged==true) | .merge_commit_sha | select(test("^[0-9a-f]{40}$"))')"
+  [[ "$merge" != "$head" && "$(gitea "$repo/branches/main" | jq -er .commit.id)" == "$merge" ]]
+  echo 'PASS protected mainline and verified merge'
+  zot_root="$(docker inspect "$zot_ingress" | jq -er '.[0].Mounts[] | select(.Destination=="/run/matrix/server.crt") | .Source | rtrimstr("/server.crt")')"
+  [[ "$zot_root" == "$MATRIX_PHASE1_ROOT/"* ]]
+  registry="https://$(docker port "$zot_ingress" 13306/tcp)"
+  install -m 600 "$zot_root/server.crt" "$node/registry.crt"
+  install -m 600 "$zot_root/zot-reader" "$node/registry-reader"
+  install -m 600 "$zot_root/zot-password" "$node/registry-writer"
+  install -m 600 "$delivery/trust.crt" "$node/git.crt"
+  install -m 600 "$delivery/fetch" "$node/fetch"
+  local tls=()
+  if [[ "$MATRIX_PHASE1_EDGE" == https://* ]]; then
+    tls=(--cacert "$SSL_CERT_FILE")
+    install -m 600 "$SSL_CERT_FILE" "$node/gateway.crt"
+  fi
+  jq -c '{loginName:"admin",password:(.AdministratorPassword | @base64d),requestId:"mainline-admission"}' "$work/private/retained.json" |
+    curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H 'Content-Type: application/json' --data-binary @- \
+      "$MATRIX_PHASE1_EDGE/api/iam/v1/auth/login" | jq -jer '.credential | select(length>32)' > "$node/gateway-token"
+  { printf 'Authorization: Bearer '; cat "$node/gateway-token"; printf '\n'; } > "$delivery/api-auth"
+  digest="$(sha256sum "$node/registry.crt" | cut -d' ' -f1)"
+  curl --silent --show-error --fail "${tls[@]}" --max-time 15 -H "@$delivery/api-auth" "$MATRIX_PHASE1_EDGE/api/platform/devops/v1/runs/$run" |
+    jq -ec --arg gateway "$MATRIX_PHASE1_EDGE" --arg registry "$registry" --arg pin "sha256:$digest" --arg merge "$merge" '
+      select(.status.state=="SUCCEEDED") | {gateway:$gateway,registry:$registry,runnerSocket:"/run/delivery.sock",runId:.id,mergeCommit:$merge,
+      destination:{scope:.scope,projectId:.projectId,pipelineId:.pipelineId,revisionDigest:.input.pipelineRevisionDigest,registryPin:$pin,repository:"team/sum"}}' > "$node/request.json"
+  chmod 600 "$node/request.json" "$node/gateway-token"
+  cp "$node/request.json" "$delivery/approved"
+  jq --arg wrong "$head" '.mergeCommit=$wrong' "$delivery/approved" > "$node/request.json"
+  if "$delivery/mainline" "$node" > /dev/null 2>"$delivery/denied"; then return 1; fi
+  grep -qx 'mainline source verification failed' "$delivery/denied"
+  echo 'PASS rejected MR head as default branch'
+  cp "$delivery/approved" "$node/request.json"
+  "$delivery/mainline" "$node" > "$work/evidence/artifact.json"
+  jq -e --arg run "$run" --arg merge "$merge" '.runId==$run and .mergeCommit==$merge and (.manifestDigest|test("^sha256:[0-9a-f]{64}$"))' "$work/evidence/artifact.json" >/dev/null
+  "$delivery/mainline" "$node" > "$delivery/rechecked"
+  cmp "$work/evidence/artifact.json" "$delivery/rechecked"
+  [[ "$(find "$node" -name 'artifact-*.json' -type f | wc -l)" == 1 ]]
+  printf 'PASS approved mainline build, exact OCI pull and replay %s\n' "$(jq -r .manifestDigest "$work/evidence/artifact.json")"
 }
 
 retained_run() {

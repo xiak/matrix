@@ -1,0 +1,12 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "mainlinefile",
+    srcs = ["journal.go"],
+    importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/data/mainlinefile",
+    visibility = ["//app/service/devops:__subpackages__"],
+    deps = [
+        "//app/service/devops/internal/delivery/domain",
+        "//app/service/internal/processconfig",
+    ],
+)
