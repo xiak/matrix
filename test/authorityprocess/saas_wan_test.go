@@ -254,6 +254,8 @@ func publicationTimes(t *testing.T, ctx context.Context, db *pgx.Conn, role stri
 	var delays, replay, delivery []int64
 	var blocks [6][]int64
 	var slow int
+	var previousVisible, overlapUs int64
+	var overlapped, slowOverlap int
 	for through < int64(writes)+1 {
 		msg, err := db.WaitForNotification(ctx)
 		if err != nil {
@@ -289,6 +291,16 @@ func publicationTimes(t *testing.T, ctx context.Context, db *pgx.Conn, role stri
 				if at-began >= time.Second.Microseconds() {
 					slow++
 				}
+				// The end of this page can commit while the previous
+				// publication is still outstanding. Attribute only the
+				// overlapping interval on the same database clock.
+				if began < previousVisible {
+					overlapped++
+					overlapUs += previousVisible - began
+					if at-began >= time.Second.Microseconds() {
+						slowOverlap++
+					}
+				}
 				if writes == wanSoakWrites {
 					// Assign a page crossing a block boundary by its last
 					// event, excluding the separate initial receipt.
@@ -298,7 +310,7 @@ func publicationTimes(t *testing.T, ctx context.Context, db *pgx.Conn, role stri
 			} else if n != 1 {
 				t.Fatal("missing initial page")
 			}
-			through = n
+			through, previousVisible = n, at
 		default:
 			t.Fatal("unknown journal timing")
 		}
@@ -320,6 +332,7 @@ func publicationTimes(t *testing.T, ctx context.Context, db *pgx.Conn, role stri
 	}
 	t.Logf("WAN dispersion=%s p95Us=%d spreadUs=%d maxUs=%d slowPages=%d replayP99Us=%d deliveryP99Us=%d", role,
 		delays[len(delays)*95/100], delays[len(delays)*99/100]-delays[len(delays)/2], delays[len(delays)-1], slow, replay[len(replay)*99/100], delivery[len(delivery)*99/100])
+	t.Logf("WAN overlap=%s pages=%d slowPages=%d overlapUs=%d", role, overlapped, slowOverlap, overlapUs)
 	t.Logf("WAN publication=%s pages=%d events=%d commitToApplyUs=%d applyToVisibleUs=%d totalP50Us=%d totalP99Us=%d", role, len(delays), writes, first, second, delays[len(delays)/2], delays[len(delays)*99/100])
 }
 
