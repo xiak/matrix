@@ -57,7 +57,8 @@ func (t mainlineTx) Append(ctx context.Context, d domain.Delivery, s domain.Sign
 
 // Select only an independently authenticated merge + push, never a default
 // branch string or a mutable tag. Only the original, verified run is eligible.
-// A replay cannot create another publication for the same source event.
+// Availability gates new work. A confirmed artifact is immutable history:
+// losing the provider network during reattachment must not hide its receipt.
 const candidatesSQL = `
 SELECT DISTINCT ON (push.commit_id) push.commit_id,push.prior_commit,merged.prior_commit,merged.change_number,
        push.delivery_id,merged.delivery_id,r.id,r.input_digest,r.repository_binding_digest,r.pipeline_revision_digest,
@@ -80,7 +81,10 @@ JOIN delivery.pipeline_runs r ON r.tenant_id=p.tenant_id AND r.pipeline_id=p.id 
  AND r.completed_at<=push.received_at AND r.completed_at<=merged.received_at
 LEFT JOIN LATERAL (SELECT document FROM delivery.mainline_history h
  WHERE h.tenant_id=r.tenant_id AND h.pipeline_id=r.pipeline_id AND h.run_id=r.id ORDER BY version DESC LIMIT 1) last ON true
-WHERE p.tenant_id=$1 AND p.id=$2 AND b.document#>>'{status,health}'='READY' AND c.document#>>'{status,health}'='READY'
+WHERE p.tenant_id=$1 AND p.id=$2 AND (
+ (b.document#>>'{status,health}'='READY' AND c.document#>>'{status,health}'='READY')
+ OR EXISTS (SELECT FROM delivery.artifact_versions v
+            WHERE v.tenant_id=r.tenant_id AND v.pipeline_id=r.pipeline_id AND v.run_id=r.id))
 ORDER BY push.commit_id,r.completed_at,r.id`
 
 func (t mainlineTx) Snapshot(ctx context.Context) (mainline.Timeline, error) {
