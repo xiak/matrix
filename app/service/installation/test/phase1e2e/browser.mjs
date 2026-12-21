@@ -291,7 +291,12 @@ try {
       const product = process.env.MATRIX_DYNAMIC_SERVICE.toLowerCase().replaceAll("_", "-");
       assert.ok(["application-paas", "devops", "mysql", "postgresql", "rabbitmq", "elasticsearch", "logstash", "kibana", "redis", "gitea", "zot"].includes(product));
       await page.getByText(product, { exact: true }).first().waitFor();
-      const { receipt, ...facts } = await page.evaluate(async ({ product, mode, closed, version }) => {
+      const replaySource = process.env.MATRIX_REPLAY_SOURCE;
+      if (replaySource) {
+        assert.equal(product, "devops");
+        assert.match(replaySource, /^pipeline-run-[a-f0-9]{48}$/);
+      }
+      const { receipt, ...facts } = await page.evaluate(async ({ product, mode, closed, version, replaySource }) => {
         const transport = { "Matrix-Browser-Transport": "cookie" };
         const restore = await fetch("/api/iam/v1/auth/browser-session", { headers: transport });
         const session = await restore.json();
@@ -354,6 +359,55 @@ try {
               const item = await response.json();
               demand(item.metadata.id === (hosting ? "phase1-deployment" : "phase1-pipeline"));
               if (mode === "dynamic-closed") await verifyDenied(url);
+              if (replaySource) {
+                const runs = "/api/platform/devops/v1/runs/";
+                const read = async (id) => {
+                  demand(/^pipeline-run-[a-f0-9]{48}$/.test(id));
+                  const response = await fetch(runs + id, { headers, cache: "no-store" });
+                  result.status = response.status;
+                  demand(response.status === 200 && response.headers.has("ETag"));
+                  const run = await response.json();
+                  demand(run.id === id);
+                  return { run, etag: response.headers.get("ETag") };
+                };
+                const waitFor = async (id, state) => {
+                  result.stage = "replay-wait-" + state;
+                  for (let i = 0; i < 240; i++) {
+                    const current = await read(id);
+                    if (current.run.status.state === state) return current;
+                    demand(!current.run.status.completedAt);
+                    await new Promise((resolve) => setTimeout(resolve, 500));
+                  }
+                  throw new Error("run did not advance");
+                };
+                const command = async ({ run, etag }, action, key) => {
+                  result.stage = "run-" + action;
+                  const response = await fetch(runs + run.id + "/" + action, {
+                    method: "POST", headers: { ...headers, "If-Match": etag, "Idempotency-Key": key }
+                  });
+                  result.status = response.status;
+                  demand(response.status === (action === "replay" ? 201 : 200));
+                  const child = await response.json();
+                  if (action === "replay") {
+                    demand(child.id !== run.id && child.replay.sourceRunId === run.id);
+                    demand(child.inputDigest === run.inputDigest && JSON.stringify(child.input) === JSON.stringify(run.input));
+                    demand(Date.parse(child.createdAt) > Date.parse(run.createdAt));
+                    demand(response.headers.get("Location") === runs + child.id);
+                  } else demand(child.id === run.id && child.status.cancellationRequestedAt);
+                  return child;
+                };
+                result.stage = "original-completed";
+                const source = await read(replaySource);
+                demand(source.run.status.state === "SUCCEEDED");
+                const first = await command(source, "replay", "accept-replay-first");
+                demand((await command(source, "replay", "accept-replay-first")).id === first.id);
+                const active = await waitFor(first.id, "VERIFYING");
+                await command(active, "cancel", "accept-replay-cancel");
+                const cancelled = await waitFor(first.id, "CANCELLED");
+                await command(cancelled, "replay", "accept-replay-resume");
+                demand(JSON.stringify(await read(replaySource)) === JSON.stringify(source));
+                result.replayCancelled = true;
+              }
             }
             result.stage = "passed";
             return result;
@@ -483,7 +537,7 @@ try {
           result.stage = "passed";
         } catch { /* Return safe coordinates only. */ }
         return result;
-      }, { product, mode, closed, version });
+      }, { product, mode, closed, version, replaySource });
       report.execution = { ...facts, product, version, closed };
       assert.equal(facts.stage, "passed");
       if (mode === "dynamic-order" && receipt) {

@@ -208,6 +208,50 @@ func TestCommandAndReceiptRejectIdentityDrift(t *testing.T) {
 	}
 }
 
+func TestReplayFetchUsesOriginalEventAndFreshCommand(t *testing.T) {
+	original := sourceCommand(t, runlifecycle.ClaimExecute)
+	fetching := original.Lease.Run
+	source, err := domain.AdvancePipelineRun(fetching, devopsv1.PipelineRunFailed,
+		devopsv1.PipelineRunReasonSourceUnavailable, fetching.UpdatedAt.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, err := domain.ReplayPipelineRun(source, devopsv1.ResourceID("operation-"+strings.Repeat("9", 64)),
+		devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: "user-alice"}, source.UpdatedAt.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, err = domain.AdvancePipelineRun(replay, devopsv1.PipelineRunFetching, "", replay.UpdatedAt.Add(time.Microsecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := original
+	command.Lease.Run = replay
+	command.Lease.Intent.RunID = replay.ID
+	command.Lease.Intent.CommandID = runlifecycle.TaskCommandID(replay.ID, devopsv1.PipelineRunStageFetch, 1)
+	command.Lease.LeaseExpiresAt = replay.UpdatedAt.Add(LeaseDuration)
+	if err := ValidateCommand(command); err != nil {
+		t.Fatalf("replay FETCH: %v", err)
+	}
+	oldReceipt := testReceipt(original, []byte("archive"), ArchiveContent{ExpandedBytes: 7, PathCount: 1})
+	if !errors.Is(ValidateReceipt(command, oldReceipt), ErrInvalidReceipt) {
+		t.Fatal("parent receipt was reused")
+	}
+	for _, at := range []time.Time{replay.CreatedAt, replay.CreatedAt.Add(time.Microsecond), command.Revision.ActivatedAt.Add(-time.Microsecond)} {
+		invalid := command
+		invalid.Event.ReceivedAt = at
+		if !errors.Is(ValidateCommand(invalid), ErrInvalidCommand) {
+			t.Fatal("invalid replay timeline accepted")
+		}
+	}
+	repository := newFakeRepository(command)
+	result, err := sourceService(t, repository, &fakeFetcher{payload: []byte("archive")}, &fakeArchiveStore{}).FetchOnce(context.Background())
+	if err != nil || result.Run.ID != replay.ID || result.Run.Status.State != devopsv1.PipelineRunVerifying ||
+		repository.completion.Receipt == nil || ValidateReceipt(command, *repository.completion.Receipt) != nil {
+		t.Fatalf("fetch replay: %v", err)
+	}
+}
+
 func TestHeartbeatAndReadinessStayRepositoryOwned(t *testing.T) {
 	command := sourceCommand(t, runlifecycle.ClaimExecute)
 	repository := newFakeRepository(command)

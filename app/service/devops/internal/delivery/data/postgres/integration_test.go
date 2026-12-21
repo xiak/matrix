@@ -768,6 +768,35 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		snapshot.Retry != 0 || snapshot.DeadLetter != 0 || snapshot.ExpiredLease != 0 {
 		t.Fatalf("delivered Audit outbox snapshot=%#v err=%v", snapshot, err)
 	}
+	// Use the real FETCH role and queue, including the earlier capacity
+	// admissions. No administrative updates to task order or replay documents.
+	failedEarlierFetches := 0
+	for {
+		command := claimExpectedSourceFetch(t, ctx, sourceFetcher, "")
+		run := command.Lease.Run
+		if run.ID == descendantReplay.Value.ID {
+			if run.Replay == nil || run.Replay.SourceRunID != replayedRun.Value.ID ||
+				command.Event.ID != cancelledQueued.Value.Input.SourceEventID ||
+				command.Event.ReceivedAt != cancelledQueued.Value.CreatedAt ||
+				run.InputDigest != cancelledQueued.Value.InputDigest ||
+				!run.CreatedAt.After(replayedRun.Value.CreatedAt) {
+				t.Fatal("manual replay lost its direct parent or original event")
+			}
+			next, err := sourceFetcher.Complete(ctx, sourceacquisition.Completion{
+				Command: command, State: devopsv1.PipelineRunVerifying, Receipt: sourceArchiveReceipt(command),
+			})
+			if err != nil || next.Status.State != devopsv1.PipelineRunVerifying || next.ID != run.ID {
+				t.Fatalf("complete replayed source fetch: %v", err)
+			}
+			break
+		}
+		if _, err := sourceFetcher.Complete(ctx, sourceacquisition.Completion{
+			Command: command, State: devopsv1.PipelineRunFailed, Reason: devopsv1.PipelineRunReasonSourceUnavailable,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		failedEarlierFetches++
+	}
 	legacySourceStatements := []struct {
 		query string
 		args  []any
@@ -874,8 +903,10 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	); err != nil {
 		t.Fatalf("read delivery evidence: %v", err)
 	}
-	if mutationCount != 26 || sourceEventCount != 16 || runCount != 34 || runTaskCount != 10 ||
-		operationCount != 91 || auditCount != 91 || buildReceiptCount != 2 ||
+	// Each preceding failure produces one terminal fact. The replay only
+	// creates its FETCH task and receipt, without a premature terminal fact.
+	if mutationCount != 26 || sourceEventCount != 16 || runCount != 34 || runTaskCount != 10+failedEarlierFetches+1 ||
+		operationCount != 91+failedEarlierFetches || auditCount != 91+failedEarlierFetches || buildReceiptCount != 2 ||
 		bindingRevisionCount != 2 || pipelineRevisionCount != 3 {
 		t.Fatalf(
 			"evidence counts mutation=%d event=%d run=%d task=%d operation=%d audit=%d build=%d binding=%d pipeline=%d",
