@@ -94,7 +94,17 @@ func TestCancellationDoesNotStartAndRecoveredEffectIsCancelled(t *testing.T) {
 			command.Lease.Run.Status.CancellationRequestedAt = &requestedAt
 			command.Lease.Run.Status.ObservedAt = requestedAt
 			command.Lease.Run.UpdatedAt = requestedAt
-			if !command.StartedAt.After(requestedAt) {
+			if mode == runlifecycle.ClaimObserve {
+				command.StartedAt = requestedAt.Add(-time.Microsecond)
+				command.DeadlineAt = command.StartedAt.Add(ExecutionDeadline)
+				for _, invalid := range []time.Time{command.Lease.Run.CreatedAt.Add(-time.Microsecond), requestedAt.Add(time.Microsecond)} {
+					changed := command
+					changed.StartedAt, changed.DeadlineAt = invalid, invalid.Add(ExecutionDeadline)
+					if !errors.Is(ValidateCommand(changed), ErrInvalidCommand) {
+						t.Fatal("accepted a recovered task outside the original run and cancellation interval")
+					}
+				}
+			} else if !command.StartedAt.After(requestedAt) {
 				command.StartedAt = requestedAt.Add(time.Microsecond)
 				command.DeadlineAt = command.StartedAt.Add(ExecutionDeadline)
 				command.Lease.LeaseExpiresAt = command.StartedAt.Add(LeaseDuration)

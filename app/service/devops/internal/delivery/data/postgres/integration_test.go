@@ -788,6 +788,27 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if err != nil || next.Status.State != devopsv1.PipelineRunVerifying || next.ID != run.ID {
 				t.Fatalf("complete replayed source fetch: %v", err)
 			}
+			started := claimExpectedBuild(t, ctx, buildRepository, run.ID, runlifecycle.ClaimExecute)
+			cancelled, err := runController.Cancel(ctx, runcontrol.CancelCommand{
+				Authorization: auth(iamv1.ActionDevOpsRunCancel, iamv1.ResourcePipelineRun, run.ID),
+				RunID:         run.ID, ExpectedResourceVersion: started.Lease.Run.Status.ResourceVersion,
+				IdempotencyKey: "cancel-replayed-verification",
+			})
+			if err != nil || cancelled.Value.Status.CancellationRequestedAt == nil ||
+				!cancelled.Value.UpdatedAt.After(started.StartedAt) {
+				t.Fatalf("cancel active replay: %v", err)
+			}
+			recovered := claimExpectedBuild(t, ctx, buildRepository, run.ID, runlifecycle.ClaimObserve)
+			if recovered.StartedAt != started.StartedAt || recovered.DeadlineAt != started.DeadlineAt ||
+				recovered.Lease.Intent != started.Lease.Intent || recovered.Lease.FencingToken <= started.Lease.FencingToken {
+				t.Fatal("cancellation changed the build request or failed to fence its old owner")
+			}
+			result, err := buildRepository.Complete(ctx, buildexecution.Completion{
+				Command: recovered, State: devopsv1.PipelineRunCancelled, Reason: devopsv1.PipelineRunReasonCancelled,
+			})
+			if err != nil || result.Status.State != devopsv1.PipelineRunCancelled {
+				t.Fatalf("settle replay cancellation: %v", err)
+			}
 			break
 		}
 		if _, err := sourceFetcher.Complete(ctx, sourceacquisition.Completion{
@@ -903,10 +924,11 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	); err != nil {
 		t.Fatalf("read delivery evidence: %v", err)
 	}
-	// Each preceding failure produces one terminal fact. The replay only
-	// creates its FETCH task and receipt, without a premature terminal fact.
-	if mutationCount != 26 || sourceEventCount != 16 || runCount != 34 || runTaskCount != 10+failedEarlierFetches+1 ||
-		operationCount != 91+failedEarlierFetches || auditCount != 91+failedEarlierFetches || buildReceiptCount != 2 ||
+	// Each preceding failure produces one terminal fact. The replay has two
+	// tasks, one cancellation request and exactly one terminal audit fact.
+	expectedFacts := 91 + failedEarlierFetches + 2
+	if mutationCount != 27 || sourceEventCount != 16 || runCount != 34 || runTaskCount != 10+failedEarlierFetches+2 ||
+		operationCount != expectedFacts || auditCount != expectedFacts || buildReceiptCount != 2 ||
 		bindingRevisionCount != 2 || pipelineRevisionCount != 3 {
 		t.Fatalf(
 			"evidence counts mutation=%d event=%d run=%d task=%d operation=%d audit=%d build=%d binding=%d pipeline=%d",
