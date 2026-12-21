@@ -563,19 +563,34 @@ try {
         const digest = process.env.MATRIX_VERIFY_LEDGER;
         assert.match(digest, /^sha256:[a-f0-9]{64}$/);
         const title = /流水线控制台|Pipeline console/;
+        report.execution.ledgerStage = "open";
         await page.getByRole("button", { name: title }).click();
         const workspace = page.getByRole("region", { name: title });
+        report.execution.ledgerStage = "select-pipeline";
         await workspace.locator('input[name="pipeline"]').fill("phase1-pipeline");
-        const loaded = page.waitForResponse((response) =>
-          new URL(response.url()).pathname === "/api/platform/devops/v1/pipelines/phase1-pipeline/delivery");
-        await workspace.locator('button[type="submit"]').click();
-        assert.equal((await loaded).status(), 200);
+        report.execution.ledgerStage = "read-timeline";
+        const [loaded] = await Promise.all([
+          page.waitForResponse((response) => new URL(response.url()).pathname === "/api/platform/devops/v1/pipelines/phase1-pipeline/delivery"),
+          workspace.locator('button[type="submit"]').click()
+        ]);
+        assert.equal(loaded.status(), 200);
+        const timeline = await loaded.json();
+        report.execution.receipts = timeline.deliveries.length;
+        report.execution.versions = timeline.artifacts.length;
+        assert.equal(timeline.artifacts.length, 1);
+        assert.equal(timeline.artifacts[0].manifestDigest, digest);
+        assert.equal(timeline.deliveries.length, 1);
+        assert.equal(timeline.deliveries[0].artifact.manifestDigest, digest);
+        report.execution.ledgerStage = "open-artifact";
         const entry = workspace.locator("details").filter({ hasText: "team/sum" });
         await entry.locator("summary").click();
+        report.execution.ledgerStage = "verify-digest";
         await entry.getByText(digest, { exact: true }).waitFor();
+        report.execution.ledgerStage = "verify-status";
         await workspace.getByText(/已发布|Published/, { exact: true }).first().waitFor();
         await page.setViewportSize({ width: 360, height: 800 });
         assert.ok(await workspace.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+        report.execution.ledgerStage = "passed";
         report.execution.ledgerVerified = true;
       }
       if (mode === "dynamic-order" && receipt) {
