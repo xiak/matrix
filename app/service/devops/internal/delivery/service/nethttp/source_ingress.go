@@ -101,7 +101,7 @@ func (value *handler) sourceWebhook(response http.ResponseWriter, request *http.
 		writeSourceIngressError(response, requestID(request), err)
 		return
 	}
-	if runadmission.ValidateAdmission(result.Admission) != nil {
+	if !result.RecordedMainline && runadmission.ValidateAdmission(result.Admission) != nil {
 		writeProblem(response, requestID(request), http.StatusInternalServerError,
 			devopsv1.ErrorInternal, "Internal error", "source admission response could not be normalized", true)
 		return

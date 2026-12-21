@@ -156,7 +156,7 @@ enable_native_events() {
   docker start "$native_relay" >/dev/null
   docker network connect --alias matrix-events "$private" "$native_relay"
   jq -nc --rawfile key "$delivery/webhook" '{
-    type:"gitea",active:true,events:["pull_request"],branch_filter:"main",
+    type:"gitea",active:true,events:["pull_request","push"],branch_filter:"main",
     config:{content_type:"json",url:"http://matrix-events:8181/gitea",secret:$key}
   }' | gitea "$repo/hooks" --data-binary @- | jq -er 'select(.active==true) | .id' > "$delivery/hook-id"
   [[ "$(cat "$delivery/hook-id")" =~ ^[1-9][0-9]*$ ]]
@@ -298,7 +298,7 @@ run_delivery() {
   next_phase devops-execution
   local runner_pid state check
   start_runner
-  for _ in $(seq 1 150); do
+  for tick in $(seq 1 150); do
     state="$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')"
     if [[ "$state" =~ ^(SUCCEEDED|FAILED|CANCELLED|MANUAL_INTERVENTION)$ ]]; then break; fi
     kill -0 "$runner_pid"
@@ -383,10 +383,46 @@ publish_mainline() {
   [[ "$api_container" =~ ^[0-9a-f]{12}$ && "$git_container" =~ ^[0-9a-f]{12}$ && "$zot_ingress" =~ ^[0-9a-f]{12}$ ]]
   docker cp "$api_container:/matrix/bin/matrix-devops-mainline" "$delivery/mainline"
   chmod 500 "$delivery/mainline"
+  run="$1"
+  zot_root="$(docker inspect "$zot_ingress" | jq -er '.[0].Mounts[] | select(.Destination=="/run/matrix/server.crt") | .Source | rtrimstr("/server.crt")')"
+  [[ "$zot_root" == "$MATRIX_PHASE1_ROOT/"* ]]
+  registry="https://$(docker port "$zot_ingress" 13306/tcp)"
+  install -m 600 "$zot_root/server.crt" "$node/registry.crt"
+  install -m 600 "$zot_root/zot-reader" "$node/registry-reader"
+  install -m 600 "$delivery/trust.crt" "$node/git.crt"
+  install -m 600 "$delivery/fetch" "$node/fetch"
+  local tls=()
+  if [[ "$MATRIX_PHASE1_EDGE" == https://* ]]; then
+    tls=(--cacert "$SSL_CERT_FILE")
+    install -m 600 "$SSL_CERT_FILE" "$node/gateway.crt"
+  fi
+  jq -c '{loginName:"admin",password:(.AdministratorPassword | @base64d),requestId:"mainline-admission"}' "$work/private/retained.json" |
+    curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H 'Content-Type: application/json' --data-binary @- \
+      "$MATRIX_PHASE1_EDGE/api/iam/v1/auth/login" | jq -jer '.credential | select(length>32)' > "$node/gateway-token"
+  { printf 'Authorization: Bearer '; cat "$node/gateway-token"; printf '\n'; } > "$delivery/api-auth"
+  digest="$(sha256sum "$node/registry.crt" | cut -d' ' -f1)"
+  curl --silent --show-error --fail "${tls[@]}" --max-time 15 -H "@$delivery/api-auth" "$MATRIX_PHASE1_EDGE/api/platform/devops/v1/runs/$run" |
+    jq -ec --arg gateway "$MATRIX_PHASE1_EDGE" --arg registry "$registry" --arg pin "sha256:$digest" '
+      select(.status.state=="SUCCEEDED") | {gateway:$gateway,registry:$registry,runnerSocket:"/run/delivery.sock",
+      destination:{scope:.scope,projectId:.projectId,pipelineId:.pipelineId,
+      revisionDigest:.input.pipelineRevisionDigest,registryPin:$pin,repository:"team/sum"}}' > "$node/request.json"
+  openssl rand -hex 32 | tr -d '\n' > "$node/signer"
+  chmod 600 "$node/request.json" "$node/gateway-token" "$node/signer"
+  "$delivery/mainline" enroll "$node"
+  "$delivery/mainline" enroll "$node"
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_enrollments')" == 1 ]]
+  local timeline="$MATRIX_PHASE1_EDGE/api/platform/devops/v1/pipelines/phase1-pipeline/delivery" watcher
+  curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H "@$delivery/api-auth" "$timeline" |
+    jq -e '.enrollment.destination.repository=="team/sum" and (.artifacts|length)==0 and (.deliveries|length)==0' >/dev/null
+  # The worker is started before merge with neither an MR id nor a commit.
+  # Force a real registry authentication failure on the first attempt.
+  openssl rand -hex 32 | tr -d '\n' > "$node/registry-writer"
+  "$delivery/mainline" watch "$node" 2>"$delivery/watcher-log" &
+  watcher=$!
+  echo 'PASS enrolled revision, no eligible publication from MR head alone'
   # First establish a real, independently reviewed merge. The checks must
   # already have been written by Matrix for this exact commit.
   head="$(jq -er '.head.sha' "$delivery/pull")"
-  run="$1"
   [[ "$run" =~ ^pipeline-run-[a-f0-9]{48}$ ]]
   gitea "$repo/statuses/$head" | jq -e --arg id "matrix/phase1-pipeline/$run" 'any(.[]; .context==$id and .status=="success")' >/dev/null
   { printf 'machine 127.0.0.1 login matrix_operator password '; docker exec "$git_container" cat /run/matrix/admin; printf '\n'; } > "$delivery/operator"
@@ -418,46 +454,38 @@ publish_mainline() {
   merge="$(gitea "$repo/pulls/1" | jq -er 'select(.merged==true) | .merge_commit_sha | select(test("^[0-9a-f]{40}$"))')"
   [[ "$merge" != "$head" && "$(gitea "$repo/branches/main" | jq -er .commit.id)" == "$merge" ]]
   echo 'PASS protected mainline and verified merge'
-  zot_root="$(docker inspect "$zot_ingress" | jq -er '.[0].Mounts[] | select(.Destination=="/run/matrix/server.crt") | .Source | rtrimstr("/server.crt")')"
-  [[ "$zot_root" == "$MATRIX_PHASE1_ROOT/"* ]]
-  registry="https://$(docker port "$zot_ingress" 13306/tcp)"
-  install -m 600 "$zot_root/server.crt" "$node/registry.crt"
-  install -m 600 "$zot_root/zot-reader" "$node/registry-reader"
-  install -m 600 "$zot_root/zot-password" "$node/registry-writer"
-  install -m 600 "$delivery/trust.crt" "$node/git.crt"
-  install -m 600 "$delivery/fetch" "$node/fetch"
-  local tls=()
-  if [[ "$MATRIX_PHASE1_EDGE" == https://* ]]; then
-    tls=(--cacert "$SSL_CERT_FILE")
-    install -m 600 "$SSL_CERT_FILE" "$node/gateway.crt"
-  fi
-  jq -c '{loginName:"admin",password:(.AdministratorPassword | @base64d),requestId:"mainline-admission"}' "$work/private/retained.json" |
-    curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H 'Content-Type: application/json' --data-binary @- \
-      "$MATRIX_PHASE1_EDGE/api/iam/v1/auth/login" | jq -jer '.credential | select(length>32)' > "$node/gateway-token"
-  { printf 'Authorization: Bearer '; cat "$node/gateway-token"; printf '\n'; } > "$delivery/api-auth"
-  digest="$(sha256sum "$node/registry.crt" | cut -d' ' -f1)"
-  curl --silent --show-error --fail "${tls[@]}" --max-time 15 -H "@$delivery/api-auth" "$MATRIX_PHASE1_EDGE/api/platform/devops/v1/runs/$run" |
-    jq -ec --arg gateway "$MATRIX_PHASE1_EDGE" --arg registry "$registry" --arg pin "sha256:$digest" --arg merge "$merge" '
-      select(.status.state=="SUCCEEDED") | {gateway:$gateway,registry:$registry,runnerSocket:"/run/delivery.sock",
-      approval:{runId:.id,mergeCommit:$merge,destination:{scope:.scope,projectId:.projectId,pipelineId:.pipelineId,
-      revisionDigest:.input.pipelineRevisionDigest,registryPin:$pin,repository:"team/sum"}}}' > "$node/request.json"
-  chmod 600 "$node/request.json" "$node/gateway-token"
-  cp "$node/request.json" "$delivery/approved"
-  jq --arg wrong "$head" '.approval.mergeCommit=$wrong' "$delivery/approved" > "$node/request.json"
-  if "$delivery/mainline" "$node" > /dev/null 2>"$delivery/denied"; then return 1; fi
-  if ! grep -qx 'mainline source verification failed' "$delivery/denied"; then
-    grep -E '^(mainline [a-z ]+|registry [a-z ]+)$' "$delivery/denied" || true
-    return 1
-  fi
-  echo 'PASS rejected MR head as default branch'
-  cp "$delivery/approved" "$node/request.json"
-  "$delivery/mainline" "$node" > "$work/evidence/artifact.json"
-  jq -e --arg run "$run" --arg merge "$merge" '.runId==$run and .mergeCommit==$merge and (.manifestDigest|test("^sha256:[0-9a-f]{64}$"))' "$work/evidence/artifact.json" >/dev/null
-  "$delivery/mainline" "$node" > "$delivery/rechecked"
-  cmp "$work/evidence/artifact.json" "$delivery/rechecked"
+  local restored=0 phase=""
+  for _ in $(seq 1 150); do
+    kill -0 "$watcher" || return 1
+    phase="$(delivery_sql 'SELECT phase FROM delivery.mainline_history ORDER BY version DESC LIMIT 1')"
+    if [[ "$phase" == PUBLISH_FAILED && "$restored" == 0 ]]; then
+      [[ "$(delivery_sql 'SELECT count(*) FROM delivery.artifact_versions')" == 0 ]]
+      install -m 600 "$zot_root/zot-password" "$node/registry-writer"
+      restored=1
+      echo 'PASS denied publication left no confirmed artifact, restored registry credential'
+    fi
+    [[ "$phase" != PUBLISHED ]] || break
+    if [[ "$(( tick % 15 ))" == 0 ]]; then
+      printf 'Mainline event count %s, phase %s\n' "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_events')" "$phase"
+      tail -3 "$delivery/watcher-log" || true
+    fi
+    sleep 2
+  done
+  kill -TERM "$watcher"
+  wait "$watcher"
+  [[ "$phase" == PUBLISHED && "$restored" == 1 ]]
+  "$delivery/mainline" reconcile "$node"
+  curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H "@$delivery/api-auth" "$timeline" |
+    jq -ec --arg run "$run" --arg merge "$merge" '
+      select((.deliveries|length)==1 and .deliveries[0].attempt==2 and .deliveries[0].phase=="PUBLISHED" and
+        (.artifacts|length)==1 and .artifacts[0]==.deliveries[0].artifact) | .artifacts[0] |
+      select(.input.runId==$run and .input.mergeCommit==$merge and (.manifestDigest|test("^sha256:[0-9a-f]{64}$")))' > "$work/evidence/artifact.json"
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_events')" == 2 ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_history')" == 6 ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.artifact_versions')" == 1 ]]
   [[ "$(find "$node" -name 'artifact-*.json' -type f | wc -l)" == 1 ]]
   run_published_artifact
-  printf 'PASS approved mainline build, exact OCI pull and replay %s\n' "$(jq -r .manifestDigest "$work/evidence/artifact.json")"
+  printf 'PASS native merge and push, automatic retry, one verified artifact %s\n' "$(jq -r .manifestDigest "$work/evidence/artifact.json")"
 }
 
 read_registry_object() {
@@ -480,7 +508,7 @@ run_published_artifact() {
   layer="$(jq -er 'select(.layers|length==1) | .layers[0].digest' "$dir/manifest")"
   read_registry_object blobs "$config" "$dir/config.json"
   read_registry_object blobs "$layer" "$dir/layer.tar"
-  jq -e --arg layer "$layer" --arg merge "$(jq -er .mergeCommit "$receipt")" --arg id "$(jq -er .id "$receipt")" '
+  jq -e --arg layer "$layer" --arg merge "$(jq -er .input.mergeCommit "$receipt")" --arg id "$(jq -er .id "$receipt")" '
     .os=="linux" and .architecture=="amd64" and .rootfs.diff_ids==[$layer] and
     .config.User=="65532:65532" and .config.Entrypoint==["/app"] and
     .config.Labels["org.opencontainers.image.revision"]==$merge and .config.Labels["com.xiak.matrix.artifact"]==$id' \
@@ -506,7 +534,7 @@ run_published_artifact() {
 
 probe_retained_delivery() {
   local merge
-  merge="$(jq -er '.mergeCommit' "$work/evidence/artifact.json")"
+  merge="$(jq -er '.input.mergeCommit' "$work/evidence/artifact.json")"
   gitea "$repo/branches/main" | jq -e --arg merge "$merge" '.commit.id==$merge' >/dev/null
   read_registry_object manifests "$(jq -er .manifestDigest "$work/evidence/artifact.json")" "$delivery/retained-manifest"
   echo 'PASS independent Git branch and OCI digest after DevOps removal'

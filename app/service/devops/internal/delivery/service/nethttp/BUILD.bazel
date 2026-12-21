@@ -4,6 +4,7 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "nethttp",
     srcs = [
+        "delivery.go",
         "handler.go",
         "protocol.go",
         "run_control.go",
@@ -16,7 +17,9 @@ matrix_go_library(
         "//api/contractjson",
         "//api/devops/v1:devops",
         "//api/iam/v1:iam",
+        "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/port",
+        "//app/service/devops/internal/delivery/usecase/mainline",
         "//app/service/devops/internal/delivery/usecase/pipelineconfiguration",
         "//app/service/devops/internal/delivery/usecase/runadmission",
         "//app/service/devops/internal/delivery/usecase/runcontrol",

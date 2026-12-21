@@ -17,6 +17,7 @@ import (
 	devopspostgres "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcecredentialfile"
 	devopshttp "github.com/xiak/matrix/app/service/devops/internal/delivery/service/nethttp"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/pipelineconfiguration"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runadmission"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runcontrol"
@@ -130,7 +131,9 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	ingress.SalesClosed = closed
 	handler, err := devopshttp.NewHandler(authorizer, workflow, devopshttp.Config{
+		Mainline:      &mainline.Ledger{Store: repository, SalesClosed: closed},
 		SourceIngress: ingress, RunControl: runController,
 		Readiness: func(readinessContext context.Context) (devopsv1.Readiness, error) {
 			readiness, checkErr := repository.Readiness(readinessContext)

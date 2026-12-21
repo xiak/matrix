@@ -41,6 +41,37 @@ func TestAuthenticateAndNormalizeFixedGiteaPullRequest(t *testing.T) {
 	}
 }
 
+func TestNativeMainlineNeedsManagedRepositoryAndActualDefaultBranch(t *testing.T) {
+	origin := "https://git-21001-" + strings.Repeat("a", 48) + ".managed.matrix.invalid:13306"
+	commit, base := strings.Repeat("3", 40), strings.Repeat("2", 40)
+	merged := strings.NewReplacer("ACTION", "closed", "https://git.example.com", "https://127.0.0.1:21001", `"repo_id":77`, `"repo_id":42`, `"id":42`, `"id":42,"default_branch":"main"`, `"pull_request":{`, `"pull_request":{"merged":true,"merge_commit_sha":"`+commit+`",`).Replace(validPayload)
+	push := `{"ref":"refs/heads/main","after":"` + commit + `","before":"` + base + `","head_commit":{"id":"` + commit + `"},"repository":` + strings.Split(merged, `"repository":`)[1]
+	push = strings.Split(push, `"pull_request"`)[0]
+	push = strings.TrimSuffix(strings.TrimSpace(push), ",") + "}"
+	for _, event := range []struct{ name, body string }{{"pull_request", merged}, {"push", push}} {
+		r := providerRequest(t, []byte(event.body), currentSecret)
+		r.Event = event.name
+		r.Connection.Spec.EndpointOrigin = origin
+		got, err := NewAdapter().AuthenticateAndNormalize(context.Background(), r)
+		if err != nil || got.Mainline == nil || got.Mainline.Commit != commit || got.Mainline.Branch != "main" || got.ExternalRepositoryID != "42" ||
+			(r.Event == "push" && got.Mainline.Base != base) || (r.Event == "pull_request" && (got.Mainline.Number != 17 || got.Mainline.Head != strings.Repeat("1", 40))) {
+			t.Fatalf("native %s: %v", event.name, err)
+		}
+		for _, body := range []string{strings.Replace(event.body, `"default_branch":"main"`, `"default_branch":"evil"`, 1), strings.Replace(event.body, commit, strings.Repeat("0", 40), 1), strings.ReplaceAll(event.body, "127.0.0.1", "other.invalid")} {
+			bad := r
+			bad.Body = []byte(body)
+			resign(&bad, currentSecret)
+			if _, err := NewAdapter().AuthenticateAndNormalize(context.Background(), bad); err == nil {
+				t.Fatalf("invalid %s accepted", event.name)
+			}
+		}
+		r.Signature = strings.Repeat("a", 64)
+		if _, err := NewAdapter().AuthenticateAndNormalize(context.Background(), r); err == nil {
+			t.Fatal("unsigned delivery")
+		}
+	}
+}
+
 func TestGiteaAuthenticationPrecedesPayloadInterpretation(t *testing.T) {
 	body := []byte(`{"action":"opened","action":"closed"}`)
 	request := providerRequest(t, body, "wrong-webhook-secret-0000000000001")

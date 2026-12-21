@@ -1526,6 +1526,82 @@ ON CONFLICT ON CONSTRAINT source_observation_tasks_pkey DO UPDATE
        updated_at = excluded.updated_at
  WHERE source_observation_tasks.resource_version <> excluded.resource_version;
 
+-- A merged review and a branch update arrive independently. Store only
+-- the authenticated projection, never the provider envelope or token.
+CREATE TABLE IF NOT EXISTS delivery.mainline_events (
+    tenant_id text COLLATE "C" NOT NULL,
+    connection_id text COLLATE "C" NOT NULL,
+    repository_id text COLLATE "C" NOT NULL,
+    branch text COLLATE "C" NOT NULL,
+    commit_id text COLLATE "C" NOT NULL CHECK (commit_id ~ '^[0-9a-f]{40}$'),
+    is_push boolean NOT NULL,
+    prior_commit text COLLATE "C" NOT NULL CHECK (prior_commit ~ '^[0-9a-f]{40}$' AND prior_commit <> commit_id),
+    change_number bigint NOT NULL CHECK ((is_push AND change_number=0) OR (NOT is_push AND change_number BETWEEN 1 AND 9007199254740991)),
+    delivery_id text COLLATE "C" NOT NULL CHECK (delivery_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'),
+    payload_digest text COLLATE "C" NOT NULL CHECK (payload_digest ~ '^sha256:[0-9a-f]{64}$'),
+    received_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant_id, connection_id, delivery_id),
+    UNIQUE (tenant_id, connection_id, repository_id, branch, commit_id, is_push),
+    FOREIGN KEY (tenant_id,connection_id) REFERENCES delivery.source_connections (tenant_id,id)
+);
+ALTER TABLE delivery.mainline_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.mainline_events FORCE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS delivery.mainline_enrollments (
+    tenant_id text COLLATE "C" NOT NULL,
+    pipeline_id text COLLATE "C" NOT NULL,
+    revision_digest text COLLATE "C" NOT NULL,
+    document jsonb NOT NULL,
+    decision_id text COLLATE "C" NOT NULL,
+    enrolled_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant_id,pipeline_id,revision_digest),
+    FOREIGN KEY (tenant_id,pipeline_id) REFERENCES delivery.pipelines(tenant_id,id),
+    CHECK ((document#>>'{destination,scope,tenantId}'=tenant_id AND
+           document#>>'{destination,pipelineId}'=pipeline_id AND
+           document#>>'{destination,revisionDigest}'=revision_digest AND
+           document->>'publicKey' ~ '^[a-f0-9]{64}$') IS TRUE)
+);
+CREATE TABLE IF NOT EXISTS delivery.mainline_history (
+    tenant_id text COLLATE "C" NOT NULL,
+    pipeline_id text COLLATE "C" NOT NULL,
+    revision_digest text COLLATE "C" NOT NULL,
+    run_id text COLLATE "C" NOT NULL,
+    version bigint NOT NULL CHECK(version > 0),
+    phase text COLLATE "C" NOT NULL,
+    document jsonb NOT NULL,
+    receipt jsonb NOT NULL,
+    decision_id text COLLATE "C" NOT NULL,
+    request_id text COLLATE "C" NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY(tenant_id,pipeline_id,run_id,version),
+    FOREIGN KEY(tenant_id,pipeline_id,revision_digest) REFERENCES delivery.mainline_enrollments(tenant_id,pipeline_id,revision_digest),
+    FOREIGN KEY(tenant_id,run_id) REFERENCES delivery.pipeline_runs(tenant_id,id),
+    CHECK ((document#>>'{candidate,runId}'=run_id AND document#>>'{candidate,revisionDigest}'=revision_digest AND
+        (document->>'version')::bigint=version AND document->>'phase'=phase AND
+        receipt#>>'{change,phase}'=phase AND receipt#>>'{change,runId}'=run_id AND
+        (receipt#>>'{change,expectedVersion}')::bigint=version-1) IS TRUE)
+);
+CREATE TABLE IF NOT EXISTS delivery.artifact_versions (
+    tenant_id text COLLATE "C" NOT NULL,
+    pipeline_id text COLLATE "C" NOT NULL,
+    run_id text COLLATE "C" NOT NULL,
+    version bigint NOT NULL,
+    id text COLLATE "C" NOT NULL CHECK (id ~ '^artifact-[0-9a-f]{64}$'),
+    document jsonb NOT NULL,
+    confirmed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY(tenant_id,id),
+    UNIQUE(tenant_id,pipeline_id,run_id),
+    FOREIGN KEY(tenant_id,pipeline_id,run_id,version) REFERENCES delivery.mainline_history(tenant_id,pipeline_id,run_id,version),
+    CHECK ((document->>'id'=id AND document#>>'{input,runId}'=run_id AND document->>'manifestDigest' ~ '^sha256:[0-9a-f]{64}$' AND
+        document#>>'{input,destination,pipelineId}'=pipeline_id AND document#>>'{input,destination,scope,tenantId}'=tenant_id) IS TRUE)
+);
+ALTER TABLE delivery.mainline_enrollments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.mainline_enrollments FORCE ROW LEVEL SECURITY;
+ALTER TABLE delivery.mainline_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.mainline_history FORCE ROW LEVEL SECURITY;
+ALTER TABLE delivery.artifact_versions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.artifact_versions FORCE ROW LEVEL SECURITY;
+
 ALTER TABLE delivery.projects ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.projects FORCE ROW LEVEL SECURITY;
 ALTER TABLE delivery.source_connections ENABLE ROW LEVEL SECURITY;
@@ -1580,7 +1656,8 @@ BEGIN
         'source_archives', 'build_receipts', 'check_receipts',
         'pipeline_run_logs',
         'mutations', 'audit_operations',
-        'audit_outbox', 'source_observation_tasks'
+        'audit_outbox', 'source_observation_tasks', 'mainline_events',
+        'mainline_enrollments', 'mainline_history', 'artifact_versions'
     ]
     LOOP
         IF NOT EXISTS (
@@ -8486,6 +8563,8 @@ GRANT SELECT ON delivery.pipelines TO matrix_devops_api;
 GRANT SELECT ON delivery.pipeline_revisions TO matrix_devops_api;
 GRANT SELECT ON delivery.source_events TO matrix_devops_api;
 GRANT SELECT ON delivery.pipeline_runs TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.mainline_events TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.mainline_enrollments, delivery.mainline_history, delivery.artifact_versions TO matrix_devops_api;
 GRANT SELECT ON delivery.mutations TO matrix_devops_api;
 
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA delivery

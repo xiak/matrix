@@ -9,8 +9,8 @@ import (
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/pipelineconfiguration"
-	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runadmission"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runcontrol"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/sourceingress"
 )
@@ -36,12 +36,13 @@ type Workflow interface {
 type Config struct {
 	Readiness     func(context.Context) (devopsv1.Readiness, error)
 	NewRequestID  func() (string, error)
+	Mainline      *mainline.Ledger
 	SourceIngress SourceIngress
 	RunControl    RunControl
 }
 
 type SourceIngress interface {
-	Receive(context.Context, sourceingress.Command) (runadmission.Result, error)
+	Receive(context.Context, sourceingress.Command) (sourceingress.Receipt, error)
 }
 
 type RunControl interface {
@@ -91,6 +92,9 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/v1/pipelines/{pipelineId}", value.pipeline)
 	routes.HandleFunc("/v1/pipelines/{pipelineId}/draft", value.pipelineDraft)
 	routes.HandleFunc("/v1/pipelines/{pipelineId}/activate", value.pipelineActivation)
+	routes.HandleFunc("/v1/pipelines/{pipelineId}/delivery", value.delivery)
+	routes.HandleFunc("/v1/pipelines/{pipelineId}/delivery/activate", value.activateDelivery)
+	routes.HandleFunc("/v1/pipelines/{pipelineId}/delivery/transitions", value.transition)
 	routes.HandleFunc("/v1/pipelines/{pipelineId}/revisions/{pipelineRevisionId}", value.pipelineRevision)
 	routes.HandleFunc("/v1/runs/{runId}", value.pipelineRun)
 	routes.HandleFunc("/v1/runs/{runId}/logs", value.pipelineRunLogs)

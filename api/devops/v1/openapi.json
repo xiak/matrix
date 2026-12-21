@@ -58,6 +58,28 @@
       }
     },
     "schemas": {
+      "ArtifactVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^artifact-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "input": {
+            "$ref": "#/components/schemas/MainlineInput"
+          },
+          "manifestDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "input",
+          "manifestDigest"
+        ],
+        "type": "object"
+      },
       "ChangeAction": {
         "enum": [
           "OPENED",
@@ -190,6 +212,185 @@
         ],
         "type": "object"
       },
+      "DeliveryCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "changeNumber": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "headCommit": {
+            "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$",
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PipelineRunState"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "changeNumber",
+          "headCommit",
+          "runId",
+          "state",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "DeliveryDestination": {
+        "additionalProperties": false,
+        "properties": {
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "registryPin": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "repository": {
+            "pattern": "^team/[a-z0-9]+([._-][a-z0-9]+)*$",
+            "type": "string"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "pipelineId",
+          "projectId",
+          "registryPin",
+          "repository",
+          "revisionDigest",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "DeliveryEnrollment": {
+        "additionalProperties": false,
+        "properties": {
+          "destination": {
+            "$ref": "#/components/schemas/DeliveryDestination"
+          },
+          "publicKey": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "destination",
+          "publicKey"
+        ],
+        "type": "object"
+      },
+      "DeliveryTimeline": {
+        "additionalProperties": false,
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactVersion"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryCheck"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/MainlineDelivery"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
+          "enrollment": {
+            "$ref": "#/components/schemas/DeliveryEnrollment"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "revisionDigest": {
+            "oneOf": [
+              {
+                "pattern": "^sha256:[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "const": ""
+              }
+            ]
+          }
+        },
+        "required": [
+          "artifacts",
+          "checks",
+          "deliveries",
+          "pipelineId",
+          "projectId",
+          "revisionDigest"
+        ],
+        "type": "object"
+      },
+      "DeliveryTransition": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact": {
+            "$ref": "#/components/schemas/ArtifactVersion"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mergeCommit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "phase": {
+            "enum": [
+              "PENDING",
+              "BUILDING",
+              "PUBLISHING",
+              "PUBLISHED",
+              "BUILD_FAILED",
+              "PUBLISH_FAILED",
+              "SUPERSEDED"
+            ],
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedVersion",
+          "mergeCommit",
+          "phase",
+          "runId"
+        ],
+        "type": "object"
+      },
       "DependencyEgressPolicy": {
         "enum": [
           "NONE"
@@ -258,6 +459,153 @@
         "required": [
           "description",
           "field"
+        ],
+        "type": "object"
+      },
+      "MainlineCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "baseCommit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "bindingDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "changeNumber": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "headCommit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "mergeCommit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "mergeId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "pushId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "baseCommit",
+          "bindingDigest",
+          "changeNumber",
+          "headCommit",
+          "inputDigest",
+          "mergeCommit",
+          "mergeId",
+          "pushId",
+          "revisionDigest",
+          "runId"
+        ],
+        "type": "object"
+      },
+      "MainlineDelivery": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact": {
+            "$ref": "#/components/schemas/ArtifactVersion"
+          },
+          "attempt": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "candidate": {
+            "$ref": "#/components/schemas/MainlineCandidate"
+          },
+          "leaseUntil": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "phase": {
+            "enum": [
+              "PENDING",
+              "BUILDING",
+              "PUBLISHING",
+              "PUBLISHED",
+              "BUILD_FAILED",
+              "PUBLISH_FAILED",
+              "SUPERSEDED"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attempt",
+          "candidate",
+          "leaseUntil",
+          "observedAt",
+          "phase",
+          "version"
+        ],
+        "type": "object"
+      },
+      "MainlineInput": {
+        "additionalProperties": false,
+        "properties": {
+          "bindingDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "destination": {
+            "$ref": "#/components/schemas/DeliveryDestination"
+          },
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "mergeCommit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "sourceDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "toolchain": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bindingDigest",
+          "destination",
+          "inputDigest",
+          "mergeCommit",
+          "runId",
+          "sourceDigest",
+          "toolchain"
         ],
         "type": "object"
       },
@@ -1733,6 +2081,23 @@
         ],
         "type": "object"
       },
+      "SignedTransition": {
+        "additionalProperties": false,
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/DeliveryTransition"
+          },
+          "signature": {
+            "pattern": "^[0-9a-f]{128}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "change",
+          "signature"
+        ],
+        "type": "object"
+      },
       "SourceConnection": {
         "additionalProperties": false,
         "properties": {
@@ -2390,6 +2755,208 @@
           }
         },
         "summary": "Activate the current Pipeline draft"
+      }
+    },
+    "/v1/pipelines/{pipelineId}/delivery": {
+      "get": {
+        "operationId": "getDeliveryTimeline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryTimeline"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read recent verification, publication and artifact history"
+      }
+    },
+    "/v1/pipelines/{pipelineId}/delivery/activate": {
+      "post": {
+        "description": "Idempotency-Key is sha256:\u003chex\u003e of the canonical command JSON. A repeated command cannot replace the enrollment or advance a different version.",
+        "operationId": "activateDelivery",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryEnrollment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryEnrollment"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Bind a destination and receipt signing key to the current revision"
+      }
+    },
+    "/v1/pipelines/{pipelineId}/delivery/transitions": {
+      "post": {
+        "description": "Idempotency-Key is sha256:\u003chex\u003e of the canonical command JSON. A repeated command cannot replace the enrollment or advance a different version.",
+        "operationId": "recordDeliveryTransition",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignedTransition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MainlineDelivery"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Record an authorized signed change at one delivery version"
       }
     },
     "/v1/pipelines/{pipelineId}/draft": {

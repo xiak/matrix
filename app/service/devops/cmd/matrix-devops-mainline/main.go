@@ -1,13 +1,14 @@
-// The installed, one-shot post-merge entry point. A trusted operator supplies
-// one protected, explicitly approved request. No command text, endpoints or
-// secrets come from repository files. The sandbox receives only a source tree.
+// The installed agent accepts one private, revision-scoped policy. Only signed
+// source events and a successful Matrix check can select a merge to build.
 package main
 
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,10 +34,10 @@ import (
 
 type operator struct{ root string }
 type request struct {
-	mainline.Approval `json:"approval"`
-	Gateway           string `json:"gateway"`
-	Registry          string `json:"registry"`
-	Socket            string `json:"runnerSocket"`
+	Destination domain.Destination `json:"destination"`
+	Gateway     string             `json:"gateway"`
+	Registry    string             `json:"registry"`
+	Socket      string             `json:"runnerSocket"`
 }
 
 var gateway = regexp.MustCompile(`^https?://127\.0\.0\.1:[1-9][0-9]{0,4}$`)
@@ -53,7 +54,6 @@ func (o operator) grant() (request, error) {
 	}
 	if devops.Decode(bytes.NewReader(raw), &req) != nil || !gateway.MatchString(req.Gateway) ||
 		!oci.ValidOrigin(req.Registry) || req.Destination.Validate() != nil ||
-		devops.ValidatePipelineRunID("runId", req.RunID) != nil ||
 		!filepath.IsAbs(req.Socket) || filepath.Clean(req.Socket) != req.Socket {
 		return request{}, domain.ErrPublicationDenied
 	}
@@ -71,56 +71,76 @@ func client(roots *x509.CertPool) *http.Client {
 	}
 }
 
-func (o operator) source(ctx context.Context, grant request) (mainline.Approval, mainline.Source, error) {
-	var s mainline.Source
+func (o operator) exchange(ctx context.Context, grant request, path string, cmd, dst any) error {
 	req, err := o.grant()
-	if err != nil || grant != req {
-		return req.Approval, s, domain.ErrPublicationDenied
+	if err != nil || req != grant {
+		return domain.ErrPublicationDenied
 	}
 	token, err := o.read("gateway-token")
 	if err != nil || len(token) == 0 {
-		return req.Approval, s, domain.ErrPublicationDenied
+		return domain.ErrPublicationDenied
 	}
 	defer clear(token)
 	var roots *x509.CertPool
 	if raw, err := o.read("gateway.crt"); err == nil {
 		roots = x509.NewCertPool()
 		if !roots.AppendCertsFromPEM(raw) {
-			return req.Approval, s, domain.ErrPublicationDenied
+			return domain.ErrPublicationDenied
 		}
 	} else if _, err := os.Lstat(filepath.Join(o.root, "gateway.crt")); !errors.Is(err, os.ErrNotExist) {
-		return req.Approval, s, domain.ErrPublicationDenied
+		return domain.ErrPublicationDenied
 	}
 	c := client(roots)
 	defer c.CloseIdleConnections()
-	get := func(collection string, id devops.ResourceID, dst any) bool {
-		if devops.ValidateID(collection, string(id)) != nil {
-			return false
+	var raw []byte
+	method := http.MethodGet
+	if cmd != nil {
+		method = http.MethodPost
+		if raw, err = json.Marshal(cmd); err != nil {
+			return domain.ErrPublicationDenied
 		}
-		r, err := http.NewRequestWithContext(ctx, "GET", req.Gateway+"/api/platform/devops/v1/"+collection+"/"+string(id), nil)
-		if err != nil {
-			return false
-		}
-		r.Header.Set("Authorization", "Bearer "+string(token))
-		resp, err := c.Do(r)
-		if err != nil {
-			return false
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != 200 {
-			return false
-		}
-		return devops.Decode(resp.Body, dst) == nil
 	}
-	if !get("runs", req.RunID, &s.Run) || devops.ValidatePipelineRun(s.Run) != nil ||
-		!get("pipelines", req.Destination.PipelineID, &s.Pipeline) ||
-		!get("repository-bindings", s.Run.Input.RepositoryBindingID, &s.Binding) ||
-		!get("source-connections", s.Binding.Spec.SourceConnectionID, &s.Connection) {
-		return req.Approval, s, domain.ErrPublicationDenied
+	r, err := http.NewRequestWithContext(ctx, method, req.Gateway+"/api/platform/devops/v1/"+path, bytes.NewReader(raw))
+	if err != nil {
+		return domain.ErrPublicationDenied
 	}
-	return req.Approval, s, nil
+	r.Header.Set("Authorization", "Bearer "+string(token))
+	if cmd != nil {
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Idempotency-Key", domain.ContentDigest(raw))
+	}
+	resp, err := c.Do(r)
+	if err != nil {
+		return mainline.ErrSource
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusConflict {
+			return mainline.ErrStale
+		}
+		if resp.StatusCode >= 500 {
+			return mainline.ErrSource
+		}
+		return domain.ErrPublicationDenied
+	}
+	if devops.Decode(resp.Body, dst) != nil {
+		return mainline.ErrEvidence
+	}
+	return nil
 }
-
+func (o operator) source(ctx context.Context, grant request, a mainline.Approval) (mainline.Approval, mainline.Source, error) {
+	var s mainline.Source
+	get := func(collection string, id devops.ResourceID, dst any) bool {
+		return devops.ValidateID(collection, string(id)) == nil && o.exchange(ctx, grant, collection+"/"+string(id), nil, dst) == nil
+	}
+	if a.Destination != grant.Destination || devops.ValidatePipelineRunID("runId", a.RunID) != nil ||
+		!get("runs", a.RunID, &s.Run) || devops.ValidatePipelineRun(s.Run) != nil ||
+		!get("pipelines", a.Destination.PipelineID, &s.Pipeline) || !get("repository-bindings", s.Run.Input.RepositoryBindingID, &s.Binding) ||
+		!get("source-connections", s.Binding.Spec.SourceConnectionID, &s.Connection) {
+		return a, s, domain.ErrPublicationDenied
+	}
+	return a, s, nil
+}
 func (o operator) fetch(ctx context.Context, s mainline.Source, commit string) ([]byte, error) {
 	cert, err := o.read("git.crt")
 	if err != nil {
@@ -144,11 +164,7 @@ func (o operator) fetch(ctx context.Context, s mainline.Source, commit string) (
 	return archive.Bytes(), nil
 }
 
-func (o operator) run(ctx context.Context) (domain.ArtifactVersion, error) {
-	grant, err := o.grant()
-	if err != nil {
-		return domain.ArtifactVersion{}, err
-	}
+func (o operator) run(ctx context.Context, grant request, approval mainline.Approval, beforePublish func() error) (domain.ArtifactVersion, error) {
 	work := filepath.Join(o.root, "workspace")
 	if err := os.Mkdir(work, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return domain.ArtifactVersion{}, mainline.ErrBuild
@@ -158,8 +174,10 @@ func (o operator) run(ctx context.Context) (domain.ArtifactVersion, error) {
 	}
 	journal := mainlinefile.Journal{Root: o.root}
 	service := mainline.Service{
-		Current: func(ctx context.Context) (mainline.Approval, mainline.Source, error) { return o.source(ctx, grant) },
-		Fetch:   o.fetch,
+		Current: func(ctx context.Context) (mainline.Approval, mainline.Source, error) {
+			return o.source(ctx, grant, approval)
+		},
+		Fetch: o.fetch,
 		Build: func(ctx context.Context, archive []byte) ([]byte, error) {
 			sandbox, err := runnersandboxdocker.New(grant.Socket, work)
 			if err != nil {
@@ -195,16 +213,102 @@ func (o operator) run(ctx context.Context) (domain.ArtifactVersion, error) {
 				return registry.Confirm(ctx, input, image, write)
 			}, nil
 		},
-		Record: journal.Record,
+		Record: func(v domain.ArtifactVersion, confirmed bool) (bool, error) {
+			if !confirmed {
+				if err := beforePublish(); err != nil {
+					return false, err
+				}
+			}
+			return journal.Record(v, confirmed)
+		},
 	}
 	return service.Deliver(ctx)
 }
 
+func (o operator) reconcile(ctx context.Context, enroll bool) error {
+	grant, err := o.grant()
+	if err != nil {
+		return err
+	}
+	seed, err := o.read("signer")
+	if err != nil {
+		return domain.ErrPublicationDenied
+	}
+	defer clear(seed)
+	key, err := hex.DecodeString(string(seed))
+	defer clear(key)
+	if err != nil || len(key) != ed25519.SeedSize {
+		return domain.ErrPublicationDenied
+	}
+	secret := ed25519.NewKeyFromSeed(key)
+	defer clear(secret)
+	e := domain.Enrollment{Destination: grant.Destination, PublicKey: hex.EncodeToString(secret.Public().(ed25519.PublicKey))}
+	endpoint := "pipelines/" + string(e.Destination.PipelineID) + "/delivery"
+	if enroll {
+		var active domain.Enrollment
+		if err := o.exchange(ctx, grant, endpoint+"/activate", e, &active); err != nil {
+			return err
+		}
+		if active != e {
+			return domain.ErrPublicationDenied
+		}
+		return nil
+	}
+	var state mainline.Timeline
+	if err := o.exchange(ctx, grant, endpoint, nil, &state); err != nil {
+		return err
+	}
+	if state.Enrollment == nil || *state.Enrollment != e || state.PipelineID != e.Destination.PipelineID ||
+		state.ProjectID != e.Destination.ProjectID || state.Revision != e.Destination.RevisionDigest {
+		return domain.ErrPublicationDenied
+	}
+	if len(state.Deliveries) == 0 {
+		return nil
+	}
+	// The default branch tip is re-read from Gitea twice, including immediately
+	// before publishing. Older candidates cannot displace the current head.
+	current := state.Deliveries[0]
+	if !current.Claimable(time.Now().UTC()) {
+		return nil
+	}
+	c := current.Candidate
+	transition := func(phase domain.DeliveryPhase, v *domain.ArtifactVersion) error {
+		change := domain.Transition{RunID: c.RunID, Commit: c.Commit, Expected: current.Version, Phase: phase, Artifact: v}
+		s := domain.SignedTransition{Change: change, Signature: hex.EncodeToString(ed25519.Sign(secret, change.SigningBytes(e)))}
+		var next domain.Delivery
+		if err := o.exchange(ctx, grant, endpoint+"/transitions", s, &next); err != nil {
+			return err
+		}
+		if next.Phase != phase || next.Candidate != c || next.Version != current.Version+1 {
+			return mainline.ErrStale
+		}
+		current = next
+		return nil
+	}
+	if err := transition(domain.Building, nil); err != nil {
+		return err
+	}
+	approval := mainline.Approval{RunID: c.RunID, MergeCommit: c.Commit, Destination: grant.Destination}
+	v, err := o.run(ctx, grant, approval, func() error { return transition(domain.Publishing, nil) })
+	if err != nil {
+		phase := domain.BuildFailed
+		if current.Phase == domain.Publishing {
+			phase = domain.PublishFailed
+		}
+		if reportErr := transition(phase, nil); reportErr != nil {
+			return reportErr
+		}
+		return err
+	}
+	return transition(domain.Published, &v)
+}
+
 func main() {
-	if len(os.Args) != 2 || !filepath.IsAbs(os.Args[1]) || filepath.Clean(os.Args[1]) != os.Args[1] {
+	if len(os.Args) != 3 || (os.Args[1] != "enroll" && os.Args[1] != "watch" && os.Args[1] != "reconcile") ||
+		!filepath.IsAbs(os.Args[2]) || filepath.Clean(os.Args[2]) != os.Args[2] {
 		os.Exit(2)
 	}
-	root := os.Args[1]
+	root := os.Args[2]
 	info, err := os.Lstat(root)
 	actual, resolveErr := filepath.EvalSymlinks(root)
 	if err != nil || resolveErr != nil || actual != root || !info.IsDir() || info.Mode().Perm() != 0700 {
@@ -212,19 +316,29 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	v, err := (operator{root}).run(ctx)
-	if err != nil {
-		// Service returns a closed set of public reasons. Never print underlying
-		// filesystem, transport, registry or source error text.
-		for _, reason := range []error{domain.ErrPublicationDenied, mainline.ErrBuild, mainline.ErrEvidence, mainline.ErrPublish, mainline.ErrSource} {
-			if errors.Is(err, reason) {
-				fmt.Fprintln(os.Stderr, reason)
-				break
+	for ctx.Err() == nil {
+		err := (operator{root}).reconcile(ctx, os.Args[1] == "enroll")
+		delay := 4 * time.Second
+		if err != nil {
+			// Never include source, filesystem, transport or registry errors.
+			for _, reason := range []error{domain.ErrPublicationDenied, mainline.ErrStale, mainline.ErrBuild, mainline.ErrEvidence, mainline.ErrPublish, mainline.ErrSource} {
+				if errors.Is(err, reason) {
+					fmt.Fprintln(os.Stderr, reason)
+					break
+				}
 			}
+			if os.Args[1] != "watch" {
+				os.Exit(1)
+			}
+			delay = 12 * time.Second
 		}
-		os.Exit(1)
-	}
-	if json.NewEncoder(os.Stdout).Encode(v) != nil {
-		os.Exit(1)
+		if os.Args[1] != "watch" {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
 	}
 }
