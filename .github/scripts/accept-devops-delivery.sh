@@ -209,9 +209,8 @@ prepare_runner() {
   echo 'PASS signed runner enrollment and offline toolchain'
 }
 
-run_delivery() {
-  next_phase devops-execution
-  local slot="$delivery/node/data/slots/1" runner_pid state
+start_runner() {
+  local slot="$delivery/node/data/slots/1"
   (
     export CREDENTIALS_DIRECTORY="$delivery/credentials"
     export MATRIX_DEVOPS_RUNNER_STORAGE_ROOT="$slot"
@@ -224,6 +223,12 @@ run_delivery() {
     exec "$delivery/export/runner/linux-amd64/bin/matrix-devops-runner"
   ) >"$delivery/runner.log" 2>&1 &
   runner_pid=$!
+}
+
+run_delivery() {
+  next_phase devops-execution
+  local runner_pid state
+  start_runner
   for _ in $(seq 1 150); do
     state="$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')"
     if [[ "$state" =~ ^(SUCCEEDED|FAILED|CANCELLED|MANUAL_INTERVENTION)$ ]]; then break; fi
@@ -233,8 +238,6 @@ run_delivery() {
   printf 'DevOps completed %s\n' "$state"
   kill -TERM "$runner_pid"
   wait "$runner_pid" || true
-  kill -TERM "$delivery_engine"
-  wait "$delivery_engine" || true
   if [[ "$state" != SUCCEEDED ]]; then
     delivery_sql 'SELECT reason FROM delivery.pipeline_runs' | grep -E '^[A-Z_]+$' || true
     return 1
@@ -244,6 +247,29 @@ run_delivery() {
   gitea "$repo/statuses/$commit" | jq -er 'select(length==1 and .[0].status=="success") | .[0].id' > "$delivery/status-id"
   retained_run > "$work/evidence/run-before.sha256"
   printf 'PASS real isolated Go verification and one provider status\n'
+  local original
+  original="$(delivery_sql "SELECT id FROM delivery.pipeline_runs WHERE state='SUCCEEDED'")"
+  [[ "$original" =~ ^pipeline-run-[a-f0-9]{48}$ ]]
+  MATRIX_REPLAY_SOURCE="$original" selection_browser replay dynamic-maintained
+  jq -e '.execution.replayCancelled==true' "$work/evidence/replay/report.json" >/dev/null
+  start_runner
+  for _ in $(seq 1 150); do
+    state="$(delivery_sql "SELECT state FROM delivery.pipeline_runs WHERE id <> '$original' AND state <> 'CANCELLED'")"
+    if [[ "$state" =~ ^(SUCCEEDED|FAILED|CANCELLED|MANUAL_INTERVENTION)$ ]]; then break; fi
+    kill -0 "$runner_pid"
+    sleep 2
+  done
+  kill -TERM "$runner_pid"
+  wait "$runner_pid" || true
+  kill -TERM "$delivery_engine"
+  wait "$delivery_engine" || true
+  printf 'DevOps replay completed %s\n' "$state"
+  [[ "$state" == SUCCEEDED ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 3 ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.source_archives')" == 3 ]]
+  [[ "$(docker inspect -f '{{.RestartCount}}' "$(docker ps -q --filter label=com.docker.compose.service=devops-source-fetcher)")" == 0 ]]
+  retained_run | cmp "$work/evidence/run-before.sha256" -
+  echo 'PASS manual replay with stopped runner, cancellation, second-generation replay and original receipts'
 }
 
 retained_run() {
