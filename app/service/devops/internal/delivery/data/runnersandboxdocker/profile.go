@@ -456,7 +456,7 @@ func validateContainerRequest(value containerCreateRequest) error {
 		if len(value.Labels) != 2 || !validEffectID(effect) ||
 			(ordinal == "1" && !equalStrings(value.Cmd, []string{"go", "test", "-mod=vendor", "-count=1", "./..."})) ||
 			(ordinal == "2" && !equalStrings(value.Cmd, []string{"go", "vet", "-mod=vendor", "./..."})) ||
-			(ordinal == "3" && !equalStrings(value.Cmd, compileCommand())) ||
+			(ordinal == "3" && !validCompileCommand(value.Cmd)) ||
 			(ordinal != "1" && ordinal != "2" && ordinal != "3") {
 			return ErrInvalid
 		}

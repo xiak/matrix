@@ -1,0 +1,146 @@
+import { HttpProblem, requestJSON, requestToken } from "@/infrastructure/http/jsonRequest";
+import { deliveryClient, pipelineID, type Timeline, checkSlot, type BuildCommand, type SlotStatus } from "./delivery";
+
+type Location = { applicationId: string; deploymentId: string; component: string; generation: number; resourceVersion: number };
+export type Slot = {
+  digest: string; online: boolean; lastSeen: string; assignment?: { pipelineId: string; command: BuildCommand };
+  profile: {
+    id: string; scope: { tenantId: string }; registryPin: string; repository: string;
+    source: { adapterId: string; endpointOrigin: string; webhookSecretRef: string; fetchCredentialRef: string; reportCredentialRef: string };
+    binding: { sourceConnectionId: string; externalRepositoryId: string; repositoryPath: string; trustedDefaultBranch: string };
+    target?: Location;
+  };
+};
+export type Setup = { project: string; binding: string; pipeline: string; entry: string; deploy: boolean };
+export type Stage = "resources" | "observe" | "activate" | "hook";
+type Resource = {
+  metadata: { id: string; scope: { tenantId: string }; resourceVersion: number };
+  projectId?: string; spec?: Record<string, string>; status?: { health: string };
+  draft?: { spec: Record<string, string> }; activeRevision?: { contentDigest: string };
+};
+const digest = /^sha256:[0-9a-f]{64}$/;
+const id = (value: string) => typeof value === "string" && pipelineID.test(value);
+const valid = (n: number) => Number.isSafeInteger(n) && n > 0;
+export const namePattern = "[a-z0-9](?:[a-z0-9\\-]{0,61}[a-z0-9])?";
+export const entryPattern = "\\.(/cmd/[a-zA-Z0-9][a-zA-Z0-9_\\-]{0,62})?";
+function conflict(): never { throw new HttpProblem(409, "SETUP_CHANGED"); }
+
+async function pause(signal: AbortSignal) {
+  await new Promise<void>((resolve, reject) => {
+    signal.throwIfAborted();
+    const stop = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => { signal.removeEventListener("abort", stop); resolve(); }, 1400);
+    signal.addEventListener("abort", stop, { once: true });
+  });
+}
+
+export function setupClient(tenant: string, credential: string, signal: AbortSignal) {
+  const api = "/api/platform/devops/v1/";
+  const headers = { Authorization: "Bearer " + credential };
+  const read = <T,>(route: string) => requestJSON<T>(api + route, { headers, signal });
+  const post = <T,>(route: string, body?: unknown, version?: number) =>
+    requestJSON<T>(api + route, { method: "POST", signal, headers: { ...headers,
+      "Idempotency-Key": requestToken("console-"),
+      ...(body ? { "Content-Type": "application/json" } : {}), ...(version ? { "If-Match": '"' + version + '"' } : {})
+    }, body: body ? JSON.stringify(body) : undefined });
+
+  // Re-read after an interrupted setup. Never mutate an existing binding or
+  // redirect a working pipeline merely because the chosen name already exists.
+  async function ensure(kind: string, key: string, payload: { projectId?: string; spec?: Record<string, string>; draft?: Record<string, string> }) {
+    const route = kind + "/" + key;
+    let item: Resource;
+    try { item = await read<Resource>(route); }
+    catch (e) {
+      if (!(e instanceof HttpProblem) || e.status !== 404) throw e;
+      item = await post<Resource>(kind, { id: key, name: key, ...payload });
+    }
+    const verify = (value: Resource) => {
+      const spec = value.spec ?? value.draft?.spec;
+      if (value.metadata.scope.tenantId !== tenant || value.metadata.id !== key || !valid(value.metadata.resourceVersion) ||
+          value.projectId !== payload.projectId || Object.entries(payload.spec ?? payload.draft ?? {}).some(([k,v]) => spec?.[k] !== v)) conflict();
+    };
+    verify(item);
+    return { item, async ready() {
+      for (let i = 0; i < 55; i++) {
+        const observed = await read<Resource>(route);
+        verify(observed);
+        if (observed.status?.health === "READY") return;
+        await pause(signal);
+      }
+      throw new HttpProblem(503, "SOURCE_NOT_READY");
+    } };
+  }
+
+  async function assign(pipeline: string, command: BuildCommand) {
+    if (!id(pipeline) || !tenant) conflict();
+    const result = await post<SlotStatus>("pipelines/" + pipeline + "/executor", command);
+    checkSlot(result, command.revisionDigest);
+    if (Object.entries(command).some(([k, v]) => result.command[k as keyof BuildCommand] !== v)) conflict();
+    return result;
+  }
+
+  return {
+    async pool(source: string) {
+      if (!tenant || !id(source)) conflict();
+      const result = await read<Slot[]>("source-connections/" + source + "/executors");
+      if (!Array.isArray(result) || result.length > 64) conflict();
+      for (const item of result) {
+        const p = item.profile;
+        const b = p.binding;
+        const target = p.target;
+        if (!id(p.id) || p.scope.tenantId !== tenant || b.sourceConnectionId !== source || typeof item.online !== "boolean" ||
+          !digest.test(item.digest) || !digest.test(p.registryPin) || !/^team\/[a-z0-9]+([._-][a-z0-9]+)*$/.test(p.repository) ||
+          p.source.adapterId !== "source-adapter-gitea-v1" || !/^https:\/\/git-[23]\d{4}-[a-f0-9]{48}\.managed\.matrix\.invalid:13306$/.test(p.source.endpointOrigin) ||
+          ![p.source.webhookSecretRef, p.source.fetchCredentialRef, p.source.reportCredentialRef].every(id) ||
+          !/^[1-9]\d*$/.test(b.externalRepositoryId) || !/^[\w.-]+\/[\w.-]+$/.test(b.repositoryPath) ||
+          !Number.isFinite(Date.parse(item.lastSeen)) || !b.trustedDefaultBranch ||
+          (item.assignment && !id(item.assignment.pipelineId)) ||
+          (target && (![target.applicationId,target.deploymentId,target.component].every(id) || !valid(target.generation) || !valid(target.resourceVersion)))) conflict();
+      }
+      return result;
+    },
+    async toggle(timeline: Timeline) {
+      const slot = timeline.executor;
+      if (!slot) conflict();
+      checkSlot(slot, timeline.revisionDigest);
+      return assign(timeline.pipelineId, { ...slot.command, paused: !slot.command.paused, expectedVersion: slot.version });
+    },
+    async create(data: Setup, executor: Slot, stage: (s: Stage) => void) {
+      const p = executor.profile;
+      const sourceId = p.binding.sourceConnectionId;
+      const target = p.target;
+      if (!executor.online || p.scope.tenantId !== tenant || ![data.project, data.pipeline, data.binding, sourceId].every((k) => new RegExp("^" + namePattern + "$").test(k)) ||
+          !new RegExp("^" + entryPattern + "$").test(data.entry) || (executor.assignment && executor.assignment.pipelineId !== data.pipeline)) conflict();
+      stage("resources");
+      if (data.deploy) {
+        if (!target || !id(target.deploymentId)) conflict();
+        const live = await requestJSON<Resource & { generation: number; status: { phase: string; observedGeneration: number } }>(
+          "/api/platform/paas/v1/deployments/" + target.deploymentId, { headers, signal });
+        if (live.metadata.id !== target.deploymentId || live.metadata.scope.tenantId !== tenant || live.metadata.resourceVersion !== target.resourceVersion ||
+            live.generation !== target.generation || live.status.phase !== "READY" || live.status.observedGeneration !== target.generation) conflict();
+      }
+      await ensure("projects", data.project, {});
+      const source = await ensure("source-connections", sourceId, { spec: p.source });
+      const binding = await ensure("repository-bindings", data.binding, { projectId: data.project, spec: p.binding });
+      stage("observe");
+      await Promise.all([source.ready(),binding.ready()]);
+      stage("activate");
+      const { item } = await ensure("pipelines", data.pipeline, { projectId: data.project, draft: { repositoryBindingId: data.binding,
+        triggerPolicy: "CHANGE", verificationProfile: "GO_1_26_OFFLINE_V1", dependencyEgress: "NONE", reporterPolicy: "CHANGE_CHECK_V1" } });
+      const pipeline = item.activeRevision ? item : (await post<{ pipeline: Resource }>("pipelines/" + data.pipeline + "/activate", undefined, item.metadata.resourceVersion)).pipeline;
+      const revision = pipeline.activeRevision?.contentDigest;
+      if (!revision || !digest.test(revision) || pipeline.metadata.id !== data.pipeline || pipeline.metadata.scope.tenantId !== tenant ||
+        pipeline.projectId !== data.project || pipeline.draft?.spec.repositoryBindingId !== data.binding) conflict();
+      const assigned = await assign(data.pipeline, { executorId: p.id, profileDigest: executor.digest, revisionDigest: revision,
+        package: data.entry === "." ? "" : data.entry, deploy: data.deploy, paused: false, expectedVersion: 0 });
+      stage("hook");
+      for (let i = 0; i < 42; i++) {
+        const timeline = await deliveryClient(tenant, credential).timeline(data.pipeline, signal);
+        if (timeline.executor?.version !== assigned.version || timeline.executor.id !== p.id || timeline.revisionDigest !== revision) conflict();
+        if (timeline.executor.ready) return timeline;
+        await pause(signal);
+      }
+      throw new HttpProblem(503, "EXECUTOR_NOT_READY");
+    }
+  };
+}

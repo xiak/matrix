@@ -5326,7 +5326,8 @@ func verifyIndependentApplication(ctx context.Context, root, id, phase string) e
 	defer clear(bearer)
 	defer g.edge.logout(ctx, bearer)
 	if id == string(release.ProductDevOps) {
-		if phase == "initial" {
+		// The composed gate starts empty and creates all configuration in the real browser.
+		if phase == "initial" && os.Getenv("MATRIX_COMPOSE_DELIVERY") == "" {
 			if err := g.createDevOpsConfiguration(ctx, bearer); err != nil {
 				return err
 			}

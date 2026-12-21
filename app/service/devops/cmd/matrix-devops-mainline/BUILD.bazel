@@ -5,6 +5,7 @@ matrix_go_library(
     name = "matrix-devops-mainline_lib",
     srcs = [
         "main.go",
+        "executor.go",
         "release.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/cmd/matrix-devops-mainline",

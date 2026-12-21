@@ -550,12 +550,6 @@ func (value *gate) createDevOpsConfiguration(
 	repositoryPath := "matrix/service"
 	if value.edge.independent {
 		endpoint = "https://gitea.phase1.invalid:3000"
-		if hosted := os.Getenv("MATRIX_HOSTED_SOURCE"); hosted != "" {
-			if _, ok := sourcetrust.PublicOrigin(hosted); !ok {
-				return fail("hosted-source-origin")
-			}
-			endpoint, repositoryPath = hosted, "matrix_owner/service"
-		}
 		repositoryID = "1"
 	}
 	connection, err := createDevOpsResource(

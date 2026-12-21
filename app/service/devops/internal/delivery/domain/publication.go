@@ -20,6 +20,7 @@ type Destination struct {
 	PipelineID     devops.ResourceID    `json:"pipelineId"`
 	RevisionDigest string               `json:"revisionDigest"`
 	RegistryPin    string               `json:"registryPin"`
+	Package        string               `json:"package,omitempty"`
 	Repository     string               `json:"repository"`
 }
 
@@ -51,7 +52,7 @@ func (signal MainlineSignal) Validate() error {
 }
 
 func (d Destination) Validate() error {
-	if devops.ValidateResourceScope(d.Scope) != nil || devops.ValidateID("projectId", string(d.ProjectID)) != nil ||
+	if !devops.ValidMainPackage(d.Package) || devops.ValidateResourceScope(d.Scope) != nil || devops.ValidateID("projectId", string(d.ProjectID)) != nil ||
 		devops.ValidateID("pipelineId", string(d.PipelineID)) != nil || devops.ValidateDigest("revision", d.RevisionDigest) != nil ||
 		devops.ValidateDigest("registryPin", d.RegistryPin) != nil || len(d.Repository) > 128 || !deliveryPath.MatchString(d.Repository) {
 		return ErrPublicationDenied

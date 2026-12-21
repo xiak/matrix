@@ -10,6 +10,7 @@ matrix_go_library(
         "audit.go",
         "build_execution.go",
         "check_reporting.go",
+        "executor.go",
         "ingress_read.go",
         "mainline.go",
         "read.go",

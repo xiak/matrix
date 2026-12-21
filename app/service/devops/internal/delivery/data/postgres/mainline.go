@@ -165,5 +165,9 @@ func (t mainlineTx) Snapshot(ctx context.Context) (mainline.Timeline, error) {
 		}
 		state.Artifacts = append(state.Artifacts, v)
 	}
-	return state, rows.Err()
+	if err := rows.Err(); err != nil {
+		return state, err
+	}
+	state.Executor, err = t.executorStatus(ctx, state)
+	return state, err
 }

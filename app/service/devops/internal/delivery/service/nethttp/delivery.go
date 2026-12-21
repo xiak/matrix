@@ -88,3 +88,73 @@ func writeDelivery(w http.ResponseWriter, r *http.Request, result any, err error
 		writeProblem(w, requestID(r), 503, devops.ErrorUnavailable, "Delivery unavailable", "the delivery workflow is unavailable", true)
 	}
 }
+
+func (v *handler) executors(w http.ResponseWriter, r *http.Request) {
+	observe := r.Method == http.MethodPost
+	method, action := http.MethodGet, iam.ActionDevOpsSourceConnectionRead
+	if observe {
+		method, action = http.MethodPost, iam.ActionDevOpsSourceConnectionUpdate
+	}
+	if !v.acceptEnvelope(w, r, method, observe) {
+		return
+	}
+	id, ok := pathID(w, r, "sourceConnectionId")
+	if !ok {
+		return
+	}
+	a, ok := v.authorize(w, r, action, iam.ResourceSourceConnection, id)
+	if !ok {
+		return
+	}
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, mainline.ErrStale)
+		return
+	}
+	if !observe {
+		out, err := v.config.Mainline.Pool(r.Context(), a, id)
+		writeDelivery(w, r, out, err)
+		return
+	}
+	key, ok := idempotencyKey(w, r)
+	if !ok {
+		return
+	}
+	h, ok := decodeJSON[domain.ExecutorHeartbeat](w, r)
+	if !ok {
+		return
+	}
+	raw, err := json.Marshal(h)
+	if err != nil || key != domain.ContentDigest(raw) {
+		writeDelivery(w, r, nil, domain.ErrPublicationDenied)
+		return
+	}
+	x, err := v.config.Mainline.Observe(r.Context(), a, id, h)
+	writeDelivery(w, r, x, err)
+}
+
+func (v *handler) assignExecutor(w http.ResponseWriter, r *http.Request) {
+	if !v.acceptEnvelope(w, r, http.MethodPost, true) {
+		return
+	}
+	id, ok := pathID(w, r, "pipelineId")
+	if !ok {
+		return
+	}
+	if _, ok := idempotencyKey(w, r); !ok {
+		return
+	}
+	a, ok := v.authorize(w, r, iam.ActionDevOpsPipelineActivate, iam.ResourcePipeline, id)
+	if !ok {
+		return
+	}
+	c, ok := decodeJSON[domain.ExecutorCommand](w, r)
+	if !ok {
+		return
+	}
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, mainline.ErrStale)
+		return
+	}
+	out, err := v.config.Mainline.Assign(r.Context(), a, id, c)
+	writeDelivery(w, r, out, err)
+}

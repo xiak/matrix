@@ -18,14 +18,17 @@ type Enrollment struct {
 }
 
 func (p Enrollment) Validate() error {
-	if t := p.Target; t != (DeliveryTarget{}) && (devops.ValidateID("deploymentId", string(t.Deployment)) != nil || devops.ValidateID("applicationId", string(t.Application)) != nil || devops.ValidateID("component", t.Component) != nil || t.Generation == 0 || t.Version == 0 || t.Version > devops.MaximumContractInteger || t.Generation >= devops.MaximumContractInteger) {
-		return ErrPublicationDenied
-	}
-	key, err := hex.DecodeString(p.PublicKey)
-	if err != nil || len(key) != ed25519.PublicKeySize || hex.EncodeToString(key) != p.PublicKey || p.Destination.Validate() != nil {
+	if !validSignerAndTarget(p.PublicKey, p.Target) || p.Destination.Validate() != nil {
 		return ErrPublicationDenied
 	}
 	return nil
+}
+func validSignerAndTarget(publicKey string, target DeliveryTarget) bool {
+	if t := target; t != (DeliveryTarget{}) && (devops.ValidateID("deploymentId", string(t.Deployment)) != nil || devops.ValidateID("applicationId", string(t.Application)) != nil || devops.ValidateID("component", t.Component) != nil || t.Generation == 0 || t.Version == 0 || t.Version > devops.MaximumContractInteger || t.Generation >= devops.MaximumContractInteger) {
+		return false
+	}
+	key, err := hex.DecodeString(publicKey)
+	return err == nil && len(key) == ed25519.PublicKeySize && hex.EncodeToString(key) == publicKey
 }
 
 type DeliveryTarget struct {
