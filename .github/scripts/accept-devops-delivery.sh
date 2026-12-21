@@ -281,11 +281,17 @@ run_delivery() {
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.source_archives')" == 3 ]]
   delivery_sql "SELECT r.state, r.stage, COALESCE(b.conclusion,'NONE') FROM delivery.pipeline_runs r LEFT JOIN delivery.build_receipts b ON b.run_id=r.id" |
     grep -E '^[A-Z_]+\|[A-Z_]+\|[A-Z_]+$'
-  for check in build_worker_readiness source_fetcher_readiness check_reporter_readiness readiness; do
-    printf 'DevOps %s ' "$check"
-    delivery_sql "SELECT ready FROM delivery.$check()" | grep -x t
+  delivery_sql "SELECT status, document->>'action', COALESCE(last_error_code,'OK'), count(*) FROM delivery.audit_outbox GROUP BY 1,2,3" |
+    grep -E '^[A-Z_]+\|devops\.[a-z.-]+\|[A-Z_]+\|[0-9]+$'
+  delivery_sql "SELECT r.state,t.stage,t.status FROM delivery.pipeline_run_tasks t JOIN delivery.pipeline_runs r ON r.id=t.run_id" |
+    grep -E '^[A-Z_]+\|[A-Z_]+\|[A-Z_]+$'
+  local healthy=1
+  for check in build_worker_readiness source_fetcher_readiness check_reporter_readiness source_observer_readiness worker_readiness readiness; do
+    state="$(delivery_sql "SELECT ready FROM delivery.$check()")"
+    printf 'DevOps %s %s\n' "$check" "$state"
+    if [[ "$state" != t ]]; then healthy=0; fi
   done
-  delivery_sql "SELECT status, count(*) FROM delivery.audit_outbox GROUP BY status" | grep -E '^[A-Z_]+\|[0-9]+$'
+  [[ "$healthy" == 1 ]]
   [[ "$(docker inspect -f '{{.RestartCount}}' "$(docker ps -q --filter label=com.docker.compose.service=devops-source-fetcher)")" == 0 ]]
   retained_run | cmp "$work/evidence/run-before.sha256" -
   echo 'PASS original, cancellation and second-generation verification receipts'
