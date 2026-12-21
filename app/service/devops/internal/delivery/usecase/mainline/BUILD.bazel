@@ -5,6 +5,7 @@ matrix_go_library(
     name = "mainline",
     srcs = [
         "ledger.go",
+        "release.go",
         "service.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline",
@@ -12,6 +13,7 @@ matrix_go_library(
     deps = [
         "//api/devops/v1:devops",
         "//api/iam/v1:iam",
+        "//api/paas/v1:paas",
         "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/port",
     ],

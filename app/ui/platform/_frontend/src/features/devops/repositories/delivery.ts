@@ -14,14 +14,15 @@ export type Timeline = {
   projectId: string;
   pipelineId: string;
   revisionDigest: string;
-  enrollment?: { destination: Destination };
+  enrollment?: { destination: Destination; target?: { applicationId: string; deploymentId: string; component: string; generation: number; resourceVersion: number } };
   checks: { runId: string; state: typeof states[number]; changeNumber: number; headCommit: string; updatedAt: string }[];
-  deliveries: { candidate: Candidate; phase: typeof phases[number]; attempt: number; observedAt: string; artifact?: Artifact }[];
+  deliveries: { candidate: Candidate; phase: typeof phases[number]; attempt: number; observedAt: string; artifact?: Artifact; handoff?: ApplicationDelivery }[];
   artifacts: Artifact[];
 };
 
 const states = ["QUEUED", "FETCHING", "VERIFYING", "REPORTING", "SUCCEEDED", "FAILED", "CANCELLED", "RECONCILING", "MANUAL_INTERVENTION"] as const;
-const phases = ["PENDING", "BUILDING", "PUBLISHING", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "PUBLISHED"] as const;
+const phases = ["PENDING", "BUILDING", "PUBLISHING", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "PUBLISHED",
+  "DEPLOYING", "DEPLOYED", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK", "ROLLBACK_FAILED"] as const;
 const valid = (pattern: RegExp, input: unknown) => typeof input === "string" && pattern.test(input);
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
 function reject(): never { throw new Error("INVALID_DELIVERY_TIMELINE"); }
@@ -46,12 +47,29 @@ export function deliveryClient(tenant: string, credential: string) {
       const accepted = (artifact: Artifact) => valid(/^artifact-[0-9a-f]{64}$/, artifact.id) && valid(digest, artifact.manifestDigest) &&
         valid(run, artifact.input.runId) && valid(commit, artifact.input.mergeCommit) && authorized(artifact.input.destination);
       if (!result.artifacts.every(accepted)) reject();
+      const target = result.enrollment?.target;
+      if (target && (!positive(target.generation) || !positive(target.resourceVersion) ||
+          ![target.applicationId, target.deploymentId, target.component].every((id) => valid(pipelineID, id)))) reject();
       for (const item of result.deliveries) {
         const c = item.candidate;
+        const h = item.handoff;
+        const hosting = ["DEPLOYING", "DEPLOYED", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK", "ROLLBACK_FAILED"].includes(item.phase);
+        const rollback = ["ROLLING_BACK", "ROLLED_BACK", "ROLLBACK_FAILED"].includes(item.phase);
+        if (hosting !== Boolean(h)) reject();
+        if (h) {
+          if (!target || !positive(h.sourceGeneration) || h.sourceGeneration < target.generation || !positive(h.generation) ||
+              h.generation !== h.sourceGeneration + (rollback ? 2 : 1) || !positive(h.expectedResourceVersion) ||
+              h.expectedResourceVersion < target.resourceVersion || !valid(pipelineID, h.previousRevisionId)) reject();
+          if (["DEPLOYING", "ROLLING_BACK"].includes(item.phase)) {
+            if (h.operationId !== undefined || h.applicationRevisionId !== undefined || h.observedResourceVersion !== undefined) reject();
+          } else if (!valid(pipelineID, h.operationId) || !valid(pipelineID, h.applicationRevisionId) ||
+              !positive(h.observedResourceVersion ?? 0) || (h.observedResourceVersion ?? 0) <= h.expectedResourceVersion ||
+              rollback !== (h.applicationRevisionId === h.previousRevisionId)) reject();
+        }
         if (!result.enrollment || !phases.includes(item.phase) || !Number.isSafeInteger(item.attempt) || item.attempt < 0 || item.attempt > 3 ||
             !valid(run, c.runId) || c.revisionDigest !== result.revisionDigest || !positive(c.changeNumber) ||
             !valid(commit, c.headCommit) || !valid(commit, c.mergeCommit) || !Number.isFinite(Date.parse(item.observedAt)) ||
-            (item.phase === "PUBLISHED") !== Boolean(item.artifact) || (item.artifact && (!accepted(item.artifact) ||
+            (item.phase === "PUBLISHED" || hosting) !== Boolean(item.artifact) || (item.artifact && (!accepted(item.artifact) ||
               item.artifact.input.runId !== c.runId || item.artifact.input.mergeCommit !== c.mergeCommit ||
               item.artifact.input.destination.repository !== result.enrollment.destination.repository))) reject();
       }
@@ -70,3 +88,7 @@ export function deliveryClient(tenant: string, credential: string) {
     }
   };
 }
+type ApplicationDelivery = {
+  generation: number; sourceGeneration: number; previousRevisionId: string; expectedResourceVersion: number;
+  operationId?: string; applicationRevisionId?: string; observedResourceVersion?: number;
+};

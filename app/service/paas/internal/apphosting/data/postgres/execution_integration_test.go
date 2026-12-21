@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,6 +222,61 @@ func assertDeploymentWorkerWorkflow(
 	assertReservationState(t, ctx, admin, fixture.tenantA, thirdPlacement, "ACTIVE")
 	assertConsumingClaims(t, ctx, admin, fixture.targetID, 1)
 
+	release := applicationlifecycle.ReleaseArtifactCommand{
+		Authorization:         integrationAuthorization(fixture.tenantA, requestedBy, "worker-release"),
+		RevisionAuthorization: integrationAuthorization(fixture.tenantA, requestedBy, "worker-derived-revision"),
+		DeploymentID:          deploymentID, ExpectedResourceVersion: ready.Metadata.ResourceVersion, IdempotencyKey: "worker-release",
+		Request: paasv1.ReleaseArtifactRequest{
+			ApplicationID: fixture.applicationID, Component: "web", ExpectedGeneration: 3,
+			Repository: "team/orders", ArtifactID: paasv1.ResourceID("artifact-" + strings.Repeat("1", 64)),
+			RegistryPin: integrationDigest(prefix + "-registry"), ManifestDigest: integrationDigest(prefix + "-manifest"), MergeCommit: strings.Repeat("a", 40),
+		},
+	}
+	released, err := applicationUsecase.ReleaseArtifact(ctx, release)
+	if err != nil {
+		t.Fatalf("release immutable artifact: %v", err)
+	}
+	if released.Deployment.Spec.ApplicationRevisionID == fixture.revisionID || released.Operation.Action != paasv1.OperationUpdate {
+		t.Fatal("missing application revision or deployment operation")
+	}
+	executor.expect(released.Operation.ID, postgresWorkerPlan{
+		method: "apply", resultState: paasv1.AdapterResultSucceeded, observationPhase: paasv1.DeploymentReady,
+		expectedConsuming: 2, expectedConfigurationRevisionID: fixture.configurationRevisionIDs[0],
+	})
+	processWorkerOperation(t, ctx, worker)
+	ready, operation = loadWorkerOutcome(t, ctx, admin, fixture.tenantA, deploymentID, released.Operation.ID)
+	assertWorkerOutcome(t, ready, operation, 4, 4, paasv1.DeploymentReady, paasv1.OperationSucceeded)
+	if ready.Status.CurrentOperationID != released.Operation.ID || ready.Status.ObservedApplicationRevisionID != released.Deployment.Spec.ApplicationRevisionID {
+		t.Fatal("artifact operation and observed revision diverged")
+	}
+	replayed, err := applicationUsecase.ReleaseArtifact(ctx, release)
+	if err != nil || !replayed.Replayed || replayed.Operation.ID != released.Operation.ID {
+		t.Fatalf("lost release response changed operation: %v", err)
+	}
+	assertReservationState(t, ctx, admin, fixture.tenantA, thirdPlacement, "RELEASED")
+	releasePlacement := ready.Status.PlacementDecisionID
+	assertReservationState(t, ctx, admin, fixture.tenantA, releasePlacement, "ACTIVE")
+	restore, err := applicationUsecase.Rollback(ctx, applicationlifecycle.RollbackCommand{
+		Authorization: integrationAuthorization(fixture.tenantA, requestedBy, "worker-restore"), DeploymentID: deploymentID,
+		SourceGeneration: 3, ExpectedResourceVersion: ready.Metadata.ResourceVersion, IdempotencyKey: "worker-restore",
+	})
+	if err != nil {
+		t.Fatalf("restore original artifact: %v", err)
+	}
+	executor.expect(restore.Operation.ID, postgresWorkerPlan{
+		method: "rollback", resultState: paasv1.AdapterResultSucceeded, observationPhase: paasv1.DeploymentReady,
+		expectedConsuming: 2, expectedConfigurationRevisionID: fixture.configurationRevisionIDs[0],
+	})
+	processWorkerOperation(t, ctx, worker)
+	ready, operation = loadWorkerOutcome(t, ctx, admin, fixture.tenantA, deploymentID, restore.Operation.ID)
+	assertWorkerOutcome(t, ready, operation, 5, 5, paasv1.DeploymentReady, paasv1.OperationSucceeded)
+	if ready.Status.ObservedApplicationRevisionID != fixture.revisionID {
+		t.Fatal("wrong revision after rollback")
+	}
+	activePlacement := ready.Status.PlacementDecisionID
+	assertReservationState(t, ctx, admin, fixture.tenantA, releasePlacement, "RELEASED")
+	assertReservationState(t, ctx, admin, fixture.tenantA, activePlacement, "ACTIVE")
+
 	reservationsBeforeStop := countTenantReservations(t, ctx, admin, fixture.tenantA)
 	stopSpec := ready.Spec
 	stopSpec.DesiredState = paasv1.DeploymentDesiredStopped
@@ -236,7 +292,7 @@ func assertDeploymentWorkerWorkflow(
 		},
 		paasv1.OperationStop,
 	)
-	if stopping.Deployment.Status.PlacementDecisionID != thirdPlacement {
+	if stopping.Deployment.Status.PlacementDecisionID != activePlacement {
 		t.Fatalf("stop discarded the active placement before observation: %#v", stopping.Deployment.Status)
 	}
 	executor.expect(stopping.Operation.ID, postgresWorkerPlan{
@@ -248,11 +304,11 @@ func assertDeploymentWorkerWorkflow(
 	stopped, operation := loadWorkerOutcome(
 		t, ctx, admin, fixture.tenantA, deploymentID, stopping.Operation.ID,
 	)
-	assertWorkerOutcome(t, stopped, operation, 4, 4, paasv1.DeploymentStopped, paasv1.OperationSucceeded)
+	assertWorkerOutcome(t, stopped, operation, 6, 6, paasv1.DeploymentStopped, paasv1.OperationSucceeded)
 	if stopped.Status.PlacementDecisionID != "" || stopped.Status.ReadyComponents != 0 {
 		t.Fatalf("stopped Deployment retained runtime status: %#v", stopped.Status)
 	}
-	assertReservationState(t, ctx, admin, fixture.tenantA, thirdPlacement, "RELEASED")
+	assertReservationState(t, ctx, admin, fixture.tenantA, activePlacement, "RELEASED")
 	if countTenantReservations(t, ctx, admin, fixture.tenantA) != reservationsBeforeStop {
 		t.Fatal("stop created a second capacity reservation instead of binding the active one")
 	}

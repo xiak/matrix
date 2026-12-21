@@ -189,18 +189,46 @@ submit_change() {
     delivery_sql "SELECT document#>>'{status,reason}' FROM delivery.source_connections UNION ALL SELECT document#>>'{status,reason}' FROM delivery.repository_bindings" | grep -E '^[A-Z_]+$' || true
     return 1
   fi
+  # Put the existing pricing behavior on the default branch first.
+  local price_sha
+  printf 'package main\nfunc Payable(cents int) int { return cents }\n' | base64 -w0 |
+    jq -Rsc '{branch:"main",content:.,message:"Baseline order pricing"}' |
+    gitea "$repo/contents/pricing.go" --data-binary @- > "$delivery/price-base"
+  price_sha="$(jq -er '.content.sha | select(test("^[0-9a-f]{40}$"))' "$delivery/price-base")"
   local branch=main name
   for name in go.mod sum.go sum_test.go; do
     case "$name" in
       go.mod) printf 'module example.invalid/sum\n\ngo 1.26\n' ;;
-      sum.go) printf 'package main\n\nimport "fmt"\n\nfunc Add(a, b int) int { return a + b }\nfunc main(){fmt.Println(Add(4,7))}\n' ;;
-      sum_test.go) printf 'package main\n\nimport ("testing"; "os"; "net"; "time")\n\nfunc TestSum(t *testing.T) {\n\tif Add(4, 7) != 11 {t.Fatal("sum")}\n\tfor _,p:=range []string{"/run/delivery.sock","/var/run/docker.sock","/workspace/registry-writer","/workspace/src/../gateway-token"} { if _,e:=os.Stat(p);!os.IsNotExist(e){t.Fatal("privileged mount")} }\n\tif c,e:=net.DialTimeout("tcp","127.0.0.1:5000",time.Second);e==nil {c.Close();t.Fatal("registry visible")}\n}\n' ;;
+      sum.go) cat <<'GO'
+package main
+
+import ("fmt"; "os"; "net/http"; "strconv"; "time")
+
+func Add(a, b int) int { return a+b }
+func main() {
+ if os.Getenv("MATRIX_GENERATION")=="" {fmt.Println(Add(4,7));return}
+ mux:=http.NewServeMux()
+ mux.HandleFunc("GET /quote", func(w http.ResponseWriter,r *http.Request){
+  n,err:=strconv.Atoi(r.URL.Query().Get("cents"))
+  if err!=nil||n<0||n>100000000 {http.Error(w,"invalid amount",400);return}
+  fmt.Fprint(w,Payable(n))
+ })
+ mux.HandleFunc("GET /ready",func(w http.ResponseWriter,r *http.Request){fmt.Fprint(w,"ok")})
+ server:=http.Server{Addr:":8080",Handler:mux,ReadHeaderTimeout:3*time.Second}
+ if server.ListenAndServe()!=nil{os.Exit(1)}
+}
+GO
+      ;;
+      sum_test.go) printf 'package main\n\nimport ("testing"; "os"; "net"; "time")\n\nfunc TestSum(t *testing.T) {\n\tif Payable(4999)!=4999 || Payable(5000)!=4500 || Payable(12345)!=11111 || Add(4, 7) != 11 {t.Fatal("sum")}\n\tfor _,p:=range []string{"/run/delivery.sock","/var/run/docker.sock","/workspace/registry-writer","/workspace/src/../gateway-token"} { if _,e:=os.Stat(p);!os.IsNotExist(e){t.Fatal("privileged mount")} }\n\tif c,e:=net.DialTimeout("tcp","127.0.0.1:5000",time.Second);e==nil {c.Close();t.Fatal("registry visible")}\n}\n' ;;
     esac | base64 -w0 | jq -Rsc --arg branch "$branch" '{branch:$branch,content:.,message:"Verify sum"} + (if $branch=="main" then {new_branch:"feat/sum"} else {} end)' |
       gitea "$repo/contents/$name" --data-binary @- > /dev/null
     branch=feat/sum
   done
+  printf 'package main\nfunc Payable(cents int) int { if cents<5000{return cents};return cents-cents/10 }\n' |
+    base64 -w0 | jq -Rsc --arg sha "$price_sha" '{branch:"feat/sum",sha:$sha,content:.,message:"Apply ten percent discount from fifty dollars"}' |
+    gitea "$repo/contents/pricing.go" -X PUT --data-binary @- >/dev/null
   if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then enable_native_events; fi
-  gitea "$repo/pulls" -d '{"base":"main","head":"feat/sum","title":"Verify sum"}' > "$delivery/pull"
+  gitea "$repo/pulls" -d '{"base":"main","head":"feat/sum","title":"Apply an order discount of 10% from 5000 cents"}' > "$delivery/pull"
   if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then
     for _ in $(seq 1 45); do
       if [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 1 ]]; then break; fi
@@ -424,13 +452,41 @@ publish_mainline() {
       "$MATRIX_PHASE1_EDGE/api/iam/v1/auth/login" | jq -jer '.credential | select(length>32)' > "$node/gateway-token"
   { printf 'Authorization: Bearer '; cat "$node/gateway-token"; printf '\n'; } > "$delivery/api-auth"
   digest="$(sha256sum "$node/registry.crt" | cut -d' ' -f1)"
+  local worker worker_root net hosted deployment
+  next_phase devops-hosting
+  product_id=APPLICATION_PAAS product install 7 success --bundle "$work/APPLICATION_PAAS-v1.3.0" --trust-key "$work/APPLICATION_PAAS-trust.json"
+  offset=$((offset+1))
+  MATRIX_DYNAMIC_SERVICE=APPLICATION_PAAS probe_product initial
+  worker="$(docker ps -q --filter label=com.docker.compose.service=paas-worker)"
+  [[ "$worker" =~ ^[a-f0-9]{12}$ ]]
+  worker_root="$(docker inspect "$worker" | jq -er '.[0].Config.Env[] | select(startswith("MATRIX_PAAS_WORKER_BINDING_ROOT=")) | split("=")[1]')"
+  [[ "$worker_root" == "$MATRIX_PHASE1_ROOT/"* && -d "$worker_root" ]]
+  install -d -m 700 "$worker_root/registry-grants"
+  jq -nc --rawfile cert "$zot_root/server.crt" --rawfile reader "$zot_root/zot-reader" '{
+    tenant:"organization-default",application:"phase1-application",deployment:"phase1-deployment",
+    component:"web",repository:"team/sum",certificate:$cert,reader:$reader
+  }' > "$worker_root/registry-grants/$digest.json"
+  chmod 600 "$worker_root/registry-grants/$digest.json"
+  net="mx-artifacts-${digest:0:16}"
+  docker network create --internal "$net" >/dev/null
+  docker network connect --alias "mx-oci-${digest:0:32}" "$net" "$zot_ingress"
+  docker network connect "$net" "$worker"
+  hosted="$MATRIX_PHASE1_EDGE/api/platform/paas/v1/deployments/phase1-deployment"
+  deployment="$(curl --silent --show-error --fail "${tls[@]}" --max-time 20 -H "@$delivery/api-auth" "$hosted" |
+    jq -ec 'select(.generation==1 and .status.phase=="READY" and .status.observedGeneration==1) |
+    {applicationId:"phase1-application",deploymentId:.metadata.id,component:"web",generation:.generation,resourceVersion:.metadata.resourceVersion}')"
+  jq -c '{loginName:"admin",password:(.AdministratorPassword | @base64d),requestId:"hosting-admission"}' "$work/private/retained.json" |
+    curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H 'Content-Type: application/json' --data-binary @- \
+      "$MATRIX_PHASE1_EDGE/api/iam/v1/auth/login" | jq -jer '.credential | select(length>32)' > "$node/hosting-token"
+  chmod 600 "$node/hosting-token"
+  echo 'PASS application baseline generation 1 and scoped registry reader'
   curl --silent --show-error --fail "${tls[@]}" --max-time 15 -H "@$delivery/api-auth" "$MATRIX_PHASE1_EDGE/api/platform/devops/v1/runs/$run" |
-    jq -ec --arg gateway "$MATRIX_PHASE1_EDGE" --arg registry "$registry" --arg pin "sha256:$digest" '
-      select(.status.state=="SUCCEEDED") | {gateway:$gateway,registry:$registry,runnerSocket:"/run/delivery.sock",
+    jq -ec --argjson target "$deployment" --arg gateway "$MATRIX_PHASE1_EDGE" --arg registry "$registry" --arg pin "sha256:$digest" '
+      select(.status.state=="SUCCEEDED") | {target:$target,gateway:$gateway,registry:$registry,runnerSocket:"/run/delivery.sock",
       destination:{scope:.scope,projectId:.projectId,pipelineId:.pipelineId,
       revisionDigest:.input.pipelineRevisionDigest,registryPin:$pin,repository:"team/sum"}}' > "$node/request.json"
   openssl rand -hex 32 | tr -d '\n' > "$node/signer"
-  chmod 600 "$node/request.json" "$node/gateway-token" "$node/signer"
+  chmod 600 "$node/request.json" "$node/gateway-token" "$node/hosting-token" "$node/signer"
   "$delivery/mainline" enroll "$node"
   "$delivery/mainline" enroll "$node"
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_enrollments')" == 1 ]]
@@ -477,8 +533,9 @@ publish_mainline() {
   merge="$(gitea "$repo/pulls/1" | jq -er 'select(.merged==true) | .merge_commit_sha | select(test("^[0-9a-f]{40}$"))')"
   [[ "$merge" != "$head" && "$(gitea "$repo/branches/main" | jq -er .commit.id)" == "$merge" ]]
   echo 'PASS protected mainline and verified merge'
-  local restored=0 phase=""
-  for _ in $(seq 1 150); do
+  next_phase devops-artifact-release
+  local restored=0 phase="" tick
+  for tick in $(seq 1 150); do
     kill -0 "$watcher" || return 1
     phase="$(delivery_sql 'SELECT phase FROM delivery.mainline_history ORDER BY version DESC LIMIT 1')"
     if [[ "$phase" == PUBLISH_FAILED && "$restored" == 0 ]]; then
@@ -487,7 +544,13 @@ publish_mainline() {
       restored=1
       echo 'PASS denied publication left no confirmed artifact, restored registry credential'
     fi
-    [[ "$phase" != PUBLISHED ]] || break
+    [[ "$phase" != DEPLOYED ]] || break
+    if [[ "$phase" == DEPLOY_FAILED || "$phase" == SUPERSEDED ]]; then
+      printf 'Unexpected handoff phase %s\n' "$phase"
+      curl --silent --show-error --fail "${tls[@]}" --max-time 15 -H "@$delivery/api-auth" "$hosted" |
+        jq -c '{generation, observed:.status.observedGeneration, phase:.status.phase}' || true
+      return 1
+    fi
     if [[ "$(( tick % 15 ))" == 0 ]]; then
       printf 'Mainline event count %s, phase %s\n' "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_events')" "$phase"
       tail -3 "$delivery/watcher-log" || true
@@ -496,18 +559,57 @@ publish_mainline() {
   done
   kill -TERM "$watcher"
   wait "$watcher"
-  [[ "$phase" == PUBLISHED && "$restored" == 1 ]]
+  [[ "$phase" == DEPLOYED && "$restored" == 1 ]]
   "$delivery/mainline" reconcile "$node"
   curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H "@$delivery/api-auth" "$timeline" |
     jq -ec --arg run "$run" --arg merge "$merge" '
-      select((.deliveries|length)==1 and .deliveries[0].attempt==2 and .deliveries[0].phase=="PUBLISHED" and
+      select((.deliveries|length)==1 and .deliveries[0].attempt==2 and .deliveries[0].phase=="DEPLOYED" and .deliveries[0].handoff.generation==2 and
         (.artifacts|length)==1 and .artifacts[0]==.deliveries[0].artifact) | .artifacts[0] |
       select(.input.runId==$run and .input.mergeCommit==$merge and (.manifestDigest|test("^sha256:[0-9a-f]{64}$")))' > "$work/evidence/artifact.json"
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_events')" == 2 ]]
-  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_history')" == 6 ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_history')" == 8 ]]
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.artifact_versions')" == 1 ]]
   [[ "$(find "$node" -name 'artifact-*.json' -type f | wc -l)" == 1 ]]
   run_published_artifact
+  next_phase devops-hosted-orders
+  local app pid quote
+  app="$(docker ps -q --filter label=com.xiak.matrix.deployment-id=phase1-deployment)"
+  [[ "$app" =~ ^[a-f0-9]{12}$ ]]
+  docker inspect "$app" | jq -e --arg id "$(jq -er .id "$work/evidence/artifact.json")" '
+    .[0].Config.Labels["com.xiak.matrix.artifact"]==$id and .[0].Config.Labels["com.xiak.matrix.generation"]=="2" and
+    (.[0].HostConfig.PortBindings | length)==0 and .[0].Config.User=="65532:65532"' >/dev/null
+  pid="$(docker inspect -f '{{.State.Pid}}' "$app")"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]]
+  for total in 4999 5000 12345; do
+    quote="$(nsenter -t "$pid" -n curl --fail --silent --show-error --noproxy '*' --retry 5 --retry-connrefused --retry-delay 1 --max-time 5 "http://127.0.0.1:8080/quote?cents=$total")"
+    case "$total" in
+      4999) [[ "$quote" == 4999 ]] ;;
+      5000) [[ "$quote" == 4500 ]] ;;
+      12345) [[ "$quote" == 11111 ]] ;;
+    esac
+  done
+  for total in -1 invalid 100000001; do
+    [[ "$(nsenter -t "$pid" -n curl --silent --show-error --noproxy '*' --max-time 5 --output /dev/null \
+      --write-out '%{http_code}' "http://127.0.0.1:8080/quote?cents=$total")" == 400 ]]
+  done
+  echo 'PASS order discount under, at and above the threshold on hosted generation 2'
+  echo 'PASS rejected negative, malformed and out-of-range order amounts'
+  next_phase devops-hosted-rollback
+  "$delivery/mainline" rollback "$node"
+  "$delivery/mainline" rollback "$node"
+  [[ "$(delivery_sql 'SELECT phase FROM delivery.mainline_history ORDER BY version DESC LIMIT 1')" == ROLLED_BACK ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_history')" == 10 ]]
+  curl --silent --show-error --fail "${tls[@]}" --max-time 20 -H "@$delivery/api-auth" "$hosted" |
+    jq -e '.generation==3 and .status.observedGeneration==3 and .status.phase=="READY" and
+      .spec.applicationRevisionId=="phase1-application-r1" and .status.observedApplicationRevisionId=="phase1-application-r1"' >/dev/null
+  MATRIX_DYNAMIC_SERVICE=APPLICATION_PAAS probe_product rollback-verified
+  echo 'PASS rollback generation 3 served the original application, configuration and secret'
+  docker network disconnect "$net" "$worker"
+  docker network disconnect "$net" "$zot_ingress"
+  docker network rm "$net" >/dev/null
+  product_id=APPLICATION_PAAS product close-sales 7 success
+  product_id=APPLICATION_PAAS product uninstall 8 success
+  offset=$((offset+2))
   printf 'PASS native merge and push, automatic retry, one verified artifact %s\n' "$(jq -r .manifestDigest "$work/evidence/artifact.json")"
 }
 

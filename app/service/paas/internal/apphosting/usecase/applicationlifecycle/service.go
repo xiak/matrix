@@ -18,6 +18,7 @@ import (
 const maxResourceVersion = uint64(9007199254740991)
 
 type mutation struct {
+	release                 *ReleaseArtifactCommand
 	authorization           port.Authorization
 	deploymentID            paasv1.ResourceID
 	name                    string
@@ -71,6 +72,19 @@ func (usecase *Usecase) Submit(ctx context.Context, command SubmitCommand) (Resu
 		idempotencyKey:          command.IdempotencyKey,
 		kind:                    "SUBMIT_DEPLOYMENT",
 	})
+}
+
+// ReleaseArtifact uses both decisions in the same tenant transaction. Neither
+// component inputs nor deployment policy can be supplied by the delivery agent.
+func (usecase *Usecase) ReleaseArtifact(ctx context.Context, c ReleaseArtifactCommand) (Result, error) {
+	a, b := c.Authorization, c.RevisionAuthorization
+	if validateCommandIdentity(a, c.DeploymentID, c.IdempotencyKey) != nil || port.ValidateAuthorization(b) != nil ||
+		a.InstallationID != b.InstallationID || a.TenantID != b.TenantID || !a.Subject.Equal(b.Subject) || a.DecisionID == b.DecisionID ||
+		c.ExpectedResourceVersion == 0 || c.ExpectedResourceVersion > maxResourceVersion || domain.ValidateRelease(c.Request) != nil {
+		return Result{}, ErrInvalidArgument
+	}
+	return usecase.execute(ctx, mutation{authorization: a, deploymentID: c.DeploymentID, expectedResourceVersion: c.ExpectedResourceVersion,
+		idempotencyKey: c.IdempotencyKey, kind: "RELEASE_ARTIFACT", release: &c})
 }
 
 func (usecase *Usecase) Rollback(ctx context.Context, command RollbackCommand) (Result, error) {
@@ -204,6 +218,33 @@ func (usecase *Usecase) executeInTransaction(
 	}
 	if found && containsActivePhase(current.Status.Phase) {
 		return Result{}, ErrOperationInProgress
+	}
+	if command.release != nil {
+		previous, err := transaction.LoadApplicationRevision(ctx, current.Spec.ApplicationRevisionID)
+		if err != nil {
+			return Result{}, err
+		}
+		req, err := domain.DeriveRelease(current, previous, command.release.Request, fingerprint)
+		if err != nil {
+			return Result{}, ErrResourceVersionConflict
+		}
+		creation := revisionCreation(CreateApplicationRevisionCommand{Authorization: command.release.RevisionAuthorization, IdempotencyKey: "release-" + fingerprint[7:], Request: req})
+		if err := validateResourceCreation(creation); err != nil {
+			return Result{}, ErrInvalidArgument
+		}
+		identity, err := resourceCreationFingerprint(creation)
+		if err != nil {
+			return Result{}, err
+		}
+		digest, err := resourceCreationRequestDigest(creation)
+		if err != nil {
+			return Result{}, err
+		}
+		if _, _, err := persistResource(ctx, transaction, creation, identity, digest); err != nil {
+			return Result{}, err
+		}
+		spec = current.Spec
+		spec.ApplicationRevisionID = req.ID
 	}
 	if !found && spec.DesiredState == paasv1.DeploymentDesiredStopped {
 		return Result{}, errors.New("a new Deployment must start in RUNNING desired state")
@@ -372,6 +413,17 @@ func idempotencyFingerprint(command mutation) (string, error) {
 }
 
 func mutationRequestDigest(command mutation, spec paasv1.DeploymentSpec) (string, error) {
+	if command.release != nil {
+		raw, err := json.Marshal(struct {
+			DeploymentID            paasv1.ResourceID
+			ExpectedResourceVersion uint64
+			Request                 paasv1.ReleaseArtifactRequest
+		}{command.deploymentID, command.expectedResourceVersion, command.release.Request})
+		if err != nil {
+			return "", err
+		}
+		return domain.DigestPayload(raw), nil
+	}
 	encoded, err := json.Marshal(requestIdentity{
 		Kind: command.kind, DeploymentID: command.deploymentID, Name: command.name,
 		ExpectedResourceVersion: command.expectedResourceVersion,

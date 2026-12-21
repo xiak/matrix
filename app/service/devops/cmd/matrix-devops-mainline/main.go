@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -34,10 +35,11 @@ import (
 
 type operator struct{ root string }
 type request struct {
-	Destination domain.Destination `json:"destination"`
-	Gateway     string             `json:"gateway"`
-	Registry    string             `json:"registry"`
-	Socket      string             `json:"runnerSocket"`
+	Target      domain.DeliveryTarget `json:"target,omitzero"`
+	Destination domain.Destination    `json:"destination"`
+	Gateway     string                `json:"gateway"`
+	Registry    string                `json:"registry"`
+	Socket      string                `json:"runnerSocket"`
 }
 
 var gateway = regexp.MustCompile(`^https?://127\.0\.0\.1:[1-9][0-9]{0,4}$`)
@@ -72,11 +74,19 @@ func client(roots *x509.CertPool) *http.Client {
 }
 
 func (o operator) exchange(ctx context.Context, grant request, path string, cmd, dst any) error {
+	return o.call(ctx, grant, path, cmd, dst, false, 0, "")
+}
+
+func (o operator) call(ctx context.Context, grant request, path string, cmd, dst any, hosting bool, version uint64, key string) error {
 	req, err := o.grant()
 	if err != nil || req != grant {
 		return domain.ErrPublicationDenied
 	}
-	token, err := o.read("gateway-token")
+	product, file := "devops", "gateway-token"
+	if hosting {
+		product, file = "paas", "hosting-token"
+	}
+	token, err := o.read(file)
 	if err != nil || len(token) == 0 {
 		return domain.ErrPublicationDenied
 	}
@@ -100,21 +110,29 @@ func (o operator) exchange(ctx context.Context, grant request, path string, cmd,
 			return domain.ErrPublicationDenied
 		}
 	}
-	r, err := http.NewRequestWithContext(ctx, method, req.Gateway+"/api/platform/devops/v1/"+path, bytes.NewReader(raw))
+	r, err := http.NewRequestWithContext(ctx, method, req.Gateway+"/api/platform/"+product+"/v1/"+path, bytes.NewReader(raw))
 	if err != nil {
 		return domain.ErrPublicationDenied
 	}
 	r.Header.Set("Authorization", "Bearer "+string(token))
 	if cmd != nil {
 		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("Idempotency-Key", domain.ContentDigest(raw))
+		if hosting {
+			if version == 0 || key == "" {
+				return domain.ErrPublicationDenied
+			}
+			r.Header.Set("If-Match", strconv.Quote(strconv.FormatUint(version, 10)))
+		} else {
+			key = domain.ContentDigest(raw)
+		}
+		r.Header.Set("Idempotency-Key", key)
 	}
 	resp, err := c.Do(r)
 	if err != nil {
 		return mainline.ErrSource
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && !(hosting && cmd != nil && resp.StatusCode == http.StatusAccepted) {
 		if resp.StatusCode == http.StatusConflict {
 			return mainline.ErrStale
 		}
@@ -225,7 +243,7 @@ func (o operator) run(ctx context.Context, grant request, approval mainline.Appr
 	return service.Deliver(ctx)
 }
 
-func (o operator) reconcile(ctx context.Context, enroll bool) error {
+func (o operator) reconcile(ctx context.Context, mode string) error {
 	grant, err := o.grant()
 	if err != nil {
 		return err
@@ -242,9 +260,12 @@ func (o operator) reconcile(ctx context.Context, enroll bool) error {
 	}
 	secret := ed25519.NewKeyFromSeed(key)
 	defer clear(secret)
-	e := domain.Enrollment{Destination: grant.Destination, PublicKey: hex.EncodeToString(secret.Public().(ed25519.PublicKey))}
+	e := domain.Enrollment{Destination: grant.Destination, Target: grant.Target, PublicKey: hex.EncodeToString(secret.Public().(ed25519.PublicKey))}
+	if e.Validate() != nil {
+		return domain.ErrPublicationDenied
+	}
 	endpoint := "pipelines/" + string(e.Destination.PipelineID) + "/delivery"
-	if enroll {
+	if mode == "enroll" {
 		var active domain.Enrollment
 		if err := o.exchange(ctx, grant, endpoint+"/activate", e, &active); err != nil {
 			return err
@@ -263,17 +284,24 @@ func (o operator) reconcile(ctx context.Context, enroll bool) error {
 		return domain.ErrPublicationDenied
 	}
 	if len(state.Deliveries) == 0 {
+		if mode == "rollback" {
+			return domain.ErrPublicationDenied
+		}
 		return nil
 	}
 	// The default branch tip is re-read from Gitea twice, including immediately
 	// before publishing. Older candidates cannot displace the current head.
 	current := state.Deliveries[0]
-	if !current.Claimable(time.Now().UTC()) {
-		return nil
+	for _, item := range state.Deliveries {
+		if item.Phase == domain.Deploying || item.Phase == domain.RollingBack {
+			current = item
+			break
+		}
 	}
 	c := current.Candidate
+	var handoff domain.Handoff
 	transition := func(phase domain.DeliveryPhase, v *domain.ArtifactVersion) error {
-		change := domain.Transition{RunID: c.RunID, Commit: c.Commit, Expected: current.Version, Phase: phase, Artifact: v}
+		change := domain.Transition{RunID: c.RunID, Commit: c.Commit, Expected: current.Version, Phase: phase, Artifact: v, Handoff: handoff}
 		s := domain.SignedTransition{Change: change, Signature: hex.EncodeToString(ed25519.Sign(secret, change.SigningBytes(e)))}
 		var next domain.Delivery
 		if err := o.exchange(ctx, grant, endpoint+"/transitions", s, &next); err != nil {
@@ -283,6 +311,15 @@ func (o operator) reconcile(ctx context.Context, enroll bool) error {
 			return mainline.ErrStale
 		}
 		current = next
+		return nil
+	}
+	if e.Target != (domain.DeliveryTarget{}) && current.Artifact != nil {
+		return mainline.ReconcileHosting(ctx, hostingAPI{o, grant}, e, current, state, mode == "rollback", func(p domain.DeliveryPhase, h domain.Handoff) error { handoff = h; return transition(p, nil) })
+	}
+	if mode == "rollback" {
+		return domain.ErrPublicationDenied
+	}
+	if !current.Claimable(time.Now().UTC()) {
 		return nil
 	}
 	if err := transition(domain.Building, nil); err != nil {
@@ -304,7 +341,7 @@ func (o operator) reconcile(ctx context.Context, enroll bool) error {
 }
 
 func main() {
-	if len(os.Args) != 3 || (os.Args[1] != "enroll" && os.Args[1] != "watch" && os.Args[1] != "reconcile") ||
+	if len(os.Args) != 3 || (os.Args[1] != "enroll" && os.Args[1] != "watch" && os.Args[1] != "reconcile" && os.Args[1] != "rollback") ||
 		!filepath.IsAbs(os.Args[2]) || filepath.Clean(os.Args[2]) != os.Args[2] {
 		os.Exit(2)
 	}
@@ -317,7 +354,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	for ctx.Err() == nil {
-		err := (operator{root}).reconcile(ctx, os.Args[1] == "enroll")
+		err := (operator{root}).reconcile(ctx, os.Args[1])
 		delay := 4 * time.Second
 		if err != nil {
 			// Never include source, filesystem, transport or registry errors.

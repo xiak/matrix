@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
@@ -620,10 +621,10 @@ func deliveryOperation(name, summary, input, output string) object {
 // digest encodings. Implementations and private key material stay in DevOps.
 func deliverySchemas(s object) {
 	ref := openapi31.Ref
-	closed := func(name string, props object, optional string) {
+	closed := func(name string, props object, optional ...string) {
 		required := make([]string, 0, len(props))
 		for k := range props {
-			if k != optional {
+			if !slices.Contains(optional, k) {
 				required = append(required, k)
 			}
 		}
@@ -637,15 +638,17 @@ func deliverySchemas(s object) {
 	run := pattern("^pipeline-run-[a-f0-9]{48}$")
 	id, stamp := ref("ResourceID"), ref("Timestamp")
 	n := object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger}
-	phase := object{"type": "string", "enum": []string{"PENDING", "BUILDING", "PUBLISHING", "PUBLISHED", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED"}}
+	phase := object{"type": "string", "enum": []string{"PENDING", "BUILDING", "PUBLISHING", "PUBLISHED", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "DEPLOYING", "DEPLOYED", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK", "ROLLBACK_FAILED"}}
 	closed("DeliveryDestination", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "revisionDigest": digest, "registryPin": digest, "repository": pattern("^team/[a-z0-9]+([._-][a-z0-9]+)*$")}, "")
-	closed("DeliveryEnrollment", object{"destination": ref("DeliveryDestination"), "publicKey": pattern("^[0-9a-f]{64}$")}, "")
+	closed("DeliveryTarget", object{"applicationId": id, "deploymentId": id, "component": id, "generation": n, "resourceVersion": n})
+	closed("ApplicationHandoff", object{"sourceGeneration": n, "previousRevisionId": id, "expectedResourceVersion": n, "generation": n, "operationId": id, "applicationRevisionId": id, "observedResourceVersion": n}, "operationId", "applicationRevisionId", "observedResourceVersion")
+	closed("DeliveryEnrollment", object{"target": ref("DeliveryTarget"), "destination": ref("DeliveryDestination"), "publicKey": pattern("^[0-9a-f]{64}$")}, "target")
 	closed("MainlineInput", object{"destination": ref("DeliveryDestination"), "runId": run, "inputDigest": digest, "bindingDigest": digest, "mergeCommit": commit, "sourceDigest": digest, "toolchain": digest}, "")
 	closed("ArtifactVersion", object{"id": pattern("^artifact-[a-f0-9]{64}$"), "input": ref("MainlineInput"), "manifestDigest": digest}, "")
 	closed("MainlineCandidate", object{"runId": run, "changeNumber": n, "mergeCommit": commit, "headCommit": commit, "baseCommit": commit, "revisionDigest": digest, "inputDigest": digest, "bindingDigest": digest, "pushId": id, "mergeId": id}, "")
-	closed("DeliveryTransition", object{"runId": run, "mergeCommit": commit, "expectedVersion": n, "phase": phase, "artifact": ref("ArtifactVersion")}, "artifact")
+	closed("DeliveryTransition", object{"runId": run, "mergeCommit": commit, "expectedVersion": n, "phase": phase, "artifact": ref("ArtifactVersion"), "handoff": ref("ApplicationHandoff")}, "artifact", "handoff")
 	closed("SignedTransition", object{"change": ref("DeliveryTransition"), "signature": pattern("^[0-9a-f]{128}$")}, "")
-	closed("MainlineDelivery", object{"candidate": ref("MainlineCandidate"), "phase": phase, "version": n, "attempt": n, "observedAt": stamp, "leaseUntil": stamp, "artifact": ref("ArtifactVersion")}, "artifact")
+	closed("MainlineDelivery", object{"candidate": ref("MainlineCandidate"), "phase": phase, "version": n, "attempt": n, "observedAt": stamp, "leaseUntil": stamp, "artifact": ref("ArtifactVersion"), "handoff": ref("ApplicationHandoff")}, "artifact", "handoff")
 	closed("DeliveryCheck", object{"runId": run, "changeNumber": n, "headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "state": ref("PipelineRunState"), "updatedAt": stamp}, "")
 	closed("DeliveryTimeline", object{"pipelineId": id, "projectId": id, "revisionDigest": object{"oneOf": []any{digest, object{"const": ""}}}, "enrollment": ref("DeliveryEnrollment"), "checks": rows("DeliveryCheck"), "deliveries": rows("MainlineDelivery"), "artifacts": rows("ArtifactVersion")}, "enrollment")
 }

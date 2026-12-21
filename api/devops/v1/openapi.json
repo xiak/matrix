@@ -58,6 +58,47 @@
       }
     },
     "schemas": {
+      "ApplicationHandoff": {
+        "additionalProperties": false,
+        "properties": {
+          "applicationRevisionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "expectedResourceVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "generation": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "observedResourceVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "operationId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "previousRevisionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "sourceGeneration": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expectedResourceVersion",
+          "generation",
+          "previousRevisionId",
+          "sourceGeneration"
+        ],
+        "type": "object"
+      },
       "ArtifactVersion": {
         "additionalProperties": false,
         "properties": {
@@ -288,11 +329,46 @@
           "publicKey": {
             "pattern": "^[0-9a-f]{64}$",
             "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DeliveryTarget"
           }
         },
         "required": [
           "destination",
           "publicKey"
+        ],
+        "type": "object"
+      },
+      "DeliveryTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "applicationId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "component": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "deploymentId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "generation": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resourceVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "applicationId",
+          "component",
+          "deploymentId",
+          "generation",
+          "resourceVersion"
         ],
         "type": "object"
       },
@@ -362,6 +438,9 @@
             "minimum": 0,
             "type": "integer"
           },
+          "handoff": {
+            "$ref": "#/components/schemas/ApplicationHandoff"
+          },
           "mergeCommit": {
             "pattern": "^[a-f0-9]{40}$",
             "type": "string"
@@ -374,7 +453,13 @@
               "PUBLISHED",
               "BUILD_FAILED",
               "PUBLISH_FAILED",
-              "SUPERSEDED"
+              "SUPERSEDED",
+              "DEPLOYING",
+              "DEPLOYED",
+              "DEPLOY_FAILED",
+              "ROLLING_BACK",
+              "ROLLED_BACK",
+              "ROLLBACK_FAILED"
             ],
             "type": "string"
           },
@@ -533,6 +618,9 @@
           "candidate": {
             "$ref": "#/components/schemas/MainlineCandidate"
           },
+          "handoff": {
+            "$ref": "#/components/schemas/ApplicationHandoff"
+          },
           "leaseUntil": {
             "$ref": "#/components/schemas/Timestamp"
           },
@@ -547,7 +635,13 @@
               "PUBLISHED",
               "BUILD_FAILED",
               "PUBLISH_FAILED",
-              "SUPERSEDED"
+              "SUPERSEDED",
+              "DEPLOYING",
+              "DEPLOYED",
+              "DEPLOY_FAILED",
+              "ROLLING_BACK",
+              "ROLLED_BACK",
+              "ROLLBACK_FAILED"
             ],
             "type": "string"
           },

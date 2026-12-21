@@ -259,6 +259,11 @@ func buildPaths() schema {
 			"updateDeployment", "Update Deployment", "deploymentId", "DeploymentSpec", true, "202",
 		),
 	}
+	paths["/v1/deployments/{deploymentId}/release-artifact"] = schema{
+		"post": mutationOperationWithPath(
+			"releaseArtifact", "Release a verified artifact into one component", "deploymentId", "ReleaseArtifactRequest", true, "202",
+		),
+	}
 	paths["/v1/deployments/{deploymentId}/rollback"] = schema{
 		"post": mutationOperationWithPath(
 			"rollbackDeployment", "Roll back Deployment", "deploymentId", "RollbackDeploymentRequest", true, "202",
@@ -826,6 +831,7 @@ func structContracts() map[string]reflect.Type {
 		paasv1.CreateConfigurationRequest{}, paasv1.ConfigurationRevisionSpec{}, paasv1.ConfigurationRevision{},
 		paasv1.CreateConfigurationRevisionRequest{}, paasv1.ApplicationRevisionComponent{}, paasv1.ApplicationRevisionSpec{},
 		paasv1.ApplicationRevision{}, paasv1.CreateApplicationRevisionRequest{}, paasv1.DeploymentComponent{}, paasv1.DeploymentSpec{},
+		paasv1.ReleaseArtifactRequest{},
 		paasv1.DeploymentStatus{}, paasv1.Deployment{}, paasv1.CreateDeploymentRequest{}, paasv1.RollbackDeploymentRequest{},
 		paasv1.DeploymentList{}, paasv1.DeploymentRuntimeInstance{}, paasv1.DeploymentRuntimeObservation{},
 		paasv1.DeploymentInstanceCPUUsage{}, paasv1.DeploymentInstanceCPUUsageValue{},
@@ -1409,6 +1415,7 @@ func applySemanticOverlays(schemas map[string]any) {
 	setIntegerMinimum(schemas, "ObserveDeploymentRequest", "generation", 1)
 	setIntegerMinimum(schemas, "DeploymentEndpointObservation", "port", 1)
 	setIntegerMinimum(schemas, "DeploymentObservation", "generation", 1)
+	setIntegerMinimum(schemas, "ReleaseArtifactRequest", "expectedGeneration", 1)
 	setIntegerMinimum(schemas, "RollbackDeploymentRequest", "sourceGeneration", 1)
 	setIntegerMinimum(schemas, "Readiness", "schemaVersion", 1)
 	setIntegerMinimum(schemas, "InstallationVerification", "generation", 1)

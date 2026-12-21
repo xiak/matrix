@@ -587,7 +587,7 @@ try {
         report.execution.ledgerStage = "verify-digest";
         await entry.getByText(digest, { exact: true }).waitFor();
         report.execution.ledgerStage = "verify-status";
-        await workspace.getByText(/已发布|Published/, { exact: true }).first().waitFor();
+        await workspace.getByText(/已回滚|Rolled back/, { exact: true }).first().waitFor();
         await page.setViewportSize({ width: 360, height: 800 });
         assert.ok(await workspace.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
         report.execution.ledgerStage = "passed";
