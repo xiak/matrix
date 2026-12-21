@@ -272,10 +272,15 @@ GO
     # The first claim creates the VERIFY task. Before it, only the run exists.
     [[ "$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')" == VERIFYING ]]
     [[ "$(delivery_sql "SELECT count(*) FROM delivery.pipeline_run_tasks WHERE stage='VERIFY'")" == 0 ]]
+    # Drain the verification slot for product maintenance. The independent
+    # delivery agent stays online and must acknowledge the console resume.
+    kill -TERM "$runner_pid"
+    wait "$runner_pid"
     MATRIX_CONSOLE_ACTION=resume selection_browser resume-executor dynamic-retained
     jq -e '.execution.consoleStage=="ready"' "$work/evidence/resume-executor/report.json" >/dev/null
     [[ "$(delivery_sql 'SELECT count(*) FROM delivery.executor_assignments')" == 3 ]]
-    echo 'PASS paused verification stayed unclaimed, resumed from console with the runner online'
+    [[ "$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')" == VERIFYING ]]
+    echo 'PASS paused with an online runner, resumed from console and queued for the same slot'
   fi
 }
 
@@ -366,10 +371,11 @@ start_runner() {
   runner_pid=$!
 }
 
-verify_original() {
+run_delivery() {
   next_phase devops-execution
-  local state
-  if [[ -z "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then start_runner; fi
+  local state check
+  [[ "$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')" == VERIFYING ]]
+  start_runner
   for tick in $(seq 1 150); do
     state="$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')"
     if [[ "$state" =~ ^(SUCCEEDED|FAILED|CANCELLED|MANUAL_INTERVENTION)$ ]]; then break; fi
@@ -388,12 +394,8 @@ verify_original() {
   gitea "$repo/statuses/$commit" | jq -er 'select(length==1 and .[0].status=="success") | .[0].id' > "$delivery/status-id"
   retained_run > "$work/evidence/run-before.sha256"
   printf 'PASS real isolated Go verification and one provider status\n'
-}
-
-replay_delivery() {
   next_phase devops-replay
-  local original state check
-  retained_run | cmp "$work/evidence/run-before.sha256" -
+  local original
   original="$(delivery_sql "SELECT id FROM delivery.pipeline_runs WHERE state='SUCCEEDED'")"
   [[ "$original" =~ ^pipeline-run-[a-f0-9]{48}$ ]]
   MATRIX_REPLAY_SOURCE="$original" selection_browser replay-denied dynamic-maintained

@@ -289,23 +289,19 @@ FAULT
   product rollback 3 success
   selection_browser dynamic-rollback dynamic-retained
   probe_product rollback
-  if [[ "$service" == DEVOPS ]]; then
-    submit_change
-    # Finish the console-resumed MR on the same runner before maintenance
-    # replaces the gateway. The external profile exercises a queued MR below.
-    if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then verify_original; fi
-  fi
+  if [[ "$service" == DEVOPS ]]; then submit_change; fi
   next_phase dynamic-sales
   product close-sales 4 success
   selection_browser dynamic-sales dynamic-closed
   jq -e '.execution.ungrantedIdentityDenied==true' "$work/evidence/dynamic-sales/report.json" >/dev/null
   if [[ "$native" == true ]]; then probe_product closed; fi
+  # Uninstall must compensate while a previously admitted MR still needs work.
+  if [[ "$service" == DEVOPS ]]; then
+    [[ "$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')" == VERIFYING ]]
+  fi
   product uninstall 5 PRODUCT_CHANGE_ROLLED_BACK
   probe_product protected
-  if [[ "$service" == DEVOPS ]]; then
-    if [[ -z "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then verify_original; fi
-    replay_delivery
-  fi
+  if [[ "$service" == DEVOPS ]]; then run_delivery; fi
   capture_instances > "$work/evidence/instances-current.json"
   cmp "$work/evidence/instances-before.json" "$work/evidence/instances-current.json"
   # The host has remained unchanged through every product-only operation.
