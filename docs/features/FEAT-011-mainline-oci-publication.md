@@ -26,8 +26,9 @@ credentials to build code.
 The signed DevOps package provides `matrix-devops-mainline` on Linux amd64.
 The agent runs outside the build workspace in an absolute, private directory
 (0700). For [console provisioning](devops/FEAT-015-design.md#64-从空白项目启用受管交付)
-the operator authorizes a Gitea repository, Zot destination and optional
-hosting target before any project or pipeline exists. The signed agent and
+the installation supplies a private connection to a hosted Gitea account
+and Zot, plus an isolated compute pool. The user selects a repository,
+approves its access and registers a named delivery executor. The agent and
 the console user act for the same tenant and principal. The agent needs
 source connection update access for heartbeats and read access to the
 bound resources. Assignment requires pipeline activation authority.
@@ -35,13 +36,23 @@ Activation alone cannot sign delivery transitions.
 
 | Private file | Scope |
 | --- | --- |
-| `pool.json` | Loopback `gateway` and `registry` origins, absolute `runnerSocket` and one `profile`. The profile includes `id`, `scope.tenantId`, empty `publicKey` (derived locally), Gitea `source` and `binding` specifications, `registryPin` (SHA-256 of the certificate PEM), a `repository` under `team/` and an optional [hosting target](FEAT-012-paas-continuous-delivery.md#implemented-delivery-profile). No project, build input, pipeline, revision or commit is assigned here. |
+| `environment.json` | Unassigned capacity. Contains `gateway`, `registry`, `runnerSocket`, tenant `scope`, `sourceConnectionId` and the account connection's `source` specification. The optional `registryGrantRoot` and `starter` are [hosting inputs](FEAT-012-paas-continuous-delivery.md#implemented-delivery-profile). No executor name, Git repository, Zot repository, project, pipeline, application or deployment is supplied here. |
+| `pool.json` | Generated once after explicit user authorization or supplied by an existing operator-enrolled installation. Loopback `gateway` and `registry` origins, absolute `runnerSocket` and one `profile`. The profile includes `id`, `scope.tenantId`, empty `publicKey` (derived locally), Gitea `source` and `binding` specifications, `registryPin` (SHA-256 of the certificate PEM), a `repository` under `team/` and an optional [hosting target](FEAT-012-paas-continuous-delivery.md#implemented-delivery-profile). No project, build input, pipeline, revision or commit is assigned here. |
 | `hook-token` and `webhook` | Gitea hook management token and shared secret for the private relay path. The agent rechecks the active binding before configuring the hook. The console receives neither secret. |
 | `request.json` | The agent freezes the origins, socket, `destination` and optional `target` after assignment. The destination records tenant scope, project, pipeline, active revision digest, Zot certificate pin and repository. An omitted `package` selects the module root. A named entry selects one `./cmd/<name>` package. Existing operator-enrolled installations supply this file directly. Neither path accepts a run or commit selector. |
 | `signer` | Private Ed25519 seed encoded as 64 hex digits. Only its public key is enrolled. |
 | `gateway-token` and optional `gateway.crt` | Matrix access to the successful run, its pipeline, repository binding and source connection. Plain HTTP is restricted to the local installation's loopback gateway. |
 | `git.crt` and `fetch` | Instance-bound public leaf and read-only Git token. The operator route and the private source-network route must refer to the same Gitea instance. |
-| `registry.crt`, `registry-reader` and `registry-writer` | Pinned Zot endpoint and separate identities. Only the trusted publishing adapter resolves these files after verification. |
+| `registry.crt`, `registry-reader` and `registry-writer` | Pinned Zot endpoint and separate identities. The agent pins the certificate during discovery and copies the reader credential into the scoped worker grant after target verification. Only the trusted publisher reads the writer credential. |
+
+The agent discovers Gitea repositories with the linked identity and checks
+the public endpoint against the certificate pin. Only repositories owned by
+the linked account with pull, push and admin access are eligible. Discovery
+requests up to 50 entries and rejects an incomplete page with more results.
+A signed observation identifies the catalog reviewed in the console.
+The agent independently derives the same profile before acknowledging
+the user's decision. The browser never sets a source URL, hook destination,
+provider token, private key or socket path.
 
 All inputs are private regular files. Keep the directory and its receipts
 outside the source tree. The operator must preserve it across retries. The
