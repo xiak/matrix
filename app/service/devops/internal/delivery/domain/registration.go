@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"regexp"
 	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
@@ -46,6 +47,9 @@ func (o CapacityObservation) SigningBytes() []byte {
 	return append([]byte("matrix.devops.capacity.v1\n"), raw...)
 }
 func (c Capacity) Digest() string { raw, _ := json.Marshal(c); return ContentDigest(raw) }
+
+var starterLocator = regexp.MustCompile(`^offline\.matrix\.invalid/[a-z0-9]+([._-][a-z0-9]+)*$`)
+
 func (c Capacity) Validate() error {
 	if !validSignerAndTarget(c.PublicKey, DeliveryTarget{}) || devops.ValidateResourceScope(c.Scope) != nil ||
 		devops.ValidateID("connection", string(c.Connection)) != nil || devops.ValidateSourceConnectionSpec(c.Source) != nil ||
@@ -53,7 +57,7 @@ func (c Capacity) Validate() error {
 		len(c.Repositories) == 0 || len(c.Repositories) > 64 {
 		return ErrPublicationDenied
 	}
-	if s := c.Starter; s != nil && (!c.Hosting || s.Locator != "offline.matrix.invalid/verification" ||
+	if s := c.Starter; s != nil && (!c.Hosting || !starterLocator.MatchString(s.Locator) || len(s.Locator) > 128 ||
 		devops.ValidateDigest("application", s.Digest) != nil || devops.ValidateDigest("configuration", s.ConfigurationDigest) != nil ||
 		devops.ValidateID("placement", string(s.Placement)) != nil || devops.ValidateID("secret", string(s.Credential)) != nil ||
 		devops.ValidateID("version", string(s.Version)) != nil || s.Setting == "" || len(s.Setting) > 128) {

@@ -114,3 +114,44 @@ func TestNativeHookRecoversLostResponseAndRefusesRetargeting(t *testing.T) {
 		t.Fatal("duplicated or ambiguous webhook")
 	}
 }
+
+func TestOnlyOwnedAdministeredRepositoriesAreOffered(t *testing.T) {
+	const origin = "https://127.0.0.1:23000"
+	source := devops.SourceConnectionSpec{AdapterID: AdapterID, EndpointOrigin: "https://git-23000-" + strings.Repeat("a", 48) + ".managed.matrix.invalid:13306"}
+	token := bytes.Repeat([]byte("z"), 32)
+	owned := repositoryResponse{ID: 42, FullName: "team/service", DefaultBranch: "main", URL: origin + "/api", HTMLURL: origin + "/team/service", CloneURL: origin + "/team/service.git",
+		ObjectFormatName: "sha1", Permissions: &permission{Admin: true, Pull: true, Push: true}}
+	personal, shared, readOnly, alias := owned, owned, owned, owned
+	shared.FullName = "collaborator/service"
+	readOnly.Permissions = &permission{Pull: true}
+	alias.CloneURL = "https://foreign.invalid/alias.git"
+	partial := false
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != "GET" || r.Header.Get("Authorization") != "token "+string(token) || r.URL.Scheme+"://"+r.URL.Host != origin {
+			t.Fatal("unexpected provider request")
+		}
+		h := http.Header{"Content-Type": {"application/json"}}
+		var value any
+		switch r.URL.Path {
+		case "/api/v1/user":
+			value = userResponse{ID: 1, Login: "team"}
+		case "/api/v1/user/repos":
+			value = []repositoryResponse{personal, readOnly, shared, alias}
+			if partial {
+				h.Set("Link", `<next>; rel="next"`)
+			}
+		default:
+			t.Fatal("unexpected path")
+		}
+		raw, _ := json.Marshal(value)
+		return &http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(bytes.NewReader(raw))}, nil
+	})}
+	found, err := ManagedRepositories(t.Context(), client, source, "source", token)
+	if err != nil || len(found) != 1 || found[0].RepositoryPath != "team/service" || found[0].ExternalRepositoryID != "42" {
+		t.Fatalf("catalog: %v %v", found, err)
+	}
+	partial = true
+	if _, err := ManagedRepositories(t.Context(), client, source, "source", token); err == nil {
+		t.Fatal("partial catalog accepted")
+	}
+}

@@ -109,36 +109,33 @@ func (o operator) bind(grant request) error {
 	return nil
 }
 
-func (o operator) synchronize(ctx context.Context, key ed25519.PrivateKey, c capacity, ready string) (string, bool, error) {
+func (o operator) synchronize(ctx context.Context, key ed25519.PrivateKey, c capacity, ready string) (string, string, error) {
 	p := c.Profile
-	if ready == "paused" {
-		ready = ""
-	}
 	h := domain.ExecutorHeartbeat{Profile: p, ObservedAt: time.Now().UTC().Truncate(time.Microsecond), ReadyFor: ready}
 	h.Signature = hex.EncodeToString(ed25519.Sign(key, h.SigningBytes()))
 	var state mainline.Executor
 	if err := o.send(ctx, c.Gateway, "source-connections/"+string(p.Binding.SourceConnectionID)+"/executors", h, &state, false, 0, ""); err != nil {
-		return ready, false, err
+		return ready, "", err
 	}
 	if state.Profile != p || state.Digest != p.Digest() {
-		return "", false, domain.ErrPublicationDenied
+		return "", "", domain.ErrPublicationDenied
 	}
 	if state.Assignment == nil {
-		return "", false, nil
+		return "", "", nil
 	}
 	a := *state.Assignment
 	grant, err := c.approved(a)
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	if a.Command.Paused {
-		return "paused", false, nil
+		return "", "recovery", nil
 	}
 	if ready == a.Digest() && state.Ready {
-		return ready, true, nil
+		return ready, "reconcile", nil
 	}
 	if err := o.bind(grant); err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	// Independently verify the actual active source, not just the route
 	// returned by the heartbeat endpoint, before installing a provider hook.
@@ -148,18 +145,18 @@ func (o operator) synchronize(ctx context.Context, key ed25519.PrivateKey, c cap
 	if o.exchange(ctx, grant, "pipelines/"+string(a.Pipeline), nil, &pipeline) != nil || devops.ValidatePipeline(pipeline) != nil ||
 		o.exchange(ctx, grant, "repository-bindings/"+string(pipeline.Draft.Spec.RepositoryBindingID), nil, &binding) != nil ||
 		o.exchange(ctx, grant, "source-connections/"+string(p.Binding.SourceConnectionID), nil, &source) != nil {
-		return "", false, mainline.ErrSource
+		return "", "", mainline.ErrSource
 	}
 	initial := a.Command
 	initial.Expected = 0
 	verified, err := initial.Assign(p, pipeline, binding, source, nil)
 	if err != nil || verified.Enrollment != a.Enrollment {
-		return "", false, domain.ErrPublicationDenied
+		return "", "", domain.ErrPublicationDenied
 	}
 	if err = o.ensureHook(ctx, p); err != nil {
-		return "", false, mainline.ErrSource
+		return "", "", mainline.ErrSource
 	}
-	return a.Digest(), false, nil
+	return a.Digest(), "", nil
 }
 
 // Observe even during a long isolated build. One executor admits at most one
@@ -191,7 +188,7 @@ func (o operator) serve(ctx context.Context) error {
 			return domain.ErrPublicationDenied
 		}
 		poll, cancel := context.WithTimeout(ctx, 20*time.Second)
-		var enabled bool
+		var mode string
 		if time.Since(lastProbe) >= time.Minute {
 			if report, e := engine.Preflight(poll); e == nil && report.Eligible {
 				lastProbe = time.Now()
@@ -200,18 +197,14 @@ func (o operator) serve(ctx context.Context) error {
 			}
 		}
 		if err == nil {
-			ready, enabled, err = o.synchronize(poll, key, c, ready)
+			ready, mode, err = o.synchronize(poll, key, c, ready)
 		}
 		cancel()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "executor observation pending")
 		}
-		if err == nil && !running && (enabled || ready == "paused") {
+		if err == nil && !running && mode != "" {
 			running = true
-			mode := "reconcile"
-			if !enabled {
-				mode = "recovery"
-			}
 			go func() { done <- o.reconcile(ctx, mode) }()
 		}
 		select {

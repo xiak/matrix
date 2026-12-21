@@ -59,7 +59,7 @@ export function registrationClient(tenant: string, credential: string, signal: A
 
   async function launch(c: Registration, s: Starter) {
     const app = c.applicationId;
-    if (app.length > 50 || s.locator !== "offline.matrix.invalid/verification" || !digest.test(s.digest) ||
+    if (app.length > 50 || !/^offline\.matrix\.invalid\/[a-z0-9]+([._-][a-z0-9]+)*$/.test(s.locator) || s.locator.length > 128 || !digest.test(s.digest) ||
         !digest.test(s.configurationDigest) || ![s.placementPolicyId, s.secretId, s.secretVersion].every((x) => validName.test(x))) conflict();
     const config = app + "-config";
     const revision = app + "-r1";
