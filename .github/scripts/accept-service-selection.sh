@@ -205,8 +205,8 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
   next_phase dynamic-admission
   check_product_status 0
   product install 0 PRODUCT_BUNDLE_INVALID --bundle "$work/$service-v1.3.0" --trust-key "$wrong" "${runtime[@]}"
-  if [[ "$service" == DEVOPS && -d "$work/gitea-v1.3.0" && -d "$work/zot-v1.3.0" ]]; then
-    export MATRIX_COMPOSE_DELIVERY=1
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then
+    [[ "$service" == DEVOPS && -d "$work/gitea-v1.3.0" && -d "$work/zot-v1.3.0" ]]
     for managed in gitea zot; do
       product_id="$managed" product install 0 success --bundle "$work/$managed-v1.3.0" \
         --trust-key "$work/$managed-trust.json" --runtime-bundle "$work/runtime"

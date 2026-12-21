@@ -133,7 +133,7 @@ jobs:
       CGO_ENABLED: '0'
       MATRIX_ACCEPTANCE_PROFILE: ${{ inputs.profile }}
       MATRIX_DYNAMIC_SERVICE: ${{ matrix.product }}
-      MATRIX_COMPOSE_DELIVERY: ${{ inputs.compose_delivery && '1' || '' }}
+      MATRIX_COMPOSE_DELIVERY: ${{ inputs.profile == 'dynamic' && matrix.product == 'DEVOPS' && inputs.compose_delivery && '1' || '' }}
       MATRIX_HTTPS_PROXY: ${{ inputs.https_proxy && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -550,7 +550,7 @@ jobs:
           # build daemon and host networking stay online and unchanged. No
           # container hosts a daemon; the acceptance daemon starts with no data.
           sudo env MATRIX_OFFLINE_WORK="$MATRIX_OFFLINE_WORK" MATRIX_BROWSER_NODE="$(command -v node)" \
-            MATRIX_DYNAMIC_SERVICE="$MATRIX_DYNAMIC_SERVICE" \
+            MATRIX_DYNAMIC_SERVICE="$MATRIX_DYNAMIC_SERVICE" MATRIX_COMPOSE_DELIVERY="$MATRIX_COMPOSE_DELIVERY" \
             MATRIX_ACCEPTANCE_PROFILE="$MATRIX_ACCEPTANCE_PROFILE" MATRIX_SELECTION_GATE="$GITHUB_WORKSPACE/.github/scripts/accept-service-selection.sh" \
             MATRIX_BROWSER_SCRIPT="$GITHUB_WORKSPACE/app/service/installation/test/phase1e2e/browser.mjs" \
             MATRIX_HTTPS_PROXY="$MATRIX_HTTPS_PROXY" \
