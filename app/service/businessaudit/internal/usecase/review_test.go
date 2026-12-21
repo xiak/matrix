@@ -702,6 +702,33 @@ func TestReplayReserveEndsOnProgressLossOrDeadline(t *testing.T) {
 	}
 }
 
+func TestPrimaryRechecksTheSamePageWithinOneBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Stream{capacity: domain.ProjectionLimit, peerPublication: 19}
+		s.applied.Store(20)
+		deadline := time.Now().Add(primaryReplayBudget)
+		s.waitForReplay(t.Context(), s.replayReserve(512, 512, time.Second), 19)
+		// The independent quorum round consumes the same catch-up budget.
+		time.Sleep(72 * time.Millisecond)
+		for _, tc := range []struct {
+			published, peer uint64
+			want            time.Duration
+		}{
+			{20, 20, 0}, {20, 0, 0}, {20, 21, 0}, {21, 19, 0}, {20, 19, 228 * time.Millisecond},
+		} {
+			s.applied.Store(tc.published)
+			s.peerPublication = tc.peer
+			if got := s.remainingReplay(20, deadline); got != tc.want {
+				t.Fatal("stale or extended primary reservation", tc, got)
+			}
+		}
+		s.waitForReplay(t.Context(), s.remainingReplay(20, deadline), 19)
+		if time.Now() != deadline || s.remainingReplay(20, deadline) != 0 || s.visible(1) || s.Ready() == nil {
+			t.Fatal("lag changed proof or extended reservation")
+		}
+	})
+}
+
 func TestStandbyReserveNeedsExactReturnProgress(t *testing.T) {
 	for _, peer := range []uint64{0, 18, 19, 20, 21} {
 		synctest.Test(t, func(t *testing.T) {

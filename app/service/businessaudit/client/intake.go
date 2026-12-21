@@ -42,10 +42,14 @@ type route struct {
 // Reads and probes never compete for these slots.
 // Budget one 512-event segment plus half of its successor on the
 // high-volume plan. The waiting callers keep their original deadline.
-const maxOutstandingWrites = 24 * intakewire.Limit
+const preferredOutstanding = 24 * intakewire.Limit
 
 type Client struct {
 	dispatch chan struct{}
+	// An advertised standby can accept the rest of one projection page
+	// during handover. Share these slots across route generations, and
+	// never borrow them for primary, legacy or unbatched requests.
+	takeover chan struct{}
 	sites    [2]string
 	token    string
 	channel  func() *http.Client
@@ -80,7 +84,11 @@ func New(ctx context.Context, sites [2]string, roots *x509.CertPool, credential 
 	channel := func() *http.Client {
 		return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}, ForceAttemptHTTP2: true, MaxConnsPerHost: 8, MaxIdleConnsPerHost: 8, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	c := &Client{sites: sites, token: credential, channel: channel, lifetime: ctx, dispatch: make(chan struct{}, maxOutstandingWrites)}
+	c := &Client{
+		sites: sites, token: credential, channel: channel, lifetime: ctx,
+		dispatch: make(chan struct{}, preferredOutstanding),
+		takeover: make(chan struct{}, domain.ProjectionLimit-preferredOutstanding),
+	}
 	go c.monitor()
 	return c, nil
 }
@@ -209,11 +217,17 @@ func (c *Client) monitor() {
 				// Retire the old route's sockets. Only a successful probe of
 				// the new origin can donate its connection to this generation.
 				// Immediately move future probes to a separate transport.
-				r = &route{index: next, live: ctx, stop: cancel, writes: c.channel(), reads: c.channel()}
+				r = &route{index: next, live: ctx, stop: cancel, writes: c.channel()}
 				if windows[next] {
-					r.warmed, check[next] = check[next], c.channel()
+					r.warmed, r.reads = check[next], c.channel()
 					r.windows.Store(true)
+				} else {
+					// Single-event entrances have no grouped write to warm.
+					// Reuse the successful handshake for receipt lookups,
+					// which may run while the previous route is draining.
+					r.reads = check[next]
 				}
+				check[next] = c.channel()
 				context.AfterFunc(ctx, func() {
 					r.writes.CloseIdleConnections()
 					r.reads.CloseIdleConnections()
@@ -337,6 +351,8 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 	for ctx.Err() == nil {
 		r := routeForCall()
 		if r != nil && r.live.Err() == nil {
+			batched := method == "POST" && r.windows.Load()
+			var slot chan struct{}
 			if method == "POST" {
 				gate := r.admitted.Load()
 				if gate != nil {
@@ -355,8 +371,15 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 						continue
 					}
 				}
+				var extra chan struct{}
+				if r.index == 1 && batched {
+					extra = c.takeover
+				}
 				select {
 				case c.dispatch <- struct{}{}:
+					slot = c.dispatch
+				case extra <- struct{}{}:
+					slot = extra
 				case <-ctx.Done():
 					continue
 				case <-r.live.Done():
@@ -365,9 +388,9 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 				r.writing.Add(1)
 				// Recheck after registration so a concurrent handover either
 				// sees this attempt or excludes it before any bytes are sent.
-				if c.current.Load() != r || r.admitted.Load() != gate || ctx.Err() != nil {
+				if c.current.Load() != r || r.admitted.Load() != gate || ctx.Err() != nil || (batched && !r.windows.Load()) {
 					r.writing.Add(-1)
-					<-c.dispatch
+					<-slot
 					continue
 				}
 			}
@@ -376,7 +399,7 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 			var data []byte
 			var err error
 			var sent time.Time
-			if method == "POST" && r.windows.Load() {
+			if batched {
 				status, data, sent, err = c.collect(ctx, r, body)
 			} else {
 				sent = time.Now()
@@ -389,7 +412,7 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte) (Re
 			}
 			if method == "POST" {
 				r.writing.Add(-1)
-				<-c.dispatch
+				<-slot
 			}
 			if err == nil && status != 502 && status != 503 && status != 504 {
 				result.Status, result.Body = status, data
