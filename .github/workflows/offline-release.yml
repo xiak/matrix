@@ -11,7 +11,7 @@ on:
       service_id:
         description: Product to exercise in the dynamic or service profile
         type: choice
-        options: [all, APPLICATION_PAAS, DEVOPS, postgresql, mysql, elasticsearch, logstash, kibana, rabbitmq, redis]
+        options: [all, APPLICATION_PAAS, DEVOPS, postgresql, mysql, elasticsearch, logstash, kibana, rabbitmq, redis, gitea]
         default: all
       prepare_release:
         description: Use the protected release signer and prepare a verified draft Release (main only)
@@ -65,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          services=(APPLICATION_PAAS DEVOPS postgresql mysql elasticsearch logstash kibana rabbitmq redis)
+          services=(APPLICATION_PAAS DEVOPS postgresql mysql elasticsearch logstash kibana rabbitmq redis gitea)
           if [[ "$SERVICE_ID" != all ]]; then
             [[ "$SERVICE_ID" =~ ^[A-Za-z_]+$ ]] && printf '%s\n' "${services[@]}" | grep -Fxq -- "$SERVICE_ID" || exit 2
             services=("$SERVICE_ID")
@@ -115,7 +115,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        product: ${{ inputs.profile == 'dynamic' && inputs.service_id == 'all' && fromJSON('["mysql","postgresql","rabbitmq","redis","elasticsearch","logstash","kibana","APPLICATION_PAAS","DEVOPS"]') || fromJSON(format('["{0}"]', inputs.profile == 'dynamic' && inputs.service_id || 'installation')) }}
+        product: ${{ inputs.profile == 'dynamic' && inputs.service_id == 'all' && fromJSON('["mysql","postgresql","rabbitmq","redis","elasticsearch","logstash","kibana","gitea","APPLICATION_PAAS","DEVOPS"]') || fromJSON(format('["{0}"]', inputs.profile == 'dynamic' && inputs.service_id || 'installation')) }}
     timeout-minutes: ${{ inputs.profile != 'combined' && 60 || 150 }}
     environment:
       name: ${{ inputs.prepare_release && 'release' || 'acceptance' }}

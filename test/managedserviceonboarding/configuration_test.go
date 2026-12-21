@@ -13,6 +13,7 @@ import (
 	adapterv1 "github.com/xiak/matrix/api/adapter/managedservice/v1"
 	managedv1 "github.com/xiak/matrix/api/managedservice/v1"
 	compose "github.com/xiak/matrix/app/adapter/apphosting/compose"
+	"github.com/xiak/matrix/app/adapter/managedservice/localgitea"
 	locallogstash "github.com/xiak/matrix/app/adapter/managedservice/locallogstash"
 	localredis "github.com/xiak/matrix/app/adapter/managedservice/localredis"
 )
@@ -39,6 +40,11 @@ func requestFor(service string) adapterv1.ProvisionRequest {
 	if service == "kibana" {
 		request.Elasticsearch = &adapterv1.ElasticsearchDependency{InstallationID: "dependency-es", ResourceVersion: 3, EngineVersion: ElasticVersion, RegionID: "local-primary"}
 	}
+	if service == "gitea" {
+		request.OfferingID = managedv1.GiteaOfferingID
+		request.EngineVersion = localgitea.Version
+		request.QuotaShape.MemoryMiB = 1024
+	}
 	return request
 }
 
@@ -53,12 +59,15 @@ func deletionFor(request adapterv1.ProvisionRequest) adapterv1.DeprovisionReques
 }
 
 func TestIndependentProductContractIdentityReplayAndSecrets(t *testing.T) {
-	for _, service := range []string{"logstash", "redis"} {
+	for _, service := range []string{"logstash", "redis", "gitea"} {
 		t.Run(service, func(t *testing.T) {
 			runtime := &recordingRuntime{containers: make(map[string][]compose.RuntimeContainer)}
 			config := InstallationConfig{Root: filepath.Join(t.TempDir(), "provider"),
 				ImageID: "sha256:" + strings.Repeat("a", 64), EndpointImageID: "sha256:" + strings.Repeat("e", 64), Runtime: runtime, Request: requestFor(service)}
 			constructFor := func(value InstallationConfig) (adapterv1.Provisioner, error) {
+				if service == "gitea" {
+					return localgitea.New(localgitea.Config{Root: value.Root, ImageID: value.ImageID, EndpointImageID: value.EndpointImageID, Runtime: value.Runtime})
+				}
 				if service == "redis" {
 					return localredis.New(localredis.Config{Root: value.Root, ImageID: value.ImageID, EndpointImageID: value.EndpointImageID, Runtime: value.Runtime})
 				}
@@ -125,6 +134,9 @@ func TestIndependentProductContractIdentityReplayAndSecrets(t *testing.T) {
 				t.Fatal(err)
 			}
 			secretName := service + "-secret"
+			if service == "gitea" {
+				secretName = "gitea-password"
+			}
 			if service == "redis" {
 				secretName = "redis-password"
 			}
