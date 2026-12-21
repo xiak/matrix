@@ -28,6 +28,7 @@ matrix_go_library(
         "//api/audit/v1:audit",
         "//api/devops/v1:devops",
         "//app/service/devops/internal/delivery/domain",
+        "//app/service/devops/internal/delivery/port",
         "//app/service/devops/internal/delivery/usecase/auditdispatch",
         "//app/service/devops/internal/delivery/usecase/buildexecution",
         "//app/service/devops/internal/delivery/usecase/checkreporting",
