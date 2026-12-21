@@ -1,0 +1,133 @@
+package domain
+
+import (
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"time"
+
+	devops "github.com/xiak/matrix/api/devops/v1"
+)
+
+// A delivery executor advertises an approved route, never a project, revision,
+// command, Docker address or bearer. Only its author may assign it.
+type ExecutorProfile struct {
+	ID          devops.ResourceID            `json:"id"`
+	Scope       devops.ResourceScope         `json:"scope"`
+	PublicKey   string                       `json:"publicKey"`
+	Source      devops.SourceConnectionSpec  `json:"source"`
+	Binding     devops.RepositoryBindingSpec `json:"binding"`
+	RegistryPin string                       `json:"registryPin"`
+	Repository  string                       `json:"repository"`
+	Target      DeliveryTarget               `json:"target,omitzero"`
+}
+
+func (p ExecutorProfile) Digest() string {
+	raw, _ := json.Marshal(p)
+	return ContentDigest(raw)
+}
+
+func (p ExecutorProfile) Validate() error {
+	if devops.ValidateID("executor", string(p.ID)) != nil || devops.ValidateResourceScope(p.Scope) != nil ||
+		devops.ValidateSourceConnectionSpec(p.Source) != nil || p.Source.AdapterID != "source-adapter-gitea-v1" ||
+		devops.ValidateRepositoryBindingSpec(p.Binding) != nil ||
+		!repositoryNumber.MatchString(string(p.Binding.ExternalRepositoryID)) ||
+		devops.ValidateDigest("registryPin", p.RegistryPin) != nil || len(p.Repository) > 128 || !deliveryPath.MatchString(p.Repository) ||
+		!validSignerAndTarget(p.PublicKey, p.Target) {
+		return ErrPublicationDenied
+	}
+	return nil
+}
+
+var repositoryNumber = regexp.MustCompile("^[1-9][0-9]{0,17}$")
+
+type ExecutorHeartbeat struct {
+	Profile    ExecutorProfile `json:"profile"`
+	ObservedAt time.Time       `json:"observedAt"`
+	// Readiness acknowledges a particular assignment, never an earlier grant.
+	ReadyFor  string `json:"readyFor,omitempty"`
+	Signature string `json:"signature"`
+}
+
+func (h ExecutorHeartbeat) SigningBytes() []byte {
+	h.Signature = ""
+	raw, _ := json.Marshal(h)
+	return append([]byte("matrix.devops.executor.v1\n"), raw...)
+}
+
+func (h ExecutorHeartbeat) Verify(now time.Time) error {
+	pub, _ := hex.DecodeString(h.Profile.PublicKey)
+	sig, err := hex.DecodeString(h.Signature)
+	if h.Profile.Validate() != nil || err != nil || h.ObservedAt.Before(now.Add(-30*time.Second)) ||
+		h.ObservedAt.After(now.Add(5*time.Second)) || (h.ReadyFor != "" && devops.ValidateDigest("assignment", h.ReadyFor) != nil) ||
+		!ed25519.Verify(pub, h.SigningBytes(), sig) {
+		return ErrPublicationDenied
+	}
+	return nil
+}
+
+var ErrStaleAssignment = errors.New("executor assignment changed")
+
+type ExecutorCommand struct {
+	ExecutorID    devops.ResourceID `json:"executorId"`
+	ProfileDigest string            `json:"profileDigest"`
+	Revision      string            `json:"revisionDigest"`
+	Package       string            `json:"package"`
+	Deploy        bool              `json:"deploy"`
+	Paused        bool              `json:"paused"`
+	Expected      uint64            `json:"expectedVersion"`
+}
+
+type Assignment struct {
+	Pipeline   devops.ResourceID `json:"pipelineId"`
+	Version    uint64            `json:"version"`
+	Command    ExecutorCommand   `json:"command"`
+	Enrollment Enrollment        `json:"enrollment"`
+}
+
+func (a Assignment) Digest() string {
+	raw, _ := json.Marshal(a)
+	return ContentDigest(raw)
+}
+
+// Route, build input and deployment authority are immutable. Pause/resume
+// drains new claims without losing the receipts of work already underway.
+func (c ExecutorCommand) Assign(p ExecutorProfile, pipeline devops.Pipeline, binding devops.RepositoryBinding, source devops.SourceConnection, prior *Assignment) (Assignment, error) {
+	if p.Validate() != nil || c.ExecutorID != p.ID || c.ProfileDigest != p.Digest() || !devops.ValidMainPackage(c.Package) ||
+		c.Expected >= devops.MaximumContractInteger || (c.Deploy && p.Target == (DeliveryTarget{})) ||
+		devops.ValidatePipeline(pipeline) != nil || pipeline.ActiveRevision == nil || pipeline.ActiveRevision.ContentDigest != c.Revision ||
+		pipeline.Metadata.Scope != p.Scope || pipeline.ProjectID != binding.ProjectID || binding.Metadata.Scope != p.Scope ||
+		source.Metadata.Scope != p.Scope || source.Metadata.ID != p.Binding.SourceConnectionID || source.Spec != p.Source ||
+		binding.Spec != p.Binding || devops.ValidateSourceConnection(source) != nil || devops.ValidateRepositoryBinding(binding) != nil ||
+		pipeline.Draft.Spec.RepositoryBindingID != binding.Metadata.ID ||
+		devops.PipelineRevisionSpecDigest(resolveRevisionSpec(pipeline.Draft.Spec, binding)) != c.Revision {
+		return Assignment{}, ErrPublicationDenied
+	}
+	target := DeliveryTarget{}
+	if c.Deploy {
+		target = p.Target
+	}
+	enrollment := Enrollment{Target: target, PublicKey: p.PublicKey, Destination: Destination{
+		Scope: p.Scope, ProjectID: pipeline.ProjectID, PipelineID: pipeline.Metadata.ID, RevisionDigest: c.Revision,
+		RegistryPin: p.RegistryPin, Repository: p.Repository, Package: c.Package}}
+	a := Assignment{Pipeline: pipeline.Metadata.ID, Version: c.Expected + 1, Command: c, Enrollment: enrollment}
+	if prior == nil {
+		if c.Expected != 0 || c.Paused {
+			return Assignment{}, ErrStaleAssignment
+		}
+	} else {
+		if *prior == a {
+			return a, nil
+		}
+		if prior.Version != c.Expected || prior.Enrollment != enrollment || prior.Command.ProfileDigest != c.ProfileDigest ||
+			prior.Command.Paused == c.Paused {
+			return Assignment{}, ErrStaleAssignment
+		}
+	}
+	if !c.Paused && (source.Status.Health != devops.SourceConnectionReady || binding.Status.Health != devops.RepositoryBindingReady) {
+		return Assignment{}, ErrStaleAssignment
+	}
+	return a, enrollment.Validate()
+}

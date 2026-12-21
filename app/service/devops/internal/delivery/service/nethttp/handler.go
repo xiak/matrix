@@ -92,6 +92,8 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/v1/pipelines/{pipelineId}", value.pipeline)
 	routes.HandleFunc("/v1/pipelines/{pipelineId}/draft", value.pipelineDraft)
 	routes.HandleFunc("/v1/pipelines/{pipelineId}/activate", value.pipelineActivation)
+	routes.HandleFunc("/v1/source-connections/{sourceConnectionId}/executors", value.executors)
+	routes.HandleFunc("/v1/pipelines/{pipelineId}/executor", value.assignExecutor)
 	routes.HandleFunc("/v1/pipelines/{pipelineId}/delivery", value.delivery)
 	routes.HandleFunc("/v1/pipelines/{pipelineId}/delivery/activate", value.activateDelivery)
 	routes.HandleFunc("/v1/pipelines/{pipelineId}/delivery/transitions", value.transition)

@@ -82,6 +82,10 @@ func (o operator) call(ctx context.Context, grant request, path string, cmd, dst
 	if err != nil || req != grant {
 		return domain.ErrPublicationDenied
 	}
+	return o.send(ctx, req.Gateway, path, cmd, dst, hosting, version, key)
+}
+func (o operator) send(ctx context.Context, origin, path string, cmd, dst any, hosting bool, version uint64, key string) error {
+	var err error
 	product, file := "devops", "gateway-token"
 	if hosting {
 		product, file = "paas", "hosting-token"
@@ -110,7 +114,7 @@ func (o operator) call(ctx context.Context, grant request, path string, cmd, dst
 			return domain.ErrPublicationDenied
 		}
 	}
-	r, err := http.NewRequestWithContext(ctx, method, req.Gateway+"/api/platform/"+product+"/v1/"+path, bytes.NewReader(raw))
+	r, err := http.NewRequestWithContext(ctx, method, origin+"/api/platform/"+product+"/v1/"+path, bytes.NewReader(raw))
 	if err != nil {
 		return domain.ErrPublicationDenied
 	}
@@ -201,7 +205,9 @@ func (o operator) run(ctx context.Context, grant request, approval mainline.Appr
 			if err != nil {
 				return nil, err
 			}
-			return runnerworkspacefile.BuildSnapshot(ctx, work, archive, sandbox.BuildMainline)
+			return runnerworkspacefile.BuildSnapshot(ctx, work, archive, func(ctx context.Context, effect, root string) ([]byte, error) {
+				return sandbox.BuildMainline(ctx, effect, root, grant.Destination.Package)
+			})
 		},
 		Package: func(input domain.MainlineInput, raw []byte) (string, func(context.Context, bool) error, error) {
 			image, err := oci.Build(input, raw)
@@ -248,17 +254,10 @@ func (o operator) reconcile(ctx context.Context, mode string) error {
 	if err != nil {
 		return err
 	}
-	seed, err := o.read("signer")
+	secret, err := o.signingKey()
 	if err != nil {
-		return domain.ErrPublicationDenied
+		return err
 	}
-	defer clear(seed)
-	key, err := hex.DecodeString(string(seed))
-	defer clear(key)
-	if err != nil || len(key) != ed25519.SeedSize {
-		return domain.ErrPublicationDenied
-	}
-	secret := ed25519.NewKeyFromSeed(key)
 	defer clear(secret)
 	e := domain.Enrollment{Destination: grant.Destination, Target: grant.Target, PublicKey: hex.EncodeToString(secret.Public().(ed25519.PublicKey))}
 	if e.Validate() != nil {
@@ -341,7 +340,7 @@ func (o operator) reconcile(ctx context.Context, mode string) error {
 }
 
 func main() {
-	if len(os.Args) != 3 || (os.Args[1] != "enroll" && os.Args[1] != "watch" && os.Args[1] != "reconcile" && os.Args[1] != "rollback") ||
+	if len(os.Args) != 3 || (os.Args[1] != "serve" && os.Args[1] != "enroll" && os.Args[1] != "watch" && os.Args[1] != "reconcile" && os.Args[1] != "rollback") ||
 		!filepath.IsAbs(os.Args[2]) || filepath.Clean(os.Args[2]) != os.Args[2] {
 		os.Exit(2)
 	}
@@ -353,6 +352,13 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if os.Args[1] == "serve" {
+		if err := (operator{root}).serve(ctx); err != nil {
+			fmt.Fprintln(os.Stderr, "executor configuration rejected")
+			os.Exit(1)
+		}
+		return
+	}
 	for ctx.Err() == nil {
 		err := (operator{root}).reconcile(ctx, os.Args[1])
 		delay := 4 * time.Second
@@ -378,4 +384,18 @@ func main() {
 		case <-time.After(delay):
 		}
 	}
+}
+
+func (o operator) signingKey() (ed25519.PrivateKey, error) {
+	seed, err := o.read("signer")
+	if err != nil {
+		return nil, domain.ErrPublicationDenied
+	}
+	defer clear(seed)
+	key, err := hex.DecodeString(string(seed))
+	defer clear(key)
+	if err != nil || len(key) != ed25519.SeedSize {
+		return nil, domain.ErrPublicationDenied
+	}
+	return ed25519.NewKeyFromSeed(key), nil
 }

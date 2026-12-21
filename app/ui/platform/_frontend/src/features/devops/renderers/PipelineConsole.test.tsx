@@ -95,3 +95,73 @@ it("ignores a delayed reply after switching the pipeline", async () => {
   expect(screen.getByText("shipping / dispatch")).toBeTruthy();
   expect(screen.queryByText(artifact.id)).toBeNull();
 });
+
+const slot = {
+  digest, online: true, lastSeen: observedAt,
+  profile: {
+    id: "node-one", scope: { tenantId: "tenant" }, repository: "team/orders", registryPin: digest,
+    source: { adapterId: "source-adapter-gitea-v1", endpointOrigin: "https://git-23001-" + "f".repeat(48) + ".managed.matrix.invalid:13306",
+      webhookSecretRef: "hook", fetchCredentialRef: "read", reportCredentialRef: "report" },
+    binding: { sourceConnectionId: "source", externalRepositoryId: "1", repositoryPath: "team/orders", trustedDefaultBranch: "main" },
+    target: { applicationId: "orders", deploymentId: "prod", component: "web", generation: 1, resourceVersion: 3 }
+  }
+};
+const command = { executorId: "node-one", profileDigest: digest, revisionDigest: digest, package: "./cmd/orders", paused: false, deploy: true, expectedVersion: 0 };
+const assigned = { id: "node-one", ready: true, version: 1, command, online: true, lastSeen: observedAt };
+const configured = {
+  ...state, checks: [], deliveries: [], artifacts: [], executor: assigned,
+  enrollment: { destination: { ...destination, package: command.package }, target: slot.profile.target }
+};
+
+async function enterSetup() {
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: /创建流水线|Create pipeline/ }));
+  fireEvent.change(screen.getByRole("textbox", { name: /代码源标识|source ID/ }), { target: { value: "source" } });
+  fireEvent.click(screen.getByRole("button", { name: /查找仓库|Find repositories/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /选择仓库|Use repository/ }));
+}
+it("rejects an executor advertised outside the effective tenant", async () => {
+  const f = vi.fn().mockResolvedValueOnce(Response.json([{ ...slot, profile: { ...slot.profile, scope: { tenantId: "another" } } }]));
+  vi.stubGlobal("fetch", f);
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: /创建流水线|Create pipeline/ }));
+  fireEvent.change(screen.getByRole("textbox", { name: /代码源标识|source ID/ }), { target: { value: "source" } });
+  fireEvent.click(screen.getByRole("button", { name: /查找仓库|Find repositories/ }));
+  await screen.findByText(/同名资源不匹配|existing resource differs/);
+  expect(f).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("team/orders")).toBeNull();
+});
+
+it("enables a confirmed revision through the form and drains the selected executor by version", async () => {
+  const body = (id: string) => ({ metadata: { id, scope: { tenantId: "tenant" }, resourceVersion: 1 } });
+  const missing = () => Response.json({ code: "NOT_FOUND" }, { status: 404 });
+  const source = { ...body("source"), spec: slot.profile.source };
+  const binding = { ...body("orders-repo"), spec: slot.profile.binding, projectId: "sales" };
+  const pipeline = { ...body("orders"), projectId: "sales", draft: { spec: {
+    repositoryBindingId: "orders-repo", triggerPolicy: "CHANGE", verificationProfile: "GO_1_26_OFFLINE_V1",
+    dependencyEgress: "NONE", reporterPolicy: "CHANGE_CHECK_V1"
+  } } };
+  const deployment = { metadata: { ...body("prod").metadata, resourceVersion: 3 }, generation: 1, status: { phase: "READY", observedGeneration: 1 } };
+  const f = vi.fn();
+  for (const result of [[slot], deployment, body("sales"), missing(), source, missing(), binding,
+    { ...source, status: { health: "READY" } }, { ...binding, status: { health: "READY" } }, missing(), pipeline,
+    { pipeline: { ...pipeline, activeRevision: { contentDigest: digest } } }, assigned, configured,
+    { ...assigned, ready: false, version: 2, command: { ...command, expectedVersion: 1, paused: true } }]) {
+    f.mockResolvedValueOnce(result instanceof Response ? result : Response.json(result));
+  }
+  vi.stubGlobal("fetch", f);
+  await enterSetup();
+  for (const [field, value] of [["new-project", "sales"], ["new-binding", "orders-repo"], ["new-pipeline", "orders"], ["go-entry", "./cmd/orders"]]) {
+    fireEvent.change(document.querySelector('input[name="' + field + '"]')!, { target: { value } });
+  }
+  fireEvent.click(screen.getByRole("button", { name: /发布后自动部署|Automatically deploy/ }));
+  fireEvent.click(screen.getByRole("button", { name: /创建并启用|Create and enable/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /暂停执行器|Pause executor/ }));
+  await screen.findByRole("button", { name: /恢复执行器|Resume executor/ });
+  const posts = f.mock.calls.filter(([, init]) => init.method === "POST");
+  expect(posts.map(([url]) => url.split("/").pop())).toEqual(["source-connections", "repository-bindings", "pipelines", "activate", "executor", "executor"]);
+  expect(posts[3]![1].headers["If-Match"]).toBe('"1"');
+  expect(JSON.parse(posts[4]![1].body)).toEqual(command);
+  expect(JSON.parse(posts[5]![1].body)).toEqual({ ...command, expectedVersion: 1, paused: true });
+  for (const [, init] of posts) expect(init.headers["Idempotency-Key"]).toBeTruthy();
+});

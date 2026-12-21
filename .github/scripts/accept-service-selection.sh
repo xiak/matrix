@@ -253,6 +253,7 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
     source "$(dirname "$MATRIX_SELECTION_GATE")/accept-devops-delivery.sh"
     setup_source
     prepare_runner
+    if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then prepare_console; fi
   fi
   probe_product initial
   capture_instances > "$work/evidence/instances-before.json"

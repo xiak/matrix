@@ -1561,6 +1561,47 @@ CREATE TABLE IF NOT EXISTS delivery.mainline_enrollments (
            document#>>'{destination,revisionDigest}'=revision_digest AND
            document->>'publicKey' ~ '^[a-f0-9]{64}$') IS TRUE)
 );
+-- Public executor capabilities are immutable after first observation. A
+-- heartbeat only extends liveness. Control commands are append-only receipts.
+CREATE TABLE IF NOT EXISTS delivery.delivery_executors (
+    tenant_id text COLLATE "C" NOT NULL,
+    id text COLLATE "C" NOT NULL,
+    connection_id text COLLATE "C" NOT NULL,
+    principal jsonb NOT NULL,
+    profile jsonb NOT NULL,
+    decision_id text COLLATE "C" NOT NULL,
+    seen_at timestamptz NOT NULL,
+    ready_for text NOT NULL,
+    PRIMARY KEY (tenant_id,id),
+    CHECK ((profile->>'id'=id AND profile#>>'{scope,tenantId}'=tenant_id AND
+        profile#>>'{binding,sourceConnectionId}'=connection_id AND
+        profile->>'publicKey' ~ '^[a-f0-9]{64}$') IS TRUE),
+    CHECK (ready_for='' OR ready_for ~ '^sha256:[a-f0-9]{64}$')
+);
+CREATE TABLE IF NOT EXISTS delivery.executor_assignments (
+    tenant_id text COLLATE "C" NOT NULL,
+    executor_id text COLLATE "C" NOT NULL,
+    pipeline_id text COLLATE "C" NOT NULL,
+    revision_digest text COLLATE "C" NOT NULL,
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    paused boolean NOT NULL,
+    document jsonb NOT NULL,
+    decision_id text COLLATE "C" NOT NULL,
+    request_id text COLLATE "C" NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant_id,executor_id,version),
+    UNIQUE (tenant_id,pipeline_id,revision_digest,version),
+    FOREIGN KEY (tenant_id,executor_id) REFERENCES delivery.delivery_executors(tenant_id,id),
+    FOREIGN KEY (tenant_id,pipeline_id,revision_digest)
+        REFERENCES delivery.mainline_enrollments(tenant_id,pipeline_id,revision_digest),
+    CHECK ((document->>'pipelineId'=pipeline_id AND (document->>'version')::bigint=version AND
+        document#>>'{command,executorId}'=executor_id AND document#>>'{command,revisionDigest}'=revision_digest
+        AND (document#>>'{command,paused}')::boolean=paused) IS TRUE)
+);
+ALTER TABLE delivery.delivery_executors ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.delivery_executors FORCE ROW LEVEL SECURITY;
+ALTER TABLE delivery.executor_assignments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.executor_assignments FORCE ROW LEVEL SECURITY;
 CREATE TABLE IF NOT EXISTS delivery.mainline_history (
     tenant_id text COLLATE "C" NOT NULL,
     pipeline_id text COLLATE "C" NOT NULL,
@@ -1657,6 +1698,7 @@ BEGIN
         'pipeline_run_logs',
         'mutations', 'audit_operations',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
+        'delivery_executors', 'executor_assignments',
         'mainline_enrollments', 'mainline_history', 'artifact_versions'
     ]
     LOOP
@@ -3846,6 +3888,13 @@ BEGIN
             'SUCCEEDED', 'FAILED', 'CANCELLED', 'MANUAL_INTERVENTION'
        )
        AND run.resource_version < 9007199254740991
+       -- Drain new verification work only. Reconciliation, cancellation and
+       -- reporting must continue to converge after an operator pauses a slot.
+       AND (run.state <> 'VERIFYING' OR task.fencing_token > 0 OR run.cancellation_requested_at IS NOT NULL OR
+           NOT COALESCE((SELECT a.paused FROM delivery.executor_assignments a
+              WHERE a.tenant_id=run.tenant_id AND a.pipeline_id=run.pipeline_id
+                AND a.revision_digest=run.pipeline_revision_digest
+              ORDER BY a.version DESC LIMIT 1),false))
        AND (
             (task.command_id IS NOT NULL
                 AND task.stage = ANY(requested_stages)
@@ -8555,6 +8604,8 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
     FROM matrix_devops_api, matrix_devops_source_fetcher,
          matrix_devops_worker, matrix_devops_source_observer,
          matrix_devops_check_reporter;
+GRANT SELECT, INSERT ON delivery.delivery_executors, delivery.executor_assignments TO matrix_devops_api;
+GRANT UPDATE (seen_at,ready_for) ON delivery.delivery_executors TO matrix_devops_api;
 GRANT SELECT ON delivery.projects TO matrix_devops_api;
 GRANT SELECT ON delivery.source_connections TO matrix_devops_api;
 GRANT SELECT ON delivery.repository_bindings TO matrix_devops_api;

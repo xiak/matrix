@@ -13,16 +13,19 @@ import (
 	devops "github.com/xiak/matrix/api/devops/v1"
 )
 
-func compileCommand() []string {
+func compileCommand(pkg string) []string {
+	if pkg == "" {
+		pkg = "."
+	}
 	// Only fixed toolchain commands, with no evaluation of repository text.
 	// The binary is the only stdout frame stream. It is never a verification log.
-	return []string{"/bin/sh", "-ec", "go build -mod=vendor -trimpath -buildvcs=false -o /tmp/app . >&2; test -x /tmp/app; test $(wc -c < /tmp/app) -le 33554432; base64 /tmp/app"}
+	return []string{"/bin/sh", "-ec", "go build -mod=vendor -trimpath -buildvcs=false -o /tmp/app \"$1\" >&2; test -x /tmp/app; test $(wc -c < /tmp/app) -le 33554432; base64 /tmp/app", "matrix-go-build", pkg}
 }
 
 // BuildMainline never accepts toolchain, environment, network or host write
 // overrides. Each step receives only the same read-only source snapshot.
-func (c *Client) BuildMainline(ctx context.Context, effect, root string) ([]byte, error) {
-	if c == nil || !validEffectID(effect) || !validSourceRoot(root) {
+func (c *Client) BuildMainline(ctx context.Context, effect, root, pkg string) ([]byte, error) {
+	if c == nil || !devops.ValidMainPackage(pkg) || !validEffectID(effect) || !validSourceRoot(root) {
 		return nil, ErrInvalid
 	}
 	ready, err := c.Preflight(ctx)
@@ -38,7 +41,7 @@ func (c *Client) BuildMainline(ctx context.Context, effect, root string) ([]byte
 			return nil, err
 		}
 	}
-	plan, err := stepPlan(effect, "3", root, compileCommand())
+	plan, err := stepPlan(effect, "3", root, compileCommand(pkg))
 	if err != nil {
 		return nil, err
 	}
@@ -115,4 +118,8 @@ func readExecutable(src io.Reader) ([]byte, error) {
 		return nil, ErrInvalid
 	}
 	return data, nil
+}
+
+func validCompileCommand(cmd []string) bool {
+	return len(cmd) == 5 && (cmd[4] == "." || devops.ValidMainPackage(cmd[4])) && equalStrings(cmd, compileCommand(cmd[4]))
 }

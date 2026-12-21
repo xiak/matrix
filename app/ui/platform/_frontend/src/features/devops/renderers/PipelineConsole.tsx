@@ -7,6 +7,8 @@ import { Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useEffectiveCredential, useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { deliveryClient, pipelineID, type Timeline } from "../repositories/delivery";
+import { PipelineSetup } from "./PipelineSetup";
+import { setupClient } from "../repositories/provisioning";
 import styles from "./PipelineConsole.module.css";
 
 export function LivePipelineConsole({ tenant }: { tenant: string }) {
@@ -20,7 +22,7 @@ export default function PipelineConsole(props: Props) {
 }
 
 type LogView = { id: string; content: string; next: number | null; truncated: boolean };
-type Notice = "denied" | "unavailable" | "invalid" | "missing";
+type Notice = "changed" | "denied" | "unavailable" | "invalid" | "missing";
 
 function State({ value }: { value: Timeline["checks"][number]["state"] | Timeline["deliveries"][number]["phase"] }) {
   const t = useTranslations("PipelineConsole");
@@ -36,6 +38,7 @@ function Workspace({ tenant, credential }: Props) {
   const locale = useLocale();
   const expire = useExpireEffectiveCredential();
   const client = deliveryClient(tenant, credential);
+  const [creating, setCreating] = useState(false);
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<Timeline>();
   const [log, setLog] = useState<LogView>();
@@ -83,25 +86,65 @@ function Workspace({ tenant, credential }: Props) {
       if (active.current === request && !request.signal.aborted) setPending(false);
     }
   }
+  async function toggle() {
+    if (!result?.executor || pending) return;
+    active.current?.abort();
+    const request = new AbortController();
+    active.current = request;
+    const timeout = setTimeout(() => {
+      request.abort();
+      if (active.current === request) { clear(); setNotice("unavailable"); }
+    }, 15000);
+    setNotice(undefined);
+    setPending(true);
+    try {
+      const executor = await setupClient(tenant, credential, request.signal).toggle(result);
+      if (!request.signal.aborted) setResult({ ...result, executor });
+    } catch (error) {
+      if (request.signal.aborted) return;
+      const status = error instanceof HttpProblem ? error.status : 0;
+      if (status === 401) expire(credential);
+      setNotice(status === 401 || status === 403 ? "denied" : status === 409 ? "changed" : "unavailable");
+    } finally {
+      clearTimeout(timeout);
+      if (active.current === request && !request.signal.aborted) setPending(false);
+    }
+  }
+  const slot = result?.executor;
   const latest = result?.deliveries[0];
   const artifact = result?.artifacts[0];
   return <section className={styles.panel} aria-label={t("title")} aria-busy={pending}>
     <div className={styles.header}>
       <div><Typography.Title as="h2" level={3}>{t("title")}</Typography.Title>
         <Typography.Text tone="muted">{t("scope")}</Typography.Text></div>
-      <form className={styles.lookup} onSubmit={(e) => { e.preventDefault(); void load(); }}>
+      {!creating && <Button type="button" onClick={() => { clear(); setCreating(true); }}>{t("create")}</Button>}
+      {!creating && <form className={styles.lookup} onSubmit={(e) => { e.preventDefault(); void load(); }}>
         <FormField label={t("pipeline")}><Input name="pipeline" required maxLength={128} autoComplete="off" value={query}
           onChange={(e) => { clear(); setQuery(e.currentTarget.value); }} /></FormField>
         <Button type="submit" disabled={pending || !query}><RefreshCw size={15} aria-hidden />{result ? t("refresh") : t("open")}</Button>
-      </form>
+      </form>}
     </div>
+    {creating && <PipelineSetup tenant={tenant} credential={credential} onClose={() => setCreating(false)}
+      onReady={(value) => { setQuery(value.pipelineId); setCreating(false); setResult(value); }} />}
     {pending && <p role="status">{t("loading")}</p>}
     {notice && <Alert status="warning">{t(notice)}</Alert>}
     {result && <>
       <div className={styles.context}><strong>{result.projectId} / {result.pipelineId}</strong>
         <code title={result.revisionDigest}>{result.revisionDigest.slice(0, 19)}</code>
-        <Badge status={result.enrollment ? "success" : "neutral"}>{result.enrollment ? t("enabled") : t("disabled")}</Badge>
+        {(!slot || slot.ready) && <Badge status={result.enrollment ? "success" : "neutral"}>{result.enrollment ? t("enabled") : t("disabled")}</Badge>}
       </div>
+      {slot && result.enrollment && <section className={styles.setup} aria-label={t("executor")}>
+        <div className={styles.header}>
+          <strong>{t("executor")} · {slot.id}</strong>
+          <Badge status={slot.ready ? "success" : "warning"}>{slot.command.paused ? t("paused") : !slot.online ? t("offline") : slot.ready ? t("ready") : t("connecting")}</Badge>
+          <Button disabled={pending || (slot.command.paused && !slot.online)} onClick={() => void toggle()}>
+            {slot.command.paused ? t("resume") : t("pause")}</Button>
+        </div>
+        <div className={styles.line}><code>go build {slot.command.package || "."}</code><span>→ Zot · {result.enrollment.destination.repository}</span>
+          {result.enrollment.target && <span>→ {result.enrollment.target.applicationId} / {result.enrollment.target.deploymentId} / {result.enrollment.target.component}</span>}
+          <time dateTime={slot.lastSeen}>{t("heartbeat")} {date(slot.lastSeen)}</time></div>
+        <Typography.Text tone="muted">{slot.command.paused ? t("pauseHint") : slot.ready ? t("nextMR") : t("refreshHint")}</Typography.Text>
+      </section>}
       <div className={styles.summary}>
         <div><span><GitPullRequest />{t("latestCheck")}</span>{result.checks[0] ?
           <strong>#{result.checks[0].changeNumber} <State value={result.checks[0].state} /></strong> : t("empty")}</div>

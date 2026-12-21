@@ -107,7 +107,6 @@ setup_hosted_source() {
   fingerprint="$(openssl x509 -in "$delivery/trust.crt" -outform der | sha256sum | cut -c1-48)"
   alias="git-$port-$fingerprint.managed.matrix.invalid"
   origin="https://$alias:13306"
-  export MATRIX_HOSTED_SOURCE="$origin"
   # Only the unprivileged TLS ingress joins this network. Never attach the
   # engine, mount its data or hand its owner password to a DevOps process.
   docker network connect --alias "$alias" "$source_network" "$source_ingress"
@@ -165,16 +164,24 @@ enable_native_events() {
     --noproxy '*' -o /dev/null -w '%{http_code}' "http://$relay_ip:8181/gitea")"
   [[ "$probe" == 404 ]]
   echo 'PASS private webhook listener reachable from Gitea'
+}
+
+flush_source() {
+  local engine
+  engine="$(docker ps -q --filter label=com.xiak.matrix.managedservice.installation=live-gitea --filter label=com.docker.compose.service=gitea)"
   # Complete queued pushes from fixture setup before opening the MR. A late
   # branch update can otherwise notify a PR that did not exist at push time.
   timeout 75s docker exec -e SSL_CERT_FILE=/run/matrix/server.crt "$engine" \
     gitea manager flush-queues --config /tmp/gitea/active.ini --timeout 60s >/dev/null
   echo 'PASS Gitea processed branch setup before MR creation'
-  jq -nc --rawfile key "$delivery/webhook" '{
-    type:"gitea",active:true,events:["pull_request","push"],branch_filter:"main",
-    config:{content_type:"json",url:"http://matrix-events:8181/gitea",secret:$key}
-  }' | gitea "$repo/hooks" --data-binary @- | jq -er 'select(.active==true) | .id' > "$delivery/hook-id"
-  [[ "$(cat "$delivery/hook-id")" =~ ^[1-9][0-9]*$ ]]
+
+}
+
+seed_prices() {
+  # Put the existing pricing behavior on the default branch first.
+  printf 'package main\nfunc Payable(cents int) int { return cents }\n' | base64 -w0 |
+    jq -Rsc '{branch:"main",content:.,message:"Baseline order pricing"}' |
+    gitea "$repo/contents/cmd/orders/pricing.go" --data-binary @- > "$delivery/price-base"
 }
 
 submit_change() {
@@ -189,14 +196,13 @@ submit_change() {
     delivery_sql "SELECT document#>>'{status,reason}' FROM delivery.source_connections UNION ALL SELECT document#>>'{status,reason}' FROM delivery.repository_bindings" | grep -E '^[A-Z_]+$' || true
     return 1
   fi
-  # Put the existing pricing behavior on the default branch first.
+  if [[ -z "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then seed_prices; fi
   local price_sha
-  printf 'package main\nfunc Payable(cents int) int { return cents }\n' | base64 -w0 |
-    jq -Rsc '{branch:"main",content:.,message:"Baseline order pricing"}' |
-    gitea "$repo/contents/pricing.go" --data-binary @- > "$delivery/price-base"
   price_sha="$(jq -er '.content.sha | select(test("^[0-9a-f]{40}$"))' "$delivery/price-base")"
-  local branch=main name
+  local branch=main name path
   for name in go.mod sum.go sum_test.go; do
+    path="cmd/orders/$name"
+    if [[ "$name" == go.mod ]]; then path="$name"; fi
     case "$name" in
       go.mod) printf 'module example.invalid/sum\n\ngo 1.26\n' ;;
       sum.go) cat <<'GO'
@@ -219,16 +225,16 @@ func main() {
 }
 GO
       ;;
-      sum_test.go) printf 'package main\n\nimport ("testing"; "os"; "net"; "time")\n\nfunc TestSum(t *testing.T) {\n\tif Payable(4999)!=4999 || Payable(5000)!=4500 || Payable(12345)!=11111 || Add(4, 7) != 11 {t.Fatal("sum")}\n\tfor _,p:=range []string{"/run/delivery.sock","/var/run/docker.sock","/workspace/registry-writer","/workspace/src/../gateway-token"} { if _,e:=os.Stat(p);!os.IsNotExist(e){t.Fatal("privileged mount")} }\n\tif c,e:=net.DialTimeout("tcp","127.0.0.1:5000",time.Second);e==nil {c.Close();t.Fatal("registry visible")}\n}\n' ;;
+      sum_test.go) printf 'package main\n\nimport ("testing"; "os"; "net"; "time")\n\nfunc TestSum(t *testing.T) {\n\tif Payable(4999)!=4999 || Payable(5000)!=4500 || Payable(12345)!=11111 || Payable(20000)!=18000 || Payable(25000)!=23000 || Add(4, 7) != 11 {t.Fatal("sum")}\n\tfor _,p:=range []string{"/run/delivery.sock","/var/run/docker.sock","/workspace/registry-writer","/workspace/src/../gateway-token"} { if _,e:=os.Stat(p);!os.IsNotExist(e){t.Fatal("privileged mount")} }\n\tif c,e:=net.DialTimeout("tcp","127.0.0.1:5000",time.Second);e==nil {c.Close();t.Fatal("registry visible")}\n}\n' ;;
     esac | base64 -w0 | jq -Rsc --arg branch "$branch" '{branch:$branch,content:.,message:"Verify sum"} + (if $branch=="main" then {new_branch:"feat/sum"} else {} end)' |
-      gitea "$repo/contents/$name" --data-binary @- > /dev/null
+      gitea "$repo/contents/$path" --data-binary @- > /dev/null
     branch=feat/sum
   done
-  printf 'package main\nfunc Payable(cents int) int { if cents<5000{return cents};return cents-cents/10 }\n' |
-    base64 -w0 | jq -Rsc --arg sha "$price_sha" '{branch:"feat/sum",sha:$sha,content:.,message:"Apply ten percent discount from fifty dollars"}' |
-    gitea "$repo/contents/pricing.go" -X PUT --data-binary @- >/dev/null
-  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then enable_native_events; fi
-  gitea "$repo/pulls" -d '{"base":"main","head":"feat/sum","title":"Apply an order discount of 10% from 5000 cents"}' > "$delivery/pull"
+  printf 'package main\nfunc Payable(cents int) int { if cents<5000{return cents};return cents-min(cents/10,2000) }\n' |
+    base64 -w0 | jq -Rsc --arg sha "$price_sha" '{branch:"feat/sum",sha:$sha,content:.,message:"Cap the qualifying order discount at twenty dollars"}' |
+    gitea "$repo/contents/cmd/orders/pricing.go" -X PUT --data-binary @- >/dev/null
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then flush_source; start_runner; fi
+  gitea "$repo/pulls" -d '{"base":"main","head":"feat/sum","title":"Apply 10% from 5000 cents with a 2000 cent discount cap"}' > "$delivery/pull"
   if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then
     for _ in $(seq 1 45); do
       if [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 1 ]]; then break; fi
@@ -256,6 +262,16 @@ GO
   done
   printf 'DevOps admitted %s\n' "$state"
   [[ "$state" == VERIFYING ]]
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then
+    # A live runner must not receive new work while its assignment is paused.
+    sleep 5
+    kill -0 "$runner_pid"
+    [[ "$(delivery_sql "SELECT count(*) FROM delivery.pipeline_run_tasks WHERE stage='VERIFY' AND fencing_token>0")" == 0 ]]
+    MATRIX_CONSOLE_ACTION=resume selection_browser resume-executor dynamic-retained
+    jq -e '.execution.consoleStage=="ready"' "$work/evidence/resume-executor/report.json" >/dev/null
+    [[ "$(delivery_sql 'SELECT count(*) FROM delivery.executor_assignments')" == 3 ]]
+    echo 'PASS paused verification stayed unclaimed, resumed from console with the runner online'
+  fi
 }
 
 replay_external_event() {
@@ -347,8 +363,8 @@ start_runner() {
 
 run_delivery() {
   next_phase devops-execution
-  local runner_pid state check
-  start_runner
+  local state check
+  if [[ -z "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then start_runner; fi
   for tick in $(seq 1 150); do
     state="$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')"
     if [[ "$state" =~ ^(SUCCEEDED|FAILED|CANCELLED|MANUAL_INTERVENTION)$ ]]; then break; fi
@@ -425,8 +441,8 @@ run_delivery() {
   echo 'PASS manual replay with stopped runner, cancellation, second-generation replay and original receipts'
 }
 
-publish_mainline() {
-  local node="$delivery/publication" git_container zot_ingress zot_root registry digest run merge head api_container
+prepare_console() {
+  local node="$delivery/publication" registry api_container deployment digest
   mkdir -m 700 "$node"
   git_container="$(docker ps -q --filter label=com.xiak.matrix.managedservice.installation=live-gitea --filter label=com.docker.compose.service=gitea)"
   zot_ingress="$(docker ps -q --filter label=com.xiak.matrix.managedservice.installation=live-zot --filter label=com.docker.compose.service=zot-endpoint)"
@@ -434,7 +450,6 @@ publish_mainline() {
   [[ "$api_container" =~ ^[0-9a-f]{12}$ && "$git_container" =~ ^[0-9a-f]{12}$ && "$zot_ingress" =~ ^[0-9a-f]{12}$ ]]
   docker cp "$api_container:/matrix/bin/matrix-devops-mainline" "$delivery/mainline"
   chmod 500 "$delivery/mainline"
-  run="$1"
   zot_root="$(docker inspect "$zot_ingress" | jq -er '.[0].Mounts[] | select(.Destination=="/run/matrix/server.crt") | .Source | rtrimstr("/server.crt")')"
   [[ "$zot_root" == "$MATRIX_PHASE1_ROOT/"* ]]
   registry="https://$(docker port "$zot_ingress" 13306/tcp)"
@@ -452,10 +467,11 @@ publish_mainline() {
       "$MATRIX_PHASE1_EDGE/api/iam/v1/auth/login" | jq -jer '.credential | select(length>32)' > "$node/gateway-token"
   { printf 'Authorization: Bearer '; cat "$node/gateway-token"; printf '\n'; } > "$delivery/api-auth"
   digest="$(sha256sum "$node/registry.crt" | cut -d' ' -f1)"
-  local worker worker_root net hosted deployment
+  local worker_root
   next_phase devops-hosting
-  product_id=APPLICATION_PAAS product install 7 success --bundle "$work/APPLICATION_PAAS-v1.3.0" --trust-key "$work/APPLICATION_PAAS-trust.json"
+  product_id=APPLICATION_PAAS product install 1 success --bundle "$work/APPLICATION_PAAS-v1.3.0" --trust-key "$work/APPLICATION_PAAS-trust.json"
   offset=$((offset+1))
+  export MATRIX_CONSOLE_HOSTING=1
   MATRIX_DYNAMIC_SERVICE=APPLICATION_PAAS probe_product initial
   worker="$(docker ps -q --filter label=com.docker.compose.service=paas-worker)"
   [[ "$worker" =~ ^[a-f0-9]{12}$ ]]
@@ -480,24 +496,60 @@ publish_mainline() {
       "$MATRIX_PHASE1_EDGE/api/iam/v1/auth/login" | jq -jer '.credential | select(length>32)' > "$node/hosting-token"
   chmod 600 "$node/hosting-token"
   echo 'PASS application baseline generation 1 and scoped registry reader'
-  curl --silent --show-error --fail "${tls[@]}" --max-time 15 -H "@$delivery/api-auth" "$MATRIX_PHASE1_EDGE/api/platform/devops/v1/runs/$run" |
-    jq -ec --argjson target "$deployment" --arg gateway "$MATRIX_PHASE1_EDGE" --arg registry "$registry" --arg pin "sha256:$digest" '
-      select(.status.state=="SUCCEEDED") | {target:$target,gateway:$gateway,registry:$registry,runnerSocket:"/run/delivery.sock",
-      destination:{scope:.scope,projectId:.projectId,pipelineId:.pipelineId,
-      revisionDigest:.input.pipelineRevisionDigest,registryPin:$pin,repository:"team/sum"}}' > "$node/request.json"
+  seed_prices
+  enable_native_events
+  flush_source
+  # Installation policy describes the authorized resources of this account.
+  # It contains no project, pipeline, selected build package, revision or commit.
+  jq -nc --argjson target "$deployment" --arg gateway "$MATRIX_PHASE1_EDGE" --arg registry "$registry" \
+    --arg origin "$origin" --arg pin "sha256:$digest" '{
+    gateway:$gateway,registry:$registry,runnerSocket:"/run/delivery.sock",
+    profile:{id:"runner-one",scope:{tenantId:"organization-default"},publicKey:"",
+      source:{adapterId:"source-adapter-gitea-v1",endpointOrigin:$origin,webhookSecretRef:"phase1-webhook",
+        fetchCredentialRef:"phase1-fetch",reportCredentialRef:"phase1-report"},
+      binding:{sourceConnectionId:"phase1-source",externalRepositoryId:"1",repositoryPath:"matrix_owner/service",trustedDefaultBranch:"main"},
+      registryPin:$pin,repository:"team/sum",target:$target}}' > "$node/pool.json"
+  install -m 600 "$delivery/webhook" "$node/webhook"
+  jq -nc '{name:"matrix-hook",scopes:["write:repository","read:user"]}' |
+    gitea "/api/v1/users/$owner/tokens" --data-binary @- | jq -jer '.sha1 | select(length>=32)' > "$node/hook-token"
   openssl rand -hex 32 | tr -d '\n' > "$node/signer"
-  chmod 600 "$node/request.json" "$node/gateway-token" "$node/hosting-token" "$node/signer"
-  "$delivery/mainline" enroll "$node"
-  "$delivery/mainline" enroll "$node"
-  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_enrollments')" == 1 ]]
-  local timeline="$MATRIX_PHASE1_EDGE/api/platform/devops/v1/pipelines/phase1-pipeline/delivery" watcher
-  curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H "@$delivery/api-auth" "$timeline" |
-    jq -e '.enrollment.destination.repository=="team/sum" and (.artifacts|length)==0 and (.deliveries|length)==0' >/dev/null
-  # The worker is started before merge with neither an MR id nor a commit.
-  # Force a real registry authentication failure on the first attempt.
   openssl rand -hex 32 | tr -d '\n' > "$node/registry-writer"
-  "$delivery/mainline" watch "$node" 2>"$delivery/watcher-log" &
+  chmod 600 "$node/pool.json" "$node/gateway-token" "$node/signer" "$node/hook-token" "$node/registry-writer"
+  "$delivery/mainline" serve "$node" 2>"$delivery/watcher-log" &
   watcher=$!
+  for _ in $(seq 1 45); do
+    kill -0 "$watcher"
+    if [[ "$(delivery_sql 'SELECT count(*) FROM delivery.delivery_executors')" == 1 ]]; then break; fi
+    sleep 1
+  done
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.delivery_executors')" == 1 ]]
+  [[ "$(delivery_sql 'SELECT (SELECT count(*) FROM delivery.projects)+(SELECT count(*) FROM delivery.source_connections)+(SELECT count(*) FROM delivery.repository_bindings)+(SELECT count(*) FROM delivery.pipelines)+(SELECT count(*) FROM delivery.mainline_enrollments)')" == 0 ]]
+  [[ ! -e "$node/request.json" ]]
+  gitea "$repo/hooks" | jq -e 'length==0' >/dev/null
+  next_phase devops-console-setup
+  MATRIX_CONSOLE_ACTION=create selection_browser create-pipeline dynamic-order || {
+    tail -4 "$delivery/watcher-log" || true
+    delivery_sql "SELECT (SELECT count(*) FROM delivery.projects),(SELECT count(*) FROM delivery.source_connections),(SELECT count(*) FROM delivery.repository_bindings),(SELECT count(*) FROM delivery.pipelines),(SELECT count(*) FROM delivery.mainline_enrollments),(SELECT count(*) FROM delivery.executor_assignments)"
+    gitea "$repo/hooks" | jq -c 'map({active,branch_filter,events})'
+    return 1
+  }
+  jq -e '.execution.consoleStage=="paused"' "$work/evidence/create-pipeline/report.json" >/dev/null
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_enrollments')" == 1 ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.executor_assignments')" == 2 ]]
+  gitea "$repo/hooks" | jq -er 'select(length==1 and .[0].active==true) | .[0].id' > "$delivery/hook-id"
+  [[ "$(cat "$delivery/hook-id")" =~ ^[1-9][0-9]*$ ]]
+  echo 'PASS empty workspace to console-created project, Gitea source, binding, immutable build, trigger, signed executor and hosting'
+}
+
+publish_mainline() {
+  local node="$delivery/publication" run="$1" head merge timeline="$MATRIX_PHASE1_EDGE/api/platform/devops/v1/pipelines/phase1-pipeline/delivery"
+  local tls=()
+  if [[ "$MATRIX_PHASE1_EDGE" == https://* ]]; then tls=(--cacert "$SSL_CERT_FILE"); fi
+  kill -0 "$watcher"
+  curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H "@$delivery/api-auth" "$timeline" |
+    jq -e '.enrollment.destination.repository=="team/sum" and .enrollment.destination.package=="./cmd/orders" and
+      .executor.ready==true and .executor.version==3 and .executor.command.deploy==true and
+      (.artifacts|length)==0 and (.deliveries|length)==0' >/dev/null
   echo 'PASS enrolled revision, no eligible publication from MR head alone'
   # First establish a real, independently reviewed merge. The checks must
   # already have been written by Matrix for this exact commit.
@@ -580,19 +632,21 @@ publish_mainline() {
     (.[0].HostConfig.PortBindings | length)==0 and .[0].Config.User=="65532:65532"' >/dev/null
   pid="$(docker inspect -f '{{.State.Pid}}' "$app")"
   [[ "$pid" =~ ^[1-9][0-9]*$ ]]
-  for total in 4999 5000 12345; do
+  for total in 4999 5000 12345 20000 25000; do
     quote="$(nsenter -t "$pid" -n curl --fail --silent --show-error --noproxy '*' --retry 5 --retry-connrefused --retry-delay 1 --max-time 5 "http://127.0.0.1:8080/quote?cents=$total")"
     case "$total" in
       4999) [[ "$quote" == 4999 ]] ;;
       5000) [[ "$quote" == 4500 ]] ;;
       12345) [[ "$quote" == 11111 ]] ;;
+      20000) [[ "$quote" == 18000 ]] ;;
+      25000) [[ "$quote" == 23000 ]] ;;
     esac
   done
   for total in -1 invalid 100000001; do
     [[ "$(nsenter -t "$pid" -n curl --silent --show-error --noproxy '*' --max-time 5 --output /dev/null \
       --write-out '%{http_code}' "http://127.0.0.1:8080/quote?cents=$total")" == 400 ]]
   done
-  echo 'PASS order discount under, at and above the threshold on hosted generation 2'
+  echo 'PASS hosted order discount threshold and 2000-cent cap, five prices on generation 2'
   echo 'PASS rejected negative, malformed and out-of-range order amounts'
   next_phase devops-hosted-rollback
   "$delivery/mainline" rollback "$node"
@@ -607,6 +661,7 @@ publish_mainline() {
   docker network disconnect "$net" "$worker"
   docker network disconnect "$net" "$zot_ingress"
   docker network rm "$net" >/dev/null
+  unset MATRIX_CONSOLE_HOSTING
   product_id=APPLICATION_PAAS product close-sales 7 success
   product_id=APPLICATION_PAAS product uninstall 8 success
   offset=$((offset+2))

@@ -19,6 +19,7 @@ type Check struct {
 }
 
 type Timeline struct {
+	Executor   *ExecutorStatus          `json:"executor,omitempty"`
 	PipelineID devops.ResourceID        `json:"pipelineId"`
 	ProjectID  devops.ResourceID        `json:"projectId"`
 	Revision   string                   `json:"revisionDigest"`
@@ -29,6 +30,7 @@ type Timeline struct {
 }
 
 type Transaction interface {
+	ExecutorStore
 	Snapshot(context.Context) (Timeline, error)
 	Activate(context.Context, domain.Enrollment) error
 	Append(context.Context, domain.Delivery, domain.SignedTransition) error
@@ -102,6 +104,9 @@ func (l Ledger) Report(ctx context.Context, a port.Authorization, id devops.Reso
 			if d.Version == c.Expected+1 && d.Phase == c.Phase && d.Handoff == c.Handoff && ((c.Handoff != (domain.Handoff{}) && c.Artifact == nil) || (d.Artifact == nil && c.Artifact == nil) || (d.Artifact != nil && c.Artifact != nil && *d.Artifact == *c.Artifact)) {
 				out = d
 				return nil
+			}
+			if state.Executor != nil && !state.Executor.Ready && (c.Phase == domain.Building || c.Phase == domain.Deploying) {
+				return ErrStale
 			}
 			next, err := d.Advance(*state.Enrollment, c, now)
 			if err != nil {

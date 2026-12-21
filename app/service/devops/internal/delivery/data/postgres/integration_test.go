@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -358,6 +359,88 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		t.Fatalf("cross-tenant push %v", err)
 	}
 	ledger := mainline.Ledger{Store: repository}
+	t.Run("console executor assignment lifecycle", func(t *testing.T) {
+		key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+		h := domain.ExecutorHeartbeat{Profile: domain.ExecutorProfile{ID: "slot-one", Scope: push.Scope, PublicKey: hex.EncodeToString(key.Public().(ed25519.PublicKey)), Source: ingressConnection.Spec, Binding: updatedBinding.Value.Spec, RegistryPin: domain.ContentDigest([]byte("registry")), Repository: "team/orders", Target: domain.DeliveryTarget{Application: "orders", Deployment: "live", Component: "api", Generation: 1, Version: 3}}}
+		observe := auth(iamv1.ActionDevOpsSourceConnectionUpdate, iamv1.ResourceSourceConnection, connectionID)
+		discover := auth(iamv1.ActionDevOpsSourceConnectionRead, iamv1.ResourceSourceConnection, connectionID)
+		access := auth(iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, secondaryPipelineID)
+		beat := func(ready string) mainline.Executor {
+			h.ObservedAt = time.Now().UTC().Truncate(time.Microsecond)
+			h.ReadyFor = ready
+			h.Signature = hex.EncodeToString(ed25519.Sign(key, h.SigningBytes()))
+			x, err := ledger.Observe(ctx, observe, connectionID, h)
+			if err != nil || !x.Online || x.Digest != h.Profile.Digest() {
+				t.Fatalf("signed observation: %v", err)
+			}
+			return x
+		}
+		x := beat("")
+		if x.Ready || x.Assignment != nil {
+			t.Fatal("unbound executor is not ready")
+		}
+		if _, err := ledger.Observe(ctx, observe, connectionID, h); !errors.Is(err, mainline.ErrStale) {
+			t.Fatalf("heartbeat replay %v", err)
+		}
+		h.Profile.Repository = "team/other"
+		if _, err := ledger.Observe(ctx, observe, connectionID, h); !errors.Is(err, domain.ErrPublicationDenied) {
+			t.Fatalf("changed profile %v", err)
+		}
+		h.Profile = x.Profile
+		foreign := discover
+		foreign.Subject.ID = "other-user"
+		for _, other := range []port.Authorization{foreign, authForTenant("other-tenant", discover.Action, discover.Resource.Kind, connectionID)} {
+			if rows, err := ledger.Pool(ctx, other, connectionID); err != nil || len(rows) != 0 {
+				t.Fatal("foreign pool disclosure")
+			}
+		}
+		cmd := domain.ExecutorCommand{ExecutorID: x.Profile.ID, ProfileDigest: x.Digest, Revision: secondActivation.Value.Revision.ContentDigest, Package: "./cmd/api", Deploy: true}
+		for _, invalid := range []string{"../../home", "./cmd/", "-exec", "./cmd/app;echo", "./cmd/../../", "./cmd/api\n"} {
+			bad := cmd
+			bad.Package = invalid
+			if _, err := ledger.Assign(ctx, access, secondaryPipelineID, bad); !errors.Is(err, domain.ErrPublicationDenied) {
+				t.Fatalf("unsafe package %q: %v", invalid, err)
+			}
+		}
+		for range 2 {
+			receipt, err := ledger.Assign(ctx, access, secondaryPipelineID, cmd)
+			if err != nil || receipt.Version != 1 || receipt.Ready {
+				t.Fatalf("assign/replay: %v", err)
+			}
+		}
+		x = beat("")
+		if x.Assignment == nil || x.Assignment.Enrollment.Target != x.Profile.Target {
+			t.Fatal("missing assignment")
+		}
+		if !beat(x.Assignment.Digest()).Ready {
+			t.Fatal("missing acknowledged readiness")
+		}
+		paused := cmd
+		paused.Expected = 1
+		paused.Paused = true
+		if _, err := ledger.Assign(ctx, access, secondaryPipelineID, paused); err != nil {
+			t.Fatalf("pause: %v", err)
+		}
+		if _, err := ledger.Assign(ctx, access, secondaryPipelineID, cmd); !errors.Is(err, mainline.ErrStale) {
+			t.Fatal("stale assignment accepted")
+		}
+		cmd.Expected = 2
+		if _, err := ledger.Assign(ctx, access, secondaryPipelineID, cmd); err != nil {
+			t.Fatalf("resume: %v", err)
+		}
+		x = beat(x.Assignment.Digest())
+		if x.Ready || x.Assignment.Version != 3 || !beat(x.Assignment.Digest()).Ready {
+			t.Fatal("readiness must bind current version")
+		}
+		state, err := ledger.Read(ctx, auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, secondaryPipelineID), secondaryPipelineID)
+		if err != nil || state.Executor == nil || !state.Executor.Ready || state.Enrollment.Destination.Package != "./cmd/api" {
+			t.Fatal("unconfirmed timeline")
+		}
+		assertDenied(t, func() error {
+			_, err := pool.Exec(ctx, `UPDATE delivery.executor_assignments SET paused=true WHERE false`)
+			return err
+		})
+	})
 	read := auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, pipelineID)
 	activate := auth(iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, pipelineID)
 	state, err := ledger.Read(ctx, read, pipelineID)

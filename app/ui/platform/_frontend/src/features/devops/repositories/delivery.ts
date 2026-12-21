@@ -5,12 +5,29 @@ const run = /^pipeline-run-[a-f0-9]{48}$/;
 const commit = /^[a-f0-9]{40}([a-f0-9]{24})?$/;
 const digest = /^sha256:[a-f0-9]{64}$/;
 
-type Destination = { scope: { tenantId: string }; projectId: string; pipelineId: string; repository: string; revisionDigest: string };
+type Destination = { scope: { tenantId: string }; projectId: string; pipelineId: string; repository: string; package?: string; revisionDigest: string };
 type Candidate = { runId: string; changeNumber: number; headCommit: string; mergeCommit: string; revisionDigest: string };
 export type Artifact = {
   id: string; manifestDigest: string; input: { runId: string; mergeCommit: string; destination: Destination };
 };
+export type BuildCommand = {
+  executorId: string; profileDigest: string; revisionDigest: string; package: string;
+  deploy: boolean; paused: boolean; expectedVersion: number;
+};
+export type SlotStatus = {
+  id: string; version: number; online: boolean; ready: boolean; lastSeen: string; command: BuildCommand;
+};
+export function checkSlot(slot: SlotStatus, revision: string) {
+  const c = slot.command;
+  if (!valid(pipelineID,slot.id) || slot.id !== c.executorId || !positive(slot.version) || c.expectedVersion !== slot.version - 1 ||
+    !digest.test(c.profileDigest) || c.revisionDigest !== revision || !digest.test(revision) ||
+    typeof c.package !== "string" || (c.package !== "" && !/^\.\/cmd\/[a-zA-Z0-9][\w-]{0,62}$/.test(c.package)) ||
+    ![c.paused, c.deploy, slot.online, slot.ready].every((v) => typeof v === "boolean") ||
+    (slot.ready && (!slot.online || c.paused)) || !Number.isFinite(Date.parse(slot.lastSeen))) reject();
+}
+
 export type Timeline = {
+  executor?: SlotStatus;
   projectId: string;
   pipelineId: string;
   revisionDigest: string;
@@ -40,6 +57,11 @@ export function deliveryClient(tenant: string, credential: string) {
       if (result.pipelineId !== id || !valid(pipelineID, result.projectId) || !hasRevision ||
           [result.checks, result.artifacts, result.deliveries].some((rows) => !Array.isArray(rows) || rows.length > 24)) reject();
       if (result.enrollment && (!authorized(result.enrollment.destination) || result.enrollment.destination.revisionDigest !== result.revisionDigest)) reject();
+      if (result.executor) {
+        checkSlot(result.executor, result.revisionDigest);
+        if (!result.enrollment || result.executor.command.deploy !== Boolean(result.enrollment.target) ||
+            result.executor.command.package !== (result.enrollment.destination.package ?? "")) reject();
+      }
       for (const check of result.checks) {
         if (!states.includes(check.state) || !positive(check.changeNumber) || !valid(commit, check.headCommit) ||
             !valid(run, check.runId) || !Number.isFinite(Date.parse(check.updatedAt))) reject();
