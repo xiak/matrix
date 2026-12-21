@@ -410,10 +410,6 @@ func (s *Stream) reconcilePublication(ctx context.Context) error {
 	return s.advance(check, true, replayWindow{})
 }
 
-// A page spans at most two full segments for the wide intake. Don't
-// wait for the normal overlap of the peer and the next admission.
-const replayHeadroom = 2
-
 // A warm return has to replay the tail and recheck the tenant index
 // while the standby continues accepting writes. Reserve catch-up time
 // after a substantial publication, never before the first acknowledgement.
@@ -423,16 +419,17 @@ func (s *Stream) replayReserve(submitted int, published int64, elapsed time.Dura
 		return 0
 	}
 	if !s.standby {
-		// Allow a pair of positions for normal WAN propagation. Only a
-		// recent report can pace the next large admission, never an
-		// acknowledgement. A missing or slow peer cannot block intake.
+		// While the next requests arrive, let the peer finish the page
+		// just published. Waiting until multiple pages were outstanding
+		// let a single slow refresh delay a whole succession of commits.
+		// A late or missing report cannot extend the original deadline.
 		index, peer := s.applied.Load(), s.peerPublication
-		if s.capacity <= domain.SegmentLimit || submitted <= 64 || peer == 0 || index <= peer || index-peer <= replayHeadroom {
+		if s.capacity <= domain.SegmentLimit || submitted <= 64 || peer == 0 || index <= peer {
 			return 0
 		}
 		// Spread catch-up across subsequent admissions. A single slow
 		// publication must not add a second-long pause to every queued call.
-		return time.Duration(min(index-peer-replayHeadroom, 4)) * 100 * time.Millisecond
+		return time.Duration(min(index-peer, 4)) * 100 * time.Millisecond
 	}
 	if s.capacity <= domain.SegmentLimit {
 		return min(elapsed/2, 1200*time.Millisecond)
@@ -484,7 +481,7 @@ func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration, prior u
 					peer >= prior && peer < index && time.Since(started) >= 160*time.Millisecond {
 					return
 				}
-			} else if peer == 0 || index <= peer || index-peer <= replayHeadroom {
+			} else if peer == 0 || index <= peer {
 				return
 			}
 		}

@@ -635,7 +635,8 @@ func TestStandbyReplayReserveRequiresPublishedProgress(t *testing.T) {
 		peer uint64
 		want time.Duration
 	}{
-		{0, 0}, {20, 0}, {18, 0}, {16, 0}, {15, 100 * time.Millisecond}, {14, 200 * time.Millisecond}, {1, 400 * time.Millisecond},
+		{0, 0}, {20, 0}, {18, 0}, {17, 100 * time.Millisecond}, {16, 200 * time.Millisecond},
+		{15, 300 * time.Millisecond}, {14, 400 * time.Millisecond}, {1, 400 * time.Millisecond},
 	} {
 		s.peerPublication = tick.peer
 		if reserve := s.replayReserve(864, 864, time.Second); reserve != tick.want || s.replayReserve(64, 64, time.Second) != 0 || s.replayReserve(864, 0, time.Second) != 0 {
@@ -677,7 +678,7 @@ func TestStandbyReplayReserveRequiresPublishedProgress(t *testing.T) {
 }
 
 func TestReplayReserveEndsOnProgressLossOrDeadline(t *testing.T) {
-	for _, peer := range []uint64{0, 4, 17, 18} {
+	for _, peer := range []uint64{0, 4, 17, 18, 19, 20, 21} {
 		synctest.Test(t, func(t *testing.T) {
 			s := &Stream{capacity: domain.ProjectionLimit, peerPublication: 4}
 			s.applied.Store(20)
@@ -694,7 +695,7 @@ func TestReplayReserveEndsOnProgressLossOrDeadline(t *testing.T) {
 			pause := s.replayReserve(864, 864, time.Second)
 			s.waitForReplay(t.Context(), pause, 0)
 			elapsed := time.Since(start)
-			if peer > 0 && peer < 18 && elapsed != pause || (peer == 0 || peer == 18) && (elapsed < 100*time.Millisecond || elapsed > 140*time.Millisecond) {
+			if peer > 0 && peer < 20 && elapsed != pause || (peer == 0 || peer >= 20) && (elapsed < 100*time.Millisecond || elapsed > 140*time.Millisecond) {
 				t.Fatal("unbounded or unnecessary delay", peer, elapsed)
 			}
 		})
