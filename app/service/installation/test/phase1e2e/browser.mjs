@@ -398,6 +398,14 @@ try {
                 };
                 result.stage = "original-completed";
                 const source = await read(replaySource);
+                if (source.run.replay) {
+                  demand(source.run.status.cancellationRequestedAt);
+                  const cancelled = await waitFor(replaySource, "CANCELLED");
+                  await command(cancelled, "replay", "accept-replay-resume");
+                  result.replayCancelled = true;
+                  result.stage = "passed";
+                  return result;
+                }
                 demand(source.run.status.state === "SUCCEEDED");
                 if (closed) {
                   result.stage = "new-replay-denied";
@@ -414,10 +422,8 @@ try {
                 demand((await command(source, "replay", "accept-replay-first")).id === first.id);
                 const active = await waitFor(first.id, "VERIFYING");
                 await command(active, "cancel", "accept-replay-cancel");
-                const cancelled = await waitFor(first.id, "CANCELLED");
-                await command(cancelled, "replay", "accept-replay-resume");
                 demand(JSON.stringify(await read(replaySource)) === JSON.stringify(source));
-                result.replayCancelled = true;
+                result.cancellationRequested = true;
               }
             }
             result.stage = "passed";
