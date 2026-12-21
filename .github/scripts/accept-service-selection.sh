@@ -404,7 +404,7 @@ FAULT
   product close-sales 9 success
   product uninstall 10 success
   if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then
-    gitea "$repo" | jq -e '.id==1' >/dev/null
+    probe_retained_delivery
     product_id=gitea product close-sales 11 success
     MATRIX_DYNAMIC_SERVICE=gitea selection_browser composed-terminate dynamic-terminate
     [[ -z "$(docker ps -aq --filter label=com.xiak.matrix.managedservice.installation)" ]]

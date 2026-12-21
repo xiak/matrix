@@ -20,6 +20,7 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/sourceobservation"
 	"github.com/xiak/matrix/app/service/devops/sourcecredential"
+	"github.com/xiak/matrix/app/service/devops/sourcetrust"
 )
 
 const (
@@ -134,9 +135,18 @@ func (observer *Observer) ObserveSourceConnection(
 	defer closeClient()
 
 	var version versionResponse
+	var versionToken []byte
+	// Private managed instances require sign-in even for the version probe.
+	// The custom-only leaf has already been resolved for this tenant.
+	if _, managed := sourcetrust.PublicOrigin(connection.Spec.EndpointOrigin); managed {
+		versionToken = fetch.Current
+	}
 	status, err := providerJSON(
-		ctx, client, connection.Spec.EndpointOrigin, "/api/v1/version", nil, &version,
+		ctx, client, connection.Spec.EndpointOrigin, "/api/v1/version", versionToken, &version,
 	)
+	if versionToken != nil && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
+		return unavailableConnection(devopsv1.SourceConnectionReasonCredentialRejected), nil
+	}
 	if err != nil || status != http.StatusOK {
 		return connectionUnavailable(ctx, devopsv1.SourceConnectionReasonProviderUnavailable, err)
 	}

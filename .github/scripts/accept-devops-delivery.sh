@@ -302,7 +302,7 @@ run_delivery() {
   kill -TERM "$runner_pid"
   wait "$runner_pid" || true
   if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" && "$state" == SUCCEEDED ]]; then
-    publish_mainline
+    publish_mainline "$original"
   fi
   kill -TERM "$delivery_engine"
   wait "$delivery_engine" || true
@@ -330,7 +330,7 @@ publish_mainline() {
   # First establish a real, independently reviewed merge. The checks must
   # already have been written by Matrix for this exact commit.
   head="$(jq -er '.head.sha' "$delivery/pull")"
-  run="$(delivery_sql "SELECT id FROM delivery.pipeline_runs WHERE state='SUCCEEDED' ORDER BY created_at LIMIT 1")"
+  run="$1"
   [[ "$run" =~ ^pipeline-run-[a-f0-9]{48}$ ]]
   gitea "$repo/statuses/$head" | jq -e --arg id "matrix/phase1-pipeline/$run" 'any(.[]; .context==$id and .status=="success")' >/dev/null
   { printf 'machine 127.0.0.1 login matrix_operator password '; docker exec "$git_container" cat /run/matrix/admin; printf '\n'; } > "$delivery/operator"
@@ -373,7 +373,10 @@ publish_mainline() {
   cp "$node/request.json" "$delivery/approved"
   jq --arg wrong "$head" '.mergeCommit=$wrong' "$delivery/approved" > "$node/request.json"
   if "$delivery/mainline" "$node" > /dev/null 2>"$delivery/denied"; then return 1; fi
-  grep -qx 'mainline source verification failed' "$delivery/denied"
+  if ! grep -qx 'mainline source verification failed' "$delivery/denied"; then
+    grep -E '^(mainline [a-z ]+|registry [a-z ]+)$' "$delivery/denied" || true
+    return 1
+  fi
   echo 'PASS rejected MR head as default branch'
   cp "$delivery/approved" "$node/request.json"
   "$delivery/mainline" "$node" > "$work/evidence/artifact.json"
@@ -382,6 +385,21 @@ publish_mainline() {
   cmp "$work/evidence/artifact.json" "$delivery/rechecked"
   [[ "$(find "$node" -name 'artifact-*.json' -type f | wc -l)" == 1 ]]
   printf 'PASS approved mainline build, exact OCI pull and replay %s\n' "$(jq -r .manifestDigest "$work/evidence/artifact.json")"
+}
+
+probe_retained_delivery() {
+  local node="$delivery/publication" registry digest merge
+  merge="$(jq -er '.mergeCommit' "$work/evidence/artifact.json")"
+  gitea "$repo/branches/main" | jq -e --arg merge "$merge" '.commit.id==$merge' >/dev/null
+  registry="$(jq -er '.registry' "$node/request.json")"
+  digest="$(jq -er '.manifestDigest' "$work/evidence/artifact.json")"
+  [[ "$registry" =~ ^https://127\.0\.0\.1:[23][0-9]{4}$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+  { printf 'machine 127.0.0.1 login matrix_reader password '; cat "$node/registry-reader"; printf '\n'; } > "$delivery/reader"
+  curl --silent --show-error --fail --max-time 25 --noproxy '*' --cacert "$node/registry.crt" \
+    --netrc-file "$delivery/reader" -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+    "$registry/v2/team/sum/manifests/$digest" > "$delivery/retained-manifest"
+  [[ "sha256:$(sha256sum "$delivery/retained-manifest" | cut -d' ' -f1)" == "$digest" ]]
+  echo 'PASS independent Git branch and OCI digest after DevOps removal'
 }
 
 retained_run() {
