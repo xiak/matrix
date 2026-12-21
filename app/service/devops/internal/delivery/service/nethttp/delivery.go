@@ -158,3 +158,65 @@ func (v *handler) assignExecutor(w http.ResponseWriter, r *http.Request) {
 	out, err := v.config.Mainline.Assign(r.Context(), a, id, c)
 	writeDelivery(w, r, out, err)
 }
+
+func (v *handler) rollback(w http.ResponseWriter, r *http.Request) {
+	mutateDelivery(v, w, r, func(a port.Authorization, id devops.ResourceID, c domain.RollbackRequest) (any, error) {
+		return c, v.config.Mainline.RequestRollback(r.Context(), a, id, c)
+	})
+}
+
+func (v *handler) capacity(w http.ResponseWriter, r *http.Request) {
+	v.environment(w, r, false)
+}
+func (v *handler) register(w http.ResponseWriter, r *http.Request) {
+	v.environment(w, r, true)
+}
+func (v *handler) environment(w http.ResponseWriter, r *http.Request, register bool) {
+	method, action := http.MethodGet, iam.ActionDevOpsSourceConnectionRead
+	if register || r.Method == http.MethodPost {
+		method, action = http.MethodPost, iam.ActionDevOpsSourceConnectionUpdate
+	}
+	if !v.acceptEnvelope(w, r, method, method == http.MethodPost) {
+		return
+	}
+	id, ok := pathID(w, r, "sourceConnectionId")
+	if !ok {
+		return
+	}
+	a, ok := v.authorize(w, r, action, iam.ResourceSourceConnection, id)
+	if !ok {
+		return
+	}
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, mainline.ErrStale)
+		return
+	}
+	var h *domain.CapacityObservation
+	if method == http.MethodPost {
+		key, ok := idempotencyKey(w, r)
+		if !ok {
+			return
+		}
+		if register {
+			c, ok := decodeJSON[domain.Registration](w, r)
+			if !ok {
+				return
+			}
+			out, err := v.config.Mainline.Register(r.Context(), a, id, c)
+			writeDelivery(w, r, out, err)
+			return
+		}
+		val, ok := decodeJSON[domain.CapacityObservation](w, r)
+		if !ok {
+			return
+		}
+		raw, err := json.Marshal(val)
+		if err != nil || domain.ContentDigest(raw) != key {
+			writeDelivery(w, r, nil, domain.ErrPublicationDenied)
+			return
+		}
+		h = &val
+	}
+	out, err := v.config.Mainline.Capacities(r.Context(), a, id, h)
+	writeDelivery(w, r, out, err)
+}

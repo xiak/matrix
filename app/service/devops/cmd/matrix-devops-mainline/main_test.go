@@ -164,3 +164,31 @@ func TestExecutorPinsOneApprovedBuildAndCannotBroadenAnAssignment(t *testing.T) 
 		t.Fatal("original grant was lost")
 	}
 }
+
+func TestReadGrantNeverOverwritesAnExistingAuthority(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(root); err != nil || info.Mode().Perm() != 0700 {
+		t.Skip("requires Unix directory permissions")
+	}
+	for range 2 {
+		if err := storePrivate(root, "instance.json", []byte("scoped")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if storePrivate(root, "instance.json", []byte("other")) == nil || storePrivate(root, "../escape", []byte("other")) == nil {
+		t.Fatal("redirected grant")
+	}
+	data, err := os.ReadFile(filepath.Join(root, "instance.json"))
+	if err != nil || string(data) != "scoped" {
+		t.Fatal("grant changed")
+	}
+	if err := os.Symlink(filepath.Join(root, "instance.json"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if storePrivate(root, "link", []byte("scoped")) == nil {
+		t.Fatal("accepted linked grant")
+	}
+}

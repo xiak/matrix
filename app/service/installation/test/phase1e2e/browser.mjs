@@ -569,7 +569,7 @@ try {
           const route = new URL(response.url()).pathname;
           if (!route.startsWith("/api/platform/devops/v1/") && !route.startsWith("/api/platform/paas/v1/")) return;
           const action = route.split("/").at(-1);
-          if (["projects","source-connections","repository-bindings","pipelines","activate","executor","executors","delivery","phase1-deployment"].includes(action)) {
+          if (["projects","source-connections","repository-bindings","pipelines","activate","executor","executors","delivery","phase1-deployment","capacity","register","applications","configurations","configuration-revisions","application-revisions","deployments","rollback"].includes(action)) {
             const marker = [response.request().method(),action,response.status()].join(" ");
             if (calls.at(-1) !== marker) calls.push(marker);
           }
@@ -599,7 +599,30 @@ try {
           await fill("connection","phase1-source");
           await button(/查找仓库|Find repositories/).click();
           await workspace.getByText("matrix_owner/service",{exact:true}).waitFor();
-          await button(/选择仓库|Use repository/).click();
+          phase("register");
+          await fill("executorId","runner-one");
+          await fill("repository","team/sum");
+          const register = button(/授权并注册执行器|Authorize and register executor/);
+          assert.ok(await register.isDisabled());
+          await workspace.locator('input[name="repositoryId"][value="1"]').check();
+          assert.ok(await register.isDisabled());
+          await workspace.locator('input[name="authorizeRepository"]').check();
+          await button(/新建应用和部署|Create application and deployment/).click();
+          await fill("applicationId","phase1-application");
+          await fill("deploymentId","phase1-deployment");
+          await fill("component","web");
+          assert.equal(await workspace.locator('input[type="password"]').count(),0);
+          await page.setViewportSize({ width: 360, height: 800 });
+          assert.ok(await workspace.evaluate((el) => el.scrollWidth <= el.clientWidth+1));
+          await page.setViewportSize({ width: 1280, height: 900 });
+          phase("provision");
+          await register.click();
+          await workspace.locator('input[name="new-project"]').waitFor({timeout:135000});
+          for (const route of ["applications","configurations","configuration-revisions","application-revisions"]) {
+            assert.equal(calls.filter((entry) => entry === "POST " + route + " 201").length,1);
+          }
+          assert.equal(calls.filter((row) => row === "POST deployments 202").length,1);
+          assert.equal(calls.filter((row) => row === "POST register 200").length,1);
           phase("configure");
           await fill("new-project","phase1-project");
           await fill("new-binding","phase1-repository");
@@ -624,6 +647,45 @@ try {
           assert.ok(paused.command.paused && paused.version === 2 && !paused.ready);
           await button(/恢复执行器|Resume executor/).waitFor();
           phase("paused");
+        } else if (process.env.MATRIX_CONSOLE_ACTION==="rollback") {
+          phase("observe-deployment");
+          const second = await page.context().newPage();
+          try {
+            await second.goto(origin+"/console/");
+            await signedIn(second).waitFor();
+            await second.getByRole("button",{name:title}).click();
+            const prepare = async (p) => {
+              const region = p.getByRole("region",{name:title});
+              await region.locator('input[name="pipeline"]').fill("phase1-pipeline");
+              await region.locator('button[type="submit"]').click();
+              const open = region.getByRole("button",{name:/^回滚部署$|^Roll back deployment$/});
+              await open.click();
+              const confirm = region.getByRole("group",{name:/确认回滚|Confirm rollback/});
+              await confirm.getByText("phase1-application-r1",{exact:true}).waitFor();
+              return confirm.getByRole("button",{name:/确认回滚|Confirm rollback/});
+            };
+            const first = await prepare(page);
+            const retry = await prepare(second);
+            phase("confirm-rollback");
+            const confirm = async (p,action) => {
+              const [ack]=await Promise.all([
+                p.waitForResponse((r)=>new URL(r.url()).pathname.endsWith("/phase1-pipeline/delivery/rollback") && r.request().method()==="POST"),
+                action.click()
+              ]);
+              assert.equal(ack.status(),200);
+              const body=await ack.json();
+              assert.equal(body.generation,2);
+              assert.equal(body.previousRevisionId,"phase1-application-r1");
+              return body;
+            };
+            const ack=await confirm(page,first);
+            phase("observe-restored-generation");
+            await workspace.getByText(/已回滚|Rolled back/,{exact:true}).first().waitFor({timeout:135000});
+            phase("replay-confirmation");
+            assert.deepEqual(await confirm(second,retry),ack);
+            report.execution.rollbackRequests=2;
+            phase("rolled-back");
+          }finally{await second.close();}
         } else {
           assert.equal(process.env.MATRIX_CONSOLE_ACTION,"resume");
           phase("resume");

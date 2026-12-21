@@ -151,3 +151,29 @@ func TestMainlineRequiresTheActiveRevisionAndExactMerge(t *testing.T) {
 		}
 	}
 }
+
+func TestRollbackDecisionIsBoundToOneHostedGeneration(t *testing.T) {
+	e := Enrollment{Destination: Destination{RevisionDigest: "revision"}, Target: DeliveryTarget{Deployment: "prod"}}
+	d := Delivery{Candidate: Candidate{RunID: "run-one", Revision: "revision"}, Phase: Deployed, Version: 8, Artifact: &ArtifactVersion{ID: "artifact-one"}, Handoff: Handoff{Generation: 2, Observed: 6, Previous: "original"}}
+	r := RollbackRequest{RunID: "run-one", Version: 8, ArtifactID: "artifact-one", Deployment: "prod", Generation: 2, Previous: "original"}
+	if !r.Matches(e, d) {
+		t.Fatal("current release denied")
+	}
+	for _, f := range []func(*RollbackRequest){
+		func(v *RollbackRequest) { v.Generation++ }, func(v *RollbackRequest) { v.Previous = "foreign" },
+		func(v *RollbackRequest) { v.ArtifactID = "another" }, func(v *RollbackRequest) { v.RunID = "another" },
+		func(v *RollbackRequest) { v.Version-- }, func(v *RollbackRequest) { v.Deployment = "test" },
+	} {
+		v := r
+		f(&v)
+		if v.Matches(e, d) {
+			t.Fatal("stale or redirected rollback")
+		}
+	}
+	for _, phase := range []DeliveryPhase{RollingBack, RolledBack, Deploying, Published, Pending} {
+		d.Phase = phase
+		if r.Matches(e, d) {
+			t.Errorf("unexpected rollback in %s", phase)
+		}
+	}
+}

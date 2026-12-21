@@ -65,6 +65,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
+            ('executor_capacity'), ('executor_registrations'), ('rollback_requests'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -99,6 +100,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
+            ('executor_capacity'), ('executor_registrations'), ('rollback_requests'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -139,6 +141,10 @@ BEGIN
            AND policy.roles = ARRAY['matrix_devops_owner']::name[]
            AND policy.qual = 'true'
     ) OR has_table_privilege('matrix_devops_worker','delivery.executor_assignments','SELECT')
+      OR has_table_privilege('matrix_devops_api','delivery.executor_registrations','UPDATE,DELETE,TRUNCATE')
+      OR has_table_privilege('matrix_devops_api','delivery.rollback_requests','UPDATE,DELETE,TRUNCATE')
+      OR has_column_privilege('matrix_devops_api','delivery.executor_capacity','public_key','UPDATE')
+      OR has_table_privilege('matrix_devops_worker','delivery.executor_capacity','SELECT')
       OR has_table_privilege('matrix_devops_api','delivery.executor_assignments','UPDATE,DELETE,TRUNCATE')
       OR has_column_privilege('matrix_devops_api','delivery.delivery_executors','profile','UPDATE')
       OR has_column_privilege('matrix_devops_api','delivery.delivery_executors','principal','UPDATE')

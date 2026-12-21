@@ -312,6 +312,20 @@ func (o operator) reconcile(ctx context.Context, mode string) error {
 		current = next
 		return nil
 	}
+	// Existing operator-enrolled consoles record the same durable decision.
+	if mode == "rollback" && state.Executor != nil && state.Rollback == nil && current.Artifact != nil && (current.Phase == domain.Deployed || current.Phase == domain.DeployFailed) {
+		r := domain.RollbackRequest{RunID: c.RunID, Version: current.Version, ArtifactID: devops.ResourceID(current.Artifact.ID), Deployment: e.Target.Deployment, Generation: current.Handoff.Generation, Previous: current.Handoff.Previous}
+		var receipt domain.RollbackRequest
+		if o.exchange(ctx, grant, endpoint+"/rollback", r, &receipt) != nil || receipt != r {
+			return mainline.ErrStale
+		}
+	}
+	if state.Rollback != nil && state.Rollback.Matches(e, current) {
+		mode = "rollback"
+	}
+	if mode == "recovery" && current.Phase != domain.RollingBack && current.Phase != domain.Deploying {
+		return nil
+	}
 	if e.Target != (domain.DeliveryTarget{}) && current.Artifact != nil {
 		return mainline.ReconcileHosting(ctx, hostingAPI{o, grant}, e, current, state, mode == "rollback", func(p domain.DeliveryPhase, h domain.Handoff) error { handoff = h; return transition(p, nil) })
 	}

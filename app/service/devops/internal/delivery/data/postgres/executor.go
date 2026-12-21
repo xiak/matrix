@@ -32,7 +32,9 @@ func (t mainlineTx) Configuration(ctx context.Context) (devops.Pipeline, devops.
 func (t mainlineTx) Observe(ctx context.Context, h domain.ExecutorHeartbeat) error {
 	result, err := t.tx.Exec(ctx, `INSERT INTO delivery.delivery_executors AS x
  (tenant_id,id,connection_id,principal,profile,decision_id,seen_at,ready_for)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+ SELECT $1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$8 WHERE NOT EXISTS(
+ SELECT FROM delivery.executor_registrations r WHERE r.tenant_id=$1 AND r.executor_id=$2
+ AND (r.principal<>$4 OR r.document<>$5))
  ON CONFLICT (tenant_id,id) DO UPDATE SET seen_at=excluded.seen_at,ready_for=excluded.ready_for
  WHERE x.principal=excluded.principal AND x.profile=excluded.profile AND x.seen_at<excluded.seen_at`,
 		t.auth.TenantID, h.Profile.ID, h.Profile.Binding.SourceConnectionID, t.auth.Subject, h.Profile, t.auth.DecisionID, h.ObservedAt, h.ReadyFor)

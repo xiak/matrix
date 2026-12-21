@@ -1,0 +1,161 @@
+import { HttpProblem, requestJSON, requestToken } from "@/infrastructure/http/jsonRequest";
+import { pipelineID, type Timeline } from "./delivery";
+import { namePattern, pause, setupClient, type Location, type Slot, type Stage } from "./provisioning";
+
+type Starter = {
+  locator: string; digest: string; placementPolicyId: string; secretId: string; secretVersion: string;
+  setting: string; configurationDigest: string;
+};
+export type Catalog = {
+  digest: string; online: boolean; registered?: Slot["profile"];
+  capacity: {
+    sourceConnectionId: string; scope: { tenantId: string }; registryPin: string;
+    repositories: Slot["profile"]["binding"][]; hosting: boolean; starter?: Starter;
+  };
+};
+export type Registration = {
+  executorId: string; repository: string; externalRepositoryId: string; authorizeRepository: boolean;
+  hosting: "none" | "new" | "existing"; applicationId: string; deploymentId: string; component: string;
+};
+const validName = new RegExp("^" + namePattern + "$");
+const digest = /^sha256:[a-f0-9]{64}$/;
+const registry = /^team\/[a-z0-9]+([._-][a-z0-9]+)*$/;
+const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
+function conflict(): never { throw new HttpProblem(409, "SETUP_CHANGED"); }
+
+async function fingerprint(body: unknown) {
+  const data = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(body)));
+  return "sha256:" + Array.from(new Uint8Array(data), (n) => n.toString(16).padStart(2, "0")).join("");
+}
+
+type Operation = { scope: { tenantId: string }; target: { id: string; kind: string }; action: string; state: string };
+type Hosted = { metadata: { id: string; resourceVersion: number; scope: { tenantId: string } } };
+type Deployment = Hosted & { generation: number; spec: { applicationRevisionId: string; components: { name: string; replicas: number }[] };
+  status: { phase: string; observedGeneration: number; observedApplicationRevisionId: string } };
+type Revision = Hosted & { spec: { applicationId: string; components: { name: string }[] } };
+
+export function registrationClient(tenant: string, credential: string, signal: AbortSignal) {
+  const headers = { Authorization: "Bearer " + credential };
+  const devops = "/api/platform/devops/v1/";
+  const hosting = "/api/platform/paas/v1/";
+  const read = <T,>(url: string) => requestJSON<T>(url, { signal, headers });
+  const post = <T,>(url: string, body: unknown, key: string) => requestJSON<T>(url, {
+    signal, method: "POST", headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": key },
+    body: JSON.stringify(body)
+  });
+  const route = (source: string) => {
+    if (!tenant || !validName.test(source)) conflict();
+    return devops + "source-connections/" + source + "/";
+  };
+
+  // PaaS authorizes every command under the interactive user. A retry uses
+  // the same request identity and never updates a colliding resource.
+  async function create(kind: string, action: string, collection: string, id: string, data: object) {
+    const body = { id, name: id, ...data };
+    const receipt = await post<Operation>(hosting + collection, body, await fingerprint([tenant, action, body]));
+    if (receipt.scope.tenantId !== tenant || receipt.action !== action || receipt.target.id !== id ||
+        receipt.target.kind !== kind || (action !== "DEPLOY" && receipt.state !== "SUCCEEDED")) conflict();
+  }
+
+  async function launch(c: Registration, s: Starter) {
+    const app = c.applicationId;
+    if (app.length > 50 || s.locator !== "offline.matrix.invalid/verification" || !digest.test(s.digest) ||
+        !digest.test(s.configurationDigest) || ![s.placementPolicyId, s.secretId, s.secretVersion].every((x) => validName.test(x))) conflict();
+    const config = app + "-config";
+    const revision = app + "-r1";
+    await create("Application", "CREATE_APPLICATION", "applications", app, {});
+    await create("Configuration", "CREATE_CONFIGURATION", "configurations", config, { applicationId: app });
+    await create("ConfigurationRevision", "CREATE_CONFIGURATION_REVISION", "configuration-revisions", config + "-r1",
+      { spec: { configurationId: config, values: { MATRIX_SETTING: s.setting, MATRIX_GENERATION: "1" }, contentDigest: s.configurationDigest } });
+    const components = [{ name: c.component, artifact: { kind: "OCI_IMAGE", locator: s.locator, digest: s.digest },
+      resources: { cpuMillis: 100, memoryBytes: 33554432 },
+      endpoints: [{ name: "ready", port: 8080, protocol: "HTTP", visibility: "PRIVATE" }],
+      inputs: [{ name: "settings", kind: "CONFIGURATION", injection: "ENV", required: true },
+        { name: "credential", kind: "SECRET", injection: "FILE", required: true }] }];
+    await create("ApplicationRevision", "CREATE_APPLICATION_REVISION", "application-revisions", revision,
+      { spec: { applicationId: app, revision: "revision-0001", contentDigest: await fingerprint([app, components]), components } });
+    await create("Deployment", "DEPLOY", "deployments", c.deploymentId, { spec: { applicationRevisionId: revision,
+      placementPolicyId: s.placementPolicyId, desiredState: "RUNNING", components: [{ name: c.component, replicas: 1,
+        bindings: [{ name: "settings", configurationRevisionId: config + "-r1" },
+          { name: "credential", secretVersion: { secretId: s.secretId, version: s.secretVersion } }] }] } });
+  }
+
+  async function target(c: Registration): Promise<Location> {
+    for (let i = 0; i < 75; i++) {
+      const d = await read<Deployment>(hosting + "deployments/" + c.deploymentId);
+      if (d.metadata.id !== c.deploymentId || d.metadata.scope.tenantId !== tenant ||
+          !positive(d.metadata.resourceVersion) || !positive(d.generation) || !pipelineID.test(d.spec.applicationRevisionId) ||
+          !d.spec.components.some((v) => v.name === c.component && v.replicas > 0) ||
+          (c.hosting === "new" && (d.generation !== 1 || d.spec.applicationRevisionId !== c.applicationId + "-r1"))) conflict();
+      if (d.status.phase === "READY" && d.generation === d.status.observedGeneration &&
+          d.spec.applicationRevisionId === d.status.observedApplicationRevisionId) {
+        const r = await read<Revision>(hosting + "application-revisions/" + d.spec.applicationRevisionId);
+        if (r.metadata.id !== d.spec.applicationRevisionId || r.metadata.scope.tenantId !== tenant ||
+            r.spec.applicationId !== c.applicationId || !r.spec.components.some((v) => v.name === c.component)) conflict();
+        return { applicationId: c.applicationId, deploymentId: c.deploymentId, component: c.component,
+          generation: d.generation, resourceVersion: d.metadata.resourceVersion };
+      }
+      if (c.hosting !== "new" || ["STOPPED", "FAILED"].includes(d.status.phase)) conflict();
+      await pause(signal);
+    }
+    throw new HttpProblem(503, "DEPLOYMENT_PENDING");
+  }
+
+  return {
+    async catalog(source: string) {
+      const result = await read<Catalog>(route(source) + "capacity");
+      const v = result.capacity;
+      if (!result.online || !digest.test(result.digest) || v.scope.tenantId !== tenant || !digest.test(v.registryPin) ||
+          v.sourceConnectionId !== source || !Array.isArray(v.repositories) || !v.repositories.length || v.repositories.length > 64 ||
+          v.repositories.some((r) => r.sourceConnectionId !== source || !/^[1-9]\d*$/.test(r.externalRepositoryId) ||
+            !/^[\w.-]+\/[\w.-]+$/.test(r.repositoryPath) || !r.trustedDefaultBranch)) conflict();
+      return result;
+    },
+    async register(c: Registration, data: Catalog, stage: (s: Stage) => void) {
+      const v = data.capacity;
+      const binding = v.repositories.find((b) => b.externalRepositoryId === c.externalRepositoryId);
+      if (v.scope.tenantId !== tenant || !binding || !validName.test(c.executorId) || !registry.test(c.repository) || c.repository.length > 128 ||
+          !c.authorizeRepository || !data.online || !digest.test(data.digest)) conflict();
+      let location: Location | undefined;
+      if (c.hosting !== "none") {
+        if (!v.hosting || ![c.applicationId,c.deploymentId,c.component].every((id) => validName.test(id))) conflict();
+        stage("establish");
+        if (c.hosting === "new") {
+          if (!v.starter) conflict();
+          await launch(c, v.starter);
+        }
+        location = await target(c);
+      }
+      stage("registering");
+      const command = { capacityDigest: data.digest, executorId: c.executorId, externalRepositoryId: c.externalRepositoryId,
+        authorizeRepository: true, repository: c.repository, target: location };
+      const registered = await post<Slot["profile"]>(route(v.sourceConnectionId) + "register", command, requestToken("register-"));
+      const same = (p: Slot["profile"]) => p.id === c.executorId && p.scope.tenantId === tenant && p.registryPin === v.registryPin &&
+        p.binding.sourceConnectionId === v.sourceConnectionId && p.binding.externalRepositoryId === binding.externalRepositoryId &&
+        p.binding.repositoryPath === binding.repositoryPath && p.binding.trustedDefaultBranch === binding.trustedDefaultBranch &&
+        p.repository === c.repository && p.target?.deploymentId === location?.deploymentId && p.target?.applicationId === location?.applicationId &&
+        p.target?.component === location?.component && p.target?.resourceVersion === location?.resourceVersion && p.target?.generation === location?.generation;
+      if (!same(registered)) conflict();
+      const client = setupClient(tenant, credential, signal);
+      for (let i = 0; i < 32; i++) {
+        const values = await client.pool(v.sourceConnectionId);
+        const item = values.find((x) => x.profile.id === registered.id);
+        if (item && !same(item.profile)) conflict();
+        if (item?.online) return item;
+        await pause(signal);
+      }
+      throw new HttpProblem(503, "REGISTRATION_PENDING");
+    },
+    async rollback(t: Timeline) {
+      const d = t.deliveries[0];
+      const destination = t.enrollment?.target;
+      if (!t.executor || !destination || !d?.handoff || !d.artifact || !positive(d.version) ||
+          !["DEPLOYED","DEPLOY_FAILED"].includes(d.phase) || d.artifact.input.runId !== d.candidate.runId) conflict();
+      const body = { runId: d.candidate.runId, version: d.version, artifactId: d.artifact.id, deploymentId: destination.deploymentId,
+        generation: d.handoff.generation, previousRevisionId: d.handoff.previousRevisionId };
+      const result = await post<typeof body>(devops + "pipelines/" + t.pipelineId + "/delivery/rollback",body,await fingerprint(body));
+      if (Object.entries(body).some(([k,value]) => result[k as keyof typeof body] !== value)) conflict();
+      return body;
+    }
+  };
+}

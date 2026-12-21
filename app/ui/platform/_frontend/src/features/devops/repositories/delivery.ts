@@ -33,7 +33,8 @@ export type Timeline = {
   revisionDigest: string;
   enrollment?: { destination: Destination; target?: { applicationId: string; deploymentId: string; component: string; generation: number; resourceVersion: number } };
   checks: { runId: string; state: typeof states[number]; changeNumber: number; headCommit: string; updatedAt: string }[];
-  deliveries: { candidate: Candidate; phase: typeof phases[number]; attempt: number; observedAt: string; artifact?: Artifact; handoff?: ApplicationDelivery }[];
+  rollbackRequest?: { runId: string; version: number; artifactId: string; deploymentId: string; generation: number; previousRevisionId: string };
+  deliveries: { version: number; candidate: Candidate; phase: typeof phases[number]; attempt: number; observedAt: string; artifact?: Artifact; handoff?: ApplicationDelivery }[];
   artifacts: Artifact[];
 };
 

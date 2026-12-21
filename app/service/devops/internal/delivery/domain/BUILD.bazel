@@ -10,6 +10,7 @@ matrix_go_library(
         "mainline.go",
         "pipeline.go",
         "publication.go",
+        "registration.go",
         "run_lifecycle.go",
         "source.go",
     ],
