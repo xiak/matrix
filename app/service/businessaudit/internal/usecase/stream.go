@@ -486,12 +486,12 @@ func (s *Stream) waitForReplay(ctx context.Context, pause time.Duration, prior u
 				if index != 0 && peer == index {
 					return
 				}
-				// Give a warm peer at least one heartbeat to report
-				// the current page. If it still covers the whole previous
-				// prefix, pace one page at a time. A stalled peer will
-				// fall outside this bound on the very next admission.
+				// With a single new entry, the next quorum check can
+				// start on the first tick. A two-entry page gives the
+				// peer a full heartbeat to catch up. A stalled peer falls
+				// outside either bound on the very next admission.
 				if s.capacity > domain.SegmentLimit && prior != 0 && index > prior && index-prior <= 2 &&
-					peer >= prior && peer < index && time.Since(started) >= 160*time.Millisecond {
+					peer >= prior && peer < index && (index-prior == 1 || time.Since(started) >= 160*time.Millisecond) {
 					return
 				}
 			} else if peer == 0 || index <= peer {
@@ -509,6 +509,13 @@ func (s *Stream) admissionLimit(localThrough int64, queued int) int {
 		return s.capacity
 	}
 	if localThrough == 0 || s.progress.Load() != localThrough {
+		// A warm switch with the same published prefix on both sites
+		// can admit one segment without an extra search refresh for a
+		// small first batch. Never wait for a second segment on takeover.
+		index := s.applied.Load()
+		if index > 0 && s.progress.Load() > 0 && s.peerPublication == index && s.segmentSize > domain.SegmentLimit {
+			return min(s.segmentSize, domain.ProjectionLimit/2)
+		}
 		return 64
 	}
 	if s.segmentSize <= domain.SegmentLimit || queued >= s.capacity {
@@ -670,9 +677,14 @@ func (s *Stream) Run(ctx context.Context) error {
 		case <-time.After(300 * time.Millisecond):
 			continue
 		case first := <-s.queue:
-			// A new ingress should not wait for a full projection window
-			// before confirming its first requests. Once it has advanced
-			// the prefix itself, use the subscribed window again.
+			// Do not carry a previous producer wave across a handover.
+			// Refresh only the advisory hint for the verified prefix.
+			if localThrough == 0 || s.progress.Load() != localThrough {
+				previous, carried = 0, false
+				if s.replica != nil && s.replica.ReportProgress != nil {
+					s.peerPublication = s.replica.ReportProgress(s.applied.Load())
+				}
+			}
 			limit := s.admissionLimit(localThrough, 1+len(s.queue))
 			batch := s.gather(ctx, first, limit, previous, carried)
 			carried = false

@@ -522,8 +522,34 @@ func TestStandbySharesPublicationOnlyForBackloggedHealthyPeer(t *testing.T) {
 		{19, 683, 1024}, {20, 704, 1024}, {20, 832, 1024}, {0, 1024, 1024},
 	} {
 		s.peerPublication = tc.peer
-		if got := s.admissionLimit(81, tc.queued); got != tc.want || s.admissionLimit(0, tc.queued) != 64 || s.admissionLimit(80, tc.queued) != 64 {
+		if got := s.admissionLimit(81, tc.queued); got != tc.want {
 			t.Fatal("unbounded handover admission", tc, got)
+		}
+	}
+}
+
+func TestOnlyAnAlignedWarmPrefixCanTakeOverWithOneSegment(t *testing.T) {
+	for _, standby := range []bool{false, true} {
+		for _, tc := range []struct {
+			segment     int
+			index, peer uint64
+			through     int64
+			want        int
+		}{
+			{256, 20, 20, 81, 256}, // ordinary plan
+			{512, 0, 0, 0, 64}, {512, 20, 20, 0, 64},
+			{512, 20, 0, 81, 64}, {512, 20, 19, 81, 64}, {512, 20, 21, 81, 64},
+			{384, 20, 20, 81, 384}, {512, 20, 20, 81, 512}, {1024, 20, 20, 81, 512},
+		} {
+			s := NewStream(domain.Source{}, nil, nil, nil, standby, domain.Plan{EventsPerSegment: tc.segment, MaxPending: 1024})
+			s.applied.Store(tc.index)
+			s.progress.Store(tc.through)
+			s.peerPublication = tc.peer
+			for _, prior := range []int64{0, 80} {
+				if got := s.admissionLimit(prior, 1024); got != tc.want || s.visible(tc.through+1) || s.Ready() == nil {
+					t.Fatal("warm admission changed authority or exceeded one segment", standby, tc, prior, got)
+				}
+			}
 		}
 	}
 }
@@ -749,7 +775,7 @@ func TestWarmReturnPacesOneActualPublication(t *testing.T) {
 		prior, peer uint64
 		want        time.Duration
 	}{
-		{19, 19, 160 * time.Millisecond}, // one segment
+		{19, 19, 40 * time.Millisecond},  // one segment
 		{18, 18, 160 * time.Millisecond}, // two segments in the same page
 		{18, 19, 160 * time.Millisecond},
 		{19, 18, 800 * time.Millisecond}, // more than the latest page
