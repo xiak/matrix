@@ -446,6 +446,19 @@ func (s *Stream) replayReserve(submitted int, published int64, elapsed time.Dura
 	return max(340*time.Millisecond, min(elapsed/2, 520*time.Millisecond))
 }
 
+const primaryReplayBudget = 400 * time.Millisecond
+
+// After the first reservation, a fresh majority read may have brought
+// a newer published cursor. If the same page is still outstanding, let
+// the peer finish within the original budget. A new local publication
+// supersedes the old reservation, even if the peer is further behind.
+func (s *Stream) remainingReplay(index uint64, until time.Time) time.Duration {
+	if index == 0 || s.applied.Load() != index || s.peerPublication == 0 || s.peerPublication >= index {
+		return 0
+	}
+	return max(0, time.Until(until))
+}
+
 // The local hint may move during a pause. Recheck the already received
 // status without sending additional WAN requests. A recovering primary
 // may be applying two log entries from one publication. Distinguish this
@@ -589,8 +602,8 @@ gather:
 
 func (s *Stream) Run(ctx context.Context) error {
 	recovered := false
-	var resume time.Time
-	var priorPublication uint64
+	var resume, until time.Time
+	var priorPublication, paced uint64
 	var localThrough int64
 	var previous int
 	var carried bool
@@ -626,12 +639,23 @@ func (s *Stream) Run(ctx context.Context) error {
 			continue
 		}
 		recovered = true
-		// A reservation ends with a fresh quorum check. Never extend it
-		// by starting a new timer for the remaining interval.
+		// Each pause ends with a fresh quorum check. Only the preferred
+		// site can use the remainder of the same fixed budget, once.
 		if pause := time.Until(resume); pause > 0 {
+			if !s.standby && resume.Before(until) {
+				paced = s.applied.Load()
+			}
 			s.waitForReplay(ctx, pause, priorPublication)
 			resume = time.Time{}
 			continue
+		}
+		if paced != 0 {
+			pause := s.remainingReplay(paced, until)
+			paced = 0
+			if pause > 0 {
+				s.waitForReplay(ctx, pause, priorPublication)
+				continue
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -669,7 +693,9 @@ func (s *Stream) Run(ctx context.Context) error {
 				carried = len(s.queue) > 0
 				localThrough = s.progress.Load()
 				justPublished = localThrough > before
-				resume = time.Now().Add(s.replayReserve(len(batch), localThrough-before, time.Since(started)))
+				now := time.Now()
+				resume = now.Add(s.replayReserve(len(batch), localThrough-before, now.Sub(started)))
+				until = now.Add(primaryReplayBudget)
 			}
 			for i, r := range batch {
 				if e != nil {
