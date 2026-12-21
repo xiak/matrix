@@ -29,6 +29,7 @@ go_test(
     name = "localcontainer_test",
     srcs = [
         "configuration_test.go",
+        "credential_linux_test.go",
         "endpoint_test.go",
         "recovery_inventory_test.go",
     ],
