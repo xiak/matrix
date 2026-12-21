@@ -1,6 +1,6 @@
 # FEAT-015　评审决策、任务与验收
 
-**当前状态　分批实施。** [设计评审](https://github.com/xiak/matrix/pull/92)已通过。代码托管和 OCI 仓库已分别独立交付。每个任务按下方证据限定适用的版本、安装形态和能力。
+**当前状态　分批实施。** [设计评审](https://github.com/xiak/matrix/pull/92)已通过。代码托管和 OCI 仓库已分别独立交付。受限 Go 流水线已完成从托管仓库到可执行镜像的组合验收。每个任务按下方证据限定适用的版本、安装形态和能力。
 
 [需求编号](FEAT-015-requirements.md) · [整体架构](../../architecture/ADR-0006-devops-composition.md) · [独立服务](FEAT-015-services.md) · [详细设计](FEAT-015-design.md) · [采用记录](../../adoption/FEAT-015-devops.md)
 
@@ -113,4 +113,10 @@ D01 的安装态重放与取消恢复已在[外部 Gitea 验收](https://github.
 
 组合验收覆盖 D04、D05、D06、D08、D09 的受限场景。独立的测试发送器为真实 Gitea MR 内容签名，Matrix 取源并在隔离环境执行固定 Go 任务，回写检查。另一名用户评审并合并，运营方按[单次授权契约](../FEAT-011-mainline-oci-publication.md#implemented-delivery-profile)指定准确主干提交和 Zot 目的地。验收拒绝把 MR 头冒充主干，核对合并父提交、流水线修订与审批，按摘要取回清单、配置和镜像层，离线运行样例，重复授权只保留一份确认回执。卸载 DevOps 后再次核对 Git 主干及 OCI 清单。
 
+[组合交付 #96](https://github.com/xiak/matrix/pull/96) 的[签名安装验收](https://github.com/xiak/matrix/actions/runs/50753129622)用时 18 分 59 秒，Runner 累计 1,134 秒。[主干集成](https://github.com/xiak/matrix/actions/runs/50755948933)提交 `6b5cdc300` 与受验提交 `00bb81b60` 的 Git 文件树一致。样例 `team/sum` 按 `sha256:8aa74fc40074422791aa52c8bfa16b0ca95444f34d0c9c046418be2e349e4d16` 读回，在无网络、无仓库凭据、只读文件系统的非特权沙箱中输出 `11`。重放审计送达两条。卸载 DevOps 后，主干与清单再次核对成功。该摘要只标识临时验收实例中的制品。
+
 本阶段限 Linux/amd64、双亲合并、固定离线 Go 工具链与本地回执。Gitea 原生事件投递、所有写入口的强制准入、自动主干触发、线上制品台账与控制台、应用部署和完整 A01–A14 矩阵仍需分别验收。
+
+### 6.2 严格权限下的开通与重试
+
+工作进程使用 `umask 077` 时，新建凭据保留产品声明的 `0600` 或 `0640` 权限。重放既不轮换凭据，也不修复权限异常的存量文件。`TestCredentialReplayWithRestrictiveUmask` 在修复前复现组读权限丢失，修复后通过。独立开通重试契约在 `077`、`022` 下均通过。使用 `077` 在 Linux/amd64 重新验证两个产品的真实协议、隔离、冷恢复与终止，Gitea 用时 144.36 秒，Zot 用时 111.73 秒。两项与本地单元测试共享主机，耗时仅用于复验记录。
