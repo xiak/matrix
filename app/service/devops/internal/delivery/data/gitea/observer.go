@@ -312,7 +312,8 @@ func providerJSON(
 	if response.StatusCode != http.StatusOK {
 		return response.StatusCode, nil
 	}
-	if !validJSONMediaType(response.Header.Get("Content-Type")) {
+	if !validJSONMediaType(response.Header.Get("Content-Type")) ||
+		strings.Contains(strings.Join(response.Header.Values("Link"), ","), `rel="next"`) {
 		return response.StatusCode, errors.New("provider response media type is invalid")
 	}
 	if rejectAmbiguousJSON(content) != nil || json.Unmarshal(content, target) != nil {

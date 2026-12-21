@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	devops "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/internal/processconfig"
 )
@@ -17,7 +18,7 @@ type Journal struct{ Root string }
 
 func (j Journal) Record(v domain.ArtifactVersion, confirm bool) (bool, error) {
 	id, err := v.CommandID()
-	if err != nil || id != v.ID {
+	if err != nil || id != v.ID || devops.ValidateDigest("manifestDigest", v.ManifestDigest) != nil {
 		return false, domain.ErrPublicationDenied
 	}
 	raw, err := json.Marshal(v)
