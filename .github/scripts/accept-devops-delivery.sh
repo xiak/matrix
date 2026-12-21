@@ -269,7 +269,9 @@ GO
     sleep 12
     kill -0 "$runner_pid"
     curl --noproxy '*' --fail --silent --show-error --max-time 3 http://127.0.0.1:18987/ready >/dev/null
-    [[ "$(delivery_sql "SELECT count(*),max(fencing_token) FROM delivery.pipeline_run_tasks WHERE stage='VERIFY'")" == '1|0' ]]
+    # The first claim creates the VERIFY task. Before it, only the run exists.
+    [[ "$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')" == VERIFYING ]]
+    [[ "$(delivery_sql "SELECT count(*) FROM delivery.pipeline_run_tasks WHERE stage='VERIFY'")" == 0 ]]
     MATRIX_CONSOLE_ACTION=resume selection_browser resume-executor dynamic-retained
     jq -e '.execution.consoleStage=="ready"' "$work/evidence/resume-executor/report.json" >/dev/null
     [[ "$(delivery_sql 'SELECT count(*) FROM delivery.executor_assignments')" == 3 ]]
