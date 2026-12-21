@@ -1,8 +1,15 @@
 package gitea
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
+
+	devops "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 )
 
 func TestProtectedMergeRequiresIndependentCurrentVotes(t *testing.T) {
@@ -51,5 +58,59 @@ func TestProtectedMergeRequiresIndependentCurrentVotes(t *testing.T) {
 	p.DismissStale = false
 	if p.permits(1, head, votes) {
 		t.Fatal("accepted weak review policy")
+	}
+}
+
+func TestNativeHookRecoversLostResponseAndRefusesRetargeting(t *testing.T) {
+	const origin = "https://127.0.0.1:23000"
+	p := domain.ExecutorProfile{ID: "runner", Scope: devops.ResourceScope{TenantID: "tenant"}, PublicKey: strings.Repeat("a", 64),
+		Source:      devops.SourceConnectionSpec{AdapterID: AdapterID, EndpointOrigin: "https://git-23000-" + strings.Repeat("a", 48) + ".managed.matrix.invalid:13306", FetchCredentialRef: "read", ReportCredentialRef: "report", WebhookSecretRef: "secret"},
+		Binding:     devops.RepositoryBindingSpec{SourceConnectionID: "source", ExternalRepositoryID: "42", RepositoryPath: "team/service", TrustedDefaultBranch: "main"},
+		RegistryPin: domain.ContentDigest([]byte("cert")), Repository: "team/service"}
+	token, secret := bytes.Repeat([]byte("t"), 32), bytes.Repeat([]byte("s"), 32)
+	var hooks []nativeHook
+	posted := 0
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "token "+string(token) || r.URL.Scheme+"://"+r.URL.Host != origin {
+			t.Fatal("unexpected authority")
+		}
+		var result any
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/repos/team/service":
+			result = repositoryResponse{ID: 42, FullName: "team/service", DefaultBranch: "main", URL: origin + "/api", HTMLURL: origin + "/team/service", CloneURL: origin + "/team/service.git", ObjectFormatName: "sha1"}
+		case "GET /api/v1/repos/team/service/hooks":
+			result = append([]nativeHook{}, hooks...)
+		case "POST /api/v1/repos/team/service/hooks":
+			var h nativeHook
+			if json.NewDecoder(r.Body).Decode(&h) != nil || h.Config["secret"] != string(secret) || h.Config["url"] != eventSink {
+				t.Fatal("unbound provider hook")
+			}
+			posted++
+			h.ID = 12
+			delete(h.Config, "secret")
+			hooks = append(hooks, h)
+			return nil, io.ErrUnexpectedEOF
+		default:
+			t.Fatal("unexpected side effect")
+		}
+		raw, _ := json.Marshal(result)
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
+	})}
+	ensure := func() error { return EnsureNativeHook(t.Context(), client, p, token, secret) }
+	if ensure() == nil || ensure() != nil || posted != 1 {
+		t.Fatal("ambiguous creation must converge without another write")
+	}
+	original := hooks[0]
+	for _, mutate := range []func(*nativeHook){func(h *nativeHook) { h.Active = false }, func(h *nativeHook) { h.Name = "someone-else" }, func(h *nativeHook) { h.Events = []string{"push"} }, func(h *nativeHook) { h.Branch = "other" }} {
+		h := original
+		mutate(&h)
+		hooks = []nativeHook{h}
+		if ensure() == nil || posted != 1 {
+			t.Fatal("adopted a mismatched hook")
+		}
+	}
+	hooks = []nativeHook{original, original}
+	if ensure() == nil || posted != 1 {
+		t.Fatal("duplicated or ambiguous webhook")
 	}
 }

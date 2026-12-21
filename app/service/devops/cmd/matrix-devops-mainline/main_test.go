@@ -112,3 +112,55 @@ func TestOnlyAnUnambiguousPrivateApprovalCanSelectResources(t *testing.T) {
 		}
 	}
 }
+
+func TestExecutorPinsOneApprovedBuildAndCannotBroadenAnAssignment(t *testing.T) {
+	root := t.TempDir()
+	o := operator{root: root}
+	p := domain.ExecutorProfile{Scope: devops.ResourceScope{TenantID: "tenant"}, ID: "node", PublicKey: strings.Repeat("a", 64),
+		Source:      devops.SourceConnectionSpec{AdapterID: "source-adapter-gitea-v1", EndpointOrigin: "https://git-23000-" + strings.Repeat("a", 48) + ".managed.matrix.invalid:13306", FetchCredentialRef: "read", ReportCredentialRef: "write", WebhookSecretRef: "hook"},
+		Binding:     devops.RepositoryBindingSpec{SourceConnectionID: "source", ExternalRepositoryID: "1", RepositoryPath: "team/orders", TrustedDefaultBranch: "main"},
+		RegistryPin: domain.ContentDigest([]byte("cert")), Repository: "team/orders",
+		Target: domain.DeliveryTarget{Application: "orders", Deployment: "app", Component: "web", Generation: 1, Version: 2}}
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c := capacity{Profile: p, Gateway: "https://127.0.0.1:8443", Registry: "https://127.0.0.1:23000", Socket: filepath.Join(root, "runner.sock")}
+	dest := domain.Destination{Scope: p.Scope, ProjectID: "sales", PipelineID: "orders", RevisionDigest: domain.ContentDigest([]byte("revision")), RegistryPin: p.RegistryPin, Repository: p.Repository, Package: "./cmd/orders"}
+	a := domain.Assignment{Version: 1, Pipeline: dest.PipelineID, Enrollment: domain.Enrollment{Target: p.Target, Destination: dest, PublicKey: p.PublicKey},
+		Command: domain.ExecutorCommand{ExecutorID: p.ID, Revision: dest.RevisionDigest, ProfileDigest: p.Digest(), Package: dest.Package, Deploy: true}}
+	grant, err := c.approved(a)
+	if err != nil || grant.Destination != dest || grant.Target != p.Target {
+		t.Fatal("valid assignment rejected")
+	}
+	for range 2 {
+		if err := o.bind(grant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, mutate := range []func(*domain.Assignment){
+		func(a *domain.Assignment) { a.Enrollment.Destination.Scope.TenantID = "other" },
+		func(a *domain.Assignment) { a.Enrollment.Destination.Repository = "team/other" },
+		func(a *domain.Assignment) { a.Enrollment.Destination.Package = "." },
+		func(a *domain.Assignment) { a.Enrollment.Target.Generation++ },
+		func(a *domain.Assignment) { a.Command.Deploy = false },
+		func(a *domain.Assignment) { a.Command.ProfileDigest = domain.ContentDigest([]byte("other")) },
+	} {
+		bad := a
+		mutate(&bad)
+		if _, err := c.approved(bad); err == nil {
+			t.Fatal("accepted an unauthorized assignment")
+		}
+	}
+	a.Enrollment.Target = domain.DeliveryTarget{}
+	a.Command.Deploy = false
+	build, err := c.approved(a)
+	if err != nil || build.Target != (domain.DeliveryTarget{}) {
+		t.Fatal("build-only mode retained hosting authority")
+	}
+	if o.bind(build) == nil {
+		t.Fatal("changed a private grant in place")
+	}
+	if current, err := o.grant(); err != nil || current != grant {
+		t.Fatal("original grant was lost")
+	}
+}

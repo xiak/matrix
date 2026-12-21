@@ -1793,6 +1793,12 @@ BEGIN
 END
 $matrix_source_fetcher_owner_policy$;
 
+-- The SECURITY DEFINER claim function selects a tenant only after it
+-- finds eligible work. Only its non-login owner may inspect all pauses.
+DROP POLICY IF EXISTS owner_executor_dispatch ON delivery.executor_assignments;
+CREATE POLICY owner_executor_dispatch ON delivery.executor_assignments
+    FOR SELECT TO matrix_devops_owner USING (true);
+
 DO $matrix_build_worker_owner_policy$
 DECLARE
     table_name text;

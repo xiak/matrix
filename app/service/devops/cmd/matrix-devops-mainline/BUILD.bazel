@@ -4,8 +4,8 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "matrix-devops-mainline_lib",
     srcs = [
-        "main.go",
         "executor.go",
+        "main.go",
         "release.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/cmd/matrix-devops-mainline",

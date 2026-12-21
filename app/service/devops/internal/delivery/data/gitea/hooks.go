@@ -25,6 +25,12 @@ type nativeHook struct {
 	Events []string          `json:"events"`
 }
 
+func (h nativeHook) matches(name, branch string) bool {
+	return h.ID > 0 && h.Name == name && h.Type == "gitea" && h.Active && h.Branch == branch &&
+		h.Config["url"] == eventSink && h.Config["content_type"] == "json" &&
+		slices.Contains(h.Events, "push") && slices.Contains(h.Events, "pull_request")
+}
+
 // Only the provider adapter knows the private relay address. Never take a
 // URL from a console request or attach a second hook after a lost response.
 func EnsureNativeHook(ctx context.Context, client *http.Client, p domain.ExecutorProfile, token, secret []byte) error {
@@ -50,8 +56,7 @@ func EnsureNativeHook(ctx context.Context, client *http.Client, p domain.Executo
 		if h.Name != name && h.Config["url"] != eventSink {
 			continue
 		}
-		if found || h.ID < 1 || h.Name != name || h.Config["url"] != eventSink || h.Config["content_type"] != "json" || h.Type != "gitea" ||
-			!h.Active || h.Branch != p.Binding.TrustedDefaultBranch || !slices.Contains(h.Events, "push") || !slices.Contains(h.Events, "pull_request") {
+		if found || !h.matches(name, p.Binding.TrustedDefaultBranch) {
 			return domain.ErrPublicationDenied
 		}
 		found = true
@@ -78,7 +83,7 @@ func EnsureNativeHook(ctx context.Context, client *http.Client, p domain.Executo
 	defer resp.Body.Close()
 	var created nativeHook
 	if resp.StatusCode != http.StatusCreated || json.NewDecoder(io.LimitReader(resp.Body, maximumResponseBody)).Decode(&created) != nil ||
-		created.ID <= 0 || created.Name != name || !created.Active || created.Config["url"] != eventSink || created.Branch != p.Binding.TrustedDefaultBranch {
+		!created.matches(name, p.Binding.TrustedDefaultBranch) {
 		return domain.ErrPublicationDenied
 	}
 	return nil
