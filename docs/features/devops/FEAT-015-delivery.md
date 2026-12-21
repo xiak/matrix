@@ -1,6 +1,6 @@
 # FEAT-015　评审决策、任务与验收
 
-**当前状态　分批实施。** [设计评审](https://github.com/xiak/matrix/pull/92)已通过。代码托管和 OCI 仓库已分别独立交付。已通过受限 Go 流水线从 Gitea 原生 MR 到 Zot 制品、应用托管自动部署与回滚的组合验收。每个任务按下方证据限定适用的版本、安装形态和能力。
+**当前状态　分批实施。** [设计评审](https://github.com/xiak/matrix/pull/92)已通过。代码托管和 OCI 仓库已分别独立交付。已通过从空项目在控制台配置 Go 流水线、处理 Gitea 原生 MR、发布 Zot 制品、自动部署到应用托管并回滚的组合验收。每个任务按下方证据限定适用的版本、安装形态和能力。
 
 [需求编号](FEAT-015-requirements.md) · [整体架构](../../architecture/ADR-0006-devops-composition.md) · [独立服务](FEAT-015-services.md) · [详细设计](FEAT-015-design.md) · [采用记录](../../adoption/FEAT-015-devops.md)
 
@@ -112,7 +112,7 @@
 
 D01 的安装态重放与取消恢复已在[外部 Gitea 验收](https://github.com/xiak/matrix/actions/runs/50750811069)通过。审计授权、恢复证据及剩余浏览器矩阵见 [FEAT-009](../FEAT-009-repository-delivery.md)。
 
-原生托管路径覆盖 D04、D05、D06、D08、D09 的受限场景，外接 Gitea 另保留独立验收。操作员为一个激活修订登记签名公钥、租户、项目、仓库和制品目标，在合并前启动受信代理。事件和制品契约见 [FEAT-011](../FEAT-011-mainline-oci-publication.md#implemented-delivery-profile)。
+原生托管路径覆盖 D04、D05、D06、D08、D09 和 D19 的受限场景，外接 Gitea 另有独立验收。操作员提供受信节点和资源授权。[控制台自助交付](FEAT-015-design.md#64-从空白项目启用受管交付)负责创建项目和修订、选择获准使用的执行器和目标。事件和制品契约见 [FEAT-011](../FEAT-011-mainline-oci-publication.md#implemented-delivery-profile)。
 
 | 边界 | 实际断言 | 验收证据 |
 | --- | --- | --- |
@@ -120,10 +120,23 @@ D01 的安装态重放与取消恢复已在[外部 Gitea 验收](https://github.
 | 自动主干与台账 | MR 头不能触发发布。独立评审、受保护主干、合并与推送事件匹配后自动构建。故意拒绝第一次 Zot 写入，未产生成功回执。恢复授权后重试，结果只有一条制品版本，按摘要取回并隔离执行。移除 DevOps 后 Git 主干和 OCI 清单仍可读 | [#99](https://github.com/xiak/matrix/pull/99) · [签名安装](https://github.com/xiak/matrix/actions/runs/50768849255) · [主干集成](https://github.com/xiak/matrix/actions/runs/50771973208) |
 | 流水线控制台 | 卸载重装后，从服务清单打开控制台，核对一个交付回执、一份制品及其在 Zot 中的完整摘要。浏览器在 360 像素宽度下无横向溢出。已确认记录的展示不依赖代码源当前是否就绪 | [#100](https://github.com/xiak/matrix/pull/100) · [签名安装](https://github.com/xiak/matrix/actions/runs/50782724228) · [主干集成](https://github.com/xiak/matrix/actions/runs/50785623776) |
 | 托管发布与恢复 | 订单折扣 MR 经独立评审后自动发布，Zot 首次拒绝写入，恢复授权后确认一份制品。托管第二代通过六个 HTTP 用例。两次回滚请求只推进到第三代，验证原修订、配置、密钥与服务响应。DevOps 重装后控制台仍能核对回滚状态和制品摘要 | [#101](https://github.com/xiak/matrix/pull/101) · [MR 检查](https://github.com/xiak/matrix/actions/runs/50785732235) · [签名安装](https://github.com/xiak/matrix/actions/runs/50785725718) · [主干集成](https://github.com/xiak/matrix/actions/runs/50789794936) |
+| 控制台自助交付 D19 | 开始时没有项目、代码源、绑定、流水线、交付登记和仓库 Hook。Chromium 创建资源，选择 `./cmd/orders` 并启用自动部署，随后暂停执行器。验收脚本确认仓库只有一个有效 Hook。在线 Runner 跨过完整轮询周期仍未领取 MR。暂停期间停机维护，控制台恢复后，待执行的 MR 阻止卸载。原节点重接后自动完成验证，Gitea 仅收到一条成功状态 | [#103](https://github.com/xiak/matrix/pull/103) · [MR 检查](https://github.com/xiak/matrix/actions/runs/50834730023) · [签名验收](https://github.com/xiak/matrix/actions/runs/50834734800) · [主干集成](https://github.com/xiak/matrix/actions/runs/50839060561) |
 
-订单按分计价，满 5,000 分抵扣金额的十分之一，抵扣额向下取整。输入 4,999、5,000 和 12,345 分时，实际应付分别为 4,999、4,500 和 11,111 分。负数、非数字和超过 100,000,000 分的金额均返回 HTTP 400。原版本恢复通过应用托管自身的运行探测核验，回滚不回退持久化业务数据。
+D19 的订单 MR 将原价计费改为满 5,000 分打九折，最多抵扣 2,000 分，抵扣额向下取整。合并前没有可发布的交付。首次写入 Zot 被拒绝时台账没有制品，恢复授权后第二次尝试只产生一个版本。应用托管第二代的 HTTP 报价验证如下。
 
-受验提交 `d1bfdd8d9` 与主干 `6c7dec681` 的 Git 文件树相同。签名验收覆盖独立安装、故障注入、交付、重启、重装和移除，用时 22 分 54 秒，Runner 累计 1,364 秒。临时实例发布到 `team/sum`，清单摘要为 `sha256:d15a401628e7a95284418af271c9574a7ef71b3502a59efa8d11875ec4de7f86`。[复验入口](../../runbooks/managed-service-onboarding.md#托管交付复验)
+| 订单金额（分） | 应付（分） | 验证条件 |
+| ---: | ---: | --- |
+| 4,999 | 4,999 | 未达门槛 |
+| 5,000 | 4,500 | 刚好达标 |
+| 12,345 | 11,111 | 抵扣额取整 |
+| 20,000 | 18,000 | 刚好达到抵扣上限 |
+| 25,000 | 23,000 | 抵扣封顶 |
+
+负数、非数字和超过 100,000,000 分的金额均返回 HTTP 400。重复请求回滚后只有第三代生效，恢复原修订、配置、密钥与服务响应，持久化业务数据不随应用回退。卸载 DevOps 后 Git 与 Zot 仍可读取，重装后控制台核对同一份制品和回滚回执。
+
+受验提交 `ba8262aee` 与主干 `958a5e00b` 的 Git 文件树一致。签名验收用时 20 分 14 秒，Runner 累计 1,208 秒。创建到暂停阶段用时 13 秒。临时实例 `team/sum` 的清单摘要为 `sha256:ffc997e0cac61d71ba025156d134f6cc10e7954425b9bd0d8bcedae1cb1f9960`。[复验入口](../../runbooks/managed-service-onboarding.md#托管交付复验)
+
+另在隔离的 PostgreSQL 18 实例上用 `ee70d7642` 创建存量记录，再执行新版迁移两次并验证安装。20 张原有表的行数和按行排序的内容摘要一致，包括 2 个项目、2 条流水线、34 次执行、3 份构建回执和 1 条交付登记。
 
 控制台从服务清单进入，按租户和流水线读取最近的 MR 检查、分页日志、合并提交、发布尝试与制品摘要。应用托管为可选交付目标。[部署和回滚契约](../FEAT-012-paas-continuous-delivery.md#implemented-delivery-profile)规定目标版本、操作回执与回滚约束。组合安装使用独立的 Gitea、Zot、DevOps 和应用托管包。
 

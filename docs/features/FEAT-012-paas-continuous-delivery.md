@@ -23,11 +23,13 @@ promotion, strategies, or direct provider deployment.
 
 ## Implemented delivery profile
 
-An operator may pin one application, deployment, component, observed generation
-and resource version when enrolling an active pipeline revision. Omitting
-the target keeps publication independent of Application PaaS. The trusted
-agent uses a separate hosting credential and the public PaaS API. The gate
-uses independent temporary sessions. The current API requires both Deployment
+The operator can offer a single ready deployment and component to the
+[console](devops/FEAT-015-design.md#64-从空白项目启用受管交付) in `profile.target`.
+The user can publish to Zot alone or opt into that deployment. The console
+checks the live generation and resource version before provisioning. The
+agent freezes the selected target in the enrollment for the active revision.
+The trusted agent uses a separate hosting credential and the public PaaS
+API. The gate uses independent temporary sessions. The current API requires both Deployment
 update and ApplicationRevision creation decisions for the same subject,
 installation and tenant. Dedicated service identity and the narrower action
 below remain separate admission work.

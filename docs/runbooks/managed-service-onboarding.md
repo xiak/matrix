@@ -166,12 +166,13 @@ docker volume rm $taskVolume
 
 `DEVOPS` 默认使用外部 Gitea。验证[托管交付](../features/devops/FEAT-015-delivery.md#61-组合交付边界)时，在同一工作流选择 `profile=dynamic`、`service_id=DEVOPS`，启用 `compose_delivery`，关闭 `prepare_release`，留空 `accepted_run_id`。工作流在断网的临时安装内准备独立签名包、受保护分支、私网中继和受信运行节点。
 
-[组合验收脚本](../../.github/scripts/accept-devops-delivery.sh)在临时环境中使用以下命令。先按[主干授权契约](../features/FEAT-011-mainline-oci-publication.md#implemented-delivery-profile)和[托管目标契约](../features/FEAT-012-paas-continuous-delivery.md#implemented-delivery-profile)核对节点目录。`$delivery/mainline` 是从签名包提取的代理，`$node` 是该流水线的私有目录。合并前登记目标并启动监听进程。
+[组合验收脚本](../../.github/scripts/accept-devops-delivery.sh)按[主干授权契约](../features/FEAT-011-mainline-oci-publication.md#implemented-delivery-profile)和[托管目标契约](../features/FEAT-012-paas-continuous-delivery.md#implemented-delivery-profile)准备私有目录 `$node`。签名包中的代理 `$delivery/mainline` 在控制台创建项目之前启动。此时目录中已有 `pool.json` 和节点凭据，尚无 `request.json`。
 
 ```sh
-"$delivery/mainline" enroll "$node"
-"$delivery/mainline" watch "$node" 2>"$delivery/watcher-log" &
+"$delivery/mainline" serve "$node" 2>"$delivery/watcher-log" &
 ```
+
+检查 `create-pipeline/report.json` 和 `resume-executor/report.json`。浏览器完成配置并暂停时，前者的 `execution.consoleStage` 为 `paused`。恢复后，后者为 `ready`。代理从分配结果生成 `request.json`，在重试和恢复期间保留该目录。
 
 验收脚本在部署确认后停止监听，使用原目录执行单次核对。该命令可以继续未完成的交付。
 
