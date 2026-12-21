@@ -255,8 +255,15 @@ run_delivery() {
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 1 ]]
   product open-sales 6 success
   MATRIX_REPLAY_SOURCE="$original" selection_browser replay dynamic-reopened
-  jq -e '.execution.replayCancelled==true' "$work/evidence/replay/report.json" >/dev/null
+  jq -e '.execution.cancellationRequested==true' "$work/evidence/replay/report.json" >/dev/null
+  local child
+  child="$(delivery_sql "SELECT id FROM delivery.pipeline_runs WHERE id <> '$original'")"
+  [[ "$child" =~ ^pipeline-run-[a-f0-9]{48}$ ]]
+  # A disconnected slot cannot report the outcome of an accepted task.
+  # Restore the same enrolled runner before requiring a terminal receipt.
   start_runner
+  MATRIX_REPLAY_SOURCE="$child" selection_browser replay-recover dynamic-reopened
+  jq -e '.execution.replayCancelled==true' "$work/evidence/replay-recover/report.json" >/dev/null
   for _ in $(seq 1 150); do
     state="$(delivery_sql "SELECT state FROM delivery.pipeline_runs WHERE id <> '$original' AND state <> 'CANCELLED'")"
     if [[ "$state" =~ ^(SUCCEEDED|FAILED|CANCELLED|MANUAL_INTERVENTION)$ ]]; then break; fi
@@ -268,6 +275,7 @@ run_delivery() {
   kill -TERM "$delivery_engine"
   wait "$delivery_engine" || true
   printf 'DevOps replay completed %s\n' "$state"
+  delivery_sql 'SELECT state,reason FROM delivery.pipeline_runs' | grep -E '^[A-Z_]+\|[A-Z_]*$' || true
   [[ "$state" == SUCCEEDED ]]
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 3 ]]
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.source_archives')" == 3 ]]
