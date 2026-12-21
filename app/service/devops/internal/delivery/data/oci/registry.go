@@ -31,18 +31,30 @@ type Registry struct {
 	writer, reader []byte
 }
 
+func ValidOrigin(origin string) bool { return localRegistry.MatchString(origin) }
+
 func NewRegistry(d domain.Destination, origin string, cert, writer, reader []byte) (*Registry, error) {
 	roots := x509.NewCertPool()
-	if d.Validate() != nil || !localRegistry.MatchString(origin) || domain.ContentDigest(cert) != d.RegistryPin ||
+	if d.Validate() != nil || !ValidOrigin(origin) || domain.ContentDigest(cert) != d.RegistryPin ||
 		!roots.AppendCertsFromPEM(cert) || len(writer) < 32 || len(reader) < 32 || bytes.Equal(writer, reader) {
 		return nil, ErrUntrusted
 	}
-	transport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}, ResponseHeaderTimeout: 20 * time.Second, MaxConnsPerHost: 2}
-	client := &http.Client{Transport: transport, Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	transport := &http.Transport{
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
+		ResponseHeaderTimeout: 20 * time.Second, MaxConnsPerHost: 2,
+	}
+	client := &http.Client{
+		Transport: transport, Timeout: 60 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	return &Registry{client, d, origin, "/v2/" + d.Repository + "/", writer, reader}, nil
 }
 
-func (r *Registry) Close() { r.client.CloseIdleConnections(); clear(r.writer); clear(r.reader) }
+func (r *Registry) Close() {
+	r.client.CloseIdleConnections()
+	clear(r.writer)
+	clear(r.reader)
+}
 
 func (r *Registry) request(ctx context.Context, method, path, media string, body []byte) (*http.Response, error) {
 	if !strings.HasPrefix(path, r.prefix) || ctx.Err() != nil {

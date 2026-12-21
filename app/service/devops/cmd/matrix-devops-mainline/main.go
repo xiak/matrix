@@ -52,7 +52,9 @@ func (o operator) grant() (request, error) {
 		return req, domain.ErrPublicationDenied
 	}
 	if devops.Decode(bytes.NewReader(raw), &req) != nil || !gateway.MatchString(req.Gateway) ||
-		req.Destination.Validate() != nil || devops.ValidatePipelineRunID("runId", req.RunID) != nil || !filepath.IsAbs(req.Socket) || filepath.Clean(req.Socket) != req.Socket {
+		!oci.ValidOrigin(req.Registry) || req.Destination.Validate() != nil ||
+		devops.ValidatePipelineRunID("runId", req.RunID) != nil ||
+		!filepath.IsAbs(req.Socket) || filepath.Clean(req.Socket) != req.Socket {
 		return request{}, domain.ErrPublicationDenied
 	}
 	return req, nil

@@ -1,4 +1,4 @@
-load("@rules_go//go:def.bzl", "go_binary")
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
 load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
@@ -24,4 +24,10 @@ go_binary(
     name = "matrix-devops-mainline",
     embed = [":matrix-devops-mainline_lib"],
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "matrix-devops-mainline_test",
+    srcs = ["main_test.go"],
+    embed = [":matrix-devops-mainline_lib"],
 )
