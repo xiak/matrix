@@ -155,6 +155,16 @@ enable_native_events() {
   [[ "$native_relay" =~ ^[0-9a-f]{64}$ ]]
   docker start "$native_relay" >/dev/null
   docker network connect --alias matrix-events "$private" "$native_relay"
+  # Prove the private listener is reachable from Gitea before creating a
+  # one-shot provider event. The GET is rejected and cannot admit a run.
+  local engine_pid relay_ip probe
+  engine_pid="$(docker inspect -f '{{.State.Pid}}' "$engine")"
+  relay_ip="$(docker inspect "$native_relay" | jq -er --arg n "$private" '.[0].NetworkSettings.Networks[$n].IPAddress')"
+  [[ "$engine_pid" =~ ^[1-9][0-9]*$ && "$relay_ip" =~ ^[0-9.]+$ ]]
+  probe="$(nsenter -t "$engine_pid" -n curl -sS --max-time 3 --retry 10 --retry-connrefused --retry-delay 1 \
+    --noproxy '*' -o /dev/null -w '%{http_code}' "http://$relay_ip:8181/gitea")"
+  [[ "$probe" == 404 ]]
+  echo 'PASS private webhook listener reachable from Gitea'
   jq -nc --rawfile key "$delivery/webhook" '{
     type:"gitea",active:true,events:["pull_request","push"],branch_filter:"main",
     config:{content_type:"json",url:"http://matrix-events:8181/gitea",secret:$key}
@@ -192,7 +202,13 @@ submit_change() {
       [[ "$(docker inspect -f '{{.State.Running}}' "$native_relay")" == true ]]
       sleep 1
     done
-    [[ "$(delivery_sql 'SELECT count(*) FROM delivery.source_events')" == 1 ]]
+    if [[ "$(delivery_sql 'SELECT count(*) FROM delivery.source_events')" != 1 ]]; then
+      gitea "$repo/hooks/$(cat "$delivery/hook-id")" |
+        jq -c '{active, last_status: (.last_status | select(.=="success" or .=="failure" or .==""))}' || true
+      delivery_sql 'SELECT count(*) FROM delivery.source_events UNION ALL SELECT count(*) FROM delivery.pipeline_runs'
+      docker logs "$native_relay" 2>&1 | grep -Eo 'webhook response [1-5][0-9]{2}' | tail -4 || true
+      return 1
+    fi
     echo 'PASS native Gitea MR signature, private relay and admission'
   else
     replay_external_event
