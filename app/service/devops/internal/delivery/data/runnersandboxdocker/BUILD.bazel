@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "client.go",
         "lifecycle.go",
+        "mainline.go",
         "output.go",
         "platform_linux.go",
         "platform_unsupported.go",

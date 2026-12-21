@@ -134,7 +134,7 @@ func (observer *Observer) ObserveSourceConnection(
 	defer closeClient()
 
 	var version versionResponse
-	status, err := observer.getJSON(
+	status, err := providerJSON(
 		ctx, client, connection.Spec.EndpointOrigin, "/api/v1/version", nil, &version,
 	)
 	if err != nil || status != http.StatusOK {
@@ -145,7 +145,7 @@ func (observer *Observer) ObserveSourceConnection(
 	}
 	for _, token := range [][]byte{fetch.Current, report.Current} {
 		var user userResponse
-		status, err = observer.getJSON(
+		status, err = providerJSON(
 			ctx, client, connection.Spec.EndpointOrigin, "/api/v1/user", token, &user,
 		)
 		if err != nil {
@@ -210,7 +210,7 @@ func (observer *Observer) ObserveRepositoryBinding(
 	requestPath := "/api/v1/repos/" + url.PathEscape(segments[0]) + "/" + url.PathEscape(segments[1])
 	for index, token := range [][]byte{fetch.Current, report.Current} {
 		var repository repositoryResponse
-		status, requestErr := observer.getJSON(
+		status, requestErr := providerJSON(
 			ctx, client, connection.Spec.EndpointOrigin, requestPath, token, &repository,
 		)
 		permissionReason := devopsv1.RepositoryBindingReasonFetchPermissionDenied
@@ -265,7 +265,7 @@ type permission struct {
 	Push bool `json:"push"`
 }
 
-func (observer *Observer) getJSON(
+func providerJSON(
 	ctx context.Context,
 	client *http.Client,
 	endpointOrigin string,
