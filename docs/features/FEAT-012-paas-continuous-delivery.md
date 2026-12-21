@@ -1,6 +1,7 @@
 # FEAT-012: Application PaaS continuous delivery
 
-- Status: Proposed; UX and architecture complete; implementation not started
+- The enrolled Linux delivery profile is implemented. [FEAT-015](devops/FEAT-015-delivery.md#61-组合交付边界)
+  owns the signed, cross-product evidence. The remaining gates describe the full target.
 - Target products: Matrix DevOps v0.1 and Matrix Application PaaS
 - Contracts: `devops.matrix.xiak.com/v1` and
   `paas.matrix.xiak.com/v1`
@@ -19,6 +20,56 @@ only authority for application revisions, deployment generations, artifact
 availability on a selected target, placement, rollout, observation, and
 rollback. This slice does not introduce environments, approval forms,
 promotion, strategies, or direct provider deployment.
+
+## Implemented delivery profile
+
+The operator can offer a single ready deployment and component to the
+[console](devops/FEAT-015-design.md#64-从空白项目启用受管交付) in `profile.target`.
+The user can publish to Zot alone or opt into that deployment. The console
+checks the live generation and resource version before provisioning. The
+agent freezes the selected target in the enrollment for the active revision.
+The trusted agent uses a separate hosting credential and the public PaaS
+API. The gate uses independent temporary sessions. The current API requires both Deployment
+update and ApplicationRevision creation decisions for the same subject,
+installation and tenant. Dedicated service identity and the narrower action
+below remain separate admission work.
+
+The [publication operator directory](FEAT-011-mainline-oci-publication.md#implemented-delivery-profile)
+has two additional inputs for hosting. `request.json` contains a `target` with
+`applicationId`, `deploymentId`, `component`, `generation` and `resourceVersion`.
+The last two values are taken from the same ready deployment. `hosting-token`
+is private to the operator, separate from the publication and build credentials.
+
+On the selected PaaS worker the operator provisions a private
+`registry-grants/<pin>.json` under the binding root. The file binds `tenant`,
+`application`, `deployment`, `component` and `repository` to the Zot endpoint's
+`certificate` (exact PEM) and `reader` credential. The filename uses the
+64 lowercase hex digits of the certificate pin. The worker resolves only
+`mx-oci-<first 32 hex digits>:13306` on the dedicated internal network.
+The grant supports one workload binding per pin on that worker. The worker
+does not accept a caller-provided address or pass this file to workloads.
+
+`POST /v1/deployments/{deploymentId}/release-artifact` accepts a verified
+artifact identity, digest, registry pin, repository, merge commit, application,
+component and expected generation. The deployment must be observed ready.
+The PaaS transaction derives a new immutable revision from that exact
+deployment, preserves every other component and binding, and records the new
+generation, operation and audit requests. The worker accepts only a local
+registry grant scoped to the tenant, deployment, application, component and
+repository. It verifies the TLS trust pin, manifest, config, executable layer
+and local image identity before Compose may apply with pulls disabled.
+
+The signed delivery ledger records intent before either mutation. A restart
+reuses the saved precondition and key. The agent confirms the operation,
+observed generation, revision and artifact digest before recording success.
+An operator can request rollback to the recorded source generation. PaaS
+creates a new generation and must report the original revision as ready.
+Version conflicts and ambiguous replies cannot advance the success state.
+Rollback does not undo application data writes or remove published artifacts.
+
+The console presents delivery status and evidence. Enrollment, worker
+supervision, registry grants and rollback remain operator actions. The current
+profile supports a fixed Go executable on Linux amd64.
 
 ## Cross-product contract
 

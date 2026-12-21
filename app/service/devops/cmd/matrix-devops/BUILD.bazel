@@ -14,6 +14,7 @@ matrix_go_library(
         "//app/service/devops/internal/delivery/data/postgres",
         "//app/service/devops/internal/delivery/data/sourcecredentialfile",
         "//app/service/devops/internal/delivery/service/nethttp",
+        "//app/service/devops/internal/delivery/usecase/mainline",
         "//app/service/devops/internal/delivery/usecase/pipelineconfiguration",
         "//app/service/devops/internal/delivery/usecase/runadmission",
         "//app/service/devops/internal/delivery/usecase/runcontrol",

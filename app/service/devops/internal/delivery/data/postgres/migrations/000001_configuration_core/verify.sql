@@ -64,6 +64,7 @@ BEGIN
       INTO missing
       FROM (
         VALUES
+            ('delivery_executors'), ('executor_assignments'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -97,6 +98,7 @@ BEGIN
       INTO missing
       FROM (
         VALUES
+            ('delivery_executors'), ('executor_assignments'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -126,6 +128,22 @@ BEGIN
            AND policy.policyname = 'owner_schema_upgrade'
     ) THEN
         RAISE EXCEPTION 'temporary delivery schema-upgrade policy remains installed';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_policies AS policy
+         WHERE policy.schemaname = 'delivery'
+           AND policy.tablename = 'executor_assignments'
+           AND policy.policyname = 'owner_executor_dispatch'
+           AND policy.permissive = 'PERMISSIVE'
+           AND policy.cmd = 'SELECT'
+           AND policy.roles = ARRAY['matrix_devops_owner']::name[]
+           AND policy.qual = 'true'
+    ) OR has_table_privilege('matrix_devops_worker','delivery.executor_assignments','SELECT')
+      OR has_table_privilege('matrix_devops_api','delivery.executor_assignments','UPDATE,DELETE,TRUNCATE')
+      OR has_column_privilege('matrix_devops_api','delivery.delivery_executors','profile','UPDATE')
+      OR has_column_privilege('matrix_devops_api','delivery.delivery_executors','principal','UPDATE')
+    THEN
+        RAISE EXCEPTION 'executor assignment visibility or immutability is unsafe';
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_policies AS policy

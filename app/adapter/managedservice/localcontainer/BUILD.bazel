@@ -9,6 +9,7 @@ matrix_go_library(
         "credential_group_unix.go",
         "credential_group_windows.go",
         "endpoint.go",
+        "https.go",
         "network.go",
         "network_upgrade.go",
         "protected.go",
@@ -28,6 +29,7 @@ go_test(
     name = "localcontainer_test",
     srcs = [
         "configuration_test.go",
+        "credential_linux_test.go",
         "endpoint_test.go",
         "recovery_inventory_test.go",
     ],

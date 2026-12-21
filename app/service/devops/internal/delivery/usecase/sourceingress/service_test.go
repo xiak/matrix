@@ -161,6 +161,10 @@ type fakeConnectionReader struct {
 	calls      int
 }
 
+func (value *fakeConnectionReader) RecordMainline(context.Context, MainlineEvent) error {
+	return ErrUnavailable
+}
+
 func (value *fakeConnectionReader) ReadSourceConnection(
 	_ context.Context,
 	_ devopsv1.ResourceScope,

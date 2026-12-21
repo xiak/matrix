@@ -547,6 +547,7 @@ func (value *gate) createDevOpsConfiguration(
 	}
 
 	endpoint, repositoryID := devOpsSourceEndpoint, devopsv1.ResourceID("repository-phase1")
+	repositoryPath := "matrix/service"
 	if value.edge.independent {
 		endpoint = "https://gitea.phase1.invalid:3000"
 		repositoryID = "1"
@@ -589,7 +590,7 @@ func (value *gate) createDevOpsConfiguration(
 			ID: devOpsRepositoryBindingID, Name: "phase1-repository", ProjectID: devOpsProjectID,
 			Spec: devopsv1.RepositoryBindingSpec{
 				SourceConnectionID:   devOpsSourceConnectionID,
-				ExternalRepositoryID: repositoryID, RepositoryPath: "matrix/service",
+				ExternalRepositoryID: repositoryID, RepositoryPath: repositoryPath,
 				TrustedDefaultBranch: "main",
 			},
 		},

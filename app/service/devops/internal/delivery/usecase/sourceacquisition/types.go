@@ -109,11 +109,17 @@ func ValidateCommand(value Command) error {
 		value.Revision.Scope.TenantID != tenantID || value.Event.Scope.TenantID != tenantID {
 		problems = append(problems, errors.New("source command crosses a tenant boundary"))
 	}
+	// Admission and the event share one timestamp. Replay creates a new
+	// run after its terminal parent and preserves the original event.
+	validTime := value.Event.ReceivedAt == run.CreatedAt
+	if run.Replay != nil {
+		validTime = value.Event.ReceivedAt.Before(run.CreatedAt)
+	}
 	if value.Event.ID != run.Input.SourceEventID ||
 		value.Event.ContentDigest != run.Input.SourceEventDigest ||
 		value.Event.Spec.ProjectID != run.ProjectID ||
 		value.Event.Spec.Change != run.Input.Change ||
-		value.Event.ReceivedAt != run.CreatedAt ||
+		!validTime ||
 		value.Event.ReceivedAt.Before(value.Revision.ActivatedAt) {
 		problems = append(problems, errors.New("SourceEvent does not bind the PipelineRun"))
 	}

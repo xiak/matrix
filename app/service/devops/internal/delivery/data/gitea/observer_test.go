@@ -2,8 +2,10 @@ package gitea
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -39,6 +41,36 @@ func TestObserverProvesFixedGiteaConnectionAndRepositoryPermissions(t *testing.T
 	if err != nil || bindingObservation.Health != devopsv1.RepositoryBindingReady ||
 		bindingObservation.Reason != devopsv1.RepositoryBindingReasonObserved {
 		t.Fatalf("binding observation=%#v err=%v", bindingObservation, err)
+	}
+}
+
+func TestPrivateManagedSourceUsesOnlyItsPinnedIngressAndReadIdentity(t *testing.T) {
+	server := newObserverServer(t, observerServerMode{private: true})
+	defer server.Close()
+	observer := observerForServer(t, server)
+	origin := "https://git-25432-" + strings.Repeat("a", 48) + ".managed.matrix.invalid:13306"
+	connection := observerConnection(origin)
+	transport := observer.client.Transport.(*http.Transport)
+	transport.TLSClientConfig.MinVersion = tls.VersionTLS12
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if "https://"+address != origin {
+			return nil, errors.New("unexpected source address")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	observer.trust = staticTrustResolver{roots: transport.TLSClientConfig.RootCAs, custom: true, origin: origin}
+	result, err := observer.ObserveSourceConnection(t.Context(), connection)
+	if err != nil || result.Health != devopsv1.SourceConnectionReady {
+		t.Fatalf("private source observation: %v %v", result, err)
+	}
+	repo, err := observer.ObserveRepositoryBinding(t.Context(), connection, observerBinding(t, connection))
+	if err != nil || repo.Health != devopsv1.RepositoryBindingReady {
+		t.Fatalf("private repository observation: %v %v", repo, err)
+	}
+	observer.trust = staticTrustResolver{}
+	result, err = observer.ObserveSourceConnection(t.Context(), connection)
+	if err != nil || result.Health == devopsv1.SourceConnectionReady {
+		t.Fatal("accepted a managed source without a pin")
 	}
 }
 
@@ -132,6 +164,7 @@ func (resolver staticCredentialResolver) Resolve(
 }
 
 type observerServerMode struct {
+	private           bool
 	version           string
 	rejectUser        bool
 	duplicateVersion  bool
@@ -157,9 +190,17 @@ func newObserverServer(t *testing.T, mode observerServerMode) *httptest.Server {
 			}
 		}
 		response.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if mode.private && request.Host != "127.0.0.1:25432" {
+			response.WriteHeader(http.StatusMisdirectedRequest)
+			return
+		}
 		switch request.URL.Path {
 		case "/api/v1/version":
-			if request.Header.Get("Authorization") != "" {
+			if mode.private && request.Header.Get("Authorization") != "token "+observerFetch {
+				response.WriteHeader(http.StatusForbidden)
+				return
+			}
+			if !mode.private && request.Header.Get("Authorization") != "" {
 				t.Error("version probe carried a credential")
 			}
 			if mode.redirectVersion {

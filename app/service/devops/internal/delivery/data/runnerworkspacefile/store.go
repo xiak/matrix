@@ -452,6 +452,44 @@ func sealSourceTree(root *os.Root, sourceRoot string) error {
 	return nil
 }
 
+// BuildSnapshot uses the same bounded archive decoder and sealed tree as an
+// MR workspace. A one-shot mainline build never mounts the parent directory.
+func BuildSnapshot(ctx context.Context, directory string, archive []byte, build func(context.Context, string, string) ([]byte, error)) (output []byte, result error) {
+	if build == nil || !filepath.IsAbs(directory) || filepath.Clean(directory) != directory {
+		return nil, ErrInvalid
+	}
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	defer root.Close()
+	hash := sha256.Sum256(archive)
+	staging, err := createStaging(root, hex.EncodeToString(hash[:]))
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err := discardStaging(root, staging); err != nil {
+			output = nil
+			result = errors.Join(result, err)
+		}
+	}()
+	source := staging + "/" + sourceDirectoryName
+	if err := root.Mkdir(source, 0700); err != nil {
+		return nil, ErrUnavailable
+	}
+	if _, err := sourcearchive.Visit(ctx, bytes.NewReader(archive), func(m sourcearchive.Member, r io.Reader) error {
+		return writeMember(root, source, m, r, io.Discard)
+	}); err != nil {
+		return nil, ErrInvalid
+	}
+	if err := sealSourceTree(root, source); err != nil {
+		return nil, err
+	}
+	effect := sha256.Sum256([]byte(staging))
+	return build(ctx, "matrix-build-"+hex.EncodeToString(effect[:24]), filepath.Join(directory, source))
+}
+
 func createStaging(root *os.Root, key string) (string, error) {
 	for attempt := 0; attempt < stagingAttempts; attempt++ {
 		var random [8]byte

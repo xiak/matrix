@@ -1,6 +1,7 @@
 import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type MutableRefObject } from "react";
 import { ConsoleLink as Link, useDirectoryQuery, DirectoryScope } from "../routes/ConsoleNavigation";
 import { ApplicationCenter } from "./ApplicationCenter";
+import { LivePipelineConsole } from "@/features/devops/renderers/PipelineConsole";
 import { AccessContent } from "./AccessContent";
 import {
   ArrowRight,
@@ -884,6 +885,7 @@ export function ConsoleContentRenderer({
   if (scene.kind === "audit") return <AuditWorkspace preview={preview} tenantId={accountId} />;
   if (scene.kind === "access") return <Suspense fallback={<ConsoleContentLoadingRenderer label={t("loading")} selection={{ section: "access", view: scene.view === "overview" ? undefined : scene.view }} />}><AccessContent pendingHref={pendingHref} view={scene.view} /></Suspense>;
   if (scene.kind === "messages") return <MessageCenterRenderer scene={scene} />;
+    if (scene.kind === "devops" && !preview && accountId) return <LivePipelineConsole tenant={accountId} />;
   if (
     scene.kind === "cloud-overview" ||
     scene.kind === "resources" ||

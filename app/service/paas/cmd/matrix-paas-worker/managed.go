@@ -12,12 +12,14 @@ import (
 	composeadapter "github.com/xiak/matrix/app/adapter/apphosting/compose"
 	localcontaineradapter "github.com/xiak/matrix/app/adapter/managedservice/localcontainer"
 	localelasticsearchadapter "github.com/xiak/matrix/app/adapter/managedservice/localelasticsearch"
+	"github.com/xiak/matrix/app/adapter/managedservice/localgitea"
 	localkibanaadapter "github.com/xiak/matrix/app/adapter/managedservice/localkibana"
 	locallogstashadapter "github.com/xiak/matrix/app/adapter/managedservice/locallogstash"
 	localmysqladapter "github.com/xiak/matrix/app/adapter/managedservice/localmysql"
 	localpostgresadapter "github.com/xiak/matrix/app/adapter/managedservice/localpostgres"
 	localrabbitmqadapter "github.com/xiak/matrix/app/adapter/managedservice/localrabbitmq"
 	localredisadapter "github.com/xiak/matrix/app/adapter/managedservice/localredis"
+	"github.com/xiak/matrix/app/adapter/managedservice/localzot"
 	"github.com/xiak/matrix/app/service/paas/internal/managedservice/domain"
 	"github.com/xiak/matrix/app/service/paas/internal/managedservice/usecase/reconcileinstallation"
 )
@@ -61,6 +63,10 @@ func localProviders(ctx context.Context, root string, catalog domain.Catalog, ru
 		var provider managedserviceadapterv1.Provisioner
 		var err error
 		switch offering.ID {
+		case domain.ZotOfferingID:
+			provider, err = localzot.New(localzot.Config{Root: dir, ImageID: image, EndpointImageID: endpoint, Runtime: runtime})
+		case domain.GiteaOfferingID:
+			provider, err = localgitea.New(localgitea.Config{Root: dir, ImageID: image, EndpointImageID: endpoint, Runtime: runtime})
 		case domain.PostgreSQLOfferingID:
 			provider, err = localpostgresadapter.New(localpostgresadapter.Config{Root: dir, ImageID: image, Runtime: runtime})
 		case domain.MySQLOfferingID:

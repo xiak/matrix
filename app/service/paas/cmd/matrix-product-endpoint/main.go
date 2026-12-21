@@ -8,6 +8,7 @@ import (
 	"syscall"
 
 	"github.com/xiak/matrix/app/adapter/managedservice/localcontainer"
+	"github.com/xiak/matrix/app/adapter/managedservice/localzot"
 )
 
 func main() {
@@ -18,6 +19,10 @@ func main() {
 	defer cancel()
 	var err error
 	switch {
+	case os.Args[1] == "--zot":
+		err = localzot.ServeRegistry(ctx)
+	case os.Args[1] == "--check-zot":
+		err = localzot.CheckRegistry(ctx)
 	case os.Args[1] == "--check":
 		err = localcontainer.CheckEndpoint(ctx)
 	default:

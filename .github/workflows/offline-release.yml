@@ -11,8 +11,12 @@ on:
       service_id:
         description: Product to exercise in the dynamic or service profile
         type: choice
-        options: [all, APPLICATION_PAAS, DEVOPS, postgresql, mysql, elasticsearch, logstash, kibana, rabbitmq, redis]
+        options: [all, APPLICATION_PAAS, DEVOPS, postgresql, mysql, elasticsearch, logstash, kibana, rabbitmq, redis, gitea, zot]
         default: all
+      compose_delivery:
+        description: Exercise hosted Git and OCI with the dynamic DEVOPS service
+        type: boolean
+        default: false
       prepare_release:
         description: Use the protected release signer and prepare a verified draft Release (main only)
         type: boolean
@@ -65,7 +69,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          services=(APPLICATION_PAAS DEVOPS postgresql mysql elasticsearch logstash kibana rabbitmq redis)
+          services=(APPLICATION_PAAS DEVOPS postgresql mysql elasticsearch logstash kibana rabbitmq redis gitea zot)
           if [[ "$SERVICE_ID" != all ]]; then
             [[ "$SERVICE_ID" =~ ^[A-Za-z_]+$ ]] && printf '%s\n' "${services[@]}" | grep -Fxq -- "$SERVICE_ID" || exit 2
             services=("$SERVICE_ID")
@@ -115,7 +119,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        product: ${{ inputs.profile == 'dynamic' && inputs.service_id == 'all' && fromJSON('["mysql","postgresql","rabbitmq","redis","elasticsearch","logstash","kibana","APPLICATION_PAAS","DEVOPS"]') || fromJSON(format('["{0}"]', inputs.profile == 'dynamic' && inputs.service_id || 'installation')) }}
+        product: ${{ inputs.profile == 'dynamic' && inputs.service_id == 'all' && fromJSON('["mysql","postgresql","rabbitmq","redis","elasticsearch","logstash","kibana","gitea","zot","APPLICATION_PAAS","DEVOPS"]') || fromJSON(format('["{0}"]', inputs.profile == 'dynamic' && inputs.service_id || 'installation')) }}
     timeout-minutes: ${{ inputs.profile != 'combined' && 60 || 150 }}
     environment:
       name: ${{ inputs.prepare_release && 'release' || 'acceptance' }}
@@ -129,6 +133,7 @@ jobs:
       CGO_ENABLED: '0'
       MATRIX_ACCEPTANCE_PROFILE: ${{ inputs.profile }}
       MATRIX_DYNAMIC_SERVICE: ${{ matrix.product }}
+      MATRIX_COMPOSE_DELIVERY: ${{ inputs.profile == 'dynamic' && matrix.product == 'DEVOPS' && inputs.compose_delivery && '1' || '' }}
       MATRIX_HTTPS_PROXY: ${{ inputs.https_proxy && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -195,6 +200,11 @@ jobs:
           profile="$MATRIX_ACCEPTANCE_PROFILE"
           if [[ "$profile" == dynamic ]]; then profile="dynamic/$MATRIX_DYNAMIC_SERVICE"; fi
           "$fixture" "$work/private" "$profile"
+          if [[ "$profile" == dynamic/DEVOPS && -n "$MATRIX_COMPOSE_DELIVERY" ]]; then
+            for extra in APPLICATION_PAAS gitea zot; do
+              "$fixture" "$work/private/prepared-$extra" "service/$extra"
+            done
+          fi
           if [[ "${#lifecycle[@]}" != 0 ]]; then
             install "$work/programs/app/service/installation/test/phase1e2e/phase1e2e_test" "$work/phase1.test"
           fi
@@ -202,13 +212,15 @@ jobs:
             sudo sysctl -w vm.max_map_count=1048576
             test "$(sysctl -n vm.max_map_count)" -ge 1048576
           fi
-          if [[ "$MATRIX_DYNAMIC_SERVICE" == DEVOPS ]]; then
+          if [[ "$MATRIX_DYNAMIC_SERVICE" == DEVOPS && -z "$MATRIX_COMPOSE_DELIVERY" ]]; then
             # FEAT-009's external source is a disposable fixture, outside all release bundles.
             upstream=docker.gitea.com/gitea@sha256:95b0ae18fb99b4a579b3dd383ea5ad8d8f77534c030c1fe554e6378ac8a5c496
             docker pull --platform linux/amd64 "$upstream"
             docker tag "$upstream" matrix.local/test-gitea:1.27.3
             docker save -o "$work/private/gitea.tar" matrix.local/test-gitea:1.27.3
             (cd "$work/private" && sha256sum gitea.tar > gitea.sha256)
+          fi
+          if [[ "$MATRIX_DYNAMIC_SERVICE" == DEVOPS ]]; then
             # Use the approved runner engine without changing the Actions host.
             curl --fail --location --retry 3 --output "$work/private/runner-engine.tgz" \
               https://download.docker.com/linux/static/stable/x86_64/docker-29.6.2.tgz
@@ -336,7 +348,8 @@ jobs:
                 native=true
                 if [[ "$MATRIX_DYNAMIC_SERVICE" == DEVOPS ]]; then runner=(--gvisor-archive "$work/gvisor.tar.zstd"); fi
                 "$work/matrix-release" keygen --key-id unapproved --private-key "$work/private/wrong.json" --trust-key "$work/wrong-trust.json"
-              else
+              fi
+              if [[ "$native" == false || ( "$MATRIX_DYNAMIC_SERVICE" == DEVOPS && -n "$MATRIX_COMPOSE_DELIVERY" ) ]]; then
                 # The installed operator owns the execution adapter. The engine
                 # signer has no authority to update it or the control plane.
                 "$work/matrix-release" assemble --repository "$GITHUB_WORKSPACE" --target service --service-id APPLICATION_PAAS \
@@ -344,12 +357,16 @@ jobs:
                   --private-key "$work/private/signer.json" --trust-key "$work/trust.json"
               fi
               services=("$MATRIX_DYNAMIC_SERVICE")
+              if [[ "$MATRIX_DYNAMIC_SERVICE" == DEVOPS && -n "$MATRIX_COMPOSE_DELIVERY" ]]; then
+                services=(DEVOPS gitea zot APPLICATION_PAAS)
+              fi
               if [[ "$MATRIX_DYNAMIC_SERVICE" == kibana ]]; then services=(elasticsearch kibana); fi
               for service in "${services[@]}"; do
-                if [[ "$native" == true ]]; then
+                if [[ "$service" == APPLICATION_PAAS || "$service" == DEVOPS ]]; then
                   signer="$work/private/signer.json"
                   cp "$work/trust.json" "$work/$service-trust.json"
                 else
+                  runner=()
                   signer="$work/private/$service.json"
                   "$work/matrix-release" keygen --key-id "$service-acceptance" --private-key "$signer" --trust-key "$work/$service-trust.json"
                 fi
@@ -533,7 +550,7 @@ jobs:
           # build daemon and host networking stay online and unchanged. No
           # container hosts a daemon; the acceptance daemon starts with no data.
           sudo env MATRIX_OFFLINE_WORK="$MATRIX_OFFLINE_WORK" MATRIX_BROWSER_NODE="$(command -v node)" \
-            MATRIX_DYNAMIC_SERVICE="$MATRIX_DYNAMIC_SERVICE" \
+            MATRIX_DYNAMIC_SERVICE="$MATRIX_DYNAMIC_SERVICE" MATRIX_COMPOSE_DELIVERY="$MATRIX_COMPOSE_DELIVERY" \
             MATRIX_ACCEPTANCE_PROFILE="$MATRIX_ACCEPTANCE_PROFILE" MATRIX_SELECTION_GATE="$GITHUB_WORKSPACE/.github/scripts/accept-service-selection.sh" \
             MATRIX_BROWSER_SCRIPT="$GITHUB_WORKSPACE/app/service/installation/test/phase1e2e/browser.mjs" \
             MATRIX_HTTPS_PROXY="$MATRIX_HTTPS_PROXY" \

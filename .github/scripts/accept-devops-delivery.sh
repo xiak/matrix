@@ -8,6 +8,7 @@ delivery="$work/private/delivery"
 mkdir -m 700 "$delivery"
 source_network="mx-devops-${control_project#matrix-}_source"
 origin=https://gitea.phase1.invalid:3000
+owner=matrix
 repo=/api/v1/repos/matrix/service
 
 delivery_sql() {
@@ -23,14 +24,13 @@ devops_command() {
 
 gitea() {
   local login=()
-  if [[ -f "$delivery/login" ]]; then login=(--netrc-file "$delivery/login"); fi
+  if [[ -f "$delivery/login" ]]; then login=(--netrc-file "${source_login:-$delivery/login}"); fi
   curl --silent --show-error --fail --max-time 25 --noproxy '*' --cacert "$delivery/trust.crt" \
     --connect-to gitea.phase1.invalid:3000:127.0.0.1:13000 "${login[@]}" \
-    -H 'Content-Type: application/json' "$origin$1" "${@:2}"
+    -H 'Content-Type: application/json' "${public_origin:-$origin}$1" "${@:2}"
 }
 
-setup_source() {
-  next_phase devops-source
+setup_external_source() {
   (cd "$work/private" && sha256sum --check gitea.sha256)
   docker load -i "$work/private/gitea.tar" > /dev/null
   local image
@@ -90,15 +90,43 @@ INI
     --password "$password" --email ci@matrix.invalid --must-change-password=false >"$delivery/create.log" 2>&1
   printf 'machine gitea.phase1.invalid login matrix password %s\n' "$password" > "$delivery/login"
   unset password
+}
+
+setup_hosted_source() {
+  local engine port fingerprint alias
+  source_ingress="$(docker ps -q --filter label=com.xiak.matrix.managedservice.installation=live-gitea --filter label=com.docker.compose.service=gitea-endpoint)"
+  engine="$(docker ps -q --filter label=com.xiak.matrix.managedservice.installation=live-gitea --filter label=com.docker.compose.service=gitea)"
+  [[ "$engine" =~ ^[0-9a-f]{12}$ && "$source_ingress" =~ ^[0-9a-f]{12}$ ]]
+  port="$(docker port "$source_ingress" 13306/tcp | sed -n 's/^127\.0\.0\.1://p')"
+  [[ "$port" =~ ^[23][0-9]{4}$ ]]
+  public_origin="https://127.0.0.1:$port"
+  owner=matrix_owner
+  repo="/api/v1/repos/$owner/service"
+  docker cp "$engine:/run/matrix/server.crt" "$delivery/trust.crt"
+  chmod 600 "$delivery/trust.crt"
+  fingerprint="$(openssl x509 -in "$delivery/trust.crt" -outform der | sha256sum | cut -c1-48)"
+  alias="git-$port-$fingerprint.managed.matrix.invalid"
+  origin="https://$alias:13306"
+  # Only the unprivileged TLS ingress joins this network. Never attach the
+  # engine, mount its data or hand its owner password to a DevOps process.
+  docker network connect --alias "$alias" "$source_network" "$source_ingress"
+  { printf 'machine 127.0.0.1 login matrix_owner password '; docker exec "$engine" cat /run/matrix/password; printf '\n'; } > "$delivery/login"
+  chmod 600 "$delivery/login"
+  gitea /api/v1/version | jq -e '.version=="1.27.3"' >/dev/null
+}
+
+setup_source() {
+  next_phase devops-source
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then setup_hosted_source; else setup_external_source; fi
   gitea /api/v1/user/repos -d '{"name":"service","auto_init":true,"private":true,"default_branch":"main"}' > "$delivery/repo"
-  jq -e '.id==1 and .full_name=="matrix/service" and .default_branch=="main"' "$delivery/repo" >/dev/null
+  jq -e --arg name "$owner/service" '.id==1 and .full_name==$name and .default_branch=="main"' "$delivery/repo" >/dev/null
   openssl rand -hex 32 | tr -d '\n' > "$delivery/webhook"
   local permission purpose
   for purpose in fetch report; do
     permission=read
     if [[ "$purpose" == report ]]; then permission=write; fi
     jq -nc --arg p "$purpose" --arg s "$permission:repository" '{name:$p,scopes:[$s,"read:user"]}' |
-      gitea /api/v1/users/matrix/tokens --data-binary @- | jq -jer '.sha1 | select(length>=32)' > "$delivery/$purpose"
+      gitea "/api/v1/users/$owner/tokens" --data-binary @- | jq -jer '.sha1 | select(length>=32)' > "$delivery/$purpose"
   done
   devops_command source-trust apply --root "$MATRIX_PHASE1_ROOT" --tenant organization-default \
     --endpoint-origin "$origin" --from-file "$delivery/trust.crt"
@@ -107,6 +135,53 @@ INI
       --purpose "${purpose^^}" --reference "phase1-$purpose" --from-file "$delivery/$purpose"
   done
   echo 'PASS real Gitea 1.27.3 and scoped source authority'
+}
+
+enable_native_events() {
+  local api engine private control image
+  api="$(docker ps -q --filter label=com.docker.compose.service=devops-api)"
+  engine="$(docker ps -q --filter label=com.xiak.matrix.managedservice.installation=live-gitea --filter label=com.docker.compose.service=gitea)"
+  [[ "$api" =~ ^[0-9a-f]{12}$ && "$engine" =~ ^[0-9a-f]{12}$ ]]
+  private="$(docker inspect "$engine" | jq -er '.[0].NetworkSettings.Networks | keys | select(length==1 and (.[0]|endswith("_private"))) | .[0]')"
+  control="${source_network%_source}_control"
+  docker inspect "$api" | jq -e --arg name "$control" '.[0].NetworkSettings.Networks[$name].Aliases | index("devops-api") != null' >/dev/null
+  image="$(docker inspect --format '{{.Image}}' "$api")"
+  # No operator token, signing material, socket, host mount or published port.
+  native_relay="$(docker create --pull never --network "$control" --read-only --user 65532:65532 \
+    --cap-drop ALL --security-opt no-new-privileges=true --pids-limit 48 --memory 96m --cpus 0.5 \
+    --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 --no-healthcheck \
+    --entrypoint /matrix/bin/matrix-devops "$image" webhook-relay organization-default phase1-source)"
+  [[ "$native_relay" =~ ^[0-9a-f]{64}$ ]]
+  docker start "$native_relay" >/dev/null
+  docker network connect --alias matrix-events "$private" "$native_relay"
+  # Prove the private listener is reachable from Gitea before creating a
+  # one-shot provider event. The GET is rejected and cannot admit a run.
+  local engine_pid relay_ip probe
+  engine_pid="$(docker inspect -f '{{.State.Pid}}' "$engine")"
+  relay_ip="$(docker inspect "$native_relay" | jq -er --arg n "$private" '.[0].NetworkSettings.Networks[$n].IPAddress')"
+  [[ "$engine_pid" =~ ^[1-9][0-9]*$ && "$relay_ip" =~ ^[0-9.]+$ ]]
+  probe="$(nsenter -t "$engine_pid" -n curl -sS --max-time 3 --retry 10 --retry-connrefused --retry-delay 1 \
+    --noproxy '*' -o /dev/null -w '%{http_code}' "http://$relay_ip:8181/gitea")"
+  [[ "$probe" == 404 ]]
+  echo 'PASS private webhook listener reachable from Gitea'
+}
+
+flush_source() {
+  local engine
+  engine="$(docker ps -q --filter label=com.xiak.matrix.managedservice.installation=live-gitea --filter label=com.docker.compose.service=gitea)"
+  # Complete queued pushes from fixture setup before opening the MR. A late
+  # branch update can otherwise notify a PR that did not exist at push time.
+  timeout 75s docker exec -e SSL_CERT_FILE=/run/matrix/server.crt "$engine" \
+    gitea manager flush-queues --config /tmp/gitea/active.ini --timeout 60s >/dev/null
+  echo 'PASS Gitea processed branch setup before MR creation'
+
+}
+
+seed_prices() {
+  # Put the existing pricing behavior on the default branch first.
+  printf 'package main\nfunc Payable(cents int) int { return cents }\n' | base64 -w0 |
+    jq -Rsc '{branch:"main",content:.,message:"Baseline order pricing"}' |
+    gitea "$repo/contents/cmd/orders/pricing.go" --data-binary @- > "$delivery/price-base"
 }
 
 submit_change() {
@@ -121,18 +196,97 @@ submit_change() {
     delivery_sql "SELECT document#>>'{status,reason}' FROM delivery.source_connections UNION ALL SELECT document#>>'{status,reason}' FROM delivery.repository_bindings" | grep -E '^[A-Z_]+$' || true
     return 1
   fi
-  local branch=main name
+  if [[ -z "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then seed_prices; fi
+  local price_sha
+  price_sha="$(jq -er '.content.sha | select(test("^[0-9a-f]{40}$"))' "$delivery/price-base")"
+  local branch=main name path
   for name in go.mod sum.go sum_test.go; do
+    path="cmd/orders/$name"
+    if [[ "$name" == go.mod ]]; then path="$name"; fi
     case "$name" in
       go.mod) printf 'module example.invalid/sum\n\ngo 1.26\n' ;;
-      sum.go) printf 'package sum\n\nfunc Add(a, b int) int { return a + b }\n' ;;
-      sum_test.go) printf 'package sum\n\nimport "testing"\n\nfunc TestSum(t *testing.T) {\n\tif Add(4, 7) != 11 {\n\t\tt.Fatal("sum")\n\t}\n}\n' ;;
+      sum.go) cat <<'GO'
+package main
+
+import ("fmt"; "os"; "net/http"; "strconv"; "time")
+
+func Add(a, b int) int { return a+b }
+func main() {
+ if os.Getenv("MATRIX_GENERATION")=="" {fmt.Println(Add(4,7));return}
+ mux:=http.NewServeMux()
+ mux.HandleFunc("GET /quote", func(w http.ResponseWriter,r *http.Request){
+  n,err:=strconv.Atoi(r.URL.Query().Get("cents"))
+  if err!=nil||n<0||n>100000000 {http.Error(w,"invalid amount",400);return}
+  fmt.Fprint(w,Payable(n))
+ })
+ mux.HandleFunc("GET /ready",func(w http.ResponseWriter,r *http.Request){fmt.Fprint(w,"ok")})
+ server:=http.Server{Addr:":8080",Handler:mux,ReadHeaderTimeout:3*time.Second}
+ if server.ListenAndServe()!=nil{os.Exit(1)}
+}
+GO
+      ;;
+      sum_test.go) printf 'package main\n\nimport ("testing"; "os"; "net"; "time")\n\nfunc TestSum(t *testing.T) {\n\tif Payable(4999)!=4999 || Payable(5000)!=4500 || Payable(12345)!=11111 || Payable(20000)!=18000 || Payable(25000)!=23000 || Add(4, 7) != 11 {t.Fatal("sum")}\n\tfor _,p:=range []string{"/run/delivery.sock","/var/run/docker.sock","/workspace/registry-writer","/workspace/src/../gateway-token"} { if _,e:=os.Stat(p);!os.IsNotExist(e){t.Fatal("privileged mount")} }\n\tif c,e:=net.DialTimeout("tcp","127.0.0.1:5000",time.Second);e==nil {c.Close();t.Fatal("registry visible")}\n}\n' ;;
     esac | base64 -w0 | jq -Rsc --arg branch "$branch" '{branch:$branch,content:.,message:"Verify sum"} + (if $branch=="main" then {new_branch:"feat/sum"} else {} end)' |
-      gitea "$repo/contents/$name" --data-binary @- > /dev/null
+      gitea "$repo/contents/$path" --data-binary @- > /dev/null
     branch=feat/sum
   done
-  gitea "$repo/pulls" -d '{"base":"main","head":"feat/sum","title":"Verify sum"}' > "$delivery/pull"
-  # Replay the provider contract with the actual repository and PR identity.
+  printf 'package main\nfunc Payable(cents int) int { if cents<5000{return cents};return cents-min(cents/10,2000) }\n' |
+    base64 -w0 | jq -Rsc --arg sha "$price_sha" '{branch:"feat/sum",sha:$sha,content:.,message:"Cap the qualifying order discount at twenty dollars"}' |
+    gitea "$repo/contents/cmd/orders/pricing.go" -X PUT --data-binary @- >/dev/null
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then flush_source; start_runner; fi
+  gitea "$repo/pulls" -d '{"base":"main","head":"feat/sum","title":"Apply 10% from 5000 cents with a 2000 cent discount cap"}' > "$delivery/pull"
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then
+    for _ in $(seq 1 45); do
+      if [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 1 ]]; then break; fi
+      [[ "$(docker inspect -f '{{.State.Running}}' "$native_relay")" == true ]]
+      sleep 1
+    done
+    if [[ "$(delivery_sql 'SELECT count(*) FROM delivery.source_events')" != 1 ]]; then
+      gitea "$repo/hooks/$(cat "$delivery/hook-id")" |
+        jq -c '{active, last_status: (.last_status | select(.=="success" or .=="failure" or .==""))}' || true
+      delivery_sql "SELECT 'events',count(*) FROM delivery.source_events UNION ALL SELECT 'runs',count(*) FROM delivery.pipeline_runs"
+      delivery_sql "SELECT document#>>'{input,change,action}',left(document#>>'{input,change,headCommit}',12),count(*) FROM delivery.pipeline_runs GROUP BY 1,2" |
+        grep -E '^[A-Z_]+\|[a-f0-9]{12}\|[0-9]+$' || true
+      docker logs "$native_relay" 2>&1 | grep -Eo 'webhook response [1-5][0-9]{2}' | tail -4 || true
+      return 1
+    fi
+    echo 'PASS native Gitea MR signature, private relay and admission'
+  else
+    replay_external_event
+  fi
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 1 ]]
+  for _ in $(seq 1 60); do
+    state="$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')"
+    if [[ "$state" == VERIFYING ]]; then break; fi
+    sleep 2
+  done
+  printf 'DevOps admitted %s\n' "$state"
+  [[ "$state" == VERIFYING ]]
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then
+    # Require a healthy runner across a complete 10 s idle poll with work pending.
+    curl --noproxy '*' --fail --silent --show-error --retry 5 --retry-connrefused --retry-delay 1 \
+      --max-time 3 http://127.0.0.1:18987/ready >/dev/null
+    sleep 12
+    kill -0 "$runner_pid"
+    curl --noproxy '*' --fail --silent --show-error --max-time 3 http://127.0.0.1:18987/ready >/dev/null
+    # The first claim creates the VERIFY task. Before it, only the run exists.
+    [[ "$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')" == VERIFYING ]]
+    [[ "$(delivery_sql "SELECT count(*) FROM delivery.pipeline_run_tasks WHERE stage='VERIFY'")" == 0 ]]
+    # Drain the verification slot for product maintenance. The independent
+    # delivery agent stays online and must acknowledge the console resume.
+    kill -TERM "$runner_pid"
+    wait "$runner_pid"
+    MATRIX_CONSOLE_ACTION=resume selection_browser resume-executor dynamic-retained
+    jq -e '.execution.consoleStage=="ready"' "$work/evidence/resume-executor/report.json" >/dev/null
+    [[ "$(delivery_sql 'SELECT count(*) FROM delivery.executor_assignments')" == 3 ]]
+    [[ "$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')" == VERIFYING ]]
+    echo 'PASS paused with an online runner, resumed from console and queued for the same slot'
+  fi
+}
+
+replay_external_event() {
+  local state
+  # Repeat one exact signed envelope to exercise deduplication on the external profile.
   python3 - "$delivery" <<'PY'
 import hashlib,hmac,json,pathlib,sys,uuid
 p=pathlib.Path(sys.argv[1])
@@ -153,14 +307,6 @@ PY
     printf 'DevOps source event HTTP %s\n' "$state"
     [[ "$state" == 204 ]]
   done
-  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 1 ]]
-  for _ in $(seq 1 60); do
-    state="$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')"
-    if [[ "$state" == VERIFYING ]]; then break; fi
-    sleep 2
-  done
-  printf 'DevOps admitted %s\n' "$state"
-  [[ "$state" == VERIFYING ]]
 }
 
 prepare_runner() {
@@ -209,9 +355,8 @@ prepare_runner() {
   echo 'PASS signed runner enrollment and offline toolchain'
 }
 
-run_delivery() {
-  next_phase devops-execution
-  local slot="$delivery/node/data/slots/1" runner_pid state
+start_runner() {
+  local slot="$delivery/node/data/slots/1"
   (
     export CREDENTIALS_DIRECTORY="$delivery/credentials"
     export MATRIX_DEVOPS_RUNNER_STORAGE_ROOT="$slot"
@@ -224,7 +369,14 @@ run_delivery() {
     exec "$delivery/export/runner/linux-amd64/bin/matrix-devops-runner"
   ) >"$delivery/runner.log" 2>&1 &
   runner_pid=$!
-  for _ in $(seq 1 150); do
+}
+
+run_delivery() {
+  next_phase devops-execution
+  local state check
+  [[ "$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')" == VERIFYING ]]
+  start_runner
+  for tick in $(seq 1 150); do
     state="$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')"
     if [[ "$state" =~ ^(SUCCEEDED|FAILED|CANCELLED|MANUAL_INTERVENTION)$ ]]; then break; fi
     kill -0 "$runner_pid"
@@ -233,8 +385,6 @@ run_delivery() {
   printf 'DevOps completed %s\n' "$state"
   kill -TERM "$runner_pid"
   wait "$runner_pid" || true
-  kill -TERM "$delivery_engine"
-  wait "$delivery_engine" || true
   if [[ "$state" != SUCCEEDED ]]; then
     delivery_sql 'SELECT reason FROM delivery.pipeline_runs' | grep -E '^[A-Z_]+$' || true
     return 1
@@ -244,6 +394,342 @@ run_delivery() {
   gitea "$repo/statuses/$commit" | jq -er 'select(length==1 and .[0].status=="success") | .[0].id' > "$delivery/status-id"
   retained_run > "$work/evidence/run-before.sha256"
   printf 'PASS real isolated Go verification and one provider status\n'
+  next_phase devops-replay
+  local original
+  original="$(delivery_sql "SELECT id FROM delivery.pipeline_runs WHERE state='SUCCEEDED'")"
+  [[ "$original" =~ ^pipeline-run-[a-f0-9]{48}$ ]]
+  MATRIX_REPLAY_SOURCE="$original" selection_browser replay-denied dynamic-maintained
+  jq -e '.execution.replayDenied==true' "$work/evidence/replay-denied/report.json" >/dev/null
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 1 ]]
+  product open-sales 6 success
+  MATRIX_REPLAY_SOURCE="$original" selection_browser replay dynamic-reopened
+  jq -e '.execution.cancellationRequested==true' "$work/evidence/replay/report.json" >/dev/null
+  local child
+  child="$(delivery_sql "SELECT id FROM delivery.pipeline_runs WHERE id <> '$original'")"
+  [[ "$child" =~ ^pipeline-run-[a-f0-9]{48}$ ]]
+  # A disconnected slot cannot report the outcome of an accepted task.
+  # Restore the same enrolled runner before requiring a terminal receipt.
+  start_runner
+  MATRIX_REPLAY_SOURCE="$child" selection_browser replay-recover dynamic-reopened
+  jq -e '.execution.replayCancelled==true' "$work/evidence/replay-recover/report.json" >/dev/null
+  for _ in $(seq 1 150); do
+    state="$(delivery_sql "SELECT state FROM delivery.pipeline_runs WHERE id <> '$original' AND state <> 'CANCELLED'")"
+    if [[ "$state" =~ ^(SUCCEEDED|FAILED|CANCELLED|MANUAL_INTERVENTION)$ ]]; then break; fi
+    kill -0 "$runner_pid"
+    sleep 2
+  done
+  kill -TERM "$runner_pid"
+  wait "$runner_pid" || true
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" && "$state" == SUCCEEDED ]]; then
+    publish_mainline "$original"
+    gitea "$repo/hooks/$(cat "$delivery/hook-id")" -X DELETE >/dev/null
+    docker rm -f "$native_relay" >/dev/null
+  fi
+  kill -TERM "$delivery_engine"
+  wait "$delivery_engine" || true
+  printf 'DevOps replay completed %s\n' "$state"
+  delivery_sql 'SELECT state,reason FROM delivery.pipeline_runs' | grep -E '^[A-Z_]+\|[A-Z_]*$' || true
+  [[ "$state" == SUCCEEDED ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 3 ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.source_archives')" == 3 ]]
+  delivery_sql "SELECT r.state, r.stage, COALESCE(b.conclusion,'NONE') FROM delivery.pipeline_runs r LEFT JOIN delivery.build_receipts b ON b.run_id=r.id" |
+    grep -E '^[A-Z_]+\|[A-Z_]+\|[A-Z_]+$'
+  delivery_sql "SELECT status, document->>'action', COALESCE(last_error_code,'OK'), count(*) FROM delivery.audit_outbox GROUP BY 1,2,3" |
+    grep -E '^[A-Z_]+\|devops\.[a-z.-]+\|[A-Z_]+\|[0-9]+$'
+  delivery_sql "SELECT r.state,t.stage,t.status FROM delivery.pipeline_run_tasks t JOIN delivery.pipeline_runs r ON r.id=t.run_id" |
+    grep -E '^[A-Z_]+\|[A-Z_]+\|[A-Z_]+$'
+  local healthy=1
+  for check in build_worker_readiness source_fetcher_readiness check_reporter_readiness source_observer_readiness worker_readiness readiness; do
+    state="$(delivery_sql "SELECT ready FROM delivery.$check()")"
+    printf 'DevOps %s %s\n' "$check" "$state"
+    if [[ "$state" != t ]]; then healthy=0; fi
+  done
+  [[ "$healthy" == 1 ]]
+  [[ "$(docker inspect -f '{{.RestartCount}}' "$(docker ps -q --filter label=com.docker.compose.service=devops-source-fetcher)")" == 0 ]]
+  retained_run | cmp "$work/evidence/run-before.sha256" -
+  echo 'PASS original, cancellation and second-generation verification receipts'
+  product close-sales 7 success
+  offset=$((offset+2))
+  echo 'PASS manual replay with stopped runner, cancellation, second-generation replay and original receipts'
+}
+
+prepare_console() {
+  local node="$delivery/publication" registry api_container deployment digest
+  mkdir -m 700 "$node"
+  git_container="$(docker ps -q --filter label=com.xiak.matrix.managedservice.installation=live-gitea --filter label=com.docker.compose.service=gitea)"
+  zot_ingress="$(docker ps -q --filter label=com.xiak.matrix.managedservice.installation=live-zot --filter label=com.docker.compose.service=zot-endpoint)"
+  api_container="$(docker ps -q --filter label=com.docker.compose.service=devops-api)"
+  [[ "$api_container" =~ ^[0-9a-f]{12}$ && "$git_container" =~ ^[0-9a-f]{12}$ && "$zot_ingress" =~ ^[0-9a-f]{12}$ ]]
+  docker cp "$api_container:/matrix/bin/matrix-devops-mainline" "$delivery/mainline"
+  chmod 500 "$delivery/mainline"
+  zot_root="$(docker inspect "$zot_ingress" | jq -er '.[0].Mounts[] | select(.Destination=="/run/matrix/server.crt") | .Source | rtrimstr("/server.crt")')"
+  [[ "$zot_root" == "$MATRIX_PHASE1_ROOT/"* ]]
+  registry="https://$(docker port "$zot_ingress" 13306/tcp)"
+  install -m 600 "$zot_root/server.crt" "$node/registry.crt"
+  install -m 600 "$zot_root/zot-reader" "$node/registry-reader"
+  install -m 600 "$delivery/trust.crt" "$node/git.crt"
+  install -m 600 "$delivery/fetch" "$node/fetch"
+  local tls=()
+  if [[ "$MATRIX_PHASE1_EDGE" == https://* ]]; then
+    tls=(--cacert "$SSL_CERT_FILE")
+    install -m 600 "$SSL_CERT_FILE" "$node/gateway.crt"
+  fi
+  jq -c '{loginName:"admin",password:(.AdministratorPassword | @base64d),requestId:"mainline-admission"}' "$work/private/retained.json" |
+    curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H 'Content-Type: application/json' --data-binary @- \
+      "$MATRIX_PHASE1_EDGE/api/iam/v1/auth/login" | jq -jer '.credential | select(length>32)' > "$node/gateway-token"
+  { printf 'Authorization: Bearer '; cat "$node/gateway-token"; printf '\n'; } > "$delivery/api-auth"
+  digest="$(sha256sum "$node/registry.crt" | cut -d' ' -f1)"
+  local worker_root
+  next_phase devops-hosting
+  product_id=APPLICATION_PAAS product install 1 success --bundle "$work/APPLICATION_PAAS-v1.3.0" --trust-key "$work/APPLICATION_PAAS-trust.json"
+  offset=$((offset+1))
+  export MATRIX_CONSOLE_HOSTING=1
+  MATRIX_DYNAMIC_SERVICE=APPLICATION_PAAS probe_product initial
+  worker="$(docker ps -q --filter label=com.docker.compose.service=paas-worker)"
+  [[ "$worker" =~ ^[a-f0-9]{12}$ ]]
+  worker_root="$(docker inspect "$worker" | jq -er '.[0].Config.Env[] | select(startswith("MATRIX_PAAS_WORKER_BINDING_ROOT=")) | split("=")[1]')"
+  [[ "$worker_root" == "$MATRIX_PHASE1_ROOT/"* && -d "$worker_root" ]]
+  install -d -m 700 "$worker_root/registry-grants"
+  jq -nc --rawfile cert "$zot_root/server.crt" --rawfile reader "$zot_root/zot-reader" '{
+    tenant:"organization-default",application:"phase1-application",deployment:"phase1-deployment",
+    component:"web",repository:"team/sum",certificate:$cert,reader:$reader
+  }' > "$worker_root/registry-grants/$digest.json"
+  chmod 600 "$worker_root/registry-grants/$digest.json"
+  net="mx-artifacts-${digest:0:16}"
+  docker network create --internal "$net" >/dev/null
+  docker network connect --alias "mx-oci-${digest:0:32}" "$net" "$zot_ingress"
+  docker network connect "$net" "$worker"
+  hosted="$MATRIX_PHASE1_EDGE/api/platform/paas/v1/deployments/phase1-deployment"
+  deployment="$(curl --silent --show-error --fail "${tls[@]}" --max-time 20 -H "@$delivery/api-auth" "$hosted" |
+    jq -ec 'select(.generation==1 and .status.phase=="READY" and .status.observedGeneration==1) |
+    {applicationId:"phase1-application",deploymentId:.metadata.id,component:"web",generation:.generation,resourceVersion:.metadata.resourceVersion}')"
+  jq -c '{loginName:"admin",password:(.AdministratorPassword | @base64d),requestId:"hosting-admission"}' "$work/private/retained.json" |
+    curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H 'Content-Type: application/json' --data-binary @- \
+      "$MATRIX_PHASE1_EDGE/api/iam/v1/auth/login" | jq -jer '.credential | select(length>32)' > "$node/hosting-token"
+  chmod 600 "$node/hosting-token"
+  echo 'PASS application baseline generation 1 and scoped registry reader'
+  seed_prices
+  enable_native_events
+  flush_source
+  # Installation policy describes the authorized resources of this account.
+  # It contains no project, pipeline, selected build package, revision or commit.
+  jq -nc --argjson target "$deployment" --arg gateway "$MATRIX_PHASE1_EDGE" --arg registry "$registry" \
+    --arg origin "$origin" --arg pin "sha256:$digest" '{
+    gateway:$gateway,registry:$registry,runnerSocket:"/run/delivery.sock",
+    profile:{id:"runner-one",scope:{tenantId:"organization-default"},publicKey:"",
+      source:{adapterId:"source-adapter-gitea-v1",endpointOrigin:$origin,webhookSecretRef:"phase1-webhook",
+        fetchCredentialRef:"phase1-fetch",reportCredentialRef:"phase1-report"},
+      binding:{sourceConnectionId:"phase1-source",externalRepositoryId:"1",repositoryPath:"matrix_owner/service",trustedDefaultBranch:"main"},
+      registryPin:$pin,repository:"team/sum",target:$target}}' > "$node/pool.json"
+  install -m 600 "$delivery/webhook" "$node/webhook"
+  jq -nc '{name:"matrix-hook",scopes:["write:repository","read:user"]}' |
+    gitea "/api/v1/users/$owner/tokens" --data-binary @- | jq -jer '.sha1 | select(length>=32)' > "$node/hook-token"
+  openssl rand -hex 32 | tr -d '\n' > "$node/signer"
+  openssl rand -hex 32 | tr -d '\n' > "$node/registry-writer"
+  chmod 600 "$node/pool.json" "$node/gateway-token" "$node/signer" "$node/hook-token" "$node/registry-writer"
+  "$delivery/mainline" serve "$node" 2>"$delivery/watcher-log" &
+  watcher=$!
+  for _ in $(seq 1 45); do
+    kill -0 "$watcher"
+    if [[ "$(delivery_sql 'SELECT count(*) FROM delivery.delivery_executors')" == 1 ]]; then break; fi
+    sleep 1
+  done
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.delivery_executors')" == 1 ]]
+  [[ "$(delivery_sql 'SELECT (SELECT count(*) FROM delivery.projects)+(SELECT count(*) FROM delivery.source_connections)+(SELECT count(*) FROM delivery.repository_bindings)+(SELECT count(*) FROM delivery.pipelines)+(SELECT count(*) FROM delivery.mainline_enrollments)')" == 0 ]]
+  [[ ! -e "$node/request.json" ]]
+  gitea "$repo/hooks" | jq -e 'length==0' >/dev/null
+  next_phase devops-console-setup
+  MATRIX_CONSOLE_ACTION=create selection_browser create-pipeline dynamic-order || {
+    tail -4 "$delivery/watcher-log" || true
+    delivery_sql "SELECT (SELECT count(*) FROM delivery.projects),(SELECT count(*) FROM delivery.source_connections),(SELECT count(*) FROM delivery.repository_bindings),(SELECT count(*) FROM delivery.pipelines),(SELECT count(*) FROM delivery.mainline_enrollments),(SELECT count(*) FROM delivery.executor_assignments)"
+    gitea "$repo/hooks" | jq -c 'map({active,branch_filter,events})'
+    return 1
+  }
+  jq -e '.execution.consoleStage=="paused"' "$work/evidence/create-pipeline/report.json" >/dev/null
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_enrollments')" == 1 ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.executor_assignments')" == 2 ]]
+  gitea "$repo/hooks" | jq -er 'select(length==1 and .[0].active==true) | .[0].id' > "$delivery/hook-id"
+  [[ "$(cat "$delivery/hook-id")" =~ ^[1-9][0-9]*$ ]]
+  echo 'PASS empty workspace to console-created project, Gitea source, binding, immutable build, trigger, signed executor and hosting'
+}
+
+publish_mainline() {
+  local node="$delivery/publication" run="$1" head merge timeline="$MATRIX_PHASE1_EDGE/api/platform/devops/v1/pipelines/phase1-pipeline/delivery"
+  local tls=()
+  if [[ "$MATRIX_PHASE1_EDGE" == https://* ]]; then tls=(--cacert "$SSL_CERT_FILE"); fi
+  kill -0 "$watcher"
+  curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H "@$delivery/api-auth" "$timeline" |
+    jq -e '.enrollment.destination.repository=="team/sum" and .enrollment.destination.package=="./cmd/orders" and
+      .executor.ready==true and .executor.version==3 and .executor.command.deploy==true and
+      (.artifacts|length)==0 and (.deliveries|length)==0' >/dev/null
+  echo 'PASS enrolled revision, no eligible publication from MR head alone'
+  # First establish a real, independently reviewed merge. The checks must
+  # already have been written by Matrix for this exact commit.
+  head="$(jq -er '.head.sha' "$delivery/pull")"
+  [[ "$run" =~ ^pipeline-run-[a-f0-9]{48}$ ]]
+  gitea "$repo/statuses/$head" | jq -e --arg id "matrix/phase1-pipeline/$run" 'any(.[]; .context==$id and .status=="success")' >/dev/null
+  { printf 'machine 127.0.0.1 login matrix_operator password '; docker exec "$git_container" cat /run/matrix/admin; printf '\n'; } > "$delivery/operator"
+  openssl rand -hex 30 | tr -d '\n' > "$delivery/reviewer-password"
+  printf '!1aA' >> "$delivery/reviewer-password"
+  jq -nc --rawfile password "$delivery/reviewer-password" '{username:"matrix_reviewer",password:$password,email:"reviewer@matrix.invalid",must_change_password:false}' |
+    source_login="$delivery/operator" gitea /api/v1/admin/users --data-binary @- > /dev/null
+  { printf 'machine 127.0.0.1 login matrix_reviewer password '; cat "$delivery/reviewer-password"; printf '\n'; } > "$delivery/reviewer"
+  gitea "$repo/collaborators/matrix_reviewer" -X PUT -d '{"permission":"write"}' >/dev/null
+  gitea "$repo/branch_protections" -d '{"rule_name":"main","enable_push":false,"required_approvals":1,"dismiss_stale_approvals":true}' >/dev/null
+  jq -nc --arg head "$head" '{event:"APPROVED",body:"Verified sum",commit_id:$head}' |
+    source_login="$delivery/reviewer" gitea "$repo/pulls/1/reviews" --data-binary @- >/dev/null
+  # Updating branch protection schedules a new mergeability calculation.
+  # Gitea 1.27 reports a transient 405 while that calculation is pending.
+  # Never retry a rejected approval, a changed head or an ambiguous write.
+  local merge_status
+  jq -nc --arg head "$head" '{Do:"merge",head_commit_id:$head}' > "$delivery/merge.json"
+  for _ in $(seq 1 15); do
+    gitea "$repo/pulls/1" | jq -e --arg head "$head" '.merged==false and .head.sha==$head and .base.ref=="main"' >/dev/null
+    gitea "$repo/pulls/1/reviews" | jq -e --arg head "$head" 'any(.[]; .state=="APPROVED" and .official==true and
+      .user.login=="matrix_reviewer" and .commit_id==$head and (.stale|not) and (.dismissed|not))' >/dev/null
+    merge_status="$(gitea "$repo/pulls/1/merge" --no-fail --data-binary "@$delivery/merge.json" \
+      --output "$delivery/merge-response" -w '%{http_code}')"
+    if [[ "$merge_status" == 200 || "$merge_status" == 204 ]]; then break; fi
+    [[ "$merge_status" == 405 ]] && jq -e '.message=="Please try again later"' "$delivery/merge-response" >/dev/null || return 1
+    sleep 2
+  done
+  [[ "$merge_status" == 200 || "$merge_status" == 204 ]]
+  merge="$(gitea "$repo/pulls/1" | jq -er 'select(.merged==true) | .merge_commit_sha | select(test("^[0-9a-f]{40}$"))')"
+  [[ "$merge" != "$head" && "$(gitea "$repo/branches/main" | jq -er .commit.id)" == "$merge" ]]
+  echo 'PASS protected mainline and verified merge'
+  next_phase devops-artifact-release
+  local restored=0 delivery_state="" tick
+  for tick in $(seq 1 150); do
+    kill -0 "$watcher" || return 1
+    delivery_state="$(delivery_sql 'SELECT phase FROM delivery.mainline_history ORDER BY version DESC LIMIT 1')"
+    if [[ "$delivery_state" == PUBLISH_FAILED && "$restored" == 0 ]]; then
+      [[ "$(delivery_sql 'SELECT count(*) FROM delivery.artifact_versions')" == 0 ]]
+      install -m 600 "$zot_root/zot-password" "$node/registry-writer"
+      restored=1
+      echo 'PASS denied publication left no confirmed artifact, restored registry credential'
+    fi
+    [[ "$delivery_state" != DEPLOYED ]] || break
+    if [[ "$delivery_state" == DEPLOY_FAILED || "$delivery_state" == SUPERSEDED ]]; then
+      printf 'Unexpected handoff phase %s\n' "$delivery_state"
+      curl --silent --show-error --fail "${tls[@]}" --max-time 15 -H "@$delivery/api-auth" "$hosted" |
+        jq -c '{generation, observed:.status.observedGeneration, phase:.status.phase}' || true
+      return 1
+    fi
+    if [[ "$(( tick % 15 ))" == 0 ]]; then
+      printf 'Mainline event count %s, phase %s\n' "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_events')" "$delivery_state"
+      tail -3 "$delivery/watcher-log" || true
+    fi
+    sleep 2
+  done
+  kill -TERM "$watcher"
+  wait "$watcher"
+  [[ "$delivery_state" == DEPLOYED && "$restored" == 1 ]]
+  "$delivery/mainline" reconcile "$node"
+  curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H "@$delivery/api-auth" "$timeline" |
+    jq -ec --arg run "$run" --arg merge "$merge" '
+      select((.deliveries|length)==1 and .deliveries[0].attempt==2 and .deliveries[0].phase=="DEPLOYED" and .deliveries[0].handoff.generation==2 and
+        (.artifacts|length)==1 and .artifacts[0]==.deliveries[0].artifact) | .artifacts[0] |
+      select(.input.runId==$run and .input.mergeCommit==$merge and (.manifestDigest|test("^sha256:[0-9a-f]{64}$")))' > "$work/evidence/artifact.json"
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_events')" == 2 ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_history')" == 8 ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.artifact_versions')" == 1 ]]
+  [[ "$(find "$node" -name 'artifact-*.json' -type f | wc -l)" == 1 ]]
+  run_published_artifact
+  next_phase devops-hosted-orders
+  local app pid quote
+  app="$(docker ps -q --filter label=com.xiak.matrix.deployment-id=phase1-deployment)"
+  [[ "$app" =~ ^[a-f0-9]{12}$ ]]
+  docker inspect "$app" | jq -e --arg id "$(jq -er .id "$work/evidence/artifact.json")" '
+    .[0].Config.Labels["com.xiak.matrix.artifact"]==$id and .[0].Config.Labels["com.xiak.matrix.generation"]=="2" and
+    (.[0].HostConfig.PortBindings | length)==0 and .[0].Config.User=="65532:65532"' >/dev/null
+  pid="$(docker inspect -f '{{.State.Pid}}' "$app")"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]]
+  for total in 4999 5000 12345 20000 25000; do
+    quote="$(nsenter -t "$pid" -n curl --fail --silent --show-error --noproxy '*' --retry 5 --retry-connrefused --retry-delay 1 --max-time 5 "http://127.0.0.1:8080/quote?cents=$total")"
+    case "$total" in
+      4999) [[ "$quote" == 4999 ]] ;;
+      5000) [[ "$quote" == 4500 ]] ;;
+      12345) [[ "$quote" == 11111 ]] ;;
+      20000) [[ "$quote" == 18000 ]] ;;
+      25000) [[ "$quote" == 23000 ]] ;;
+    esac
+  done
+  for total in -1 invalid 100000001; do
+    [[ "$(nsenter -t "$pid" -n curl --silent --show-error --noproxy '*' --max-time 5 --output /dev/null \
+      --write-out '%{http_code}' "http://127.0.0.1:8080/quote?cents=$total")" == 400 ]]
+  done
+  echo 'PASS hosted order discount threshold and 2000-cent cap, five prices on generation 2'
+  echo 'PASS rejected negative, malformed and out-of-range order amounts'
+  next_phase devops-hosted-rollback
+  "$delivery/mainline" rollback "$node"
+  "$delivery/mainline" rollback "$node"
+  [[ "$(delivery_sql 'SELECT phase FROM delivery.mainline_history ORDER BY version DESC LIMIT 1')" == ROLLED_BACK ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_history')" == 10 ]]
+  curl --silent --show-error --fail "${tls[@]}" --max-time 20 -H "@$delivery/api-auth" "$hosted" |
+    jq -e '.generation==3 and .status.observedGeneration==3 and .status.phase=="READY" and
+      .spec.applicationRevisionId=="phase1-application-r1" and .status.observedApplicationRevisionId=="phase1-application-r1"' >/dev/null
+  MATRIX_DYNAMIC_SERVICE=APPLICATION_PAAS probe_product rollback-verified
+  echo 'PASS rollback generation 3 served the original application, configuration and secret'
+  docker network disconnect "$net" "$worker"
+  docker network disconnect "$net" "$zot_ingress"
+  docker network rm "$net" >/dev/null
+  unset MATRIX_CONSOLE_HOSTING
+  product_id=APPLICATION_PAAS product close-sales 7 success
+  product_id=APPLICATION_PAAS product uninstall 8 success
+  offset=$((offset+2))
+  printf 'PASS native merge and push, automatic retry, one verified artifact %s\n' "$(jq -r .manifestDigest "$work/evidence/artifact.json")"
+}
+
+read_registry_object() {
+  local node="$delivery/publication" registry kind=$1 digest=$2 target=$3
+  registry="$(jq -er '.registry' "$node/request.json")"
+  [[ "$registry" =~ ^https://127\.0\.0\.1:[23][0-9]{4}$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+  [[ "$kind" == manifests || "$kind" == blobs ]]
+  { printf 'machine 127.0.0.1 login matrix_reader password '; cat "$node/registry-reader"; printf '\n'; } > "$delivery/reader"
+  curl --silent --show-error --fail --max-time 25 --max-filesize 34603008 --noproxy '*' --cacert "$node/registry.crt" \
+    --netrc-file "$delivery/reader" -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/octet-stream' \
+    "$registry/v2/team/sum/$kind/$digest" > "$target"
+  [[ "sha256:$(sha256sum "$target" | cut -d' ' -f1)" == "$digest" ]]
+}
+
+run_published_artifact() {
+  local dir="$delivery/consumer" receipt="$work/evidence/artifact.json" config layer result loaded
+  mkdir -m 700 "$dir"
+  read_registry_object manifests "$(jq -er .manifestDigest "$receipt")" "$dir/manifest"
+  config="$(jq -er '.config.digest' "$dir/manifest")"
+  layer="$(jq -er 'select(.layers|length==1) | .layers[0].digest' "$dir/manifest")"
+  read_registry_object blobs "$config" "$dir/config.json"
+  read_registry_object blobs "$layer" "$dir/layer.tar"
+  jq -e --arg layer "$layer" --arg merge "$(jq -er .input.mergeCommit "$receipt")" --arg id "$(jq -er .id "$receipt")" '
+    .os=="linux" and .architecture=="amd64" and .rootfs.diff_ids==[$layer] and
+    .config.User=="65532:65532" and .config.Entrypoint==["/app"] and
+    .config.Labels["org.opencontainers.image.revision"]==$merge and .config.Labels["com.xiak.matrix.artifact"]==$id' \
+    "$dir/config.json" >/dev/null
+  # The isolated engine has no route to Zot. Supply the exact config and
+  # layer under a Docker archive envelope, without credentials or tags.
+  printf '%s\n' '[{"Config":"config.json","RepoTags":[],"Layers":["layer.tar"]}]' > "$dir/manifest.json"
+  (
+    export PATH="$delivery/runtime/docker:$PATH" DOCKER_HOST=unix:///run/delivery.sock
+    loaded="$(tar -C "$dir" -cf - manifest.json config.json layer.tar | docker load | sed -n 's/^Loaded image ID: //p')"
+    [[ "$loaded" =~ ^sha256:[0-9a-f]{64}$ ]]
+    # Engine stores differ in whether the local ID addresses a config or
+    # a manifest. Verify the unpacked rootfs and execution identity directly.
+    docker image inspect "$loaded" | jq -e --arg layer "$layer" --arg id "$(jq -er .id "$receipt")" '
+      length==1 and .[0].RootFS.Layers==[$layer] and .[0].Config.User=="65532:65532" and
+      .[0].Config.Entrypoint==["/app"] and .[0].Config.Labels["com.xiak.matrix.artifact"]==$id' >/dev/null
+    result="$(timeout 30s docker run --rm --pull=never --runtime=runsc --network=none --read-only --cap-drop=ALL \
+      --security-opt=no-new-privileges=true --pids-limit=64 --memory=128m --cpus=1 "$loaded")"
+    [[ "$result" == 11 ]]
+  )
+  echo 'PASS pulled sum application returned 11 without source, registry or host access'
+}
+
+probe_retained_delivery() {
+  local merge
+  merge="$(jq -er '.input.mergeCommit' "$work/evidence/artifact.json")"
+  gitea "$repo/branches/main" | jq -e --arg merge "$merge" '.commit.id==$merge' >/dev/null
+  read_registry_object manifests "$(jq -er .manifestDigest "$work/evidence/artifact.json")" "$delivery/retained-manifest"
+  echo 'PASS independent Git branch and OCI digest after DevOps removal'
 }
 
 retained_run() {

@@ -335,8 +335,12 @@ func (usecase *Usecase) CreateApplicationRevision(
 	ctx context.Context,
 	command CreateApplicationRevisionCommand,
 ) (paasv1.ApplicationRevision, paasv1.Operation, bool, error) {
+	return executeResourceCreation(ctx, usecase, revisionCreation(command))
+}
+
+func revisionCreation(command CreateApplicationRevisionCommand) resourceCreation[paasv1.ApplicationRevision] {
 	request := command.Request
-	return executeResourceCreation(ctx, usecase, resourceCreation[paasv1.ApplicationRevision]{
+	return resourceCreation[paasv1.ApplicationRevision]{
 		authorization: command.Authorization, id: request.ID,
 		idempotencyKey: command.IdempotencyKey, targetKind: "ApplicationRevision",
 		action: paasv1.OperationCreateApplicationRevision, request: request,
@@ -370,7 +374,7 @@ func (usecase *Usecase) CreateApplicationRevision(
 		persist: func(ctx context.Context, transaction Transaction, value paasv1.ApplicationRevision, submission ResourceSubmission) error {
 			return transaction.CreateApplicationRevision(ctx, value, submission)
 		},
-	})
+	}
 }
 
 func executeResourceCreation[T any](
@@ -442,41 +446,8 @@ func executeResourceCreation[T any](
 						return err
 					}
 				}
-				now, err := transaction.TransactionTime(transactionContext)
-				if err != nil {
-					return err
-				}
-				value = creation.build(now)
-				if err := creation.validate(value); err != nil {
-					return fmt.Errorf("%w: invalid %s mutation: %v", ErrInvalidArgument, creation.targetKind, err)
-				}
-				terminalAt := now
-				operation = paasv1.Operation{
-					APIVersion: paasv1.APIVersion,
-					Kind:       "Operation",
-					ID:         operationIDFromFingerprint(fingerprint),
-					Scope: paasv1.ResourceScope{
-						Kind: paasv1.AuthorityTenant, TenantID: creation.authorization.TenantID,
-					},
-					Action:                 creation.action,
-					Target:                 paasv1.ResourceRef{Kind: creation.targetKind, ID: creation.id},
-					RequestedBy:            creation.authorization.Subject,
-					IdempotencyFingerprint: fingerprint,
-					RequestDigest:          requestDigest,
-					State:                  paasv1.OperationSucceeded,
-					Attempt:                1,
-					CreatedAt:              now, UpdatedAt: now, TerminalAt: &terminalAt,
-				}
-				if err := paasv1.ValidateOperation(operation); err != nil {
-					return fmt.Errorf("invalid Operation mutation: %w", err)
-				}
-				auditEvent, err := auditEventForOperation(creation.authorization, operation, now)
-				if err != nil {
-					return err
-				}
-				return creation.persist(transactionContext, transaction, value, ResourceSubmission{
-					Operation: operation, AuditEvent: auditEvent,
-				})
+				value, operation, err = persistResource(transactionContext, transaction, creation, fingerprint, requestDigest)
+				return err
 			},
 		)
 		if transactionErr == nil {
@@ -564,4 +535,43 @@ func cloneApplicationRevisionSpec(value paasv1.ApplicationRevisionSpec) paasv1.A
 		component.Inputs = append([]paasv1.ComponentInput(nil), component.Inputs...)
 	}
 	return cloned
+}
+func persistResource[T any](ctx context.Context, transaction Transaction, creation resourceCreation[T], fingerprint, requestDigest string) (T, paasv1.Operation, error) {
+	var zero T
+	now, err := transaction.TransactionTime(ctx)
+	if err != nil {
+		return zero, paasv1.Operation{}, err
+	}
+	value := creation.build(now)
+	if err := creation.validate(value); err != nil {
+		return zero, paasv1.Operation{}, fmt.Errorf("%w: invalid %s mutation: %v", ErrInvalidArgument, creation.targetKind, err)
+	}
+	terminalAt := now
+	operation := paasv1.Operation{
+		APIVersion: paasv1.APIVersion,
+		Kind:       "Operation",
+		ID:         operationIDFromFingerprint(fingerprint),
+		Scope: paasv1.ResourceScope{
+			Kind: paasv1.AuthorityTenant, TenantID: creation.authorization.TenantID,
+		},
+		Action:                 creation.action,
+		Target:                 paasv1.ResourceRef{Kind: creation.targetKind, ID: creation.id},
+		RequestedBy:            creation.authorization.Subject,
+		IdempotencyFingerprint: fingerprint,
+		RequestDigest:          requestDigest,
+		State:                  paasv1.OperationSucceeded,
+		Attempt:                1,
+		CreatedAt:              now, UpdatedAt: now, TerminalAt: &terminalAt,
+	}
+	if err := paasv1.ValidateOperation(operation); err != nil {
+		return zero, paasv1.Operation{}, fmt.Errorf("invalid Operation mutation: %w", err)
+	}
+	auditEvent, err := auditEventForOperation(creation.authorization, operation, now)
+	if err != nil {
+		return zero, paasv1.Operation{}, err
+	}
+	err = creation.persist(ctx, transaction, value, ResourceSubmission{
+		Operation: operation, AuditEvent: auditEvent,
+	})
+	return value, operation, err
 }

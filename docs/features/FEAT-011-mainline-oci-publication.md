@@ -1,6 +1,8 @@
 # FEAT-011: Mainline OCI publication
 
-- Status: Proposed; UX and architecture complete; implementation not started
+- Hosted Gitea and Zot support automatic publication for an enrolled revision.
+  [FEAT-015](devops/FEAT-015-delivery.md) owns the integrated installation evidence.
+  The gates below apply to the complete product.
 - Target product: Matrix DevOps v0.1
 - Contract: `devops.matrix.xiak.com/v1`
 - Target design date: 2026-09-07
@@ -18,6 +20,66 @@ This slice ends at a verified registry artifact. It does not deploy an
 application, approve a release, promote between environments, scan arbitrary
 package ecosystems, host a generic artifact repository, or expose registry
 credentials to build code.
+
+## Implemented delivery profile
+
+The signed DevOps package provides `matrix-devops-mainline` on Linux amd64.
+The agent runs outside the build workspace in an absolute, private directory
+(0700). For [console provisioning](devops/FEAT-015-design.md#64-从空白项目启用受管交付)
+the operator authorizes a Gitea repository, Zot destination and optional
+hosting target before any project or pipeline exists. The signed agent and
+the console user act for the same tenant and principal. The agent needs
+source connection update access for heartbeats and read access to the
+bound resources. Assignment requires pipeline activation authority.
+Activation alone cannot sign delivery transitions.
+
+| Private file | Scope |
+| --- | --- |
+| `pool.json` | Loopback `gateway` and `registry` origins, absolute `runnerSocket` and one `profile`. The profile includes `id`, `scope.tenantId`, empty `publicKey` (derived locally), Gitea `source` and `binding` specifications, `registryPin` (SHA-256 of the certificate PEM), a `repository` under `team/` and an optional [hosting target](FEAT-012-paas-continuous-delivery.md#implemented-delivery-profile). No project, build input, pipeline, revision or commit is assigned here. |
+| `hook-token` and `webhook` | Gitea hook management token and shared secret for the private relay path. The agent rechecks the active binding before configuring the hook. The console receives neither secret. |
+| `request.json` | The agent freezes the origins, socket, `destination` and optional `target` after assignment. The destination records tenant scope, project, pipeline, active revision digest, Zot certificate pin and repository. An omitted `package` selects the module root. A named entry selects one `./cmd/<name>` package. Existing operator-enrolled installations supply this file directly. Neither path accepts a run or commit selector. |
+| `signer` | Private Ed25519 seed encoded as 64 hex digits. Only its public key is enrolled. |
+| `gateway-token` and optional `gateway.crt` | Matrix access to the successful run, its pipeline, repository binding and source connection. Plain HTTP is restricted to the local installation's loopback gateway. |
+| `git.crt` and `fetch` | Instance-bound public leaf and read-only Git token. The operator route and the private source-network route must refer to the same Gitea instance. |
+| `registry.crt`, `registry-reader` and `registry-writer` | Pinned Zot endpoint and separate identities. Only the trusted publishing adapter resolves these files after verification. |
+
+All inputs are private regular files. Keep the directory and its receipts
+outside the source tree. The operator must preserve it across retries. The
+agent reads the matching run through the gateway, requires its active
+revision and ready bindings, and verifies the merged PR through Gitea.
+The current protection must disable direct pushes, dismiss stale reviews and
+require at least one independent official approval on the exact head. Incomplete
+review pages are rejected. The actual default-branch tip must match the
+merge commit and its two ordered parents must match the verified base and
+head. Squash, rebase and an intervening mainline commit require new evidence.
+This is a post-merge check. Administrative bypass prevention and enforcement
+on every provider write path remain separate acceptance work.
+
+The fixed offline toolchain runs tests, vet and compilation in separate
+networkless sandboxes. Selecting a build package only changes compilation.
+Tests and vet still cover `./...` using vendored dependencies. The only input
+mount is the read-only source tree.
+The published image has one fixed executable, no base image and a numeric
+non-root user. The operator process rechecks source and authority before
+recording a local write-once intent. It verifies the config, layer and
+manifest bytes by digest through the reader before recording a confirmed
+`artifact-*.json`. A conflicting build or damaged receipt fails closed.
+
+Native Gitea deliveries use a fixed private relay for one tenant and source
+connection. The API verifies HMAC over the original request and retains only
+normalized fields and digests. A merge and default-branch push may arrive in
+either order. Both must follow enrollment and a successful original MR check.
+Acceptance matches repository, number, head, prior base, resulting commit,
+revision and binding. A replayed check cannot create another publication.
+
+The tenant-scoped ledger stores signed, versioned transitions. A worker can
+claim a failed or expired attempt up to three times in total. One transaction
+appends the final transition and verified ArtifactVersion. Acknowledgement loss
+can replay the same transition. The read endpoint returns the latest 24 checks,
+eligible merges and artifacts per pipeline. Only the latest eligible merge is
+considered by the watcher, and the provider must still confirm the tip. The
+local journal protects interrupted writes. External Audit outbox integration
+for these transitions and retention coordination remain separate gates.
 
 ## Boundary and ownership
 

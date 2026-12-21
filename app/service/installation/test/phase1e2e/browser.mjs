@@ -289,9 +289,16 @@ try {
       const closed = ["dynamic-closed", "dynamic-terminate", "dynamic-maintained", "dynamic-reattached"].includes(mode);
       const version = mode === "dynamic-upgrade" ? "v1.3.1" : "v1.3.0";
       const product = process.env.MATRIX_DYNAMIC_SERVICE.toLowerCase().replaceAll("_", "-");
-      assert.ok(["application-paas", "devops", "mysql", "postgresql", "rabbitmq", "elasticsearch", "logstash", "kibana", "redis"].includes(product));
+      assert.ok(["application-paas", "devops", "mysql", "postgresql", "rabbitmq", "elasticsearch", "logstash", "kibana", "redis", "gitea", "zot"].includes(product));
       await page.getByText(product, { exact: true }).first().waitFor();
-      const { receipt, ...facts } = await page.evaluate(async ({ product, mode, closed, version }) => {
+      const replaySource = process.env.MATRIX_REPLAY_SOURCE;
+      if (replaySource) {
+        assert.equal(product, "devops");
+        assert.match(replaySource, /^pipeline-run-[a-f0-9]{48}$/);
+      }
+      const composed = process.env.MATRIX_COMPOSE_DELIVERY === "1";
+      const hostingInstalled = process.env.MATRIX_CONSOLE_HOSTING === "1";
+      const { receipt, ...facts } = await page.evaluate(async ({ product, mode, closed, version, composed, replaySource, hostingInstalled }) => {
         const transport = { "Matrix-Browser-Transport": "cookie" };
         const restore = await fetch("/api/iam/v1/auth/browser-session", { headers: transport });
         const session = await restore.json();
@@ -303,7 +310,9 @@ try {
           demand(restore.status === 200);
           const shell = await fetch("/api/platform/v1/installed-products", { headers });
           const list = await shell.json();
-          const ids = product === "kibana" ? ["elasticsearch", product] : [product];
+          const ids = composed ? (product === "devops" ? ["devops","gitea","zot"] : ["gitea","zot"]) :
+            product === "kibana" ? ["elasticsearch", product] : [product];
+          if (hostingInstalled) ids.push("application-paas");
           demand(shell.status === 200 && list.products.length === 0 && list.services?.length === ids.length);
           for (const id of ids) {
             const entry = list.services.find((item) => item.id === id);
@@ -345,7 +354,7 @@ try {
             const hosting = product === "application-paas";
             const url = "/api/platform/" + (hosting ? "paas/v1/deployments/phase1-deployment" : "devops/v1/pipelines/phase1-pipeline");
             demand((await fetch(url)).status === 401);
-            demand((await fetch(root + "services", { headers })).status === 404);
+            demand((await fetch(root + "services", { headers })).status === (composed ? 200 : 404));
             if (mode !== "dynamic-order") {
               result.stage = "existing-work";
               const response = await fetch(url, { headers });
@@ -354,6 +363,72 @@ try {
               const item = await response.json();
               demand(item.metadata.id === (hosting ? "phase1-deployment" : "phase1-pipeline"));
               if (mode === "dynamic-closed") await verifyDenied(url);
+              if (replaySource) {
+                const runs = "/api/platform/devops/v1/runs/";
+                const read = async (id) => {
+                  demand(/^pipeline-run-[a-f0-9]{48}$/.test(id));
+                  const response = await fetch(runs + id, { headers, cache: "no-store" });
+                  result.status = response.status;
+                  demand(response.status === 200 && response.headers.has("ETag"));
+                  const run = await response.json();
+                  demand(run.id === id);
+                  return { run, etag: response.headers.get("ETag") };
+                };
+                const waitFor = async (id, state) => {
+                  result.stage = "replay-wait-" + state;
+                  for (let i = 0; i < 240; i++) {
+                    const current = await read(id);
+                    if (current.run.status.state === state) return current;
+                    demand(!current.run.status.completedAt);
+                    await new Promise((resolve) => setTimeout(resolve, 500));
+                  }
+                  throw new Error("run did not advance");
+                };
+                const command = async ({ run, etag }, action, key) => {
+                  result.stage = "run-" + action;
+                  const response = await fetch(runs + run.id + "/" + action, {
+                    method: "POST", headers: { ...headers, "If-Match": etag, "Idempotency-Key": key }
+                  });
+                  result.status = response.status;
+                  demand(response.status === (action === "replay" ? 201 : 200));
+                  const child = await response.json();
+                  if (action === "replay") {
+                    demand(child.id !== run.id && child.replay.sourceRunId === run.id);
+                    demand(child.inputDigest === run.inputDigest && JSON.stringify(child.input) === JSON.stringify(run.input));
+                    demand(Date.parse(child.createdAt) > Date.parse(run.createdAt));
+                    demand(response.headers.get("Location") === runs + child.id);
+                  } else demand(child.id === run.id && child.status.cancellationRequestedAt);
+                  return child;
+                };
+                result.stage = "original-completed";
+                const source = await read(replaySource);
+                if (source.run.replay) {
+                  demand(source.run.status.cancellationRequestedAt);
+                  const cancelled = await waitFor(replaySource, "CANCELLED");
+                  await command(cancelled, "replay", "accept-replay-resume");
+                  result.replayCancelled = true;
+                  result.stage = "passed";
+                  return result;
+                }
+                demand(source.run.status.state === "SUCCEEDED");
+                if (closed) {
+                  result.stage = "new-replay-denied";
+                  const denied = await fetch(runs + replaySource + "/replay", {
+                    method: "POST", headers: { ...headers, "If-Match": source.etag, "Idempotency-Key": "accept-closed-replay" }
+                  });
+                  result.status = denied.status;
+                  demand(denied.status === 409 && (await denied.json()).title === "Sales closed");
+                  result.replayDenied = true;
+                  result.stage = "passed";
+                  return result;
+                }
+                const first = await command(source, "replay", "accept-replay-first");
+                demand((await command(source, "replay", "accept-replay-first")).id === first.id);
+                const active = await waitFor(first.id, "VERIFYING");
+                await command(active, "cancel", "accept-replay-cancel");
+                demand(JSON.stringify(await read(replaySource)) === JSON.stringify(source));
+                result.cancellationRequested = true;
+              }
             }
             result.stage = "passed";
             return result;
@@ -483,9 +558,127 @@ try {
           result.stage = "passed";
         } catch { /* Return safe coordinates only. */ }
         return result;
-      }, { product, mode, closed, version });
+      }, { product, mode, closed, version, composed, replaySource, hostingInstalled });
       report.execution = { ...facts, product, version, closed };
       assert.equal(facts.stage, "passed");
+      if (product === "devops" && composed && process.env.MATRIX_CONSOLE_ACTION) {
+        const title = /流水线控制台|Pipeline console/;
+        const phase = (value) => { report.execution.consoleStage = value; };
+        const calls = [];
+        const observe = (response) => {
+          const route = new URL(response.url()).pathname;
+          if (!route.startsWith("/api/platform/devops/v1/") && !route.startsWith("/api/platform/paas/v1/")) return;
+          const action = route.split("/").at(-1);
+          if (["projects","source-connections","repository-bindings","pipelines","activate","executor","executors","delivery","phase1-deployment"].includes(action)) {
+            const marker = [response.request().method(),action,response.status()].join(" ");
+            if (calls.at(-1) !== marker) calls.push(marker);
+          }
+        };
+        report.execution.consoleRequests = calls;
+        page.on("response", observe);
+        phase("open");
+        await page.getByRole("button", { name: title }).click();
+        const workspace = page.getByRole("region", { name: title });
+        const button = (name) => workspace.getByRole("button", { name });
+        const fill = (name,value) => workspace.locator('input[name="'+name+'"]').fill(value);
+        const inspect = async (action) => {
+          const [reply] = await Promise.all([
+            page.waitForResponse((r) => new URL(r.url()).pathname === "/api/platform/devops/v1/pipelines/phase1-pipeline/executor" && r.request().method() === "POST", { timeout: 120000 }),
+            action()
+          ]);
+          assert.equal(reply.status(),200);
+          const receipt = await reply.json();
+          assert.equal(receipt.command.executorId,"runner-one");
+          assert.equal(receipt.command.package,"./cmd/orders");
+          assert.equal(receipt.command.deploy,true);
+          return receipt;
+        };
+        if (process.env.MATRIX_CONSOLE_ACTION === "create") {
+          phase("discover");
+          await button(/^创建流水线$|^Create pipeline$/).click();
+          await fill("connection","phase1-source");
+          await button(/查找仓库|Find repositories/).click();
+          await workspace.getByText("matrix_owner/service",{exact:true}).waitFor();
+          await button(/选择仓库|Use repository/).click();
+          phase("configure");
+          await fill("new-project","phase1-project");
+          await fill("new-binding","phase1-repository");
+          await fill("new-pipeline","phase1-pipeline");
+          await fill("go-entry","./cmd/orders");
+          await button(/发布后自动部署|Automatically deploy/).click();
+          await workspace.getByText("phase1-application / phase1-deployment / web",{exact:true}).waitFor();
+          assert.equal(await workspace.locator('input[type="password"]').count(),0);
+          await page.setViewportSize({ width: 360, height: 800 });
+          assert.ok(await workspace.evaluate((el) => el.scrollWidth <= el.clientWidth+1));
+          await page.setViewportSize({ width: 1280, height: 900 });
+          phase("create");
+          const first = await inspect(() => button(/创建并启用|Create and enable/).click());
+          assert.equal(first.version,1);
+          for (const route of ["projects","source-connections","repository-bindings","pipelines","activate"]) {
+            assert.equal(calls.filter((entry) => entry === "POST " + route + " 201").length,1);
+          }
+          phase("webhook");
+          await workspace.getByText(/^已就绪$|^Ready$/).first().waitFor({timeout:70000});
+          phase("pause");
+          const paused = await inspect(() => button(/暂停执行器|Pause executor/).click());
+          assert.ok(paused.command.paused && paused.version === 2 && !paused.ready);
+          await button(/恢复执行器|Resume executor/).waitFor();
+          phase("paused");
+        } else {
+          assert.equal(process.env.MATRIX_CONSOLE_ACTION,"resume");
+          phase("resume");
+          await fill("pipeline","phase1-pipeline");
+          await workspace.locator('button[type="submit"]').click();
+          const resumed = await inspect(() => button(/恢复执行器|Resume executor/).click());
+          assert.ok(!resumed.command.paused && resumed.version === 3);
+          for (let tick=0;tick<30;tick++){
+            const [reply] = await Promise.all([
+              page.waitForResponse((r) => new URL(r.url()).pathname.endsWith("/phase1-pipeline/delivery")),
+              button(/^刷新$|^Refresh$/).click()
+            ]);
+            const state = await reply.json();
+            if (state.executor.ready) break;
+            await new Promise((resolve) => setTimeout(resolve,1200));
+          }
+          await workspace.getByText(/^已就绪$|^Ready$/).first().waitFor();
+          phase("ready");
+        }
+        page.off("response",observe);
+      }
+      if (product === "devops" && composed && mode === "dynamic-reattached") {
+        const digest = process.env.MATRIX_VERIFY_LEDGER;
+        assert.match(digest, /^sha256:[a-f0-9]{64}$/);
+        const title = /流水线控制台|Pipeline console/;
+        report.execution.ledgerStage = "open";
+        await page.getByRole("button", { name: title }).click();
+        const workspace = page.getByRole("region", { name: title });
+        report.execution.ledgerStage = "select-pipeline";
+        await workspace.locator('input[name="pipeline"]').fill("phase1-pipeline");
+        report.execution.ledgerStage = "read-timeline";
+        const [loaded] = await Promise.all([
+          page.waitForResponse((response) => new URL(response.url()).pathname === "/api/platform/devops/v1/pipelines/phase1-pipeline/delivery"),
+          workspace.locator('button[type="submit"]').click()
+        ]);
+        assert.equal(loaded.status(), 200);
+        const timeline = await loaded.json();
+        report.execution.receipts = timeline.deliveries.length;
+        report.execution.versions = timeline.artifacts.length;
+        assert.equal(timeline.artifacts.length, 1);
+        assert.equal(timeline.artifacts[0].manifestDigest, digest);
+        assert.equal(timeline.deliveries.length, 1);
+        assert.equal(timeline.deliveries[0].artifact.manifestDigest, digest);
+        report.execution.ledgerStage = "open-artifact";
+        const entry = workspace.locator("details").filter({ hasText: "team/sum" });
+        await entry.locator("summary").click();
+        report.execution.ledgerStage = "verify-digest";
+        await entry.getByText(digest, { exact: true }).waitFor();
+        report.execution.ledgerStage = "verify-status";
+        await workspace.getByText(/已回滚|Rolled back/, { exact: true }).first().waitFor();
+        await page.setViewportSize({ width: 360, height: 800 });
+        assert.ok(await workspace.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+        report.execution.ledgerStage = "passed";
+        report.execution.ledgerVerified = true;
+      }
       if (mode === "dynamic-order" && receipt) {
         await writeFile(path.join(path.dirname(retentionPath), "instances.json"), JSON.stringify(receipt), { flag: "wx", mode: 0o600 });
       }

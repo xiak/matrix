@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -33,6 +34,7 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/auditdispatch"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/buildexecution"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/checkreporting"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/pipelineconfiguration"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runadmission"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runcontrol"
@@ -337,6 +339,156 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	if _, err := ingressUsecase.Receive(ctx, changedReplay); !errors.Is(err, runadmission.ErrReplayConflict) {
 		t.Fatalf("changed source replay error=%v", err)
 	}
+
+	push := sourceingress.MainlineEvent{Scope: ingressConnection.Metadata.Scope, ConnectionID: connectionID, Version: observedConnectionVersion,
+		RepositoryID: updatedBinding.Value.Spec.ExternalRepositoryID, DeliveryID: "523e4567-e89b-42d3-a456-426614174000",
+		PayloadDigest: domain.ContentDigest([]byte("push")), Signal: domain.MainlineSignal{Commit: strings.Repeat("c", 40), Base: strings.Repeat("f", 40), Branch: updatedBinding.Value.Spec.TrustedDefaultBranch}}
+	for range 2 {
+		if err := repository.RecordMainline(ctx, push); err != nil {
+			t.Fatalf("idempotent push %v", err)
+		}
+	}
+	wrong := push
+	wrong.PayloadDigest = domain.ContentDigest([]byte("different"))
+	if err := repository.RecordMainline(ctx, wrong); !errors.Is(err, runadmission.ErrReplayConflict) {
+		t.Fatalf("changed push %v", err)
+	}
+	wrong = push
+	wrong.Scope.TenantID = "tenant-other"
+	if err := repository.RecordMainline(ctx, wrong); !errors.Is(err, sourceingress.ErrPrecondition) {
+		t.Fatalf("cross-tenant push %v", err)
+	}
+	ledger := mainline.Ledger{Store: repository}
+	t.Run("console executor assignment lifecycle", func(t *testing.T) {
+		key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+		h := domain.ExecutorHeartbeat{Profile: domain.ExecutorProfile{ID: "slot-one", Scope: push.Scope, PublicKey: hex.EncodeToString(key.Public().(ed25519.PublicKey)), Source: ingressConnection.Spec, Binding: updatedBinding.Value.Spec, RegistryPin: domain.ContentDigest([]byte("registry")), Repository: "team/orders", Target: domain.DeliveryTarget{Application: "orders", Deployment: "live", Component: "api", Generation: 1, Version: 3}}}
+		observe := auth(iamv1.ActionDevOpsSourceConnectionUpdate, iamv1.ResourceSourceConnection, connectionID)
+		discover := auth(iamv1.ActionDevOpsSourceConnectionRead, iamv1.ResourceSourceConnection, connectionID)
+		access := auth(iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, secondaryPipelineID)
+		beat := func(ready string) mainline.Executor {
+			h.ObservedAt = time.Now().UTC().Truncate(time.Microsecond)
+			h.ReadyFor = ready
+			h.Signature = hex.EncodeToString(ed25519.Sign(key, h.SigningBytes()))
+			x, err := ledger.Observe(ctx, observe, connectionID, h)
+			if err != nil || !x.Online || x.Digest != h.Profile.Digest() {
+				t.Fatalf("signed observation: %v", err)
+			}
+			return x
+		}
+		x := beat("")
+		if x.Ready || x.Assignment != nil {
+			t.Fatal("unbound executor is not ready")
+		}
+		if _, err := ledger.Observe(ctx, observe, connectionID, h); !errors.Is(err, mainline.ErrStale) {
+			t.Fatalf("heartbeat replay %v", err)
+		}
+		h.Profile.Repository = "team/other"
+		if _, err := ledger.Observe(ctx, observe, connectionID, h); !errors.Is(err, domain.ErrPublicationDenied) {
+			t.Fatalf("changed profile %v", err)
+		}
+		h.Profile = x.Profile
+		foreign := discover
+		foreign.Subject.ID = "other-user"
+		for _, other := range []port.Authorization{foreign, authForTenant("other-tenant", discover.Action, discover.Resource.Kind, connectionID)} {
+			if rows, err := ledger.Pool(ctx, other, connectionID); err != nil || len(rows) != 0 {
+				t.Fatal("foreign pool disclosure")
+			}
+		}
+		cmd := domain.ExecutorCommand{ExecutorID: x.Profile.ID, ProfileDigest: x.Digest, Revision: secondActivation.Value.Revision.ContentDigest, Package: "./cmd/api", Deploy: true}
+		for _, invalid := range []string{"../../home", "./cmd/", "-exec", "./cmd/app;echo", "./cmd/../../", "./cmd/api\n"} {
+			bad := cmd
+			bad.Package = invalid
+			if _, err := ledger.Assign(ctx, access, secondaryPipelineID, bad); !errors.Is(err, domain.ErrPublicationDenied) {
+				t.Fatalf("unsafe package %q: %v", invalid, err)
+			}
+		}
+		for range 2 {
+			receipt, err := ledger.Assign(ctx, access, secondaryPipelineID, cmd)
+			if err != nil || receipt.Version != 1 || receipt.Ready {
+				t.Fatalf("assign/replay: %v", err)
+			}
+		}
+		x = beat("")
+		if x.Assignment == nil || x.Assignment.Enrollment.Target != x.Profile.Target {
+			t.Fatal("missing assignment")
+		}
+		if !beat(x.Assignment.Digest()).Ready {
+			t.Fatal("missing acknowledged readiness")
+		}
+		paused := cmd
+		paused.Expected = 1
+		paused.Paused = true
+		if _, err := ledger.Assign(ctx, access, secondaryPipelineID, paused); err != nil {
+			t.Fatalf("pause: %v", err)
+		}
+		// Dispatch runs as the function owner before selecting a tenant. A pause
+		// which is visible only to the API is not an effective scheduling fence.
+		func() {
+			tx, err := admin.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err = tx.Exec(ctx, "SET LOCAL ROLE matrix_devops_owner"); err != nil {
+				t.Fatal(err)
+			}
+			var stopped bool
+			if err := tx.QueryRow(ctx, `SELECT paused FROM delivery.executor_assignments
+    WHERE tenant_id=$1 AND pipeline_id=$2 AND revision_digest=$3 ORDER BY version DESC LIMIT 1`, access.TenantID, secondaryPipelineID, cmd.Revision).Scan(&stopped); err != nil || !stopped {
+				t.Fatalf("dispatch cannot observe pause: %v", err)
+			}
+		}()
+		if _, err := ledger.Assign(ctx, access, secondaryPipelineID, cmd); !errors.Is(err, mainline.ErrStale) {
+			t.Fatal("stale assignment accepted")
+		}
+		cmd.Expected = 2
+		if _, err := ledger.Assign(ctx, access, secondaryPipelineID, cmd); err != nil {
+			t.Fatalf("resume: %v", err)
+		}
+		x = beat(x.Assignment.Digest())
+		if x.Ready || x.Assignment.Version != 3 || !beat(x.Assignment.Digest()).Ready {
+			t.Fatal("readiness must bind current version")
+		}
+		state, err := ledger.Read(ctx, auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, secondaryPipelineID), secondaryPipelineID)
+		if err != nil || state.Executor == nil || !state.Executor.Ready || state.Enrollment.Destination.Package != "./cmd/api" {
+			t.Fatal("unconfirmed timeline")
+		}
+		assertDenied(t, func() error {
+			_, err := pool.Exec(ctx, `UPDATE delivery.executor_assignments SET paused=true WHERE false`)
+			return err
+		})
+	})
+	read := auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, pipelineID)
+	activate := auth(iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, pipelineID)
+	state, err := ledger.Read(ctx, read, pipelineID)
+	if err != nil || len(state.Checks) != 1 || len(state.Deliveries) != 0 || state.Enrollment != nil {
+		t.Fatalf("pre-enrollment snapshot checks=%d err=%v", len(state.Checks), err)
+	}
+	e := domain.Enrollment{PublicKey: strings.Repeat("a", 64), Destination: domain.Destination{Scope: push.Scope, PipelineID: pipelineID, ProjectID: state.ProjectID, RevisionDigest: state.Revision, RegistryPin: domain.ContentDigest([]byte("zot")), Repository: "team/sum"}}
+	if err := ledger.Activate(ctx, read, pipelineID, e); !errors.Is(err, domain.ErrPublicationDenied) {
+		t.Errorf("read-only activation=%v", err)
+	}
+	for range 2 {
+		if err := ledger.Activate(ctx, activate, pipelineID, e); err != nil {
+			t.Fatalf("idempotent activation: %v", err)
+		}
+	}
+	other := e
+	other.Destination.Repository = "team/other"
+	if err := ledger.Activate(ctx, activate, pipelineID, other); !errors.Is(err, mainline.ErrStale) {
+		t.Errorf("redirected enrollment=%v", err)
+	}
+	state, err = ledger.Read(ctx, read, pipelineID)
+	if err != nil || state.Enrollment == nil || *state.Enrollment != e || len(state.Deliveries) != 0 {
+		t.Fatalf("ineligible delivery: %v", err)
+	}
+	if _, err := ledger.Report(ctx, activate, pipelineID, domain.SignedTransition{}); !errors.Is(err, domain.ErrPublicationDenied) {
+		t.Errorf("unsigned receipt=%v", err)
+	}
+	assertDenied(t, func() error {
+		_, err := pool.Exec(ctx, `DELETE FROM delivery.mainline_enrollments WHERE false`)
+		return err
+	})
 
 	for index := 2; index <= 15; index++ {
 		command := sourceAdmissionCommand(
@@ -768,6 +920,64 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		snapshot.Retry != 0 || snapshot.DeadLetter != 0 || snapshot.ExpiredLease != 0 {
 		t.Fatalf("delivered Audit outbox snapshot=%#v err=%v", snapshot, err)
 	}
+	// Use the real FETCH role and queue, including the earlier capacity
+	// admissions. No administrative updates to task order or replay documents.
+	failedEarlierFetches := 0
+	for {
+		command := claimExpectedSourceFetch(t, ctx, sourceFetcher, "")
+		run := command.Lease.Run
+		if run.ID == descendantReplay.Value.ID {
+			if run.Replay == nil || run.Replay.SourceRunID != replayedRun.Value.ID ||
+				command.Event.ID != cancelledQueued.Value.Input.SourceEventID ||
+				command.Event.ReceivedAt != cancelledQueued.Value.CreatedAt ||
+				run.InputDigest != cancelledQueued.Value.InputDigest ||
+				!run.CreatedAt.After(replayedRun.Value.CreatedAt) {
+				t.Fatal("manual replay lost its direct parent or original event")
+			}
+			next, err := sourceFetcher.Complete(ctx, sourceacquisition.Completion{
+				Command: command, State: devopsv1.PipelineRunVerifying, Receipt: sourceArchiveReceipt(command),
+			})
+			if err != nil || next.Status.State != devopsv1.PipelineRunVerifying || next.ID != run.ID {
+				t.Fatalf("complete replayed source fetch: %v", err)
+			}
+			started := claimExpectedBuild(t, ctx, buildRepository, run.ID, runlifecycle.ClaimExecute)
+			cancelled, err := runController.Cancel(ctx, runcontrol.CancelCommand{
+				Authorization: auth(iamv1.ActionDevOpsRunCancel, iamv1.ResourcePipelineRun, run.ID),
+				RunID:         run.ID, ExpectedResourceVersion: started.Lease.Run.Status.ResourceVersion,
+				IdempotencyKey: "cancel-replayed-verification",
+			})
+			if err != nil || cancelled.Value.Status.CancellationRequestedAt == nil ||
+				!cancelled.Value.UpdatedAt.After(started.StartedAt) {
+				t.Fatalf("cancel active replay: %v", err)
+			}
+			recovered := claimExpectedBuild(t, ctx, buildRepository, run.ID, runlifecycle.ClaimObserve)
+			if recovered.StartedAt != started.StartedAt || recovered.DeadlineAt != started.DeadlineAt ||
+				recovered.Lease.Intent != started.Lease.Intent || recovered.Lease.FencingToken <= started.Lease.FencingToken {
+				t.Fatal("cancellation changed the build request or failed to fence its old owner")
+			}
+			result, err := buildRepository.Complete(ctx, buildexecution.Completion{
+				Command: recovered, State: devopsv1.PipelineRunCancelled, Reason: devopsv1.PipelineRunReasonCancelled,
+				Receipt: buildReceipt(recovered, devopsbuildv1.ConclusionCancelled),
+			})
+			if err != nil || result.Status.State != devopsv1.PipelineRunCancelled {
+				t.Fatalf("settle replay cancellation: %v", err)
+			}
+			if _, err := buildRepository.Heartbeat(ctx, "build-worker-current"); err != nil {
+				t.Fatal(err)
+			}
+			ready, err := buildRepository.Readiness(ctx)
+			if err != nil || ready.State != devopsv1.ReadinessReady {
+				t.Fatalf("cancelled execution receipt poisoned build readiness: %s %v", ready.State, err)
+			}
+			break
+		}
+		if _, err := sourceFetcher.Complete(ctx, sourceacquisition.Completion{
+			Command: command, State: devopsv1.PipelineRunFailed, Reason: devopsv1.PipelineRunReasonSourceUnavailable,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		failedEarlierFetches++
+	}
 	legacySourceStatements := []struct {
 		query string
 		args  []any
@@ -874,8 +1084,11 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	); err != nil {
 		t.Fatalf("read delivery evidence: %v", err)
 	}
-	if mutationCount != 26 || sourceEventCount != 16 || runCount != 34 || runTaskCount != 10 ||
-		operationCount != 91 || auditCount != 91 || buildReceiptCount != 2 ||
+	// Each preceding failure produces one terminal fact. The replay has two
+	// tasks, one cancellation request and exactly one terminal audit fact.
+	expectedFacts := 91 + failedEarlierFetches + 2
+	if mutationCount != 27 || sourceEventCount != 16 || runCount != 34 || runTaskCount != 10+failedEarlierFetches+2 ||
+		operationCount != expectedFacts || auditCount != expectedFacts || buildReceiptCount != 3 ||
 		bindingRevisionCount != 2 || pipelineRevisionCount != 3 {
 		t.Fatalf(
 			"evidence counts mutation=%d event=%d run=%d task=%d operation=%d audit=%d build=%d binding=%d pipeline=%d",
@@ -2349,6 +2562,8 @@ func buildReceipt(
 	second := devopsbuildv1.StepConclusionPassed
 	if conclusion == devopsbuildv1.ConclusionFailed {
 		second = devopsbuildv1.StepConclusionFailed
+	} else if conclusion == devopsbuildv1.ConclusionCancelled {
+		first, second = devopsbuildv1.StepConclusionCancelled, devopsbuildv1.StepConclusionNotRun
 	}
 	receipt := devopsbuildv1.Receipt{
 		TenantID:               command.Lease.TenantID,

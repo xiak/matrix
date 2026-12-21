@@ -4,10 +4,12 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "nethttp",
     srcs = [
+        "delivery.go",
         "handler.go",
         "protocol.go",
         "run_control.go",
         "source_ingress.go",
+        "webhook_relay.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/service/nethttp",
     visibility = ["//app/service/devops:__subpackages__"],
@@ -15,7 +17,9 @@ matrix_go_library(
         "//api/contractjson",
         "//api/devops/v1:devops",
         "//api/iam/v1:iam",
+        "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/port",
+        "//app/service/devops/internal/delivery/usecase/mainline",
         "//app/service/devops/internal/delivery/usecase/pipelineconfiguration",
         "//app/service/devops/internal/delivery/usecase/runadmission",
         "//app/service/devops/internal/delivery/usecase/runcontrol",
@@ -28,6 +32,7 @@ go_test(
     srcs = [
         "handler_test.go",
         "source_ingress_test.go",
+        "webhook_relay_test.go",
     ],
     embed = [":nethttp"],
     deps = [

@@ -136,7 +136,7 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
   case "$service" in
     APPLICATION_PAAS) native=true; api=paas-api; database=paas-db; project=mx-paas; schema=paas; product_root=hosting ;;
     DEVOPS) native=true; api=devops-api; database=devops-db; project=mx-devops; schema=delivery; product_root=devops ;;
-    mysql|postgresql|rabbitmq|redis|elasticsearch|logstash|kibana) ;;
+    mysql|postgresql|rabbitmq|redis|elasticsearch|logstash|kibana|gitea|zot) ;;
     *) exit 2 ;;
   esac
   offset=0
@@ -171,7 +171,7 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
           jq -r 'select(.Actor.Attributes["com.xiak.matrix.role"] // "" | test("^(managed-|matrix-managed-|product-db|migration-|devops-|paas-)")) |
             [.Actor.Attributes["com.xiak.matrix.role"],.Action,.Actor.Attributes.exitCode] | @tsv' |
           grep -E '^[a-z-]+[[:space:]]+(create|start|stop|destroy|die|health_status: [a-z]+)[[:space:]]*[0-9]*$' | tail -30 || true
-        docker ps -a --format '{{.Label "com.docker.compose.service"}} {{.Status}}' | grep -E '^(product-db|matrix-managed-api|managed-worker|managed-audit) ' || true
+        docker ps -a --format '{{.Label "com.docker.compose.service"}} {{.Status}}' | grep -E '^(product-db|matrix-managed-api|managed-worker|managed-audit|devops-[a-z-]+) ' || true
         return 1
       fi
       [[ ! -s "$work/private/product-stderr" && -s "$output" ]]
@@ -205,6 +205,15 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
   next_phase dynamic-admission
   check_product_status 0
   product install 0 PRODUCT_BUNDLE_INVALID --bundle "$work/$service-v1.3.0" --trust-key "$wrong" "${runtime[@]}"
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then
+    [[ "$service" == DEVOPS && -d "$work/gitea-v1.3.0" && -d "$work/zot-v1.3.0" ]]
+    for managed in gitea zot; do
+      product_id="$managed" product install 0 success --bundle "$work/$managed-v1.3.0" \
+        --trust-key "$work/$managed-trust.json" --runtime-bundle "$work/runtime"
+      offset=$((offset+1))
+    done
+    MATRIX_DYNAMIC_SERVICE=gitea selection_browser composed-order dynamic-order
+  fi
   if [[ "$service" == kibana ]]; then
     product install 0 INSTALLATION_PRECONDITION_FAILED "${initial[@]}"
     product_id=elasticsearch product install 0 success --bundle "$work/elasticsearch-v1.3.0" \
@@ -227,21 +236,24 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
     printf 'PASS retained-record %s %s\n' "$service" "$1"
   }
   capture_instances() {
-    if [[ "$native" == true ]]; then
+    if [[ "$native" == true && -z "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then
       local label=com.xiak.matrix.deployment-id
       if [[ "$service" == DEVOPS ]]; then label=com.xiak.matrix.test.gitea; fi
       docker ps -q --filter "label=$label" | xargs -r docker inspect |
         jq -eS 'select(length==1) | map({id:.Id,image:.Image,started:.State.StartedAt,restarts:.RestartCount})'
       return
     fi
+    local instance="$service"
+    if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then instance=gitea; fi
     docker ps -q --filter label=com.xiak.matrix.managedservice.installation | xargs -r docker inspect |
-      jq -eS --arg id "live-$service" 'map({owner:.Config.Labels["com.xiak.matrix.managedservice.installation"],role:.Config.Labels["com.docker.compose.service"],id:.Id,image:.Image,started:.State.StartedAt,restarts:.RestartCount}) |
+      jq -eS --arg id "live-$instance" 'map({owner:.Config.Labels["com.xiak.matrix.managedservice.installation"],role:.Config.Labels["com.docker.compose.service"],id:.Id,image:.Image,started:.State.StartedAt,restarts:.RestartCount}) |
         sort_by(.id) | select(any(.[]; .owner==$id))'
   }
   if [[ "$service" == DEVOPS ]]; then
     source "$(dirname "$MATRIX_SELECTION_GATE")/accept-devops-delivery.sh"
     setup_source
     prepare_runner
+    if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then prepare_console; fi
   fi
   probe_product initial
   capture_instances > "$work/evidence/instances-before.json"
@@ -283,6 +295,10 @@ FAULT
   selection_browser dynamic-sales dynamic-closed
   jq -e '.execution.ungrantedIdentityDenied==true' "$work/evidence/dynamic-sales/report.json" >/dev/null
   if [[ "$native" == true ]]; then probe_product closed; fi
+  # Uninstall must compensate while a previously admitted MR still needs work.
+  if [[ "$service" == DEVOPS ]]; then
+    [[ "$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')" == VERIFYING ]]
+  fi
   product uninstall 5 PRODUCT_CHANGE_ROLLED_BACK
   probe_product protected
   if [[ "$service" == DEVOPS ]]; then run_delivery; fi
@@ -353,10 +369,12 @@ FAULT
   probe_product restart
   selection_browser dynamic-terminate dynamic-terminate
   if [[ "$native" == true ]]; then probe_product terminate; fi
-  [[ -z "$(docker ps -aq --filter label=com.xiak.matrix.managedservice.installation)" ]]
+  if [[ -z "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then
+    [[ -z "$(docker ps -aq --filter label=com.xiak.matrix.managedservice.installation)" ]]
+  fi
   if [[ "$service" == DEVOPS ]]; then
     retained_run | cmp "$work/evidence/run-before.sha256" -
-    docker network disconnect "$source_network" independent-source
+    docker network disconnect "$source_network" "${source_ingress:-independent-source}"
   fi
   next_phase dynamic-retire
   for attempt in $(seq 1 30); do
@@ -374,7 +392,7 @@ FAULT
   product uninstall 6 success
   jq -e --arg id "$service" 'all(.inventory.bindings[]; .id!=$id) and .inventory.retained[$id]!=null' "$work/private/product-result.json" >/dev/null
   [[ -d "$MATRIX_PHASE1_ROOT/products/$product_root/data/postgres" ]]
-  if [[ "$service" != kibana ]]; then
+  if [[ "$service" != kibana && -z "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then
     assert_selection "$initial_id"
     selection_browser dynamic-empty control-plane
   fi
@@ -382,7 +400,13 @@ FAULT
   # A retired product keeps its existing tenant authority and starts closed.
   # Reopening is explicit, and cannot resurrect a terminated resource.
   product install 7 success "${initial[@]}"
-  selection_browser dynamic-reattach dynamic-reattached
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then
+    MATRIX_VERIFY_LEDGER="$(jq -er '.manifestDigest' "$work/evidence/artifact.json")" selection_browser dynamic-reattach dynamic-reattached
+    jq -e '.execution.ledgerVerified == true' "$work/evidence/dynamic-reattach/report.json" >/dev/null
+    echo 'PASS pipeline console retained the exact Zot artifact on reattach'
+  else
+    selection_browser dynamic-reattach dynamic-reattached
+  fi
   if [[ "$native" == true ]]; then probe_product reattached; fi
   if [[ "$service" == DEVOPS ]]; then retained_run | cmp "$work/evidence/run-before.sha256" -; fi
   product open-sales 8 success
@@ -390,6 +414,16 @@ FAULT
   if [[ "$native" == true ]]; then probe_product reopened; fi
   product close-sales 9 success
   product uninstall 10 success
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then
+    probe_retained_delivery
+    product_id=gitea product close-sales 11 success
+    MATRIX_DYNAMIC_SERVICE=gitea selection_browser composed-terminate dynamic-terminate
+    [[ -z "$(docker ps -aq --filter label=com.xiak.matrix.managedservice.installation)" ]]
+    product_id=gitea product uninstall 12 success
+    product_id=zot product close-sales 13 success
+    product_id=zot product uninstall 14 success
+    unset MATRIX_COMPOSE_DELIVERY
+  fi
   if [[ "$service" == kibana ]]; then
     product_id=elasticsearch product close-sales 11 success
     product_id=elasticsearch product uninstall 12 success

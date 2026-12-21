@@ -17,7 +17,9 @@ import (
 	"unicode/utf8"
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/sourceingress"
+	"github.com/xiak/matrix/app/service/devops/sourcetrust"
 )
 
 const (
@@ -69,7 +71,7 @@ func (*Adapter) AuthenticateAndNormalize(
 		request.Connection.Spec.AdapterID != AdapterID {
 		return sourceingress.ProviderChange{}, sourceingress.ErrPrecondition
 	}
-	if request.Event != "pull_request" {
+	if request.Event != "pull_request" && request.Event != "push" {
 		return sourceingress.ProviderChange{}, sourceingress.ErrUnsupportedEvent
 	}
 	if _, err := devopsv1.SourceEventID(
@@ -81,6 +83,21 @@ func (*Adapter) AuthenticateAndNormalize(
 	}
 	if rejectAmbiguousJSON(request.Body) != nil {
 		return sourceingress.ProviderChange{}, sourceingress.ErrInvalidArgument
+	}
+	if request.Event == "push" {
+		var push struct {
+			Ref        string         `json:"ref"`
+			Before     string         `json:"before"`
+			After      string         `json:"after"`
+			Repository hookRepository `json:"repository"`
+			Head       struct {
+				ID string `json:"id"`
+			} `json:"head_commit"`
+		}
+		if json.Unmarshal(request.Body, &push) != nil || push.Ref != "refs/heads/"+push.Repository.DefaultBranch || push.Head.ID != push.After {
+			return sourceingress.ProviderChange{}, sourceingress.ErrInvalidArgument
+		}
+		return mainlineSignal(request.Connection.Spec.EndpointOrigin, push.Repository, domain.MainlineSignal{Branch: push.Repository.DefaultBranch, Commit: push.After, Base: push.Before})
 	}
 	var payload pullRequestPayload
 	if json.Unmarshal(request.Body, &payload) != nil {
@@ -97,9 +114,11 @@ type pullRequestPayload struct {
 }
 
 type pullRequest struct {
-	Number int64      `json:"number"`
-	Base   hookBranch `json:"base"`
-	Head   hookBranch `json:"head"`
+	Merged      bool       `json:"merged"`
+	MergeCommit string     `json:"merge_commit_sha"`
+	Number      int64      `json:"number"`
+	Base        hookBranch `json:"base"`
+	Head        hookBranch `json:"head"`
 }
 
 type hookBranch struct {
@@ -110,6 +129,7 @@ type hookBranch struct {
 }
 
 type hookRepository struct {
+	DefaultBranch    string `json:"default_branch"`
 	ID               int64  `json:"id"`
 	FullName         string `json:"full_name"`
 	URL              string `json:"url"`
@@ -132,6 +152,12 @@ func normalizePayload(
 		!repositoryUsesEndpointOrigin(*payload.Repository, endpointOrigin) ||
 		!repositoryUsesEndpointOrigin(*payload.PullRequest.Base.Repo, endpointOrigin) {
 		return sourceingress.ProviderChange{}, sourceingress.ErrInvalidArgument
+	}
+	if pr := payload.PullRequest; payload.Action == "closed" && pr.Merged {
+		if pr.Head.RepoID != payload.Repository.ID || pr.Base.Ref != payload.Repository.DefaultBranch {
+			return sourceingress.ProviderChange{}, sourceingress.ErrInvalidArgument
+		}
+		return mainlineSignal(endpointOrigin, *payload.Repository, domain.MainlineSignal{Branch: pr.Base.Ref, Commit: pr.MergeCommit, Number: uint64(pr.Number), Head: pr.Head.SHA})
 	}
 	action, found := mapAction(payload.Action)
 	if !found {
@@ -156,6 +182,15 @@ func normalizePayload(
 	}, nil
 }
 
+func mainlineSignal(origin string, repo hookRepository, signal domain.MainlineSignal) (sourceingress.ProviderChange, error) {
+	if _, managed := sourcetrust.PublicOrigin(origin); !managed || signal.Validate() != nil ||
+		repo.ID < 1 || uint64(repo.ID) > devopsv1.MaximumContractInteger || repo.FullName == "" || repo.ObjectFormatName != "sha1" ||
+		!repositoryUsesEndpointOrigin(repo, origin) {
+		return sourceingress.ProviderChange{}, sourceingress.ErrInvalidArgument
+	}
+	return sourceingress.ProviderChange{ExternalRepositoryID: devopsv1.ResourceID(strconv.FormatInt(repo.ID, 10)), Mainline: &signal}, nil
+}
+
 func mapAction(value string) (devopsv1.ChangeAction, bool) {
 	switch value {
 	case "opened":
@@ -176,6 +211,7 @@ func sameRepository(left, right hookRepository) bool {
 }
 
 func repositoryUsesEndpointOrigin(repository hookRepository, endpointOrigin string) bool {
+	endpointOrigin, _ = sourcetrust.PublicOrigin(endpointOrigin)
 	if endpointOrigin == "" {
 		return false
 	}

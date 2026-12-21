@@ -6,6 +6,8 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -1646,6 +1648,10 @@ func verifyIndependentProduct(ctx context.Context, root, id, phase string) error
 	value := &gate{config: options{root: filepath.Join(root, filepath.FromSlash(layout.ProductRoot))}, retainedIAM: &iamRetention{Tenants: []tenantRetention{{Account: iamv1.Account{ID: receipt.Tenant}}}}}
 	for index, service := range services {
 		products := signedManagedProducts()
+		// Explicitly selected repository services do not belong to the
+		// signed combined predecessor used by the other acceptance profiles.
+		products = append(products, signedManagedProduct{name: "Gitea", component: "gitea", serviceID: managedservicev1.GiteaServiceID, offeringID: managedservicev1.GiteaOfferingID, quotaShapeID: "gitea-small", engineVersion: "1.27.3", runtimeDirectory: "managed-gitea", credentialFile: "gitea-password", credentialMode: 0o640})
+		products = append(products, signedManagedProduct{name: "Zot", component: "zot", serviceID: managedservicev1.ZotServiceID, offeringID: managedservicev1.ZotOfferingID, quotaShapeID: "zot-small", engineVersion: "2.1.24", runtimeDirectory: "managed-zot", credentialFile: "zot-password", credentialMode: 0o640})
 		i := slices.IndexFunc(products, func(p signedManagedProduct) bool { return p.serviceID == service })
 		if i < 0 {
 			return fail("independent-product")
@@ -1685,7 +1691,20 @@ func verifyIndependentProduct(ctx context.Context, root, id, phase string) error
 			password, name, err := value.assertSignedManagedProductRuntime(ctx, receipt.Tenant, instance, product)
 			if err == nil {
 				project = name
-				err = value.assertSignedManagedProductProtocol(ctx, instance, product, password, phase != "initial")
+				cert := filepath.Join(value.config.root, filepath.FromSlash(layout.ExecutorRoot), product.runtimeDirectory, project, "server.crt")
+				switch product.serviceID {
+				case managedservicev1.GiteaServiceID:
+					err = probeSignedGitea(ctx, *instance.Endpoint, cert, password, phase != "initial")
+				case managedservicev1.ZotServiceID:
+					var client *http.Client
+					client, err = privateRepositoryClient(cert)
+					if err == nil {
+						err = onboarding.VerifyRegistry(ctx, client, *instance.Endpoint, "matrix_publisher", password, phase != "initial")
+						client.CloseIdleConnections()
+					}
+				default:
+					err = value.assertSignedManagedProductProtocol(ctx, instance, product, password, phase != "initial")
+				}
 				clear(password)
 			}
 			if err == nil {
@@ -1888,6 +1907,52 @@ func signedProductHTTP(ctx context.Context, endpoint, method, path, user string,
 	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
+	return requestProduct(ctx, client, endpoint, method, path, user, password, body, want)
+}
+
+func privateRepositoryClient(path string) (*http.Client, error) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 16384 {
+		return nil, errors.New("invalid repository trust")
+	}
+	pem, err := os.ReadFile(path)
+	roots := x509.NewCertPool()
+	if err != nil || !roots.AppendCertsFromPEM(pem) {
+		return nil, errors.New("missing repository trust")
+	}
+	return &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
+}
+
+func probeSignedGitea(ctx context.Context, endpoint, cert string, password []byte, retained bool) error {
+	if !strings.HasPrefix(endpoint, "https://127.0.0.1:") {
+		return errors.New("invalid repository origin")
+	}
+	client, err := privateRepositoryClient(cert)
+	if err != nil {
+		return err
+	}
+	defer client.CloseIdleConnections()
+	const repo = "/api/v1/repos/matrix_owner/orders"
+	if !retained {
+		_, err = requestProduct(ctx, client, endpoint, "POST", "/api/v1/user/repos", "matrix_owner", password, []byte(`{"name":"orders","private":true,"auto_init":true,"default_branch":"main","description":"signed-git-witness"}`), 201)
+		if err != nil {
+			return err
+		}
+	}
+	data, err := requestProduct(ctx, client, endpoint, "GET", repo, "matrix_owner", password, nil, 200)
+	var repository struct {
+		Private     bool
+		Description string
+	}
+	if err != nil || json.Unmarshal(data, &repository) != nil || !repository.Private || repository.Description != "signed-git-witness" {
+		return errors.New("private repository not retained")
+	}
+	_, err = requestProduct(ctx, client, endpoint, "GET", repo+"/branches/main", "matrix_owner", password, nil, 200)
+	return err
+}
+
+func requestProduct(ctx context.Context, client *http.Client, endpoint, method, path, user string, password, body []byte, want int) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, method, endpoint+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, errors.New("product HTTP request failed")
@@ -5261,7 +5326,8 @@ func verifyIndependentApplication(ctx context.Context, root, id, phase string) e
 	defer clear(bearer)
 	defer g.edge.logout(ctx, bearer)
 	if id == string(release.ProductDevOps) {
-		if phase == "initial" {
+		// The composed gate starts empty and creates all configuration in the real browser.
+		if phase == "initial" && os.Getenv("MATRIX_COMPOSE_DELIVERY") == "" {
 			if err := g.createDevOpsConfiguration(ctx, bearer); err != nil {
 				return err
 			}
@@ -5315,10 +5381,14 @@ func verifyIndependentApplication(ctx context.Context, root, id, phase string) e
 		return fail("independent-secret-custody")
 	}
 	hash := sha256.Sum256(secret)
-	if err := g.assertWorkload(ctx, bundle.Manifest, deployment, 1, "1", settingOne, "sha256:"+hex.EncodeToString(hash[:])); err != nil {
+	expectedGeneration := uint64(1)
+	if phase == "rollback-verified" {
+		expectedGeneration = 3
+	}
+	if err := g.assertWorkload(ctx, bundle.Manifest, deployment, expectedGeneration, "1", settingOne, "sha256:"+hex.EncodeToString(hash[:])); err != nil {
 		return err
 	}
-	if phase == "terminate" {
+	if phase == "terminate" || phase == "rollback-verified" {
 		if _, err := g.stopApplication(ctx, bearer, deployment); err != nil {
 			return err
 		}

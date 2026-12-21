@@ -910,3 +910,8 @@ func validatePipelineRunLogContent(value string) error {
 func contains[T comparable](values []T, target T) bool {
 	return slices.Contains(values, target)
 }
+
+var mainPackage = regexp.MustCompile("^\\./cmd/[A-Za-z0-9][A-Za-z0-9_-]{0,62}$")
+
+// An empty package is the module root. It is omitted in existing signed receipts.
+func ValidMainPackage(path string) bool { return path == "" || mainPackage.MatchString(path) }

@@ -280,6 +280,9 @@ func validateConfig(config Config) (Config, installationrelease.TrustRoot, error
 		}
 		if config.Services == nil {
 			for _, profile := range managedserviceadapterv1.ProviderProfiles() {
+				if profile.ExplicitOnly {
+					continue
+				}
 				config.Services = append(config.Services, profile.ID)
 			}
 		} else {
@@ -728,7 +731,7 @@ func builtProducts(config Config) []installationrelease.Product {
 		products = append(products, installationrelease.DevOpsProduct(config.Version))
 	}
 	for _, provider := range managedserviceadapterv1.ProviderProfiles() {
-		if config.Services != nil && !slices.Contains(config.Services, provider.ID) {
+		if (config.Services == nil && provider.ExplicitOnly) || (config.Services != nil && !slices.Contains(config.Services, provider.ID)) {
 			continue
 		}
 		product, _ := installationrelease.ManagedProduct(installationrelease.ProductID(provider.ID), config.Version, slices.Contains(config.ClosedServices, provider.ID))

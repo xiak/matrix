@@ -61,6 +61,7 @@ type Workflow interface {
 		applicationlifecycle.CreateApplicationRevisionCommand,
 	) (paasv1.ApplicationRevision, paasv1.Operation, bool, error)
 	Submit(context.Context, applicationlifecycle.SubmitCommand) (applicationlifecycle.Result, error)
+	ReleaseArtifact(context.Context, applicationlifecycle.ReleaseArtifactCommand) (applicationlifecycle.Result, error)
 	Rollback(context.Context, applicationlifecycle.RollbackCommand) (applicationlifecycle.Result, error)
 	InspectApplicationAuthorization(context.Context, port.AuthorizationSubjectContext, paasv1.ResourceID) (applicationlifecycle.ApplicationAuthorizationSnapshot, error)
 	InspectApplicationDirectory(context.Context, port.AuthorizationSubjectContext, paasv1.ResourceID) (applicationlifecycle.ApplicationDirectorySnapshot, error)
@@ -223,6 +224,7 @@ func NewHandler(
 	routes.HandleFunc("GET /v1/deployments/{deploymentId}/binding-access", value.bindingAccess)
 	routes.HandleFunc("POST /v1/deployments/{deploymentId}/terminal-sessions", value.createTerminalSession)
 	routes.HandleFunc("PUT /v1/deployments/{deploymentId}", value.updateDeployment)
+	routes.HandleFunc("POST /v1/deployments/{deploymentId}/release-artifact", value.releaseArtifact)
 	routes.HandleFunc("POST /v1/deployments/{deploymentId}/rollback", value.rollbackDeployment)
 	routes.HandleFunc("GET /v1/deployments/{deploymentId}/generations/{generation}", value.getDeploymentGeneration)
 	routes.HandleFunc("GET /v1/operations/{operationId}", value.getOperation)
@@ -406,6 +408,14 @@ func accessKeyActionsForRoute(method, path string) ([]iamv1.Action, bool) {
 		return nil, false
 	}
 	const deploymentPrefix = "/v1/deployments/"
+	const releaseSuffix = "/release-artifact"
+	if strings.HasPrefix(path, deploymentPrefix) && strings.HasSuffix(path, releaseSuffix) {
+		id := strings.TrimSuffix(strings.TrimPrefix(path, deploymentPrefix), releaseSuffix)
+		if paasv1.ValidateID("deploymentId", id) == nil {
+			return []iamv1.Action{port.AuthorizeDeploymentUpdate, port.AuthorizeApplicationRevisionCreate}, true
+		}
+		return nil, false
+	}
 	const rollbackSuffix = "/rollback"
 	if strings.HasPrefix(path, deploymentPrefix) && strings.HasSuffix(path, rollbackSuffix) {
 		id := strings.TrimSuffix(strings.TrimPrefix(path, deploymentPrefix), rollbackSuffix)
@@ -923,6 +933,38 @@ func (value *handler) updateDeployment(response http.ResponseWriter, request *ht
 	result, err := value.workflow.Submit(request.Context(), applicationlifecycle.SubmitCommand{
 		Authorization: authorization, DeploymentID: deploymentID, Spec: body,
 		ExpectedResourceVersion: expected, IdempotencyKey: request.Header.Get("Idempotency-Key"),
+	})
+	value.writeDeploymentMutation(response, requestID, result, err)
+}
+
+func (value *handler) releaseArtifact(response http.ResponseWriter, request *http.Request) {
+	id, ok := pathResourceID(response, request, "deploymentId")
+	if !ok {
+		return
+	}
+	requestID, auth, ok := value.authorize(response, request, port.AuthorizeDeploymentUpdate, port.ResourceDeployment, id, iamv1.AuthorizationResourceInstance, "")
+	if !ok {
+		return
+	}
+	expected, ok := parseIfMatch(response, request, requestID)
+	if !ok {
+		return
+	}
+	body, ok := decodeJSON[paasv1.ReleaseArtifactRequest](value, response, request, requestID)
+	if !ok {
+		return
+	}
+	revisionID, ok := value.beginRequest(response)
+	if !ok {
+		return
+	}
+	revisionAuth, ok := value.authorizeCollectionRequest(response, request, revisionID, port.AuthorizeApplicationRevisionCreate, port.ResourceApplicationRevision, iamv1.AuthorizationCollectionCreate)
+	if !ok {
+		return
+	}
+	response.Header().Set("X-Request-ID", requestID)
+	result, err := value.workflow.ReleaseArtifact(request.Context(), applicationlifecycle.ReleaseArtifactCommand{
+		Authorization: auth, RevisionAuthorization: revisionAuth, DeploymentID: id, ExpectedResourceVersion: expected, Request: body, IdempotencyKey: request.Header.Get("Idempotency-Key"),
 	})
 	value.writeDeploymentMutation(response, requestID, result, err)
 }

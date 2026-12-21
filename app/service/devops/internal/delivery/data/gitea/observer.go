@@ -20,6 +20,7 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/sourceobservation"
 	"github.com/xiak/matrix/app/service/devops/sourcecredential"
+	"github.com/xiak/matrix/app/service/devops/sourcetrust"
 )
 
 const (
@@ -134,9 +135,18 @@ func (observer *Observer) ObserveSourceConnection(
 	defer closeClient()
 
 	var version versionResponse
-	status, err := observer.getJSON(
-		ctx, client, connection.Spec.EndpointOrigin, "/api/v1/version", nil, &version,
+	var versionToken []byte
+	// Private managed instances require sign-in even for the version probe.
+	// The custom-only leaf has already been resolved for this tenant.
+	if _, managed := sourcetrust.PublicOrigin(connection.Spec.EndpointOrigin); managed {
+		versionToken = fetch.Current
+	}
+	status, err := providerJSON(
+		ctx, client, connection.Spec.EndpointOrigin, "/api/v1/version", versionToken, &version,
 	)
+	if versionToken != nil && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
+		return unavailableConnection(devopsv1.SourceConnectionReasonCredentialRejected), nil
+	}
 	if err != nil || status != http.StatusOK {
 		return connectionUnavailable(ctx, devopsv1.SourceConnectionReasonProviderUnavailable, err)
 	}
@@ -145,7 +155,7 @@ func (observer *Observer) ObserveSourceConnection(
 	}
 	for _, token := range [][]byte{fetch.Current, report.Current} {
 		var user userResponse
-		status, err = observer.getJSON(
+		status, err = providerJSON(
 			ctx, client, connection.Spec.EndpointOrigin, "/api/v1/user", token, &user,
 		)
 		if err != nil {
@@ -210,7 +220,7 @@ func (observer *Observer) ObserveRepositoryBinding(
 	requestPath := "/api/v1/repos/" + url.PathEscape(segments[0]) + "/" + url.PathEscape(segments[1])
 	for index, token := range [][]byte{fetch.Current, report.Current} {
 		var repository repositoryResponse
-		status, requestErr := observer.getJSON(
+		status, requestErr := providerJSON(
 			ctx, client, connection.Spec.EndpointOrigin, requestPath, token, &repository,
 		)
 		permissionReason := devopsv1.RepositoryBindingReasonFetchPermissionDenied
@@ -265,7 +275,7 @@ type permission struct {
 	Push bool `json:"push"`
 }
 
-func (observer *Observer) getJSON(
+func providerJSON(
 	ctx context.Context,
 	client *http.Client,
 	endpointOrigin string,
@@ -302,7 +312,8 @@ func (observer *Observer) getJSON(
 	if response.StatusCode != http.StatusOK {
 		return response.StatusCode, nil
 	}
-	if !validJSONMediaType(response.Header.Get("Content-Type")) {
+	if !validJSONMediaType(response.Header.Get("Content-Type")) ||
+		strings.Contains(strings.Join(response.Header.Values("Link"), ","), `rel="next"`) {
 		return response.StatusCode, errors.New("provider response media type is invalid")
 	}
 	if rejectAmbiguousJSON(content) != nil || json.Unmarshal(content, target) != nil {

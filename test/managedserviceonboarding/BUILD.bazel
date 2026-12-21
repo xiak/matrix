@@ -5,6 +5,7 @@ matrix_go_library(
     name = "managedserviceonboarding",
     srcs = [
         "artifacts.go",
+        "oci.go",
         "redis.go",
     ],
     embedsrcs = ["artifacts.json"],
@@ -17,6 +18,7 @@ go_test(
     srcs = [
         "configuration_test.go",
         "connection_test.go",
+        "hosted_test.go",
         "runtime_test.go",
     ],
     embed = [":managedserviceonboarding"],
@@ -26,8 +28,10 @@ go_test(
         "//app/adapter/apphosting/compose",
         "//app/adapter/managedservice/localcontainer",
         "//app/adapter/managedservice/localelasticsearch",
+        "//app/adapter/managedservice/localgitea",
         "//app/adapter/managedservice/localkibana",
         "//app/adapter/managedservice/locallogstash",
         "//app/adapter/managedservice/localredis",
+        "//app/adapter/managedservice/localzot",
     ],
 )

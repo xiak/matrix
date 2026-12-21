@@ -54,6 +54,9 @@ type Config struct {
 	Root        string
 	ImageID     string
 	ServiceName string
+	// CleanupImageID is the installation-owned utility image for a distroless
+	// engine that cannot perform the bounded data purge itself.
+	CleanupImageID string
 	// EndpointServiceName names a trusted ingress process when the product
 	// itself has no published port. It is fixed by the product adapter.
 	EndpointServiceName string
@@ -79,6 +82,7 @@ type Config struct {
 type Provisioner struct {
 	root                  string
 	imageID               string
+	cleanupImageID        string
 	serviceName           string
 	endpointServiceName   string
 	dependencyServiceName string
@@ -97,12 +101,18 @@ type Provisioner struct {
 }
 
 func New(config Config) (*Provisioner, error) {
+	if config.CleanupImageID == "" {
+		config.CleanupImageID = config.ImageID
+	}
+	if !imageIDPattern.MatchString(config.CleanupImageID) {
+		return nil, errors.New("invalid cleanup image")
+	}
 	if !imageIDPattern.MatchString(config.ImageID) ||
 		!serviceNamePattern.MatchString(config.ServiceName) ||
 		(config.EndpointServiceName != "" && (!serviceNamePattern.MatchString(config.EndpointServiceName) || config.EndpointServiceName == config.ServiceName)) ||
 		(config.DependencyServiceName != "" && (!serviceNamePattern.MatchString(config.DependencyServiceName) ||
 			config.EndpointServiceName == "" || config.DependencyServiceName == config.ServiceName || config.DependencyServiceName == config.EndpointServiceName)) ||
-		len(config.CredentialFiles) == 0 || len(config.CredentialFiles) > 4 ||
+		len(config.CredentialFiles) == 0 || len(config.CredentialFiles) > 5 ||
 		config.Runtime == nil || config.ValidateRequest == nil ||
 		config.CompileDocument == nil || config.Endpoint == nil {
 		return nil, errors.New("local managed-service provider configuration is invalid")
@@ -115,8 +125,8 @@ func New(config Config) (*Provisioner, error) {
 	credentialNames := make(map[string]struct{}, len(config.CredentialFiles))
 	for index, credential := range config.CredentialFiles {
 		credential.Mode = credential.Mode.Perm()
-		if !fileNamePattern.MatchString(credential.Name) || credential.Mode == 0 ||
-			credential.Mode&0o022 != 0 || credential.Mode&0o111 != 0 {
+		if !fileNamePattern.MatchString(credential.Name) ||
+			(credential.Mode != 0o600 && credential.Mode != 0o640) {
 			return nil, errors.New("local managed-service credential configuration is invalid")
 		}
 		if _, duplicate := credentialNames[credential.Name]; duplicate {
@@ -138,6 +148,7 @@ func New(config Config) (*Provisioner, error) {
 	}
 	return &Provisioner{
 		root: root, imageID: config.ImageID, serviceName: config.ServiceName,
+		cleanupImageID:        config.CleanupImageID,
 		endpointServiceName:   config.EndpointServiceName,
 		dependencyServiceName: config.DependencyServiceName,
 		credentialFiles:       credentialFiles, dataDirectoryMode: dataMode,
@@ -278,7 +289,7 @@ func (provisioner *Provisioner) Delete(
 			return errors.New("local managed-service dependency cleanup is unavailable")
 		}
 	}
-	if err := provisioner.dataPurger.PurgeData(ctx, project, provisioner.imageID); err != nil {
+	if err := provisioner.dataPurger.PurgeData(ctx, project, provisioner.cleanupImageID); err != nil {
 		return errors.New("local managed-service data cleanup is unavailable")
 	}
 	if err := os.RemoveAll(directory); err != nil {
@@ -375,16 +386,10 @@ func (provisioner *Provisioner) ensureCredential(path string, mode os.FileMode) 
 		return errors.New("local managed-service credential cannot be generated")
 	}
 	defer clear(secret)
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-	if err != nil {
-		return errors.New("local managed-service credential cannot be created")
-	}
-	_, writeErr := file.Write(secret)
-	closeErr := file.Close()
-	if writeErr != nil || closeErr != nil {
-		return errors.New("local managed-service credential cannot be committed")
-	}
-	return nil
+	// The worker's umask may remove the group read needed by a non-root
+	// container. Set the requested mode on a private file before publication,
+	// without changing the process umask or repairing an existing credential.
+	return WriteImmutable(path, secret, mode)
 }
 
 func (provisioner *Provisioner) ready(

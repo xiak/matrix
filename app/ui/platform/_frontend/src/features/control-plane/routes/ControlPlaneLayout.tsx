@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { ClipboardList, LayoutDashboard, ShieldCheck } from "lucide-react";
@@ -24,8 +24,11 @@ const navigation = [
   ["audit", "/console/audit/", ClipboardList]
 ] as const;
 
-function Inventory({ retry }: { retry(): void }) {
+const PipelineConsole = lazy(() => import("@/features/devops/renderers/PipelineConsole"));
+
+function Inventory({ tenant, retry }: { tenant?: string; retry(): void }) {
   const t = useTranslations("Platform");
+  const [opened, setOpened] = useState(false);
   const credential = useEffectiveCredential();
   const expire = useExpireEffectiveCredential();
   const [state, setState] = useState<ServiceListState>();
@@ -46,9 +49,12 @@ function Inventory({ retry }: { retry(): void }) {
     {Array.isArray(state) ? <ul aria-label={t("serviceTitle")}>
       {state.map((service) => <li key={service.id}>
         <strong>{service.id}</strong> {service.version} · {t(service.salesClosed ? "salesClosed" : "salesOpen")}
+        {service.id === "devops" && tenant && <Button variant="ghost" aria-expanded={opened} onClick={() => setOpened(!opened)}>{t("pipelineConsole")}</Button>}
       </li>)}
     </ul> : <p role="status">{t(!state ? "loading" : state === "empty" ? "noProducts" : state === "denied" ? "denied" : "unavailable")}</p>}
     {state === "unavailable" && <Button onClick={retry}>{t("retry")}</Button>}
+    {opened && tenant && credential && Array.isArray(state) && state.some((service) => service.id === "devops") &&
+      <Suspense fallback={<p role="status">{t("loading")}</p>}><PipelineConsole tenant={tenant} credential={credential} /></Suspense>}
   </section>;
 }
 
@@ -87,7 +93,7 @@ function PlatformWorkspace({ section, view }: { section: Section; view: AccountA
         <h1>{t(section === "overview" ? "title" : section)}</h1>
         <dl className={styles.identity}><div><dt>{t("organization")}</dt><dd>{role.identity?.account.displayName ?? organization}</dd></div>
           <div><dt>{t("identity")}</dt><dd>{principal}</dd></div></dl>
-        {section === "overview" ? <Inventory key={attempt} retry={() => setAttempt((n) => n + 1)} />
+        {section === "overview" ? <Inventory key={attempt} tenant={organization} retry={() => setAttempt((n) => n + 1)} />
           : section === "audit" ? <AuditWorkspace tenantId={organization} />
           : <div className={styles.access}>
             {showAccess && <nav className={styles.directory} aria-label={t("access")}>

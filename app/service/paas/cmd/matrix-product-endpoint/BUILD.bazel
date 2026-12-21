@@ -6,7 +6,10 @@ matrix_go_library(
     srcs = ["main.go"],
     importpath = "github.com/xiak/matrix/app/service/paas/cmd/matrix-product-endpoint",
     visibility = ["//visibility:private"],
-    deps = ["//app/adapter/managedservice/localcontainer"],
+    deps = [
+        "//app/adapter/managedservice/localcontainer",
+        "//app/adapter/managedservice/localzot",
+    ],
 )
 
 go_binary(

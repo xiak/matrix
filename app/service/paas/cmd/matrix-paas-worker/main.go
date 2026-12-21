@@ -262,7 +262,8 @@ func run(ctx context.Context) (result error) {
 	runtime := composeadapter.NewLocalRuntime()
 	executor, err := composeadapter.New(composeadapter.Config{
 		BindingRef: config.bindingRef, BindingRoot: config.bindingRoot,
-		Artifacts: artifacts, Secrets: secrets, Runtime: runtime,
+		HostedRegistry: true,
+		Artifacts:      artifacts, Secrets: secrets, Runtime: runtime,
 	})
 	if err != nil {
 		return err

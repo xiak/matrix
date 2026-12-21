@@ -307,6 +307,63 @@ func TestSubmitStopChangesOnlyDesiredStateAndKeepsObservedPlacement(t *testing.T
 	}
 }
 
+func TestReleaseArtifactDerivesOneComponentAndReplaysOriginalOperation(t *testing.T) {
+	current := lifecycleReadyDeployment()
+	transaction := lifecycleTransaction()
+	transaction.deployment = current
+	transaction.deploymentFound = true
+	usecase := mustLifecycleUsecase(t, &fakeLifecycleRepository{transaction: transaction})
+	a := lifecycleAuthorization()
+	b := a
+	b.DecisionID = "decision-b"
+	b.AuditID = "audit-flow-b"
+	b.RequestID = "request-b"
+	release := ReleaseArtifactCommand{Authorization: a, RevisionAuthorization: b, DeploymentID: current.Metadata.ID, ExpectedResourceVersion: current.Metadata.ResourceVersion, IdempotencyKey: "release-orders",
+		Request: paasv1.ReleaseArtifactRequest{ApplicationID: "application-a", Component: "api", ExpectedGeneration: current.Generation, ArtifactID: paasv1.ResourceID("artifact-" + strings.Repeat("1", 64)), Repository: "team/orders", ManifestDigest: lifecycleDigest('d'), RegistryPin: lifecycleDigest('f'), MergeCommit: strings.Repeat("3", 40)}}
+	for _, mutate := range []func(*ReleaseArtifactCommand){
+		func(c *ReleaseArtifactCommand) { c.Request.ApplicationID = "other" },
+		func(c *ReleaseArtifactCommand) { c.Request.Component = "wrong" },
+		func(c *ReleaseArtifactCommand) { c.RevisionAuthorization.TenantID = "tenant-other" },
+		func(c *ReleaseArtifactCommand) { c.Request.ExpectedGeneration++ },
+		func(c *ReleaseArtifactCommand) { c.Request.Repository = "team/../../other" },
+		func(c *ReleaseArtifactCommand) { c.Request.ManifestDigest = "latest" },
+		func(c *ReleaseArtifactCommand) { c.ExpectedResourceVersion++ },
+	} {
+		bad := release
+		mutate(&bad)
+		if _, err := usecase.ReleaseArtifact(context.Background(), bad); err == nil || transaction.resourceSubmission != nil || transaction.submission != nil {
+			t.Fatalf("invalid release persisted: %v", err)
+		}
+	}
+	prev := transaction.revision
+	result, err := usecase.ReleaseArtifact(context.Background(), release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Deployment.Generation != current.Generation+1 || transaction.resourceSubmission == nil || transaction.submission == nil ||
+		result.Deployment.Spec.ApplicationRevisionID != transaction.revision.Metadata.ID || transaction.revision.Spec.Components[0].Artifact.Digest != release.Request.ManifestDigest ||
+		prev.Spec.Components[0].Artifact.Digest != lifecycleDigest('b') || result.Operation.Action != paasv1.OperationUpdate {
+		t.Fatal("unverified release generation")
+	}
+	copySpec := result.Deployment.Spec
+	copySpec.ApplicationRevisionID = current.Spec.ApplicationRevisionID
+	if paasv1.DeploymentSpecContentDigest(copySpec) != paasv1.DeploymentSpecContentDigest(current.Spec) {
+		t.Fatal("release changed unrelated deployment settings")
+	}
+	transaction.storedOperation = result.Operation
+	transaction.operationFound = true
+	transaction.deployment = result.Deployment
+	transaction.generationByOperation = result.Generation
+	replay, err := usecase.ReleaseArtifact(context.Background(), release)
+	if err != nil || !replay.Replayed || replay.Operation.ID != result.Operation.ID {
+		t.Fatalf("lost acknowledgement: %v", err)
+	}
+	release.Request.ManifestDigest = lifecycleDigest('e')
+	if _, err := usecase.ReleaseArtifact(context.Background(), release); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("changed digest replay %v", err)
+	}
+}
+
 func TestRollbackCopiesAcceptedSnapshotIntoNewGeneration(t *testing.T) {
 	current := lifecycleReadyDeployment()
 	current.Generation = 3

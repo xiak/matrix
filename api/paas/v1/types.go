@@ -929,6 +929,19 @@ type CreateDeploymentRequest struct {
 	Spec DeploymentSpec `json:"spec"`
 }
 
+// ReleaseArtifactRequest is deliberately narrower than a deployment spec.
+// The currently accepted generation supplies placement, bindings and replicas.
+type ReleaseArtifactRequest struct {
+	ApplicationID      ResourceID `json:"applicationId"`
+	Component          string     `json:"component"`
+	ExpectedGeneration uint64     `json:"expectedGeneration"`
+	ArtifactID         ResourceID `json:"artifactId"`
+	Repository         string     `json:"repository"`
+	ManifestDigest     string     `json:"manifestDigest"`
+	RegistryPin        string     `json:"registryPin"`
+	MergeCommit        string     `json:"mergeCommit"`
+}
+
 type RollbackDeploymentRequest struct {
 	SourceGeneration uint64 `json:"sourceGeneration"`
 }

@@ -1712,6 +1712,10 @@ func (workflow *fakeWorkflow) Submit(
 	return applicationlifecycle.Result{Deployment: deployment, Operation: operation}, nil
 }
 
+func (workflow *fakeWorkflow) ReleaseArtifact(_ context.Context, command applicationlifecycle.ReleaseArtifactCommand) (applicationlifecycle.Result, error) {
+	return applicationlifecycle.Result{}, applicationlifecycle.ErrInvalidArgument
+}
+
 func (workflow *fakeWorkflow) Rollback(
 	_ context.Context,
 	command applicationlifecycle.RollbackCommand,

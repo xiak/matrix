@@ -6,7 +6,10 @@ matrix_go_library(
     srcs = [
         "admission.go",
         "doc.go",
+        "executor.go",
+        "mainline.go",
         "pipeline.go",
+        "publication.go",
         "run_lifecycle.go",
         "source.go",
     ],
@@ -22,6 +25,7 @@ go_test(
         "architecture_test.go",
         "pipeline_fuzz_test.go",
         "pipeline_test.go",
+        "publication_test.go",
         "run_lifecycle_test.go",
         "source_test.go",
     ],

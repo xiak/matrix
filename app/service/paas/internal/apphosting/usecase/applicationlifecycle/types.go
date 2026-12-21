@@ -32,6 +32,15 @@ type SubmitCommand struct {
 	IdempotencyKey          string
 }
 
+type ReleaseArtifactCommand struct {
+	Authorization           port.Authorization
+	RevisionAuthorization   port.Authorization
+	DeploymentID            paasv1.ResourceID
+	ExpectedResourceVersion uint64
+	IdempotencyKey          string
+	Request                 paasv1.ReleaseArtifactRequest
+}
+
 type RollbackCommand struct {
 	Authorization           port.Authorization
 	DeploymentID            paasv1.ResourceID

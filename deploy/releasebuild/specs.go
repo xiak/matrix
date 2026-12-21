@@ -36,6 +36,12 @@ const (
 	RedisReference                 = "redis:8.2.11-bookworm"
 	RedisManifestDigest            = "sha256:8faf1ffc0fa573b9b0f5a8f886e45e27b498cdd5e9c7ee3c611856d30d0d4401"
 	RedisPinnedReference           = RedisReference + "@" + RedisManifestDigest
+	GiteaReference                 = "docker.gitea.com/gitea:1.27.3-rootless"
+	GiteaManifestDigest            = "sha256:95b0ae18fb99b4a579b3dd383ea5ad8d8f77534c030c1fe554e6378ac8a5c496"
+	GiteaPinnedReference           = GiteaReference + "@" + GiteaManifestDigest
+	ZotReference                   = "ghcr.io/project-zot/zot:v2.1.24-nonroot"
+	ZotManifestDigest              = "sha256:972acf1fab87f0dbd9ea5096553bfa79823bf4959b6c48badd884dd1278938ad"
+	ZotPinnedReference             = ZotReference + "@" + ZotManifestDigest
 	RabbitMQReference              = "rabbitmq:4.1.8"
 	RabbitMQManifestDigest         = "sha256:a82b5a24f4434a33cd15e1e47c444d1e07440261358e46c179539998557d4e29"
 	RabbitMQPinnedReference        = RabbitMQReference + "@" + RabbitMQManifestDigest
@@ -64,6 +70,8 @@ var baseImageSpecifications = []baseImageSpecification{
 	{LogstashPinnedReference, "docker.elastic.co/logstash/logstash", LogstashManifestDigest},
 	{KibanaPinnedReference, "docker.elastic.co/kibana/kibana", KibanaManifestDigest},
 	{RedisPinnedReference, "redis", RedisManifestDigest},
+	{GiteaPinnedReference, "docker.gitea.com/gitea", GiteaManifestDigest},
+	{ZotPinnedReference, "ghcr.io/project-zot/zot", ZotManifestDigest},
 	{RunnerToolchainReference, "golang", RunnerToolchainSourceID},
 }
 
@@ -81,6 +89,7 @@ var binarySpecifications = []binarySpecification{
 	{name: "matrix-devops-build-worker", target: "//app/service/devops/cmd/matrix-devops-build-worker"},
 	{name: "matrix-devops-check-reporter", target: "//app/service/devops/cmd/matrix-devops-check-reporter"},
 	{name: "matrix-devops-executor-gateway", target: "//app/service/devops/cmd/matrix-devops-executor-gateway"},
+	{name: "matrix-devops-mainline", target: "//app/service/devops/cmd/matrix-devops-mainline"},
 	{name: "matrix-devops-migrate", target: "//app/service/devops/cmd/matrix-devops-migrate"},
 	{name: "matrix-devops-runner", target: "//app/service/devops/cmd/matrix-devops-runner"},
 	{name: "matrix-devops-source-fetcher", target: "//app/service/devops/cmd/matrix-devops-source-fetcher"},
@@ -122,6 +131,8 @@ var prebuiltImages = map[string]string{
 	"logstash":      LogstashPinnedReference,
 	"kibana":        KibanaPinnedReference,
 	"redis":         RedisPinnedReference,
+	"gitea":         GiteaPinnedReference,
+	"zot":           ZotPinnedReference,
 }
 
 type buildInputs struct {
@@ -276,7 +287,7 @@ var imageRecipes = []imageRecipe{
 		component: "devops", baseReference: "scratch",
 		binaries: []string{
 			"matrix-devops", "matrix-devops-audit-dispatcher", "matrix-devops-build-worker",
-			"matrix-devops-check-reporter", "matrix-devops-executor-gateway", "matrix-devops-migrate",
+			"matrix-devops-check-reporter", "matrix-devops-executor-gateway", "matrix-devops-mainline", "matrix-devops-migrate",
 			"matrix-devops-source-fetcher", "matrix-devops-source-observer", "matrix-health",
 		},
 		systemRoots: true,

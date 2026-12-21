@@ -11,6 +11,8 @@ func TestSupportedCatalogContainsOnlyImplementedProvidersAndIsDefensivelyCopied(
 	definitions := catalog.ListServices()
 	offerings := catalog.List()
 	expected := map[string]string{
+		ZotOfferingID:           managedservicev1.ZotServiceID,
+		GiteaOfferingID:         managedservicev1.GiteaServiceID,
 		PostgreSQLOfferingID:    managedservicev1.PostgreSQLServiceID,
 		MySQLOfferingID:         managedservicev1.MySQLServiceID,
 		ElasticsearchOfferingID: managedservicev1.ElasticsearchServiceID,
