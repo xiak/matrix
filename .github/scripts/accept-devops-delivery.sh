@@ -138,6 +138,29 @@ setup_source() {
   echo 'PASS real Gitea 1.27.3 and scoped source authority'
 }
 
+enable_native_events() {
+  local api engine private control image
+  api="$(docker ps -q --filter label=com.docker.compose.service=devops-api)"
+  engine="$(docker ps -q --filter label=com.xiak.matrix.managedservice.installation=live-gitea --filter label=com.docker.compose.service=gitea)"
+  [[ "$api" =~ ^[0-9a-f]{12}$ && "$engine" =~ ^[0-9a-f]{12}$ ]]
+  private="$(docker inspect "$engine" | jq -er '.[0].NetworkSettings.Networks | keys | select(length==1 and (.[0]|endswith("_private"))) | .[0]')"
+  control="$(docker inspect "$api" | jq -er '.[0].NetworkSettings.Networks | keys | select(length==1) | .[0]')"
+  image="$(docker inspect --format '{{.Image}}' "$api")"
+  # No operator token, signing material, socket, host mount or published port.
+  native_relay="$(docker create --pull never --network "$control" --read-only --user 65532:65532 \
+    --cap-drop ALL --security-opt no-new-privileges=true --pids-limit 48 --memory 96m --cpus 0.5 \
+    --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 --no-healthcheck \
+    --entrypoint /matrix/bin/matrix-devops "$image" webhook-relay organization-default phase1-source)"
+  [[ "$native_relay" =~ ^[0-9a-f]{64}$ ]]
+  docker start "$native_relay" >/dev/null
+  docker network connect --alias matrix-events "$private" "$native_relay"
+  jq -nc --rawfile key "$delivery/webhook" '{
+    type:"gitea",active:true,events:["pull_request"],branch_filter:"main",
+    config:{content_type:"json",url:"http://matrix-events:8181/gitea",secret:$key}
+  }' | gitea "$repo/hooks" --data-binary @- | jq -er 'select(.active==true) | .id' > "$delivery/hook-id"
+  [[ "$(cat "$delivery/hook-id")" =~ ^[1-9][0-9]*$ ]]
+}
+
 submit_change() {
   next_phase devops-admission
   local source_ready state
@@ -160,8 +183,32 @@ submit_change() {
       gitea "$repo/contents/$name" --data-binary @- > /dev/null
     branch=feat/sum
   done
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then enable_native_events; fi
   gitea "$repo/pulls" -d '{"base":"main","head":"feat/sum","title":"Verify sum"}' > "$delivery/pull"
-  # Replay the provider contract with the actual repository and PR identity.
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then
+    for _ in $(seq 1 45); do
+      if [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 1 ]]; then break; fi
+      [[ "$(docker inspect -f '{{.State.Running}}' "$native_relay")" == true ]]
+      sleep 1
+    done
+    [[ "$(delivery_sql 'SELECT count(*) FROM delivery.source_events')" == 1 ]]
+    echo 'PASS native Gitea MR signature, private relay and admission'
+  else
+    replay_external_event
+  fi
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 1 ]]
+  for _ in $(seq 1 60); do
+    state="$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')"
+    if [[ "$state" == VERIFYING ]]; then break; fi
+    sleep 2
+  done
+  printf 'DevOps admitted %s\n' "$state"
+  [[ "$state" == VERIFYING ]]
+}
+
+replay_external_event() {
+  local state
+  # Repeat one exact signed envelope to exercise deduplication on the external profile.
   python3 - "$delivery" <<'PY'
 import hashlib,hmac,json,pathlib,sys,uuid
 p=pathlib.Path(sys.argv[1])
@@ -182,14 +229,6 @@ PY
     printf 'DevOps source event HTTP %s\n' "$state"
     [[ "$state" == 204 ]]
   done
-  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 1 ]]
-  for _ in $(seq 1 60); do
-    state="$(delivery_sql 'SELECT state FROM delivery.pipeline_runs')"
-    if [[ "$state" == VERIFYING ]]; then break; fi
-    sleep 2
-  done
-  printf 'DevOps admitted %s\n' "$state"
-  [[ "$state" == VERIFYING ]]
 }
 
 prepare_runner() {
@@ -303,6 +342,8 @@ run_delivery() {
   wait "$runner_pid" || true
   if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" && "$state" == SUCCEEDED ]]; then
     publish_mainline "$original"
+    gitea "$repo/hooks/$(cat "$delivery/hook-id")" -X DELETE >/dev/null
+    docker rm -f "$native_relay" >/dev/null
   fi
   kill -TERM "$delivery_engine"
   wait "$delivery_engine" || true

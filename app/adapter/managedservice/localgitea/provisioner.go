@@ -71,7 +71,11 @@ if [ ! -e /var/lib/gitea/.initialized ]; then
   fi
   touch /var/lib/gitea/.initialized
 fi
-exec gitea web`
+# Keep the durable installation configuration immutable. A private hook
+# receiver can be attached to this instance by its operator. Other product
+# networks and generic private/loopback destinations are never allowlisted.
+sed '/^\[security\]/a ALLOWED_HOST_LIST = matrix-events' /etc/gitea/app.ini > /tmp/gitea/active.ini
+exec gitea web --config /tmp/gitea/active.ini`
 
 const ini = `APP_NAME = Matrix Git
 RUN_USER = git
