@@ -2,8 +2,10 @@ package nethttp
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"time"
@@ -73,23 +75,41 @@ func (relay *webhookRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	out, err := http.NewRequestWithContext(r.Context(), http.MethodPost, relay.target, bytes.NewReader(raw))
-	if err != nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return
+	// An identical delivery id, signature and body are safe to replay after
+	// an unavailable ingress. Do not replay a rejection or a redirect.
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+	status := http.StatusServiceUnavailable
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+		out, err := http.NewRequestWithContext(ctx, http.MethodPost, relay.target, bytes.NewReader(raw))
+		if err != nil {
+			break
+		}
+		out.Header = headers.Clone()
+		res, err := relay.client.Do(out)
+		if err != nil {
+			status = http.StatusServiceUnavailable
+			continue
+		}
+		res.Body.Close()
+		status = res.StatusCode
+		if status != http.StatusBadGateway && status != http.StatusServiceUnavailable && status != http.StatusGatewayTimeout {
+			break
+		}
 	}
-	out.Header = headers
-	res, err := relay.client.Do(out)
-	if err != nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return
+	if status != http.StatusNoContent {
+		log.Printf("webhook response %d", status)
+		if status < 400 || status >= 500 && status != http.StatusServiceUnavailable {
+			status = http.StatusBadGateway
+		}
 	}
-	defer res.Body.Close()
-	if res.StatusCode == http.StatusNoContent {
-		w.WriteHeader(http.StatusNoContent)
-	} else if res.StatusCode >= 400 && res.StatusCode < 500 {
-		w.WriteHeader(res.StatusCode)
-	} else {
-		w.WriteHeader(http.StatusBadGateway)
-	}
+	w.WriteHeader(status)
 }

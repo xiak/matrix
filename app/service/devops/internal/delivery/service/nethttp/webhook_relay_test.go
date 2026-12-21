@@ -8,6 +8,40 @@ import (
 	"testing"
 )
 
+func TestRelayRetriesOnlyTemporaryFailureWithTheSameDelivery(t *testing.T) {
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusForbidden} {
+		h, err := NewWebhookRelay("tenant-one", "source-one")
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := make(chan struct{}, 3)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			if string(b) != "original" || r.Header.Get("X-Gitea-Delivery") != "event" || r.Header.Get("X-Gitea-Signature") != "signed" {
+				t.Error("modified delivery")
+			}
+			calls <- struct{}{}
+			if len(calls) == 1 {
+				w.WriteHeader(status)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		h.(*webhookRelay).target = srv.URL
+		r := httptest.NewRequest(http.MethodPost, "/gitea", strings.NewReader("original"))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Gitea-Event", "pull_request")
+		r.Header.Set("X-Gitea-Delivery", "event")
+		r.Header.Set("X-Gitea-Signature", "signed")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		srv.Close()
+		if status == 503 && (w.Code != 204 || len(calls) != 2) || status == 403 && (w.Code != 403 || len(calls) != 1) {
+			t.Fatalf("status %d calls %d upstream %d", w.Code, len(calls), status)
+		}
+	}
+}
+
 func TestWebhookRelayHasOneBoundDestinationAndNoCallerAuthority(t *testing.T) {
 	if _, err := NewWebhookRelay("tenant-one", "../another"); err == nil {
 		t.Fatal("invalid binding")
