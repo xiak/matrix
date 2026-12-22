@@ -2,11 +2,19 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "redis",
-    srcs = ["journal.go"],
+    srcs = [
+        "journal.go",
+        "operations.go",
+        "replica.go",
+        "votes.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/notification/internal/data/redis",
     visibility = ["//app/service/notification:__subpackages__"],
     deps = [
         "//app/service/notification/internal/domain",
         "@com_github_redis_go_redis_v9//:go-redis",
+        "@io_etcd_go_raft_v3//:raft",
+        "@io_etcd_go_raft_v3//raftpb",
+        "@org_golang_google_protobuf//proto",
     ],
 )

@@ -35,6 +35,7 @@ type doc = map[string]any
 type trial struct {
 	t                     *testing.T
 	network, bin, gateway string
+	recoveryPort          int
 	trust, private        []byte
 	client                *http.Client
 	roles                 map[string]string
@@ -196,7 +197,7 @@ func (x *trial) ready(name, address string) {
 func (x *trial) issueTrialCert() {
 	t := x.t
 	now := time.Now()
-	ca := &x509.Certificate{Subject: pkix.Name{CommonName: "T13 test only"}, SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, DNSNames: []string{"host.docker.internal", "router", "next", "audit", "tenancy", "station"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
+	ca := &x509.Certificate{Subject: pkix.Name{CommonName: "T13 test only"}, SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, DNSNames: []string{"host.docker.internal", "router", "next", "audit", "tenancy", "station", "front"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
 	if x.gateway != "" {
 		ca.IPAddresses = append(ca.IPAddresses, net.ParseIP(x.gateway))
 	}
@@ -220,6 +221,11 @@ func newTrial(t *testing.T, dir string) (*trial, *pgxpool.Pool, *pgxpool.Pool) {
 		if ip := net.ParseIP(x.gateway); ip == nil || !ip.IsPrivate() {
 			t.Fatal("isolated bridge missing")
 		}
+	}
+	if os.Getenv("MATRIX_POOL_COSTS") == "recovery" && os.Getenv("MATRIX_NOTICE_MESH") != "" {
+		placement := recoveryMesh(t)
+		x.gateway = placement.Hosts[2].IP
+		x.recoveryPort = 18304
 	}
 	x.issueTrialCert()
 	roots := x509.NewCertPool()
@@ -264,6 +270,10 @@ func (x *trial) serve(h http.Handler) string {
 	address := "127.0.0.1:0"
 	if x.gateway != "" {
 		address = x.gateway + ":0"
+	}
+	if x.recoveryPort > 0 {
+		address = fmt.Sprintf("%s:%d", x.gateway, x.recoveryPort)
+		x.recoveryPort++
 	}
 	l, e := net.Listen("tcp4", address)
 	check(x.t, e)

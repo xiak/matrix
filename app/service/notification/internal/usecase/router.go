@@ -25,6 +25,7 @@ type Channel interface {
 	Deliver(context.Context, string, domain.Receipt) error
 }
 type Router struct {
+	Recovery  *Continuity
 	Wake      func(string)
 	Store     Journal
 	Authority Authority
@@ -88,6 +89,13 @@ func (s Router) Ready(ctx context.Context, binding string, capacity int) ([]stri
 // Queue entries contain references only. Recheck the current subscription
 // before each side effect. Authorization or storage failures consume no attempt.
 func (s Router) Dispatch(ctx context.Context, binding, id string) error {
+	var epoch uint64
+	if s.Recovery != nil {
+		epoch = s.Recovery.Term()
+		if epoch == 0 {
+			return unavailable
+		}
+	}
 	r, err := s.Store.Claim(ctx, binding, id)
 	if err != nil {
 		return err
@@ -100,6 +108,11 @@ func (s Router) Dispatch(ctx context.Context, binding, id string) error {
 	}
 	if !s.Authority.Permits(binding, r.Message) {
 		return domain.Denied
+	}
+	if s.Recovery != nil {
+		if e := s.Recovery.Confirm(ctx, epoch); e != nil {
+			return e
+		}
 	}
 	finish := s.Usage.begin(binding, r.Channel)
 	ok := r.Channel == "inbox" || s.Channel.Deliver(ctx, binding, r) == nil

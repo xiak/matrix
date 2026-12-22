@@ -798,7 +798,7 @@ T07–T10 的 [TestSolutionApplicationCenter](../../../test/authorityprocess/com
 
 **验收边界**　放行要求客户端在持续写入中观测到首选站恢复，以及运行结束后资源成功卸载。仅恢复第一笔请求不够，例如[回切未完成的负载](https://github.com/xiak/matrix/actions/runs/50279440996/job/155081663138)判为失败。[仅分组追赶和限制备用站连续大批写入的对照](https://github.com/xiak/matrix/actions/runs/50281571353)中，等量组重试 4,695 次，历史回执探测失败 38 次，复制出站 1,594,429 字节。最终组增加投递中的多数派复核。各组为独立执行器的单次观测，不能将所有差值归因于该复核。
 
-[投票测试](../../../app/service/businessaudit/internal/data/quorum/replication_test.go)覆盖仅余一票无法确认、恢复后补齐已提交条目和拒绝重复证书。[PostgreSQL 测试](../../../app/service/businessaudit/internal/data/postgres/database_test.go)覆盖投票持久化、同身份互斥、分组确认、关停期间的读取和提交前缀保护。
+[投票测试](../../../app/service/internal/quorum/replication_test.go)覆盖仅余一票无法确认、恢复后补齐已提交条目和拒绝重复证书。[PostgreSQL 测试](../../../app/service/businessaudit/internal/data/postgres/database_test.go)覆盖投票持久化、同身份互斥、分组确认、关停期间的读取和提交前缀保护。
 
 **隔离补测**　[就绪测试](../../../app/service/businessaudit/internal/usecase/review_test.go)覆盖检索延迟、投票中断和提交位置变化。用 3.8 秒的检索延迟复现双入口同时退出，投递期间复核多数派后 63 次探测中两站均可用，未提前签发回执。本地专项使用同一容器内三个独立 PostgreSQL 数据库、真实双向 TLS 及内存检索替身做竞态试验。双入口 128 次并发提交 64 个事件，每对回执相同。只剩一票时新增请求未获确认。三个投票节点冷重启后两个入口均找回全部 64 张原回执，重试只入账到第 65 条。
 

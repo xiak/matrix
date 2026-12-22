@@ -14,11 +14,11 @@ import (
 	"github.com/xiak/matrix/app/service/businessaudit/internal/data/elk"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/data/exchange"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/data/postgres"
-	"github.com/xiak/matrix/app/service/businessaudit/internal/data/quorum"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/service/nethttp"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/usecase"
 	"github.com/xiak/matrix/app/service/internal/processconfig"
+	"github.com/xiak/matrix/app/service/internal/quorum"
 )
 
 type protection struct {

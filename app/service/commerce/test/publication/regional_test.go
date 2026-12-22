@@ -24,7 +24,7 @@ import (
 
 // This fixture sends only public peer identity and fixed trial commands.
 // Both machines run the same test binary. No remote shell or Docker API.
-type peerSite struct{ Zone, IP, Peer, Control string }
+type peerSite struct{ Zone, IP, Peer, Control, Entrance string }
 type mesh struct {
 	SameRegion bool
 	Hosts      []peerSite

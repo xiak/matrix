@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "dispatch.go",
         "message.go",
+        "ownership.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/notification/internal/domain",
     visibility = ["//app/service/notification:__subpackages__"],

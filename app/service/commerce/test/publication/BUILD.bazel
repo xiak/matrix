@@ -12,6 +12,7 @@ go_test(
         "lifecycle_test.go",
         "meter_test.go",
         "pool_test.go",
+        "recovery_test.go",
         "regional_test.go",
         "runtime_test.go",
     ],

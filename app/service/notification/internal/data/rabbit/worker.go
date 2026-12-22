@@ -21,6 +21,7 @@ type Pool struct {
 		Ready(context.Context, string, int) ([]string, error)
 		Dispatch(context.Context, string, string) error
 	}
+	Protected bool
 	transient bool
 }
 
@@ -83,7 +84,11 @@ func (c *connection) Prepare(parent context.Context, binding string) (usecase.Pr
 	}
 	q, err := ch.QueueDeclare(name, !c.pool.transient, c.pool.transient, c.pool.transient, false, nil)
 	if err == nil {
-		err = ch.Qos(16, 0, false)
+		prefetch := 16
+		if c.pool.Protected {
+			prefetch = 64
+		}
+		err = ch.Qos(prefetch, 0, false)
 	}
 	if err != nil {
 		_ = ch.Close()
@@ -141,7 +146,11 @@ func (m *member) run(list <-chan amqp.Delivery) {
 	defer close(m.done)
 	defer workers.Wait()
 	defer cancel()
-	for range 4 {
+	parallel := 4
+	if p.Protected {
+		parallel = 64
+	}
+	for range parallel {
 		workers.Go(func() {
 			for msg := range list {
 				if ctx.Err() != nil {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,7 +14,10 @@ import (
 	"github.com/xiak/matrix/app/service/notification/internal/domain"
 )
 
-type Journal struct{ Client *redis.Client }
+type Journal struct {
+	Client     *redis.Client
+	Protection *Replica
+}
 
 func prefix(b string) string { return "notification:{" + b + "}:" }
 func (j Journal) Check(ctx context.Context) error {
@@ -36,7 +40,7 @@ const clock = `local t=redis.call('TIME')
 local now=t[1]*1000+math.floor(t[2]/1000)
 `
 
-var admit = redis.NewScript(clock + `
+const admit = `
 if redis.call('EXISTS',KEYS[5])==1 then return 'sealed' end
 local prior=redis.call('HGET',KEYS[1],ARGV[1])
 if prior then return prior end
@@ -50,15 +54,14 @@ redis.call('HSET',KEYS[1],ARGV[1],ARGV[2])
 redis.call('ZADD',KEYS[2],now,ARGV[1])
 redis.call('LPUSH',KEYS[3],ARGV[1])
 redis.call('LTRIM',KEYS[3],0,49)
-return ARGV[2]`)
+return ARGV[2]`
 
 func (j Journal) Accept(ctx context.Context, b string, r domain.Receipt, limit int64) (domain.Receipt, error) {
-	p := prefix(b)
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return r, err
 	}
-	value, err := admit.Run(ctx, j.Client, []string{p + "receipts", p + "due", p + "recent", p + "quota", p + "sealed"}, r.ID, raw, limit).Text()
+	value, err := j.mutate(ctx, b, "accept", r.ID, string(raw), strconv.FormatInt(limit, 10)).Text()
 	if err != nil {
 		return r, err
 	}
@@ -78,6 +81,9 @@ func (j Journal) Accept(ctx context.Context, b string, r domain.Receipt, limit i
 	return prior, nil
 }
 func (j Journal) Get(ctx context.Context, b, id string) (r domain.Receipt, err error) {
+	if err = j.authorizeRead(ctx); err != nil {
+		return r, err
+	}
 	raw, e := j.Client.HGet(ctx, prefix(b)+"receipts", id).Bytes()
 	if e == redis.Nil {
 		return r, domain.Missing
@@ -89,6 +95,9 @@ func (j Journal) Get(ctx context.Context, b, id string) (r domain.Receipt, err e
 }
 func (j Journal) Recent(ctx context.Context, b string) (out []domain.Receipt, err error) {
 	p := prefix(b)
+	if err = j.authorizeRead(ctx); err != nil {
+		return nil, err
+	}
 	ids, err := j.Client.LRange(ctx, p+"recent", 0, 49).Result()
 	if err != nil || len(ids) == 0 {
 		return nil, err
@@ -110,21 +119,31 @@ func (j Journal) Recent(ctx context.Context, b string) (out []domain.Receipt, er
 
 // Lease each enqueue. Expiry repairs a lost publish or consumer crash.
 // A new ticket invalidates stale deliveries, including pre-replay duplicates.
-var lease = redis.NewScript(clock + `
+const lease = `
 local batch=redis.call('ZRANGEBYSCORE',KEYS[1],'-inf',now,'LIMIT',0,ARGV[2])
 for _,id in ipairs(batch) do
  redis.call('ZADD',KEYS[1],now+20000,id)
  redis.call('HSET',KEYS[2],id,ARGV[1])
 end
-return batch`)
+return batch`
 
 func (j Journal) Due(ctx context.Context, b string, capacity int) ([]string, error) {
 	if capacity < 1 {
 		return nil, domain.Invalid
 	}
-	p := prefix(b)
+	if j.Protection != nil {
+		// An empty local projection can defer polling until the next tick,
+		// but only a committed lease can actually publish work.
+		if j.Protection.current.Load().Owner != j.Protection.site {
+			return nil, nil
+		}
+		n, e := j.Client.ZCount(ctx, prefix(b)+"due", "-inf", strconv.FormatInt(time.Now().UnixMilli(), 10)).Result()
+		if e != nil || n == 0 {
+			return nil, e
+		}
+	}
 	ticket := rand.Text()
-	ids, err := lease.Run(ctx, j.Client, []string{p + "due", p + "tickets"}, ticket, capacity).StringSlice()
+	ids, err := j.mutate(ctx, b, "lease", ticket, strconv.Itoa(capacity)).StringSlice()
 	for k, id := range ids {
 		ids[k] = id + ":" + ticket
 	}
@@ -143,6 +162,9 @@ end
 return page[1]`)
 
 func (j Journal) RequeueUnclaimed(ctx context.Context, b string) error {
+	if j.Protection != nil {
+		return j.mutate(ctx, b, "requeue").Err()
+	}
 	p := prefix(b)
 	cursor := "0"
 	for {
@@ -154,34 +176,32 @@ func (j Journal) RequeueUnclaimed(ctx context.Context, b string) error {
 	}
 }
 
-var claim = redis.NewScript(`
+const claim = `
 if redis.call('HGET',KEYS[1],ARGV[1])~=ARGV[2] then return '' end
 redis.call('HDEL',KEYS[1],ARGV[1])
-return redis.call('HGET',KEYS[2],ARGV[1])`)
+return redis.call('HGET',KEYS[2],ARGV[1])`
 
 func (j Journal) Claim(ctx context.Context, b, job string) (r domain.Receipt, err error) {
 	id, ticket, ok := strings.Cut(job, ":")
 	if !ok || !domain.ValidKey(id) {
 		return r, domain.Invalid
 	}
-	p := prefix(b)
-	raw, err := claim.Run(ctx, j.Client, []string{p + "tickets", p + "receipts"}, id, ticket).Text()
+	raw, err := j.mutate(ctx, b, "claim", id, ticket).Text()
 	if err != nil || raw == "" {
 		return r, err
 	}
 	return r, json.Unmarshal([]byte(raw), &r)
 }
 
-var save = redis.NewScript(clock + `
+const save = `
 if redis.call('HGET',KEYS[1],ARGV[1])~=ARGV[2] then return 0 end
 redis.call('HSET',KEYS[1],ARGV[1],ARGV[3])
 redis.call('HDEL',KEYS[3],ARGV[1])
 if ARGV[4]=='1' then redis.call('ZADD',KEYS[2],now+tonumber(ARGV[5]),ARGV[1])
 else redis.call('ZREM',KEYS[2],ARGV[1]) end
-return 1`)
+return 1`
 
 func (j Journal) Save(ctx context.Context, b string, prior, next domain.Receipt, delay time.Duration) error {
-	p := prefix(b)
 	old, err := json.Marshal(prior)
 	if err != nil {
 		return err
@@ -190,7 +210,7 @@ func (j Journal) Save(ctx context.Context, b string, prior, next domain.Receipt,
 	if err != nil {
 		return err
 	}
-	ok, err := save.Run(ctx, j.Client, []string{p + "receipts", p + "due", p + "tickets"}, prior.ID, old, raw, next.State == "retry" || next.State == "pending", delay.Milliseconds()).Int()
+	ok, err := j.mutate(ctx, b, "save", prior.ID, string(old), string(raw), flag(next.State == "retry" || next.State == "pending"), strconv.FormatInt(delay.Milliseconds(), 10)).Int()
 	if err != nil {
 		return err
 	}
@@ -203,13 +223,12 @@ func (j Journal) Save(ctx context.Context, b string, prior, next domain.Receipt,
 // Backlog includes queued, leased, retrying and in-flight messages.
 // Seal shares the admission key's hash slot, so an already authorized
 // sender either precedes the fence and is counted, or is refused.
-var backlog = redis.NewScript(`
+const backlog = `
 if ARGV[1]=='1' then redis.call('SET',KEYS[2],'1') end
-return {redis.call('ZCARD',KEYS[1]),redis.call('HLEN',KEYS[3])}`)
+return {redis.call('ZCARD',KEYS[1]),redis.call('HLEN',KEYS[3])}`
 
 func (j Journal) Backlog(ctx context.Context, b string, seal bool) (pending, accepted int64, err error) {
-	p := prefix(b)
-	v, e := backlog.Run(ctx, j.Client, []string{p + "due", p + "sealed", p + "receipts"}, seal).Int64Slice()
+	v, e := j.mutate(ctx, b, "backlog", flag(seal)).Int64Slice()
 	if e != nil {
 		return 0, 0, e
 	}
@@ -223,6 +242,9 @@ func (j Journal) Backlog(ctx context.Context, b string, seal bool) (pending, acc
 // from installations predating the scheduler. A replay can only move a
 // nonterminal record toward delivery. The seal prevents new records.
 func (j Journal) Drained(ctx context.Context, b string) (bool, error) {
+	if e := j.authorizeRead(ctx); e != nil {
+		return false, e
+	}
 	p := prefix(b)
 	if ok, e := j.Client.Exists(ctx, p+"sealed").Result(); e != nil || ok != 1 {
 		return false, e
