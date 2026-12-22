@@ -33,7 +33,10 @@ import (
 	"github.com/xiak/matrix/app/service/internal/processconfig"
 )
 
-type operator struct{ root string }
+type operator struct {
+	root    string // Per-route journal and immutable approval.
+	account string // Installation-owned secrets, outside every build root.
+}
 type request struct {
 	Target      domain.DeliveryTarget `json:"target,omitzero"`
 	Destination domain.Destination    `json:"destination"`
@@ -44,8 +47,19 @@ type request struct {
 
 var gateway = regexp.MustCompile(`^https?://127\.0\.0\.1:[1-9][0-9]{0,4}$`)
 
+func (o operator) accountRoot() string {
+	if o.account != "" {
+		return o.account
+	}
+	return o.root
+}
+
 func (o operator) read(name string) ([]byte, error) {
-	return processconfig.ReadFile(filepath.Join(o.root, name), 16384, true)
+	dir := o.root
+	if o.account != "" && name != "pool.json" && name != "request.json" {
+		dir = o.account
+	}
+	return processconfig.ReadFile(filepath.Join(dir, name), 16384, true)
 }
 
 func (o operator) grant() (request, error) {
@@ -101,7 +115,7 @@ func (o operator) send(ctx context.Context, origin, path string, cmd, dst any, h
 		if !roots.AppendCertsFromPEM(raw) {
 			return domain.ErrPublicationDenied
 		}
-	} else if _, err := os.Lstat(filepath.Join(o.root, "gateway.crt")); !errors.Is(err, os.ErrNotExist) {
+	} else if _, err := os.Lstat(filepath.Join(o.accountRoot(), "gateway.crt")); !errors.Is(err, os.ErrNotExist) {
 		return domain.ErrPublicationDenied
 	}
 	c := client(roots)
@@ -303,7 +317,16 @@ func (o operator) reconcile(ctx context.Context, mode string) error {
 		change := domain.Transition{RunID: c.RunID, Commit: c.Commit, Expected: current.Version, Phase: phase, Artifact: v, Handoff: handoff}
 		s := domain.SignedTransition{Change: change, Signature: hex.EncodeToString(ed25519.Sign(secret, change.SigningBytes(e)))}
 		var next domain.Delivery
-		if err := o.exchange(ctx, grant, endpoint+"/transitions", s, &next); err != nil {
+		reportCtx := ctx
+		if phase == domain.BuildFailed && ctx.Err() != nil {
+			// A controlled stop can release an interrupted build after sandbox
+			// cleanup. The expected version fences a late or duplicated report.
+			// An ambiguous registry write keeps its lease and must be verified.
+			var stop context.CancelFunc
+			reportCtx, stop = context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
+			defer stop()
+		}
+		if err := o.exchange(reportCtx, grant, endpoint+"/transitions", s, &next); err != nil {
 			return err
 		}
 		if next.Phase != phase || next.Candidate != c || next.Version != current.Version+1 {
@@ -367,14 +390,14 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if os.Args[1] == "serve" {
-		if err := (operator{root}).serve(ctx); err != nil {
+		if err := (operator{root: root}).serve(ctx); err != nil {
 			fmt.Fprintln(os.Stderr, "executor configuration rejected")
 			os.Exit(1)
 		}
 		return
 	}
 	for ctx.Err() == nil {
-		err := (operator{root}).reconcile(ctx, os.Args[1])
+		err := (operator{root: root}).reconcile(ctx, os.Args[1])
 		delay := 4 * time.Second
 		if err != nil {
 			// Never include source, filesystem, transport or registry errors.

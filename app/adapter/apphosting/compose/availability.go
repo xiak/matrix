@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -78,11 +79,21 @@ func (e *Executor) compile(ctx context.Context, req paas.DeploymentExecutionRequ
 		if fields == nil || ref.Kind != paas.ArtifactOCIImage || paas.ValidateDigest("manifest", ref.Digest) != nil {
 			return ExecutionPlan{}, errAvailability
 		}
-		target, err := safeJoin(e.root, "registry-grants", fields[1]+".json")
+		scope := string(req.Command.Scope.TenantID) + "\n" + string(req.ApplicationRevision.Spec.ApplicationID) + "\n" + string(req.Generation.DeploymentID) + "\n" + c.Name + "\n" + fields[2]
+		target, err := safeJoin(e.root, "registry-grants", fields[1]+"-"+imageDigest([]byte(scope))[7:]+".json")
 		if err != nil {
 			return ExecutionPlan{}, errAvailability
 		}
 		data, err := readManagedFile(e.root, target, 16384)
+		// Existing installations have a single pin-scoped grant. An invalid
+		// scoped file must never cause a fallback to another credential.
+		if errors.Is(err, os.ErrNotExist) {
+			target, err = safeJoin(e.root, "registry-grants", fields[1]+".json")
+			if err != nil {
+				return ExecutionPlan{}, errAvailability
+			}
+			data, err = readManagedFile(e.root, target, 16384)
+		}
 		if err != nil {
 			return ExecutionPlan{}, errAvailability
 		}

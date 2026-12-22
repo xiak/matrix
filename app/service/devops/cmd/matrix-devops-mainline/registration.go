@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -16,7 +15,6 @@ import (
 	paas "github.com/xiak/matrix/api/paas/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/oci"
-	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/runnersandboxdocker"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 	"github.com/xiak/matrix/app/service/devops/sourcetrust"
@@ -56,7 +54,7 @@ func storePrivate(dir, name string, data []byte) error {
 	if err = os.Link(f.Name(), filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	retained, err := (operator{dir}).read(name)
+	retained, err := (operator{root: dir}).read(name)
 	defer clear(retained)
 	if err != nil || !bytes.Equal(data, retained) {
 		return domain.ErrPublicationDenied
@@ -108,119 +106,116 @@ func (o operator) admitTarget(ctx context.Context, n environment, p domain.Execu
 		return err
 	}
 	defer clear(raw)
-	return storePrivate(n.GrantRoot, p.RegistryPin[7:]+".json", raw)
+	scope := string(p.Scope.TenantID) + "\n" + string(t.Application) + "\n" + string(t.Deployment) + "\n" + t.Component + "\n" + p.Repository
+	return storePrivate(n.GrantRoot, p.RegistryPin[7:]+"-"+domain.ContentDigest([]byte(scope))[7:]+".json", raw)
 }
 
-func (o operator) offer(ctx context.Context, n environment, key ed25519.PrivateKey) (bool, error) {
+func (o operator) environment() (environment, error) {
+	var n environment
+	raw, err := o.read("environment.json")
+	if err != nil || devops.Decode(bytes.NewReader(raw), &n) != nil || !gateway.MatchString(n.Gateway) || !oci.ValidOrigin(n.Registry) ||
+		!filepath.IsAbs(n.Socket) || filepath.Clean(n.Socket) != n.Socket || devops.ValidateID("connection", string(n.Connection)) != nil ||
+		devops.ValidateSourceConnectionSpec(n.Source) != nil || devops.ValidateResourceScope(n.Scope) != nil {
+		return n, domain.ErrPublicationDenied
+	}
+	if n.Starter != nil {
+		n.Starter.ConfigurationDigest = paas.ConfigurationValuesDigest(map[string]string{"MATRIX_GENERATION": "1", "MATRIX_SETTING": n.Starter.Setting})
+	}
+	return n, nil
+}
+
+func (o operator) offer(ctx context.Context, n environment, key ed25519.PrivateKey) (mainline.Catalog, error) {
 	cert, err := o.read("git.crt")
 	if err != nil {
-		return false, err
+		return mainline.Catalog{}, err
 	}
 	roots, err := sourcetrust.EndpointPool(n.Source.EndpointOrigin, cert, time.Now().UTC())
 	if err != nil {
-		return false, err
+		return mainline.Catalog{}, err
 	}
 	token, err := o.read("hook-token")
 	if err != nil {
-		return false, err
+		return mainline.Catalog{}, err
 	}
 	defer clear(token)
 	httpClient := client(roots)
 	defer httpClient.CloseIdleConnections()
 	repositories, err := gitea.ManagedRepositories(ctx, httpClient, n.Source, n.Connection, token)
 	if err != nil {
-		return false, mainline.ErrSource
+		return mainline.Catalog{}, mainline.ErrSource
 	}
 	registry, err := o.read("registry.crt")
 	if err != nil {
-		return false, err
+		return mainline.Catalog{}, err
 	}
 	c := domain.Capacity{Source: n.Source, Connection: n.Connection, PublicKey: hex.EncodeToString(key.Public().(ed25519.PublicKey)),
 		Scope: n.Scope, RegistryPin: domain.ContentDigest(registry), Repositories: repositories, Starter: n.Starter, Hosting: n.GrantRoot != ""}
 	if c.Validate() != nil {
-		return false, domain.ErrPublicationDenied
+		return mainline.Catalog{}, domain.ErrPublicationDenied
 	}
 	h := domain.CapacityObservation{Capacity: c, ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
 	h.Signature = hex.EncodeToString(ed25519.Sign(key, h.SigningBytes()))
 	var state mainline.Catalog
 	if err := o.send(ctx, n.Gateway, "source-connections/"+string(n.Connection)+"/capacity", h, &state, false, 0, ""); err != nil {
-		return false, err
+		return mainline.Catalog{}, err
 	}
 	if state.Digest != c.Digest() || state.Capacity.Digest() != c.Digest() {
-		return false, domain.ErrPublicationDenied
+		return mainline.Catalog{}, domain.ErrPublicationDenied
 	}
-	if state.Registered == nil {
-		return false, nil
+	if len(state.Members) > domain.MaxPoolRoutes || (state.Policy.Version != 0 && state.Policy.Apply(state.Policy) != nil) {
+		return mainline.Catalog{}, domain.ErrPublicationDenied
 	}
-	p := *state.Registered
-	// Re-derive the entire profile locally. An API response can only restrict
-	// an existing product grant, never introduce a URL, key or provider.
-	expected, err := c.Register(domain.Registration{CapacityDigest: c.Digest(), Executor: p.ID, RepositoryID: p.Binding.ExternalRepositoryID, Authorized: true, Repository: p.Repository, Target: p.Target})
-	if err != nil || p != expected {
-		return false, domain.ErrPublicationDenied
-	}
-	if err = o.admitTarget(ctx, n, p, registry); err != nil {
-		return false, err
-	}
-	p.PublicKey = ""
-	raw, err := json.Marshal(capacity{Gateway: n.Gateway, Registry: n.Registry, Socket: n.Socket, Profile: p})
-	if err != nil {
-		return false, err
-	}
-	return true, storePrivate(o.root, "pool.json", raw)
+	return state, nil
 }
 
-func (o operator) register(ctx context.Context, key ed25519.PrivateKey) error {
-	if _, err := os.Lstat(filepath.Join(o.root, "pool.json")); !errors.Is(err, os.ErrNotExist) {
-		return err
+// The first grant keeps the original D20 directory on upgrade. Siblings have
+// separate immutable assignments and journals. Never put a resource ID in a path.
+func (o operator) route(p domain.ExecutorProfile, first bool) (operator, error) {
+	if first {
+		return o, nil
 	}
-	var n environment
-	raw, err := o.read("environment.json")
-	if err != nil || devops.Decode(bytes.NewReader(raw), &n) != nil || !gateway.MatchString(n.Gateway) || !oci.ValidOrigin(n.Registry) ||
-		!filepath.IsAbs(n.Socket) || filepath.Clean(n.Socket) != n.Socket || devops.ValidateID("connection", string(n.Connection)) != nil ||
-		devops.ValidateSourceConnectionSpec(n.Source) != nil || devops.ValidateResourceScope(n.Scope) != nil {
-		return domain.ErrPublicationDenied
+	child := operator{account: o.root, root: filepath.Join(o.root, "route-"+p.Digest()[7:])}
+	if err := os.Mkdir(child.root, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return operator{}, err
 	}
-	if n.Starter != nil {
-		n.Starter.ConfigurationDigest = paas.ConfigurationValuesDigest(map[string]string{"MATRIX_GENERATION": "1", "MATRIX_SETTING": n.Starter.Setting})
+	actual, err := filepath.EvalSymlinks(child.root)
+	fi, statErr := os.Lstat(child.root)
+	if err != nil || actual != child.root || statErr != nil || !fi.IsDir() || fi.Mode().Perm() != 0700 {
+		return operator{}, domain.ErrPublicationDenied
 	}
-	engine, err := runnersandboxdocker.New(n.Socket, o.root)
-	if err != nil {
-		return err
+	return child, nil
+}
+
+func (o operator) prepare(ctx context.Context, n environment, state mainline.Catalog, p domain.ExecutorProfile, key ed25519.PrivateKey) (capacity, error) {
+	c := state.Capacity
+	expected, err := c.Register(domain.Registration{CapacityDigest: c.Digest(), Executor: p.ID, RepositoryID: p.Binding.ExternalRepositoryID, Authorized: true, Repository: p.Repository, Target: p.Target})
+	if err != nil || p != expected {
+		return capacity{}, domain.ErrPublicationDenied
 	}
-	var last time.Time
-	for ctx.Err() == nil {
-		poll, cancel := context.WithTimeout(ctx, 25*time.Second)
-		if time.Since(last) >= time.Minute {
-			if report, e := engine.Preflight(poll); e == nil && report.Eligible {
-				last = time.Now()
-			}
+	want := capacity{Gateway: n.Gateway, Registry: n.Registry, Socket: n.Socket, Profile: p}
+	if _, err = os.Lstat(filepath.Join(o.root, "pool.json")); errors.Is(err, os.ErrNotExist) {
+		cert, err := o.read("registry.crt")
+		if err != nil {
+			return capacity{}, err
 		}
-		if time.Since(last) < time.Minute {
-			registered, e := o.offer(poll, n, key)
-			if e == nil && registered {
-				cancel()
-				return nil
-			}
-			if e != nil {
-				reason := "registration pending"
-				switch {
-				case errors.Is(e, mainline.ErrSource):
-					reason = "repository discovery unavailable"
-				case errors.Is(e, mainline.ErrStale):
-					reason = "target or capacity changed"
-				case errors.Is(e, domain.ErrPublicationDenied):
-					reason = "registration denied"
-				}
-				fmt.Fprintln(os.Stderr, reason)
-			}
+		if err = o.admitTarget(ctx, n, p, cert); err != nil {
+			return capacity{}, err
 		}
-		cancel()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(3 * time.Second):
+		grant := want
+		grant.Profile.PublicKey = ""
+		raw, err := json.Marshal(grant)
+		if err != nil {
+			return capacity{}, err
+		}
+		if err = storePrivate(o.root, "pool.json", raw); err != nil {
+			return capacity{}, err
 		}
 	}
-	return ctx.Err()
+	// An admitted target may have advanced several generations. On restart
+	// verify the frozen grant, never replace it with today's deployment.
+	got, err := o.capacity(key)
+	if err != nil || got != want {
+		return capacity{}, domain.ErrPublicationDenied
+	}
+	return got, nil
 }

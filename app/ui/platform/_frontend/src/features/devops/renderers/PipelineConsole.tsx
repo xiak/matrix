@@ -39,7 +39,7 @@ function Workspace({ tenant, credential }: Props) {
   const locale = useLocale();
   const expire = useExpireEffectiveCredential();
   const client = deliveryClient(tenant, credential);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<"create" | "manage">();
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<Timeline>();
   const [log, setLog] = useState<LogView>();
@@ -156,15 +156,18 @@ function Workspace({ tenant, credential }: Props) {
     <div className={styles.header}>
       <div><Typography.Title as="h2" level={3}>{t("title")}</Typography.Title>
         <Typography.Text tone="muted">{t("scope")}</Typography.Text></div>
-      {!creating && <Button type="button" onClick={() => { clear(); setCreating(true); }}>{t("create")}</Button>}
+      {!creating && <div className={styles.actions}>
+        <Button type="button" variant="ghost" onClick={() => { clear(); setCreating("manage"); }}>{t("manage")}</Button>
+        <Button type="button" onClick={() => { clear(); setCreating("create"); }}>{t("create")}</Button>
+      </div>}
       {!creating && <form className={styles.lookup} onSubmit={(e) => { e.preventDefault(); void load(); }}>
         <FormField label={t("pipeline")}><Input name="pipeline" required maxLength={128} autoComplete="off" value={query}
           onChange={(e) => { clear(); setQuery(e.currentTarget.value); }} /></FormField>
         <Button type="submit" disabled={pending || !query}><RefreshCw size={15} aria-hidden />{result ? t("refresh") : t("open")}</Button>
       </form>}
     </div>
-    {creating && <PipelineSetup tenant={tenant} credential={credential} onClose={() => setCreating(false)}
-      onReady={(value) => { setQuery(value.pipelineId); setCreating(false); setResult(value); }} />}
+    {creating && <PipelineSetup manage={creating === "manage"} tenant={tenant} credential={credential} onClose={() => setCreating(undefined)}
+      onReady={(value) => { setQuery(value.pipelineId); setCreating(undefined); setResult(value); }} />}
     {pending && <p role="status">{t("loading")}</p>}
     {notice && <Alert status="warning">{t(notice)}</Alert>}
     {result && <>

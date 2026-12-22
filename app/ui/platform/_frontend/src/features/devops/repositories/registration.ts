@@ -6,8 +6,11 @@ type Starter = {
   locator: string; digest: string; placementPolicyId: string; secretId: string; secretVersion: string;
   setting: string; configurationDigest: string;
 };
+export type PoolPolicy = { id: string; parallelism: number; paused: boolean; version: number };
+const validPolicy = (p: PoolPolicy) => validName.test(p.id) && positive(p.version) &&
+  (p.parallelism === 1 || p.parallelism === 2) && typeof p.paused === "boolean";
 export type Catalog = {
-  digest: string; online: boolean; registered?: Slot["profile"];
+  digest: string; online: boolean; policy: PoolPolicy; members: Slot["profile"][];
   capacity: {
     sourceConnectionId: string; scope: { tenantId: string }; registryPin: string;
     repositories: Slot["profile"]["binding"][]; hosting: boolean; starter?: Starter;
@@ -105,17 +108,36 @@ export function registrationClient(tenant: string, credential: string, signal: A
     async catalog(source: string) {
       const result = await read<Catalog>(route(source) + "capacity");
       const v = result.capacity;
-      if (!result.online || !digest.test(result.digest) || v.scope.tenantId !== tenant || !digest.test(v.registryPin) ||
+      if (typeof result.online !== "boolean" || !result.policy || (result.policy.version !== 0 && !validPolicy(result.policy)) ||
+          !Array.isArray(result.members) || result.members.length > 16 ||
+          result.members.some((m) => m.scope.tenantId !== tenant || m.binding.sourceConnectionId !== source || !validName.test(m.id)) ||
+          !digest.test(result.digest) || v.scope.tenantId !== tenant || !digest.test(v.registryPin) ||
           v.sourceConnectionId !== source || !Array.isArray(v.repositories) || !v.repositories.length || v.repositories.length > 64 ||
           v.repositories.some((r) => r.sourceConnectionId !== source || !/^[1-9]\d*$/.test(r.externalRepositoryId) ||
             !/^[\w.-]+\/[\w.-]+$/.test(r.repositoryPath) || !r.trustedDefaultBranch)) conflict();
       return result;
     },
+    async configure(data: Catalog, policy: PoolPolicy) {
+      const current = data.policy;
+      if (data.capacity.scope.tenantId !== tenant || !validPolicy(policy) || policy.version !== current.version + 1 ||
+          (current.version && current.id !== policy.id) || (!data.online && !policy.paused)) conflict();
+      const saved = await post<PoolPolicy>(route(data.capacity.sourceConnectionId) + "pool", policy, await fingerprint(policy));
+      if (saved.id !== policy.id || saved.paused !== policy.paused || saved.parallelism !== policy.parallelism ||
+          saved.version !== policy.version) conflict();
+      return saved;
+    },
     async register(c: Registration, data: Catalog, stage: (s: Stage) => void) {
       const v = data.capacity;
       const binding = v.repositories.find((b) => b.externalRepositoryId === c.externalRepositoryId);
-      if (v.scope.tenantId !== tenant || !binding || !validName.test(c.executorId) || !registry.test(c.repository) || c.repository.length > 128 ||
+      if (!validPolicy(data.policy) || data.policy.paused || v.scope.tenantId !== tenant || !binding || !validName.test(c.executorId) || !registry.test(c.repository) || c.repository.length > 128 ||
           !c.authorizeRepository || !data.online || !digest.test(data.digest)) conflict();
+      // Check immutable route claims before creating any hosting resources.
+      if (data.members.some((m) => m.id !== c.executorId &&
+          (m.repository === c.repository || (c.hosting !== "none" && m.target?.deploymentId === c.deploymentId)))) conflict();
+      const previous = data.members.find((m) => m.id === c.executorId);
+      if (previous && (previous.repository !== c.repository || previous.binding.externalRepositoryId !== c.externalRepositoryId ||
+          (c.hosting === "none" ? !!previous.target : previous.target?.deploymentId !== c.deploymentId ||
+            previous.target.applicationId !== c.applicationId || previous.target.component !== c.component))) conflict();
       let location: Location | undefined;
       if (c.hosting !== "none") {
         if (!v.hosting || ![c.applicationId,c.deploymentId,c.component].every((id) => validName.test(id))) conflict();
@@ -127,7 +149,7 @@ export function registrationClient(tenant: string, credential: string, signal: A
         location = await target(c);
       }
       stage("registering");
-      const command = { capacityDigest: data.digest, executorId: c.executorId, externalRepositoryId: c.externalRepositoryId,
+      const command = { poolId: data.policy.id, poolVersion: data.policy.version, capacityDigest: data.digest, executorId: c.executorId, externalRepositoryId: c.externalRepositoryId,
         authorizeRepository: true, repository: c.repository, target: location };
       const registered = await post<Slot["profile"]>(route(v.sourceConnectionId) + "register", command, requestToken("register-"));
       const same = (p: Slot["profile"]) => p.id === c.executorId && p.scope.tenantId === tenant && p.registryPin === v.registryPin &&

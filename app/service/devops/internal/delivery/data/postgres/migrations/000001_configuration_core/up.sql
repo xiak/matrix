@@ -1602,8 +1602,7 @@ ALTER TABLE delivery.delivery_executors ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.delivery_executors FORCE ROW LEVEL SECURITY;
 ALTER TABLE delivery.executor_assignments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.executor_assignments FORCE ROW LEVEL SECURITY;
--- One account-bound node offers unassigned capacity. The first user
--- authorization freezes its profile. Liveness never changes the grant.
+-- Account discovery and pipeline-specific grants have separate lifetimes.
 CREATE TABLE IF NOT EXISTS delivery.executor_capacity (
     tenant_id text COLLATE "C" NOT NULL,
     connection_id text COLLATE "C" NOT NULL,
@@ -1625,12 +1624,32 @@ CREATE TABLE IF NOT EXISTS delivery.executor_registrations (
     decision_id text COLLATE "C" NOT NULL,
     request_id text COLLATE "C" NOT NULL,
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (tenant_id,connection_id,principal),
     UNIQUE (tenant_id,executor_id),
     FOREIGN KEY (tenant_id,connection_id,principal) REFERENCES delivery.executor_capacity,
     CHECK ((document->>'id'=executor_id AND document#>>'{scope,tenantId}'=tenant_id
         AND document#>>'{binding,sourceConnectionId}'=connection_id) IS TRUE)
 );
+-- D20 installed one route per account. The tenant/executor identity stays
+-- unique. Existing documents, workspace paths and signing keys stay intact.
+ALTER TABLE delivery.executor_registrations DROP CONSTRAINT IF EXISTS executor_registrations_pkey;
+CREATE UNIQUE INDEX IF NOT EXISTS executor_repository_claim ON delivery.executor_registrations
+    (tenant_id,connection_id,principal,(document->>'repository'));
+CREATE TABLE IF NOT EXISTS delivery.executor_pools (
+    tenant_id text COLLATE "C" NOT NULL,
+    connection_id text COLLATE "C" NOT NULL,
+    principal jsonb NOT NULL,
+    pool_id text COLLATE "C" NOT NULL,
+    parallelism smallint NOT NULL CHECK (parallelism BETWEEN 1 AND 2),
+    paused boolean NOT NULL,
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    decision_id text COLLATE "C" NOT NULL,
+    request_id text COLLATE "C" NOT NULL,
+    last_claim_at timestamptz,
+    PRIMARY KEY (tenant_id,connection_id,principal),
+    FOREIGN KEY (tenant_id,connection_id,principal) REFERENCES delivery.executor_capacity
+);
+ALTER TABLE delivery.executor_pools ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.executor_pools FORCE ROW LEVEL SECURITY;
 CREATE TABLE IF NOT EXISTS delivery.rollback_requests (
     tenant_id text COLLATE "C" NOT NULL,
     pipeline_id text COLLATE "C" NOT NULL,
@@ -1748,7 +1767,7 @@ BEGIN
         'mutations', 'audit_operations',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'rollback_requests',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests',
         'mainline_enrollments', 'mainline_history', 'artifact_versions'
     ]
     LOOP
@@ -1845,6 +1864,12 @@ $matrix_source_fetcher_owner_policy$;
 
 -- The SECURITY DEFINER claim function selects a tenant only after it
 -- finds eligible work. Only its non-login owner may inspect all pauses.
+DROP POLICY IF EXISTS owner_executor_dispatch ON delivery.executor_pools;
+CREATE POLICY owner_executor_dispatch ON delivery.executor_pools TO matrix_devops_owner USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS owner_executor_dispatch ON delivery.executor_registrations;
+CREATE POLICY owner_executor_dispatch ON delivery.executor_registrations FOR SELECT TO matrix_devops_owner USING (true);
+DROP POLICY IF EXISTS owner_executor_dispatch ON delivery.mainline_history;
+CREATE POLICY owner_executor_dispatch ON delivery.mainline_history FOR SELECT TO matrix_devops_owner USING (true);
 DROP POLICY IF EXISTS owner_executor_dispatch ON delivery.executor_assignments;
 CREATE POLICY owner_executor_dispatch ON delivery.executor_assignments
     FOR SELECT TO matrix_devops_owner USING (true);
@@ -3837,6 +3862,63 @@ REVOKE ALL ON FUNCTION delivery.commit_run_admission(jsonb, jsonb, jsonb)
 GRANT EXECUTE ON FUNCTION delivery.commit_run_admission(jsonb, jsonb, jsonb)
     TO matrix_devops_api;
 
+-- New MR verification and mainline builds consume the SAME budget. The
+-- durable task intent and signed lease are the claims. Reconciliation never
+-- needs a second slot. The write to the pool row fences stale snapshots of
+-- serializable API clients as well as concurrent read-committed workers.
+CREATE OR REPLACE FUNCTION delivery.executor_room(t text,p text,rev text,reserve boolean)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp AS $room$
+DECLARE
+    s delivery.executor_pools%ROWTYPE;
+    used integer;
+BEGIN
+    SELECT pool.* INTO s FROM delivery.executor_assignments a
+      JOIN delivery.executor_registrations r USING (tenant_id,executor_id)
+      JOIN delivery.executor_pools pool USING (tenant_id,connection_id,principal)
+     WHERE a.tenant_id=t AND a.pipeline_id=p AND a.revision_digest=rev AND a.version=1;
+    IF NOT FOUND THEN RETURN true; END IF;
+    IF reserve THEN
+        UPDATE delivery.executor_pools SET last_claim_at=clock_timestamp()
+        WHERE tenant_id=t AND connection_id=s.connection_id AND principal=s.principal
+        RETURNING * INTO STRICT s;
+    END IF;
+    IF s.paused THEN RETURN false; END IF;
+    WITH routes AS (
+        SELECT a.tenant_id,a.pipeline_id,a.revision_digest
+          FROM delivery.executor_registrations r JOIN delivery.executor_assignments a USING (tenant_id,executor_id)
+         WHERE r.tenant_id=t AND r.connection_id=s.connection_id AND r.principal=s.principal AND a.version=1
+    ), last_transition AS (
+        SELECT DISTINCT ON (h.pipeline_id,h.run_id) h.phase,h.document
+          FROM routes r JOIN delivery.mainline_history h USING (tenant_id,pipeline_id,revision_digest)
+         ORDER BY h.pipeline_id,h.run_id,h.version DESC
+    )
+    SELECT (SELECT count(*) FROM routes r
+              JOIN delivery.pipeline_runs v ON v.tenant_id=t AND v.pipeline_id=r.pipeline_id AND v.pipeline_revision_digest=r.revision_digest
+              JOIN delivery.pipeline_run_tasks k ON k.tenant_id=t AND k.run_id=v.id
+             WHERE k.stage='VERIFY' AND k.status='INTENT' AND k.fencing_token>0)
+          +(SELECT count(*) FROM last_transition WHERE phase IN ('BUILDING','PUBLISHING')
+             AND (document->>'leaseUntil')::timestamptz>transaction_timestamp()) INTO used;
+    RETURN used < s.parallelism;
+END
+$room$;
+REVOKE ALL ON FUNCTION delivery.executor_room(text,text,text,boolean) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION delivery.check_build_capacity()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $capacity$
+BEGIN
+    IF NEW.tenant_id IS DISTINCT FROM delivery.current_tenant_id() OR
+       NOT delivery.executor_room(NEW.tenant_id,NEW.pipeline_id,NEW.revision_digest,true) THEN
+        RAISE EXCEPTION USING ERRCODE='40001', MESSAGE='delivery capacity unavailable';
+    END IF;
+    RETURN NEW;
+END
+$capacity$;
+REVOKE ALL ON FUNCTION delivery.check_build_capacity() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER mainline_capacity BEFORE INSERT ON delivery.mainline_history
+    FOR EACH ROW WHEN (NEW.phase='BUILDING') EXECUTE FUNCTION delivery.check_build_capacity();
+
 CREATE OR REPLACE FUNCTION delivery.claim_pipeline_run_task_internal(
     requested_worker_id text,
     requested_lease_seconds integer,
@@ -3861,6 +3943,9 @@ SET search_path = pg_catalog, pg_temp
 AS $function$
 DECLARE
     selected_tenant_id text;
+    selected_pipeline text;
+    selected_revision text;
+    cancelling boolean;
     selected_run_id text;
     selected_input_digest text;
     selected_state text;
@@ -3898,7 +3983,8 @@ BEGIN
             MESSAGE = 'PipelineRun task claim parameters are invalid';
     END IF;
 
-    SELECT run.tenant_id,
+    SELECT run.pipeline_id,run.pipeline_revision_digest,run.cancellation_requested_at IS NOT NULL,
+           run.tenant_id,
            run.id,
            run.input_digest,
            run.state,
@@ -3911,7 +3997,8 @@ BEGIN
            task.command_id,
            task.fencing_token,
            task.reconciliation_attempts
-      INTO selected_tenant_id,
+      INTO selected_pipeline,selected_revision,cancelling,
+           selected_tenant_id,
            selected_run_id,
            selected_input_digest,
            selected_state,
@@ -3947,10 +4034,11 @@ BEGIN
        -- Drain new verification work only. Reconciliation, cancellation and
        -- reporting must continue to converge after an operator pauses a slot.
        AND (run.state <> 'VERIFYING' OR task.fencing_token > 0 OR run.cancellation_requested_at IS NOT NULL OR
-           NOT COALESCE((SELECT a.paused FROM delivery.executor_assignments a
+           (delivery.executor_room(run.tenant_id,run.pipeline_id,run.pipeline_revision_digest,false)
+            AND NOT COALESCE((SELECT a.paused FROM delivery.executor_assignments a
               WHERE a.tenant_id=run.tenant_id AND a.pipeline_id=run.pipeline_id
                 AND a.revision_digest=run.pipeline_revision_digest
-              ORDER BY a.version DESC LIMIT 1),false))
+              ORDER BY a.version DESC LIMIT 1),false)))
        AND (
             (task.command_id IS NOT NULL
                 AND task.stage = ANY(requested_stages)
@@ -3996,6 +4084,11 @@ BEGIN
      FOR UPDATE OF run SKIP LOCKED;
 
     IF NOT FOUND THEN
+        RETURN;
+    END IF;
+
+    IF selected_state='VERIFYING' AND NOT cancelling AND COALESCE(selected_fencing_token,0)=0 AND
+       NOT delivery.executor_room(selected_tenant_id,selected_pipeline,selected_revision,true) THEN
         RETURN;
     END IF;
 
@@ -8660,6 +8753,8 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
     FROM matrix_devops_api, matrix_devops_source_fetcher,
          matrix_devops_worker, matrix_devops_source_observer,
          matrix_devops_check_reporter;
+GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
+GRANT UPDATE (parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests TO matrix_devops_api;
 GRANT UPDATE (seen_at,document) ON delivery.executor_capacity TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.delivery_executors, delivery.executor_assignments TO matrix_devops_api;

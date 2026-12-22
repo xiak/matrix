@@ -57,7 +57,7 @@ func TestResumedHandoffUsesTheOriginalOperationAndPrecondition(t *testing.T) {
 	d.Candidate = domain.Candidate{RunID: d.Artifact.RunID, Commit: d.Artifact.MergeCommit, Input: digest, Binding: digest}
 	enrolled := domain.Enrollment{Destination: g.Destination, Target: g.Target}
 	for _, want := range []error{mainline.ErrSource, mainline.ErrStale} {
-		err := mainline.ReconcileHosting(t.Context(), hostingAPI{operator{root}, g}, enrolled, d, mainline.Timeline{}, false, report)
+		err := mainline.ReconcileHosting(t.Context(), hostingAPI{operator{root: root}, g}, enrolled, d, mainline.Timeline{}, false, report)
 		if !errors.Is(err, want) {
 			t.Fatalf("unexpected recovery result: %v", err)
 		}
@@ -190,5 +190,48 @@ func TestReadGrantNeverOverwritesAnExistingAuthority(t *testing.T) {
 	}
 	if storePrivate(root, "link", []byte("scoped")) == nil {
 		t.Fatal("accepted linked grant")
+	}
+}
+
+func TestPoolRouteJournalIsolationAndRestart(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(root); err != nil || info.Mode().Perm() != 0700 {
+		t.Skip("requires Unix directory permissions")
+	}
+	o := operator{root: root}
+	a := domain.ExecutorProfile{ID: "a", Repository: "team/a"}
+	b := domain.ExecutorProfile{ID: "b", Repository: "team/b"}
+	node, err := o.route(a, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := o.route(b, false)
+	if err != nil || second.root == node.root || second.root == o.root {
+		t.Fatal("routes shared mutable working state")
+	}
+	if err = os.WriteFile(filepath.Join(o.root, "gateway-token"), []byte("only-in-account"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(node.root, "request.json"), []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := o.route(a, false)
+	if err != nil || restarted != node {
+		t.Fatal("lost working state after restart")
+	}
+	if data, err := restarted.read("request.json"); err != nil || string(data) != "first" {
+		t.Fatal("approval lost")
+	}
+	if _, err := second.read("request.json"); err == nil {
+		t.Fatal("sibling obtained approval")
+	}
+	if data, err := second.read("gateway-token"); err != nil || string(data) != "only-in-account" {
+		t.Fatal("lost issuer")
+	}
+	if _, err := os.Stat(filepath.Join(second.root, "gateway-token")); !os.IsNotExist(err) {
+		t.Fatal("duplicated a secret")
 	}
 }

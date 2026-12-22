@@ -370,7 +370,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
 		offer.Signature = hex.EncodeToString(ed25519.Sign(key, offer.SigningBytes()))
 		catalog, err := ledger.Capacities(ctx, observe, connectionID, &offer)
-		if err != nil || !catalog.Online || catalog.Registered != nil || catalog.Digest != offer.Capacity.Digest() {
+		if err != nil || !catalog.Online || len(catalog.Members) != 0 || catalog.Digest != offer.Capacity.Digest() {
 			t.Fatalf("unregistered capacity: %v", err)
 		}
 		if _, err = ledger.Capacities(ctx, observe, connectionID, &offer); !errors.Is(err, mainline.ErrStale) {
@@ -379,7 +379,18 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		if _, err = ledger.Capacities(ctx, discover, connectionID, &offer); !errors.Is(err, domain.ErrPublicationDenied) {
 			t.Fatalf("reader signed: %v", err)
 		}
-		grant := domain.Registration{CapacityDigest: catalog.Digest, Executor: h.Profile.ID, RepositoryID: h.Profile.Binding.ExternalRepositoryID,
+		policy := domain.PoolPolicy{ID: "commerce", Parallelism: 1, Version: 1}
+		for _, invalid := range []port.Authorization{discover, authForTenant("other-tenant", observe.Action, observe.Resource.Kind, connectionID)} {
+			if ledger.ConfigurePool(ctx, invalid, connectionID, policy) == nil {
+				t.Fatal("unauthorized pool configuration")
+			}
+		}
+		for range 2 {
+			if err = ledger.ConfigurePool(ctx, observe, connectionID, policy); err != nil {
+				t.Fatalf("pool setup %v", err)
+			}
+		}
+		grant := domain.Registration{PoolID: policy.ID, PoolVersion: policy.Version, CapacityDigest: catalog.Digest, Executor: h.Profile.ID, RepositoryID: h.Profile.Binding.ExternalRepositoryID,
 			Authorized: true, Repository: h.Profile.Repository, Target: h.Profile.Target}
 		for _, mutate := range []func(*domain.Registration){
 			func(c *domain.Registration) { c.Authorized = false }, func(c *domain.Registration) { c.RepositoryID = "777777" },
@@ -415,6 +426,30 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		}
 		if rows, err := ledger.Pool(ctx, discover, connectionID); err != nil || len(rows) != 0 {
 			t.Fatal("unacknowledged node visible")
+		}
+		another := grant
+		another.Executor = "second-route"
+		if _, err = ledger.Register(ctx, observe, connectionID, another); !errors.Is(err, mainline.ErrStale) {
+			t.Fatal("two routes publishing to one repository")
+		}
+		another.Repository = "team/dispatch"
+		if _, err = ledger.Register(ctx, observe, connectionID, another); !errors.Is(err, mainline.ErrStale) {
+			t.Fatal("two routes overwrote one deployment")
+		}
+		another.Target = domain.DeliveryTarget{}
+		if _, err = ledger.Register(ctx, observe, connectionID, another); err != nil {
+			t.Fatalf("second route in same pool: %v", err)
+		}
+		if c, err := ledger.Capacities(ctx, discover, connectionID, nil); err != nil || len(c.Members) != 2 || c.Policy != policy {
+			t.Fatalf("registered routes %v %v", len(c.Members), err)
+		}
+		for _, foreign := range []port.Authorization{other, authForTenant("other-tenant", observe.Action, observe.Resource.Kind, connectionID)} {
+			if _, err = ledger.Register(ctx, foreign, connectionID, another); err == nil {
+				t.Fatal("other principal replayed a grant")
+			}
+			if err = ledger.ConfigurePool(ctx, foreign, connectionID, policy); err == nil {
+				t.Fatal("other principal wrote a policy")
+			}
 		}
 		wrong := h
 		wrong.Profile.Repository = "team/other"
@@ -452,6 +487,56 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				t.Fatal("foreign pool disclosure")
 			}
 		}
+		// A second real tenant reuses every public ID and the repository name.
+		// Neither its signed heartbeat nor its pause can retarget the first.
+		t.Run("same identifiers in two isolated tenants", func(t *testing.T) {
+			actor := authForTenant("other-tenant", observe.Action, observe.Resource.Kind, connectionID)
+			view := authForTenant("other-tenant", discover.Action, discover.Resource.Kind, connectionID)
+			secret := ed25519.NewKeyFromSeed([]byte(strings.Repeat("n", ed25519.SeedSize)))
+			capacity := offer
+			capacity.Capacity.Scope.TenantID = actor.TenantID
+			capacity.Capacity.PublicKey = hex.EncodeToString(secret.Public().(ed25519.PublicKey))
+			capacity.ObservedAt = time.Now().UTC().Truncate(time.Microsecond)
+			capacity.Signature = hex.EncodeToString(ed25519.Sign(secret, capacity.SigningBytes()))
+			if _, err := ledger.Capacities(ctx, observe, connectionID, &capacity); !errors.Is(err, domain.ErrPublicationDenied) {
+				t.Fatal("foreign advertisement")
+			}
+			if _, err := ledger.Capacities(ctx, actor, connectionID, &capacity); err != nil {
+				t.Fatal(err)
+			}
+			separate := policy
+			separate.Paused = true
+			if err := ledger.ConfigurePool(ctx, actor, connectionID, separate); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ledger.Register(ctx, actor, connectionID, grant); err == nil {
+				t.Fatal("foreign digest replay")
+			}
+			local := grant
+			local.CapacityDigest = capacity.Capacity.Digest()
+			profile, err := ledger.Register(ctx, actor, connectionID, local)
+			if err != nil {
+				t.Fatal(err)
+			}
+			heartbeat := domain.ExecutorHeartbeat{Profile: profile, ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
+			heartbeat.Signature = hex.EncodeToString(ed25519.Sign(secret, heartbeat.SigningBytes()))
+			if _, err := ledger.Observe(ctx, observe, connectionID, heartbeat); !errors.Is(err, domain.ErrPublicationDenied) {
+				t.Fatal("cross-tenant heartbeat")
+			}
+			if _, err := ledger.Observe(ctx, actor, connectionID, heartbeat); err != nil {
+				t.Fatal(err)
+			}
+			for _, reader := range []port.Authorization{view, discover} {
+				c, err := ledger.Capacities(ctx, reader, connectionID, nil)
+				if err != nil || c.Policy.Paused != (reader.TenantID == actor.TenantID) || c.Members[0].Scope.TenantID != reader.TenantID {
+					t.Fatal("foreign policy or member")
+				}
+				items, err := ledger.Pool(ctx, reader, connectionID)
+				if err != nil || len(items) != 1 || items[0].Profile.Scope.TenantID != reader.TenantID {
+					t.Fatal("pool membership crossed tenants")
+				}
+			}
+		})
 		cmd := domain.ExecutorCommand{ExecutorID: x.Profile.ID, ProfileDigest: x.Digest, Revision: secondActivation.Value.Revision.ContentDigest, Package: "./cmd/api", Deploy: true}
 		for _, invalid := range []string{"../../home", "./cmd/", "-exec", "./cmd/app;echo", "./cmd/../../", "./cmd/api\n"} {
 			bad := cmd
@@ -473,6 +558,29 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		if !beat(x.Assignment.Digest()).Ready {
 			t.Fatal("missing acknowledged readiness")
 		}
+		next := domain.PoolPolicy{ID: policy.ID, Parallelism: 2, Version: 2, Paused: true}
+		if err = ledger.ConfigurePool(ctx, observe, connectionID, next); err != nil {
+			t.Fatal(err)
+		}
+		var room bool
+		if err = admin.QueryRow(ctx, `SELECT delivery.executor_room($1,$2,$3,true)`, access.TenantID, secondaryPipelineID, cmd.Revision).Scan(&room); err != nil || room {
+			t.Fatalf("paused pool issued a slot %v", err)
+		}
+		if err = ledger.ConfigurePool(ctx, observe, connectionID, policy); !errors.Is(err, mainline.ErrStale) {
+			t.Fatal("stale pool update")
+		}
+		next.Version++
+		next.Paused = false
+		if err = ledger.ConfigurePool(ctx, observe, connectionID, next); err != nil {
+			t.Fatal(err)
+		}
+		if err = admin.QueryRow(ctx, `SELECT delivery.executor_room($1,$2,$3,true)`, access.TenantID, secondaryPipelineID, cmd.Revision).Scan(&room); err != nil || !room {
+			t.Fatalf("resumed pool unavailable %v", err)
+		}
+		assertDenied(t, func() error {
+			_, err := pool.Exec(ctx, `UPDATE delivery.executor_pools SET last_claim_at=now() WHERE false`)
+			return err
+		})
 		paused := cmd
 		paused.Expected = 1
 		paused.Paused = true
