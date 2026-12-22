@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
 import { ShieldCheck } from "lucide-react";
 import { Alert, Badge, Button, ContentPage, FormField, HelpDisclosure, Input, TextArea, Wizard } from "@ui/xiak";
@@ -56,8 +56,8 @@ export function LiveRoleCreationWizard({ client, scene, onBack, onDone }: {
     description: t(uncertain ? "unknownLeaveHint" : "liveCancelHint"),
     form
   });
-  const trustedUsers = scene.users.map((user) => ({ id: user.id, name: user.loginName, description: user.name }));
-  const trustedDirectory = new Set(trustedUsers.map((user) => user.id));
+  const trustedUsers = useMemo(() => scene.users.map((user) => ({ id: user.id, name: user.loginName, description: user.name })), [scene.users]);
+  const trustedDirectory = useMemo(() => new Map(trustedUsers.map((user) => [user.id, user.name])), [trustedUsers]);
   const delegatedCreation = !scene.isRoot;
   const delegatedCeiling = scene.permissionBoundary.policy;
   const createdHint = delegatedCreation ? "liveDelegatedCreatedHint" : "liveRootCreatedHint";
@@ -214,7 +214,7 @@ export function LiveRoleCreationWizard({ client, scene, onBack, onDone }: {
           <dl className={styles.facts}>
             <div><dt>{w("name")}</dt><dd>{name.trim()}</dd></div>
             <div><dt>{w("description")}</dt><dd>{description.trim() || "—"}</dd></div>
-            <div><dt>{t("trustedUsers")}</dt><dd>{trustedUserIds.map((userId) => scene.users.find((user) => user.id === userId)?.loginName ?? userId).join(" · ")}</dd></div>
+            <div><dt>{t("trustedUsers")}</dt><dd>{trustedUserIds.map((userId) => trustedDirectory.get(userId) ?? userId).join(" · ")}</dd></div>
             <div><dt>{t("creationBoundary")}</dt><dd>{delegatedCreation
               ? delegatedCeiling ? <><code>{delegatedCeiling.policyId}</code> · <code>{delegatedCeiling.versionId}</code></> : t("serverVerifiedBoundary")
               : t("rootBoundarySeparate")}</dd></div>

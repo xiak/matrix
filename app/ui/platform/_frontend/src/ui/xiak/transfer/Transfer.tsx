@@ -33,18 +33,19 @@ export function Transfer({ options, selected, onSelect, onClear, labels, filter,
   const removedRowIndex = useRef<number | null>(null);
   const items = review ? selected : options;
   const { query, page } = review ?? candidates;
-  const index = useMemo(() => items.map((item) => ({
-    item, text: `${item.id} ${item.label} ${item.description ?? ""} ${item.keywords ?? ""}`.normalize("NFKC").toLowerCase()
-  })), [items]);
-  const matches = useMemo(() => {
-    const words = query.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return index.filter(({ text }) => words.every((word) => text.includes(word))).map(({ item }) => item);
-  }, [index, query]);
+  const words = useMemo(() => query.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean), [query]);
+  const searching = words.length > 0;
+  const index = useMemo(() => searching ? items.map((item) =>
+    `${item.id} ${item.label} ${item.description ?? ""} ${item.keywords ?? ""}`.normalize("NFKC").toLowerCase()
+  ) : null, [items, searching]);
+  const matches = useMemo(() => index
+    ? items.filter((_, i) => words.every((word) => index[i]!.includes(word)))
+    : items, [index, items, words]);
   const size = Number.isFinite(pageSize) ? Math.max(1, Math.floor(pageSize)) : 20;
   const pages = Math.max(1, Math.ceil(matches.length / size));
   const currentPage = Math.min(page, pages);
   const visible = matches.slice((currentPage - 1) * size, currentPage * size);
-  const selectedIds = new Set(selected.map((item) => item.id));
+  const selectedIds = useMemo(() => new Set(selected.map((item) => item.id)), [selected]);
   const selectable = visible.filter((item) => !item.disabled || selectedIds.has(item.id));
   const checkedIds = selectable.filter((item) => selectedIds.has(item.id)).map((item) => item.id);
   const uncheckedIds = selectable.filter((item) => !selectedIds.has(item.id)).map((item) => item.id);

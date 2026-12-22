@@ -189,7 +189,7 @@ function ManagedAccountAccessRenderer({ view = "overview", entityId, policyMetho
   const access = useAccountAccess();
   const session = useSession();
   const capabilities = useAccountCapabilities();
-  const scene = access.scene;
+  const scene = access.scene ?? (view === "users" && !entityId ? access.initialUserDirectory : null);
   const workspace = access.workspace;
   // A menu destination can render before its IAM client is ready, even with a cached scene.
   const waitingForClient = view === "security-reports" && capabilities.supportsLiveSecurityReports && !access.securityReports;

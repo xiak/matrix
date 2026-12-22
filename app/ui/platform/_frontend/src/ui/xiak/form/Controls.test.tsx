@@ -228,6 +228,48 @@ describe("shared themed controls", () => {
     expect(change).toHaveBeenCalledExactlyOnceWith("b");
   });
 
+  it("cycles matching choices, skips disabled ends and closes when authorization changes", async () => {
+    const user = userEvent.setup({ delay: null });
+    const commit = vi.fn();
+    const options = [
+      { value: "hidden", label: "Account", disabled: true }, { value: "audit", label: "Audit" },
+      { value: "api", label: "API" }, { value: "billing", label: "Billing" }, { value: "blocked", label: "Blocked", disabled: true }
+    ];
+    const control = (disabled: boolean) => <Select aria-label="Service" value="billing" disabled={disabled} onValueChange={commit} options={options} />;
+    const { rerender } = render(control(false));
+    const trigger = screen.getByRole("combobox", { name: "Service" });
+    await user.click(trigger);
+    await user.keyboard("a");
+    expect(document.activeElement).toBe(screen.getByRole("option", { name: "Audit" }));
+    await user.keyboard("ap");
+    expect(document.activeElement).toBe(screen.getByRole("option", { name: "API" }));
+    await user.keyboard("{End}{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getByRole("option", { name: "Audit" }));
+    await user.keyboard("{Home}{ArrowUp}");
+    expect(document.activeElement).toBe(screen.getByRole("option", { name: "Billing" }));
+    rerender(control(true));
+    rerender(control(false));
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it("keeps the first arrow after pointer entry and cancels without committing on immediate reopen", async () => {
+    const user = userEvent.setup({ delay: null });
+    const commit = vi.fn();
+    render(<Select aria-label="Zone" defaultValue="b" onValueChange={commit} options={[
+      { value: "a", label: "Alpha" }, { value: "b", label: "Beta" }, { value: "c", label: "Charlie" }
+    ]} />);
+    const trigger = screen.getByRole("combobox", { name: "Zone" });
+    await user.click(trigger);
+    expect(document.activeElement).toBe(screen.getByRole("option", { name: "Beta" }));
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("option", { name: "Charlie" })));
+    await user.keyboard("{Escape}");
+    await user.click(trigger);
+    expect(document.activeElement).toBe(screen.getByRole("option", { name: "Beta" }));
+    expect(commit).not.toHaveBeenCalled();
+  });
+
   it("opens at the selected option, skips disabled choices and returns keyboard focus", async () => {
     const user = userEvent.setup();
     render(<Select aria-label="Region" defaultValue="b" options={[{ value: "a", label: "Alpha", disabled: true }, { value: "b", label: "Beta" }, { value: "c", label: "Charlie" }]} />);
