@@ -33,6 +33,7 @@ type PreparedMember interface {
 	Stop()
 }
 type DispatchStatus struct {
+	parked         map[string]bool
 	Revision       int64                `json:"revision"`
 	Healthy        bool                 `json:"healthy"`
 	Starts         int64                `json:"starts"`
@@ -80,6 +81,7 @@ type Dispatcher struct {
 	Connect   func(context.Context) (DispatchConnection, error)
 	Now       func() time.Time
 	status    atomic.Pointer[DispatchStatus]
+	wake      chan struct{}
 	pools     map[int]*consumerPool
 	history   map[string]domain.BurstHistory
 	placement map[string]int
@@ -94,6 +96,21 @@ func (d *Dispatcher) Status() DispatchStatus {
 	}
 	return DispatchStatus{}
 }
+
+// Wake only hints that a sleeping authorized subscription has new durable
+// work. Concurrent submissions coalesce. The roster and outbox are always
+// sampled again before a consumer is started.
+func (d *Dispatcher) Wake(id string) {
+	v := d.status.Load()
+	if v == nil || !v.Healthy || !v.parked[id] {
+		return
+	}
+	select {
+	case d.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (d *Dispatcher) Run(ctx context.Context) error {
 	defer func() {
 		for _, p := range d.pools {
@@ -108,6 +125,7 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-tick.C:
+		case <-d.wake:
 		}
 	}
 	return nil
@@ -210,6 +228,7 @@ func (d *Dispatcher) reconcile(ctx context.Context) error {
 		return domain.Invalid
 	}
 	if d.pools == nil {
+		d.wake = make(chan struct{}, 1)
 		d.pools = map[int]*consumerPool{}
 		d.history = map[string]domain.BurstHistory{}
 		d.retry = map[string]time.Time{}
@@ -369,6 +388,14 @@ func (d *Dispatcher) reconcile(ctx context.Context) error {
 	}
 	status := d.counters
 	status.Revision, status.Healthy, status.Pools = plan.Revision, true, desired
+	if plan.Forecast != nil {
+		status.parked = map[string]bool{}
+		for id, i := range spot {
+			if desired[i].State == "parked" {
+				status.parked[id] = true
+			}
+		}
+	}
 	d.status.Store(&status)
 	if ack != "" {
 		_, e = d.Source.Plan(ctx, ack, plan.Revision)
