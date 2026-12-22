@@ -8,7 +8,7 @@ export const samplesPerMode = 40;
 // Milliseconds, nearest rank. Each input path must pass independently.
 // A returned page must improve on the pre-regression 22.6 / 31.5 ms.
 // The two-frame observation includes browser scheduling and paint work.
-const budgets = {
+const searchBudgets = {
   filter: [16, 34],
   filterInput: [12, 23],
   clear: [20, 30],
@@ -16,15 +16,29 @@ const budgets = {
   clearFrames: [75, 110],
 };
 
+const journeys = {
+  direct: searchBudgets,
+  keyboard: searchBudgets,
+  typing: { keyInput: searchBudgets.filterInput },
+  users: { rows: [400, 650], ready: [460, 750], rowsRender: [35, 75], picker: [14, 25], expand: [14, 23], expandFrames: [55, 85], next: [16, 30], back: [12, 23] },
+  resources: {
+    rows: [850, 1400], next: [650, 1100], last: [480, 850], back: [650, 1100],
+    rowsRender: [25, 55], nextRender: [25, 55], lastRender: [25, 55], backRender: [25, 55],
+  },
+  trust: { match: [10, 23], reset: [12, 25], review: [12, 25] },
+  policy: { open: [24, 42], openFrames: [65, 100], choose: [12, 23], review: [12, 25] },
+};
+export const journeyRounds = 20;
 const address = "checkout.operator";
 const typingRounds = 6;
 
 export function evaluate(samples, mode = "direct") {
-  const typing = mode === "typing";
-  const expected = typing ? address.length * typingRounds : samplesPerMode;
+  assert(Object.hasOwn(journeys, mode), "unknown journey");
+  const expected = mode === "typing" ? address.length * typingRounds
+    : mode === "direct" || mode === "keyboard" ? samplesPerMode : journeyRounds;
   assert.equal(samples.length, expected, "incomplete directory sample");
   const results = {}, failures = [];
-  for (const [metric, limits] of Object.entries(typing ? { keyInput: budgets.filterInput } : budgets)) {
+  for (const [metric, limits] of Object.entries(journeys[mode])) {
     const values = samples.map(sample => sample[metric]);
     assert(values.every(n => Number.isFinite(n) && n >= 0), "invalid timing for " + metric);
     values.sort((a, b) => a - b);
@@ -140,6 +154,252 @@ async function typeAddress(page) {
   return samples.map(s => ({ keyInput: s.elapsed }));
 }
 
+// Record the first usable set of rows and full command readiness separately.
+// Performance.now() starts at document navigation, including network, session
+// restoration and hydration. Observe user actions at the page's event boundary.
+function observeLoad() {
+  const users = location.pathname === "/console/access/users/";
+  if (!users && location.pathname !== "/console/applications/") return;
+  const selector = users ? 'main tbody button[aria-label^="查看用户 "]' : 'main tbody a[href*="?resource="]';
+  window.directoryLoad = {};
+  const observer = new MutationObserver(() => {
+    if (document.querySelectorAll(selector).length !== (users ? 10 : 50)) return;
+    const load = window.directoryLoad;
+    load.rows ??= performance.now();
+    if (users && ![...document.querySelectorAll("main button")].some(b => b.textContent.includes("创建用户") && !b.disabled)) return;
+    load.ready = performance.now();
+    observer.disconnect();
+  });
+  observer.observe(document, { childList: true, attributes: true, subtree: true });
+}
+
+// Equal-sized pages cannot be distinguished by row count. Wait for a new
+// identity, then check the entire ordered page outside the timed boundary.
+function observeAction({ event, target, count }) {
+  const rows = () => document.querySelectorAll("main tbody tr");
+  const first = target === "window" && rows()[0]?.textContent;
+  window.actionSample = null;
+  document.addEventListener(event, () => {
+    const start = performance.now();
+    const check = () => {
+      if (target === "popup") {
+        const list = document.querySelector('[role="listbox"]');
+        const active = document.activeElement;
+        if (!list || !list.contains(active) || active.getAttribute("aria-selected") !== "true" ||
+            list.getBoundingClientRect().top < 0) return;
+      } else if (target === "choice") {
+        if (document.querySelector('[role="listbox"]') || document.activeElement?.getAttribute("role") !== "combobox") return;
+      } else if (target === "review") {
+        if (![...document.querySelectorAll("main button")].some(b => b.textContent === "确认关联策略" && !b.disabled)) return;
+      } else {
+        const current = rows();
+        if (current.length !== count || document.querySelector("main table[aria-busy=true]")) return;
+        if (target === "window" && (current[0].textContent === first || !current[0].querySelector('a[href*="?resource="]'))) return;
+        if (target === "trusted" && !current[0].querySelector("input:checked")) return;
+      }
+      const at = performance.now();
+      observer.disconnect();
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        window.actionSample = { at, ready: at - start, frames: performance.now() - start };
+      }));
+    };
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true, attributes: true, characterData: true, subtree: true });
+  }, { once: true, capture: true });
+}
+
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+const namesOf = page => page.locator('main tbody button[aria-label^="查看用户 "]').allTextContents();
+
+async function timeAction(page, event, target, act, count) {
+  await page.evaluate(observeAction, { event, target, count });
+  await act();
+  await page.waitForFunction(() => window.actionSample !== null, undefined, { timeout: 6000 });
+  return page.evaluate(() => window.actionSample);
+}
+
+async function loadDirectory(page) {
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => window.directoryLoad.ready);
+  return page.evaluate(() => window.directoryLoad);
+}
+
+// A slow rendering regression must not fit inside a network-sized budget.
+// Match the response to each window in request order without logging cursors.
+async function renderDurations(page, path, stamps) {
+  const ends = await page.evaluate(path => performance.getEntriesByType("resource")
+    .filter(entry => new URL(entry.name).pathname === path).map(entry => entry.responseEnd), path);
+  assert.equal(ends.length, stamps.length, "missing or duplicate directory request");
+  return stamps.map((stamp, i) => stamp - ends[i]);
+}
+
+async function firstPage(page, names) {
+  const load = await loadDirectory(page);
+  assert.deepEqual(await namesOf(page), names.slice(0, 10));
+  const picker = page.getByRole("combobox", { name: "每页条数" });
+  const open = await timeAction(page, "keydown", "popup", () => picker.press("ArrowDown"));
+  await page.keyboard.press("End");
+  const expand = await timeAction(page, "keydown", "rows", () => page.keyboard.press("Enter"), 50);
+  assert.equal((await picker.innerText()).trim(), "50");
+  assert.deepEqual(await namesOf(page), names.slice(0, 50));
+  const next = await timeAction(page, "click", "rows", () => button(page, "下一页").click(), 30);
+  assert.deepEqual(await namesOf(page), names.slice(50));
+  const back = await timeAction(page, "click", "rows", () => button(page, "上一页").click(), 50);
+  assert.deepEqual(await namesOf(page), names.slice(0, 50));
+  const [rowsRender] = await renderDurations(page, "/api/iam/v1/users", [load.rows]);
+  return { ...load, rowsRender, picker: open.ready, expand: expand.ready, expandFrames: expand.frames, next: next.ready, back: back.ready };
+}
+
+const serviceName = i => "checkout-service-" + String(i).padStart(3, "0");
+const services = Array.from({ length: 128 }, (_, i) => serviceName(i + 1));
+
+async function resources(page) {
+  const names = () => page.locator('main tbody a[href*="?resource="]').allTextContents();
+  const load = await loadDirectory(page);
+  assert.deepEqual(await names(), services.slice(0, 50));
+  async function move(label, offset) {
+    // Installation verification creates a separate Application before seeding.
+    const expected = [...services, "installation-verification"].slice(offset, offset + 50);
+    const result = await timeAction(page, "click", "window", () => button(page, label).click(), expected.length);
+    assert.deepEqual(await names(), expected);
+    return result;
+  }
+  const next = await move("下一个授权窗口", 50);
+  const last = await move("下一个授权窗口", 100);
+  assert(await button(page, "下一个授权窗口").isDisabled());
+  const back = await move("上一个授权窗口", 50);
+  const [rowsRender, nextRender, lastRender, backRender] = await renderDurations(page, "/api/paas/v1/applications",
+    [load.rows, next.at, last.at, back.at]);
+  return { rows: load.rows, next: next.ready, last: last.ready, back: back.ready, rowsRender, nextRender, lastRender, backRender };
+}
+
+const roleName = "CheckoutReconciliation";
+const trusted = ["checkout.operator", "billing.operator"];
+
+async function trust(page) {
+  const search = page.locator('main input[type="search"]');
+  const check = name => page.getByRole("checkbox", { name, exact: true });
+  const selected = page.getByRole("button", { name: /仅看已选/ });
+  const filter = async (value, count) => timeAction(page, "input", "rows", () => search.fill(value), count);
+  const match = await filter(trusted[0], 1);
+  await check(trusted[0]).check();
+  await filter("", 20);
+  await filter(trusted[1], 1);
+  await check(trusted[1]).check();
+  const reset = await filter("", 20);
+  const review = await timeAction(page, "click", "trusted", () => selected.click(), 2);
+  for (const name of trusted) assert(await check(name).isChecked());
+  return { match: match.ready, reset: reset.ready, review: review.ready };
+}
+
+async function createRole(page) {
+  await button(page, "下一步").click();
+  await page.locator("main input[required]").first().fill(roleName);
+  await page.locator("main textarea").first().fill("Checkout and billing reconciliation");
+  await button(page, "下一步").click();
+  const review = await page.locator("main").innerText();
+  assert(trusted.every(name => review.includes(name)), "incomplete trust review");
+  const created = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/iam/v1/roles");
+  await button(page, "新建角色").click();
+  assert.equal((await created).status(), 201);
+  await page.getByText("角色已创建", { exact: true }).waitFor();
+}
+
+async function openRole(page, origin) {
+  await page.goto(origin + "/console/access/roles/");
+  await page.getByText(roleName, { exact: true }).first().click();
+  await page.getByText("2 位可信用户", { exact: true }).waitFor();
+}
+
+const policyPicker = page => page.getByRole("combobox", { name: "要关联的策略" });
+
+async function authorize(page, i) {
+  const picker = policyPicker(page);
+  const open = await timeAction(page, "keydown", "popup", () => picker.press("ArrowDown"));
+  const options = page.getByRole("option");
+  const labels = await options.allTextContents();
+  const candidates = labels.filter(name => name.startsWith("Read checkout-service-"));
+  assert.deepEqual(candidates.map(name => name.split(" · ")[0]).sort(), services.map(id => "Read " + id));
+  // Check keyboard traversal and review a different application each time.
+  await page.keyboard.press("End");
+  assert(await options.last().evaluate(option => option === document.activeElement));
+  await page.keyboard.press("Home");
+  assert(await options.first().evaluate(option => option === document.activeElement));
+  const target = "Read " + services[i % 2 ? 0 : services.length - 1];
+  const choice = await timeAction(page, "click", "choice", () =>
+    page.getByRole("option", { name: new RegExp("^" + target + " · ") }).click());
+  const label = (await picker.innerText()).trim();
+  assert(label.startsWith(target + " · "));
+  const review = await timeAction(page, "click", "review", () => button(page, "审阅变更").click());
+  const text = await page.locator("main").innerText();
+  assert(label.split(" · ").every(part => text.includes(part)), "policy identity changed in review");
+  return { open: open.ready, openFrames: open.frames, choose: choice.ready, review: review.ready };
+}
+
+async function repeat(measure, reset) {
+  const samples = [];
+  for (let i = 0; i <= journeyRounds; i++) {
+    const sample = await measure(i);
+    if (i) samples.push(sample);
+    if (reset && i < journeyRounds) await reset();
+  }
+  return samples;
+}
+
+async function verifyDirectories(page, origin, names) {
+  const modes = {};
+  let roleDiscovery = false;
+  const record = request => {
+    if (new URL(request.url()).pathname === "/api/iam/v1/auth/assumable-roles") roleDiscovery = true;
+  };
+  page.on("request", record);
+  modes.users = await repeat(() => firstPage(page, names));
+  // Each protected window, including the return trip, must reauthorize.
+  await page.goto(origin + "/console/applications/");
+  await page.locator('main tbody a[href*="?resource="]').first().waitFor();
+  modes.resources = await repeat(() => resources(page));
+  page.off("request", record);
+  assert(!roleDiscovery, "role discovery during restoration");
+  return modes;
+}
+
+async function verifyGrant(page, origin, principals) {
+  const writes = [];
+  page.on("request", req => {
+    const path = new URL(req.url()).pathname;
+    if (req.method() === "POST" && ["/api/iam/v1/roles", "/api/iam/v1/policy-attachments"].includes(path)) writes.push(path);
+  });
+  await page.goto(origin + "/console/access/create-role/");
+  await page.locator("main tbody tr").nth(19).waitFor({ state: "attached" });
+  const modes = {};
+  modes.trust = await repeat(() => trust(page), async () => {
+    await button(page, "清空全部选择").click();
+    await button(page, "仅看已选").click();
+    await page.waitForFunction(() => document.querySelectorAll("main tbody tr").length === 20);
+  });
+  await createRole(page);
+  await openRole(page, origin);
+  await button(page, "关联策略").click();
+  await policyPicker(page).waitFor();
+  modes.policy = await repeat(i => authorize(page, i), () => button(page, "返回选择").click());
+  assert.deepEqual(writes, ["/api/iam/v1/roles"], "review changed permissions");
+  const attach = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/iam/v1/policy-attachments");
+  const policyId = (await page.locator("main").innerText()).match(/policy-[a-f0-9]{64}/)?.[0];
+  assert(policyId);
+  await button(page, "确认关联策略").click();
+  assert.equal((await attach).status(), 200);
+  await page.getByRole("tab", { name: "角色权限策略 (1)" }).waitFor();
+  await openRole(page, origin);
+  await page.getByRole("tab", { name: "角色权限策略 (1)" }).waitFor();
+  assert((await page.locator("main tbody").innerText()).includes(policyId), "wrong policy attached");
+  await page.getByRole("tab", { name: /信任策略/ }).click();
+  await page.getByText(/USER · principal-/).first().waitFor();
+  const trustText = await page.locator("main").innerText();
+  assert(principals.every(id => trustText.includes("USER · " + id)), "trust changed on reload");
+  assert.deepEqual(writes, ["/api/iam/v1/roles", "/api/iam/v1/policy-attachments"]);
+  return modes;
+}
+
 async function run() {
   const { chromium } = await import(pathToFileURL(process.env.MATRIX_DIRECTORY_PLAYWRIGHT).href);
   const browser = await chromium.launch({ headless: true });
@@ -147,11 +407,19 @@ async function run() {
     const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 980 } });
     let errors = 0;
     page.on("pageerror", () => errors++);
-    const sample = await prepare(page, process.argv[2], process.env.MATRIX_DIRECTORY_TEST_PASSWORD);
+    await page.addInitScript(observeLoad);
+    const origin = process.argv[2];
+    const firstRead = page.waitForResponse(r => new URL(r.url()).pathname === "/api/iam/v1/users");
+    const sample = await prepare(page, origin, process.env.MATRIX_DIRECTORY_TEST_PASSWORD);
+    const { items } = await (await firstRead).json();
+    const names = items.map(item => item.user.loginName);
+    const principals = trusted.map(name => items.find(item => item.user.loginName === name).user.id);
+    assert.equal(names.length, 80);
     let requests = 0;
-    page.on("request", request => {
+    const record = request => {
       if (new URL(request.url()).pathname.startsWith("/api/iam/")) requests++;
-    });
+    };
+    page.on("request", record);
     const modes = { direct: [], keyboard: [] };
     for (let i = 0; i < 4 + 2 * samplesPerMode; i++) {
       const keyboard = i % 2 === 1;
@@ -169,15 +437,19 @@ async function run() {
     await search.fill("");
     await page.locator("main tbody tr").nth(49).waitFor({ state: "attached" });
     assert.equal(await page.locator("main tbody tr").count(), 50);
-    assert.equal(errors, 0, "browser error during directory journey");
+    page.off("request", record);
     assert.equal(requests, 0, "local search issued IAM requests");
+    Object.assign(modes, await verifyDirectories(page, origin, names));
+    Object.assign(modes, await verifyGrant(page, origin, principals));
+    assert.equal(errors, 0, "browser error during directory journey");
     const failures = [];
-    const lines = ["### User directory · 80 operators · 50 rows", "", "| Mode | Metric | p50 ms | p95 ms | Limits ms |", "| --- | --- | ---: | ---: | ---: |"];
+    const lines = ["### Console performance · 80 operators · 128 services and application policies", "", "| Mode | Metric | p50 ms | p95 ms | Limits ms |", "| --- | --- | ---: | ---: | ---: |"];
+    assert.deepEqual(Object.keys(modes).sort(), Object.keys(journeys).sort(), "missing browser journey");
     for (const [name, values] of Object.entries(modes)) {
       const result = evaluate(values, name);
       failures.push(...result.failures.map(f => name + " " + f));
       for (const [metric, [p50, p95]] of Object.entries(result.results)) {
-        lines.push(["", name, metric, p50.toFixed(1), p95.toFixed(1), (budgets[metric] ?? budgets.filterInput).join(" / "), ""].join(" | ").trim());
+        lines.push(["", name, metric, p50.toFixed(1), p95.toFixed(1), journeys[name][metric].join(" / "), ""].join(" | ").trim());
       }
     }
     const report = lines.join("\n") + "\n";

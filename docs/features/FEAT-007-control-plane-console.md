@@ -283,92 +283,120 @@ The preview does not prove a live identity mutation or product deployment.
 
 ### Live directory measurements
 
-The production UI communicated with the IAM, audit and control-plane
-processes on disposable PostgreSQL 18. The directory holds 80 service
-operators created through IAM. No production or customer records were used.
-The directory reports neither access switch. Skip building the unused
-method list for those rows, retaining the explanation, full detail view and
-explicit enabled, disabled and partially reported states.
+The embedded production UI uses IAM, PaaS and audit processes backed by
+disposable PostgreSQL 18. The fixture creates 80 operators, 128 checkout
+applications and a tenant read policy for each application through the service
+APIs. This reaches the customer policy limit. The application directory also
+contains the installation verifier's application. No customer data is used.
 
-A larger local page (20 or 50) retains at most the first page of an
-authorized, complete directory in the current scene. React owns the rows
-through a portal. The table contains just the current result body. Searching
-detaches the first body and closes disclosure state. No hidden rows are left
-in the page, accessibility tree or tab order. Clearing a query reattaches the
-body during the interruptible result update. Selection follows the current
-filter and never comes from the retained DOM. A new scene, a different
-page size, a server cursor, a failed read or a change of scope invalidates it.
-The default ten-row page remains synchronous.
+The initial browser restore starts during hydration, subject to the same
+session revision guard. A blocked role session shows a loading notice while
+the saved role is checked. Only a confirmed user visiting role self-service
+discovers assumable roles. This removes one IAM read on a fresh directory
+visit. Identity and capabilities still precede the parallel directory reads.
+An unreported access method keeps its explanation without rendering unused
+switches. Explicit and partial profiles retain their individual states.
+
+A complete, authorized directory keeps just its first page and the current
+result. Growing the page from 10 to 20 or 50 extends the existing first body.
+React renders later pages into a detached body before the focused pagination
+button can become disabled and force layout. Only the visible result enters
+the document, keyboard order and accessibility tree. Leaving a page closes
+its details. Selection resets on page size, page and filter changes. A new
+scene, scope, cursor or failed read cannot reuse the retained body. Search
+on the ten-row page remains synchronous. Larger pages keep the interruptible
+result update and block stale batch actions.
 
 #### Directory performance budget
 
-The required checks run the real browser journey on relevant MR and main
-changes and during full acceptance. The selector covers the directory,
-console shell, shared controls, exports without accompanying UI sources and
-the performance harness. Unrelated product work does not trigger the gate
-just because the embedded build ID changed.
+The required browser job runs on relevant MR and main changes and in full
+acceptance. It covers the IAM and control-plane UI, shared controls, harness,
+CI selector and standalone exports. A build ID change with unrelated product
+sources does not select it. [Executable budgets](../../test/authorityprocess/directory_performance.mjs)
+own the limits. Missing or invalid readings, a missing journey or either
+percentile exceeding its budget fail the check.
 
-`TestIAMDirectoryPerformance` starts the embedded console and backing
-processes. Check 50 and 30 distinct users across two pages, then alternate
-clearing the input directly and using Select All with Backspace. Discard
-four warm-up cycles. Evaluate 40 samples per path separately and measure
-102 individual characters across six typing sequences. Require exact
-names and order, focus, cleared selection, no further IAM requests, a rapid
-query sequence ending in zero matches and a verified audit chain. A missing
-or invalid sample fails the run. The [executable budgets](../../test/authorityprocess/directory_performance.mjs)
-own the limits. Both the median and p95 of clearing must beat the original
-`d9de85a6c` reference of 22.6 / 31.5 ms. Input responsiveness is a separate
-gate, so synchronous rendering cannot pass on row readiness alone.
+- Alternate direct and keyboard clears after four warm-ups, with 40 samples
+  per path and 102 individual keystrokes. Verify order, focus, empty results,
+  reset, rapid replacement and zero additional IAM reads.
+- Perform one warm-up and 20 measured rounds for each additional journey.
+  Reload the signed-in user page for every first expansion. Measure visible
+  rows and enabled commands separately, picker opening, the first 10 to 50
+  switch, two more animation frames and both directions of pagination.
+- Use the live Application resource directory at `/console/applications/`.
+  Verify 50, 50 and 29 ordered rows and a return to the middle window.
+  Every window requires a new authorized read. The aggregate resource
+  center has no live inventory in this fixture. Preview data is excluded.
+  Measure row readiness after response completion independently of total
+  elapsed time on the user and Application directories.
+- Choose checkout and billing operators from the trusted-user list, review
+  and reset. Create one reconciliation role. Open the policy picker (136
+  entries in this installation), verify all customer policies, keyboard
+  navigation, selection and review. Only the final review is submitted.
+  Reload the role and check both trusted principal IDs and the exact policy
+  attachment. Check one role creation and one attachment write, drain the
+  IAM and PaaS outboxes and verify the audit chain. Each 100 IAM deliveries
+  must progress within the database wait deadline and the entire journey
+  remains bounded by the process timeout. This measures an association. It does not enable role assumption or assert effective access.
 
 #### Paired measurements
 
-Use the same 80 persisted operators and identical backend for `7677b7919`
-and the current UI in separate signed-in Chromium contexts at 1440 × 980.
-For the full journey, warm each version once and alternate the first version
-for 20 pairs. Each reload makes seven IAM reads. For continuous input, pool
-two balanced runs of 40 pairs per path. Report nearest-rank p50 / p95 in
-milliseconds. Input measures the first animation frame callback following
-the input event. Row readiness requires the requested row count with no
-pending filter. Two additional frame callbacks estimate visual settling.
-These are local browser observations, not display hardware latency.
-The separate typing comparison enters 170 characters per version at a
-50 ms delay between keystrokes, after one warm-up sequence.
+Compare `8498dd6ab` and the updated UI in signed-in Chromium contexts at
+1440 × 980, on the same service processes and persisted records. Alternate
+which version runs first. Report nearest-rank p50 / p95 in milliseconds.
+The full sequence has 40 measured pairs after one warm-up. Reload includes
+session restoration. Row readiness requires the requested result without
+a pending filter. Two further frame callbacks estimate settling. Keystroke
+timing ends at the first animation frame callback after the input event.
 
-| Journey | Before | After |
+| User journey | Before | After |
 | --- | ---: | ---: |
-| Refresh to ten rows | 280.5 / 329.4 | 280.4 / 366.8 |
-| Open page-size selector | 5.5 / 6.6 | 5.6 / 7.1 |
-| Switch to 50 rows | 10.3 / 13.3 | 11.9 / 28.5 |
-| Search from 50 rows | 8.7 / 15.6 | 6.9 / 13.5 |
-| Clear to restore 50 rows | 20.3 / 31.9 | 11.8 / 13.1 |
-| Restore plus two animation frames | 44.4 / 63.9 | 43.0 / 47.1 |
-| Direct clear · input | 5.1 / 7.8 | 5.4 / 10.0 |
-| Direct clear · rows | 15.5 / 33.6 | 8.8 / 22.4 |
-| Backspace · input | 2.5 / 13.5 | 2.3 / 13.2 |
-| Backspace · rows | 25.2 / 30.5 | 17.4 / 21.6 |
-| Individual character · input | 2.2 / 12.6 | 2.2 / 11.5 |
+| Refresh to ten rows | 341.6 / 516.0 | 323.7 / 442.5 |
+| Commands ready | 342.2 / 516.3 | 324.0 / 442.9 |
+| Next ten | 4.7 / 11.6 | 4.1 / 10.6 |
+| Previous ten | 9.0 / 20.8 | 3.0 / 6.4 |
+| Open page-size picker | 6.9 / 13.4 | 6.0 / 11.4 |
+| First switch to 50 | 14.6 / 30.7 | 10.2 / 21.1 |
+| Switch plus two frames | 38.3 / 81.9 | 32.3 / 62.3 |
+| Next 30 | 21.4 / 49.8 | 12.5 / 27.5 |
+| Return to 50 | 12.6 / 29.4 | 4.5 / 9.4 |
+| Filter 50 | 8.1 / 25.2 | 7.1 / 14.3 |
+| Restore 50 | 13.2 / 22.6 | 12.8 / 24.8 |
+| Continuous direct clear, 40 pairs | 8.3 / 22.7 | 8.9 / 22.9 |
+| Continuous keyboard clear, 40 pairs | 16.5 / 19.8 | 15.9 / 20.5 |
+| Single characters, 204 per version | 2.6 / 12.3 | 2.5 / 11.7 |
 
-Opening the 50-row page costs extra work. The first-page body is built
-once instead of extending the ten-row body. Direct clear's first callback
-also varies by a few milliseconds. Both input paths remain within budget.
-Refresh includes session restoration and the [request-local IAM policy
-checks](iam/FEAT-IAM-002-policy-authority.md#用户目录的请求内校验).
-Isolated preview routes and first credential entry are excluded.
+The reload includes the [request-local IAM policy checks](iam/FEAT-IAM-002-policy-authority.md#用户目录的请求内校验)
+and excludes initial password entry. An authenticated reload went from
+seven IAM requests to six. Local filters
+made none. The full-journey clear p95 rose by 2.2 ms. The two separate
+continuous-clear measurements rose by 0.2 and 0.7 ms while staying inside
+the existing budget. No search or key budget was relaxed.
 
-A separate UI-only comparison found that switching from IAM overview
-to users required no additional IAM reads and moved from 17.2 / 27.1 ms
-to 13.7 / 26.9 ms. Reviewing selected trusted users took 1.5 / 2.3 ms and
-1.3 / 2.3 ms respectively.
+| Resource and authorization journeys | Before | After |
+| --- | ---: | ---: |
+| Applications, navigation to 50 rows | 596.5 / 865.8 | 601.1 / 932.6 |
+| Applications, next 50 | 476.0 / 702.4 | 518.7 / 792.5 |
+| Applications, last 29 | 329.8 / 468.2 | 325.1 / 511.0 |
+| Applications, previous 50 | 481.1 / 675.2 | 496.4 / 675.3 |
+| Trusted user match | 1.5 / 2.7 | 1.2 / 2.2 |
+| Restore 20 candidates | 2.1 / 3.4 | 2.0 / 3.3 |
+| Review two principals | 2.2 / 3.2 | 2.2 / 3.0 |
+| Open 136 options | 10.1 / 18.6 | 9.8 / 22.0 |
+| Select a policy | 1.6 / 2.3 | 1.6 / 2.5 |
+| Review attachment | 0.9 / 1.6 | 1.3 / 1.7 |
 
-The browser checked filtered user details and selected checkout and billing
-operators for a reconciliation role. One creation returned HTTP 201. A new
-session compared both trust principals with their directory IDs. No resource
-policies were added. The audit chain verified. With 80 users, selection
-survived four pages and removing a filtered principal left three selected
-and returned focus to the review control. At 390 CSS pixels touch selection,
-empty results, reset, outside dismissal and Escape passed with reduced
-motion. Six isolated component scenarios exercised each theme on desktop
-and mobile, including disabled options, draft discard, retry and loading.
+Role and picker measurements use 20 pairs. Application totals include all
+60 pairs. The last 40 also capture Resource Timing. First-window response
+duration p95 was 753.1 / 832.8 ms before / after, with 16.0 / 14.9 ms
+between response completion and rows. Next-window values were
+701.4 / 769.4 ms and 13.7 / 12.5 ms respectively. End-to-end resource
+tails and picker opening require continued observation. Both versions used
+the same backend. A difference between runs does not identify its cause.
+The touch journey at 390 CSS pixels with reduced motion exercised page
+resizing, forward and return trips, detail reset, fast search, application
+paging and policy review. The isolated component checks cover disabled
+choices, draft discard, retry and loading for each theme and viewport.
 
 ## Ownership and boundaries
 
