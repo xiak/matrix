@@ -344,6 +344,15 @@ func TestInternalPublication(t *testing.T) {
 	}
 	t.Log("upgraded only audit, rolled back after closing sales, paused, resumed, cancelled independently and retired both versions")
 }
+func TestPublicationPolicyContract(t *testing.T) {
+	var got usecase.Policy
+	build := publication.Manifest{Contract: publication.Contract{Product: "notify", Provider: "team", Version: "1.0.0"}}
+	v := usecase.Policy{Publishing: &usecase.Publishing{Inventory: publication.Inventory{Builds: map[string]publication.Manifest{build.Key(): build}}}}
+	check(t, contractjson.DecodeObjectBytes(raw(v), 1<<20, &got))
+	if got.Publishing.Builds[build.Key()].Contract != build.Contract {
+		t.Fatal("contract lost")
+	}
+}
 func (x *trial) waitKind(url, key, kind string) {
 	for range 90 {
 		var list []struct{ Kind, State string }
