@@ -581,11 +581,14 @@ publish_mainline() {
   approve_and_merge "$repo" "$head"
   echo 'PASS protected mainline and verified merge'
   next_phase devops-artifact-release
-  local restored=0 delivery_state="" tick
+  local restored=0 delivery_state="" tick denied history
   for tick in $(seq 1 150); do
     kill -0 "$watcher" || return 1
-    delivery_state="$(delivery_sql 'SELECT phase FROM delivery.mainline_history ORDER BY version DESC LIMIT 1')"
-    if [[ "$delivery_state" == PUBLISH_FAILED && "$restored" == 0 ]]; then
+    # A new build can be claimed before the next observation. The first
+    # denial is durable even when BUILDING is already the latest phase.
+    history="$(delivery_sql "SELECT phase,count(*) FILTER (WHERE phase='PUBLISH_FAILED') OVER () FROM delivery.mainline_history ORDER BY version DESC LIMIT 1")"
+    IFS='|' read -r delivery_state denied <<<"$history"
+    if [[ "$denied" == 1 && "$restored" == 0 ]]; then
       [[ "$(delivery_sql 'SELECT count(*) FROM delivery.artifact_versions')" == 0 ]]
       install -m 600 "$zot_root/zot-password" "$node/registry-writer"
       restored=1
@@ -604,7 +607,7 @@ publish_mainline() {
     fi
     sleep 2
   done
-  [[ "$delivery_state" == DEPLOYED && "$restored" == 1 ]]
+  [[ "$delivery_state" == DEPLOYED && "$restored" == 1 && "$denied" == 1 ]]
   curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H "@$delivery/api-auth" "$timeline" |
     jq -ec --arg run "$run" --arg merge "$merge" '
       select((.deliveries|length)==1 and .deliveries[0].attempt==2 and .deliveries[0].phase=="DEPLOYED" and .deliveries[0].handoff.generation==2 and
