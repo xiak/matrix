@@ -37,6 +37,7 @@ local now=t[1]*1000+math.floor(t[2]/1000)
 `
 
 var admit = redis.NewScript(clock + `
+if redis.call('EXISTS',KEYS[5])==1 then return 'sealed' end
 local prior=redis.call('HGET',KEYS[1],ARGV[1])
 if prior then return prior end
 local window=math.floor(now/60000)
@@ -57,9 +58,12 @@ func (j Journal) Accept(ctx context.Context, b string, r domain.Receipt, limit i
 	if err != nil {
 		return r, err
 	}
-	value, err := admit.Run(ctx, j.Client, []string{p + "receipts", p + "due", p + "recent", p + "quota"}, r.ID, raw, limit).Text()
+	value, err := admit.Run(ctx, j.Client, []string{p + "receipts", p + "due", p + "recent", p + "quota", p + "sealed"}, r.ID, raw, limit).Text()
 	if err != nil {
 		return r, err
+	}
+	if value == "sealed" {
+		return r, domain.Denied
 	}
 	if value == "" {
 		return r, domain.Limited
@@ -171,4 +175,52 @@ func (j Journal) Save(ctx context.Context, b string, prior, next domain.Receipt,
 		return domain.Conflict
 	}
 	return nil
+}
+
+// Backlog includes queued, leased, retrying and in-flight messages.
+// Seal shares the admission key's hash slot, so an already authorized
+// sender either precedes the fence and is counted, or is refused.
+var backlog = redis.NewScript(`
+if ARGV[1]=='1' then redis.call('SET',KEYS[2],'1') end
+return {redis.call('ZCARD',KEYS[1]),redis.call('HLEN',KEYS[3])}`)
+
+func (j Journal) Backlog(ctx context.Context, b string, seal bool) (pending, accepted int64, err error) {
+	p := prefix(b)
+	v, e := backlog.Run(ctx, j.Client, []string{p + "due", p + "sealed", p + "receipts"}, seal).Int64Slice()
+	if e != nil {
+		return 0, 0, e
+	}
+	if len(v) != 2 || v[0] > v[1] {
+		return 0, 0, domain.Invalid
+	}
+	return v[0], v[1], nil
+}
+
+// Only on cancellation, verify terminal receipts, including dead letters
+// from installations predating the scheduler. A replay can only move a
+// nonterminal record toward delivery. The seal prevents new records.
+func (j Journal) Drained(ctx context.Context, b string) (bool, error) {
+	p := prefix(b)
+	if ok, e := j.Client.Exists(ctx, p+"sealed").Result(); e != nil || ok != 1 {
+		return false, e
+	}
+	var cursor uint64
+	for {
+		fields, next, e := j.Client.HScan(ctx, p+"receipts", cursor, "", 512).Result()
+		if e != nil {
+			return false, e
+		}
+		for i := 1; i < len(fields); i += 2 {
+			var r domain.Receipt
+			if json.Unmarshal([]byte(fields[i]), &r) != nil || r.ID != fields[i-1] || r.State != "delivered" || r.Delivered == nil {
+				return false, nil
+			}
+		}
+		if next == 0 {
+			break
+		}
+		cursor = next
+	}
+	n, _, e := j.Backlog(ctx, b, false)
+	return n == 0, e
 }

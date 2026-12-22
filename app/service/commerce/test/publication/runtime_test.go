@@ -257,11 +257,16 @@ func (c *center) startRouter(i int, image, pw string, sinks *sandbox, routes map
 	return c.meteredRouter(i, image, pw, sinks, routes, "")
 }
 func (c *center) meteredRouter(i int, image, pw string, sinks *sandbox, routes map[string]doc, poolMeter string) string {
+	return c.deployRouter([]string{"router", "next"}[i], i, image, pw, sinks, routes, poolMeter)
+}
+func (c *center) deployRouter(name string, i int, image, pw string, sinks *sandbox, routes map[string]doc, poolMeter string) string {
 	cfg := doc{"redis": "redis://:" + pw + "@redis:6379/0", "rabbit": "amqp://notify:" + pw + "@broker:5672/", "routes": doc{"smtp": sinks.mailbox, "registry": internal(c.endpoint), "release": c.builds[i].Key(), "credential": c.keys[i], "subscriptions": routes}}
+	if pool := c.policy.Publishing.Delivery[c.builds[i].Key()].Pool; pool != nil && pool.Dispatch != nil {
+		cfg["routes"].(doc)["elastic"] = true
+	}
 	if poolMeter != "" {
 		cfg["routes"].(doc)["poolDigest"] = digest(poolMeter)
 	}
-	name := []string{"router", "next"}[i]
 	address := c.host(name, image, cfg)
 	c.ready(name, address)
 	return address

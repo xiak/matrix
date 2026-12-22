@@ -60,6 +60,28 @@ func TestWindowMarginUsesCommonDuration(t *testing.T) {
 	}
 }
 
+func TestPackBoundedReservations(t *testing.T) {
+	c := Capacity{MaxMembers: 2, Limits: map[string]int64{"rate": 10}}
+	assignments, loads, e := c.Pack(2, map[string]int64{"h": 4, "a": 6, "b": 6, "c": 4}, "rate")
+	if e != nil || assignments["a"] != 1 || assignments["b"] != 2 || assignments["c"] != 1 || assignments["h"] != 2 || len(loads) != 2 || loads[1].Used["rate"] != 10 {
+		t.Fatal(assignments, loads, e)
+	}
+	for _, input := range []map[string]int64{{"a": 6, "b": 6, "c": 6}, {"a": 9, "b": 8, "c": 1, "d": 1, "e": 1}, {"a": 11}} {
+		if ids, loads, e := c.Pack(2, input, "rate"); e != Exhausted || len(ids) != 0 || len(loads) != 0 {
+			t.Fatal("partial capacity admitted", ids, loads, e)
+		}
+	}
+	if _, _, e := c.Pack(65, nil, "rate"); e != Invalid {
+		t.Fatal("unbounded fleet")
+	}
+	if _, _, e := c.Pack(2, map[string]int64{"a": 0}, "rate"); e != Invalid {
+		t.Fatal("zero capacity")
+	}
+	if _, _, e := c.Pack(2, nil, "other"); e != Invalid {
+		t.Fatal("invalid dimension")
+	}
+}
+
 func TestCounterGapsBlockWindow(t *testing.T) {
 	for _, alter := range []func(*Reading){
 		func(r *Reading) { r.Resource = "other" }, func(r *Reading) { r.Account = "other" }, func(r *Reading) { r.Identity = strings.Repeat("c", 64) },

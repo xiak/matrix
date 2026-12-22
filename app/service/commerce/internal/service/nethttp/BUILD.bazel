@@ -15,6 +15,7 @@ matrix_go_library(
     visibility = ["//app/service/commerce:__subpackages__"],
     deps = [
         "//api/contractjson",
+        "//api/notification/v1:notification",
         "//app/service/commerce/internal/domain/cost",
         "//app/service/commerce/internal/domain/publication",
         "//app/service/commerce/internal/domain/quote",

@@ -3,7 +3,10 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "domain",
-    srcs = ["message.go"],
+    srcs = [
+        "dispatch.go",
+        "message.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/notification/internal/domain",
     visibility = ["//app/service/notification:__subpackages__"],
 )

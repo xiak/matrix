@@ -4,6 +4,7 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "usecase",
     srcs = [
+        "dispatch.go",
         "router.go",
         "usage.go",
     ],
@@ -17,6 +18,10 @@ matrix_go_library(
 
 go_test(
     name = "usecase_test",
-    srcs = ["usage_test.go"],
+    srcs = [
+        "dispatch_test.go",
+        "usage_test.go",
+    ],
     embed = [":usecase"],
+    deps = ["//api/notification/v1:notification"],
 )

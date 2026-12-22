@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	notification "github.com/xiak/matrix/api/notification/v1"
 	"github.com/xiak/matrix/app/service/notification/internal/domain"
 	"github.com/xiak/matrix/app/service/notification/internal/usecase"
 )
@@ -36,6 +37,7 @@ type Subscription struct {
 	Mailbox     string   `json:"mailbox,omitempty"`
 }
 type Routes struct {
+	Elastic       bool                    `json:"elastic,omitempty"`
 	PoolDigest    string                  `json:"poolDigest,omitempty"`
 	Registry      string                  `json:"registry"`
 	Release       string                  `json:"release"`
@@ -66,6 +68,9 @@ func secure(s string) bool {
 	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
 }
 func (r *Routes) Prepare() error {
+	if r.Elastic && r.PoolDigest == "" {
+		return domain.Invalid
+	}
 	if !secure(r.Registry) || len(r.Credential) < 32 || len(r.Subscriptions) == 0 || len(strings.Split(r.Release, "/")) != 4 {
 		return domain.Invalid
 	}
@@ -173,32 +178,75 @@ func (r Routes) Permits(id string, m domain.Message) bool {
 	return false
 }
 func (r Routes) Limit(ctx context.Context, id string) (int64, error) {
+	return r.limit(ctx, id, false)
+}
+func (r Routes) DispatchLimit(ctx context.Context, id string) (int64, error) {
+	return r.limit(ctx, id, true)
+}
+func (r Routes) limit(ctx context.Context, id string, dispatch bool) (int64, error) {
 	s, ok := r.Subscriptions[id]
 	if !ok {
 		return 0, domain.Denied
 	}
-	body, _ := json.Marshal(map[string]string{"binding": id, "key": r.Release, "tenant": s.Tenant, "consumer": s.Consumer})
-	req, err := http.NewRequestWithContext(ctx, "POST", r.Registry+"/v1/product-access", bytes.NewReader(body))
+	q := map[string]any{"binding": id, "key": r.Release, "tenant": s.Tenant, "consumer": s.Consumer}
+	if r.Elastic {
+		q["elastic"] = true
+		q["dispatch"] = dispatch
+	}
+	var v struct {
+		PerMinute int64 `json:"perMinute"`
+	}
+	if e := r.query(ctx, "product-access", q, &v); e != nil {
+		return 0, e
+	}
+	if v.PerMinute < 1 {
+		return 0, domain.Denied
+	}
+	return v.PerMinute, nil
+}
+func (r Routes) Plan(ctx context.Context, drained string, revision int64) (notification.DispatchPlan, error) {
+	var out notification.DispatchPlan
+	if !r.Elastic {
+		return out, domain.Denied
+	}
+	q := notification.DispatchRequest{Release: r.Release, Revision: revision, Drained: drained}
+	if err := r.query(ctx, "notification-dispatch", q, &out); err != nil {
+		return out, err
+	}
+	if out.Release != r.Release || out.Revision < revision || out.Assignments == nil || len(out.Assignments) > 64 || out.IdleSeconds < 1 || out.IdleSeconds > 86400 {
+		return out, domain.Invalid
+	}
+	for id, v := range out.Assignments {
+		s, ok := r.Subscriptions[id]
+		if !ok || v.Tenant != s.Tenant || v.Consumer != s.Consumer || v.Pool < 1 || v.Pool > 64 {
+			return out, domain.Denied
+		}
+	}
+	return out, nil
+}
+func (r Routes) query(ctx context.Context, path string, request, reply any) error {
+	body, err := json.Marshal(request)
 	if err != nil {
-		return 0, err
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", r.Registry+"/v1/"+path, bytes.NewReader(body))
+	if err != nil {
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+r.Credential)
 	res, err := r.client.Do(req)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer res.Body.Close()
-	var c struct {
-		PerMinute int64 `json:"perMinute"`
-	}
 	if res.StatusCode == 403 {
-		return 0, domain.Denied
+		return domain.Denied
 	}
-	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&c) != nil || c.PerMinute < 1 {
-		return 0, fmt.Errorf("access unavailable")
+	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(reply) != nil {
+		return fmt.Errorf("access unavailable")
 	}
-	return c.PerMinute, nil
+	return nil
 }
 func (r Routes) Deliver(ctx context.Context, id string, m domain.Receipt) error {
 	s := r.Subscriptions[id]

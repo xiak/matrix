@@ -131,7 +131,8 @@ func (s Service) ChangePublication(ctx context.Context, g Grant, c publication.C
 	if err != nil {
 		return err
 	}
-	a := publication.Actor{Account: g.Account, Principal: g.Principal, Author: g.Develop, Reviewer: g.Review, Consume: g.Consume}
+	pool := s.Policy.Publishing.Delivery[c.Key].Pool
+	a := publication.Actor{DrainBeforeCancel: pool != nil && pool.Dispatch != nil, Account: g.Account, Principal: g.Principal, Author: g.Develop, Reviewer: g.Review, Consume: g.Consume}
 	if err = r.Apply(s.Policy.Publishing.Inventory, a, c, s.Now()); err != nil {
 		return err
 	}
@@ -142,16 +143,22 @@ func (s Service) ChangePublication(ctx context.Context, g Grant, c publication.C
 }
 
 type AccessRequest struct {
+	Dispatch bool   `json:"dispatch,omitempty"`
+	Elastic  bool   `json:"elastic,omitempty"`
 	Key      string `json:"key"`
 	Binding  string `json:"binding"`
 	Tenant   string `json:"tenant"`
 	Consumer string `json:"consumer"`
 }
 
+func (p *Publishing) runtimeCredential(key, release string) bool {
+	h := sha256.Sum256([]byte(key))
+	return p != nil && len(key) >= 32 && subtle.ConstantTimeCompare([]byte(hex.EncodeToString(h[:])), []byte(p.Runtimes[release])) == 1
+}
+
 func (s Service) ProductAccess(ctx context.Context, key string, q AccessRequest) (publication.Contract, error) {
 	p := s.Policy.Publishing
-	h := sha256.Sum256([]byte(key))
-	if p == nil || len(key) < 32 || subtle.ConstantTimeCompare([]byte(hex.EncodeToString(h[:])), []byte(p.Runtimes[q.Key])) != 1 {
+	if !p.runtimeCredential(key, q.Key) {
 		return publication.Contract{}, Denied
 	}
 	r, err := s.DB.Registry(ctx)
@@ -162,7 +169,15 @@ func (s Service) ProductAccess(ctx context.Context, key string, q AccessRequest)
 	if b.Tenant != q.Tenant || b.Consumer != q.Consumer {
 		return publication.Contract{}, Denied
 	}
-	contract, err := r.Access(p.Inventory, q.Key, q.Binding, s.Now())
+	pool := p.Delivery[q.Key].Pool
+	if q.Elastic != (pool != nil && pool.Dispatch != nil) {
+		return publication.Contract{}, Denied
+	}
+	access := r.Access
+	if q.Dispatch && q.Elastic {
+		access = r.DispatchAccess
+	}
+	contract, err := access(p.Inventory, q.Key, q.Binding, s.Now())
 	if err != nil {
 		return publication.Contract{}, err
 	}

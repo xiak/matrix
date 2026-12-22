@@ -4,6 +4,7 @@ matrix_go_library(
     name = "notification",
     srcs = [
         "client.go",
+        "dispatch.go",
         "usage.go",
     ],
     importpath = "github.com/xiak/matrix/api/notification/v1",

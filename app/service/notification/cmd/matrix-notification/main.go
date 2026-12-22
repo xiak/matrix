@@ -70,11 +70,25 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	h := nethttp.New(router, cfg.Routes.Authenticate, cfg.Routes.Meter, cfg.Routes.PoolMeter, store.Check)
+	pool := rabbit.Pool{URL: cfg.Rabbit, Release: cfg.Routes.Release, Router: router}
+	var dispatcher *usecase.Dispatcher
+	check := store.Check
+	if cfg.Routes.Elastic {
+		dispatcher = &usecase.Dispatcher{Source: cfg.Routes, Store: store, RunPool: pool.Run, Now: time.Now}
+		check = func(ctx context.Context) error {
+			if !dispatcher.Status().Healthy {
+				return fmt.Errorf("dispatch unavailable")
+			}
+			return store.Check(ctx)
+		}
+	}
+	h := nethttp.New(router, cfg.Routes.Authenticate, cfg.Routes.Meter, cfg.Routes.PoolMeter, dispatcher, check)
 	return processhttp.ServeTLSWithBackground(ctx, env("LISTEN_ADDRESS"), h, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}}, func(ctx context.Context) error {
+		if dispatcher != nil {
+			return dispatcher.Run(ctx)
+		}
 		for id := range cfg.Routes.Subscriptions {
-			w := rabbit.Worker{URL: cfg.Rabbit, Release: cfg.Routes.Release, Binding: id, Router: router}
-			go w.Run(ctx)
+			go pool.Run(ctx, []string{id}, func(bool) {})
 		}
 		<-ctx.Done()
 		return nil

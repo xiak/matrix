@@ -45,3 +45,24 @@ func TestTemplateAndReplay(t *testing.T) {
 		t.Fatal("replaying success")
 	}
 }
+
+func TestContinuousQuietWindow(t *testing.T) {
+	at := time.Unix(100, 0)
+	wait := 5 * time.Second
+	w := DispatchWindow{}.Observe(at, wait, 0)
+	if w.Observe(at.Add(wait-1), wait, 0).Parked || !w.Observe(at.Add(wait), wait, 0).Parked {
+		t.Fatal("wrong threshold")
+	}
+	if w.Observe(at.Add(wait), wait, 1).Parked {
+		t.Fatal("parked a retry")
+	}
+	for _, v := range []DispatchWindow{w.Observe(at.Add(wait), wait, -1), w.Observe(at.Add(wait), wait, 2), w.Observe(at.Add(-time.Second), wait, 0)} {
+		if v.Parked || v.QuietSince == at {
+			t.Fatal("used discontinuous history", v)
+		}
+	}
+	w = w.Observe(at.Add(wait), wait, 0)
+	if !w.Observe(at, wait, 0).Parked || w.Observe(at, wait, 1).Parked {
+		t.Fatal("unexpected wake or stranded work")
+	}
+}

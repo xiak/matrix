@@ -17,18 +17,30 @@ const throughput = "messages-per-minute"
 // Reservations describe eligible subscriptions, not acquired capacity.
 // Publication history is the authority for who actually holds a slot.
 type NotificationPool struct {
+	Dispatch     *DispatchPolicy        `json:"dispatch,omitempty"`
 	Commitment   *quote.CapacityPricing `json:"commitment,omitempty"`
 	ID           string                 `json:"id"`
 	Capacity     cost.Capacity          `json:"capacity"`
 	Reservations map[string]int64       `json:"reservations"`
 }
+
+// Dispatch capacity limits a group of live consumers within the
+// deployment. Global release and specification limits still apply.
+type DispatchPolicy struct {
+	PerPool     cost.Capacity `json:"perPool"`
+	MaxPools    int           `json:"maxPools"`
+	IdleSeconds int64         `json:"idleSeconds"`
+}
 type PoolOccupancy struct {
-	ID       string               `json:"id"`
-	Release  string               `json:"release"`
-	Capacity cost.Capacity        `json:"capacity"`
-	Load     cost.ReservationLoad `json:"load"`
+	Dispatch     *DispatchPolicy        `json:"dispatch,omitempty"`
+	Reservations []cost.ReservationLoad `json:"reservations,omitempty"`
+	ID           string                 `json:"id"`
+	Release      string                 `json:"release"`
+	Capacity     cost.Capacity          `json:"capacity"`
+	Load         cost.ReservationLoad   `json:"load"`
 }
 type DeliveryReservation struct {
+	DispatchPool        int                    `json:"dispatchPool,omitempty"`
 	Rate                *quote.ReservationRate `json:"rate,omitempty"`
 	ForecastRevenueNano int64                  `json:"forecastRevenueNano,omitempty"`
 	Subscription        publication.Binding    `json:"subscription"`
@@ -73,7 +85,15 @@ func (p NotificationPool) valid(i publication.Inventory, m publication.Manifest)
 	if !quote.ValidSolutionID(p.ID) || len(p.Reservations) == 0 || !p.Capacity.Valid() || len(p.Capacity.Limits) != 1 || p.Capacity.Limits[throughput] > m.PerMinute {
 		return false
 	}
+	if d := p.Dispatch; d != nil {
+		if d.MaxPools < 1 || d.MaxPools > 64 || d.IdleSeconds < 1 || d.IdleSeconds > 86400 || !d.PerPool.Valid() || len(d.PerPool.Limits) != 1 || d.PerPool.Limits[throughput] < 1 || d.PerPool.Limits[throughput] > p.Capacity.Limits[throughput] {
+			return false
+		}
+	}
 	for id, q := range p.Reservations {
+		if p.Dispatch != nil && q > p.Dispatch.PerPool.Limits[throughput] {
+			return false
+		}
 		b, ok := i.Bindings[id]
 		if !ok || b.Provider != m.Provider || b.Product != m.Product || b.Environment != m.Environment || q < 1 || q > p.Capacity.Limits[throughput] {
 			return false
@@ -103,7 +123,23 @@ func (p NotificationPool) booking(release string, r publication.Registry) (PoolB
 			return PoolBooking{}, err
 		}
 		b.Occupancy.Load = load
-		b.Members[id] = DeliveryReservation{Subscription: s.Binding, Active: s.State == "active" && s.Release == release, PerMinute: n}
+		b.Members[id] = DeliveryReservation{Subscription: s.Binding, Active: (s.State == "active" || s.State == "draining") && s.Release == release, PerMinute: n}
+	}
+	if d := p.Dispatch; d != nil {
+		quotas := make(map[string]int64, len(b.Members))
+		for id, m := range b.Members {
+			quotas[id] = m.PerMinute
+		}
+		placement, loads, err := d.PerPool.Pack(d.MaxPools, quotas, throughput)
+		if err != nil {
+			return PoolBooking{}, err
+		}
+		b.Occupancy.Dispatch = d
+		b.Occupancy.Reservations = loads
+		for id, m := range b.Members {
+			m.DispatchPool = placement[id]
+			b.Members[id] = m
+		}
 	}
 	return b, nil
 }
@@ -111,6 +147,17 @@ func (p NotificationPool) booking(release string, r publication.Registry) (PoolB
 // Check the projected registry before the compare-and-swap and when replacing
 // an approved deployment policy. Paused and rollback slots remain reserved.
 func (p *Publishing) CheckReservations(r publication.Registry) error {
+	for _, s := range r.Subscriptions {
+		if s.State == "draining" {
+			if p == nil {
+				return cost.Conflict
+			}
+			pool := p.Delivery[s.Release].Pool
+			if pool == nil || pool.Dispatch == nil {
+				return cost.Conflict
+			}
+		}
+	}
 	if p == nil {
 		return nil
 	}
@@ -383,4 +430,46 @@ func (s Service) DeliveryStatement(ctx context.Context, g Grant, id, binding str
 		Channel: q.Channel, Profile: q.Order.Profile, PriceMinor: holder.PriceMinor,
 		Estimated: holder.Estimated, From: b.From, Until: b.Until, Allocation: b.Allocations[binding],
 	}, nil
+}
+
+// NotificationDispatch is scoped to the release credential. The public
+// product contract contains neither topology nor other subscribers.
+func (s Service) NotificationDispatch(ctx context.Context, key string, q notification.DispatchRequest) (notification.DispatchPlan, error) {
+	var out notification.DispatchPlan
+	p := s.Policy.Publishing
+	if !p.runtimeCredential(key, q.Release) {
+		return out, Denied
+	}
+	pool := p.Delivery[q.Release].Pool
+	if pool == nil || pool.Dispatch == nil {
+		return out, Denied
+	}
+	r, err := s.DB.Registry(ctx)
+	if err != nil {
+		return out, err
+	}
+	if q.Drained != "" {
+		c, err := r.CompleteDrain(q.Release, q.Drained, q.Revision)
+		if err != nil {
+			return out, err
+		}
+		if err = p.CheckReservations(r); err != nil {
+			return out, err
+		}
+		if err = s.DB.RecordRelease(ctx, r, c, p.Builds[q.Release].Provider, "notification-runtime"); err != nil {
+			return out, err
+		}
+	}
+	b, err := pool.booking(q.Release, r)
+	if err != nil {
+		return out, err
+	}
+	out = notification.DispatchPlan{Release: q.Release, Revision: r.Revision, IdleSeconds: pool.Dispatch.IdleSeconds, Assignments: map[string]notification.Assignment{}}
+	for id, m := range b.Members {
+		if !m.Active {
+			continue
+		}
+		out.Assignments[id] = notification.Assignment{Pool: m.DispatchPool, Tenant: m.Subscription.Tenant, Consumer: m.Subscription.Consumer, Draining: r.Subscriptions[id].State == "draining"}
+	}
+	return out, nil
 }

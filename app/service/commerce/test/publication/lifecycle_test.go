@@ -156,7 +156,14 @@ func (x *trial) registry(admin, runtime *pgxpool.Pool, images []string, economic
 		}
 	}
 	c.admin, c.runtime, c.policy = admin, runtime, p
-	db, e := postgres.New(runtime, p)
+	c.serveRegistry()
+	return c
+}
+
+func (c *center) serveRegistry() {
+	x, p := c.trial, c.policy
+	ctx := x.t.Context()
+	db, e := postgres.New(c.runtime, p)
 	check(x.t, e)
 	check(x.t, db.Check(ctx))
 	h := nethttp.New(usecase.Service{Policy: p, DB: db, Now: time.Now}, func(ctx context.Context, token string) (string, string, error) {
@@ -168,7 +175,6 @@ func (x *trial) registry(admin, runtime *pgxpool.Pool, images []string, economic
 		return "", "", usecase.Denied
 	}, db.Check)
 	c.endpoint = x.serve(h)
-	return c
 }
 func (c *center) change(user, action string, i, status int) {
 	c.t.Helper()

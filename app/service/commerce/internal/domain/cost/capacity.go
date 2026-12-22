@@ -245,3 +245,49 @@ func Mix(profiles []string) []string {
 	slices.Sort(v)
 	return v
 }
+
+// Pack reconstructs a bounded set of equal pools from committed reservations.
+// Largest reservations go first. Binding order breaks ties independently of
+// registry map order. Moving an assignment never moves its durable journal.
+func (c Capacity) Pack(limit int, reservations map[string]int64, dimension string) (map[string]int, []ReservationLoad, error) {
+	if !c.Valid() || len(c.Limits) != 1 || c.Limits[dimension] <= 0 || limit < 1 || limit > 64 || len(reservations) > 64 {
+		return nil, nil, Invalid
+	}
+	ids := make([]string, 0, len(reservations))
+	for k, n := range reservations {
+		if !id.MatchString(k) || n < 1 {
+			return nil, nil, Invalid
+		}
+		ids = append(ids, k)
+	}
+	slices.Sort(ids)
+	slices.SortStableFunc(ids, func(a, b string) int {
+		if reservations[a] > reservations[b] {
+			return -1
+		}
+		if reservations[a] < reservations[b] {
+			return 1
+		}
+		return 0
+	})
+	slots := make([]Slot, limit)
+	for i := range slots {
+		slots[i].Phase = Parked
+	}
+	out := make(map[string]int, len(ids))
+	var loads []ReservationLoad
+	for _, id := range ids {
+		i, v, e := c.Place(slots, map[string]int64{dimension: reservations[id]}, dimension)
+		if e != nil {
+			return nil, nil, e
+		}
+		slots[i] = Slot{Phase: Ready, Load: v}
+		if i == len(loads) {
+			loads = append(loads, v)
+		} else {
+			loads[i] = v
+		}
+		out[id] = i + 1
+	}
+	return out, loads, nil
+}
