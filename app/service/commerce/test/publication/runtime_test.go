@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -32,12 +33,12 @@ import (
 
 type doc = map[string]any
 type trial struct {
-	t              *testing.T
-	network, bin   string
-	trust, private []byte
-	client         *http.Client
-	roles          map[string]string
-	containers     map[string]string
+	t                     *testing.T
+	network, bin, gateway string
+	trust, private        []byte
+	client                *http.Client
+	roles                 map[string]string
+	containers            map[string]string
 }
 
 func check(t *testing.T, err error) {
@@ -112,11 +113,20 @@ func (x *trial) image(binary, version string) string {
 }
 func (x *trial) inputs(files map[string][]byte, values map[string]string) string {
 	dir := x.t.TempDir()
+	// Only the unprivileged container sees this subdirectory. The test
+	// harness keeps its enclosing directory owner-only on the host.
+	if runtime.GOOS == "linux" {
+		dir = filepath.Join(dir, "mount")
+		check(x.t, os.Mkdir(dir, 0755))
+	}
 	files["TLS_CERT_FILE"] = x.trust
 	files["TLS_KEY_FILE"] = x.private
 	values["LISTEN_ADDRESS"] = "0.0.0.0:8443"
 	for k, data := range files {
 		check(x.t, os.WriteFile(filepath.Join(dir, k), data, 0600))
+		if runtime.GOOS == "linux" {
+			check(x.t, os.Chmod(filepath.Join(dir, k), 0644))
+		}
 		values[k] = "/tmp/private/" + k
 	}
 	return dir
@@ -183,12 +193,13 @@ func (x *trial) ready(name, address string) {
 	}
 	x.t.Fatalf("%s not ready %s", name, x.docker("logs", "--tail", "2", x.containers[name]))
 }
-func newTrial(t *testing.T, dir string) (*trial, *pgxpool.Pool, *pgxpool.Pool) {
-	x := &trial{t: t, network: "t13-" + strings.ToLower(rand.Text()[:10]), bin: dir, containers: map[string]string{}, roles: map[string]string{}}
-	x.docker("network", "create", x.network)
-	t.Cleanup(func() { x.docker("network", "rm", x.network) })
+func (x *trial) issueTrialCert() {
+	t := x.t
 	now := time.Now()
-	ca := &x509.Certificate{Subject: pkix.Name{CommonName: "T13 test only"}, SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, DNSNames: []string{"host.docker.internal", "router", "next", "audit", "tenancy"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
+	ca := &x509.Certificate{Subject: pkix.Name{CommonName: "T13 test only"}, SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, DNSNames: []string{"host.docker.internal", "router", "next", "audit", "tenancy", "station"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
+	if x.gateway != "" {
+		ca.IPAddresses = append(ca.IPAddresses, net.ParseIP(x.gateway))
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	check(t, err)
 	der, err := x509.CreateCertificate(rand.Reader, ca, ca, &key.PublicKey, key)
@@ -197,6 +208,20 @@ func newTrial(t *testing.T, dir string) (*trial, *pgxpool.Pool, *pgxpool.Pool) {
 	check(t, err)
 	x.trust = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	x.private = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pemKey})
+
+}
+
+func newTrial(t *testing.T, dir string) (*trial, *pgxpool.Pool, *pgxpool.Pool) {
+	x := &trial{t: t, network: "t13-" + strings.ToLower(rand.Text()[:10]), bin: dir, containers: map[string]string{}, roles: map[string]string{}}
+	x.docker("network", "create", x.network)
+	t.Cleanup(func() { x.docker("network", "rm", x.network) })
+	if runtime.GOOS == "linux" {
+		x.gateway = x.docker("network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", x.network)
+		if ip := net.ParseIP(x.gateway); ip == nil || !ip.IsPrivate() {
+			t.Fatal("isolated bridge missing")
+		}
+	}
+	x.issueTrialCert()
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM(x.trust)
 	x.client = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, MaxIdleConnsPerHost: 24}}
@@ -218,6 +243,7 @@ func newTrial(t *testing.T, dir string) (*trial, *pgxpool.Pool, *pgxpool.Pool) {
 		return nil
 	}
 	admin := open("postgres")
+	var err error
 	for _, role := range []string{"tenancy_runtime", "audit_beta", "commerce_runtime"} {
 		x.roles[role] = secret()
 		_, err = admin.Exec(t.Context(), "CREATE ROLE "+role+" LOGIN PASSWORD '"+x.roles[role]+"'")
@@ -235,7 +261,11 @@ func (x *trial) dsn(role, name string) string {
 func (x *trial) serve(h http.Handler) string {
 	pair, e := tls.X509KeyPair(x.trust, x.private)
 	check(x.t, e)
-	l, e := net.Listen("tcp4", "127.0.0.1:0")
+	address := "127.0.0.1:0"
+	if x.gateway != "" {
+		address = x.gateway + ":0"
+	}
+	l, e := net.Listen("tcp4", address)
 	check(x.t, e)
 	srv := &http.Server{Handler: h, TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}}, ReadHeaderTimeout: 3 * time.Second}
 	go srv.ServeTLS(l, "", "")
@@ -260,6 +290,9 @@ func (c *center) meteredRouter(i int, image, pw string, sinks *sandbox, routes m
 	return c.deployRouter([]string{"router", "next"}[i], i, image, pw, sinks, routes, poolMeter)
 }
 func (c *center) deployRouter(name string, i int, image, pw string, sinks *sandbox, routes map[string]doc, poolMeter string) string {
+	return c.launchRouter(name, image, c.routerConfig(i, pw, sinks, routes, poolMeter))
+}
+func (c *center) routerConfig(i int, pw string, sinks *sandbox, routes map[string]doc, poolMeter string) doc {
 	cfg := doc{"redis": "redis://:" + pw + "@redis:6379/0", "rabbit": "amqp://notify:" + pw + "@broker:5672/", "routes": doc{"smtp": sinks.mailbox, "registry": internal(c.endpoint), "release": c.builds[i].Key(), "credential": c.keys[i], "subscriptions": routes}}
 	if pool := c.policy.Publishing.Delivery[c.builds[i].Key()].Pool; pool != nil && pool.Dispatch != nil {
 		cfg["routes"].(doc)["elastic"] = true
@@ -267,6 +300,10 @@ func (c *center) deployRouter(name string, i int, image, pw string, sinks *sandb
 	if poolMeter != "" {
 		cfg["routes"].(doc)["poolDigest"] = digest(poolMeter)
 	}
+	return cfg
+}
+
+func (c *center) launchRouter(name, image string, cfg doc) string {
 	address := c.host(name, image, cfg)
 	c.ready(name, address)
 	return address

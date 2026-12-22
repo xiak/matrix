@@ -267,3 +267,74 @@ func TestColdWakeIsScopedCoalescedAndRevalidated(t *testing.T) {
 		t.Fatal("hot delivery triggered polling")
 	}
 }
+func TestRegionalFenceAndFailover(t *testing.T) {
+	for _, mode := range []string{"prepare", "stale", "activation", "reclaim", "failover", "home-outage", "cancelled"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Unix(100, 0)
+			x := &dispatchTrial{pending: 1, accepted: 8, plan: notification.DispatchPlan{Revision: 4, IdleSeconds: 3, Assignments: map[string]notification.Assignment{"audit": {Pool: 1}, "tenancy": {Pool: 1}}}}
+			home := &testBroker{active: map[string]int{}}
+			remote := &testBroker{active: home.active, opened: 1}
+			d := &Dispatcher{Source: x, Store: x, Connect: home.connect, Now: func() time.Time { return now }}
+			if err := d.EnableStandby("west", remote.connect); err != nil {
+				t.Fatal(err)
+			}
+			step := func() { now = now.Add(time.Second); d.refresh(t.Context()) }
+			step()
+			v := d.Status().Pools[1]
+			if v.Generation == "" || v.Site != "home" {
+				t.Fatal(v)
+			}
+			op := siteRequest{SiteTransfer: SiteTransfer{Pool: 1, Revision: 4, Generation: v.Generation, Destination: "west"}, ctx: t.Context()}
+			if mode == "home-outage" {
+				d.pools[1].link.Close()
+				step()
+				if d.Status().Pools[1].Site != "west" || d.Status().Failovers != 1 {
+					t.Fatal(d.Status())
+				}
+				return
+			}
+			switch mode {
+			case "prepare":
+				remote.failPrepare = true
+			case "activation":
+				remote.failActivation = true
+			case "stale":
+				remote.onPrepare = func() { x.plan.Revision++ }
+			case "reclaim":
+				x.reclaimErr = errors.New("journal unavailable")
+			case "cancelled":
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				op.ctx = ctx
+			}
+			err := d.transfer(t.Context(), op)
+			step()
+			if mode == "failover" {
+				if err != nil || d.Status().Pools[1].Site != "west" || d.Status().Transfers != 1 {
+					t.Fatal(d.Status(), err)
+				}
+				d.pools[1].link.Close()
+				step()
+				if d.Status().Failovers != 1 {
+					t.Fatal(d.Status())
+				}
+			} else if err == nil || d.counters.Rollbacks != 1 {
+				t.Fatal("unsafe commit", d.Status())
+			}
+			if mode == "reclaim" {
+				if len(home.active) != 0 || d.Status().Healthy {
+					t.Fatal("resumed without a fence")
+				}
+				x.reclaimErr = nil
+				step()
+			}
+			v = d.Status().Pools[1]
+			if v.Site != "home" || v.Generation == "" || len(home.active) != 2 || v.Generation == op.Generation {
+				t.Fatal("ownership not restored", v)
+			}
+			if d.transfer(t.Context(), op) == nil {
+				t.Fatal("replayed ownership change")
+			}
+		})
+	}
+}

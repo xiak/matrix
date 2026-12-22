@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"crypto/rand"
 	"maps"
 	"slices"
 	"sync/atomic"
@@ -33,6 +34,9 @@ type PreparedMember interface {
 	Stop()
 }
 type DispatchStatus struct {
+	Restorations   int64 `json:"restorations,omitempty"`
+	Transfers      int64 `json:"transfers,omitempty"`
+	Failovers      int64 `json:"failovers,omitempty"`
 	parked         map[string]bool
 	Revision       int64                `json:"revision"`
 	Healthy        bool                 `json:"healthy"`
@@ -45,23 +49,28 @@ type DispatchStatus struct {
 	Pools          map[int]DispatchPool `json:"pools"`
 }
 type DispatchPool struct {
-	Members   []string `json:"members"`
-	Pending   int64    `json:"pending"`
-	State     string   `json:"state"`
-	Preheated bool     `json:"preheated,omitempty"`
+	Site       string   `json:"site,omitempty"`
+	Generation string   `json:"generation,omitempty"`
+	Members    []string `json:"members"`
+	Pending    int64    `json:"pending"`
+	State      string   `json:"state"`
+	Preheated  bool     `json:"preheated,omitempty"`
 }
 type consumerPool struct {
-	link     DispatchConnection
-	live     map[string]PreparedMember
-	members  []string
-	accepted int64
-	window   domain.DispatchWindow
+	away, recovering bool
+	generation       string
+	link             DispatchConnection
+	live             map[string]PreparedMember
+	members          []string
+	accepted         int64
+	window           domain.DispatchWindow
 }
 
 func (p *consumerPool) release(id string) {
 	if m := p.live[id]; m != nil {
 		m.Stop()
 		delete(p.live, id)
+		p.generation = ""
 	}
 }
 func (p *consumerPool) activate(id string, m PreparedMember) error {
@@ -70,12 +79,15 @@ func (p *consumerPool) activate(id string, m PreparedMember) error {
 		return err
 	}
 	p.live[id] = m
+	p.generation = ""
 	return nil
 }
 
 // The application owns one reconciler. Published snapshots are immutable.
 // Positions are disposable. The registry and durable journals remain authoritative.
 type Dispatcher struct {
+	regional  *regionalDelivery
+	moves     chan siteRequest
 	Source    DispatchAuthority
 	Store     Outboxes
 	Connect   func(context.Context) (DispatchConnection, error)
@@ -126,6 +138,10 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 			return nil
 		case <-tick.C:
 		case <-d.wake:
+		case req := <-d.moves:
+			err := d.transfer(ctx, req)
+			d.refresh(ctx)
+			req.result <- err
 		}
 	}
 	return nil
@@ -159,7 +175,11 @@ func (d *Dispatcher) pool(i int) *consumerPool {
 }
 func (d *Dispatcher) prepare(ctx context.Context, p *consumerPool, id string) (PreparedMember, error) {
 	if p.link == nil {
-		c, err := d.Connect(ctx)
+		open := d.Connect
+		if p.away {
+			open = d.regional.connect
+		}
+		c, err := open(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -272,6 +292,16 @@ func (d *Dispatcher) reconcile(ctx context.Context) error {
 		d.plan = plan
 	}
 	for _, p := range d.pools {
+		if d.regional != nil && p.link != nil && failed(p) {
+			d.stop(p)
+			p.away = !p.away
+			p.recovering = true
+		}
+		if p.recovering {
+			if err := d.reclaim(ctx, p.members); err != nil {
+				return err
+			}
+		}
 		if p.link != nil && p.link.IsClosed() {
 			d.stop(p)
 		}
@@ -379,10 +409,24 @@ func (d *Dispatcher) reconcile(ctx context.Context) error {
 			v.State = "starting"
 			if len(p.live) == len(v.Members) {
 				v.State = "ready"
+				if p.recovering {
+					d.counters.Failovers++
+					p.recovering = false
+				}
 				if cold && v.Preheated {
 					d.counters.Prewarms++
 				}
+			} else if d.regional != nil {
+				// No partial ownership. Try the other approved site on the next tick.
+				d.stop(p)
+				p.away = !p.away
 			}
+		}
+		if d.regional != nil && v.State == "ready" {
+			if p.generation == "" {
+				p.generation = rand.Text()
+			}
+			v.Generation, v.Site = p.generation, d.site(p.away)
 		}
 		desired[i] = v
 	}

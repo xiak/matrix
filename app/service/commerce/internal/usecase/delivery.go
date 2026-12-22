@@ -46,7 +46,16 @@ type DeliveryQuote struct {
 	Estimated  cost.DeliveryExpense `json:"estimated"`
 	PriceMinor int64                `json:"priceMinor"`
 }
+
+// One continuous target meter, cut once at the end of preheating.
+// Sending and receiving are observed by the router on the same socket.
+type StandbySamples struct {
+	Before  cost.Snapshot `json:"before"`
+	Ready   cost.Snapshot `json:"ready"`
+	Drained cost.Snapshot `json:"drained"`
+}
 type DeliveryReceipt struct {
+	Standby        *StandbySamples      `json:"standby,omitempty"`
 	Start          notification.Reading `json:"start"`
 	End            notification.Reading `json:"end"`
 	Before         cost.Snapshot        `json:"before"`
@@ -121,6 +130,9 @@ func (d DeliveryPolicy) price(m publication.Manifest, order DeliveryOrder, now t
 	var q DeliveryQuote
 	p, ok := d.Profiles[order.Profile]
 	if !ok || m.Bundle != 10000 || m.Unit != "message" || p.Forecast.Delivered != m.Bundle || p.TargetBPS < 3000 || p.TargetBPS >= 10000 || p.MinimumMinor < 0 || m.PriceMinor <= 0 {
+		return q, cost.Invalid
+	}
+	if p.Forecast.Transit != nil && (d.Pool == nil || d.Pool.Dispatch == nil || p.Forecast.Transit.Sent <= 0 || p.Forecast.Transit.Received <= 0) {
 		return q, cost.Invalid
 	}
 	est, err := d.Tariff.Expense(p.Channel, p.Forecast)
@@ -293,6 +305,40 @@ func (q DeliveryQuote) settle(r DeliveryReceipt, now time.Time) (DeliveryBill, e
 		if first.At.Sub(a.At).Abs() > 30*time.Second || last.At.Sub(z.At).Abs() > 30*time.Second {
 			return zero, cost.Incomplete
 		}
+	}
+	if plan := q.Forecast.Transit; plan != nil {
+		first, last := a.Transit, z.Transit
+		s := r.Standby
+		if q.Pool == nil || first == nil || last == nil || s == nil || first.Site != plan.Site || last.Site != plan.Site ||
+			first.Sent < 0 || first.Received < 0 || first.Returned < 0 || last.Sent < first.Sent || last.Received < first.Received || last.Returned < first.Returned ||
+			len(s.Before) != len(plan.Warm) || len(s.Ready) != len(plan.Warm) || len(s.Drained) != len(plan.Warm) {
+			return zero, cost.Incomplete
+		}
+		p := &cost.PoolTransit{Site: plan.Site, Warm: map[string]cost.Effort{}, Migration: map[string]cost.Effort{},
+			Sent: last.Sent - first.Sent, Received: last.Received - first.Received, Returned: last.Returned - first.Returned}
+		for service := range plan.Warm {
+			x, y, w := s.Before[service], s.Ready[service], s.Drained[service]
+			if x.Identity == "" || seen[x.Identity] || x.Resource != plan.Site+"/"+service || x.Account != q.Account || x.At.Sub(a.At).Abs() > 30*time.Second || w.At.Sub(z.At).Abs() > 30*time.Second {
+				return zero, cost.Conflict
+			}
+			seen[x.Identity] = true
+			var err error
+			if p.Warm[service], err = interval(x, y); err != nil {
+				return zero, err
+			}
+			if p.Migration[service], err = interval(y, w); err != nil {
+				return zero, err
+			}
+			if x.At.Before(v.From) {
+				v.From = x.At
+			}
+			if w.At.After(v.Until) {
+				v.Until = w.At
+			}
+		}
+		u.Transit = p
+	} else if r.Standby != nil || a.Transit != nil || z.Transit != nil {
+		return zero, cost.Conflict
 	}
 	if v.From.Before(q.Issued) || v.Until.After(now.Add(30*time.Second)) || v.Until.After(q.Contract.Until) || v.Until.Sub(v.From) > 24*time.Hour {
 		return zero, cost.Conflict

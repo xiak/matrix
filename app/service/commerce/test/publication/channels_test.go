@@ -16,7 +16,9 @@ import (
 	"time"
 )
 
+type observation struct{ record func() }
 type sandbox struct {
+	observe                  atomic.Pointer[observation]
 	expected                 sync.Map
 	webhook, mailbox, secret string
 	up                       atomic.Bool
@@ -46,6 +48,9 @@ func (x *trial) receivers() *sandbox {
 		if !s.up.Load() {
 			w.WriteHeader(503)
 			return
+		}
+		if v := s.observe.Load(); v != nil {
+			v.record()
 		}
 		w.WriteHeader(204)
 	})))

@@ -36,12 +36,36 @@ func run(ctx context.Context) error {
 	}
 	defer clear(raw)
 	var cfg struct {
-		Redis  string          `json:"redis"`
-		Rabbit string          `json:"rabbit"`
-		Routes delivery.Routes `json:"routes"`
+		Standby *rabbit.Standby `json:"standby,omitempty"`
+		Station *rabbit.Station `json:"station,omitempty"`
+		Redis   string          `json:"redis"`
+		Rabbit  string          `json:"rabbit"`
+		Routes  delivery.Routes `json:"routes"`
 	}
 	if err = contractjson.DecodeObjectBytes(raw, 1<<20, &cfg); err != nil {
 		return err
+	}
+	key, err := processconfig.ReadFile(env("TLS_KEY_FILE"), 32768, true)
+	if err != nil {
+		return err
+	}
+	defer clear(key)
+	cert, err := processconfig.ReadFile(env("TLS_CERT_FILE"), 65536, false)
+	if err != nil {
+		return err
+	}
+	pair, err := tls.X509KeyPair(cert, key)
+	if err != nil {
+		return err
+	}
+	if cfg.Station != nil {
+		if cfg.Standby != nil || cfg.Rabbit == "" || cfg.Redis != "" || cfg.Routes.Registry != "" || cfg.Routes.Credential != "" || len(cfg.Routes.Subscriptions) > 0 {
+			return fmt.Errorf("invalid station")
+		}
+		return cfg.Station.Serve(ctx, env("LISTEN_ADDRESS"), cfg.Rabbit, pair)
+	}
+	if (cfg.Standby == nil) != (cfg.Routes.OperatorDigest == "") {
+		return fmt.Errorf("invalid authority")
 	}
 	if err = cfg.Routes.Prepare(); err != nil {
 		return err
@@ -57,24 +81,21 @@ func run(ctx context.Context) error {
 		return err
 	}
 	router := usecase.Router{Store: store, Authority: cfg.Routes, Channel: cfg.Routes, Now: time.Now, Usage: cfg.Routes.Usage()}
-	key, err := processconfig.ReadFile(env("TLS_KEY_FILE"), 32768, true)
-	if err != nil {
-		return err
-	}
-	defer clear(key)
-	cert, err := processconfig.ReadFile(env("TLS_CERT_FILE"), 65536, false)
-	if err != nil {
-		return err
-	}
-	pair, err := tls.X509KeyPair(cert, key)
-	if err != nil {
-		return err
-	}
 	pool := rabbit.Pool{URL: cfg.Rabbit, Release: cfg.Routes.Release, Router: router}
 	var dispatcher *usecase.Dispatcher
 	check := store.Check
 	if cfg.Routes.Elastic {
 		dispatcher = &usecase.Dispatcher{Source: cfg.Routes, Store: store, Connect: pool.Connect, Now: time.Now}
+		if cfg.Standby != nil {
+			for _, id := range cfg.Standby.Bindings {
+				if _, ok := cfg.Routes.Subscriptions[id]; !ok {
+					return fmt.Errorf("unknown member")
+				}
+			}
+			if err = cfg.Standby.Install(dispatcher, cfg.Routes.Release, pair, router); err != nil {
+				return err
+			}
+		}
 		router.Wake = dispatcher.Wake
 		check = func(ctx context.Context) error {
 			if !dispatcher.Status().Healthy {
@@ -83,7 +104,7 @@ func run(ctx context.Context) error {
 			return store.Check(ctx)
 		}
 	}
-	h := nethttp.New(router, cfg.Routes.Authenticate, cfg.Routes.Meter, cfg.Routes.PoolMeter, dispatcher, check)
+	h := nethttp.New(router, cfg.Routes.Authenticate, cfg.Routes.Meter, cfg.Routes.PoolMeter, cfg.Routes.Operator, dispatcher, check)
 	return processhttp.ServeTLSWithBackground(ctx, env("LISTEN_ADDRESS"), h, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}}, func(ctx context.Context) error {
 		if dispatcher != nil {
 			return dispatcher.Run(ctx)

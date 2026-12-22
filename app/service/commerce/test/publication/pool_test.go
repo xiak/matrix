@@ -254,6 +254,9 @@ func (g notificationTrial) settle(q usecase.DeliveryQuote, r usecase.DeliveryRec
 			g.t.Fatal("tenant ledger mismatch")
 		}
 		e := v.Allocation.Expense
+		checkSum.WarmNano += e.WarmNano
+		checkSum.MigrationNano += e.MigrationNano
+		checkSum.NetworkNano += e.NetworkNano
 		checkSum.ActiveNano += e.ActiveNano
 		checkSum.IdleNano += e.IdleNano
 		checkSum.ChannelNano += e.ChannelNano

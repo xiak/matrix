@@ -128,3 +128,38 @@ func TestPoolDeliveryConservesEachCharge(t *testing.T) {
 		t.Fatal("lost remainder", items, e)
 	}
 }
+func TestStandbyCostsConserveBothDirectionsAndSeatShares(t *testing.T) {
+	rate := Rate{Version: "trial", Block: 10000000, Minor: 1}
+	warm := map[string]Effort{"rabbitmq": {Running: 11, CPU: 2}, "matrix-notification": {Running: 10, CPU: 1}}
+	active := map[string]Effort{"rabbitmq": {Running: 80, CPU: 4}, "matrix-notification": {Running: 75, CPU: 2}}
+	tariff := DeliveryTariff{CPU: rate, Running: map[string]Rate{"rabbitmq": rate, "matrix-notification": rate}, Labor: rate, LaborBPS: 1000, Email: rate, Webhook: rate, Egress: rate}
+	u := DeliveryUsage{Active: active, Attempts: 5, Delivered: 5, ReservedMS: 100}
+	seats := map[string]DeliveryLoad{"audit": {Reserved: 3, Delivered: 5, Attempts: 5}, "tenancy": {Reserved: 2}}
+	base, _, err := tariff.AllocateDelivery("inbox", u, seats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Transit = &PoolTransit{Site: "east", Warm: warm, Migration: active, Sent: 10, Received: 11, Returned: 5}
+	bill, parts, err := tariff.AllocateDelivery("inbox", u, seats)
+	if err != nil || bill.WarmNano != 24 || bill.MigrationNano != 161 || bill.NetworkNano != 21 || bill.TotalNano != base.TotalNano+206 ||
+		parts["audit"].NetworkNano != 13 || parts["tenancy"].NetworkNano != 8 || parts["audit"].TotalNano+parts["tenancy"].TotalNano != bill.TotalNano {
+		t.Fatal(bill, parts, err)
+	}
+	for _, change := range []func(*PoolTransit){
+		func(p *PoolTransit) { p.Sent = math.MaxInt64 },
+		func(p *PoolTransit) { p.Received = -1 },
+		func(p *PoolTransit) { p.Warm = nil },
+		func(p *PoolTransit) {
+			p.Migration = map[string]Effort{"rabbitmq": {Running: 100}, "matrix-notification": {Running: 99}}
+		},
+		func(p *PoolTransit) { p.Site = "home" },
+	} {
+		v := *u.Transit
+		change(&v)
+		bad := u
+		bad.Transit = &v
+		if _, _, err := tariff.AllocateDelivery("inbox", bad, seats); err == nil {
+			t.Fatal("invalid regional cost accepted", v)
+		}
+	}
+}

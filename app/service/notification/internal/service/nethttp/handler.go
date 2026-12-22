@@ -14,7 +14,7 @@ import (
 //go:embed inbox.html inbox.css inbox.js
 var assets embed.FS
 
-func New(s usecase.Router, authenticate func(string, string, string) string, meter func(string) string, poolMeter func(string) bool, dispatcher *usecase.Dispatcher, ready func(context.Context) error) http.Handler {
+func New(s usecase.Router, authenticate func(string, string, string) string, meter func(string) string, poolMeter, operator func(string) bool, dispatcher *usecase.Dispatcher, ready func(context.Context) error) http.Handler {
 	mux := http.NewServeMux()
 	readMeter := func(pool bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +59,28 @@ func New(s usecase.Router, authenticate func(string, string, string) string, met
 		w.WriteHeader(204)
 	})
 	if dispatcher != nil {
+		mux.HandleFunc("POST /v1/dispatch-pools/transfer", func(w http.ResponseWriter, r *http.Request) {
+			auth := r.Header.Values("Authorization")
+			if len(auth) != 1 || !strings.HasPrefix(auth[0], "Bearer ") || !operator(auth[0][7:]) {
+				w.WriteHeader(403)
+				return
+			}
+			var op usecase.SiteTransfer
+			if r.Header.Get("Content-Type") != "application/json" || contractjson.DecodeObject(r.Body, 1024, &op) != nil {
+				w.WriteHeader(400)
+				return
+			}
+			switch dispatcher.Transfer(r.Context(), op) {
+			case nil:
+				w.WriteHeader(204)
+			case domain.Denied:
+				w.WriteHeader(403)
+			case domain.Conflict:
+				w.WriteHeader(409)
+			default:
+				w.WriteHeader(503)
+			}
+		})
 		mux.HandleFunc("GET /v1/dispatch-pools", func(w http.ResponseWriter, r *http.Request) {
 			auth := r.Header.Values("Authorization")
 			if len(auth) != 1 || !strings.HasPrefix(auth[0], "Bearer ") || !poolMeter(auth[0][7:]) {

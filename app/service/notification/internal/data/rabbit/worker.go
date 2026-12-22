@@ -17,7 +17,11 @@ import (
 type Pool struct {
 	URL     string
 	Release string
-	Router  usecase.Router
+	Router  interface {
+		Ready(context.Context, string, int) ([]string, error)
+		Dispatch(context.Context, string, string) error
+	}
+	transient bool
 }
 
 // Fixed installations use the same AMQP member lifecycle, with an
@@ -73,7 +77,11 @@ func (c *connection) Prepare(parent context.Context, binding string) (usecase.Pr
 	if err != nil {
 		return nil, err
 	}
-	q, err := ch.QueueDeclare(fmt.Sprintf("notify.%x", sha256.Sum256([]byte(c.pool.Release+":"+binding))), true, false, false, false, nil)
+	name := fmt.Sprintf("notify.%x", sha256.Sum256([]byte(c.pool.Release+":"+binding)))
+	if c.pool.transient {
+		name = ""
+	}
+	q, err := ch.QueueDeclare(name, !c.pool.transient, c.pool.transient, c.pool.transient, false, nil)
 	if err == nil {
 		err = ch.Qos(16, 0, false)
 	}
