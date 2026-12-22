@@ -232,6 +232,38 @@ An isolated preview is explicitly selected by `NEXT_PUBLIC_MATRIX_UX_PREVIEW=1`.
 The `xiak.base` reset remains below component styles regardless of route chunk
 order, including for an anchor styled as a primary action.
 
+### Component review and performance contract
+
+The review covers all 48 public components of `@ui/xiak`. The linked Semi
+patterns are comparisons for similar use cases. An equivalent MATRIX outcome
+can use a native element. A static surface should stay still. Only the control
+whose state changes supplies motion.
+
+| Public components | Appearance and interaction to verify | Motion and interruption |
+| --- | --- | --- |
+| App, Layout, Brand, Sider | [Navigation](https://semi.design/zh-CN/navigation/navigation) keeps the active area distinct, separates workspace and shell colors, and preserves named links in compact navigation. | Fade the resize affordance. Keep the brand and frame still. |
+| ContentLayout, ContentPage, Card, PanelSections | [Layout](https://semi.design/zh-CN/basic/layout) reserves a stable heading and groups actions with their owning panel. Check reflow, return navigation and pending command availability. | Preserve the visible frame while preparing a destination. |
+| Typography, Statistic, Badge | [Typography](https://semi.design/zh-CN/basic/typography) distinguishes labels, values, status and identifiers. Long values remain readable. Only linked metrics enter the tab order. | Give links hover and focus feedback. Keep status text stationary. |
+| Button, FormField, Input, TextArea, PasswordInput, SearchInput | [Controls](https://semi.design/zh-CN/input/input) preserve name, field description, validation, focus, native form and IME behavior. Check clear, reveal, submit, disabled and retry states. | Short border, focus and press feedback. A busy button keeps its label. |
+| NativeSelect, Select | [Select](https://semi.design/zh-CN/input/select) distinguishes the committed value, focused choice and unavailable options. Verify wrapping, typeahead, Home, End, Tab, Escape, outside press, reset and a dialog portal. | Native choices retain system behavior. A custom list opens visibly at the selected enabled choice or first enabled fallback. Closing releases it immediately. |
+| Radio, RadioGroup, Checkbox, TagEditor | [Radio](https://semi.design/zh-CN/input/radio), [checkbox](https://semi.design/zh-CN/input/checkbox) and [tag input](https://semi.design/zh-CN/input/taginput) preserve exclusive, mixed, removable and limit states. | Selection changes within the control. Adding a pair does not replay previous rows. |
+| Table, TableSelectionCell, TablePagination, TableActions, TableToolbar | [Table](https://semi.design/zh-CN/show/table) keeps row actions distinct from selection. Check loaded totals, cursors, filter chips, narrow layouts, half-selected pages and disabled actions. | Update results immediately, preserve focus and avoid staggered rows. |
+| SelectionMenu, ActionMenu, Tabs | [Dropdown](https://semi.design/zh-CN/show/dropdown) and [tabs](https://semi.design/zh-CN/navigation/tabs) distinguish persistent choices from commands. Check shell theme, disabled hints and rapid reopen. | Briefly emphasize selection. Release popovers before focusing the next surface. |
+| Steps, Wizard, Transfer | [Steps](https://semi.design/zh-CN/navigation/steps) and [transfer](https://semi.design/zh-CN/input/transfer) keep selection across pages and review. Check disabled items, limits, return and the active heading. | Move focus to the step heading and animate only completion feedback. |
+| Dialog, UnsavedChangesProvider, HelpDisclosure | [Modal](https://semi.design/zh-CN/show/modal) and [collapse](https://semi.design/zh-CN/show/collapse) preserve focus ownership, cancellation and discard confirmation. | Separate mask and dialog timing. Rotate disclosure arrows without delaying content. |
+| Alert, EmptyState, ReadBoundary | [Feedback](https://semi.design/zh-CN/feedback/banner) separates no matches, empty data, failure, recovery and permission denial. | Announce meaningful changes once. Keep recovery actions available. |
+| Skeleton, CardGridSkeleton, PageSkeleton, TableSkeleton, LoadingFeedback, LoadingNotice | [Skeletons](https://semi.design/zh-CN/feedback/skeleton) reserve the destination footprint. Announce waiting once and preserve current content during a refresh. | Decorative placeholders have delayed motion. Reduced motion retains status and geometry. |
+| Spinner, Progress | [Progress](https://semi.design/zh-CN/feedback/progress) distinguishes known completion from an unknown duration. The enclosing status supplies a spinner's accessible name. | Animate only while pending and honor reduced motion. |
+
+The user directory and the trusted-user selector index normalized text only
+while a query is active. Preserve tenant, permission and source changes in
+row updates. The default bounded page updates in the input commit. Larger
+and cursor pages can defer matching, with batch commands blocked until the
+results catch up. Keep the loaded-page boundary and the server cursor intact.
+A slow sibling directory may not block rendering a verified list. Its early
+projection is private to the initial users view. It cannot authorize commands,
+supply detail views, survive a session change or mask a later expiration.
+
 ### Browser evidence for the shared controls
 
 At the initial baseline the inventory covered 186 TSX files with render
@@ -248,6 +280,59 @@ focus return and rapid tab changes. No animation or transition started during
 that sequence under reduced motion. A popover releases its outside-pointer
 handler immediately on close. Its trigger supplies the closing feedback.
 The preview does not prove a live identity mutation or product deployment.
+
+### Live directory measurements
+
+The production console used the IAM, audit and control-plane processes with
+disposable PostgreSQL 18. Create operators through IAM, then compare two UI
+servers against the same directory and session owner. These are real
+persisted test records for service teams, with no customer or production data.
+The isolated preview is excluded from timings.
+
+Chromium at 1440 × 980 ran one warm-up and 20 paired samples per version,
+alternating which version went first. The baseline is `d9de85a6c`.
+Each sample restores a signed-in session by reloading the page, with no
+credential entry in the measured interval. Both versions made seven IAM reads.
+Use navigation start for reload, actual input events for interactions, and
+DOM completion for the requested row count or positioned, focused option.
+A separate pair of animation frames estimates visual settling. It is not a
+measurement of hardware display latency. Report observed nearest-rank
+p50 / p95 in milliseconds. These are local observations, not CI thresholds.
+
+| 80 persisted users | Baseline | Updated UI |
+| --- | ---: | ---: |
+| Reload to the first 10 rows | 524.8 / 1505.3 | 563.8 / 2306.4 |
+| Reload to enabled Create command | 525.1 / 1505.8 | 564.2 / 2307.0 |
+| Users HTTP request alone | 364.5 / 992.8 | 392.1 / 1742.2 |
+| Users response end to first rows | 23.1 / 51.3 | 24.3 / 56.5 |
+| Overview to users inside the loaded IAM workspace | 17.2 / 27.1 | 13.7 / 26.9 |
+| Search the default page | 11.9 / 27.2 | 3.4 / 7.6 |
+| Clear search on the default page | 16.0 / 35.5 | 6.5 / 12.7 |
+| Pointer open to focused option | 13.3 / 22.8 | 7.5 / 13.8 |
+| Pointer open through two animation frames | 44.2 / 46.5 | 28.9 / 30.6 |
+| Keyboard open to focused option | 9.7 / 16.4 | 5.1 / 9.8 |
+| Escape to trigger focus | 12.8 / 18.6 | 1.7 / 2.8 |
+| Commit page size 50 and show 50 rows | 34.4 / 68.1 | 13.2 / 28.8 |
+| Filter from 50 rows | 19.2 / 34.4 | 6.4 / 24.7 |
+| Restore 50 rows by clearing search | 25.3 / 54.0 | 27.9 / 69.3 |
+| Review selected trusted users | 1.5 / 2.3 | 1.3 / 2.3 |
+
+The UI improves repeated navigation, search, selection and page expansion.
+A reload still waits for the authorized users response. Reload and restoring
+50 rows regressed in this sample. In-place navigation made zero extra IAM
+reads. Trusted-user selection stayed near 1–2 ms. In a separate 16-user
+directory, reload p50 was 255.7 / 272.1 ms before and after, search
+6.9 / 3.1 ms and pointer open 13.2 / 6.6 ms.
+
+The browser checked filtered user details and selected checkout and billing
+operators for a reconciliation role. One creation returned HTTP 201. A new
+session compared both trust principals with their directory IDs. No resource
+policies were added. The audit chain verified. With 80 users, selection
+survived four pages and removing a filtered principal left three selected
+and returned focus to the review control. At 390 CSS pixels touch selection,
+empty results, reset, outside dismissal and Escape passed with reduced
+motion. Six isolated component scenarios exercised each theme on desktop
+and mobile, including disabled options, draft discard, retry and loading.
 
 ## Ownership and boundaries
 
