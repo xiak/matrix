@@ -811,6 +811,7 @@ type AccountAccess = {
   inspectUserPolicyChange(requestId: string): Promise<boolean>;
   endUserPolicyChange(requestId: string): boolean;
   scene: AccountAccessScene | null;
+  initialUserDirectory?: AccountAccessScene;
   authorityPending: boolean;
   loading: boolean;
   busy: boolean;
@@ -912,7 +913,7 @@ function accountCommandAvailable(scene: AccountAccessScene, command: AccountComm
   return policy.scope === "INSTALLATION" ? user.canAttachPlatformPolicy : user.canAttachTenantPolicy;
 }
 
-export function AccountAccessProvider({ children, repository = httpAccountRepository, active = true }: { children: ReactNode; repository?: AccountRepository; active?: boolean }) {
+export function AccountAccessProvider({ children, repository = httpAccountRepository, active = true, usersFirst = false }: { children: ReactNode; repository?: AccountRepository; active?: boolean; usersFirst?: boolean }) {
   const credential = useSessionCredential();
   const session = useSession();
   const expireSession = session.expire;
@@ -941,6 +942,15 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
   // View context survives list/detail navigation, not account/session changes.
   // Keeping it outside React state avoids rerendering the shell on each keystroke.
   const viewSession = useMemo(() => ({ credential, tenantId, principalId, sessionRevision }), [credential, tenantId, principalId, sessionRevision]);
+  // A route change may reveal an in-flight page, but must never restart the
+  // authority request or discard a directory the session already owns.
+  const preferUsers = useRef(usersFirst);
+  useLayoutEffect(() => { preferUsers.current = usersFirst; }, [usersFirst]);
+  const [firstPage, setFirstPage] = useState<{
+    session: typeof viewSession; repository: AccountRepository; revision: number; directory: AccountAccessScene;
+  } | null>(null);
+  const initialUserDirectory = active && loading && !scene && firstPage?.session === viewSession &&
+    firstPage.repository === repository && firstPage.revision === revision ? firstPage.directory : undefined;
   const [verifiedIdentityOwner, setVerifiedIdentityOwner] = useState<{ session: typeof viewSession; repository: AccountRepository } | null>(null);
   const currentViewSession = useRef(viewSession);
   const settingsOwner = useMemo(() => ({ repository, viewSession, active, identity: requestToken("ui-settings-view-") }), [repository, viewSession, active]);
@@ -1388,6 +1398,7 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
     if (!active || !credential || !tenantId) return;
     if (unrecoverableAccountRule.current?.session !== viewSession) unrecoverableAccountRule.current = null;
     let mounted = true;
+    let reveal: number | undefined;
     directoryRequest.current.users += 1;
     directoryRequest.current.accounts += 1;
     directoryRequest.current.tenantPolicies += 1;
@@ -1403,6 +1414,17 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
         currentCapability("iam.user.list") ? observeDirectory(async () => {
           const page = await repository.listUsers(credential!);
           if (page.items.some((entry) => entry.user.accountId !== tenantId || entry.user.id === identity.account.rootIdentity.principalId)) throw new Error("INVALID_IAM_TENANT");
+          // Keep reads parallel. Only project a second scene if another directory
+          // still blocks the next paint. Never expose it to command clients.
+          if (isolate && mounted && preferUsers.current && !verifiedIdentitySession.current) {
+            reveal = requestAnimationFrame(() => {
+              if (!mounted || currentViewSession.current !== viewSession || !preferUsers.current) return;
+              let directory: AccountAccessScene;
+              try { directory = buildAccountAccessScene(identity, page, null, null, null); }
+              catch { return; } // The complete read owns identity and projection errors.
+              setFirstPage({ session: viewSession, repository, revision, directory });
+            });
+          }
           return page;
         }, isolate) : absent,
         currentCapability("iam.account.read", "collection") ? observeDirectory(() => repository.listAccounts(credential!), isolate) : absent,
@@ -1475,8 +1497,15 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
         verifiedIdentitySession.current = null; setVerifiedIdentityOwner(null); setScene(null); setWorkspace(null); setError(accountError(failure));
         if (failure instanceof HttpProblem && failure.status === 401) expireSession(credential!, sessionRevision);
       } })
-      .finally(() => { if (mounted) setLoading(false); });
-    return () => { mounted = false; };
+      .finally(() => {
+        if (reveal !== undefined) cancelAnimationFrame(reveal);
+        if (mounted) { setFirstPage(null); setLoading(false); }
+        mounted = false;
+      });
+    return () => {
+      mounted = false;
+      if (reveal !== undefined) cancelAnimationFrame(reveal);
+    };
   }, [accessKeyOwner, active, credential, expireSession, markAccessKeyStorage, principalId, repository, revision, sessionRevision, tenantId, viewSession]);
 
   const loadUser = useCallback(async (userId: string): Promise<AccountUserScene> => {
@@ -3259,7 +3288,7 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
         return null;
       } finally { mutationPending.current = false; setBusy(false); }
     },
-    accountSecuritySettings, scene, authorityPending, loading, busy, error, success,
+    accountSecuritySettings, scene, initialUserDirectory, authorityPending, loading, busy, error, success,
     reload() { directoryRequest.current.users += 1; directoryRequest.current.accounts += 1; requestAuthorityRefresh(); },
     usersPage(after) { void loadUsersPage(after); },
     accountsPage(after) { void loadAccountsPage(after); },
@@ -3353,7 +3382,7 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
       }
       finally { mutationPending.current = false; setBusy(false); }
     }
-  }), [active, authorityPending, busy, credential, error, exactUsers, loading, repository, requestAuthorityRefresh, retryDirectory, loadPolicyDirectory, scene, success, tenantId, principalId, viewSession, workspace, workspaceError, clearWorkspaceError, clearFeedback, groups, userManagement, userDeletion, userDeletionUnknowns, userDeletionRecoveryError, permissionBoundaries, authorizationProfiles, serviceRoleTemplates, serviceLinkedRoles, policyRead, policyCreate, policyMutation, policyVersionMutation, accountLifecycle, userCreation, userPolicyChangeReady, accountSecuritySettings, accessAnalysis, securityReports, accessKeys, accessKeyRecoveryError, accessKeyCreateIntent, accessKeyMutationIntent, roles, roleSessionRevokeIntent, changeRoleSessionRevokeIntent, userPolicyChangeIntent, passwordResetUnknown, passwordResetLookup, beginUserPolicyAttachment, beginUserPolicyRevocation, submitUserPolicyChange, inspectUserPolicyChange, endUserPolicyChange, loadUser, loadUsersPage, loadAccountsPage, policyDirectoryView, userDirectoryView]);
+  }), [active, authorityPending, busy, credential, error, exactUsers, initialUserDirectory, loading, repository, requestAuthorityRefresh, retryDirectory, loadPolicyDirectory, scene, success, tenantId, principalId, viewSession, workspace, workspaceError, clearWorkspaceError, clearFeedback, groups, userManagement, userDeletion, userDeletionUnknowns, userDeletionRecoveryError, permissionBoundaries, authorizationProfiles, serviceRoleTemplates, serviceLinkedRoles, policyRead, policyCreate, policyMutation, policyVersionMutation, accountLifecycle, userCreation, userPolicyChangeReady, accountSecuritySettings, accessAnalysis, securityReports, accessKeys, accessKeyRecoveryError, accessKeyCreateIntent, accessKeyMutationIntent, roles, roleSessionRevokeIntent, changeRoleSessionRevokeIntent, userPolicyChangeIntent, passwordResetUnknown, passwordResetLookup, beginUserPolicyAttachment, beginUserPolicyRevocation, submitUserPolicyChange, inspectUserPolicyChange, endUserPolicyChange, loadUser, loadUsersPage, loadAccountsPage, policyDirectoryView, userDirectoryView]);
 
   return <AccountCapabilitiesContext.Provider value={capabilities}>
     <AccountAccessContext.Provider value={value}>{children}</AccountAccessContext.Provider>

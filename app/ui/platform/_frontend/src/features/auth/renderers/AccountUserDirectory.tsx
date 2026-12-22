@@ -1,6 +1,6 @@
 "use client";
 
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Plus } from "lucide-react";
 import { Alert, HelpDisclosure, Table, TableSelectionCell, TableToolbar, TablePagination, ContentPage, EmptyState, Badge, Button, Card, type PageCommandsHandle } from "@ui/xiak";
@@ -17,16 +17,16 @@ import styles from "./AccountAccessRenderer.module.css";
 import { AccountDirectoryReadFailure } from "./AccountReadBoundary";
 import { RelationshipLink, WorkspaceDelete, WorkspaceDetail } from "./AccessWorkspaceUi";
 
-function AccountUserRow({ user, principalId, workspace, grants, checked, disabled, onSelect, onOpen }: {
+const AccountUserRow = memo(function AccountUserRow({ user, principalId, workspace, grants, checked, disabled, onSelect, onOpen }: {
   user: DirectoryUser; principalId: string; workspace: AccessWorkspace | null;
   grants?: { direct: number; inherited: number }; checked: boolean; disabled: boolean;
-  onSelect(checked: boolean): void; onOpen(): void;
+  onSelect(id: string, checked: boolean): void; onOpen(view: AccountAccessView, id?: string): void;
 }) {
   const t = useTranslations("AccountAccess"), w = useTranslations("IamWorkspace"), batch = useTranslations("UserBatch");
   return <tr data-selected={checked || undefined}>
-    <TableSelectionCell label={batch("selectUser", { name: user.loginName })} checked={checked} disabled={disabled} onChange={onSelect} />
+    <TableSelectionCell label={batch("selectUser", { name: user.loginName })} checked={checked} disabled={disabled} onChange={(next) => onSelect(user.id, next)} />
     <td><div className={styles.userIdentity}>
-      {user.canRead ? <Table.PrimaryAction aria-label={t("viewUser", { name: user.loginName })} onClick={onOpen}>{user.loginName}</Table.PrimaryAction> : <strong>{user.loginName}</strong>}
+      {user.canRead ? <Table.PrimaryAction aria-label={t("viewUser", { name: user.loginName })} onClick={() => onOpen("users", user.id)}>{user.loginName}</Table.PrimaryAction> : <strong>{user.loginName}</strong>}
       {user.name && user.name !== user.loginName ? <span className={styles.userDisplayName}>{user.name}</span> : null}
     </div><Table.Identifier value={user.id} /></td>
     <td>{t("child")}{user.id === principalId ? <small>{t("signedIn")}</small> : null}</td>
@@ -41,7 +41,7 @@ function AccountUserRow({ user, principalId, workspace, grants, checked, disable
     </> : t("noDirectPolicyAttachments")}</div>}</td>
     <td>{user.state ? <AccountUserStatus state={user.state} directory /> : t("unknown")}</td>
   </tr>;
-}
+});
 
 function AccountOwnerSummary({ scene, onOpen }: { scene: AccountAccessScene; onOpen(): void }) {
   const t = useTranslations("AccountAccess");
@@ -102,7 +102,11 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   const [deleting, setDeleting] = useState<DirectoryUser | null>(null);
   const [deleted, setDeleted] = useState<DirectoryUser | null>(null);
   const deletionNavigationStarted = useRef(false);
-  const deferredQuery = useDeferredValue(query);
+  // A bounded first page can update in the input commit. Keep large pages
+  // interruptible and prevent batch commands while their results catch up.
+  const deferSearch = !scene.directoryComplete || pageSize > 10;
+  const pendingQuery = useDeferredValue(deferSearch ? query : "");
+  const deferredQuery = deferSearch ? pendingQuery : query;
   const filtering = deferredQuery !== query;
   useEffect(() => { if (!entityId) userDirectoryView.remember({ query, state, role }); }, [userDirectoryView, query, state, role, entityId]);
   const createRef = useRef<HTMLButtonElement>(null);
@@ -110,7 +114,15 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   const restoreBatchAction = useRef<string | null>(null);
   const [selection, setSelection] = useState<{ scene: AccountAccessScene; ids: string[] }>({ scene, ids: [] });
   const [batchOperation, setBatchOperation] = useState<{ action: UserBatchAction; users: DirectoryUser[] } | null>(null);
-  const checkedIds = new Set(selection.scene === scene ? selection.ids : []);
+  const checkedIds = useMemo(() => new Set(selection.scene === scene ? selection.ids : []), [scene, selection]);
+  const selectUser = useCallback((id: string, checked: boolean) => {
+    setSelection((current) => {
+      const ids = new Set(current.scene === scene ? current.ids : []);
+      if (checked) ids.add(id);
+      else ids.delete(id);
+      return { scene, ids: [...ids] };
+    });
+  }, [scene]);
   const clearSelection = () => setSelection({ scene, ids: [] });
   const closeBatch = () => {
     if (batchOperation && !restoreBatchAction.current) restoreBatchAction.current = batchOperation.action;
@@ -133,11 +145,12 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
     clearSelection(); setPage(1); change();
     if (linked) replaceDirectoryQuery(changes);
   };
-  const detail = scene.users.find((user) => user.id === entityId) ?? (deleting && deleting.id === entityId ? deleting : undefined);
+  const detail = entityId ? scene.users.find((user) => user.id === entityId) ?? (deleting?.id === entityId ? deleting : undefined) : undefined;
   const words = useMemo(() => deferredQuery.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean), [deferredQuery]);
   const associations = useMemo(() => {
-    const result = new Map(scene.users.map((user) => [user.id, { direct: new Set(workspace?.userPolicies[user.id] ?? []).size, inherited: 0 }]));
+    const result = new Map<string, { direct: number; inherited: number }>();
     if (!workspace) return result;
+    for (const user of scene.users) result.set(user.id, { direct: new Set(workspace.userPolicies[user.id]).size, inherited: 0 });
     const inherited = new Map<string, Set<string>>();
     for (const group of workspace.groups) for (const userId of group.memberIds) {
       if (!result.has(userId)) continue;
@@ -148,23 +161,34 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
     for (const [userId, policies] of inherited) result.get(userId)!.inherited = policies.size;
     return result;
   }, [scene.users, workspace]);
-  const filtered = useMemo(() => scene.users.filter((user) => {
-    const text = [user.name, user.loginName, user.id, user.qualifiedName, t("child")].join(" ").normalize("NFKC").toLowerCase();
-    const grants = associations.get(user.id);
-    const roleMatches = workspace ?
-      role === "all" || (role === "ungranted" ? !grants!.direct && !grants!.inherited : role === "direct" ? grants!.direct > 0 : grants!.inherited > 0) :
-      role === "all" || (role === "no-direct" ? !user.attachments.length : role === "direct" ? user.attachments.length > 0 : user.attachments.some((attachment) => attachment.scope === "INSTALLATION"));
-    const stateMatches = state === "enabled" ? user.enabled : state === "all" || state === user.state;
-    return words.every((word) => text.includes(word)) && stateMatches && roleMatches;
-  }), [associations, role, scene.users, state, t, words, workspace]);
+  const searching = words.length > 0;
+  const childLabel = t("child");
+  const searchText = useMemo(() => searching ? scene.users.map((user) =>
+    [user.name, user.loginName, user.id, user.qualifiedName, childLabel].join(" ").normalize("NFKC").toLowerCase()
+  ) : null, [childLabel, scene.users, searching]);
+  const filtered = useMemo(() => {
+    if (!searchText && state === "all" && role === "all") return scene.users;
+    return scene.users.filter((user, index) => {
+      if (state === "enabled" ? !user.enabled : state !== "all" && state !== user.state) return false;
+      if (searchText && !words.every((word) => searchText[index]!.includes(word))) return false;
+      if (role === "all") return true;
+      if (!workspace) {
+        if (role === "no-direct") return !user.attachments.length;
+        return role === "direct" ? user.attachments.length > 0 : user.attachments.some((attachment) => attachment.scope === "INSTALLATION");
+      }
+      const grants = associations.get(user.id)!;
+      if (role === "ungranted") return !grants.direct && !grants.inherited;
+      return role === "direct" ? grants.direct > 0 : grants.inherited > 0;
+    });
+  }, [associations, role, scene.users, searchText, state, words, workspace]);
   const hasFilters = Boolean(query || state !== "all" || role !== "all");
   const clearFilters = () => changeFilter(() => { setQuery(""); setState("all"); setRole("all"); }, { state: "all", association: null, q: null });
   const cursorMode = cursorPage > 1 || !scene.directoryComplete;
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pages);
   const visible = cursorMode ? filtered : filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
-  const checkedUsers = filtered.filter((user) => checkedIds.has(user.id));
-  const visibleCheckedUsers = visible.filter((user) => checkedIds.has(user.id));
+  const checkedUsers = checkedIds.size ? filtered.filter((user) => checkedIds.has(user.id)) : [];
+  const visibleCheckedUsers = checkedIds.size ? visible.filter((user) => checkedIds.has(user.id)) : [];
   const allChecked = visible.length > 0 && visibleCheckedUsers.length === visible.length;
   const blocked = access.busy || access.loading || filtering || !access.supportsUserBatch;
   const batchContext = { canListUsers: scene.canListUsers, supported: access.supportsUserBatch, rootId: scene.accountOwner.id, actorId: scene.currentUserId, targets: checkedUsers.map((user) => ({ id: user.id, enabled: user.enabled, canSetStatus: user.canSetStatus, canAttachPolicy: user.canAttachTenantPolicy, canDelete: user.canDelete, protected: user.protected })) };
@@ -219,8 +243,7 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
           <thead><tr><TableSelectionCell header label={batch("selectPage")} checked={allChecked ? true : visibleCheckedUsers.length ? "mixed" : false} disabled={blocked || visible.length > userBatchLimit} onChange={(checked) => setSelection({ scene, ids: checked ? visible.map((user) => user.id) : [] })} /><th scope="col">{t("user")}</th><th scope="col">{t("userType")}</th><th scope="col">{t("accessMethods")}</th><th scope="col">{workspace ? w("policyAssociations") : t("directPolicyAttachments")}</th><th scope="col">{t("status")}</th></tr></thead>
           <tbody>{visible.map((user) => <AccountUserRow key={user.id} user={user} principalId={scene.currentUserId} workspace={workspace} grants={associations.get(user.id)}
             checked={checkedIds.has(user.id)} disabled={blocked || !checkedIds.has(user.id) && checkedUsers.length >= userBatchLimit}
-            onSelect={(checked) => setSelection({ scene, ids: checked ? [...checkedIds, user.id] : [...checkedIds].filter((id) => id !== user.id) })}
-            onOpen={() => onOpen("users", user.id)} />)}</tbody>
+            onSelect={selectUser} onOpen={onOpen} />)}</tbody>
         </Table> : <EmptyState title={t(hasFilters ? "noMatchingUsers" : "noUsers")} description={t(hasFilters ? "noMatchingUsersHint" : "noUsersHint")} action={hasFilters ? <Button onClick={clearFilters} variant="secondary">{toolbarLabels.resetQuery}</Button> : undefined} />}
       <Table.Footer note={t("userPageHint")}>
         {directoryFailed ? null : cursorMode ? <TablePagination mode="cursor" disabled={access.busy || access.loading} summary={w("cursorPage", { page: cursorPage })}

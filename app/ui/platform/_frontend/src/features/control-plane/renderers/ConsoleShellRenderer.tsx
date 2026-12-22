@@ -737,7 +737,7 @@ function ConsoleProviders({ accountRepository, auditWorkspace, experience, heade
     { accountId: activationAccountId, serviceKey: product }
   ));
   const productAccess = useMemo(() => product ? { product, ready } : null, [product, ready]);
-  return <AccountAccessProvider active={roleSession.mode === "USER" && selection.section === "access" && selection.view !== "sessions" && selection.view !== "role-access"} repository={accountRepository}>
+  return <AccountAccessProvider usersFirst={selection.view === "users"} active={roleSession.mode === "USER" && selection.section === "access" && selection.view !== "sessions" && selection.view !== "role-access"} repository={accountRepository}>
     <ControlPlaneProvider experience={experience} productAccess={productAccess} repository={effectiveRepository} selection={selection}>
       <ConsoleShell activation={activation} activationAccountId={activationAccountId} auditWorkspace={auditWorkspace} experience={experience} header={header} />
     </ControlPlaneProvider>

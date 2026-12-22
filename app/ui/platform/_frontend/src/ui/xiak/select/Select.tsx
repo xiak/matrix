@@ -1,7 +1,8 @@
 "use client";
 
-import { forwardRef, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type SelectHTMLAttributes } from "react";
-import * as Menu from "@radix-ui/react-dropdown-menu";
+import { forwardRef, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type SelectHTMLAttributes } from "react";
+import { createPortal } from "react-dom";
+import * as Popper from "@radix-ui/react-popper";
 import { Check, ChevronDown } from "lucide-react";
 import { classNames } from "../utils";
 import controls from "../form/Control.module.css";
@@ -27,24 +28,37 @@ export type SelectProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "childre
   controlSize?: "small" | "default" | "large";
 };
 
+function fieldLabel(trigger: HTMLButtonElement | null) {
+  if (!trigger || trigger.hasAttribute("aria-labelledby")) return;
+  return trigger.getAttribute("aria-label") ?? (Array.from(trigger.labels ?? []).map((element) => {
+    const copy = element.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll('button, input, select, textarea, [aria-hidden="true"]').forEach((control) => control.remove());
+    return copy.textContent?.trim();
+  }).filter(Boolean).join(" ") || undefined);
+}
+
+const enabledOption = '[role="option"]:not([aria-disabled="true"])';
+
+function focusChoice(list: HTMLElement, option: HTMLElement | null) {
+  (option ?? list).focus({ preventScroll: true });
+  option?.scrollIntoView?.({ block: "nearest" });
+}
+
 export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select({
   options, value, defaultValue, onValueChange, placeholder = "", required, invalid,
-  controlSize = "default", className, disabled, name, form, onKeyDown, ...props
+  controlSize = "default", className, disabled, name, form, onKeyDown, onClick, ...props
 }, forwardedRef) {
   const initialValue = useRef(defaultValue ?? value ?? (placeholder ? "" : options.find((option) => !option.disabled)?.value ?? ""));
   const listId = useId();
   const [localValue, setLocalValue] = useState(initialValue.current);
   const selectedValue = value ?? localValue;
   const selected = options.find((option) => option.value === selectedValue);
-  const [open, setOpen] = useState(false);
+  const [popup, setPopup] = useState<{ container: HTMLElement; label?: string; shell: boolean } | null>(null);
   const [validationFailed, setValidationFailed] = useState(false);
-  const [portal, setPortal] = useState<HTMLElement | undefined>(undefined);
-  const [shellSurface, setShellSurface] = useState(false);
-  const [label, setLabel] = useState<string>();
   const trigger = useRef<HTMLButtonElement>(null);
   const native = useRef<HTMLSelectElement>(null);
-  const popup = useRef<HTMLDivElement>(null);
-  const interactedOutside = useRef(false);
+  const list = useRef<HTMLDivElement>(null);
+  const search = useRef({ text: "", at: 0 });
   const onValueChangeRef = useRef(onValueChange);
   useEffect(() => { onValueChangeRef.current = onValueChange; }, [onValueChange]);
 
@@ -66,82 +80,127 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
     return () => owner.removeEventListener("reset", reset);
   }, []);
 
-  useEffect(() => {
-    if (!open) return;
-    const frame = requestAnimationFrame(() => {
-      const active = popup.current?.querySelector<HTMLElement>('[aria-selected="true"]:not([data-disabled])')
-        ?? popup.current?.querySelector<HTMLElement>('[role="option"]:not([data-disabled])');
-      active?.focus();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [open]);
+  const nativeOptions = useMemo(() => options.map((option) =>
+    <option disabled={option.disabled} key={option.value} value={option.value}>{option.label}</option>
+  ), [options]);
 
-  function changeOpen(next: boolean) {
-    if (next && disabled) return;
-    if (next) {
-      interactedOutside.current = false;
-      // A body portal is inert behind a native modal; stay inside its top layer.
-      setPortal(trigger.current?.closest("dialog") ?? undefined);
-      setShellSurface(Boolean(trigger.current?.closest('[data-surface="shell"]')));
-      const fieldLabel = Array.from(trigger.current?.labels ?? []).map((element) => {
-        const copy = element.cloneNode(true) as HTMLElement;
-        copy.querySelectorAll('button, input, select, textarea, [aria-hidden="true"]').forEach((control) => control.remove());
-        return copy.textContent?.trim();
-      }).filter(Boolean).join(" ");
-      setLabel(trigger.current?.getAttribute("aria-label") ?? (fieldLabel || undefined));
+  const expanded = Boolean(popup) && !disabled;
+  function open(button: HTMLButtonElement) {
+    if (button.matches(":disabled")) return;
+    setPopup({
+      // A body portal is inert behind a native dialog.
+      container: button.closest("dialog") ?? button.ownerDocument.body,
+      label: fieldLabel(button),
+      shell: Boolean(button.closest('[data-surface="shell"]'))
+    });
+  }
+  if (disabled && popup) setPopup(null);
+  useLayoutEffect(() => {
+    if (!expanded || !list.current) return;
+    const popup = list.current;
+    const owner = popup.ownerDocument;
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !popup.contains(event.target) && !trigger.current?.contains(event.target)) setPopup(null);
+    };
+    owner.addEventListener("pointerdown", outside, true);
+    owner.addEventListener("focusin", outside, true);
+    search.current = { text: "", at: 0 };
+    focusChoice(popup, popup.querySelector<HTMLElement>(enabledOption + '[aria-selected="true"]')
+      ?? popup.querySelector<HTMLElement>(enabledOption));
+    return () => {
+      owner.removeEventListener("pointerdown", outside, true);
+      owner.removeEventListener("focusin", outside, true);
+    };
+  }, [expanded]);
+
+  function close(option?: HTMLElement) {
+    setPopup(null);
+    trigger.current?.focus({ preventScroll: true });
+    if (option?.dataset.value !== undefined) choose(option.dataset.value);
+  }
+
+  function navigate(event: React.KeyboardEvent<HTMLDivElement>) {
+    event.stopPropagation();
+    if (event.nativeEvent.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+    const popup = event.currentTarget;
+    const current = popup.ownerDocument.activeElement;
+    const key = event.key;
+    if (key === "Escape" || key === "Tab" || key === "Enter" || key === " ") {
+      event.preventDefault();
+      close(key !== "Escape" && current instanceof HTMLElement && current.matches(enabledOption) ? current : undefined);
+      return;
     }
-    setOpen(next);
+    const items = Array.from(popup.querySelectorAll<HTMLElement>(enabledOption));
+    if (!items.length) return;
+    const index = items.findIndex((item) => item === current);
+    const next = (index + 1) % items.length;
+    let target: HTMLElement | undefined;
+    if (key === "ArrowDown") target = items[next];
+    else if (key === "ArrowUp") target = items[index <= 0 ? items.length - 1 : index - 1];
+    else if (key === "Home") target = items[0];
+    else if (key === "End") target = items.at(-1);
+    else if (key.length === 1) {
+      const previous = event.timeStamp - search.current.at < 700 ? search.current.text : "";
+      const letter = key.toLowerCase();
+      const text = previous === letter ? letter : previous + letter;
+      search.current = { text, at: event.timeStamp };
+      const start = text.length > 1 ? Math.max(index, 0) : next;
+      target = [...items.slice(start), ...items.slice(0, start)].find((item) => item.textContent?.toLowerCase().startsWith(text));
+    } else return;
+    event.preventDefault();
+    if (target) focusChoice(popup, target);
   }
 
   return <span className={styles.root}>
-    <Menu.Root modal={false} open={open} onOpenChange={changeOpen}>
-      <Menu.Trigger asChild disabled={disabled}>
-        <button {...props} aria-haspopup="listbox" aria-controls={open ? listId : undefined} aria-expanded={open} aria-required={required || props["aria-required"] || undefined}
-          aria-invalid={invalid || validationFailed || props["aria-invalid"] || undefined}
-          className={classNames(controls.control, styles.trigger, className)} data-size={controlSize}
-          data-placeholder={!selected || undefined} disabled={disabled} form={form}
-          onKeyDown={(event) => {
-            onKeyDown?.(event);
-            if (event.defaultPrevented || disabled) return;
-            if (event.key === "ArrowUp") { event.preventDefault(); changeOpen(true); }
-          }}
-          ref={(element) => {
-            trigger.current = element;
-            if (typeof forwardedRef === "function") forwardedRef(element);
-            else if (forwardedRef) forwardedRef.current = element;
-          }} role="combobox" type="button">
-          <span className={styles.value}>{selected?.label ?? placeholder}</span><ChevronDown aria-hidden="true" className={styles.icon} />
-        </button>
-      </Menu.Trigger>
-      <Menu.Portal container={portal}>
-        <Menu.Content align="start" aria-label={label} aria-labelledby={props["aria-labelledby"]} id={listId}
+    <button {...props} aria-haspopup="listbox" aria-controls={expanded ? listId : undefined} aria-expanded={expanded} aria-required={required || props["aria-required"] || undefined}
+      aria-invalid={invalid || validationFailed || props["aria-invalid"] || undefined}
+      className={classNames(controls.control, styles.trigger, className)} data-size={controlSize} data-state={expanded ? "open" : "closed"}
+      data-placeholder={!selected || undefined} disabled={disabled} form={form}
+      onClick={(event) => {
+        onClick?.(event);
+        if (event.defaultPrevented) return;
+        if (expanded) close();
+        else open(event.currentTarget);
+      }}
+      onKeyDown={(event) => {
+        onKeyDown?.(event);
+        if (event.defaultPrevented || disabled) return;
+        if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); open(event.currentTarget); }
+      }}
+      ref={(element) => {
+        trigger.current = element;
+        if (typeof forwardedRef === "function") forwardedRef(element);
+        else if (forwardedRef) forwardedRef.current = element;
+      }} role="combobox" type="button">
+      <span className={styles.value}>{selected?.label ?? placeholder}</span><ChevronDown aria-hidden="true" className={styles.icon} />
+    </button>
+    {popup && createPortal(
+      <Popper.Root>
+        <Popper.Anchor virtualRef={trigger} />
+        <Popper.Content align="start" aria-label={popup.label} aria-labelledby={props["aria-labelledby"]} id={listId}
           className={classNames(menu.popup, styles.popup)} collisionPadding={10}
-          data-surface={shellSurface ? "shell" : undefined} loop
-          onCloseAutoFocus={(event) => { event.preventDefault(); if (!interactedOutside.current) trigger.current?.focus(); }}
-          onEscapeKeyDown={(event) => { event.preventDefault(); event.stopPropagation(); setOpen(false); }}
-          onInteractOutside={() => { interactedOutside.current = true; }}
-          onKeyDown={(event) => {
-            event.stopPropagation();
-            // Match native select: Tab accepts the focused choice and closes;
-            // the next Tab continues from the control in the form's order.
-            if (event.key === "Tab") { event.preventDefault(); setOpen(false); }
-          }}
-          ref={popup} role="listbox" sideOffset={7.5}>
-          {options.map((option) => <Menu.Item aria-selected={option.value === selectedValue}
-            className={menu.item} disabled={option.disabled} key={option.value}
-            onKeyDown={(event) => { if (event.key === "Tab" && !option.disabled) choose(option.value); }}
-            onSelect={() => choose(option.value)} role="option" textValue={option.label}>
+          data-surface={popup.shell ? "shell" : undefined} data-state="open"
+          onKeyDown={navigate} ref={list} role="listbox" sideOffset={7.5} tabIndex={-1}>
+          {options.map((option) => <div aria-selected={option.value === selectedValue} aria-disabled={option.disabled}
+            className={menu.item} data-disabled={option.disabled || undefined} data-value={option.value} key={option.value}
+            onPointerDown={(event) => { if (option.disabled) event.preventDefault(); }}
+            onPointerMove={(event) => {
+              if (!option.disabled && event.pointerType === "mouse") event.currentTarget.focus({ preventScroll: true });
+            }}
+            onClick={(event) => { if (!option.disabled) close(event.currentTarget); }}
+            role="option" tabIndex={-1}>
             <span>{option.label}</span>{option.value === selectedValue ? <span className={menu.check}><Check aria-hidden="true" /></span> : null}
-          </Menu.Item>)}
-        </Menu.Content>
-      </Menu.Portal>
-    </Menu.Root>
+          </div>)}
+        </Popper.Content>
+      </Popper.Root>,
+      popup.container
+    )}
     {/* Native submission, validation and autofill stay behind the themed control. */}
     <select aria-hidden="true" className={styles.native} disabled={disabled} form={form} name={name}
       onChange={(event) => choose(event.target.value)} onInvalid={(event) => { event.preventDefault(); setValidationFailed(true); trigger.current?.focus(); }}
       ref={native} required={required} tabIndex={-1} value={selectedValue}>
       {!options.some((option) => option.value === "") ? <option value="">{placeholder}</option> : null}
-      {options.map((option) => <option disabled={option.disabled} key={option.value} value={option.value}>{option.label}</option>)}
+      {nativeOptions}
     </select>
   </span>;
 });

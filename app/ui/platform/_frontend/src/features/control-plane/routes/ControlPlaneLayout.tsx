@@ -72,7 +72,7 @@ function PlatformWorkspace({ section, view }: { section: Section; view: AccountA
               })}
             </nav>}
             <div className={styles.content}>
-              <AccountAccessProvider active={showAccess && view !== "sessions" && view !== "role-access"}>
+              <AccountAccessProvider usersFirst={view === "users"} active={showAccess && view !== "sessions" && view !== "role-access"}>
                 <DirectoryQueryProvider><AccessContent view={view} /></DirectoryQueryProvider>
               </AccountAccessProvider>
             </div>

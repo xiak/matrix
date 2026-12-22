@@ -308,8 +308,10 @@ export function WorkspaceSelection({ label, options, value, onChange, limit = 30
   const t = useTranslations("IamWorkspace");
   const selectionLimit = Math.max(1, Math.floor(limit));
   const showLimit = options.length > selectionLimit || value.length >= selectionLimit;
-  return <Transfer options={options.map((option) => ({ id: option.id, label: option.name, description: option.description }))} remaining={Math.max(0, selectionLimit - value.length)}
-    selected={value.map((id) => { const option = options.find((entry) => entry.id === id); return { id, label: option?.name ?? id, description: option?.description }; })}
+  const entries = useMemo(() => options.map(({ id, name, description }) => ({ id, label: name, description })), [options]);
+  const byId = useMemo(() => new Map(entries.map((entry) => [entry.id, entry])), [entries]);
+  const selected = useMemo(() => value.map((id) => byId.get(id) ?? { id, label: id }), [byId, value]);
+  return <Transfer options={entries} remaining={Math.max(0, selectionLimit - value.length)} selected={selected}
     onSelect={(ids, checked) => { const next = checked ? [...new Set([...value, ...ids])] : value.filter((id) => !ids.includes(id)); if (!checked || next.length <= selectionLimit) onChange(next); }} onClear={() => onChange([])}
     labels={{
       ...workspaceSelectionLabels(t), available: label, selected: t("selectCount", { count: value.length }),

@@ -25,6 +25,8 @@ type CursorPagination = {
 
 export type TablePaginationProps = PagePagination | CursorPagination;
 
+const pageSizes = ["10", "20", "50"].map((value) => ({ value, label: value }));
+
 // Known totals and opaque backend cursors share one visual control. Cursor
 // callers state only what they actually know; the component never fabricates
 // a total or exposes a page-size selector the backend cannot honour.
@@ -39,7 +41,7 @@ export function TablePagination(props: TablePaginationProps) {
     <div className={styles.paginationControls}>
       {!cursor ? <Select className={styles.pageSize} controlSize="small" aria-label={props.labels.pageSize} disabled={disabled} value={String(props.pageSize)}
         onValueChange={(value) => props.onPageSizeChange(Number(value))}
-        options={[10, 20, 50].map((size) => ({ value: String(size), label: String(size) }))} /> : null}
+        options={pageSizes} /> : null}
       <Button variant="ghost" size="small" iconOnly disabled={disabled || previous.disabled} aria-label={previous.label} onClick={previous.onClick}><ChevronLeft aria-hidden="true" /></Button>
       <Button variant="ghost" size="small" iconOnly disabled={disabled || next.disabled} aria-label={next.label} onClick={next.onClick}><ChevronRight aria-hidden="true" /></Button>
       {props.trailing}

@@ -223,7 +223,7 @@ function DirectoryGuardProbe({ view }: { view: AccountAccessView }) {
 
 async function openDirectoryGuard(repository: AccountRepository, view: AccountAccessView) {
   const user = userEvent.setup({ delay: null });
-  render(<LocaleProvider><SessionProvider repository={iam()}><AccountAccessProvider repository={repository}>
+  render(<LocaleProvider><SessionProvider repository={iam()}><AccountAccessProvider usersFirst={view === "users"} repository={repository}>
     <DirectoryGuardProbe view={view} />
   </AccountAccessProvider></SessionProvider></LocaleProvider>);
   await user.click(screen.getByRole("button", { name: "login-directory-probe" }));
@@ -861,6 +861,33 @@ describe("account access", () => {
     await user.click(screen.getByRole("button", { name: "Switch language" }));
     expect(screen.getByRole("tab", { name: "Access methods" }).getAttribute("aria-selected")).toBe("true");
     expect(repository.execute).not.toHaveBeenCalled();
+  });
+
+  it("lets users search the verified first page while other directories load, without authorizing commands", async () => {
+    let finish!: (result: ReturnType<typeof directory>) => void;
+    const pending = new Promise<ReturnType<typeof directory>>((resolve) => { finish = resolve; });
+    const repository = accounts({ listPolicies: vi.fn((_credential, platform) => platform ? pending : Promise.resolve(directory(false))) });
+    const user = await openDirectoryGuard(repository, "users");
+    await screen.findByRole("button", { name: "查看用户 developer" });
+    expect((screen.getByRole("button", { name: "创建用户" }) as HTMLButtonElement).disabled).toBe(true);
+    const search = screen.getByRole("searchbox", { name: "搜索用户" });
+    await user.type(search, "ＤｅｖＥｌｏｐｅｒ  child-a");
+    await waitFor(() => expect(screen.getByRole("table").hasAttribute("aria-busy")).toBe(false));
+    expect(screen.getByRole("button", { name: "查看用户 developer" })).toBeTruthy();
+    await act(async () => finish(directory(true)));
+    await waitFor(() => expect((screen.getByRole("button", { name: "创建用户" }) as HTMLButtonElement).disabled).toBe(false));
+    expect((screen.getByRole("searchbox", { name: "搜索用户" }) as HTMLInputElement).value).toBe("ＤｅｖＥｌｏｐｅｒ  child-a");
+    expect(repository.listUsers).toHaveBeenCalledTimes(1);
+  });
+
+  it("withdraws the early user directory when another read expires the session", async () => {
+    let expire!: (error: HttpProblem) => void;
+    const repository = accounts({ listAccounts: vi.fn(() => new Promise<never>((_, reject) => { expire = reject; })) });
+    await openDirectoryGuard(repository, "users");
+    await screen.findByRole("button", { name: "查看用户 developer" });
+    await act(async () => expire(new HttpProblem(401, "SESSION_EXPIRED")));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "查看用户 developer" })).toBeNull());
+    expect(screen.queryByRole("button", { name: "创建用户" })).toBeNull();
   });
 
   it("filters subusers without hiding the separately projected account owner", async () => {
