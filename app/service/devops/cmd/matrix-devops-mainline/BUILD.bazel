@@ -41,6 +41,7 @@ go_test(
     embed = [":matrix-devops-mainline_lib"],
     deps = [
         "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/data/executorgatewayhttp",
         "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/usecase/mainline",
     ],
