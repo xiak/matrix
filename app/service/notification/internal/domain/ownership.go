@@ -3,9 +3,11 @@ package domain
 // Ownership advances only with a committed command. A heartbeat is the
 // index of the last proof, never a wall clock supplied by a remote site.
 type Ownership struct {
-	Owner uint64
-	Epoch uint64
-	Pulse uint64
+	Owner      uint64
+	Epoch      uint64
+	Pulse      uint64
+	Drain      uint64
+	PulsesLeft int
 }
 
 type Election struct {
@@ -13,6 +15,7 @@ type Election struct {
 	Epoch     uint64
 	LastPulse uint64
 	Return    bool
+	Drain     uint64
 }
 
 func (o Ownership) Apply(e Election, index uint64) (Ownership, error) {
@@ -20,8 +23,14 @@ func (o Ownership) Apply(e Election, index uint64) (Ownership, error) {
 		return o, Conflict
 	}
 	if o.Owner == e.Site {
-		if e.Return || e.LastPulse != 0 {
+		if e.Return || e.LastPulse != 0 || e.Drain != 0 {
 			return o, Conflict
+		}
+		if o.Drain != 0 {
+			o.PulsesLeft--
+			if o.PulsesLeft == 0 {
+				o.Drain = 0
+			}
 		}
 	} else {
 		// The recovered primary may only take back a healthy service
@@ -31,10 +40,24 @@ func (o Ownership) Apply(e Election, index uint64) (Ownership, error) {
 			if e.Site != 1 || e.LastPulse != 0 {
 				return o, Conflict
 			}
-		} else if e.LastPulse != o.Pulse {
+			// Freeze new claims, never new ingress. Existing claims can
+			// finish and save their receipts under the current epoch.
+			if e.Drain == 0 {
+				if o.Drain != 0 {
+					return o, Conflict
+				}
+				o.Drain = index
+				o.PulsesLeft = 10
+				return o, nil
+			}
+			if e.Drain != o.Drain {
+				return o, Conflict
+			}
+		} else if e.LastPulse != o.Pulse || e.Drain != 0 {
 			return o, Conflict
 		}
 		o.Owner, o.Epoch = e.Site, index
+		o.Drain, o.PulsesLeft = 0, 0
 	}
 	o.Pulse = index
 	return o, nil

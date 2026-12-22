@@ -313,6 +313,7 @@ type sinkWindow struct {
 	success             map[string]time.Time
 	times               []time.Time
 	duplicates, invalid int
+	duplicateOf         []time.Time
 }
 
 func (x *trial) protectedReceiver(b string) (subscriber, *sinkWindow) {
@@ -333,6 +334,7 @@ func (x *trial) protectedReceiver(b string) (subscriber, *sinkWindow) {
 		}
 		if _, exists := v.success[msg.DeliveryID]; exists {
 			v.duplicates++
+			v.duplicateOf = append(v.duplicateOf, v.success[msg.DeliveryID])
 		} else {
 			at := time.Now()
 			v.success[msg.DeliveryID] = at
@@ -364,6 +366,29 @@ func (g notificationTrial) waitSite(url string, owner uint64) siteStatus {
 	g.t.Fatal("site not prepared", owner, status, last)
 	return status
 }
+
+// Only the direct load uses this client. Count a retry sent to a
+// different site separately from a client resubmission or a /ready probe.
+type ingressCounts struct {
+	http.RoundTripper
+	retried, unknown atomic.Int64
+}
+
+func (c *ingressCounts) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, e := c.RoundTripper.RoundTrip(r)
+	if e != nil {
+		c.unknown.Add(1)
+		return resp, e
+	}
+	n, parse := strconv.Atoi(resp.Header.Get("X-Matrix-Ingress-Attempts"))
+	if parse != nil || n < 1 || n > 3 {
+		c.unknown.Add(1)
+	} else {
+		c.retried.Add(int64(n - 1))
+	}
+	return resp, e
+}
+
 func TestNotificationRecovery(t *testing.T) {
 	if os.Getenv("MATRIX_POOL_COSTS") != "recovery" || os.Getenv("MATRIX_PUBLICATION_BIN") == "" {
 		t.Skip("isolated three-voter trial")
@@ -496,6 +521,8 @@ func TestNotificationRecovery(t *testing.T) {
 		out[2].CPU["edge"] = containerCPU(x, "front")
 		return out
 	}
+	metrics := &ingressCounts{RoundTripper: tr}
+	send := trial{client: &http.Client{Transport: metrics, Timeout: x.client.Timeout}}
 	baseline := samples()
 	start := time.Now()
 	for _, m := range g.subscribers {
@@ -510,7 +537,7 @@ func TestNotificationRecovery(t *testing.T) {
 					for prior := peak.Load(); n > prior && !peak.CompareAndSwap(prior, n); prior = peak.Load() {
 					}
 					for {
-						status, body, err := g.request(g.url, m.key, "messages", message)
+						status, body, err := send.request(g.url, m.key, "messages", message)
 						if status == 200 && err == nil {
 							var row observationRow
 							if json.Unmarshal(body, &row) != nil || row.ID != id || row.Kind != kind(m.binding) || row.Accepted.IsZero() {
@@ -667,7 +694,7 @@ func TestNotificationRecovery(t *testing.T) {
 	if remote && bytes == 0 {
 		t.Fatal("no encrypted traffic")
 	}
-	report := doc{"stop_us": stopped.Sub(loss).Microseconds(), "regions": zones, "peak": peak.Load(), "duration_ms": elapsed, "direct": mark(), "retries": retries.Load(), "sites": final, "bytes": bytes, "primary": returned, "secondary": standby, "caught": caught, "ack_latency": quantiles(ack.latency), "takeover": interruption(t, ack.acks, stopped), "return": interruption(t, ack.acks, back), "return_us": returnTime.Microseconds()}
+	report := doc{"forward_retries": metrics.retried.Load(), "unobserved": metrics.unknown.Load(), "stop_us": stopped.Sub(loss).Microseconds(), "regions": zones, "peak": peak.Load(), "duration_ms": elapsed, "direct": mark(), "retries": retries.Load(), "sites": final, "bytes": bytes, "primary": returned, "secondary": standby, "caught": caught, "ack_latency": quantiles(ack.latency), "takeover": interruption(t, ack.acks, stopped), "return": interruption(t, ack.acks, back), "return_us": returnTime.Microseconds()}
 	var attempts int64
 	for i, m := range g.subscribers {
 		schema := "tenancy"
@@ -708,10 +735,17 @@ func TestNotificationRecovery(t *testing.T) {
 			delete(rows, id)
 			elapsedUS = append(elapsedUS, row.Delivered.Sub(row.Accepted).Microseconds())
 		}
-		report[m.binding] = doc{"delivered": len(ids), "business": 4, "duplicates": window.duplicates, "takeover": interruption(t, window.times, stopped), "return": interruption(t, window.times, back), "delay": quantiles(elapsedUS)}
+		priorToStop := 0
+		for _, at := range window.duplicateOf {
+			if !at.After(stopped) {
+				priorToStop++
+			}
+		}
+		report[m.binding] = doc{"duplicate_original_before_stop": priorToStop, "delivered": len(ids), "business": 4, "duplicates": window.duplicates, "takeover": interruption(t, window.times, stopped), "return": interruption(t, window.times, back), "delay": quantiles(elapsedUS)}
 		attempts += int64(len(ids) + window.duplicates)
+		duplicates := window.duplicates
 		window.Unlock()
-		t.Log(m.binding, "10000 IDs both journals, 4 real SaaS records, foreign reads denied", window.duplicates, "duplicate callbacks")
+		t.Log(m.binding, "10000 IDs both journals, 4 real SaaS records, foreign reads denied", duplicates, "duplicate callbacks, first delivery before stop", priorToStop)
 	}
 	expense := recoveryBill(t, tariff, elapsed, final[:], bytes, attempts)
 	revenue, actual, e := prices.SettleBundle(price, expense.Total, 2*count, count)

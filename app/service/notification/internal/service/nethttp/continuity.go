@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -85,6 +86,54 @@ func Ingress(sites []string) (http.Handler, error) {
 	tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13}, MaxIdleConnsPerHost: 128, IdleConnTimeout: 45 * time.Second, DisableCompression: true}
 	client := http.Client{Transport: tr, Timeout: 2800 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var preferred atomic.Uint32
+	// Pool the availability check, never the caller's credentials or result.
+	// One probe loop covers a whole burst during an election.
+	type probe struct {
+		done chan struct{}
+		ok   bool
+	}
+	var pending atomic.Pointer[probe]
+	waitForOwner := func(ctx context.Context) bool {
+		for {
+			if other := pending.Load(); other != nil {
+				select {
+				case <-other.done:
+					return other.ok
+				case <-ctx.Done():
+					return false
+				}
+			}
+			p := &probe{done: make(chan struct{})}
+			if !pending.CompareAndSwap(nil, p) {
+				continue
+			}
+			defer func() { pending.Store(nil); close(p.done) }()
+			for ctx.Err() == nil {
+				for i, site := range sites {
+					round, cancel := context.WithTimeout(ctx, 450*time.Millisecond)
+					req, e := http.NewRequestWithContext(round, "GET", site+"/ready", nil)
+					if e == nil {
+						res, err := client.Do(req)
+						if err == nil {
+							res.Body.Close()
+							p.ok = res.StatusCode == 204
+						}
+					}
+					cancel()
+					if p.ok {
+						preferred.Store(uint32(i))
+						return true
+					}
+				}
+				select {
+				case <-ctx.Done():
+					return false
+				case <-time.After(120 * time.Millisecond):
+				}
+			}
+			return false
+		}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		path := r.URL.Path
@@ -101,12 +150,19 @@ func Ingress(sites []string) (http.Handler, error) {
 			w.WriteHeader(400)
 			return
 		}
+		ctx, cancel := context.WithTimeout(r.Context(), 4800*time.Millisecond)
+		defer cancel()
 		start := preferred.Load()
-		for attempt := uint32(0); attempt < 2; attempt++ {
+		for attempt := uint32(0); attempt < 3; attempt++ {
+			if attempt == 2 {
+				if path == "/ready" || !waitForOwner(ctx) {
+					break
+				}
+				start = preferred.Load()
+			}
 			index := (start + attempt) % 2
-			ctx := r.Context()
 			if ctx.Err() != nil {
-				return
+				break
 			}
 			req, err := http.NewRequestWithContext(ctx, r.Method, sites[index]+path, bytes.NewReader(payload))
 			if err != nil {
@@ -117,6 +173,9 @@ func Ingress(sites []string) (http.Handler, error) {
 				for _, v := range r.Header.Values(h) {
 					req.Header.Add(h, v)
 				}
+			}
+			if submit {
+				w.Header().Set("X-Matrix-Ingress-Attempts", strconv.Itoa(int(attempt)+1))
 			}
 			res, e := client.Do(req)
 			if e == nil {

@@ -9,6 +9,7 @@ import (
 )
 
 type Replication interface {
+	Drained(context.Context) (bool, error)
 	Sync(context.Context) error
 	Elect(context.Context, domain.Election) error
 	Position() (domain.Ownership, uint64, uint64, int64)
@@ -29,14 +30,16 @@ var unavailable = errors.New("site unavailable")
 
 func (c Continuity) status() SiteStatus {
 	o, index, commit, sent := c.Log.Position()
+	return SiteStatus{c.Site, o.Owner, o.Epoch, index, commit, sent, index >= commit && c.prepared()}
+}
+func (c Continuity) prepared() bool {
 	v := c.Dispatch.Status()
-	ready := v.Healthy && index >= commit
 	for _, p := range v.Pools {
 		if p.State != "ready" && p.State != "parked" {
-			ready = false
+			return false
 		}
 	}
-	return SiteStatus{c.Site, o.Owner, o.Epoch, index, commit, sent, ready}
+	return v.Healthy
 }
 
 func (c Continuity) Inspect(ctx context.Context) (SiteStatus, error) {
@@ -82,7 +85,40 @@ func (c Continuity) Failback(ctx context.Context, epoch uint64) error {
 	if !state.Prepared || state.Owner != 2 || state.Epoch != epoch {
 		return domain.Conflict
 	}
-	return c.Log.Elect(ctx, domain.Election{Site: 1, Epoch: epoch, Return: true})
+	move := domain.Election{Site: 1, Epoch: epoch, Return: true}
+	if e = c.Log.Elect(ctx, move); e != nil {
+		return e
+	}
+	now, _, _, _ := c.Log.Position()
+	move.Drain = now.Drain
+	if move.Drain == 0 {
+		return domain.Conflict
+	}
+	poll := time.NewTicker(25 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		ok, err := c.Log.Drained(ctx)
+		if err != nil {
+			return err
+		}
+		if ok {
+			if e = c.Log.Sync(ctx); e != nil {
+				return e
+			}
+			fresh, _, _, _ := c.Log.Position()
+			if fresh.Drain != move.Drain || !c.prepared() {
+				return domain.Conflict
+			}
+			// The final ordered command rechecks that exact drain and the
+			// durable outstanding claims. Re-read the epoch after a lost reply.
+			return c.Log.Elect(ctx, move)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-poll.C:
+		}
+	}
 }
 
 func (c Continuity) Monitor(ctx context.Context) error {

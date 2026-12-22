@@ -21,6 +21,18 @@ type Journal struct {
 
 func prefix(b string) string { return "notification:{" + b + "}:" }
 func (j Journal) Check(ctx context.Context) error {
+	// Dropping the protection block must not turn a committed projection
+	// or a witness into a writable standalone journal.
+	present, e := j.Client.Exists(ctx, logKey).Result()
+	if e != nil {
+		return e
+	}
+	if (present == 1) != (j.Protection != nil) {
+		return domain.Invalid
+	}
+	return j.durable(ctx)
+}
+func (j Journal) durable(ctx context.Context) error {
 	// A cache with eviction or no append log must never acknowledge messages.
 	m, err := j.Client.ConfigGet(ctx, "appendonly").Result()
 	if err != nil {

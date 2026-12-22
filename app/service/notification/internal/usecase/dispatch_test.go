@@ -8,6 +8,7 @@ import (
 	"time"
 
 	notification "github.com/xiak/matrix/api/notification/v1"
+	"github.com/xiak/matrix/app/service/notification/internal/domain"
 )
 
 type dispatchTrial struct {
@@ -336,5 +337,59 @@ func TestRegionalFenceAndFailover(t *testing.T) {
 				t.Fatal("replayed ownership change")
 			}
 		})
+	}
+}
+
+type recoveryProof struct {
+	owner     domain.Ownership
+	index     uint64
+	err       error
+	elections int
+}
+
+func (p *recoveryProof) Drained(context.Context) (bool, error) { return true, nil }
+func (p *recoveryProof) Sync(context.Context) error            { return p.err }
+func (p *recoveryProof) Elect(_ context.Context, e domain.Election) error {
+	p.elections++
+	v, err := p.owner.Apply(e, uint64(50+p.elections))
+	p.owner = v
+	return err
+}
+func (p *recoveryProof) Position() (domain.Ownership, uint64, uint64, int64) {
+	return p.owner, p.index, 50, 0
+}
+
+func TestRecoveryRequiresFreshMajorityReplayedJournalAndPreparedConsumers(t *testing.T) {
+	ctx := t.Context()
+	p := &recoveryProof{owner: domain.Ownership{Owner: 2, Epoch: 19, Pulse: 45}, index: 49}
+	d := &Dispatcher{}
+	status := func(s string) {
+		d.status.Store(&DispatchStatus{Healthy: true, Pools: map[int]DispatchPool{1: {State: s}}})
+	}
+	c := Continuity{Site: 1, Log: p, Dispatch: d}
+	status("ready")
+	if c.Ready(ctx) == nil || c.Failback(ctx, 19) == nil {
+		t.Fatal("stale primary accepted work")
+	}
+	p.index = 50
+	status("starting")
+	if c.Failback(ctx, 19) == nil {
+		t.Fatal("unprepared consumer")
+	}
+	status("ready")
+	p.err = errors.New("no majority")
+	if c.Failback(ctx, 19) == nil {
+		t.Fatal("lost proof")
+	}
+	p.err = nil
+	if c.Failback(ctx, 18) == nil || p.elections != 0 {
+		t.Fatal("unapproved election")
+	}
+	if c.Failback(ctx, 19) != nil || p.elections != 2 || c.Term() != 52 || c.Confirm(ctx, 19) == nil || c.Confirm(ctx, 52) != nil {
+		t.Fatal("return fence")
+	}
+	p.err = errors.New("partition")
+	if c.Confirm(ctx, 52) == nil || c.Ready(ctx) == nil {
+		t.Fatal("minority serving")
 	}
 }

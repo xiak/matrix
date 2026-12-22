@@ -28,7 +28,7 @@ func OpenVotes(ctx context.Context, c *redis.Client, identity string, bootstrap 
 	if identity == "" {
 		return nil, domain.Invalid
 	}
-	if err := (Journal{Client: c}).Check(ctx); err != nil {
+	if err := (Journal{Client: c}).durable(ctx); err != nil {
 		return nil, err
 	}
 	for name, want := range map[string]string{"appendfsync": "always", "no-appendfsync-on-rewrite": "no"} {
