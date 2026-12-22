@@ -59,7 +59,13 @@ these approved routes. The first route retains its original files on upgrade.
 Each additional route stores its own `pool.json`, `request.json`, workspace
 and publication journal under `route-<profile digest hex>`. The agent reads
 provider credentials and the signing key from the account directory.
-Isolated builds receive only the current source snapshot.
+Isolated builds receive only the current source snapshot and selected build
+package. For [dedicated nodes](devops/FEAT-015-design.md#66-专属节点调度与故障接管),
+`environment.json` also specifies `workers.address`, `workers.namespace` and
+`workers.nodes`, a list of names and enrolled SPIFFE identities. The publisher
+uses `pool-server.crt`, `pool-server.key` and `pool-runner-ca.pem` from its private
+account directory. It accepts only the current ticket's result from its
+assigned certificate. No worker can publish, sign or deploy.
 
 All inputs are private regular files. Keep the directory and its receipts
 outside the source tree. The operator must preserve it across retries. The
