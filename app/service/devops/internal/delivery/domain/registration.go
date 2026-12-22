@@ -239,7 +239,7 @@ func (p PoolPolicy) validSize() bool {
 	default:
 		return false
 	}
-	return devops.ValidPoolNodes("", p.Nodes) && p.MinNodes >= minimum && p.MinNodes <= p.Parallelism && p.Parallelism <= strings.Count(p.Nodes, ",")+1
+	return devops.ValidPoolNodes("", p.Nodes) && p.Parallelism > 0 && p.MinNodes >= minimum && p.MinNodes <= p.Parallelism && p.Parallelism <= strings.Count(p.Nodes, ",")+1
 }
 
 // Target returns the number of healthy slots to keep active. Busy slots
