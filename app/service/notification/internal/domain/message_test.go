@@ -132,3 +132,47 @@ func TestContinuousQuietWindow(t *testing.T) {
 		t.Fatal("unexpected wake or stranded work")
 	}
 }
+
+func TestRecoveryOwnershipFencesLateVotesAndOldWriters(t *testing.T) {
+	state := Ownership{Owner: 1, Epoch: 1, Pulse: 10}
+	late := Election{Site: 2, Epoch: 1, LastPulse: 10}
+	state, e := state.Apply(Election{Site: 1, Epoch: 1}, 11)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, v := range []Election{late, {Site: 3, Epoch: 1, LastPulse: 11}, {Site: 2, Epoch: 1, Return: true}} {
+		if next, e := state.Apply(v, 12); e != Conflict || next != state {
+			t.Fatalf("invalid takeover %+v", v)
+		}
+	}
+	away, e := state.Apply(Election{Site: 2, Epoch: 1, LastPulse: 11}, 13)
+	if e != nil || away.Allows(1, 1) || !away.Allows(2, 13) {
+		t.Fatal("takeover did not fence previous owner")
+	}
+	draining, e := away.Apply(Election{Site: 1, Epoch: 13, Return: true}, 16)
+	if e != nil || draining.Owner != 2 || draining.Drain != 16 {
+		t.Fatal("cutover before drain")
+	}
+	expired := draining
+	for i := uint64(17); i <= 26; i++ {
+		expired, e = expired.Apply(Election{Site: 2, Epoch: 13}, i)
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	if expired.Drain != 0 || expired.Owner != 2 {
+		t.Fatal("abandoned return did not resume dispatch")
+	}
+	if _, e = expired.Apply(Election{Site: 1, Epoch: 13, Return: true, Drain: 16}, 27); e != Conflict {
+		t.Fatal("stale drain approved")
+	}
+	back, e := draining.Apply(Election{Site: 1, Epoch: 13, Return: true, Drain: 16}, 18)
+	if e != nil || back.Allows(1, 1) || back.Allows(2, 13) || !back.Allows(1, 18) {
+		t.Fatal("previous generation usable after return")
+	}
+	for _, v := range []Election{{Site: 1, Epoch: 13, Return: true}, {Site: 2, Epoch: 18, LastPulse: 11}} {
+		if next, e := back.Apply(v, 19); e != Conflict || next != back {
+			t.Fatal("replayed operation changed ownership")
+		}
+	}
+}

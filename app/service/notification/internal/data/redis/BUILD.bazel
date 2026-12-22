@@ -1,3 +1,4 @@
+load("@rules_go//go:def.bzl", "go_test")
 load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
@@ -16,5 +17,16 @@ matrix_go_library(
         "@io_etcd_go_raft_v3//:raft",
         "@io_etcd_go_raft_v3//raftpb",
         "@org_golang_google_protobuf//proto",
+    ],
+)
+
+go_test(
+    name = "redis_test",
+    srcs = ["votes_test.go"],
+    embed = [":redis"],
+    deps = [
+        "//app/service/notification/internal/domain",
+        "@com_github_redis_go_redis_v9//:go-redis",
+        "@io_etcd_go_raft_v3//raftpb",
     ],
 )

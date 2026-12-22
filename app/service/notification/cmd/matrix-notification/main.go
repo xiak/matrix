@@ -98,8 +98,10 @@ func run(ctx context.Context) error {
 	client := redis.NewClient(opt)
 	defer client.Close()
 	store := journal.Journal{Client: client}
-	if err = store.Check(ctx); err != nil {
-		return err
+	if cfg.Protection == nil {
+		if err = store.Check(ctx); err != nil {
+			return err
+		}
 	}
 	router := usecase.Router{Store: store, Authority: cfg.Routes, Channel: cfg.Routes, Now: time.Now, Usage: cfg.Routes.Usage()}
 	var runVotes func(context.Context) error
