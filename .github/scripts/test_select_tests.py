@@ -113,6 +113,9 @@ class SelectionTests(unittest.TestCase):
         export = ci.ASSETS + 'index.html'
         for change in (None, {export}, {ci.UI + 'src/ui/xiak/table/Table.tsx'},
                        {ci.UI + 'src/features/auth/renderers/AccountUserDirectory.tsx', export},
+                       {ci.UI + 'src/features/control-plane/renderers/ExperienceContentRenderer.tsx', export},
+                       {ci.UI + 'src/features/auth/renderers/LiveRoleManagement.tsx'},
+                       {ci.UI + 'src/ui/xiak/transfer/Transfer.tsx'}, {ci.UI + 'src/ui/xiak/select/Select.tsx'},
                        {ci.UI + 'src/styles/tokens.css'}, {'test/authorityprocess/directory_performance.mjs'},
                        {'test/authorityprocess/process_e2e_test.go'}, {'.github/workflows/tests.yml'}):
             self.assertTrue(ci.scope(change)[0]['directory_performance'], change)

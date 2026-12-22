@@ -189,15 +189,18 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pages);
   const visible = cursorMode ? filtered : filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
-  // Search always returns to page one. Reuse only this projection of a
-  // complete, authorized directory. A new scene discards its entire body.
-  const pageSource = pageSize > 10 && !cursorMode && currentPage === 1 && state === "all" && role === "all"
+  // Keep one first-page body for this complete, authorized directory. Growing
+  // the page reconciles only the new rows. Returning from a later page or a
+  // search can reuse it, but never across a change of scope or authority.
+  const pageSource = !cursorMode && state === "all" && role === "all"
     && scene.canListUsers && !directoryFailed && !entityId ? scene : null;
-  const firstPage = useMemo(() => pageSource && {
-    body: document.createElement("tbody"), users: pageSource.users.slice(0, pageSize)
-  }, [pageSource, pageSize]);
-  const activeBody = firstPage && (!searching || (visible.length === firstPage.users.length &&
-    visible.every((user, index) => user === firstPage.users[index]))) ? firstPage.body : null;
+  const firstBody = useMemo(() => pageSource && typeof document !== "undefined" ? document.createElement("tbody") : null, [pageSource]);
+  const firstPage = useMemo(() => pageSource?.users.slice(0, pageSize), [pageSource, pageSize]);
+  // Mount the destination off-document before changing the enabled state
+  // of the focused paginator. Otherwise disabling it forces a full table layout.
+  const otherBody = useMemo(() => firstBody && currentPage > 1 ? document.createElement("tbody") : null, [firstBody, currentPage]);
+  const activeBody = firstPage && currentPage === 1 && (!searching || (visible.length === firstPage.length &&
+    visible.every((user, index) => user === firstPage[index]))) ? firstBody : otherBody;
   // React owns the rows through the portal. Only the current results belong
   // in the table, including for find-in-page, keyboard and screen readers.
   const attachBody = useCallback((head: HTMLTableSectionElement | null) => {
@@ -218,7 +221,7 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
     checked={checkedIds.has(user.id)} disabled={blocked || !checkedIds.has(user.id) && atLimit}
     onSelect={selectUser} onOpen={onOpen} />,
   [associations, atLimit, blocked, checkedIds, onOpen, scene.currentUserId, selectUser, workspace]);
-  const firstPageRows = useMemo(() => firstPage && createPortal(firstPage.users.map(renderUser), firstPage.body), [firstPage, renderUser]);
+  const firstPageRows = useMemo(() => firstBody && firstPage && createPortal(firstPage.map(renderUser), firstBody), [firstBody, firstPage, renderUser]);
   const batchContext = { canListUsers: scene.canListUsers, supported: access.supportsUserBatch, rootId: scene.accountOwner.id, actorId: scene.currentUserId, targets: checkedUsers.map((user) => ({ id: user.id, enabled: user.enabled, canSetStatus: user.canSetStatus, canAttachPolicy: user.canAttachTenantPolicy, canDelete: user.canDelete, protected: user.protected })) };
   if (deleted && deleted.id === entityId) {
     const finishDeletion = () => {
@@ -268,6 +271,7 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
       </HelpDisclosure> : null}
       {access.supportsUserBatch && visible.length > userBatchLimit ? <Alert status="warning">{batch("limitHint", { limit: userBatchLimit })}</Alert> : null}
       {firstPageRows}
+      {otherBody && createPortal(visible.map(renderUser), otherBody)}
       {directoryFailed ? <AccountDirectoryReadFailure kind="users" onRetry={() => { clearSelection(); setCursorPage(1); setPage(1); }} /> : filtered.length ? <Table aria-label={t("userTable")} aria-busy={filtering || undefined} className={styles.userTable} mobileLayout="stack">
           <thead ref={attachBody}><tr><TableSelectionCell header label={batch("selectPage")} checked={allChecked ? true : visibleCheckedUsers.length ? "mixed" : false} disabled={blocked || visible.length > userBatchLimit} onChange={(checked) => setSelection({ scene, ids: checked ? visible.map((user) => user.id) : [] })} /><th scope="col">{t("user")}</th><th scope="col">{t("userType")}</th><th scope="col">{t("accessMethods")}</th><th scope="col">{workspace ? w("policyAssociations") : t("directPolicyAttachments")}</th><th scope="col">{t("status")}</th></tr></thead>
           {!activeBody && <tbody>{visible.map(renderUser)}</tbody>}

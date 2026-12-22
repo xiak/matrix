@@ -3,7 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useFormatter, useTranslations } from "next-intl";
 import { Clock3, LogOut, ShieldCheck, UserRound } from "lucide-react";
-import { Alert, HelpDisclosure, Badge, Button, Card, ContentPage, FormField, PageSkeleton, Select, Typography } from "@ui/xiak";
+import { LoadingNotice, Alert, HelpDisclosure, Badge, Button, Card, ContentPage, FormField, PageSkeleton, Select, Typography } from "@ui/xiak";
 import { useRoleSession } from "../application/RoleSessionProvider";
 import { useSession } from "../application/SessionProvider";
 import type { AssumableRole } from "../domain/roles";
@@ -16,6 +16,7 @@ function durationOptions(maximum: number): number[] {
 
 export function LiveRoleSelfService() {
   const t = useTranslations("RoleSelfServiceLive");
+  const account = useTranslations("AccountAccess");
   const collection = useTranslations("Collection");
   const format = useFormatter();
   const roleSession = useRoleSession();
@@ -29,7 +30,9 @@ export function LiveRoleSelfService() {
   const started = useRef(false);
 
   useEffect(() => {
-    if (started.current || roleSession.stage !== "idle" || !roleSession.supported) return;
+    // This screen also renders while the browser resolves an existing role.
+    // Never discover source-user roles until the session is actually in user mode.
+    if (started.current || roleSession.mode !== "USER" || roleSession.stage !== "idle" || !roleSession.supported) return;
     started.current = true;
     void roleSession.discover();
   }, [roleSession]);
@@ -64,6 +67,8 @@ export function LiveRoleSelfService() {
     roleSession.clearAttempt();
     await roleSession.discover();
   };
+
+  if (roleSession.mode === "BLOCKED" && roleSession.stage === "idle") return <LoadingNotice label={account("loading")} />;
 
   const headingActions = roleSession.stage === "role-active" ? <ContentPage.Commands label={collection("pageActions")} secondary={[{
     id: "exit-role", label: t("exitRole"), icon: <LogOut aria-hidden="true" />, danger: true,
