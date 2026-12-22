@@ -198,6 +198,157 @@ const channels = { inbox: "站内信", webhook: "Webhook", email: "邮件" };
 const price = (minor) => "¥" + (minor / 100).toFixed(2);
 const money = (nano) => "¥" + (nano / 1e9).toFixed(6);
 
+function proportion(margin) {
+  return margin.revenueNano
+    ? ((100 * margin.grossNano) / margin.revenueNano).toFixed(2) + "%"
+    : "暂无收入";
+}
+function showShare(box, binding, member, allocation) {
+  const panel = node(box, "div", "", "pool");
+  node(
+    panel,
+    "h3",
+    binding +
+      (member.active
+        ? " · 每万条 " + price(member.priceMinor)
+        : " · 仅保留容量"),
+  );
+  if (member.perMinute)
+    node(
+      panel,
+      "small",
+      "预留 " +
+        member.perMinute.toLocaleString("zh-CN") +
+        " 条/分钟" +
+        (member.active ? "" : " · 暂停或保留回退"),
+    );
+  node(
+    panel,
+    "p",
+    (member.active ? "每万条预估 " : "本期预留成本预估 ") +
+      money(member.estimated.totalNano),
+  );
+  if (!allocation) return;
+  const { load, expense, margin } = allocation;
+  node(
+    panel,
+    "p",
+    "成功 " +
+      load.delivered.toLocaleString("zh-CN") +
+      " 条 · 尝试 " +
+      load.attempts.toLocaleString("zh-CN") +
+      " 次 · 出网 " +
+      load.sentBytes.toLocaleString("zh-CN") +
+      " 字节",
+  );
+  node(
+    panel,
+    "strong",
+    "本期成本 " +
+      money(expense.totalNano) +
+      " · 收入 " +
+      money(margin.revenueNano),
+  );
+  node(
+    panel,
+    "p",
+    "毛利 " +
+      money(margin.grossNano) +
+      " · " +
+      (margin.revenueNano ? "毛利率 " : "") +
+      proportion(margin) +
+      " · 目标 " +
+      margin.assessment.targetBps / 100 +
+      "%",
+  );
+  node(
+    panel,
+    "small",
+    "投递资源 " +
+      money(expense.activeNano) +
+      " · 闲置 " +
+      money(expense.idleNano) +
+      " · 渠道 " +
+      money(expense.channelNano) +
+      " · 出网 " +
+      money(expense.egressNano) +
+      " · 人工 " +
+      money(expense.laborNano),
+  );
+  const a = margin.assessment;
+  if (a.belowTarget || a.overBudget)
+    node(
+      panel,
+      "p",
+      [
+        a.belowTarget
+          ? margin.revenueNano
+            ? "毛利率低于目标"
+            : "有成本且无收入"
+          : "",
+        a.overBudget ? "成本超过预算" : "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      "budget-alert",
+    );
+}
+function statements(root, bindings) {
+  node(root, "h2", "我的通知分账");
+  const panel = node(root, "section", "");
+  const form = node(panel, "form", "", "fields");
+  const select = node(node(form, "label", "订阅"), "select", "");
+  for (const name of bindings) node(select, "option", name);
+  const id = node(node(form, "label", "核算编号"), "input", "");
+  Object.assign(id, {
+    required: true,
+    maxLength: 64,
+    pattern: "[a-zA-Z0-9][a-zA-Z0-9._\\-]{0,63}",
+  });
+  node(form, "button", "查询分账单", "primary");
+  const output = node(panel, "div", "");
+  output.setAttribute("aria-live", "polite");
+  form.oninput = () => output.replaceChildren();
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const current = ++generation;
+    output.replaceChildren();
+    root.inert = true;
+    try {
+      const path =
+        "/bundle-quotes/" +
+        encodeURIComponent(id.value) +
+        "/shares/" +
+        encodeURIComponent(select.value);
+      const result = await (await request(undefined, path)).json();
+      if (current !== generation) return;
+      node(output, "h3", channels[result.channel] + " · " + result.profile);
+      node(
+        output,
+        "small",
+        new Date(result.from).toLocaleString("zh-CN") +
+          " 至 " +
+          new Date(result.until).toLocaleString("zh-CN") +
+          " · 内部试算，人民币",
+      );
+      showShare(output, result.binding, result, result.allocation);
+    } catch (code) {
+      if (current !== generation) return;
+      if (code === 403 || code === 401) {
+        clear();
+        el("status").textContent = "请重新登录。";
+        return;
+      }
+      node(
+        output,
+        "p",
+        code === 404 ? "没有可查看的已结算记录。" : "分账查询失败，请重试。",
+      );
+    } finally {
+      if (current === generation) root.inert = false;
+    }
+  };
+}
 function showBill(box, { quote: q, bill: b }) {
   node(box, "h3", channels[q.channel] + " · " + q.order.id);
   node(
@@ -205,7 +356,7 @@ function showBill(box, { quote: q, bill: b }) {
     "small",
     q.order.release +
       " · " +
-      q.order.binding +
+      (q.pool?.occupancy.id || q.order.binding) +
       " · " +
       q.order.profile +
       " · " +
@@ -217,19 +368,21 @@ function showBill(box, { quote: q, bill: b }) {
     node(cell, "small", label);
     node(cell, "div", value, "amount");
   }
-  metric("锁定报价", price(q.priceMinor));
+  if (q.pool) {
+    node(box, "h3", "按订阅分摊");
+    for (const [id, v] of Object.entries(q.pool.members).sort())
+      showShare(box, id, v, b?.allocations[id]);
+  }
+  metric(q.pool ? "各活跃订阅一万条合计" : "锁定报价", price(q.priceMinor));
   metric("预估成本", money(q.estimated.totalNano));
   if (!b) {
-    node(box, "p", "等待采集端提交完整的万条投递回执。稍后用同一编号查询。");
+    node(box, "p", "等待采集端提交完整的投递回执。稍后用同一编号查询。");
     return;
   }
   const { usage, expense, margin } = b;
   const guard = margin.assessment;
   metric("核算成本", money(expense.totalNano));
-  metric(
-    "毛利率",
-    ((100 * margin.grossNano) / margin.revenueNano).toFixed(2) + "%",
-  );
+  metric("毛利率", proportion(margin));
   const alert = [];
   if (guard.overBudget) alert.push("成本超过预算");
   if (guard.belowTarget) alert.push("毛利率低于目标");
@@ -237,7 +390,9 @@ function showBill(box, { quote: q, bill: b }) {
     box,
     "p",
     [
-      alert.join("，"),
+      alert.length && q.pool
+        ? "订阅预警 · " + alert.join("，")
+        : alert.join("，"),
       "毛利 " + money(margin.grossNano),
       "目标 " + guard.targetBps / 100 + "%",
       "预算 " + price(guard.budgetMinor),
@@ -276,6 +431,30 @@ function showBill(box, { quote: q, bill: b }) {
 function economics(root, data) {
   node(root, "h2", "消息成本与报价");
   const box = node(root, "section", "");
+  for (const p of data.pools || []) {
+    const cap = p.capacity.limits["messages-per-minute"],
+      used = p.load.used?.["messages-per-minute"] || 0;
+    const row = node(box, "div", "", "pool");
+    node(row, "h3", "共享通知池 · " + p.id);
+    node(row, "small", p.release);
+    node(
+      row,
+      "p",
+      "已预留 " +
+        p.load.members +
+        " / " +
+        p.capacity.maxMembers +
+        " 个订阅 · " +
+        used.toLocaleString("zh-CN") +
+        " / " +
+        cap.toLocaleString("zh-CN") +
+        " 条/分钟",
+    );
+    const bar = node(row, "progress", "");
+    bar.max = cap;
+    bar.value = used;
+    bar.setAttribute("aria-label", "通知吞吐配额使用量");
+  }
   node(
     box,
     "p",
@@ -306,7 +485,7 @@ function economics(root, data) {
       [
         channels[p.channel],
         p.profile,
-        p.binding,
+        p.binding || "共享池合计",
         p.release,
         price(p.priceMinor),
       ].join(" · "),
@@ -385,6 +564,10 @@ function draw(data) {
     subs.length +
     "　·　记录 " +
     revision;
+  if (data.statements?.length) {
+    el("summary").textContent = "获授权的订阅 " + data.statements.length;
+    statements(root, data.statements);
+  }
   if (data.costCenter) {
     if (!data.author && !data.reviewer && subs.length === 0) {
       el("summary").textContent =

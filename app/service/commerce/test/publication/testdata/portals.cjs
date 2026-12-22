@@ -39,6 +39,34 @@ async function main() {
         });
     };
     await page.goto(cfg.commerce + "/products");
+    if (cfg.pool) {
+      step = "pool cost center";
+      await login(cfg.accountant, "进入工作区");
+      await page.getByText("共享通知池 · messages").waitFor();
+      await page.getByLabel("核算编号").fill(cfg.id);
+      await page.getByRole("button", { name: "查询核算单" }).click();
+      await page.getByText("按订阅分摊").waitFor();
+      await capture("notification-pool");
+      await page.locator("#logout").click();
+      step = "scoped statements";
+      await login(cfg.finance, "进入工作区");
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.getByLabel("核算编号").fill(cfg.id);
+      await page.getByRole("button", { name: "查询分账单" }).click();
+      await page.getByText(/本期成本/).waitFor();
+      await page.getByText(/预留 .+ 条\/分钟/).waitFor();
+      await page.getByText(/目标 30%/).waitFor();
+      assert(
+        !/tenancy|rabbitmq|redis|共享通知池/i.test(
+          await page.locator("#results").textContent(),
+        ),
+      );
+      await capture("notification-share");
+      await page.locator("#logout").click();
+      assert.equal(await page.locator("#results").textContent(), "");
+      assert.equal(errors.length, 0);
+      return;
+    }
     if (cfg.accountant) {
       step = "cost center";
       await login(cfg.accountant, "进入工作区");

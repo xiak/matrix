@@ -39,7 +39,7 @@ func (w Worker) session(parent context.Context) {
 		return
 	}
 	q, err := ch.QueueDeclare(fmt.Sprintf("notify.%x", sha256.Sum256([]byte(w.Release+":"+w.Binding))), true, false, false, false, nil)
-	if err != nil || ch.Qos(32, 0, false) != nil {
+	if err != nil || ch.Qos(16, 0, false) != nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(parent)
@@ -65,25 +65,57 @@ func (w Worker) session(parent context.Context) {
 		}()
 	}
 	publish, err := conn.Channel()
-	if err != nil {
+	if err != nil || publish.Confirm(false) != nil {
 		return
 	}
-	ticker := time.NewTicker(200 * time.Millisecond)
+	// Lease only the next dispatch window. Deep broker queues renew Redis
+	// tickets before the first copy reaches a worker, starving slow channels.
+	const readyLimit = 32
+	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			ids, err := w.Router.Ready(ctx, w.Binding)
+			queue, e := publish.QueueInspect(q.Name)
+			if e != nil {
+				return
+			}
+			if queue.Messages >= readyLimit || queue.Consumers == 0 {
+				continue
+			}
+			ids, err := w.Router.Ready(ctx, w.Binding, readyLimit-queue.Messages)
 			if err != nil {
 				continue
 			}
-			for _, id := range ids {
-				if publish.PublishWithContext(ctx, "", q.Name, false, false, amqp.Publishing{DeliveryMode: amqp.Persistent, ContentType: "text/plain", Body: []byte(id)}) != nil {
-					return
-				}
+			if len(ids) > 0 && !publishBatch(ctx, publish, q.Name, ids) {
+				return
 			}
 		}
 	}
+}
+
+// A passive queue inspection can miss outstanding publications. Confirm
+// the entire batch before measuring headroom again. On a negative ack or
+// timeout the Redis leases recover any unconfirmed tickets.
+func publishBatch(parent context.Context, ch *amqp.Channel, queue string, tickets []string) bool {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	pending := make([]*amqp.DeferredConfirmation, 0, len(tickets))
+	for _, ticket := range tickets {
+		confirmation, err := ch.PublishWithDeferredConfirmWithContext(ctx, "", queue, false, false, amqp.Publishing{
+			DeliveryMode: amqp.Persistent, ContentType: "text/plain", Body: []byte(ticket),
+		})
+		if err != nil || confirmation == nil {
+			return false
+		}
+		pending = append(pending, confirmation)
+	}
+	for _, confirmation := range pending {
+		if ok, err := confirmation.WaitContext(ctx); err != nil || !ok {
+			return false
+		}
+	}
+	return true
 }

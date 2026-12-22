@@ -254,7 +254,13 @@ func (x *trial) startResources() string {
 }
 
 func (c *center) startRouter(i int, image, pw string, sinks *sandbox, routes map[string]doc) string {
+	return c.meteredRouter(i, image, pw, sinks, routes, "")
+}
+func (c *center) meteredRouter(i int, image, pw string, sinks *sandbox, routes map[string]doc, poolMeter string) string {
 	cfg := doc{"redis": "redis://:" + pw + "@redis:6379/0", "rabbit": "amqp://notify:" + pw + "@broker:5672/", "routes": doc{"smtp": sinks.mailbox, "registry": internal(c.endpoint), "release": c.builds[i].Key(), "credential": c.keys[i], "subscriptions": routes}}
+	if poolMeter != "" {
+		cfg["routes"].(doc)["poolDigest"] = digest(poolMeter)
+	}
 	name := []string{"router", "next"}[i]
 	address := c.host(name, image, cfg)
 	c.ready(name, address)

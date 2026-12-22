@@ -12,7 +12,7 @@ type Journal interface {
 	Get(context.Context, string, string) (domain.Receipt, error)
 	Recent(context.Context, string) ([]domain.Receipt, error)
 	Save(context.Context, string, domain.Receipt, domain.Receipt, time.Duration) error
-	Due(context.Context, string) ([]string, error)
+	Due(context.Context, string, int) ([]string, error)
 	Claim(context.Context, string, string) (domain.Receipt, error)
 }
 type Authority interface {
@@ -67,11 +67,11 @@ func (s Router) Recent(ctx context.Context, binding string) ([]domain.Receipt, e
 	}
 	return s.Store.Recent(ctx, binding)
 }
-func (s Router) Ready(ctx context.Context, binding string) ([]string, error) {
+func (s Router) Ready(ctx context.Context, binding string, capacity int) ([]string, error) {
 	if _, e := s.Authority.Limit(ctx, binding); e != nil {
 		return nil, e
 	}
-	return s.Store.Due(ctx, binding)
+	return s.Store.Due(ctx, binding, capacity)
 }
 
 // Queue entries contain references only. Recheck the current subscription

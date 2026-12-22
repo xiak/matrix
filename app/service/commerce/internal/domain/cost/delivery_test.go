@@ -46,3 +46,50 @@ func TestDeliveryExpense(t *testing.T) {
 		t.Fatal("mixed tariff revisions")
 	}
 }
+
+func TestPoolDeliveryConservesEachCharge(t *testing.T) {
+	rate := Rate{Version: "pool", Minor: 1, Block: 1}
+	rates := DeliveryTariff{CPU: rate, Running: map[string]Rate{"router": rate}, Webhook: rate, Email: rate, Egress: rate, Labor: rate, LaborBPS: 1000}
+	usage := DeliveryUsage{Active: map[string]Effort{"router": {CPU: 8, Running: 10}}, Idle: map[string]Effort{"router": {Running: 20}}, ReservedMS: 30, InterventionMS: 2, Attempts: 4, Accepted: 2, Delivered: 2, SentBytes: 10}
+	loads := map[string]DeliveryLoad{
+		"audit":   {Reserved: 3, Attempts: 3, Accepted: 1, Delivered: 1, SentBytes: 4},
+		"tenancy": {Reserved: 2, Attempts: 1, Accepted: 1, Delivered: 1, SentBytes: 6},
+	}
+	for _, channel := range []string{"webhook", "email"} {
+		pool, items, e := rates.AllocateDelivery(channel, usage, loads)
+		if e != nil {
+			t.Fatal(e)
+		}
+		a, b := items["audit"], items["tenancy"]
+		fee := int64(3)
+		if channel == "email" {
+			fee = 1
+		}
+		if a.ActiveNano != 12*nanoPerMinor || a.IdleNano != 12*nanoPerMinor || a.ChannelNano != fee*nanoPerMinor || a.EgressNano != 4*nanoPerMinor || a.LaborMS != 3 || a.LaborNano != 3*nanoPerMinor || a.TotalNano+b.TotalNano != pool.TotalNano {
+			t.Fatal("lost or crossed allocation", a, b, pool)
+		}
+	}
+	for _, v := range []DeliveryLoad{
+		{Reserved: 3, Attempts: 2, Delivered: 1, Accepted: 1, SentBytes: 4},
+		{Reserved: 3, Attempts: 3, Delivered: 1, Accepted: 1, SentBytes: 5},
+		{Reserved: 3, Attempts: 3, Delivered: 1, Accepted: 0, SentBytes: 4},
+		{Reserved: math.MaxInt64, Attempts: 3, Delivered: 1, Accepted: 1, SentBytes: 4},
+	} {
+		if _, _, e := rates.AllocateDelivery("webhook", usage, map[string]DeliveryLoad{"audit": v, "tenancy": loads["tenancy"]}); e == nil {
+			t.Fatal("unbalanced or overflowing pool")
+		}
+	}
+	loads["tenancy"] = DeliveryLoad{Reserved: 2}
+	loads["audit"] = DeliveryLoad{Reserved: 3, Attempts: 4, Delivered: 2, Accepted: 2, SentBytes: 10}
+	_, items, e := rates.AllocateDelivery("webhook", usage, loads)
+	quiet := items["tenancy"]
+	if e != nil || quiet.ActiveNano != 4*nanoPerMinor || quiet.ChannelNano+quiet.EgressNano != 0 || quiet.IdleNano != 8*nanoPerMinor || quiet.LaborMS != 2 {
+		t.Fatal("wrong standby cost", quiet, e)
+	}
+	rates.Running["router"] = Rate{Version: "pool", Minor: 1, Block: 100000000}
+	rates.CPU = Rate{Version: "pool", Minor: 1, Block: 80000000}
+	_, items, e = rates.AllocateDelivery("webhook", usage, loads)
+	if e != nil || items["audit"].ActiveNano != 2 || items["tenancy"].ActiveNano != 0 {
+		t.Fatal("lost remainder", items, e)
+	}
+}

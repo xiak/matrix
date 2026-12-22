@@ -33,6 +33,8 @@ func (p Publishing) valid() bool {
 }
 
 type Studio struct {
+	Pools       []PoolOccupancy      `json:"pools,omitempty"`
+	Statements  []string             `json:"statements,omitempty"`
 	CostCenter  string               `json:"costCenter,omitempty"`
 	Bundles     []BundleOption       `json:"bundles,omitempty"`
 	Revision    int64                `json:"revision"`
@@ -63,7 +65,8 @@ func (s Service) Studio(ctx context.Context, g Grant) (Studio, error) {
 			break
 		}
 	}
-	if !g.Develop && !g.Review && len(g.Consume) == 0 && out.CostCenter == "" {
+	out.Statements = g.DeliveryStatements
+	if !g.Develop && !g.Review && len(g.Consume) == 0 && out.CostCenter == "" && len(out.Statements) == 0 {
 		return out, Denied
 	}
 	r, err := s.DB.Registry(ctx)
@@ -73,6 +76,16 @@ func (s Service) Studio(ctx context.Context, g Grant) (Studio, error) {
 	out.Revision = r.Revision
 	if out.CostCenter != "" {
 		out.Bundles = p.bundleOptions(r, g, s.Now())
+		for key, d := range p.Delivery {
+			if d.Pool == nil || g.Center != d.Center || p.Builds[key].Provider != g.Account {
+				continue
+			}
+			b, e := d.Pool.booking(key, r)
+			if e != nil {
+				return Studio{}, e
+			}
+			out.Pools = append(out.Pools, b.Occupancy)
+		}
 	}
 	if g.Develop || g.Review {
 		for k, m := range p.Builds {
@@ -100,7 +113,10 @@ func (s Service) Studio(ctx context.Context, g Grant) (Studio, error) {
 		c := Connection{sub, map[string]publication.Contract{}}
 		for k, v := range r.Releases {
 			if b.Provider == v.Provider && b.Product == v.Product && b.Environment == v.Environment && (sub.Release == k || sub.Previous == k || r.Available(p.Inventory, k, s.Now())) {
-				c.Options[k] = v.Public()
+				contract := p.publicLimit(k, key, v.Public())
+				if contract.PerMinute > 0 {
+					c.Options[k] = contract
+				}
 			}
 		}
 		out.Connections = append(out.Connections, c)
@@ -117,6 +133,9 @@ func (s Service) ChangePublication(ctx context.Context, g Grant, c publication.C
 	}
 	a := publication.Actor{Account: g.Account, Principal: g.Principal, Author: g.Develop, Reviewer: g.Review, Consume: g.Consume}
 	if err = r.Apply(s.Policy.Publishing.Inventory, a, c, s.Now()); err != nil {
+		return err
+	}
+	if err = s.Policy.Publishing.CheckReservations(r); err != nil {
 		return err
 	}
 	return s.DB.RecordRelease(ctx, r, c, g.Account, g.Principal)
@@ -143,5 +162,13 @@ func (s Service) ProductAccess(ctx context.Context, key string, q AccessRequest)
 	if b.Tenant != q.Tenant || b.Consumer != q.Consumer {
 		return publication.Contract{}, Denied
 	}
-	return r.Access(p.Inventory, q.Key, q.Binding, s.Now())
+	contract, err := r.Access(p.Inventory, q.Key, q.Binding, s.Now())
+	if err != nil {
+		return publication.Contract{}, err
+	}
+	contract = p.publicLimit(q.Key, q.Binding, contract)
+	if contract.PerMinute < 1 {
+		return publication.Contract{}, Denied
+	}
+	return contract, nil
 }

@@ -2,7 +2,7 @@ package cost
 
 import "math"
 
-// DeliveryTariff applies to one dedicated deployment. Its running rates
+// DeliveryTariff applies once per deployment. Its running rates
 // include reserved memory and disk but exclude CPU, network and labor.
 type DeliveryTariff struct {
 	CPU      Rate            `json:"cpu"`
