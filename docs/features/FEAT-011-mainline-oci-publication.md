@@ -54,6 +54,13 @@ The agent independently derives the same profile before acknowledging
 the user's decision. The browser never sets a source URL, hook destination,
 provider token, private key or socket path.
 
+A [shared pool](devops/FEAT-015-design.md#65-共享执行器池) multiplexes
+these approved routes. The first route retains its original files on upgrade.
+Each additional route stores its own `pool.json`, `request.json`, workspace
+and publication journal under `route-<profile digest hex>`. The agent reads
+provider credentials and the signing key from the account directory.
+Isolated builds receive only the current source snapshot.
+
 All inputs are private regular files. Keep the directory and its receipts
 outside the source tree. The operator must preserve it across retries. The
 agent reads the matching run through the gateway, requires its active

@@ -53,12 +53,15 @@ and 32 MiB of memory. The initial revision remains available for rollback.
 The agent checks the observed application revision, deployment, generation
 and component and creates the reader grant without replacing an existing
 different grant. On the worker this file is
-`registry-grants/<pin>.json` under the binding root. The file binds `tenant`,
-`application`, `deployment`, `component` and `repository` to the Zot endpoint's
-`certificate` (exact PEM) and `reader` credential. The filename uses the
-64 lowercase hex digits of the certificate pin. The worker resolves only
-`mx-oci-<first 32 hex digits>:13306` on the dedicated internal network.
-The grant supports one workload binding per pin on that worker. The worker
+`registry-grants/<pin>-<scope>.json` under the binding root. Both parts
+are lowercase SHA-256 hex. The first pins the Zot leaf certificate PEM.
+The second hashes `tenant`, `application`, `deployment`, `component` and
+`repository` in that order, joined by LF with no trailing separator.
+The worker rechecks all five fields and the exact PEM in `certificate` before
+using the `reader` credential. If this file is absent, an existing installation
+may use its original `<pin>.json` grant with the same checks. A malformed or
+conflicting scoped grant blocks the pull. The worker resolves only
+`mx-oci-<first 32 hex digits>:13306` on the dedicated internal network. It
 does not accept a caller-provided address or pass this file to workloads.
 
 `POST /v1/deployments/{deploymentId}/release-artifact` accepts a verified
