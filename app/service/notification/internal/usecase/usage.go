@@ -13,6 +13,7 @@ import (
 // Usage records handoffs separately from durable completion. If a provider
 // accepted an operation but the outbox commit failed, reconciliation is needed.
 type Usage struct {
+	transit           notification.Transit
 	mu                sync.Mutex
 	attempts, open    int64
 	instance, release string
@@ -71,12 +72,24 @@ func (u *Usage) Read(binding, channel string) notification.Reading {
 	return r
 }
 
-// ReadPool samples every subscriber under the same lock. The generation is
-// distinct from subscriber credentials and changes on other-channel traffic.
+// RecordTransit includes handshake, unsuccessful prepares and both directions.
+func (u *Usage) RecordTransit(site string, sent, received, returned int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.transit.Site = site
+	u.transit.Sent += int64(sent)
+	u.transit.Received += int64(received)
+	u.transit.Returned += int64(returned)
+}
+
 func (u *Usage) ReadPool(channel string) notification.Reading {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	r := notification.Reading{Release: u.release, Channel: channel, At: time.Now().UTC(), Unresolved: u.open, Members: map[string]notification.Counters{}}
+	if u.transit.Site != "" {
+		v := u.transit
+		r.Transit = &v
+	}
 	for key, v := range u.totals {
 		if key[1] != channel {
 			continue

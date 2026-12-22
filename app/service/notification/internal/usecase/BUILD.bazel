@@ -5,6 +5,7 @@ matrix_go_library(
     name = "usecase",
     srcs = [
         "dispatch.go",
+        "regional.go",
         "router.go",
         "usage.go",
     ],

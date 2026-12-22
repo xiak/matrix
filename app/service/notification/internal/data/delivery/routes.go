@@ -37,16 +37,17 @@ type Subscription struct {
 	Mailbox     string   `json:"mailbox,omitempty"`
 }
 type Routes struct {
-	Elastic       bool                    `json:"elastic,omitempty"`
-	PoolDigest    string                  `json:"poolDigest,omitempty"`
-	Registry      string                  `json:"registry"`
-	Release       string                  `json:"release"`
-	Credential    string                  `json:"credential"`
-	Subscriptions map[string]Subscription `json:"subscriptions"`
-	SMTP          string                  `json:"smtp,omitempty"`
-	client        *http.Client
-	webhooks      map[string]*http.Client
-	usage         *usecase.Usage
+	OperatorDigest string                  `json:"operatorDigest,omitempty"`
+	Elastic        bool                    `json:"elastic,omitempty"`
+	PoolDigest     string                  `json:"poolDigest,omitempty"`
+	Registry       string                  `json:"registry"`
+	Release        string                  `json:"release"`
+	Credential     string                  `json:"credential"`
+	Subscriptions  map[string]Subscription `json:"subscriptions"`
+	SMTP           string                  `json:"smtp,omitempty"`
+	client         *http.Client
+	webhooks       map[string]*http.Client
+	usage          *usecase.Usage
 }
 
 // Count bytes accepted by the TCP socket below TLS. Never share a webhook
@@ -84,6 +85,13 @@ func (r *Routes) Prepare() error {
 			return domain.Invalid
 		}
 		seen[r.PoolDigest] = true
+	}
+	if r.OperatorDigest != "" {
+		raw, e := hex.DecodeString(r.OperatorDigest)
+		if !r.Elastic || e != nil || len(raw) != 32 || hex.EncodeToString(raw) != r.OperatorDigest || seen[r.OperatorDigest] {
+			return domain.Invalid
+		}
+		seen[r.OperatorDigest] = true
 	}
 	for binding, s := range r.Subscriptions {
 		hash, e := hex.DecodeString(s.Digest)
@@ -133,6 +141,14 @@ func (r *Routes) Prepare() error {
 	}
 	return nil
 }
+func (r Routes) Operator(key string) bool {
+	if len(key) < 32 || len(key) > 256 || r.OperatorDigest == "" {
+		return false
+	}
+	sum := sha256.Sum256([]byte(key))
+	return subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(r.OperatorDigest)) == 1
+}
+
 func (r Routes) PoolMeter(key string) bool {
 	if len(key) < 32 || len(key) > 256 || r.PoolDigest == "" {
 		return false

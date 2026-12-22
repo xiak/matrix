@@ -47,6 +47,18 @@ func TestBindingAndChannelIsolation(t *testing.T) {
 	if r.Prepare() != nil || !r.PoolMeter(pool) || r.PoolMeter(key) || r.PoolMeter(meter) || r.Authenticate(pool, "", "") != "" || r.Meter(pool) != "" {
 		t.Fatal("pool meter credential is not isolated")
 	}
+	r.Elastic = true
+	for _, key := range []string{pool, key, meter, r.Credential} {
+		r.OperatorDigest = fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
+		if r.Prepare() == nil {
+			t.Fatal("reused operator credential")
+		}
+	}
+	op := strings.Repeat("o", 48)
+	r.OperatorDigest = fmt.Sprintf("%x", sha256.Sum256([]byte(op)))
+	if r.Prepare() != nil || !r.Operator(op) || r.Operator(key) || r.PoolMeter(op) || r.Authenticate(op, "", "") != "" {
+		t.Fatal("operator can impersonate a subscriber")
+	}
 	s.Webhook = "http://external"
 	s.Secret = key
 	r.Subscriptions["access"] = s

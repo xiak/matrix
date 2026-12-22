@@ -5,7 +5,15 @@ import "time"
 // Reading is a cumulative counter, scoped to a single subscription and process.
 // Instance identifies the exclusive interval within that process. A restart,
 // concurrent use by another scope or an unsettled attempt breaks the window.
+type Transit struct {
+	Site     string `json:"site"`
+	Sent     int64  `json:"sentBytes"`
+	Received int64  `json:"receivedBytes"`
+	Returned int64  `json:"returned"`
+}
+
 type Reading struct {
+	Transit *Transit `json:"transit,omitempty"`
 	// Members is only returned to a deployment-wide pool collector.
 	Members    map[string]Counters `json:"members,omitempty"`
 	Release    string              `json:"release"`

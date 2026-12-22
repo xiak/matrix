@@ -69,6 +69,9 @@ func (t DeliveryTariff) AllocateDelivery(channel string, u DeliveryUsage, member
 	if channel == "webhook" {
 		handoffs = work
 	}
+	// The standby protects all held seats. Both TLS directions include
+	// handshake, control and retries, even with no completed delivery.
+	warm, migration, network := split(pool.WarmNano, reserved), split(pool.MigrationNano, reserved), split(pool.NetworkNano, reserved)
 	variable := split(cpu, work)
 	running := split(pool.ActiveNano-cpu, reserved)
 	idle := split(pool.IdleNano, reserved)
@@ -78,8 +81,8 @@ func (t DeliveryTariff) AllocateDelivery(channel string, u DeliveryUsage, member
 	out := map[string]DeliveryExpense{}
 	balance := pool.TotalNano
 	for id := range members {
-		v := DeliveryExpense{ActiveNano: variable[id] + running[id], IdleNano: idle[id], ChannelNano: fees[id], EgressNano: sent[id], LaborNano: labor[id], LaborMS: ms[id]}
-		v.TotalNano = v.ActiveNano + v.IdleNano + v.ChannelNano + v.EgressNano + v.LaborNano
+		v := DeliveryExpense{WarmNano: warm[id], MigrationNano: migration[id], NetworkNano: network[id], ActiveNano: variable[id] + running[id], IdleNano: idle[id], ChannelNano: fees[id], EgressNano: sent[id], LaborNano: labor[id], LaborMS: ms[id]}
+		v.TotalNano = v.WarmNano + v.MigrationNano + v.NetworkNano + v.ActiveNano + v.IdleNano + v.ChannelNano + v.EgressNano + v.LaborNano
 		balance -= v.TotalNano
 		out[id] = v
 	}
