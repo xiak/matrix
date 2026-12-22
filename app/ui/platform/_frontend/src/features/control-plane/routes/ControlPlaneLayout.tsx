@@ -32,7 +32,8 @@ function PlatformWorkspace({ section, view }: { section: Section; view: AccountA
   const role = useRoleSession();
   const router = useRouter();
   const leave = useLeaveConfirmation();
-  const product = useSearchParams().get("service");
+  const params = useSearchParams();
+  const product = params.get("service");
   const showDevOps = section === "overview" && product === "devops";
   const organization = role.identity?.account.id ?? session.current?.session.organizationId;
   const principal = role.identity?.role.name ?? session.current?.loginName;
@@ -60,7 +61,7 @@ function PlatformWorkspace({ section, view }: { section: Section; view: AccountA
         <h1>{t(section === "overview" ? showDevOps ? "delivery" : "title" : section)}</h1>
         <dl className={styles.identity}><div><dt>{t("organization")}</dt><dd>{role.identity?.account.displayName ?? organization}</dd></div>
           <div><dt>{t("identity")}</dt><dd>{principal}</dd></div></dl>
-        {section === "overview" ? <InstalledServices tenant={organization} workspace={showDevOps} />
+        {section === "overview" ? <InstalledServices tenant={organization} workspace={showDevOps} view={params.get("view") ?? undefined} />
           : section === "audit" ? <AuditWorkspace tenantId={organization} />
           : <div className={styles.access}>
             {showAccess && <nav className={styles.directory} aria-label={t("access")}>

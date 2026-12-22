@@ -7,11 +7,14 @@ import { Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { namePattern, setupClient, type Directory } from "../repositories/provisioning";
+import { type DeliveryRoutes, installedRoutes } from "../repositories/delivery";
 import PipelineConsole from "./PipelineConsole";
 import styles from "./PipelineConsole.module.css";
 
+type View = "overview" | "pipelines" | "environments";
 type WorkspaceProps = {
-  tenant: string; credential: string; version: string; salesClosed: boolean;
+  view?: View; changeView?: (view: View) => void;
+  routes?: DeliveryRoutes; tenant: string; credential: string; version: string; salesClosed: boolean;
   git: boolean; zot: boolean; hosting: boolean; canProvision: boolean;
 };
 
@@ -24,7 +27,7 @@ export default function DevOpsWorkspace(props: WorkspaceProps) {
   return <Workspace key={JSON.stringify([props.tenant, props.credential])} {...props} />;
 }
 
-function Workspace({ tenant, credential, version, salesClosed, git, zot, hosting, canProvision }: WorkspaceProps) {
+function Workspace({ view = "overview", changeView, routes = installedRoutes, tenant, credential, version, salesClosed, git, zot, hosting, canProvision }: WorkspaceProps) {
   const t = useTranslations("PipelineConsole");
   const expire = useExpireEffectiveCredential();
   const [directory, setDirectory] = useState<Directory>();
@@ -39,7 +42,7 @@ function Workspace({ tenant, credential, version, salesClosed, git, zot, hosting
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    const client = setupClient(tenant, credential, signal);
+    const client = setupClient(tenant, credential, signal, routes);
     const deadline = setTimeout(() => { controller.abort(); setProblem("unavailable"); }, 30000);
     async function read() {
       try {
@@ -68,7 +71,7 @@ function Workspace({ tenant, credential, version, salesClosed, git, zot, hosting
     }
     void read();
     return () => { clearTimeout(deadline); controller.abort(); action.current?.abort(); };
-  }, [tenant, credential, expire, attempt]);
+  }, [routes, tenant, credential, expire, attempt]);
 
   const refresh = () => {
     setDirectory(undefined);
@@ -83,7 +86,7 @@ function Workspace({ tenant, credential, version, salesClosed, git, zot, hosting
     setProblem(undefined);
     const timer = setTimeout(() => controller.abort(), 30000);
     try {
-      await setupClient(tenant, credential, controller.signal).openProject(name);
+      await setupClient(tenant, credential, controller.signal, routes).openProject(name);
       if (controller.signal.aborted) return;
       setProject(name);
       setAdding(false);
@@ -95,26 +98,36 @@ function Workspace({ tenant, credential, version, salesClosed, git, zot, hosting
     } finally { clearTimeout(timer); action.current = null; setOpening(false); }
   };
   const active = Boolean(directory?.projects.length);
-  const products = [[GitBranch, "Gitea", git], [Boxes, "Zot", zot], [Server, t("hosting"), hosting]] as const;
+  const connected = Boolean(directory?.connections.length);
+  const linked = routes.devops !== installedRoutes.devops;
+  const products = [[GitBranch, "Gitea", git, linked], [Boxes, "Zot", zot, linked], [Server, t("hosting"), hosting, false]] as const;
   return <div className={styles.workspace}>
     <div className={styles.header}>
       <div className={styles.line}><Layers3 aria-hidden /><Typography.Title as="h2" level={2}>DevOps</Typography.Title>
         <Badge status="neutral">{version}</Badge></div>
+      {changeView && active && <nav className={styles.tabs} aria-label={t("workspaceNav")}>
+        {(["overview", "pipelines", "environments"] as const).map((tab) => <Button type="button"
+          key={tab} variant="ghost" aria-current={view === tab ? "page" : undefined}
+          onClick={() => changeView(tab)}>{t(`views.${tab}`)}</Button>)}
+      </nav>}
       <Button variant="ghost" disabled={opening || (!directory && !problem)} onClick={refresh}>
         <RefreshCw aria-hidden />{t("reloadResources")}
       </Button>
     </div>
-    <div className={styles.resources}>
-      {products.map(([Icon, name, present]) => <div key={name} className={styles.line}>
-        <Icon aria-hidden /><strong>{name}</strong><Badge status={present ? "success" : "neutral"}>
-          {t(present ? "installed" : "notInstalled")}</Badge>
-      </div>)}
-    </div>
+    {(!active || view !== "pipelines") && <div className={styles.resources}>
+      {products.map(([Icon, name, present, connection]) => {
+        const available = connection ? connected : present;
+        return <div key={name} className={styles.line}>
+          <Icon aria-hidden /><strong>{name}</strong><Badge status={available ? "success" : "neutral"}>
+            {t(connection ? connected ? "connected" : "notConnected" : present ? "installed" : "notInstalled")}</Badge>
+        </div>;
+      })}
+    </div>}
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
     {problem && <Alert status="warning">{t(problem)}</Alert>}
     {!problem && !directory && <p role="status">{t("loadingWorkspace")}</p>}
     {directory && <>
-      {active && <div className={styles.header}>
+      {active && view !== "environments" && <div className={styles.header}>
         <FormField label={t("project")}><select className={styles.select} name="project" value={project}
           disabled={opening} onChange={(event) => setProject(event.currentTarget.value)}>
           {directory.projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
@@ -125,7 +138,7 @@ function Workspace({ tenant, credential, version, salesClosed, git, zot, hosting
             <Plus aria-hidden />{t("addProject")}</Button>}
         </div>
       </div>}
-      {(!active || adding) && !salesClosed && <form className={styles.activation} onSubmit={(e) => { e.preventDefault(); void open(); }}>
+      {(!active || (adding && view !== "environments")) && !salesClosed && <form className={styles.activation} onSubmit={(e) => { e.preventDefault(); void open(); }}>
         <Typography.Title as="h3" level={3}>{t(active ? "addProject" : "activateProduct")}</Typography.Title>
         <Typography.Text tone="muted">{t(active ? "nameHint" : "activateHint")}</Typography.Text>
         <div className={styles.lookup}>
@@ -137,8 +150,8 @@ function Workspace({ tenant, credential, version, salesClosed, git, zot, hosting
       {partial.connections && <Alert status="warning">{t("connection")} · {t(partial.connections)}</Alert>}
       {partial.pipelines && <Alert status="warning">{t("pipeline")} · {t(partial.pipelines)}</Alert>}
       {active && !partial.connections && !directory.connections.length && <Alert status="warning">{t("noSlots")}</Alert>}
-      {active && <PipelineConsole key={project} tenant={tenant} credential={credential} project={project}
-        directory={directory} canCreate={git && zot && !salesClosed && !partial.pipelines} hosting={hosting} canProvision={canProvision}
+      {active && <PipelineConsole view={view} routes={routes} key={JSON.stringify([view, project])} tenant={tenant} credential={credential} project={project}
+        directory={directory} canCreate={(linked ? connected : git && zot) && !salesClosed && !partial.pipelines} hosting={hosting} canProvision={canProvision}
         onCreated={(item) => {
           if (!directory.pipelines.some((p) => p.id === item.pipelineId)) setDirectory({ ...directory,
             pipelines: [...directory.pipelines, { name: item.pipelineId, id: item.pipelineId, projectId: item.projectId }] });

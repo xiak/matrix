@@ -27,6 +27,21 @@ describe("control-plane service discovery", () => {
     });
   });
 
+  it("accepts only the fixed combined product routes and readiness contract", async () => {
+    const product = { id: "DEVOPS", version: "v1.1.1", state: "READY", routeKey: "devops", observedAt: empty.observedAt };
+    const list = () => controlPlaneInventory("token", new AbortController().signal, "products");
+    reply({ ...empty, products: [product] });
+    expect(await list()).toEqual([{ id: "devops", version: product.version, health: "READY", salesClosed: false }]);
+    expect(await controlPlaneInventory("token", new AbortController().signal)).toBe("unavailable");
+    for (const change of [{ id: "IAM" }, { routeKey: "paas" }, { href: "https://invalid.test" }, { state: "UNAVAILABLE" },
+      { state: "INVALID" }, { observedAt: "2099-01-01T00:00:00Z" }]) {
+      reply({ ...empty, products: [{ ...product, ...change }] });
+      expect(await list()).toBe("unavailable");
+    }
+    reply({ ...empty, products: [{ ...product, state: "UNAVAILABLE", reason: "DEPENDENCY_UNAVAILABLE" }] });
+    expect(await list()).toEqual([{ id: "devops", version: product.version, health: "UNAVAILABLE", salesClosed: false }]);
+  });
+
   it("shows an independently admitted service without accepting a module or URL", async () => {
     const entry = { id: "redis", version: "v1.3.0", salesClosed: true };
     const list = () => controlPlaneInventory("token", new AbortController().signal);

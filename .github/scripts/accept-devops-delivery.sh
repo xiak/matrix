@@ -543,7 +543,7 @@ prepare_console() {
     gitea "$repo/hooks" | jq -c 'map({active,branch_filter,events})'
     return 1
   }
-  jq -e '.execution.consoleStage=="paused" and (.execution.consoleRequests|index("GET deployments 200")!=null)' "$work/evidence/create-pipeline/report.json" >/dev/null
+  jq -e '.execution.consoleStage=="paused" and .execution.workspaceViews==true and (.execution.consoleRequests|index("GET deployments 200")!=null)' "$work/evidence/create-pipeline/report.json" >/dev/null
   echo "PASS DevOps product opening, project discovery, signed Gitea / Zot / pool grants and existing PaaS component selection in Chromium"
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.executor_registrations')" == 1 ]]
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.delivery_executors')" == 1 ]]

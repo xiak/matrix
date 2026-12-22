@@ -6,14 +6,14 @@ import { Boxes, CheckCheck, GitMerge, GitPullRequest, RefreshCw } from "lucide-r
 import { Alert, Badge, Button, FormField, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
-import { deliveryClient, pipelineID, type Timeline } from "../repositories/delivery";
+import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline } from "../repositories/delivery";
 import { PipelineSetup } from "./PipelineSetup";
 import { registrationClient } from "../repositories/registration";
-import { setupClient, pause, type Directory } from "../repositories/provisioning";
+import { setupClient, pause, type Directory, type Location } from "../repositories/provisioning";
 import styles from "./PipelineConsole.module.css";
 
 type Props = {
-  tenant: string; credential: string; directory: Directory; project: string; canCreate: boolean;
+  view?: "overview" | "pipelines" | "environments"; routes: DeliveryRoutes; tenant: string; credential: string; directory: Directory; project: string; canCreate: boolean;
   hosting: boolean; canProvision: boolean; onCreated: (value: Timeline) => void;
 };
 
@@ -33,11 +33,11 @@ function State({ value }: { value: Timeline["checks"][number]["state"] | Timelin
   return <Badge status={tone}>{t(value)}</Badge>;
 }
 
-function Workspace({ tenant, credential, directory, project, canCreate, hosting, canProvision, onCreated }: Props) {
+function Workspace({ view = "overview", routes, tenant, credential, directory, project, canCreate, hosting, canProvision, onCreated }: Props) {
   const t = useTranslations("PipelineConsole");
   const locale = useLocale();
   const expire = useExpireEffectiveCredential();
-  const client = deliveryClient(tenant, credential);
+  const client = deliveryClient(tenant, credential, routes);
   const [creating, setCreating] = useState<"create" | "manage">();
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<Timeline>();
@@ -56,9 +56,9 @@ function Workspace({ tenant, credential, directory, project, canCreate, hosting,
     setResult(undefined);
     setNotice(undefined);
   }
-  async function load(id?: string, cursor = 0) {
+  async function load(id?: string, cursor = 0, selected = query) {
     setConfirming(false);
-    if (!pipelineID.test(query) || !directory.pipelines.some((p) => p.id === query && p.projectId === project)) { clear(); setNotice("invalid"); return; }
+    if (!pipelineID.test(selected) || !directory.pipelines.some((p) => p.id === selected && p.projectId === project)) { clear(); setNotice("invalid"); return; }
     active.current?.abort();
     const request = new AbortController();
     active.current = request;
@@ -75,7 +75,7 @@ function Workspace({ tenant, credential, directory, project, canCreate, hosting,
         const page = await client.log(id, cursor, request.signal);
         if (!request.signal.aborted) setLog({ ...page, id });
       } else {
-        const page = await client.timeline(query, request.signal);
+        const page = await client.timeline(selected, request.signal);
         if (!request.signal.aborted) setResult(page);
       }
     } catch (e) {
@@ -102,7 +102,7 @@ function Workspace({ tenant, credential, directory, project, canCreate, hosting,
     setNotice(undefined);
     setPending(true);
     try {
-      const executor = await setupClient(tenant, credential, request.signal).toggle(result);
+      const executor = await setupClient(tenant, credential, request.signal, routes).toggle(result);
       if (!request.signal.aborted) setResult({ ...result, executor });
     } catch (error) {
       if (request.signal.aborted) return;
@@ -128,7 +128,7 @@ function Workspace({ tenant, credential, directory, project, canCreate, hosting,
       if (active.current === request) { clear(); setNotice("unavailable"); }
     }, 150000);
     try {
-      const receipt = await registrationClient(tenant, credential, signal).rollback(result);
+      const receipt = await registrationClient(tenant, credential, signal, routes).rollback(result);
       if (!signal.aborted) setResult({ ...result, rollbackRequest: receipt });
       for (let i = 0; i < 78; i++) {
         await pause(signal);
@@ -148,28 +148,37 @@ function Workspace({ tenant, credential, directory, project, canCreate, hosting,
       if (active.current === request && !signal.aborted) setPending(false);
     }
   }
+  const pipelines = directory.pipelines.filter((p) => p.projectId === project);
+  const environments = view === "environments";
   const slot = result?.executor;
   const latest = result?.deliveries[0];
   const artifact = result?.artifacts[0];
   return <section className={styles.panel} aria-label={t("title")} aria-busy={pending}>
     <div className={styles.header}>
-      <div><Typography.Title as="h2" level={3}>{t("title")}</Typography.Title>
-        <Typography.Text tone="muted">{t("scope")}</Typography.Text></div>
+      <div><Typography.Title as="h2" level={3}>{t(environments ? "views.environments" : "title")}</Typography.Title>
+        <Typography.Text tone="muted">{t(environments ? "environmentHint" : !pipelines.length ? "firstPipeline" : "scope")}</Typography.Text></div>
       {!creating && <div className={styles.actions}>
         <Button type="button" variant="ghost" disabled={!directory.connections.length} onClick={() => { clear(); setCreating("manage"); }}>{t("manage")}</Button>
-        <Button type="button" disabled={!canCreate || !directory.connections.length} onClick={() => { clear(); setCreating("create"); }}>{t("create")}</Button>
+        {!environments && <Button type="button" disabled={!canCreate || !directory.connections.length} onClick={() => { clear(); setCreating("create"); }}>{t("create")}</Button>}
       </div>}
-      {!creating && <form className={styles.lookup} onSubmit={(e) => { e.preventDefault(); void load(); }}>
+      {!creating && view === "overview" && pipelines.length > 0 && <form className={styles.lookup} onSubmit={(e) => { e.preventDefault(); void load(); }}>
         <FormField label={t("pipeline")}><select className={styles.select} name="pipeline" required value={query}
           onChange={(e) => { clear(); setQuery(e.currentTarget.value); }}>
           <option value="">{t("pickPipeline")}</option>
-          {directory.pipelines.filter((p) => p.projectId === project).map((item) =>
+          {pipelines.map((item) =>
             <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
         </select></FormField>
         <Button type="submit" disabled={pending || !query}><RefreshCw size={15} aria-hidden />{result ? t("refresh") : t("open")}</Button>
       </form>}
     </div>
-    {creating && <PipelineSetup project={project} connections={directory.connections} hosting={hosting} canProvision={canProvision} manage={creating === "manage"} tenant={tenant} credential={credential} onClose={() => setCreating(undefined)}
+    {!creating && environments && hosting && <DeploymentTargets routes={routes} tenant={tenant} credential={credential} />}
+    {!creating && view === "pipelines" && pipelines.map((item) => <div className={styles.route} key={item.id}>
+      <strong>{item.name}</strong><code>{item.id}</code>
+      <Button type="button" variant="ghost" disabled={pending} onClick={() => {
+        clear(); setQuery(item.id); void load(undefined, 0, item.id);
+      }}>{t(result?.pipelineId === item.id ? "refresh" : "open")}</Button>
+    </div>)}
+    {creating && <PipelineSetup routes={routes} project={project} connections={directory.connections} hosting={hosting} canProvision={canProvision} manage={creating === "manage"} tenant={tenant} credential={credential} onClose={() => setCreating(undefined)}
       onReady={(value) => { onCreated(value); setQuery(value.pipelineId); setCreating(undefined); setResult(value); }} />}
     {pending && <p role="status">{t("loading")}</p>}
     {notice && <Alert status="warning">{t(notice)}</Alert>}
@@ -261,5 +270,34 @@ function Workspace({ tenant, credential, directory, project, canCreate, hosting,
         </dl>
       </details>)}
     </>}
+  </section>;
+}
+
+function DeploymentTargets({ routes, tenant, credential }: Pick<Props, "routes" | "tenant" | "credential">) {
+  const t = useTranslations("PipelineConsole");
+  const expire = useExpireEffectiveCredential();
+  const [targets, setTargets] = useState<Location[]>();
+  const [problem, setProblem] = useState<Notice>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => { controller.abort(); setProblem("unavailable"); }, 30000);
+    void registrationClient(tenant, credential, controller.signal, routes).targets().then((values) => {
+      if (!controller.signal.aborted) setTargets(values);
+    }).catch((error) => {
+      if (controller.signal.aborted) return;
+      if (error instanceof HttpProblem && error.status === 401) expire(credential);
+      setProblem(error instanceof HttpProblem && [401, 403].includes(error.status) ? "denied" : "unavailable");
+    }).finally(() => clearTimeout(timer));
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [credential, expire, routes, tenant]);
+  if (problem) return <Alert status="warning">{t(problem)}</Alert>;
+  if (!targets) return <p role="status">{t("loadingWorkspace")}</p>;
+  if (!targets.length) return <p>{t("noTargets")}</p>;
+  return <section aria-label={t("hosting")}>
+    {targets.map((item) => <div className={styles.route} key={item.deploymentId + "/" + item.component}>
+      <strong>{item.applicationId}</strong>
+      <code>{item.deploymentId} / {item.component}</code>
+      <Badge status="success">{t("generation")} {item.generation}</Badge>
+    </div>)}
   </section>;
 }

@@ -1,6 +1,7 @@
 import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type MutableRefObject } from "react";
 import { ConsoleLink as Link, useDirectoryQuery, DirectoryScope } from "../routes/ConsoleNavigation";
 import { ApplicationCenter } from "./ApplicationCenter";
+import type { DeliveryRoutes } from "@/features/devops/repositories/delivery";
 import { InstalledServices } from "./InstalledServices";
 import { AccessContent } from "./AccessContent";
 import {
@@ -863,6 +864,8 @@ function RegionContent({ scene }: { scene: Extract<ConsoleContentScene, { kind: 
   );
 }
 
+const combinedDelivery: DeliveryRoutes = { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" };
+
 export function ConsoleContentRenderer({
   accountId,
   auditWorkspace: AuditWorkspace,
@@ -885,7 +888,7 @@ export function ConsoleContentRenderer({
   if (scene.kind === "audit") return <AuditWorkspace preview={preview} tenantId={accountId} />;
   if (scene.kind === "access") return <Suspense fallback={<ConsoleContentLoadingRenderer label={t("loading")} selection={{ section: "access", view: scene.view === "overview" ? undefined : scene.view }} />}><AccessContent pendingHref={pendingHref} view={scene.view} /></Suspense>;
   if (scene.kind === "messages") return <MessageCenterRenderer scene={scene} />;
-  if (scene.kind === "devops" && !preview) return <InstalledServices tenant={accountId} workspace combined />;
+  if (scene.kind === "devops" && !preview) return <InstalledServices tenant={accountId} workspace combined={combinedDelivery} view={scene.view} />;
   if (
     scene.kind === "cloud-overview" ||
     scene.kind === "resources" ||

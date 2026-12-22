@@ -53,7 +53,7 @@ function HeaderNavigation({ open, onOpenChange, preview, readServiceDefinitions 
   preview: boolean;
   readServiceDefinitions?: ConsoleHeaderProps["readServiceDefinitions"];
 }) {
-  const { state } = useInstalledServices(open && !preview);
+  const { state } = useInstalledServices(open && !preview, "products");
   const devops = Array.isArray(state) && state.some((service) => service.id === "devops");
   const directory = useLiveServiceDefinitionDirectory(open && !preview, readServiceDefinitions);
   return <>

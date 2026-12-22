@@ -6,14 +6,14 @@ import { ArrowRight, Boxes, CheckCheck, GitBranch, Server } from "lucide-react";
 import { Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
-import type { Timeline } from "../repositories/delivery";
+import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
 import { entryPattern, namePattern, setupClient, type Slot, type Stage, type ResourceChoice, type Location } from "../repositories/provisioning";
 import { registrationClient, type Catalog, type PoolPolicy, type Registration } from "../repositories/registration";
 import styles from "./PipelineConsole.module.css";
 
-type Props = { project: string; connections: ResourceChoice[]; hosting: boolean; canProvision: boolean; manage: boolean; tenant: string; credential: string; onClose: () => void; onReady: (result: Timeline) => void };
+type Props = { routes: DeliveryRoutes; project: string; connections: ResourceChoice[]; hosting: boolean; canProvision: boolean; manage: boolean; tenant: string; credential: string; onClose: () => void; onReady: (result: Timeline) => void };
 type Failure = "registrationPending" | "deploymentPending" | "invalidSetup" | "changed" | "denied" | "unavailable" | "noSlots" | "observeFailed" | "hookPending";
-export function PipelineSetup({ project, connections, hosting, canProvision, manage, tenant, credential, onClose, onReady }: Props) {
+export function PipelineSetup({ routes, project, connections, hosting, canProvision, manage, tenant, credential, onClose, onReady }: Props) {
   const t = useTranslations("PipelineConsole");
   const expire = useExpireEffectiveCredential();
   const current = useRef<AbortController | null>(null);
@@ -58,8 +58,8 @@ export function PipelineSetup({ project, connections, hosting, canProvision, man
     }, 180000);
     setFailure(undefined);
     try {
-      const client = setupClient(tenant, credential, signal);
-      const environment = registrationClient(tenant, credential, signal);
+      const client = setupClient(tenant, credential, signal, routes);
+      const environment = registrationClient(tenant, credential, signal, routes);
       if (catalog && (action === "targets" || action === "provision")) {
         if (!hosting || dirty || policy.paused || !catalog.online) return;
         setStage("establish");
@@ -207,7 +207,8 @@ export function PipelineSetup({ project, connections, hosting, canProvision, man
         {catalog.members.map((m) => {
           const member = pool.find((x) => x.profile.id === m.id);
           return <div className={styles.route} key={m.id}>
-            <div><strong>{m.binding.repositoryPath}</strong><code>{m.repository}</code></div>
+            <div><strong>{m.binding.repositoryPath}</strong><code>{m.repository}</code>
+              {m.target && <code>{m.target.applicationId} / {m.target.deploymentId} / {m.target.component}</code>}</div>
             <div><strong>{m.id}</strong><code>{member?.assignment?.pipelineId ?? t("unassigned")}</code></div>
             <Badge status={member?.online ? "success" : "neutral"}>{t(!member?.online ? "offline" :
               member.assignment?.command.paused ? "paused" : "online")}</Badge>

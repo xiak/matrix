@@ -109,9 +109,19 @@ func (t mainlineTx) Resources(ctx context.Context, after devops.ResourceID, limi
 	case iam.ActionDevOpsPipelineRead:
 		rows, err = t.tx.Query(ctx, `SELECT id,document->'metadata'->>'name',project_id FROM delivery.pipelines WHERE tenant_id=$1 AND id>$2 ORDER BY id LIMIT $3`, t.auth.TenantID, after, limit)
 	case iam.ActionDevOpsSourceConnectionRead:
-		rows, err = t.tx.Query(ctx, `SELECT connection_id,COALESCE(p.pool_id,c.connection_id),''
-   FROM delivery.executor_capacity c LEFT JOIN delivery.executor_pools p USING(tenant_id,connection_id,principal)
-   WHERE c.tenant_id=$1 AND c.principal=$2 AND connection_id>$3 ORDER BY connection_id LIMIT $4`, t.auth.TenantID, t.auth.Subject, after, limit)
+		// An existing principal can also have a provisioned single executor
+		// without an advertised pool. Both sources require the same owner.
+		rows, err = t.tx.Query(ctx, `
+   SELECT c.connection_id,COALESCE(p.pool_id,c.connection_id),''
+   FROM (
+     SELECT connection_id FROM delivery.executor_capacity
+       WHERE tenant_id=$1 AND principal=$2 AND connection_id>$3
+     UNION
+     SELECT connection_id FROM delivery.delivery_executors
+       WHERE tenant_id=$1 AND principal=$2 AND connection_id>$3
+   ) c LEFT JOIN delivery.executor_pools p
+     ON p.tenant_id=$1 AND p.principal=$2 AND p.connection_id=c.connection_id
+   ORDER BY c.connection_id LIMIT $4`, t.auth.TenantID, t.auth.Subject, after, limit)
 	default:
 		return nil, domain.ErrPublicationDenied
 	}
