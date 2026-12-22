@@ -149,6 +149,19 @@ func TestSharedWindowRejectsTamperingAndChargesEachAccount(t *testing.T) {
 	if e != nil || b.Margin.Assessment.BelowTarget || b.Margin.RevenueNano != 30000000 || b.Allocations["audit"].Expense.TotalNano != 7600000 || b.Allocations["tenancy"].Expense.TotalNano != 5400000 {
 		t.Fatal(b, e)
 	}
+	t.Run("original pool order on a newly metered but unused site", func(t *testing.T) {
+		old := receipt
+		old.Start.Transit = &notification.Transit{Site: "east", Sent: 75, Received: 120}
+		old.End.Transit = &notification.Transit{Site: "east", Sent: 75, Received: 120}
+		settled, err := q.settle(old, end.At)
+		if err != nil || settled.Expense != b.Expense || settled.Margin.RevenueNano != b.Margin.RevenueNano {
+			t.Fatal("meter changed old quote", err)
+		}
+		old.End.Transit.Received++
+		if _, err = q.settle(old, end.At); err == nil {
+			t.Fatal("transport charged to an unrelated order")
+		}
+	})
 	delete(end.Members, "tenancy")
 	if _, e = q.settle(receipt, end.At); e == nil {
 		t.Fatal("missing spend")
