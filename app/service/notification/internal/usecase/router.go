@@ -1,0 +1,98 @@
+// Package usecase owns durable admission, delivery and recovery.
+package usecase
+
+import (
+	"context"
+	"github.com/xiak/matrix/app/service/notification/internal/domain"
+	"time"
+)
+
+type Journal interface {
+	Accept(context.Context, string, domain.Receipt, int64) (domain.Receipt, error)
+	Get(context.Context, string, string) (domain.Receipt, error)
+	Recent(context.Context, string) ([]domain.Receipt, error)
+	Save(context.Context, string, domain.Receipt, domain.Receipt, time.Duration) error
+	Due(context.Context, string) ([]string, error)
+	Claim(context.Context, string, string) (domain.Receipt, error)
+}
+type Authority interface {
+	Limit(context.Context, string) (int64, error)
+	Permits(string, domain.Message) bool
+}
+type Channel interface {
+	Deliver(context.Context, string, domain.Receipt) error
+}
+type Router struct {
+	Store     Journal
+	Authority Authority
+	Channel   Channel
+	Now       func() time.Time
+}
+
+func (s Router) Send(ctx context.Context, binding string, m domain.Message) (domain.Receipt, error) {
+	r, e := m.Accept(s.Now())
+	if e != nil {
+		return r, e
+	}
+	if !s.Authority.Permits(binding, m) {
+		return domain.Receipt{}, domain.Denied
+	}
+	limit, e := s.Authority.Limit(ctx, binding)
+	if e != nil {
+		return domain.Receipt{}, e
+	}
+	return s.Store.Accept(ctx, binding, r, limit)
+}
+func (s Router) Receipt(ctx context.Context, binding, id string, replay bool) (domain.Receipt, error) {
+	if !domain.ValidKey(id) {
+		return domain.Receipt{}, domain.Invalid
+	}
+	if _, e := s.Authority.Limit(ctx, binding); e != nil {
+		return domain.Receipt{}, e
+	}
+	r, e := s.Store.Get(ctx, binding, id)
+	if e != nil || !replay {
+		return r, e
+	}
+	next, e := r.Replay()
+	if e != nil {
+		return r, e
+	}
+	return next, s.Store.Save(ctx, binding, r, next, 0)
+}
+func (s Router) Recent(ctx context.Context, binding string) ([]domain.Receipt, error) {
+	if _, e := s.Authority.Limit(ctx, binding); e != nil {
+		return nil, e
+	}
+	return s.Store.Recent(ctx, binding)
+}
+func (s Router) Ready(ctx context.Context, binding string) ([]string, error) {
+	if _, e := s.Authority.Limit(ctx, binding); e != nil {
+		return nil, e
+	}
+	return s.Store.Due(ctx, binding)
+}
+
+// Queue entries contain references only. Recheck the current subscription
+// before each side effect. Authorization or storage failures consume no attempt.
+func (s Router) Dispatch(ctx context.Context, binding, id string) error {
+	r, err := s.Store.Claim(ctx, binding, id)
+	if err != nil {
+		return err
+	}
+	if r.State != "pending" && r.State != "retry" {
+		return nil
+	}
+	if _, err = s.Authority.Limit(ctx, binding); err != nil {
+		return err
+	}
+	if !s.Authority.Permits(binding, r.Message) {
+		return domain.Denied
+	}
+	ok := r.Channel == "inbox" || s.Channel.Deliver(ctx, binding, r) == nil
+	next, delay, err := r.Finish(s.Now(), ok)
+	if err != nil {
+		return err
+	}
+	return s.Store.Save(ctx, binding, r, next, delay)
+}

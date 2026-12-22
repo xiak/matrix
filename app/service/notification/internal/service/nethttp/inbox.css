@@ -1,0 +1,91 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  font:
+    15px/1.6 "Segoe UI",
+    "Microsoft YaHei",
+    sans-serif;
+  color: #1a2740;
+  background: #f5f7fa;
+  margin: 0;
+}
+header {
+  background: #122039;
+  color: white;
+  letter-spacing: 0.08em;
+}
+header div,
+main {
+  max-width: 1100px;
+  margin: auto;
+  padding: 16px 24px;
+}
+main {
+  padding-top: 36px;
+}
+strong {
+  font-size: 12px;
+  letter-spacing: 0.13em;
+  color: #006751;
+}
+h1,
+h3 {
+  margin: 4px 0;
+}
+form,
+article,
+header div {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+form,
+article {
+  background: white;
+  border: 1px solid #dce4eb;
+  border-radius: 12px;
+  margin: 12px 0;
+  padding: 20px;
+}
+input,
+button {
+  font: inherit;
+  border: 1px solid #9bafc4;
+  border-radius: 6px;
+  padding: 8px 12px;
+  max-width: 100%;
+}
+input {
+  margin: 0 8px;
+}
+button {
+  background: #006751;
+  color: white;
+  cursor: pointer;
+  border-color: #006751;
+}
+header button {
+  background: white;
+  color: #122039;
+}
+small {
+  color: #52647c;
+  overflow-wrap: anywhere;
+}
+#status,
+.dead {
+  color: #8e400e;
+}
+article div,
+label {
+  min-width: 0;
+}
+article b {
+  color: #006751;
+}
+[hidden] {
+  display: none !important;
+}

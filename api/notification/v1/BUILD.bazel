@@ -1,0 +1,8 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "notification",
+    srcs = ["client.go"],
+    importpath = "github.com/xiak/matrix/api/notification/v1",
+    visibility = ["//visibility:public"],
+)

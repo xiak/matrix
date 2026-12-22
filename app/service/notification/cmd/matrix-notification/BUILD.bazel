@@ -1,0 +1,26 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-notification_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/notification/cmd/matrix-notification",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//api/contractjson",
+        "//app/service/internal/processconfig",
+        "//app/service/internal/processhttp",
+        "//app/service/notification/internal/data/delivery",
+        "//app/service/notification/internal/data/rabbit",
+        "//app/service/notification/internal/data/redis",
+        "//app/service/notification/internal/service/nethttp",
+        "//app/service/notification/internal/usecase",
+        "@com_github_redis_go_redis_v9//:go-redis",
+    ],
+)
+
+go_binary(
+    name = "matrix-notification",
+    embed = [":matrix-notification_lib"],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,119 @@
+package publication_test
+
+import (
+	"bufio"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+type sandbox struct {
+	webhook, mailbox, secret string
+	up                       atomic.Bool
+	attempts, mails          atomic.Int32
+}
+
+func (x *trial) receivers() *sandbox {
+	s := &sandbox{secret: secret()}
+	s.webhook = internal(x.serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 1024))
+		mac := hmac.New(sha256.New, []byte(s.secret))
+		mac.Write(body)
+		if !hmac.Equal([]byte(r.Header.Get("X-Matrix-Signature")), []byte(hex.EncodeToString(mac.Sum(nil)))) || r.Header.Get("Idempotency-Key") != digest("audit/webhook") {
+			w.WriteHeader(403)
+			return
+		}
+		s.attempts.Add(1)
+		if !s.up.Load() {
+			w.WriteHeader(503)
+			return
+		}
+		w.WriteHeader(204)
+	})))
+	pair, e := tls.X509KeyPair(x.trust, x.private)
+	check(x.t, e)
+	listener, e := tls.Listen("tcp4", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{pair}})
+	check(x.t, e)
+	s.mailbox = strings.Replace(listener.Addr().String(), "127.0.0.1", "host.docker.internal", 1)
+	x.t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			conn, e := listener.Accept()
+			if e != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(8 * time.Second))
+				reader := bufio.NewReader(c)
+				fmt.Fprint(c, "220 local test\r\n")
+				recipient := false
+				for {
+					line, e := reader.ReadString('\n')
+					if e != nil {
+						return
+					}
+					if strings.HasPrefix(line, "RCPT TO:") {
+						recipient = strings.Contains(line, "<sink@example.invalid>")
+					}
+					if line == "DATA\r\n" {
+						if !recipient {
+							return
+						}
+						fmt.Fprint(c, "354 send\r\n")
+						seen := false
+						for {
+							part, e := reader.ReadString('\n')
+							if e != nil {
+								return
+							}
+							if strings.HasPrefix(part, "Message-ID: <"+digest("tenancy/mail")) {
+								seen = true
+							}
+							if part == ".\r\n" {
+								break
+							}
+						}
+						if !seen {
+							return
+						}
+						s.mails.Add(1)
+					}
+					fmt.Fprint(c, "250 OK\r\n")
+				}
+			}(conn)
+		}
+	}()
+	return s
+}
+func (x *trial) channels(s *sandbox, endpoint string, keys map[string]string) {
+	a, b := keys["audit"], keys["tenancy"]
+	msg := doc{"kind": "audit.failure", "id": "webhook", "channel": "webhook"}
+	x.call(endpoint, a, "messages", msg, 200)
+	x.call(endpoint, a, "messages", msg, 200)
+	x.call(endpoint, b, "messages/webhook", nil, 404)
+	x.call(endpoint, b, "messages", msg, 403)
+	x.call(endpoint, a, "messages", doc{"kind": "audit.denied", "id": "webhook", "channel": "inbox"}, 409)
+	x.call(endpoint, b, "messages", doc{"kind": "tenant.invitation", "id": "mail", "channel": "email"}, 200)
+	x.waitFor(endpoint, b, "messages/mail", "delivered")
+	x.waitFor(endpoint, a, "messages/webhook", "dead")
+	if s.attempts.Load() != 4 || s.mails.Load() != 1 {
+		x.t.Fatal("incorrect channel counts")
+	}
+	s.up.Store(true)
+	x.call(endpoint, a, "messages/webhook/replay", true, 200)
+	x.waitFor(endpoint, a, "messages/webhook", "delivered")
+	x.call(endpoint, a, "messages/webhook/replay", true, 409)
+	if s.attempts.Load() != 5 {
+		x.t.Fatal("unexpected replays")
+	}
+	x.t.Log("verified one TLS SMTP handoff, signed webhook retries and dead-letter recovery")
+}

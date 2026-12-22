@@ -3,11 +3,15 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "postgres",
-    srcs = ["database.go"],
+    srcs = [
+        "database.go",
+        "notification.go",
+    ],
     embedsrcs = ["schema.sql"],
     importpath = "github.com/xiak/matrix/app/service/tenancy/internal/data/postgres",
     visibility = ["//app/service/tenancy:__subpackages__"],
     deps = [
+        "//api/notification/v1:notification",
         "//app/service/tenancy/internal/domain",
         "//app/service/tenancy/internal/usecase",
         "@com_github_jackc_pgx_v5//:pgx",

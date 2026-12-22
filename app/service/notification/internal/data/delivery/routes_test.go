@@ -1,0 +1,32 @@
+package delivery
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"github.com/xiak/matrix/app/service/notification/internal/domain"
+	"strings"
+	"testing"
+)
+
+func TestBindingAndChannelIsolation(t *testing.T) {
+	key := strings.Repeat("a", 48)
+	s := Subscription{Tenant: "shop", Consumer: "audit", Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(key))), Kinds: []string{"audit.failure"}}
+	r := Routes{Registry: "https://internal", Credential: strings.Repeat("b", 48), Release: "team/notify/test/1.0.0", Subscriptions: map[string]Subscription{"access": s}}
+	if r.Prepare() != nil || r.Authenticate(key, "access", "shop") != "access" || r.Authenticate(key, "access", "other") != "" || r.Authenticate(key, "another", "shop") != "" {
+		t.Fatal("crossed credential boundary")
+	}
+	if !r.Permits("access", domain.Message{Kind: "audit.failure", Channel: "inbox"}) || r.Permits("access", domain.Message{Kind: "audit.failure", Channel: "webhook"}) || r.Permits("access", domain.Message{Kind: "tenant.invitation", Channel: "inbox"}) {
+		t.Fatal("undeclared purpose")
+	}
+	r.Subscriptions["other"] = s
+	if r.Prepare() == nil {
+		t.Fatal("duplicated credential")
+	}
+	delete(r.Subscriptions, "other")
+	s.Webhook = "http://external"
+	s.Secret = key
+	r.Subscriptions["access"] = s
+	if r.Prepare() == nil {
+		t.Fatal("cleartext callback")
+	}
+}
