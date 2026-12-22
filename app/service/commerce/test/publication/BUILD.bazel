@@ -20,6 +20,7 @@ go_test(
         "//app/service/commerce/internal/service/nethttp",
         "//app/service/commerce/internal/usecase",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_rabbitmq_amqp091_go//:amqp091-go",
     ],
 )
 
