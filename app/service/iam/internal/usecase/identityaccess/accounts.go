@@ -272,6 +272,7 @@ func (service *Authority) ListUsers(ctx context.Context, credential iamv1.Secret
 			if err != nil {
 				return iamv1.UserList{}, err
 			}
+			subject.Subject = subject.Subject.ForCapabilityProjection()
 			for index := range result.Items {
 				result.Items[index].Capabilities, err = userCapabilities(subject, account, result.Items[index], now)
 				if err != nil {

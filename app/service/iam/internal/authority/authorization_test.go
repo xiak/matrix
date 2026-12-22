@@ -1365,7 +1365,7 @@ func TestPolicyEvaluationDoesNotInferProgramAccessFromUserSupport(t *testing.T) 
 		if !known {
 			t.Fatal("fixture authorization profile missing")
 		}
-		result, err := decide(user.Organization.ID, user.InstallationID, subject, false, user.Policies, boundary, iamv1.ServicePaaS, request, profile, "decision-key-unsupported", now)
+		result, err := decide(user.Organization.ID, user.InstallationID, subject, false, user.Policies, boundary, nil, iamv1.ServicePaaS, request, profile, "decision-key-unsupported", now)
 		if err != nil || result.Allowed || result.Subject != nil || result.TenantID != "" || result.InstallationID != "" || result.Reason != iamv1.DecisionDenied {
 			t.Fatal("unsupported current carrier did not produce a sanitized Deny", err)
 		}
@@ -1424,6 +1424,53 @@ func TestPolicyEvaluationChecksSubjectCapabilityBeforeUnmatchedEffects(t *testin
 			t.Fatal("business request bypassed current subject admission")
 		}
 	}
+}
+
+func TestDirectoryProjectionEvaluatesEachTargetAndCurrentAuthority(t *testing.T) {
+	now := authorityTestTime()
+	source := authoritySubject(now)
+	source.Policies = authorityPoliciesForAction(t, now, iamv1.ActionIAMUserRead)
+	version := &source.Policies[0].Version
+	version.Document.Statements = append(version.Document.Statements, iamv1.PolicyStatement{
+		Conditions: []iamv1.PolicyCondition{{Key: iamv1.ConditionIAMPrincipalID, Operator: iamv1.PolicyStringEquals, Values: []string{string(source.Principal.ID)}}},
+		SID:        "deny-one", Effect: iamv1.PolicyDeny, Actions: []iamv1.Action{iamv1.ActionIAMUserRead},
+		Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceUser, Match: iamv1.PolicyResourceExact, ID: "user-blocked"}},
+	})
+	compilePolicyVersionForTest(t, version)
+	subject := source.ForCapabilityProjection()
+	check := func(action iamv1.Action, target string, allowed bool, wantErr error) {
+		t.Helper()
+		request := boundAuthorizationRequest(t, iamv1.AuthorizationRequest{
+			Action: action, Resource: iamv1.ResourceReference{Kind: iamv1.ResourceUser, ID: target},
+			RequestID: "directory-read", CorrelationID: "directory-projection",
+		}, iamv1.AuthorizationResourceInstance, "")
+		evaluation, err := Decide(subject, iamv1.ServiceIAM, request, "directory-capability", now)
+		if !errors.Is(err, wantErr) || evaluation.Allowed != allowed {
+			t.Fatalf("action %s target %s allowed=%v err=%v", action, target, evaluation.Allowed, err)
+		}
+	}
+	check(iamv1.ActionIAMUserRead, "user-one", true, nil)
+	check(iamv1.ActionIAMUserRead, "user-blocked", false, nil)
+	// A caller holding the original slice cannot erase a Deny while retaining
+	// its old compilation and digest.
+	values := version.Document.Statements[1].Conditions[0].Values
+	values[0] = "another-principal"
+	check(iamv1.ActionIAMUserRead, "user-blocked", false, ErrAuthorityUnavailable)
+	values[0] = string(source.Principal.ID)
+	subject.Principal.MustChangePassword = true
+	check(iamv1.ActionIAMUserRead, "user-two", false, nil)
+	subject.Principal.MustChangePassword = false
+	check(iamv1.ActionIAMUserDelete, "user-one", false, nil)
+	check(iamv1.ActionIAMUserRead, "user-two", true, nil)
+	limit := policyVersionForTest(t, "boundary", iamv1.PolicyAllow, iamv1.ActionIAMUserRead, iamv1.PolicyResourceExact, "user-two")
+	subject.Boundary = userBoundaryForTest(subject, limit)
+	check(iamv1.ActionIAMUserRead, "user-one", false, nil)
+	check(iamv1.ActionIAMUserRead, "user-two", true, nil)
+	subject.Policies[0].Attachment.AccountID = "another-account"
+	check(iamv1.ActionIAMUserRead, "user-two", false, ErrAuthorityUnavailable)
+	subject.Policies[0].Attachment.AccountID = source.Organization.ID
+	subject.Policies = nil
+	check(iamv1.ActionIAMUserRead, "user-two", false, nil)
 }
 
 func TestUserBoundarySeparatesPlatformAuthorityAndEvaluatesCurrentConditions(t *testing.T) {
@@ -2176,6 +2223,37 @@ func TestSystemPoliciesPublishIndependentContentBoundVersions(t *testing.T) {
 	}
 	if _, err := SystemPolicyVersion("system.unregistered"); !errors.Is(err, ErrInvalidPolicyState) {
 		t.Fatal("unknown system policy became authority")
+	}
+}
+
+func BenchmarkDirectoryCapabilities(b *testing.B) {
+	now := authorityTestTime()
+	source := authoritySubject(now, iamv1.SystemPolicyAccountAdministrator, iamv1.SystemPolicyPlatformOperator)
+	requests := make([]iamv1.AuthorizationRequest, 80)
+	for i := range requests {
+		request, err := iamv1.NewAuthorizationRequest(iamv1.ActionIAMUserRead, iamv1.ResourceReference{Kind: iamv1.ResourceUser, ID: fmt.Sprintf("user-%d", i)},
+			iamv1.AuthorizationResourceInstance, "", "directory-read", "directory-projection")
+		if err != nil {
+			b.Fatal(err)
+		}
+		requests[i] = request
+	}
+	for _, reuse := range []bool{false, true} {
+		b.Run(fmt.Sprintf("request-reuse-%t", reuse), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				subject := source
+				if reuse {
+					subject = source.ForCapabilityProjection()
+				}
+				for _, request := range requests {
+					evaluation, err := Decide(subject, iamv1.ServiceIAM, request, "directory-capability", now)
+					if err != nil || !evaluation.Allowed {
+						b.Fatalf("invalid capability: %v", err)
+					}
+				}
+			}
+		})
 	}
 }
 

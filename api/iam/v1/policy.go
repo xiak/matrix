@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1521,6 +1522,64 @@ func CheckAccessKeyPolicyCompilationRequest(document PolicyDocument, compilation
 	return ErrInvalidPolicy
 }
 
+// PolicyCompilationChecks belongs to a single sequential projection of a
+// bounded policy set. It retains only immutable compilation inputs, never a
+// target, subject, policy match or authorization result. The zero value is ready.
+type PolicyCompilationChecks struct {
+	verified map[string]checkedPolicyCompilation
+}
+
+type checkedPolicyCompilation struct {
+	document    PolicyDocument
+	compilation PolicyCompilation
+	profiles    []AuthorizationProfile
+}
+
+// A digest locates a candidate, but cannot establish equality. Hold private
+// copies so that a modified slice with a stale digest cannot reuse a check.
+func (checks *PolicyCompilationChecks) verify(document PolicyDocument, compilation PolicyCompilation, contentDigest string, profiles []AuthorizationProfile) bool {
+	if checks != nil {
+		if entry, ok := checks.verified[contentDigest]; ok &&
+			reflect.DeepEqual(entry.document, document) && reflect.DeepEqual(entry.compilation, compilation) &&
+			slices.EqualFunc(entry.profiles, profiles, equalAuthorizationProfile) {
+			return true
+		}
+	}
+	_, digest, err := CanonicalizePolicyCompilation(document, compilation, profiles)
+	if err != nil || digest != contentDigest {
+		return false
+	}
+	if checks == nil {
+		return true
+	}
+	document.Statements = slices.Clone(document.Statements)
+	for i := range document.Statements {
+		statement := &document.Statements[i]
+		statement.Actions = slices.Clone(statement.Actions)
+		statement.Resources = slices.Clone(statement.Resources)
+		statement.Conditions = slices.Clone(statement.Conditions)
+		for j := range statement.Conditions {
+			condition := &statement.Conditions[j]
+			condition.Values = slices.Clone(condition.Values)
+		}
+	}
+	compilation.Profiles = slices.Clone(compilation.Profiles)
+	compilation.ResolvedStatements = slices.Clone(compilation.ResolvedStatements)
+	for i := range compilation.ResolvedStatements {
+		statement := &compilation.ResolvedStatements[i]
+		statement.Actions = slices.Clone(statement.Actions)
+	}
+	profiles = slices.Clone(profiles)
+	for i := range profiles {
+		profiles[i] = cloneAuthorizationProfile(profiles[i])
+	}
+	if checks.verified == nil {
+		checks.verified = make(map[string]checkedPolicyCompilation)
+	}
+	checks.verified[contentDigest] = checkedPolicyCompilation{document: document, compilation: compilation, profiles: profiles}
+	return true
+}
+
 // CheckPolicyCompilationRequest checks the compatibility of frozen content
 // with one explicitly supplied current request declaration. It is not an Allow:
 // callers still authenticate the current head/subject and evaluate all grants,
@@ -1529,8 +1588,15 @@ func CheckAccessKeyPolicyCompilationRequest(document PolicyDocument, compilation
 func CheckPolicyCompilationRequest(document PolicyDocument, compilation PolicyCompilation, contentDigest string,
 	frozenProfiles []AuthorizationProfile, current AuthorizationProfile, request AuthorizationRequest, subjectType SubjectType,
 ) error {
-	_, digest, err := CanonicalizePolicyCompilation(document, compilation, frozenProfiles)
-	if err != nil || digest != contentDigest || ValidateID("requestId", request.RequestID) != nil ||
+	return (*PolicyCompilationChecks)(nil).CheckRequest(document, compilation, contentDigest, frozenProfiles, current, request, subjectType)
+}
+
+// CheckRequest always checks the current target, subject and interpretation.
+// A nil receiver performs the same validation without retaining inputs.
+func (checks *PolicyCompilationChecks) CheckRequest(document PolicyDocument, compilation PolicyCompilation, contentDigest string,
+	frozenProfiles []AuthorizationProfile, current AuthorizationProfile, request AuthorizationRequest, subjectType SubjectType,
+) error {
+	if !checks.verify(document, compilation, contentDigest, frozenProfiles) || ValidateID("requestId", request.RequestID) != nil ||
 		ValidateID("correlationId", request.CorrelationID) != nil ||
 		CheckAuthorizationProfileTarget(current, request.Profile, request.Action, request.Resource, request.ResourceMode, request.CollectionUsage) != nil ||
 		checkValidatedProfileSubject(current, request.Action, subjectType) != nil {
