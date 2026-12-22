@@ -934,7 +934,8 @@ guest_diagnostics() {
   for label in east west north south; do
     if [[ -f "$cloud/$label/serial" ]]; then
       echo "$label"
-      grep -E '^(sample |engine-ready|booted |instance |DevOps runner |.*Kernel panic|.*not found|.*[Ee]rror)' "$cloud/$label/serial" | tail -6 | cut -c1-120 || true
+      grep -E '^(engine-ready|booted |instance |matrix DevOps runner failed)' "$cloud/$label/serial" | head -4 | cut -c1-120 || true
+      grep -E '^(sample |.*Kernel panic|.*not found)' "$cloud/$label/serial" | tail -6 | cut -c1-120 || true
     fi
   done
   tail -6 "$delivery/watcher-log"

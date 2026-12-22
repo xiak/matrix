@@ -335,6 +335,11 @@ func TestVirtualMachineOwnershipRecoveryAndScaleToZero(t *testing.T) {
 		t.Fatal("valid automatic pool denied")
 	}
 	invalid := p
+	invalid.Parallelism = 0
+	if (domain.PoolPolicy{}).Apply(invalid) == nil {
+		t.Fatal("scale-to-zero must preserve a positive concurrency limit")
+	}
+	invalid = p
 	invalid.RecycleSeconds = 1
 	if (domain.PoolPolicy{}).Apply(invalid) == nil {
 		t.Fatal("unbounded churn")

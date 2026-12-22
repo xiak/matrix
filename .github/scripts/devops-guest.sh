@@ -105,7 +105,7 @@ hostname mx-build
 export MATRIX_DEVOPS_RUNNER_MACHINE_ID="$(cat /sys/class/dmi/id/product_uuid | tr A-Z a-z)"
 echo "instance $MATRIX_DEVOPS_RUNNER_MACHINE_ID"
 umask 077
-mkdir -p /data/slot /run/credentials
+mkdir -p /data/slot/journal /data/slot/workspace /run/credentials
 tar xf /dev/vdb -C /run/credentials
 cd /run/credentials
 chmod 400 ./*
@@ -127,7 +127,7 @@ for tick in $(seq 1 40); do
 done
 docker load -i /toolchain.tar >/dev/null
 docker tag sha256:2e6f40580dfa8312d4aab4f49e5ab214d0daa5999ed51be6eb6fe1f246378e4f matrix.local/matrix-devops/go-1.26-offline-v1:07558d5472e9
-echo engine-ready
+docker info --format 'engine-ready cpu={{.NCPU}} mem={{.MemTotal}} memory={{.MemoryLimit}} swap={{.SwapLimit}} pids={{.PidsLimit}}' || echo engine-ready
 # Emit only active read-only mount classes and public task IDs to the
 # isolated acceptance console. Never send source, commands or credentials.
 (

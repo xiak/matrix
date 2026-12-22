@@ -2,9 +2,10 @@ package mainline
 
 import (
 	"context"
-	devops "github.com/xiak/matrix/api/devops/v1"
 	"sort"
 	"time"
+
+	devops "github.com/xiak/matrix/api/devops/v1"
 )
 
 // Machines only controls slots provisioned for this installation. The account's
