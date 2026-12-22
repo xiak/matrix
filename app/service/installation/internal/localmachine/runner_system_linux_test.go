@@ -315,6 +315,11 @@ func TestLinuxRunnerSystemDisablesManagedFailedUnit(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	// Reproduce the mode written by the installer even when the caller
+	// runs this test suite with a restrictive umask.
+	if err := os.Chmod(path.Join(paths.SystemdRoot, unit), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	host.enabled[unit] = true
 	if err := system.deactivateRunnerUnits(context.Background(), "/usr/bin/systemctl"); err != nil {
 		t.Fatal(err)
@@ -498,6 +503,28 @@ func TestRunnerInstalledInventoryOwnerMustRemainRoot(t *testing.T) {
 	info, err = os.Lstat(target)
 	if err != nil || validRunnerInstalledOwner(info) {
 		t.Fatalf("non-root runner material was accepted: %v", err)
+	}
+}
+
+func TestRunnerFirewallDirectoryPreservesExistingPermissions(t *testing.T) {
+	root := runnerHostTestRoot(t)
+	target := path.Join(root, "firewall")
+	func() {
+		// This serial test restores the process umask before other tests run.
+		previous := syscall.Umask(0o077)
+		defer syscall.Umask(previous)
+		if err := ensureRunnerHostDirectory(target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	if err := os.Chmod(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureRunnerHostDirectory(target, 0o755); !errors.Is(err, runnernodecommand.ErrEffectConflict) {
+		t.Fatal("accepted drift", err)
+	}
+	if st, err := os.Stat(target); err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatal("changed existing permissions")
 	}
 }
 
