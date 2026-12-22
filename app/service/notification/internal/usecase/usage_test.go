@@ -103,3 +103,19 @@ func TestFlushRejectsRacingHandoffs(t *testing.T) {
 		}
 	}
 }
+func TestPrivateLinkAccountingStaysWithThePool(t *testing.T) {
+	u := NewUsage("team/notify/lab/1.0.0")
+	u.RecordTransit("east", 14, 23, 0)
+	a := u.ReadPool("webhook")
+	u.RecordTransit("east", 34, 17, 8)
+	if a.Transit == nil || a.Transit.Received != 23 || a.Transit.Sent != 14 || a.Transit.Returned != 0 {
+		t.Fatal("rewrote a prior network reading")
+	}
+	b := u.ReadPool("webhook")
+	if b.Transit.Site != "east" || b.Transit.Sent != 48 || b.Transit.Received != 40 || b.Transit.Returned != 8 || b.SentBytes != 0 || a.Instance != b.Instance {
+		t.Fatal("wrong direction or duplicate egress")
+	}
+	if u.Read("audit", "webhook").Transit != nil {
+		t.Fatal("link topology exposed")
+	}
+}

@@ -317,6 +317,17 @@ function showShare(box, binding, member, allocation) {
       " · 人工 " +
       money(expense.laborNano),
   );
+  if (expense.warmNano || expense.migrationNano || expense.networkNano)
+    node(
+      panel,
+      "small",
+      "预热分摊 " +
+        money(expense.warmNano || 0) +
+        " · 迁移运行 " +
+        money(expense.migrationNano || 0) +
+        " · 站间传输 " +
+        money(expense.networkNano || 0),
+    );
   const a = margin.assessment;
   if (a.belowTarget || a.overBudget)
     node(
@@ -460,10 +471,31 @@ function showBill(box, { quote: q, bill: b }) {
     ["渠道费", expense.channelNano],
     ["出网", expense.egressNano],
     ["值守与人工处理", expense.laborNano],
+    ...(usage.transit
+      ? [
+          ["目标站预热", expense.warmNano || 0],
+          ["迁移运行", expense.migrationNano || 0],
+          ["站间传输", expense.networkNano || 0],
+        ]
+      : []),
   ]) {
     const line = node(detail, "div", "", "bar");
     node(line, "span", name);
     node(line, "strong", money(amount));
+  }
+  if (usage.transit) {
+    const link = usage.transit;
+    node(
+      detail,
+      "small",
+      "目标站 " +
+        link.site +
+        " · 发出 " +
+        link.sentBytes.toLocaleString("zh-CN") +
+        " 字节 · 收到 " +
+        link.receivedBytes.toLocaleString("zh-CN") +
+        " 字节",
+    );
   }
   node(
     detail,

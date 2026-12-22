@@ -26,8 +26,9 @@ import (
 // Both machines run the same test binary. No remote shell or Docker API.
 type peerSite struct{ Zone, IP, Peer, Control string }
 type mesh struct {
-	Hosts []peerSite
-	Local int
+	SameRegion bool
+	Hosts      []peerSite
+	Local      int
 }
 
 func trialMesh(t *testing.T) (m mesh) {
@@ -38,8 +39,8 @@ func trialMesh(t *testing.T) (m mesh) {
 	b, e := os.ReadFile(filepath.Join(dir, "topology.json"))
 	check(t, e)
 	check(t, json.Unmarshal(b, &m))
-	if len(m.Hosts) != 2 || m.Local < 0 || m.Local > 1 || m.Hosts[0].Zone == m.Hosts[1].Zone {
-		t.Fatal("expected two regions")
+	if len(m.Hosts) != 2 || m.Local < 0 || m.Local > 1 || m.Hosts[0].IP == m.Hosts[1].IP || m.Hosts[0].Peer == m.Hosts[1].Peer || m.Hosts[0].Control == m.Hosts[1].Control || (m.Hosts[0].Zone == m.Hosts[1].Zone) != m.SameRegion {
+		t.Fatal("site placement or identity mismatch")
 	}
 	for _, v := range m.Hosts {
 		if !net.ParseIP(v.IP).IsPrivate() || v.Peer == "" || v.Control == "" || v.Zone == "" {
@@ -288,7 +289,10 @@ func TestRegionalNotificationPool(t *testing.T) {
 	config["routes"].(doc)["operatorDigest"] = digest(operator)
 	config["standby"] = doc{"site": site, "address": address, "certificate": cert, "bindings": []string{"audit", "tenancy"}}
 	g.url = c.launchRouter("router", image, config)
-	g.sourceProbe("webhook")
+	source, tenantKey := secret(), secret()
+	audit := g.consumerChannel("audit", a.key, source, "webhook")
+	tenants := g.consumerChannel("tenancy", b.key, tenantKey, "webhook")
+	g.call(tenants, tenantKey, "enterprises", doc{"id": "acme", "name": "Acme"}, 200)
 	command := func(v poolSite, to string) doc {
 		return doc{"destination": to, "pool": 1, "generation": v.Pools[1].Generation, "revision": v.Revision}
 	}
@@ -307,13 +311,15 @@ func TestRegionalNotificationPool(t *testing.T) {
 	}
 	const label = "deliver"
 	const n = 10000
+	const stages = 8
+	const direct = n - stages
 	type receiptTimes struct {
 		sync.Mutex
 		at []time.Time
 	}
 	clocks := map[string]*receiptTimes{}
 	for _, m := range g.subscribers {
-		expectCount(m.sinks, m.binding, label, "webhook", n)
+		expectCount(m.sinks, m.binding, label, "webhook", direct)
 		clock := &receiptTimes{}
 		clocks[m.binding] = clock
 		m.sinks.observe.Store(&observation{record: func() { clock.Lock(); clock.at = append(clock.at, time.Now()); clock.Unlock() }})
@@ -326,7 +332,7 @@ func TestRegionalNotificationPool(t *testing.T) {
 		for slot := range 64 {
 			wg.Go(func() {
 				<-running
-				for i := slot; i < n; i += 64 {
+				for i := slot; i < direct; i += 64 {
 					time.Sleep(time.Until(start.Add(time.Duration(i/64) * 320 * time.Millisecond)))
 					request := doc{"id": messageID(label, i), "kind": kind(m.binding), "channel": "webhook"}
 					v := active.Add(1)
@@ -347,6 +353,11 @@ func TestRegionalNotificationPool(t *testing.T) {
 	defer wg.Wait()
 	var spans []fault
 	stage := func(name string, fn func()) {
+		for _, m := range g.subscribers {
+			m.sinks.observe.Load().expected.Add(1)
+		}
+		g.call(audit, source, "events", doc{"eventId": name, "occurredAt": time.Now().UTC().Format(time.RFC3339Nano), "actorRef": "agent", "action": "contract.approved", "targetRef": "invoice", "outcome": "failure", "correlationId": name}, 200)
+		g.call(tenants, tenantKey, "enterprises/acme/invitations", doc{"subject": "member-" + name}, 200)
 		before := g.reading("webhook").Transit.Returned
 		f := fault{Name: name, Start: time.Now(), Before: before}
 		prior := admitted.Load()
@@ -363,12 +374,13 @@ func TestRegionalNotificationPool(t *testing.T) {
 		t.Log(name, f.End.Sub(f.Start), admitted.Load(), "standby tickets", f.After)
 	}
 	time.Sleep(3 * time.Second)
+	// Close the warm window before requesting the first handoff.
+	r.Standby.Ready = operate(labCommand{Op: "sample"})
 	stage("migrate", func() {
 		g.call(g.url, operator, handoffPath, first, 204)
 		g.siteStatus(site)
 	})
 	g.call(g.url, operator, handoffPath, first, 409)
-	r.Standby.Ready = operate(labCommand{Op: "sample"})
 	g.assertConsumers(map[string]int{"audit": 0, "tenancy": 0})
 	time.Sleep(4 * time.Second)
 	stage("failover", func() {
@@ -412,8 +424,26 @@ func TestRegionalNotificationPool(t *testing.T) {
 			t.Fatal("unconfirmed return")
 		}
 	})
+	// Stop the actual Rabbit application while keeping the same container
+	// and cgroup counters. The route must initiate outbound failover too.
+	time.Sleep(2 * time.Second)
+	stage("broker", func() {
+		g.docker("exec", g.containers["broker"], "rabbitmqctl", "stop_app")
+		if g.siteStatus(site).Failovers != 2 {
+			t.Fatal("standby did not take over")
+		}
+	})
+	time.Sleep(3 * time.Second)
+	g.docker("exec", g.containers["broker"], "rabbitmqctl", "start_app")
+	stage("restore", func() {
+		g.call(g.url, operator, handoffPath, command(g.siteStatus(site), "home"), 204)
+		if g.siteStatus("home").Transfers != 4 {
+			t.Fatal("recovered broker not serving")
+		}
+	})
+	g.assertConsumers(map[string]int{"audit": 1, "tenancy": 1})
 	wg.Wait()
-	if rejected.Load() != 0 || admitted.Load() != 2*n || peak.Load() < 64 {
+	if len(spans) != stages || rejected.Load() != 0 || admitted.Load() != 2*direct || peak.Load() < 64 {
 		t.Fatal("incomplete load", admitted.Load(), peak.Load())
 	}
 	for {
@@ -430,14 +460,39 @@ func TestRegionalNotificationPool(t *testing.T) {
 	r.Drained = g.snapshot()
 	r.Standby.Drained = operate(labCommand{Op: "sample"})
 	r.End = g.reading("webhook")
-	if r.End.Attempts-r.Start.Attempts != 2*n || spans[1].Before < 100 || spans[5].Before-spans[4].Before < 100 {
+	if r.End.Attempts-r.Start.Attempts != 2*n || spans[1].Before < 100 || spans[5].Before-spans[4].Before < 100 || spans[7].Before-spans[6].Before < 100 {
 		t.Fatal("missing or repeated handoff")
 	}
 	report := doc{}
 	var all []int64
-	for _, m := range g.subscribers {
-		g.verifyCount(m.sinks, m.binding, label, "webhook", n)
-		delays := g.deliveryTimes(m.binding, label, n)
+	for index, m := range g.subscribers {
+		g.verifyCount(m.sinks, m.binding, label, "webhook", direct)
+		delays := g.deliveryTimes(m.binding, label, direct)
+		schema := "tenancy"
+		if m.binding == "audit" {
+			schema = "audit_" + digest("business-audit/v1/beta")[:24]
+		}
+		ids := strings.Fields(g.docker("exec", g.containers["database"], "psql", "-U", "postgres", "-d", m.binding, "-Atc", "SELECT message_id FROM "+schema+".notification_receipts"))
+		observed := m.sinks.observe.Load()
+		if len(ids) != stages || observed.expected.Load() != 0 {
+			t.Fatal("missing business notification", m.binding, len(ids))
+		}
+		for _, id := range ids {
+			if _, ok := observed.business.LoadAndDelete(digest(m.binding + "/" + id)); !ok {
+				t.Fatal("wrong SaaS handoff")
+			}
+			var record struct {
+				ID, Kind, State, Channel string
+				Accepted, Delivered      time.Time
+			}
+			check(t, json.Unmarshal(g.call(g.url, m.key, "messages/"+id, nil, 200), &record))
+			if record.ID != id || record.State != "delivered" || record.Kind != kind(m.binding) || record.Channel != "webhook" || record.Delivered.Before(record.Accepted) {
+				t.Fatal("business receipt mismatch")
+			}
+			delays = append(delays, record.Delivered.Sub(record.Accepted).Microseconds())
+			g.call(g.url, g.subscribers[1-index].key, "messages/"+id, nil, 404)
+		}
+		t.Log(m.binding, len(ids), "live SaaS records matched, foreign reads denied")
 		all = append(all, delays...)
 		clock := clocks[m.binding]
 		clock.Lock()
@@ -479,5 +534,6 @@ func TestRegionalNotificationPool(t *testing.T) {
 			t.Fatal("incomplete charge", entry)
 		}
 	}
-	t.Logf("REGIONAL %s", raw(doc{"origin": origin, "site": site, "peak": peak.Load(), "accepted": admitted.Load(), "errors": rejected.Load(), "events": spans, "tenants": report, "latencyUs": quantiles(all), "forecast": q.Estimated, "quoted": q.Pool.ForecastRevenueNano, "bill": bill, "samples": r.Standby}))
+	g.portals(doc{"pool": true, "regional": true, "accountant": g.identities["accountant"], "finance": g.identities["audit-finance"], "id": "cross-site"})
+	t.Logf("REGIONAL %s", raw(doc{"origin": origin, "site": site, "peak": peak.Load(), "accepted": r.End.Delivered - r.Start.Delivered, "direct": admitted.Load(), "business": 2 * stages, "errors": rejected.Load(), "events": spans, "tenants": report, "latencyUs": quantiles(all), "forecast": q.Estimated, "quoted": q.Pool.ForecastRevenueNano, "bill": bill, "samples": r.Standby}))
 }
