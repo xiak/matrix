@@ -68,17 +68,11 @@ end
 local ops=cjson.decode(ARGV[2])
 local out={}
 redis.call('HSET',KEYS[1],'incomplete',ARGV[4])
-if ARGV[7]=='1' then redis.call('DEL',KEYS[2]) end
 for i,op in ipairs(ops) do
  if ARGV[6]=='1' and op.Name=='lease' then out[i]={}
  elseif ARGV[6]=='1' and op.Name=='claim' then out[i]=''
  else
   out[i]=run(op)
-  if op.Name=='claim' and out[i]~='' then
-   redis.call('SADD',KEYS[2],op.Binding..':'..op.Values[1])
-  elseif op.Name=='save' and out[i]==1 then
-   redis.call('SREM',KEYS[2],op.Binding..':'..op.Values[1])
-  end
  end
 end
 redis.call('HSET',KEYS[1],'applied',ARGV[4],'ownership',ARGV[5])

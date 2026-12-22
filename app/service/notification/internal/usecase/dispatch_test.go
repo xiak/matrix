@@ -347,11 +347,13 @@ type recoveryProof struct {
 	elections int
 }
 
-func (p *recoveryProof) Drained(context.Context) (bool, error) { return true, nil }
-func (p *recoveryProof) Sync(context.Context) error            { return p.err }
+func (p *recoveryProof) Sync(context.Context) error { return p.err }
 func (p *recoveryProof) Elect(_ context.Context, e domain.Election) error {
 	p.elections++
-	v, err := p.owner.Apply(e, uint64(50+p.elections))
+	v, err := p.owner.Apply(e, uint64(50+2*p.elections))
+	if e.Return && e.Drain == 0 && err == nil {
+		v, err = v.Apply(domain.Election{Site: 2, Epoch: v.Epoch, Drain: v.Drain}, 53)
+	}
 	p.owner = v
 	return err
 }
@@ -385,11 +387,34 @@ func TestRecoveryRequiresFreshMajorityReplayedJournalAndPreparedConsumers(t *tes
 	if c.Failback(ctx, 18) == nil || p.elections != 0 {
 		t.Fatal("unapproved election")
 	}
-	if c.Failback(ctx, 19) != nil || p.elections != 2 || c.Term() != 52 || c.Confirm(ctx, 19) == nil || c.Confirm(ctx, 52) != nil {
+	if c.Failback(ctx, 19) != nil || p.elections != 2 || c.Term() != 54 || c.Confirm(ctx, 19) == nil || c.Confirm(ctx, 54) != nil {
 		t.Fatal("return fence")
 	}
 	p.err = errors.New("partition")
-	if c.Confirm(ctx, 52) == nil || c.Ready(ctx) == nil {
+	if c.Confirm(ctx, 54) == nil || c.Ready(ctx) == nil {
 		t.Fatal("minority serving")
+	}
+}
+
+func TestFreezeSeparatesChannelWorkFromNewAdmission(t *testing.T) {
+	p := &recoveryProof{owner: domain.Ownership{Owner: 2, Epoch: 33, Pulse: 51}, index: 51}
+	c := &Continuity{Site: 2, Log: p}
+	if c.beginDispatch() != 33 || c.inFlight.Load() != 1 {
+		t.Fatal("job not registered")
+	}
+	p.owner.Drain = 52
+	if c.beginDispatch() != 0 || c.inFlight.Load() != 1 {
+		t.Fatal("claim crossed freeze")
+	}
+	if c.Confirm(t.Context(), 33) != nil || c.Term() != 33 {
+		t.Fatal("aborted existing authorized dispatch")
+	}
+	c.inFlight.Add(-1)
+	if c.beginDispatch() != 0 || c.inFlight.Load() != 0 {
+		t.Fatal("new work during release")
+	}
+	p.owner = domain.Ownership{Owner: 1, Epoch: 54, Pulse: 54}
+	if c.Confirm(t.Context(), 33) == nil || c.Term() != 0 {
+		t.Fatal("retired owner served traffic")
 	}
 }

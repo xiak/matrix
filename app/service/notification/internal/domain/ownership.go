@@ -8,6 +8,7 @@ type Ownership struct {
 	Pulse      uint64
 	Drain      uint64
 	PulsesLeft int
+	Released   bool
 }
 
 type Election struct {
@@ -23,13 +24,17 @@ func (o Ownership) Apply(e Election, index uint64) (Ownership, error) {
 		return o, Conflict
 	}
 	if o.Owner == e.Site {
-		if e.Return || e.LastPulse != 0 || e.Drain != 0 {
+		if e.Return || e.LastPulse != 0 || (e.Drain != 0 && o.Drain != e.Drain) {
 			return o, Conflict
 		}
 		if o.Drain != 0 {
+			// Only the current serving process can attest that its last
+			// active channel call has finished under this exact freeze.
+			o.Released = o.Released || e.Drain == o.Drain
 			o.PulsesLeft--
 			if o.PulsesLeft == 0 {
 				o.Drain = 0
+				o.Released = false
 			}
 		}
 	} else {
@@ -47,17 +52,17 @@ func (o Ownership) Apply(e Election, index uint64) (Ownership, error) {
 					return o, Conflict
 				}
 				o.Drain = index
-				o.PulsesLeft = 10
+				o.PulsesLeft = 32
 				return o, nil
 			}
-			if e.Drain != o.Drain {
+			if e.Drain != o.Drain || !o.Released {
 				return o, Conflict
 			}
 		} else if e.LastPulse != o.Pulse || e.Drain != 0 {
 			return o, Conflict
 		}
 		o.Owner, o.Epoch = e.Site, index
-		o.Drain, o.PulsesLeft = 0, 0
+		o.Drain, o.PulsesLeft, o.Released = 0, 0, false
 	}
 	o.Pulse = index
 	return o, nil
