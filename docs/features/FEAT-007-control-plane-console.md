@@ -283,46 +283,62 @@ The preview does not prove a live identity mutation or product deployment.
 
 ### Live directory measurements
 
-The production console used the IAM, audit and control-plane processes with
-disposable PostgreSQL 18. Create operators through IAM, then compare two UI
-servers against the same directory and session owner. These are real
-persisted test records for service teams, with no customer or production data.
-The isolated preview is excluded from timings.
+The production UI communicated with the IAM, audit and control-plane
+processes on disposable PostgreSQL 18. The directory holds 80 service
+operators created through IAM. No production or customer records were used.
+The directory reports neither access switch. Skip building the unused
+method list for those rows, retaining the explanation, full detail view and
+explicit enabled, disabled and partially reported states.
 
-Chromium at 1440 × 980 ran one warm-up and 20 paired samples per version,
-alternating which version went first. The baseline is `d9de85a6c`.
-Each sample restores a signed-in session by reloading the page, with no
-credential entry in the measured interval. Both versions made seven IAM reads.
-Use navigation start for reload, actual input events for interactions, and
-DOM completion for the requested row count or positioned, focused option.
-A separate pair of animation frames estimates visual settling. It is not a
-measurement of hardware display latency. Report observed nearest-rank
-p50 / p95 in milliseconds. These are local observations, not CI thresholds.
+Measure four configurations against the same data. Original is `d9de85a6c`,
+UI is `7a26d6559`, UI + IAM is `ab861edb2` with the
+[request-local policy verification](iam/FEAT-IAM-002-policy-authority.md#用户目录的请求内校验),
+and Final also skips rendering unused method details. Chromium at
+1440 × 980 used isolated signed-in contexts, one warm-up per version, then
+20 rounds in balanced order. Each version occupied each position five
+times. The isolated preview is excluded. All versions made seven IAM reads.
 
-| 80 persisted users | Baseline | Updated UI |
-| --- | ---: | ---: |
-| Reload to the first 10 rows | 524.8 / 1505.3 | 563.8 / 2306.4 |
-| Reload to enabled Create command | 525.1 / 1505.8 | 564.2 / 2307.0 |
-| Users HTTP request alone | 364.5 / 992.8 | 392.1 / 1742.2 |
-| Users response end to first rows | 23.1 / 51.3 | 24.3 / 56.5 |
-| Overview to users inside the loaded IAM workspace | 17.2 / 27.1 | 13.7 / 26.9 |
-| Search the default page | 11.9 / 27.2 | 3.4 / 7.6 |
-| Clear search on the default page | 16.0 / 35.5 | 6.5 / 12.7 |
-| Pointer open to focused option | 13.3 / 22.8 | 7.5 / 13.8 |
-| Pointer open through two animation frames | 44.2 / 46.5 | 28.9 / 30.6 |
-| Keyboard open to focused option | 9.7 / 16.4 | 5.1 / 9.8 |
-| Escape to trigger focus | 12.8 / 18.6 | 1.7 / 2.8 |
-| Commit page size 50 and show 50 rows | 34.4 / 68.1 | 13.2 / 28.8 |
-| Filter from 50 rows | 19.2 / 34.4 | 6.4 / 24.7 |
-| Restore 50 rows by clearing search | 25.3 / 54.0 | 27.9 / 69.3 |
-| Review selected trusted users | 1.5 / 2.3 | 1.3 / 2.3 |
+Use navigation start for reload including session restoration, excluding
+credential entry. For interactions, start at the actual input event and stop
+at DOM completion for the requested row count or positioned, focused option.
+Two animation frame callbacks after completion estimate visual settling.
+They do not measure display hardware. Figures are local nearest-rank
+p50 / p95 milliseconds and are not CI thresholds.
 
-The UI improves repeated navigation, search, selection and page expansion.
-A reload still waits for the authorized users response. Reload and restoring
-50 rows regressed in this sample. In-place navigation made zero extra IAM
-reads. Trusted-user selection stayed near 1–2 ms. In a separate 16-user
-directory, reload p50 was 255.7 / 272.1 ms before and after, search
-6.9 / 3.1 ms and pointer open 13.2 / 6.6 ms.
+| 80 users, ms | Original | UI | UI + IAM | Final |
+| --- | ---: | ---: | ---: | ---: |
+| Refresh to first 10 rows | 479.5 / 749.5 | 514.5 / 877.9 | 317.8 / 1768.5 | 309.0 / 646.6 |
+| Refresh to enabled Create command | 479.7 / 749.8 | 514.7 / 878.2 | 318.1 / 1769.0 | 309.5 / 647.3 |
+| Users HTTP request | 336.5 / 548.3 | 355.6 / 631.2 | 159.4 / 1259.3 | 158.6 / 309.8 |
+| Response end to first rows | 19.8 / 27.0 | 21.5 / 46.4 | 22.5 / 48.9 | 22.5 / 52.3 |
+| Search the default page | 10.1 / 16.5 | 3.1 / 7.4 | 3.1 / 7.6 | 3.2 / 6.9 |
+| Clear the default page | 15.1 / 29.2 | 4.6 / 11.2 | 5.5 / 12.1 | 4.9 / 10.7 |
+| Next page | 5.2 / 10.2 | 4.1 / 10.7 | 4.1 / 9.3 | 4.2 / 12.4 |
+| Previous page | 8.6 / 16.6 | 8.6 / 17.2 | 8.7 / 19.3 | 8.7 / 20.0 |
+| Pointer open to focused option | 13.2 / 24.0 | 6.5 / 15.0 | 6.6 / 17.2 | 7.1 / 15.4 |
+| Pointer open through two animation frames | 45.8 / 47.2 | 29.2 / 30.4 | 28.9 / 30.4 | 29.4 / 31.2 |
+| Keyboard open to focused option | 6.8 / 14.2 | 4.3 / 12.5 | 4.3 / 11.8 | 4.4 / 9.9 |
+| Escape to trigger focus | 10.9 / 18.4 | 1.9 / 2.7 | 1.4 / 2.9 | 1.5 / 2.6 |
+| Select page size 50 and show 50 rows | 25.6 / 68.3 | 11.0 / 27.6 | 11.5 / 28.1 | 11.1 / 22.3 |
+| Filter from 50 rows | 12.6 / 18.7 | 5.9 / 13.1 | 6.1 / 15.0 | 5.6 / 14.4 |
+| Clear to restore 50 rows | 22.6 / 31.5 | 23.8 / 61.4 | 24.8 / 66.5 | 24.2 / 65.5 |
+| Restore 50 rows through two animation frames | 46.6 / 85.8 | 46.9 / 120.6 | 46.1 / 131.2 | 49.4 / 118.2 |
+
+In a separate comparison of UI + IAM and Final, keep a 50-row page open and
+alternate 40 pairs of filters and clears. Clearing to 50 rows went from
+15.7 / 32.5 ms to 15.2 / 32.6 ms, and the first animation frame
+callback after the input went from 4.2 / 6.7 ms to 3.8 / 10.3 ms.
+In another 20 pairs using Select All and Backspace in the search field,
+time to the first animation frame went from 5.2 / 14.5 ms to 4.9 / 12.5 ms.
+Restoring 50 rows still trails Original, particularly at p95. The original
+and final reload medians differ primarily in HTTP request duration. Tail
+samples are variable and do not establish a faster network from UI rendering
+changes. Keep large updates interruptible.
+
+A separate UI-only comparison found that switching from IAM overview
+to users required no additional IAM reads and moved from 17.2 / 27.1 ms
+to 13.7 / 26.9 ms. Reviewing selected trusted users took 1.5 / 2.3 ms and
+1.3 / 2.3 ms respectively.
 
 The browser checked filtered user details and selected checkout and billing
 operators for a reconciliation role. One creation returned HTTP 201. A new
