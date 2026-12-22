@@ -650,7 +650,7 @@ func (value *gate) beforeRestart(ctx context.Context) error {
 	if stopped.Status.Phase != paasv1.DeploymentStopped || stopped.Status.ObservedGeneration != 4 {
 		return fail("stopped-application-state")
 	}
-	if err := value.assertWorkloadRemoved(ctx); err != nil {
+	if err := value.assertWorkloadRemoved(ctx, deploymentID); err != nil {
 		return err
 	}
 	if active, err := value.activeCapacityClaims(ctx, state.InstallationID); err != nil || active != 0 {
@@ -2468,7 +2468,7 @@ func (value *gate) afterRestart(ctx context.Context) error {
 		return err
 	}
 	emit("restart-retained-tenants-primary-recovery-and-revocation")
-	if err := value.assertWorkloadRemoved(ctx); err != nil {
+	if err := value.assertWorkloadRemoved(ctx, deploymentID); err != nil {
 		return err
 	}
 	if active, err := value.activeCapacityClaims(ctx, state.InstallationID); err != nil || active != 0 {
@@ -4788,12 +4788,13 @@ func (value *gate) stopApplication(
 	bearer []byte,
 	current paasv1.Deployment,
 ) (paasv1.Deployment, error) {
+	id := current.Metadata.ID
 	spec := current.Spec
 	spec.DesiredState = paasv1.DeploymentDesiredStopped
 	operation, err := value.edge.mutateDeployment(
-		ctx, http.MethodPut, "/api/paas/v1/deployments/"+string(deploymentID),
-		"phase1-stop-deployment", formatResourceVersion(current.Metadata.ResourceVersion), bearer,
-		spec, paasv1.OperationStop, deploymentID,
+		ctx, http.MethodPut, "/api/paas/v1/deployments/"+string(id),
+		"stop-"+string(id), formatResourceVersion(current.Metadata.ResourceVersion), bearer,
+		spec, paasv1.OperationStop, id,
 	)
 	if err != nil {
 		return paasv1.Deployment{}, fail("stop-deployment")
@@ -4801,7 +4802,7 @@ func (value *gate) stopApplication(
 	if _, err := value.edge.waitOperation(ctx, bearer, operation.ID); err != nil {
 		return paasv1.Deployment{}, fail("stop-operation")
 	}
-	deployment, err := value.edge.waitDeployment(ctx, bearer, deploymentID, current.Generation+1, paasv1.DeploymentStopped)
+	deployment, err := value.edge.waitDeployment(ctx, bearer, id, current.Generation+1, paasv1.DeploymentStopped)
 	if err != nil {
 		return paasv1.Deployment{}, fail("stop-convergence")
 	}
@@ -5056,10 +5057,10 @@ func (value *gate) signedWorkloadImage(reference, imageID string) bool {
 	return false
 }
 
-func (value *gate) assertWorkloadRemoved(ctx context.Context) error {
+func (value *gate) assertWorkloadRemoved(ctx context.Context, id paasv1.ResourceID) error {
 	ids, err := dockerLines(
 		ctx, "container", "ls", "--all", "--quiet",
-		"--filter", "label=com.xiak.matrix.deployment-id="+string(deploymentID),
+		"--filter", "label=com.xiak.matrix.deployment-id="+string(id),
 	)
 	if err != nil || len(ids) != 0 {
 		return fail("workload-project-removal")
@@ -5346,6 +5347,27 @@ func verifyIndependentApplication(ctx context.Context, root, id, phase string) e
 		}
 		return nil
 	}
+	if phase == "stop-pool-services" && os.Getenv("MATRIX_COMPOSE_DELIVERY") != "" {
+		// Retirement requires every workload stopped and its capacity released.
+		// Stop only the two deployments proved by the composed delivery gate.
+		for _, target := range []paasv1.ResourceID{"freight-deploy", "tax-deploy"} {
+			live, err := g.edge.waitDeployment(ctx, bearer, target, 2, paasv1.DeploymentReady)
+			if err != nil || live.Metadata.ID != target || live.Spec.ApplicationRevisionID != live.Status.ObservedApplicationRevisionID {
+				return fail("pool-service-deployment")
+			}
+			stopped, err := g.stopApplication(ctx, bearer, live)
+			if err != nil {
+				return err
+			}
+			if stopped.Metadata.ID != target || stopped.Spec.DesiredState != paasv1.DeploymentDesiredStopped {
+				return fail("pool-service-stop")
+			}
+			if err := g.assertWorkloadRemoved(ctx, target); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	if phase == "starter" && os.Getenv("MATRIX_COMPOSE_DELIVERY") != "" {
 		// Only installation-owned material is staged. Application, configuration,
 		// revision and deployment must first be created by the console user.
@@ -5390,7 +5412,7 @@ func verifyIndependentApplication(ctx context.Context, root, id, phase string) e
 		if deployment.Generation != 2 || deployment.Status.Phase != paasv1.DeploymentStopped {
 			return fail("independent-stopped-history")
 		}
-		return g.assertWorkloadRemoved(ctx)
+		return g.assertWorkloadRemoved(ctx, deploymentID)
 	}
 	secret, err := os.ReadFile(filepath.Join(g.config.root, filepath.FromSlash(layout.WorkloadSecretRoot), string(secretID), secretVersion))
 	defer clear(secret)
@@ -5409,7 +5431,7 @@ func verifyIndependentApplication(ctx context.Context, root, id, phase string) e
 		if _, err := g.stopApplication(ctx, bearer, deployment); err != nil {
 			return err
 		}
-		return g.assertWorkloadRemoved(ctx)
+		return g.assertWorkloadRemoved(ctx, deploymentID)
 	}
 	return nil
 }

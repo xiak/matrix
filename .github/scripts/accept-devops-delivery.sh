@@ -943,4 +943,7 @@ verify_shared_pool() {
     gitea "/api/v1/repos/$owner/$name/hooks/$check" -X DELETE >/dev/null
   done
   echo 'PASS shared pool recovery, exactly one publication and release per microservice'
+  next_phase devops-hosted-retirement
+  MATRIX_DYNAMIC_SERVICE=APPLICATION_PAAS probe_product stop-pool-services
+  echo 'PASS both service deployments stopped and their workload containers removed'
 }
