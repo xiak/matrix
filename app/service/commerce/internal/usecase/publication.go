@@ -11,8 +11,8 @@ import (
 // Deployment attestation and service credentials are offline operator inputs.
 // Neither a developer nor a reviewer can grant a new artifact through the API.
 type Publishing struct {
-	publication.Inventory
-	Runtimes map[string]string `json:"runtimes"`
+	publication.Inventory `json:"inventory"`
+	Runtimes              map[string]string `json:"runtimes"`
 }
 
 func (p Publishing) valid() bool {

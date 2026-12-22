@@ -216,7 +216,8 @@ function draw(data) {
     );
     if (!builds.length) node(root, "p", "暂无已验收的应用修订。");
     const grid = node(root, "div", "", "pair");
-    for (const [key, v] of builds) {
+    for (const [key, candidate] of builds) {
+      const v = { ...candidate, ...candidate.contract };
       const box = node(grid, "section", "");
       const heading = node(box, "div", "", "release-heading");
       node(heading, "h3", (v.spec.name || v.product) + "　" + v.version);

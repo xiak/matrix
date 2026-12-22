@@ -47,7 +47,7 @@ func (c Contract) Key() string        { return c.ProductKey() + "/" + c.Version 
 // Manifest comes from the deployment authority. It binds the verified
 // artifact, private resource grants and commercial terms to one environment.
 type Manifest struct {
-	Contract
+	Contract    `json:"contract"`
 	Application string            `json:"application"`
 	Artifact    string            `json:"artifactDigest"`
 	Bindings    map[string]string `json:"bindings"`
