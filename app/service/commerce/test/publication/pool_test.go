@@ -210,6 +210,11 @@ func (g notificationTrial) openQuote(id, profile string) usecase.DeliveryQuote {
 	}
 	return v.Quote
 }
+func (g notificationTrial) finishHandoffs(channel string) {
+	if channel == "webhook" {
+		g.call(g.url, g.collector, "pool-meters/webhook/flush", true, 204)
+	}
+}
 func (g notificationTrial) reading(channel string) notification.Reading {
 	var r notification.Reading
 	check(g.t, json.Unmarshal(g.call(g.url, g.collector, "pool-meters/"+channel, nil, 200), &r))
@@ -433,6 +438,7 @@ func (g notificationTrial) sourceProbe(channel string) {
 			}
 		}
 	}
+	g.finishHandoffs(channel)
 	g.t.Log("live audit failure and tenant invitation isolated via", channel)
 	// The paired benchmark measures only notification resources. Do not
 	// let application polling or upstream probe handoffs enter its window.
@@ -502,6 +508,7 @@ func (g notificationTrial) measurePool(load schedule, channel string) {
 		time.Sleep(time.Second)
 	}
 	elapsed := time.Since(start)
+	g.finishHandoffs(channel)
 	r.Drained = g.snapshot()
 	if load.idleSeconds > 0 {
 		time.Sleep(time.Duration(load.idleSeconds) * time.Second)

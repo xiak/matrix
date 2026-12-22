@@ -186,6 +186,7 @@ func (g notificationTrial) measureCommitment(old *center, smtp *sandbox, channel
 		time.Sleep(300 * time.Millisecond)
 	}
 	elapsed := time.Since(start)
+	g.finishHandoffs(channel)
 	r.Drained = g.snapshot()
 	if load == "low" {
 		time.Sleep(10 * time.Second)

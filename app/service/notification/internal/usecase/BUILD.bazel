@@ -23,5 +23,8 @@ go_test(
         "usage_test.go",
     ],
     embed = [":usecase"],
-    deps = ["//api/notification/v1:notification"],
+    deps = [
+        "//api/notification/v1:notification",
+        "//app/service/notification/internal/domain",
+    ],
 )

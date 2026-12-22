@@ -112,9 +112,11 @@ func (g notificationTrial) dispatchWindow(id, channel string, load schedule, smt
 	for range g.subscribers {
 		check(g.t, <-done)
 	}
+	var bytesAtDelivery int64
 	for {
 		v := g.reading(channel)
 		if v.Delivered-r.Start.Delivered == int64(total) && v.Unresolved == 0 {
+			bytesAtDelivery = v.SentBytes
 			break
 		}
 		if time.Since(start) > drainTimeout(q) {
@@ -123,6 +125,7 @@ func (g notificationTrial) dispatchWindow(id, channel string, load schedule, smt
 		time.Sleep(300 * time.Millisecond)
 	}
 	elapsed := time.Since(start)
+	g.finishHandoffs(channel)
 	r.Drained = g.snapshot()
 	if load.idleSeconds > 0 {
 		time.Sleep(time.Second * time.Duration(load.idleSeconds))
@@ -150,7 +153,7 @@ func (g notificationTrial) dispatchWindow(id, channel string, load schedule, smt
 			g.t.Error("incomplete or below target", m.binding, part.Margin)
 		}
 	}
-	g.t.Logf("RESULT %s", raw(doc{"during": during, "after": after, "mode": os.Getenv("MATRIX_POOL_COSTS"), "channel": channel, "scenario": id, "profile": q.Order.Profile, "rate": load.perSecond, "idle": load.idleSeconds, "elapsedMs": elapsed.Milliseconds(), "reservation": q.Pool, "forecast": q.Estimated, "plannedMs": q.Forecast.ReservedMS, "bill": bill}))
+	g.t.Logf("RESULT %s", raw(doc{"closingBytes": r.End.SentBytes - bytesAtDelivery, "during": during, "after": after, "mode": os.Getenv("MATRIX_POOL_COSTS"), "channel": channel, "scenario": id, "profile": q.Order.Profile, "rate": load.perSecond, "idle": load.idleSeconds, "elapsedMs": elapsed.Milliseconds(), "reservation": q.Pool, "forecast": q.Estimated, "plannedMs": q.Forecast.ReservedMS, "bill": bill}))
 }
 
 func dispatchPlan(elastic bool) usecase.DeliveryPolicy {
@@ -244,8 +247,10 @@ func TestDispatchLifecycle(t *testing.T) {
 	g.awaitPoolCount(0, 0)
 	for _, key := range []string{a.key, a.meter, g.standby} {
 		g.call(g.url, key, "dispatch-pools", nil, 403)
+		g.call(g.url, key, "pool-meters/webhook/flush", true, 403)
 	}
 	g.call(g.endpoint, g.identities["accountant"], "notification-dispatch", doc{"release": g.builds[0].Key()}, 403)
+	g.call(g.url, g.collector, "pool-meters/webhook/flush", doc{"tenant": "beta"}, 400)
 	c.change("audit", "subscribe", 0, 204)
 	g.awaitPoolCount(1, 1)
 	g.assertConsumers(map[string]int{"audit": 1})

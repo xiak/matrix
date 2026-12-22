@@ -209,6 +209,10 @@ func (r Routes) Plan(ctx context.Context, drained string, revision int64) (notif
 	if !r.Elastic {
 		return out, domain.Denied
 	}
+	if client := r.webhooks[drained]; drained != "" && client != nil {
+		// Never carry a retired binding's idle TLS socket into its successor's window.
+		client.CloseIdleConnections()
+	}
 	q := notification.DispatchRequest{Release: r.Release, Revision: revision, Drained: drained}
 	if err := r.query(ctx, "notification-dispatch", q, &out); err != nil {
 		return out, err
@@ -248,6 +252,15 @@ func (r Routes) query(ctx context.Context, path string, request, reply any) erro
 	}
 	return nil
 }
+
+// Closing an idle TLS socket can write a final record. The per-binding
+// TCP counter must see those bytes before the collector takes its end reading.
+func (r Routes) CloseIdleWebhooks() {
+	for _, client := range r.webhooks {
+		client.CloseIdleConnections()
+	}
+}
+
 func (r Routes) Deliver(ctx context.Context, id string, m domain.Receipt) error {
 	s := r.Subscriptions[id]
 	delivery := fmt.Sprintf("%x", sha256.Sum256([]byte(id+"/"+m.ID)))
