@@ -13,13 +13,6 @@ import (
 	"github.com/xiak/matrix/app/service/notification/internal/domain"
 )
 
-const handoffsKey = "notification:votes:inflight"
-
-func (r *Replica) Drained(ctx context.Context) (bool, error) {
-	n, e := r.log.client.SCard(ctx, handoffsKey).Result()
-	return n == 0, e
-}
-
 type Consensus interface {
 	Propose(context.Context, []byte) error
 	Changes() <-chan uint64
@@ -106,18 +99,7 @@ func (r *Replica) apply(ctx context.Context, index uint64, raw []byte) error {
 		if len(ops) != 0 || p.Site != p.Election.Site {
 			return domain.Invalid
 		}
-		if p.Election.Return && p.Election.Drain != 0 {
-			empty, e := r.Drained(ctx)
-			if e != nil {
-				return e
-			}
-			if !empty {
-				reject = domain.Conflict
-			}
-		}
-		if reject == nil {
-			state, reject = state.Apply(*p.Election, index)
-		}
+		state, reject = state.Apply(*p.Election, index)
 		if state.Owner != prior.Owner {
 			// In-flight claims retain their lease. Unclaimed broker tickets
 			// can be invalidated immediately without resending a delivered item.
@@ -149,7 +131,7 @@ func (r *Replica) apply(ctx context.Context, index uint64, raw []byte) error {
 	if e != nil {
 		return e
 	}
-	values, e := project.Run(ctx, r.log.client, []string{logKey, handoffsKey}, p.At, encoded, index-1, index, snapshot, flag(state.Drain != 0), flag(state.Owner != prior.Owner)).Slice()
+	values, e := project.Run(ctx, r.log.client, []string{logKey}, p.At, encoded, index-1, index, snapshot, flag(state.Drain != 0)).Slice()
 	if e != nil {
 		return e
 	}

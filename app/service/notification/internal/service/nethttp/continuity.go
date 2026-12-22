@@ -29,7 +29,11 @@ func Protected(next http.Handler, c *usecase.Continuity, meter, operator func(st
 				return
 			}
 			key := auth[0][7:]
-			ctx, stop := context.WithTimeout(r.Context(), 2*time.Second)
+			budget := 2 * time.Second
+			if r.URL.Path == "/v1/site/failback" {
+				budget = 10 * time.Second
+			}
+			ctx, stop := context.WithTimeout(r.Context(), budget)
 			defer stop()
 			if r.URL.Path == "/v1/site" && r.Method == "GET" && meter(key) {
 				s, e := c.Inspect(ctx)

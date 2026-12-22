@@ -3,19 +3,20 @@ package usecase
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/xiak/matrix/app/service/notification/internal/domain"
 )
 
 type Replication interface {
-	Drained(context.Context) (bool, error)
 	Sync(context.Context) error
 	Elect(context.Context, domain.Election) error
 	Position() (domain.Ownership, uint64, uint64, int64)
 }
 
 type Continuity struct {
+	inFlight atomic.Int64
 	Site     uint64
 	Log      Replication
 	Dispatch *Dispatcher
@@ -28,11 +29,11 @@ type SiteStatus struct {
 
 var unavailable = errors.New("site unavailable")
 
-func (c Continuity) status() SiteStatus {
+func (c *Continuity) status() SiteStatus {
 	o, index, commit, sent := c.Log.Position()
 	return SiteStatus{c.Site, o.Owner, o.Epoch, index, commit, sent, index >= commit && c.prepared()}
 }
-func (c Continuity) prepared() bool {
+func (c *Continuity) prepared() bool {
 	v := c.Dispatch.Status()
 	for _, p := range v.Pools {
 		if p.State != "ready" && p.State != "parked" {
@@ -42,7 +43,7 @@ func (c Continuity) prepared() bool {
 	return v.Healthy
 }
 
-func (c Continuity) Inspect(ctx context.Context) (SiteStatus, error) {
+func (c *Continuity) Inspect(ctx context.Context) (SiteStatus, error) {
 	if e := c.Log.Sync(ctx); e != nil {
 		return SiteStatus{}, e
 	}
@@ -51,21 +52,34 @@ func (c Continuity) Inspect(ctx context.Context) (SiteStatus, error) {
 	// arriving while inspecting a busy site need not stop admission.
 	return v, nil
 }
-func (c Continuity) Ready(ctx context.Context) error {
+func (c *Continuity) Ready(ctx context.Context) error {
 	s, e := c.Inspect(ctx)
 	if e != nil || s.Owner != c.Site || !c.Dispatch.Status().Healthy {
 		return unavailable
 	}
 	return nil
 }
-func (c Continuity) Term() uint64 {
+
+// Register before observing the freeze. Once the owner acknowledges
+// zero active jobs no earlier claim can still start an external call.
+func (c *Continuity) beginDispatch() uint64 {
+	c.inFlight.Add(1)
+	o, _, _, _ := c.Log.Position()
+	if o.Owner != c.Site || o.Drain != 0 {
+		c.inFlight.Add(-1)
+		return 0
+	}
+	return o.Epoch
+}
+
+func (c *Continuity) Term() uint64 {
 	o, _, _, _ := c.Log.Position()
 	if o.Owner != c.Site {
 		return 0
 	}
 	return o.Epoch
 }
-func (c Continuity) Confirm(ctx context.Context, epoch uint64) error {
+func (c *Continuity) Confirm(ctx context.Context, epoch uint64) error {
 	if epoch == 0 || c.Log.Sync(ctx) != nil || c.Term() != epoch {
 		return unavailable
 	}
@@ -74,7 +88,7 @@ func (c Continuity) Confirm(ctx context.Context, epoch uint64) error {
 
 // Failback is requested at the restored site, never by a remote command
 // that might cut over to an unavailable or still replaying node.
-func (c Continuity) Failback(ctx context.Context, epoch uint64) error {
+func (c *Continuity) Failback(ctx context.Context, epoch uint64) error {
 	if c.Site != 1 {
 		return domain.Conflict
 	}
@@ -97,11 +111,11 @@ func (c Continuity) Failback(ctx context.Context, epoch uint64) error {
 	poll := time.NewTicker(25 * time.Millisecond)
 	defer poll.Stop()
 	for {
-		ok, err := c.Log.Drained(ctx)
-		if err != nil {
-			return err
+		observed, _, _, _ := c.Log.Position()
+		if observed.Drain != move.Drain {
+			return domain.Conflict
 		}
-		if ok {
+		if observed.Released {
 			if e = c.Log.Sync(ctx); e != nil {
 				return e
 			}
@@ -110,7 +124,7 @@ func (c Continuity) Failback(ctx context.Context, epoch uint64) error {
 				return domain.Conflict
 			}
 			// The final ordered command rechecks that exact drain and the
-			// durable outstanding claims. Re-read the epoch after a lost reply.
+			// serving site's acknowledgement. Re-read after a lost reply.
 			return c.Log.Elect(ctx, move)
 		}
 		select {
@@ -121,7 +135,7 @@ func (c Continuity) Failback(ctx context.Context, epoch uint64) error {
 	}
 }
 
-func (c Continuity) Monitor(ctx context.Context) error {
+func (c *Continuity) Monitor(ctx context.Context) error {
 	tick := time.NewTicker(350 * time.Millisecond)
 	defer tick.Stop()
 	var seen domain.Ownership
@@ -148,6 +162,8 @@ func (c Continuity) Monitor(ctx context.Context) error {
 					e := domain.Election{Site: c.Site, Epoch: current.Epoch}
 					if !active {
 						e.LastPulse = current.Pulse
+					} else if current.Drain != 0 && c.inFlight.Load() == 0 {
+						e.Drain = current.Drain
 					}
 					_ = c.Log.Elect(round, e)
 				}

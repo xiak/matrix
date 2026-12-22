@@ -154,7 +154,7 @@ func TestRecoveryOwnershipFencesLateVotesAndOldWriters(t *testing.T) {
 		t.Fatal("cutover before drain")
 	}
 	expired := draining
-	for i := uint64(17); i <= 26; i++ {
+	for i := uint64(17); i <= 48; i++ {
 		expired, e = expired.Apply(Election{Site: 2, Epoch: 13}, i)
 		if e != nil {
 			t.Fatal(e)
@@ -163,10 +163,20 @@ func TestRecoveryOwnershipFencesLateVotesAndOldWriters(t *testing.T) {
 	if expired.Drain != 0 || expired.Owner != 2 {
 		t.Fatal("abandoned return did not resume dispatch")
 	}
-	if _, e = expired.Apply(Election{Site: 1, Epoch: 13, Return: true, Drain: 16}, 27); e != Conflict {
+	if _, e = expired.Apply(Election{Site: 1, Epoch: 13, Return: true, Drain: 16}, 49); e != Conflict {
 		t.Fatal("stale drain approved")
 	}
-	back, e := draining.Apply(Election{Site: 1, Epoch: 13, Return: true, Drain: 16}, 18)
+	if _, e := draining.Apply(Election{Site: 1, Epoch: 13, Return: true, Drain: 16}, 17); e != Conflict {
+		t.Fatal("no serving-site acknowledgement")
+	}
+	if _, e := draining.Apply(Election{Site: 2, Epoch: 13, Drain: 15}, 17); e != Conflict {
+		t.Fatal("late release")
+	}
+	drained, e := draining.Apply(Election{Site: 2, Epoch: 13, Drain: 16}, 17)
+	if e != nil || !drained.Released {
+		t.Fatal("missing release")
+	}
+	back, e := drained.Apply(Election{Site: 1, Epoch: 13, Return: true, Drain: 16}, 18)
 	if e != nil || back.Allows(1, 1) || back.Allows(2, 13) || !back.Allows(1, 18) {
 		t.Fatal("previous generation usable after return")
 	}

@@ -91,10 +91,11 @@ func (s Router) Ready(ctx context.Context, binding string, capacity int) ([]stri
 func (s Router) Dispatch(ctx context.Context, binding, id string) error {
 	var epoch uint64
 	if s.Recovery != nil {
-		epoch = s.Recovery.Term()
+		epoch = s.Recovery.beginDispatch()
 		if epoch == 0 {
 			return unavailable
 		}
+		defer s.Recovery.inFlight.Add(-1)
 	}
 	r, err := s.Store.Claim(ctx, binding, id)
 	if err != nil {
