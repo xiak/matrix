@@ -61,6 +61,12 @@ async function main() {
         await page.getByText("计划窗口报价", { exact: true }).waitFor();
         await page.getByText("本期结算收入", { exact: true }).waitFor();
       }
+      if (cfg.regional) {
+        await page.getByText("目标站预热", { exact: true }).waitFor();
+        await page.getByText("迁移运行", { exact: true }).waitFor();
+        await page.getByText("站间传输", { exact: true }).waitFor();
+        await page.getByText(/目标站 .*发出 .* 字节 · 收到 /).waitFor();
+      }
       await capture("notification-pool");
       await page.locator("#logout").click();
       step = "scoped statements";
@@ -80,6 +86,14 @@ async function main() {
           await page.locator("#results").textContent(),
         ),
       );
+      if (cfg.regional) {
+        await page.getByText(/预热分摊 .*迁移运行 .*站间传输/).waitFor();
+        assert(
+          !/目标站|发出 .*字节/.test(
+            await page.locator("#results").textContent(),
+          ),
+        );
+      }
       await capture("notification-share");
       await page.locator("#logout").click();
       assert.equal(await page.locator("#results").textContent(), "");

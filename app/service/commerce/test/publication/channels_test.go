@@ -16,7 +16,11 @@ import (
 	"time"
 )
 
-type observation struct{ record func() }
+type observation struct {
+	record   func()
+	business sync.Map
+	expected atomic.Int32
+}
 type sandbox struct {
 	observe                  atomic.Pointer[observation]
 	expected                 sync.Map
@@ -31,7 +35,21 @@ func (s *sandbox) receive(id, channel string) bool {
 	}
 	// A live upstream service generates its own reference. Only one
 	// pre-authorized probe may be learned, then it is checked against Redis.
-	return s.expected.CompareAndSwap(id, channel, "accepted") || s.expected.CompareAndSwap("probe/"+channel, "waiting", id)
+	if s.expected.CompareAndSwap(id, channel, "accepted") || s.expected.CompareAndSwap("probe/"+channel, "waiting", id) {
+		return true
+	}
+	// Live SaaS references are generated inside their own transactions.
+	// Admit only the authorized number and reconcile every signed ID
+	// independently against that subscription's PostgreSQL ledger.
+	v := s.observe.Load()
+	if v == nil || channel != "webhook" || len(id) != 64 {
+		return false
+	}
+	if _, exists := s.expected.Load(id); exists || v.expected.Add(-1) < 0 {
+		return false
+	}
+	_, duplicate := v.business.LoadOrStore(id, true)
+	return !duplicate
 }
 
 func (x *trial) receivers() *sandbox {
