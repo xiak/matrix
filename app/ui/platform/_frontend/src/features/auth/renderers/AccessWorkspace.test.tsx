@@ -401,10 +401,15 @@ describe("selection-driven user directory", () => {
   it("restores a large directory without stale rows, expanded details or permissions", async () => {
     const directory = Array.from({ length: 55 }, (_, index) => userAccess("operator-" + (100 + index)));
     const listUsers = vi.fn().mockResolvedValue({ items: directory, nextAfter: null });
-    const { user } = await open("users", { users: directory, repository: { listUsers } });
-    await select(user, "每页条数", "50");
-    const search = screen.getByRole("searchbox", { name: "搜索用户" });
+    const { user } = await open("users", { users: directory, repository: { listUsers, executeUserBatch: vi.fn() } });
     const rows = () => screen.getByRole("table", { name: "租户用户列表" }).querySelectorAll("tbody tr");
+    const child = () => screen.getByRole("checkbox", { name: "选择用户 operator-100" }) as HTMLInputElement;
+    expect(rows()).toHaveLength(10);
+    await user.click(child());
+    expect(child().checked).toBe(true);
+    await select(user, "每页条数", "50");
+    expect(child().checked).toBe(false);
+    const search = screen.getByRole("searchbox", { name: "搜索用户" });
     const filter = (value: string) => fireEvent.change(search, { target: { value } });
     expect(rows()).toHaveLength(50);
     const summary = rows()[0]!.querySelector("summary")!;
@@ -422,6 +427,16 @@ describe("selection-driven user directory", () => {
     expect(screen.queryByText("operator-154")).toBeNull();
     await user.click(screen.getByRole("button", { name: "下一页" }));
     expect(rows()).toHaveLength(5);
+    expect(screen.queryByText("operator-100")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "上一页" }));
+    expect(rows()).toHaveLength(50);
+    expect(child().checked).toBe(false);
+    expect(screen.queryByText("operator-154")).toBeNull();
+    await select(user, "每页条数", "10");
+    expect(rows()).toHaveLength(10);
+    expect(screen.queryByText("operator-110")).toBeNull();
+    await select(user, "每页条数", "50");
+    await user.click(screen.getByRole("button", { name: "下一页" }));
     filter("operator-100");
     await waitFor(() => expect(rows()).toHaveLength(1));
     listUsers.mockResolvedValue({ items: [{ ...directory[0]!, capabilities: [] }, ...directory.slice(2)], nextAfter: null });

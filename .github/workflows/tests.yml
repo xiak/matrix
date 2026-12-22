@@ -234,7 +234,7 @@ jobs:
           node --test test/authorityprocess/directory_performance.test.mjs
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright@1.64.1
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps --only-shell chromium
-      - name: Measure the embedded directory with live IAM and Audit
+      - name: Measure user, application and role journeys with live IAM, PaaS and Audit
         env:
           MATRIX_AUTHORITY_PROCESS_POSTGRES_TEST_DSN: postgres://postgres:matrix-authority-ci-test-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/matrix_authority_process_directory?sslmode=disable
           MATRIX_DIRECTORY_PLAYWRIGHT: ${{ runner.temp }}/browser/node_modules/playwright/index.mjs

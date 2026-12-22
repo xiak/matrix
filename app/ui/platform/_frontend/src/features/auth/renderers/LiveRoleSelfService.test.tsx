@@ -53,6 +53,28 @@ function Harness() {
 afterEach(cleanup);
 
 describe("LiveRoleSelfService", () => {
+  it("only discovers source-user roles once browser restoration confirms user mode", async () => {
+    const source = `mxb1.s.${"a".repeat(64)}`;
+    const roles = vi.fn(async () => assumableDirectory);
+    const iam = repository(roles);
+    iam.restoreSession = vi.fn(async () => ({ loginName: "qiao", session, credential: source, mustChangePassword: false }));
+    const view = () => render(<LocaleProvider><SessionProvider repository={iam}><Harness /></SessionProvider></LocaleProvider>);
+    sessionStorage.setItem("matrix.browser-role", JSON.stringify({
+      source, reference: `mxb1.r.${"b".repeat(64)}`, logoutRequestId: "logout-restored-role"
+    }));
+    try {
+      const roleView = view();
+      await screen.findByRole("heading", { name: "当前角色身份" });
+      expect(roles).not.toHaveBeenCalled();
+      roleView.unmount();
+    } finally {
+      sessionStorage.removeItem("matrix.browser-role");
+    }
+    view();
+    await screen.findByRole("button", { name: "审阅并承担 ReviewerRole" });
+    expect(roles).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps source identity and the discovery structure mounted while role data loads", async () => {
     let resolveDirectory!: (value: typeof assumableDirectory) => void;
     const listAssumable = vi.fn(() => new Promise<typeof assumableDirectory>((resolve) => { resolveDirectory = resolve; }));

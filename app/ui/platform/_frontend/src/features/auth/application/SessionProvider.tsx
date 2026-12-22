@@ -232,7 +232,9 @@ export function SessionProvider({
     }
   }, [forget, repository]);
 
-  useEffect(() => {
+  // Start the existing restoration microtask during hydration, before the
+  // initial paint of the login boundary. The revision fence still owns it.
+  useLayoutEffect(() => {
     if (!repository.restoreSession) return;
     const revision = authenticationRevisionRef.current;
     let disposed = false;

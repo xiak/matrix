@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { evaluate, samplesPerMode } from "./directory_performance.mjs";
+import { evaluate, journeyRounds, samplesPerMode } from "./directory_performance.mjs";
 
 const healthy = () => Array.from({ length: samplesPerMode }, () => ({
   filter: 7, filterInput: 4, clear: 10, clearInput: 5, clearFrames: 40,
@@ -40,4 +40,31 @@ test("slow individual keys fail even when batch input passes", () => {
   assert.deepEqual(evaluate(typing, "typing").failures, []);
   for (const observation of typing.slice(0, 6)) observation.keyInput = 40;
   assert.match(evaluate(typing, "typing").failures.join(), /keyInput p95/);
+});
+
+test("navigation, resource, trust and policy journeys reject independent tail regressions", () => {
+  const journeys = {
+    users: ["rows", "ready", "rowsRender", "picker", "expand", "expandFrames", "next", "back"],
+    resources: ["rows", "next", "last", "back", "rowsRender", "nextRender", "lastRender", "backRender"],
+    trust: ["match", "reset", "review"],
+    policy: ["open", "openFrames", "choose", "review"],
+  };
+  for (const [mode, metrics] of Object.entries(journeys)) {
+    const samples = Array.from({ length: journeyRounds }, () => Object.fromEntries(metrics.map(metric => [metric, 3])));
+    assert.deepEqual(evaluate(samples, mode).failures, []);
+    assert.throws(() => evaluate(samples.slice(1), mode), /incomplete/);
+    for (const metric of metrics) {
+      const slow = samples.map((sample, i) => i < 2 ? { ...sample, [metric]: 2000 } : sample);
+      assert.deepEqual(evaluate(slow, mode).results[metric], [3, 2000]);
+      assert(evaluate(slow, mode).failures.some(failure => failure.startsWith(metric + " p95")));
+    }
+  }
+  assert.throws(() => evaluate(healthy(), "misspelled"), /unknown/);
+});
+
+test("a return of the 28.5 ms first expansion tail fails despite a fast median", () => {
+  const samples = Array.from({ length: journeyRounds }, (_, i) => ({
+    rows: 270, ready: 275, rowsRender: 20, picker: 7, expand: i < 2 ? 28.5 : 10, expandFrames: 32, next: 9, back: 4,
+  }));
+  assert.match(evaluate(samples, "users").failures.join(), /expand p95/);
 });

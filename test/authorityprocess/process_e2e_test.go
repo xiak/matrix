@@ -1499,6 +1499,21 @@ func runAuthorityProcessMode(
 					fmt.Sprintf("%s Service Operator %02d", name, site*len(teams)+i+1), initialDeveloperPassword, "matrix-directory-create-"+name)
 			}
 		}
+		for i := 1; i <= iamv1.MaxCustomerPolicies; i++ {
+			id := fmt.Sprintf("checkout-service-%03d", i)
+			createPaaSApplication(t, paasEndpoint, adminLogin.Credential, paasv1.ResourceID(id), id, "directory-"+id, http.StatusCreated)
+			document := iamv1.PolicyDocument{LanguageVersion: iamv1.PolicyLanguageVersion, Scope: iamv1.AuthorityScopeTenant,
+				Statements: []iamv1.PolicyStatement{{SID: "selected-application", Effect: iamv1.PolicyAllow,
+					Actions:   []iamv1.Action{iamv1.ActionPaaSApplicationRead},
+					Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceApplication, Match: iamv1.PolicyResourceExact, ID: id}}}}}
+			response := performJSON(t, http.MethodPost, iamEndpoint+"/v1/policies", adminLogin.Credential,
+				iamv1.CreatePolicyRequest{DisplayName: "Read " + id, Document: document, RequestID: "directory-policy-" + id})
+			var policy iamv1.PolicyDetail
+			if response.Status != http.StatusCreated || json.Unmarshal(response.Body, &policy) != nil || iamv1.ValidatePolicyDetail(policy) != nil {
+				t.Fatalf("create application policy %d status=%d", i, response.Status)
+			}
+		}
+		waitAllPaaSOutboxDelivered(t, ctx, admin)
 		waitAllIAMOutboxDelivered(t, ctx, admin)
 		server, _, closeBrowser := startIAMConsoleBrowser(t, ctx, root, t.TempDir(), iamEndpoint, auditEndpoint, paasEndpoint, start)
 		defer closeBrowser()
@@ -1509,7 +1524,8 @@ func runAuthorityProcessMode(
 		if err != nil {
 			t.Fatalf("directory performance: %v", err)
 		}
-		waitAllIAMOutboxDelivered(t, ctx, admin)
+		waitAllPaaSOutboxDelivered(t, ctx, admin)
+		waitDirectoryAudit(t, ctx, admin)
 		if chain := verifyAudit(t, auditEndpoint, adminLogin.Credential); chain.State != auditv1.VerificationVerified || !chain.Complete {
 			t.Fatal("incomplete directory audit chain")
 		}
@@ -26356,16 +26372,36 @@ func verifyAuditInstallation(
 	return verification
 }
 
+func pendingIAMEvents(ctx context.Context, admin *pgx.Conn) (int, error) {
+	var outstanding int
+	err := admin.QueryRow(ctx, "SELECT count(*) FROM iam.audit_outbox WHERE status <> 'DELIVERED'").Scan(&outstanding)
+	return outstanding, err
+}
+
 func waitAllIAMOutboxDelivered(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 	t.Helper()
 	waitDatabase(t, ctx, "IAM Audit outbox delivery", func() (bool, error) {
-		var outstanding int
-		err := admin.QueryRow(
-			ctx,
-			"SELECT count(*) FROM iam.audit_outbox WHERE status <> 'DELIVERED'",
-		).Scan(&outstanding)
+		outstanding, err := pendingIAMEvents(ctx, admin)
 		return outstanding == 0, err
 	})
+}
+
+// Every Application window produces a separate decision per candidate.
+// Retain the normal stall deadline for each hundred deliveries and the
+// browser test's overall deadline for the entire drain. Verify only at zero.
+func waitDirectoryAudit(t *testing.T, ctx context.Context, admin *pgx.Conn) {
+	t.Helper()
+	pending, err := pendingIAMEvents(ctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for pending > 0 {
+		target := max(0, pending-100)
+		waitDatabase(t, ctx, "directory IAM Audit delivery", func() (bool, error) {
+			pending, err = pendingIAMEvents(ctx, admin)
+			return pending <= target, err
+		})
+	}
 }
 
 func waitIAMOutboxRetry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
