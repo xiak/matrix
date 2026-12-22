@@ -245,3 +245,18 @@ func TestElasticDispatchRetainsNonServingReservations(t *testing.T) {
 		t.Fatal("unchanged nonpublishing installation", e)
 	}
 }
+
+func TestForecastNeedsBoundedLeadAndBurstTogether(t *testing.T) {
+	p := NotificationPool{ID: "alerts", Capacity: cost.Capacity{MaxMembers: 2, Limits: map[string]int64{throughput: 30}}, Reservations: map[string]int64{"audit": 10}}
+	m := publication.Manifest{Contract: publication.Contract{Product: "notify", PerMinute: 30}}
+	i := publication.Inventory{Bindings: map[string]publication.Binding{"audit": {Product: "notify"}}}
+	for _, tt := range []struct {
+		lead, burst int64
+		valid       bool
+	}{{0, 0, true}, {800, 1, true}, {2400, 12, true}, {60000, 1000000, true}, {0, 1, false}, {800, 0, false}, {-1, 1, false}, {799, 12, false}, {60001, 5, false}, {1000, 1000001, false}} {
+		p.Dispatch = &DispatchPolicy{PerPool: p.Capacity, MaxPools: 2, IdleSeconds: 3, LeadMillis: tt.lead, BurstPerSecond: tt.burst}
+		if p.valid(i, m) != tt.valid {
+			t.Fatal("unsafe forecast policy", tt)
+		}
+	}
+}

@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -15,40 +16,76 @@ type DispatchAuthority interface {
 	Plan(context.Context, string, int64) (notification.DispatchPlan, error)
 }
 type Outboxes interface {
+	RequeueUnclaimed(context.Context, string) error
 	Backlog(context.Context, string, bool) (int64, int64, error)
 	Drained(context.Context, string) (bool, error)
 }
+
+// Prepare must not consume. Stop is a barrier for all claimed handoffs.
+type DispatchConnection interface {
+	Prepare(context.Context, string) (PreparedMember, error)
+	IsClosed() bool
+	Close()
+}
+type PreparedMember interface {
+	Start() error
+	Done() <-chan struct{}
+	Stop()
+}
 type DispatchStatus struct {
-	Revision int64                `json:"revision"`
-	Healthy  bool                 `json:"healthy"`
-	Starts   int64                `json:"starts"`
-	Stops    int64                `json:"stops"`
-	Pools    map[int]DispatchPool `json:"pools"`
+	Revision       int64                `json:"revision"`
+	Healthy        bool                 `json:"healthy"`
+	Starts         int64                `json:"starts"`
+	Stops          int64                `json:"stops"`
+	Prewarms       int64                `json:"prewarms"`
+	Migrations     int64                `json:"migrations"`
+	Consolidations int64                `json:"consolidations"`
+	Rollbacks      int64                `json:"rollbacks"`
+	Pools          map[int]DispatchPool `json:"pools"`
 }
 type DispatchPool struct {
-	Members []string `json:"members"`
-	Pending int64    `json:"pending"`
-	State   string   `json:"state"`
+	Members   []string `json:"members"`
+	Pending   int64    `json:"pending"`
+	State     string   `json:"state"`
+	Preheated bool     `json:"preheated,omitempty"`
 }
 type consumerPool struct {
+	link     DispatchConnection
+	live     map[string]PreparedMember
 	members  []string
 	accepted int64
 	window   domain.DispatchWindow
-	ready    atomic.Bool
-	cancel   context.CancelFunc
-	done     chan struct{}
+}
+
+func (p *consumerPool) release(id string) {
+	if m := p.live[id]; m != nil {
+		m.Stop()
+		delete(p.live, id)
+	}
+}
+func (p *consumerPool) activate(id string, m PreparedMember) error {
+	if err := m.Start(); err != nil {
+		m.Stop()
+		return err
+	}
+	p.live[id] = m
+	return nil
 }
 
 // The application owns one reconciler. Published snapshots are immutable.
-// A missing authority or queue sample must never imply an empty pool.
+// Positions are disposable. The registry and durable journals remain authoritative.
 type Dispatcher struct {
-	Source                  DispatchAuthority
-	Store                   Outboxes
-	RunPool                 func(context.Context, []string, func(bool))
-	Now                     func() time.Time
-	status                  atomic.Pointer[DispatchStatus]
-	pools                   map[int]*consumerPool
-	revision, starts, stops int64
+	Source    DispatchAuthority
+	Store     Outboxes
+	Connect   func(context.Context) (DispatchConnection, error)
+	Now       func() time.Time
+	status    atomic.Pointer[DispatchStatus]
+	pools     map[int]*consumerPool
+	history   map[string]domain.BurstHistory
+	placement map[string]int
+	retry     map[string]time.Time
+	plan      notification.DispatchPlan
+	counters  DispatchStatus
 }
 
 func (d *Dispatcher) Status() DispatchStatus {
@@ -80,116 +117,261 @@ func (d *Dispatcher) refresh(ctx context.Context) {
 		v := d.Status()
 		v.Healthy = false
 		d.status.Store(&v)
+		clear(d.history)
 		for _, p := range d.pools {
 			p.window = domain.DispatchWindow{Parked: p.window.Parked}
 		}
 	}
 }
 func (d *Dispatcher) stop(p *consumerPool) {
-	if p.cancel != nil {
-		p.cancel()
-		<-p.done
-		p.cancel = nil
-		d.stops++
+	for id := range p.live {
+		p.release(id)
+	}
+	if p.link != nil {
+		p.link.Close()
+		p.link = nil
+		d.counters.Stops++
 	}
 }
-func (d *Dispatcher) start(ctx context.Context, p *consumerPool) {
-	child, stop := context.WithCancel(ctx)
-	p.cancel = stop
-	p.done = make(chan struct{})
-	d.starts++
-	go func() {
-		defer close(p.done)
-		defer p.ready.Store(false)
-		d.RunPool(child, p.members, p.ready.Store)
-	}()
+func (d *Dispatcher) pool(i int) *consumerPool {
+	if d.pools[i] == nil {
+		d.pools[i] = &consumerPool{live: map[string]PreparedMember{}}
+	}
+	return d.pools[i]
+}
+func (d *Dispatcher) prepare(ctx context.Context, p *consumerPool, id string) (PreparedMember, error) {
+	if p.link == nil {
+		c, err := d.Connect(ctx)
+		if err != nil {
+			return nil, err
+		}
+		p.link = c
+		d.counters.Starts++
+	}
+	return p.link.Prepare(ctx, id)
+}
+func sameRoster(a, b notification.DispatchPlan) bool {
+	if a.Revision != b.Revision || a.Release != b.Release || a.IdleSeconds != b.IdleSeconds || !maps.Equal(a.Assignments, b.Assignments) {
+		return false
+	}
+	if a.Forecast == nil || b.Forecast == nil {
+		return a.Forecast == b.Forecast
+	}
+	return *a.Forecast == *b.Forecast
 }
 
+// A failed prepare leaves the source consuming. If broker activation fails
+// after the fence, restore its previous channel before retrying the move.
+func (d *Dispatcher) move(ctx context.Context, id string, from, to int, plan notification.DispatchPlan) (bool, error) {
+	src, dst := d.pool(from), d.pool(to)
+	m, e := d.prepare(ctx, dst, id)
+	if e == nil {
+		fresh, err := d.Source.Plan(ctx, "", plan.Revision)
+		if err != nil || !sameRoster(plan, fresh) {
+			m.Stop()
+			if len(dst.live) == 0 {
+				d.stop(dst)
+			}
+			return false, domain.Conflict
+		}
+		src.release(id)
+		// No source worker or publisher remains. Invalidate old tickets
+		// before handing off, including abandoned publications from a crash.
+		reclaim, cancel := context.WithTimeout(ctx, 2*time.Second)
+		e = d.Store.RequeueUnclaimed(reclaim, id)
+		cancel()
+		if e == nil {
+			e = dst.activate(id, m)
+		} else {
+			m.Stop()
+		}
+	}
+	if e != nil {
+		d.counters.Rollbacks++
+		if src.live[id] == nil {
+			if old, err := d.prepare(ctx, src, id); err == nil {
+				_ = src.activate(id, old)
+			}
+		}
+		return false, nil
+	}
+	d.counters.Migrations++
+	if to == plan.Assignments[id].Pool {
+		d.counters.Consolidations++
+	}
+	return true, nil
+}
 func (d *Dispatcher) reconcile(ctx context.Context) error {
-	plan, e := d.Source.Plan(ctx, "", d.revision)
+	plan, e := d.Source.Plan(ctx, "", d.plan.Revision)
 	if e != nil {
 		return e
 	}
-	if plan.Revision < d.revision || plan.Assignments == nil || plan.IdleSeconds < 1 || plan.IdleSeconds > 86400 {
+	if plan.Revision < d.plan.Revision || plan.Assignments == nil || plan.IdleSeconds < 1 || plan.IdleSeconds > 86400 {
 		return domain.Invalid
 	}
-	desired := map[int]DispatchPool{}
-	totals := map[int]int64{}
-	var acknowledge string
+	if d.pools == nil {
+		d.pools = map[int]*consumerPool{}
+		d.history = map[string]domain.BurstHistory{}
+		d.retry = map[string]time.Time{}
+	}
+	homes := map[string]int{}
+	totals, pending := map[string]int64{}, map[string]int64{}
+	var ack string
 	for id, a := range plan.Assignments {
-		n, total, e := d.Store.Backlog(ctx, id, a.Draining)
-		if e != nil {
-			return e
+		n, total, err := d.Store.Backlog(ctx, id, a.Draining)
+		if err != nil {
+			return err
 		}
 		if n < 0 || n > total {
 			return domain.Invalid
 		}
-		totals[a.Pool] += total
-		v := desired[a.Pool]
-		v.Members = append(v.Members, id)
-		v.Pending += n
-		desired[a.Pool] = v
-		if a.Draining && n == 0 && acknowledge == "" {
-			drained, e := d.Store.Drained(ctx, id)
-			if e != nil {
-				return e
+		homes[id], totals[id], pending[id] = a.Pool, total, n
+		if a.Draining && n == 0 && ack == "" {
+			drained, err := d.Store.Drained(ctx, id)
+			if err != nil {
+				return err
 			}
 			if drained {
-				acknowledge = id
+				ack = id
 			}
 		}
 	}
-	if d.pools == nil {
-		d.pools = map[int]*consumerPool{}
+	if !sameRoster(d.plan, plan) {
+		clear(d.history)
+		clear(d.retry)
+		for i, p := range d.pools {
+			for id := range p.live {
+				if homes[id] != i {
+					p.release(id)
+				}
+			}
+			if len(p.live) == 0 {
+				d.stop(p)
+			}
+		}
+		d.placement = maps.Clone(homes)
+		d.plan = plan
 	}
-	for _, v := range desired {
-		slices.Sort(v.Members)
+	for _, p := range d.pools {
+		if p.link != nil && p.link.IsClosed() {
+			d.stop(p)
+		}
+		for id, m := range p.live {
+			select {
+			case <-m.Done():
+				p.release(id)
+			default:
+			}
+		}
 	}
-	// A moved binding can never be consumed by both generations. Jobs that
-	// have already claimed an outbox ticket finish before the replacement.
+	now := d.Now()
+	grace := time.Duration(plan.IdleSeconds) * time.Second
+	spot := maps.Clone(homes)
+	warm := map[string]bool{}
+	if f := plan.Forecast; f != nil {
+		busy := map[string]bool{}
+		lead := time.Duration(f.LeadMillis) * time.Millisecond
+		for id, total := range totals {
+			if plan.Assignments[id].Draining {
+				continue
+			}
+			h := d.history[id].Observe(now, total, f.BurstPerSecond, grace, lead)
+			d.history[id] = h
+			warm[id] = h.Preheat(now, lead)
+			busy[id] = warm[id] || h.Busy(now, grace)
+		}
+		order := slices.Sorted(maps.Keys(homes))
+		spot = domain.SplitBursts(order, homes, busy, f.ReservedPools, f.MaxPools)
+		for _, id := range order {
+			from, to := d.placement[id], spot[id]
+			// Wake and recover in the approved home first. A spare that
+			// cannot be opened must never strand a previously parked tenant.
+			if d.pool(from).live[id] == nil {
+				spot[id], d.placement[id] = homes[id], homes[id]
+				continue
+			}
+			if from == to {
+				continue
+			}
+			// A spare holds one binding. Never displace a tenant whose
+			// consolidation is still in progress or has just rolled back.
+			if now.Before(d.retry[id]) || to > f.ReservedPools && len(d.pool(to).live) > 0 {
+				spot[id] = from
+				continue
+			}
+			preheating := warm[id] && d.pool(to).link == nil
+			moved, err := d.move(ctx, id, from, to, plan)
+			if err != nil {
+				return err
+			}
+			if !moved {
+				spot[id] = from
+				d.retry[id] = now.Add(grace)
+				continue
+			}
+			if preheating {
+				d.counters.Prewarms++
+			}
+			d.placement[id] = to
+		}
+	}
+	desired := map[int]DispatchPool{}
+	counts := map[int]int64{}
+	for id, i := range spot {
+		v := desired[i]
+		v.Members = append(v.Members, id)
+		v.Pending += pending[id]
+		v.Preheated = v.Preheated || warm[id]
+		desired[i] = v
+		counts[i] += totals[id]
+	}
 	for i, p := range d.pools {
-		if !slices.Equal(p.members, desired[i].Members) {
+		if _, ok := desired[i]; !ok {
 			d.stop(p)
 			delete(d.pools, i)
 		}
 	}
-	now := d.Now()
 	for i, v := range desired {
-		p := d.pools[i]
-		if p == nil {
-			p = &consumerPool{members: v.Members}
-			d.pools[i] = p
-		}
-		// Even traffic fully drained between two samples resets the timer.
-		if p.accepted != totals[i] {
+		slices.Sort(v.Members)
+		p := d.pool(i)
+		if !slices.Equal(p.members, v.Members) || p.accepted != counts[i] || v.Preheated {
 			p.window = domain.DispatchWindow{}
-			p.accepted = totals[i]
+			p.accepted, p.members = counts[i], v.Members
 		}
-		// Broker startup and reconnect time are not idle service time.
-		// Give a new assignment the entire grace period after it is ready.
-		if !p.window.Parked && !p.ready.Load() {
+		if !p.window.Parked && len(p.live) != len(v.Members) {
 			p.window = domain.DispatchWindow{}
 		} else {
-			p.window = p.window.Observe(now, time.Duration(plan.IdleSeconds)*time.Second, v.Pending)
+			p.window = p.window.Observe(now, grace, v.Pending)
 		}
 		if p.window.Parked {
 			d.stop(p)
 			v.State = "parked"
 		} else {
-			if p.cancel == nil {
-				d.start(ctx, p)
+			cold := p.link == nil
+			for _, id := range v.Members {
+				if p.live[id] == nil {
+					if m, err := d.prepare(ctx, p, id); err == nil {
+						_ = p.activate(id, m)
+					} else if p.link == nil {
+						break
+					}
+				}
 			}
 			v.State = "starting"
-			if p.ready.Load() {
+			if len(p.live) == len(v.Members) {
 				v.State = "ready"
+				if cold && v.Preheated {
+					d.counters.Prewarms++
+				}
 			}
 		}
 		desired[i] = v
 	}
-	d.revision = plan.Revision
-	d.status.Store(&DispatchStatus{Revision: d.revision, Healthy: true, Starts: d.starts, Stops: d.stops, Pools: desired})
-	if acknowledge != "" {
-		_, e = d.Source.Plan(ctx, acknowledge, plan.Revision)
+	status := d.counters
+	status.Revision, status.Healthy, status.Pools = plan.Revision, true, desired
+	d.status.Store(&status)
+	if ack != "" {
+		_, e = d.Source.Plan(ctx, ack, plan.Revision)
 	}
 	return e
 }

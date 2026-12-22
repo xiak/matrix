@@ -131,6 +131,29 @@ func (j Journal) Due(ctx context.Context, b string, capacity int) ([]string, err
 	return ids, err
 }
 
+// Requeue only tickets that have not been claimed. Claim removes the
+// ticket atomically. Never rewind a committed receipt or a retry delay.
+var relinquish = redis.NewScript(clock + `
+local page=redis.call('HSCAN',KEYS[2],ARGV[1],'COUNT',128)
+for i=1,#page[2],2 do
+ local id=page[2][i]
+ redis.call('ZADD',KEYS[1],'XX',now,id)
+ redis.call('HDEL',KEYS[2],id)
+end
+return page[1]`)
+
+func (j Journal) RequeueUnclaimed(ctx context.Context, b string) error {
+	p := prefix(b)
+	cursor := "0"
+	for {
+		next, e := relinquish.Run(ctx, j.Client, []string{p + "due", p + "tickets"}, cursor).Text()
+		if e != nil || next == "0" {
+			return e
+		}
+		cursor = next
+	}
+}
+
 var claim = redis.NewScript(`
 if redis.call('HGET',KEYS[1],ARGV[1])~=ARGV[2] then return '' end
 redis.call('HDEL',KEYS[1],ARGV[1])

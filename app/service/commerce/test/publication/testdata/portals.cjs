@@ -47,6 +47,11 @@ async function main() {
         await page.getByText(/已分配投递池 2 \/ 2/).waitFor();
         await page.getByText(/投递池 2 · 1 个预留席位/).waitFor();
       }
+      if (cfg.predictive) {
+        await page.getByText(/已分配投递池 1 \/ 2/).waitFor();
+        await page.getByText(/预测预热 · 提前 2\.4 秒/).waitFor();
+        await page.getByText(/投递池 1 · 2 个预留席位/).waitFor();
+      }
       if (cfg.commitment)
         await page.getByText(/整池容量保底 ¥1.55.*最低消费 ¥0.75/).waitFor();
       await page.getByLabel("核算编号").fill(cfg.id);
@@ -71,7 +76,7 @@ async function main() {
         await page.getByText(/容量补差 .*最低消费补差/).waitFor();
       }
       assert(
-        !/tenancy|rabbitmq|redis|共享通知池|整池容量保底/i.test(
+        !/tenancy|rabbitmq|redis|共享通知池|整池容量保底|预测预热|投递池/i.test(
           await page.locator("#results").textContent(),
         ),
       );

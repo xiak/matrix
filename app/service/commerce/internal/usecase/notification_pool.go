@@ -27,9 +27,11 @@ type NotificationPool struct {
 // Dispatch capacity limits a group of live consumers within the
 // deployment. Global release and specification limits still apply.
 type DispatchPolicy struct {
-	PerPool     cost.Capacity `json:"perPool"`
-	MaxPools    int           `json:"maxPools"`
-	IdleSeconds int64         `json:"idleSeconds"`
+	LeadMillis     int64         `json:"leadMillis,omitempty"`
+	BurstPerSecond int64         `json:"burstPerSecond,omitempty"`
+	PerPool        cost.Capacity `json:"perPool"`
+	MaxPools       int           `json:"maxPools"`
+	IdleSeconds    int64         `json:"idleSeconds"`
 }
 type PoolOccupancy struct {
 	Dispatch     *DispatchPolicy        `json:"dispatch,omitempty"`
@@ -86,6 +88,9 @@ func (p NotificationPool) valid(i publication.Inventory, m publication.Manifest)
 		return false
 	}
 	if d := p.Dispatch; d != nil {
+		if (d.LeadMillis != 0 || d.BurstPerSecond != 0) && (d.LeadMillis < 800 || d.LeadMillis > 60000 || d.BurstPerSecond < 1 || d.BurstPerSecond > 1000000) {
+			return false
+		}
 		if d.MaxPools < 1 || d.MaxPools > 64 || d.IdleSeconds < 1 || d.IdleSeconds > 86400 || !d.PerPool.Valid() || len(d.PerPool.Limits) != 1 || d.PerPool.Limits[throughput] < 1 || d.PerPool.Limits[throughput] > p.Capacity.Limits[throughput] {
 			return false
 		}
@@ -465,6 +470,9 @@ func (s Service) NotificationDispatch(ctx context.Context, key string, q notific
 		return out, err
 	}
 	out = notification.DispatchPlan{Release: q.Release, Revision: r.Revision, IdleSeconds: pool.Dispatch.IdleSeconds, Assignments: map[string]notification.Assignment{}}
+	if d := pool.Dispatch; d.LeadMillis > 0 {
+		out.Forecast = &notification.Forecast{LeadMillis: d.LeadMillis, BurstPerSecond: d.BurstPerSecond, ReservedPools: len(b.Occupancy.Reservations), MaxPools: d.MaxPools}
+	}
 	for id, m := range b.Members {
 		if !m.Active {
 			continue

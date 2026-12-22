@@ -214,16 +214,22 @@ func (g notificationTrial) awaitCancellation(id string) {
 	g.t.Fatal("cancellation did not release", id)
 }
 
-func (g notificationTrial) assertConsumers(active map[string]int) {
+func (g notificationTrial) observeQueues() (*amqp.Channel, func()) {
 	g.t.Helper()
 	address := g.docker("port", g.containers["broker"], "5672")
 	conn, err := amqp.DialConfig("amqp://notify:"+g.brokerPassword+"@"+address+"/", amqp.Config{Dial: amqp.DefaultDial(4 * time.Second)})
 	if err != nil {
 		g.t.Fatal("broker observer unavailable")
 	}
-	defer conn.Close()
 	ch, err := conn.Channel()
 	check(g.t, err)
+	return ch, func() { _ = conn.Close() }
+}
+
+func (g notificationTrial) assertConsumers(active map[string]int) {
+	g.t.Helper()
+	ch, closeObserver := g.observeQueues()
+	defer closeObserver()
 	for id, n := range active {
 		q, err := ch.QueueInspect("notify." + digest(g.builds[0].Key()+":"+id))
 		check(g.t, err)
@@ -365,6 +371,8 @@ func TestDispatchAdoption(t *testing.T) {
 	key := g.builds[0].Key()
 	pool := next.Publishing.Delivery[key].Pool
 	pool.Dispatch = dispatchPlan(true).Pool.Dispatch
+	pool.Dispatch.LeadMillis = 2400
+	pool.Dispatch.BurstPerSecond = 12
 	apply := func() error {
 		owner, e := postgres.New(g.admin, next)
 		check(t, e)
@@ -398,7 +406,7 @@ func TestDispatchAdoption(t *testing.T) {
 		t.Fatal("historical settlement overwritten")
 	}
 	q := g.openQuote("adopted", "low-inbox")
-	if len(q.Pool.Occupancy.Reservations) != 2 || pending.Pool.Occupancy.Dispatch != nil || pending.PriceMinor != q.PriceMinor {
+	if len(q.Pool.Occupancy.Reservations) != 2 || q.Pool.Occupancy.Dispatch.LeadMillis != 2400 || pending.Pool.Occupancy.Dispatch != nil || pending.PriceMinor != q.PriceMinor {
 		t.Fatal("old order repriced")
 	}
 	t.Log("unsafe policy rejected; installed receipts, reservations and prior ledger retained; original open order settled")

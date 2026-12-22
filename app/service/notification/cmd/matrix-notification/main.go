@@ -74,7 +74,7 @@ func run(ctx context.Context) error {
 	var dispatcher *usecase.Dispatcher
 	check := store.Check
 	if cfg.Routes.Elastic {
-		dispatcher = &usecase.Dispatcher{Source: cfg.Routes, Store: store, RunPool: pool.Run, Now: time.Now}
+		dispatcher = &usecase.Dispatcher{Source: cfg.Routes, Store: store, Connect: pool.Connect, Now: time.Now}
 		check = func(ctx context.Context) error {
 			if !dispatcher.Status().Healthy {
 				return fmt.Errorf("dispatch unavailable")
@@ -88,7 +88,7 @@ func run(ctx context.Context) error {
 			return dispatcher.Run(ctx)
 		}
 		for id := range cfg.Routes.Subscriptions {
-			go pool.Run(ctx, []string{id}, func(bool) {})
+			go pool.Run(ctx, id)
 		}
 		<-ctx.Done()
 		return nil

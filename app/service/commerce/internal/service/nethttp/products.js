@@ -518,6 +518,17 @@ function economics(root, data) {
           p.dispatch.idleSeconds +
           " 秒后休眠",
       );
+      if (p.dispatch.leadMillis) {
+        node(
+          row,
+          "p",
+          "预测预热 · 提前 " +
+            p.dispatch.leadMillis / 1000 +
+            " 秒 · 单订阅峰值阈值 " +
+            p.dispatch.burstPerSecond +
+            " 条/秒。以下为合同预留，临时分池不改变预留和报价。",
+        );
+      }
       pools.forEach((load, i) =>
         node(
           row,

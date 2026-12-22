@@ -220,9 +220,16 @@ func (r Routes) Plan(ctx context.Context, drained string, revision int64) (notif
 	if out.Release != r.Release || out.Revision < revision || out.Assignments == nil || len(out.Assignments) > 64 || out.IdleSeconds < 1 || out.IdleSeconds > 86400 {
 		return out, domain.Invalid
 	}
+	limit := 64
+	if f := out.Forecast; f != nil {
+		if f.LeadMillis < 800 || f.LeadMillis > 60000 || f.BurstPerSecond < 1 || f.BurstPerSecond > 1000000 || f.ReservedPools < 0 || f.MaxPools < 1 || f.MaxPools > 64 || f.ReservedPools > f.MaxPools {
+			return out, domain.Invalid
+		}
+		limit = f.ReservedPools
+	}
 	for id, v := range out.Assignments {
 		s, ok := r.Subscriptions[id]
-		if !ok || v.Tenant != s.Tenant || v.Consumer != s.Consumer || v.Pool < 1 || v.Pool > 64 {
+		if !ok || v.Tenant != s.Tenant || v.Consumer != s.Consumer || v.Pool < 1 || v.Pool > limit {
 			return out, domain.Denied
 		}
 	}
