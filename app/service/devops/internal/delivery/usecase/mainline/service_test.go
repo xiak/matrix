@@ -289,3 +289,158 @@ func TestFleetCompletesParallelBurstsOncePerSnapshot(t *testing.T) {
 		}
 	}
 }
+
+type fakeMachines struct {
+	running          map[string]string
+	creates, retires int
+	unknown          bool
+}
+
+func (m *fakeMachines) Observe(_ context.Context, name, id string) (string, error) {
+	if m.unknown {
+		return "", ErrStale
+	}
+	return m.running[name], nil
+}
+func (m *fakeMachines) Create(_ context.Context, name, id string) (string, error) {
+	if m.running[name] != "" {
+		return "", ErrStale
+	}
+	m.creates++
+	m.running[name] = "00000000-1111-4444-9999-00000000000" + string(rune('0'+m.creates))
+	return m.running[name], nil
+}
+func (m *fakeMachines) Retire(_ context.Context, name, id, instance string) error {
+	if m.running[name] != instance || instance == "" {
+		return ErrStale
+	}
+	delete(m.running, name)
+	m.retires++
+	return nil
+}
+
+func TestVirtualMachineOwnershipRecoveryAndScaleToZero(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now()
+	var ids []string
+	var nodes []domain.PoolNode
+	for _, ch := range []string{"a", "b", "c"} {
+		id := devops.PoolRunnerPrefix("orders") + strings.Repeat(ch, 64)
+		ids = append(ids, id)
+		nodes = append(nodes, domain.PoolNode{ID: id, Name: ch, Power: "COLD", State: "OFFLINE"})
+	}
+	p := domain.PoolPolicy{ID: "commerce", Parallelism: 2, RecycleSeconds: 30, Version: 1, Nodes: strings.Join(ids, ",")}
+	c := domain.Capacity{Scope: devops.ResourceScope{TenantID: "orders"}, Nodes: nodes}
+	if (domain.PoolPolicy{}).Apply(p) != nil || !c.Supports(p) {
+		t.Fatal("valid automatic pool denied")
+	}
+	invalid := p
+	invalid.RecycleSeconds = 1
+	if (domain.PoolPolicy{}).Apply(invalid) == nil {
+		t.Fatal("unbounded churn")
+	}
+	invalid.RecycleSeconds = 0
+	if c.Supports(invalid) {
+		t.Fatal("operator-managed policy on cloud nodes")
+	}
+	f := NewFleet(nodes)
+	f.now = func() time.Time { return now }
+	hosts := &fakeMachines{running: map[string]string{}}
+	reconcile := func() {
+		t.Helper()
+		if err := f.Reconcile(ctx, hosts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.Configure(p, 0)
+	reconcile()
+	if hosts.creates != 0 {
+		t.Fatal("created idle host")
+	}
+	f.Configure(p, 3)
+	reconcile()
+	reconcile()
+	if hosts.creates != 2 {
+		t.Fatal("non-idempotent concurrent demand", hosts.creates)
+	}
+	uuid := hosts.running["a"]
+	if _, err := f.PollMachine(ids[0], hosts.running["b"]); err == nil {
+		t.Fatal("stolen VM identity")
+	}
+	a, err := f.PollMachine(ids[0], uuid)
+	if err != nil || a.Ticket == "" {
+		t.Fatal(err)
+	}
+	b, err := f.PollMachine(ids[1], hosts.running["b"])
+	if err != nil || b.Ticket == "" {
+		t.Fatal(err)
+	}
+	c.Nodes = f.Roster()
+	original := c.Digest()
+	delete(hosts.running, "a")
+	hosts.unknown = true
+	if f.Reconcile(ctx, hosts) == nil || hosts.creates != 2 || hosts.retires != 0 {
+		t.Fatal("ambiguous power state acted upon")
+	}
+	hosts.unknown = false
+	reconcile()
+	if hosts.creates != 3 || hosts.running["c"] == "" || hosts.running["a"] != "" {
+		t.Fatal("spare did not replace failed instance", hosts.running)
+	}
+	if f.Touch(ids[0], a.Ticket, true, nil) == nil {
+		t.Fatal("powered off instance completed work")
+	}
+	if _, err = f.PollMachine(ids[0], uuid); err == nil {
+		t.Fatal("unprovisioned host accepted")
+	}
+	replacement, err := f.PollMachine(ids[2], hosts.running["c"])
+	if err != nil || replacement.Ticket == "" {
+		t.Fatal("spare not active", err)
+	}
+	p.Paused = true
+	f.Configure(p, 0)
+	reconcile()
+	for range 3 {
+		now = now.Add(11 * time.Second)
+		if f.Touch(ids[1], b.Ticket, false, nil) != nil || f.Touch(ids[2], replacement.Ticket, false, nil) != nil {
+			t.Fatal("drain cancelled active work")
+		}
+		reconcile()
+	}
+	if hosts.retires != 0 {
+		t.Fatal("recycled busy host")
+	}
+	if f.Touch(ids[1], b.Ticket, true, nil) != nil || f.Touch(ids[2], replacement.Ticket, true, nil) != nil {
+		t.Fatal("lost completion")
+	}
+	reconcile()
+	now = now.Add(29 * time.Second)
+	reconcile()
+	if hosts.retires != 0 {
+		t.Fatal("early reclamation")
+	}
+	now = now.Add(time.Second)
+	reconcile()
+	reconcile()
+	if hosts.retires != 2 || len(hosts.running) != 0 {
+		t.Fatal("idle hosts leaked")
+	}
+	c.Nodes = f.Roster()
+	if original != c.Digest() {
+		t.Fatal("incarnation invalidated user grants")
+	}
+	p.Paused = false
+	p.MinNodes = 1
+	f.Configure(p, 0)
+	reconcile()
+	if hosts.creates != 4 || len(hosts.running) != 1 {
+		t.Fatal("warm minimum not restored")
+	}
+	f = NewFleet(nodes)
+	f.now = func() time.Time { return now }
+	f.Configure(p, 0)
+	reconcile()
+	if hosts.creates != 4 || hosts.retires != 2 {
+		t.Fatal("publisher restart replaced existing host")
+	}
+}

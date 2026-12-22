@@ -6,17 +6,20 @@ type Starter = {
   locator: string; digest: string; placementPolicyId: string; secretId: string; secretVersion: string;
   setting: string; configurationDigest: string;
 };
-export type PoolPolicy = { id: string; parallelism: number; paused: boolean; version: number; nodeIds?: string; minNodes?: number };
+export type PoolPolicy = { id: string; parallelism: number; paused: boolean; version: number; nodeIds?: string; minNodes?: number; recycleSeconds?: number };
 const nodeStates = ["STANDBY", "READY", "VERIFYING", "BUILDING", "DRAINING", "OFFLINE"] as const;
-type PoolNode = { id: string; name: string; state: typeof nodeStates[number] };
+const powerStates = ["COLD", "STARTING", "RUNNING", "RETIRING", "UNAVAILABLE"] as const;
+type PoolNode = { id: string; name: string; state: typeof nodeStates[number]; power?: typeof powerStates[number]; instanceId?: string };
 const nodeId = /^pool-[a-f0-9]{24}-[a-f0-9]{64}$/;
 const validPolicy = (p: PoolPolicy, nodes?: PoolNode[]) => {
   if (!validName.test(p.id) || !positive(p.version) || !positive(p.parallelism) || typeof p.paused !== "boolean") return false;
-  if (p.nodeIds === undefined) return p.minNodes === undefined && p.parallelism <= 2;
-  if (typeof p.nodeIds !== "string" || !p.minNodes || !positive(p.minNodes) || p.minNodes > p.parallelism) return false;
+  if (p.nodeIds === undefined) return p.minNodes === undefined && p.recycleSeconds === undefined && p.parallelism <= 2;
+  const managed = p.recycleSeconds !== undefined;
+  if (managed && ![30, 120, 600].includes(p.recycleSeconds!)) return false;
+  if (typeof p.nodeIds !== "string" || (p.minNodes === undefined ? !managed : !positive(p.minNodes) || p.minNodes > p.parallelism)) return false;
   const ids = p.nodeIds.split(",");
   return ids.length <= 8 && ids.length >= p.parallelism && ids.every((id, i) => nodeId.test(id) &&
-    (!i || id > ids[i - 1]!) && nodes?.some((n) => n.id === id));
+    (!i || id > ids[i - 1]!) && nodes?.some((n) => n.id === id && Boolean(n.power) === managed));
 };
 export type Catalog = {
   digest: string; online: boolean; policy: PoolPolicy; members: Slot["profile"][];
@@ -120,7 +123,9 @@ export function registrationClient(tenant: string, credential: string, signal: A
       const v = result.capacity;
       if (v.nodes !== undefined && (!Array.isArray(v.nodes) || v.nodes.length > 8 ||
           new Set(v.nodes.map((n) => n.id)).size !== v.nodes.length ||
-          v.nodes.some((n) => !validName.test(n.name) || !nodeId.test(n.id) || !nodeStates.includes(n.state)))) conflict();
+          v.nodes.some((n) => !validName.test(n.name) || !nodeId.test(n.id) || !nodeStates.includes(n.state) ||
+            (n.power !== undefined && !powerStates.includes(n.power)) ||
+            (n.instanceId !== undefined && (!n.power || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(n.instanceId)))))) conflict();
       if (typeof result.online !== "boolean" || !result.policy || (result.policy.version !== 0 && !validPolicy(result.policy, v.nodes)) ||
           !Array.isArray(result.members) || result.members.length > 16 ||
           result.members.some((m) => m.scope.tenantId !== tenant || m.binding.sourceConnectionId !== source || !validName.test(m.id)) ||
@@ -136,7 +141,7 @@ export function registrationClient(tenant: string, credential: string, signal: A
           (current.version && current.id !== policy.id) || (!data.online && !policy.paused)) conflict();
       const saved = await post<PoolPolicy>(route(data.capacity.sourceConnectionId) + "pool", policy, await fingerprint(policy));
       if (saved.id !== policy.id || saved.paused !== policy.paused || saved.parallelism !== policy.parallelism ||
-          saved.nodeIds !== policy.nodeIds || saved.minNodes !== policy.minNodes || saved.version !== policy.version) conflict();
+          saved.nodeIds !== policy.nodeIds || saved.recycleSeconds !== policy.recycleSeconds || saved.minNodes !== policy.minNodes || saved.version !== policy.version) conflict();
       return saved;
     },
     async register(c: Registration, data: Catalog, stage: (s: Stage) => void) {

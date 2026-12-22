@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/kvm"
 	"os"
 	"path/filepath"
 	"time"
@@ -174,11 +175,12 @@ type routeState struct {
 
 type poolAgent struct {
 	operator
-	key    ed25519.PrivateKey
-	env    environment
-	routes []*routeState
-	policy domain.PoolPolicy
-	cursor int
+	key      ed25519.PrivateKey
+	env      environment
+	routes   []*routeState
+	machines mainline.Machines
+	policy   domain.PoolPolicy
+	cursor   int
 }
 
 func (a *poolAgent) discover(ctx context.Context) error {
@@ -194,6 +196,11 @@ func (a *poolAgent) discover(ctx context.Context) error {
 	}
 	if a.workers != nil {
 		a.workers.Configure(cat.Policy, cat.Verifying)
+		if a.machines != nil {
+			if e := a.workers.Reconcile(ctx, a.machines); e != nil {
+				fmt.Fprintln(os.Stderr, "machine reconciliation pending")
+			}
+		}
 	}
 	a.policy = cat.Policy
 	next := make([]*routeState, 0, len(cat.Members))
@@ -302,6 +309,12 @@ func (o operator) serve(ctx context.Context) error {
 		}
 	}
 	if a.env.Workers != nil {
+		if dir := a.env.Workers.HostDirectory; dir != "" {
+			a.machines, err = kvm.Open(dir)
+			if err != nil {
+				return err
+			}
+		}
 		pool, stop, err := o.listenWorkers(a.env)
 		if err != nil {
 			return err

@@ -152,17 +152,3 @@ exec /usr/bin/runner
 INIT
   disk_image "$out"
 }
-
-if [[ "$1" == probe ]]; then
-  out="$2"
-  guest_image "$out" "$3" "$4"
-  mkdir -p "$out/seed"
-  touch "$out"/seed/{namespace,identity}
-  tar -C "$out/seed" -cf "$out/seed.raw" .
-  timeout 115s qemu-system-x86_64 -enable-kvm -cpu host -m 9G -smp 4 -nodefaults -no-reboot -display none -serial stdio \
-    -uuid 1afe1275-ee5d-4643-832f-a622d09eb4ea -kernel "$out/kernel" -initrd "$out/initrd" -append 'console=ttyS0 quiet net.ifnames=0 panic=1' \
-    -drive "file=$out/image.raw,format=raw,if=virtio,snapshot=on" -drive "file=$out/seed.raw,format=raw,if=virtio,readonly=on" \
-    -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny \
-    -nic user,model=virtio-net-pci,ipv6=off |tee "$out/serial"
-  grep -q GUEST_READY "$out/serial"
-fi

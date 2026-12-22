@@ -20,9 +20,10 @@ import (
 // Only the installation provisions addresses, trust anchors and slot
 // identities. A console user can select a subset, never a network target.
 type nodeListener struct {
-	Address   string `json:"address"`
-	Namespace string `json:"namespace"`
-	Nodes     []struct {
+	HostDirectory string `json:"hostDirectory,omitempty"`
+	Address       string `json:"address"`
+	Namespace     string `json:"namespace"`
+	Nodes         []struct {
 		Name     string `json:"name"`
 		Identity string `json:"identity"`
 	} `json:"nodes"`
@@ -45,7 +46,11 @@ func (o operator) listenWorkers(env environment) (*mainline.Fleet, func(), error
 		}
 		names[n.Name] = true
 		names[id] = true
-		roster = append(roster, domain.PoolNode{ID: id, Name: n.Name})
+		node := domain.PoolNode{ID: id, Name: n.Name}
+		if config.HostDirectory != "" {
+			node.Power = "COLD"
+		}
+		roster = append(roster, node)
 	}
 	crt, e := o.read("pool-server.crt")
 	key, k := o.read("pool-server.key")
@@ -86,7 +91,7 @@ func (h workerReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/v1/pool/poll":
-		job, err := h.fleet.Poll(id)
+		job, err := h.fleet.PollMachine(id, r.Header.Get("X-Matrix-Instance"))
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return

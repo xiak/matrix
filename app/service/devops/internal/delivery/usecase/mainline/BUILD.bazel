@@ -7,6 +7,7 @@ matrix_go_library(
         "executor.go",
         "fleet.go",
         "ledger.go",
+        "machines.go",
         "registration.go",
         "release.go",
         "service.go",

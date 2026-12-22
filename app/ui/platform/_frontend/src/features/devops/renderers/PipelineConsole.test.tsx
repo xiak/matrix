@@ -278,3 +278,22 @@ it("scales only selected nodes and refreshes observed state without changing mem
   fireEvent.click(choices[0]!);
   expect(screen.queryByRole("button", { name: /3 个名额|3 concurrent/ })).toBeNull();
 });
+
+it("configures private cloud scale to zero without sending instance or access details", async () => {
+  const id = "pool-" + "a".repeat(24) + "-" + "b".repeat(64);
+  const nodes = [{ id, name: "east", state: "READY", power: "RUNNING", instanceId: "bcde1345-9051-4404-bd21-851f4c6dd012" }];
+  const policy = { ...shared.policy, version: 5, parallelism: 1, recycleSeconds: 30, nodeIds: id };
+  const f = vi.fn();
+  for (const value of [[slot], { ...shared, capacity: { ...shared.capacity, nodes } }, policy]) f.mockResolvedValueOnce(Response.json(value));
+  vi.stubGlobal("fetch", f);
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: /管理执行器池|Manage executor pool/ }));
+  fireEvent.change(screen.getByRole("textbox", { name: /代码源标识|source ID/ }), { target: { value: "source" } });
+  fireEvent.click(screen.getByRole("button", { name: /打开执行器池|Open pool/ }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /east/ }));
+  fireEvent.click(screen.getByRole("button", { name: /30 秒后回收|Reclaim after 30s/ }));
+  fireEvent.click(screen.getByRole("button", { name: /空闲时归零|Scale to zero/ }));
+  fireEvent.click(screen.getByRole("button", { name: /保存执行器池|Save pool/ }));
+  await screen.findByText(/执行器池已启用|Pool enabled/);
+  expect(JSON.parse(f.mock.calls[2]![1].body)).toEqual(policy);
+});

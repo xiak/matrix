@@ -1649,12 +1649,15 @@ CREATE TABLE IF NOT EXISTS delivery.executor_pools (
     FOREIGN KEY (tenant_id,connection_id,principal) REFERENCES delivery.executor_capacity
 );
 ALTER TABLE delivery.executor_pools
+ ADD COLUMN IF NOT EXISTS recycle_seconds integer NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS runner_set text NOT NULL DEFAULT '',
  ADD COLUMN IF NOT EXISTS min_nodes smallint NOT NULL DEFAULT 0,
  DROP CONSTRAINT IF EXISTS executor_pools_parallelism_check;
 ALTER TABLE delivery.executor_pools ADD CONSTRAINT executor_pools_parallelism_check CHECK (
- (runner_set='' AND min_nodes=0 AND parallelism BETWEEN 1 AND 2)
- OR (runner_set<>'' AND min_nodes BETWEEN 1 AND parallelism AND parallelism BETWEEN 1 AND 8
+ (runner_set='' AND recycle_seconds=0 AND min_nodes=0 AND parallelism BETWEEN 1 AND 2)
+ OR (runner_set<>'' AND parallelism BETWEEN 1 AND 8
+     AND ((recycle_seconds=0 AND min_nodes BETWEEN 1 AND parallelism)
+       OR (recycle_seconds IN (30,120,600) AND min_nodes BETWEEN 0 AND parallelism))
      AND cardinality(string_to_array(runner_set,',')) BETWEEN parallelism AND 8));
 ALTER TABLE delivery.executor_pools ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.executor_pools FORCE ROW LEVEL SECURITY;
@@ -8797,7 +8800,7 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
          matrix_devops_worker, matrix_devops_source_observer,
          matrix_devops_check_reporter;
 GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
-GRANT UPDATE (runner_set,min_nodes,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
+GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests TO matrix_devops_api;
 GRANT UPDATE (seen_at,document) ON delivery.executor_capacity TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.delivery_executors, delivery.executor_assignments TO matrix_devops_api;

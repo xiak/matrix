@@ -1,0 +1,16 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "kvm",
+    srcs = ["cloud.go"],
+    importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/data/kvm",
+    visibility = ["//app/service/devops:__subpackages__"],
+    deps = ["//api/devops/v1:devops"],
+)
+
+go_test(
+    name = "kvm_test",
+    srcs = ["cloud_test.go"],
+    embed = [":kvm"],
+)

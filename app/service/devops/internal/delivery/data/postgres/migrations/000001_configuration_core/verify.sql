@@ -142,6 +142,7 @@ BEGIN
            AND policy.qual = 'true'
     ) OR has_table_privilege('matrix_devops_worker','delivery.executor_assignments','SELECT')
       OR has_table_privilege('matrix_devops_worker','delivery.executor_pools','SELECT')
+      OR NOT has_column_privilege('matrix_devops_api','delivery.executor_pools','recycle_seconds','UPDATE')
       OR NOT has_column_privilege('matrix_devops_api','delivery.executor_pools','min_nodes','UPDATE')
       OR NOT has_column_privilege('matrix_devops_api','delivery.executor_pools','runner_set','UPDATE')
       OR has_column_privilege('matrix_devops_api','delivery.pipeline_run_tasks','runner_set','UPDATE')

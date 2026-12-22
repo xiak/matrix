@@ -55,20 +55,25 @@ func (c Capacity) Digest() string {
 	c.Nodes = append([]PoolNode(nil), c.Nodes...)
 	for i, n := range c.Nodes {
 		c.Nodes[i] = PoolNode{ID: n.ID, Name: n.Name}
+		if n.Power != "" {
+			c.Nodes[i].Power = "COLD"
+		}
 	}
 	raw, _ := json.Marshal(c)
 	return ContentDigest(raw)
 }
 
 type PoolNode struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	State string `json:"state"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Power      string `json:"power,omitempty"`
+	InstanceID string `json:"instanceId,omitempty"`
+	State      string `json:"state"`
 }
 
 func (c Capacity) Supports(policy PoolPolicy) bool {
 	if policy.Nodes == "" {
-		return true
+		return policy.RecycleSeconds == 0
 	}
 	if !devops.ValidPoolNodes(c.Scope.TenantID, policy.Nodes) {
 		return false
@@ -76,11 +81,17 @@ func (c Capacity) Supports(policy PoolPolicy) bool {
 	seen := 0
 	for _, n := range c.Nodes {
 		if devops.PoolAllows(policy.Nodes, n.ID) {
+			if (n.Power != "") != (policy.RecycleSeconds > 0) {
+				return false
+			}
 			seen++
 		}
 	}
 	return seen == strings.Count(policy.Nodes, ",")+1
 }
+
+var instancePattern = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+
 func (c Capacity) validNodes() bool {
 	if len(c.Nodes) > devops.MaxPoolNodes {
 		return false
@@ -89,6 +100,25 @@ func (c Capacity) validNodes() bool {
 	prior := ""
 	for _, n := range c.Nodes {
 		if n.ID <= prior || !devops.IsPoolRunner(n.ID) || !strings.HasPrefix(n.ID, devops.PoolRunnerPrefix(c.Scope.TenantID)) || devops.ValidateID("node", n.Name) != nil || names[n.Name] {
+			return false
+		}
+		if (n.Power != "") != (c.Nodes[0].Power != "") {
+			return false
+		}
+		switch n.Power {
+		case "", "COLD":
+			if n.InstanceID != "" {
+				return false
+			}
+		case "STARTING", "RUNNING", "RETIRING":
+			if !instancePattern.MatchString(n.InstanceID) {
+				return false
+			}
+		case "UNAVAILABLE":
+			if n.InstanceID != "" && !instancePattern.MatchString(n.InstanceID) {
+				return false
+			}
+		default:
 			return false
 		}
 		switch n.State {
@@ -188,19 +218,28 @@ func (r RollbackRequest) Matches(e Enrollment, d Delivery) bool {
 const MaxPoolRoutes = 16
 
 type PoolPolicy struct {
-	ID          devops.ResourceID `json:"id"`
-	Nodes       string            `json:"nodeIds,omitempty"`
-	MinNodes    int               `json:"minNodes,omitempty"`
-	Parallelism int               `json:"parallelism"`
-	Paused      bool              `json:"paused"`
-	Version     uint64            `json:"version"`
+	ID             devops.ResourceID `json:"id"`
+	Nodes          string            `json:"nodeIds,omitempty"`
+	RecycleSeconds int               `json:"recycleSeconds,omitempty"`
+	MinNodes       int               `json:"minNodes,omitempty"`
+	Parallelism    int               `json:"parallelism"`
+	Paused         bool              `json:"paused"`
+	Version        uint64            `json:"version"`
 }
 
 func (p PoolPolicy) validSize() bool {
 	if p.Nodes == "" {
-		return p.MinNodes == 0 && p.Parallelism >= 1 && p.Parallelism <= 2
+		return p.RecycleSeconds == 0 && p.MinNodes == 0 && p.Parallelism >= 1 && p.Parallelism <= 2
 	}
-	return devops.ValidPoolNodes("", p.Nodes) && p.MinNodes >= 1 && p.MinNodes <= p.Parallelism && p.Parallelism <= strings.Count(p.Nodes, ",")+1
+	minimum := 1
+	switch p.RecycleSeconds {
+	case 0:
+	case 30, 120, 600:
+		minimum = 0
+	default:
+		return false
+	}
+	return devops.ValidPoolNodes("", p.Nodes) && p.MinNodes >= minimum && p.MinNodes <= p.Parallelism && p.Parallelism <= strings.Count(p.Nodes, ",")+1
 }
 
 // Target returns the number of healthy slots to keep active. Busy slots

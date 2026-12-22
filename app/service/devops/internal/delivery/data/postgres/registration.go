@@ -22,12 +22,12 @@ func (t mainlineTx) Catalog(ctx context.Context) (mainline.Catalog, error) {
 	var c mainline.Catalog
 	var raw []byte
 	err := t.tx.QueryRow(ctx, `SELECT c.document,c.seen_at>transaction_timestamp()-interval '45 seconds',
- COALESCE(s.pool_id,''),COALESCE(s.parallelism,0),COALESCE(s.paused,false),COALESCE(s.version,0),COALESCE(s.runner_set,''),COALESCE(s.min_nodes,0),
+ COALESCE(s.pool_id,''),COALESCE(s.parallelism,0),COALESCE(s.paused,false),COALESCE(s.version,0),COALESCE(s.runner_set,''),COALESCE(s.min_nodes,0),COALESCE(s.recycle_seconds,0),
  (SELECT count(*) FROM delivery.executor_registrations r JOIN delivery.executor_assignments a USING(tenant_id,executor_id)
  JOIN delivery.pipeline_runs v ON v.tenant_id=a.tenant_id AND v.pipeline_id=a.pipeline_id AND v.pipeline_revision_digest=a.revision_digest
  WHERE r.tenant_id=c.tenant_id AND r.connection_id=c.connection_id AND r.principal=c.principal AND a.version=1 AND v.state='VERIFYING')
  FROM delivery.executor_capacity c LEFT JOIN delivery.executor_pools s USING(tenant_id,connection_id,principal)
- WHERE c.tenant_id=$1 AND c.connection_id=$2 AND c.principal=$3`, t.auth.TenantID, t.auth.Resource.ID, t.auth.Subject).Scan(&raw, &c.Online, &c.Policy.ID, &c.Policy.Parallelism, &c.Policy.Paused, &c.Policy.Version, &c.Policy.Nodes, &c.Policy.MinNodes, &c.Verifying)
+ WHERE c.tenant_id=$1 AND c.connection_id=$2 AND c.principal=$3`, t.auth.TenantID, t.auth.Resource.ID, t.auth.Subject).Scan(&raw, &c.Online, &c.Policy.ID, &c.Policy.Parallelism, &c.Policy.Paused, &c.Policy.Version, &c.Policy.Nodes, &c.Policy.MinNodes, &c.Policy.RecycleSeconds, &c.Verifying)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, mainline.ErrStale
 	}
@@ -61,15 +61,15 @@ func (t mainlineTx) Catalog(ctx context.Context) (mainline.Catalog, error) {
 
 func (t mainlineTx) SavePool(ctx context.Context, p domain.PoolPolicy) error {
 	result, err := t.tx.Exec(ctx, `INSERT INTO delivery.executor_pools AS s
- (tenant_id,connection_id,principal,pool_id,parallelism,paused,version,decision_id,request_id,runner_set,min_nodes)
- VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+ (tenant_id,connection_id,principal,pool_id,parallelism,paused,version,decision_id,request_id,runner_set,min_nodes,recycle_seconds)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
  ON CONFLICT (tenant_id,connection_id,principal) DO UPDATE SET
- runner_set=excluded.runner_set,min_nodes=excluded.min_nodes,parallelism=excluded.parallelism, paused=excluded.paused,version=excluded.version,decision_id=excluded.decision_id,request_id=excluded.request_id
+ runner_set=excluded.runner_set,min_nodes=excluded.min_nodes,recycle_seconds=excluded.recycle_seconds,parallelism=excluded.parallelism, paused=excluded.paused,version=excluded.version,decision_id=excluded.decision_id,request_id=excluded.request_id
  WHERE s.pool_id=excluded.pool_id AND s.version+1=excluded.version AND (s.runner_set=excluded.runner_set OR NOT EXISTS (
  SELECT FROM delivery.executor_registrations r JOIN delivery.executor_assignments a USING(tenant_id,executor_id)
  JOIN delivery.pipeline_runs v ON v.tenant_id=a.tenant_id AND v.pipeline_id=a.pipeline_id AND v.pipeline_revision_digest=a.revision_digest
  WHERE r.tenant_id=s.tenant_id AND r.connection_id=s.connection_id AND r.principal=s.principal AND a.version=1 AND v.state='VERIFYING'))`,
-		t.auth.TenantID, t.auth.Resource.ID, t.auth.Subject, p.ID, p.Parallelism, p.Paused, p.Version, t.auth.DecisionID, t.auth.RequestID, p.Nodes, p.MinNodes)
+		t.auth.TenantID, t.auth.Resource.ID, t.auth.Subject, p.ID, p.Parallelism, p.Paused, p.Version, t.auth.DecisionID, t.auth.RequestID, p.Nodes, p.MinNodes, p.RecycleSeconds)
 	if err == nil && result.RowsAffected() != 1 {
 		return mainline.ErrStale
 	}

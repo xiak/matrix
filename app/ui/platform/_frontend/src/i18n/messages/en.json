@@ -220,6 +220,17 @@
     "workers": "{count} concurrent",
     "poolNodes": "Execution nodes · {selected}/{total} selected",
     "refreshNodes": "Refresh nodes",
+    "hostHint": "Private cloud VMs start on demand. Idle hosts above the warm minimum and their temporary disks are reclaimed. Pausing drains tasks and retires all hosts.",
+    "recycle": "Idle timeout",
+    "idle": "Reclaim after {seconds}s",
+    "scaleZero": "Scale to zero",
+    "hostState": {
+      "COLD": "Unprovisioned",
+      "STARTING": "Starting",
+      "RUNNING": "Running",
+      "RETIRING": "Reclaiming",
+      "UNAVAILABLE": "Host unavailable"
+    },
     "nodeHint": "Workers activate on demand. Other selected nodes take over when one goes offline. Wait for MR verification to finish before changing membership.",
     "minNodes": "Minimum active nodes",
     "warm": "{count} warm",
