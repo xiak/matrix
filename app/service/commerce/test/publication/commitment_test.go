@@ -135,6 +135,17 @@ func (g notificationTrial) measureCommitment(old *center, smtp *sandbox, channel
 			batch = v
 		}
 	}
+	// Each SMTP handoff opens a fresh TLS socket through the host bridge.
+	// Pace the two test clients within its ephemeral port budget, keeping
+	// the actual handoff count, concurrency, pricing and clocks unchanged.
+	if channel == "email" {
+		switch load {
+		case "peak":
+			batch.perSecond = 24
+		case "medium":
+			batch.perSecond = 15
+		}
+	}
 	receiver := func(m subscriber) *sandbox {
 		if channel == "email" {
 			return smtp
@@ -154,7 +165,7 @@ func (g notificationTrial) measureCommitment(old *center, smtp *sandbox, channel
 	if id == "empty" {
 		g.openQuote("overlap", profile)
 	}
-	t.Log("locked", id, profile, total)
+	t.Log("locked", id, profile, total, "target/s per subscriber", batch.perSecond)
 	r := usecase.DeliveryReceipt{Before: g.snapshot(), Start: g.reading(channel)}
 	start := time.Now()
 	done := make(chan error, len(g.subscribers))
@@ -225,7 +236,7 @@ func (g notificationTrial) measureCommitment(old *center, smtp *sandbox, channel
 			t.Error("below target", id, binding, v.Margin)
 		}
 	}
-	t.Logf("RESULT %s", raw(doc{"scenario": id, "channel": channel, "profile": profile, "elapsedMs": elapsed.Milliseconds(), "occupancy": q.Pool.Occupancy.Load, "reservations": q.Pool.Members, "priceMinor": q.PriceMinor, "preview": preview, "bill": bill, "before": original}))
+	t.Logf("RESULT %s", raw(doc{"scenario": id, "channel": channel, "profile": profile, "perSecond": batch.perSecond, "elapsedMs": elapsed.Milliseconds(), "occupancy": q.Pool.Occupancy.Load, "reservations": q.Pool.Members, "priceMinor": q.PriceMinor, "preview": preview, "bill": bill, "before": original}))
 }
 
 func (g notificationTrial) verifyPriorTerms(old *center, b subscriber) {
