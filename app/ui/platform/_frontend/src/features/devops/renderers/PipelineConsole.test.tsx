@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
+import { installedRoutes } from "../repositories/delivery";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import PipelineConsole from "./PipelineConsole";
 
@@ -22,7 +23,7 @@ const state = {
   checks: [{ runId, state: "SUCCEEDED", headCommit: candidate.headCommit, changeNumber: 23, updatedAt: observedAt }],
   deliveries: [{ candidate, phase: "PUBLISHED", attempt: 2, observedAt, artifact }], artifacts: [artifact]
 };
-const view = (id = "tenant") => <LocaleProvider><PipelineConsole tenant={id} credential="browser" directory={{
+const view = (id = "tenant") => <LocaleProvider><PipelineConsole routes={installedRoutes} tenant={id} credential="browser" directory={{
   projects: [{ id: "sales", name: "Sales" }], connections: [{ id: "source", name: "commerce" }],
   pipelines: ["orders", "dispatch", "another-pipeline"].map((key) => ({ id: key, projectId: "sales", name: key }))
 }} project="sales" hosting canProvision canCreate onCreated={() => {}} /></LocaleProvider>;
@@ -352,4 +353,40 @@ it("retains read access while sales are closed and scopes pipelines to the selec
   await screen.findByRole("option", { name: /Orders/ });
   expect((screen.getByRole("button", { name: /创建流水线|Create pipeline/ }) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.queryByRole("button", { name: /新建项目|New project/ })).toBeNull();
+});
+
+it("uses the combined gateway throughout discovery without constructing a route from the product listing", async () => {
+  const f = vi.fn().mockResolvedValueOnce(page([{ id: "orders", name: "Orders" }]))
+    .mockResolvedValueOnce(page([{ id: "team", name: "Team" }])).mockResolvedValueOnce(page([]));
+  vi.stubGlobal("fetch", f);
+  render(<LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser"
+    routes={{ devops: "/api/devops/v1/", hosting: "/api/paas/v1/" }}
+    git={false} zot={false} hosting canProvision salesClosed={false} version="1.0" /></LocaleProvider>);
+  await screen.findByRole("option", { name: /Orders/ });
+  expect(f.mock.calls.map(([url]) => url)).toEqual(["/api/devops/v1/projects", "/api/devops/v1/source-connections", "/api/devops/v1/pipelines"]);
+  expect((screen.getByRole("button", { name: /创建流水线|Create pipeline/ }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("opens a listed pipeline and switches to live hosting targets without retaining the previous artifact", async () => {
+  const scope = { tenantId: "tenant" };
+  const f = vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(page([
+    { metadata: { id: "live", scope, resourceVersion: 9 }, generation: 2, spec: {
+      applicationRevisionId: "app-v2", components: [{ name: "web", replicas: 1 }, { name: "sleeping", replicas: 0 }]
+    }, status: { phase: "READY", observedGeneration: 2, observedApplicationRevisionId: "app-v2" } }
+  ])).mockResolvedValueOnce(Response.json({ metadata: { id: "app-v2", scope },
+    spec: { applicationId: "orders-app", components: [{ name: "web" }, { name: "sleeping" }] } }));
+  vi.stubGlobal("fetch", f);
+  const section = (tab: "environments" | "pipelines") => <LocaleProvider><PipelineConsole key={tab} view={tab}
+    tenant="tenant" credential="browser" routes={installedRoutes} canProvision canCreate hosting project="sales" onCreated={() => {}}
+    directory={{ connections: [], pipelines: [{ name: "Order delivery", id: "orders", projectId: "sales" }], projects: [] }}
+  /></LocaleProvider>;
+  const screenView = render(section("pipelines"));
+  fireEvent.click(screen.getByRole("button", { name: /^查看$|^View$/ }));
+  await screen.findByText(artifact.id);
+  screenView.rerender(section("environments"));
+  await screen.findByText("live / web");
+  expect(screen.queryByText(/sleeping/)).toBeNull();
+  expect(screen.queryByText(artifact.id)).toBeNull();
+  expect(f.mock.calls.map(([url]) => url)).toEqual(["/api/platform/devops/v1/pipelines/orders/delivery",
+    "/api/platform/paas/v1/deployments", "/api/platform/paas/v1/application-revisions/app-v2"]);
 });

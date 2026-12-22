@@ -1,5 +1,5 @@
 import { HttpProblem, requestJSON, requestToken } from "@/infrastructure/http/jsonRequest";
-import { pipelineID, type Timeline } from "./delivery";
+import { type DeliveryRoutes, pipelineID, type Timeline } from "./delivery";
 import { namePattern, pause, setupClient, type Location, type Slot, type Stage } from "./provisioning";
 
 type Starter = {
@@ -51,10 +51,9 @@ type Deployment = Hosted & { generation: number; spec: { applicationRevisionId: 
   status: { phase: string; observedGeneration: number; observedApplicationRevisionId: string } };
 type Revision = Hosted & { spec: { applicationId: string; components: { name: string }[] } };
 
-export function registrationClient(tenant: string, credential: string, signal: AbortSignal) {
+export function registrationClient(tenant: string, credential: string, signal: AbortSignal, routes: DeliveryRoutes) {
   const headers = { Authorization: "Bearer " + credential };
-  const devops = "/api/platform/devops/v1/";
-  const hosting = "/api/platform/paas/v1/";
+  const { devops, hosting } = routes;
   const read = <T,>(url: string) => requestJSON<T>(url, { signal, headers });
   const post = <T,>(url: string, body: unknown, key: string) => requestJSON<T>(url, {
     signal, method: "POST", headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": key },
@@ -219,7 +218,7 @@ export function registrationClient(tenant: string, credential: string, signal: A
         p.repository === c.repository && p.target?.deploymentId === location?.deploymentId && p.target?.applicationId === location?.applicationId &&
         p.target?.component === location?.component && p.target?.resourceVersion === location?.resourceVersion && p.target?.generation === location?.generation;
       if (!same(registered)) conflict();
-      const client = setupClient(tenant, credential, signal);
+      const client = setupClient(tenant, credential, signal, routes);
       for (let i = 0; i < 32; i++) {
         const values = await client.pool(v.sourceConnectionId);
         const item = values.find((x) => x.profile.id === registered.id);

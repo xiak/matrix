@@ -717,6 +717,15 @@ try {
           const paused = await inspect(() => button(/暂停执行器|Pause executor/).click());
           assert.ok(paused.command.paused && paused.version === 2 && !paused.ready);
           await button(/恢复执行器|Resume executor/).waitFor();
+          phase("workspace-views");
+          const tabs = page.getByRole("navigation", { name: /DevOps 导航|DevOps navigation/ });
+          await tabs.getByRole("button", { name: /^发布环境$|^Environments$/ }).click();
+          await page.getByText("phase1-deployment / web", { exact:true }).waitFor();
+          await tabs.getByRole("button", { name: /^流水线$|^Pipelines$/ }).click();
+          await workspace.getByText("phase1-pipeline", { exact:true }).first().waitFor();
+          await button(/^查看$|^View$/).click();
+          await button(/恢复执行器|Resume executor/).waitFor();
+          report.execution.workspaceViews = true;
           phase("paused");
         } else if (process.env.MATRIX_CONSOLE_ACTION==="join-pool") {
           for(const service of ["freight","tax","packing"]) {

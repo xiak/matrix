@@ -210,6 +210,16 @@
     "navigationHint": "Dashboard · 平台概况"
   },
   "PipelineConsole": {
+    "workspaceNav": "DevOps 导航",
+    "views": {
+      "overview": "交付总览",
+      "pipelines": "流水线",
+      "environments": "发布环境"
+    },
+    "environmentHint": "查看当前身份可读的就绪组件。可在执行器池内查看仓库与部署绑定。",
+    "firstPipeline": "项目还没有流水线。选择已授权的代码仓库和执行器池，配置第一条交付路径。",
+    "connected": "已连接",
+    "notConnected": "尚未连接",
     "register": "注册执行器",
     "manage": "管理执行器池",
     "openPool": "打开执行器池",
@@ -400,6 +410,7 @@
     "provision": "创建托管目标"
   },
   "Platform": {
+    "degraded": "DevOps 健康检查异常，提交变更前请核对服务状态。",
     "pipelineConsole": "流水线控制台",
     "title": "控制面",
     "home": "概览",

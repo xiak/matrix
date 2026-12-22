@@ -210,6 +210,16 @@
     "navigationHint": "Platform overview"
   },
   "PipelineConsole": {
+    "workspaceNav": "DevOps navigation",
+    "views": {
+      "overview": "Overview",
+      "pipelines": "Pipelines",
+      "environments": "Environments"
+    },
+    "environmentHint": "View ready components you can read. Check repository and deployment bindings in your executor pools.",
+    "firstPipeline": "Choose a repository and executor pool to create the first pipeline in this project.",
+    "connected": "Connected",
+    "notConnected": "Not connected",
     "register": "Register executor",
     "manage": "Manage executor pool",
     "openPool": "Open pool",
@@ -400,6 +410,7 @@
     "provision": "Create hosting target"
   },
   "Platform": {
+    "degraded": "DevOps is degraded. Check service health before making changes.",
     "pipelineConsole": "Pipeline console",
     "title": "Control plane",
     "home": "Overview",
