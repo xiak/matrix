@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
@@ -72,7 +73,14 @@ func TestConfirmRecoversLostResponseAndFailsClosedOnChangedContent(t *testing.T)
 	pin := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 	input := publication(pin)
 	// Use the fixture transport only for this ephemeral test port.
-	r := &Registry{server.Client(), input.Destination, server.URL, "/v2/team/sum/", []byte("publish"), []byte("reader")}
+	var sent atomic.Int32
+	r := &Registry{client: server.Client(), destination: input.Destination, origin: server.URL, prefix: "/v2/team/sum/", writer: []byte("publish"), reader: []byte("reader"),
+		manifestSent: func(digest string) {
+			if digest != domain.ContentDigest([]byte("manifest")) {
+				t.Errorf("unexpected manifest write %s", digest)
+			}
+			sent.Add(1)
+		}}
 	id, err := input.CommandID()
 	if err != nil {
 		t.Fatal(err)
@@ -91,6 +99,9 @@ func TestConfirmRecoversLostResponseAndFailsClosedOnChangedContent(t *testing.T)
 	damaged = true
 	if r.Confirm(ctx, input, image, true) == nil || writes != 3 {
 		t.Fatal("corrupt receipt repaired or accepted")
+	}
+	if count := sent.Load(); count != 1 {
+		t.Fatalf("lost PUT response, verification GET and replay produced %d observed writes, want one", count)
 	}
 	input.Destination.Repository = "team/other"
 	if r.Confirm(ctx, input, image, true) != ErrUntrusted {
