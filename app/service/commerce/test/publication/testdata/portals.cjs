@@ -43,9 +43,15 @@ async function main() {
       step = "pool cost center";
       await login(cfg.accountant, "进入工作区");
       await page.getByText("共享通知池 · messages").waitFor();
+      if (cfg.commitment)
+        await page.getByText(/整池容量保底 ¥1.55.*最低消费 ¥0.75/).waitFor();
       await page.getByLabel("核算编号").fill(cfg.id);
       await page.getByRole("button", { name: "查询核算单" }).click();
       await page.getByText("按订阅分摊").waitFor();
+      if (cfg.commitment) {
+        await page.getByText("计划窗口报价", { exact: true }).waitFor();
+        await page.getByText("本期结算收入", { exact: true }).waitFor();
+      }
       await capture("notification-pool");
       await page.locator("#logout").click();
       step = "scoped statements";
@@ -56,8 +62,12 @@ async function main() {
       await page.getByText(/本期成本/).waitFor();
       await page.getByText(/预留 .+ 条\/分钟/).waitFor();
       await page.getByText(/目标 30%/).waitFor();
+      if (cfg.commitment) {
+        await page.getByText(/容量保底 .*最低消费/).waitFor();
+        await page.getByText(/容量补差 .*最低消费补差/).waitFor();
+      }
       assert(
-        !/tenancy|rabbitmq|redis|共享通知池/i.test(
+        !/tenancy|rabbitmq|redis|共享通知池|整池容量保底/i.test(
           await page.locator("#results").textContent(),
         ),
       );

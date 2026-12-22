@@ -163,4 +163,51 @@ func TestSharedWindowRejectsTamperingAndChargesEachAccount(t *testing.T) {
 	if e != nil || b.Allocations["tenancy"].Margin.RevenueNano != 0 || !b.Allocations["tenancy"].Margin.Assessment.BelowTarget || b.Allocations["audit"].Margin.RevenueNano != 40000000 {
 		t.Fatal("standby or multi-bundle revenue", b, e)
 	}
+	t.Run("only new quotes pay for reserved idle time", func(t *testing.T) {
+		idle := receipt
+		idle.End = start
+		idle.End.At = end.At
+		if _, e := q.settle(idle, end.At); e == nil {
+			t.Fatal("legacy zero-sales bill")
+		}
+		order.Binding = ""
+		pool.Commitment = &quote.CapacityPricing{MinimumHourlyMinor: 75, PoolHourlyMinor: 155}
+		locked, err := d.poolQuote(r, order, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if locked.Pool.Members["audit"].Rate.CapacityHourlyNano+locked.Pool.Members["tenancy"].Rate.CapacityHourlyNano != 56_580_000_000 {
+			t.Fatal("missing forecast uplift")
+		}
+		pool.Commitment.MinimumHourlyMinor = 9000
+		pool.Commitment.PoolHourlyMinor = 20000
+		if _, err := q.settle(idle, end.At); err == nil {
+			t.Fatal("legacy became billable")
+		}
+		original, err := locked.settle(idle, end.At)
+		if err != nil || original.Margin.RevenueNano != 15_716_667 || !original.Margin.Assessment.BelowTarget {
+			t.Fatal("actual processing overhead must warn without repricing", original, err)
+		}
+		for _, v := range original.Allocations {
+			if v.Charge == nil || v.Charge.UsageNano != 0 || v.Charge.VariableNano != 0 || v.Charge.MinimumTopUpNano != 0 || v.Expense.ActiveNano != 0 {
+				t.Fatal(v)
+			}
+		}
+		for id := range r.Subscriptions {
+			r.Subscriptions[id] = publication.Subscription{Release: "v1", State: "paused"}
+		}
+		held, err := d.poolQuote(r, order, at)
+		if err != nil || held.PriceMinor != 0 || held.Pool.Members["audit"].Rate.MinimumHourlyMinor != 0 {
+			t.Fatal(held, err)
+		}
+		if _, err := held.settle(receipt, end.At); err == nil {
+			t.Fatal("new work on paused reservations")
+		}
+		for id := range r.Subscriptions {
+			delete(r.Subscriptions, id)
+		}
+		if _, err := d.poolQuote(r, order, at); err == nil {
+			t.Fatal("empty roster charged capacity")
+		}
+	})
 }

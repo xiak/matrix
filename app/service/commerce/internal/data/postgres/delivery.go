@@ -87,11 +87,23 @@ func (db Database) SettleDelivery(ctx context.Context, q usecase.DeliveryQuote, 
 			resources = append(resources, ref)
 		}
 		meter := r.Start.Instance + "/" + q.Order.Binding + "/" + q.Channel
+		first, last := r.Start.Delivered, r.End.Delivered
+		if first == last {
+			// Keep the existing non-empty interval invariant. A reservation
+			// with no sales has a duration, never a synthetic delivery.
+			if r.Start.Attempts == r.End.Attempts {
+				meter += "/reserved-ms"
+				first, last = b.From.UnixMilli(), b.Until.UnixMilli()
+			} else {
+				meter += "/attempts"
+				first, last = r.Start.Attempts, r.End.Attempts
+			}
+		}
 		tag, err := tx.Exec(ctx, `INSERT INTO commerce.delivery_bills(account,id,actor,receipt,bill,starts,ends,resources,meter,first_count,last_count)
  SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11
  WHERE NOT EXISTS(SELECT FROM commerce.delivery_bills WHERE account=$1 AND
  ((starts<$7 AND ends>$6 AND resources && $8) OR (meter=$9 AND first_count<$11 AND last_count>$10)))`,
-			q.Account, q.Order.ID, actor, r, b, b.From, b.Until, resources, meter, r.Start.Delivered, r.End.Delivered)
+			q.Account, q.Order.ID, actor, r, b, b.From, b.Until, resources, meter, first, last)
 		if err != nil {
 			return err
 		}

@@ -226,8 +226,11 @@ func kind(binding string) string {
 }
 func messageID(id string, i int) string { return fmt.Sprintf("%s-%05d", id, i) }
 func expectMessages(sinks *sandbox, binding, id, channel string) {
+	expectCount(sinks, binding, id, channel, 10000)
+}
+func expectCount(sinks *sandbox, binding, id, channel string, count int) {
 	if channel != "inbox" {
-		for i := range 10000 {
+		for i := range count {
 			code := channel
 			if channel == "email" && binding == "tenancy" {
 				code = "tenant-mail"
@@ -237,7 +240,9 @@ func expectMessages(sinks *sandbox, binding, id, channel string) {
 	}
 }
 func (c *center) submit(url, key, binding, id, channel string, load schedule, start time.Time) error {
-	const count = 10000
+	return c.submitCount(url, key, binding, id, channel, load, start, 10000)
+}
+func (c *center) submitCount(url, key, binding, id, channel string, load schedule, start time.Time, count int) error {
 	var wg sync.WaitGroup
 	failures := make(chan int, count)
 
@@ -272,17 +277,19 @@ func (c *center) submit(url, key, binding, id, channel string, load schedule, st
 
 }
 func (c *center) verifyBatch(sinks *sandbox, binding, id, channel string) {
-	const count = 10000
+	c.verifyCount(sinks, binding, id, channel, 10000)
+}
+func (c *center) verifyCount(sinks *sandbox, binding, id, channel string, count int) {
 	// Independently reconcile every accepted ID at the receiver and every
 	// durable receipt. Keep verification CPU outside the paid window.
 	done := c.docker("exec", c.containers["redis"], "redis-cli", "--raw", "EVAL", `local n=0
- for i=0,9999 do
+ for i=0,tonumber(ARGV[4])-1 do
  local k=ARGV[1]..string.format('-%05d',i)
  local r=redis.call('HGET',KEYS[1],k)
  if r then local m=cjson.decode(r)
  if m.state=='delivered' and m.attempts>=1 and m.channel==ARGV[2] and m.id==k and m.kind==ARGV[3] then n=n+1 end end
- end return n`, "1", "notification:{"+binding+"}:receipts", id, channel, kind(binding))
-	if done != "10000" {
+ end return n`, "1", "notification:{"+binding+"}:receipts", id, channel, kind(binding), fmt.Sprint(count))
+	if done != fmt.Sprint(count) {
 		c.t.Fatal("missing durable receipts", done)
 	}
 	if channel != "inbox" {

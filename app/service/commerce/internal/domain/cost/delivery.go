@@ -81,8 +81,15 @@ func (t DeliveryTariff) Capacity(effort map[string]Effort) (int64, error) {
 // An accepted email is billable even if the recipient has not opened it.
 // The webhook rate is per attempt. Neither kind of retry creates more sales.
 func (t DeliveryTariff) Expense(channel string, u DeliveryUsage) (DeliveryExpense, error) {
+	if u.Delivered < 1 {
+		return DeliveryExpense{}, Incomplete
+	}
+	return t.expense(channel, u)
+}
+
+func (t DeliveryTariff) expense(channel string, u DeliveryUsage) (DeliveryExpense, error) {
 	var zero, v DeliveryExpense
-	if !t.Valid() || u.ReservedMS <= 0 || u.InterventionMS < 0 || u.Attempts < u.Delivered || u.Delivered < 1 || u.SentBytes < 0 {
+	if !t.Valid() || u.ReservedMS <= 0 || u.InterventionMS < 0 || u.Attempts < u.Delivered || u.Delivered < 0 || u.SentBytes < 0 || u.Attempts == 0 && u.SentBytes > 0 {
 		return zero, Incomplete
 	}
 	var err error
@@ -105,7 +112,7 @@ func (t DeliveryTariff) Expense(channel string, u DeliveryUsage) (DeliveryExpens
 			return zero, Conflict
 		}
 	case "webhook", "email":
-		if u.Accepted != u.Delivered || u.SentBytes == 0 {
+		if u.Accepted != u.Delivered || u.Delivered > 0 && u.SentBytes == 0 {
 			return zero, Incomplete
 		}
 		if channel == "webhook" {

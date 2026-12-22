@@ -47,6 +47,41 @@ func TestDeliveryExpense(t *testing.T) {
 	}
 }
 
+func TestEmptyReservationsAllocateBackgroundCostWithoutSales(t *testing.T) {
+	rate := Rate{Version: "v1", Minor: 1, Block: 1}
+	rates := DeliveryTariff{CPU: rate, Running: map[string]Rate{"router": rate}, Labor: rate, LaborBPS: 1000, Email: rate, Webhook: rate, Egress: rate}
+	members := map[string]DeliveryLoad{"audit": {Reserved: 3}, "tenancy": {Reserved: 2}}
+	u := DeliveryUsage{Active: map[string]Effort{"router": {Running: 20, CPU: 5}}, ReservedMS: 20}
+	for _, channel := range []string{"inbox", "webhook", "email"} {
+		if _, e := rates.Expense(channel, u); e == nil {
+			t.Fatal("dedicated window changed")
+		}
+		total, parts, e := rates.AllocateDelivery(channel, u, members)
+		if e != nil || total.ActiveNano+total.ChannelNano+total.EgressNano != 0 || total.IdleNano != 25*nanoPerMinor || parts["audit"].IdleNano != 15*nanoPerMinor || parts["tenancy"].TotalNano+parts["audit"].TotalNano != total.TotalNano {
+			t.Fatal(channel, total, parts, e)
+		}
+	}
+	s, e := ReservedShares(11, members)
+	if e != nil || s["audit"] != 7 || s["tenancy"] != 4 {
+		t.Fatal(s, e)
+	}
+	u.Attempts = 2
+	u.SentBytes = 8
+	members["audit"] = DeliveryLoad{Reserved: 3, Attempts: 2, SentBytes: 8}
+	total, parts, e := rates.AllocateDelivery("webhook", u, members)
+	if e != nil || parts["audit"].ChannelNano != 2*nanoPerMinor || parts["tenancy"].ChannelNano != 0 || total.EgressNano != 8*nanoPerMinor {
+		t.Fatal("failed handoffs", total, parts, e)
+	}
+	if v, e := rates.VariableDelivery(u, total); e != nil || v != 15*nanoPerMinor {
+		t.Fatal(v, e)
+	}
+	members["audit"] = DeliveryLoad{Reserved: 3, Attempts: 2, SentBytes: 7}
+	members["tenancy"] = DeliveryLoad{Reserved: 2, SentBytes: 1}
+	if _, _, e := rates.AllocateDelivery("webhook", u, members); e == nil {
+		t.Fatal("assigned bytes to an idle subscription")
+	}
+}
+
 func TestPoolDeliveryConservesEachCharge(t *testing.T) {
 	rate := Rate{Version: "pool", Minor: 1, Block: 1}
 	rates := DeliveryTariff{CPU: rate, Running: map[string]Rate{"router": rate}, Webhook: rate, Email: rate, Egress: rate, Labor: rate, LaborBPS: 1000}

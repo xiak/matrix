@@ -225,11 +225,51 @@ function showShare(box, binding, member, allocation) {
   node(
     panel,
     "p",
-    (member.active ? "每万条预估 " : "本期预留成本预估 ") +
+    (member.active ? "每万条预估成本 " : "本期预留成本预估 ") +
       money(member.estimated.totalNano),
   );
+  if (member.rate) {
+    const r = member.rate;
+    node(
+      panel,
+      "p",
+      "容量保底 " +
+        money(r.capacityHourlyNano) +
+        "/小时" +
+        (member.active
+          ? " · 最低消费 " + price(r.minimumHourlyMinor) + "/小时"
+          : ""),
+    );
+    if (member.active)
+      node(
+        panel,
+        "small",
+        "每万条变动费用 " +
+          price(r.variableMinor) +
+          "，已含在按量价中。保底按本期时长折算，只补差额。",
+      );
+    node(
+      panel,
+      "small",
+      "计划窗口试算收入 " + money(member.forecastRevenueNano),
+    );
+  }
   if (!allocation) return;
   const { load, expense, margin } = allocation;
+  if (allocation.charge) {
+    const c = allocation.charge;
+    node(panel, "p", "计费时长 " + (c.reservedMs / 1000).toFixed(3) + " 秒");
+    node(
+      panel,
+      "small",
+      "按量 " +
+        money(c.usageNano) +
+        " · 容量补差 " +
+        money(c.capacityTopUpNano) +
+        " · 最低消费补差 " +
+        money(c.minimumTopUpNano),
+    );
+  }
   node(
     panel,
     "p",
@@ -286,7 +326,11 @@ function showShare(box, binding, member, allocation) {
             ? "毛利率低于目标"
             : "有成本且无收入"
           : "",
-        a.overBudget ? "成本超过预算" : "",
+        a.overBudget
+          ? load.delivered
+            ? "每万条折算成本超过预算"
+            : "成本超过预算"
+          : "",
       ]
         .filter(Boolean)
         .join(" · "),
@@ -373,7 +417,12 @@ function showBill(box, { quote: q, bill: b }) {
     for (const [id, v] of Object.entries(q.pool.members).sort())
       showShare(box, id, v, b?.allocations[id]);
   }
-  metric(q.pool ? "各活跃订阅一万条合计" : "锁定报价", price(q.priceMinor));
+  const committed = q.pool?.commitment;
+  if (committed) {
+    metric("计划窗口报价", money(q.pool.forecastRevenueNano));
+    if (b) metric("本期结算收入", money(b.margin.revenueNano));
+  } else
+    metric(q.pool ? "各活跃订阅一万条合计" : "锁定报价", price(q.priceMinor));
   metric("预估成本", money(q.estimated.totalNano));
   if (!b) {
     node(box, "p", "等待采集端提交完整的投递回执。稍后用同一编号查询。");
@@ -396,7 +445,7 @@ function showBill(box, { quote: q, bill: b }) {
       "毛利 " + money(margin.grossNano),
       "目标 " + guard.targetBps / 100 + "%",
       "预算 " + price(guard.budgetMinor),
-      "下次建议底价 " + price(guard.recommendedMinimumMinor),
+      committed ? "" : "下次建议底价 " + price(guard.recommendedMinimumMinor),
     ]
       .filter(Boolean)
       .join(" · "),
@@ -485,12 +534,30 @@ function economics(root, data) {
       [
         channels[p.channel],
         p.profile,
-        p.binding || "共享池合计",
+        p.binding || (p.commitment ? "共享池 · 按量与保底" : "共享池合计"),
         p.release,
-        price(p.priceMinor),
+        p.commitment
+          ? "计划报价 " + money(p.forecastRevenueNano)
+          : price(p.priceMinor),
       ].join(" · "),
     );
   }
+  const preview = node(form, "p", "");
+  function previewRate() {
+    const p = plans[select.selectedIndex],
+      rate = p?.commitment;
+    preview.hidden = !rate;
+    preview.textContent = rate
+      ? "整池容量保底 " +
+        price(rate.poolHourlyMinor) +
+        "/小时 · 每个活跃订阅最低消费 " +
+        price(rate.minimumHourlyMinor) +
+        "/小时 · 计划预留 " +
+        (p.reservedMs / 1000).toLocaleString("zh-CN") +
+        " 秒。按实际时长结算，按量费用抵扣保底。"
+      : "";
+  }
+  previewRate();
   const buttons = node(form, "div", "", "bar");
   node(buttons, "button", "查询核算单");
   const lock = node(buttons, "button", "锁定试算报价", "primary");
@@ -500,6 +567,7 @@ function economics(root, data) {
   form.oninput = () => {
     output.replaceChildren();
     lock.disabled = select.selectedIndex < 0;
+    previewRate();
   };
   form.onsubmit = async (event) => {
     event.preventDefault();
@@ -531,8 +599,10 @@ function economics(root, data) {
           plan.profile === original.profile &&
           plan.binding === original.binding &&
           plan.release === original.release &&
+          plan.forecastRevenueNano === result.quote.pool?.forecastRevenueNano &&
           plan.priceMinor === result.quote.priceMinor,
       );
+      previewRate();
       lock.disabled = select.selectedIndex < 0;
       showBill(output, result);
       el("status").textContent = "";

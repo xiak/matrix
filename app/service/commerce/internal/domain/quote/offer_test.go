@@ -46,6 +46,72 @@ func TestBundleSettlementUsesConfirmedUnitsAndExactThresholds(t *testing.T) {
 	}
 }
 
+func TestReservationCreditsUsageBeforeBothFloors(t *testing.T) {
+	p := Pricing{TargetBPS: 3000, ForecastMinor: 7, BudgetMinor: 70}
+	cfg := CapacityPricing{MinimumHourlyMinor: 75, PoolHourlyMinor: 155}
+	hourly, inc, e := cfg.Lock(p, 1_008_000_000, 140_000_000, hourMS, 2)
+	if e != nil || hourly != 1_550_000_000 || inc != 10 {
+		t.Fatal(hourly, inc, e)
+	}
+	// Two hours of projected overhead cannot be covered by a one-hour rate.
+	if rate, _, err := cfg.Lock(p, 2_100_000_000, 0, hourMS, 0); err != nil || rate != 3_000_000_000 {
+		t.Fatal(rate, err)
+	}
+	rate := ReservationRate{CapacityHourlyNano: 620_000_000, MinimumHourlyMinor: 75, VariableMinor: 10}
+	for _, v := range []struct{ n, ms, usage, variable, capacity, minimum, topUp, minTopUp, revenue int64 }{
+		{0, 3600000, 0, 0, 620_000_000, 750_000_000, 620_000_000, 130_000_000, 750_000_000},
+		{1000, 1800000, 100_000_000, 10_000_000, 310_000_000, 375_000_000, 220_000_000, 55_000_000, 375_000_000},
+		{20000, 3600000, 2_000_000_000, 200_000_000, 620_000_000, 750_000_000, 0, 0, 2_000_000_000},
+		{0, 1, 0, 0, 173, 209, 173, 36, 209},
+	} {
+		charge, revenue, _, e := p.SettleReservation(rate, 100, 0, v.n, 10000, v.ms)
+		want := ReservationCharge{ReservedMS: v.ms, UsageNano: v.usage, VariableNano: v.variable, CapacityNano: v.capacity, MinimumNano: v.minimum, CapacityTopUpNano: v.topUp, MinimumTopUpNano: v.minTopUp}
+		if e != nil || charge != want || revenue != v.revenue || revenue != charge.UsageNano+charge.CapacityTopUpNano+charge.MinimumTopUpNano {
+			t.Fatal(v, charge, revenue, e)
+		}
+	}
+	// An expensive channel must keep its handoff allowance while paying only
+	// the uncovered portion of capacity. The actual cost cannot reprice it.
+	mail := ReservationRate{CapacityHourlyNano: 930_000_000, MinimumHourlyMinor: 75, VariableMinor: 1440}
+	for _, delta := range []int64{0, 1} {
+		charge, revenue, a, e := p.SettleReservation(mail, 1460, 1_659_000_000+delta, 1000, 10000, hourMS)
+		if e != nil || charge.CapacityTopUpNano != 910_000_000 || charge.MinimumTopUpNano != 0 || revenue != 2_370_000_000 || a.BelowTarget != (delta > 0) || !a.OverBudget {
+			t.Fatal(delta, charge, revenue, a, e)
+		}
+	}
+	held := ReservationRate{CapacityHourlyNano: 930_000_000}
+	charge, revenue, a, e := p.SettleReservation(held, 0, 651_000_000, 0, 10000, hourMS)
+	if e != nil || a.BelowTarget || revenue != held.CapacityHourlyNano || charge.UsageNano+charge.MinimumNano != 0 {
+		t.Fatal(charge, revenue, a, e)
+	}
+}
+
+func TestCommitmentRejectsInvalidRatesAndOverflow(t *testing.T) {
+	p := Pricing{TargetBPS: 3000, ForecastMinor: 7, BudgetMinor: 70}
+	for _, cfg := range []CapacityPricing{{}, {MinimumHourlyMinor: -1, PoolHourlyMinor: 1}, {MinimumHourlyMinor: 1, PoolHourlyMinor: math.MaxInt64}} {
+		if _, _, e := cfg.Lock(p, 100, 100, hourMS, 1); e == nil {
+			t.Fatal(cfg)
+		}
+	}
+	rate := ReservationRate{CapacityHourlyNano: 1, MinimumHourlyMinor: 1, VariableMinor: 1}
+	for _, ms := range []int64{-1, 0, hourMS*24 + 1} {
+		if _, _, _, e := p.SettleReservation(rate, 2, 1, 1, 10000, ms); e == nil {
+			t.Fatal(ms)
+		}
+	}
+	for _, v := range []ReservationRate{{}, {CapacityHourlyNano: 1, VariableMinor: 1}, {CapacityHourlyNano: 1, MinimumHourlyMinor: 1, VariableMinor: 3}, {CapacityHourlyNano: math.MaxInt64, MinimumHourlyMinor: 1}} {
+		if _, _, _, e := p.SettleReservation(v, 2, 1, 1, 10000, 24*hourMS); e == nil {
+			t.Fatal(v)
+		}
+	}
+	if _, _, _, e := p.SettleReservation(ReservationRate{CapacityHourlyNano: 1}, 0, 0, 1, 10000, hourMS); e == nil {
+		t.Fatal("paused holder earned usage")
+	}
+	if _, _, e := (CapacityPricing{MinimumHourlyMinor: 75, PoolHourlyMinor: 155}).Lock(p, math.MaxInt64, 0, 1, 0); e != Overflow {
+		t.Fatal(e)
+	}
+}
+
 func TestRecommendAndSelect(t *testing.T) {
 	o, r := sample(), request()
 	b := int64(100)
