@@ -10,6 +10,7 @@ import (
 )
 
 type dispatchTrial struct {
+	reclaimErr        error
 	plan              notification.DispatchPlan
 	pending, accepted int64
 	failure           error
@@ -17,6 +18,8 @@ type dispatchTrial struct {
 	acknowledged      string
 	revision          int64
 }
+
+func (x *dispatchTrial) RequeueUnclaimed(context.Context, string) error { return x.reclaimErr }
 
 func (x *dispatchTrial) Plan(_ context.Context, drained string, revision int64) (notification.DispatchPlan, error) {
 	if drained != "" {
@@ -33,13 +36,8 @@ func (x *dispatchTrial) Drained(context.Context, string) (bool, error) { return 
 func TestDispatchReconcilesObservedCapacity(t *testing.T) {
 	now := time.Unix(100, 0)
 	x := &dispatchTrial{plan: notification.DispatchPlan{Revision: 2, IdleSeconds: 4, Assignments: map[string]notification.Assignment{"audit": {Pool: 1}}}}
-	ready := make(chan func(bool), 1)
-	ended := make(chan string, 2)
-	d := &Dispatcher{Store: x, Source: x, Now: func() time.Time { return now }, RunPool: func(ctx context.Context, ids []string, report func(bool)) {
-		ready <- report
-		<-ctx.Done()
-		ended <- ids[0]
-	}}
+	b := &testBroker{offline: true}
+	d := &Dispatcher{Store: x, Source: x, Now: func() time.Time { return now }, Connect: b.connect}
 	step := func(seconds int, want string, healthy bool) {
 		t.Helper()
 		now = now.Add(time.Duration(seconds) * time.Second)
@@ -54,9 +52,9 @@ func TestDispatchReconcilesObservedCapacity(t *testing.T) {
 		}
 	})
 	step(0, "starting", true)
-	online := <-ready
+
 	step(15, "starting", true)
-	online(true)
+	b.offline = false
 	step(0, "ready", true)
 	// This batch arrived and drained entirely between samples.
 	x.accepted = 5
@@ -66,15 +64,15 @@ func TestDispatchReconcilesObservedCapacity(t *testing.T) {
 	x.failure = nil
 	step(30, "ready", true)
 	step(4, "parked", true)
-	if <-ended != "audit" {
+	if b.active["audit"] != 0 {
 		t.Fatal("wrong pool retired")
 	}
 	x.plan.Revision = 1
 	step(1, "parked", false)
 	x.plan.Revision = 3
 	x.pending = 1
-	step(0, "starting", true)
-	(<-ready)(true)
+	step(0, "ready", true)
+
 	step(30, "ready", true)
 	x.plan.Assignments["audit"] = notification.Assignment{Pool: 1, Draining: true}
 	step(1, "ready", true)
@@ -96,5 +94,124 @@ func TestDispatchReconcilesObservedCapacity(t *testing.T) {
 	d.refresh(t.Context())
 	if v := d.Status(); len(v.Pools) != 0 || v.Starts != 2 || v.Stops != 2 {
 		t.Fatal(v)
+	}
+}
+
+// The broker records concurrent ownership, including the instant of the
+// switch. A prepared member cannot dispatch until the previous owner stops.
+type testBroker struct {
+	offline, failActivation, failPrepare bool
+	opened                               int
+	active                               map[string]int
+	onPrepare                            func()
+}
+type testConnection struct {
+	*testBroker
+	id     int
+	closed bool
+}
+type testConsumer struct {
+	link    *testConnection
+	id      string
+	done    chan struct{}
+	serving bool
+}
+
+func (b *testBroker) connect(context.Context) (DispatchConnection, error) {
+	if b.offline {
+		return nil, errors.New("offline")
+	}
+	if b.active == nil {
+		b.active = map[string]int{}
+	}
+	b.opened++
+	return &testConnection{testBroker: b, id: b.opened}, nil
+}
+func (c *testConnection) Close()         { c.closed = true }
+func (c *testConnection) IsClosed() bool { return c.closed }
+func (c *testConnection) Prepare(_ context.Context, id string) (PreparedMember, error) {
+	if c.onPrepare != nil {
+		c.onPrepare()
+	}
+	if c.failPrepare {
+		return nil, errors.New("denied")
+	}
+	return &testConsumer{link: c, id: id, done: make(chan struct{})}, nil
+}
+func (m *testConsumer) Start() error {
+	c := m.link
+	if c.active[m.id] != 0 {
+		panic("two active owners")
+	}
+	if c.failActivation && c.id != 1 {
+		return errors.New("lost after prepare")
+	}
+	m.serving = true
+	c.active[m.id] = c.id
+	return nil
+}
+func (m *testConsumer) Done() <-chan struct{} { return m.done }
+func (m *testConsumer) Stop() {
+	if m.serving {
+		delete(m.link.active, m.id)
+	}
+	close(m.done)
+}
+
+func TestOnlineHandoffRestoresSource(t *testing.T) {
+	for _, cause := range []string{"stale", "activation", "prepare", "reclaim", "success"} {
+		t.Run(cause, func(t *testing.T) {
+			now := time.Unix(2500, 0)
+			x := &dispatchTrial{plan: notification.DispatchPlan{Revision: 2, IdleSeconds: 3, Forecast: &notification.Forecast{LeadMillis: 2000, BurstPerSecond: 10, ReservedPools: 1, MaxPools: 2}, Assignments: map[string]notification.Assignment{"audit": {Pool: 1}, "tenancy": {Pool: 1}}}}
+			b := &testBroker{}
+			d := &Dispatcher{Source: x, Store: x, Now: func() time.Time { return now }, Connect: b.connect}
+			step := func() { now = now.Add(time.Second); d.refresh(t.Context()) }
+			step()
+			if b.active["tenancy"] != 1 || b.active["audit"] != 1 {
+				t.Fatal("home")
+			}
+			b.failActivation = cause == "activation"
+			b.failPrepare = cause == "prepare"
+			if cause == "reclaim" {
+				x.reclaimErr = errors.New("lost journal")
+			}
+			if cause == "stale" {
+				b.onPrepare = func() { x.plan.Revision++ }
+			}
+			x.accepted = 22
+			step()
+			v := d.Status()
+			if b.active["audit"] != 1 {
+				t.Fatal("unrelated tenant moved")
+			}
+			if cause == "stale" {
+				if v.Healthy || b.active["tenancy"] != 1 || v.Migrations != 0 {
+					t.Fatal("accepted a stale plan", v)
+				}
+				return
+			}
+			if cause != "success" {
+				if v.Rollbacks != 1 || v.Migrations != 0 || b.active["tenancy"] != 1 || len(v.Pools) != 1 {
+					t.Fatal("source not restored", v)
+				}
+				b.failActivation = false
+				x.reclaimErr = nil
+				b.failPrepare = false
+				for range 3 {
+					x.accepted += 30
+					step()
+				}
+			}
+			if b.active["tenancy"] <= 1 || d.Status().Migrations != 1 {
+				t.Fatal("no split", d.Status())
+			}
+			for range 3 {
+				x.accepted++
+				step()
+			}
+			if b.active["tenancy"] != 1 || d.Status().Consolidations != 1 || len(d.Status().Pools) != 1 {
+				t.Fatal("did not consolidate", d.Status())
+			}
+		})
 	}
 }

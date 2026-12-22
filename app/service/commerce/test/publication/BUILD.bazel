@@ -8,6 +8,7 @@ go_test(
         "commitment_test.go",
         "economics_test.go",
         "elastic_test.go",
+        "forecast_test.go",
         "lifecycle_test.go",
         "meter_test.go",
         "pool_test.go",

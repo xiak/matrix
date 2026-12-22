@@ -13,7 +13,17 @@ type Assignment struct {
 	Consumer string `json:"consumer"`
 	Draining bool   `json:"draining,omitempty"`
 }
+
+// ReservedPools includes inactive reservations and upgrade rollback holds.
+// A temporary split may only use a pool numbered above that boundary.
+type Forecast struct {
+	LeadMillis     int64 `json:"leadMillis"`
+	BurstPerSecond int64 `json:"burstPerSecond"`
+	ReservedPools  int   `json:"reservedPools"`
+	MaxPools       int   `json:"maxPools"`
+}
 type DispatchPlan struct {
+	Forecast    *Forecast             `json:"forecast,omitempty"`
 	Release     string                `json:"release"`
 	Revision    int64                 `json:"revision"`
 	IdleSeconds int64                 `json:"idleSeconds"`
