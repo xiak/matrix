@@ -29,6 +29,7 @@ const (
 
 var (
 	runnerUnixPathPattern  = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
+	runnerPoolNodePattern  = regexp.MustCompile(`^mxp-[a-f0-9]{24}-.+$`)
 	runnerReleaseIDPattern = regexp.MustCompile(`^matrix-v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z][0-9A-Za-z.-]{0,63})?-[0-9a-f]{12}$`)
 )
 
@@ -117,7 +118,8 @@ func validateRunnerSystemPlan(plan runnerSystemPlan) error {
 		runnerenrollment.ValidateGatewayOrigin(plan.GatewayOrigin) != nil ||
 		plan.GatewayServerName != topology.DevOpsExecutorGatewayServerName ||
 		plan.RunnerNamespace != topology.DevOpsRunnerNamespace(plan.InstallationID) ||
-		len(plan.Slots) == 0 || len(plan.Slots) > int(release.RunnerMaximumSlots) {
+		len(plan.Slots) == 0 || len(plan.Slots) > int(release.RunnerMaximumSlots) ||
+		(runnerPoolNodePattern.MatchString(plan.NodeID) && len(plan.Slots) != 1) {
 		return errors.New("runner system plan identity is invalid")
 	}
 	address := net.ParseIP(plan.GatewayAddress)
@@ -229,6 +231,12 @@ func renderRunnerService(
 	output.WriteString("LoadCredential=client.key:" + slot.ClientKey + "\n")
 	output.WriteString("LoadCredential=client.crt:" + slot.ClientCert + "\n")
 	output.WriteString("LoadCredential=server-ca.pem:" + plan.ServerCA + "\n")
+	if runnerPoolNodePattern.MatchString(plan.NodeID) {
+		// A dedicated slot has one extra pinned service on the same trusted
+		// gateway IP. The installation provisions the public trust anchor.
+		output.WriteString("LoadCredential=pool-ca.pem:/etc/matrix-devops/runner-pool-ca.pem\n")
+		output.WriteString("Environment=MATRIX_DEVOPS_RUNNER_POOL_ORIGIN=https://" + net.JoinHostPort(plan.GatewayAddress, "18448") + "\n")
+	}
 	for _, value := range values {
 		output.WriteString("Environment=" + value[0] + "=" + value[1] + "\n")
 	}
@@ -280,6 +288,9 @@ func renderRunnerFirewall(
 			&output, "    meta skuid %d %s daddr %s tcp dport 8444 accept\n",
 			account.UID, family, plan.GatewayAddress,
 		)
+		if runnerPoolNodePattern.MatchString(plan.NodeID) {
+			fmt.Fprintf(&output, "    meta skuid %d %s daddr %s tcp dport 18448 accept\n", account.UID, family, plan.GatewayAddress)
+		}
 		fmt.Fprintf(
 			&output, "    meta skuid %d oifname \"lo\" ip daddr 127.0.0.1 tcp sport %d ct state established accept\n",
 			account.UID, runnerReadyPortBase+int(slot.Index),

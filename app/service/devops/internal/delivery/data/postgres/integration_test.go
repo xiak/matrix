@@ -496,6 +496,12 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			capacity := offer
 			capacity.Capacity.Scope.TenantID = actor.TenantID
 			capacity.Capacity.PublicKey = hex.EncodeToString(secret.Public().(ed25519.PublicKey))
+			var allowed []string
+			for _, label := range []string{"a", "b", "c"} {
+				id := devopsv1.PoolRunnerPrefix(actor.TenantID) + strings.Repeat(label, 64)
+				capacity.Capacity.Nodes = append(capacity.Capacity.Nodes, domain.PoolNode{ID: id, Name: "node-" + label, State: "STANDBY"})
+				allowed = append(allowed, id)
+			}
 			capacity.ObservedAt = time.Now().UTC().Truncate(time.Microsecond)
 			capacity.Signature = hex.EncodeToString(ed25519.Sign(secret, capacity.SigningBytes()))
 			if _, err := ledger.Capacities(ctx, observe, connectionID, &capacity); !errors.Is(err, domain.ErrPublicationDenied) {
@@ -505,6 +511,21 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				t.Fatal(err)
 			}
 			separate := policy
+			separate.MinNodes = 1
+			separate.Parallelism = 3
+			separate.Nodes = strings.Join(allowed, ",")
+			for _, id := range []string{devopsv1.PoolRunnerPrefix(observe.TenantID) + strings.Repeat("a", 64), devopsv1.PoolRunnerPrefix(actor.TenantID) + strings.Repeat("d", 64)} {
+				bad := separate
+				bad.Nodes, bad.Parallelism = id, 1
+				if ledger.ConfigurePool(ctx, actor, connectionID, bad) == nil {
+					t.Fatal("accepted a foreign or unadvertised node")
+				}
+			}
+			injected := separate
+			injected.Version = policy.Version + 1
+			if ledger.ConfigurePool(ctx, observe, connectionID, injected) == nil {
+				t.Fatal("sibling tenant borrowed signed nodes")
+			}
 			separate.Paused = true
 			if err := ledger.ConfigurePool(ctx, actor, connectionID, separate); err != nil {
 				t.Fatal(err)
@@ -530,6 +551,13 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				c, err := ledger.Capacities(ctx, reader, connectionID, nil)
 				if err != nil || c.Policy.Paused != (reader.TenantID == actor.TenantID) || c.Members[0].Scope.TenantID != reader.TenantID {
 					t.Fatal("foreign policy or member")
+				}
+				if reader.TenantID == actor.TenantID {
+					if c.Policy != separate || len(c.Capacity.Nodes) != 3 || !c.Capacity.Supports(c.Policy) {
+						t.Fatal("tenant lost its selected execution nodes")
+					}
+				} else if c.Policy != policy || len(c.Capacity.Nodes) != 0 {
+					t.Fatal("tenant saw nodes from another scope")
 				}
 				items, err := ledger.Pool(ctx, reader, connectionID)
 				if err != nil || len(items) != 1 || items[0].Profile.Scope.TenantID != reader.TenantID {
@@ -2611,6 +2639,16 @@ func assertBuildReceiptTamperRejected(
 			wantMessage: "build receipt shape is invalid",
 			mutate: func(document map[string]any) {
 				document["nativeOutput"] = "must-not-cross-boundary"
+			},
+		},
+		{
+			name:        "foreign node with a recomputed receipt digest",
+			wantMessage: "build receipt authority is invalid",
+			mutate: func(document map[string]any) {
+				r := buildReceipt(command, devopsbuildv1.ConclusionPassed)
+				r.ExecutorID = devopsv1.PoolRunnerPrefix("other-tenant") + strings.Repeat("f", 64)
+				document["executorId"] = r.ExecutorID
+				document["contentDigest"] = devopsbuildv1.DigestReceipt(*r)
 			},
 		},
 		{

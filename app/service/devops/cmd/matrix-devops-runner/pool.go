@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -36,8 +37,8 @@ var errSlot = errors.New("pool slot unavailable")
 
 func newPoolWorker(c configuration, cert tls.Certificate, engine *runnersandboxdocker.Client, verify func(context.Context) (runnerexecution.Result, error)) (*poolWorker, error) {
 	origin := os.Getenv("MATRIX_DEVOPS_RUNNER_POOL_ORIGIN")
-	u, err := url.Parse(origin)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || origin != "https://"+u.Host {
+	gateway, err := url.Parse(c.gatewayOrigin)
+	if err != nil || net.ParseIP(gateway.Hostname()) == nil || origin != "https://"+net.JoinHostPort(gateway.Hostname(), "18448") {
 		return nil, errSlot
 	}
 	ca, err := os.ReadFile(filepath.Join(c.credentialDirectory, "pool-ca.pem"))

@@ -6,9 +6,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -123,6 +126,13 @@ func (r *Registry) upload(ctx context.Context, b blob) error {
 		}
 		path = u.Path + "?digest=" + url.QueryEscape(b.Digest)
 		media = "application/octet-stream"
+	}
+	// Count actual manifest writes, including transport retries. Never
+	// expose the repository, the authorization header or upload URLs.
+	if b.Type == manifestType {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) {
+			fmt.Fprintln(os.Stderr, "manifest-put", b.Digest)
+		}})
 	}
 	resp, err := r.request(ctx, "PUT", path, media, b.raw)
 	if err == nil {

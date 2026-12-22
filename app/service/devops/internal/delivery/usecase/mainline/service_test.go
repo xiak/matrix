@@ -200,3 +200,92 @@ func TestElasticDispatchScalesDrainsAndRejectsLateCompletion(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestFleetCompletesParallelBurstsOncePerSnapshot(t *testing.T) {
+	const count = 4 * devops.MaxPoolNodes
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var ids []string
+	var nodes []domain.PoolNode
+	for i := range devops.MaxPoolNodes {
+		name := string(rune('0' + i))
+		id := devops.PoolRunnerPrefix("tenant") + strings.Repeat(name, 64)
+		ids = append(ids, id)
+		nodes = append(nodes, domain.PoolNode{ID: id, Name: name})
+	}
+	f := NewFleet(nodes)
+	p := domain.PoolPolicy{ID: "services", Version: 1, Nodes: strings.Join(ids, ","), MinNodes: 1, Parallelism: len(ids)}
+	if (domain.PoolPolicy{}).Apply(p) != nil {
+		t.Fatal("maximum pool rejected")
+	}
+	f.Configure(p, 0)
+	// Every slot must hold a distinct assignment before the first completion.
+	start := make(chan string, len(ids))
+	release := make(chan struct{})
+	finished := make(chan bool, count)
+	workers := make(chan error, len(ids))
+	for _, id := range ids {
+		go func() {
+			first := true
+			for ctx.Err() == nil {
+				w, err := f.Poll(id)
+				if err != nil {
+					workers <- err
+					return
+				}
+				if w.Ticket == "" {
+					select {
+					case <-ctx.Done():
+					case <-time.After(time.Millisecond):
+					}
+					continue
+				}
+				if first {
+					start <- w.Ticket
+					select {
+					case <-ctx.Done():
+						workers <- ctx.Err()
+						return
+					case <-release:
+					}
+					first = false
+				}
+				if err = f.Touch(id, w.Ticket, true, w.Snapshot); err != nil || f.Touch(id, w.Ticket, true, nil) == nil {
+					workers <- errors.New("duplicate or missing completion")
+					return
+				}
+			}
+			workers <- nil
+		}()
+	}
+	for i := range count {
+		go func() {
+			result, err := f.Build(ctx, ".", []byte{byte(i)})
+			finished <- err == nil && len(result) == 1 && result[0] == byte(i)
+		}()
+	}
+	tickets := map[string]bool{}
+	for range ids {
+		select {
+		case <-ctx.Done():
+			t.Fatal("slots did not run in parallel")
+		case key := <-start:
+			if tickets[key] {
+				t.Fatal("reused ticket")
+			}
+			tickets[key] = true
+		}
+	}
+	close(release)
+	for range count {
+		if !<-finished {
+			t.Fatal("lost or mismatched snapshot")
+		}
+	}
+	cancel()
+	for range ids {
+		if err := <-workers; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
