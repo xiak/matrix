@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/xiak/matrix/api/contractjson"
 	"github.com/xiak/matrix/app/service/commerce/internal/data/postgres"
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/cost"
@@ -217,7 +218,7 @@ func TestInternalPublication(t *testing.T) {
 	}
 	x, owner, runtime := newTrial(t, dir)
 	pw := secret()
-	x.start("broker", 0, []string{"-e", "RABBITMQ_DEFAULT_USER=notify", "-e", "RABBITMQ_DEFAULT_PASS=" + pw, "--hostname", "broker", "-e", "RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2"}, "rabbitmq:3.13-alpine")
+	x.start("broker", 5672, []string{"-e", "RABBITMQ_DEFAULT_USER=notify", "-e", "RABBITMQ_DEFAULT_PASS=" + pw, "--hostname", "broker", "-e", "RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2"}, "rabbitmq:3.13-alpine")
 	x.start("redis", 0, []string{"-e", "REDISCLI_AUTH=" + pw}, "redis:7-alpine", "redis-server", "--appendonly", "yes", "--requirepass", pw)
 	images := []string{x.image("matrix-notification", "1.0.0"), x.image("matrix-notification", "1.1.0")}
 	c := x.registry(owner, runtime, images)
@@ -300,10 +301,27 @@ func TestInternalPublication(t *testing.T) {
 	x.waitFor(router, keys["audit"], "messages/survivor", "pending")
 	x.stop("router")
 	x.stop("redis")
+	recovery := time.Now()
 	x.docker("start", x.containers["redis"], x.containers["broker"])
 	router = x.restart("router")
 	x.ready("router", router)
+	// A running container and a live HTTP inbox do not prove RabbitMQ
+	// has recovered its durable queues. Observe broker readiness separately.
+	broker := x.docker("port", x.containers["broker"], "5672")
+	for {
+		conn, err := amqp.DialConfig("amqp://notify:"+pw+"@"+broker+"/", amqp.Config{Dial: amqp.DefaultDial(3 * time.Second)})
+		if err == nil {
+			_ = conn.Close()
+			break
+		}
+		if time.Since(recovery) > 2*time.Minute {
+			t.Fatal("broker did not restore AMQP within two minutes")
+		}
+		time.Sleep(time.Second)
+	}
+	t.Logf("broker readiness confirmed after %s", time.Since(recovery))
 	x.waitFor(router, keys["audit"], "messages/survivor", "delivered")
+	t.Logf("retained delivery confirmed after %s including cold restart", time.Since(recovery))
 	x.call(router, keys["tenancy"], "messages/survivor", nil, 404)
 	x.call(router, keys["other"], "messages/survivor", nil, 404)
 	x.call(router, keys["other"], "messages", msg, 200)
