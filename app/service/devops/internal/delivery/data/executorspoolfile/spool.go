@@ -245,7 +245,8 @@ func (spool *Spool) Cancel(
 }
 
 // Claim returns the oldest eligible assignment. A first claim may execute;
-// only the same certificate-derived runner may recover an expired assignment.
+// an expired pooled verification can be rerun only by an unused authorized
+// slot with the original immutable source and a strictly newer fence.
 func (spool *Spool) Claim(
 	ctx context.Context,
 	runnerID string,
@@ -280,6 +281,9 @@ func (spool *Spool) Claim(
 			!observedAt.Before(execution.request.DeadlineAt) {
 			continue
 		}
+		if !devopsv1.PoolAllows(execution.request.RunnerSet, runnerID) {
+			continue
+		}
 		switch execution.state.Phase {
 		case phaseQueued:
 			candidates = append(candidates, candidate{
@@ -287,6 +291,11 @@ func (spool *Spool) Claim(
 				mode:      devopsbuildv1.AssignmentExecute,
 			})
 		case phaseAssigned:
+			if execution.request.RunnerSet != "" && !execution.used[runnerID] && !execution.state.CancellationRequested &&
+				execution.state.LeaseExpiresAt != nil && !observedAt.Before(*execution.state.LeaseExpiresAt) {
+				candidates = append(candidates, candidate{execution: execution, mode: devopsbuildv1.AssignmentExecute})
+				continue
+			}
 			if execution.state.RunnerID == runnerID &&
 				execution.state.LeaseExpiresAt != nil &&
 				!observedAt.Before(*execution.state.LeaseExpiresAt) {
@@ -330,7 +339,7 @@ func (spool *Spool) Claim(
 	next.Phase = phaseAssigned
 	next.RunnerID = runnerID
 	next.LeaseExpiresAt = &leaseExpiresAt
-	if selected.mode == devopsbuildv1.AssignmentExecute {
+	if execution.state.Phase == phaseQueued {
 		next.FencingToken = 1
 	} else {
 		if next.FencingToken == devopsv1.MaximumContractInteger {

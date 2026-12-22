@@ -84,7 +84,7 @@ func (repository *BuildExecutionRepository) Claim(
 		        claim_mode, fencing_token, lease_expires_at,
 		        reconciliation_attempts, run_document,
 		        pipeline_revision_document, source_archive_document,
-		        started_at, deadline_at
+		        started_at, deadline_at, runner_set
 		   FROM delivery.claim_build_task($1, $2)`,
 		workerID,
 		int(leaseDuration/time.Second),
@@ -104,6 +104,7 @@ func (repository *BuildExecutionRepository) Claim(
 		&archiveDocument,
 		&command.StartedAt,
 		&command.DeadlineAt,
+		&command.RunnerSet,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return buildexecution.Command{}, false, nil

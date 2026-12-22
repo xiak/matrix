@@ -14,7 +14,7 @@ import (
 
 const (
 	MaximumReconciliationAttempts = uint64(10)
-	MaximumActiveRuns             = uint64(2)
+	DefaultActiveRuns             = uint64(2)
 	maximumTaskAttempts           = uint64(100)
 )
 

@@ -308,7 +308,7 @@ func readExecution(
 	}
 	assignment, err := devopsbuildv1.DecodeAssignment(content)
 	if err != nil || assignment.Mode != devopsbuildv1.AssignmentExecute ||
-		assignment.FencingToken != 1 || executionKey(assignment.ExecutionID) != key {
+		executionKey(assignment.ExecutionID) != key {
 		return storedExecution{}, false, errors.Join(ErrUnavailable, err)
 	}
 	if verifyArchive {

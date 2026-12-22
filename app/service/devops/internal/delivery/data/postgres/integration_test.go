@@ -2439,7 +2439,7 @@ func assertRunLifecyclePersistenceAndFencing(
 		}()
 	}
 	close(startClaims)
-	activeRuns := make([]runlifecycle.Lease, 0, runlifecycle.MaximumActiveRuns)
+	activeRuns := make([]runlifecycle.Lease, 0, runlifecycle.DefaultActiveRuns)
 	for range 3 {
 		result := <-claimResults
 		if result.err != nil {
@@ -2449,7 +2449,7 @@ func assertRunLifecyclePersistenceAndFencing(
 			activeRuns = append(activeRuns, result.lease)
 		}
 	}
-	if uint64(len(activeRuns)) != runlifecycle.MaximumActiveRuns ||
+	if uint64(len(activeRuns)) != runlifecycle.DefaultActiveRuns ||
 		activeRuns[0].Run.ID == activeRuns[1].Run.ID {
 		t.Fatalf("concurrent active-run quota claims=%#v", activeRuns)
 	}
@@ -2517,6 +2517,11 @@ func assertRunLifecyclePersistenceAndFencing(
 			"check receipts=%d invalid=%d err=%v",
 			checkReceiptCount, invalidCheckReceiptCount, err,
 		)
+	}
+	// The journey can outlive the 30-second heartbeat. This fixture drives
+	// the repository directly, without the real reporter's background loop.
+	if _, err := checkRepository.Heartbeat(ctx, "check-reporter-integration"); err != nil {
+		t.Fatal(err)
 	}
 	reporterReadiness, err := checkRepository.Readiness(ctx)
 	if err != nil || reporterReadiness.State != devopsv1.ReadinessReady {

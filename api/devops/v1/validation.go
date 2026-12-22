@@ -1,6 +1,8 @@
 package devopsv1
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -915,3 +917,42 @@ var mainPackage = regexp.MustCompile("^\\./cmd/[A-Za-z0-9][A-Za-z0-9_-]{0,62}$")
 
 // An empty package is the module root. It is omitted in existing signed receipts.
 func ValidMainPackage(path string) bool { return path == "" || mainPackage.MatchString(path) }
+
+// Dedicated slots are bound to a tenant by the installation-issued client
+// certificate. The opaque suffix identifies the node and slot, not a user ID.
+const MaxPoolNodes = 8
+
+var poolRunnerPattern = regexp.MustCompile(`^pool-[0-9a-f]{24}-[0-9a-f]{64}$`)
+
+func PoolRunnerPrefix(tenant TenantID) string {
+	h := sha256.Sum256([]byte(tenant))
+	return "pool-" + hex.EncodeToString(h[:12]) + "-"
+}
+
+func IsPoolRunner(id string) bool { return poolRunnerPattern.MatchString(id) }
+
+// Canonical ordering keeps the selection comparable and part of the durable
+// execution request. An empty set uses the installation's original slots.
+func ValidPoolNodes(tenant TenantID, ids string) bool {
+	if ids == "" {
+		return true
+	}
+	if len(ids) > MaxPoolNodes*95 {
+		return false
+	}
+	prior := ""
+	for _, id := range strings.Split(ids, ",") {
+		if id <= prior || !IsPoolRunner(id) || (tenant != "" && !strings.HasPrefix(id, PoolRunnerPrefix(tenant))) {
+			return false
+		}
+		prior = id
+	}
+	return true
+}
+
+func PoolAllows(ids, id string) bool {
+	if ids == "" {
+		return !strings.HasPrefix(id, "pool-")
+	}
+	return IsPoolRunner(id) && strings.Contains(","+ids+",", ","+id+",")
+}

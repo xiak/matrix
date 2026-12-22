@@ -189,6 +189,12 @@ func (a *poolAgent) discover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if cat.Policy.Nodes != "" && (a.workers == nil || !cat.Capacity.Supports(cat.Policy)) {
+		return domain.ErrPublicationDenied
+	}
+	if a.workers != nil {
+		a.workers.Configure(cat.Policy, cat.Verifying)
+	}
 	a.policy = cat.Policy
 	next := make([]*routeState, 0, len(cat.Members))
 	var pending error
@@ -252,9 +258,14 @@ func (a *poolAgent) schedule(ctx context.Context, modes map[*routeState]string, 
 		}
 		r.running = true
 		busy++
+		op := r.operator
+		op.workers = nil
+		if a.policy.Nodes != "" {
+			op.workers = a.workers
+		}
 		go func() {
 			defer func() { done <- r }()
-			if err := r.reconcile(ctx, mode); err != nil {
+			if err := op.reconcile(ctx, mode); err != nil {
 				reason := "delivery reconciliation pending"
 				for _, known := range []error{mainline.ErrBuild, mainline.ErrSource, mainline.ErrPublish, mainline.ErrStale, mainline.ErrEvidence, domain.ErrPublicationDenied} {
 					if errors.Is(err, known) {
@@ -290,6 +301,14 @@ func (o operator) serve(ctx context.Context) error {
 			return err
 		}
 	}
+	if a.env.Workers != nil {
+		pool, stop, err := o.listenWorkers(a.env)
+		if err != nil {
+			return err
+		}
+		defer stop()
+		a.workers = pool
+	}
 	engine, err := runnersandboxdocker.New(a.env.Socket, o.root)
 	if err != nil {
 		return err
@@ -304,7 +323,9 @@ func (o operator) serve(ctx context.Context) error {
 	var lastProbe time.Time
 	for ctx.Err() == nil {
 		poll, cancel := context.WithTimeout(ctx, 20*time.Second)
-		if time.Since(lastProbe) >= time.Minute {
+		if a.workers != nil {
+			lastProbe = time.Now()
+		} else if time.Since(lastProbe) >= time.Minute {
 			if report, e := engine.Preflight(poll); e == nil && report.Eligible {
 				lastProbe = time.Now()
 			}

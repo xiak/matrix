@@ -612,3 +612,81 @@ func digestBytes(value []byte) string {
 	digest := sha256.Sum256(value)
 	return "sha256:" + hex.EncodeToString(digest[:])
 }
+
+func TestPooledVerificationUsesFreshSlotAndFencesPreviousLogsAndResult(t *testing.T) {
+	ctx := t.Context()
+	root := spoolRoot(t)
+	spool, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, src := executionFixture(t, 'a', fixtureStart())
+	first := devopsv1.PoolRunnerPrefix(req.TenantID) + strings.Repeat("1", 64)
+	second := devopsv1.PoolRunnerPrefix(req.TenantID) + strings.Repeat("2", 64)
+	foreign := devopsv1.PoolRunnerPrefix("tenant-two") + strings.Repeat("1", 64)
+	req.RunnerSet = first + "," + foreign
+	if devopsbuildv1.ValidateRequest(req) == nil {
+		t.Fatal("accepted another tenant's slot")
+	}
+	req.RunnerSet = first + "," + second
+	if _, err = spool.Create(ctx, submissionFrame(t, req, src)); err != nil {
+		t.Fatal(err)
+	}
+	at := req.StartedAt.Add(time.Second)
+	for _, id := range []string{foreign, "runner-one", devopsv1.PoolRunnerPrefix(req.TenantID) + strings.Repeat("3", 64)} {
+		if _, r, ok, err := spool.Claim(ctx, id, at); ok || r != nil || err != nil {
+			t.Fatal("foreign claim", err)
+		}
+	}
+	a, r, ok, err := spool.Claim(ctx, first, at)
+	if err != nil || !ok || r == nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	prior := spoolLogBatch(req, 0, devopsbuildv1.LogProgress{}, []string{"[stdout] partial\n"})
+	if err = spool.AppendLogs(ctx, first, a.ExecutionID, a.FencingToken, prior, at.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := spool.ReadLogs(ctx, req, 0); err != nil || found {
+		t.Fatal("provisional logs escaped", err)
+	}
+	if _, _, ok, err = spool.Claim(ctx, second, a.LeaseExpiresAt.Add(-time.Microsecond)); err != nil || ok {
+		t.Fatal("early takeover")
+	}
+	restarted, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, r, ok, err := restarted.Claim(ctx, second, a.LeaseExpiresAt)
+	if err != nil || !ok || r == nil || b.FencingToken != 2 || b.Mode != devopsbuildv1.AssignmentExecute || a.Request != b.Request {
+		t.Fatal("no takeover", err)
+	}
+	recovered, err := io.ReadAll(r)
+	r.Close()
+	if err != nil || !bytes.Equal(recovered, src) {
+		t.Fatal("changed source")
+	}
+	at = a.LeaseExpiresAt.Add(time.Second)
+	receipt := receiptFixture(req, devopsbuildv1.ConclusionPassed, devopsbuildv1.StepConclusionPassed, devopsbuildv1.StepConclusionPassed)
+	receipt.ExecutorID = first
+	receipt.ContentDigest = devopsbuildv1.DigestReceipt(receipt)
+	if _, err = restarted.Complete(ctx, first, a.ExecutionID, 1, receipt, at); !errors.Is(err, ErrStaleAssignment) {
+		t.Fatal(err)
+	}
+	if err = restarted.AppendLogs(ctx, first, a.ExecutionID, 1, prior, at); !errors.Is(err, ErrStaleAssignment) {
+		t.Fatal(err)
+	}
+	current := spoolLogBatch(req, 0, devopsbuildv1.LogProgress{}, []string{"[stdout] recovered\n"})
+	if err = restarted.AppendLogs(ctx, second, b.ExecutionID, 2, current, at); err != nil {
+		t.Fatal(err)
+	}
+	receipt.ExecutorID = second
+	receipt.ContentDigest = devopsbuildv1.DigestReceipt(receipt)
+	if _, err = restarted.Complete(ctx, second, b.ExecutionID, 2, receipt, at); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := restarted.ReadLogs(ctx, req, 0)
+	if err != nil || !found || !reflect.DeepEqual(got, current) {
+		t.Fatal("wrong winning logs", err)
+	}
+}
