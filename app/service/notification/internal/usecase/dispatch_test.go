@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -213,5 +214,56 @@ func TestOnlineHandoffRestoresSource(t *testing.T) {
 				t.Fatal("did not consolidate", d.Status())
 			}
 		})
+	}
+}
+
+func TestColdWakeIsScopedCoalescedAndRevalidated(t *testing.T) {
+	now := time.Unix(2000, 0)
+	x := &dispatchTrial{plan: notification.DispatchPlan{Revision: 3, IdleSeconds: 3, Assignments: map[string]notification.Assignment{"audit": {Pool: 1}}}}
+	b := &testBroker{}
+	d := &Dispatcher{Source: x, Store: x, Connect: b.connect, Now: func() time.Time { return now }}
+	sleep := func() {
+		for range 6 {
+			d.refresh(t.Context())
+			now = now.Add(time.Second)
+		}
+		if d.Status().Pools[1].State != "parked" {
+			t.Fatal("not idle")
+		}
+	}
+	sleep()
+	d.Wake("audit")
+	if len(d.wake) != 0 {
+		t.Fatal("changed reactive mode")
+	}
+	x.plan.Forecast = &notification.Forecast{LeadMillis: 2400, BurstPerSecond: 12, ReservedPools: 1, MaxPools: 2}
+	sleep()
+	d.Wake("tenancy")
+	if len(d.wake) != 0 {
+		t.Fatal("unknown binding")
+	}
+	var demand sync.WaitGroup
+	for range 50 {
+		demand.Go(func() { d.Wake("audit") })
+	}
+	demand.Wait()
+	if len(d.wake) != 1 {
+		t.Fatal("lost or unbounded signal")
+	}
+	<-d.wake
+	x.failure = errors.New("not authorized")
+	d.refresh(t.Context())
+	if b.active["audit"] != 0 || d.Status().Healthy {
+		t.Fatal("wake bypassed authorization")
+	}
+	x.failure = nil
+	x.accepted, x.pending = 1, 1
+	d.refresh(t.Context())
+	if b.active["audit"] == 0 || d.Status().Pools[1].State != "ready" {
+		t.Fatal("no recovery")
+	}
+	d.Wake("audit")
+	if len(d.wake) != 0 {
+		t.Fatal("hot delivery triggered polling")
 	}
 }

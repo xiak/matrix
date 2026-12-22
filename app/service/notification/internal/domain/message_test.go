@@ -57,6 +57,9 @@ func TestBurstForecastRequiresFreshRecurrence(t *testing.T) {
 		h = h.Observe(now, accepted, 12, 3*time.Second, lead)
 	}
 	add(10000)
+	if short := h.Observe(now.Add(time.Millisecond), accepted+1, 12, 3*time.Second, lead); short != h {
+		t.Fatal("short wake created a false peak")
+	}
 	if h.Busy(now, 3*time.Second) {
 		t.Fatal("old receipts counted as demand")
 	}

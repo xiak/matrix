@@ -40,6 +40,11 @@ func (h BurstHistory) Observe(now time.Time, total, burstPerSecond int64, grace,
 	if h.Sample.IsZero() || span <= 0 || span > 2*time.Second || total < h.Accepted || burstPerSecond <= 0 || lead <= 0 {
 		return BurstHistory{Sample: now, Accepted: total}
 	}
+	// An event-driven wake just after a tick must not turn one arrival
+	// into a burst. Fold short intervals into the next rate observation.
+	if span < 250*time.Millisecond {
+		return h
+	}
 	high := total-h.Accepted >= (burstPerSecond*int64(span)+int64(time.Second)-1)/int64(time.Second)
 	h.Accepted, h.Sample = total, now
 	if !h.Next.IsZero() && now.After(h.Next.Add(lead)) {

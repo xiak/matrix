@@ -25,6 +25,7 @@ type Channel interface {
 	Deliver(context.Context, string, domain.Receipt) error
 }
 type Router struct {
+	Wake      func(string)
 	Store     Journal
 	Authority Authority
 	Channel   Channel
@@ -44,7 +45,11 @@ func (s Router) Send(ctx context.Context, binding string, m domain.Message) (dom
 	if e != nil {
 		return domain.Receipt{}, e
 	}
-	return s.Store.Accept(ctx, binding, r, limit)
+	saved, e := s.Store.Accept(ctx, binding, r, limit)
+	if e == nil && s.Wake != nil && saved.State == "pending" && saved.Accepted.Equal(r.Accepted) {
+		s.Wake(binding)
+	}
+	return saved, e
 }
 func (s Router) Receipt(ctx context.Context, binding, id string, replay bool) (domain.Receipt, error) {
 	if !domain.ValidKey(id) {
@@ -61,7 +66,11 @@ func (s Router) Receipt(ctx context.Context, binding, id string, replay bool) (d
 	if e != nil {
 		return r, e
 	}
-	return next, s.Store.Save(ctx, binding, r, next, 0)
+	e = s.Store.Save(ctx, binding, r, next, 0)
+	if e == nil && s.Wake != nil {
+		s.Wake(binding)
+	}
+	return next, e
 }
 func (s Router) Recent(ctx context.Context, binding string) ([]domain.Receipt, error) {
 	if _, e := s.Authority.DispatchLimit(ctx, binding); e != nil {

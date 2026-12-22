@@ -75,6 +75,7 @@ func run(ctx context.Context) error {
 	check := store.Check
 	if cfg.Routes.Elastic {
 		dispatcher = &usecase.Dispatcher{Source: cfg.Routes, Store: store, Connect: pool.Connect, Now: time.Now}
+		router.Wake = dispatcher.Wake
 		check = func(ctx context.Context) error {
 			if !dispatcher.Status().Healthy {
 				return fmt.Errorf("dispatch unavailable")
