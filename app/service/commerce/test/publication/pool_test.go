@@ -298,7 +298,6 @@ func TestNotificationPoolLifecycle(t *testing.T) {
 	t.Log("two real SaaS origins confirmed, 3:2 traffic, scoped statements, sparse-load alert")
 	g.portals(doc{"pool": true, "accountant": g.identities["accountant"], "finance": g.identities["audit-finance"], "id": "lifecycle"})
 	stale := g.openQuote("changed", "low-inbox")
-	interrupted := usecase.DeliveryReceipt{Before: g.snapshot(), Start: g.reading("inbox")}
 	g.change("audit", "pause", 0, 204)
 	g.change("other", "subscribe", 0, 422)
 	g.call(g.url, a.key, "messages", nil, 403)
@@ -317,6 +316,9 @@ func TestNotificationPoolLifecycle(t *testing.T) {
 	}
 	t.Log("paused capacity charged with no usage or revenue, active subscriber independently settled")
 	g.change("audit", "resume", 0, 204)
+	// Start after the previous bill. Only the intervening membership
+	// history can invalidate this otherwise fresh, non-overlapping sample.
+	interrupted := usecase.DeliveryReceipt{Before: g.snapshot(), Start: g.reading("inbox")}
 	// Redis uses fixed UTC minute buckets. Cross-boundary retries are
 	// permitted, so perform this short check away from a bucket edge.
 	if sec := time.Now().UTC().Second(); sec > 45 {
