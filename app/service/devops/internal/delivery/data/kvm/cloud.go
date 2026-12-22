@@ -192,8 +192,8 @@ func (c *Cloud) Create(ctx context.Context, name, id string) (string, error) {
 	instance := fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 	// The immutable OS and read-only identity seed are shared with no writer.
 	// QEMU unlinks its private temporary overlay even on an abrupt power cut.
-	process := exec.CommandContext(ctx, "/usr/bin/qemu-system-x86_64",
-		"-daemonize", "-no-user-config", "-enable-kvm", "-cpu", "host", "-m", "9G", "-smp", "4", "-nodefaults", "-no-reboot", "-display", "none",
+	process := exec.Command("/usr/bin/qemu-system-x86_64",
+		"-no-user-config", "-enable-kvm", "-cpu", "host", "-m", "9G", "-smp", "4", "-nodefaults", "-no-reboot", "-display", "none",
 		"-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
 		"-name", id, "-uuid", instance, "-pidfile", h.dir+"/pid", "-serial", "file:"+h.dir+"/serial",
 		"-qmp", "unix:"+h.dir+"/control,server=on,wait=off",
@@ -203,14 +203,34 @@ func (c *Cloud) Create(ctx context.Context, name, id string) (string, error) {
 		"-nic", "user,model=virtio-net-pci,ipv6=off")
 	process.Dir = h.dir
 	process.Env = []string{"PATH=/usr/bin:/bin", "TMPDIR=" + h.dir, "LANG=C"}
-	if err := process.Run(); err != nil {
+	// The QEMU sandbox forbids forking a daemon. Keep the actual child
+	// handle until QMP confirms our UUID. A successful guest outlives the
+	// discovery request and can be adopted when the publisher restarts.
+	if err := process.Start(); err != nil {
 		return "", errHost
 	}
-	current, err := h.inspect(ctx, "")
-	if err != nil || current != instance {
-		return "", errHost
+	exited := make(chan struct{})
+	go func() {
+		_ = process.Wait()
+		close(exited)
+	}()
+	until, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	for {
+		select {
+		case <-exited:
+			return "", errHost
+		case <-until.Done():
+			// Only signal the child we just started, never a PID read from disk.
+			_ = process.Process.Kill()
+			<-exited
+			return "", errHost
+		case <-time.After(50 * time.Millisecond):
+			if current, err := h.inspect(until, ""); err == nil && current == instance {
+				return instance, nil
+			}
+		}
 	}
-	return instance, nil
 }
 
 func (c *Cloud) Retire(ctx context.Context, name, id, instance string) error {

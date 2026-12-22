@@ -294,6 +294,7 @@ type fakeMachines struct {
 	running          map[string]string
 	creates, retires int
 	unknown          bool
+	blocked          string
 }
 
 func (m *fakeMachines) Observe(_ context.Context, name, id string) (string, error) {
@@ -303,7 +304,7 @@ func (m *fakeMachines) Observe(_ context.Context, name, id string) (string, erro
 	return m.running[name], nil
 }
 func (m *fakeMachines) Create(_ context.Context, name, id string) (string, error) {
-	if m.running[name] != "" {
+	if m.running[name] != "" || name == m.blocked {
 		return "", ErrStale
 	}
 	m.creates++
@@ -447,5 +448,31 @@ func TestVirtualMachineOwnershipRecoveryAndScaleToZero(t *testing.T) {
 	reconcile()
 	if hosts.creates != 4 || hosts.retires != 2 {
 		t.Fatal("publisher restart replaced existing host")
+	}
+}
+
+func TestVirtualMachineColdStartFallsBackToAnotherHost(t *testing.T) {
+	prefix := devops.PoolRunnerPrefix("commerce")
+	east := prefix + strings.Repeat("a", 64)
+	west := prefix + strings.Repeat("b", 64)
+	f := NewFleet([]domain.PoolNode{
+		{Name: "east", ID: east, Power: "COLD"},
+		{Name: "west", ID: west, Power: "COLD"},
+	})
+	f.Configure(domain.PoolPolicy{ID: "checkout", Parallelism: 1, RecycleSeconds: 120, Version: 1, Nodes: east + "," + west}, 1)
+	hosts := &fakeMachines{running: map[string]string{}, blocked: "east"}
+	if f.Reconcile(t.Context(), hosts) == nil || hosts.creates != 0 {
+		t.Fatal("unconfirmed start must stop power changes")
+	}
+	if f.Reconcile(t.Context(), hosts) != nil || hosts.creates != 1 || hosts.running["west"] == "" {
+		t.Fatal("a failing cold slot prevented failover")
+	}
+	work, err := f.PollMachine(west, hosts.running["west"])
+	if err != nil || work.Ticket == "" {
+		t.Fatal("no work on the healthy host", err)
+	}
+	hosts.blocked = ""
+	if f.Reconcile(t.Context(), hosts) != nil || hosts.creates != 1 || hosts.retires != 0 {
+		t.Fatal("repaired host displaced a healthy instance")
 	}
 }
