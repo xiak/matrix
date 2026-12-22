@@ -43,7 +43,7 @@ func (db Database) Delivery(ctx context.Context, account, id string) (usecase.De
 
 func (db Database) SettleDelivery(ctx context.Context, q usecase.DeliveryQuote, r usecase.DeliveryReceipt, b usecase.DeliveryBill, actor string) error {
 	return db.write(ctx, func(tx pgx.Tx) error {
-		// A dedicated resource may only be charged once for an interval, even
+		// A resource may only be charged once for an interval, even
 		// across simultaneous subscriptions. Also reject time-shifted replays.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(140304,hashtext($1))`, q.Account); err != nil {
 			return err
@@ -58,6 +58,26 @@ func (db Database) SettleDelivery(ctx context.Context, q usecase.DeliveryQuote, 
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		// Reject intervening joins, exits and paused or rollback reservations,
+		// even when the roster returned to its initial state before sampling.
+		if q.Pool != nil {
+			if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(140305)`); err != nil {
+				return err
+			}
+			var changed bool
+			ids := make([]string, 0, len(q.Pool.Members))
+			for id := range q.Pool.Members {
+				ids = append(ids, id)
+			}
+			err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM commerce.publication_history
+ WHERE revision>$1 AND (command->>'binding'=ANY($2::text[]) OR (command->>'key'=$3 AND command ? 'binding')))`, q.Pool.Revision, ids, q.Order.Release).Scan(&changed)
+			if err != nil {
+				return err
+			}
+			if changed {
+				return cost.Conflict
+			}
 		}
 		resources := make([]string, 0, len(r.Before)+len(q.Contract.Bindings))
 		for _, sample := range r.Before {

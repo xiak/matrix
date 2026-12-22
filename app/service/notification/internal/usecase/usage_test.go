@@ -49,3 +49,29 @@ func TestMeterCountsCommittedDeliveryOnly(t *testing.T) {
 		t.Fatal("instance reused on restart")
 	}
 }
+
+func TestPoolSnapshotIsAtomicAndSeparatedFromDedicatedWindows(t *testing.T) {
+	u := NewUsage("team/notify/isolated/1.0.0")
+	start := u.ReadPool("webhook")
+	finish := u.begin("audit", "webhook")
+	u.begin("tenancy", "webhook")(false, true)
+	u.Sent("tenancy", "webhook", 120)
+	in := u.ReadPool("webhook")
+	if in.Unresolved != 1 || in.Attempts != 2 || in.Members["tenancy"].SentBytes != 120 {
+		t.Fatal(in)
+	}
+	u.Sent("audit", "webhook", 50)
+	finish(true, true)
+	end := u.ReadPool("webhook")
+	if end.Instance != start.Instance || end.Unresolved != 0 || end.Delivered != 1 || end.Accepted != 1 || end.SentBytes != 170 || end.Members["audit"].SentBytes != 50 {
+		t.Fatal(end)
+	}
+	scoped := u.Read("audit", "webhook")
+	if scoped.Members != nil || scoped.Instance == end.Instance || scoped.SentBytes != 50 {
+		t.Fatal("meter scopes crossed")
+	}
+	u.begin("tenancy", "inbox")(true, true)
+	if u.ReadPool("webhook").Instance == end.Instance {
+		t.Fatal("mixed channels in a single cost window")
+	}
+}

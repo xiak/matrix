@@ -98,6 +98,9 @@ func New(s usecase.Service, identity Identity, ready func(context.Context) error
 		})
 	}
 	if s.Policy.Publishing != nil {
+		route("GET /v1/products/bundle-quotes/{id}/shares/{binding}", func(r *http.Request, g usecase.Grant) (any, error) {
+			return s.DeliveryStatement(r.Context(), g, r.PathValue("id"), r.PathValue("binding"))
+		})
 		route("POST /v1/products/bundle-quotes", func(r *http.Request, g usecase.Grant) (any, error) {
 			var order usecase.DeliveryOrder
 			if !decode(r, &order) {
@@ -110,7 +113,9 @@ func New(s usecase.Service, identity Identity, ready func(context.Context) error
 		})
 		route("POST /v1/products/bundle-quotes/{id}/receipt", func(r *http.Request, g usecase.Grant) (any, error) {
 			var usage usecase.DeliveryReceipt
-			if !decode(r, &usage) {
+			// Two pool readings cover all members, including cumulative
+			// counters retained after cancellations, plus three snapshots.
+			if !decodeLimited(r, &usage, 128<<10) {
 				return nil, cost.Invalid
 			}
 			return nil, s.SettleDelivery(r.Context(), g, r.PathValue("id"), usage)
@@ -286,8 +291,11 @@ func New(s usecase.Service, identity Identity, ready func(context.Context) error
 	return mux
 }
 func decode(r *http.Request, out any) bool {
+	return decodeLimited(r, out, 32768)
+}
+func decodeLimited(r *http.Request, out any, limit int64) bool {
 	ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	return err == nil && ct == "application/json" && contractjson.DecodeObject(r.Body, 32768, out) == nil
+	return err == nil && ct == "application/json" && contractjson.DecodeObject(r.Body, limit, out) == nil
 }
 func reply(w http.ResponseWriter, out any, err error) {
 	status := http.StatusOK

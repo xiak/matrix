@@ -25,6 +25,7 @@ import (
 var schema string
 
 type Database struct {
+	publishing  *usecase.Publishing
 	Pool        *pgxpool.Pool
 	fingerprint string
 	basis       cost.Book
@@ -39,7 +40,7 @@ func New(pool *pgxpool.Pool, p usecase.Policy) (Database, error) {
 		return Database{}, err
 	}
 	hash := sha256.Sum256(raw)
-	return Database{pool, hex.EncodeToString(hash[:]), p.Book}, nil
+	return Database{Pool: pool, fingerprint: hex.EncodeToString(hash[:]), basis: p.Book, publishing: p.Publishing}, nil
 }
 
 // A new approved period seals earlier ones. Re-provisioning grants or
@@ -52,6 +53,15 @@ func (db Database) Provision(ctx context.Context) error {
 		}
 		if _, err := tx.Exec(ctx, schema); err != nil {
 			return err
+		}
+		if db.publishing != nil && len(db.publishing.Delivery) > 0 {
+			var registry publication.Registry
+			if err := tx.QueryRow(ctx, `SELECT coalesce((SELECT snapshot FROM commerce.publication_history ORDER BY revision DESC LIMIT 1),'{}'::jsonb)`).Scan(&registry); err != nil {
+				return err
+			}
+			if err := db.publishing.CheckReservations(registry); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(ctx, "INSERT INTO commerce.periods(period,basis) VALUES($1,$2) ON CONFLICT DO NOTHING", b.Period, b); err != nil {
 			return err
@@ -99,6 +109,9 @@ func (db Database) Registry(ctx context.Context) (r publication.Registry, err er
 }
 func (db Database) RecordRelease(ctx context.Context, r publication.Registry, c publication.Change, account, actor string) error {
 	return db.write(ctx, func(tx pgx.Tx) error {
+		if _, e := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(140305)`); e != nil {
+			return e
+		}
 		tag, err := tx.Exec(ctx, `INSERT INTO commerce.publication_history(revision,snapshot,command,account,actor)
  SELECT $1,$2,$3,$4,$5 WHERE $1::bigint=coalesce((SELECT max(revision) FROM commerce.publication_history),0)+1
  ON CONFLICT DO NOTHING`, r.Revision, r, c, account, actor)

@@ -15,6 +15,7 @@ import (
 // A dedicated deployment has one accountable center. Cost readers can
 // request an internal quote but cannot certify their own measured usage.
 type DeliveryPolicy struct {
+	Pool     *NotificationPool          `json:"pool,omitempty"`
 	Center   string                     `json:"center"`
 	Tariff   cost.DeliveryTariff        `json:"tariff"`
 	Profiles map[string]DeliveryProfile `json:"profiles"`
@@ -33,6 +34,7 @@ type DeliveryOrder struct {
 	Profile string `json:"profile"`
 }
 type DeliveryQuote struct {
+	Pool       *PoolBooking         `json:"pool,omitempty"`
 	Order      DeliveryOrder        `json:"order"`
 	Account    string               `json:"account"`
 	Center     string               `json:"center"`
@@ -53,11 +55,12 @@ type DeliveryReceipt struct {
 	InterventionMS int64                `json:"interventionMs"`
 }
 type DeliveryBill struct {
-	From    time.Time            `json:"from"`
-	Until   time.Time            `json:"until"`
-	Usage   cost.DeliveryUsage   `json:"usage"`
-	Expense cost.DeliveryExpense `json:"expense"`
-	Margin  BundleMargin         `json:"margin"`
+	Allocations map[string]DeliveryAllocation `json:"allocations,omitempty"`
+	From        time.Time                     `json:"from"`
+	Until       time.Time                     `json:"until"`
+	Usage       cost.DeliveryUsage            `json:"usage"`
+	Expense     cost.DeliveryExpense          `json:"expense"`
+	Margin      BundleMargin                  `json:"margin"`
 }
 type DeliveryRecord struct {
 	Quote DeliveryQuote `json:"quote"`
@@ -74,10 +77,21 @@ type BundleOption struct {
 
 func (p *Publishing) bundleOptions(r publication.Registry, g Grant, now time.Time) []BundleOption {
 	var out []BundleOption
+	for key, d := range p.Delivery {
+		if d.Pool == nil || g.Center != d.Center || !r.Available(p.Inventory, key, now) || p.Builds[key].Provider != g.Account {
+			continue
+		}
+		for profile := range d.Profiles {
+			q, e := d.poolQuote(r, DeliveryOrder{Release: key, Profile: profile}, now)
+			if e == nil {
+				out = append(out, BundleOption{key, "", profile, q.Channel, q.PriceMinor})
+			}
+		}
+	}
 	for binding, sub := range r.Subscriptions {
 		key := sub.Release
 		d, ok := p.Delivery[key]
-		if !ok || g.Center != d.Center || !r.Available(p.Inventory, key, now) {
+		if !ok || d.Pool != nil || g.Center != d.Center || !r.Available(p.Inventory, key, now) {
 			continue
 		}
 		contract, e := r.Access(p.Inventory, key, binding, now)
@@ -118,17 +132,24 @@ func (d DeliveryPolicy) price(m publication.Manifest, order DeliveryOrder, now t
 	if price > math.MaxInt64/10000000 {
 		return q, cost.Overflow
 	}
-	return DeliveryQuote{order, m.Provider, d.Center, p.Channel, m, now.UTC(), terms, p.Forecast, est, price}, nil
+	return DeliveryQuote{Order: order, Account: m.Provider, Center: d.Center, Channel: p.Channel, Contract: m, Issued: now.UTC(), Terms: terms, Forecast: p.Forecast, Estimated: est, PriceMinor: price}, nil
 }
 
 func (p Policy) validDelivery() bool {
 	if p.Publishing == nil {
 		return true
 	}
+	pools := map[string]bool{}
 	for k, d := range p.Publishing.Delivery {
 		m, ok := p.Publishing.Builds[k]
 		if !ok || p.Book.Currency != "CNY" || d.Center == "" || p.Book.Centers[d.Center].Account != m.Provider || len(d.Profiles) == 0 {
 			return false
+		}
+		if d.Pool != nil {
+			if pools[d.Pool.ID] || !d.Pool.valid(p.Publishing.Inventory, m) {
+				return false
+			}
+			pools[d.Pool.ID] = true
 		}
 		for id := range d.Profiles {
 			if !quote.ValidSolutionID(id) {
@@ -152,6 +173,19 @@ func (s Service) QuoteDelivery(ctx context.Context, g Grant, order DeliveryOrder
 	state, err := s.DB.Registry(ctx)
 	if err != nil {
 		return out, err
+	}
+	if d.Pool != nil {
+		if !state.Available(p.Inventory, order.Release, now) || p.Builds[order.Release].Provider != g.Account {
+			return out, Denied
+		}
+		if err := p.CheckReservations(state); err != nil {
+			return out, err
+		}
+		q, e := d.poolQuote(state, order, now)
+		if e != nil {
+			return out, e
+		}
+		return s.DB.LockDelivery(ctx, q, g.Principal, state.Revision)
 	}
 	contract, err := state.Access(p.Inventory, order.Release, order.Binding, now)
 	if err != nil || contract.Provider != g.Account || !state.Available(p.Inventory, order.Release, now) {
@@ -204,7 +238,7 @@ func (q DeliveryQuote) settle(r DeliveryReceipt, now time.Time) (DeliveryBill, e
 		a.Release != q.Order.Release || z.Release != a.Release || a.Channel != q.Channel || z.Channel != a.Channel ||
 		a.Unresolved != 0 || z.Unresolved != 0 || a.Attempts < a.Delivered || a.Accepted < 0 || a.Accepted > a.Attempts || a.Delivered < 0 || a.SentBytes < 0 ||
 		z.Attempts < a.Attempts || z.Delivered < a.Delivered || z.Accepted < a.Accepted || z.SentBytes < a.SentBytes ||
-		!a.At.Before(z.At) || z.Delivered-a.Delivered != q.Contract.Bundle || len(r.Before) != len(q.Terms.Tariff.Running) ||
+		!a.At.Before(z.At) || q.Pool == nil && (z.Delivered-a.Delivered != q.Contract.Bundle || len(a.Members)+len(z.Members) > 0) || len(r.Before) != len(q.Terms.Tariff.Running) ||
 		len(r.Drained) != len(r.Before) || r.AfterIdle != nil && len(r.AfterIdle) != len(r.Before) {
 		return zero, cost.Incomplete
 	}
@@ -256,6 +290,9 @@ func (q DeliveryQuote) settle(r DeliveryReceipt, now time.Time) (DeliveryBill, e
 	}
 	u.ReservedMS = v.Until.Sub(v.From).Milliseconds()
 	v.Usage = u
+	if q.Pool != nil {
+		return q.allocate(r, v)
+	}
 	var err error
 	v.Expense, err = q.Terms.Tariff.Expense(q.Channel, u)
 	if err != nil {

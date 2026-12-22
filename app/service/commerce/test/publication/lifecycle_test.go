@@ -61,11 +61,13 @@ func (x *trial) call(endpoint, key, path string, v any, want int) []byte {
 
 type center struct {
 	*trial
-	endpoint   string
-	identities map[string]string
-	builds     []publication.Manifest
-	keys       []string
-	revision   int64
+	admin, runtime *pgxpool.Pool
+	policy         usecase.Policy
+	endpoint       string
+	identities     map[string]string
+	builds         []publication.Manifest
+	keys           []string
+	revision       int64
 }
 
 func (x *trial) registry(admin, runtime *pgxpool.Pool, images []string, economics *usecase.DeliveryPolicy) *center {
@@ -91,6 +93,9 @@ func (x *trial) registry(admin, runtime *pgxpool.Pool, images []string, economic
 	}
 	for j, img := range images {
 		m := publication.Manifest{Contract: publication.Contract{Provider: "team", Product: "notify", Version: fmt.Sprintf("1.%d.0", j), Environment: "lab", Interface: digest("messages-v1"), Endpoint: "https://" + []string{"router", "next"}[j] + ":8443", Input: "event.v1", Output: "receipt.v1", Support: "messaging", Plan: "trial", Unit: "message", PerMinute: 20000, Bundle: 10000, PriceMinor: price, Until: now.Add(time.Hour)}, Application: "matrix-notification", Artifact: strings.TrimPrefix(img, "sha256:"), Bindings: map[string]string{"redis": x.containers["redis"], "rabbitmq": x.containers["broker"]}, Evidence: fmt.Sprintf("test-%d", j), From: now.Add(-time.Minute), Expires: now.Add(55 * time.Minute)}
+		if economics != nil && economics.Pool != nil {
+			m.PerMinute = economics.Pool.Capacity.Limits["messages-per-minute"]
+		}
 		key := secret()
 		c.builds = append(c.builds, m)
 		c.keys = append(c.keys, key)
@@ -100,6 +105,14 @@ func (x *trial) registry(admin, runtime *pgxpool.Pool, images []string, economic
 	if economics != nil {
 		key := c.builds[0].Key()
 		pub.Delivery = map[string]usecase.DeliveryPolicy{key: *economics}
+		if economics.Pool != nil {
+			for _, name := range []string{"audit", "tenancy"} {
+				p.Book.Centers[name] = cost.Center{Account: name, Payer: name}
+				user := name + "-finance"
+				c.identities[user] = secret()
+				p.Grants = append(p.Grants, usecase.Grant{Principal: user, Account: name, Center: name, DeliveryStatements: []string{name}, Until: now.Add(time.Hour)})
+			}
+		}
 		c.identities["accountant"], c.identities["collector"] = secret(), secret()
 		p.Grants = append(p.Grants, usecase.Grant{Principal: "accountant", Account: "team", Center: "team", Until: now.Add(time.Hour)}, usecase.Grant{Principal: "collector", Account: "team", DeliveryMeters: []string{key}, Until: now.Add(time.Hour)})
 	}
@@ -142,6 +155,7 @@ func (x *trial) registry(admin, runtime *pgxpool.Pool, images []string, economic
 			}
 		}
 	}
+	c.admin, c.runtime, c.policy = admin, runtime, p
 	db, e := postgres.New(runtime, p)
 	check(x.t, e)
 	check(x.t, db.Check(ctx))
@@ -173,6 +187,9 @@ func (c *center) change(user, action string, i, status int) {
 	}
 }
 func (x *trial) consumer(name, token, key string) string {
+	return x.consumerChannel(name, token, key, "inbox")
+}
+func (x *trial) consumerChannel(name, token, key, channel string) string {
 	audit := name == "audit"
 	files := map[string][]byte{}
 	values := map[string]string{}
@@ -181,7 +198,7 @@ func (x *trial) consumer(name, token, key string) string {
 	if audit {
 		tenant = "beta"
 	}
-	binding := doc{"tenant": tenant, "subscription": name, "endpoint": "https://router:8443", "credential": token, "channel": "inbox", "since": time.Now().Add(-time.Minute).UTC()}
+	binding := doc{"tenant": tenant, "subscription": name, "endpoint": "https://router:8443", "credential": token, "channel": channel, "since": time.Now().Add(-time.Minute).UTC()}
 	extra := []string{}
 	binding["alternate"] = "https://next:8443"
 	if audit {

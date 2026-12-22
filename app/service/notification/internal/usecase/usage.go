@@ -70,3 +70,23 @@ func (u *Usage) Read(binding, channel string) notification.Reading {
 	}
 	return r
 }
+
+// ReadPool samples every subscriber under the same lock. The generation is
+// distinct from subscriber credentials and changes on other-channel traffic.
+func (u *Usage) ReadPool(channel string) notification.Reading {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	r := notification.Reading{Release: u.release, Channel: channel, At: time.Now().UTC(), Unresolved: u.open, Members: map[string]notification.Counters{}}
+	for key, v := range u.totals {
+		if key[1] != channel {
+			continue
+		}
+		r.Members[key[0]] = notification.Counters{Attempts: v.Attempts, Delivered: v.Delivered, Accepted: v.Accepted, SentBytes: v.SentBytes}
+		r.Attempts += v.Attempts
+		r.Delivered += v.Delivered
+		r.Accepted += v.Accepted
+		r.SentBytes += v.SentBytes
+	}
+	r.Instance = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s/pool/%d", u.instance, u.attempts-r.Attempts))))
+	return r
+}

@@ -27,7 +27,9 @@ func (s *sandbox) receive(id, channel string) bool {
 	if channel == "email" && id == digest("tenancy/mail") || channel == "webhook" && id == digest("audit/webhook") {
 		return true
 	}
-	return s.expected.CompareAndSwap(id, channel, "accepted")
+	// A live upstream service generates its own reference. Only one
+	// pre-authorized probe may be learned, then it is checked against Redis.
+	return s.expected.CompareAndSwap(id, channel, "accepted") || s.expected.CompareAndSwap("probe/"+channel, "waiting", id)
 }
 
 func (x *trial) receivers() *sandbox {
@@ -64,17 +66,23 @@ func (x *trial) receivers() *sandbox {
 				c.SetDeadline(time.Now().Add(8 * time.Second))
 				reader := bufio.NewReader(c)
 				fmt.Fprint(c, "220 local test\r\n")
-				recipient := false
+				recipient := ""
 				for {
 					line, e := reader.ReadString('\n')
 					if e != nil {
 						return
 					}
 					if strings.HasPrefix(line, "RCPT TO:") {
-						recipient = strings.Contains(line, "<sink@example.invalid>")
+						recipient = ""
+						if strings.Contains(line, "<sink@example.invalid>") {
+							recipient = "email"
+						}
+						if strings.Contains(line, "<tenant@example.invalid>") {
+							recipient = "tenant-mail"
+						}
 					}
 					if line == "DATA\r\n" {
-						if !recipient {
+						if recipient == "" {
 							return
 						}
 						fmt.Fprint(c, "354 send\r\n")
@@ -85,7 +93,7 @@ func (x *trial) receivers() *sandbox {
 								return
 							}
 							if strings.HasPrefix(part, "Message-ID: <") {
-								seen = s.receive(strings.TrimSuffix(strings.TrimPrefix(part, "Message-ID: <"), "@matrix.invalid>\r\n"), "email")
+								seen = s.receive(strings.TrimSuffix(strings.TrimPrefix(part, "Message-ID: <"), "@matrix.invalid>\r\n"), recipient)
 							}
 							if part == ".\r\n" {
 								break
