@@ -93,6 +93,9 @@ func (x *trial) registry(admin, runtime *pgxpool.Pool, images []string, economic
 	}
 	for j, img := range images {
 		m := publication.Manifest{Contract: publication.Contract{Provider: "team", Product: "notify", Version: fmt.Sprintf("1.%d.0", j), Environment: "lab", Interface: digest("messages-v1"), Endpoint: "https://" + []string{"router", "next"}[j] + ":8443", Input: "event.v1", Output: "receipt.v1", Support: "messaging", Plan: "trial", Unit: "message", PerMinute: 20000, Bundle: 10000, PriceMinor: price, Until: now.Add(time.Hour)}, Application: "matrix-notification", Artifact: strings.TrimPrefix(img, "sha256:"), Bindings: map[string]string{"redis": x.containers["redis"], "rabbitmq": x.containers["broker"]}, Evidence: fmt.Sprintf("test-%d", j), From: now.Add(-time.Minute), Expires: now.Add(55 * time.Minute)}
+		if os.Getenv("MATRIX_POOL_COSTS") == "recovery" {
+			m.Endpoint = "https://front:8443"
+		}
 		if economics != nil && economics.Pool != nil {
 			m.PerMinute = economics.Pool.Capacity.Limits["messages-per-minute"]
 		}
@@ -206,7 +209,11 @@ func (x *trial) consumerChannel(name, token, key, channel string) string {
 	}
 	binding := doc{"tenant": tenant, "subscription": name, "endpoint": "https://router:8443", "credential": token, "channel": channel, "since": time.Now().Add(-time.Minute).UTC()}
 	extra := []string{}
-	binding["alternate"] = "https://next:8443"
+	if os.Getenv("MATRIX_POOL_COSTS") == "recovery" {
+		binding["endpoint"] = "https://front:8443"
+	} else {
+		binding["alternate"] = "https://next:8443"
+	}
 	if audit {
 		app = "matrix-business-audit"
 		prefix = "BUSINESS_AUDIT"

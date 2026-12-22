@@ -1,4 +1,4 @@
-// Package quorum transports a fixed three-voter audit journal. No subscriber
+// Package quorum transports a fixed three-voter journal. No subscriber
 // keys, ELK credentials or database logins cross the peer boundary.
 package quorum
 
@@ -20,11 +20,20 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/xiak/matrix/app/service/businessaudit/internal/domain"
 	"go.etcd.io/raft/v3"
 	pb "go.etcd.io/raft/v3/raftpb"
 	"google.golang.org/protobuf/proto"
+	"regexp"
 )
+
+var (
+	invalid = errors.New("invalid replication configuration")
+	denied  = errors.New("untrusted voter")
+	corrupt = errors.New("invalid consensus state")
+	region  = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+)
+
+func (v *Voter) WireBytes() int64 { return v.wire.Load() }
 
 type Peer struct {
 	Address     string `json:"address"`
@@ -104,35 +113,35 @@ type Voter struct {
 
 func New(id uint64, peers []Peer, key []byte, binding string) (*Voter, error) {
 	if id < 1 || id > 3 || len(peers) != 3 {
-		return nil, domain.Invalid
+		return nil, invalid
 	}
 	if b, e := hex.DecodeString(binding); e != nil || len(b) != 32 {
-		return nil, domain.Invalid
+		return nil, invalid
 	}
 	certs := x509.NewCertPool()
 	v := &Voter{id: id, peers: peers, path: "/v1/replication/" + binding, inbox: make(chan *pb.Message, 64), failed: make(chan uint64, 16), reads: make(chan read), reading: make(chan struct{}, 1), writes: make(chan proposal), changed: make(chan uint64, 1)}
 	own, e := tls.X509KeyPair([]byte(peers[id-1].Certificate), key)
 	if e != nil || len(own.Certificate) != 1 {
-		return nil, domain.Denied
+		return nil, denied
 	}
 	seenKeys := map[string]bool{}
 	for i, p := range peers {
 		host, port, e := net.SplitHostPort(p.Address)
-		if e != nil || port == "" || host == "" || !domain.ValidID(p.Region) {
-			return nil, domain.Invalid
+		if e != nil || port == "" || host == "" || !region.MatchString(p.Region) {
+			return nil, invalid
 		}
 		cert, e := parseLeaf(p.Certificate)
 		if e != nil || cert.IsCA || cert.VerifyHostname(host) != nil || time.Now().After(cert.NotAfter) || time.Now().Before(cert.NotBefore) {
-			return nil, domain.Denied
+			return nil, denied
 		}
 		if seenKeys[string(cert.RawSubjectPublicKeyInfo)] {
-			return nil, domain.Invalid
+			return nil, invalid
 		}
 		seenKeys[string(cert.RawSubjectPublicKeyInfo)] = true
 		for j := 0; j < i; j++ {
 			// A single region must never own a majority of durable votes.
 			if peers[j].Address == p.Address || peers[j].Region == p.Region {
-				return nil, domain.Invalid
+				return nil, invalid
 			}
 		}
 		if i != int(id-1) {
@@ -148,7 +157,7 @@ func New(id uint64, peers []Peer, key []byte, binding string) (*Voter, error) {
 func parseLeaf(s string) (*x509.Certificate, error) {
 	block, rest := pem.Decode([]byte(s))
 	if block == nil || block.Type != "CERTIFICATE" || len(bytes.TrimSpace(rest)) != 0 {
-		return nil, domain.Invalid
+		return nil, invalid
 	}
 	return x509.ParseCertificate(block.Bytes)
 }
@@ -359,7 +368,7 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 		cancel()
 		_ = srv.Close()
 		workers.Wait()
-		slog.Info("audit replication stopped", "outboundBytes", v.bytes.Load(), "tlsBytes", v.wire.Load())
+		slog.Info("replication stopped", "outboundBytes", v.bytes.Load(), "tlsBytes", v.wire.Load())
 	}()
 	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
@@ -386,7 +395,7 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 			}
 			ready := n.Ready()
 			if !raft.IsEmptySnap(ready.Snapshot) {
-				return domain.Corrupt
+				return corrupt
 			}
 			if e = j.Save(ctx, ready.HardState, ready.Entries); e != nil {
 				if ctx.Err() != nil {
@@ -410,7 +419,7 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 			}
 			for _, m := range ready.Messages {
 				if m.GetTo() < 1 || m.GetTo() > 3 {
-					return domain.Corrupt
+					return corrupt
 				}
 				buf, err := proto.Marshal(m)
 				if err != nil {

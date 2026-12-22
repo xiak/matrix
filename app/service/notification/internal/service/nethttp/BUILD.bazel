@@ -2,7 +2,10 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "nethttp",
-    srcs = ["handler.go"],
+    srcs = [
+        "continuity.go",
+        "handler.go",
+    ],
     embedsrcs = [
         "inbox.css",
         "inbox.html",

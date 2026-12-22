@@ -1,0 +1,787 @@
+package publication_test
+
+import (
+	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"github.com/xiak/matrix/app/service/commerce/internal/domain/cost"
+	"github.com/xiak/matrix/app/service/commerce/internal/domain/quote"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func recoveryMesh(t *testing.T) (m mesh) {
+	dir := os.Getenv("MATRIX_NOTICE_MESH")
+	if dir == "" {
+		return m
+	}
+	data, e := os.ReadFile(filepath.Join(dir, "topology.json"))
+	check(t, e)
+	check(t, json.Unmarshal(data, &m))
+	if len(m.Hosts) != 3 || m.Local < 0 || m.Local > 2 {
+		t.Fatal("invalid placement")
+	}
+	zones := map[string]bool{}
+	ips := map[string]bool{}
+	for _, h := range m.Hosts {
+		if !net.ParseIP(h.IP).IsPrivate() || h.Zone == "" || h.Peer == "" || h.Control == "" || h.Entrance == "" || zones[h.Zone] || ips[h.IP] {
+			t.Fatal("required three independent sites")
+		}
+		zones[h.Zone] = true
+		ips[h.IP] = true
+	}
+	return m
+}
+func localVoter(t *testing.T, name string) (string, []byte) {
+	pub, key, e := ed25519.GenerateKey(rand.Reader)
+	check(t, e)
+	cert := &x509.Certificate{SerialNumber: big.NewInt(3), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), DNSNames: []string{name}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}}
+	raw, e := x509.CreateCertificate(rand.Reader, cert, cert, pub, key)
+	check(t, e)
+	der, e := x509.MarshalPKCS8PrivateKey(key)
+	check(t, e)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw})), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+}
+
+type siteCommand struct {
+	Op                     string
+	Group, Contract, Trust string
+	Routes                 doc
+}
+type observationRow struct {
+	ID, Kind, Channel, State string
+	Accepted, Delivered      time.Time
+}
+type siteRead struct {
+	URL, Cache, Queue string
+	CPU               map[string]int64
+	Network           int64
+	Drained           bool
+	Rows              map[string][]observationRow
+}
+type recoveryHost struct {
+	*trial
+	peers                []doc
+	slot                 int
+	key                  []byte
+	ip                   string
+	address, replication atomic.Value
+	password, imageID    string
+	carried              map[string]int64
+}
+
+var labels = []string{"router", "next", "witness"}
+
+func (l *recoveryHost) forward(port string, target *atomic.Value) {
+	s, e := net.Listen("tcp4", l.ip+":"+port)
+	check(l.t, e)
+	l.t.Cleanup(func() { s.Close() })
+	go func() {
+		for {
+			p, e := s.Accept()
+			if e != nil {
+				return
+			}
+			go func() {
+				defer p.Close()
+				address, _ := target.Load().(string)
+				if address == "" {
+					return
+				}
+				q, e := net.DialTimeout("tcp4", address, time.Second)
+				if e != nil {
+					return
+				}
+				defer q.Close()
+				go func() { _, _ = io.Copy(q, p); p.Close() }()
+				_, _ = io.Copy(p, q)
+			}()
+		}
+	}()
+}
+
+func (l *recoveryHost) sample() siteRead {
+	out := siteRead{CPU: map[string]int64{}}
+	name := labels[l.slot]
+	for _, svc := range []string{name, "cache" + name, "mq" + name} {
+		if l.slot == 2 && svc == "mq"+name {
+			continue
+		}
+		fields := strings.Fields(l.docker("exec", l.containers[svc], "cat", "/sys/fs/cgroup/cpu.stat"))
+		if len(fields) < 2 || fields[0] != "usage_usec" {
+			l.t.Fatal("cgroup required")
+		}
+		n, e := strconv.ParseInt(fields[1], 10, 64)
+		check(l.t, e)
+		key := "matrix-notification"
+		if svc == "cache"+name {
+			key = "redis"
+		} else if svc == "mq"+name {
+			key = "rabbitmq"
+		}
+		out.CPU[key] = l.carried[key] + n*1000
+	}
+	if l.ip != "" {
+		s, e := os.ReadFile("/sys/class/net/mxha/statistics/tx_bytes")
+		check(l.t, e)
+		out.Network, e = strconv.ParseInt(strings.TrimSpace(string(s)), 10, 64)
+		check(l.t, e)
+	}
+	return out
+}
+
+func (l *recoveryHost) operate(cmd siteCommand) siteRead {
+	name := labels[l.slot]
+	cache, mq := "cache"+name, "mq"+name
+	switch cmd.Op {
+	case "provision":
+		if l.password != "" {
+			l.t.Fatal("provision twice")
+		}
+		pw := secret()
+		l.password = pw
+		l.start(cache, 0, []string{"-e", "REDISCLI_AUTH=" + pw}, "redis:7-alpine", "redis-server", "--appendonly", "yes", "--appendfsync", "always", "--requirepass", pw)
+		if l.slot != 2 {
+			l.start(mq, 0, []string{"-e", "RABBITMQ_DEFAULT_USER=notify", "-e", "RABBITMQ_DEFAULT_PASS=" + pw, "--hostname", mq, "-e", "RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2"}, "rabbitmq:3.13-alpine")
+		}
+		return siteRead{Cache: l.containers[cache], Queue: l.containers[mq]}
+	case "deploy":
+		if l.containers[name] != "" || cmd.Group == "" || l.password == "" {
+			l.t.Fatal("deployment")
+		}
+		pw := l.password
+		cfg := doc{"protection": doc{"site": l.slot + 1, "group": cmd.Group, "contract": cmd.Contract, "listen": "0.0.0.0:8444", "voters": l.peers, "bootstrap": true}, "redis": "redis://:" + pw + "@" + cache + ":6379/0"}
+		if l.slot != 2 {
+			cfg["rabbit"] = "amqp://notify:" + pw + "@" + mq + ":5672/"
+			cfg["routes"] = cmd.Routes
+		}
+		image := l.imageID
+		if image == "" {
+			image = l.image("matrix-notification", "1.0.0")
+		}
+		opts := l.options("NOTIFICATION", map[string][]byte{"CONFIG_FILE": raw(cfg), "VOTER_KEY_FILE": l.key, "TRUST_FILE": []byte(cmd.Trust)}, map[string]string{})
+		opts = append(opts, "-e", "SSL_CERT_FILE=/tmp/private/TRUST_FILE")
+		if l.ip != "" {
+			opts = append(opts, "-p", "127.0.0.1::8444")
+			l.forward("18301", &l.replication)
+			if l.slot != 2 {
+				l.forward("18303", &l.address)
+			}
+		}
+		l.start(name, 8443, opts, image)
+	case "sample":
+		return l.sample()
+	case "kill":
+		if l.slot == 2 {
+			l.t.Fatal("wrong outage")
+		}
+		sample := l.sample()
+		l.carried = sample.CPU
+		l.docker("kill", l.containers[name], l.containers[mq], l.containers[cache])
+		for _, s := range []string{name, mq, cache} {
+			if l.docker("inspect", "--format", "{{.State.Running}}", l.containers[s]) != "false" {
+				l.t.Fatal("incomplete site loss")
+			}
+		}
+		return sample
+	case "restore":
+		l.docker("start", l.containers[cache], l.containers[mq])
+		for count := 0; l.docker("exec", l.containers[cache], "redis-cli", "ping") != "PONG"; count++ {
+			if count >= 80 {
+				l.t.Fatal("AOF reload")
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		l.docker("start", l.containers[name])
+	case "pause", "unpause":
+		l.docker(cmd.Op, l.containers[name])
+		return siteRead{}
+	case "receipts":
+		v := siteRead{Rows: map[string][]observationRow{}}
+		for _, b := range []string{"audit", "tenancy"} {
+			values := l.docker("exec", l.containers[cache], "redis-cli", "--raw", "HVALS", "notification:{"+b+"}:receipts")
+			for _, line := range strings.Split(values, "\n") {
+				if line == "" {
+					continue
+				}
+				var row observationRow
+				check(l.t, json.Unmarshal([]byte(line), &row))
+				v.Rows[b] = append(v.Rows[b], row)
+			}
+		}
+		return v
+	case "drained":
+		for _, b := range []string{"audit", "tenancy"} {
+			if l.docker("exec", l.containers[cache], "redis-cli", "--raw", "ZCARD", "notification:{"+b+"}:due") != "0" {
+				return siteRead{}
+			}
+		}
+		return siteRead{Drained: true}
+	default:
+		l.t.Fatal("unknown action")
+	}
+	mapped := l.docker("port", l.containers[name], "8443")
+	url := "https://" + mapped
+	if l.ip != "" {
+		l.replication.Store(l.docker("port", l.containers[name], "8444"))
+		l.address.Store(mapped)
+		url = "https://" + l.ip + ":18303"
+	}
+	return siteRead{URL: url}
+}
+
+func (m mesh) pair(i int) mesh {
+	local := 0
+	if i == m.Local {
+		local = 1
+	}
+	return mesh{Hosts: []peerSite{m.Hosts[2], m.Hosts[i]}, Local: local}
+}
+
+type controlSite func(siteCommand) siteRead
+
+func (m mesh) link(t *testing.T, i int) controlSite {
+	ch := m.pair(i).control(t)
+	enc, dec := json.NewEncoder(ch), json.NewDecoder(ch)
+	t.Cleanup(func() {
+		_ = ch.SetDeadline(time.Now().Add(5 * time.Second))
+		_ = enc.Encode(siteCommand{Op: "done"})
+		_ = ch.Close()
+	})
+	return func(cmd siteCommand) (v siteRead) {
+		_ = ch.SetDeadline(time.Now().Add(90 * time.Second))
+		check(t, enc.Encode(cmd))
+		check(t, dec.Decode(&v))
+		return v
+	}
+}
+
+func (m mesh) host(t *testing.T, x *trial, i int) *recoveryHost {
+	local := &recoveryHost{trial: x, slot: i}
+	for j, h := range m.Hosts {
+		if i == j {
+			local.ip = h.IP
+			key, e := os.ReadFile(filepath.Join(os.Getenv("MATRIX_NOTICE_MESH"), "peer.key"))
+			check(t, e)
+			local.key = key
+		}
+		local.peers = append(local.peers, doc{"region": h.Zone, "address": h.IP + ":18301", "certificate": h.Peer})
+	}
+	return local
+}
+func (m mesh) serveSite(t *testing.T) {
+	dir := os.Getenv("MATRIX_NOTICE_MESH")
+	x := &trial{t: t, bin: os.Getenv("MATRIX_PUBLICATION_BIN"), network: "t13-dr-" + secret()[:10], containers: map[string]string{}, trust: []byte(m.Hosts[m.Local].Entrance)}
+	var err error
+	x.private, err = os.ReadFile(filepath.Join(dir, "entry.key"))
+	check(t, err)
+	x.docker("network", "create", x.network)
+	t.Cleanup(func() { x.docker("network", "rm", x.network) })
+	l := m.host(t, x, m.Local)
+	ch := m.pair(m.Local).control(t)
+	defer ch.Close()
+	_ = ch.SetDeadline(time.Now().Add(12 * time.Minute))
+	enc, dec := json.NewEncoder(ch), json.NewDecoder(ch)
+	for {
+		var op siteCommand
+		check(t, dec.Decode(&op))
+		if op.Op == "done" {
+			return
+		}
+		check(t, enc.Encode(l.operate(op)))
+	}
+}
+
+type sinkWindow struct {
+	sync.Mutex
+	success             map[string]time.Time
+	times               []time.Time
+	duplicates, invalid int
+}
+
+func (x *trial) protectedReceiver(b string) (subscriber, *sinkWindow) {
+	s := &sandbox{secret: secret(), mailbox: "localhost:2525"}
+	sub := subscriber{b, secret(), secret(), s}
+	v := &sinkWindow{success: map[string]time.Time{}}
+	s.webhook = internal(x.serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 2048))
+		mac := hmac.New(sha256.New, []byte(s.secret))
+		mac.Write(body)
+		var msg struct{ DeliveryID, Kind string }
+		v.Lock()
+		defer v.Unlock()
+		if !hmac.Equal([]byte(r.Header.Get("X-Matrix-Signature")), []byte(hex.EncodeToString(mac.Sum(nil)))) || json.Unmarshal(body, &msg) != nil || msg.Kind != kind(b) || len(msg.DeliveryID) != 64 || msg.DeliveryID != r.Header.Get("Idempotency-Key") {
+			v.invalid++
+			w.WriteHeader(403)
+			return
+		}
+		if _, exists := v.success[msg.DeliveryID]; exists {
+			v.duplicates++
+		} else {
+			at := time.Now()
+			v.success[msg.DeliveryID] = at
+			v.times = append(v.times, at)
+		}
+		w.WriteHeader(204)
+	})))
+	return sub, v
+}
+
+type siteStatus struct {
+	Site, Owner, Epoch, Applied, Committed uint64
+	Prepared                               bool
+	WireBytes                              int64
+}
+
+func (g notificationTrial) waitSite(url string, owner uint64) siteStatus {
+	var status siteStatus
+	end := time.Now().Add(60 * time.Second)
+	var last int
+	for time.Now().Before(end) {
+		code, data, e := g.request(url, g.collector, "site", nil)
+		last = code
+		if code == 200 && e == nil && json.Unmarshal(data, &status) == nil && status.Owner == owner && status.Prepared {
+			return status
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+	g.t.Fatal("site not prepared", owner, status, last)
+	return status
+}
+func TestNotificationRecovery(t *testing.T) {
+	if os.Getenv("MATRIX_POOL_COSTS") != "recovery" || os.Getenv("MATRIX_PUBLICATION_BIN") == "" {
+		t.Skip("isolated three-voter trial")
+	}
+	placement := recoveryMesh(t)
+	remote := len(placement.Hosts) > 0
+	if remote && placement.Local != 2 {
+		placement.serveSite(t)
+		return
+	}
+	x, admin, runtime := newTrial(t, os.Getenv("MATRIX_PUBLICATION_BIN"))
+	image := x.image("matrix-notification", "1.0.0")
+	ctrl := [3]controlSite{}
+	origins := []string{"https://router:8443", "https://next:8443"}
+	zones := []string{"a", "b", "c"}
+	roots := x.client.Transport.(*http.Transport).TLSClientConfig.RootCAs.Clone()
+	if remote {
+		for i, h := range placement.Hosts {
+			zones[i] = h.Zone
+			if i < 2 {
+				ctrl[i] = placement.link(t, i)
+				origins[i] = "https://" + h.IP + ":18303"
+				if !roots.AppendCertsFromPEM([]byte(h.Entrance)) {
+					t.Fatal("untrusted endpoint")
+				}
+			} else {
+				site := placement.host(t, x, i)
+				site.imageID = image
+				ctrl[i] = site.operate
+			}
+		}
+	} else {
+		var voters []doc
+		var keys [][]byte
+		for i, name := range labels {
+			cert, key := localVoter(t, name)
+			keys = append(keys, key)
+			voters = append(voters, doc{"region": zones[i], "address": name + ":8444", "certificate": cert})
+		}
+		for i := range labels {
+			h := &recoveryHost{trial: x, peers: voters, slot: i, key: keys[i], imageID: image}
+			ctrl[i] = h.operate
+		}
+	}
+	for i, op := range ctrl {
+		ids := op(siteCommand{Op: "provision"})
+		if i == 0 {
+			x.containers["redis"] = ids.Cache
+			x.containers["broker"] = ids.Queue
+		}
+	}
+	plan := forecastPlan(false)
+	plan.Pool.Dispatch.IdleSeconds = 60
+	c := x.registry(admin, runtime, []string{image}, &plan)
+	c.change("dev", "draft", 0, 204)
+	c.change("dev", "submit", 0, 204)
+	c.change("reviewer", "approve", 0, 204)
+	a, first := x.protectedReceiver("audit")
+	b, second := x.protectedReceiver("tenancy")
+	windows := []*sinkWindow{first, second}
+	operator := secret()
+	g := notificationTrial{center: c, subscribers: []subscriber{a, b}, collector: secret()}
+	for _, m := range g.subscribers {
+		c.change(m.binding, "subscribe", 0, 204)
+	}
+	routes := c.routerConfig(0, "", a.sinks, map[string]doc{"audit": a.route(), "tenancy": b.route()}, g.collector)["routes"].(doc)
+	routes["operatorDigest"] = digest(operator)
+
+	tr := x.client.Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig.RootCAs = roots
+	tr.MaxIdleConnsPerHost = 160
+	x.client = &http.Client{Transport: tr, Timeout: 7 * time.Second}
+	t.Cleanup(x.client.CloseIdleConnections)
+	cmd := siteCommand{Op: "deploy", Group: secret(), Contract: digest(string(raw(routes))), Trust: string(x.trust), Routes: routes}
+	var addr [3]string
+	for i, op := range ctrl {
+		if i == 2 {
+			cmd.Routes = nil
+		}
+		addr[i] = op(cmd).URL
+	}
+	t.Log("three sites provisioned", zones)
+	g.waitSite(addr[0], 1)
+	g.waitSite(addr[1], 1)
+	// Public service address is independent of both notification sites.
+	// In local mode only, use separate names for the two serving containers.
+	bundle := string(x.trust)
+	if remote {
+		bundle = placement.Hosts[0].Entrance + placement.Hosts[1].Entrance
+	}
+	opts := x.options("NOTIFICATION", map[string][]byte{"CONFIG_FILE": raw(doc{"ingress": origins}), "TRUST_FILE": []byte(bundle)}, map[string]string{})
+	opts = append(opts, "-e", "SSL_CERT_FILE=/tmp/private/TRUST_FILE")
+	g.url = "https://" + x.start("front", 8443, opts, image)
+	x.ready("front", g.url)
+	source, tenantKey := secret(), secret()
+	audit := g.consumerChannel("audit", a.key, source, "webhook")
+	tenants := g.consumerChannel("tenancy", b.key, tenantKey, "webhook")
+	g.call(tenants, tenantKey, "enterprises", doc{"id": "acme", "name": "Acme"}, 200)
+	for _, key := range []string{a.key, b.key, g.collector, b.meter} {
+		g.call(addr[0], key, "site/failback", doc{"epoch": 1}, 403)
+	}
+	g.call(addr[0], operator, "site/failback", doc{"epoch": 1}, 409)
+	g.call(g.url, a.key, "site", nil, 404)
+	g.call(g.url, b.key, "messages", doc{"id": "invalid", "channel": "webhook", "kind": "audit.failure"}, 403)
+
+	const count = 10000
+	const direct = count - 4
+	const burst = 64
+	type times struct {
+		sync.Mutex
+		acks    []time.Time
+		latency []int64
+	}
+	ack := &times{}
+	var current, peak, errors, retries atomic.Int64
+	var wg sync.WaitGroup
+	prices := quote.Pricing{TargetBPS: 3000, BudgetMinor: 100, ForecastMinor: 50}
+	tariff := plan.Tariff
+	// Three-site capacity and all encrypted traffic, priced once before ingress.
+	projected := recoveryBill(t, tariff, 260000, nil, 512<<20, 2*count)
+	prices.ForecastMinor = (projected.Total + 19999999) / 20000000
+	assessment, e := prices.AssessBundle(1, projected.Total, 2*count, count)
+	check(t, e)
+	price := assessment.RecommendedMinimumMinor
+	t.Log("price locked", price, "fen per 10k", projected.Total)
+	samples := func() (out [3]siteRead) {
+		for i, op := range ctrl {
+			out[i] = op(siteCommand{Op: "sample"})
+		}
+		out[2].CPU["edge"] = containerCPU(x, "front")
+		return out
+	}
+	baseline := samples()
+	start := time.Now()
+	for _, m := range g.subscribers {
+		for slot := range burst {
+			wg.Go(func() {
+				for i := slot; i < direct; i += burst {
+					time.Sleep(time.Until(start.Add(time.Duration(i/burst) * 650 * time.Millisecond)))
+					id := fmt.Sprintf("service-%05d", i)
+					message := doc{"id": id, "kind": kind(m.binding), "channel": "webhook"}
+					began := time.Now()
+					n := current.Add(1)
+					for prior := peak.Load(); n > prior && !peak.CompareAndSwap(prior, n); prior = peak.Load() {
+					}
+					for {
+						status, body, err := g.request(g.url, m.key, "messages", message)
+						if status == 200 && err == nil {
+							var row observationRow
+							if json.Unmarshal(body, &row) != nil || row.ID != id || row.Kind != kind(m.binding) || row.Accepted.IsZero() {
+								errors.Add(1)
+							}
+							ack.Lock()
+							ack.acks = append(ack.acks, time.Now())
+							ack.latency = append(ack.latency, time.Since(began).Microseconds())
+							ack.Unlock()
+							break
+						}
+						if time.Since(began) > 30*time.Second || (err == nil && status != 503) {
+							if errors.Add(1) <= 3 {
+								t.Logf("unconfirmed %s %d status %d %v", m.binding, i, status, err)
+							}
+							break
+						}
+						retries.Add(1)
+						time.Sleep(100 * time.Millisecond)
+					}
+					current.Add(-1)
+				}
+			})
+		}
+	}
+	defer wg.Wait()
+	business := func(name string) {
+		g.call(audit, source, "events", doc{"eventId": name, "occurredAt": time.Now().UTC().Format(time.RFC3339Nano), "actorRef": "agent", "action": "contract.approved", "targetRef": "invoice", "outcome": "failure", "correlationId": name}, 200)
+		g.call(tenants, tenantKey, "enterprises/acme/invitations", doc{"subject": "member-" + name}, 200)
+	}
+	business("begin")
+	time.Sleep(9 * time.Second)
+	g.call(g.url, a.key, "messages/service-00001", nil, 200)
+	mark := func() (n int) { ack.Lock(); defer ack.Unlock(); return len(ack.acks) }
+	before := mark()
+	loss := time.Now()
+	ctrl[0](siteCommand{Op: "kill"})
+	stopped := time.Now()
+	standby := g.waitSite(addr[1], 2)
+	if standby.Epoch == 1 || before < 64 {
+		t.Fatal("no takeover", standby, before)
+	}
+	t.Log("takeover", time.Since(loss), "before", before, "epoch", standby.Epoch)
+	business("disaster")
+	g.call(g.url, a.key, "messages/service-00001", nil, 200)
+	time.Sleep(10 * time.Second)
+	if mark() <= before {
+		t.Fatal("no continued admissions")
+	}
+	addr[0] = ctrl[0](siteCommand{Op: "restore"}).URL
+	caught := g.waitSite(addr[0], 2)
+	if caught.Epoch != standby.Epoch || caught.Applied < standby.Committed {
+		t.Fatal("premature failback", caught)
+	}
+	g.call(addr[0], a.key, "messages/service-00001", nil, 503)
+	g.call(addr[0], operator, "site/failback", doc{"epoch": 1}, 409)
+	g.call(addr[0], b.key, "site/failback", doc{"epoch": standby.Epoch}, 403)
+	business("caught")
+	time.Sleep(5 * time.Second)
+	if v := g.waitSite(addr[1], 2); v.Epoch != standby.Epoch {
+		t.Fatal("automatic return")
+	}
+	atReturn := mark()
+	back := time.Now()
+	for {
+		status, _, err := g.request(addr[0], operator, "site/failback", doc{"epoch": standby.Epoch})
+		if status == 204 && err == nil {
+			break
+		}
+		if status != 409 || time.Since(back) > 8*time.Second {
+			t.Fatal("return failed", status, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	returned := g.waitSite(addr[0], 1)
+	returnTime := time.Since(back)
+	if returned.Epoch == standby.Epoch || atReturn == 2*direct {
+		t.Fatal("no live return")
+	}
+	g.call(addr[0], operator, "site/failback", doc{"epoch": standby.Epoch}, 409)
+	t.Log("guarded return", returnTime, atReturn, "epoch", returned.Epoch)
+	business("returned")
+	wg.Wait()
+	if peak.Load() < 64 || errors.Load() != 0 || mark() != 2*direct {
+		t.Fatal("load", peak.Load(), errors.Load(), mark())
+	}
+	t.Log("all acknowledged", mark(), peak.Load(), retries.Load())
+	end := time.Now().Add(200 * time.Second)
+	for {
+		ready := true
+		for _, window := range windows {
+			window.Lock()
+			n := len(window.success)
+			window.Unlock()
+			if n != count {
+				ready = false
+				if time.Now().After(end) {
+					t.Fatal("not drained", n)
+				}
+			}
+		}
+		if ready {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	for !ctrl[0](siteCommand{Op: "drained"}).Drained || !ctrl[1](siteCommand{Op: "drained"}).Drained {
+		if time.Now().After(end) {
+			t.Fatal("outboxes did not drain")
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	// Stop the meters before moving ledger evidence to the verifier.
+	measured := samples()
+	span := time.Since(start).Milliseconds()
+	var stored [2]siteRead
+	for {
+		complete := true
+		for i := range stored {
+			stored[i] = ctrl[i](siteCommand{Op: "receipts"})
+			for _, m := range g.subscribers {
+				records := stored[i].Rows[m.binding]
+				if len(records) != count {
+					complete = false
+				}
+				for _, row := range records {
+					if row.State != "delivered" {
+						complete = false
+					}
+				}
+			}
+		}
+		if complete {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("unfinished ledgers")
+		}
+		time.Sleep(time.Second)
+	}
+	final := measured
+	elapsed := span
+	var bytes int64
+	for i, v := range final {
+		for k, n := range v.CPU {
+			if n < baseline[i].CPU[k] {
+				t.Fatal("counter decreased")
+			}
+			final[i].CPU[k] = n - baseline[i].CPU[k]
+		}
+		final[i].Network -= baseline[i].Network
+		bytes += final[i].Network
+	}
+	if remote && bytes == 0 {
+		t.Fatal("no encrypted traffic")
+	}
+	report := doc{"stop_us": stopped.Sub(loss).Microseconds(), "regions": zones, "peak": peak.Load(), "duration_ms": elapsed, "direct": mark(), "retries": retries.Load(), "sites": final, "bytes": bytes, "primary": returned, "secondary": standby, "caught": caught, "ack_latency": quantiles(ack.latency), "takeover": interruption(t, ack.acks, stopped), "return": interruption(t, ack.acks, back), "return_us": returnTime.Microseconds()}
+	var attempts int64
+	for i, m := range g.subscribers {
+		schema := "tenancy"
+		if i == 0 {
+			schema = "audit_" + digest("business-audit/v1/beta")[:24]
+		}
+		ids := strings.Fields(g.docker("exec", g.containers["database"], "psql", "-U", "postgres", "-d", m.binding, "-Atc", "SELECT message_id FROM "+schema+".notification_receipts"))
+		if len(ids) != 4 {
+			t.Fatal("SaaS receipt count", m.binding, len(ids))
+		}
+		for _, id := range ids {
+			g.call(g.url, g.subscribers[1-i].key, "messages/"+id, nil, 404)
+			g.call(g.url, m.key, "messages/"+id, nil, 200)
+		}
+		for i := range direct {
+			ids = append(ids, fmt.Sprintf("service-%05d", i))
+		}
+		rows := map[string]observationRow{}
+		for _, row := range stored[0].Rows[m.binding] {
+			rows[row.ID] = row
+		}
+		for _, row := range stored[1].Rows[m.binding] {
+			if rows[row.ID] != row {
+				t.Fatal("split ledger", m.binding)
+			}
+		}
+		window := windows[i]
+		window.Lock()
+		if len(rows) != count || len(window.success) != count || window.invalid != 0 {
+			t.Fatalf("count mismatch %d %d %d", len(rows), len(window.success), window.invalid)
+		}
+		var elapsedUS []int64
+		for _, id := range ids {
+			row, ok := rows[id]
+			if !ok || row.Kind != kind(m.binding) || row.Channel != "webhook" || row.Delivered.Before(row.Accepted) || window.success[digest(m.binding+"/"+id)].IsZero() {
+				t.Fatal("lost or foreign receipt", m.binding, id)
+			}
+			delete(rows, id)
+			elapsedUS = append(elapsedUS, row.Delivered.Sub(row.Accepted).Microseconds())
+		}
+		report[m.binding] = doc{"delivered": len(ids), "business": 4, "duplicates": window.duplicates, "takeover": interruption(t, window.times, stopped), "return": interruption(t, window.times, back), "delay": quantiles(elapsedUS)}
+		attempts += int64(len(ids) + window.duplicates)
+		window.Unlock()
+		t.Log(m.binding, "10000 IDs both journals, 4 real SaaS records, foreign reads denied", window.duplicates, "duplicate callbacks")
+	}
+	expense := recoveryBill(t, tariff, elapsed, final[:], bytes, attempts)
+	revenue, actual, e := prices.SettleBundle(price, expense.Total, 2*count, count)
+	check(t, e)
+	report["forecast"] = projected
+	report["expense"] = expense
+	report["revenue"] = revenue
+	report["assessment"] = actual
+	if actual.BelowTarget {
+		t.Error("margin alert")
+	}
+	// A solitary former primary cannot issue new receipts or serve stale ones.
+	ctrl[1](siteCommand{Op: "pause"})
+	ctrl[2](siteCommand{Op: "pause"})
+	for _, caseData := range []struct {
+		path    string
+		payload any
+	}{{"messages/service-00001", nil}, {"messages", doc{"id": "partition", "kind": "audit.failure", "channel": "webhook"}}} {
+		g.call(addr[0], a.key, caseData.path, caseData.payload, 503)
+	}
+	ctrl[2](siteCommand{Op: "unpause"})
+	g.waitSite(addr[0], 1)
+	time.Sleep(650 * time.Millisecond)
+	ctrl[1](siteCommand{Op: "unpause"})
+	g.waitSite(addr[0], 1)
+	g.call(g.url, a.key, "messages/service-00001", nil, 200)
+	t.Log("no minority confirmation or stale query")
+	t.Log("RECOVERY", string(raw(report)))
+}
+func containerCPU(x *trial, name string) int64 {
+	fields := strings.Fields(x.docker("exec", x.containers[name], "cat", "/sys/fs/cgroup/cpu.stat"))
+	if len(fields) < 2 || fields[0] != "usage_usec" {
+		x.t.Fatal("cpu missing")
+	}
+	n, e := strconv.ParseInt(fields[1], 10, 64)
+	check(x.t, e)
+	return n * 1000
+}
+func interruption(t *testing.T, times []time.Time, when time.Time) doc {
+	for i, at := range times {
+		if at.After(when) && i > 0 {
+			return doc{"first_us": at.Sub(when).Microseconds(), "gap_us": at.Sub(times[i-1]).Microseconds()}
+		}
+	}
+	t.Fatal("load did not span outage")
+	return nil
+}
+
+type protectionExpense struct {
+	Primary, Secondary, Witness, Ingress, Traffic, Channel, Labor, Total int64
+}
+
+func recoveryBill(t *testing.T, tariff cost.DeliveryTariff, ms int64, sites []siteRead, wire, attempts int64) protectionExpense {
+	n := func(rate cost.Rate, v int64) int64 { amount, e := rate.Nano(v); check(t, e); return amount }
+	resource := func(i int, key string) int64 {
+		cpu := ms * 700000
+		if sites != nil {
+			var ok bool
+			cpu, ok = sites[i].CPU[key]
+			if !ok || cpu < 0 {
+				t.Fatal("cost meter missing")
+			}
+		}
+		if key == "edge" {
+			key = "matrix-notification"
+		}
+		return n(tariff.CPU, cpu) + n(tariff.Running[key], ms)
+	}
+	station := func(i int) int64 { return resource(i, "matrix-notification") + resource(i, "redis") }
+	p := protectionExpense{Primary: station(0) + resource(0, "rabbitmq"), Secondary: station(1) + resource(1, "rabbitmq"), Witness: station(2), Ingress: resource(2, "edge"), Traffic: n(tariff.Egress, wire), Channel: n(tariff.Webhook, attempts), Labor: n(tariff.Labor, (ms*tariff.LaborBPS+9999)/10000)}
+	p.Total = p.Primary + p.Secondary + p.Witness + p.Ingress + p.Traffic + p.Channel + p.Labor
+	return p
+}

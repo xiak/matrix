@@ -36,11 +36,13 @@ func run(ctx context.Context) error {
 	}
 	defer clear(raw)
 	var cfg struct {
-		Standby *rabbit.Standby `json:"standby,omitempty"`
-		Station *rabbit.Station `json:"station,omitempty"`
-		Redis   string          `json:"redis"`
-		Rabbit  string          `json:"rabbit"`
-		Routes  delivery.Routes `json:"routes"`
+		Protection *protection     `json:"protection,omitempty"`
+		Ingress    []string        `json:"ingress,omitempty"`
+		Standby    *rabbit.Standby `json:"standby,omitempty"`
+		Station    *rabbit.Station `json:"station,omitempty"`
+		Redis      string          `json:"redis"`
+		Rabbit     string          `json:"rabbit"`
+		Routes     delivery.Routes `json:"routes"`
 	}
 	if err = contractjson.DecodeObjectBytes(raw, 1<<20, &cfg); err != nil {
 		return err
@@ -58,17 +60,36 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if cfg.Ingress != nil {
+		if cfg.Protection != nil || cfg.Station != nil || cfg.Standby != nil || cfg.Redis != "" || cfg.Rabbit != "" || cfg.Routes.Registry != "" || cfg.Routes.Credential != "" || len(cfg.Routes.Subscriptions) > 0 {
+			return fmt.Errorf("invalid ingress")
+		}
+		edge, e := nethttp.Ingress(cfg.Ingress)
+		if e != nil {
+			return e
+		}
+		return processhttp.ServeTLSWithBackground(ctx, env("LISTEN_ADDRESS"), edge, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}}, func(ctx context.Context) error { <-ctx.Done(); return nil })
+	}
+	if cfg.Protection != nil && (cfg.Station != nil || cfg.Standby != nil) {
+		return fmt.Errorf("conflicting protection modes")
+	}
 	if cfg.Station != nil {
 		if cfg.Standby != nil || cfg.Rabbit == "" || cfg.Redis != "" || cfg.Routes.Registry != "" || cfg.Routes.Credential != "" || len(cfg.Routes.Subscriptions) > 0 {
 			return fmt.Errorf("invalid station")
 		}
 		return cfg.Station.Serve(ctx, env("LISTEN_ADDRESS"), cfg.Rabbit, pair)
 	}
-	if (cfg.Standby == nil) != (cfg.Routes.OperatorDigest == "") {
+	witness := cfg.Protection != nil && cfg.Protection.Site == 3
+	if witness && (cfg.Rabbit != "" || cfg.Routes.Credential != "" || cfg.Routes.Registry != "" || len(cfg.Routes.Subscriptions) > 0) {
+		return fmt.Errorf("invalid witness")
+	}
+	if (cfg.Standby == nil && (cfg.Protection == nil || witness)) != (cfg.Routes.OperatorDigest == "") {
 		return fmt.Errorf("invalid authority")
 	}
-	if err = cfg.Routes.Prepare(); err != nil {
-		return err
+	if !witness {
+		if err = cfg.Routes.Prepare(); err != nil {
+			return err
+		}
 	}
 	opt, err := redis.ParseURL(cfg.Redis)
 	if err != nil {
@@ -81,7 +102,19 @@ func run(ctx context.Context) error {
 		return err
 	}
 	router := usecase.Router{Store: store, Authority: cfg.Routes, Channel: cfg.Routes, Now: time.Now, Usage: cfg.Routes.Usage()}
-	pool := rabbit.Pool{URL: cfg.Rabbit, Release: cfg.Routes.Release, Router: router}
+	var runVotes func(context.Context) error
+	if p := cfg.Protection; p != nil {
+		store.Protection, runVotes, err = p.open(ctx, env("VOTER_KEY_FILE"), client, cfg.Routes)
+		if err != nil {
+			return err
+		}
+		if witness {
+			return runVotes(ctx)
+		}
+		router.Store = store
+		router.Recovery = &usecase.Continuity{Site: p.Site, Log: store.Protection}
+	}
+	pool := rabbit.Pool{URL: cfg.Rabbit, Release: cfg.Routes.Release, Router: router, Protected: cfg.Protection != nil}
 	var dispatcher *usecase.Dispatcher
 	check := store.Check
 	if cfg.Routes.Elastic {
@@ -104,8 +137,18 @@ func run(ctx context.Context) error {
 			return store.Check(ctx)
 		}
 	}
+	if router.Recovery != nil {
+		router.Recovery.Dispatch = dispatcher
+		check = router.Recovery.Ready
+	}
 	h := nethttp.New(router, cfg.Routes.Authenticate, cfg.Routes.Meter, cfg.Routes.PoolMeter, cfg.Routes.Operator, dispatcher, check)
+	if router.Recovery != nil {
+		h = nethttp.Protected(h, router.Recovery, cfg.Routes.PoolMeter, cfg.Routes.Operator)
+	}
 	return processhttp.ServeTLSWithBackground(ctx, env("LISTEN_ADDRESS"), h, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}}, func(ctx context.Context) error {
+		if router.Recovery != nil {
+			return supervise(ctx, runVotes, store.Protection.Run, router.Recovery.Monitor, dispatcher.Run)
+		}
 		if dispatcher != nil {
 			return dispatcher.Run(ctx)
 		}
