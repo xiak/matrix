@@ -14,7 +14,7 @@ export { ContentPage, type PageCommand, type PageCommandsHandle } from "./conten
 export { Input, type InputProps } from "./input/Input";
 export { TextArea } from "./input/TextArea";
 export { Layout } from "./layout/Layout";
-export { Select, type SelectProps, type SelectOption } from "./select/Select";
+export { NativeSelect, Select, type SelectProps, type SelectOption } from "./select/Select";
 export { Sider } from "./sider/Sider";
 export { Skeleton } from "./skeleton/Skeleton";
 export { CardGridSkeleton, LoadingFeedback, LoadingNotice, PageSkeleton, TableSkeleton, type PageSkeletonLayout } from "./skeleton/PageSkeleton";
@@ -30,7 +30,7 @@ export { ReadBoundary, type ReadBoundaryLabels, type ReadDiagnostic, type ReadSt
 export { Radio, RadioGroup, Checkbox } from "./choice/Choice";
 export { Dialog } from "./dialog/Dialog";
 export { Statistic } from "./statistic/Statistic";
-export { Progress } from "./progress/Progress";
+export { Progress, Spinner } from "./progress/Progress";
 export { Steps } from "./steps/Steps";
 export { Wizard } from "./wizard/Wizard";
 export { Transfer, type TransferOption } from "./transfer/Transfer";

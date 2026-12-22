@@ -9,6 +9,6 @@
   .grid > * { grid-column: span 2; }
 }
 
-@container matrix-metrics (max-width: 22.5rem) {
+@container matrix-metrics (max-width: 16.5rem) {
   .grid > * { grid-column: span 4; }
 }

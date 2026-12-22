@@ -93,7 +93,7 @@
 .railHome[aria-current="page"],
 .railItem[data-selected="true"] {
   background: var(--xiak-color-accent-haze);
-  color: var(--xiak-color-text-global);
+  color: var(--xiak-color-accent-text);
 }
 .railItem[data-selected="true"]:hover { background: var(--xiak-color-accent-haze-hover); }
 .railItem[data-selected="true"]:active { background: var(--xiak-color-accent-haze); }
@@ -255,8 +255,22 @@
 .contextItem:hover::before { background: var(--xiak-color-bg-item-hover); }
 
 .contextItem[data-selected="true"] {
-  color: var(--xiak-color-text-strong);
+  color: var(--xiak-color-accent-text);
+  font-weight: var(--xiak-font-weight-semibold);
 }
+.contextItem::after {
+  position: absolute;
+  inset-inline-start: var(--xiak-spacing-tight);
+  inset-block: var(--xiak-spacing-tight);
+  width: var(--xiak-spacing-micro);
+  border-radius: var(--xiak-radius-pill);
+  background-color: currentColor;
+  transform: scaleY(0);
+  transition: transform var(--xiak-motion-panel) var(--xiak-ease-enter);
+  content: "";
+  pointer-events: none;
+}
+.contextItem[data-selected="true"]::after { transform: scaleY(1); }
 .contextItem[data-selected="true"]::before { background: var(--xiak-color-accent-haze); }
 .contextItem[data-selected="true"]:hover::before { background: var(--xiak-color-accent-haze-hover); }
 .contextItem[data-selected="true"]:active::before { background: var(--xiak-color-accent-haze); }

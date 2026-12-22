@@ -260,7 +260,7 @@ function IntegrityWorkspace({ repository, credential, tenantId, expireCredential
           <FormField id="audit-maximum-records" label={t("verification.maximumRecords")} hint={t("verification.maximumRecordsHint", { maximum: AUDIT_MAX_VERIFY_RECORDS })}>
             <Input id="audit-maximum-records" disabled={busy} inputMode="numeric" min={1} max={AUDIT_MAX_VERIFY_RECORDS} step={1} type="number" value={maximumRecords} onChange={(event) => setMaximumRecords(event.target.value)} />
           </FormField>
-          <Button disabled={busy} type="submit"><ShieldCheck aria-hidden="true" />{t(busy ? "verification.verifying" : "verification.verify")}</Button>
+          <Button loading={busy} type="submit"><ShieldCheck aria-hidden="true" />{t(busy ? "verification.verifying" : "verification.verify")}</Button>
         </form>
         {result ? <section className={styles.verificationResult} aria-live="polite">
           <div className={styles.verificationHeading}><Badge status="success">{t("verification.verified")}</Badge><div><strong>{t(result.complete ? "verification.complete" : "verification.partial")}</strong><span>{t("verification.verifiedAt", { time: format.dateTime(new Date(result.verifiedAt), { dateStyle: "medium", timeStyle: "long" }) })}</span></div></div>
@@ -384,7 +384,7 @@ export function AuditWorkspace({ preview = false, tenantId: accountId }: { previ
         <HelpDisclosure label={t("boundary.title")}>{t("boundary.description")}</HelpDisclosure>
         <div className={styles.queryBar}>
           <Button aria-expanded={filtersOpen} aria-controls="audit-query-filters" ref={filterTrigger} type="button" variant="secondary" onClick={() => setFiltersOpen((value) => !value)}><ListFilter aria-hidden="true" />{t("filters.toggle")}{filterCount ? <Badge status="info">{t("filters.activeCount", { count: filterCount })}</Badge> : null}</Button>
-          <Button aria-label={t("actions.refresh")} disabled={loading} iconOnly size="small" type="button" variant="ghost" onClick={() => setRefreshRevision((value) => value + 1)}><RefreshCcw aria-hidden="true" /></Button>
+          <Button aria-label={t("actions.refresh")} loading={loading} iconOnly size="small" type="button" variant="ghost" onClick={() => setRefreshRevision((value) => value + 1)}><RefreshCcw aria-hidden="true" /></Button>
         </div>
         {filtersOpen ? <AuditFilterPanel initialFilters={appliedFilters} loading={loading} onApply={apply} onReset={reset} /> : null}
         {error ? <EmptyState title={t("errors.title")} description={t(`errors.${error}`)} action={error !== "expired" ? <Button variant="secondary" onClick={() => setRefreshRevision((value) => value + 1)}>{t("actions.retry")}</Button> : undefined} /> : null}
@@ -397,7 +397,7 @@ export function AuditWorkspace({ preview = false, tenantId: accountId }: { previ
           {page.records.length ? <Table aria-label={t("directory.table")} className={styles.auditTable} mobileLayout="stack">
             <thead><tr><th scope="col">{t("columns.action")}</th><th scope="col">{t("columns.actor")}</th><th scope="col">{t("columns.target")}</th><th scope="col">{t("columns.result")}</th></tr></thead>
             <tbody>{page.records.map((record) => <tr key={record.sequence}>
-              <td data-label={t("columns.action")}><button className={styles.recordLink} ref={(node) => { if (node) rowButtons.current.set(record.sequence, node); else rowButtons.current.delete(record.sequence); }} onClick={() => { opener.current = record.sequence; setSelected(record); }}><code>{record.event.action}</code></button><small>{record.source} · {format.dateTime(new Date(record.event.occurredAt), { dateStyle: "medium", timeStyle: "short" })} · #{record.sequence}</small></td>
+              <td data-label={t("columns.action")}><Table.PrimaryAction className={styles.recordLink} ref={(node) => { if (node) rowButtons.current.set(record.sequence, node); else rowButtons.current.delete(record.sequence); }} onClick={() => { opener.current = record.sequence; setSelected(record); }}><code>{record.event.action}</code></Table.PrimaryAction><small>{record.source} · {format.dateTime(new Date(record.event.occurredAt), { dateStyle: "medium", timeStyle: "short" })} · #{record.sequence}</small></td>
               <td data-label={t("columns.actor")}><strong>{record.event.actor.id}</strong><small>{record.event.actor.type === "ROLE" ? t("detail.roleLineage", { session: record.event.actor.roleSession.sessionId, source: record.event.actor.roleSession.sourceUserId ?? record.event.actor.roleSession.sourceServicePrincipalId }) : record.event.actor.type === "USER" && record.event.actor.accessKeyId ? t("detail.accessKeyLineage", { accessKey: record.event.actor.accessKeyId }) : t(`actorTypes.${record.event.actor.type}`)}</small></td>
               <td data-label={t("columns.target")}><strong>{record.event.target.id}</strong><small>{record.event.target.kind}</small></td>
               <td data-label={t("columns.result")}><Badge status={resultStatuses[record.event.result]}>{t(`results.${record.event.result}`)}</Badge></td>

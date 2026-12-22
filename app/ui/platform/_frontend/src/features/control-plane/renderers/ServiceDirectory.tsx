@@ -45,13 +45,15 @@ function MatchText({ text, query }: { text: string; query: string }) {
   return index < 0 ? text : <>{text.slice(0, index)}<mark>{text.slice(index, index + term.length)}</mark>{text.slice(index + term.length)}</>;
 }
 
-function ServiceEntry({ service, query = "", onNavigate, onRemoveFavorite }: { service: ServiceDirectoryItem; query?: string; onNavigate?(): void; onRemoveFavorite?(): void }) {
+function ServiceEntry({ service, query = "", onNavigate, onRemoveFavorite, shortcut }: { service: ServiceDirectoryItem; shortcut?: boolean; query?: string; onNavigate?(): void; onRemoveFavorite?(): void }) {
   const t = useTranslations("ServiceDirectory");
   const favorite = useConsoleUiStore((state) => state.favoriteServices.includes(service.id));
   const toggleFavorite = useConsoleUiStore((state) => state.toggleFavoriteService);
   const visitService = useConsoleUiStore((state) => state.visitService);
+  const CategoryIcon = categoryIcons[service.category];
   return <li className={styles.service}>
     <Link className={styles.serviceLink} data-service-link="true" href={service.href} title={service.description} onAccepted={() => { onNavigate?.(); visitService(service.id); }}>
+      {shortcut ? <CategoryIcon className={styles.categoryIcon} aria-hidden="true" /> : null}
       <span className={styles.serviceName}><span><MatchText query={query} text={service.label} /></span><ArrowUpRight aria-hidden="true" /></span>
       <span className={styles.serviceDescription}><MatchText query={query} text={service.description} /></span>
     </Link>
@@ -62,7 +64,7 @@ function ServiceEntry({ service, query = "", onNavigate, onRemoveFavorite }: { s
 export function CommonServiceLinks() {
   const services = useServiceDirectory();
   return <ul className={styles.commonServices}>
-    {services.filter((service) => ["applications", "postgresql", "devops", "monitoring"].includes(service.id)).map((service) => <ServiceEntry key={service.id} service={service} />)}
+    {services.filter((service) => ["applications", "postgresql", "devops", "monitoring"].includes(service.id)).map((service) => <ServiceEntry key={service.id} service={service} shortcut />)}
   </ul>;
 }
 

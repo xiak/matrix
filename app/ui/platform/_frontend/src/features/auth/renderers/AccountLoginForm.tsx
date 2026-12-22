@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { ArrowRight, LoaderCircle } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { Button, FormField, Alert, Input, PasswordInput, Tabs } from "@ui/xiak";
 import { useSession } from "../application/SessionProvider";
 import { uxPreviewEnabled } from "@/infrastructure/runtime/uxPreviewMode";
@@ -95,8 +95,7 @@ export function AccountLoginForm({ returnTo, onPreviewEnrollment }: { returnTo: 
               placeholder={t("passwordPlaceholder")} required showLabel={t("showPassword")} value={password} />
           </FormField>
           {error ? <Alert status="danger">{t(`errors.${error}`)}</Alert> : null}
-          <Button block disabled={busy || !loginName.trim() || !password} size="large" type="submit">
-            {busy && submission === "login" ? <LoaderCircle aria-hidden="true" className={styles.spinner} /> : null}
+          <Button block disabled={busy || !loginName.trim() || !password} size="large" type="submit" loading={busy && submission === "login"}>
             {t(busy && submission === "login" ? "signingIn" : "signIn")}{!busy ? <ArrowRight aria-hidden="true" /> : null}
           </Button>
         </form>
@@ -105,12 +104,10 @@ export function AccountLoginForm({ returnTo, onPreviewEnrollment }: { returnTo: 
     {uxPreviewEnabled ? <div className={styles.previewEntry}>
       <div className={styles.previewHeading}><strong>{t("previewTitle")}</strong><span>MOCK</span></div>
       <p>{t("previewDescription")}</p>
-      <Button block disabled={busy} onClick={() => void enterPreview()} variant="secondary">
-        {busy && submission === "preview" ? <LoaderCircle aria-hidden="true" className={styles.spinner} /> : null}
+      <Button block disabled={busy} onClick={() => void enterPreview()} variant="secondary" loading={busy && submission === "preview"}>
         {t(busy && submission === "preview" ? "previewPending" : "previewAction")}<ArrowRight aria-hidden="true" />
       </Button>
-      <Button block disabled={busy} onClick={() => void enterMfaPreview()} variant="ghost">
-        {busy && submission === "mfa" ? <LoaderCircle aria-hidden="true" className={styles.spinner} /> : null}
+      <Button block disabled={busy} onClick={() => void enterMfaPreview()} variant="ghost" loading={busy && submission === "mfa"}>
         {t("previewMfaAction")}
       </Button>
       {onPreviewEnrollment ? <Button block disabled={busy} onClick={onPreviewEnrollment} variant="ghost">

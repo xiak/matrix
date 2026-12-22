@@ -1,5 +1,6 @@
 import { Slot } from "@radix-ui/react-slot";
 import { forwardRef, type ButtonHTMLAttributes } from "react";
+import { Spinner } from "../progress/Progress";
 import { classNames } from "../utils";
 import styles from "./Button.module.css";
 
@@ -7,13 +8,18 @@ export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "ghost" | "danger";
   size?: "small" | "default" | "large";
   block?: boolean;
-  asChild?: boolean;
   iconOnly?: boolean;
-};
+} & (
+  | { asChild: true; loading?: never }
+  | { asChild?: false; loading?: boolean }
+);
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
   {
     asChild = false,
+    loading = false,
+    children,
+    disabled,
     iconOnly = false,
     block = false,
     className,
@@ -27,6 +33,10 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   const Element = asChild ? Slot : "button";
   return (
     <Element
+      {...props}
+      aria-busy={loading || props["aria-busy"]}
+      data-loading={loading || undefined}
+      disabled={loading || disabled}
       className={classNames(
         styles.button,
         styles[variant],
@@ -37,7 +47,8 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       )}
       ref={ref}
       type={asChild ? undefined : type}
-      {...props}
-    />
+    >
+      {loading ? <><Spinner />{children}</> : children}
+    </Element>
   );
 });

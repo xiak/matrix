@@ -3,7 +3,7 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
-import { ArrowLeft, ArrowRight, CheckCircle2, LoaderCircle, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ArrowRight, CheckCircle2, ShieldCheck } from "lucide-react";
 import { Alert, Button, FormField, Input, PasswordInput } from "@ui/xiak";
 import { uxPreviewEnabled } from "@/infrastructure/runtime/uxPreviewMode";
 import { useSession } from "../application/SessionProvider";
@@ -106,8 +106,7 @@ export function AuthenticationChallengeForm({ returnTo }: { returnTo: string }) 
       {mismatch ? <Alert status="danger">{t("errors.passwordMismatch")}</Alert> : null}
       {invalidProductBounds ? <Alert status="danger">{t("errors.passwordPolicy")}</Alert> : null}
       {session.error ? <Alert status="danger">{t(`errors.${session.error}`)}</Alert> : null}
-      <Button block disabled={busy || !newPassword || !confirmedPassword} size="large" type="submit">
-        {busy ? <LoaderCircle aria-hidden="true" className={styles.spinner} /> : null}
+      <Button block disabled={busy || !newPassword || !confirmedPassword} size="large" type="submit" loading={busy}>
         {t(busy ? "changingChallengePassword" : "changeChallengePassword")}
       </Button>
     </form> : <form aria-busy={busy} className={styles.form} onSubmit={verify}>
@@ -117,8 +116,7 @@ export function AuthenticationChallengeForm({ returnTo }: { returnTo: string }) 
       </FormField>
       {uxPreviewEnabled ? <p className={styles.previewChallengeHint}>{t("previewChallengeHint", { code: previewTotpCode(previewPersonalMfaSnapshot()) })}</p> : null}
       {session.error ? <Alert status="danger">{t(`errors.${session.error}`)}</Alert> : null}
-      <Button block disabled={busy || code.length !== 6} size="large" type="submit">
-        {busy ? <LoaderCircle aria-hidden="true" className={styles.spinner} /> : null}
+      <Button block disabled={busy || code.length !== 6} size="large" type="submit" loading={busy}>
         {t(busy ? "verifyingCode" : "verifyCode")}{!busy ? <ArrowRight aria-hidden="true" /> : null}
       </Button>
       <Button block disabled={busy} onClick={session.enterAuthenticatorRecovery} type="button" variant="secondary">

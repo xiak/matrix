@@ -552,9 +552,6 @@ details.statementRule > summary { padding-block: var(--xiak-spacing-tight); }
 .permissionSources { display: grid; gap: var(--xiak-spacing-micro); font-size: var(--xiak-font-size-small); color: var(--xiak-color-text-muted); }
 .identitySection { display: grid; min-width: 0; gap: var(--xiak-spacing-default); }
 .identitySection h3 { margin: 0; font-size: var(--xiak-font-size-body); color: var(--xiak-color-text-strong); }
-.userLink { padding: 0; border: 0; background: transparent; color: var(--xiak-color-accent-text); font: inherit; font-weight: var(--xiak-font-weight-semibold); text-align: left; cursor: pointer; }
-.userLink:hover { text-decoration: underline; }
-.userLink:focus-visible { outline: 0.125rem solid var(--xiak-color-border-focus); outline-offset: 0.25rem; border-radius: var(--xiak-radius-small); }
 @media (min-width: 43.8281em) {
   .roleDirectoryTrust { min-width: 10rem; }
   .roleDirectorySummary { min-width: 9rem; }

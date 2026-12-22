@@ -16,7 +16,8 @@
   cursor: pointer;
   outline: none;
   transition:
-    background var(--xiak-motion-fast) var(--xiak-ease-standard),
+    translate var(--xiak-motion-fast) var(--xiak-ease-standard),
+    background-color var(--xiak-motion-fast) var(--xiak-ease-standard),
     border-color var(--xiak-motion-fast) var(--xiak-ease-standard),
     color var(--xiak-motion-fast) var(--xiak-ease-standard);
 }
@@ -26,7 +27,7 @@
   outline-offset: 0.125rem;
 }
 
-.button:disabled {
+.button:disabled:not([data-loading]) {
   border-color: var(--xiak-color-border-subtle);
   background: var(--xiak-color-bg-control-hover);
   color: var(--xiak-color-text-disabled);
@@ -89,7 +90,7 @@
   color: var(--xiak-color-text-muted);
 }
 .ghost:hover:not(:disabled) { background: var(--xiak-color-bg-item-hover); color: var(--xiak-color-text-strong); }
-.ghost:disabled { border-color: transparent; background: transparent; }
+.ghost:disabled:not([data-loading]) { border-color: transparent; background: transparent; }
 .secondary:active:not(:disabled), .ghost:active:not(:disabled) {
   background: var(--xiak-color-bg-control-pressed);
   color: var(--xiak-color-text-strong);
@@ -116,4 +117,19 @@
 .iconOnly { flex: none; padding: 0; width: var(--xiak-control-height); }
 .iconOnly.small { width: var(--xiak-control-height-small); }
 .iconOnly.large { width: var(--xiak-control-height-large); }
+
+/* Loading replaces the action glyph without losing the accessible name. */
+.button[data-loading] { cursor: progress; }
+.button[data-loading] > svg:not(:first-child) { display: none; }
+.button[data-loading].ghost { background: var(--xiak-color-bg-item-hover); }
+.button[aria-expanded="true"]:is(.ghost, .secondary):enabled {
+  background: var(--xiak-color-accent-haze);
+  color: var(--xiak-color-accent-text);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .button:active:not(:disabled, [aria-disabled="true"]) { translate: 0 1px; }
+}
+@media (forced-colors: active) {
+  .button:disabled { color: GrayText; }
+}
 }

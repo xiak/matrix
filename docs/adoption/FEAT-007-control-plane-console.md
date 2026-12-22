@@ -9,7 +9,9 @@
 
 | Donor | Commit | Worktree policy |
 | --- | --- | --- |
-| Complete Discord-style Next.js UI | `69336e51f94fa98f6aa278fa4c62382e224dbeaf` | Sole architecture and visual-style donor; read only through Git object commands and exclude its worktree. |
+| MATRIX shared UI | `a8d29414b1681a578340d39825fcfd3b76b96c3b` | `REUSE` Xiak public exports, themes, SSR, keyboard and native form semantics. `ADAPT` shared control states, shell surfaces, table actions and loading feedback. `REJECT` duplicate feature styles for the same interaction. |
+| [Semi Design](https://github.com/DouyinFE/semi-design/tree/e87b11535de2bd3b91d671456c322e1739e23e5f/packages/semi-foundation) | `e87b11535de2bd3b91d671456c322e1739e23e5f` | `REFERENCE` button state transitions, tabs emphasis and separate modal surface and mask timing. `REJECT` runtime imports, global resets, copied assets and keeping inactive sensitive forms mounted for exit effects. |
+| Complete Discord-style Next.js UI | `69336e51f94fa98f6aa278fa4c62382e224dbeaf` | Initial architecture and visual-style donor; read only through Git object commands and exclude its worktree. |
 | IAM self-service password replacement | `94cabe999378b7fdae9b5074546aab156e1d7553` | `ADAPT` only the public current-password/new-password command, default-true `revokeOtherSessions` rule, required-replacement override and closed success receipt. `REUSE` this console's existing Session provider, password form, public controls and leave/focus owner. `REJECT` caller Account/Session selectors, password persistence or automatic secret replay, invented completion APIs, donor UI/backend/WIP and inherited acceptance. |
 | PaaS product-design record | `338d9b5fcb820120c32265e380c55e5f171cdb75` | Product-boundary reference only; it is not a second UI architecture or style donor. |
 | Matrix shared interaction fixes | `21b469b343d83a190acc0a3bb34a29b5294191ad` | This repository, fixed Git objects; backport bounded behavior to the existing cloud UI owner, not its replacement shell. |

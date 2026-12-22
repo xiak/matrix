@@ -26,4 +26,14 @@
   .steps ol { display: none; }
   .compact { display: block; }
 }
+
+.marker, .progress > span, .steps li::after {
+  transition: background-color var(--xiak-motion-panel), color var(--xiak-motion-panel), border-color var(--xiak-motion-panel);
+}
+.steps button:enabled:hover { color: var(--xiak-color-accent-text); }
+.steps li[aria-current="step"] .marker { box-shadow: var(--xiak-shadow-focus); }
+@media (prefers-reduced-motion: no-preference) {
+  .marker svg { animation: complete var(--xiak-motion-panel) var(--xiak-ease-select); }
+}
+@keyframes complete { from { transform: scale(0.5); } }
 }

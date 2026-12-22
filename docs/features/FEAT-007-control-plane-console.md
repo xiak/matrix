@@ -174,17 +174,80 @@ schema beyond those real implementations.
     visual system. Account aliases and qualified login likewise remain owned by
     the accepted Account contract.
 
-## Theme contrast
+## Shared console interaction system
 
-The shared `@ui/xiak` button owns its foreground/background token pair in all
-three themes. The global reset is in `xiak.base`, below the component styles
-even when Next loads route CSS chunks in a different order. In particular,
-an anchor rendered as a primary button must retain `--text-on-accent` instead
-of inheriting ordinary page text. The real local dashboard now uses dark text
-on its cyan dark-theme button; light/mixed themes use white text on the darker
-accent. The style gate checks the existing 234 contrast pairs. Development
-uses the real API unless `NEXT_PUBLIC_MATRIX_UX_PREVIEW=1` explicitly selects
-the isolated preview.
+The same Xiak controls serve the standalone control plane and the full product
+shell. Keep the native 125% scale, existing information hierarchy, diagnostic
+states, responsive navigation and theme choice. Include keyboard, touch,
+reduced motion and forced colors in each interaction. A theme switch must
+also reach a menu opened from a dark shell in a mixed workspace.
+
+### Page and interaction inventory
+
+[Source inventory](../../app/ui/platform/_frontend/scripts/inventory-ui.mjs)
+emits every non-test TSX render owner with its JSX call sites, event and
+state properties, explicit keys and stylesheet references. Stylesheets list
+selectors, transitions, animations and responsive conditions. This is static
+coverage, including guarded branches. It does not imply the user is allowed
+to enter a branch or that a callback ran. Route wrappers delegate to layouts.
+Use the route and scene below to interpret the inventory.
+
+| Surface | Composed controls | Business states and actions |
+| --- | --- | --- |
+| Root, restore, enrollment, recovery and not-found | Brand, account tabs, password fields, menus, feedback, action | Sign in, reveal, switch identity, challenge, recover, retry, return. Clear sensitive data on unmount. |
+| Overview, messages and all shell routes | Header, service directory, regional scope, search, shortcuts, sidebar, inbox, account menu | Open, filter, select, mark read, favorite, change theme or language, leave role and return focus. A full directory covers the previous workspace immediately. |
+| Catalog, regions, quotas, installations and seven product directories with overview, specifications, instances and quotas | Cards, metrics, directory table, detail panel and confirmation | Scope to region, order, inspect, grant, unbind, terminate, retry reads and reconcile unknown commands. |
+| Applications, resources and operations | Filters, tabs, tables, timeline, progress and review | Inspect versions and placement, change configuration and tags, deploy, recover or roll back. Retain focus on return. |
+| Access overview, users, groups, roles, tenants, keys, sessions and creation routes | Selectable table, pagination, transfer, steps, wizard, dialog | Search, select a page, inspect direct and inherited grants, acknowledge, submit once, resume drafts and resolve unknown outcomes. |
+| Policies, configuration, language, service authorization, role access, profiles, federation, SSO, diagnostics, analysis, reports and settings | Editor, disclosures, evidence links, review, read boundary | Expand details, check evidence, manage trust, step up, leave safely and handle denied operations. |
+| Audit, logs with search, topics and collection, monitoring with health and alerts | Toolbar, identifier, table, status, empty and loading feedback | Filter, inspect, verify a range, reset obsolete results and retry. |
+| DevOps, pipelines and environments in both installations | Product workspace, enrollment, native project and repository choices, pool choices, delivery console | Activate, grant, bind, size a pool, track execution, deploy and roll back. Keep native values, form validation and disabled fieldsets. |
+
+### Composition and acceptance
+
+1. Basic controls own typography, color, focus, sizing, pointer feedback,
+   native form behavior, icons and progress. Use semantic tokens from the
+   current surface. Preserve visible labels and match text with its background.
+2. Compositions own selection, overflow, close and focus return, validation,
+   empty and loading layouts. Compose the existing public controls in
+   `@ui/xiak`. A spinner indicates the submitting action only. A disabled
+   sibling or an unavailable permission is not an in-flight operation.
+3. Business components own terms, permissions, requests, navigation, command
+   recovery and cancellation in their feature. Keep API calls and domain
+   decisions out of shared controls. Use the same table actions and choices
+   in identity, audit, managed products and delivery.
+4. Motion is a shared interaction contract across the three levels.
+   [Semi states](https://semi.design/zh-CN/basic/button),
+   [tabs](https://semi.design/zh-CN/navigation/tabs) and
+   [overlays](https://semi.design/zh-CN/show/modal) inform the review.
+   Use short feedback for controls and a separate timing for surfaces.
+   Animate transforms and opacity for movement. Avoid per-row entrance
+   sequences, layout polling, forced delays on navigation and hidden
+   interactive copies. Reduced motion keeps the final state and busy signal.
+
+Verify both static distributions, all themes on workspace and shell, keyboard
+and focus recovery, narrow screens, state changes while requests are pending,
+lightweight rendering and the production export with preview disabled.
+An isolated preview is explicitly selected by `NEXT_PUBLIC_MATRIX_UX_PREVIEW=1`.
+The `xiak.base` reset remains below component styles regardless of route chunk
+order, including for an anchor styled as a primary action.
+
+### Browser evidence for the shared controls
+
+At the initial baseline the inventory covered 186 TSX files with render
+sites. The public controls now include `NativeSelect` for native option
+collections and `Spinner` for localized busy states. The selected theme
+and surface are checked across 360 color pairs. Both static distributions
+passed exact embed comparison locally.
+
+The isolated Chromium preview exercised all 75 exported index paths including
+the two error routes at 1440 and 390 CSS pixels. The IAM users journey
+covered search clearing, immediate picker reopen after Escape, keyboard
+selection, menu to confirmation dialog, disabled confirmation, dismissal,
+focus return and rapid tab changes. No animation or transition started during
+that sequence under reduced motion. A popover releases its outside-pointer
+handler immediately on close. Its trigger supplies the closing feedback.
+The preview does not prove a live identity mutation or product deployment.
 
 ## Ownership and boundaries
 

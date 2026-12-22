@@ -2,8 +2,8 @@
 
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ArrowLeft, ArrowRight, LoaderCircle, ShieldCheck } from "lucide-react";
-import { Alert, Button, FormField, Input } from "@ui/xiak";
+import { ArrowLeft, ArrowRight, ShieldCheck } from "lucide-react";
+import { Alert, Button, FormField, Input, Spinner } from "@ui/xiak";
 import { useSession } from "../application/SessionProvider";
 import { AuthenticatorSetupMaterial } from "./AuthenticatorSetupMaterial";
 import styles from "./LoginRenderer.module.css";
@@ -55,7 +55,7 @@ export function FirstEnrollmentForm() {
     <Alert status="warning">{t("boundary")}</Alert>
 
     {status === "INSPECTING" ? <p aria-live="polite" className={styles.previewChallengeHint}>
-      <LoaderCircle aria-hidden="true" className={styles.spinner} /> {t("checking")}
+      <Spinner /> {t("checking")}
     </p> : null}
 
     {status === "CONTACT_REQUIRED" ? <form className={styles.form} onSubmit={startContact}>
@@ -64,7 +64,7 @@ export function FirstEnrollmentForm() {
           required type="email" value={email} />
       </FormField>
       {session.error ? <Alert status="danger">{errorText(session.error)}</Alert> : null}
-      <Button block disabled={busy || !email.trim()} type="submit">{busy ? <LoaderCircle aria-hidden="true" className={styles.spinner} /> : null}{t("sendContactCode")}<ArrowRight aria-hidden="true" /></Button>
+      <Button block disabled={busy || !email.trim()} type="submit" loading={busy}>{t("sendContactCode")}<ArrowRight aria-hidden="true" /></Button>
     </form> : null}
 
     {status === "CONTACT_PENDING" ? <form className={styles.form} onSubmit={confirmContact}>
@@ -74,13 +74,13 @@ export function FirstEnrollmentForm() {
           onChange={(event) => { setContactCode(event.target.value.replace(/\D/g, "")); session.clearError(); }} pattern="[0-9]{8}" required value={contactCode} />
       </FormField>
       {session.error ? <Alert status="danger">{errorText(session.error)}</Alert> : null}
-      <Button block disabled={busy || contactCode.length !== 8} type="submit">{busy ? <LoaderCircle aria-hidden="true" className={styles.spinner} /> : null}{t("verifyContact")}<ArrowRight aria-hidden="true" /></Button>
+      <Button block disabled={busy || contactCode.length !== 8} type="submit" loading={busy}>{t("verifyContact")}<ArrowRight aria-hidden="true" /></Button>
     </form> : null}
 
     {status === "TOTP_READY" ? <div className={styles.form}>
       <Alert status="success">{t("contactVerified")}</Alert>
       <p>{t("factorHint")}</p>
-      <Button block disabled={busy} onClick={() => void session.startFirstEnrollmentFactor()}>{busy ? <LoaderCircle aria-hidden="true" className={styles.spinner} /> : null}{t("startFactor")}<ArrowRight aria-hidden="true" /></Button>
+      <Button block disabled={busy} onClick={() => void session.startFirstEnrollmentFactor()} loading={busy}>{t("startFactor")}<ArrowRight aria-hidden="true" /></Button>
     </div> : null}
 
     {status === "TOTP_PENDING" && progress?.provisioning ? <form className={styles.form} onSubmit={confirmFactor}>
@@ -91,7 +91,7 @@ export function FirstEnrollmentForm() {
           onChange={(event) => { setFactorCode(event.target.value.replace(/\D/g, "")); session.clearError(); }} pattern="[0-9]{6}" required value={factorCode} />
       </FormField>
       {session.error ? <Alert status="danger">{errorText(session.error)}</Alert> : null}
-      <Button block disabled={busy || factorCode.length !== 6} type="submit">{busy ? <LoaderCircle aria-hidden="true" className={styles.spinner} /> : null}{t("confirmFactor")}<ArrowRight aria-hidden="true" /></Button>
+      <Button block disabled={busy || factorCode.length !== 6} type="submit" loading={busy}>{t("confirmFactor")}<ArrowRight aria-hidden="true" /></Button>
     </form> : null}
 
     {status === "MATERIAL_LOST" || status === "OUTCOME_UNKNOWN" || status === "UNAVAILABLE" ?

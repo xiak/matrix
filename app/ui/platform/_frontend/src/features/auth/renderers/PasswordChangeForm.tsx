@@ -3,7 +3,7 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { ArrowRight, KeyRound, LoaderCircle } from "lucide-react";
+import { ArrowRight, KeyRound } from "lucide-react";
 import { Button, Card, Checkbox, FormField, Alert, PasswordInput, Typography, UnsavedChangesProvider } from "@ui/xiak";
 import { useSession } from "../application/SessionProvider";
 import { useRoleSession } from "../application/RoleSessionProvider";
@@ -112,9 +112,8 @@ function PasswordChangeFields(props: { mode: "required"; returnTo: string } | { 
       {error && (!unknown || error === "logoutUnavailable") ? <Alert status="danger">{t(`errors.${error}`)}</Alert> : null}
   </>;
   const actions = <>
-      <Button block={required} disabled={busy || unknown || !currentPassword || !newPassword || !confirmedPassword} size={required ? "large" : undefined} type="submit">
-        {busy ? <LoaderCircle aria-hidden="true" className={styles.spinner} /> : <ArrowRight aria-hidden="true" />}
-        {busy ? t("savingPassword") : required ? t("savePassword") : self("save")}
+      <Button block={required} disabled={busy || unknown || !currentPassword || !newPassword || !confirmedPassword} size={required ? "large" : undefined} type="submit" loading={busy}>
+        <ArrowRight aria-hidden="true" />{busy ? t("savingPassword") : required ? t("savePassword") : self("save")}
       </Button>
       {props.mode === "self-service" ? <Button disabled={busy} onClick={() => leave(props.onClose)} type="button" variant="ghost">{self("cancel")}</Button> : null}
       {required || unknown ? <Button block={required} disabled={busy} onClick={() => void session.logout()} type="button" variant="ghost">{session.phase === "revoking" ? t("exitingSession") : unknown ? self("signInAgain") : t("exitSession")}</Button> : null}

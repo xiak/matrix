@@ -20,10 +20,7 @@
 .auditTable td > small, .auditTable td > strong { display: block; }
 .auditTable td > small { margin-top: var(--xiak-spacing-narrow); color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
 .auditTable code { white-space: normal; overflow-wrap: anywhere; }
-.recordLink { display: block; max-width: 100%; border: 0; padding: 0; background: transparent; color: var(--xiak-color-accent-text); cursor: pointer; font: inherit; text-align: start; }
 .recordLink code { color: inherit; white-space: normal; word-break: normal; overflow-wrap: break-word; }
-.recordLink:hover { text-decoration: underline; }
-.recordLink:focus-visible { outline: 0.125rem solid var(--xiak-color-border-focus); outline-offset: 0.125rem; }
 .sectionTitle { margin: 0 0 var(--xiak-spacing-default); color: var(--xiak-color-text-strong); font-size: var(--xiak-font-size-subtitle); }
 .resultMeaning { display: grid; gap: var(--xiak-spacing-narrow); padding: var(--xiak-spacing-default); border-inline-start: 0.1875rem solid var(--xiak-color-status-neutral); background: var(--xiak-color-bg-panel-hover); }
 .resultMeaning[data-result="ACCEPTED"] { border-inline-start-color: var(--xiak-color-status-info); }

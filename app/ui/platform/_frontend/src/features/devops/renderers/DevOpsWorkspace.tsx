@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Boxes, GitBranch, Layers3, Plus, RefreshCw, Server } from "lucide-react";
-import { Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
+import { NativeSelect, Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { namePattern, setupClient, type Directory } from "../repositories/provisioning";
@@ -128,10 +128,10 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     {!problem && !directory && <p role="status">{t("loadingWorkspace")}</p>}
     {directory && <>
       {active && view !== "environments" && <div className={styles.header}>
-        <FormField label={t("project")}><select className={styles.select} name="project" value={project}
+        <FormField label={t("project")}><NativeSelect className={styles.select} name="project" value={project}
           disabled={opening} onChange={(event) => setProject(event.currentTarget.value)}>
           {directory.projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
-        </select></FormField>
+        </NativeSelect></FormField>
         <div className={styles.line}>
           <Typography.Text tone="muted">{t("pipelineCount", { count: directory.pipelines.filter((item) => item.projectId === project).length })}</Typography.Text>
           {!salesClosed && <Button variant="ghost" disabled={opening} onClick={() => setAdding(!adding)}>
@@ -144,7 +144,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         <div className={styles.lookup}>
           <FormField label={t("projectName")}><Input name="project-name" pattern={namePattern} maxLength={63} autoComplete="off"
             value={name} placeholder="commerce" required disabled={opening} onChange={(e) => setName(e.currentTarget.value)} /></FormField>
-          <Button type="submit" disabled={!name || opening}>{t(active ? "createProject" : "openProduct")}</Button>
+          <Button type="submit" disabled={!name} loading={opening}>{t(active ? "createProject" : "openProduct")}</Button>
         </div>
       </form>}
       {partial.connections && <Alert status="warning">{t("connection")} · {t(partial.connections)}</Alert>}

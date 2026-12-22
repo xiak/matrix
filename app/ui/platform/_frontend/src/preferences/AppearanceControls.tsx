@@ -38,7 +38,7 @@ export function AppearanceControls({ variant = "toolbar" }: { variant?: "toolbar
     </SelectionMenu>
     <SelectionMenu label={t("language")} value={locale} onValueChange={setLocale}
       options={[{ value: "zh-CN", label: "简体中文" }, { value: "en", label: "English" }]}>
-      <Languages aria-hidden="true" /><span>{locale === "zh-CN" ? "简体中文" : "English"}</span>
+      <Languages aria-hidden="true" /><span className={styles.localeLabel}>{locale === "zh-CN" ? "简体中文" : "English"}</span>
     </SelectionMenu>
   </div>;
 }

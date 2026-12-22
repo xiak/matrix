@@ -21,8 +21,7 @@
     transparent
   );
   transform: translate3d(-100%, 0, 0);
-  animation: shimmer var(--xiak-motion-skeleton) linear infinite;
-  will-change: transform;
+  animation: shimmer var(--xiak-motion-skeleton) linear var(--xiak-motion-dialog) infinite;
 }
 
 @keyframes shimmer {

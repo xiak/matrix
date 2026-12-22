@@ -109,18 +109,9 @@
   border-radius: var(--xiak-radius-small);
 }
 .choices legend { font-weight: 600; padding-inline: .35rem; }
-.choice, .consent {
-  display: flex;
-  align-items: center;
-  gap: .65rem;
-  overflow-wrap: anywhere;
-  cursor: pointer;
-  min-width: 0;
-}
-.choice { flex-wrap: wrap; }
-.consent { align-items: baseline; font-size: .9rem; }
+.choice > span { flex: 1 1 auto; flex-wrap: wrap; gap: var(--xiak-spacing-tight); }
+.consent { font-size: var(--xiak-font-size-body); }
 .choices > * { min-width: 0; }
-.choices input:is([type="checkbox"], [type="radio"]) { margin: 0; flex: none; accent-color: var(--xiak-color-accent-text); }
 .choices code, .setup code { overflow-wrap: anywhere; white-space: normal; }
 .restore { padding: 1rem; border: var(--xiak-border-subtle); border-radius: var(--xiak-radius-small); overflow-wrap: anywhere; }
 .restore p { margin: .5rem 0; }
@@ -135,7 +126,10 @@
   border-radius: var(--xiak-radius-small);
   padding: .65rem;
 }
-.nodeList .choice:has(:checked) { border-color: var(--xiak-color-accent-text); }
+.nodeList .choice:has(:checked) {
+  border-color: var(--xiak-color-accent-text);
+  background-color: var(--xiak-color-accent-haze);
+}
 .nodeList strong { flex: 1 1 auto; }
 
 .workspace, .activation {
@@ -145,7 +139,14 @@
   overflow-wrap: anywhere;
 }
 .workspace { grid-template-columns: minmax(0, 1fr); }
-.workspace .panel { margin: 0; }
+.workspace .panel {
+  margin: 0;
+  padding: var(--xiak-panel-padding);
+  border: var(--xiak-border-subtle);
+  border-radius: var(--xiak-radius-panel);
+  background: var(--xiak-color-bg-panel);
+  box-shadow: var(--xiak-shadow-panel);
+}
 .workspace svg { width: 1.125rem; height: 1.125rem; }
 .resources {
   display: grid;
@@ -162,21 +163,7 @@
 .resources svg { color: var(--xiak-color-accent-text); }
 .activation { gap: .75rem; }
 .activation h3 { margin: 0; }
-.select {
-  box-sizing: border-box;
-  display: block;
-  width: 100%;
-  min-width: 0;
-  max-width: min(100%, 28rem);
-  min-height: 2.25rem;
-  border: var(--xiak-border-subtle);
-  border-radius: var(--xiak-radius-small);
-  padding-inline: .65rem;
-  font: inherit;
-  color: var(--xiak-color-text-strong);
-  background: var(--xiak-color-bg-panel);
-}
-.select:focus-visible { outline: 2px solid var(--xiak-color-accent-text); }
+.select { max-width: min(100%, 28rem); }
 .workspace .header > *, .workspace .lookup > * { max-width: 100%; min-width: 0; }
 .workspace .lookup > :first-child { flex: 1 1 12rem; }
 .workspace .panel > .header > .lookup { flex: 1 1 21rem; max-width: 34rem; }

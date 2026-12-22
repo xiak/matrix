@@ -62,11 +62,11 @@
 }
 
 .enter {
-  animation: popoverEnter var(--xiak-motion-fast) var(--xiak-ease-standard);
+  animation: popoverEnter var(--xiak-motion-panel) var(--xiak-ease-enter);
 }
 
 @keyframes popoverEnter {
-  from { opacity: 0; transform: translateY(calc(-1 * var(--xiak-spacing-micro))); }
+  from { opacity: 0; transform: translateY(calc(-1 * var(--xiak-motion-offset))); }
   to { opacity: 1; transform: none; }
 }
 

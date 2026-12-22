@@ -1,12 +1,19 @@
 "use client";
 
-import { forwardRef, useEffect, useId, useRef, useState, type ButtonHTMLAttributes } from "react";
+import { forwardRef, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type SelectHTMLAttributes } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronDown } from "lucide-react";
 import { classNames } from "../utils";
 import controls from "../form/Control.module.css";
 import menu from "../selection-menu/SelectionMenu.module.css";
 import styles from "./Select.module.css";
+
+/** Keep platform pickers and native form events for directory-backed options. */
+export const NativeSelect = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement>>(
+  function NativeSelect({ className, ...props }, ref) {
+    return <select {...props} ref={ref} className={classNames(controls.control, className)} />;
+  }
+);
 
 export type SelectOption = { value: string; label: string; disabled?: boolean };
 export type SelectProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "defaultValue" | "onChange" | "value" | "type"> & {

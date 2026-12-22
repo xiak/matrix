@@ -1,11 +1,61 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ActionMenu, Alert, Badge, Button, Checkbox, Dialog, FormField, Input, RadioGroup, SearchInput, Select, Table, TablePagination, TableActions, TableSelectionCell, TagEditor, TextArea } from "../index";
+import { ActionMenu, Alert, Badge, Button, Checkbox, Dialog, FormField, Input, NativeSelect, RadioGroup, SearchInput, Select, Table, TablePagination, TableActions, TableSelectionCell, TagEditor, TextArea } from "../index";
 
 afterEach(cleanup);
 describe("shared themed controls", () => {
+  it("locks only the submitting action, retains its name and releases it on retry", async () => {
+    const user = userEvent.setup(), save = vi.fn();
+    const { rerender } = render(<Button loading onClick={save}>Save</Button>);
+    const action = screen.getByRole("button", { name: "Save" });
+    expect(action.getAttribute("aria-busy")).toBe("true");
+    await user.click(action);
+    expect(save).not.toHaveBeenCalled();
+    rerender(<Button disabled onClick={save}>Save</Button>);
+    expect(action.hasAttribute("aria-busy")).toBe(false);
+    await user.click(action);
+    expect(save).not.toHaveBeenCalled();
+    rerender(<Button onClick={save}>Save</Button>);
+    await user.click(action);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps native form submission, validity and reset behavior for directory choices", async () => {
+    const user = userEvent.setup();
+    render(<form><FormField label="Project"><NativeSelect name="project" required>
+      <option value="">Choose</option><option value="team">Team</option>
+    </NativeSelect></FormField></form>);
+    const select = screen.getByRole("combobox", { name: "Project" }) as HTMLSelectElement;
+    expect(select.checkValidity()).toBe(false);
+    await user.selectOptions(select, "team");
+    expect(new FormData(select.form!).get("project")).toBe("team");
+    select.form!.reset();
+    expect(select.checkValidity()).toBe(false);
+  });
+
+  it("leaves Escape to the IME and to the enclosing surface once search is empty", async () => {
+    const user = userEvent.setup(), escape = vi.fn();
+    function Directory() {
+      const [value, setValue] = useState("redis");
+      return <div onKeyDown={escape}><SearchInput aria-label="Search" value={value}
+        onChange={e => setValue(e.target.value)} clearAction={{ label: "Clear", onClear: () => setValue("") }} /></div>;
+    }
+    render(<Directory />);
+    const search = screen.getByRole("searchbox") as HTMLInputElement;
+    search.focus();
+    fireEvent.keyDown(search, { key: "Escape", isComposing: true });
+    expect(search.value).toBe("redis");
+    escape.mockClear();
+    await user.keyboard("{Escape}");
+    expect(search.value).toBe("");
+    expect(document.activeElement).toBe(search);
+    expect(escape).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(escape).toHaveBeenCalledOnce();
+  });
+
   it("keeps table selection mixed state keyboard-operable without making the row itself an action", async () => {
     const user = userEvent.setup(), select = vi.fn();
     render(<Table aria-label="Users"><thead><tr><TableSelectionCell header label="Select this page" checked="mixed" onChange={select} /><th>Name</th></tr></thead><tbody><tr><td /><td>admin</td></tr></tbody></Table>);
@@ -165,6 +215,19 @@ describe("shared themed controls", () => {
     expect(document.activeElement).toBe(search);
     expect(screen.queryByRole("button")).toBeNull();
   });
+  it("accepts an immediate reopen after dismissing a picker without changing the choice", async () => {
+    const user = userEvent.setup(), change = vi.fn();
+    render(<Select aria-label="Team" options={[{ value: "a", label: "A" }, { value: "b", label: "B" }]} onValueChange={change} />);
+    const trigger = screen.getByRole("combobox", { name: "Team" });
+    await user.click(trigger);
+    await user.keyboard("{Escape}");
+    await user.click(trigger);
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    expect(change).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("option", { name: "B" }));
+    expect(change).toHaveBeenCalledExactlyOnceWith("b");
+  });
+
   it("opens at the selected option, skips disabled choices and returns keyboard focus", async () => {
     const user = userEvent.setup();
     render(<Select aria-label="Region" defaultValue="b" options={[{ value: "a", label: "Alpha", disabled: true }, { value: "b", label: "Beta" }, { value: "c", label: "Charlie" }]} />);

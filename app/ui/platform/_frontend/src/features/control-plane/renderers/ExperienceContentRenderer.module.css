@@ -14,19 +14,24 @@
   border: var(--xiak-border-width) var(--xiak-border-style) var(--xiak-color-border-accent);
   border-radius: var(--xiak-radius-panel);
   padding: var(--xiak-spacing-roomy);
-  background: var(--xiak-color-bg-panel);
+  background: linear-gradient(115deg, var(--xiak-color-accent-haze), var(--xiak-color-bg-panel) 75%);
+  box-shadow: var(--xiak-shadow-panel);
 }
 
 .welcomeCard > div:first-child {
   display: grid;
+  min-width: 0;
   max-width: 42.5rem;
   gap: var(--xiak-spacing-tight);
 }
+
+.welcomeCard > div:first-child > :first-child { color: var(--xiak-color-accent-text); }
 
 .welcomeCard p,
 .readinessCard p {
   color: var(--xiak-color-text-muted);
   line-height: 1.65;
+  text-wrap: pretty;
 }
 
 .quickActions {
@@ -652,7 +657,7 @@
     display: none;
   }}
 
-@container matrix-page-content (max-width: 47.5rem) {
+@container matrix-page-content (max-width: 38rem) {
   .welcomeCard {
     align-items: flex-start;
     flex-direction: column;
@@ -663,8 +668,10 @@
     width: 100%;
   }
 
-  .quickActions > a { flex: 1; }
+  .quickActions > * { flex: 1 1 auto; }
+}
 
+@container matrix-page-content (max-width: 47.5rem) {
   .deliveryGrid {
     grid-template-columns: 1fr;
   }
@@ -679,10 +686,12 @@
 
   .resourceFacts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }}
+  }
+}
 
 @container matrix-page-content (max-width: 30rem) {
-    .quickActions {
+  .welcomeCard { gap: var(--xiak-spacing-comfortable); padding: var(--xiak-panel-padding); }
+  .quickActions {
     flex-direction: column;
   }
   .operationHeading {

@@ -45,4 +45,15 @@
 }
 .helpBody > p { margin: 0; }
 .helpBody > p + p { margin-block-start: var(--xiak-spacing-narrow); }
+
+.help > summary { transition: color var(--xiak-motion-fast), background-color var(--xiak-motion-fast); }
+.help > summary > svg:last-child { transition: transform var(--xiak-motion-panel) var(--xiak-ease-standard); }
+@media (prefers-reduced-motion: no-preference) {
+  .alert:is([role="status"], [role="alert"]) {
+    animation: announce var(--xiak-motion-panel) var(--xiak-ease-enter);
+  }
+}
+@keyframes announce {
+  from { opacity: 0.45; transform: translateY(calc(-1 * var(--xiak-motion-offset))); }
+}
 }

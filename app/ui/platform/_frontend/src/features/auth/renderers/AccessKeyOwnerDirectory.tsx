@@ -51,7 +51,7 @@ export function AccessKeyOwnerDirectory({ scene, busy = false, loading = false, 
     {filtered.length ? <Table aria-label={t("keyUserDirectory")} aria-busy={filtering || loading || undefined} mobileLayout="stack" className={styles.ownerDirectoryTable}>
       <thead><tr><th scope="col">{t("owner")}</th><th scope="col">{t("state")}</th></tr></thead>
       <tbody>{visible.map((user) => <tr key={user.id}>
-        <td data-label={t("owner")}><button aria-label={t("keyManageNamed", { name: user.loginName })} className={`${styles.identity} ${styles.identityLink}`} disabled={blocked} onClick={() => onOpen(user.id)}><UserRound aria-hidden="true" /><span><strong>{user.name}</strong><small>{user.loginName} · {user.id}</small></span></button></td>
+        <td data-label={t("owner")}><Table.PrimaryAction aria-label={t("keyManageNamed", { name: user.loginName })} className={`${styles.identity} ${styles.identityLink}`} disabled={blocked} onClick={() => onOpen(user.id)}><UserRound aria-hidden="true" /><span><strong>{user.name}</strong><small>{user.loginName} · {user.id}</small></span></Table.PrimaryAction></td>
         <td data-label={t("state")}><Badge status={user.enabled ? "success" : "neutral"}>{t(user.enabled ? "enabled" : "disabled")}</Badge></td>
       </tr>)}</tbody>
     </Table> : <EmptyState title={t(query ? "keyNoMatchingUsers" : "keyNoUsers")} description={t(query ? "keyNoMatchingUsersHint" : "keyPrimary")}

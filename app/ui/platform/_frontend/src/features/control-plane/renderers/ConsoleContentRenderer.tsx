@@ -117,10 +117,10 @@ function InstallationRows({ items, onOpen, triggerRefs }: {
           {items.map((item) => {
             const failure = installationFailureCodes.find(code => code === item.safeFailureCode);
             return <tr key={item.id}>
-              <td>{onOpen ? <button className={styles.instanceLink} ref={(node) => {
+              <td>{onOpen ? <Table.PrimaryAction ref={(node) => {
                 if (node) triggerRefs?.current.set(item.id, node);
                 else triggerRefs?.current.delete(item.id);
-              }} onClick={() => onOpen(item)}>{item.name}</button> : <strong>{item.name}</strong>}<small>{item.engine}</small></td>
+              }} onClick={() => onOpen(item)}>{item.name}</Table.PrimaryAction> : <strong>{item.name}</strong>}<small>{item.engine}</small></td>
               <td data-label={t("status")}><Badge status={item.status}>{t(`installationPhases.${item.phase}`)}</Badge>
                 {item.safeFailureCode ? <small>{failure ? t(`installationFailures.${failure}`) : item.safeFailureCode}</small> : null}
               </td>
