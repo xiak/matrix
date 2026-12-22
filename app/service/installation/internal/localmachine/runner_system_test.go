@@ -232,3 +232,25 @@ func validRunnerSystemTestPlan(slots int) runnerSystemPlan {
 	}
 	return plan
 }
+
+func TestDedicatedRunnerCanOnlyPollItsPinnedGateway(t *testing.T) {
+	const node = "mxp-111111111111111111111111-east"
+	plan := validRunnerSystemTestPlan(1)
+	plan.NodeID = node
+	plan.Slots[0].Identity = plan.RunnerNamespace + "/nodes/" + node + "/slots/1"
+	account := runnerSystemAccount{Index: 1, Name: "matrix-devops-1", UID: 2001, GID: 3001}
+	unit, err := renderRunnerService(plan, plan.Slots[0], account)
+	if err != nil || !bytes.Contains(unit, []byte("MATRIX_DEVOPS_RUNNER_POOL_ORIGIN=https://192.0.2.10:18448\n")) ||
+		!bytes.Contains(unit, []byte("LoadCredential=pool-ca.pem:/etc/matrix-devops/runner-pool-ca.pem\n")) {
+		t.Fatal("missing pinned pool transport", err)
+	}
+	rules, err := renderRunnerFirewall(plan, []runnerSystemAccount{account})
+	if err != nil || bytes.Count(rules, []byte("tcp dport")) != 2 || !bytes.Contains(rules, []byte("meta skuid 2001 ip daddr 192.0.2.10 tcp dport 18448 accept\n")) || !bytes.Contains(rules, []byte("meta skuid 2001 reject")) {
+		t.Fatal("pool endpoint escaped the slot firewall", err)
+	}
+	plan.Slots = append(plan.Slots, validRunnerSystemTestPlan(2).Slots[1])
+	plan.Slots[1].Identity = plan.RunnerNamespace + "/nodes/" + node + "/slots/2"
+	if validateRunnerSystemPlan(plan) == nil {
+		t.Fatal("dedicated host advertised a second independent node")
+	}
+}

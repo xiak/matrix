@@ -588,7 +588,14 @@ try {
           ]);
           assert.equal(ack.status(),200);
           const saved = await ack.json();
-          assert.deepEqual(saved,{id:"commerce",parallelism,paused,version});
+          const policy={id:"commerce",parallelism,paused,version};
+          if(version>1){
+            const nodes=await workspace.locator('input[name="poolNode"]:checked').evaluateAll(list=>list.map(n=>n.value).sort());
+            assert.equal(nodes.length,4);
+            assert.equal(new Set(nodes).size,4);
+            Object.assign(policy,{nodeIds:nodes.join(","),minNodes:1});
+          }
+          assert.deepEqual(saved,policy);
           report.execution.poolPolicy=saved;
           await workspace.getByText(paused ? /^执行器池已暂停$|^Pool paused$/ : /^执行器池已启用$|^Pool enabled$/).waitFor();
         };
@@ -667,7 +674,7 @@ try {
           await button(/恢复执行器|Resume executor/).waitFor();
           phase("paused");
         } else if (process.env.MATRIX_CONSOLE_ACTION==="join-pool") {
-          for(const service of ["freight","tax"]) {
+          for(const service of ["freight","tax","packing"]) {
             phase("discover-"+service);
             await button(/^创建流水线$|^Create pipeline$/).click();
             await fill("connection","phase1-source");
@@ -703,26 +710,41 @@ try {
             assert.equal(executor.command.deploy,true);
             await workspace.getByText(/^已就绪$|^Ready$/).first().waitFor({timeout:75000});
           }
-          assert.equal(calls.filter(x=>x==="POST register 200").length,2);
-          assert.equal(calls.filter(x=>x==="POST deployments 202").length,2);
+          assert.equal(calls.filter(x=>x==="POST register 200").length,3);
+          assert.equal(calls.filter(x=>x==="POST deployments 202").length,3);
           phase("joined");
-        } else if (["pool-stop","pool-resume","pool-expand"].includes(process.env.MATRIX_CONSOLE_ACTION)) {
+        } else if (["pool-stop","pool-resume","pool-expand","pool-reduce","pool-idle"].includes(process.env.MATRIX_CONSOLE_ACTION)) {
           const action=process.env.MATRIX_CONSOLE_ACTION;
           phase("manage");
           await button(/^管理执行器池$|^Manage executor pool$/).click();
           await fill("connection","phase1-source");
           await button(/^打开执行器池$|^Open pool$/).click();
-          for(const name of ["phase1","freight","tax"]) await workspace.getByText(name+"-pipeline",{exact:true}).waitFor();
+          for(const name of ["phase1","freight","tax","packing"]) await workspace.getByText(name+"-pipeline",{exact:true}).waitFor();
           await page.setViewportSize({width:360,height:800});
           assert.ok(await workspace.evaluate((el)=>el.scrollWidth<=el.clientWidth+1));
           await page.setViewportSize({width:1280,height:900});
-          if(action==="pool-expand") {
-            await button(/^2 个名额$|^2 concurrent$/).click();
-            await savePool(2,false,4);
+          if(action==="pool-stop"){
+            for (const label of ["east","west","north","south"]) await workspace.getByRole("checkbox",{name:new RegExp(label)}).check();
+            await button(/^暂停整个池$|^Pause pool$/).click();
+            await savePool(1,true,2);
+          }else if(action==="pool-reduce"){
+            await button(/^1 个名额$|^1 concurrent$/).click();
+            await savePool(1,false,4);
+          }else if(action==="pool-idle"){
+            const [r]=await Promise.all([
+              page.waitForResponse(x=>new URL(x.url()).pathname.endsWith("/phase1-source/capacity")),
+              button(/^刷新节点$|^Refresh nodes$/).click()
+            ]);
+            const current=await r.json();
+            assert.deepEqual(current.capacity.nodes.map(n=>n.state).sort(),["OFFLINE","OFFLINE","READY","STANDBY"]);
+            assert.equal(current.policy.minNodes,1);
+            assert.equal(current.policy.parallelism,3);
+            report.execution.poolPolicy=current.policy;
+            report.execution.nodes=current.capacity.nodes.map(({name,state})=>({name,state}));
           }else{
-            const stop=action==="pool-stop";
-            await button(stop ? /^暂停整个池$|^Pause pool$/ : /^恢复整个池$|^Resume pool$/).click();
-            await savePool(1,stop,stop?2:3);
+            if(action==="pool-resume") await button(/^恢复整个池$|^Resume pool$/).click();
+            await button(/^3 个名额$|^3 concurrent$/).click();
+            await savePool(3,false,action==="pool-resume"?3:5);
           }
           phase(action);
         } else if (process.env.MATRIX_CONSOLE_ACTION==="rollback") {

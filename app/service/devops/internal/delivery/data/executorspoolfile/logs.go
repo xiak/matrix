@@ -135,6 +135,9 @@ func (spool *Spool) ReadLogs(
 	if err != nil {
 		return devopsbuildv1.LogBatch{}, false, err
 	}
+	if request.RunnerSet != "" && execution.state.Phase != phaseTerminal {
+		return devopsbuildv1.LogBatch{}, false, nil
+	}
 	for _, batch := range batches {
 		if batch.Previous.LastSequence == afterSequence {
 			return batch, true, nil
@@ -175,7 +178,7 @@ func readLogBatches(
 			return nil, err
 		}
 		batch, err := devopsbuildv1.DecodeLogBatch(execution.request, content)
-		if err != nil || logFileName(batch.Next.LastSequence) != name ||
+		if err != nil || execution.logName(batch.Next.LastSequence) != name ||
 			batch.Previous != current || batch.Step.Ordinal <= lastStep {
 			return nil, errors.Join(ErrUnavailable, err)
 		}
@@ -216,7 +219,7 @@ func appendLogBatch(
 		return errors.Join(ErrUnavailable, writeErr, closeErr)
 	}
 	if err := root.Rename(
-		temporary, execution.key+"/"+logFileName(batch.Next.LastSequence),
+		temporary, execution.key+"/"+execution.logName(batch.Next.LastSequence),
 	); err != nil {
 		return errors.Join(ErrUnavailable, err)
 	}
@@ -249,6 +252,13 @@ func createLogTemporary(
 		}
 	}
 	return "", nil, ErrUnavailable
+}
+
+func (e storedExecution) logName(n uint64) string {
+	if e.request.RunnerSet != "" {
+		return e.state.RunnerID + "." + logFileName(n)
+	}
+	return logFileName(n)
 }
 
 func logFileName(lastSequence uint64) string {

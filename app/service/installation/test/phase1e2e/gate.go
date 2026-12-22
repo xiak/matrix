@@ -5349,8 +5349,8 @@ func verifyIndependentApplication(ctx context.Context, root, id, phase string) e
 	}
 	if phase == "stop-pool-services" && os.Getenv("MATRIX_COMPOSE_DELIVERY") != "" {
 		// Retirement requires every workload stopped and its capacity released.
-		// Stop only the two deployments proved by the composed delivery gate.
-		for _, target := range []paasv1.ResourceID{"freight-deploy", "tax-deploy"} {
+		// Stop only the three deployments proved by the composed delivery gate.
+		for _, target := range []paasv1.ResourceID{"freight-deploy", "tax-deploy", "packing-deploy"} {
 			live, err := g.edge.waitDeployment(ctx, bearer, target, 2, paasv1.DeploymentReady)
 			if err != nil || live.Metadata.ID != target || live.Spec.ApplicationRevisionID != live.Status.ObservedApplicationRevisionID {
 				return fail("pool-service-deployment")

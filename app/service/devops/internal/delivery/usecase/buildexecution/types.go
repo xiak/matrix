@@ -37,6 +37,7 @@ var (
 // Command closes every mutable lookup before an executor effect. Revision and
 // Archive are the exact immutable records selected by the PipelineRun input.
 type Command struct {
+	RunnerSet  string
 	Lease      runlifecycle.Lease
 	Revision   devopsv1.PipelineRevision
 	Archive    sourcearchive.Receipt
@@ -141,6 +142,7 @@ func requestForCommand(value Command) (devopsbuildv1.Request, error) {
 		return devopsbuildv1.Request{}, ErrInvalidCommand
 	}
 	request := devopsbuildv1.Request{
+		RunnerSet:              value.RunnerSet,
 		TenantID:               value.Lease.TenantID,
 		RunID:                  value.Lease.Run.ID,
 		CommandID:              value.Lease.Intent.CommandID,

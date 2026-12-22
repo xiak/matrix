@@ -3,7 +3,10 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "matrix-devops-runner_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "main.go",
+        "pool.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/devops/cmd/matrix-devops-runner",
     visibility = ["//visibility:private"],
     deps = [

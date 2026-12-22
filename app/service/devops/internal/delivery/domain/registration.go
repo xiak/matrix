@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"regexp"
+	"strings"
 	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
@@ -13,6 +14,7 @@ import (
 // A signed account catalog describes capacity, never an executor or an
 // authorization to use any of the listed repositories.
 type Capacity struct {
+	Nodes        []PoolNode                     `json:"nodes,omitempty"`
 	Scope        devops.ResourceScope           `json:"scope"`
 	Connection   devops.ResourceID              `json:"sourceConnectionId"`
 	PublicKey    string                         `json:"publicKey"`
@@ -46,7 +48,59 @@ func (o CapacityObservation) SigningBytes() []byte {
 	raw, _ := json.Marshal(o)
 	return append([]byte("matrix.devops.capacity.v1\n"), raw...)
 }
-func (c Capacity) Digest() string { raw, _ := json.Marshal(c); return ContentDigest(raw) }
+
+// A roster change invalidates pending registrations. Heartbeats and running
+// work are signed observations but do not revoke an unchanged authorization.
+func (c Capacity) Digest() string {
+	c.Nodes = append([]PoolNode(nil), c.Nodes...)
+	for i, n := range c.Nodes {
+		c.Nodes[i] = PoolNode{ID: n.ID, Name: n.Name}
+	}
+	raw, _ := json.Marshal(c)
+	return ContentDigest(raw)
+}
+
+type PoolNode struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+func (c Capacity) Supports(policy PoolPolicy) bool {
+	if policy.Nodes == "" {
+		return true
+	}
+	if !devops.ValidPoolNodes(c.Scope.TenantID, policy.Nodes) {
+		return false
+	}
+	seen := 0
+	for _, n := range c.Nodes {
+		if devops.PoolAllows(policy.Nodes, n.ID) {
+			seen++
+		}
+	}
+	return seen == strings.Count(policy.Nodes, ",")+1
+}
+func (c Capacity) validNodes() bool {
+	if len(c.Nodes) > devops.MaxPoolNodes {
+		return false
+	}
+	names := map[string]bool{}
+	prior := ""
+	for _, n := range c.Nodes {
+		if n.ID <= prior || !devops.IsPoolRunner(n.ID) || !strings.HasPrefix(n.ID, devops.PoolRunnerPrefix(c.Scope.TenantID)) || devops.ValidateID("node", n.Name) != nil || names[n.Name] {
+			return false
+		}
+		switch n.State {
+		case "OFFLINE", "STANDBY", "READY", "VERIFYING", "BUILDING", "DRAINING":
+		default:
+			return false
+		}
+		prior = n.ID
+		names[n.Name] = true
+	}
+	return true
+}
 
 var starterLocator = regexp.MustCompile(`^offline\.matrix\.invalid/[a-z0-9]+([._-][a-z0-9]+)*$`)
 
@@ -54,7 +108,7 @@ func (c Capacity) Validate() error {
 	if !validSignerAndTarget(c.PublicKey, DeliveryTarget{}) || devops.ValidateResourceScope(c.Scope) != nil ||
 		devops.ValidateID("connection", string(c.Connection)) != nil || devops.ValidateSourceConnectionSpec(c.Source) != nil ||
 		c.Source.AdapterID != "source-adapter-gitea-v1" || devops.ValidateDigest("pin", c.RegistryPin) != nil ||
-		len(c.Repositories) == 0 || len(c.Repositories) > 64 {
+		len(c.Repositories) == 0 || len(c.Repositories) > 64 || !c.validNodes() {
 		return ErrPublicationDenied
 	}
 	if s := c.Starter; s != nil && (!c.Hosting || !starterLocator.MatchString(s.Locator) || len(s.Locator) > 128 ||
@@ -135,16 +189,34 @@ const MaxPoolRoutes = 16
 
 type PoolPolicy struct {
 	ID          devops.ResourceID `json:"id"`
+	Nodes       string            `json:"nodeIds,omitempty"`
+	MinNodes    int               `json:"minNodes,omitempty"`
 	Parallelism int               `json:"parallelism"`
 	Paused      bool              `json:"paused"`
 	Version     uint64            `json:"version"`
+}
+
+func (p PoolPolicy) validSize() bool {
+	if p.Nodes == "" {
+		return p.MinNodes == 0 && p.Parallelism >= 1 && p.Parallelism <= 2
+	}
+	return devops.ValidPoolNodes("", p.Nodes) && p.MinNodes >= 1 && p.MinNodes <= p.Parallelism && p.Parallelism <= strings.Count(p.Nodes, ",")+1
+}
+
+// Target returns the number of healthy slots to keep active. Busy slots
+// outside a reduced limit drain, they are never cancelled by scaling.
+func (p PoolPolicy) Target(demand, healthy int) int {
+	if p.Nodes == "" || p.Paused || healthy <= 0 {
+		return 0
+	}
+	return min(healthy, p.Parallelism, max(p.MinNodes, demand))
 }
 
 // The requested version is the successor, or an exact retry of the last
 // decision. No version may change the identity of an existing pool.
 func (p PoolPolicy) Apply(next PoolPolicy) error {
 	if devops.ValidateID("poolId", string(next.ID)) != nil || next.Version == 0 || next.Version > devops.MaximumContractInteger ||
-		next.Parallelism < 1 || next.Parallelism > 2 {
+		!next.validSize() {
 		return ErrPublicationDenied
 	}
 	if p == next {

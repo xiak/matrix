@@ -248,3 +248,33 @@ it("opens a second authorization without reusing the first pipeline's consent or
   expect((screen.getByRole("button", { name: /授权并注册|Authorize and register/ }) as HTMLButtonElement).disabled).toBe(true);
   expect(f).toHaveBeenCalledTimes(2);
 });
+
+it("scales only selected nodes and refreshes observed state without changing membership", async () => {
+  const nodes = ["east", "west", "south"].map((name, i) => ({
+    id: "pool-" + "a".repeat(24) + "-" + String(i).repeat(64), name, state: "STANDBY"
+  }));
+  const capacity = { ...shared.capacity, nodes };
+  const policy = { ...shared.policy, version: 5, parallelism: 3, minNodes: 2, nodeIds: nodes.map((n) => n.id).join(",") };
+  const f = vi.fn();
+  for (const value of [[slot], { ...shared, capacity }, policy, {
+    ...shared, policy, capacity: { ...capacity, nodes: nodes.map((n, i) => i ? n : { ...n, state: "BUILDING" }) }
+  }]) f.mockResolvedValueOnce(Response.json(value));
+  vi.stubGlobal("fetch", f);
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: /管理执行器池|Manage executor pool/ }));
+  fireEvent.change(screen.getByRole("textbox", { name: /代码源标识|source ID/ }), { target: { value: "source" } });
+  fireEvent.click(screen.getByRole("button", { name: /打开执行器池|Open pool/ }));
+  const choices = await screen.findAllByRole("checkbox");
+  expect(choices).toHaveLength(3);
+  for (const c of [...choices].reverse()) fireEvent.click(c);
+  fireEvent.click(screen.getByRole("button", { name: /3 个名额|3 concurrent/ }));
+  fireEvent.click(screen.getByRole("button", { name: /2 台常驻|2 warm/ }));
+  fireEvent.click(screen.getByRole("button", { name: /保存执行器池|Save pool/ }));
+  await screen.findByText(/执行器池已启用|Pool enabled/);
+  expect(JSON.parse(f.mock.calls[2]![1].body)).toEqual(policy);
+  fireEvent.click(screen.getByRole("button", { name: /刷新节点|Refresh nodes/ }));
+  await screen.findByText(/构建中|Building/);
+  expect(f).toHaveBeenCalledTimes(4);
+  fireEvent.click(choices[0]!);
+  expect(screen.queryByRole("button", { name: /3 个名额|3 concurrent/ })).toBeNull();
+});

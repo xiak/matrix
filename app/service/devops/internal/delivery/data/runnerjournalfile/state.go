@@ -42,7 +42,7 @@ func initialState(
 	assignment devopsbuildv1.Assignment,
 ) (stateRecord, error) {
 	if !validRunnerID(runnerID) || devopsbuildv1.ValidateAssignment(assignment) != nil ||
-		assignment.Mode != devopsbuildv1.AssignmentExecute || assignment.FencingToken != 1 {
+		assignment.Mode != devopsbuildv1.AssignmentExecute || !devopsv1.PoolAllows(assignment.Request.RunnerSet, runnerID) {
 		return stateRecord{}, ErrInvalid
 	}
 	requestDigest, err := devopsbuildv1.DigestRequest(assignment.Request)
@@ -59,7 +59,7 @@ func initialState(
 		Mode:           assignment.Mode,
 		FencingToken:   assignment.FencingToken,
 		LeaseExpiresAt: assignment.LeaseExpiresAt,
-		EffectID:       effectID(assignment.ExecutionID),
+		EffectID:       runnerEffectID(assignment.ExecutionID, runnerID),
 		Steps:          initialStepProgress(assignment.Request),
 	}
 	sealState(&state)
@@ -128,7 +128,7 @@ func validateState(request devopsbuildv1.Request, value stateRecord) error {
 		value.Version > devopsv1.MaximumContractInteger || value.ExecutionID != executionID ||
 		requestDigestErr != nil || value.RequestDigest != requestDigest ||
 		devopsv1.ValidateDigest("runnerState.requestDigest", value.RequestDigest) != nil ||
-		!validRunnerID(value.RunnerID) || !validEffectID(value.EffectID, executionID) ||
+		!validRunnerID(value.RunnerID) || !devopsv1.PoolAllows(request.RunnerSet, value.RunnerID) || value.EffectID != runnerEffectID(executionID, value.RunnerID) ||
 		value.FencingToken == 0 || value.FencingToken > devopsv1.MaximumContractInteger ||
 		validateJournalTime(value.LeaseExpiresAt) != nil ||
 		!value.LeaseExpiresAt.After(request.StartedAt) ||
@@ -143,7 +143,7 @@ func validateState(request devopsbuildv1.Request, value stateRecord) error {
 	}
 	if value.Version == 1 {
 		if value.PreviousDigest != "" || value.Phase != port.RunnerJournalReceived ||
-			value.Mode != devopsbuildv1.AssignmentExecute || value.FencingToken != 1 ||
+			value.Mode != devopsbuildv1.AssignmentExecute ||
 			value.CancellationRequested || value.Steps != initialStepProgress(request) ||
 			value.LogProgress != (runnerlog.Progress{}) ||
 			value.Receipt != nil {
@@ -155,7 +155,7 @@ func validateState(request devopsbuildv1.Request, value stateRecord) error {
 		return ErrUnavailable
 	}
 	if value.Mode == devopsbuildv1.AssignmentExecute {
-		if value.FencingToken != 1 {
+		if value.FencingToken != 1 && request.RunnerSet == "" {
 			return ErrUnavailable
 		}
 	} else if (value.Mode != devopsbuildv1.AssignmentObserve &&
@@ -453,13 +453,18 @@ func effectID(executionID string) string {
 	return "matrix-build-" + strings.TrimPrefix(executionID, "sha256:")[:48]
 }
 
-func validEffectID(value, executionID string) bool {
-	return strings.HasPrefix(executionID, "sha256:") &&
-		len(strings.TrimPrefix(executionID, "sha256:")) == sha256.Size*2 &&
-		value == effectID(executionID)
+func runnerEffectID(executionID, runnerID string) string {
+	if devopsv1.IsPoolRunner(runnerID) {
+		sum := sha256.Sum256([]byte(executionID + "\n" + runnerID))
+		return "matrix-build-" + hex.EncodeToString(sum[:24])
+	}
+	return effectID(executionID)
 }
 
 func validRunnerID(value string) bool {
+	if devopsv1.IsPoolRunner(value) {
+		return true
+	}
 	return len(value) == len("runner-")+sha256.Size*2 &&
 		strings.HasPrefix(value, "runner-") && lowerHex(value[len("runner-"):])
 }

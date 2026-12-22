@@ -32,10 +32,18 @@ export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: 
   const profile = slot?.profile;
   const host = profile?.target;
   const saved = catalog?.policy;
-  const dirty = !saved?.version || saved.id !== policy.id || saved.parallelism !== policy.parallelism || saved.paused !== policy.paused;
-  const canSave = Boolean(catalog && dirty && !busy && (catalog.online || policy.paused) &&
+  const nodes = catalog?.capacity.nodes ?? [];
+  const selected = policy.nodeIds ? policy.nodeIds.split(",") : [];
+  const maxNodes = nodes.length ? selected.length : 2;
+  const selectNode = (id: string) => {
+    const ids = selected.includes(id) ? selected.filter((item) => item !== id) : [...selected, id].sort();
+    const limit = Math.min(policy.parallelism, Math.max(ids.length, 1));
+    setPolicy({ ...policy, parallelism: limit, minNodes: Math.min(policy.minNodes ?? 1, limit), nodeIds: ids.join(",") });
+  };
+  const dirty = !saved?.version || saved.nodeIds !== policy.nodeIds || saved.minNodes !== policy.minNodes || saved.id !== policy.id || saved.parallelism !== policy.parallelism || saved.paused !== policy.paused;
+  const canSave = Boolean(catalog && dirty && !busy && maxNodes > 0 && (catalog.online || policy.paused) &&
     new RegExp("^" + namePattern + "$").test(policy.id));
-  const submit = async (action?: "add" | "save") => {
+  const submit = async (action?: "add" | "save" | "refresh") => {
     if (busy || current.current) return;
     const controller = new AbortController();
     const { signal } = controller;
@@ -48,6 +56,15 @@ export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: 
     try {
       const client = setupClient(tenant, credential, signal);
       const environment = registrationClient(tenant, credential, signal);
+      if (action === "refresh" && !dirty) {
+        setStage("discover");
+        const refreshed = await environment.catalog(alias);
+        if (!signal.aborted) {
+          setCatalog(refreshed);
+          setPolicy(refreshed.policy);
+        }
+        return;
+      }
       if (catalog && (action === "save" || manage)) {
         if (!canSave) return;
         setStage("savingPool");
@@ -118,11 +135,35 @@ export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: 
         <FormField label={t("poolName")}><Input name="poolId" value={policy.id} disabled={Boolean(saved?.version)}
           pattern={namePattern} maxLength={63} required autoComplete="off"
           onChange={(e) => setPolicy({ ...policy, id: e.currentTarget.value })} /></FormField>
+        {nodes.length > 0 && <>
+          <div className={styles.header}>
+            <strong>{t("poolNodes", { selected: selected.length, total: nodes.length })}</strong>
+            {manage && <Button type="button" variant="ghost" disabled={dirty} onClick={() => void submit("refresh")}>
+              {t("refreshNodes")}
+            </Button>}
+          </div>
+          <Typography.Text tone="muted">{t("nodeHint")}</Typography.Text>
+          <div className={styles.nodeList}>
+            {nodes.map((n) => <label key={n.id} className={styles.choice}>
+              <input type="checkbox" name="poolNode" value={n.id} checked={selected.includes(n.id)}
+                disabled={!catalog.online && Boolean(saved?.version)} onChange={() => selectNode(n.id)} />
+              <strong>{n.name}</strong>
+              <Typography.Text tone="muted">{t(`nodeState.${catalog.online ? n.state : "OFFLINE"}`)}</Typography.Text>
+            </label>)}
+          </div>
+          {selected.length > 0 && <div className={styles.actions} role="group" aria-label={t("minNodes")}>
+            <strong>{t("minNodes")}</strong>
+            {Array.from({ length: policy.parallelism }, (_, i) => i + 1).map((count) =>
+              <Button key={count} type="button" aria-pressed={policy.minNodes === count}
+                variant={policy.minNodes === count ? "primary" : "ghost"}
+                onClick={() => setPolicy({ ...policy, minNodes: count })}>{t("warm", { count })}</Button>)}
+          </div>}
+        </>}
         <div className={styles.actions} role="group" aria-label={t("budget")}>
           <strong>{t("budget")}</strong>
-          {[1,2].map((limit) => <Button key={limit} type="button" aria-pressed={policy.parallelism === limit}
+          {Array.from({ length: maxNodes }, (_, i) => i + 1).map((limit) => <Button key={limit} type="button" aria-pressed={policy.parallelism === limit}
             variant={policy.parallelism === limit ? "primary" : "ghost"}
-            onClick={() => setPolicy({ ...policy, parallelism: limit })}>{t("workers", { count: limit })}</Button>)}
+            onClick={() => setPolicy({ ...policy, parallelism: limit, ...(policy.minNodes ? { minNodes: Math.min(policy.minNodes, limit) } : {}) })}>{t("workers", { count: limit })}</Button>)}
         </div>
         <Typography.Text tone="muted">{t("poolHint")}</Typography.Text>
         <div className={styles.actions}>

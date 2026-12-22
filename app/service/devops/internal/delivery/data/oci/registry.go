@@ -6,9 +6,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -29,6 +32,7 @@ type Registry struct {
 	destination    domain.Destination
 	origin, prefix string
 	writer, reader []byte
+	manifestSent   func(string)
 }
 
 func ValidOrigin(origin string) bool { return localRegistry.MatchString(origin) }
@@ -47,7 +51,8 @@ func NewRegistry(d domain.Destination, origin string, cert, writer, reader []byt
 		Transport: transport, Timeout: 60 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return &Registry{client, d, origin, "/v2/" + d.Repository + "/", writer, reader}, nil
+	return &Registry{client: client, destination: d, origin: origin, prefix: "/v2/" + d.Repository + "/", writer: writer, reader: reader,
+		manifestSent: func(digest string) { fmt.Fprintln(os.Stderr, "manifest-put", digest) }}, nil
 }
 
 func (r *Registry) Close() {
@@ -72,6 +77,14 @@ func (r *Registry) request(ctx context.Context, method, path, media string, body
 		if media != "" {
 			req.Header.Set("Content-Type", media)
 		}
+	}
+	// Trace only this PUT, including any transport retries. The independent
+	// verification GET after an uncertain write must never inherit this trace.
+	if req.Method == http.MethodPut && media == manifestType && r.manifestSent != nil {
+		digest := domain.ContentDigest(body)
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) {
+			r.manifestSent(digest)
+		}}))
 	}
 	resp, err := r.client.Do(req)
 	if err != nil {

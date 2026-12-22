@@ -11,11 +11,12 @@ import (
 )
 
 type Catalog struct {
-	Capacity domain.Capacity          `json:"capacity"`
-	Digest   string                   `json:"digest"`
-	Online   bool                     `json:"online"`
-	Policy   domain.PoolPolicy        `json:"policy"`
-	Members  []domain.ExecutorProfile `json:"members"`
+	Verifying int                      `json:"verifying,omitempty"`
+	Capacity  domain.Capacity          `json:"capacity"`
+	Digest    string                   `json:"digest"`
+	Online    bool                     `json:"online"`
+	Policy    domain.PoolPolicy        `json:"policy"`
+	Members   []domain.ExecutorProfile `json:"members"`
 }
 
 func (l Ledger) Capacities(ctx context.Context, a port.Authorization, id devops.ResourceID, observation *domain.CapacityObservation) (Catalog, error) {
@@ -130,7 +131,7 @@ func (l Ledger) ConfigurePool(ctx context.Context, a port.Authorization, id devo
 		if c.Policy == next {
 			return nil
 		}
-		if !next.Paused && !c.Online {
+		if !c.Capacity.Supports(next) || (!next.Paused && !c.Online) {
 			return ErrStale
 		}
 		return tx.SavePool(ctx, next)

@@ -172,15 +172,16 @@ docker volume rm $taskVolume
 "$delivery/mainline" serve "$node" 2>"$delivery/watcher-log" &
 ```
 
-核对下列验收证据。订单回滚由浏览器确认，代理通过应用托管 API 执行。在共享池场景，验收脚本会停止并重启代理以验证中断恢复。
+核对下列验收证据。订单回滚由浏览器确认，代理通过应用托管 API 执行。在共享池场景，脚本先后在 MR 验证和主干构建期间强停执行器进程及对应沙箱，另行验证代理停止和重启。核对两次外租户证书拒绝、同一任务改由存活节点执行及各业务制品仅一次清单写入。
 
 | 验收报告 | 核对内容 |
 | --- | --- |
 | `create-pipeline/report.json` | `execution.consoleRequests` 显示应用和部署由浏览器创建，登记执行器后完成流水线配置。代理生成 `pool.json` 和 `request.json`。`execution.consoleStage` 为 `paused` |
 | `resume-executor/report.json` | `execution.consoleStage` 为 `ready` |
 | `rollback-deployment/report.json` | `execution.consoleStage` 为 `rolled-back`，`execution.rollbackRequests` 为 2。核对同一回滚意图仅生成一条记录 |
-| `pool-members/report.json` | `execution.consoleStage` 为 `joined`，浏览器完成运费和税费两个仓库的授权和流水线创建 |
-| `pool-stop/report.json`、`pool-resume/report.json`、`pool-expand/report.json` | 核对 `execution.poolPolicy` 中的池身份、版本、暂停标志和并行度 |
-| `freight.json`、`tax.json` | 分别核对运行标识、主干提交、制品目标和清单摘要 |
+| `pool-members/report.json` | `execution.consoleStage` 为 `joined`，浏览器完成运费、包装和税费三个仓库的授权和流水线创建 |
+| `pool-stop/report.json`、`pool-resume/report.json`、`pool-reduce/report.json`、`pool-expand/report.json` | 核对 `execution.poolPolicy` 中的池身份、版本、节点、暂停标志、常驻数量和并行度 |
+| `pool-idle/report.json` | 核对 `execution.nodes`，两台离线、一台就绪、一台待命 |
+| `freight.json`、`packing.json`、`tax.json` | 分别核对运行标识、主干提交、制品目标和清单摘要 |
 
-按 `phases.tsv` 定位失败阶段。`devops-hosted-retirement` 阶段通过应用托管接口停止运费和税费的临时部署，确认已停止且容器已移除。若未通过，先检查部署状态、容量占用与未完成操作。重装后查看 `dynamic-reattach/report.json` 中的 `execution.ledgerStage`、`receipts`、`versions` 和 `ledgerVerified`。只保留验收证据，禁止上传节点私有目录、凭据及原始请求。
+按 `phases.tsv` 定位失败阶段。`devops-hosted-retirement` 阶段通过应用托管接口停止运费、包装和税费的临时部署，确认已停止且容器已移除。若未通过，先检查部署状态、容量占用与未完成操作。重装后查看 `dynamic-reattach/report.json` 中的 `execution.ledgerStage`、`receipts`、`versions` 和 `ledgerVerified`。只保留验收证据，禁止上传节点私有目录、凭据及原始请求。

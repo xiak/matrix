@@ -140,6 +140,9 @@ func validateState(request devopsbuildv1.Request, value stateRecord) error {
 		return ErrUnavailable
 	}
 
+	if value.RunnerID != "" && !devopsv1.PoolAllows(request.RunnerSet, value.RunnerID) {
+		return ErrUnavailable
+	}
 	switch value.Phase {
 	case phaseQueued:
 		if value.Version != 1 || value.CancellationRequested || value.RunnerID != "" ||
@@ -198,7 +201,7 @@ func validateTransition(
 	case phaseAssigned:
 		switch next.Phase {
 		case phaseAssigned:
-			if next.RunnerID != previous.RunnerID || next.LeaseExpiresAt == nil ||
+			if next.LeaseExpiresAt == nil ||
 				previous.LeaseExpiresAt == nil ||
 				next.LeaseExpiresAt.Before(*previous.LeaseExpiresAt) {
 				return ErrUnavailable
@@ -207,6 +210,9 @@ func validateTransition(
 			recoveryFence := previous.FencingToken < devopsv1.MaximumContractInteger &&
 				next.FencingToken == previous.FencingToken+1 &&
 				next.LeaseExpiresAt.After(*previous.LeaseExpiresAt)
+			if next.RunnerID != previous.RunnerID && (!recoveryFence || request.RunnerSet == "" || next.CancellationRequested) {
+				return ErrUnavailable
+			}
 			if !sameFence && !recoveryFence {
 				return ErrUnavailable
 			}

@@ -34,6 +34,7 @@ import (
 )
 
 type operator struct {
+	workers *mainline.Fleet
 	root    string // Per-route journal and immutable approval.
 	account string // Installation-owned secrets, outside every build root.
 }
@@ -215,6 +216,9 @@ func (o operator) run(ctx context.Context, grant request, approval mainline.Appr
 		},
 		Fetch: o.fetch,
 		Build: func(ctx context.Context, archive []byte) ([]byte, error) {
+			if o.workers != nil {
+				return o.workers.Build(ctx, grant.Destination.Package, archive)
+			}
 			sandbox, err := runnersandboxdocker.New(grant.Socket, work)
 			if err != nil {
 				return nil, err

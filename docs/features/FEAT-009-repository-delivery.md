@@ -770,23 +770,29 @@ archive digests. Equal create observes the existing execution; changed use of
 the same command conflicts. `Execute`, `Observe`, and `Cancel` therefore survive
 gateway or build-worker restart without creating a second execution.
 
-The first runner assignment alone authorizes execution and receives the exact
-request and archive. It has a database-independent 30-second lease and a
-monotonic gateway fencing token. An expired assignment is never offered to a
-different runner for execution: only the same certificate-bound runner may
-recover it in `OBSERVE` or `CANCEL` mode from its private local journal;
-otherwise the gateway reports an unknown outcome until the fixed deadline or
-operator intervention. Renewal cannot extend the build deadline and carries
-only the cancellation bit. A terminal receipt must match the current runner,
-fence, request, fixed profile, step order, and digest before its atomic durable
-publication; native output is rejected. Acknowledgement loss is equal replay,
-while a changed terminal replay is a conflict.
+An execution binds its source archive and starts with a 30-second runner
+lease. The gateway increases the fence for each recovery. Without a dedicated
+pool, only the original certificate may resume in `OBSERVE` or `CANCEL` mode
+from its private journal. An unresolved effect remains unknown until the
+deadline or operator intervention.
+
+For [dedicated verification](devops/FEAT-015-design.md#66-专属节点调度与故障接管),
+the first database claim freezes the eligible identities in `runnerSet`. After
+lease expiry, a different member that has never run that execution can repeat
+both isolated checks from the same source under a new fence. Recovery on the
+original node still uses its journal. Cancellation forbids fresh execution.
+A lease never extends the task deadline. The terminal receipt must match
+the current assignment, fence, request, profile, steps and content digest.
+The database checks the executor against the frozen set. An identical
+terminal replay is idempotent. A changed receipt conflicts.
 
 Each completed step may append one canonical batch of complete normalized
 `[stdout]`/`[stderr]` lines. The gateway binds it to the certificate-derived
 runner, active gateway fence, immutable execution request, strict cumulative
 native/normalized byte cursor, increasing step and sequence, and the fixed
-two-batch maximum before atomically publishing it in the private spool. An
+two-batch maximum per attempt before durable storage. For dedicated nodes
+the spool keeps attempts separate and exposes only the final owner's logs
+after completion. An
 equal batch may replay under a later fence held by the same recovering runner;
 changed content, reused or partial sequence, foreign identity, expired lease,
 and changed request conflict. The terminal receipt remains log-free.
@@ -860,27 +866,30 @@ self-declared CA. Each slot's P-256 private key is generated and retained only
 under its node-local private root, while the platform stores only the canonical
 signed public enrollment record.
 
-The runner agent polls one mutually authenticated executor endpoint and may
-receive only a current fenced task, its content-addressed source archive, and
-closed profile identity. Its credential cannot call IAM, Audit, PaaS, source
-provider, reporter, PostgreSQL, another runner, or an administrative executor
-operation. The node firewall permits only that endpoint. Draining or losing a
-runner stops new claims and leaves the control plane to reconcile the current
-lease; registration or heartbeat alone is not evidence of isolation.
+The agent initiates mutually authenticated requests to the executor gateway.
+Dedicated slots can also poll the pinned dispatcher at the same IP for an
+isolated build snapshot or permission to request an MR verification task.
+The per-user firewall restricts outbound work traffic to these endpoints.
+No runner receives credentials for IAM, Audit, PaaS, the source provider,
+registry, reporter, PostgreSQL, peers or administrative operations.
+On loss of a slot the platform reconciles its leases.
 
-One `matrix-devops-runner` process is one certificate-bound execution slot and
-owns at most one active assignment. A selected runner-node installation may
-compose at most four independently credentialed slots with disjoint journal
-and workspace roots beneath the same private installation-owned storage root;
-sharing a credential or either mutable root is forbidden. Before every claim,
-the slot first replays any locally terminal receipt and then completes a
-30-second-bounded Docker/runtime/resource/toolchain/storage/isolation preflight.
-It does not become ready before that first successful no-error cycle. An
-eligibility, gateway, journal, workspace, renewal, or orchestration failure
-removes readiness and stops the process; an idle slot waits ten seconds before
-re-proving eligibility and polling again, while a completed claim immediately
-continues to the next cycle. The readiness listener is canonical loopback only
-and grants no work or administrative operation.
+One `matrix-devops-runner` process owns at most one active assignment.
+Each slot requires its own certificate, journal and workspace. The loopback
+readiness listener grants no administrative or scheduling authority.
+
+A standard node supports up to four slots. Before claiming work, each slot
+replays any locally terminal receipt and completes a 30-second preflight
+covering Docker, runtime, resources, toolchain, storage and isolation.
+Readiness requires one successful cycle. Eligibility, gateway, journal,
+workspace, renewal or orchestration failures remove readiness and stop the
+process. An idle slot checks again after ten seconds. A completed claim
+starts the next cycle immediately.
+
+A dedicated host has one enrolled slot. It polls the dispatcher every two
+seconds when idle, retries transient connection errors and periodically
+rechecks the local engine. Both MR verification and mainline compilation
+require the sandbox preflight. Only the publisher holds delivery credentials.
 
 The sole first-release toolchain is `GO_1_26_OFFLINE_V1`, built from
 `docker.io/library/golang@sha256:07558d5472e9acb5fc5656b485e963602e925e00111b8ad676a804306e711ba3`
@@ -1276,9 +1285,10 @@ security-definer functions. Forced RLS covers the tenant-leading task table;
 the API cannot read it or execute worker functions, and the worker cannot read
 PipelineRuns or task rows directly. The migration backfills the relational
 input digest of already-admitted runs and is repeatable with live task history.
-The same tenant transaction lock used by admission serializes the fixed
-two-active-run limit with queue claims, so concurrent admission and scheduling
-cannot exceed either side of the tenant quota.
+The admission lock serializes tenant queue claims. The active-run budget
+defaults to two. A revision bound to an enabled dedicated pool can use its
+higher configured limit, subject to a separate transactional pool check
+which counts verification and mainline work together.
 
 The source-acquisition slice now validates one closed command across the
 PipelineRun lease, current SourceConnection, immutable RepositoryBinding
@@ -1340,10 +1350,10 @@ execution digest. Immutable state generations form a strict consecutive
 SHA-256 chain and are fsynced before acknowledgement. Equal create and
 terminal completion replay observe the original state; changed authority or
 receipt conflicts. The queue assigns the oldest eligible execution for 30
-seconds with a monotonic fence, never gives an expired possible effect to a
-different runner identity, and gives only the same runner an archive-free
-`OBSERVE` or `CANCEL` recovery assignment. Renewal cannot cross the fixed build
-deadline and carries the durable cancellation bit. Restart, partial staging
+seconds with a monotonic fence. Only the previous owner may recover from
+its journal using an archive-free `OBSERVE` or `CANCEL`. New execution on
+another node requires the dedicated verification rules above. Renewal cannot
+cross the fixed build deadline and carries the durable cancellation bit. Restart, partial staging
 cleanup, canonical file modes/shapes, archive reinspection, and symlink/content
 tamper fail closed. The strict TLS 1.3 admin client and separate admin/runner
 mTLS HTTP handlers now drive this spool over real sockets. The independent

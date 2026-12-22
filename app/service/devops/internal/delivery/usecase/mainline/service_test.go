@@ -106,3 +106,186 @@ func approvedSource(t *testing.T) (Approval, Source) {
 	}
 	return Approval{Destination: domain.Destination{Scope: scope, ProjectID: r.ProjectID, PipelineID: r.PipelineID, RevisionDigest: r.Input.PipelineRevisionDigest, RegistryPin: domain.ContentDigest([]byte("cert")), Repository: "team/service"}, RunID: r.ID, MergeCommit: strings.Repeat("a", 40)}, Source{r, active.Pipeline, b, c}
 }
+
+func TestElasticDispatchScalesDrainsAndRejectsLateCompletion(t *testing.T) {
+	now := time.Now()
+	var nodes []domain.PoolNode
+	var ids []string
+	for _, ch := range []string{"1", "2", "3", "4"} {
+		id := devops.PoolRunnerPrefix("orders") + strings.Repeat(ch, 64)
+		ids = append(ids, id)
+		nodes = append(nodes, domain.PoolNode{ID: id, Name: "node-" + ch})
+	}
+	f := NewFleet(nodes)
+	f.now = func() time.Time { return now }
+	p := domain.PoolPolicy{ID: "delivery", Version: 1, Nodes: strings.Join(ids, ","), MinNodes: 1, Parallelism: 3}
+	if (domain.PoolPolicy{}).Apply(p) != nil {
+		t.Fatal("valid pool")
+	}
+	for _, bad := range []domain.PoolPolicy{
+		{ID: p.ID, Version: 1, Nodes: p.Nodes, MinNodes: 2, Parallelism: 1},
+		{ID: p.ID, Version: 1, Nodes: p.Nodes, MinNodes: 1, Parallelism: 5},
+		{ID: p.ID, Version: 1, Nodes: ids[0] + "," + ids[0], MinNodes: 1, Parallelism: 1},
+		{ID: p.ID, Version: 1, Parallelism: 3},
+	} {
+		if (domain.PoolPolicy{}).Apply(bad) == nil {
+			t.Fatal("accepted invalid limits")
+		}
+	}
+	f.Configure(p, 0)
+	for _, id := range ids {
+		if w, err := f.Poll(id); err != nil || w.Ticket != "" {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.Poll(devops.PoolRunnerPrefix("another") + strings.Repeat("1", 64)); err == nil {
+		t.Fatal("cross tenant")
+	}
+	if r := f.Roster(); r[0].State != "READY" || r[1].State != "STANDBY" {
+		t.Fatal(r)
+	}
+	for _, pkg := range []string{"a", "b", "c"} {
+		f.waiting = append(f.waiting, &compilation{pkg: pkg, snapshot: []byte(pkg), result: make(chan []byte, 1)})
+	}
+	first := f.waiting[0]
+	var jobs []Work
+	for _, id := range ids {
+		w, err := f.Poll(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jobs = append(jobs, w)
+	}
+	if jobs[2].Ticket == "" || jobs[3].Ticket != "" {
+		t.Fatal("wrong active size")
+	}
+	now = now.Add(NodeLease - time.Second)
+	for _, i := range []int{1, 2} {
+		if err := f.Touch(ids[i], jobs[i].Ticket, false, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w, err := f.Poll(ids[3]); err != nil || w.Ticket != "" {
+		t.Fatal("early failover")
+	}
+	now = now.Add(time.Second)
+	takeover, err := f.Poll(ids[3])
+	if err != nil || takeover.Ticket == "" || takeover.Ticket == jobs[0].Ticket || string(takeover.Snapshot) != "a" {
+		t.Fatal("missing job", err)
+	}
+	if f.Touch(ids[0], jobs[0].Ticket, true, []byte("late")) == nil || f.Touch(ids[1], takeover.Ticket, true, nil) == nil {
+		t.Fatal("stale worker")
+	}
+	p.Parallelism = 1
+	f.Configure(p, 0)
+	if r := f.Roster(); r[0].State != "OFFLINE" || r[2].State != "DRAINING" {
+		t.Fatal(r)
+	}
+	if err = f.Touch(ids[3], takeover.Ticket, true, []byte("winner")); err != nil || string(<-first.result) != "winner" {
+		t.Fatal(err)
+	}
+	for _, i := range []int{1, 2} {
+		if err = f.Touch(ids[i], jobs[i].Ticket, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.Parallelism = 3
+	f.Configure(p, 3)
+	if r := f.Roster(); r[3].State != "READY" {
+		t.Fatal(r)
+	}
+	f.Configure(p, 0)
+	now = now.Add(idleDelay)
+	if r := f.Roster(); r[1].State != "READY" || r[2].State != "STANDBY" || r[3].State != "STANDBY" {
+		t.Fatal(r)
+	}
+}
+
+func TestFleetCompletesParallelBurstsOncePerSnapshot(t *testing.T) {
+	const count = 4 * devops.MaxPoolNodes
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var ids []string
+	var nodes []domain.PoolNode
+	for i := range devops.MaxPoolNodes {
+		name := string(rune('0' + i))
+		id := devops.PoolRunnerPrefix("tenant") + strings.Repeat(name, 64)
+		ids = append(ids, id)
+		nodes = append(nodes, domain.PoolNode{ID: id, Name: name})
+	}
+	f := NewFleet(nodes)
+	p := domain.PoolPolicy{ID: "services", Version: 1, Nodes: strings.Join(ids, ","), MinNodes: 1, Parallelism: len(ids)}
+	if (domain.PoolPolicy{}).Apply(p) != nil {
+		t.Fatal("maximum pool rejected")
+	}
+	f.Configure(p, 0)
+	// Every slot must hold a distinct assignment before the first completion.
+	start := make(chan string, len(ids))
+	release := make(chan struct{})
+	finished := make(chan bool, count)
+	workers := make(chan error, len(ids))
+	for _, id := range ids {
+		go func() {
+			first := true
+			for ctx.Err() == nil {
+				w, err := f.Poll(id)
+				if err != nil {
+					workers <- err
+					return
+				}
+				if w.Ticket == "" {
+					select {
+					case <-ctx.Done():
+					case <-time.After(time.Millisecond):
+					}
+					continue
+				}
+				if first {
+					start <- w.Ticket
+					select {
+					case <-ctx.Done():
+						workers <- ctx.Err()
+						return
+					case <-release:
+					}
+					first = false
+				}
+				if err = f.Touch(id, w.Ticket, true, w.Snapshot); err != nil || f.Touch(id, w.Ticket, true, nil) == nil {
+					workers <- errors.New("duplicate or missing completion")
+					return
+				}
+			}
+			workers <- nil
+		}()
+	}
+	for i := range count {
+		go func() {
+			result, err := f.Build(ctx, ".", []byte{byte(i)})
+			finished <- err == nil && len(result) == 1 && result[0] == byte(i)
+		}()
+	}
+	tickets := map[string]bool{}
+	for range ids {
+		select {
+		case <-ctx.Done():
+			t.Fatal("slots did not run in parallel")
+		case key := <-start:
+			if tickets[key] {
+				t.Fatal("reused ticket")
+			}
+			tickets[key] = true
+		}
+	}
+	close(release)
+	for range count {
+		if !<-finished {
+			t.Fatal("lost or mismatched snapshot")
+		}
+	}
+	cancel()
+	for range ids {
+		if err := <-workers; err != nil {
+			t.Fatal(err)
+		}
+	}
+}

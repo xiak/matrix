@@ -1200,7 +1200,18 @@ func ensureRunnerHostDirectory(target string, mode os.FileMode) error {
 	if err := validateRunnerHostDirectory(path.Dir(target)); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(target, mode); err != nil {
+	// The parent has already been verified. Apply the installation mode
+	// despite a restrictive umask only to a directory we just created.
+	// Never repair or relax the permissions of a pre-existing path.
+	if err := os.Mkdir(target, mode); err == nil {
+		dir, err := os.OpenFile(target, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+		if err != nil {
+			return runnernodecommand.ErrEffectUnavailable
+		}
+		if errors.Join(dir.Chmod(mode), dir.Close()) != nil {
+			return runnernodecommand.ErrEffectUnavailable
+		}
+	} else if !errors.Is(err, os.ErrExist) {
 		return runnernodecommand.ErrEffectUnavailable
 	}
 	info, err := validateManagedExistingPath(target)

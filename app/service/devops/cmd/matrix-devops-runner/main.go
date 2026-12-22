@@ -138,6 +138,14 @@ func run(ctx context.Context) (runErr error) {
 		return errors.New("DevOps runner workflow is unavailable")
 	}
 
+	var worker *poolWorker
+	if devopsv1.IsPoolRunner(gateway.RunnerID()) {
+		worker, err = newPoolWorker(config, credentials.Certificate, engine, runner.WorkOnce)
+		if err != nil {
+			return err
+		}
+		defer worker.client.CloseIdleConnections()
+	}
 	readiness := &runnerReadiness{}
 	handler, err := processhttp.NewReadinessHandler(readiness.check)
 	if err != nil {
@@ -148,6 +156,17 @@ func run(ctx context.Context) (runErr error) {
 		config.listenAddress,
 		handler,
 		func(runnerContext context.Context) error {
+			if worker != nil {
+				for runnerContext.Err() == nil {
+					_, e := worker.once(runnerContext)
+					readiness.set(e == nil)
+					select {
+					case <-runnerContext.Done():
+					case <-time.After(2 * time.Second):
+					}
+				}
+				return nil
+			}
 			return runRunnerLoop(
 				runnerContext, runner.WorkOnce, readiness, idlePollInterval,
 			)

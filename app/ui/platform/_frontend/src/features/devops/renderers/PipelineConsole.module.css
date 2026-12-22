@@ -124,3 +124,16 @@
 .choices code, .setup code { overflow-wrap: anywhere; white-space: normal; }
 .restore { padding: 1rem; border: var(--xiak-border-subtle); border-radius: var(--xiak-radius-small); overflow-wrap: anywhere; }
 .restore p { margin: .5rem 0; }
+
+.nodeList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: .5rem;
+}
+.nodeList .choice {
+  border: var(--xiak-border-subtle);
+  border-radius: var(--xiak-radius-small);
+  padding: .65rem;
+}
+.nodeList .choice:has(:checked) { border-color: var(--xiak-color-accent-text); }
+.nodeList strong { flex: 1 1 auto; }

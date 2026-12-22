@@ -27,10 +27,12 @@ const (
 	maximumRootEntries = 256
 	maximumStateFiles  = 512
 	maximumLogBatches  = 2
+	maximumAttemptLogs = maximumLogBatches * devopsv1.MaxPoolNodes
 	stagingAttempts    = 16
 )
 
 type storedExecution struct {
+	used    map[string]bool
 	key     string
 	request devopsbuildv1.Request
 	state   stateRecord
@@ -192,6 +194,7 @@ func readExecution(
 	}
 
 	var current stateRecord
+	used := map[string]bool{}
 	for index, name := range entries.stateNames {
 		content, readErr := readPrivateFile(
 			root, key+"/"+name, devopsbuildv1.MaximumDocumentBytes,
@@ -207,7 +210,31 @@ func readExecution(
 		if index > 0 && validateTransition(request, current, state) != nil {
 			return storedExecution{}, false, ErrUnavailable
 		}
+		if current.RunnerID != state.RunnerID && state.RunnerID != "" {
+			if used[state.RunnerID] {
+				return storedExecution{}, false, ErrUnavailable
+			}
+			used[state.RunnerID] = true
+		}
 		current = state
+	}
+	// Logs belong to the attempt that wrote them. Never splice in the
+	// abandoned worker's prefix after a different worker starts from source.
+	if request.RunnerSet != "" {
+		currentLogs := []string{}
+		for _, name := range entries.logNames {
+			owner, _, ok := strings.Cut(name, ".")
+			if !ok || !used[owner] {
+				return storedExecution{}, false, ErrUnavailable
+			}
+			if owner == current.RunnerID {
+				currentLogs = append(currentLogs, name)
+			}
+		}
+		entries.logNames = currentLogs
+	}
+	if len(entries.logNames) > maximumLogBatches {
+		return storedExecution{}, false, ErrUnavailable
 	}
 	if verifySource {
 		file, openErr := openVerifiedArchive(ctx, root, key+"/"+archiveName, request)
@@ -219,7 +246,7 @@ func readExecution(
 		}
 	}
 	return storedExecution{
-		key: key, request: request, state: current, entries: entries,
+		used: used, key: key, request: request, state: current, entries: entries,
 	}, true, nil
 }
 
@@ -233,12 +260,12 @@ func readExecutionEntries(root *os.Root, key string) (executionEntries, error) {
 	if err != nil {
 		return executionEntries{}, errors.Join(ErrUnavailable, err)
 	}
-	entries, readErr := directory.ReadDir(maximumStateFiles + maximumLogBatches + 3)
+	entries, readErr := directory.ReadDir(maximumStateFiles + maximumAttemptLogs + 3)
 	closeErr := directory.Close()
 	if readErr != nil && !errors.Is(readErr, io.EOF) {
 		return executionEntries{}, errors.Join(ErrUnavailable, readErr, closeErr)
 	}
-	if closeErr != nil || len(entries) > maximumStateFiles+maximumLogBatches+2 {
+	if closeErr != nil || len(entries) > maximumStateFiles+maximumAttemptLogs+2 {
 		return executionEntries{}, errors.Join(ErrUnavailable, closeErr)
 	}
 	foundSubmission := false
@@ -265,7 +292,11 @@ func readExecutionEntries(root *os.Root, key string) (executionEntries, error) {
 				stateNames = append(stateNames, entry.Name())
 				continue
 			}
-			if _, ok := logLastSequence(entry.Name()); ok {
+			logName := entry.Name()
+			if prefix, suffix, ok := strings.Cut(logName, "."); ok && devopsv1.IsPoolRunner(prefix) {
+				logName = suffix
+			}
+			if _, ok := logLastSequence(logName); ok {
 				logNames = append(logNames, entry.Name())
 				continue
 			}
@@ -273,7 +304,7 @@ func readExecutionEntries(root *os.Root, key string) (executionEntries, error) {
 		}
 	}
 	if !foundSubmission || !foundArchive || len(stateNames) == 0 ||
-		len(stateNames) > maximumStateFiles || len(logNames) > maximumLogBatches {
+		len(stateNames) > maximumStateFiles || len(logNames) > maximumAttemptLogs {
 		return executionEntries{}, ErrUnavailable
 	}
 	sort.Strings(stateNames)
