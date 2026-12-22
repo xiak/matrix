@@ -111,9 +111,9 @@ export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: 
         <div className={styles.header}>
           <strong>{alias}</strong>
           <Badge status={catalog.online ? "success" : "warning"}>{catalog.online ? t("online") : t("offline")}</Badge>
-          {saved?.version ? <Badge status={saved.paused ? "warning" : "info"}>
+          {saved?.version ? <Typography.Text tone="muted">
             {t("poolSummary", { count: catalog.members.length, limit: saved.parallelism, version: saved.version })}
-          </Badge> : null}
+          </Typography.Text> : null}
         </div>
         <FormField label={t("poolName")}><Input name="poolId" value={policy.id} disabled={Boolean(saved?.version)}
           pattern={namePattern} maxLength={63} required autoComplete="off"

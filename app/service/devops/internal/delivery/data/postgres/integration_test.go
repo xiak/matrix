@@ -558,6 +558,58 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		if !beat(x.Assignment.Digest()).Ready {
 			t.Fatal("missing acknowledged readiness")
 		}
+		t.Run("mainline lease consumes the last verification slot until expiry", func(t *testing.T) {
+			// Exercise the signed history path as the API and the MR capacity
+			// check as the worker function owner in one rolled-back transaction.
+			tx, err := admin.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err = tx.Exec(ctx, `SELECT set_config('matrix.devops_tenant_id',$1,true)`, access.TenantID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = tx.Exec(ctx, `SET LOCAL ROLE matrix_devops_api`); err != nil {
+				t.Fatal(err)
+			}
+			var run devopsv1.ResourceID
+			if err = tx.QueryRow(ctx, `SELECT id FROM delivery.pipeline_runs WHERE pipeline_id=$1`, secondaryPipelineID).Scan(&run); err != nil {
+				t.Fatal(err)
+			}
+			d := domain.Delivery{Candidate: domain.Candidate{Revision: cmd.Revision, RunID: run, Commit: push.Signal.Commit}, Phase: domain.Pending}
+			change := domain.Transition{Phase: domain.Building, RunID: run, Commit: push.Signal.Commit}
+			enrolled := x.Assignment.Enrollment
+			d, err = d.Advance(enrolled, change, time.Now().UTC())
+			if err != nil {
+				t.Fatal(err)
+			}
+			signed := domain.SignedTransition{Change: change, Signature: hex.EncodeToString(ed25519.Sign(key, change.SigningBytes(enrolled)))}
+			if _, err = tx.Exec(ctx, `INSERT INTO delivery.mainline_history(tenant_id,pipeline_id,revision_digest,run_id,version,phase,document,receipt,decision_id,request_id)
+ VALUES($1,$2,$3,$4,1,'BUILDING',$5,$6,$7,$8)`, access.TenantID, secondaryPipelineID, cmd.Revision, run, d, signed, access.DecisionID, access.RequestID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = tx.Exec(ctx, `SET LOCAL ROLE matrix_devops_owner`); err != nil {
+				t.Fatal(err)
+			}
+			available := func(want bool) {
+				t.Helper()
+				var got bool
+				if err := tx.QueryRow(ctx, `SELECT delivery.executor_room($1,$2,$3,true)`, access.TenantID, secondaryPipelineID, cmd.Revision).Scan(&got); err != nil || got != want {
+					t.Fatalf("capacity=%v want=%v err=%v", got, want, err)
+				}
+			}
+			available(false)
+			if _, err = tx.Exec(ctx, `RESET ROLE`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = tx.Exec(ctx, `UPDATE delivery.mainline_history SET document=jsonb_set(document,'{leaseUntil}',to_jsonb(transaction_timestamp()-interval '1 second')) WHERE tenant_id=$1 AND run_id=$2`, access.TenantID, run); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = tx.Exec(ctx, `SET LOCAL ROLE matrix_devops_owner`); err != nil {
+				t.Fatal(err)
+			}
+			available(true)
+		})
 		next := domain.PoolPolicy{ID: policy.ID, Parallelism: 2, Version: 2, Paused: true}
 		if err = ledger.ConfigurePool(ctx, observe, connectionID, next); err != nil {
 			t.Fatal(err)
