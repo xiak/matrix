@@ -5,6 +5,7 @@ matrix_go_library(
     name = "cost",
     srcs = [
         "capacity.go",
+        "delivery.go",
         "forecast.go",
         "migration.go",
         "prediction.go",
@@ -20,6 +21,7 @@ matrix_go_library(
 go_test(
     name = "cost_test",
     srcs = [
+        "delivery_test.go",
         "showback_test.go",
         "tokens_test.go",
         "window_test.go",

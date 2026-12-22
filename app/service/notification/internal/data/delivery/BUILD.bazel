@@ -6,7 +6,10 @@ matrix_go_library(
     srcs = ["routes.go"],
     importpath = "github.com/xiak/matrix/app/service/notification/internal/data/delivery",
     visibility = ["//app/service/notification:__subpackages__"],
-    deps = ["//app/service/notification/internal/domain"],
+    deps = [
+        "//app/service/notification/internal/domain",
+        "//app/service/notification/internal/usecase",
+    ],
 )
 
 go_test(

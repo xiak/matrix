@@ -56,7 +56,7 @@ func run(ctx context.Context) error {
 	if err = store.Check(ctx); err != nil {
 		return err
 	}
-	router := usecase.Router{Store: store, Authority: cfg.Routes, Channel: cfg.Routes, Now: time.Now}
+	router := usecase.Router{Store: store, Authority: cfg.Routes, Channel: cfg.Routes, Now: time.Now, Usage: cfg.Routes.Usage()}
 	key, err := processconfig.ReadFile(env("TLS_KEY_FILE"), 32768, true)
 	if err != nil {
 		return err
@@ -70,7 +70,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	h := nethttp.New(router, cfg.Routes.Authenticate, store.Check)
+	h := nethttp.New(router, cfg.Routes.Authenticate, cfg.Routes.Meter, store.Check)
 	return processhttp.ServeTLSWithBackground(ctx, env("LISTEN_ADDRESS"), h, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}}, func(ctx context.Context) error {
 		for id := range cfg.Routes.Subscriptions {
 			w := rabbit.Worker{URL: cfg.Rabbit, Release: cfg.Routes.Release, Binding: id, Router: router}

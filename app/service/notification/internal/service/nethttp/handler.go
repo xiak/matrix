@@ -14,8 +14,28 @@ import (
 //go:embed inbox.html inbox.css inbox.js
 var assets embed.FS
 
-func New(s usecase.Router, authenticate func(string, string, string) string, ready func(context.Context) error) http.Handler {
+func New(s usecase.Router, authenticate func(string, string, string) string, meter func(string) string, ready func(context.Context) error) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/meters/{channel}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		auth := r.Header.Values("Authorization")
+		if len(auth) != 1 || !strings.HasPrefix(auth[0], "Bearer ") {
+			w.WriteHeader(403)
+			return
+		}
+		id := meter(auth[0][7:])
+		if id == "" {
+			w.WriteHeader(403)
+			return
+		}
+		channel := r.PathValue("channel")
+		if channel != "inbox" && channel != "webhook" && channel != "email" {
+			w.WriteHeader(404)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(s.Usage.Read(id, channel))
+	})
 	for path, typ := range map[string]string{"inbox": "text/html", "inbox.css": "text/css", "inbox.js": "text/javascript"} {
 		mux.HandleFunc("GET /"+path, func(w http.ResponseWriter, r *http.Request) {
 			name := path

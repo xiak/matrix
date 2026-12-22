@@ -22,16 +22,18 @@ import (
 	"time"
 
 	"github.com/xiak/matrix/app/service/notification/internal/domain"
+	"github.com/xiak/matrix/app/service/notification/internal/usecase"
 )
 
 type Subscription struct {
-	Tenant   string   `json:"tenant"`
-	Consumer string   `json:"consumer"`
-	Digest   string   `json:"digest"`
-	Kinds    []string `json:"kinds"`
-	Webhook  string   `json:"webhook,omitempty"`
-	Secret   string   `json:"secret,omitempty"`
-	Mailbox  string   `json:"mailbox,omitempty"`
+	MeterDigest string   `json:"meterDigest,omitempty"`
+	Tenant      string   `json:"tenant"`
+	Consumer    string   `json:"consumer"`
+	Digest      string   `json:"digest"`
+	Kinds       []string `json:"kinds"`
+	Webhook     string   `json:"webhook,omitempty"`
+	Secret      string   `json:"secret,omitempty"`
+	Mailbox     string   `json:"mailbox,omitempty"`
 }
 type Routes struct {
 	Registry      string                  `json:"registry"`
@@ -40,7 +42,23 @@ type Routes struct {
 	Subscriptions map[string]Subscription `json:"subscriptions"`
 	SMTP          string                  `json:"smtp,omitempty"`
 	client        *http.Client
+	webhooks      map[string]*http.Client
+	usage         *usecase.Usage
 }
+
+// Count bytes accepted by the TCP socket below TLS. Never share a webhook
+// transport with the registry or another subscription, even at the same host.
+type outgoing struct {
+	net.Conn
+	sent func(int)
+}
+
+func (c outgoing) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.sent(n)
+	return n, err
+}
+func (r Routes) Usage() *usecase.Usage { return r.usage }
 
 func secure(s string) bool {
 	u, err := url.Parse(s)
@@ -50,13 +68,23 @@ func (r *Routes) Prepare() error {
 	if !secure(r.Registry) || len(r.Credential) < 32 || len(r.Subscriptions) == 0 || len(strings.Split(r.Release, "/")) != 4 {
 		return domain.Invalid
 	}
-	seen := map[string]bool{}
+	r.usage = usecase.NewUsage(r.Release)
+	r.webhooks = map[string]*http.Client{}
+	service := sha256.Sum256([]byte(r.Credential))
+	seen := map[string]bool{hex.EncodeToString(service[:]): true}
 	for binding, s := range r.Subscriptions {
 		hash, e := hex.DecodeString(s.Digest)
 		if !domain.ValidKey(binding) || !domain.ValidKey(s.Tenant) || !domain.ValidKey(s.Consumer) || e != nil || len(hash) != 32 || hex.EncodeToString(hash) != s.Digest || seen[s.Digest] || len(s.Kinds) == 0 {
 			return domain.Invalid
 		}
 		seen[s.Digest] = true
+		if s.MeterDigest != "" {
+			raw, err := hex.DecodeString(s.MeterDigest)
+			if err != nil || len(raw) != 32 || hex.EncodeToString(raw) != s.MeterDigest || seen[s.MeterDigest] {
+				return domain.Invalid
+			}
+			seen[s.MeterDigest] = true
+		}
 		for _, kind := range s.Kinds {
 			if (domain.Message{Kind: kind}).Title() == "" {
 				return domain.Invalid
@@ -76,7 +104,33 @@ func (r *Routes) Prepare() error {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
 	r.client = &http.Client{Transport: tr, Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for id, s := range r.Subscriptions {
+		if s.Webhook == "" {
+			continue
+		}
+		transport := tr.Clone()
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, e := tr.DialContext(ctx, network, addr)
+			if e != nil {
+				return nil, e
+			}
+			return outgoing{c, func(n int) { r.usage.Sent(id, "webhook", n) }}, nil
+		}
+		r.webhooks[id] = &http.Client{Transport: transport, Timeout: r.client.Timeout, CheckRedirect: r.client.CheckRedirect}
+	}
 	return nil
+}
+func (r Routes) Meter(key string) string {
+	if len(key) < 32 || len(key) > 256 {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(key))
+	for id, s := range r.Subscriptions {
+		if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(s.MeterDigest)) == 1 {
+			return id
+		}
+	}
+	return ""
 }
 func (r Routes) Authenticate(key, binding, tenant string) string {
 	if len(key) < 32 || len(key) > 256 {
@@ -135,7 +189,7 @@ func (r Routes) Deliver(ctx context.Context, id string, m domain.Receipt) error 
 	s := r.Subscriptions[id]
 	delivery := fmt.Sprintf("%x", sha256.Sum256([]byte(id+"/"+m.ID)))
 	if m.Channel == "email" {
-		return r.mail(ctx, s.Mailbox, delivery, m.Title)
+		return r.mail(ctx, id, s.Mailbox, delivery, m.Title)
 	}
 	if m.Channel != "webhook" || s.Webhook == "" {
 		return domain.Denied
@@ -150,7 +204,7 @@ func (r Routes) Deliver(ctx context.Context, id string, m domain.Receipt) error 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", delivery)
 	req.Header.Set("X-Matrix-Signature", hex.EncodeToString(mac.Sum(nil)))
-	res, err := r.client.Do(req)
+	res, err := r.webhooks[id].Do(req)
 	if err != nil {
 		return err
 	}
@@ -160,16 +214,20 @@ func (r Routes) Deliver(ctx context.Context, id string, m domain.Receipt) error 
 	}
 	return nil
 }
-func (r Routes) mail(ctx context.Context, to, id, title string) error {
+func (r Routes) mail(ctx context.Context, binding, to, id, title string) error {
 	host, _, _ := net.SplitHostPort(r.SMTP)
-	d := tls.Dialer{Config: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}}
-	conn, err := d.DialContext(ctx, "tcp", r.SMTP)
+	d := net.Dialer{}
+	raw, err := d.DialContext(ctx, "tcp", r.SMTP)
 	if err != nil {
 		return err
 	}
+	conn := tls.Client(outgoing{raw, func(n int) { r.usage.Sent(binding, "email", n) }}, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
 	defer conn.Close()
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
+	}
+	if err = conn.HandshakeContext(ctx); err != nil {
+		return err
 	}
 	c, err := smtp.NewClient(conn, host)
 	if err != nil {

@@ -68,7 +68,7 @@ type center struct {
 	revision   int64
 }
 
-func (x *trial) registry(admin, runtime *pgxpool.Pool, images []string) *center {
+func (x *trial) registry(admin, runtime *pgxpool.Pool, images []string, economics *usecase.DeliveryPolicy) *center {
 	now := time.Now().UTC().Truncate(time.Second)
 	price := int64(5)
 	p := usecase.Policy{Offers: []quote.Offer{{Product: "notify", Seller: "team", Revision: "v1", Region: "local", Isolation: "dedicated", Terms: "trial", Approval: "ok", RateVersion: "p1", Currency: "CNY", From: now.Add(-time.Hour), Until: now.Add(time.Hour), Dimensions: []quote.Dimension{{ID: "bundle", Unit: "each", PriceMinor: &price}}, Profiles: []quote.Profile{{ID: "trial", Evidence: "e1", Limits: map[string]quote.Limit{"bundle": {Min: 1, Max: 2, Step: 1, Preset: 1}}}}}},
@@ -96,6 +96,12 @@ func (x *trial) registry(admin, runtime *pgxpool.Pool, images []string) *center 
 		c.keys = append(c.keys, key)
 		pub.Builds[m.Key()] = m
 		pub.Runtimes[m.Key()] = digest(key)
+	}
+	if economics != nil {
+		key := c.builds[0].Key()
+		pub.Delivery = map[string]usecase.DeliveryPolicy{key: *economics}
+		c.identities["accountant"], c.identities["collector"] = secret(), secret()
+		p.Grants = append(p.Grants, usecase.Grant{Principal: "accountant", Account: "team", Center: "team", Until: now.Add(time.Hour)}, usecase.Grant{Principal: "collector", Account: "team", DeliveryMeters: []string{key}, Until: now.Add(time.Hour)})
 	}
 	ctx := x.t.Context()
 	// First provision a commerce installation without publishing. Reopen it
@@ -217,11 +223,9 @@ func TestInternalPublication(t *testing.T) {
 		t.Skip("requires isolated Docker Desktop and Linux SaaS binaries")
 	}
 	x, owner, runtime := newTrial(t, dir)
-	pw := secret()
-	x.start("broker", 5672, []string{"-e", "RABBITMQ_DEFAULT_USER=notify", "-e", "RABBITMQ_DEFAULT_PASS=" + pw, "--hostname", "broker", "-e", "RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2"}, "rabbitmq:3.13-alpine")
-	x.start("redis", 0, []string{"-e", "REDISCLI_AUTH=" + pw}, "redis:7-alpine", "redis-server", "--appendonly", "yes", "--requirepass", pw)
+	pw := x.startResources()
 	images := []string{x.image("matrix-notification", "1.0.0"), x.image("matrix-notification", "1.1.0")}
-	c := x.registry(owner, runtime, images)
+	c := x.registry(owner, runtime, images, nil)
 	keys := map[string]string{"audit": secret(), "tenancy": secret(), "other": secret()}
 	for i := range images {
 		if i == 0 {
@@ -272,11 +276,7 @@ func TestInternalPublication(t *testing.T) {
 	routes["audit"]["webhook"] = sinks.webhook
 	routes["audit"]["secret"] = sinks.secret
 	start := func(i int) string {
-		cfg := doc{"redis": "redis://:" + pw + "@redis:6379/0", "rabbit": "amqp://notify:" + pw + "@broker:5672/", "routes": doc{"smtp": sinks.mailbox, "registry": internal(c.endpoint), "release": c.builds[i].Key(), "credential": c.keys[i], "subscriptions": routes}}
-		name := []string{"router", "next"}[i]
-		address := x.host(name, images[i], cfg)
-		x.ready(name, address)
-		return address
+		return c.startRouter(i, images[i], pw, sinks, routes)
 	}
 	router := start(0)
 	for _, name := range []string{"audit", "tenancy"} {
@@ -287,14 +287,7 @@ func TestInternalPublication(t *testing.T) {
 		t.Log(name, "delivered")
 	}
 	x.channels(sinks, router, keys)
-	if browser := os.Getenv("MATRIX_SOLUTION_BROWSER"); browser != "" {
-		cmd := exec.CommandContext(t.Context(), "node", "testdata/portals.cjs", browser, os.Getenv("MATRIX_PUBLICATION_SCREENSHOTS"))
-		cmd.Stdin = bytes.NewReader(raw(doc{"cert": string(x.trust), "commerce": c.endpoint, "router": router, "developer": c.identities["dev"], "buyer": c.identities["audit"], "subscription": keys["audit"]}))
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("browser failed: %.100s", out)
-		}
-		t.Log("browser verified provider, buyer, cancel dialog and mobile inbox")
-	}
+	c.portals(doc{"router": router, "developer": c.identities["dev"], "subscription": keys["audit"]})
 	x.stop("broker")
 	msg := doc{"id": "survivor", "kind": "audit.failure", "channel": "inbox"}
 	x.call(router, keys["audit"], "messages", msg, 200)
@@ -362,6 +355,18 @@ func TestInternalPublication(t *testing.T) {
 	}
 	t.Log("upgraded only audit, rolled back after closing sales, paused, resumed, cancelled independently and retired both versions")
 }
+func (c *center) portals(config doc) {
+	if browser := os.Getenv("MATRIX_SOLUTION_BROWSER"); browser != "" {
+		config["cert"], config["commerce"], config["buyer"] = string(c.trust), c.endpoint, c.identities["audit"]
+		cmd := exec.CommandContext(c.t.Context(), "node", "testdata/portals.cjs", browser, os.Getenv("MATRIX_PUBLICATION_SCREENSHOTS"))
+		cmd.Stdin = bytes.NewReader(raw(config))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			c.t.Fatalf("browser failed: %.150s", out)
+		}
+		c.t.Log("browser verified product workspace and role isolation")
+	}
+}
+
 func TestPublicationPolicyContract(t *testing.T) {
 	var got usecase.Policy
 	build := publication.Manifest{Contract: publication.Contract{Product: "notify", Provider: "team", Version: "1.0.0"}}

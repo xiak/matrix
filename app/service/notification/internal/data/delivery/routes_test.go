@@ -23,6 +23,17 @@ func TestBindingAndChannelIsolation(t *testing.T) {
 		t.Fatal("duplicated credential")
 	}
 	delete(r.Subscriptions, "other")
+	s.MeterDigest = s.Digest
+	r.Subscriptions["access"] = s
+	if r.Prepare() == nil {
+		t.Fatal("sender credential doubles as meter")
+	}
+	meter := strings.Repeat("m", 48)
+	s.MeterDigest = fmt.Sprintf("%x", sha256.Sum256([]byte(meter)))
+	r.Subscriptions["access"] = s
+	if r.Prepare() != nil || r.Meter(key) != "" || r.Meter(meter) != "access" || r.Authenticate(meter, "access", "shop") != "" {
+		t.Fatal("meter must only read its assigned subscription")
+	}
 	s.Webhook = "http://external"
 	s.Secret = key
 	r.Subscriptions["access"] = s

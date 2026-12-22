@@ -1,9 +1,22 @@
+load("@rules_go//go:def.bzl", "go_test")
 load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "usecase",
-    srcs = ["router.go"],
+    srcs = [
+        "router.go",
+        "usage.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/notification/internal/usecase",
     visibility = ["//app/service/notification:__subpackages__"],
-    deps = ["//app/service/notification/internal/domain"],
+    deps = [
+        "//api/notification/v1:notification",
+        "//app/service/notification/internal/domain",
+    ],
+)
+
+go_test(
+    name = "usecase_test",
+    srcs = ["usage_test.go"],
+    embed = [":usecase"],
 )

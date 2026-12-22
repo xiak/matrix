@@ -245,3 +245,18 @@ func (x *trial) serve(h http.Handler) string {
 func internal(address string) string {
 	return strings.Replace(address, "127.0.0.1", "host.docker.internal", 1)
 }
+
+func (x *trial) startResources() string {
+	pw := secret()
+	x.start("broker", 5672, []string{"-e", "RABBITMQ_DEFAULT_USER=notify", "-e", "RABBITMQ_DEFAULT_PASS=" + pw, "--hostname", "broker", "-e", "RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2"}, "rabbitmq:3.13-alpine")
+	x.start("redis", 0, []string{"-e", "REDISCLI_AUTH=" + pw}, "redis:7-alpine", "redis-server", "--appendonly", "yes", "--requirepass", pw)
+	return pw
+}
+
+func (c *center) startRouter(i int, image, pw string, sinks *sandbox, routes map[string]doc) string {
+	cfg := doc{"redis": "redis://:" + pw + "@redis:6379/0", "rabbit": "amqp://notify:" + pw + "@broker:5672/", "routes": doc{"smtp": sinks.mailbox, "registry": internal(c.endpoint), "release": c.builds[i].Key(), "credential": c.keys[i], "subscriptions": routes}}
+	name := []string{"router", "next"}[i]
+	address := c.host(name, image, cfg)
+	c.ready(name, address)
+	return address
+}

@@ -19,19 +19,20 @@ var (
 )
 
 type Grant struct {
-	Develop       bool      `json:"develop,omitempty"`
-	Review        bool      `json:"review,omitempty"`
-	Consume       []string  `json:"consume,omitempty"`
-	MaintainPools []string  `json:"maintainPools,omitempty"`
-	ReleasePools  []string  `json:"releasePools,omitempty"`
-	Advises       string    `json:"advises,omitempty"`
-	Account       string    `json:"account"`
-	Principal     string    `json:"principal"`
-	Until         time.Time `json:"until"`
-	Products      []string  `json:"products,omitempty"`
-	Center        string    `json:"center,omitempty"`
-	Collect       []string  `json:"collect,omitempty"`
-	Finance       bool      `json:"finance,omitempty"`
+	DeliveryMeters []string  `json:"deliveryMeters,omitempty"`
+	Develop        bool      `json:"develop,omitempty"`
+	Review         bool      `json:"review,omitempty"`
+	Consume        []string  `json:"consume,omitempty"`
+	MaintainPools  []string  `json:"maintainPools,omitempty"`
+	ReleasePools   []string  `json:"releasePools,omitempty"`
+	Advises        string    `json:"advises,omitempty"`
+	Account        string    `json:"account"`
+	Principal      string    `json:"principal"`
+	Until          time.Time `json:"until"`
+	Products       []string  `json:"products,omitempty"`
+	Center         string    `json:"center,omitempty"`
+	Collect        []string  `json:"collect,omitempty"`
+	Finance        bool      `json:"finance,omitempty"`
 }
 type Policy struct {
 	Publishing *Publishing `json:"publishing,omitempty"`
@@ -46,7 +47,7 @@ type Policy struct {
 }
 
 func (p Policy) Valid() bool {
-	if p.Publishing != nil && !p.Publishing.valid() {
+	if p.Publishing != nil && (!p.Publishing.valid() || !p.validDelivery()) {
 		return false
 	}
 	if p.Workbench != nil && !p.Workbench.valid(p) {
@@ -84,6 +85,16 @@ func (p Policy) Valid() bool {
 	}
 	users := map[[2]string]bool{}
 	for _, g := range p.Grants {
+		if len(g.DeliveryMeters) > 0 {
+			if p.Publishing == nil || g.Center != "" || g.Finance || g.Develop || g.Review || g.Advises != "" || len(g.Products)+len(g.Consume)+len(g.Collect) > 0 {
+				return false
+			}
+			for _, release := range g.DeliveryMeters {
+				if p.Publishing.Delivery[release].Center == "" || p.Publishing.Builds[release].Provider != g.Account {
+					return false
+				}
+			}
+		}
 		if (g.Develop || g.Review || len(g.Consume) > 0) && p.Publishing == nil {
 			return false
 		}
@@ -144,6 +155,9 @@ type Record struct {
 	Confirmed *time.Time  `json:"confirmed,omitempty"`
 }
 type Storage interface {
+	LockDelivery(context.Context, DeliveryQuote, string, int64) (DeliveryRecord, error)
+	Delivery(context.Context, string, string) (DeliveryRecord, error)
+	SettleDelivery(context.Context, DeliveryQuote, DeliveryReceipt, DeliveryBill, string) error
 	Registry(context.Context) (publication.Registry, error)
 	RecordRelease(context.Context, publication.Registry, publication.Change, string, string) error
 	PoolState(context.Context, string, int64) (PoolSnapshot, error)

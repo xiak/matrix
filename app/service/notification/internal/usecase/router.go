@@ -27,6 +27,7 @@ type Router struct {
 	Authority Authority
 	Channel   Channel
 	Now       func() time.Time
+	Usage     *Usage
 }
 
 func (s Router) Send(ctx context.Context, binding string, m domain.Message) (domain.Receipt, error) {
@@ -89,10 +90,14 @@ func (s Router) Dispatch(ctx context.Context, binding, id string) error {
 	if !s.Authority.Permits(binding, r.Message) {
 		return domain.Denied
 	}
+	finish := s.Usage.begin(binding, r.Channel)
 	ok := r.Channel == "inbox" || s.Channel.Deliver(ctx, binding, r) == nil
 	next, delay, err := r.Finish(s.Now(), ok)
 	if err != nil {
+		finish(ok, false)
 		return err
 	}
-	return s.Store.Save(ctx, binding, r, next, delay)
+	err = s.Store.Save(ctx, binding, r, next, delay)
+	finish(ok, err == nil)
+	return err
 }

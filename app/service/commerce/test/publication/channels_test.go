@@ -11,14 +11,23 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
 type sandbox struct {
+	expected                 sync.Map
 	webhook, mailbox, secret string
 	up                       atomic.Bool
 	attempts, mails          atomic.Int32
+}
+
+func (s *sandbox) receive(id, channel string) bool {
+	if channel == "email" && id == digest("tenancy/mail") || channel == "webhook" && id == digest("audit/webhook") {
+		return true
+	}
+	return s.expected.CompareAndSwap(id, channel, "accepted")
 }
 
 func (x *trial) receivers() *sandbox {
@@ -27,7 +36,7 @@ func (x *trial) receivers() *sandbox {
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 1024))
 		mac := hmac.New(sha256.New, []byte(s.secret))
 		mac.Write(body)
-		if !hmac.Equal([]byte(r.Header.Get("X-Matrix-Signature")), []byte(hex.EncodeToString(mac.Sum(nil)))) || r.Header.Get("Idempotency-Key") != digest("audit/webhook") {
+		if !hmac.Equal([]byte(r.Header.Get("X-Matrix-Signature")), []byte(hex.EncodeToString(mac.Sum(nil)))) || !s.receive(r.Header.Get("Idempotency-Key"), "webhook") {
 			w.WriteHeader(403)
 			return
 		}
@@ -75,8 +84,8 @@ func (x *trial) receivers() *sandbox {
 							if e != nil {
 								return
 							}
-							if strings.HasPrefix(part, "Message-ID: <"+digest("tenancy/mail")) {
-								seen = true
+							if strings.HasPrefix(part, "Message-ID: <") {
+								seen = s.receive(strings.TrimSuffix(strings.TrimPrefix(part, "Message-ID: <"), "@matrix.invalid>\r\n"), "email")
 							}
 							if part == ".\r\n" {
 								break

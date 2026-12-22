@@ -53,7 +53,7 @@ func TestTrialPersistence(t *testing.T) {
 	if owner.Check(ctx) == nil {
 		t.Fatal("owner can serve")
 	}
-	for _, sql := range []string{"DELETE FROM commerce.quotes", "TRUNCATE commerce.meter_facts", "UPDATE commerce.active SET period='2026-02'", "DELETE FROM commerce.solution_offers", "TRUNCATE commerce.solution_acceptances", "DELETE FROM commerce.pool_history"} {
+	for _, sql := range []string{"DELETE FROM commerce.quotes", "TRUNCATE commerce.meter_facts", "UPDATE commerce.active SET period='2026-02'", "DELETE FROM commerce.solution_offers", "TRUNCATE commerce.solution_acceptances", "DELETE FROM commerce.pool_history", "DELETE FROM commerce.delivery_quotes", "TRUNCATE commerce.delivery_bills"} {
 		if _, err := runtime.Exec(ctx, sql); err == nil {
 			t.Fatal("mutable history")
 		}
