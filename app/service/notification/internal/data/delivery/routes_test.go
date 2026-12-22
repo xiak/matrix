@@ -34,6 +34,17 @@ func TestBindingAndChannelIsolation(t *testing.T) {
 	if r.Prepare() != nil || r.Meter(key) != "" || r.Meter(meter) != "access" || r.Authenticate(meter, "access", "shop") != "" {
 		t.Fatal("meter must only read its assigned subscription")
 	}
+	for _, credential := range []string{key, meter, r.Credential} {
+		r.PoolDigest = fmt.Sprintf("%x", sha256.Sum256([]byte(credential)))
+		if r.Prepare() == nil {
+			t.Fatal("reused credential for pool accounting")
+		}
+	}
+	pool := strings.Repeat("p", 48)
+	r.PoolDigest = fmt.Sprintf("%x", sha256.Sum256([]byte(pool)))
+	if r.Prepare() != nil || !r.PoolMeter(pool) || r.PoolMeter(key) || r.PoolMeter(meter) || r.Authenticate(pool, "", "") != "" || r.Meter(pool) != "" {
+		t.Fatal("pool meter credential is not isolated")
+	}
 	s.Webhook = "http://external"
 	s.Secret = key
 	r.Subscriptions["access"] = s

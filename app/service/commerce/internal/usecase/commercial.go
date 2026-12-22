@@ -19,20 +19,21 @@ var (
 )
 
 type Grant struct {
-	DeliveryMeters []string  `json:"deliveryMeters,omitempty"`
-	Develop        bool      `json:"develop,omitempty"`
-	Review         bool      `json:"review,omitempty"`
-	Consume        []string  `json:"consume,omitempty"`
-	MaintainPools  []string  `json:"maintainPools,omitempty"`
-	ReleasePools   []string  `json:"releasePools,omitempty"`
-	Advises        string    `json:"advises,omitempty"`
-	Account        string    `json:"account"`
-	Principal      string    `json:"principal"`
-	Until          time.Time `json:"until"`
-	Products       []string  `json:"products,omitempty"`
-	Center         string    `json:"center,omitempty"`
-	Collect        []string  `json:"collect,omitempty"`
-	Finance        bool      `json:"finance,omitempty"`
+	DeliveryStatements []string  `json:"deliveryStatements,omitempty"`
+	DeliveryMeters     []string  `json:"deliveryMeters,omitempty"`
+	Develop            bool      `json:"develop,omitempty"`
+	Review             bool      `json:"review,omitempty"`
+	Consume            []string  `json:"consume,omitempty"`
+	MaintainPools      []string  `json:"maintainPools,omitempty"`
+	ReleasePools       []string  `json:"releasePools,omitempty"`
+	Advises            string    `json:"advises,omitempty"`
+	Account            string    `json:"account"`
+	Principal          string    `json:"principal"`
+	Until              time.Time `json:"until"`
+	Products           []string  `json:"products,omitempty"`
+	Center             string    `json:"center,omitempty"`
+	Collect            []string  `json:"collect,omitempty"`
+	Finance            bool      `json:"finance,omitempty"`
 }
 type Policy struct {
 	Publishing *Publishing `json:"publishing,omitempty"`
@@ -85,6 +86,11 @@ func (p Policy) Valid() bool {
 	}
 	users := map[[2]string]bool{}
 	for _, g := range p.Grants {
+		for _, binding := range g.DeliveryStatements {
+			if p.Publishing == nil || g.Center == "" || p.Publishing.Bindings[binding].Account != g.Account || len(g.DeliveryMeters) > 0 {
+				return false
+			}
+		}
 		if len(g.DeliveryMeters) > 0 {
 			if p.Publishing == nil || g.Center != "" || g.Finance || g.Develop || g.Review || g.Advises != "" || len(g.Products)+len(g.Consume)+len(g.Collect) > 0 {
 				return false

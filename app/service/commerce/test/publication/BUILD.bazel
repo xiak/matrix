@@ -8,6 +8,7 @@ go_test(
         "economics_test.go",
         "lifecycle_test.go",
         "meter_test.go",
+        "pool_test.go",
         "runtime_test.go",
     ],
     data = glob(["testdata/**"]),

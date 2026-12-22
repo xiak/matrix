@@ -107,17 +107,20 @@ func (j Journal) Recent(ctx context.Context, b string) (out []domain.Receipt, er
 // Lease each enqueue. Expiry repairs a lost publish or consumer crash.
 // A new ticket invalidates stale deliveries, including pre-replay duplicates.
 var lease = redis.NewScript(clock + `
-local batch=redis.call('ZRANGEBYSCORE',KEYS[1],'-inf',now,'LIMIT',0,128)
+local batch=redis.call('ZRANGEBYSCORE',KEYS[1],'-inf',now,'LIMIT',0,ARGV[2])
 for _,id in ipairs(batch) do
  redis.call('ZADD',KEYS[1],now+20000,id)
  redis.call('HSET',KEYS[2],id,ARGV[1])
 end
 return batch`)
 
-func (j Journal) Due(ctx context.Context, b string) ([]string, error) {
+func (j Journal) Due(ctx context.Context, b string, capacity int) ([]string, error) {
+	if capacity < 1 {
+		return nil, domain.Invalid
+	}
 	p := prefix(b)
 	ticket := rand.Text()
-	ids, err := lease.Run(ctx, j.Client, []string{p + "due", p + "tickets"}, ticket).StringSlice()
+	ids, err := lease.Run(ctx, j.Client, []string{p + "due", p + "tickets"}, ticket, capacity).StringSlice()
 	for k, id := range ids {
 		ids[k] = id + ":" + ticket
 	}

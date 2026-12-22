@@ -90,3 +90,77 @@ func TestBundleWindowAndPriceProtection(t *testing.T) {
 		}
 	}
 }
+
+func TestPoolBookingReservesRollbackAndPausedCapacity(t *testing.T) {
+	pool := NotificationPool{ID: "messages", Capacity: cost.Capacity{MaxMembers: 3, Limits: map[string]int64{throughput: 10}}, Reservations: map[string]int64{"audit": 6, "tenancy": 4, "extra": 1}}
+	r := publication.Registry{Revision: 3, Subscriptions: map[string]publication.Subscription{
+		"audit":   {State: "active", Release: "new", Previous: "old"},
+		"tenancy": {State: "paused", Release: "old"},
+	}, Releases: map[string]publication.Release{"old": {Spec: publication.Specification{Quota: 10}}, "new": {Spec: publication.Specification{Quota: 10}}}}
+	b, e := pool.booking("old", r)
+	if e != nil || b.Members["audit"].Active || b.Members["tenancy"].Active || b.Occupancy.Load.Used[throughput] != 10 {
+		t.Fatal(b, e)
+	}
+	r.Subscriptions["extra"] = publication.Subscription{Release: "old", State: "active"}
+	if _, e = pool.booking("old", r); e != cost.Exhausted {
+		t.Fatal("rate overcommit", e)
+	}
+	r.Subscriptions["audit"] = publication.Subscription{State: "active", Release: "new"}
+	b, e = pool.booking("old", r)
+	if e != nil || b.Occupancy.Load.Members != 2 || b.Occupancy.Load.Used[throughput] != 5 {
+		t.Fatal("rollback release", b, e)
+	}
+	r.Releases["old"] = publication.Release{Spec: publication.Specification{Quota: 4}}
+	if _, e = pool.booking("old", r); e != cost.Exhausted {
+		t.Fatal("approved lower quota ignored", e)
+	}
+	r.Subscriptions["tenancy"] = publication.Subscription{Release: "old", State: "cancelled"}
+	if b, e = pool.booking("old", r); e != nil || b.Occupancy.Load.Used[throughput] != 1 {
+		t.Fatal("cancelled slot leaked")
+	}
+}
+func TestSharedWindowRejectsTamperingAndChargesEachAccount(t *testing.T) {
+	at := time.Unix(100, 0).UTC()
+	rate := cost.Rate{Version: "trial", Minor: 1, Block: 1000}
+	tariff := cost.DeliveryTariff{CPU: rate, Running: map[string]cost.Rate{"router": rate}, Labor: rate, LaborBPS: 1000, Webhook: rate, Email: rate, Egress: rate}
+	profile := DeliveryProfile{Channel: "inbox", TargetBPS: 3000, BudgetMinor: 10, Forecast: cost.DeliveryUsage{Active: map[string]cost.Effort{"router": {Running: 1000, CPU: 100}}, ReservedMS: 1000, Attempts: 10000, Delivered: 10000}}
+	pool := NotificationPool{ID: "pool", Capacity: cost.Capacity{MaxMembers: 2, Limits: map[string]int64{throughput: 10}}, Reservations: map[string]int64{"audit": 6, "tenancy": 4}}
+	d := DeliveryPolicy{Center: "team", Tariff: tariff, Pool: &pool, Profiles: map[string]DeliveryProfile{"low": profile}}
+	m := publication.Manifest{Contract: publication.Contract{Unit: "message", Provider: "team", Bundle: 10000, PriceMinor: 1, Until: at.Add(time.Hour)}, Application: "router", Artifact: "digest"}
+	r := publication.Registry{Revision: 5, Releases: map[string]publication.Release{"v1": {Manifest: m, Spec: publication.Specification{Quota: 10}}}, Subscriptions: map[string]publication.Subscription{"audit": {State: "active", Release: "v1"}, "tenancy": {State: "active", Release: "v1"}}}
+	order := DeliveryOrder{ID: "example", Profile: "low", Release: "v1"}
+	q, e := d.poolQuote(r, order, at)
+	if e != nil || q.Pool.Members["audit"].PriceMinor != 2 || q.Pool.Members["tenancy"].PriceMinor != 1 || q.Estimated.TotalNano != 13000000 {
+		t.Fatal(q, e)
+	}
+	order.Binding = "audit"
+	if _, e = d.poolQuote(r, order, at); e == nil {
+		t.Fatal("single subscriber charged full shared window")
+	}
+	first, last := int64(0), int64(200)
+	start := notification.Reading{Instance: "pool", Channel: "inbox", Release: "v1", At: at}
+	end := start
+	end.At = at.Add(time.Second)
+	end.Attempts = 20000
+	end.Delivered = 20000
+	end.Members = map[string]notification.Counters{"audit": {Attempts: 10000, Delivered: 10000}, "tenancy": {Attempts: 10000, Delivered: 10000}}
+	receipt := DeliveryReceipt{Start: start, End: end, Before: cost.Snapshot{"router": {Account: "team", Resource: "digest", Identity: "g", CPU: &first, At: at}}, Drained: cost.Snapshot{"router": {Account: "team", Resource: "digest", Identity: "g", CPU: &last, At: end.At}}}
+	b, e := q.settle(receipt, end.At)
+	if e != nil || b.Margin.Assessment.BelowTarget || b.Margin.RevenueNano != 30000000 || b.Allocations["audit"].Expense.TotalNano != 7600000 || b.Allocations["tenancy"].Expense.TotalNano != 5400000 {
+		t.Fatal(b, e)
+	}
+	delete(end.Members, "tenancy")
+	if _, e = q.settle(receipt, end.At); e == nil {
+		t.Fatal("missing spend")
+	}
+	end.Members["unknown"] = notification.Counters{Attempts: 10000, Delivered: 10000}
+	if _, e = q.settle(receipt, end.At); e == nil {
+		t.Fatal("unknown subscriber")
+	}
+	delete(end.Members, "unknown")
+	end.Members["audit"] = notification.Counters{Attempts: 20000, Delivered: 20000}
+	b, e = q.settle(receipt, end.At)
+	if e != nil || b.Allocations["tenancy"].Margin.RevenueNano != 0 || !b.Allocations["tenancy"].Margin.Assessment.BelowTarget || b.Allocations["audit"].Margin.RevenueNano != 40000000 {
+		t.Fatal("standby or multi-bundle revenue", b, e)
+	}
+}

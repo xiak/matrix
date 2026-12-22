@@ -70,7 +70,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	h := nethttp.New(router, cfg.Routes.Authenticate, cfg.Routes.Meter, store.Check)
+	h := nethttp.New(router, cfg.Routes.Authenticate, cfg.Routes.Meter, cfg.Routes.PoolMeter, store.Check)
 	return processhttp.ServeTLSWithBackground(ctx, env("LISTEN_ADDRESS"), h, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}}, func(ctx context.Context) error {
 		for id := range cfg.Routes.Subscriptions {
 			w := rabbit.Worker{URL: cfg.Rabbit, Release: cfg.Routes.Release, Binding: id, Router: router}

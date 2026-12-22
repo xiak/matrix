@@ -98,7 +98,7 @@ func TestNotificationEconomics(t *testing.T) {
 					continue
 				}
 				ran = true
-				c.bundle(url, key, meter, sinks, load, channel)
+				c.bundle(url, key, meter, sinks, load, channel, "audit")
 			}
 		})
 	}
@@ -122,11 +122,18 @@ func (c *center) snapshot() cost.Snapshot {
 	return out
 }
 
-func (c *center) bundle(url, key, meter string, sinks *sandbox, load schedule, channel string) {
+// The watchdog must cover the entire planned active window. Extra drain
+// time is measured and charged at the original terms, even on a loss.
+func drainTimeout(q usecase.DeliveryQuote) time.Duration {
+	planned := time.Duration(q.Forecast.Active[q.Contract.Application].Running) * time.Millisecond
+	return max(12*time.Minute, planned+planned/2)
+}
+
+func (c *center) bundle(url, key, meter string, sinks *sandbox, load schedule, channel, binding string) {
 	const count = 10000
 	const resource = "products/bundle-quotes"
 	id := load.name + "-" + channel
-	order := usecase.DeliveryOrder{ID: id, Release: c.builds[0].Key(), Binding: "audit", Profile: id}
+	order := usecase.DeliveryOrder{ID: id, Release: c.builds[0].Key(), Binding: binding, Profile: id}
 	account, collector := c.identities["accountant"], c.identities["collector"]
 	var locked, settled usecase.DeliveryRecord
 	c.call(c.endpoint, c.identities["audit"], resource, order, 403)
@@ -146,55 +153,22 @@ func (c *center) bundle(url, key, meter string, sinks *sandbox, load schedule, c
 		c.t.Fatal("invalid initial quote")
 	}
 	c.t.Logf("locked %s forecast=%d price_fen=%d", id, locked.Quote.Estimated.TotalNano, locked.Quote.PriceMinor)
-	message := func(i int) string { return fmt.Sprintf("%s-%05d", id, i) }
-	if channel != "inbox" {
-		for i := range count {
-			sinks.expected.Store(digest("audit/"+message(i)), channel)
-		}
-	}
+	expectMessages(sinks, binding, id, channel)
 	reading := func() notification.Reading {
 		var v notification.Reading
 		check(c.t, json.Unmarshal(c.call(url, meter, "meters/"+channel, nil, 200), &v))
 		return v
 	}
 	r := usecase.DeliveryReceipt{Before: c.snapshot(), Start: reading()}
-	var wg sync.WaitGroup
-	failures := make(chan int, count)
 	start := time.Now()
-	const workers = 20
-	for j := range workers {
-		wg.Go(func() {
-			for i := j; i < count; i += workers {
-				if load.perSecond > 0 {
-					time.Sleep(time.Until(start.Add(time.Duration(i) * time.Second / time.Duration(load.perSecond))))
-				}
-				msg := doc{"id": message(i), "kind": "audit.failure", "channel": channel}
-				for retry := 0; ; retry++ {
-					code, _, e := c.request(url, key, "messages", msg)
-					if code == 200 && e == nil {
-						break
-					}
-					if retry >= 5 || e == nil && code != 429 && code < 500 {
-						failures <- code
-						break
-					}
-					time.Sleep(time.Duration(retry+1) * time.Second)
-				}
-			}
-		})
-	}
-	wg.Wait()
-	close(failures)
-	if len(failures) > 0 {
-		c.t.Fatal("submission failures", len(failures), <-failures)
-	}
-	c.t.Logf("submitted %s in %s", id, time.Since(start))
+	check(c.t, c.submit(url, key, binding, id, channel, load, start))
+	c.t.Logf("submitted %s %s in %s", binding, id, time.Since(start))
 	for {
 		v := reading()
 		if v.Delivered-r.Start.Delivered == count && v.Unresolved == 0 {
 			break
 		}
-		if time.Since(start) > 12*time.Minute {
+		if time.Since(start) > drainTimeout(locked.Quote) {
 			c.t.Fatalf("incomplete delivery %+v", v)
 		}
 		time.Sleep(time.Second)
@@ -206,25 +180,7 @@ func (c *center) bundle(url, key, meter string, sinks *sandbox, load schedule, c
 		r.AfterIdle = c.snapshot()
 	}
 	r.End = reading()
-	// Independently reconcile every accepted ID at the receiver and every
-	// durable receipt. Keep verification CPU outside the paid window.
-	done := c.docker("exec", c.containers["redis"], "redis-cli", "--raw", "EVAL", `local n=0
- for i=0,9999 do
- local k=ARGV[1]..string.format('-%05d',i)
- local r=redis.call('HGET',KEYS[1],k)
- if r then local m=cjson.decode(r)
- if m.state=='delivered' and m.attempts>=1 and m.channel==ARGV[2] and m.id==k then n=n+1 end end
- end return n`, "1", "notification:{audit}:receipts", id, channel)
-	if done != "10000" {
-		c.t.Fatal("missing durable receipts", done)
-	}
-	if channel != "inbox" {
-		for i := range count {
-			if v, _ := sinks.expected.LoadAndDelete(digest("audit/" + message(i))); v != "accepted" {
-				c.t.Fatal("missing receiver confirmation", i)
-			}
-		}
-	}
+	c.verifyBatch(sinks, binding, id, channel)
 	path := resource + "/" + id
 	c.call(c.endpoint, account, path+"/receipt", r, 403)
 	c.call(c.endpoint, collector, path, nil, 403)
@@ -255,9 +211,86 @@ func (c *center) bundle(url, key, meter string, sinks *sandbox, load schedule, c
 	if retry.Bill == nil || retry.Bill.Margin != b.Margin || !retry.Quote.Issued.Equal(locked.Quote.Issued) {
 		c.t.Fatal("replayed order changed settled quote")
 	}
-	c.t.Logf("RESULT %s", raw(doc{"profile": id, "confirmed": count, "elapsedMs": elapsed.Milliseconds(), "forecast": locked.Quote.Estimated, "priceMinor": locked.Quote.PriceMinor, "bill": b}))
+	c.t.Logf("RESULT %s", raw(doc{"binding": binding, "profile": id, "confirmed": count, "elapsedMs": elapsed.Milliseconds(), "forecast": locked.Quote.Estimated, "priceMinor": locked.Quote.PriceMinor, "bill": b}))
 	if b.Margin.Assessment.BelowTarget || b.Margin.Assessment.OverBudget {
 		c.t.Error("cost protection alert", id)
 	}
 	c.portals(doc{"accountant": account, "id": id, "price": fmt.Sprintf("¥%.2f", float64(locked.Quote.PriceMinor)/100), "total": fmt.Sprintf("¥%.6f", float64(b.Expense.TotalNano)/1e9)})
+}
+
+func kind(binding string) string {
+	if binding == "tenancy" {
+		return "tenant.invitation"
+	}
+	return "audit.failure"
+}
+func messageID(id string, i int) string { return fmt.Sprintf("%s-%05d", id, i) }
+func expectMessages(sinks *sandbox, binding, id, channel string) {
+	if channel != "inbox" {
+		for i := range 10000 {
+			code := channel
+			if channel == "email" && binding == "tenancy" {
+				code = "tenant-mail"
+			}
+			sinks.expected.Store(digest(binding+"/"+messageID(id, i)), code)
+		}
+	}
+}
+func (c *center) submit(url, key, binding, id, channel string, load schedule, start time.Time) error {
+	const count = 10000
+	var wg sync.WaitGroup
+	failures := make(chan int, count)
+
+	const workers = 20
+	for j := range workers {
+		wg.Go(func() {
+			for i := j; i < count; i += workers {
+				if load.perSecond > 0 {
+					time.Sleep(time.Until(start.Add(time.Duration(i) * time.Second / time.Duration(load.perSecond))))
+				}
+				msg := doc{"id": messageID(id, i), "kind": kind(binding), "channel": channel}
+				for retry := 0; ; retry++ {
+					code, _, e := c.request(url, key, "messages", msg)
+					if code == 200 && e == nil {
+						break
+					}
+					if retry >= 5 || e == nil && code != 429 && code < 500 {
+						failures <- code
+						break
+					}
+					time.Sleep(time.Duration(retry+1) * time.Second)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	close(failures)
+	if len(failures) > 0 {
+		return fmt.Errorf("%s submission failures %d (first HTTP %d)", binding, len(failures), <-failures)
+	}
+	return nil
+
+}
+func (c *center) verifyBatch(sinks *sandbox, binding, id, channel string) {
+	const count = 10000
+	// Independently reconcile every accepted ID at the receiver and every
+	// durable receipt. Keep verification CPU outside the paid window.
+	done := c.docker("exec", c.containers["redis"], "redis-cli", "--raw", "EVAL", `local n=0
+ for i=0,9999 do
+ local k=ARGV[1]..string.format('-%05d',i)
+ local r=redis.call('HGET',KEYS[1],k)
+ if r then local m=cjson.decode(r)
+ if m.state=='delivered' and m.attempts>=1 and m.channel==ARGV[2] and m.id==k and m.kind==ARGV[3] then n=n+1 end end
+ end return n`, "1", "notification:{"+binding+"}:receipts", id, channel, kind(binding))
+	if done != "10000" {
+		c.t.Fatal("missing durable receipts", done)
+	}
+	if channel != "inbox" {
+		for i := range count {
+			if v, _ := sinks.expected.LoadAndDelete(digest(binding + "/" + messageID(id, i))); v != "accepted" {
+				c.t.Fatal("missing receiver confirmation", i)
+			}
+		}
+	}
+
 }

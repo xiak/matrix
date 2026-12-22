@@ -21,6 +21,31 @@ func request() Request {
 
 var now = time.Unix(20, 0)
 
+func TestBundleSettlementUsesConfirmedUnitsAndExactThresholds(t *testing.T) {
+	p := Pricing{TargetBPS: 3000, ForecastMinor: 7, BudgetMinor: 7}
+	for _, n := range []int64{5000, 10000, 20000} {
+		revenue, a, err := p.SettleBundle(10, 7000*n, n, 10000)
+		if err != nil || revenue != 10000*n || a.BelowTarget || a.OverBudget || a.RecommendedMinimumMinor != 10 {
+			t.Fatal(n, revenue, a, err)
+		}
+		if _, a, err = p.SettleBundle(10, 7000*n+1, n, 10000); err != nil || !a.BelowTarget || !a.OverBudget || a.RecommendedMinimumMinor != 11 {
+			t.Fatal(n, a, err)
+		}
+	}
+	if revenue, a, err := p.SettleBundle(10, 1, 0, 10000); err != nil || revenue != 0 || !a.BelowTarget || a.RecommendedMinimumMinor != 0 {
+		t.Fatal(revenue, a, err)
+	}
+	if _, _, err := p.SettleBundle(math.MaxInt64, 1, 10000, 10000); err != Overflow {
+		t.Fatal(err)
+	}
+	if _, _, err := p.SettleBundle(1, 1, 1, 3); err != Invalid {
+		t.Fatal(err)
+	}
+	if _, err := p.AssessVolume(10, 7000, 10001, 10000); err != Invalid {
+		t.Fatal("monthly allowance was bypassed", err)
+	}
+}
+
 func TestRecommendAndSelect(t *testing.T) {
 	o, r := sample(), request()
 	b := int64(100)

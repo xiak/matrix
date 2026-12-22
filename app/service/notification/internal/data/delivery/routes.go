@@ -36,6 +36,7 @@ type Subscription struct {
 	Mailbox     string   `json:"mailbox,omitempty"`
 }
 type Routes struct {
+	PoolDigest    string                  `json:"poolDigest,omitempty"`
 	Registry      string                  `json:"registry"`
 	Release       string                  `json:"release"`
 	Credential    string                  `json:"credential"`
@@ -72,6 +73,13 @@ func (r *Routes) Prepare() error {
 	r.webhooks = map[string]*http.Client{}
 	service := sha256.Sum256([]byte(r.Credential))
 	seen := map[string]bool{hex.EncodeToString(service[:]): true}
+	if r.PoolDigest != "" {
+		raw, e := hex.DecodeString(r.PoolDigest)
+		if e != nil || len(raw) != 32 || hex.EncodeToString(raw) != r.PoolDigest || seen[r.PoolDigest] {
+			return domain.Invalid
+		}
+		seen[r.PoolDigest] = true
+	}
 	for binding, s := range r.Subscriptions {
 		hash, e := hex.DecodeString(s.Digest)
 		if !domain.ValidKey(binding) || !domain.ValidKey(s.Tenant) || !domain.ValidKey(s.Consumer) || e != nil || len(hash) != 32 || hex.EncodeToString(hash) != s.Digest || seen[s.Digest] || len(s.Kinds) == 0 {
@@ -119,6 +127,13 @@ func (r *Routes) Prepare() error {
 		r.webhooks[id] = &http.Client{Transport: transport, Timeout: r.client.Timeout, CheckRedirect: r.client.CheckRedirect}
 	}
 	return nil
+}
+func (r Routes) PoolMeter(key string) bool {
+	if len(key) < 32 || len(key) > 256 || r.PoolDigest == "" {
+		return false
+	}
+	sum := sha256.Sum256([]byte(key))
+	return subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(r.PoolDigest)) == 1
 }
 func (r Routes) Meter(key string) string {
 	if len(key) < 32 || len(key) > 256 {
