@@ -499,7 +499,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			var allowed []string
 			for _, label := range []string{"a", "b", "c"} {
 				id := devopsv1.PoolRunnerPrefix(actor.TenantID) + strings.Repeat(label, 64)
-				capacity.Capacity.Nodes = append(capacity.Capacity.Nodes, domain.PoolNode{ID: id, Name: "node-" + label, State: "STANDBY"})
+				capacity.Capacity.Nodes = append(capacity.Capacity.Nodes, domain.PoolNode{ID: id, Name: "node-" + label, State: "OFFLINE", Power: "COLD"})
 				allowed = append(allowed, id)
 			}
 			capacity.ObservedAt = time.Now().UTC().Truncate(time.Microsecond)
@@ -511,7 +511,8 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				t.Fatal(err)
 			}
 			separate := policy
-			separate.MinNodes = 1
+			separate.MinNodes = 0
+			separate.RecycleSeconds = 30
 			separate.Parallelism = 3
 			separate.Nodes = strings.Join(allowed, ",")
 			for _, id := range []string{devopsv1.PoolRunnerPrefix(observe.TenantID) + strings.Repeat("a", 64), devopsv1.PoolRunnerPrefix(actor.TenantID) + strings.Repeat("d", 64)} {

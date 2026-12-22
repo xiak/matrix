@@ -28,12 +28,13 @@ type Fleet struct {
 }
 
 type slot struct {
-	node    domain.PoolNode
-	seen    time.Time
-	active  bool
-	surplus time.Time
-	ticket  string
-	build   *compilation
+	node                  domain.PoolNode
+	started, vacant, lost time.Time
+	seen                  time.Time
+	active                bool
+	surplus               time.Time
+	ticket                string
+	build                 *compilation
 }
 type compilation struct {
 	pkg      string
@@ -149,11 +150,13 @@ func (f *Fleet) find(id string) *slot {
 	return nil
 }
 
-func (f *Fleet) Poll(id string) (Work, error) {
+func (f *Fleet) Poll(id string) (Work, error) { return f.PollMachine(id, "") }
+
+func (f *Fleet) PollMachine(id, instance string) (Work, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s := f.find(id)
-	if s == nil {
+	if s == nil || instance != s.node.InstanceID || (s.node.Power != "" && (instance == "" || (s.node.Power != "RUNNING" && s.node.Power != "STARTING"))) {
 		return Work{}, domain.ErrPublicationDenied
 	}
 	now := f.now()
@@ -162,6 +165,9 @@ func (f *Fleet) Poll(id string) (Work, error) {
 		return Work{}, ErrStale
 	}
 	s.seen = now
+	if s.node.Power != "" {
+		s.node.Power = "RUNNING"
+	}
 	f.rebalance(now)
 	if !s.active || f.policy.Paused {
 		return Work{}, nil
@@ -182,12 +188,14 @@ func (f *Fleet) Poll(id string) (Work, error) {
 		b := f.waiting[0]
 		f.waiting = f.waiting[1:]
 		s.build = b
+		s.vacant = time.Time{}
 		s.ticket = rand.Text()
 		return Work{Ticket: s.ticket, Package: b.pkg, Snapshot: slices.Clone(b.snapshot)}, nil
 	}
 	if checks >= f.verifying {
 		return Work{}, nil
 	}
+	s.vacant = time.Time{}
 	s.ticket = rand.Text()
 	return Work{Ticket: s.ticket}, nil
 }
@@ -202,6 +210,7 @@ func (f *Fleet) Touch(id, ticket string, done bool, output []byte) error {
 		return ErrStale
 	}
 	s.seen = now
+	s.vacant = time.Time{}
 	if done {
 		if s.build != nil {
 			s.build.result <- output

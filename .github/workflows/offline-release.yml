@@ -232,6 +232,15 @@ jobs:
           printf '%s  %s\n' b9ccc6e14ca4eb2c2e65ff66e011f3b7e79d3275fb12eab747b19f95caf8e891 "$work/gvisor.tar.zstd" | sha256sum --check
           (cd deploy/releasebuild && MATRIX_TEST_RUNNER_TOOLCHAIN=1 "$work/releasebuild.test" \
             -test.count=1 -test.v -test.timeout=10m -test.run '^TestLocalRunnerToolchainStagesPinnedOfflineImage$')
+      - name: Prepare private KVM guests for the managed delivery test
+        if: env.MATRIX_COMPOSE_DELIVERY == '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo test -r "/boot/vmlinuz-$(uname -r)"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 busybox-static cpio
       - name: Create a disposable acceptance signer
         if: ${{ !inputs.prepare_release }}
         shell: bash

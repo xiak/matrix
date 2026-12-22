@@ -25,6 +25,7 @@ import (
 // A dedicated slot still initiates all connections. Its client certificate
 // is issued by runner enrollment. It receives no secrets from the publisher.
 type poolWorker struct {
+	instance  string
 	origin    string
 	client    *http.Client
 	root      string
@@ -57,12 +58,15 @@ func newPoolWorker(c configuration, cert tls.Certificate, engine *runnersandboxd
 		return nil, errSlot
 	}
 	client := &http.Client{Transport: transport, Timeout: 25 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &poolWorker{origin: origin, client: client, root: root, engine: engine, verify: verify}, nil
+	return &poolWorker{instance: os.Getenv("MATRIX_DEVOPS_RUNNER_MACHINE_ID"), origin: origin, client: client, root: root, engine: engine, verify: verify}, nil
 }
 func (p *poolWorker) send(ctx context.Context, path, ticket string, body []byte) (*http.Response, error) {
 	r, e := http.NewRequestWithContext(ctx, http.MethodPost, p.origin+"/v1/pool/"+path, bytes.NewReader(body))
 	if e != nil {
 		return nil, errSlot
+	}
+	if p.instance != "" {
+		r.Header.Set("X-Matrix-Instance", p.instance)
 	}
 	if ticket != "" {
 		r.Header.Set("X-Matrix-Ticket", ticket)

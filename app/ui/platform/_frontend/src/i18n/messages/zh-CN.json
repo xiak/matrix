@@ -220,6 +220,17 @@
     "workers": "{count} 个名额",
     "poolNodes": "执行节点 · 已选 {selected}/{total}",
     "refreshNodes": "刷新节点",
+    "hostHint": "私有云按任务量创建独立虚拟机。空闲后回收超出常驻数量的主机及临时磁盘。暂停时，已领取的任务完成后回收全部主机。",
+    "recycle": "空闲回收等待时间",
+    "idle": "{seconds} 秒后回收",
+    "scaleZero": "空闲时归零",
+    "hostState": {
+      "COLD": "未创建",
+      "STARTING": "开机中",
+      "RUNNING": "运行中",
+      "RETIRING": "回收中",
+      "UNAVAILABLE": "主机不可用"
+    },
     "nodeHint": "按任务量自动增减工作节点。离线节点恢复前，由其他已选节点接管。调整成员请等 MR 验证结束。",
     "minNodes": "最少活跃节点",
     "warm": "{count} 台常驻",

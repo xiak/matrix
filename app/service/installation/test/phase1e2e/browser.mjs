@@ -593,7 +593,8 @@ try {
             const nodes=await workspace.locator('input[name="poolNode"]:checked').evaluateAll(list=>list.map(n=>n.value).sort());
             assert.equal(nodes.length,4);
             assert.equal(new Set(nodes).size,4);
-            Object.assign(policy,{nodeIds:nodes.join(","),minNodes:1});
+            Object.assign(policy,{nodeIds:nodes.join(","),recycleSeconds:30});
+            if (version<6) Object.assign(policy,{minNodes:1});
           }
           assert.deepEqual(saved,policy);
           report.execution.poolPolicy=saved;
@@ -713,7 +714,7 @@ try {
           assert.equal(calls.filter(x=>x==="POST register 200").length,3);
           assert.equal(calls.filter(x=>x==="POST deployments 202").length,3);
           phase("joined");
-        } else if (["pool-stop","pool-resume","pool-expand","pool-reduce","pool-idle"].includes(process.env.MATRIX_CONSOLE_ACTION)) {
+        } else if (["pool-stop","pool-resume","pool-expand","pool-reduce","pool-idle","pool-zero"].includes(process.env.MATRIX_CONSOLE_ACTION)) {
           const action=process.env.MATRIX_CONSOLE_ACTION;
           phase("manage");
           await button(/^管理执行器池$|^Manage executor pool$/).click();
@@ -725,22 +726,29 @@ try {
           await page.setViewportSize({width:1280,height:900});
           if(action==="pool-stop"){
             for (const label of ["east","west","north","south"]) await workspace.getByRole("checkbox",{name:new RegExp(label)}).check();
+            await button(/^30 秒后回收$|^Reclaim after 30s$/).click();
             await button(/^暂停整个池$|^Pause pool$/).click();
             await savePool(1,true,2);
           }else if(action==="pool-reduce"){
             await button(/^1 个名额$|^1 concurrent$/).click();
             await savePool(1,false,4);
+          }else if(action==="pool-zero"){
+            await button(/^空闲时归零$|^Scale to zero$/).click();
+            await savePool(3,false,6);
           }else if(action==="pool-idle"){
             const [r]=await Promise.all([
               page.waitForResponse(x=>new URL(x.url()).pathname.endsWith("/phase1-source/capacity")),
               button(/^刷新节点$|^Refresh nodes$/).click()
             ]);
             const current=await r.json();
-            assert.deepEqual(current.capacity.nodes.map(n=>n.state).sort(),["OFFLINE","OFFLINE","READY","STANDBY"]);
+            assert.deepEqual(current.capacity.nodes.map(n=>n.state).sort(),["OFFLINE","OFFLINE","OFFLINE","READY"]);
+            assert.deepEqual(current.capacity.nodes.map(n=>n.power).sort(),["COLD","COLD","COLD","RUNNING"]);
+            assert.equal(current.capacity.nodes.filter(n=>n.instanceId).length,1);
+            assert.equal(current.policy.recycleSeconds,30);
             assert.equal(current.policy.minNodes,1);
             assert.equal(current.policy.parallelism,3);
             report.execution.poolPolicy=current.policy;
-            report.execution.nodes=current.capacity.nodes.map(({name,state})=>({name,state}));
+            report.execution.nodes=current.capacity.nodes.map(({name,state,power,instanceId})=>({name,state,power,instanceId}));
           }else{
             if(action==="pool-resume") await button(/^恢复整个池$|^Resume pool$/).click();
             await button(/^3 个名额$|^3 concurrent$/).click();

@@ -33,14 +33,17 @@ export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: 
   const host = profile?.target;
   const saved = catalog?.policy;
   const nodes = catalog?.capacity.nodes ?? [];
+  const managed = nodes.length > 0 && nodes.every((node) => node.power);
   const selected = policy.nodeIds ? policy.nodeIds.split(",") : [];
   const maxNodes = nodes.length ? selected.length : 2;
   const selectNode = (id: string) => {
     const ids = selected.includes(id) ? selected.filter((item) => item !== id) : [...selected, id].sort();
     const limit = Math.min(policy.parallelism, Math.max(ids.length, 1));
-    setPolicy({ ...policy, parallelism: limit, minNodes: Math.min(policy.minNodes ?? 1, limit), nodeIds: ids.join(",") });
+    const minNodes = policy.recycleSeconds && !policy.minNodes ? undefined : Math.min(policy.minNodes ?? 1, limit);
+    setPolicy({ ...policy, parallelism: limit, minNodes, nodeIds: ids.join(","),
+      ...(managed ? { recycleSeconds: policy.recycleSeconds ?? 120 } : {}) });
   };
-  const dirty = !saved?.version || saved.nodeIds !== policy.nodeIds || saved.minNodes !== policy.minNodes || saved.id !== policy.id || saved.parallelism !== policy.parallelism || saved.paused !== policy.paused;
+  const dirty = !saved?.version || saved.recycleSeconds !== policy.recycleSeconds || saved.nodeIds !== policy.nodeIds || saved.minNodes !== policy.minNodes || saved.id !== policy.id || saved.parallelism !== policy.parallelism || saved.paused !== policy.paused;
   const canSave = Boolean(catalog && dirty && !busy && maxNodes > 0 && (catalog.online || policy.paused) &&
     new RegExp("^" + namePattern + "$").test(policy.id));
   const submit = async (action?: "add" | "save" | "refresh") => {
@@ -142,17 +145,28 @@ export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: 
               {t("refreshNodes")}
             </Button>}
           </div>
-          <Typography.Text tone="muted">{t("nodeHint")}</Typography.Text>
+          <Typography.Text tone="muted">{t(managed ? "hostHint" : "nodeHint")}</Typography.Text>
           <div className={styles.nodeList}>
             {nodes.map((n) => <label key={n.id} className={styles.choice}>
               <input type="checkbox" name="poolNode" value={n.id} checked={selected.includes(n.id)}
                 disabled={!catalog.online && Boolean(saved?.version)} onChange={() => selectNode(n.id)} />
               <strong>{n.name}</strong>
+              {n.power && <span title={n.instanceId}>{t(`hostState.${catalog.online ? n.power : "UNAVAILABLE"}`)}
+                {n.instanceId ? " · " + n.instanceId.slice(0, 8) : ""}</span>}
               <Typography.Text tone="muted">{t(`nodeState.${catalog.online ? n.state : "OFFLINE"}`)}</Typography.Text>
             </label>)}
           </div>
+          {managed && selected.length > 0 && <div className={styles.actions} role="group" aria-label={t("recycle")}>
+            <strong>{t("recycle")}</strong>
+            {[30, 120, 600].map((seconds) =>
+              <Button key={seconds} type="button" aria-pressed={policy.recycleSeconds === seconds}
+                variant={policy.recycleSeconds === seconds ? "primary" : "ghost"}
+                onClick={() => setPolicy({ ...policy, recycleSeconds: seconds })}>{t("idle", { seconds })}</Button>)}
+          </div>}
           {selected.length > 0 && <div className={styles.actions} role="group" aria-label={t("minNodes")}>
             <strong>{t("minNodes")}</strong>
+            {managed && <Button type="button" aria-pressed={!policy.minNodes} variant={!policy.minNodes ? "primary" : "ghost"}
+              onClick={() => setPolicy({ ...policy, minNodes: undefined })}>{t("scaleZero")}</Button>}
             {Array.from({ length: policy.parallelism }, (_, i) => i + 1).map((count) =>
               <Button key={count} type="button" aria-pressed={policy.minNodes === count}
                 variant={policy.minNodes === count ? "primary" : "ghost"}

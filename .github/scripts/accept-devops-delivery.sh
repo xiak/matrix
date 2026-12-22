@@ -837,17 +837,20 @@ check_service() {
   printf 'PASS %s quote 12345 -> %s on generation 2 with isolated OCI artifact %s\n' "$name" "$actual" "$digest"
 }
 
-# Four separate enrollment requests, private journals, mTLS identities and
-# OS processes. The offline VM supplies one isolated runsc Docker engine.
+# Four approved identities. Only the production pool controller can create
+# the actual VMs, from an immutable OS disk and per-slot private seeds.
 prepare_pool_nodes() {
-  local node="$delivery/publication" label keys machine prefix identity port=19030 enrollment
+  local node="$delivery/publication" label keys machine prefix identity enrollment
   local namespace server runner
+  source "$(dirname "$MATRIX_SELECTION_GATE")/devops-guest.sh"
+  mkdir -m 700 "$cloud"
+  guest_image "$cloud" "$delivery/runtime" "$delivery/export/runner/linux-amd64"
   namespace="$(jq -er '.document.runnerNamespace' "$delivery/issued.json")"
   server="$(jq -er '.authorityPins.serverCAFingerprint' "$delivery/node/enrollment-request.json")"
   runner="$(jq -er '.authorityPins.runnerCAFingerprint' "$delivery/node/enrollment-request.json")"
   prefix="$(printf '%s' organization-default | sha256sum | cut -c1-24)"
   openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj /CN=pool \
-    -addext 'subjectAltName=IP:127.0.0.1' -keyout "$node/pool-server.key" -out "$node/pool-server.crt" 2>/dev/null
+    -addext 'subjectAltName=IP:127.0.0.1,IP:10.0.2.2' -keyout "$node/pool-server.key" -out "$node/pool-server.crt" 2>/dev/null
   jq -er '.document.runnerCA' "$delivery/issued.json" | base64 -d > "$node/pool-runner-ca.pem"
   chmod 600 "$node"/pool-server.* "$node/pool-runner-ca.pem"
   for label in east west north south; do
@@ -855,7 +858,7 @@ prepare_pool_nodes() {
     keys="$delivery/credentials-$label"
     enrollment="$delivery/enrollment-$label.json"
     devops_command runner-node request --root "$machine" --release "$delivery/export" --trust-key "$work/trust.json" \
-      --installation "mxi-${control_project#matrix-}" --node "mxp-$prefix-$label" --slots 1 --gateway-origin https://127.0.0.1:8444 \
+      --installation "mxi-${control_project#matrix-}" --node "mxp-$prefix-$label" --slots 1 --gateway-origin https://10.0.2.2:8444 \
       --server-ca-fingerprint "$server" --runner-ca-fingerprint "$runner"
     devops_command runner-node enroll --root "$MATRIX_PHASE1_ROOT" --request "$machine/enrollment-request.json" --output "$enrollment"
     mkdir -m 700 "$keys"
@@ -868,19 +871,13 @@ prepare_pool_nodes() {
     identity="$(jq -er '.document.slots[0].identity' "$enrollment")"
     jq -nc --arg name "$label" --arg identity "$identity" '{name:$name,identity:$identity}' >> "$delivery/nodes"
     pool_ids[$label]="pool-$prefix-$(printf 'matrix-devops-runner-identity-v1\0%s' "$identity" | sha256sum | cut -d' ' -f1)"
-    ((port+=1))
-    (
-      slot="$machine/data/slots/1"
-      export CREDENTIALS_DIRECTORY="$keys"
-      export MATRIX_DEVOPS_RUNNER_STORAGE_ROOT="$slot"
-      export MATRIX_DEVOPS_RUNNER_JOURNAL_ROOT="$slot/journal" MATRIX_DEVOPS_RUNNER_WORKSPACE_ROOT="$slot/workspace"
-      export MATRIX_DEVOPS_RUNNER_DOCKER_SOCKET=/run/delivery.sock MATRIX_DEVOPS_RUNNER_LISTEN_ADDRESS="127.0.0.1:$port"
-      export MATRIX_DEVOPS_RUNNER_GATEWAY_ORIGIN=https://127.0.0.1:8444 MATRIX_DEVOPS_RUNNER_GATEWAY_SERVER_NAME=devops-executor-gateway
-      export MATRIX_DEVOPS_RUNNER_CLIENT_IDENTITY="$identity" MATRIX_DEVOPS_RUNNER_NAMESPACE="$namespace"
-      export MATRIX_DEVOPS_RUNNER_POOL_ORIGIN=https://127.0.0.1:18448
-      exec "$delivery/export/runner/linux-amd64/bin/matrix-devops-runner"
-    ) >"$delivery/$label.log" 2>&1 &
-    pool_pids[$label]=$!
+    mkdir -m 700 "$cloud/$label"
+    printf '%s' "${pool_ids[$label]}" > "$cloud/$label/owner"
+    chmod 700 "$keys"
+    printf '%s' "$identity" > "$keys/identity"
+    printf '%s' "$namespace" > "$keys/namespace"
+    tar -C "$keys" -cf "$cloud/$label/seed.raw" .
+    chmod 500 "$keys"
   done
   # A valid installation certificate for a different tenant must not
   # receive a ticket, even when there is queued work.
@@ -891,8 +888,8 @@ prepare_pool_nodes() {
     --server-ca-fingerprint "$server" --runner-ca-fingerprint "$runner"
   devops_command runner-node enroll --root "$MATRIX_PHASE1_ROOT" --request "$machine/enrollment-request.json" --output "$delivery/foreign.json"
   jq -er '.document.slots[0].certificate' "$delivery/foreign.json" | base64 -d > "$delivery/foreign.crt"
-  jq --slurpfile nodes "$delivery/nodes" --arg namespace "$namespace" \
-    '.workers={address:"127.0.0.1:18448",namespace:$namespace,nodes:$nodes}' "$node/environment.json" > "$node/with-workers"
+  jq --slurpfile nodes "$delivery/nodes" --arg namespace "$namespace" --arg host "$cloud" \
+    '.workers={hostDirectory:$host,address:"127.0.0.1:18448",namespace:$namespace,nodes:$nodes}' "$node/environment.json" > "$node/with-workers"
   install -m 600 "$node/with-workers" "$node/environment.json"
 }
 
@@ -906,59 +903,98 @@ deny_foreign_slot() {
 }
 
 pool_nodes() {
-  delivery_sql "SELECT n->>'name',n->>'state' FROM delivery.executor_capacity, jsonb_array_elements(document->'nodes') n ORDER BY 1"
+  delivery_sql "SELECT n->>'name',n->>'state',n->>'power',n->>'instanceId' FROM delivery.executor_capacity, jsonb_array_elements(document->'nodes') n ORDER BY 1"
 }
 
-# Do not infer actual parallelism from queued commands or database statuses.
-# Match three simultaneous running sandboxes to distinct private source mounts.
-crash_busy_node() {
-  local kind=$1 rows label container file tick
-  local engine=(docker -H unix:///run/delivery.sock)
-  local -a ids
-  for tick in $(seq 1 140); do
-    mapfile -t ids < <("${engine[@]}" ps -q --no-trunc)
-    if ((${#ids[@]}>=3)); then
-      rows="$("${engine[@]}" inspect "${ids[@]}" 2>/dev/null | jq -r --arg prefix "$delivery/worker-" --arg path "/data/slots/1/$kind/" '
-        .[] | select(.State.Running) | .Id as $id | .Mounts[] |
-        select(.Type=="bind" and .RW==false and (.Source|startswith($prefix)) and (.Source|contains($path))) |
-        [(.Source|ltrimstr($prefix)|split("/")[0]),$id]|@tsv' | sort -u || true)"
-      if [[ "$(cut -f1 <<<"$rows" | sort -u | wc -l)" == 3 ]]; then
-        for label in east west north south; do
-          if [[ -n "${pool_pids[$label]:-}" ]] && grep -q "^$label[[:space:]]" <<<"$rows"; then
-            container="$(awk -v label="$label" '$1==label{print $2;exit}' <<<"$rows")"
-            [[ "$container" =~ ^[a-f0-9]{64}$ ]]
-            if [[ "$kind" == workspace ]]; then
-              file="$(find "$delivery/worker-$label/data/slots/1/journal" -name assignment.json -type f | head -1)"
-              lost_run="$(jq -er '.request.runId' "$file")"
-              lost_executor="${pool_ids[$label]}"
-            else
-              lost_source="$(awk -v id="${pool_ids[$label]}" '$1=="dispatch" && $2==id {print $3}' "$delivery/watcher-log" | tail -1)"
-              [[ "$lost_source" =~ ^sha256:[0-9a-f]{64}$ ]]
-              lost_builder="${pool_ids[$label]}"
-              cutoff="$(wc -l < "$delivery/watcher-log")"
-            fi
-            kill -KILL "${pool_pids[$label]}"
-            wait "${pool_pids[$label]}" || [[ $? == 137 ]]
-            unset "pool_pids[$label]"
-            "${engine[@]}" kill "$container" >/dev/null || [[ "$("${engine[@]}" inspect -f '{{.State.Running}}' "$container")" == false ]]
-            echo "PASS three simultaneous $kind nodes, hard loss of $label and its sandbox"
-            return 0
-          fi
-        done
-      fi
+# Refuse to signal any process unless its command, QMP path, assigned
+# identity and VM UUID match the private fixture of this acceptance run.
+vm_running() {
+  local path=$1 pid instance
+  [[ -f "$path/pid" && -f "$path/serial" && -S "$path/control" ]] || return 1
+  pid="$(cat "$path/pid")"
+  instance="$(awk '$1=="instance" {gsub(/\r/,"");print $2;exit}' "$path/serial")"
+  [[ "$pid" =~ ^[1-9][0-9]*$ && "$instance" =~ ^[a-f0-9-]{36}$ ]] || return 1
+  [[ "$(readlink -f "/proc/$pid/exe")" == "$(readlink -f /usr/bin/qemu-system-x86_64)" ]] || return 1
+  tr '\0' '\n' < "/proc/$pid/cmdline" | grep -Fx "$(cat "$path/owner")" >/dev/null || return 1
+  tr '\0' '\n' < "/proc/$pid/cmdline" | grep -Fx "unix:$path/control,server=on,wait=off" >/dev/null || return 1
+  tr '\0' '\n' < "/proc/$pid/cmdline" | grep -Fx "$instance" >/dev/null || return 1
+}
+
+vm_count() {
+  local label count=0
+  for label in east west north south; do
+    if vm_running "$cloud/$label"; then ((count+=1)); fi
+  done
+  echo "$count"
+}
+
+guest_diagnostics() {
+  local label
+  pool_nodes
+  for label in east west north south; do
+    if [[ -f "$cloud/$label/serial" ]]; then
+      echo "$label"
+      grep -E '^(sample |engine-ready|booted |instance |DevOps runner |.*Kernel panic|.*not found|.*[Ee]rror)' "$cloud/$label/serial" | tail -6 | cut -c1-120 || true
     fi
-    if [[ "$((tick%20))" == 0 ]]; then pool_nodes; fi
+  done
+  tail -6 "$delivery/watcher-log"
+}
+
+# Every guest samples its own engine, checking a running sandbox and a
+# read-only source mount. Require simultaneous fresh evidence from 3 kernels.
+crash_busy_node() {
+  local kind=$1 label tick path rows sample now pid boot instance
+  for tick in $(seq 1 180); do
+    rows=""
+    now="$(date +%s)"
+    for label in east west north south; do
+      path="$cloud/$label"
+      if ! vm_running "$path"; then continue; fi
+      sample="$(awk -v now="$now" -v kind="$kind" '$1=="sample"{gsub(/\r/,""); t=$2; k=$3; r=$4} END{if(k==kind && now-t>=-2 && now-t<9) print r}' "$path/serial")"
+      [[ -n "$sample" ]] || continue
+      boot="$(awk '$1=="booted"{gsub(/\r/,""); print $2;exit}' "$path/serial")"
+      instance="$(awk '$1=="instance"{gsub(/\r/,""); print $2;exit}' "$path/serial")"
+      [[ "$boot" =~ ^[a-f0-9-]{36}$ ]]
+      if [[ "$kind" == builds ]] && ! grep -q "^dispatch ${pool_ids[$label]} " "$delivery/watcher-log"; then continue; fi
+      rows+="$label $boot $instance $sample"$'\n'
+    done
+    if [[ "$(awk 'NF{print $2}' <<<"$rows"|sort -u|wc -l)" == 3 && "$(awk 'NF{print $3}' <<<"$rows"|sort -u|wc -l)" == 3 ]]; then
+      printf '%s' "$rows" > "$work/evidence/$kind-machines.txt"
+      read -r label boot instance sample <<<"$rows"
+      path="$cloud/$label"
+      if [[ "$kind" == workspace ]]; then
+        lost_run="$sample"
+        lost_executor="${pool_ids[$label]}"
+        [[ "$lost_run" =~ ^pipeline-run-[a-f0-9]{48}$ ]]
+      else
+        lost_builder="${pool_ids[$label]}"
+        lost_source="$(awk -v id="$lost_builder" '$1=="dispatch" && $2==id {print $3}' "$delivery/watcher-log" | tail -1)"
+        [[ "$lost_source" =~ ^sha256:[0-9a-f]{64}$ ]]
+        cutoff="$(wc -l < "$delivery/watcher-log")"
+      fi
+      pid="$(cat "$path/pid")"
+      vm_running "$path" && [[ "$(cat "$path/pid")" == "$pid" ]] || return 1
+      kill -KILL "$pid"
+      for _ in $(seq 1 30); do
+        if [[ ! -e "/proc/$pid/exe" ]]; then break; fi
+        sleep 0.2
+      done
+      [[ ! -e "/proc/$pid/exe" ]]
+      echo "PASS three simultaneous $kind VMs, hard power loss of $label guest=$instance boot=$boot"
+      return 0
+    fi
+    if ((tick%30==0)); then guest_diagnostics; fi
     sleep 1
   done
-  pool_nodes
+  guest_diagnostics
   delivery_sql 'SELECT state,count(*) FROM delivery.pipeline_runs GROUP BY state'
-  tail -8 "$delivery/watcher-log"
   return 1
 }
 
 verify_shared_pool() {
   local node="$delivery/publication" name head merge run active phases first check count status
-  local -A pool_ids=() pool_pids=()
+  local -A pool_ids=()
+  local cloud=/run/mx-build-cloud
   local lost_run lost_executor lost_source lost_builder recovered_run recovered_source label cutoff
   next_phase devops-shared-pool
   local before_puts
@@ -976,14 +1012,9 @@ verify_shared_pool() {
     sleep 2
   done
   [[ "$(delivery_sql "SELECT jsonb_array_length(document->'repositories') FROM delivery.executor_capacity")" == 4 ]]
-  for _ in $(seq 1 35); do
-    for label in east west north south; do kill -0 "${pool_pids[$label]}"; done
-    if [[ "$(pool_nodes | grep -c 'STANDBY' || true)" == 4 ]]; then break; fi
-    sleep 2
-  done
   pool_nodes
-  [[ "$(pool_nodes | grep -c 'STANDBY')" == 4 ]]
-  echo 'PASS four distinct tenant-bound mTLS nodes online'
+  [[ "$(pool_nodes | grep -c '|COLD|')" == 4 && "$(vm_count)" == 0 ]]
+  echo 'PASS four mTLS slots offered without any running machines'
   MATRIX_CONSOLE_ACTION=join-pool selection_browser pool-members dynamic-reopened
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.executor_registrations")" == 4 ]]
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.executor_pools WHERE pool_id='commerce' AND parallelism=1")" == 1 ]]
@@ -1001,13 +1032,14 @@ verify_shared_pool() {
   done
   [[ "$count" == 2 ]]
   sleep 11
-  for label in east west north south; do kill -0 "${pool_pids[$label]}"; done
+  [[ "$(vm_count)" == 0 ]]
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.pipeline_run_tasks k JOIN delivery.pipeline_runs r ON r.id=k.run_id AND k.tenant_id=r.tenant_id WHERE r.pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline') AND k.stage='VERIFY' AND k.fencing_token>0")" == 0 ]]
-  echo 'PASS pool pause blocked the first two admitted MRs with online runners'
+  echo 'PASS paused pool kept all machines off with admitted MRs'
   MATRIX_CONSOLE_ACTION=pool-resume selection_browser pool-resume dynamic-reopened
   deny_foreign_slot
   crash_busy_node workspace
-  for _ in $(seq 1 250); do
+  for tick in $(seq 1 350); do
+    if ((tick%45==0)); then guest_diagnostics; fi
     status="$(delivery_sql "SELECT string_agg(state,',' ORDER BY pipeline_id) FROM delivery.pipeline_runs WHERE pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")"
     if [[ "$status" == SUCCEEDED,SUCCEEDED,SUCCEEDED ]]; then break; fi
     if [[ "$status" =~ FAILED|CANCELLED|MANUAL_INTERVENTION ]]; then printf 'unexpected checks %s\n' "$status"; return 1; fi
@@ -1018,6 +1050,11 @@ verify_shared_pool() {
   recovered_run="$(delivery_sql "SELECT executor_id FROM delivery.build_receipts WHERE run_id='$lost_run' AND conclusion='PASSED'")"
   [[ "$recovered_run" == pool-* && "$recovered_run" != "$lost_executor" ]]
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.pipeline_runs WHERE pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")" == 3 ]]
+  # The fourth, initially cold slot must actually boot after the VM loss.
+  local distinct_boots
+  distinct_boots="$(cat "$cloud"/{east,west,north,south}/serial | awk '$1=="booted"{print $2}' | sort -u | wc -l)"
+  [[ "$distinct_boots" == 4 ]]
+  printf 'PASS replacement VM created after power loss, original run %s verified by another slot\n' "$lost_run"
   echo 'PASS all three MRs verified and interrupted run completed on a different authorized node'
   MATRIX_CONSOLE_ACTION=pool-reduce selection_browser pool-reduce dynamic-reopened
   for name in freight packing tax; do
@@ -1054,7 +1091,7 @@ verify_shared_pool() {
   [[ "$phases" == *'|BUILDING'* ]]
   MATRIX_CONSOLE_ACTION=pool-expand selection_browser pool-expand dynamic-reopened
   local overlap=0
-  for tick in $(seq 1 240); do
+  for tick in $(seq 1 350); do
     kill -0 "$watcher"
     phases="$(pool_phases)"
     if [[ "$phases" == $'freight-pipeline|BUILDING\npacking-pipeline|BUILDING\ntax-pipeline|BUILDING' && "$overlap" == 0 ]]; then
@@ -1084,17 +1121,33 @@ verify_shared_pool() {
   [[ "$(jq -r .manifestDigest "$work/evidence/freight.json")" != "$(jq -r .manifestDigest "$work/evidence/tax.json")" ]]
   [[ "$(jq -rs '[.[].manifestDigest] | unique | length' "$work/evidence/"{freight,packing,tax}.json)" == 3 ]]
   [[ "$(awk '$1=="manifest-put" {n++} END{print n+0}' "$delivery/watcher-log")" -eq "$((before_puts+3))" ]]
-  for _ in $(seq 1 35); do
-    if [[ "$(pool_nodes | cut -d'|' -f2 | sort | paste -sd,)" == OFFLINE,OFFLINE,READY,STANDBY ]]; then break; fi
+  for _ in $(seq 1 70); do
+    if [[ "$(pool_nodes | grep -c '|COLD|' || true)" == 3 && "$(vm_count)" == 1 ]]; then break; fi
     sleep 2
   done
   pool_nodes
+  [[ "$(vm_count)" == 1 ]]
   MATRIX_CONSOLE_ACTION=pool-idle selection_browser pool-idle dynamic-reopened
-  echo 'PASS idle scale-in retained one active slot, one standby and two offline identities'
-  for label in "${!pool_pids[@]}"; do
-    kill -TERM "${pool_pids[$label]}"
-    wait "${pool_pids[$label]}" || true
+  echo 'PASS automatic VM reclamation retained one warm host'
+  MATRIX_CONSOLE_ACTION=pool-zero selection_browser pool-zero dynamic-reopened
+  for _ in $(seq 1 60); do
+    if [[ "$(pool_nodes | grep -c '|COLD|' || true)" == 4 && "$(vm_count)" == 0 ]]; then break; fi
+    sleep 2
   done
+  pool_nodes
+  [[ "$(pool_nodes|grep -c '|COLD|')" == 4 && "$(vm_count)" == 0 ]]
+  for label in east west north south; do
+    [[ ! -e "$cloud/$label/pid" && ! -e "$cloud/$label/control" ]] || {
+      # Forced power loss leaves stale metadata, never a live VM.
+      if [[ -e "$cloud/$label/pid" ]]; then
+        local old_pid
+        old_pid="$(cat "$cloud/$label/pid")"
+        [[ "$old_pid" =~ ^[1-9][0-9]*$ && ! -e "/proc/$old_pid/exe" ]]
+      fi
+    }
+    [[ -z "$(find "$cloud/$label" -maxdepth 1 -type f -size +1M -print -quit)" ]]
+  done
+  echo 'PASS console scale to zero, all machines and their writable disks reclaimed'
   kill -TERM "$watcher"
   wait "$watcher"
   for name in freight packing tax; do
