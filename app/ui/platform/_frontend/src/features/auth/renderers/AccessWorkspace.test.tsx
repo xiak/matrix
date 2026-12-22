@@ -386,6 +386,16 @@ describe("selection-driven user directory", () => {
     expect(screen.getByText("已选 1 位用户")).toBeTruthy();
     await select(user, "每页条数", "20");
     await waitFor(() => expect(screen.getByRole("button", { name: "更多操作" }).hasAttribute("disabled")).toBe(true));
+    await select(user, "每页条数", "50");
+    await user.click(screen.getByRole("checkbox", { name: "选择用户 lin" }));
+    expect(screen.getByText("已选 1 位用户")).toBeTruthy();
+    const search = screen.getByRole("searchbox", { name: "搜索用户" });
+    await user.clear(search);
+    await waitFor(() => expect(within(table).getAllByRole("row")).toHaveLength(5));
+    expect(document.activeElement).toBe(search);
+    expect(screen.queryByText(/已选 \d 位用户/)).toBeNull();
+    expect(page.checked || page.indeterminate).toBe(false);
+    expect(screen.getByRole("button", { name: "更多操作" }).hasAttribute("disabled")).toBe(true);
     expect(repository.executeUserBatch).not.toHaveBeenCalled();
   });
   it("reviews additive user memberships and retains existing associations", async () => {

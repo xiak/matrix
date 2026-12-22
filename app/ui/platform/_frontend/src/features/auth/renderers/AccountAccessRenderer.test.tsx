@@ -1287,7 +1287,12 @@ describe("account access", () => {
 
   it("labels missing access switches as unreported instead of claiming login and API access are not integrated", () => {
     const scene = buildAccountAccessScene(identity, { items: [child], nextAfter: null }, null, directory(false), directory(true));
-    render(<LocaleProvider><AccountUserAccessMethods user={scene.users[0]!} workspace={null} /></LocaleProvider>);
+    const { rerender } = render(<LocaleProvider><AccountUserAccessMethods user={scene.users[0]!} workspace={null} directory /></LocaleProvider>);
+    const summary = screen.getByLabelText("访问方式 · 未报告");
+    expect(summary.title).toBe("IAM 未报告控制台访问和编程访问是否启用。");
+    expect(screen.getByText(summary.title)).toBeTruthy();
+    expect(document.querySelectorAll("[data-enabled]")).toHaveLength(0);
+    rerender(<LocaleProvider><AccountUserAccessMethods user={scene.users[0]!} workspace={null} /></LocaleProvider>);
     expect(screen.getAllByText("开关状态未提供")).toHaveLength(2);
     expect(screen.queryByText("当前未接入")).toBeNull();
     expect(document.querySelectorAll("[data-enabled]")).toHaveLength(0);

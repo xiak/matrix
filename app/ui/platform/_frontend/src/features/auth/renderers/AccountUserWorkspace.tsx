@@ -27,7 +27,10 @@ export function AccountUserAccessMethods({ user, workspace, directory = false }:
   const t = useTranslations("UserWizard");
   const a = useTranslations("AccountAccess");
   const profile = workspace?.userProfiles[user.id];
-  const methods = [
+  // An unreported directory row shows only the explanation. Keep the full
+  // state list for the detail view and for partially reported profiles.
+  const bothUnknown = directory && typeof profile?.consoleAccess !== "boolean" && typeof profile?.programmaticAccess !== "boolean";
+  const methods = bothUnknown ? [] : [
     { label: t("consoleAccess"), short: a("consoleShort"), Icon: Monitor, enabled: profile?.consoleAccess },
     { label: t("programmaticAccess"), short: "API", Icon: CodeXml, enabled: profile?.programmaticAccess }
   ];
@@ -36,13 +39,12 @@ export function AccountUserAccessMethods({ user, workspace, directory = false }:
     if (enabled === false) return t("disabled");
     return workspace ? a("accessUnknown") : a("accessSwitchUnreported");
   }
-  const list = <ul className={styles.accessMethods}>
+  const list = bothUnknown ? null : <ul className={styles.accessMethods}>
     {methods.map(({ label, enabled }) => <li key={label} data-enabled={enabled}><span>{label}</span><span>{stateLabel(enabled)}</span></li>)}
   </ul>;
   if (!directory) return list;
 
-  const bothUnknown = methods.every(({ enabled }) => typeof enabled !== "boolean");
-  const unknownLabel = workspace ? a("unknown") : a("accessUnreportedShort");
+  const unknownLabel = bothUnknown ? a(workspace ? "unknown" : "accessUnreportedShort") : undefined;
   const explanation = bothUnknown
     ? a(workspace ? "unknownAccessMethodsHint" : "unreportedAccessMethodsHint")
     : methods.map(({ label, enabled }) => label + " · " + stateLabel(enabled)).join(" / ");
