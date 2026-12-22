@@ -172,7 +172,7 @@ it("needs explicit repository consent and refuses a stale hosting generation bef
   const stale = { metadata: { id: "prod", scope: { tenantId: "tenant" }, resourceVersion: 4 },
     generation: 3, status: { phase: "READY", observedGeneration: 2, observedApplicationRevisionId: "previous" },
     spec: { applicationRevisionId: "current", components: [{ name: "web", replicas: 1 }] } };
-  const requests = vi.fn().mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json({ online: true, digest, capacity }))
+  const requests = vi.fn().mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json({ online: true, digest, capacity, policy: { id: "commerce", parallelism: 1, paused: false, version: 2 }, members: [] }))
     .mockResolvedValueOnce(Response.json(stale));
   vi.stubGlobal("fetch", requests);
   render(view());
@@ -209,4 +209,42 @@ it("requires a separate rollback confirmation and discards that confirmation on 
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "another-pipeline" } });
   expect(screen.queryByRole("button", { name: /确认回滚|Confirm rollback/ })).toBeNull();
   expect(f).toHaveBeenCalledTimes(1);
+});
+
+const shared = {
+  online: true, digest, members: [slot.profile],
+  capacity: { scope: { tenantId: "tenant" }, sourceConnectionId: "source", registryPin: digest, repositories: [slot.profile.binding], hosting: true },
+  policy: { id: "commerce", version: 4, parallelism: 1, paused: false }
+};
+it("changes the budget and drains a pool without rewriting its registered pipeline", async () => {
+  const expected = { ...shared.policy, version: 5, parallelism: 2, paused: true };
+  const f = vi.fn();
+  for (const response of [[{ ...slot, assignment: { pipelineId: "orders", command } }], shared, expected]) f.mockResolvedValueOnce(Response.json(response));
+  vi.stubGlobal("fetch", f);
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: /管理执行器池|Manage executor pool/ }));
+  fireEvent.change(screen.getByRole("textbox", { name: /代码源标识|source ID/ }), { target: { value: "source" } });
+  fireEvent.click(screen.getByRole("button", { name: /打开执行器池|Open pool/ }));
+  await screen.findByText("orders");
+  fireEvent.click(screen.getByRole("button", { name: /2 个名额|2 concurrent/ }));
+  fireEvent.click(screen.getByRole("button", { name: /暂停整个池|Pause pool/ }));
+  fireEvent.click(screen.getByRole("button", { name: /保存执行器池|Save pool/ }));
+  await screen.findByText(/执行器池已暂停|Pool paused/);
+  expect(f.mock.calls[2]![0]).toBe("/api/platform/devops/v1/source-connections/source/pool");
+  expect(JSON.parse(f.mock.calls[2]![1].body)).toEqual(expected);
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+it("opens a second authorization without reusing the first pipeline's consent or destination", async () => {
+  const f = vi.fn().mockResolvedValueOnce(Response.json([slot])).mockResolvedValueOnce(Response.json(shared));
+  vi.stubGlobal("fetch", f);
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: /创建流水线|Create pipeline/ }));
+  fireEvent.change(screen.getByRole("textbox", { name: /代码源标识|source ID/ }), { target: { value: "source" } });
+  fireEvent.click(screen.getByRole("button", { name: /查找仓库|Find repositories/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /向池中添加流水线|Add pipeline to pool/ }));
+  expect((await screen.findByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  expect((document.querySelector('input[name="repository"]') as HTMLInputElement).value).toBe("");
+  expect((screen.getByRole("button", { name: /授权并注册|Authorize and register/ }) as HTMLButtonElement).disabled).toBe(true);
+  expect(f).toHaveBeenCalledTimes(2);
 });

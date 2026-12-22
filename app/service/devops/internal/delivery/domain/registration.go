@@ -86,6 +86,8 @@ func (o CapacityObservation) Verify(now time.Time) error {
 // Neither a Git URL nor a capability (secret reference, key, registry
 // endpoint or host path) is accepted from a registration form.
 type Registration struct {
+	PoolID         devops.ResourceID `json:"poolId"`
+	PoolVersion    uint64            `json:"poolVersion"`
 	CapacityDigest string            `json:"capacityDigest"`
 	Executor       devops.ResourceID `json:"executorId"`
 	RepositoryID   devops.ResourceID `json:"externalRepositoryId"`
@@ -125,4 +127,50 @@ func (r RollbackRequest) Matches(e Enrollment, d Delivery) bool {
 		e.Target != (DeliveryTarget{}) && e.Target.Deployment == r.Deployment && d.Candidate.Revision == e.Destination.RevisionDigest &&
 		r.RunID == d.Candidate.RunID && r.Version == d.Version && string(r.ArtifactID) == string(d.Artifact.ID) &&
 		r.Generation == d.Handoff.Generation && r.Previous == d.Handoff.Previous && r.Previous != ""
+}
+
+// A pool shares compute only. A route still requires its own immutable
+// repository, publisher and optional hosting authorization.
+const MaxPoolRoutes = 16
+
+type PoolPolicy struct {
+	ID          devops.ResourceID `json:"id"`
+	Parallelism int               `json:"parallelism"`
+	Paused      bool              `json:"paused"`
+	Version     uint64            `json:"version"`
+}
+
+// The requested version is the successor, or an exact retry of the last
+// decision. No version may change the identity of an existing pool.
+func (p PoolPolicy) Apply(next PoolPolicy) error {
+	if devops.ValidateID("poolId", string(next.ID)) != nil || next.Version == 0 || next.Version > devops.MaximumContractInteger ||
+		next.Parallelism < 1 || next.Parallelism > 2 {
+		return ErrPublicationDenied
+	}
+	if p == next {
+		return nil
+	}
+	if (p.Version != 0 && p.ID != next.ID) || next.Version != p.Version+1 {
+		return ErrStaleAssignment
+	}
+	return nil
+}
+
+func (p PoolPolicy) Admit(r Registration, profile ExecutorProfile, members []ExecutorProfile) (bool, error) {
+	if p.Version == 0 || p.Version != r.PoolVersion || p.ID != r.PoolID {
+		return false, ErrStaleAssignment
+	}
+	for _, m := range members {
+		if m == profile {
+			return false, nil
+		}
+		if m.ID == profile.ID || m.Repository == profile.Repository ||
+			(profile.Target.Deployment != "" && profile.Target.Deployment == m.Target.Deployment) {
+			return false, ErrStaleAssignment
+		}
+	}
+	if len(members) >= MaxPoolRoutes {
+		return false, ErrStaleAssignment
+	}
+	return true, nil
 }

@@ -166,14 +166,17 @@ func (v *handler) rollback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (v *handler) capacity(w http.ResponseWriter, r *http.Request) {
-	v.environment(w, r, false)
+	v.environment(w, r, "capacity")
 }
 func (v *handler) register(w http.ResponseWriter, r *http.Request) {
-	v.environment(w, r, true)
+	v.environment(w, r, "register")
 }
-func (v *handler) environment(w http.ResponseWriter, r *http.Request, register bool) {
+func (v *handler) configurePool(w http.ResponseWriter, r *http.Request) {
+	v.environment(w, r, "pool")
+}
+func (v *handler) environment(w http.ResponseWriter, r *http.Request, actionName string) {
 	method, action := http.MethodGet, iam.ActionDevOpsSourceConnectionRead
-	if register || r.Method == http.MethodPost {
+	if actionName != "capacity" || r.Method == http.MethodPost {
 		method, action = http.MethodPost, iam.ActionDevOpsSourceConnectionUpdate
 	}
 	if !v.acceptEnvelope(w, r, method, method == http.MethodPost) {
@@ -197,7 +200,15 @@ func (v *handler) environment(w http.ResponseWriter, r *http.Request, register b
 		if !ok {
 			return
 		}
-		if register {
+		if actionName == "pool" {
+			c, ok := decodeJSON[domain.PoolPolicy](w, r)
+			if !ok {
+				return
+			}
+			writeDelivery(w, r, c, v.config.Mainline.ConfigurePool(r.Context(), a, id, c))
+			return
+		}
+		if actionName == "register" {
 			c, ok := decodeJSON[domain.Registration](w, r)
 			if !ok {
 				return

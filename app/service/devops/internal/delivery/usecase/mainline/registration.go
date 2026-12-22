@@ -11,10 +11,11 @@ import (
 )
 
 type Catalog struct {
-	Capacity   domain.Capacity         `json:"capacity"`
-	Digest     string                  `json:"digest"`
-	Online     bool                    `json:"online"`
-	Registered *domain.ExecutorProfile `json:"registered,omitempty"`
+	Capacity domain.Capacity          `json:"capacity"`
+	Digest   string                   `json:"digest"`
+	Online   bool                     `json:"online"`
+	Policy   domain.PoolPolicy        `json:"policy"`
+	Members  []domain.ExecutorProfile `json:"members"`
 }
 
 func (l Ledger) Capacities(ctx context.Context, a port.Authorization, id devops.ResourceID, observation *domain.CapacityObservation) (Catalog, error) {
@@ -34,7 +35,7 @@ func (l Ledger) Capacities(ctx context.Context, a port.Authorization, id devops.
 			}
 			if l.SalesClosed {
 				existing, err := tx.Catalog(ctx)
-				if err != nil || existing.Registered == nil {
+				if err != nil || len(existing.Members) == 0 {
 					return domain.ErrPublicationDenied
 				}
 			}
@@ -66,10 +67,11 @@ func (l Ledger) Register(ctx context.Context, a port.Authorization, id devops.Re
 		if err != nil {
 			return err
 		}
-		if c.Registered != nil {
-			if *c.Registered != result {
-				return ErrStale
-			}
+		fresh, err := c.Policy.Admit(r, result, c.Members)
+		if err != nil {
+			return ErrStale
+		}
+		if !fresh {
 			return nil
 		}
 		if !c.Online {
@@ -104,5 +106,33 @@ func (l Ledger) RequestRollback(ctx context.Context, a port.Authorization, id de
 			return ErrStale
 		}
 		return tx.RequestRollback(ctx, r)
+	})
+}
+
+func (l Ledger) ConfigurePool(ctx context.Context, a port.Authorization, id devops.ResourceID, next domain.PoolPolicy) error {
+	if port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsSourceConnectionUpdate, iam.ResourceSourceConnection, id) != nil ||
+		(l.SalesClosed && !next.Paused) {
+		return domain.ErrPublicationDenied
+	}
+	return l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
+		c, err := tx.Catalog(ctx)
+		if err != nil {
+			return err
+		}
+		if c.Capacity.Scope.TenantID != a.TenantID || c.Capacity.Connection != id {
+			return domain.ErrPublicationDenied
+		}
+		if err = c.Policy.Apply(next); err == domain.ErrStaleAssignment {
+			return ErrStale
+		} else if err != nil {
+			return err
+		}
+		if c.Policy == next {
+			return nil
+		}
+		if !next.Paused && !c.Online {
+			return ErrStale
+		}
+		return tx.SavePool(ctx, next)
 	})
 }

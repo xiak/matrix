@@ -109,7 +109,7 @@ func (o operator) bind(grant request) error {
 	return nil
 }
 
-func (o operator) synchronize(ctx context.Context, key ed25519.PrivateKey, c capacity, ready string) (string, string, error) {
+func (o operator) synchronize(ctx context.Context, key ed25519.PrivateKey, c capacity, hook domain.ExecutorProfile, ready string) (string, string, error) {
 	p := c.Profile
 	h := domain.ExecutorHeartbeat{Profile: p, ObservedAt: time.Now().UTC().Truncate(time.Microsecond), ReadyFor: ready}
 	h.Signature = hex.EncodeToString(ed25519.Sign(key, h.SigningBytes()))
@@ -153,77 +153,200 @@ func (o operator) synchronize(ctx context.Context, key ed25519.PrivateKey, c cap
 	if err != nil || verified.Enrollment != a.Enrollment {
 		return "", "", domain.ErrPublicationDenied
 	}
-	if err = o.ensureHook(ctx, p); err != nil {
+	if hook.Binding != p.Binding || hook.Source != p.Source || hook.Scope != p.Scope || hook.PublicKey != p.PublicKey {
+		return "", "", domain.ErrPublicationDenied
+	}
+	if err = o.ensureHook(ctx, hook); err != nil {
 		return "", "", mainline.ErrSource
 	}
 	return a.Digest(), "", nil
 }
 
-// Observe even during a long isolated build. One executor admits at most one
-// reconciliation at a time. The server fences new claims on a stale heartbeat.
+// A route owns its heartbeat, workspace and approval. Its process can be
+// restarted without copying secrets or changing another route's assignment.
+type routeState struct {
+	operator
+	capacity capacity
+	hook     domain.ExecutorProfile
+	ready    string
+	running  bool
+}
+
+type poolAgent struct {
+	operator
+	key    ed25519.PrivateKey
+	env    environment
+	routes []*routeState
+	policy domain.PoolPolicy
+	cursor int
+}
+
+func (a *poolAgent) discover(ctx context.Context) error {
+	if a.env.Connection == "" {
+		return nil
+	}
+	cat, err := a.offer(ctx, a.env, a.key)
+	if err != nil {
+		return err
+	}
+	a.policy = cat.Policy
+	next := make([]*routeState, 0, len(cat.Members))
+	var pending error
+	for i, member := range cat.Members {
+		node, err := a.route(member, i == 0)
+		if err != nil {
+			pending = err
+			continue
+		}
+		c, err := node.prepare(ctx, a.env, cat, member, a.key)
+		if err != nil {
+			pending = err
+			continue
+		}
+		route := &routeState{operator: node, capacity: c, hook: member}
+		for _, old := range a.routes {
+			if old.capacity == c && old.operator == node {
+				route = old
+				break
+			}
+		}
+		// One signed webhook per repository. The provider event is admitted
+		// separately against every active matching pipeline revision.
+		for _, first := range cat.Members[:i] {
+			if first.Binding == member.Binding {
+				route.hook = first
+				break
+			}
+		}
+		next = append(next, route)
+	}
+	a.routes = next
+	if pending != nil {
+		fmt.Fprintln(os.Stderr, "one or more pool routes unavailable")
+	}
+	return nil
+}
+
+// Rotate the first opportunity on every poll. The database admission check
+// also accounts for MR workers, concurrent agents, and unexpired leases.
+func (a *poolAgent) schedule(ctx context.Context, modes map[*routeState]string, busy int, done chan<- *routeState) {
+	n := len(a.routes)
+	if n == 0 {
+		return
+	}
+	limit := a.policy.Parallelism
+	if a.policy.Version == 0 {
+		limit = 1
+	}
+	for offset := 0; offset < n; offset++ {
+		r := a.routes[(a.cursor+offset)%n]
+		mode := modes[r]
+		if r.running || mode == "" {
+			continue
+		}
+		if a.policy.Paused {
+			mode = "recovery"
+		}
+		if mode != "recovery" && busy >= limit {
+			continue
+		}
+		r.running = true
+		busy++
+		go func() {
+			defer func() { done <- r }()
+			if err := r.reconcile(ctx, mode); err != nil {
+				reason := "delivery reconciliation pending"
+				for _, known := range []error{mainline.ErrBuild, mainline.ErrSource, mainline.ErrPublish, mainline.ErrStale, mainline.ErrEvidence, domain.ErrPublicationDenied} {
+					if errors.Is(err, known) {
+						reason = known.Error()
+						break
+					}
+				}
+				fmt.Fprintln(os.Stderr, reason)
+			}
+		}()
+	}
+	a.cursor = (a.cursor + 1) % n
+}
+
 func (o operator) serve(ctx context.Context) error {
 	key, err := o.signingKey()
 	if err != nil {
 		return err
 	}
 	defer clear(key)
-	if err := o.register(ctx, key); err != nil {
-		return err
+	a := poolAgent{operator: o, key: key}
+	if _, err = os.Lstat(filepath.Join(o.root, "environment.json")); errors.Is(err, os.ErrNotExist) {
+		// Existing operator-enrolled installations have a private pool.json only.
+		c, err := o.capacity(key)
+		if err != nil {
+			return err
+		}
+		a.routes = []*routeState{{operator: o, capacity: c, hook: c.Profile}}
+		a.env.Socket = c.Socket
+	} else {
+		a.env, err = o.environment()
+		if err != nil {
+			return err
+		}
 	}
-	c, err := o.capacity(key)
+	engine, err := runnersandboxdocker.New(a.env.Socket, o.root)
 	if err != nil {
 		return err
 	}
-	engine, err := runnersandboxdocker.New(c.Socket, o.root)
-	if err != nil {
-		return err
-	}
-	done := make(chan error, 1)
-	ready := ""
-	running := false
+	done := make(chan *routeState, domain.MaxPoolRoutes)
+	active := map[*routeState]bool{}
+	defer func() {
+		for len(active) > 0 {
+			delete(active, <-done)
+		}
+	}()
 	var lastProbe time.Time
 	for ctx.Err() == nil {
-		next, err := o.capacity(key)
-		if err != nil || next != c {
-			return domain.ErrPublicationDenied
-		}
 		poll, cancel := context.WithTimeout(ctx, 20*time.Second)
-		var mode string
 		if time.Since(lastProbe) >= time.Minute {
 			if report, e := engine.Preflight(poll); e == nil && report.Eligible {
 				lastProbe = time.Now()
-			} else {
-				err = mainline.ErrBuild
 			}
 		}
-		if err == nil {
-			ready, mode, err = o.synchronize(poll, key, c, ready)
+		modes := map[*routeState]string{}
+		if time.Since(lastProbe) < time.Minute {
+			err = a.discover(poll)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "pool discovery pending")
+			}
+			for _, r := range a.routes {
+				next, mode, e := r.synchronize(poll, key, r.capacity, r.hook, r.ready)
+				r.ready = next
+				if e != nil {
+					fmt.Fprintln(os.Stderr, "executor observation pending")
+					continue
+				}
+				if err != nil && mode != "" {
+					mode = "recovery"
+				}
+				modes[r] = mode
+			}
 		}
 		cancel()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "executor observation pending")
+		for len(done) > 0 {
+			r := <-done
+			r.running = false
+			delete(active, r)
 		}
-		if err == nil && !running && mode != "" {
-			running = true
-			go func() { done <- o.reconcile(ctx, mode) }()
+		if ctx.Err() != nil {
+			return nil
+		}
+		a.schedule(ctx, modes, len(active), done)
+		for _, r := range a.routes {
+			if r.running {
+				active[r] = true
+			}
 		}
 		select {
 		case <-ctx.Done():
-			if running {
-				<-done
-			}
 			return nil
 		case <-time.After(4 * time.Second):
-		}
-		if running {
-			select {
-			case err := <-done:
-				running = false
-				if err != nil {
-					fmt.Fprintln(os.Stderr, "delivery reconciliation pending")
-				}
-			default:
-			}
 		}
 	}
 	return nil

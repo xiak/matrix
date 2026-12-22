@@ -569,7 +569,7 @@ try {
           const route = new URL(response.url()).pathname;
           if (!route.startsWith("/api/platform/devops/v1/") && !route.startsWith("/api/platform/paas/v1/")) return;
           const action = route.split("/").at(-1);
-          if (["projects","source-connections","repository-bindings","pipelines","activate","executor","executors","delivery","phase1-deployment","capacity","register","applications","configurations","configuration-revisions","application-revisions","deployments","rollback"].includes(action)) {
+          if (["projects","source-connections","repository-bindings","pipelines","activate","executor","executors","delivery","phase1-deployment","capacity","pool","register","applications","configurations","configuration-revisions","application-revisions","deployments","rollback"].includes(action)) {
             const marker = [response.request().method(),action,response.status()].join(" ");
             if (calls.at(-1) !== marker) calls.push(marker);
           }
@@ -581,6 +581,17 @@ try {
         const workspace = page.getByRole("region", { name: title });
         const button = (name) => workspace.getByRole("button", { name });
         const fill = (name,value) => workspace.locator('input[name="'+name+'"]').fill(value);
+        const savePool = async (parallelism,paused,version) => {
+          const [ack] = await Promise.all([
+            page.waitForResponse((r) => new URL(r.url()).pathname.endsWith("/phase1-source/pool") && r.request().method()==="POST"),
+            button(/^保存执行器池$|^Save pool$/).click()
+          ]);
+          assert.equal(ack.status(),200);
+          const saved = await ack.json();
+          assert.deepEqual(saved,{id:"commerce",parallelism,paused,version});
+          report.execution.poolPolicy=saved;
+          await workspace.getByText(paused ? /^执行器池已暂停$|^Pool paused$/ : /^执行器池已启用$|^Pool enabled$/).waitFor();
+        };
         const inspect = async (action) => {
           const [reply] = await Promise.all([
             page.waitForResponse((r) => new URL(r.url()).pathname === "/api/platform/devops/v1/pipelines/phase1-pipeline/executor" && r.request().method() === "POST", { timeout: 120000 }),
@@ -599,6 +610,9 @@ try {
           await fill("connection","phase1-source");
           await button(/查找仓库|Find repositories/).click();
           await workspace.getByText("matrix_owner/service",{exact:true}).waitFor();
+          phase("create-pool");
+          await fill("poolId","commerce");
+          await savePool(1,false,1);
           phase("register");
           await fill("executorId","runner-one");
           await fill("repository","team/sum");
@@ -647,6 +661,65 @@ try {
           assert.ok(paused.command.paused && paused.version === 2 && !paused.ready);
           await button(/恢复执行器|Resume executor/).waitFor();
           phase("paused");
+        } else if (process.env.MATRIX_CONSOLE_ACTION==="join-pool") {
+          for(const service of ["freight","tax"]) {
+            phase("discover-"+service);
+            await button(/^创建流水线$|^Create pipeline$/).click();
+            await fill("connection","phase1-source");
+            await button(/查找仓库|Find repositories/).click();
+            await button(/^向池中添加流水线$|^Add pipeline to pool$/).click();
+            await workspace.getByText(/^执行器池已启用$|^Pool enabled$/).waitFor();
+            assert.equal(await workspace.locator('input[name="poolId"]').inputValue(),"commerce");
+            await fill("executorId",service+"-route");
+            await fill("repository","team/"+service);
+            await workspace.getByRole("radio",{name:new RegExp("matrix_owner/"+service)}).check();
+            assert.ok(!(await workspace.locator('input[name="authorizeRepository"]').isChecked()));
+            await workspace.locator('input[name="authorizeRepository"]').check();
+            await button(/新建应用和部署|Create application and deployment/).click();
+            await fill("applicationId",service+"-app");
+            await fill("deploymentId",service+"-deploy");
+            await fill("component","web");
+            phase("register-"+service);
+            await button(/授权并注册执行器|Authorize and register executor/).click();
+            await workspace.locator('input[name="new-project"]').waitFor({timeout:135000});
+            await fill("new-project","phase1-project");
+            await fill("new-binding",service+"-binding");
+            await fill("new-pipeline",service+"-pipeline");
+            await fill("go-entry",".");
+            await button(/发布后自动部署|Automatically deploy/).click();
+            phase("enable-"+service);
+            const [receipt]=await Promise.all([
+              page.waitForResponse((r)=>new URL(r.url()).pathname.endsWith("/"+service+"-pipeline/executor") && r.request().method()==="POST",{timeout:120000}),
+              button(/创建并启用|Create and enable/).click()
+            ]);
+            assert.equal(receipt.status(),200);
+            const executor=await receipt.json();
+            assert.equal(executor.id,service+"-route");
+            assert.equal(executor.command.deploy,true);
+            await workspace.getByText(/^已就绪$|^Ready$/).first().waitFor({timeout:75000});
+          }
+          assert.equal(calls.filter(x=>x==="POST register 200").length,2);
+          assert.equal(calls.filter(x=>x==="POST deployments 202").length,2);
+          phase("joined");
+        } else if (["pool-stop","pool-resume","pool-expand"].includes(process.env.MATRIX_CONSOLE_ACTION)) {
+          const action=process.env.MATRIX_CONSOLE_ACTION;
+          phase("manage");
+          await button(/^管理执行器池$|^Manage executor pool$/).click();
+          await fill("connection","phase1-source");
+          await button(/^打开执行器池$|^Open pool$/).click();
+          for(const name of ["phase1","freight","tax"]) await workspace.getByText(name+"-pipeline",{exact:true}).waitFor();
+          await page.setViewportSize({width:360,height:800});
+          assert.ok(await workspace.evaluate((el)=>el.scrollWidth<=el.clientWidth+1));
+          await page.setViewportSize({width:1280,height:900});
+          if(action==="pool-expand") {
+            await button(/^2 个名额$|^2 concurrent$/).click();
+            await savePool(2,false,4);
+          }else{
+            const stop=action==="pool-stop";
+            await button(stop ? /^暂停整个池$|^Pause pool$/ : /^恢复整个池$|^Resume pool$/).click();
+            await savePool(1,stop,stop?2:3);
+          }
+          phase(action);
         } else if (process.env.MATRIX_CONSOLE_ACTION==="rollback") {
           phase("observe-deployment");
           const second = await page.context().newPage();

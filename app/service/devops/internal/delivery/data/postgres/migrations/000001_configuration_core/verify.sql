@@ -65,7 +65,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
-            ('executor_capacity'), ('executor_registrations'), ('rollback_requests'),
+            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -100,7 +100,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
-            ('executor_capacity'), ('executor_registrations'), ('rollback_requests'),
+            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -141,6 +141,12 @@ BEGIN
            AND policy.roles = ARRAY['matrix_devops_owner']::name[]
            AND policy.qual = 'true'
     ) OR has_table_privilege('matrix_devops_worker','delivery.executor_assignments','SELECT')
+      OR has_table_privilege('matrix_devops_worker','delivery.executor_pools','SELECT')
+      OR has_column_privilege('matrix_devops_api','delivery.executor_pools','principal','UPDATE')
+      OR has_column_privilege('matrix_devops_api','delivery.executor_pools','last_claim_at','UPDATE')
+      OR has_function_privilege('matrix_devops_api','delivery.executor_room(text,text,text,boolean)','EXECUTE')
+      OR has_function_privilege('matrix_devops_worker','delivery.executor_room(text,text,text,boolean)','EXECUTE')
+      OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='delivery.mainline_history'::regclass AND tgname='mainline_capacity' AND tgenabled='O')
       OR has_table_privilege('matrix_devops_api','delivery.executor_registrations','UPDATE,DELETE,TRUNCATE')
       OR has_table_privilege('matrix_devops_api','delivery.rollback_requests','UPDATE,DELETE,TRUNCATE')
       OR has_column_privilege('matrix_devops_api','delivery.executor_capacity','public_key','UPDATE')

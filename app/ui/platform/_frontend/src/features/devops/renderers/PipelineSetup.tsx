@@ -8,12 +8,12 @@ import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSe
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { Timeline } from "../repositories/delivery";
 import { entryPattern, namePattern, setupClient, type Slot, type Stage } from "../repositories/provisioning";
-import { registrationClient, type Catalog, type Registration } from "../repositories/registration";
+import { registrationClient, type Catalog, type PoolPolicy, type Registration } from "../repositories/registration";
 import styles from "./PipelineConsole.module.css";
 
-type Props = { tenant: string; credential: string; onClose: () => void; onReady: (result: Timeline) => void };
+type Props = { manage: boolean; tenant: string; credential: string; onClose: () => void; onReady: (result: Timeline) => void };
 type Failure = "registrationPending" | "deploymentPending" | "invalidSetup" | "changed" | "denied" | "unavailable" | "noSlots" | "observeFailed" | "hookPending";
-export function PipelineSetup({ tenant, credential, onClose, onReady }: Props) {
+export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: Props) {
   const t = useTranslations("PipelineConsole");
   const expire = useExpireEffectiveCredential();
   const current = useRef<AbortController | null>(null);
@@ -24,13 +24,18 @@ export function PipelineSetup({ tenant, credential, onClose, onReady }: Props) {
     authorizeRepository: false, hosting: "none", applicationId: "", deploymentId: "", component: "web" });
   const [slot, setSlot] = useState<Slot>();
   const [draft, setDraft] = useState({ project: "", binding: "", pipeline: "", entry: ".", deploy: false });
-  const [stage, setStage] = useState<Stage | "discover">();
+  const [policy, setPolicy] = useState<PoolPolicy>({ id: "", parallelism: 1, paused: false, version: 0 });
+  const [stage, setStage] = useState<Stage | "discover" | "savingPool">();
   const [failure, setFailure] = useState<Failure>();
   useEffect(() => () => current.current?.abort(), []);
   const busy = Boolean(stage);
   const profile = slot?.profile;
   const host = profile?.target;
-  const submit = async () => {
+  const saved = catalog?.policy;
+  const dirty = !saved?.version || saved.id !== policy.id || saved.parallelism !== policy.parallelism || saved.paused !== policy.paused;
+  const canSave = Boolean(catalog && dirty && !busy && (catalog.online || policy.paused) &&
+    new RegExp("^" + namePattern + "$").test(policy.id));
+  const submit = async (action?: "add" | "save") => {
     if (busy || current.current) return;
     const controller = new AbortController();
     const { signal } = controller;
@@ -43,7 +48,16 @@ export function PipelineSetup({ tenant, credential, onClose, onReady }: Props) {
     try {
       const client = setupClient(tenant, credential, signal);
       const environment = registrationClient(tenant, credential, signal);
-      if (catalog) {
+      if (catalog && (action === "save" || manage)) {
+        if (!canSave) return;
+        setStage("savingPool");
+        const next = await environment.configure(catalog, { ...policy, version: catalog.policy.version + 1 });
+        if (!signal.aborted) {
+          setCatalog({ ...catalog, policy: next });
+          setPolicy(next);
+        }
+      } else if (catalog) {
+        if (dirty || policy.paused) return;
         const registered = await environment.register(selection, catalog, (s) => { if (!signal.aborted) setStage(s); });
         if (!signal.aborted) {
           setCatalog(undefined);
@@ -52,11 +66,14 @@ export function PipelineSetup({ tenant, credential, onClose, onReady }: Props) {
         }
       } else if (!slot) {
         setStage("discover");
-        const slots = await client.pool(alias);
-        if (!slots.length) {
+        const slots = action === "add" ? pool : await client.pool(alias);
+        if (manage || action === "add" || !slots.length) {
           const available = await environment.catalog(alias);
           if (!signal.aborted) {
-            setSelection((current) => ({ ...current, externalRepositoryId: "", authorizeRepository: false, hosting: "none" }));
+            setPool(slots);
+            setPolicy(available.policy.version ? available.policy : { id: alias, parallelism: 1, paused: false, version: 0 });
+            setSelection({ executorId: "", repository: "", externalRepositoryId: "", authorizeRepository: false,
+              hosting: "none", applicationId: "", deploymentId: "", component: "web" });
             setCatalog(available);
           }
         } else if (!signal.aborted) setPool(slots);
@@ -78,25 +95,69 @@ export function PipelineSetup({ tenant, credential, onClose, onReady }: Props) {
     }
   };
   return <form className={styles.setup} onSubmit={(event) => { event.preventDefault(); void submit(); }}
-    aria-label={t("create")} aria-busy={busy}>
+    aria-label={t(manage ? "manage" : "create")} aria-busy={busy}>
     <div className={styles.header}>
-      <Typography.Title as="h3" level={3}><GitBranch aria-hidden />{t("create")}</Typography.Title>
+      <Typography.Title as="h3" level={3}><GitBranch aria-hidden />{t(manage ? "manage" : "create")}</Typography.Title>
       <Button type="button" variant="ghost" onClick={onClose}>{t("closeSetup")}</Button>
     </div>
-    <ol className={styles.steps}>
+    {!manage && <ol className={styles.steps}>
       <li aria-current={slot ? undefined : "step"}>{t("pickSource")}</li>
       <li aria-current={slot && !busy ? "step" : undefined}>{t("buildTarget")}</li>
       <li aria-current={slot && busy ? "step" : undefined}>{t("activate")}</li>
-    </ol>
-    {catalog ? <RegistrationFields value={selection} change={setSelection} catalog={catalog} busy={busy}
-      back={() => { setCatalog(undefined); setFailure(undefined); }} /> : !profile ? <>
+    </ol>}
+    {catalog ? <>
+      <fieldset className={styles.choices} disabled={busy}>
+        <legend>{t("sharedPool")}</legend>
+        <div className={styles.header}>
+          <strong>{alias}</strong>
+          <Badge status={catalog.online ? "success" : "warning"}>{catalog.online ? t("online") : t("offline")}</Badge>
+          {saved?.version ? <Badge status={saved.paused ? "warning" : "info"}>
+            {t("poolSummary", { count: catalog.members.length, limit: saved.parallelism, version: saved.version })}
+          </Badge> : null}
+        </div>
+        <FormField label={t("poolName")}><Input name="poolId" value={policy.id} disabled={Boolean(saved?.version)}
+          pattern={namePattern} maxLength={63} required autoComplete="off"
+          onChange={(e) => setPolicy({ ...policy, id: e.currentTarget.value })} /></FormField>
+        <div className={styles.actions} role="group" aria-label={t("budget")}>
+          <strong>{t("budget")}</strong>
+          {[1,2].map((limit) => <Button key={limit} type="button" aria-pressed={policy.parallelism === limit}
+            variant={policy.parallelism === limit ? "primary" : "ghost"}
+            onClick={() => setPolicy({ ...policy, parallelism: limit })}>{t("workers", { count: limit })}</Button>)}
+        </div>
+        <Typography.Text tone="muted">{t("poolHint")}</Typography.Text>
+        <div className={styles.actions}>
+          <Button type="button" variant="ghost" aria-pressed={policy.paused}
+            onClick={() => setPolicy({ ...policy, paused: !policy.paused })}>{t(policy.paused ? "resumePool" : "pausePool")}</Button>
+          <Button type="button" disabled={!canSave} onClick={() => void submit("save")}>{t("savePool")}</Button>
+          {!dirty && <Badge status={policy.paused ? "warning" : "success"}>{t(policy.paused ? "poolPaused" : "poolSaved")}</Badge>}
+        </div>
+      </fieldset>
+      {manage ? <>
+        <Typography.Text tone="muted">{t("membersHint")}</Typography.Text>
+        {catalog.members.map((m) => {
+          const member = pool.find((x) => x.profile.id === m.id);
+          return <div className={styles.route} key={m.id}>
+            <div><strong>{m.binding.repositoryPath}</strong><code>{m.repository}</code></div>
+            <div><strong>{m.id}</strong><code>{member?.assignment?.pipelineId ?? t("unassigned")}</code></div>
+            <Badge status={member?.online ? "success" : "neutral"}>{t(!member?.online ? "offline" :
+              member.assignment?.command.paused ? "paused" : "online")}</Badge>
+          </div>;
+        })}
+        <Button type="button" variant="ghost" disabled={busy} onClick={() => { setCatalog(undefined); setPool([]); setFailure(undefined); }}>{t("change")}</Button>
+      </> : <RegistrationFields value={selection} change={setSelection} catalog={catalog}
+        busy={busy || dirty || policy.paused || !catalog.online}
+        back={() => { if (!busy) { setCatalog(undefined); setFailure(undefined); } }} />}
+    </> : !profile ? <>
       <div className={styles.lookup}>
         <FormField label={t("connection")}><Input name="connection" value={alias} pattern={namePattern} required
           maxLength={63} autoComplete="off" disabled={busy} placeholder="team-gitea"
           onChange={(e) => { setAlias(e.currentTarget.value); setPool([]); setFailure(undefined); }} /></FormField>
-        <Button type="submit" disabled={busy || !alias}>{t("discover")}</Button>
+        <Button type="submit" disabled={busy || !alias}>{t(manage ? "openPool" : "discover")}</Button>
       </div>
       <Typography.Text tone="muted">{t("sourceHint")}</Typography.Text>
+      {pool.length > 0 && <div className={styles.actions}>
+        <Button type="button" disabled={busy} onClick={() => void submit("add")}>{t("joinPool")}<ArrowRight aria-hidden /></Button>
+      </div>}
       {pool.map((item) => <div className={styles.route} key={item.profile.id}>
         <div><strong><GitBranch aria-hidden /> {item.profile.binding.repositoryPath}</strong>
           <code>{item.profile.binding.trustedDefaultBranch}</code></div>
@@ -167,7 +228,7 @@ function RegistrationFields({ catalog, value, change, busy, back }: {
       value={value[key]} onChange={(e) => patch({ [key]: e.currentTarget.value })}/></FormField>;
   return <>
     <div className={styles.header}><strong><Server aria-hidden /> {t("register")}</strong>
-      <Button type="button" disabled={busy} variant="ghost" onClick={back}>{t("change")}</Button></div>
+      <Button type="button" variant="ghost" onClick={back}>{t("change")}</Button></div>
     <Typography.Text tone="muted">{t("registerHint")}</Typography.Text>
     <div className={styles.fields}>
       {field("executorId", "orders-runner")}

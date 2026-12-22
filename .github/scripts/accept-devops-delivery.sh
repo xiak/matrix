@@ -430,8 +430,11 @@ run_delivery() {
   printf 'DevOps replay completed %s\n' "$state"
   delivery_sql 'SELECT state,reason FROM delivery.pipeline_runs' | grep -E '^[A-Z_]+\|[A-Z_]*$' || true
   [[ "$state" == SUCCEEDED ]]
-  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == 3 ]]
-  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.source_archives')" == 3 ]]
+  local expected_runs=3
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then expected_runs=5; fi
+  [[ "$(delivery_sql "SELECT count(*) FROM delivery.pipeline_runs WHERE pipeline_id='phase1-pipeline'")" == 3 ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == "$expected_runs" ]]
+  [[ "$(delivery_sql 'SELECT count(*) FROM delivery.source_archives')" == "$expected_runs" ]]
   delivery_sql "SELECT r.state, r.stage, COALESCE(b.conclusion,'NONE') FROM delivery.pipeline_runs r LEFT JOIN delivery.build_receipts b ON b.run_id=r.id" |
     grep -E '^[A-Z_]+\|[A-Z_]+\|[A-Z_]+$'
   delivery_sql "SELECT status, document->>'action', COALESCE(last_error_code,'OK'), count(*) FROM delivery.audit_outbox GROUP BY 1,2,3" |
@@ -544,7 +547,7 @@ prepare_console() {
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.executor_registrations')" == 1 ]]
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.delivery_executors')" == 1 ]]
   jq -e '.profile.id=="runner-one" and .profile.repository=="team/sum" and .profile.binding.repositoryPath=="matrix_owner/service" and .profile.target.deploymentId=="phase1-deployment"' "$node/pool.json" >/dev/null
-  jq -e '.application=="phase1-application" and .deployment=="phase1-deployment" and .component=="web" and .repository=="team/sum"' "$worker_root/registry-grants/$digest.json" >/dev/null
+  jq -e '.application=="phase1-application" and .deployment=="phase1-deployment" and .component=="web" and .repository=="team/sum"' "$worker_root/registry-grants/$digest-"*.json >/dev/null
   MATRIX_DYNAMIC_SERVICE=APPLICATION_PAAS probe_product baseline
   echo 'PASS browser registration, Gitea consent, new application generation 1 and scoped registry reader'
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.mainline_enrollments')" == 1 ]]
@@ -575,28 +578,7 @@ publish_mainline() {
   jq -nc --rawfile password "$delivery/reviewer-password" '{username:"matrix_reviewer",password:$password,email:"reviewer@matrix.invalid",must_change_password:false}' |
     source_login="$delivery/operator" gitea /api/v1/admin/users --data-binary @- > /dev/null
   { printf 'machine 127.0.0.1 login matrix_reviewer password '; cat "$delivery/reviewer-password"; printf '\n'; } > "$delivery/reviewer"
-  gitea "$repo/collaborators/matrix_reviewer" -X PUT -d '{"permission":"write"}' >/dev/null
-  gitea "$repo/branch_protections" -d '{"rule_name":"main","enable_push":false,"required_approvals":1,"dismiss_stale_approvals":true}' >/dev/null
-  jq -nc --arg head "$head" '{event:"APPROVED",body:"Verified sum",commit_id:$head}' |
-    source_login="$delivery/reviewer" gitea "$repo/pulls/1/reviews" --data-binary @- >/dev/null
-  # Updating branch protection schedules a new mergeability calculation.
-  # Gitea 1.27 reports a transient 405 while that calculation is pending.
-  # Never retry a rejected approval, a changed head or an ambiguous write.
-  local merge_status
-  jq -nc --arg head "$head" '{Do:"merge",head_commit_id:$head}' > "$delivery/merge.json"
-  for _ in $(seq 1 15); do
-    gitea "$repo/pulls/1" | jq -e --arg head "$head" '.merged==false and .head.sha==$head and .base.ref=="main"' >/dev/null
-    gitea "$repo/pulls/1/reviews" | jq -e --arg head "$head" 'any(.[]; .state=="APPROVED" and .official==true and
-      .user.login=="matrix_reviewer" and .commit_id==$head and (.stale|not) and (.dismissed|not))' >/dev/null
-    merge_status="$(gitea "$repo/pulls/1/merge" --no-fail --data-binary "@$delivery/merge.json" \
-      --output "$delivery/merge-response" -w '%{http_code}')"
-    if [[ "$merge_status" == 200 || "$merge_status" == 204 ]]; then break; fi
-    [[ "$merge_status" == 405 ]] && jq -e '.message=="Please try again later"' "$delivery/merge-response" >/dev/null || return 1
-    sleep 2
-  done
-  [[ "$merge_status" == 200 || "$merge_status" == 204 ]]
-  merge="$(gitea "$repo/pulls/1" | jq -er 'select(.merged==true) | .merge_commit_sha | select(test("^[0-9a-f]{40}$"))')"
-  [[ "$merge" != "$head" && "$(gitea "$repo/branches/main" | jq -er .commit.id)" == "$merge" ]]
+  approve_and_merge "$repo" "$head"
   echo 'PASS protected mainline and verified merge'
   next_phase devops-artifact-release
   local restored=0 delivery_state="" tick
@@ -673,6 +655,7 @@ publish_mainline() {
       .spec.applicationRevisionId=="phase1-application-r1" and .status.observedApplicationRevisionId=="phase1-application-r1"' >/dev/null
   MATRIX_DYNAMIC_SERVICE=APPLICATION_PAAS probe_product rollback-verified
   echo 'PASS rollback generation 3 served the original application, configuration and secret'
+  verify_shared_pool
   docker network disconnect "$net" "$worker"
   docker network disconnect "$net" "$zot_ingress"
   docker network rm "$net" >/dev/null
@@ -691,7 +674,7 @@ read_registry_object() {
   { printf 'machine 127.0.0.1 login matrix_reader password '; cat "$node/registry-reader"; printf '\n'; } > "$delivery/reader"
   curl --silent --show-error --fail --max-time 25 --max-filesize 34603008 --noproxy '*' --cacert "$node/registry.crt" \
     --netrc-file "$delivery/reader" -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/octet-stream' \
-    "$registry/v2/team/sum/$kind/$digest" > "$target"
+    "$registry/v2/${4:-team/sum}/$kind/$digest" > "$target"
   [[ "sha256:$(sha256sum "$target" | cut -d' ' -f1)" == "$digest" ]]
 }
 
@@ -747,4 +730,217 @@ retained_run() {
         AND b.conclusion='PASSED' AND b.executor_profile='MATRIX_NATIVE_ISOLATED_V1'
         AND c.provider_status_id=$status_id" |
     grep -E '^pipeline-run-[a-f0-9]{48}\|sha256:[a-f0-9]{64}\|sha256:[a-f0-9]{64}\|[a-f0-9]{40}$' | sha256sum
+}
+
+approve_and_merge() {
+  local repo=$1 head=$2
+  gitea "$repo/collaborators/matrix_reviewer" -X PUT -d '{"permission":"write"}' >/dev/null
+  gitea "$repo/branch_protections" -d '{"rule_name":"main","enable_push":false,"required_approvals":1,"dismiss_stale_approvals":true}' >/dev/null
+  jq -nc --arg head "$head" '{event:"APPROVED",body:"Verified service change",commit_id:$head}' |
+    source_login="$delivery/reviewer" gitea "$repo/pulls/1/reviews" --data-binary @- >/dev/null
+  # Updating branch protection schedules a new mergeability calculation.
+  # Gitea 1.27 reports a transient 405 while that calculation is pending.
+  # Never retry a rejected approval, a changed head or an ambiguous write.
+  local merge_status
+  jq -nc --arg head "$head" '{Do:"merge",head_commit_id:$head}' > "$delivery/merge.json"
+  for _ in $(seq 1 15); do
+    gitea "$repo/pulls/1" | jq -e --arg head "$head" '.merged==false and .head.sha==$head and .base.ref=="main"' >/dev/null
+    gitea "$repo/pulls/1/reviews" | jq -e --arg head "$head" 'any(.[]; .state=="APPROVED" and .official==true and
+      .user.login=="matrix_reviewer" and .commit_id==$head and (.stale|not) and (.dismissed|not))' >/dev/null
+    merge_status="$(gitea "$repo/pulls/1/merge" --no-fail --data-binary "@$delivery/merge.json" \
+      --output "$delivery/merge-response" -w '%{http_code}')"
+    if [[ "$merge_status" == 200 || "$merge_status" == 204 ]]; then break; fi
+    [[ "$merge_status" == 405 ]] && jq -e '.message=="Please try again later"' "$delivery/merge-response" >/dev/null || return 1
+    sleep 2
+  done
+  [[ "$merge_status" == 200 || "$merge_status" == 204 ]]
+  merge="$(gitea "$repo/pulls/1" | jq -er 'select(.merged==true) | .merge_commit_sha | select(test("^[0-9a-f]{40}$"))')"
+  [[ "$merge" != "$head" && "$(gitea "$repo/branches/main" | jq -er .commit.id)" == "$merge" ]]
+}
+
+# Each service has a real main branch, a distinct pricing rule and an HTTP
+# boundary. None of the pipeline or hosting resources are seeded here.
+seed_service() {
+  local name=$1 repo="/api/v1/repos/$owner/$1" baseline=$2
+  jq -nc --arg name "$name" '{name:$name,auto_init:true,private:true,default_branch:"main"}' |
+    gitea /api/v1/user/repos --data-binary @- | jq -e --arg name "$owner/$name" '.full_name==$name and .private' >/dev/null
+  printf 'module example.invalid/%s\n\ngo 1.26\n' "$name" | base64 -w0 |
+    jq -Rsc '{branch:"main",content:.,message:"Service module"}' | gitea "$repo/contents/go.mod" --data-binary @- >/dev/null
+  printf 'package main\nfunc Quote(n int) int { return %s }\n' "$baseline" | base64 -w0 |
+    jq -Rsc '{branch:"main",content:.,message:"Initial fee schedule"}' | gitea "$repo/contents/pricing.go" --data-binary @- |
+    jq -er '.content.sha | select(test("^[a-f0-9]{40}$"))' > "$delivery/$name-base"
+  cat <<'GO' | base64 -w0 | jq -Rsc '{branch:"main",content:.,message:"Expose fee quotes in cents"}' | gitea "$repo/contents/main.go" --data-binary @- >/dev/null
+package main
+import ("fmt"; "net/http"; "strconv"; "time")
+func main(){
+ mux:=http.NewServeMux()
+ mux.HandleFunc("GET /ready",func(w http.ResponseWriter,r *http.Request){fmt.Fprint(w,"ok")})
+ mux.HandleFunc("GET /quote",func(w http.ResponseWriter,r *http.Request){
+   n,e:=strconv.Atoi(r.URL.Query().Get("cents"))
+   if e!=nil||n<0||n>100000000 {http.Error(w,"invalid amount",400); return}
+   fmt.Fprint(w,Quote(n))
+ })
+ srv:=http.Server{Addr:":8080",Handler:mux,ReadHeaderTimeout:3*time.Second}
+ if srv.ListenAndServe()!=nil {panic("serve")}
+}
+GO
+}
+
+service_change() {
+  local name=$1 repo="/api/v1/repos/$owner/$1" rule assertions
+  case "$name" in
+    freight) rule='if n>=10000{return 0};return 800'; assertions='Quote(9999)!=800 || Quote(10000)!=0 || Quote(12345)!=0' ;;
+    tax) rule='return (n*7+50)/100'; assertions='Quote(0)!=0 || Quote(50)!=4 || Quote(12345)!=864' ;;
+    *) return 1 ;;
+  esac
+  printf 'package main\nimport ("testing";"os")\nfunc TestFees(t *testing.T){if %s {t.Fatal("fee schedule")}; for _,p:=range []string{"/run/delivery.sock","/workspace/gateway-token","/workspace/registry-reader"}{if _,e:=os.Stat(p);!os.IsNotExist(e){t.Fatal("credential visible")}}}\n' "$assertions" |
+    base64 -w0 | jq -Rsc '{branch:"main",new_branch:"feat/fees",content:.,message:"Add threshold and rounding cases"}' |
+    gitea "$repo/contents/pricing_test.go" --data-binary @- >/dev/null
+  printf 'package main\nfunc Quote(n int) int { %s }\n' "$rule" | base64 -w0 |
+    jq -Rsc --arg sha "$(cat "$delivery/$name-base")" '{branch:"feat/fees",content:.,sha:$sha,message:"Apply revised checkout fees"}' |
+    gitea "$repo/contents/pricing.go" -X PUT --data-binary @- >/dev/null
+  flush_source
+  jq -nc --arg name "$name" '{base:"main",head:"feat/fees",title:("Revise " + $name + " for checkout")}' |
+    gitea "$repo/pulls" --data-binary @- | jq -er 'select(.number==1) | .head.sha | select(test("^[a-f0-9]{40}$"))' > "$delivery/$name-head"
+}
+
+pool_phases() {
+  delivery_sql "SELECT pipeline_id,phase FROM (SELECT DISTINCT ON (pipeline_id) pipeline_id,phase FROM delivery.mainline_history
+    WHERE pipeline_id IN ('freight-pipeline','tax-pipeline') ORDER BY pipeline_id,version DESC) latest ORDER BY pipeline_id"
+}
+
+check_service() {
+  local name=$1 expected=$2 node="$delivery/publication" app pid actual digest receipt="$work/evidence/$1.json"
+  local tls=()
+  if [[ "$MATRIX_PHASE1_EDGE" == https://* ]]; then tls=(--cacert "$SSL_CERT_FILE"); fi
+  curl -fsS "${tls[@]}" --max-time 20 -H "@$delivery/api-auth" "$MATRIX_PHASE1_EDGE/api/platform/devops/v1/pipelines/$name-pipeline/delivery" |
+    jq -ec --arg id "$name" --arg head "$(cat "$delivery/$name-head")" --arg merge "$(cat "$delivery/$name-merge")" '
+      select(.executor.id==$id+"-route" and .executor.ready and .pipelineId==$id+"-pipeline" and
+        (.checks|length)==1 and .checks[0].headCommit==$head and .checks[0].state=="SUCCEEDED" and
+        (.deliveries|length)==1 and .deliveries[0].phase=="DEPLOYED" and .deliveries[0].handoff.generation==2 and
+        (.artifacts|length)==1 and .artifacts[0]==.deliveries[0].artifact and
+        .artifacts[0].input.runId==.checks[0].runId and .artifacts[0].input.mergeCommit==$merge and
+        .artifacts[0].input.destination.repository=="team/"+$id) | .artifacts[0]' > "$receipt"
+  digest="$(jq -er .manifestDigest "$receipt")"
+  read_registry_object manifests "$digest" "$delivery/$name-manifest" "team/$name"
+  app="$(docker ps -q --filter label=com.xiak.matrix.deployment-id="$name-deploy")"
+  [[ "$app" =~ ^[a-f0-9]{12}$ ]]
+  docker inspect "$app" | jq -e --arg id "$(jq -er .id "$receipt")" '
+    .[0].Config.Labels["com.xiak.matrix.artifact"]==$id and .[0].Config.Labels["com.xiak.matrix.generation"]=="2" and
+    (.[0].HostConfig.PortBindings | length)==0 and .[0].Config.User=="65532:65532"' >/dev/null
+  pid="$(docker inspect -f '{{.State.Pid}}' "$app")"
+  actual="$(nsenter -t "$pid" -n curl -fsS --retry 4 --retry-connrefused --noproxy '*' --max-time 5 'http://127.0.0.1:8080/quote?cents=12345')"
+  [[ "$actual" == "$expected" ]]
+  printf 'PASS %s quote 12345 -> %s on generation 2 with isolated OCI artifact %s\n' "$name" "$actual" "$digest"
+}
+
+verify_shared_pool() {
+  local node="$delivery/publication" name head merge run active phases first check count status
+  next_phase devops-shared-pool
+  seed_service freight 800
+  seed_service tax 0
+  flush_source
+  "$delivery/mainline" serve "$node" 2>>"$delivery/watcher-log" &
+  watcher=$!
+  for _ in $(seq 1 30); do
+    kill -0 "$watcher"
+    if [[ "$(delivery_sql "SELECT jsonb_array_length(document->'repositories') FROM delivery.executor_capacity")" == 3 ]]; then break; fi
+    sleep 2
+  done
+  [[ "$(delivery_sql "SELECT jsonb_array_length(document->'repositories') FROM delivery.executor_capacity")" == 3 ]]
+  MATRIX_CONSOLE_ACTION=join-pool selection_browser pool-members dynamic-reopened
+  [[ "$(delivery_sql "SELECT count(*) FROM delivery.executor_registrations")" == 3 ]]
+  [[ "$(delivery_sql "SELECT count(*) FROM delivery.executor_pools WHERE pool_id='commerce' AND parallelism=1")" == 1 ]]
+  [[ "$(find "$node" -name request.json -type f | wc -l)" == 3 ]]
+  for name in freight tax; do
+    gitea "/api/v1/repos/$owner/$name/hooks" | jq -e 'length==1 and .[0].active' >/dev/null
+  done
+  echo 'PASS console authorized three routes on one shared pool with distinct hosting targets'
+  MATRIX_CONSOLE_ACTION=pool-stop selection_browser pool-stop dynamic-reopened
+  start_runner
+  for name in freight tax; do service_change "$name"; done
+  for _ in $(seq 1 60); do
+    count="$(delivery_sql "SELECT count(*) FROM delivery.pipeline_runs WHERE pipeline_id IN ('freight-pipeline','tax-pipeline') AND state='VERIFYING'")"
+    if [[ "$count" == 2 ]]; then break; fi
+    sleep 2
+  done
+  [[ "$count" == 2 ]]
+  sleep 11
+  kill -0 "$runner_pid"
+  [[ "$(delivery_sql "SELECT count(*) FROM delivery.pipeline_run_tasks k JOIN delivery.pipeline_runs r ON r.id=k.run_id AND k.tenant_id=r.tenant_id WHERE r.pipeline_id IN ('freight-pipeline','tax-pipeline') AND k.stage='VERIFY' AND k.fencing_token>0")" == 0 ]]
+  echo 'PASS pool pause blocked both MR verifications with an online runner'
+  MATRIX_CONSOLE_ACTION=pool-resume selection_browser pool-resume dynamic-reopened
+  for _ in $(seq 1 200); do
+    kill -0 "$runner_pid"
+    status="$(delivery_sql "SELECT string_agg(state,',' ORDER BY pipeline_id) FROM delivery.pipeline_runs WHERE pipeline_id IN ('freight-pipeline','tax-pipeline')")"
+    if [[ "$status" == SUCCEEDED,SUCCEEDED ]]; then break; fi
+    if [[ "$status" =~ FAILED|CANCELLED|MANUAL_INTERVENTION ]]; then printf 'unexpected checks %s\n' "$status"; return 1; fi
+    sleep 2
+  done
+  [[ "$status" == SUCCEEDED,SUCCEEDED ]]
+  kill -TERM "$runner_pid"
+  wait "$runner_pid" || true
+  echo 'PASS both service MRs verified under the original one-slot budget'
+  for name in freight tax; do
+    head="$(cat "$delivery/$name-head")"
+    run="$(delivery_sql "SELECT id FROM delivery.pipeline_runs WHERE pipeline_id='$name-pipeline'")"
+    [[ "$run" =~ ^pipeline-run-[a-f0-9]{48}$ ]]
+    gitea "/api/v1/repos/$owner/$name/statuses/$head" | jq -e --arg id "matrix/$name-pipeline/$run" 'length==1 and .[0].context==$id and .[0].status=="success"' >/dev/null
+    approve_and_merge "/api/v1/repos/$owner/$name" "$head"
+    printf '%s' "$merge" > "$delivery/$name-merge"
+  done
+  # Both head checks and both protected merges must exist before interruption.
+  for _ in $(seq 1 40); do
+    phases="$(pool_phases)"
+    if [[ "$phases" =~ ^(freight|tax)-pipeline\|BUILDING$ && "$(delivery_sql "SELECT count(*) FROM delivery.mainline_events")" == 6 ]]; then break; fi
+    sleep 1
+  done
+  [[ "$phases" =~ ^(freight|tax)-pipeline\|BUILDING$ ]]
+  first="${phases%%|*}"
+  sleep 5
+  [[ "$(pool_phases)" == "$phases" ]]
+  kill -TERM "$watcher"
+  wait "$watcher"
+  [[ "$(pool_phases)" == "$first|BUILD_FAILED" ]]
+  [[ "$(delivery_sql "SELECT count(*) FROM delivery.artifact_versions")" == 1 ]]
+  echo 'PASS one build admitted while sibling queued, interrupted before publication'
+  "$delivery/mainline" serve "$node" 2>>"$delivery/watcher-log" &
+  watcher=$!
+  for _ in $(seq 1 35); do
+    kill -0 "$watcher"
+    phases="$(pool_phases)"
+    if [[ "$phases" == *'|BUILDING'* ]]; then break; fi
+    sleep 1
+  done
+  [[ "$phases" == *'|BUILDING'* ]]
+  MATRIX_CONSOLE_ACTION=pool-expand selection_browser pool-expand dynamic-reopened
+  local overlap=0
+  for tick in $(seq 1 240); do
+    kill -0 "$watcher"
+    phases="$(pool_phases)"
+    if [[ "$phases" == $'freight-pipeline|BUILDING\ntax-pipeline|BUILDING' && "$overlap" == 0 ]]; then
+      overlap=1
+      echo 'PASS two concurrent mainline builds after expanding the pool in the console'
+    fi
+    if [[ "$phases" == $'freight-pipeline|DEPLOYED\ntax-pipeline|DEPLOYED' ]]; then break; fi
+    if [[ "$((tick%15))" == 0 ]]; then printf 'Service phases %s\n' "$phases"; tail -3 "$delivery/watcher-log"; fi
+    if [[ "$phases" =~ DEPLOY_FAILED|SUPERSEDED ]]; then return 1; fi
+    sleep 2
+  done
+  printf 'Final service phases %s\n' "$phases"
+  [[ "$overlap" == 1 && "$phases" == $'freight-pipeline|DEPLOYED\ntax-pipeline|DEPLOYED' ]]
+  [[ "$(delivery_sql "SELECT count(DISTINCT id) FROM delivery.artifact_versions")" == 3 ]]
+  [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase='DEPLOYED'")" == 3 ]]
+  [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase='BUILD_FAILED' AND pipeline_id='$first'")" -ge 1 ]]
+  check_service freight 0
+  check_service tax 864
+  [[ "$(jq -r .manifestDigest "$work/evidence/freight.json")" != "$(jq -r .manifestDigest "$work/evidence/tax.json")" ]]
+  kill -TERM "$watcher"
+  wait "$watcher"
+  for name in freight tax; do
+    check="$(gitea "/api/v1/repos/$owner/$name/hooks" | jq -er 'select(length==1) | .[0].id')"
+    [[ "$check" =~ ^[1-9][0-9]*$ ]]
+    gitea "/api/v1/repos/$owner/$name/hooks/$check" -X DELETE >/dev/null
+  done
+  echo 'PASS shared pool recovery, exactly one publication and release per microservice'
 }

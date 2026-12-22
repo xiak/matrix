@@ -20,10 +20,11 @@ func (t mainlineTx) Advertise(ctx context.Context, h domain.CapacityObservation)
 }
 func (t mainlineTx) Catalog(ctx context.Context) (mainline.Catalog, error) {
 	var c mainline.Catalog
-	var raw, p []byte
-	err := t.tx.QueryRow(ctx, `SELECT c.document,c.seen_at>transaction_timestamp()-interval '45 seconds',r.document FROM delivery.executor_capacity c
- LEFT JOIN delivery.executor_registrations r USING (tenant_id,connection_id,principal)
- WHERE c.tenant_id=$1 AND c.connection_id=$2 AND c.principal=$3`, t.auth.TenantID, t.auth.Resource.ID, t.auth.Subject).Scan(&raw, &c.Online, &p)
+	var raw []byte
+	err := t.tx.QueryRow(ctx, `SELECT c.document,c.seen_at>transaction_timestamp()-interval '45 seconds',
+ COALESCE(s.pool_id,''),COALESCE(s.parallelism,0),COALESCE(s.paused,false),COALESCE(s.version,0)
+ FROM delivery.executor_capacity c LEFT JOIN delivery.executor_pools s USING(tenant_id,connection_id,principal)
+ WHERE c.tenant_id=$1 AND c.connection_id=$2 AND c.principal=$3`, t.auth.TenantID, t.auth.Resource.ID, t.auth.Subject).Scan(&raw, &c.Online, &c.Policy.ID, &c.Policy.Parallelism, &c.Policy.Paused, &c.Policy.Version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, mainline.ErrStale
 	}
@@ -34,14 +35,39 @@ func (t mainlineTx) Catalog(ctx context.Context) (mainline.Catalog, error) {
 		return c, domain.ErrPublicationDenied
 	}
 	c.Digest = c.Capacity.Digest()
-	if p != nil {
+	rows, err := t.tx.Query(ctx, `SELECT document FROM delivery.executor_registrations
+ WHERE tenant_id=$1 AND connection_id=$2 AND principal=$3 ORDER BY recorded_at, executor_id`, t.auth.TenantID, t.auth.Resource.ID, t.auth.Subject)
+	if err != nil {
+		return c, err
+	}
+	defer rows.Close()
+	c.Members = []domain.ExecutorProfile{}
+	for rows.Next() {
 		var profile domain.ExecutorProfile
-		if decodeDocument("ExecutorProfile", p, &profile) != nil || profile.Validate() != nil || profile.PublicKey != c.Capacity.PublicKey {
+		if err = rows.Scan(&raw); err != nil {
+			return c, err
+		}
+		if decodeDocument("ExecutorProfile", raw, &profile) != nil || profile.Validate() != nil || profile.PublicKey != c.Capacity.PublicKey ||
+			profile.Scope != c.Capacity.Scope || profile.Binding.SourceConnectionID != c.Capacity.Connection || len(c.Members) >= domain.MaxPoolRoutes {
 			return c, domain.ErrPublicationDenied
 		}
-		c.Registered = &profile
+		c.Members = append(c.Members, profile)
 	}
-	return c, nil
+	return c, rows.Err()
+}
+
+func (t mainlineTx) SavePool(ctx context.Context, p domain.PoolPolicy) error {
+	result, err := t.tx.Exec(ctx, `INSERT INTO delivery.executor_pools AS s
+ (tenant_id,connection_id,principal,pool_id,parallelism,paused,version,decision_id,request_id)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+ ON CONFLICT (tenant_id,connection_id,principal) DO UPDATE SET
+ parallelism=excluded.parallelism, paused=excluded.paused,version=excluded.version,decision_id=excluded.decision_id,request_id=excluded.request_id
+ WHERE s.pool_id=excluded.pool_id AND s.version+1=excluded.version`,
+		t.auth.TenantID, t.auth.Resource.ID, t.auth.Subject, p.ID, p.Parallelism, p.Paused, p.Version, t.auth.DecisionID, t.auth.RequestID)
+	if err == nil && result.RowsAffected() != 1 {
+		return mainline.ErrStale
+	}
+	return err
 }
 
 func (t mainlineTx) Register(ctx context.Context, p domain.ExecutorProfile) error {

@@ -35,6 +35,8 @@ func (t mainlineTx) Observe(ctx context.Context, h domain.ExecutorHeartbeat) err
  SELECT $1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$8 WHERE NOT EXISTS(
  SELECT FROM delivery.executor_registrations r WHERE r.tenant_id=$1 AND r.executor_id=$2
  AND (r.principal<>$4 OR r.document<>$5))
+ AND (NOT EXISTS(SELECT FROM delivery.executor_capacity WHERE tenant_id=$1 AND connection_id=$3 AND principal=$4)
+ OR EXISTS(SELECT FROM delivery.executor_registrations WHERE tenant_id=$1 AND executor_id=$2 AND principal=$4 AND document=$5))
  ON CONFLICT (tenant_id,id) DO UPDATE SET seen_at=excluded.seen_at,ready_for=excluded.ready_for
  WHERE x.principal=excluded.principal AND x.profile=excluded.profile AND x.seen_at<excluded.seen_at`,
 		t.auth.TenantID, h.Profile.ID, h.Profile.Binding.SourceConnectionID, t.auth.Subject, h.Profile, t.auth.DecisionID, h.ObservedAt, h.ReadyFor)
