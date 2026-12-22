@@ -79,14 +79,90 @@ disk_image() {
   truncate -s 28G "$1/image.raw"
   mkfs.ext4 -F -q -E lazy_itable_init=1,lazy_journal_init=1 -d "$1/tree" "$1/image.raw"
 }
-if [[ "$1" == probe ]]; then
-  out="$2"
+
+# Build the isolated acceptance guest from the verified release. Each VM
+# receives exactly one read-only seed. Only disposable copy-on-write pages
+# contain its Docker store, journal, private working files and build outputs.
+guest_image() {
+  local out=$1 runtime=$2 release=$3 tree="$1/tree"
   prepare_kernel "$out"
   base_disk "$out"
-  echo 'echo GUEST_READY; poweroff -f' >> "$out/tree/init"
+  # No external route. Only the isolated namespace's host gateway is needed.
+  sed -i '/^ip route add default/d' "$tree/init"
+  cp "$runtime"/docker/{docker,dockerd,containerd,containerd-shim-runc-v2,runc,docker-proxy} "$tree/usr/bin/"
+  cp "$runtime/runsc" "$tree/usr/bin/runsc"
+  cp "$release/bin/matrix-devops-runner" "$tree/usr/bin/runner"
+  cp "$release/images/go-1.26-offline-v1.tar" "$tree/toolchain.tar"
+  echo 'root:x:0:0:root:/root:/bin/sh' > "$tree/etc/passwd"
+  echo 'root:x:0:' > "$tree/etc/group"
+  echo '127.0.0.1 localhost' > "$tree/etc/hosts"
+  touch "$tree/etc/resolv.conf"
+  echo '{"features":{"containerd-snapshotter":false},"runtimes":{"runsc":{"path":"/usr/bin/runsc"}}}' > "$tree/etc/engine.json"
+  cat >> "$tree/init" <<'INIT'
+export PATH=/usr/bin:/bin:/sbin
+export HOME=/root
+hostname mx-build
+export MATRIX_DEVOPS_RUNNER_MACHINE_ID="$(cat /sys/class/dmi/id/product_uuid | tr A-Z a-z)"
+echo "instance $MATRIX_DEVOPS_RUNNER_MACHINE_ID"
+umask 077
+mkdir -p /data/slot /run/credentials
+tar xf /dev/vdb -C /run/credentials
+cd /run/credentials
+chmod 400 ./*
+chmod 500 .
+export CREDENTIALS_DIRECTORY=/run/credentials
+export MATRIX_DEVOPS_RUNNER_CLIENT_IDENTITY="$(cat identity)"
+export MATRIX_DEVOPS_RUNNER_NAMESPACE="$(cat namespace)"
+export MATRIX_DEVOPS_RUNNER_STORAGE_ROOT=/data/slot MATRIX_DEVOPS_RUNNER_JOURNAL_ROOT=/data/slot/journal MATRIX_DEVOPS_RUNNER_WORKSPACE_ROOT=/data/slot/workspace
+export MATRIX_DEVOPS_RUNNER_DOCKER_SOCKET=/run/guest.sock MATRIX_DEVOPS_RUNNER_LISTEN_ADDRESS=127.0.0.1:18081
+export MATRIX_DEVOPS_RUNNER_GATEWAY_ORIGIN=https://10.0.2.2:8444 MATRIX_DEVOPS_RUNNER_GATEWAY_SERVER_NAME=devops-executor-gateway
+export MATRIX_DEVOPS_RUNNER_POOL_ORIGIN=https://10.0.2.2:18448
+export DOCKER_HOST=unix:///run/guest.sock
+dockerd --config-file /etc/engine.json --host "$DOCKER_HOST" --bridge=none --iptables=false --ip6tables=false \
+  --ip-masq=false --storage-driver overlay2 --exec-root /run/engine --pidfile /run/engine.pid >/run/daemon.log 2>&1 &
+for tick in $(seq 1 40); do
+  if docker info >/dev/null 2>&1; then break; fi
+  if [ "$tick" = 40 ]; then tail -10 /run/daemon.log; poweroff -f; fi
+  sleep 1
+done
+docker load -i /toolchain.tar >/dev/null
+docker tag sha256:2e6f40580dfa8312d4aab4f49e5ab214d0daa5999ed51be6eb6fe1f246378e4f matrix.local/matrix-devops/go-1.26-offline-v1:07558d5472e9
+echo engine-ready
+# Emit only active read-only mount classes and public task IDs to the
+# isolated acceptance console. Never send source, commands or credentials.
+(
+  while :; do
+    running="$(docker ps -q --no-trunc | head -1)"
+    class=idle
+    run=none
+    if [ -n "$running" ]; then
+      mounts="$(docker inspect --format '{{if .State.Running}}{{range .Mounts}}{{if not .RW}}{{.Source}}{{end}}{{end}}{{end}}' "$running" 2>/dev/null || true)"
+      case "$mounts" in
+        /data/slot/workspace/*)
+          class=workspace
+          run="$(sed -n 's/.*"runId":"\(pipeline-run-[a-f0-9]*\)".*/\1/p' /data/slot/journal/*/assignment.json | head -1)" ;;
+        /data/slot/builds/*) class=builds ;;
+      esac
+    fi
+    echo "sample $(date +%s) $class $run"
+    sleep 2
+  done
+) &
+exec /usr/bin/runner
+INIT
   disk_image "$out"
-  timeout 70s qemu-system-x86_64 -enable-kvm -cpu host -m 9G -smp 4 -nodefaults -no-reboot -display none -serial stdio \
-    -kernel "$out/kernel" -initrd "$out/initrd" -append 'console=ttyS0 quiet net.ifnames=0 panic=1' \
-    -drive "file=$out/image.raw,format=raw,if=virtio,snapshot=on" -nic user,model=virtio-net-pci,ipv6=off |tee "$out/serial"
+}
+
+if [[ "$1" == probe ]]; then
+  out="$2"
+  guest_image "$out" "$3" "$4"
+  mkdir -p "$out/seed"
+  touch "$out"/seed/{namespace,identity}
+  tar -C "$out/seed" -cf "$out/seed.raw" .
+  timeout 115s qemu-system-x86_64 -enable-kvm -cpu host -m 9G -smp 4 -nodefaults -no-reboot -display none -serial stdio \
+    -uuid 1afe1275-ee5d-4643-832f-a622d09eb4ea -kernel "$out/kernel" -initrd "$out/initrd" -append 'console=ttyS0 quiet net.ifnames=0 panic=1' \
+    -drive "file=$out/image.raw,format=raw,if=virtio,snapshot=on" -drive "file=$out/seed.raw,format=raw,if=virtio,readonly=on" \
+    -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny \
+    -nic user,model=virtio-net-pci,ipv6=off |tee "$out/serial"
   grep -q GUEST_READY "$out/serial"
 fi
