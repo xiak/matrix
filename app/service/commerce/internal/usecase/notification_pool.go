@@ -17,9 +17,10 @@ const throughput = "messages-per-minute"
 // Reservations describe eligible subscriptions, not acquired capacity.
 // Publication history is the authority for who actually holds a slot.
 type NotificationPool struct {
-	ID           string           `json:"id"`
-	Capacity     cost.Capacity    `json:"capacity"`
-	Reservations map[string]int64 `json:"reservations"`
+	Commitment   *quote.CapacityPricing `json:"commitment,omitempty"`
+	ID           string                 `json:"id"`
+	Capacity     cost.Capacity          `json:"capacity"`
+	Reservations map[string]int64       `json:"reservations"`
 }
 type PoolOccupancy struct {
 	ID       string               `json:"id"`
@@ -28,37 +29,47 @@ type PoolOccupancy struct {
 	Load     cost.ReservationLoad `json:"load"`
 }
 type DeliveryReservation struct {
-	Subscription publication.Binding  `json:"subscription"`
-	Active       bool                 `json:"active"`
-	PerMinute    int64                `json:"perMinute"`
-	PriceMinor   int64                `json:"priceMinor"`
-	Estimated    cost.DeliveryExpense `json:"estimated"`
+	Rate                *quote.ReservationRate `json:"rate,omitempty"`
+	ForecastRevenueNano int64                  `json:"forecastRevenueNano,omitempty"`
+	Subscription        publication.Binding    `json:"subscription"`
+	Active              bool                   `json:"active"`
+	PerMinute           int64                  `json:"perMinute"`
+	PriceMinor          int64                  `json:"priceMinor"`
+	Estimated           cost.DeliveryExpense   `json:"estimated"`
 }
 type PoolBooking struct {
-	Occupancy PoolOccupancy                  `json:"occupancy"`
-	Revision  int64                          `json:"revision"`
-	Members   map[string]DeliveryReservation `json:"members"`
+	Commitment          *quote.CapacityPricing         `json:"commitment,omitempty"`
+	ForecastRevenueNano int64                          `json:"forecastRevenueNano,omitempty"`
+	Occupancy           PoolOccupancy                  `json:"occupancy"`
+	Revision            int64                          `json:"revision"`
+	Members             map[string]DeliveryReservation `json:"members"`
 }
 type DeliveryAllocation struct {
-	Load    cost.DeliveryLoad    `json:"load"`
-	Expense cost.DeliveryExpense `json:"expense"`
-	Margin  BundleMargin         `json:"margin"`
+	Charge  *quote.ReservationCharge `json:"charge,omitempty"`
+	Load    cost.DeliveryLoad        `json:"load"`
+	Expense cost.DeliveryExpense     `json:"expense"`
+	Margin  BundleMargin             `json:"margin"`
 }
 type DeliveryStatement struct {
-	ID         string               `json:"id"`
-	Binding    string               `json:"binding"`
-	Active     bool                 `json:"active"`
-	PerMinute  int64                `json:"perMinute"`
-	Channel    string               `json:"channel"`
-	Profile    string               `json:"profile"`
-	PriceMinor int64                `json:"priceMinor"`
-	Estimated  cost.DeliveryExpense `json:"estimated"`
-	From       time.Time            `json:"from"`
-	Until      time.Time            `json:"until"`
-	Allocation DeliveryAllocation   `json:"allocation"`
+	Rate                *quote.ReservationRate `json:"rate,omitempty"`
+	ForecastRevenueNano int64                  `json:"forecastRevenueNano,omitempty"`
+	ID                  string                 `json:"id"`
+	Binding             string                 `json:"binding"`
+	Active              bool                   `json:"active"`
+	PerMinute           int64                  `json:"perMinute"`
+	Channel             string                 `json:"channel"`
+	Profile             string                 `json:"profile"`
+	PriceMinor          int64                  `json:"priceMinor"`
+	Estimated           cost.DeliveryExpense   `json:"estimated"`
+	From                time.Time              `json:"from"`
+	Until               time.Time              `json:"until"`
+	Allocation          DeliveryAllocation     `json:"allocation"`
 }
 
 func (p NotificationPool) valid(i publication.Inventory, m publication.Manifest) bool {
+	if p.Commitment != nil && !p.Commitment.Valid() {
+		return false
+	}
 	if !quote.ValidSolutionID(p.ID) || len(p.Reservations) == 0 || !p.Capacity.Valid() || len(p.Capacity.Limits) != 1 || p.Capacity.Limits[throughput] > m.PerMinute {
 		return false
 	}
@@ -153,20 +164,20 @@ func (d DeliveryPolicy) poolQuote(r publication.Registry, order DeliveryOrder, n
 		}
 		weights[id] = v
 	}
-	if active == 0 {
+	if len(b.Members) == 0 || active == 0 && d.Pool.Commitment == nil {
 		return empty, cost.Incomplete
 	}
 	// A profile describes one bundle per active member. CPU and handoffs
 	// scale with volume. Wall time, idle reservation and roster are shared.
 	f.Active = make(map[string]cost.Effort, len(q.Forecast.Active))
 	for k, effort := range q.Forecast.Active {
-		if effort.CPU > math.MaxInt64/active {
+		if active > 0 && effort.CPU > math.MaxInt64/active {
 			return empty, cost.Overflow
 		}
 		effort.CPU *= active
 		f.Active[k] = effort
 	}
-	if f.Attempts > math.MaxInt64/active || f.SentBytes > math.MaxInt64/active {
+	if active > 0 && (f.Attempts > math.MaxInt64/active || f.SentBytes > math.MaxInt64/active) {
 		return empty, cost.Overflow
 	}
 	f.Attempts *= active
@@ -197,7 +208,55 @@ func (d DeliveryPolicy) poolQuote(r publication.Registry, order DeliveryOrder, n
 		b.Members[id] = member
 	}
 	q.Pool = &b
+	if policy := d.Pool.Commitment; policy != nil {
+		if err := q.lockCommitment(*policy, weights, active); err != nil {
+			return empty, err
+		}
+	}
 	return q, nil
+}
+
+func (q *DeliveryQuote) lockCommitment(policy quote.CapacityPricing, weights map[string]cost.DeliveryLoad, active int64) error {
+	variable, err := q.Terms.Tariff.VariableDelivery(q.Forecast, q.Estimated)
+	if err != nil {
+		return err
+	}
+	period := q.Forecast.ReservedMS
+	pricing := q.Terms.Pricing
+	hourly, increment, err := policy.Lock(pricing, q.Estimated.TotalNano-variable, variable, period, active)
+	if err != nil {
+		return err
+	}
+	shares, err := cost.ReservedShares(hourly, weights)
+	if err != nil {
+		return err
+	}
+	var total int64
+	for id, m := range q.Pool.Members {
+		rate := quote.ReservationRate{CapacityHourlyNano: shares[id]}
+		if m.Active {
+			rate.MinimumHourlyMinor = policy.MinimumHourlyMinor
+			rate.VariableMinor = increment
+		}
+		_, revenue, a, e := pricing.SettleReservation(rate, m.PriceMinor, m.Estimated.TotalNano, weights[id].Delivered, q.Contract.Bundle, period)
+		if e != nil {
+			return e
+		}
+		if a.BelowTarget {
+			return cost.Incomplete
+		}
+		if revenue > math.MaxInt64-total {
+			return cost.Overflow
+		}
+		total += revenue
+		m.Rate = &rate
+		m.ForecastRevenueNano = revenue
+		q.Pool.Members[id] = m
+	}
+	policy.PoolHourlyMinor = hourly / 10000000
+	q.Pool.Commitment = &policy
+	q.Pool.ForecastRevenueNano = total
+	return nil
 }
 func reconciled(r notification.Reading) bool {
 	for _, m := range r.Members {
@@ -247,6 +306,9 @@ func (q DeliveryQuote) allocate(r DeliveryReceipt, b DeliveryBill) (DeliveryBill
 		}
 	}
 	for id, res := range q.Pool.Members {
+		if res.Rate == nil && b.Usage.Delivered == 0 {
+			return zero, cost.Incomplete
+		}
 		u, e := memberLoad(r.Start.Members[id], r.End.Members[id], res)
 		if e != nil {
 			return zero, e
@@ -269,7 +331,13 @@ func (q DeliveryQuote) allocate(r DeliveryReceipt, b DeliveryBill) (DeliveryBill
 	for id, res := range q.Pool.Members {
 		u := weights[id]
 		m := BundleMargin{CostNano: parts[id].TotalNano}
-		m.RevenueNano, m.Assessment, e = q.Terms.Pricing.SettleBundle(res.PriceMinor, m.CostNano, u.Delivered, q.Contract.Bundle)
+		var charge *quote.ReservationCharge
+		if res.Rate == nil {
+			m.RevenueNano, m.Assessment, e = q.Terms.Pricing.SettleBundle(res.PriceMinor, m.CostNano, u.Delivered, q.Contract.Bundle)
+		} else {
+			charge = &quote.ReservationCharge{}
+			*charge, m.RevenueNano, m.Assessment, e = q.Terms.Pricing.SettleReservation(*res.Rate, res.PriceMinor, m.CostNano, u.Delivered, q.Contract.Bundle, b.Usage.ReservedMS)
+		}
 		if e != nil {
 			return zero, e
 		}
@@ -282,7 +350,7 @@ func (q DeliveryQuote) allocate(r DeliveryReceipt, b DeliveryBill) (DeliveryBill
 		a.RecommendedMinimumMinor += m.Assessment.RecommendedMinimumMinor
 		a.BelowTarget = a.BelowTarget || m.Assessment.BelowTarget
 		a.OverBudget = a.OverBudget || m.Assessment.OverBudget
-		b.Allocations[id] = DeliveryAllocation{u, parts[id], m}
+		b.Allocations[id] = DeliveryAllocation{Load: u, Expense: parts[id], Margin: m, Charge: charge}
 	}
 	b.Margin.GrossNano = b.Margin.RevenueNano - pool.TotalNano
 	return b, nil
@@ -310,6 +378,7 @@ func (s Service) DeliveryStatement(ctx context.Context, g Grant, id, binding str
 		return zero, Missing
 	}
 	return DeliveryStatement{
+		Rate: holder.Rate, ForecastRevenueNano: holder.ForecastRevenueNano,
 		ID: id, Binding: binding, Active: holder.Active, PerMinute: holder.PerMinute,
 		Channel: q.Channel, Profile: q.Order.Profile, PriceMinor: holder.PriceMinor,
 		Estimated: holder.Estimated, From: b.From, Until: b.Until, Allocation: b.Allocations[binding],

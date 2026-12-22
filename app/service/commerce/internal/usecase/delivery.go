@@ -68,11 +68,14 @@ type DeliveryRecord struct {
 }
 
 type BundleOption struct {
-	Release    string `json:"release"`
-	Binding    string `json:"binding"`
-	Profile    string `json:"profile"`
-	Channel    string `json:"channel"`
-	PriceMinor int64  `json:"priceMinor"`
+	Commitment          *quote.CapacityPricing `json:"commitment,omitempty"`
+	ForecastRevenueNano int64                  `json:"forecastRevenueNano,omitempty"`
+	ReservedMS          int64                  `json:"reservedMs,omitempty"`
+	Release             string                 `json:"release"`
+	Binding             string                 `json:"binding"`
+	Profile             string                 `json:"profile"`
+	Channel             string                 `json:"channel"`
+	PriceMinor          int64                  `json:"priceMinor"`
 }
 
 func (p *Publishing) bundleOptions(r publication.Registry, g Grant, now time.Time) []BundleOption {
@@ -84,7 +87,13 @@ func (p *Publishing) bundleOptions(r publication.Registry, g Grant, now time.Tim
 		for profile := range d.Profiles {
 			q, e := d.poolQuote(r, DeliveryOrder{Release: key, Profile: profile}, now)
 			if e == nil {
-				out = append(out, BundleOption{key, "", profile, q.Channel, q.PriceMinor})
+				option := BundleOption{Release: key, Profile: profile, Channel: q.Channel, PriceMinor: q.PriceMinor}
+				if q.Pool.Commitment != nil {
+					option.Commitment = q.Pool.Commitment
+					option.ForecastRevenueNano = q.Pool.ForecastRevenueNano
+					option.ReservedMS = q.Forecast.ReservedMS
+				}
+				out = append(out, option)
 			}
 		}
 	}
@@ -101,7 +110,7 @@ func (p *Publishing) bundleOptions(r publication.Registry, g Grant, now time.Tim
 		for profile := range d.Profiles {
 			q, e := d.price(r.Releases[key].Manifest, DeliveryOrder{Profile: profile}, now)
 			if e == nil {
-				out = append(out, BundleOption{key, binding, profile, q.Channel, q.PriceMinor})
+				out = append(out, BundleOption{Release: key, Binding: binding, Profile: profile, Channel: q.Channel, PriceMinor: q.PriceMinor})
 			}
 		}
 	}

@@ -30,7 +30,7 @@ func (t DeliveryTariff) AllocateDelivery(channel string, u DeliveryUsage, member
 			if v.SentBytes != 0 || v.Accepted != 0 || v.Delivered != v.Attempts {
 				return zero, nil, Conflict
 			}
-		} else if v.Accepted != v.Delivered || v.Delivered > 0 && v.SentBytes == 0 {
+		} else if v.Accepted != v.Delivered || v.Delivered > 0 && v.SentBytes == 0 || v.Attempts == 0 && v.SentBytes != 0 {
 			return zero, nil, Incomplete
 		}
 		left.Attempts -= v.Attempts
@@ -52,17 +52,19 @@ func (t DeliveryTariff) AllocateDelivery(channel string, u DeliveryUsage, member
 	if left.Attempts != 0 || left.Delivered != 0 || left.Accepted != 0 || left.SentBytes != 0 {
 		return zero, nil, Incomplete
 	}
-	pool, e := t.Expense(channel, u)
+	pool, e := t.expense(channel, u)
 	if e != nil {
 		return zero, nil, e
 	}
-	var cpu int64
-	for _, v := range u.Active {
-		n, e := t.CPU.Nano(v.CPU)
-		if e != nil {
-			return zero, nil, e
-		}
-		cpu += n
+	cpu, e := t.processing(u)
+	if e != nil {
+		return zero, nil, e
+	}
+	if u.Attempts == 0 {
+		// No dispatch work: even background CPU is a reservation expense.
+		pool.IdleNano += pool.ActiveNano
+		pool.ActiveNano = 0
+		cpu = 0
 	}
 	if channel == "webhook" {
 		handoffs = work
@@ -85,4 +87,54 @@ func (t DeliveryTariff) AllocateDelivery(channel string, u DeliveryUsage, member
 		return zero, nil, Conflict
 	}
 	return pool, out, nil
+}
+
+func (t DeliveryTariff) processing(u DeliveryUsage) (int64, error) {
+	var total int64
+	for _, v := range u.Active {
+		n, e := t.CPU.Nano(v.CPU)
+		if e != nil {
+			return 0, e
+		}
+		if n > math.MaxInt64-total {
+			return 0, Overflow
+		}
+		total += n
+	}
+	return total, nil
+}
+
+// VariableDelivery isolates costs already included in the blended bundle.
+// Instance time, duty coverage and idle CPU are paid for by capacity.
+func (t DeliveryTariff) VariableDelivery(u DeliveryUsage, expense DeliveryExpense) (int64, error) {
+	if u.Attempts == 0 {
+		return 0, nil
+	}
+	cpu, e := t.processing(u)
+	if e != nil {
+		return 0, e
+	}
+	if expense.ChannelNano < 0 || expense.EgressNano < 0 || cpu > expense.ActiveNano || cpu > math.MaxInt64-expense.ChannelNano || cpu+expense.ChannelNano > math.MaxInt64-expense.EgressNano {
+		return 0, Invalid
+	}
+	return cpu + expense.ChannelNano + expense.EgressNano, nil
+}
+
+// ReservedShares uses the same rounding and weights for the locked
+// capacity rate as allocation uses for the underlying fixed costs.
+func ReservedShares(hourlyNano int64, members map[string]DeliveryLoad) (map[string]int64, error) {
+	weights := make(map[string]int64, len(members))
+	for k, v := range members {
+		weights[k] = v.Reserved
+	}
+	parts := split(hourlyNano, weights)
+	if len(parts) == 0 {
+		return nil, Invalid
+	}
+	for _, n := range parts {
+		if n <= 0 {
+			return nil, Invalid
+		}
+	}
+	return parts, nil
 }

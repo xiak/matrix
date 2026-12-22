@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -204,7 +205,7 @@ func (g notificationTrial) openQuote(id, profile string) usecase.DeliveryQuote {
 	order := usecase.DeliveryOrder{ID: id, Profile: profile, Release: g.builds[0].Key()}
 	var v usecase.DeliveryRecord
 	check(g.t, json.Unmarshal(g.call(g.endpoint, g.identities["accountant"], quotesPath, order, 200), &v))
-	if v.Bill != nil || v.Quote.Pool == nil || len(v.Quote.Pool.Members) != 2 {
+	if v.Bill != nil || v.Quote.Pool == nil || len(v.Quote.Pool.Members) != len(g.subscribers) {
 		g.t.Fatal("missing pool contract")
 	}
 	return v.Quote
@@ -221,14 +222,17 @@ func (g notificationTrial) settle(q usecase.DeliveryQuote, r usecase.DeliveryRec
 		g.call(g.endpoint, g.identities["collector"], url+"/receipt", r, 204)
 	}
 	check(g.t, json.Unmarshal(g.call(g.endpoint, g.identities["accountant"], url, nil, 200), &rec))
-	if rec.Bill == nil || q.PriceMinor != rec.Quote.PriceMinor || len(rec.Bill.Allocations) != 2 {
+	if rec.Bill == nil || q.PriceMinor != rec.Quote.PriceMinor || len(rec.Bill.Allocations) != len(g.subscribers) {
 		g.t.Fatal("pool bill missing")
 	}
 	var checkSum cost.DeliveryExpense
 	var revenue int64
-	for i, m := range g.subscribers {
+	for _, m := range g.subscribers {
 		role := g.identities[m.binding+"-finance"]
-		other := g.subscribers[1-i].binding
+		other := "tenancy"
+		if m.binding == "tenancy" {
+			other = "audit"
+		}
 		// The accountant can look up quotes in its own account. A provider
 		// record must be indistinguishable from an unknown identifier.
 		g.call(g.endpoint, role, url, nil, 404)
@@ -241,7 +245,7 @@ func (g notificationTrial) settle(q usecase.DeliveryQuote, r usecase.DeliveryRec
 		var v usecase.DeliveryStatement
 		check(g.t, json.Unmarshal(statement, &v))
 		member := q.Pool.Members[m.binding]
-		if v.Binding != m.binding || v.Allocation != rec.Bill.Allocations[m.binding] || v.PriceMinor != member.PriceMinor || v.Active != member.Active || v.PerMinute != member.PerMinute || v.Estimated != member.Estimated {
+		if v.Binding != m.binding || !reflect.DeepEqual(v.Allocation, rec.Bill.Allocations[m.binding]) || !reflect.DeepEqual(v.Rate, member.Rate) || v.ForecastRevenueNano != member.ForecastRevenueNano || v.PriceMinor != member.PriceMinor || v.Active != member.Active || v.PerMinute != member.PerMinute || v.Estimated != member.Estimated {
 			g.t.Fatal("tenant ledger mismatch")
 		}
 		e := v.Allocation.Expense
@@ -371,6 +375,18 @@ func TestSharedNotificationDeployment(t *testing.T) {
 
 func (g notificationTrial) sourceProbe(channel string) {
 	a, b := g.subscribers[0], g.subscribers[1]
+	type receipt struct{ ID, Channel, Kind, State string }
+	recent := func(m subscriber) []receipt {
+		var all []receipt
+		check(g.t, json.Unmarshal(g.call(g.url, m.key, "messages", nil, 200), &all))
+		return all
+	}
+	var prior = map[string]bool{}
+	for _, m := range g.subscribers {
+		for _, v := range recent(m) {
+			prior[m.binding+"/"+v.ID] = true
+		}
+	}
 	source, operator := secret(), secret()
 	audit := g.consumerChannel("audit", a.key, source, channel)
 	tenants := g.consumerChannel("tenancy", b.key, operator, channel)
@@ -393,9 +409,19 @@ func (g notificationTrial) sourceProbe(channel string) {
 	g.call(audit, source, "events", doc{"eventId": "probe", "occurredAt": time.Now().UTC().Format(time.RFC3339), "actorRef": "agent", "action": "contract.approved", "targetRef": "invoice", "outcome": "failure", "correlationId": "approve"}, 200)
 	g.call(tenants, operator, "enterprises/acme/invitations", doc{"subject": "member"}, 200)
 	for i, m := range g.subscribers {
-		g.waitKind(g.url, m.key, kind(m.binding))
-		var records []struct{ ID, Channel, Kind, State string }
-		check(g.t, json.Unmarshal(g.call(g.url, m.key, "messages", nil, 200), &records))
+		var records []receipt
+		for range 90 {
+			records = nil
+			for _, v := range recent(m) {
+				if !prior[m.binding+"/"+v.ID] {
+					records = append(records, v)
+				}
+			}
+			if len(records) == 1 && records[0].State == "delivered" {
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
 		if len(records) != 1 || records[0].Channel != channel || records[0].Kind != kind(m.binding) || records[0].State != "delivered" {
 			g.t.Fatal("wrong source or channel")
 		}

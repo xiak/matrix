@@ -5,6 +5,7 @@ go_test(
     name = "publication_test",
     srcs = [
         "channels_test.go",
+        "commitment_test.go",
         "economics_test.go",
         "lifecycle_test.go",
         "meter_test.go",
