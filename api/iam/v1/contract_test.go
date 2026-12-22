@@ -4024,6 +4024,65 @@ func TestManagedServiceDependencyUseRequiresExplicitCurrentPermission(t *testing
 	}
 }
 
+func TestCompilationChecksRejectChangedInputsWithOriginalDigest(t *testing.T) {
+	current, found := LookupAuthorizationProfile(ProductIAM)
+	if !found {
+		t.Fatal("missing IAM profile")
+	}
+	frozen := []AuthorizationProfile{CloneAuthorizationProfile(current)}
+	document := PolicyDocument{LanguageVersion: PolicyLanguageVersion, Scope: AuthorityScopeTenant, Statements: []PolicyStatement{{
+		SID: "directory", Effect: PolicyAllow, Actions: []Action{ActionIAMUserRead},
+		Resources: []PolicyResourceSelector{{Kind: ResourceUser, Match: PolicyResourceExact, ID: "user-one"}},
+	}}}
+	compiled, err := CompilePolicyDocument(document, frozen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, digest, err := CanonicalizePolicyCompilation(document, compiled, frozen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := NewAuthorizationRequest(ActionIAMUserRead, ResourceReference{Kind: ResourceUser, ID: "user-one"},
+		AuthorizationResourceInstance, "", "directory-read", "directory-correlation")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var checks PolicyCompilationChecks
+	check := func(wantValid bool) {
+		t.Helper()
+		err := checks.CheckRequest(document, compiled, digest, frozen, current, request, SubjectUser)
+		if (err == nil) != wantValid || (err != nil && !errors.Is(err, ErrInvalidPolicy)) {
+			t.Fatalf("expected valid=%v, got %v", wantValid, err)
+		}
+	}
+	check(true)
+	check(true)
+	if err := checks.CheckRequest(document, compiled, "invalid", frozen, current, request, SubjectUser); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatal("stale digest reused")
+	}
+	if err := checks.CheckRequest(document, compiled, digest, frozen, current, request, SubjectType("unknown")); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatal("invalid subject reused")
+	}
+	document.Statements[0].Resources[0].ID = "user-two"
+	check(false)
+	document.Statements[0].Resources[0].ID = "user-one"
+	compiled.ResolvedStatements[0].Actions[0] = ActionIAMUserDelete
+	check(false)
+	compiled.ResolvedStatements[0].Actions[0] = ActionIAMUserRead
+	before := frozen[0].Actions[0].ResourceShapes[0]
+	frozen[0].Actions[0].ResourceShapes[0].Mode = "unknown"
+	check(false)
+	frozen[0].Actions[0].ResourceShapes[0] = before
+	request.Resource.Kind = ResourceAccount
+	check(false)
+	request.Resource.Kind = ResourceUser
+	current.Revision++
+	check(false)
+	current.Revision--
+	check(true)
+}
+
 func TestInstanceListBatchTransportDoesNotGrowFrozenPolicyAuthority(t *testing.T) {
 	archives := HistoricalAuthorizationProfiles()
 	index := slices.IndexFunc(archives, func(profile AuthorizationProfile) bool {

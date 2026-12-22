@@ -74,6 +74,14 @@ type SubjectContext struct {
 	// request field or an organization ID. Empty context cannot grant platform
 	// authority even when an attachment has been supplied.
 	InstallationID string
+	checks         *iamv1.PolicyCompilationChecks
+}
+
+// ForCapabilityProjection confines compilation reuse to a local copy of
+// the authenticated snapshot. Never store this copy or share it across workers.
+func (context SubjectContext) ForCapabilityProjection() SubjectContext {
+	context.checks = &iamv1.PolicyCompilationChecks{}
+	return context
 }
 
 // AccessKeyContext is resolved under the credential/identity authority locks.
@@ -429,6 +437,7 @@ func DecideWithProfile(
 		context.Principal.MustChangePassword,
 		context.Policies,
 		context.Boundary,
+		context.checks,
 		callingService,
 		request,
 		profile,
@@ -459,7 +468,7 @@ func DecideAccessKeyWithProfile(value AccessKeyContext, callingService iamv1.Ser
 	}
 	return decide(value.Organization.ID, value.InstallationID,
 		iamv1.Subject{Type: iamv1.SubjectUser, ID: string(value.Principal.ID), AccessKeyID: value.Key.ID},
-		!eligible, value.Policies, value.Boundary, callingService, request, profile, decisionID, databaseTime)
+		!eligible, value.Policies, value.Boundary, nil, callingService, request, profile, decisionID, databaseTime)
 }
 
 // Eligibility is distinct from MAC authentication and policy permission. A
@@ -569,6 +578,7 @@ func DecideServiceWithProfile(
 		iamv1.Subject{Type: iamv1.SubjectServiceAccount, ID: string(identity.PrincipalID)},
 		false,
 		policies,
+		nil,
 		nil,
 		identity.Purpose,
 		request,
@@ -698,6 +708,7 @@ func decide(
 	credentialRestricted bool,
 	policies []AttachedPolicy,
 	boundary *ResolvedUserBoundary,
+	checks *iamv1.PolicyCompilationChecks,
 	callingService iamv1.ServicePurpose,
 	request iamv1.AuthorizationRequest,
 	profile iamv1.AuthorizationProfile,
@@ -713,7 +724,7 @@ func decide(
 	if !knownServicePurpose(callingService) {
 		return AuthorizationEvaluation{}, ErrAuthorityUnavailable
 	}
-	evaluation, evidence, err := EvaluateAttachedPoliciesForProfile(databaseTime, tenantID, installationID, subject, policies, request, profile)
+	evaluation, evidence, err := evaluateAttachedPolicies(databaseTime, tenantID, installationID, subject, policies, request, profile, checks)
 	subjectSupported := !errors.Is(err, errUnsupportedPolicySubject)
 	if err != nil && subjectSupported {
 		return AuthorizationEvaluation{}, ErrAuthorityUnavailable
@@ -731,7 +742,7 @@ func decide(
 		return AuthorizationEvaluation{}, ErrInvalidAuthorizationRequest
 	}
 	if subject.Type == iamv1.SubjectUser && definition.AuthorityScope == iamv1.AuthorityScopeTenant {
-		limit, proof, err := evaluateUserBoundary(boundary, policyEvaluationContext{databaseTime: databaseTime, accountID: tenantID, subject: subject, currentProfile: profile}, request)
+		limit, proof, err := evaluateUserBoundary(boundary, policyEvaluationContext{databaseTime: databaseTime, accountID: tenantID, subject: subject, currentProfile: profile, checks: checks}, request)
 		if err != nil && !errors.Is(err, errUnsupportedPolicySubject) {
 			return AuthorizationEvaluation{}, ErrAuthorityUnavailable
 		}
