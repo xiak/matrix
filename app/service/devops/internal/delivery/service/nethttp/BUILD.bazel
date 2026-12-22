@@ -40,6 +40,7 @@ go_test(
         "//api/iam/v1:iam",
         "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/port",
+        "//app/service/devops/internal/delivery/usecase/mainline",
         "//app/service/devops/internal/delivery/usecase/pipelineconfiguration",
         "//app/service/devops/internal/delivery/usecase/runadmission",
         "//app/service/devops/internal/delivery/usecase/runcontrol",

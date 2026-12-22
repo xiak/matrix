@@ -24,6 +24,7 @@ var (
 // AuthorizationRequest carries a transient caller credential to IAM. Delivery
 // must never persist or log Credential.
 type AuthorizationRequest struct {
+	List          bool
 	Credential    string
 	Action        iamv1.Action
 	Resource      iamv1.ResourceReference
@@ -35,6 +36,7 @@ type AuthorizationRequest struct {
 // Authorization is the trusted, action-bound IAM result used by delivery.
 // Tenant and subject are never reconstructed from HTTP headers or documents.
 type Authorization struct {
+	List          bool
 	TenantID      devopsv1.TenantID
 	Subject       devopsv1.SubjectRef
 	DecisionID    string
@@ -105,9 +107,18 @@ func ValidateAuthorizationForRequest(
 ) error {
 	var problems []error
 	problems = append(problems, ValidateAuthorization(value))
-	if value.Action != action || value.Resource.Kind != resourceKind ||
+	if value.List || value.Action != action || value.Resource.Kind != resourceKind ||
 		value.Resource.ID != string(resourceID) {
 		problems = append(problems, errors.New("IAM decision does not authorize this request"))
 	}
 	return errors.Join(problems...)
+}
+
+// Collection decisions never grant access to an instance named "collection".
+func ValidateDecision(a Authorization, r AuthorizationRequest) error {
+	if ValidateAuthorization(a) != nil || a.List != r.List || a.Action != r.Action || a.Resource != r.Resource ||
+		a.RequestID != r.RequestID || a.CorrelationID != r.CorrelationID || a.TraceParent != r.TraceParent || (a.List && a.Resource.ID != "collection") {
+		return ErrAuthorizationUnavailable
+	}
+	return nil
 }

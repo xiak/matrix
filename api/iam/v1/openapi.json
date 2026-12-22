@@ -8120,9 +8120,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -8197,9 +8197,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -8253,9 +8253,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -8330,9 +8330,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -8386,9 +8386,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -8442,9 +8442,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -8498,9 +8498,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -8564,9 +8564,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -8620,9 +8620,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -8676,9 +8676,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -8732,9 +8732,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -8788,9 +8788,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -8853,9 +8853,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": {
@@ -8950,9 +8950,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -9036,9 +9036,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -9091,9 +9091,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -9156,9 +9156,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -9211,9 +9211,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -9276,9 +9276,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -9331,9 +9331,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -9396,9 +9396,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -9451,9 +9451,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -9506,9 +9506,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -9561,9 +9561,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -9611,14 +9611,35 @@
                   "required": [
                     "resourceMode"
                   ]
+                },
+                {
+                  "properties": {
+                    "collectionUsage": {
+                      "const": "COLLECTION_LIST"
+                    },
+                    "resource": {
+                      "properties": {
+                        "id": {
+                          "const": "collection"
+                        }
+                      }
+                    },
+                    "resourceMode": {
+                      "const": "COLLECTION"
+                    }
+                  },
+                  "required": [
+                    "resourceMode",
+                    "collectionUsage"
+                  ]
                 }
               ],
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -9671,9 +9692,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -9726,9 +9747,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": {
@@ -9823,9 +9844,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": {
@@ -9930,9 +9951,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -9985,9 +10006,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -10041,9 +10062,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10091,15 +10112,36 @@
                   "required": [
                     "resourceMode"
                   ]
+                },
+                {
+                  "properties": {
+                    "collectionUsage": {
+                      "const": "COLLECTION_LIST"
+                    },
+                    "resource": {
+                      "properties": {
+                        "id": {
+                          "const": "collection"
+                        }
+                      }
+                    },
+                    "resourceMode": {
+                      "const": "COLLECTION"
+                    }
+                  },
+                  "required": [
+                    "resourceMode",
+                    "collectionUsage"
+                  ]
                 }
               ],
               "properties": {
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10153,9 +10195,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10203,15 +10245,36 @@
                   "required": [
                     "resourceMode"
                   ]
+                },
+                {
+                  "properties": {
+                    "collectionUsage": {
+                      "const": "COLLECTION_LIST"
+                    },
+                    "resource": {
+                      "properties": {
+                        "id": {
+                          "const": "collection"
+                        }
+                      }
+                    },
+                    "resourceMode": {
+                      "const": "COLLECTION"
+                    }
+                  },
+                  "required": [
+                    "resourceMode",
+                    "collectionUsage"
+                  ]
                 }
               ],
               "properties": {
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10265,9 +10328,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10321,9 +10384,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10377,9 +10440,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10433,9 +10496,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10489,9 +10552,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10545,9 +10608,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10601,9 +10664,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10651,15 +10714,36 @@
                   "required": [
                     "resourceMode"
                   ]
+                },
+                {
+                  "properties": {
+                    "collectionUsage": {
+                      "const": "COLLECTION_LIST"
+                    },
+                    "resource": {
+                      "properties": {
+                        "id": {
+                          "const": "collection"
+                        }
+                      }
+                    },
+                    "resourceMode": {
+                      "const": "COLLECTION"
+                    }
+                  },
+                  "required": [
+                    "resourceMode",
+                    "collectionUsage"
+                  ]
                 }
               ],
               "properties": {
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10713,9 +10797,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10769,9 +10853,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10825,9 +10909,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10881,9 +10965,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10937,9 +11021,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -10993,9 +11077,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -16716,9 +16800,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16783,9 +16867,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16829,9 +16913,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16896,9 +16980,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16942,9 +17026,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16988,9 +17072,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17034,9 +17118,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17090,9 +17174,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17136,9 +17220,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17182,9 +17266,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17228,9 +17312,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17274,9 +17358,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17329,9 +17413,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": {
@@ -17416,9 +17500,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17492,9 +17576,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17537,9 +17621,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17592,9 +17676,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17637,9 +17721,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17692,9 +17776,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17737,9 +17821,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17792,9 +17876,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17837,9 +17921,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17882,9 +17966,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17927,9 +18011,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -17967,14 +18051,35 @@
                   "required": [
                     "resourceMode"
                   ]
+                },
+                {
+                  "properties": {
+                    "collectionUsage": {
+                      "const": "COLLECTION_LIST"
+                    },
+                    "resource": {
+                      "properties": {
+                        "id": {
+                          "const": "collection"
+                        }
+                      }
+                    },
+                    "resourceMode": {
+                      "const": "COLLECTION"
+                    }
+                  },
+                  "required": [
+                    "resourceMode",
+                    "collectionUsage"
+                  ]
                 }
               ],
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -18017,9 +18122,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -18062,9 +18167,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": {
@@ -18149,9 +18254,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": {
@@ -18246,9 +18351,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -18291,9 +18396,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -18337,9 +18442,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -18377,15 +18482,36 @@
                   "required": [
                     "resourceMode"
                   ]
+                },
+                {
+                  "properties": {
+                    "collectionUsage": {
+                      "const": "COLLECTION_LIST"
+                    },
+                    "resource": {
+                      "properties": {
+                        "id": {
+                          "const": "collection"
+                        }
+                      }
+                    },
+                    "resourceMode": {
+                      "const": "COLLECTION"
+                    }
+                  },
+                  "required": [
+                    "resourceMode",
+                    "collectionUsage"
+                  ]
                 }
               ],
               "properties": {
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -18429,9 +18555,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -18469,15 +18595,36 @@
                   "required": [
                     "resourceMode"
                   ]
+                },
+                {
+                  "properties": {
+                    "collectionUsage": {
+                      "const": "COLLECTION_LIST"
+                    },
+                    "resource": {
+                      "properties": {
+                        "id": {
+                          "const": "collection"
+                        }
+                      }
+                    },
+                    "resourceMode": {
+                      "const": "COLLECTION"
+                    }
+                  },
+                  "required": [
+                    "resourceMode",
+                    "collectionUsage"
+                  ]
                 }
               ],
               "properties": {
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -18521,9 +18668,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -18567,9 +18714,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -18613,9 +18760,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -18659,9 +18806,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -18705,9 +18852,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -18751,9 +18898,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -18797,9 +18944,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -18837,15 +18984,36 @@
                   "required": [
                     "resourceMode"
                   ]
+                },
+                {
+                  "properties": {
+                    "collectionUsage": {
+                      "const": "COLLECTION_LIST"
+                    },
+                    "resource": {
+                      "properties": {
+                        "id": {
+                          "const": "collection"
+                        }
+                      }
+                    },
+                    "resourceMode": {
+                      "const": "COLLECTION"
+                    }
+                  },
+                  "required": [
+                    "resourceMode",
+                    "collectionUsage"
+                  ]
                 }
               ],
               "properties": {
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -18889,9 +19057,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -18935,9 +19103,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -18981,9 +19149,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -19027,9 +19195,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -19073,9 +19241,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -19119,9 +19287,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -25370,9 +25538,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25437,9 +25605,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25483,9 +25651,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25550,9 +25718,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25596,9 +25764,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25642,9 +25810,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25688,9 +25856,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25744,9 +25912,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25790,9 +25958,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25836,9 +26004,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25882,9 +26050,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25928,9 +26096,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25983,9 +26151,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": {
@@ -26070,9 +26238,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -26146,9 +26314,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -26191,9 +26359,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -26246,9 +26414,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -26291,9 +26459,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -26346,9 +26514,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -26391,9 +26559,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -26446,9 +26614,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -26491,9 +26659,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -26536,9 +26704,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -26581,9 +26749,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -26621,14 +26789,35 @@
                   "required": [
                     "resourceMode"
                   ]
+                },
+                {
+                  "properties": {
+                    "collectionUsage": {
+                      "const": "COLLECTION_LIST"
+                    },
+                    "resource": {
+                      "properties": {
+                        "id": {
+                          "const": "collection"
+                        }
+                      }
+                    },
+                    "resourceMode": {
+                      "const": "COLLECTION"
+                    }
+                  },
+                  "required": [
+                    "resourceMode",
+                    "collectionUsage"
+                  ]
                 }
               ],
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -26671,9 +26860,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -26716,9 +26905,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": {
@@ -26803,9 +26992,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": {
@@ -26900,9 +27089,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -26945,9 +27134,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:df072aca9a1678c1c4ac104ad1c5f669a803378884046bb2f5d2aad4471bb620",
+                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
                     "product": "paas",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -26991,9 +27180,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27031,15 +27220,36 @@
                   "required": [
                     "resourceMode"
                   ]
+                },
+                {
+                  "properties": {
+                    "collectionUsage": {
+                      "const": "COLLECTION_LIST"
+                    },
+                    "resource": {
+                      "properties": {
+                        "id": {
+                          "const": "collection"
+                        }
+                      }
+                    },
+                    "resourceMode": {
+                      "const": "COLLECTION"
+                    }
+                  },
+                  "required": [
+                    "resourceMode",
+                    "collectionUsage"
+                  ]
                 }
               ],
               "properties": {
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27083,9 +27293,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27123,15 +27333,36 @@
                   "required": [
                     "resourceMode"
                   ]
+                },
+                {
+                  "properties": {
+                    "collectionUsage": {
+                      "const": "COLLECTION_LIST"
+                    },
+                    "resource": {
+                      "properties": {
+                        "id": {
+                          "const": "collection"
+                        }
+                      }
+                    },
+                    "resourceMode": {
+                      "const": "COLLECTION"
+                    }
+                  },
+                  "required": [
+                    "resourceMode",
+                    "collectionUsage"
+                  ]
                 }
               ],
               "properties": {
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27175,9 +27406,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27221,9 +27452,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27267,9 +27498,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27313,9 +27544,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27359,9 +27590,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27405,9 +27636,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27451,9 +27682,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27491,15 +27722,36 @@
                   "required": [
                     "resourceMode"
                   ]
+                },
+                {
+                  "properties": {
+                    "collectionUsage": {
+                      "const": "COLLECTION_LIST"
+                    },
+                    "resource": {
+                      "properties": {
+                        "id": {
+                          "const": "collection"
+                        }
+                      }
+                    },
+                    "resourceMode": {
+                      "const": "COLLECTION"
+                    }
+                  },
+                  "required": [
+                    "resourceMode",
+                    "collectionUsage"
+                  ]
                 }
               ],
               "properties": {
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27543,9 +27795,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27589,9 +27841,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27635,9 +27887,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27681,9 +27933,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27727,9 +27979,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,
@@ -27773,9 +28025,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:d62c3665b5b245df72ae1439d73b0a84363d3db4047d667b3128a735a1009537",
+                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
                     "product": "devops",
-                    "revision": 1
+                    "revision": 2
                   }
                 },
                 "requestTags": false,

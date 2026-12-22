@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"github.com/jackc/pgx/v5"
+	devops "github.com/xiak/matrix/api/devops/v1"
+	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
@@ -96,4 +98,34 @@ func (t mainlineTx) RequestRollback(ctx context.Context, r domain.RollbackReques
 		return domain.ErrPublicationDenied
 	}
 	return err
+}
+
+func (t mainlineTx) Resources(ctx context.Context, after devops.ResourceID, limit int) ([]devops.WorkspaceResource, error) {
+	var rows pgx.Rows
+	var err error
+	switch t.auth.Action {
+	case iam.ActionDevOpsProjectRead:
+		rows, err = t.tx.Query(ctx, `SELECT id,document->'metadata'->>'name','' FROM delivery.projects WHERE tenant_id=$1 AND id>$2 ORDER BY id LIMIT $3`, t.auth.TenantID, after, limit)
+	case iam.ActionDevOpsPipelineRead:
+		rows, err = t.tx.Query(ctx, `SELECT id,document->'metadata'->>'name',project_id FROM delivery.pipelines WHERE tenant_id=$1 AND id>$2 ORDER BY id LIMIT $3`, t.auth.TenantID, after, limit)
+	case iam.ActionDevOpsSourceConnectionRead:
+		rows, err = t.tx.Query(ctx, `SELECT connection_id,COALESCE(p.pool_id,c.connection_id),''
+   FROM delivery.executor_capacity c LEFT JOIN delivery.executor_pools p USING(tenant_id,connection_id,principal)
+   WHERE c.tenant_id=$1 AND c.principal=$2 AND connection_id>$3 ORDER BY connection_id LIMIT $4`, t.auth.TenantID, t.auth.Subject, after, limit)
+	default:
+		return nil, domain.ErrPublicationDenied
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []devops.WorkspaceResource
+	for rows.Next() {
+		var item devops.WorkspaceResource
+		if err := rows.Scan(&item.ID, &item.Name, &item.ProjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
 }

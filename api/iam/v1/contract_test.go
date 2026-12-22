@@ -3696,7 +3696,7 @@ func TestRoleBusinessProfilesRequireExplicitCurrentCapabilities(t *testing.T) {
 		current, found := LookupAuthorizationProfile(product)
 		expectedRevision := uint64(4)
 		if product == ProductPaaS {
-			expectedRevision = 14
+			expectedRevision = 15
 		}
 		if !found || current.Revision != expectedRevision {
 			t.Fatal("missing explicit new product revision")
@@ -4581,7 +4581,7 @@ func TestHistoricalDecisionProfileDoesNotBorrowCurrentHead(t *testing.T) {
 
 func TestPaaSProfileDeclaresCompletePlatformProduct(t *testing.T) {
 	profile, found := LookupAuthorizationProfile(ProductPaaS)
-	if !found || profile.Revision != 14 {
+	if !found || profile.Revision != 15 {
 		t.Fatal("missing current PaaS role, tag, and AccessKey-capable declaration")
 	}
 	expected := map[Action]struct {
@@ -4653,7 +4653,7 @@ func TestPaaSProfileDeclaresCompletePlatformProduct(t *testing.T) {
 		ActionPaaSConfigurationRead:         {[]AuthorizationResourceShape{{Mode: AuthorizationResourceInstance}}, ""},
 		ActionPaaSConfigurationRevisionRead: {[]AuthorizationResourceShape{{Mode: AuthorizationResourceInstance}}, ""},
 		ActionPaaSApplicationRevisionRead:   {[]AuthorizationResourceShape{{Mode: AuthorizationResourceInstance}}, ""},
-		ActionPaaSDeploymentRead:            {[]AuthorizationResourceShape{{Mode: AuthorizationResourceInstance}}, ""},
+		ActionPaaSDeploymentRead:            {[]AuthorizationResourceShape{{Mode: AuthorizationResourceInstance}, {Mode: AuthorizationResourceCollection, CollectionUsage: AuthorizationCollectionList}}, ""},
 		ActionPaaSOperationRead:             {[]AuthorizationResourceShape{{Mode: AuthorizationResourceInstance}}, ""},
 		ActionPaaSDeploymentUpdate:          {[]AuthorizationResourceShape{{Mode: AuthorizationResourceInstance}}, ""},
 		ActionPaaSDeploymentStop:            {[]AuthorizationResourceShape{{Mode: AuthorizationResourceInstance}}, ""},

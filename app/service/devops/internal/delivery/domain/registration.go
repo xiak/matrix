@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,15 +15,18 @@ import (
 // A signed account catalog describes capacity, never an executor or an
 // authorization to use any of the listed repositories.
 type Capacity struct {
-	Nodes        []PoolNode                     `json:"nodes,omitempty"`
-	Scope        devops.ResourceScope           `json:"scope"`
-	Connection   devops.ResourceID              `json:"sourceConnectionId"`
-	PublicKey    string                         `json:"publicKey"`
-	Source       devops.SourceConnectionSpec    `json:"source"`
-	RegistryPin  string                         `json:"registryPin"`
-	Repositories []devops.RepositoryBindingSpec `json:"repositories"`
-	Starter      *ApplicationStarter            `json:"starter,omitempty"`
-	Hosting      bool                           `json:"hosting"`
+	Nodes      []PoolNode                  `json:"nodes,omitempty"`
+	Scope      devops.ResourceScope        `json:"scope"`
+	Connection devops.ResourceID           `json:"sourceConnectionId"`
+	PublicKey  string                      `json:"publicKey"`
+	Source     devops.SourceConnectionSpec `json:"source"`
+	// Older installations grant the entire team namespace. When provided,
+	// the signed list narrows both discovery and registration to these paths.
+	ArtifactRepositories []string                       `json:"artifactRepositories,omitempty"`
+	RegistryPin          string                         `json:"registryPin"`
+	Repositories         []devops.RepositoryBindingSpec `json:"repositories"`
+	Starter              *ApplicationStarter            `json:"starter,omitempty"`
+	Hosting              bool                           `json:"hosting"`
 }
 
 // Only non-secret installation template metadata is advertised. The browser
@@ -147,6 +151,14 @@ func (c Capacity) Validate() error {
 		devops.ValidateID("version", string(s.Version)) != nil || s.Setting == "" || len(s.Setting) > 128) {
 		return ErrPublicationDenied
 	}
+	if c.ArtifactRepositories != nil && (len(c.ArtifactRepositories) == 0 || len(c.ArtifactRepositories) > 64) {
+		return ErrPublicationDenied
+	}
+	for i, path := range c.ArtifactRepositories {
+		if len(path) > 128 || !deliveryPath.MatchString(path) || slices.Contains(c.ArtifactRepositories[:i], path) {
+			return ErrPublicationDenied
+		}
+	}
 	seen := map[devops.ResourceID]bool{}
 	for _, b := range c.Repositories {
 		if b.SourceConnectionID != c.Connection || !repositoryNumber.MatchString(string(b.ExternalRepositoryID)) ||
@@ -181,7 +193,7 @@ type Registration struct {
 }
 
 func (c Capacity) Register(r Registration) (ExecutorProfile, error) {
-	if c.Validate() != nil || !r.Authorized || r.CapacityDigest != c.Digest() || (!c.Hosting && r.Target != (DeliveryTarget{})) {
+	if c.Validate() != nil || (c.ArtifactRepositories != nil && !slices.Contains(c.ArtifactRepositories, r.Repository)) || !r.Authorized || r.CapacityDigest != c.Digest() || (!c.Hosting && r.Target != (DeliveryTarget{})) {
 		return ExecutorProfile{}, ErrPublicationDenied
 	}
 	for _, b := range c.Repositories {

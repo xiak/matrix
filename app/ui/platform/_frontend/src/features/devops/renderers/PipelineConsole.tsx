@@ -3,21 +3,20 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { Boxes, CheckCheck, GitMerge, GitPullRequest, RefreshCw } from "lucide-react";
-import { Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
-import { useEffectiveCredential, useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
+import { Alert, Badge, Button, FormField, Typography } from "@ui/xiak";
+import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { deliveryClient, pipelineID, type Timeline } from "../repositories/delivery";
 import { PipelineSetup } from "./PipelineSetup";
 import { registrationClient } from "../repositories/registration";
-import { setupClient, pause } from "../repositories/provisioning";
+import { setupClient, pause, type Directory } from "../repositories/provisioning";
 import styles from "./PipelineConsole.module.css";
 
-export function LivePipelineConsole({ tenant }: { tenant: string }) {
-  const credential = useEffectiveCredential();
-  return credential ? <PipelineConsole tenant={tenant} credential={credential} /> : null;
-}
+type Props = {
+  tenant: string; credential: string; directory: Directory; project: string; canCreate: boolean;
+  hosting: boolean; canProvision: boolean; onCreated: (value: Timeline) => void;
+};
 
-type Props = { tenant: string; credential: string };
 export default function PipelineConsole(props: Props) {
   return <Workspace key={JSON.stringify([props.tenant, props.credential])} {...props} />;
 }
@@ -34,7 +33,7 @@ function State({ value }: { value: Timeline["checks"][number]["state"] | Timelin
   return <Badge status={tone}>{t(value)}</Badge>;
 }
 
-function Workspace({ tenant, credential }: Props) {
+function Workspace({ tenant, credential, directory, project, canCreate, hosting, canProvision, onCreated }: Props) {
   const t = useTranslations("PipelineConsole");
   const locale = useLocale();
   const expire = useExpireEffectiveCredential();
@@ -59,7 +58,7 @@ function Workspace({ tenant, credential }: Props) {
   }
   async function load(id?: string, cursor = 0) {
     setConfirming(false);
-    if (!pipelineID.test(query)) { clear(); setNotice("invalid"); return; }
+    if (!pipelineID.test(query) || !directory.pipelines.some((p) => p.id === query && p.projectId === project)) { clear(); setNotice("invalid"); return; }
     active.current?.abort();
     const request = new AbortController();
     active.current = request;
@@ -157,17 +156,21 @@ function Workspace({ tenant, credential }: Props) {
       <div><Typography.Title as="h2" level={3}>{t("title")}</Typography.Title>
         <Typography.Text tone="muted">{t("scope")}</Typography.Text></div>
       {!creating && <div className={styles.actions}>
-        <Button type="button" variant="ghost" onClick={() => { clear(); setCreating("manage"); }}>{t("manage")}</Button>
-        <Button type="button" onClick={() => { clear(); setCreating("create"); }}>{t("create")}</Button>
+        <Button type="button" variant="ghost" disabled={!directory.connections.length} onClick={() => { clear(); setCreating("manage"); }}>{t("manage")}</Button>
+        <Button type="button" disabled={!canCreate || !directory.connections.length} onClick={() => { clear(); setCreating("create"); }}>{t("create")}</Button>
       </div>}
       {!creating && <form className={styles.lookup} onSubmit={(e) => { e.preventDefault(); void load(); }}>
-        <FormField label={t("pipeline")}><Input name="pipeline" required maxLength={128} autoComplete="off" value={query}
-          onChange={(e) => { clear(); setQuery(e.currentTarget.value); }} /></FormField>
+        <FormField label={t("pipeline")}><select className={styles.select} name="pipeline" required value={query}
+          onChange={(e) => { clear(); setQuery(e.currentTarget.value); }}>
+          <option value="">{t("pickPipeline")}</option>
+          {directory.pipelines.filter((p) => p.projectId === project).map((item) =>
+            <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
+        </select></FormField>
         <Button type="submit" disabled={pending || !query}><RefreshCw size={15} aria-hidden />{result ? t("refresh") : t("open")}</Button>
       </form>}
     </div>
-    {creating && <PipelineSetup manage={creating === "manage"} tenant={tenant} credential={credential} onClose={() => setCreating(undefined)}
-      onReady={(value) => { setQuery(value.pipelineId); setCreating(undefined); setResult(value); }} />}
+    {creating && <PipelineSetup project={project} connections={directory.connections} hosting={hosting} canProvision={canProvision} manage={creating === "manage"} tenant={tenant} credential={credential} onClose={() => setCreating(undefined)}
+      onReady={(value) => { onCreated(value); setQuery(value.pipelineId); setCreating(undefined); setResult(value); }} />}
     {pending && <p role="status">{t("loading")}</p>}
     {notice && <Alert status="warning">{t(notice)}</Alert>}
     {result && <>

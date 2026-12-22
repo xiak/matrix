@@ -29,6 +29,7 @@ matrix_go_library(
         "//api/adapter/devopsbuild/v1:devopsbuild",
         "//api/audit/v1:audit",
         "//api/devops/v1:devops",
+        "//api/iam/v1:iam",
         "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/port",
         "//app/service/devops/internal/delivery/usecase/auditdispatch",

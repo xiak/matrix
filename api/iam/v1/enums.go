@@ -536,8 +536,8 @@ func BootstrapServicePurposes() []ServicePurpose {
 // editable source. Product revision changes must accompany changed declarations.
 var authorizationProfiles = authorizationProfilesForBuild([]AuthorizationProfile{
 	iamPolicyAttachmentChangeProfile(),
-	paasProfileRevisionFourteen,
-	devOpsProfileRevisionOne,
+	paasProfileRevisionFifteen,
+	devOpsProfileRevisionTwo,
 	managedServiceProfileRevisionEight,
 	auditProfileRevisionFour,
 	declaredProductProfile(ProductPlatform, ServicePlatform, 1,
@@ -701,6 +701,33 @@ var devOpsProfileRevisionOne = declaredProductProfile(ProductDevOps, ServiceDevO
 	declaredProfileAction(ActionDevOpsRunCancel, ResourcePipelineRun, AuthorityScopeTenant, "", []AuthorizationResourceShape{{Mode: AuthorizationResourceInstance}}),
 	declaredProfileAction(ActionDevOpsLogRead, ResourcePipelineRun, AuthorityScopeTenant, "", []AuthorizationResourceShape{{Mode: AuthorizationResourceInstance}}),
 )
+
+var paasProfileRevisionFifteen = workspaceReadProfile(paasProfileRevisionFourteen, ActionPaaSDeploymentRead)
+var devOpsProfileRevisionTwo = workspaceReadProfile(devOpsProfileRevisionOne,
+	ActionDevOpsProjectRead, ActionDevOpsSourceConnectionRead, ActionDevOpsPipelineRead)
+
+// Discovery admits a collection read only. Each candidate still requires
+// its own instance decision before it is returned to the caller.
+func workspaceReadProfile(previous AuthorizationProfile, actions ...Action) AuthorizationProfile {
+	profile := cloneAuthorizationProfile(previous)
+	profile.Revision++
+	for _, action := range actions {
+		found := false
+		for i := range profile.Actions {
+			a := &profile.Actions[i]
+			if a.Action != action {
+				continue
+			}
+			a.ResourceShapes = append(a.ResourceShapes, AuthorizationResourceShape{Mode: AuthorizationResourceCollection, CollectionUsage: AuthorizationCollectionList})
+			found = true
+			break
+		}
+		if !found {
+			panic("workspace read declaration is missing")
+		}
+	}
+	return profile
+}
 
 func applicationListBatchProfile(previous AuthorizationProfile) AuthorizationProfile {
 	profile := cloneAuthorizationProfile(previous)

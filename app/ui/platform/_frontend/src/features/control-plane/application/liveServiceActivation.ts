@@ -86,7 +86,7 @@ export function useLiveServiceDefinitionDirectory(active: boolean, source?: Serv
   } as const;
 }
 
-export type LiveServiceDirectory = ReturnType<typeof useLiveServiceDefinitionDirectory>;
+export type LiveServiceDirectory = ReturnType<typeof useLiveServiceDefinitionDirectory> & { devops?: boolean };
 
 // LIVE activation is deliberately independent from the product data provider.
 // A forbidden activation read admits an ordinary product-resource probe instead

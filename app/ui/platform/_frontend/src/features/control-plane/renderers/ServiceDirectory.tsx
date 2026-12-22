@@ -76,13 +76,13 @@ export function ServiceDirectory({ onClose, onNavigate, live }: {
   const preview = !live;
   const directory = live?.directory;
   const services = useMemo(() => preview ? presentation : [
-    ...presentation.filter((service) => service.discovery === "application"),
+    ...presentation.filter((service) => service.discovery === "application" || (service.discovery === "installed" && live.devops)),
     ...(directory?.services.flatMap((definition) => {
       const destination = presentation.find((item) => item.id === definition.id);
       return destination?.discovery === "managed" ? [{ ...destination, label: definition.displayName, description: definition.description,
         keywords: [definition.id, definition.displayName, ...destination.keywords] }] : [];
     }) ?? [])
-  ], [directory, presentation, preview]);
+  ], [directory, live, presentation, preview]);
   const unsupported = directory?.services.filter((definition) => {
     const destination = presentation.find((item) => item.id === definition.id);
     return !destination && !administration.some(({ id }) => id === definition.id);

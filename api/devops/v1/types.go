@@ -18,6 +18,19 @@ type ResourceMetadata struct {
 	UpdatedAt       time.Time     `json:"updatedAt"`
 }
 
+// Workspace listings never carry credential references or mutable configuration.
+type WorkspaceResource struct {
+	ID        ResourceID `json:"id"`
+	Name      string     `json:"name"`
+	ProjectID ResourceID `json:"projectId,omitempty"`
+}
+
+type WorkspacePage struct {
+	Scope     ResourceScope       `json:"scope"`
+	Items     []WorkspaceResource `json:"items"`
+	NextAfter ResourceID          `json:"nextAfter,omitempty"`
+}
+
 type DevOpsProject struct {
 	APIVersion string           `json:"apiVersion"`
 	Kind       string           `json:"kind"`

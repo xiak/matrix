@@ -85,6 +85,10 @@ func (value *handler) authorize(
 	kind iamv1.ResourceKind,
 	id devopsv1.ResourceID,
 ) (port.Authorization, bool) {
+	return value.authorizeResource(response, request, action, kind, id, false)
+}
+
+func (value *handler) authorizeResource(response http.ResponseWriter, request *http.Request, action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID, list bool) (port.Authorization, bool) {
 	correlationID, traceParent, ok := requestCorrelation(response, request)
 	if !ok {
 		return port.Authorization{}, false
@@ -95,7 +99,7 @@ func (value *handler) authorize(
 			devopsv1.ErrorUnauthenticated, "Unauthenticated", "one valid IAM credential is required", false)
 		return port.Authorization{}, false
 	}
-	authorizationRequest := port.AuthorizationRequest{
+	authorizationRequest := port.AuthorizationRequest{List: list,
 		Credential: credentials[0], Action: action,
 		Resource:  iamv1.ResourceReference{Kind: kind, ID: string(id)},
 		RequestID: requestID(request), CorrelationID: correlationID, TraceParent: traceParent,
@@ -105,10 +109,7 @@ func (value *handler) authorize(
 		writeAuthorizationError(response, requestID(request), err)
 		return port.Authorization{}, false
 	}
-	if port.ValidateAuthorizationForRequest(authorization, action, kind, id) != nil ||
-		authorization.RequestID != authorizationRequest.RequestID ||
-		authorization.CorrelationID != authorizationRequest.CorrelationID ||
-		authorization.TraceParent != authorizationRequest.TraceParent {
+	if port.ValidateDecision(authorization, authorizationRequest) != nil {
 		writeProblem(response, requestID(request), http.StatusServiceUnavailable,
 			devopsv1.ErrorUnavailable, "Identity unavailable", "IAM returned an invalid authorization decision", true)
 		return port.Authorization{}, false

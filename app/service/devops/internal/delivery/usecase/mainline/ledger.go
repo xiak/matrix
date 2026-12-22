@@ -32,6 +32,7 @@ type Timeline struct {
 }
 
 type Transaction interface {
+	Resources(context.Context, devops.ResourceID, int) ([]devops.WorkspaceResource, error)
 	RequestRollback(context.Context, domain.RollbackRequest) error
 	Advertise(context.Context, domain.CapacityObservation) error
 	Catalog(context.Context) (Catalog, error)
@@ -131,4 +132,50 @@ func (l Ledger) Report(ctx context.Context, a port.Authorization, id devops.Reso
 		return ErrStale
 	})
 	return out, err
+}
+
+// Resource candidates are tenant scoped. Evaluate instance permissions after
+// leaving the transaction. Never use a hidden identifier as a public cursor.
+func (l Ledger) Workspace(ctx context.Context, a port.Authorization, after devops.ResourceID, allowed func(devops.ResourceID) (bool, error)) (devops.WorkspacePage, error) {
+	page := devops.WorkspacePage{Scope: devops.ResourceScope{TenantID: a.TenantID}, Items: []devops.WorkspaceResource{}}
+	if !a.List || port.ValidateAuthorization(a) != nil || a.Resource.ID != "collection" ||
+		(a.Action != iam.ActionDevOpsProjectRead && a.Action != iam.ActionDevOpsPipelineRead && a.Action != iam.ActionDevOpsSourceConnectionRead) ||
+		(after != "" && devops.ValidateID("after", string(after)) != nil) || allowed == nil {
+		return page, domain.ErrPublicationDenied
+	}
+	const size = 24
+	for {
+		var rows []devops.WorkspaceResource
+		err := l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
+			var err error
+			rows, err = tx.Resources(ctx, after, size+1)
+			return err
+		})
+		if err != nil {
+			return devops.WorkspacePage{}, err
+		}
+		for i, row := range rows {
+			if i == size {
+				break
+			}
+			if row.ID <= after || devops.ValidateID("id", string(row.ID)) != nil || row.Name == "" {
+				return devops.WorkspacePage{}, domain.ErrPublicationDenied
+			}
+			after = row.ID
+			yes, err := allowed(row.ID)
+			if err != nil {
+				return devops.WorkspacePage{}, err
+			}
+			if yes {
+				page.Items = append(page.Items, row)
+			}
+		}
+		if len(rows) <= size {
+			return page, nil
+		}
+		if len(page.Items) > 0 {
+			page.NextAfter = page.Items[len(page.Items)-1].ID
+			return page, nil
+		}
+	}
 }
