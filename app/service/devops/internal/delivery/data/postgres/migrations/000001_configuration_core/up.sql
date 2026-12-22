@@ -5997,6 +5997,7 @@ DECLARE
     current_lease_expires_at timestamptz(6);
     current_fencing_token bigint;
     expected_receipt_digest text;
+    authorized_runners text;
 BEGIN
     SELECT run.input_digest,
            run.pipeline_revision_id,
@@ -6008,7 +6009,8 @@ BEGIN
            task.status,
            task.lease_owner,
            task.lease_expires_at,
-           task.fencing_token
+           task.fencing_token,
+           task.runner_set
       INTO current_input_digest,
            current_pipeline_revision_id,
            current_pipeline_revision_digest,
@@ -6019,7 +6021,8 @@ BEGIN
            current_task_status,
            current_lease_owner,
            current_lease_expires_at,
-           current_fencing_token
+           current_fencing_token,
+           authorized_runners
       FROM delivery.pipeline_runs AS run
       JOIN delivery.pipeline_run_tasks AS task
         ON task.tenant_id = run.tenant_id
@@ -6118,6 +6121,8 @@ BEGIN
                 IS DISTINCT FROM current_pipeline_revision_digest
            OR COALESCE(submitted_receipt->>'executorId', '') COLLATE "C"
                 !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+           OR (authorized_runners='' AND (submitted_receipt->>'executorId') LIKE 'pool-%')
+           OR (authorized_runners<>'' AND NOT ((submitted_receipt->>'executorId') = ANY(string_to_array(authorized_runners,','))))
            OR submitted_receipt->>'executorProfile'
                 IS DISTINCT FROM current_executor_profile
            OR submitted_receipt->>'executorProfile'

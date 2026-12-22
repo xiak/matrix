@@ -84,10 +84,9 @@ func runnerID(identity *url.URL) (string, error) {
 	if len(parts) >= 4 && parts[len(parts)-4] == "nodes" && strings.HasPrefix(parts[len(parts)-3], "mxp-") {
 		node := strings.TrimPrefix(parts[len(parts)-3], "mxp-")
 		scope, name, ok := strings.Cut(node, "-")
-		if _, err := hex.DecodeString(scope); err != nil || !ok || len(scope) != 24 || scope != strings.ToLower(scope) || name == "" {
-			return "", errors.New("invalid pool slot identity")
+		if _, err := hex.DecodeString(scope); err == nil && ok && len(scope) == 24 && scope == strings.ToLower(scope) && name != "" {
+			return "pool-" + scope + "-" + hex.EncodeToString(digest[:]), nil
 		}
-		return "pool-" + scope + "-" + hex.EncodeToString(digest[:]), nil
 	}
 	return "runner-" + hex.EncodeToString(digest[:]), nil
 }

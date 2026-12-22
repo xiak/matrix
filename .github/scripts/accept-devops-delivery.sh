@@ -823,6 +823,8 @@ check_service() {
         .artifacts[0].input.runId==.checks[0].runId and .artifacts[0].input.mergeCommit==$merge and
         .artifacts[0].input.destination.repository=="team/"+$id) | .artifacts[0]' > "$receipt"
   digest="$(jq -er .manifestDigest "$receipt")"
+  [[ "$(awk -v digest="$digest" '$1=="manifest-put" && $2==digest {n++} END{print n+0}' "$delivery/watcher-log")" == 1 ]]
+  echo "PASS $name one manifest PUT on the registry transport"
   read_registry_object manifests "$digest" "$delivery/$name-manifest" "team/$name"
   app="$(docker ps -q --filter label=com.xiak.matrix.deployment-id="$name-deploy")"
   [[ "$app" =~ ^[a-f0-9]{12}$ ]]
@@ -880,9 +882,27 @@ prepare_pool_nodes() {
     ) >"$delivery/$label.log" 2>&1 &
     pool_pids[$label]=$!
   done
+  # A valid installation certificate for a different tenant must not
+  # receive a ticket, even when there is queued work.
+  machine="$delivery/worker-foreign"
+  prefix="$(printf '%s' other-tenant | sha256sum | cut -c1-24)"
+  devops_command runner-node request --root "$machine" --release "$delivery/export" --trust-key "$work/trust.json" \
+    --installation "mxi-${control_project#matrix-}" --node "mxp-$prefix-east" --slots 1 --gateway-origin https://127.0.0.1:8444 \
+    --server-ca-fingerprint "$server" --runner-ca-fingerprint "$runner"
+  devops_command runner-node enroll --root "$MATRIX_PHASE1_ROOT" --request "$machine/enrollment-request.json" --output "$delivery/foreign.json"
+  jq -er '.document.slots[0].certificate' "$delivery/foreign.json" | base64 -d > "$delivery/foreign.crt"
   jq --slurpfile nodes "$delivery/nodes" --arg namespace "$namespace" \
     '.workers={address:"127.0.0.1:18448",namespace:$namespace,nodes:$nodes}' "$node/environment.json" > "$node/with-workers"
   install -m 600 "$node/with-workers" "$node/environment.json"
+}
+
+deny_foreign_slot() {
+  local status
+  status="$(curl -sS --noproxy '*' --max-time 10 --http1.1 --cacert "$delivery/publication/pool-server.crt" \
+      --cert "$delivery/foreign.crt" --key "$delivery/worker-foreign/secrets/slots/1/client.key" \
+      -d '' -o "$delivery/foreign-response" -w '%{http_code}' https://127.0.0.1:18448/v1/pool/poll)"
+  [[ "$status" == 403 && ! -s "$delivery/foreign-response" ]]
+  echo 'PASS foreign tenant slot with a valid installation certificate denied, no assignment or source'
 }
 
 pool_nodes() {
@@ -915,6 +935,7 @@ crash_busy_node() {
               lost_source="$(awk -v id="${pool_ids[$label]}" '$1=="dispatch" && $2==id {print $3}' "$delivery/watcher-log" | tail -1)"
               [[ "$lost_source" =~ ^sha256:[0-9a-f]{64}$ ]]
               lost_builder="${pool_ids[$label]}"
+              cutoff="$(wc -l < "$delivery/watcher-log")"
             fi
             kill -KILL "${pool_pids[$label]}"
             wait "${pool_pids[$label]}" || [[ $? == 137 ]]
@@ -938,8 +959,10 @@ crash_busy_node() {
 verify_shared_pool() {
   local node="$delivery/publication" name head merge run active phases first check count status
   local -A pool_ids=() pool_pids=()
-  local lost_run lost_executor lost_source lost_builder recovered_run recovered_source label
+  local lost_run lost_executor lost_source lost_builder recovered_run recovered_source label cutoff
   next_phase devops-shared-pool
+  local before_puts
+  before_puts="$(awk '$1=="manifest-put" {n++} END{print n+0}' "$delivery/watcher-log")"
   prepare_pool_nodes
   seed_service freight 800
   seed_service tax 0
@@ -982,6 +1005,7 @@ verify_shared_pool() {
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.pipeline_run_tasks k JOIN delivery.pipeline_runs r ON r.id=k.run_id AND k.tenant_id=r.tenant_id WHERE r.pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline') AND k.stage='VERIFY' AND k.fencing_token>0")" == 0 ]]
   echo 'PASS pool pause blocked the first two admitted MRs with online runners'
   MATRIX_CONSOLE_ACTION=pool-resume selection_browser pool-resume dynamic-reopened
+  deny_foreign_slot
   crash_busy_node workspace
   for _ in $(seq 1 250); do
     status="$(delivery_sql "SELECT string_agg(state,',' ORDER BY pipeline_id) FROM delivery.pipeline_runs WHERE pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")"
@@ -1036,6 +1060,7 @@ verify_shared_pool() {
     if [[ "$phases" == $'freight-pipeline|BUILDING\npacking-pipeline|BUILDING\ntax-pipeline|BUILDING' && "$overlap" == 0 ]]; then
       overlap=1
       echo 'PASS three concurrent mainline builds after expanding the pool in the console'
+      deny_foreign_slot
       crash_busy_node builds
     fi
     if [[ "$phases" == $'freight-pipeline|DEPLOYED\npacking-pipeline|DEPLOYED\ntax-pipeline|DEPLOYED' ]]; then break; fi
@@ -1048,7 +1073,7 @@ verify_shared_pool() {
   [[ "$(delivery_sql "SELECT count(DISTINCT id) FROM delivery.artifact_versions")" == 4 ]]
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase='DEPLOYED'")" == 4 ]]
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase='BUILD_FAILED' AND pipeline_id='$first'")" -ge 1 ]]
-  recovered_source="$(awk -v digest="$lost_source" -v old="$lost_builder" '$1=="dispatch" && $3==digest && $2!=old {print $2}' "$delivery/watcher-log" | tail -1)"
+  recovered_source="$(awk -v digest="$lost_source" -v old="$lost_builder" -v cutoff="$cutoff" 'NR>cutoff && $1=="dispatch" && $3==digest && $2!=old {print $2}' "$delivery/watcher-log" | tail -1)"
   [[ "$recovered_source" == pool-* && "$recovered_source" != "$lost_builder" ]]
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase='PUBLISHING' AND pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")" == 3 ]]
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase='PUBLISHED' AND pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")" == 3 ]]
@@ -1058,6 +1083,7 @@ verify_shared_pool() {
   check_service tax 864
   [[ "$(jq -r .manifestDigest "$work/evidence/freight.json")" != "$(jq -r .manifestDigest "$work/evidence/tax.json")" ]]
   [[ "$(jq -rs '[.[].manifestDigest] | unique | length' "$work/evidence/"{freight,packing,tax}.json)" == 3 ]]
+  [[ "$(awk '$1=="manifest-put" {n++} END{print n+0}' "$delivery/watcher-log")" -eq "$((before_puts+3))" ]]
   for _ in $(seq 1 35); do
     if [[ "$(pool_nodes | cut -d'|' -f2 | sort | paste -sd,)" == OFFLINE,OFFLINE,READY,STANDBY ]]; then break; fi
     sleep 2
