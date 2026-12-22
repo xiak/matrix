@@ -1639,7 +1639,7 @@ CREATE TABLE IF NOT EXISTS delivery.executor_pools (
     connection_id text COLLATE "C" NOT NULL,
     principal jsonb NOT NULL,
     pool_id text COLLATE "C" NOT NULL,
-    parallelism smallint NOT NULL CHECK (parallelism BETWEEN 1 AND 2),
+    parallelism smallint NOT NULL,
     paused boolean NOT NULL,
     version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
     decision_id text COLLATE "C" NOT NULL,
@@ -1648,6 +1648,14 @@ CREATE TABLE IF NOT EXISTS delivery.executor_pools (
     PRIMARY KEY (tenant_id,connection_id,principal),
     FOREIGN KEY (tenant_id,connection_id,principal) REFERENCES delivery.executor_capacity
 );
+ALTER TABLE delivery.executor_pools
+ ADD COLUMN IF NOT EXISTS runner_set text NOT NULL DEFAULT '',
+ ADD COLUMN IF NOT EXISTS min_nodes smallint NOT NULL DEFAULT 0,
+ DROP CONSTRAINT IF EXISTS executor_pools_parallelism_check;
+ALTER TABLE delivery.executor_pools ADD CONSTRAINT executor_pools_parallelism_check CHECK (
+ (runner_set='' AND min_nodes=0 AND parallelism BETWEEN 1 AND 2)
+ OR (runner_set<>'' AND min_nodes BETWEEN 1 AND parallelism AND parallelism BETWEEN 1 AND 8
+     AND cardinality(string_to_array(runner_set,',')) BETWEEN parallelism AND 8));
 ALTER TABLE delivery.executor_pools ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.executor_pools FORCE ROW LEVEL SECURITY;
 CREATE TABLE IF NOT EXISTS delivery.rollback_requests (
@@ -3919,6 +3927,20 @@ REVOKE ALL ON FUNCTION delivery.check_build_capacity() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER mainline_capacity BEFORE INSERT ON delivery.mainline_history
     FOR EACH ROW WHEN (NEW.phase='BUILDING') EXECUTE FUNCTION delivery.check_build_capacity();
 
+-- Legacy installations keep the original two-active-run tenant budget.
+-- Only a revision assigned to dedicated slots may use the higher ceiling.
+CREATE OR REPLACE FUNCTION delivery.active_run_limit(t text,p text,rev text)
+RETURNS integer LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $limit$
+ SELECT greatest(2,COALESCE((
+    SELECT pool.parallelism FROM delivery.executor_assignments a
+     JOIN delivery.executor_registrations r USING(tenant_id,executor_id)
+     JOIN delivery.executor_pools pool USING(tenant_id,connection_id,principal)
+    WHERE a.tenant_id=t AND a.pipeline_id=p AND a.revision_digest=rev AND a.version=1
+      AND pool.runner_set<>'' AND NOT pool.paused
+ ),2))::integer
+$limit$;
+REVOKE ALL ON FUNCTION delivery.active_run_limit(text,text,text) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION delivery.claim_pipeline_run_task_internal(
     requested_worker_id text,
     requested_lease_seconds integer,
@@ -4064,7 +4086,7 @@ BEGIN
                    AND active.state IN (
                         'FETCHING', 'VERIFYING', 'REPORTING', 'RECONCILING'
                    )
-            ) < 2
+            ) < delivery.active_run_limit(run.tenant_id,run.pipeline_id,run.pipeline_revision_digest)
        )
      ORDER BY (
             SELECT max(history.last_claimed_at)
@@ -4106,7 +4128,7 @@ BEGIN
                AND active.state IN (
                     'FETCHING', 'VERIFYING', 'REPORTING', 'RECONCILING'
                )
-        ) >= 2 THEN
+        ) >= delivery.active_run_limit(selected_tenant_id,selected_pipeline,selected_revision) THEN
             RETURN;
         END IF;
     END IF;
@@ -4327,6 +4349,10 @@ REVOKE ALL ON FUNCTION delivery.claim_source_fetch_task(text, integer)
 GRANT EXECUTE ON FUNCTION delivery.claim_source_fetch_task(text, integer)
     TO matrix_devops_source_fetcher;
 
+-- A reconciliation must use exactly the submission originally dispatched,
+-- even when a policy has since changed. Freeze the eligible slots on first claim.
+ALTER TABLE delivery.pipeline_run_tasks ADD COLUMN IF NOT EXISTS runner_set text NOT NULL DEFAULT '';
+DROP FUNCTION IF EXISTS delivery.claim_build_task(text,integer);
 CREATE OR REPLACE FUNCTION delivery.claim_build_task(
     requested_worker_id text,
     requested_lease_seconds integer
@@ -4346,7 +4372,8 @@ RETURNS TABLE (
     pipeline_revision_document jsonb,
     source_archive_document jsonb,
     started_at timestamptz,
-    deadline_at timestamptz
+    deadline_at timestamptz,
+    runner_set text
 )
 LANGUAGE plpgsql
 VOLATILE
@@ -4355,6 +4382,7 @@ SET search_path = pg_catalog, pg_temp
 AS $function$
 DECLARE
     claimed record;
+    frozen_set text;
     claimed_task_started_at timestamptz(6);
     claimed_revision_document jsonb;
     claimed_archive_document jsonb;
@@ -4370,7 +4398,17 @@ BEGIN
         RETURN;
     END IF;
 
-    SELECT task.created_at,
+    IF claimed.fencing_token=1 THEN
+       UPDATE delivery.pipeline_run_tasks k SET runner_set=pool.runner_set
+         FROM delivery.pipeline_runs v JOIN delivery.executor_assignments a
+           ON a.tenant_id=v.tenant_id AND a.pipeline_id=v.pipeline_id AND a.revision_digest=v.pipeline_revision_digest AND a.version=1
+         JOIN delivery.executor_registrations r ON r.tenant_id=a.tenant_id AND r.executor_id=a.executor_id
+         JOIN delivery.executor_pools pool ON pool.tenant_id=r.tenant_id AND pool.connection_id=r.connection_id AND pool.principal=r.principal
+        WHERE k.tenant_id=claimed.tenant_id AND k.run_id=claimed.run_id AND k.command_id=claimed.command_id
+          AND k.stage='VERIFY' AND v.tenant_id=k.tenant_id AND v.id=k.run_id AND pool.runner_set<>'';
+    END IF;
+
+    SELECT task.runner_set, task.created_at,
            revision.document,
            jsonb_build_object(
                 'tenantId', archive.tenant_id,
@@ -4385,7 +4423,7 @@ BEGIN
                 'expandedBytes', archive.expanded_bytes,
                 'pathCount', archive.path_count
            )
-      INTO claimed_task_started_at,
+      INTO frozen_set, claimed_task_started_at,
            claimed_revision_document,
            claimed_archive_document
       FROM delivery.pipeline_run_tasks AS task
@@ -4430,7 +4468,7 @@ BEGIN
         claimed_revision_document,
         claimed_archive_document,
         claimed_task_started_at,
-        claimed_task_started_at + interval '20 minutes';
+        claimed_task_started_at + interval '20 minutes', frozen_set;
 END
 $function$;
 
@@ -8754,7 +8792,7 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
          matrix_devops_worker, matrix_devops_source_observer,
          matrix_devops_check_reporter;
 GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
-GRANT UPDATE (parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
+GRANT UPDATE (runner_set,min_nodes,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests TO matrix_devops_api;
 GRANT UPDATE (seen_at,document) ON delivery.executor_capacity TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.delivery_executors, delivery.executor_assignments TO matrix_devops_api;

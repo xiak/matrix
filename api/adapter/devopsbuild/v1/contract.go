@@ -55,6 +55,7 @@ const (
 // contains neither source layout, mutable Pipeline configuration, arbitrary
 // argv, environment values, nor a credential.
 type Request struct {
+	RunnerSet              string                          `json:"runnerSet,omitempty"`
 	TenantID               devopsv1.TenantID               `json:"tenantId"`
 	RunID                  devopsv1.ResourceID             `json:"runId"`
 	CommandID              string                          `json:"commandId"`
@@ -113,6 +114,9 @@ type ReceiptDocument struct {
 }
 
 func ValidateRequest(value Request) error {
+	if !devopsv1.ValidPoolNodes(value.TenantID, value.RunnerSet) {
+		return ErrInvalidDocument
+	}
 	var problems []error
 	problems = append(problems,
 		devopsv1.ValidateID("build.tenantId", string(value.TenantID)),
@@ -166,7 +170,7 @@ func ValidateReceipt(request Request, value Receipt) error {
 		ValidateRequest(request),
 		ValidateReceiptShape(value),
 	)
-	if value.TenantID != request.TenantID || value.RunID != request.RunID ||
+	if !devopsv1.PoolAllows(request.RunnerSet, value.ExecutorID) || value.TenantID != request.TenantID || value.RunID != request.RunID ||
 		value.CommandID != request.CommandID || value.InputDigest != request.InputDigest ||
 		value.SourceArchiveDigest != request.SourceArchiveDigest ||
 		value.PipelineRevisionID != request.PipelineRevisionID ||

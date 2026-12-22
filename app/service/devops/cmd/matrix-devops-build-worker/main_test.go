@@ -62,7 +62,7 @@ func TestBuildLoopHeartbeatsDuringExecutionAndStops(t *testing.T) {
 	started := make(chan struct{})
 	var builds atomic.Int64
 	err := runBuildLoop(
-		ctx,
+		ctx, 1,
 		func(buildContext context.Context) (buildexecution.Result, error) {
 			if builds.Add(1) == 1 {
 				close(started)
@@ -92,7 +92,7 @@ func TestBuildLoopDrainsClaimsAndFailsClosed(t *testing.T) {
 	defer cancel()
 	builds := 0
 	err := runBuildLoop(
-		ctx,
+		ctx, 1,
 		func(context.Context) (buildexecution.Result, error) {
 			builds++
 			if builds == 1 {
@@ -111,12 +111,31 @@ func TestBuildLoopDrainsClaimsAndFailsClosed(t *testing.T) {
 	}
 
 	if err := runBuildLoop(
-		context.Background(),
+		context.Background(), 1,
 		nil,
 		func(context.Context) (time.Time, error) { return time.Time{}, nil },
 		time.Second,
 		time.Second,
 	); err == nil {
 		t.Fatal("runBuildLoop() accepted a nil build boundary")
+	}
+}
+
+func TestBuildLoopIssuesBoundedParallelClaims(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var started atomic.Int64
+	err := runBuildLoop(ctx, 3, func(c context.Context) (buildexecution.Result, error) {
+		started.Add(1)
+		<-c.Done()
+		return buildexecution.Result{}, c.Err()
+	}, func(context.Context) (time.Time, error) {
+		if started.Load() >= 3 {
+			cancel()
+		}
+		return time.Now(), nil
+	}, 15*time.Millisecond, time.Millisecond)
+	if err != nil || started.Load() != 3 || ctx.Err() != context.Canceled {
+		t.Fatal(started.Load(), err)
 	}
 }

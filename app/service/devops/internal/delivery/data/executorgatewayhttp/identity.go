@@ -78,6 +78,17 @@ func runnerID(identity *url.URL) (string, error) {
 		return "", errors.New("executor runner identity is invalid")
 	}
 	digest := sha256.Sum256([]byte("matrix-devops-runner-identity-v1\x00" + identity.String()))
+	// The reserved mxp- enrollment prefix is issued by the installation,
+	// never supplied in a claim. A dedicated slot cannot claim public work.
+	parts := strings.Split(identity.Path, "/")
+	if len(parts) >= 4 && parts[len(parts)-4] == "nodes" && strings.HasPrefix(parts[len(parts)-3], "mxp-") {
+		node := strings.TrimPrefix(parts[len(parts)-3], "mxp-")
+		scope, name, ok := strings.Cut(node, "-")
+		if _, err := hex.DecodeString(scope); err != nil || !ok || len(scope) != 24 || scope != strings.ToLower(scope) || name == "" {
+			return "", errors.New("invalid pool slot identity")
+		}
+		return "pool-" + scope + "-" + hex.EncodeToString(digest[:]), nil
+	}
 	return "runner-" + hex.EncodeToString(digest[:]), nil
 }
 

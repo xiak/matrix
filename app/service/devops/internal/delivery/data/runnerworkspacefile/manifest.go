@@ -193,6 +193,9 @@ func writeUint64(destination hash.Hash, value uint64) {
 }
 
 func validRunnerID(value string) bool {
+	if devopsv1.IsPoolRunner(value) {
+		return true
+	}
 	return len(value) == len("runner-")+sha256.Size*2 &&
 		strings.HasPrefix(value, "runner-") && lowerHex(strings.TrimPrefix(value, "runner-"))
 }

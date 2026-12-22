@@ -211,7 +211,7 @@ func ValidateAssignment(value Assignment) error {
 	}
 	switch value.Mode {
 	case AssignmentExecute:
-		if value.FencingToken != 1 {
+		if value.FencingToken != 1 && value.Request.RunnerSet == "" {
 			return ErrInvalidDocument
 		}
 	case AssignmentObserve, AssignmentCancel:

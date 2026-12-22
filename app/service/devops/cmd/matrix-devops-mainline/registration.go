@@ -23,6 +23,7 @@ import (
 // Infrastructure only. No executor, repository, application, deployment,
 // component, pipeline or revision is known to the installation at this point.
 type environment struct {
+	Workers    *nodeListener               `json:"workers,omitempty"`
 	Gateway    string                      `json:"gateway"`
 	Registry   string                      `json:"registry"`
 	Socket     string                      `json:"runnerSocket"`
@@ -150,6 +151,9 @@ func (o operator) offer(ctx context.Context, n environment, key ed25519.PrivateK
 	}
 	c := domain.Capacity{Source: n.Source, Connection: n.Connection, PublicKey: hex.EncodeToString(key.Public().(ed25519.PublicKey)),
 		Scope: n.Scope, RegistryPin: domain.ContentDigest(registry), Repositories: repositories, Starter: n.Starter, Hosting: n.GrantRoot != ""}
+	if o.workers != nil {
+		c.Nodes = o.workers.Roster()
+	}
 	if c.Validate() != nil {
 		return mainline.Catalog{}, domain.ErrPublicationDenied
 	}

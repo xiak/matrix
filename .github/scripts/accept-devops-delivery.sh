@@ -431,7 +431,7 @@ run_delivery() {
   delivery_sql 'SELECT state,reason FROM delivery.pipeline_runs' | grep -E '^[A-Z_]+\|[A-Z_]*$' || true
   [[ "$state" == SUCCEEDED ]]
   local expected_runs=3
-  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then expected_runs=5; fi
+  if [[ -n "${MATRIX_COMPOSE_DELIVERY:-}" ]]; then expected_runs=6; fi
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.pipeline_runs WHERE pipeline_id='phase1-pipeline'")" == 3 ]]
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.pipeline_runs')" == "$expected_runs" ]]
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.source_archives')" == "$expected_runs" ]]
@@ -790,6 +790,7 @@ service_change() {
   local name=$1 repo="/api/v1/repos/$owner/$1" rule assertions
   case "$name" in
     freight) rule='if n>=10000{return 0};return 800'; assertions='Quote(9999)!=800 || Quote(10000)!=0 || Quote(12345)!=0' ;;
+    packing) rule='if n==0{return 0};if n<5000{return 250};return 125'; assertions='Quote(0)!=0 || Quote(4999)!=250 || Quote(5000)!=125 || Quote(12345)!=125' ;;
     tax) rule='return (n*7+50)/100'; assertions='Quote(0)!=0 || Quote(50)!=4 || Quote(12345)!=864' ;;
     *) return 1 ;;
   esac
@@ -806,7 +807,7 @@ service_change() {
 
 pool_phases() {
   delivery_sql "SELECT pipeline_id,phase FROM (SELECT DISTINCT ON (pipeline_id) pipeline_id,phase FROM delivery.mainline_history
-    WHERE pipeline_id IN ('freight-pipeline','tax-pipeline') ORDER BY pipeline_id,version DESC) latest ORDER BY pipeline_id"
+    WHERE pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline') ORDER BY pipeline_id,version DESC) latest ORDER BY pipeline_id"
 }
 
 check_service() {
@@ -834,54 +835,168 @@ check_service() {
   printf 'PASS %s quote 12345 -> %s on generation 2 with isolated OCI artifact %s\n' "$name" "$actual" "$digest"
 }
 
+# Four separate enrollment requests, private journals, mTLS identities and
+# OS processes. The offline VM supplies one isolated runsc Docker engine.
+prepare_pool_nodes() {
+  local node="$delivery/publication" label keys machine prefix identity port=19030 enrollment
+  local namespace server runner
+  namespace="$(jq -er '.document.runnerNamespace' "$delivery/issued.json")"
+  server="$(jq -er '.authorityPins.serverCAFingerprint' "$delivery/node/enrollment-request.json")"
+  runner="$(jq -er '.authorityPins.runnerCAFingerprint' "$delivery/node/enrollment-request.json")"
+  prefix="$(printf '%s' organization-default | sha256sum | cut -c1-24)"
+  openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj /CN=pool \
+    -addext 'subjectAltName=IP:127.0.0.1' -keyout "$node/pool-server.key" -out "$node/pool-server.crt" 2>/dev/null
+  jq -er '.document.runnerCA' "$delivery/issued.json" | base64 -d > "$node/pool-runner-ca.pem"
+  chmod 600 "$node"/pool-server.* "$node/pool-runner-ca.pem"
+  for label in east west north south; do
+    machine="$delivery/worker-$label"
+    keys="$delivery/credentials-$label"
+    enrollment="$delivery/enrollment-$label.json"
+    devops_command runner-node request --root "$machine" --release "$delivery/export" --trust-key "$work/trust.json" \
+      --installation "mxi-${control_project#matrix-}" --node "mxp-$prefix-$label" --slots 1 --gateway-origin https://127.0.0.1:8444 \
+      --server-ca-fingerprint "$server" --runner-ca-fingerprint "$runner"
+    devops_command runner-node enroll --root "$MATRIX_PHASE1_ROOT" --request "$machine/enrollment-request.json" --output "$enrollment"
+    mkdir -m 700 "$keys"
+    jq -er '.document.slots[0].certificate' "$enrollment" | base64 -d > "$keys/client.crt"
+    jq -er '.document.serverCA' "$enrollment" | base64 -d > "$keys/server-ca.pem"
+    cp "$machine/secrets/slots/1/client.key" "$keys/client.key"
+    cp "$node/pool-server.crt" "$keys/pool-ca.pem"
+    chmod 400 "$keys"/*
+    chmod 500 "$keys"
+    identity="$(jq -er '.document.slots[0].identity' "$enrollment")"
+    jq -nc --arg name "$label" --arg identity "$identity" '{name:$name,identity:$identity}' >> "$delivery/nodes"
+    pool_ids[$label]="pool-$prefix-$(printf 'matrix-devops-runner-identity-v1\0%s' "$identity" | sha256sum | cut -d' ' -f1)"
+    ((port+=1))
+    (
+      slot="$machine/data/slots/1"
+      export CREDENTIALS_DIRECTORY="$keys"
+      export MATRIX_DEVOPS_RUNNER_STORAGE_ROOT="$slot"
+      export MATRIX_DEVOPS_RUNNER_JOURNAL_ROOT="$slot/journal" MATRIX_DEVOPS_RUNNER_WORKSPACE_ROOT="$slot/workspace"
+      export MATRIX_DEVOPS_RUNNER_DOCKER_SOCKET=/run/delivery.sock MATRIX_DEVOPS_RUNNER_LISTEN_ADDRESS="127.0.0.1:$port"
+      export MATRIX_DEVOPS_RUNNER_GATEWAY_ORIGIN=https://127.0.0.1:8444 MATRIX_DEVOPS_RUNNER_GATEWAY_SERVER_NAME=devops-executor-gateway
+      export MATRIX_DEVOPS_RUNNER_CLIENT_IDENTITY="$identity" MATRIX_DEVOPS_RUNNER_NAMESPACE="$namespace"
+      export MATRIX_DEVOPS_RUNNER_POOL_ORIGIN=https://127.0.0.1:18448
+      exec "$delivery/export/runner/linux-amd64/bin/matrix-devops-runner"
+    ) >"$delivery/$label.log" 2>&1 &
+    pool_pids[$label]=$!
+  done
+  jq --slurpfile nodes "$delivery/nodes" --arg namespace "$namespace" \
+    '.workers={address:"127.0.0.1:18448",namespace:$namespace,nodes:$nodes}' "$node/environment.json" > "$node/with-workers"
+  install -m 600 "$node/with-workers" "$node/environment.json"
+}
+
+pool_nodes() {
+  delivery_sql "SELECT n->>'name',n->>'state' FROM delivery.executor_capacity, jsonb_array_elements(document->'nodes') n ORDER BY 1"
+}
+
+# Do not infer actual parallelism from queued commands or database statuses.
+# Match three simultaneous running sandboxes to distinct private source mounts.
+crash_busy_node() {
+  local kind=$1 rows label container file tick
+  local engine=(docker -H unix:///run/delivery.sock)
+  local -a ids
+  for tick in $(seq 1 140); do
+    mapfile -t ids < <("${engine[@]}" ps -q --no-trunc)
+    if ((${#ids[@]}>=3)); then
+      rows="$("${engine[@]}" inspect "${ids[@]}" 2>/dev/null | jq -r --arg prefix "$delivery/worker-" --arg path "/data/slots/1/$kind/" '
+        .[] | select(.State.Running) | .Id as $id | .Mounts[] |
+        select(.Type=="bind" and .RW==false and (.Source|startswith($prefix)) and (.Source|contains($path))) |
+        [(.Source|ltrimstr($prefix)|split("/")[0]),$id]|@tsv' | sort -u || true)"
+      if [[ "$(cut -f1 <<<"$rows" | sort -u | wc -l)" == 3 ]]; then
+        for label in east west north south; do
+          if [[ -n "${pool_pids[$label]:-}" ]] && grep -q "^$label[[:space:]]" <<<"$rows"; then
+            container="$(awk -v label="$label" '$1==label{print $2;exit}' <<<"$rows")"
+            [[ "$container" =~ ^[a-f0-9]{64}$ ]]
+            if [[ "$kind" == workspace ]]; then
+              file="$(find "$delivery/worker-$label/data/slots/1/journal" -name assignment.json -type f | head -1)"
+              lost_run="$(jq -er '.request.runId' "$file")"
+              lost_executor="${pool_ids[$label]}"
+            else
+              lost_source="$(awk -v id="${pool_ids[$label]}" '$1=="dispatch" && $2==id {print $3}' "$delivery/watcher-log" | tail -1)"
+              [[ "$lost_source" =~ ^sha256:[0-9a-f]{64}$ ]]
+              lost_builder="${pool_ids[$label]}"
+            fi
+            kill -KILL "${pool_pids[$label]}"
+            wait "${pool_pids[$label]}" || [[ $? == 137 ]]
+            unset "pool_pids[$label]"
+            "${engine[@]}" kill "$container" >/dev/null || [[ "$("${engine[@]}" inspect -f '{{.State.Running}}' "$container")" == false ]]
+            echo "PASS three simultaneous $kind nodes, hard loss of $label and its sandbox"
+            return 0
+          fi
+        done
+      fi
+    fi
+    if [[ "$((tick%20))" == 0 ]]; then pool_nodes; fi
+    sleep 1
+  done
+  pool_nodes
+  delivery_sql 'SELECT state,count(*) FROM delivery.pipeline_runs GROUP BY state'
+  tail -8 "$delivery/watcher-log"
+  return 1
+}
+
 verify_shared_pool() {
   local node="$delivery/publication" name head merge run active phases first check count status
+  local -A pool_ids=() pool_pids=()
+  local lost_run lost_executor lost_source lost_builder recovered_run recovered_source label
   next_phase devops-shared-pool
+  prepare_pool_nodes
   seed_service freight 800
   seed_service tax 0
+  seed_service packing 250
   flush_source
   "$delivery/mainline" serve "$node" 2>>"$delivery/watcher-log" &
   watcher=$!
   for _ in $(seq 1 30); do
     kill -0 "$watcher"
-    if [[ "$(delivery_sql "SELECT jsonb_array_length(document->'repositories') FROM delivery.executor_capacity")" == 3 ]]; then break; fi
+    if [[ "$(delivery_sql "SELECT jsonb_array_length(document->'repositories') FROM delivery.executor_capacity")" == 4 ]]; then break; fi
     sleep 2
   done
-  [[ "$(delivery_sql "SELECT jsonb_array_length(document->'repositories') FROM delivery.executor_capacity")" == 3 ]]
+  [[ "$(delivery_sql "SELECT jsonb_array_length(document->'repositories') FROM delivery.executor_capacity")" == 4 ]]
+  for _ in $(seq 1 35); do
+    for label in east west north south; do kill -0 "${pool_pids[$label]}"; done
+    if [[ "$(pool_nodes | grep -c 'STANDBY' || true)" == 4 ]]; then break; fi
+    sleep 2
+  done
+  pool_nodes
+  [[ "$(pool_nodes | grep -c 'STANDBY')" == 4 ]]
+  echo 'PASS four distinct tenant-bound mTLS nodes online'
   MATRIX_CONSOLE_ACTION=join-pool selection_browser pool-members dynamic-reopened
-  [[ "$(delivery_sql "SELECT count(*) FROM delivery.executor_registrations")" == 3 ]]
+  [[ "$(delivery_sql "SELECT count(*) FROM delivery.executor_registrations")" == 4 ]]
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.executor_pools WHERE pool_id='commerce' AND parallelism=1")" == 1 ]]
-  [[ "$(find "$node" -name request.json -type f | wc -l)" == 3 ]]
-  for name in freight tax; do
+  [[ "$(find "$node" -name request.json -type f | wc -l)" == 4 ]]
+  for name in freight packing tax; do
     gitea "/api/v1/repos/$owner/$name/hooks" | jq -e 'length==1 and .[0].active' >/dev/null
   done
-  echo 'PASS console authorized three routes on one shared pool with distinct hosting targets'
+  echo 'PASS console authorized four routes on one shared pool with distinct hosting targets'
   MATRIX_CONSOLE_ACTION=pool-stop selection_browser pool-stop dynamic-reopened
-  start_runner
-  for name in freight tax; do service_change "$name"; done
+  for name in freight packing tax; do service_change "$name"; done
   for _ in $(seq 1 60); do
-    count="$(delivery_sql "SELECT count(*) FROM delivery.pipeline_runs WHERE pipeline_id IN ('freight-pipeline','tax-pipeline') AND state='VERIFYING'")"
+    count="$(delivery_sql "SELECT count(*) FROM delivery.pipeline_runs WHERE pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline') AND state='VERIFYING'")"
     if [[ "$count" == 2 ]]; then break; fi
     sleep 2
   done
   [[ "$count" == 2 ]]
   sleep 11
-  kill -0 "$runner_pid"
-  [[ "$(delivery_sql "SELECT count(*) FROM delivery.pipeline_run_tasks k JOIN delivery.pipeline_runs r ON r.id=k.run_id AND k.tenant_id=r.tenant_id WHERE r.pipeline_id IN ('freight-pipeline','tax-pipeline') AND k.stage='VERIFY' AND k.fencing_token>0")" == 0 ]]
-  echo 'PASS pool pause blocked both MR verifications with an online runner'
+  for label in east west north south; do kill -0 "${pool_pids[$label]}"; done
+  [[ "$(delivery_sql "SELECT count(*) FROM delivery.pipeline_run_tasks k JOIN delivery.pipeline_runs r ON r.id=k.run_id AND k.tenant_id=r.tenant_id WHERE r.pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline') AND k.stage='VERIFY' AND k.fencing_token>0")" == 0 ]]
+  echo 'PASS pool pause blocked the first two admitted MRs with online runners'
   MATRIX_CONSOLE_ACTION=pool-resume selection_browser pool-resume dynamic-reopened
-  for _ in $(seq 1 200); do
-    kill -0 "$runner_pid"
-    status="$(delivery_sql "SELECT string_agg(state,',' ORDER BY pipeline_id) FROM delivery.pipeline_runs WHERE pipeline_id IN ('freight-pipeline','tax-pipeline')")"
-    if [[ "$status" == SUCCEEDED,SUCCEEDED ]]; then break; fi
+  crash_busy_node workspace
+  for _ in $(seq 1 250); do
+    status="$(delivery_sql "SELECT string_agg(state,',' ORDER BY pipeline_id) FROM delivery.pipeline_runs WHERE pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")"
+    if [[ "$status" == SUCCEEDED,SUCCEEDED,SUCCEEDED ]]; then break; fi
     if [[ "$status" =~ FAILED|CANCELLED|MANUAL_INTERVENTION ]]; then printf 'unexpected checks %s\n' "$status"; return 1; fi
     sleep 2
   done
-  [[ "$status" == SUCCEEDED,SUCCEEDED ]]
-  kill -TERM "$runner_pid"
-  wait "$runner_pid" || true
-  echo 'PASS both service MRs verified under the original one-slot budget'
-  for name in freight tax; do
+  [[ "$status" == SUCCEEDED,SUCCEEDED,SUCCEEDED ]]
+  [[ "$lost_run" =~ ^pipeline-run-[a-f0-9]{48}$ ]]
+  recovered_run="$(delivery_sql "SELECT executor_id FROM delivery.build_receipts WHERE run_id='$lost_run' AND conclusion='PASSED'")"
+  [[ "$recovered_run" == pool-* && "$recovered_run" != "$lost_executor" ]]
+  [[ "$(delivery_sql "SELECT count(*) FROM delivery.pipeline_runs WHERE pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")" == 3 ]]
+  echo 'PASS all three MRs verified and interrupted run completed on a different authorized node'
+  MATRIX_CONSOLE_ACTION=pool-reduce selection_browser pool-reduce dynamic-reopened
+  for name in freight packing tax; do
     head="$(cat "$delivery/$name-head")"
     run="$(delivery_sql "SELECT id FROM delivery.pipeline_runs WHERE pipeline_id='$name-pipeline'")"
     [[ "$run" =~ ^pipeline-run-[a-f0-9]{48}$ ]]
@@ -889,13 +1004,13 @@ verify_shared_pool() {
     approve_and_merge "/api/v1/repos/$owner/$name" "$head"
     printf '%s' "$merge" > "$delivery/$name-merge"
   done
-  # Both head checks and both protected merges must exist before interruption.
+  # All head checks and protected merges must exist before interruption.
   for _ in $(seq 1 40); do
     phases="$(pool_phases)"
-    if [[ "$phases" =~ ^(freight|tax)-pipeline\|BUILDING$ && "$(delivery_sql "SELECT count(*) FROM delivery.mainline_events")" == 6 ]]; then break; fi
+    if [[ "$phases" =~ ^(freight|packing|tax)-pipeline\|BUILDING$ && "$(delivery_sql "SELECT count(*) FROM delivery.mainline_events")" == 8 ]]; then break; fi
     sleep 1
   done
-  [[ "$phases" =~ ^(freight|tax)-pipeline\|BUILDING$ ]]
+  [[ "$phases" =~ ^(freight|packing|tax)-pipeline\|BUILDING$ ]]
   first="${phases%%|*}"
   sleep 5
   [[ "$(pool_phases)" == "$phases" ]]
@@ -918,26 +1033,45 @@ verify_shared_pool() {
   for tick in $(seq 1 240); do
     kill -0 "$watcher"
     phases="$(pool_phases)"
-    if [[ "$phases" == $'freight-pipeline|BUILDING\ntax-pipeline|BUILDING' && "$overlap" == 0 ]]; then
+    if [[ "$phases" == $'freight-pipeline|BUILDING\npacking-pipeline|BUILDING\ntax-pipeline|BUILDING' && "$overlap" == 0 ]]; then
       overlap=1
-      echo 'PASS two concurrent mainline builds after expanding the pool in the console'
+      echo 'PASS three concurrent mainline builds after expanding the pool in the console'
+      crash_busy_node builds
     fi
-    if [[ "$phases" == $'freight-pipeline|DEPLOYED\ntax-pipeline|DEPLOYED' ]]; then break; fi
+    if [[ "$phases" == $'freight-pipeline|DEPLOYED\npacking-pipeline|DEPLOYED\ntax-pipeline|DEPLOYED' ]]; then break; fi
     if [[ "$((tick%15))" == 0 ]]; then printf 'Service phases %s\n' "$phases"; tail -3 "$delivery/watcher-log"; fi
     if [[ "$phases" =~ DEPLOY_FAILED|SUPERSEDED ]]; then return 1; fi
     sleep 2
   done
   printf 'Final service phases %s\n' "$phases"
-  [[ "$overlap" == 1 && "$phases" == $'freight-pipeline|DEPLOYED\ntax-pipeline|DEPLOYED' ]]
-  [[ "$(delivery_sql "SELECT count(DISTINCT id) FROM delivery.artifact_versions")" == 3 ]]
-  [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase='DEPLOYED'")" == 3 ]]
+  [[ "$overlap" == 1 && "$phases" == $'freight-pipeline|DEPLOYED\npacking-pipeline|DEPLOYED\ntax-pipeline|DEPLOYED' ]]
+  [[ "$(delivery_sql "SELECT count(DISTINCT id) FROM delivery.artifact_versions")" == 4 ]]
+  [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase='DEPLOYED'")" == 4 ]]
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase='BUILD_FAILED' AND pipeline_id='$first'")" -ge 1 ]]
+  recovered_source="$(awk -v digest="$lost_source" -v old="$lost_builder" '$1=="dispatch" && $3==digest && $2!=old {print $2}' "$delivery/watcher-log" | tail -1)"
+  [[ "$recovered_source" == pool-* && "$recovered_source" != "$lost_builder" ]]
+  [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase='PUBLISHING' AND pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")" == 3 ]]
+  [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase='PUBLISHED' AND pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")" == 3 ]]
+  echo 'PASS identical source recovered on a surviving node, one publish intent and one confirmed artifact per service'
   check_service freight 0
+  check_service packing 125
   check_service tax 864
   [[ "$(jq -r .manifestDigest "$work/evidence/freight.json")" != "$(jq -r .manifestDigest "$work/evidence/tax.json")" ]]
+  [[ "$(jq -rs '[.[].manifestDigest] | unique | length' "$work/evidence/"{freight,packing,tax}.json)" == 3 ]]
+  for _ in $(seq 1 35); do
+    if [[ "$(pool_nodes | cut -d'|' -f2 | sort | paste -sd,)" == OFFLINE,OFFLINE,READY,STANDBY ]]; then break; fi
+    sleep 2
+  done
+  pool_nodes
+  MATRIX_CONSOLE_ACTION=pool-idle selection_browser pool-idle dynamic-reopened
+  echo 'PASS idle scale-in retained one active slot, one standby and two offline identities'
+  for label in "${!pool_pids[@]}"; do
+    kill -TERM "${pool_pids[$label]}"
+    wait "${pool_pids[$label]}" || true
+  done
   kill -TERM "$watcher"
   wait "$watcher"
-  for name in freight tax; do
+  for name in freight packing tax; do
     check="$(gitea "/api/v1/repos/$owner/$name/hooks" | jq -er 'select(length==1) | .[0].id')"
     [[ "$check" =~ ^[1-9][0-9]*$ ]]
     gitea "/api/v1/repos/$owner/$name/hooks/$check" -X DELETE >/dev/null
@@ -945,5 +1079,5 @@ verify_shared_pool() {
   echo 'PASS shared pool recovery, exactly one publication and release per microservice'
   next_phase devops-hosted-retirement
   MATRIX_DYNAMIC_SERVICE=APPLICATION_PAAS probe_product stop-pool-services
-  echo 'PASS both service deployments stopped and their workload containers removed'
+  echo 'PASS three service deployments stopped and their workload containers removed'
 }

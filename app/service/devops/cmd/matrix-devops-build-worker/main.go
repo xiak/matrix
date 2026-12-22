@@ -154,7 +154,7 @@ func run(ctx context.Context) error {
 		handler,
 		func(workerContext context.Context) error {
 			return runBuildLoop(
-				workerContext,
+				workerContext, devopsv1.MaxPoolNodes,
 				worker.BuildOnce,
 				worker.Heartbeat,
 				buildexecution.HeartbeatInterval,
@@ -165,13 +165,13 @@ func run(ctx context.Context) error {
 }
 
 func runBuildLoop(
-	ctx context.Context,
+	ctx context.Context, limit int,
 	buildOnce func(context.Context) (buildexecution.Result, error),
 	heartbeat func(context.Context) (time.Time, error),
 	heartbeatInterval time.Duration,
 	idlePollInterval time.Duration,
 ) error {
-	if ctx == nil || buildOnce == nil || heartbeat == nil ||
+	if limit < 1 || limit > devopsv1.MaxPoolNodes || ctx == nil || buildOnce == nil || heartbeat == nil ||
 		heartbeatInterval <= 0 || idlePollInterval <= 0 {
 		return errors.New("DevOps build worker loop configuration is invalid")
 	}
@@ -179,13 +179,17 @@ func runBuildLoop(
 	defer cancel()
 	heartbeats := time.NewTicker(heartbeatInterval)
 	defer heartbeats.Stop()
-	idle := time.NewTimer(time.Hour)
-	if !idle.Stop() {
-		<-idle.C
-	}
+	// Probe for another command while a prior verification is waiting on
+	// its remote runner. Only the database may admit a new command.
+	idle := time.NewTicker(idlePollInterval)
 	defer idle.Stop()
-	outcomes := make(chan buildOutcome, 1)
+	pending := 0
+	outcomes := make(chan buildOutcome, limit)
 	startBuild := func() {
+		if pending == limit {
+			return
+		}
+		pending++
 		go func() {
 			result, err := buildOnce(loopContext)
 			outcomes <- buildOutcome{result: result, err: err}
@@ -206,6 +210,7 @@ func runBuildLoop(
 		case <-idle.C:
 			startBuild()
 		case outcome := <-outcomes:
+			pending--
 			if outcome.err != nil {
 				if ctx.Err() != nil {
 					return nil
@@ -216,7 +221,6 @@ func runBuildLoop(
 				startBuild()
 				continue
 			}
-			idle.Reset(idlePollInterval)
 		}
 	}
 }

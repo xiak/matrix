@@ -6,12 +6,22 @@ type Starter = {
   locator: string; digest: string; placementPolicyId: string; secretId: string; secretVersion: string;
   setting: string; configurationDigest: string;
 };
-export type PoolPolicy = { id: string; parallelism: number; paused: boolean; version: number };
-const validPolicy = (p: PoolPolicy) => validName.test(p.id) && positive(p.version) &&
-  (p.parallelism === 1 || p.parallelism === 2) && typeof p.paused === "boolean";
+export type PoolPolicy = { id: string; parallelism: number; paused: boolean; version: number; nodeIds?: string; minNodes?: number };
+const nodeStates = ["STANDBY", "READY", "VERIFYING", "BUILDING", "DRAINING", "OFFLINE"] as const;
+type PoolNode = { id: string; name: string; state: typeof nodeStates[number] };
+const nodeId = /^pool-[a-f0-9]{24}-[a-f0-9]{64}$/;
+const validPolicy = (p: PoolPolicy, nodes?: PoolNode[]) => {
+  if (!validName.test(p.id) || !positive(p.version) || !positive(p.parallelism) || typeof p.paused !== "boolean") return false;
+  if (p.nodeIds === undefined) return p.minNodes === undefined && p.parallelism <= 2;
+  if (typeof p.nodeIds !== "string" || !p.minNodes || !positive(p.minNodes) || p.minNodes > p.parallelism) return false;
+  const ids = p.nodeIds.split(",");
+  return ids.length <= 8 && ids.length >= p.parallelism && ids.every((id, i) => nodeId.test(id) &&
+    (!i || id > ids[i - 1]!) && nodes?.some((n) => n.id === id));
+};
 export type Catalog = {
   digest: string; online: boolean; policy: PoolPolicy; members: Slot["profile"][];
   capacity: {
+    nodes?: PoolNode[];
     sourceConnectionId: string; scope: { tenantId: string }; registryPin: string;
     repositories: Slot["profile"]["binding"][]; hosting: boolean; starter?: Starter;
   };
@@ -108,7 +118,10 @@ export function registrationClient(tenant: string, credential: string, signal: A
     async catalog(source: string) {
       const result = await read<Catalog>(route(source) + "capacity");
       const v = result.capacity;
-      if (typeof result.online !== "boolean" || !result.policy || (result.policy.version !== 0 && !validPolicy(result.policy)) ||
+      if (v.nodes !== undefined && (!Array.isArray(v.nodes) || v.nodes.length > 8 ||
+          new Set(v.nodes.map((n) => n.id)).size !== v.nodes.length ||
+          v.nodes.some((n) => !validName.test(n.name) || !nodeId.test(n.id) || !nodeStates.includes(n.state)))) conflict();
+      if (typeof result.online !== "boolean" || !result.policy || (result.policy.version !== 0 && !validPolicy(result.policy, v.nodes)) ||
           !Array.isArray(result.members) || result.members.length > 16 ||
           result.members.some((m) => m.scope.tenantId !== tenant || m.binding.sourceConnectionId !== source || !validName.test(m.id)) ||
           !digest.test(result.digest) || v.scope.tenantId !== tenant || !digest.test(v.registryPin) ||
@@ -119,17 +132,17 @@ export function registrationClient(tenant: string, credential: string, signal: A
     },
     async configure(data: Catalog, policy: PoolPolicy) {
       const current = data.policy;
-      if (data.capacity.scope.tenantId !== tenant || !validPolicy(policy) || policy.version !== current.version + 1 ||
+      if (data.capacity.scope.tenantId !== tenant || !validPolicy(policy, data.capacity.nodes) || policy.version !== current.version + 1 ||
           (current.version && current.id !== policy.id) || (!data.online && !policy.paused)) conflict();
       const saved = await post<PoolPolicy>(route(data.capacity.sourceConnectionId) + "pool", policy, await fingerprint(policy));
       if (saved.id !== policy.id || saved.paused !== policy.paused || saved.parallelism !== policy.parallelism ||
-          saved.version !== policy.version) conflict();
+          saved.nodeIds !== policy.nodeIds || saved.minNodes !== policy.minNodes || saved.version !== policy.version) conflict();
       return saved;
     },
     async register(c: Registration, data: Catalog, stage: (s: Stage) => void) {
       const v = data.capacity;
       const binding = v.repositories.find((b) => b.externalRepositoryId === c.externalRepositoryId);
-      if (!validPolicy(data.policy) || data.policy.paused || v.scope.tenantId !== tenant || !binding || !validName.test(c.executorId) || !registry.test(c.repository) || c.repository.length > 128 ||
+      if (!validPolicy(data.policy, v.nodes) || data.policy.paused || v.scope.tenantId !== tenant || !binding || !validName.test(c.executorId) || !registry.test(c.repository) || c.repository.length > 128 ||
           !c.authorizeRepository || !data.online || !digest.test(data.digest)) conflict();
       // Check immutable route claims before creating any hosting resources.
       if (data.members.some((m) => m.id !== c.executorId &&
