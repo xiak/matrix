@@ -13,6 +13,7 @@ matrix_go_library(
     visibility = ["//app/service/commerce:__subpackages__"],
     deps = [
         "//app/service/commerce/internal/domain/cost",
+        "//app/service/commerce/internal/domain/publication",
         "//app/service/commerce/internal/domain/quote",
         "//app/service/commerce/internal/usecase",
         "@com_github_jackc_pgx_v5//:pgx",

@@ -11,11 +11,12 @@ import (
 
 	"github.com/xiak/matrix/api/contractjson"
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/cost"
+	"github.com/xiak/matrix/app/service/commerce/internal/domain/publication"
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/quote"
 	"github.com/xiak/matrix/app/service/commerce/internal/usecase"
 )
 
-//go:embed workbench.html workbench.css workbench.js
+//go:embed workbench.html workbench.css workbench.js products.html products.js
 var workbench embed.FS
 
 type Identity func(context.Context, string) (string, string, error)
@@ -23,18 +24,32 @@ type endpoint func(*http.Request, usecase.Grant) (any, error)
 
 func New(s usecase.Service, identity Identity, ready func(context.Context) error) http.Handler {
 	mux := http.NewServeMux()
-	if s.Policy.Workbench != nil {
+	for page, enabled := range map[string]bool{"workbench": s.Policy.Workbench != nil, "products": s.Policy.Publishing != nil} {
+		if !enabled {
+			continue
+		}
 		for ext, typ := range map[string]string{".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8"} {
-			path := "/workbench" + ext
+			path := "/" + page + ext
 			if ext == ".html" {
-				path = "/workbench"
+				path = "/" + page
 			}
 			mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.RawQuery != "" || r.URL.ForceQuery {
 					http.NotFound(w, r)
 					return
 				}
-				asset, err := workbench.ReadFile("workbench" + ext)
+				name := page
+				if ext == ".css" {
+					name = "workbench"
+				}
+				asset, err := workbench.ReadFile(name + ext)
+				if ext == ".html" && s.Policy.Publishing != nil && s.Policy.Workbench != nil {
+					link := `<a href="/products">产品开发与发布中心</a>`
+					if page == "products" {
+						link = `<a href="/workbench">解决方案工作台</a>`
+					}
+					asset = []byte(strings.Replace(string(asset), "<!-- workspace-link -->", link, 1))
+				}
 				if err != nil {
 					http.NotFound(w, r)
 					return
@@ -80,6 +95,27 @@ func New(s usecase.Service, identity Identity, ready func(context.Context) error
 			}
 			result, err := call(r, grant)
 			reply(w, result, err)
+		})
+	}
+	if s.Policy.Publishing != nil {
+		route("GET /v1/products", func(r *http.Request, g usecase.Grant) (any, error) { return s.Studio(r.Context(), g) })
+		route("POST /v1/products", func(r *http.Request, g usecase.Grant) (any, error) {
+			var c publication.Change
+			if !decode(r, &c) {
+				return nil, publication.Invalid
+			}
+			return nil, s.ChangePublication(r.Context(), g, c)
+		})
+		mux.HandleFunc("POST /v1/product-access", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			var q usecase.AccessRequest
+			a := r.Header.Values("Authorization")
+			if r.URL.RawQuery != "" || len(a) != 1 || !strings.HasPrefix(a[0], "Bearer ") || len(a[0]) > 256 || !decode(r, &q) {
+				reply(w, nil, usecase.Denied)
+				return
+			}
+			v, err := s.ProductAccess(r.Context(), a[0][7:], q)
+			reply(w, v, err)
 		})
 	}
 	route("GET /v1/workbench", func(r *http.Request, g usecase.Grant) (any, error) { return s.Workspace(g) })
@@ -242,15 +278,15 @@ func reply(w http.ResponseWriter, out any, err error) {
 		status = 503
 		code := "unavailable"
 		switch err {
-		case usecase.Denied:
+		case usecase.Denied, publication.Denied:
 			status = 403
 		case usecase.Missing:
 			status = 404
-		case quote.Invalid, cost.Invalid:
+		case quote.Invalid, cost.Invalid, publication.Invalid:
 			status = 400
 		case cost.Exhausted, quote.Budget, quote.Outside, quote.Overflow, cost.Overflow, cost.Incomplete:
 			status = 422
-		case quote.Stale, quote.Unavailable, cost.Closed, cost.Conflict:
+		case quote.Stale, quote.Unavailable, cost.Closed, cost.Conflict, publication.Conflict:
 			status = 409
 		}
 		if status != 503 {

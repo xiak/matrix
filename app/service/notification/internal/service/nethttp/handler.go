@@ -1,0 +1,109 @@
+package nethttp
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"github.com/xiak/matrix/api/contractjson"
+	"github.com/xiak/matrix/app/service/notification/internal/domain"
+	"github.com/xiak/matrix/app/service/notification/internal/usecase"
+	"net/http"
+	"strings"
+)
+
+//go:embed inbox.html inbox.css inbox.js
+var assets embed.FS
+
+func New(s usecase.Router, authenticate func(string, string, string) string, ready func(context.Context) error) http.Handler {
+	mux := http.NewServeMux()
+	for path, typ := range map[string]string{"inbox": "text/html", "inbox.css": "text/css", "inbox.js": "text/javascript"} {
+		mux.HandleFunc("GET /"+path, func(w http.ResponseWriter, r *http.Request) {
+			name := path
+			if name == "inbox" {
+				name += ".html"
+			}
+			raw, err := assets.ReadFile(name)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", typ+"; charset=utf-8")
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+			w.Write(raw)
+		})
+	}
+	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
+		if ready(r.Context()) != nil {
+			w.WriteHeader(503)
+			return
+		}
+		w.WriteHeader(204)
+	})
+	route := func(path string, call func(*http.Request, string) (any, error)) {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			a := r.Header.Values("Authorization")
+			if len(a) != 1 || !strings.HasPrefix(a[0], "Bearer ") {
+				w.WriteHeader(403)
+				return
+			}
+			if len(r.Header.Values("X-Matrix-Subscription")) > 1 || len(r.Header.Values("X-Matrix-Tenant")) > 1 {
+				w.WriteHeader(403)
+				return
+			}
+			b := authenticate(a[0][7:], r.Header.Get("X-Matrix-Subscription"), r.Header.Get("X-Matrix-Tenant"))
+			if b == "" {
+				w.WriteHeader(403)
+				return
+			}
+			v, err := call(r, b)
+			if err != nil {
+				switch err {
+				case domain.Invalid:
+					w.WriteHeader(400)
+				case domain.Denied:
+					w.WriteHeader(403)
+				case domain.Missing:
+					w.WriteHeader(404)
+				case domain.Conflict:
+					w.WriteHeader(409)
+				case domain.Limited:
+					w.WriteHeader(429)
+				default:
+					w.WriteHeader(503)
+				}
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(v)
+		})
+	}
+	route("POST /v1/messages", func(r *http.Request, b string) (any, error) {
+		var m domain.Message
+		if r.Header.Get("Content-Type") != "application/json" || contractjson.DecodeObject(r.Body, 2048, &m) != nil {
+			return nil, domain.Invalid
+		}
+		return s.Send(r.Context(), b, m)
+	})
+	route("GET /v1/messages", func(r *http.Request, b string) (any, error) {
+		return s.Recent(r.Context(), b)
+	})
+	route("GET /v1/messages/{id}", func(r *http.Request, b string) (any, error) {
+		return s.Receipt(r.Context(), b, r.PathValue("id"), false)
+	})
+	route("POST /v1/messages/{id}/replay", func(r *http.Request, b string) (any, error) {
+		if r.ContentLength != 0 {
+			return nil, domain.Invalid
+		}
+		return s.Receipt(r.Context(), b, r.PathValue("id"), true)
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.URL.RawQuery != "" || r.URL.ForceQuery {
+			w.WriteHeader(400)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}

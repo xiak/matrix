@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xiak/matrix/api/contractjson"
+	notification "github.com/xiak/matrix/api/notification/v1"
 	"github.com/xiak/matrix/app/service/internal/processconfig"
 	"github.com/xiak/matrix/app/service/internal/processhttp"
 	"github.com/xiak/matrix/app/service/tenancy/internal/data/postgres"
@@ -94,7 +95,35 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	var bindings []notification.Binding
+	if path := env("NOTIFICATIONS_FILE"); path != "" {
+		raw, err := processconfig.ReadFile(path, 65536, true)
+		if err != nil {
+			return err
+		}
+		defer clear(raw)
+		var cfg struct {
+			Bindings []notification.Binding `json:"bindings"`
+		}
+		if contractjson.DecodeObjectBytes(raw, 65536, &cfg) != nil {
+			return domain.Invalid
+		}
+		seen := map[string]bool{}
+		for _, b := range cfg.Bindings {
+			if !b.Valid() || seen[b.Subscription] || !domain.ValidID(b.Tenant) {
+				return domain.Invalid
+			}
+			seen[b.Subscription] = true
+		}
+		bindings = cfg.Bindings
+	}
 	return processhttp.ServeTLSWithBackground(ctx, env("LISTEN_ADDRESS"), h, &tls.Config{
 		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair},
-	}, func(ctx context.Context) error { <-ctx.Done(); return nil })
+	}, func(ctx context.Context) error {
+		for _, b := range bindings {
+			go b.Run(ctx, db)
+		}
+		<-ctx.Done()
+		return nil
+	})
 }

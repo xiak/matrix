@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>消息通知中心 · MATRIX</title>
+    <link rel="stylesheet" href="/inbox.css" />
+    <script src="/inbox.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div>
+        MATRIX　 /　消息通知中心<button hidden id="logout">切换订阅</button>
+      </div>
+    </header>
+    <main>
+      <strong>NOTIFICATIONS</strong>
+      <h1>消息通知中心</h1>
+      <p role="status" id="status"></p>
+      <form id="login" autocomplete="off">
+        <label
+          >订阅访问凭证<input
+            type="password"
+            required
+            id="credential"
+            autocomplete="off" /></label
+        ><button>进入消息中心</button>
+      </form>
+      <section id="inbox" hidden>
+        <form id="find">
+          <label
+            >消息编号<input
+              id="reference"
+              maxlength="96"
+              placeholder="留空查看最近 50 条"
+              pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,95}" /></label
+          ><button>查找与刷新</button>
+        </form>
+        <div id="list"></div>
+      </section>
+    </main>
+  </body>
+</html>

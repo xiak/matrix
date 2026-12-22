@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xiak/matrix/api/contractjson"
+	notification "github.com/xiak/matrix/api/notification/v1"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/data/elk"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/data/identity"
 	"github.com/xiak/matrix/app/service/businessaudit/internal/data/postgres"
@@ -49,14 +50,15 @@ type reviewConfig struct {
 	Query         elk.Access         `json:"query"`
 }
 type workspace struct {
-	Relocation *relocation   `json:"relocation,omitempty"`
-	Review     *reviewConfig `json:"review,omitempty"`
-	Projection *elk.Config   `json:"projection,omitempty"`
-	ID         string        `json:"id"`
-	DSN        string        `json:"dsn"`
-	Plan       domain.Plan   `json:"plan"`
-	Approved   []domain.Plan `json:"approvedPlans,omitempty"`
-	Sources    []struct {
+	Notifications *notification.Binding `json:"notifications,omitempty"`
+	Relocation    *relocation           `json:"relocation,omitempty"`
+	Review        *reviewConfig         `json:"review,omitempty"`
+	Projection    *elk.Config           `json:"projection,omitempty"`
+	ID            string                `json:"id"`
+	DSN           string                `json:"dsn"`
+	Plan          domain.Plan           `json:"plan"`
+	Approved      []domain.Plan         `json:"approvedPlans,omitempty"`
+	Sources       []struct {
 		ID         string    `json:"id"`
 		Credential string    `json:"credential"`
 		Audience   string    `json:"audience"`
@@ -470,8 +472,18 @@ func run(ctx context.Context, args []string) error {
 		}
 		return domain.Invalid
 	}
+	for _, ws := range cfg.Workspaces {
+		if b := ws.Notifications; b != nil && (!b.Valid() || b.Tenant != ws.ID) {
+			return domain.Invalid
+		}
+	}
 	return serveAudit(ctx, handler, func(ctx context.Context) error {
 		var workers sync.WaitGroup
+		for _, ws := range cfg.Workspaces {
+			if b := ws.Notifications; b != nil {
+				workers.Go(func() { b.Run(ctx, ledgers[ws.ID]) })
+			}
+		}
 		for _, m := range moves {
 			workers.Go(func() { m.Run(ctx) })
 		}

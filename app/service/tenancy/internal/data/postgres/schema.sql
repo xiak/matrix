@@ -61,3 +61,8 @@ GRANT SELECT, UPDATE(closed_at) ON tenancy.installation TO tenancy_runtime;
 GRANT SELECT,INSERT,UPDATE ON tenancy.enterprises TO tenancy_runtime;
 GRANT SELECT,INSERT,UPDATE,DELETE ON tenancy.invitations,tenancy.members,tenancy.sessions TO tenancy_runtime;
 GRANT INSERT ON tenancy.receipts TO tenancy_runtime;
+CREATE TABLE IF NOT EXISTS tenancy.notification_receipts(
+ binding text NOT NULL, reference text NOT NULL, message_id text NOT NULL,
+ PRIMARY KEY(binding,reference)
+);
+GRANT SELECT,INSERT ON tenancy.notification_receipts TO tenancy_runtime;

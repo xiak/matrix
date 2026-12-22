@@ -1,0 +1,27 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "architecture_sources")
+
+go_test(
+    name = "publication_test",
+    srcs = [
+        "channels_test.go",
+        "lifecycle_test.go",
+        "meter_test.go",
+        "runtime_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deps = [
+        "//api/contractjson",
+        "//app/adapter/apphosting/compose",
+        "//app/service/commerce/internal/data/postgres",
+        "//app/service/commerce/internal/domain/cost",
+        "//app/service/commerce/internal/domain/publication",
+        "//app/service/commerce/internal/domain/quote",
+        "//app/service/commerce/internal/service/nethttp",
+        "//app/service/commerce/internal/usecase",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_rabbitmq_amqp091_go//:amqp091-go",
+    ],
+)
+
+architecture_sources()

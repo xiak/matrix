@@ -85,3 +85,11 @@ CREATE TABLE IF NOT EXISTS commerce.pool_history(
  PRIMARY KEY(pool,revision)
 );
 GRANT SELECT,INSERT ON commerce.pool_history TO commerce_runtime;
+
+CREATE TABLE IF NOT EXISTS commerce.publication_history(
+ revision bigint PRIMARY KEY CHECK(revision>0),
+ snapshot jsonb NOT NULL CHECK((snapshot->>'revision')::bigint=revision),
+ command jsonb NOT NULL, account text NOT NULL, actor text NOT NULL,
+ changed timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+GRANT SELECT,INSERT ON commerce.publication_history TO commerce_runtime;

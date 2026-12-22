@@ -1,0 +1,193 @@
+// Package delivery resolves operator-bound subscriptions. No caller may supply
+// a callback, recipient, tenant or routing key in the message payload.
+package delivery
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/mail"
+	"net/smtp"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/xiak/matrix/app/service/notification/internal/domain"
+)
+
+type Subscription struct {
+	Tenant   string   `json:"tenant"`
+	Consumer string   `json:"consumer"`
+	Digest   string   `json:"digest"`
+	Kinds    []string `json:"kinds"`
+	Webhook  string   `json:"webhook,omitempty"`
+	Secret   string   `json:"secret,omitempty"`
+	Mailbox  string   `json:"mailbox,omitempty"`
+}
+type Routes struct {
+	Registry      string                  `json:"registry"`
+	Release       string                  `json:"release"`
+	Credential    string                  `json:"credential"`
+	Subscriptions map[string]Subscription `json:"subscriptions"`
+	SMTP          string                  `json:"smtp,omitempty"`
+	client        *http.Client
+}
+
+func secure(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
+}
+func (r *Routes) Prepare() error {
+	if !secure(r.Registry) || len(r.Credential) < 32 || len(r.Subscriptions) == 0 || len(strings.Split(r.Release, "/")) != 4 {
+		return domain.Invalid
+	}
+	seen := map[string]bool{}
+	for binding, s := range r.Subscriptions {
+		hash, e := hex.DecodeString(s.Digest)
+		if !domain.ValidKey(binding) || !domain.ValidKey(s.Tenant) || !domain.ValidKey(s.Consumer) || e != nil || len(hash) != 32 || hex.EncodeToString(hash) != s.Digest || seen[s.Digest] || len(s.Kinds) == 0 {
+			return domain.Invalid
+		}
+		seen[s.Digest] = true
+		for _, kind := range s.Kinds {
+			if (domain.Message{Kind: kind}).Title() == "" {
+				return domain.Invalid
+			}
+		}
+		if s.Webhook != "" && (!secure(s.Webhook) || len(s.Secret) < 32) {
+			return domain.Invalid
+		}
+		if s.Mailbox != "" {
+			a, e := mail.ParseAddress(s.Mailbox)
+			host, _, err := net.SplitHostPort(r.SMTP)
+			if e != nil || a.Address != s.Mailbox || err != nil || host == "" {
+				return domain.Invalid
+			}
+		}
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
+	r.client = &http.Client{Transport: tr, Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return nil
+}
+func (r Routes) Authenticate(key, binding, tenant string) string {
+	if len(key) < 32 || len(key) > 256 {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(key))
+	h := hex.EncodeToString(sum[:])
+	for id, s := range r.Subscriptions {
+		if subtle.ConstantTimeCompare([]byte(h), []byte(s.Digest)) == 1 && (binding == "" && tenant == "" || binding == id && tenant == s.Tenant) {
+			return id
+		}
+	}
+	return ""
+}
+func (r Routes) Permits(id string, m domain.Message) bool {
+	s, ok := r.Subscriptions[id]
+	if !ok {
+		return false
+	}
+	for _, kind := range s.Kinds {
+		if kind == m.Kind {
+			return m.Channel == "inbox" || m.Channel == "webhook" && s.Webhook != "" || m.Channel == "email" && s.Mailbox != ""
+		}
+	}
+	return false
+}
+func (r Routes) Limit(ctx context.Context, id string) (int64, error) {
+	s, ok := r.Subscriptions[id]
+	if !ok {
+		return 0, domain.Denied
+	}
+	body, _ := json.Marshal(map[string]string{"binding": id, "key": r.Release, "tenant": s.Tenant, "consumer": s.Consumer})
+	req, err := http.NewRequestWithContext(ctx, "POST", r.Registry+"/v1/product-access", bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+r.Credential)
+	res, err := r.client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer res.Body.Close()
+	var c struct {
+		PerMinute int64 `json:"perMinute"`
+	}
+	if res.StatusCode == 403 {
+		return 0, domain.Denied
+	}
+	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&c) != nil || c.PerMinute < 1 {
+		return 0, fmt.Errorf("access unavailable")
+	}
+	return c.PerMinute, nil
+}
+func (r Routes) Deliver(ctx context.Context, id string, m domain.Receipt) error {
+	s := r.Subscriptions[id]
+	delivery := fmt.Sprintf("%x", sha256.Sum256([]byte(id+"/"+m.ID)))
+	if m.Channel == "email" {
+		return r.mail(ctx, s.Mailbox, delivery, m.Title)
+	}
+	if m.Channel != "webhook" || s.Webhook == "" {
+		return domain.Denied
+	}
+	raw, _ := json.Marshal(map[string]string{"deliveryId": delivery, "kind": m.Kind, "title": m.Title})
+	req, err := http.NewRequestWithContext(ctx, "POST", s.Webhook, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	mac := hmac.New(sha256.New, []byte(s.Secret))
+	mac.Write(raw)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", delivery)
+	req.Header.Set("X-Matrix-Signature", hex.EncodeToString(mac.Sum(nil)))
+	res, err := r.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		return fmt.Errorf("webhook rejected")
+	}
+	return nil
+}
+func (r Routes) mail(ctx context.Context, to, id, title string) error {
+	host, _, _ := net.SplitHostPort(r.SMTP)
+	d := tls.Dialer{Config: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}}
+	conn, err := d.DialContext(ctx, "tcp", r.SMTP)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	c, err := smtp.NewClient(conn, host)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if err = c.Mail("notification@matrix.invalid"); err != nil {
+		return err
+	}
+	if err = c.Rcpt(to); err != nil {
+		return err
+	}
+	w, err := c.Data()
+	if err != nil {
+		return err
+	}
+	if _, err = fmt.Fprintf(w, "From: notification@matrix.invalid\r\nTo: %s\r\nMessage-ID: <%s@matrix.invalid>\r\nSubject: MATRIX notification\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n", to, id, title); err != nil {
+		return err
+	}
+	return w.Close()
+}

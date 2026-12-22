@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/cost"
+	"github.com/xiak/matrix/app/service/commerce/internal/domain/publication"
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/quote"
 	"github.com/xiak/matrix/app/service/commerce/internal/usecase"
 )
@@ -89,6 +90,26 @@ func (db Database) Check(ctx context.Context) error {
 		return usecase.Denied
 	}
 	return nil
+}
+
+func (db Database) Registry(ctx context.Context) (r publication.Registry, err error) {
+	err = db.Pool.QueryRow(ctx, `SELECT coalesce((SELECT snapshot FROM commerce.publication_history ORDER BY revision DESC LIMIT 1),'{}'::jsonb)
+ FROM commerce.active WHERE fingerprint=$1`, db.fingerprint).Scan(&r)
+	return
+}
+func (db Database) RecordRelease(ctx context.Context, r publication.Registry, c publication.Change, account, actor string) error {
+	return db.write(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `INSERT INTO commerce.publication_history(revision,snapshot,command,account,actor)
+ SELECT $1,$2,$3,$4,$5 WHERE $1::bigint=coalesce((SELECT max(revision) FROM commerce.publication_history),0)+1
+ ON CONFLICT DO NOTHING`, r.Revision, r, c, account, actor)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return publication.Conflict
+		}
+		return nil
+	})
 }
 
 func (db Database) write(ctx context.Context, fn func(pgx.Tx) error) error {

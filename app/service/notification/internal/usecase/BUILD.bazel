@@ -1,0 +1,9 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "usecase",
+    srcs = ["router.go"],
+    importpath = "github.com/xiak/matrix/app/service/notification/internal/usecase",
+    visibility = ["//app/service/notification:__subpackages__"],
+    deps = ["//app/service/notification/internal/domain"],
+)
