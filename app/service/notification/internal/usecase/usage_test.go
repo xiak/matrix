@@ -1,6 +1,8 @@
 package usecase
 
 import (
+	"context"
+	"github.com/xiak/matrix/app/service/notification/internal/domain"
 	"sync"
 	"testing"
 )
@@ -73,5 +75,31 @@ func TestPoolSnapshotIsAtomicAndSeparatedFromDedicatedWindows(t *testing.T) {
 	u.begin("tenancy", "inbox")(true, true)
 	if u.ReadPool("webhook").Instance == end.Instance {
 		t.Fatal("mixed channels in a single cost window")
+	}
+}
+
+type flushProbe func()
+
+func (p flushProbe) CloseIdleWebhooks() { p() }
+func (p flushProbe) Deliver(context.Context, string, domain.Receipt) error {
+	panic("unexpected delivery")
+}
+func TestFlushRejectsRacingHandoffs(t *testing.T) {
+	u := NewUsage("test")
+	called := false
+	r := Router{Usage: u, Channel: flushProbe(func() { called = true })}
+	finish := u.begin("a", "webhook")
+	if r.FlushWebhooks() != domain.Conflict || called {
+		t.Fatal("flushed unresolved delivery")
+	}
+	finish(true, true)
+	if r.FlushWebhooks() != nil || !called {
+		t.Fatal("did not flush drained window")
+	}
+	for _, ch := range []string{"email", "webhook"} {
+		r.Channel = flushProbe(func() { u.begin("a", ch)(true, true) })
+		if r.FlushWebhooks() != domain.Conflict {
+			t.Fatal("overlap missed", ch)
+		}
 	}
 }

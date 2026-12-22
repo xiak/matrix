@@ -42,6 +42,22 @@ func New(s usecase.Router, authenticate func(string, string, string) string, met
 			}
 		}
 	}
+	mux.HandleFunc("POST /v1/pool-meters/webhook/flush", func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Values("Authorization")
+		if len(auth) != 1 || !strings.HasPrefix(auth[0], "Bearer ") || !poolMeter(auth[0][7:]) {
+			w.WriteHeader(403)
+			return
+		}
+		if r.ContentLength != 0 {
+			w.WriteHeader(400)
+			return
+		}
+		if e := s.FlushWebhooks(); e != nil {
+			w.WriteHeader(409)
+			return
+		}
+		w.WriteHeader(204)
+	})
 	if dispatcher != nil {
 		mux.HandleFunc("GET /v1/dispatch-pools", func(w http.ResponseWriter, r *http.Request) {
 			auth := r.Header.Values("Authorization")

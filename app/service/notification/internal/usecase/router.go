@@ -21,6 +21,7 @@ type Authority interface {
 	Permits(string, domain.Message) bool
 }
 type Channel interface {
+	CloseIdleWebhooks()
 	Deliver(context.Context, string, domain.Receipt) error
 }
 type Router struct {
@@ -101,4 +102,19 @@ func (s Router) Dispatch(ctx context.Context, binding, id string) error {
 	err = s.Store.Save(ctx, binding, r, next, delay)
 	finish(ok, err == nil)
 	return err
+}
+
+// FlushWebhooks is an explicit collection barrier, never a side effect of
+// reading a meter. Reject a concurrent handoff instead of cutting it in two.
+func (s Router) FlushWebhooks() error {
+	before := s.Usage.ReadPool("webhook")
+	if before.Unresolved != 0 {
+		return domain.Conflict
+	}
+	s.Channel.CloseIdleWebhooks()
+	after := s.Usage.ReadPool("webhook")
+	if after.Unresolved != 0 || before.Instance != after.Instance || before.Attempts != after.Attempts {
+		return domain.Conflict
+	}
+	return nil
 }
