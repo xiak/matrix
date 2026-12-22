@@ -1,12 +1,16 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
+import { installedRoutes } from "../repositories/delivery";
+import DevOpsWorkspace from "./DevOpsWorkspace";
 import PipelineConsole from "./PipelineConsole";
 
 const expire = vi.fn();
 vi.mock("@/features/auth/application/RoleSessionProvider", () => ({ useExpireEffectiveCredential: () => expire }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
+const body = (id: string) => ({ metadata: { id, scope: { tenantId: "tenant" }, resourceVersion: 1 } });
+const missing = () => Response.json({ code: "NOT_FOUND" }, { status: 404 });
 const digest = "sha256:" + "a".repeat(64);
 const commit = "2".repeat(40);
 const runId = "pipeline-run-" + "b".repeat(48);
@@ -19,9 +23,12 @@ const state = {
   checks: [{ runId, state: "SUCCEEDED", headCommit: candidate.headCommit, changeNumber: 23, updatedAt: observedAt }],
   deliveries: [{ candidate, phase: "PUBLISHED", attempt: 2, observedAt, artifact }], artifacts: [artifact]
 };
-const view = (id = "tenant") => <LocaleProvider><PipelineConsole tenant={id} credential="browser" /></LocaleProvider>;
+const view = (id = "tenant") => <LocaleProvider><PipelineConsole routes={installedRoutes} tenant={id} credential="browser" directory={{
+  projects: [{ id: "sales", name: "Sales" }], connections: [{ id: "source", name: "commerce" }],
+  pipelines: ["orders", "dispatch", "another-pipeline"].map((key) => ({ id: key, projectId: "sales", name: key }))
+}} project="sales" hosting canProvision canCreate onCreated={() => {}} /></LocaleProvider>;
 function load(id = "orders") {
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: id } });
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: id } });
   fireEvent.click(screen.getByRole("button", { name: /查看|刷新|View|Refresh/ }));
 }
 
@@ -116,7 +123,7 @@ const configured = {
 async function enterSetup() {
   render(view());
   fireEvent.click(screen.getByRole("button", { name: /创建流水线|Create pipeline/ }));
-  fireEvent.change(screen.getByRole("textbox", { name: /代码源标识|source ID/ }), { target: { value: "source" } });
+  fireEvent.change(screen.getByRole("combobox", { name: /Gitea/ }), { target: { value: "source" } });
   fireEvent.click(screen.getByRole("button", { name: /查找仓库|Find repositories/ }));
   fireEvent.click(await screen.findByRole("button", { name: /选择仓库|Use repository/ }));
 }
@@ -125,7 +132,7 @@ it("rejects an executor advertised outside the effective tenant", async () => {
   vi.stubGlobal("fetch", f);
   render(view());
   fireEvent.click(screen.getByRole("button", { name: /创建流水线|Create pipeline/ }));
-  fireEvent.change(screen.getByRole("textbox", { name: /代码源标识|source ID/ }), { target: { value: "source" } });
+  fireEvent.change(screen.getByRole("combobox", { name: /Gitea/ }), { target: { value: "source" } });
   fireEvent.click(screen.getByRole("button", { name: /查找仓库|Find repositories/ }));
   await screen.findByText(/同名资源不匹配|existing resource differs/);
   expect(f).toHaveBeenCalledTimes(1);
@@ -133,8 +140,6 @@ it("rejects an executor advertised outside the effective tenant", async () => {
 });
 
 it("enables a confirmed revision through the form and drains the selected executor by version", async () => {
-  const body = (id: string) => ({ metadata: { id, scope: { tenantId: "tenant" }, resourceVersion: 1 } });
-  const missing = () => Response.json({ code: "NOT_FOUND" }, { status: 404 });
   const source = { ...body("source"), spec: slot.profile.source };
   const binding = { ...body("orders-repo"), spec: slot.profile.binding, projectId: "sales" };
   const pipeline = { ...body("orders"), projectId: "sales", draft: { spec: {
@@ -151,7 +156,7 @@ it("enables a confirmed revision through the form and drains the selected execut
   }
   vi.stubGlobal("fetch", f);
   await enterSetup();
-  for (const [field, value] of [["new-project", "sales"], ["new-binding", "orders-repo"], ["new-pipeline", "orders"], ["go-entry", "./cmd/orders"]]) {
+  for (const [field, value] of [["new-binding", "orders-repo"], ["new-pipeline", "orders"], ["go-entry", "./cmd/orders"]]) {
     fireEvent.change(document.querySelector('input[name="' + field + '"]')!, { target: { value } });
   }
   fireEvent.click(screen.getByRole("button", { name: /发布后自动部署|Automatically deploy/ }));
@@ -168,15 +173,19 @@ it("enables a confirmed revision through the form and drains the selected execut
 
 it("needs explicit repository consent and refuses a stale hosting generation before registering", async () => {
   const capacity = { scope: { tenantId: "tenant" }, sourceConnectionId: "source", registryPin: digest,
-    repositories: [slot.profile.binding], hosting: true };
+    repositories: [slot.profile.binding], artifactRepositories: ["team/orders"], hosting: true };
   const stale = { metadata: { id: "prod", scope: { tenantId: "tenant" }, resourceVersion: 4 },
     generation: 3, status: { phase: "READY", observedGeneration: 2, observedApplicationRevisionId: "previous" },
     spec: { applicationRevisionId: "current", components: [{ name: "web", replicas: 1 }] } };
   const requests = vi.fn().mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json({ online: true, digest, capacity, policy: { id: "commerce", parallelism: 1, paused: false, version: 2 }, members: [] }))
-    .mockResolvedValueOnce(Response.json(stale));
+    .mockResolvedValueOnce(Response.json({ scope: { tenantId: "tenant" }, items: [{ ...stale,
+      status: { phase: "READY", observedGeneration: 3, observedApplicationRevisionId: "current" }
+    }] })).mockResolvedValueOnce(Response.json({ metadata: { id: "current", scope: { tenantId: "tenant" } },
+      spec: { applicationId: "orders", components: [{ name: "web" }] } }))
+    .mockResolvedValueOnce(Response.json({ ...stale, metadata: { ...stale.metadata, resourceVersion: 5 } }));
   vi.stubGlobal("fetch", requests);
   render(view());
-  const fill = (key: string, value: string) => fireEvent.change(document.querySelector('input[name="' + key + '"]')!, { target: { value } });
+  const fill = (key: string, value: string) => fireEvent.change(document.querySelector('[name="' + key + '"]')!, { target: { value } });
   fireEvent.click(screen.getByRole("button", { name: /创建流水线|Create pipeline/ }));
   fill("connection","source");
   fireEvent.click(screen.getByRole("button", { name: /查找仓库|Find repositories/ }));
@@ -187,11 +196,12 @@ it("needs explicit repository consent and refuses a stale hosting generation bef
   expect((confirm as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole("checkbox"));
   fireEvent.click(screen.getByRole("button", { name: /关联已有|Link existing/ }));
-  fill("applicationId","orders");
-  fill("deploymentId","prod");
+  fireEvent.click(await screen.findByRole("radio", { name: /orders \/ prod \/ web/ }));
+  expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(screen.getByRole("checkbox"));
   fireEvent.click(confirm);
   await screen.findByText(/同名资源不匹配|existing resource differs/);
-  expect(requests).toHaveBeenCalledTimes(3);
+  expect(requests).toHaveBeenCalledTimes(5);
   for (const [,init] of requests.mock.calls) expect(init.method).not.toBe("POST");
 });
 
@@ -206,7 +216,7 @@ it("requires a separate rollback confirmation and discards that confirmation on 
   load();
   fireEvent.click(await screen.findByRole("button", { name: /回滚部署|Roll back deployment/ }));
   await screen.findByRole("button", { name: /确认回滚|Confirm rollback/ });
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "another-pipeline" } });
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "another-pipeline" } });
   expect(screen.queryByRole("button", { name: /确认回滚|Confirm rollback/ })).toBeNull();
   expect(f).toHaveBeenCalledTimes(1);
 });
@@ -223,7 +233,7 @@ it("changes the budget and drains a pool without rewriting its registered pipeli
   vi.stubGlobal("fetch", f);
   render(view());
   fireEvent.click(screen.getByRole("button", { name: /管理执行器池|Manage executor pool/ }));
-  fireEvent.change(screen.getByRole("textbox", { name: /代码源标识|source ID/ }), { target: { value: "source" } });
+  fireEvent.change(screen.getByRole("combobox", { name: /Gitea/ }), { target: { value: "source" } });
   fireEvent.click(screen.getByRole("button", { name: /打开执行器池|Open pool/ }));
   await screen.findByText("orders");
   fireEvent.click(screen.getByRole("button", { name: /2 个名额|2 concurrent/ }));
@@ -240,7 +250,7 @@ it("opens a second authorization without reusing the first pipeline's consent or
   vi.stubGlobal("fetch", f);
   render(view());
   fireEvent.click(screen.getByRole("button", { name: /创建流水线|Create pipeline/ }));
-  fireEvent.change(screen.getByRole("textbox", { name: /代码源标识|source ID/ }), { target: { value: "source" } });
+  fireEvent.change(screen.getByRole("combobox", { name: /Gitea/ }), { target: { value: "source" } });
   fireEvent.click(screen.getByRole("button", { name: /查找仓库|Find repositories/ }));
   fireEvent.click(await screen.findByRole("button", { name: /向池中添加流水线|Add pipeline to pool/ }));
   expect((await screen.findByRole("checkbox") as HTMLInputElement).checked).toBe(false);
@@ -262,7 +272,7 @@ it("scales only selected nodes and refreshes observed state without changing mem
   vi.stubGlobal("fetch", f);
   render(view());
   fireEvent.click(screen.getByRole("button", { name: /管理执行器池|Manage executor pool/ }));
-  fireEvent.change(screen.getByRole("textbox", { name: /代码源标识|source ID/ }), { target: { value: "source" } });
+  fireEvent.change(screen.getByRole("combobox", { name: /Gitea/ }), { target: { value: "source" } });
   fireEvent.click(screen.getByRole("button", { name: /打开执行器池|Open pool/ }));
   const choices = await screen.findAllByRole("checkbox");
   expect(choices).toHaveLength(3);
@@ -288,7 +298,7 @@ it("configures private cloud scale to zero without sending instance or access de
   vi.stubGlobal("fetch", f);
   render(view());
   fireEvent.click(screen.getByRole("button", { name: /管理执行器池|Manage executor pool/ }));
-  fireEvent.change(screen.getByRole("textbox", { name: /代码源标识|source ID/ }), { target: { value: "source" } });
+  fireEvent.change(screen.getByRole("combobox", { name: /Gitea/ }), { target: { value: "source" } });
   fireEvent.click(screen.getByRole("button", { name: /打开执行器池|Open pool/ }));
   fireEvent.click(await screen.findByRole("checkbox", { name: /east/ }));
   fireEvent.click(screen.getByRole("button", { name: /30 秒后回收|Reclaim after 30s/ }));
@@ -296,4 +306,87 @@ it("configures private cloud scale to zero without sending instance or access de
   fireEvent.click(screen.getByRole("button", { name: /保存执行器池|Save pool/ }));
   await screen.findByText(/执行器池已启用|Pool enabled/);
   expect(JSON.parse(f.mock.calls[2]![1].body)).toEqual(policy);
+});
+
+const product = (closed = false) => <LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser"
+  git zot hosting canProvision salesClosed={closed} version="1.0" /></LocaleProvider>;
+const page = (items: unknown[], extra: object = {}) => Response.json({ scope: { tenantId: "tenant" }, items, ...extra });
+
+it("opens a tenant from the signed product workspace and continues in the created project", async () => {
+  const f = vi.fn();
+  for (const reply of [page([]), page([]), page([]), missing(), Response.json(body("sales")),
+    page([{ id: "sales", name: "Sales" }]), page([{ id: "source", name: "commerce" }]), page([])]) f.mockResolvedValueOnce(reply);
+  vi.stubGlobal("fetch", f);
+  render(product());
+  fireEvent.change(await screen.findByRole("textbox"), { target: { value: "sales" } });
+  fireEvent.click(screen.getByRole("button", { name: /开通并创建项目|Enable and create project/ }));
+  await screen.findByRole("option", { name: /Sales/ });
+  const writes = f.mock.calls.filter(([, init]) => init.method === "POST");
+  expect(writes).toHaveLength(1);
+  expect(writes[0]?.[0]).toBe("/api/platform/devops/v1/projects");
+  expect(JSON.parse(writes[0]?.[1].body)).toEqual({ id: "sales", name: "sales" });
+  expect(document.querySelector('input[name="pipeline"]')).toBeNull();
+});
+
+it("rejects directory pages crossing tenant boundaries and never treats denied discovery as an empty project", async () => {
+  const f = vi.fn().mockResolvedValueOnce(page([{ id: "orders", name: "Orders" }], { nextAfter: "orders" }))
+    .mockResolvedValueOnce(page([], { scope: { tenantId: "other" } }))
+    .mockResolvedValueOnce(Response.json({}, { status: 403 }));
+  vi.stubGlobal("fetch", f);
+  render(product());
+  await screen.findByText(/同名资源不匹配|existing resource differs/);
+  expect(f.mock.calls[1]?.[0]).toBe("/api/platform/devops/v1/projects?after=orders");
+  fireEvent.click(screen.getByRole("button", { name: /刷新资源|Reload resources/ }));
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(3));
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.queryByText("Orders")).toBeNull();
+});
+
+it("retains read access while sales are closed and scopes pipelines to the selected project", async () => {
+  const f = vi.fn().mockResolvedValueOnce(page([{ id: "billing", name: "Billing" }, { id: "sales", name: "Sales" }]))
+    .mockResolvedValueOnce(page([])).mockResolvedValueOnce(page([{ id: "orders", projectId: "sales", name: "Orders" }]));
+  vi.stubGlobal("fetch", f);
+  render(product(true));
+  await screen.findByRole("option", { name: /Billing/ });
+  expect(screen.queryByRole("option", { name: /Orders/ })).toBeNull();
+  fireEvent.change(document.querySelector('select[name="project"]')!, { target: { value: "sales" } });
+  await screen.findByRole("option", { name: /Orders/ });
+  expect((screen.getByRole("button", { name: /创建流水线|Create pipeline/ }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: /新建项目|New project/ })).toBeNull();
+});
+
+it("uses the combined gateway throughout discovery without constructing a route from the product listing", async () => {
+  const f = vi.fn().mockResolvedValueOnce(page([{ id: "orders", name: "Orders" }]))
+    .mockResolvedValueOnce(page([{ id: "team", name: "Team" }])).mockResolvedValueOnce(page([]));
+  vi.stubGlobal("fetch", f);
+  render(<LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser"
+    routes={{ devops: "/api/devops/v1/", hosting: "/api/paas/v1/" }}
+    git={false} zot={false} hosting canProvision salesClosed={false} version="1.0" /></LocaleProvider>);
+  await screen.findByRole("option", { name: /Orders/ });
+  expect(f.mock.calls.map(([url]) => url)).toEqual(["/api/devops/v1/projects", "/api/devops/v1/source-connections", "/api/devops/v1/pipelines"]);
+  expect((screen.getByRole("button", { name: /创建流水线|Create pipeline/ }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("opens a listed pipeline and switches to live hosting targets without retaining the previous artifact", async () => {
+  const scope = { tenantId: "tenant" };
+  const f = vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(page([
+    { metadata: { id: "live", scope, resourceVersion: 9 }, generation: 2, spec: {
+      applicationRevisionId: "app-v2", components: [{ name: "web", replicas: 1 }, { name: "sleeping", replicas: 0 }]
+    }, status: { phase: "READY", observedGeneration: 2, observedApplicationRevisionId: "app-v2" } }
+  ])).mockResolvedValueOnce(Response.json({ metadata: { id: "app-v2", scope },
+    spec: { applicationId: "orders-app", components: [{ name: "web" }, { name: "sleeping" }] } }));
+  vi.stubGlobal("fetch", f);
+  const section = (tab: "environments" | "pipelines") => <LocaleProvider><PipelineConsole key={tab} view={tab}
+    tenant="tenant" credential="browser" routes={installedRoutes} canProvision canCreate hosting project="sales" onCreated={() => {}}
+    directory={{ connections: [], pipelines: [{ name: "Order delivery", id: "orders", projectId: "sales" }], projects: [] }}
+  /></LocaleProvider>;
+  const screenView = render(section("pipelines"));
+  fireEvent.click(screen.getByRole("button", { name: /^查看$|^View$/ }));
+  await screen.findByText(artifact.id);
+  screenView.rerender(section("environments"));
+  await screen.findByText("live / web");
+  expect(screen.queryByText(/sleeping/)).toBeNull();
+  expect(screen.queryByText(artifact.id)).toBeNull();
+  expect(f.mock.calls.map(([url]) => url)).toEqual(["/api/platform/devops/v1/pipelines/orders/delivery",
+    "/api/platform/paas/v1/deployments", "/api/platform/paas/v1/application-revisions/app-v2"]);
 });

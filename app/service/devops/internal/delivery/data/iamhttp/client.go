@@ -77,11 +77,14 @@ func (client *Client) Authorize(
 	if err != nil {
 		return port.Authorization{}, port.ErrUnauthenticated
 	}
+	mode, usage := iamv1.AuthorizationResourceInstance, iamv1.AuthorizationCollectionUsage("")
+	if request.List {
+		mode, usage = iamv1.AuthorizationResourceCollection, iamv1.AuthorizationCollectionList
+	}
 	iamRequest, err := iamv1.NewAuthorizationRequest(
 		request.Action,
 		request.Resource,
-		iamv1.AuthorizationResourceInstance,
-		"",
+		mode, usage,
 		request.RequestID,
 		request.CorrelationID,
 	)
@@ -128,15 +131,13 @@ func authorizationFromDecision(
 	if err != nil {
 		return port.Authorization{}, port.ErrAuthorizationUnavailable
 	}
-	authorization := port.Authorization{
+	authorization := port.Authorization{List: request.List,
 		TenantID:   devopsv1.TenantID(decision.TenantID),
 		Subject:    devopsv1.SubjectRef{Kind: subjectKind, ID: string(decision.Subject.ID)},
 		DecisionID: string(decision.ID), Action: decision.Action, Resource: decision.Resource,
 		RequestID: decision.RequestID, CorrelationID: request.CorrelationID, TraceParent: request.TraceParent,
 	}
-	if port.ValidateAuthorizationForRequest(
-		authorization, request.Action, request.Resource.Kind, devopsv1.ResourceID(request.Resource.ID),
-	) != nil {
+	if port.ValidateDecision(authorization, request) != nil {
 		return port.Authorization{}, port.ErrAuthorizationUnavailable
 	}
 	return authorization, nil

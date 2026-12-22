@@ -45,9 +45,16 @@ const valid = (pattern: RegExp, input: unknown) => typeof input === "string" && 
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
 function reject(): never { throw new Error("INVALID_DELIVERY_TIMELINE"); }
 
-export function deliveryClient(tenant: string, credential: string) {
+// The installed shell selects a fixed gateway at build time. Browser input and
+// inventory metadata can never supply a URL for the user credential.
+export type DeliveryRoutes =
+  | { devops: "/api/platform/devops/v1/"; hosting: "/api/platform/paas/v1/" }
+  | { devops: "/api/devops/v1/"; hosting: "/api/paas/v1/" };
+export const installedRoutes: DeliveryRoutes = { devops: "/api/platform/devops/v1/", hosting: "/api/platform/paas/v1/" };
+
+export function deliveryClient(tenant: string, credential: string, routes: DeliveryRoutes) {
   const read = <T,>(resource: string, signal: AbortSignal) =>
-    requestJSON<T>("/api/platform/devops/v1/" + resource, { signal, headers: { Authorization: "Bearer " + credential } });
+    requestJSON<T>(routes.devops + resource, { signal, headers: { Authorization: "Bearer " + credential } });
   return {
     async timeline(id: string, signal: AbortSignal) {
       if (!tenant || !pipelineID.test(id)) reject();

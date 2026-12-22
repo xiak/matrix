@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { ClipboardList, LayoutDashboard, ShieldCheck } from "lucide-react";
@@ -8,13 +8,13 @@ import { Alert, App, Brand, Button, useLeaveConfirmation } from "@ui/xiak";
 import { AppearanceControls } from "@/preferences/AppearanceControls";
 import { AuditWorkspace } from "@/features/audit/renderers/AuditWorkspace";
 import { AccountAccessProvider } from "@/features/auth/application/AccountAccessProvider";
-import { useEffectiveCredential, useExpireEffectiveCredential, useRoleSession } from "@/features/auth/application/RoleSessionProvider";
+import { useRoleSession } from "@/features/auth/application/RoleSessionProvider";
 import { useSession } from "@/features/auth/application/SessionProvider";
 import { accountAccessViews, type AccountAccessView } from "@/features/auth/domain/accounts";
 import { LiveRoleSelfService } from "@/features/auth/renderers/LiveRoleSelfService";
 import { LoginRenderer } from "@/features/auth/renderers/LoginRenderer";
 import { AccessContent } from "../renderers/AccessContent";
-import { controlPlaneInventory, type ServiceListState } from "../repositories/installedProducts";
+import { InstalledServices } from "../renderers/InstalledServices";
 import { ConsoleLink, ConsoleNavigationProvider, DirectoryQueryProvider } from "./ConsoleNavigation";
 import styles from "./ControlPlaneLayout.module.css";
 
@@ -24,40 +24,6 @@ const navigation = [
   ["audit", "/console/audit/", ClipboardList]
 ] as const;
 
-const PipelineConsole = lazy(() => import("@/features/devops/renderers/PipelineConsole"));
-
-function Inventory({ tenant, retry }: { tenant?: string; retry(): void }) {
-  const t = useTranslations("Platform");
-  const [opened, setOpened] = useState(false);
-  const credential = useEffectiveCredential();
-  const expire = useExpireEffectiveCredential();
-  const [state, setState] = useState<ServiceListState>();
-  useEffect(() => {
-    if (!credential) return;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => { controller.abort(); setState("unavailable"); }, 10000);
-    void controlPlaneInventory(credential, controller.signal).then((next) => {
-      if (controller.signal.aborted) return;
-      clearTimeout(timeout);
-      if (next === "expired") expire(credential);
-      else setState(next);
-    });
-    return () => { clearTimeout(timeout); controller.abort(); };
-  }, [credential, expire]);
-  return <section className={styles.inventory}>
-    <h2>{t("serviceTitle")}</h2>
-    {Array.isArray(state) ? <ul aria-label={t("serviceTitle")}>
-      {state.map((service) => <li key={service.id}>
-        <strong>{service.id}</strong> {service.version} · {t(service.salesClosed ? "salesClosed" : "salesOpen")}
-        {service.id === "devops" && tenant && <Button variant="ghost" aria-expanded={opened} onClick={() => setOpened(!opened)}>{t("pipelineConsole")}</Button>}
-      </li>)}
-    </ul> : <p role="status">{t(!state ? "loading" : state === "empty" ? "noProducts" : state === "denied" ? "denied" : "unavailable")}</p>}
-    {state === "unavailable" && <Button onClick={retry}>{t("retry")}</Button>}
-    {opened && tenant && credential && Array.isArray(state) && state.some((service) => service.id === "devops") &&
-      <Suspense fallback={<p role="status">{t("loading")}</p>}><PipelineConsole tenant={tenant} credential={credential} /></Suspense>}
-  </section>;
-}
-
 type Section = "overview" | "access" | "audit";
 
 function PlatformWorkspace({ section, view }: { section: Section; view: AccountAccessView }) {
@@ -66,7 +32,9 @@ function PlatformWorkspace({ section, view }: { section: Section; view: AccountA
   const role = useRoleSession();
   const router = useRouter();
   const leave = useLeaveConfirmation();
-  const [attempt, setAttempt] = useState(0);
+  const params = useSearchParams();
+  const product = params.get("service");
+  const showDevOps = section === "overview" && product === "devops";
   const organization = role.identity?.account.id ?? session.current?.session.organizationId;
   const principal = role.identity?.role.name ?? session.current?.loginName;
   const signOut = () => leave(async () => {
@@ -90,10 +58,10 @@ function PlatformWorkspace({ section, view }: { section: Section; view: AccountA
     <main className={styles.main} key={JSON.stringify([role.mode, owner, organization, session.sessionRevision])}>
       {session.error === "logoutUnavailable" && <Alert status="warning">{t("logoutFailed")}</Alert>}
       {role.mode === "BLOCKED" ? <LiveRoleSelfService /> : <>
-        <h1>{t(section === "overview" ? "title" : section)}</h1>
+        <h1>{t(section === "overview" ? showDevOps ? "delivery" : "title" : section)}</h1>
         <dl className={styles.identity}><div><dt>{t("organization")}</dt><dd>{role.identity?.account.displayName ?? organization}</dd></div>
           <div><dt>{t("identity")}</dt><dd>{principal}</dd></div></dl>
-        {section === "overview" ? <Inventory key={attempt} tenant={organization} retry={() => setAttempt((n) => n + 1)} />
+        {section === "overview" ? <InstalledServices tenant={organization} workspace={showDevOps} view={params.get("view") ?? undefined} />
           : section === "audit" ? <AuditWorkspace tenantId={organization} />
           : <div className={styles.access}>
             {showAccess && <nav className={styles.directory} aria-label={t("access")}>

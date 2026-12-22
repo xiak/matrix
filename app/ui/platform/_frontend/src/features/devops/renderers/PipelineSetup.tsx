@@ -6,14 +6,14 @@ import { ArrowRight, Boxes, CheckCheck, GitBranch, Server } from "lucide-react";
 import { Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
-import type { Timeline } from "../repositories/delivery";
-import { entryPattern, namePattern, setupClient, type Slot, type Stage } from "../repositories/provisioning";
+import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
+import { entryPattern, namePattern, setupClient, type Slot, type Stage, type ResourceChoice, type Location } from "../repositories/provisioning";
 import { registrationClient, type Catalog, type PoolPolicy, type Registration } from "../repositories/registration";
 import styles from "./PipelineConsole.module.css";
 
-type Props = { manage: boolean; tenant: string; credential: string; onClose: () => void; onReady: (result: Timeline) => void };
+type Props = { routes: DeliveryRoutes; project: string; connections: ResourceChoice[]; hosting: boolean; canProvision: boolean; manage: boolean; tenant: string; credential: string; onClose: () => void; onReady: (result: Timeline) => void };
 type Failure = "registrationPending" | "deploymentPending" | "invalidSetup" | "changed" | "denied" | "unavailable" | "noSlots" | "observeFailed" | "hookPending";
-export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: Props) {
+export function PipelineSetup({ routes, project, connections, hosting, canProvision, manage, tenant, credential, onClose, onReady }: Props) {
   const t = useTranslations("PipelineConsole");
   const expire = useExpireEffectiveCredential();
   const current = useRef<AbortController | null>(null);
@@ -22,8 +22,9 @@ export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: 
   const [catalog, setCatalog] = useState<Catalog>();
   const [selection, setSelection] = useState<Registration>({ executorId: "", repository: "", externalRepositoryId: "",
     authorizeRepository: false, hosting: "none", applicationId: "", deploymentId: "", component: "web" });
+  const [targets, setTargets] = useState<Location[]>([]);
   const [slot, setSlot] = useState<Slot>();
-  const [draft, setDraft] = useState({ project: "", binding: "", pipeline: "", entry: ".", deploy: false });
+  const [draft, setDraft] = useState({ project, binding: "", pipeline: "", entry: ".", deploy: false });
   const [policy, setPolicy] = useState<PoolPolicy>({ id: "", parallelism: 1, paused: false, version: 0 });
   const [stage, setStage] = useState<Stage | "discover" | "savingPool">();
   const [failure, setFailure] = useState<Failure>();
@@ -46,7 +47,7 @@ export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: 
   const dirty = !saved?.version || saved.recycleSeconds !== policy.recycleSeconds || saved.nodeIds !== policy.nodeIds || saved.minNodes !== policy.minNodes || saved.id !== policy.id || saved.parallelism !== policy.parallelism || saved.paused !== policy.paused;
   const canSave = Boolean(catalog && dirty && !busy && maxNodes > 0 && (catalog.online || policy.paused) &&
     new RegExp("^" + namePattern + "$").test(policy.id));
-  const submit = async (action?: "add" | "save" | "refresh") => {
+  const submit = async (action?: "add" | "save" | "refresh" | "targets" | "provision") => {
     if (busy || current.current) return;
     const controller = new AbortController();
     const { signal } = controller;
@@ -57,8 +58,20 @@ export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: 
     }, 180000);
     setFailure(undefined);
     try {
-      const client = setupClient(tenant, credential, signal);
-      const environment = registrationClient(tenant, credential, signal);
+      const client = setupClient(tenant, credential, signal, routes);
+      const environment = registrationClient(tenant, credential, signal, routes);
+      if (catalog && (action === "targets" || action === "provision")) {
+        if (!hosting || dirty || policy.paused || !catalog.online) return;
+        setStage("establish");
+        const created = action === "provision" && canProvision ? await environment.provision(selection, catalog) : undefined;
+        const available = created ? [created] : await environment.targets();
+        if (!signal.aborted) {
+          setTargets(available.filter((item) => !catalog.members.some((member) => member.target?.deploymentId === item.deploymentId)));
+          setSelection((current) => ({ ...current, hosting: "existing", selectedTarget: undefined, authorizeRepository: false,
+            applicationId: "", deploymentId: "", component: "" }));
+        }
+        return;
+      }
       if (action === "refresh" && !dirty) {
         setStage("discover");
         const refreshed = await environment.catalog(alias);
@@ -74,6 +87,7 @@ export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: 
         const next = await environment.configure(catalog, { ...policy, version: catalog.policy.version + 1 });
         if (!signal.aborted) {
           setCatalog({ ...catalog, policy: next });
+          setSelection((c) => ({ ...c, authorizeRepository: false }));
           setPolicy(next);
         }
       } else if (catalog) {
@@ -91,6 +105,7 @@ export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: 
           const available = await environment.catalog(alias);
           if (!signal.aborted) {
             setPool(slots);
+            setTargets([]);
             setPolicy(available.policy.version ? available.policy : { id: alias, parallelism: 1, paused: false, version: 0 });
             setSelection({ executorId: "", repository: "", externalRepositoryId: "", authorizeRepository: false,
               hosting: "none", applicationId: "", deploymentId: "", component: "web" });
@@ -114,7 +129,7 @@ export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: 
       if (!signal.aborted && current.current === controller) { current.current = null; setStage(undefined); }
     }
   };
-  return <form className={styles.setup} onSubmit={(event) => { event.preventDefault(); void submit(); }}
+  return <form className={styles.setup} onSubmit={(event) => { event.preventDefault(); void submit(selection.hosting === "new" && catalog ? "provision" : undefined); }}
     aria-label={t(manage ? "manage" : "create")} aria-busy={busy}>
     <div className={styles.header}>
       <Typography.Title as="h3" level={3}><GitBranch aria-hidden />{t(manage ? "manage" : "create")}</Typography.Title>
@@ -192,21 +207,25 @@ export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: 
         {catalog.members.map((m) => {
           const member = pool.find((x) => x.profile.id === m.id);
           return <div className={styles.route} key={m.id}>
-            <div><strong>{m.binding.repositoryPath}</strong><code>{m.repository}</code></div>
+            <div><strong>{m.binding.repositoryPath}</strong><code>{m.repository}</code>
+              {m.target && <code>{m.target.applicationId} / {m.target.deploymentId} / {m.target.component}</code>}</div>
             <div><strong>{m.id}</strong><code>{member?.assignment?.pipelineId ?? t("unassigned")}</code></div>
             <Badge status={member?.online ? "success" : "neutral"}>{t(!member?.online ? "offline" :
               member.assignment?.command.paused ? "paused" : "online")}</Badge>
           </div>;
         })}
         <Button type="button" variant="ghost" disabled={busy} onClick={() => { setCatalog(undefined); setPool([]); setFailure(undefined); }}>{t("change")}</Button>
-      </> : <RegistrationFields value={selection} change={setSelection} catalog={catalog}
+      </> : <RegistrationFields hosting={hosting} canProvision={canProvision} targets={targets}
+        loadTargets={() => void submit("targets")} value={selection} change={setSelection} catalog={catalog}
         busy={busy || dirty || policy.paused || !catalog.online}
         back={() => { if (!busy) { setCatalog(undefined); setFailure(undefined); } }} />}
     </> : !profile ? <>
       <div className={styles.lookup}>
-        <FormField label={t("connection")}><Input name="connection" value={alias} pattern={namePattern} required
-          maxLength={63} autoComplete="off" disabled={busy} placeholder="team-gitea"
-          onChange={(e) => { setAlias(e.currentTarget.value); setPool([]); setFailure(undefined); }} /></FormField>
+        <FormField label={t("connection")}><select className={styles.select} name="connection" value={alias} required disabled={busy}
+          onChange={(e) => { setAlias(e.currentTarget.value); setPool([]); setFailure(undefined); }}>
+          <option value="">{t("pickConnection")}</option>
+          {connections.map((item) => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
+        </select></FormField>
         <Button type="submit" disabled={busy || !alias}>{t(manage ? "openPool" : "discover")}</Button>
       </div>
       <Typography.Text tone="muted">{t("sourceHint")}</Typography.Text>
@@ -233,9 +252,10 @@ export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: 
         <Button type="button" variant="ghost" disabled={busy} onClick={() => { setSlot(undefined); setPool([]); setFailure(undefined); }}>{t("change")}</Button>
       </div>
       <div className={styles.fields}>
-        {(["project", "binding", "pipeline"] as const).map((field) => <FormField key={field} label={t(field)}>
+        <div><strong>{t("project")}</strong><code>{project}</code></div>
+        {(["binding", "pipeline"] as const).map((field) => <FormField key={field} label={t(field)}>
           <Input name={"new-" + field} required pattern={namePattern} maxLength={63} autoComplete="off" value={draft[field]}
-            placeholder={field === "project" ? "commerce" : field === "binding" ? "orders-repo" : "orders-release"} disabled={busy}
+            placeholder={field === "binding" ? "orders-repo" : "orders-release"} disabled={busy}
             onChange={(e) => setDraft({ ...draft, [field]: e.currentTarget.value })} />
         </FormField>)}
       </div>
@@ -270,12 +290,13 @@ export function PipelineSetup({ manage, tenant, credential, onClose, onReady }: 
   </form>;
 }
 
-function RegistrationFields({ catalog, value, change, busy, back }: {
+function RegistrationFields({ catalog, value, change, busy, back, hosting, canProvision, targets, loadTargets }: {
+  hosting: boolean; canProvision: boolean; targets: Location[]; loadTargets(): void;
   catalog: Catalog; value: Registration; change: (value: Registration) => void; busy: boolean; back: () => void;
 }) {
   const t = useTranslations("PipelineConsole");
   const options = catalog.capacity;
-  const patch = (v: Partial<Registration>) => change({ ...value, ...v });
+  const patch = (v: Partial<Registration>) => change({ ...value, authorizeRepository: false, ...v });
   const selected = options.repositories.find((item) => item.externalRepositoryId === value.externalRepositoryId);
   const field = (key: "executorId" | "applicationId" | "deploymentId" | "component", hint: string) =>
     <FormField key={key} label={t(key)}><Input name={key} autoComplete="off" required disabled={busy} pattern={namePattern}
@@ -287,9 +308,15 @@ function RegistrationFields({ catalog, value, change, busy, back }: {
     <Typography.Text tone="muted">{t("registerHint")}</Typography.Text>
     <div className={styles.fields}>
       {field("executorId", "orders-runner")}
-      <FormField label={t("zotPath")}><Input name="repository" required maxLength={128} autoComplete="off"
+      <FormField label={t("zotPath")}>{options.artifactRepositories ?
+        <select className={styles.select} required disabled={busy} name="repository" value={value.repository}
+          onChange={(e) => patch({ repository: e.currentTarget.value })}>
+          <option value="">{t("pickRepository")}</option>
+          {options.artifactRepositories.map((path) => <option key={path} value={path}
+            disabled={catalog.members.some((item) => item.repository === path && item.id !== value.executorId)}>{path}</option>)}
+        </select> : <Input name="repository" required maxLength={128} autoComplete="off"
         disabled={busy} placeholder="team/orders" pattern="team/[a-z0-9]+(?:[._\-][a-z0-9]+)*"
-        value={value.repository} onChange={(e) => patch({ repository: e.currentTarget.value })} /></FormField>
+        value={value.repository} onChange={(e) => patch({ repository: e.currentTarget.value })} />}</FormField>
       <div><strong>{t("environment")}</strong><code>{options.sourceConnectionId} · Linux/amd64</code>
         <code title={options.registryPin}>Zot · {options.registryPin.slice(0, 19)}…</code></div>
     </div>
@@ -301,29 +328,56 @@ function RegistrationFields({ catalog, value, change, busy, back }: {
           onChange={() => patch({ externalRepositoryId: b.externalRepositoryId, authorizeRepository: false })} />
         <strong>{b.repositoryPath}</strong><code>{b.trustedDefaultBranch}</code>
       </label>)}
-      <label className={styles.consent}>
-        <input type="checkbox" name="authorizeRepository" required disabled={!selected} checked={value.authorizeRepository}
-          onChange={(e) => patch({ authorizeRepository: e.currentTarget.checked })} />
-        <span>{t("authorizeRepository")}</span>
-      </label>
     </fieldset>
     <div className={styles.actions}>
       <strong>{t("target")}</strong>
       {(["none","existing","new"] as const).map((mode) => <Button key={mode} type="button"
-        disabled={busy || (mode !== "none" && !options.hosting) || (mode === "new" && !options.starter)}
+        disabled={busy || (mode !== "none" && (!hosting || !options.hosting)) || (mode === "new" && (!canProvision || !options.starter))}
         variant={mode === value.hosting ? "primary" : "ghost"} aria-pressed={mode === value.hosting}
-        onClick={() => patch({ hosting: mode })}>{t(mode === "new" ? "newApp" : mode === "existing" ? "liveApp" : "publishOnly")}</Button>)}
+        onClick={() => mode === "existing" ? loadTargets() :
+          patch({ hosting: mode, selectedTarget: undefined, applicationId: "", deploymentId: "", component: "web" })}>{t(mode === "new" ? "newApp" : mode === "existing" ? "liveApp" : "publishOnly")}</Button>)}
     </div>
-    {value.hosting !== "none" && <>
+    {!hosting && <Typography.Text tone="muted">{t("noHosting")}</Typography.Text>}
+    {value.hosting === "existing" && <fieldset className={styles.choices} disabled={busy}>
+      <legend>{t("liveHint")}</legend>
+      {!targets.length && <p>{t("noTargets")}</p>}
+      {targets.map((item) => <label className={styles.choice} key={item.deploymentId + "/" + item.component}>
+        <input type="radio" name="hostTarget" required value={item.deploymentId + "/" + item.component}
+          checked={value.selectedTarget === item} onChange={() => patch({ applicationId: item.applicationId,
+            deploymentId: item.deploymentId, component: item.component, selectedTarget: item })} />
+        <strong>{item.applicationId} / {item.deploymentId} / {item.component}</strong>
+        <code>{t("generation")} {item.generation} · v{item.resourceVersion}</code>
+      </label>)}
+    </fieldset>}
+    {value.hosting === "new" ? <>
       <div className={styles.fields}>{field("applicationId","orders")}{field("deploymentId","orders-production")}{field("component","web")}</div>
-      {value.hosting === "new" && options.starter ? <div className={styles.line}>
+      {options.starter && <div className={styles.line}>
         <Typography.Text tone="muted">{t("starterHint")}</Typography.Text>
         <code>{options.starter.placementPolicyId} · {options.starter.locator} · {options.starter.digest.slice(0,19)}…</code>
         <code>{options.starter.secretId} / {options.starter.secretVersion}</code>
-      </div> : <Typography.Text tone="muted">{t("liveHint")}</Typography.Text>}
+      </div>}
+      <div className={styles.actions}>
+        <Button type="submit" disabled={busy || !canProvision || !value.applicationId || !value.deploymentId || !value.component}>{t("provision")}</Button>
+      </div>
+    </> : <>
+      <fieldset className={styles.choices} disabled={busy}>
+        <legend>{t("reviewAccess")}</legend>
+        <div className={styles.line}>
+          <code>{catalog.policy.id} · {value.executorId || "—"}</code>
+          <strong>{selected?.repositoryPath ?? "—"} → Zot / {value.repository || "—"}</strong>
+          <code>{value.hosting === "none" ? t("publishOnly") : value.selectedTarget ?
+            value.deploymentId + " / " + value.component : t("noSelection")}</code>
+        </div>
+        <label className={styles.consent}>
+          <input type="checkbox" name="authorizeRepository" required disabled={!selected || !value.executorId || !value.repository ||
+            (value.hosting === "existing" && !value.selectedTarget)} checked={value.authorizeRepository}
+            onChange={(e) => patch({ authorizeRepository: e.currentTarget.checked })} />
+          <span>{t("authorizeRepository")} {value.selectedTarget && t("authorizeTarget")}</span>
+        </label>
+      </fieldset>
+      <div className={styles.actions}>
+        <Button type="submit" disabled={busy || !value.authorizeRepository}>{t("grant")}<ArrowRight aria-hidden /></Button>
+      </div>
     </>}
-    <div className={styles.actions}>
-      <Button type="submit" disabled={busy || !value.authorizeRepository}>{t("grant")}<ArrowRight aria-hidden /></Button>
-    </div>
   </>;
 }

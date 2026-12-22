@@ -1,5 +1,5 @@
 import { HttpProblem, requestJSON, requestToken } from "@/infrastructure/http/jsonRequest";
-import { deliveryClient, pipelineID, type Timeline, checkSlot, type BuildCommand, type SlotStatus } from "./delivery";
+import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline, checkSlot, type BuildCommand, type SlotStatus } from "./delivery";
 
 export type Location = { applicationId: string; deploymentId: string; component: string; generation: number; resourceVersion: number };
 export type Slot = {
@@ -11,6 +11,10 @@ export type Slot = {
     target?: Location;
   };
 };
+export type ResourceChoice = { id: string; name: string; projectId?: string };
+export type Directory = { projects: ResourceChoice[]; connections: ResourceChoice[]; pipelines: ResourceChoice[] };
+type Page = { scope: { tenantId: string }; items: ResourceChoice[]; nextAfter?: string };
+
 export type Setup = { project: string; binding: string; pipeline: string; entry: string; deploy: boolean };
 export type Stage = "establish" | "registering" | "resources" | "observe" | "activate" | "hook";
 type Resource = {
@@ -34,8 +38,8 @@ export async function pause(signal: AbortSignal) {
   });
 }
 
-export function setupClient(tenant: string, credential: string, signal: AbortSignal) {
-  const api = "/api/platform/devops/v1/";
+export function setupClient(tenant: string, credential: string, signal: AbortSignal, routes: DeliveryRoutes) {
+  const api = routes.devops;
   const headers = { Authorization: "Bearer " + credential };
   const read = <T,>(route: string) => requestJSON<T>(api + route, { headers, signal });
   const post = <T,>(route: string, body?: unknown, version?: number) =>
@@ -80,6 +84,27 @@ export function setupClient(tenant: string, credential: string, signal: AbortSig
   }
 
   return {
+    async resources(collection: "projects" | "pipelines" | "source-connections") {
+      const entries: ResourceChoice[] = [];
+      let after = "";
+      do {
+        const page: Page = await read<Page>(collection + (after ? "?after=" + encodeURIComponent(after) : ""));
+        if (page?.scope?.tenantId !== tenant || !Array.isArray(page.items) || page.items.length > 24) conflict();
+        for (const item of page.items) {
+          if (!id(item.id) || item.id <= after || typeof item.name !== "string" || !item.name.trim() ||
+              (collection === "pipelines" ? !id(item.projectId ?? "") : item.projectId !== undefined)) conflict();
+          entries.push(item);
+          after = item.id;
+        }
+        if (page.nextAfter === undefined) return entries;
+        if (!page.items.length || page.nextAfter !== after) conflict();
+      } while (!signal.aborted);
+      throw signal.reason;
+    },
+    async openProject(project: string) {
+      if (!tenant || !new RegExp("^" + namePattern + "$").test(project)) conflict();
+      await ensure("projects", project, {});
+    },
     async pool(source: string) {
       if (!tenant || !id(source)) conflict();
       const result = await read<Slot[]>("source-connections/" + source + "/executors");
@@ -109,13 +134,13 @@ export function setupClient(tenant: string, credential: string, signal: AbortSig
       const p = executor.profile;
       const sourceId = p.binding.sourceConnectionId;
       const target = p.target;
-      if (!executor.online || p.scope.tenantId !== tenant || ![data.project, data.pipeline, data.binding, sourceId].every((k) => new RegExp("^" + namePattern + "$").test(k)) ||
+      if (!executor.online || p.scope.tenantId !== tenant || !id(data.project) || !id(sourceId) || ![data.pipeline, data.binding].every((k) => new RegExp("^" + namePattern + "$").test(k)) ||
           !new RegExp("^" + entryPattern + "$").test(data.entry) || (executor.assignment && executor.assignment.pipelineId !== data.pipeline)) conflict();
       stage("resources");
       if (data.deploy) {
         if (!target || !id(target.deploymentId)) conflict();
         const live = await requestJSON<Resource & { generation: number; status: { phase: string; observedGeneration: number } }>(
-          "/api/platform/paas/v1/deployments/" + target.deploymentId, { headers, signal });
+          routes.hosting + "deployments/" + target.deploymentId, { headers, signal });
         if (live.metadata.id !== target.deploymentId || live.metadata.scope.tenantId !== tenant || live.metadata.resourceVersion !== target.resourceVersion ||
             live.generation !== target.generation || live.status.phase !== "READY" || live.status.observedGeneration !== target.generation) conflict();
       }
@@ -135,7 +160,7 @@ export function setupClient(tenant: string, credential: string, signal: AbortSig
         package: data.entry === "." ? "" : data.entry, deploy: data.deploy, paused: false, expectedVersion: 0 });
       stage("hook");
       for (let i = 0; i < 42; i++) {
-        const timeline = await deliveryClient(tenant, credential).timeline(data.pipeline, signal);
+        const timeline = await deliveryClient(tenant, credential, routes).timeline(data.pipeline, signal);
         if (timeline.executor?.version !== assigned.version || timeline.executor.id !== p.id || timeline.revisionDigest !== revision) conflict();
         if (timeline.executor.ready) return timeline;
         await pause(signal);

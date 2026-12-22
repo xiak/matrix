@@ -348,6 +348,17 @@ try {
             const denied = await fetch(url, { credentials: "omit", headers: { Authorization: "Bearer " + user.credential } });
             result.status = denied.status;
             demand(denied.status === 403);
+            if (product === "devops") {
+              const endpoints = ["devops/v1/projects", "devops/v1/pipelines", "devops/v1/source-connections"];
+              if (hostingInstalled) endpoints.push("paas/v1/deployments");
+              for (const path of endpoints) {
+                const restricted = await fetch("/api/platform/" + path, {
+                  credentials: "omit", headers: { Authorization: "Bearer " + user.credential }
+                });
+                demand(restricted.status === 403);
+              }
+              result.ungrantedDiscoveryDenied = endpoints.length;
+            }
             result.ungrantedIdentityDenied = true;
           };
           if (product === "application-paas" || product === "devops") {
@@ -578,9 +589,41 @@ try {
         page.on("response", observe);
         phase("open");
         await page.getByRole("button", { name: title }).click();
+        await page.waitForURL((url) => url.searchParams.get("service") === "devops");
+        if (process.env.MATRIX_CONSOLE_ACTION === "create") {
+          phase("enable-product");
+          await page.locator('input[name="project-name"]').fill("phase1-project");
+          await page.getByRole("button", {name:/开通并创建项目|Enable and create project/}).click();
+        }
+        await page.locator('select[name="project"]').selectOption("phase1-project");
+        assert.equal(await page.locator('input[name="project-name"]').count(), 0);
+        for (const list of ["projects", "pipelines", "source-connections"]) assert.ok(calls.includes("GET " + list + " 200"));
         const workspace = page.getByRole("region", { name: title });
         const button = (name) => workspace.getByRole("button", { name });
         const fill = (name,value) => workspace.locator('input[name="'+name+'"]').fill(value);
+        const select = async (name, value) => {
+          assert.equal(await workspace.locator('input[name="'+name+'"]').count(),0);
+          await workspace.locator('select[name="'+name+'"]').selectOption(value);
+        };
+        const provision = async (deployment, rediscover) => {
+          phase("provision-" + deployment);
+          await button(/创建托管目标|Create hosting target/).click();
+          const ready = workspace.locator('input[name="hostTarget"][value="'+deployment+'/web"]');
+          await ready.waitFor({ timeout: 135000 });
+          if (rediscover) {
+            const [response] = await Promise.all([
+              page.waitForResponse((r) => new URL(r.url()).pathname.endsWith("/paas/v1/deployments") && r.request().method() === "GET"),
+              button(/关联已有|Link existing/).click()
+            ]);
+            assert.equal(response.status(),200);
+            const list = await response.json();
+            assert.ok(list.items.some((d) => d.metadata.id === deployment && d.status.phase === "READY"));
+            await page.waitForFunction(() => document.querySelector('form[aria-busy="false"] input[name="hostTarget"]'));
+          }
+          assert.ok(!await workspace.locator('input[name="authorizeRepository"]').isChecked());
+          await ready.check();
+          await workspace.locator('input[name="authorizeRepository"]').check();
+        };
         const savePool = async (parallelism,paused,version) => {
           const [ack] = await Promise.all([
             page.waitForResponse((r) => new URL(r.url()).pathname.endsWith("/phase1-source/pool") && r.request().method()==="POST"),
@@ -615,7 +658,7 @@ try {
         if (process.env.MATRIX_CONSOLE_ACTION === "create") {
           phase("discover");
           await button(/^创建流水线$|^Create pipeline$/).click();
-          await fill("connection","phase1-source");
+          await select("connection","phase1-source");
           await button(/查找仓库|Find repositories/).click();
           await workspace.getByText("matrix_owner/service",{exact:true}).waitFor();
           phase("create-pool");
@@ -623,7 +666,7 @@ try {
           await savePool(1,false,1);
           phase("register");
           await fill("executorId","runner-one");
-          await fill("repository","team/sum");
+          await select("repository","team/sum");
           phase("verify-consent");
           const register = button(/授权并注册执行器|Authorize and register executor/);
           assert.ok(await register.isDisabled());
@@ -642,16 +685,17 @@ try {
           report.execution.registrationLayout=layout;
           assert.ok(layout.content <= layout.width+1);
           await page.setViewportSize({ width: 1280, height: 900 });
-          phase("provision");
+          await provision("phase1-deployment", true);
+          phase("register-approved");
           await register.click();
-          await workspace.locator('input[name="new-project"]').waitFor({timeout:135000});
+          await workspace.locator('input[name="new-binding"]').waitFor({timeout:135000});
           for (const route of ["applications","configurations","configuration-revisions","application-revisions"]) {
             assert.equal(calls.filter((entry) => entry === "POST " + route + " 201").length,1);
           }
           assert.equal(calls.filter((row) => row === "POST deployments 202").length,1);
           assert.equal(calls.filter((row) => row === "POST register 200").length,1);
           phase("configure");
-          await fill("new-project","phase1-project");
+          assert.equal(await page.locator('select[name="project"]').inputValue(),"phase1-project");
           await fill("new-binding","phase1-repository");
           await fill("new-pipeline","phase1-pipeline");
           await fill("go-entry","./cmd/orders");
@@ -673,18 +717,27 @@ try {
           const paused = await inspect(() => button(/暂停执行器|Pause executor/).click());
           assert.ok(paused.command.paused && paused.version === 2 && !paused.ready);
           await button(/恢复执行器|Resume executor/).waitFor();
+          phase("workspace-views");
+          const tabs = page.getByRole("navigation", { name: /DevOps 导航|DevOps navigation/ });
+          await tabs.getByRole("button", { name: /^发布环境$|^Environments$/ }).click();
+          await page.getByText("phase1-deployment / web", { exact:true }).waitFor();
+          await tabs.getByRole("button", { name: /^流水线$|^Pipelines$/ }).click();
+          await workspace.getByText("phase1-pipeline", { exact:true }).first().waitFor();
+          await button(/^查看$|^View$/).click();
+          await button(/恢复执行器|Resume executor/).waitFor();
+          report.execution.workspaceViews = true;
           phase("paused");
         } else if (process.env.MATRIX_CONSOLE_ACTION==="join-pool") {
           for(const service of ["freight","tax","packing"]) {
             phase("discover-"+service);
             await button(/^创建流水线$|^Create pipeline$/).click();
-            await fill("connection","phase1-source");
+            await select("connection","phase1-source");
             await button(/查找仓库|Find repositories/).click();
             await button(/^向池中添加流水线$|^Add pipeline to pool$/).click();
             await workspace.getByText(/^执行器池已启用$|^Pool enabled$/).waitFor();
             assert.equal(await workspace.locator('input[name="poolId"]').inputValue(),"commerce");
             await fill("executorId",service+"-route");
-            await fill("repository","team/"+service);
+            await select("repository","team/"+service);
             await workspace.getByRole("radio",{name:new RegExp("matrix_owner/"+service)}).check();
             assert.ok(!(await workspace.locator('input[name="authorizeRepository"]').isChecked()));
             await workspace.locator('input[name="authorizeRepository"]').check();
@@ -692,10 +745,11 @@ try {
             await fill("applicationId",service+"-app");
             await fill("deploymentId",service+"-deploy");
             await fill("component","web");
+            await provision(service+"-deploy", service === "freight");
             phase("register-"+service);
             await button(/授权并注册执行器|Authorize and register executor/).click();
-            await workspace.locator('input[name="new-project"]').waitFor({timeout:135000});
-            await fill("new-project","phase1-project");
+            await workspace.locator('input[name="new-binding"]').waitFor({timeout:135000});
+            assert.equal(await page.locator('select[name="project"]').inputValue(),"phase1-project");
             await fill("new-binding",service+"-binding");
             await fill("new-pipeline",service+"-pipeline");
             await fill("go-entry",".");
@@ -718,7 +772,7 @@ try {
           const action=process.env.MATRIX_CONSOLE_ACTION;
           phase("manage");
           await button(/^管理执行器池$|^Manage executor pool$/).click();
-          await fill("connection","phase1-source");
+          await select("connection","phase1-source");
           await button(/^打开执行器池$|^Open pool$/).click();
           for(const name of ["phase1","freight","tax","packing"]) await workspace.getByText(name+"-pipeline",{exact:true}).waitFor();
           await page.setViewportSize({width:360,height:800});
@@ -764,7 +818,7 @@ try {
             await second.getByRole("button",{name:title}).click();
             const prepare = async (p) => {
               const region = p.getByRole("region",{name:title});
-              await region.locator('input[name="pipeline"]').fill("phase1-pipeline");
+              await region.locator('select[name="pipeline"]').selectOption("phase1-pipeline");
               await region.locator('button[type="submit"]').click();
               const open = region.getByRole("button",{name:/^回滚部署$|^Roll back deployment$/});
               await open.click();
@@ -797,7 +851,7 @@ try {
         } else {
           assert.equal(process.env.MATRIX_CONSOLE_ACTION,"resume");
           phase("resume");
-          await fill("pipeline","phase1-pipeline");
+          await select("pipeline","phase1-pipeline");
           await workspace.locator('button[type="submit"]').click();
           const resumed = await inspect(() => button(/恢复执行器|Resume executor/).click());
           assert.ok(!resumed.command.paused && resumed.version === 3);
@@ -823,7 +877,8 @@ try {
         await page.getByRole("button", { name: title }).click();
         const workspace = page.getByRole("region", { name: title });
         report.execution.ledgerStage = "select-pipeline";
-        await workspace.locator('input[name="pipeline"]').fill("phase1-pipeline");
+        assert.equal(await page.locator('input[name="project-name"]').count(),0);
+        await workspace.locator('select[name="pipeline"]').selectOption("phase1-pipeline");
         report.execution.ledgerStage = "read-timeline";
         const [loaded] = await Promise.all([
           page.waitForResponse((response) => new URL(response.url()).pathname === "/api/platform/devops/v1/pipelines/phase1-pipeline/delivery"),

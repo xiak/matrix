@@ -25,3 +25,29 @@
   .header { justify-content: space-between; gap: 0.4rem; }
   .access { display: grid; grid-template-columns: minmax(0, 1fr); }
 }
+
+.products {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  list-style: none;
+  gap: 1rem;
+  margin: 1.25rem 0 0;
+  padding: 0;
+}
+.products > li {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  min-width: 0;
+  gap: .8rem;
+  border: var(--xiak-border-subtle);
+  border-radius: var(--xiak-radius-small);
+  padding: 1.25rem;
+}
+.products li > div { display: flex; gap: .75rem; align-items: center; }
+.products li > div svg { color: var(--xiak-color-accent-text); }
+.products button { margin-top: auto; }
+.inventory > button:first-child { margin-bottom: 1rem; }
+@media (max-width: 40rem) {
+  .inventory { padding: .85rem; }
+}

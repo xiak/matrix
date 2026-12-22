@@ -139,6 +139,10 @@ func (value *handler) ready(response http.ResponseWriter, request *http.Request)
 }
 
 func (value *handler) projects(response http.ResponseWriter, request *http.Request) {
+	if request.Method == http.MethodGet {
+		value.workspace(response, request, iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject)
+		return
+	}
 	if !value.acceptEnvelope(response, request, http.MethodPost, true) {
 		return
 	}
@@ -180,6 +184,10 @@ func (value *handler) project(response http.ResponseWriter, request *http.Reques
 }
 
 func (value *handler) sourceConnections(response http.ResponseWriter, request *http.Request) {
+	if request.Method == http.MethodGet {
+		value.workspace(response, request, iamv1.ActionDevOpsSourceConnectionRead, iamv1.ResourceSourceConnection)
+		return
+	}
 	if !value.acceptEnvelope(response, request, http.MethodPost, true) {
 		return
 	}
@@ -404,6 +412,10 @@ func (value *handler) repositoryBindingRecheck(response http.ResponseWriter, req
 }
 
 func (value *handler) pipelines(response http.ResponseWriter, request *http.Request) {
+	if request.Method == http.MethodGet {
+		value.workspace(response, request, iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline)
+		return
+	}
 	if !value.acceptEnvelope(response, request, http.MethodPost, true) {
 		return
 	}

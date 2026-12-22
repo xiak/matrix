@@ -1131,8 +1131,53 @@ func (value *handler) listDeployments(response http.ResponseWriter, request *htt
 	if !ok {
 		return
 	}
-	resources, readErr := value.workflow.ListDeployments(request.Context(), authorization, after)
-	writeResource(response, requestID, resources, "", readErr)
+	// A collection grant does not supersede an instance denial. The list
+	// endpoint accepts a user session only, never replay a signed single read.
+	ip, err := authorizationSourceIP(request.RemoteAddr)
+	if err != nil {
+		writeAuthorizationError(response, requestID, port.ErrAuthorizationUnavailable)
+		return
+	}
+	for {
+		resources, readErr := value.workflow.ListDeployments(request.Context(), authorization, after)
+		if readErr != nil {
+			writeResource(response, requestID, paasv1.DeploymentList{}, "", readErr)
+			return
+		}
+		if resources.Scope.TenantID != authorization.TenantID || paasv1.ValidateDeploymentList(resources) != nil {
+			writeAuthorizationError(response, requestID, port.ErrAuthorizationUnavailable)
+			return
+		}
+		visible := make([]paasv1.Deployment, 0, len(resources.Items))
+		for _, d := range resources.Items {
+			check := port.AuthorizationRequest{Credential: request.Header.Get("Authorization"), Action: port.AuthorizeDeploymentRead,
+				Resource:     paasv1.ResourceRef{Kind: port.ResourceDeployment, ID: d.Metadata.ID},
+				ResourceMode: iamv1.AuthorizationResourceInstance, SourceIP: ip, RequestID: requestID}
+			decision, err := value.authorizer.Authorize(request.Context(), check)
+			if errors.Is(err, port.ErrPermissionDenied) {
+				continue
+			}
+			if err != nil || port.ValidateAuthorizationForRequest(decision, check) != nil || decision.TenantID != authorization.TenantID || decision.Subject != authorization.Subject {
+				writeAuthorizationError(response, requestID, port.ErrAuthorizationUnavailable)
+				return
+			}
+			visible = append(visible, d)
+		}
+		resources.Items = visible
+		if resources.NextAfter != "" {
+			if resources.NextAfter <= after {
+				writeAuthorizationError(response, requestID, port.ErrAuthorizationUnavailable)
+				return
+			}
+			if len(visible) == 0 {
+				after = resources.NextAfter
+				continue
+			}
+			resources.NextAfter = visible[len(visible)-1].Metadata.ID
+		}
+		writeResource(response, requestID, resources, "", nil)
+		return
+	}
 }
 
 func (value *handler) getDeployment(response http.ResponseWriter, request *http.Request) {

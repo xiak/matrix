@@ -13,6 +13,7 @@ import { NotificationCenter } from "./NotificationCenter";
 import { administration } from "../scenes/serviceDirectory";
 import { ProductLauncher } from "./ProductLauncher";
 import { RegionSwitcher } from "./ScopeSwitcher";
+import { useInstalledServices } from "./InstalledServices";
 import { useServiceDirectory } from "./ServiceDirectory";
 import { useLiveServiceDefinitionDirectory } from "../application/liveServiceActivation";
 import { useConsoleUiStore, type HeaderPanel } from "../application/consoleUiStore";
@@ -52,11 +53,13 @@ function HeaderNavigation({ open, onOpenChange, preview, readServiceDefinitions 
   preview: boolean;
   readServiceDefinitions?: ConsoleHeaderProps["readServiceDefinitions"];
 }) {
+  const { state } = useInstalledServices(open && !preview, "products");
+  const devops = Array.isArray(state) && state.some((service) => service.id === "devops");
   const directory = useLiveServiceDefinitionDirectory(open && !preview, readServiceDefinitions);
   return <>
     <div className={styles.navigation}>
       <ConsoleBrand inactive={open} />
-      <ProductLauncher onOpenChange={onOpenChange} open={open} live={preview ? undefined : directory} />
+      <ProductLauncher onOpenChange={onOpenChange} open={open} live={preview ? undefined : { ...directory, devops }} />
     </div>
     <HeaderProgress directoryPending={directory.status === "checking"} />
   </>;
