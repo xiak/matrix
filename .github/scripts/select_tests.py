@@ -112,6 +112,28 @@ def affected_packages(files):
     return selected
 
 
+def measures_directory(files):
+    if files is None:
+        return True
+    direct = {'.github/workflows/tests.yml', '.github/scripts/select_tests.py',
+              'test/authorityprocess/process_e2e_test.go'}
+    if direct.intersection(files) or any(p.startswith('test/authorityprocess/directory_performance') for p in files):
+        return True
+    # The exported files carry a build ID that also changes for unrelated
+    # features and tests. Use the source diff when it accompanies that export.
+    sources = [path[len(UI):] for path in files if path.startswith(UI)]
+    if not sources:
+        return any(p.startswith(ASSETS) for p in files)
+    for source in sources:
+        if source.endswith(('.test.ts', '.test.tsx', '.test.mjs')):
+            continue
+        if source.startswith('src/features/') and not source.startswith((
+                'src/features/auth/', 'src/features/control-plane/')):
+            continue
+        return True
+    return False
+
+
 def scope(files):
     full = files is None
     go, ui = set(), set()
@@ -150,6 +172,7 @@ def scope(files):
         'go': full or bool(go),
         'api': api,
         'console': console,
+        'directory_performance': full or measures_directory(files),
         'export': export,
         'ci': full or ci,
     }, None if full else go

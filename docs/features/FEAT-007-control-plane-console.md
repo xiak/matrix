@@ -290,50 +290,70 @@ The directory reports neither access switch. Skip building the unused
 method list for those rows, retaining the explanation, full detail view and
 explicit enabled, disabled and partially reported states.
 
-Measure four configurations against the same data. Original is `d9de85a6c`,
-UI is `7a26d6559`, UI + IAM is `ab861edb2` with the
-[request-local policy verification](iam/FEAT-IAM-002-policy-authority.md#用户目录的请求内校验),
-and Final also skips rendering unused method details. Chromium at
-1440 × 980 used isolated signed-in contexts, one warm-up per version, then
-20 rounds in balanced order. Each version occupied each position five
-times. The isolated preview is excluded. All versions made seven IAM reads.
+A larger local page (20 or 50) retains at most the first page of an
+authorized, complete directory in the current scene. React owns the rows
+through a portal. The table contains just the current result body. Searching
+detaches the first body and closes disclosure state. No hidden rows are left
+in the page, accessibility tree or tab order. Clearing a query reattaches the
+body during the interruptible result update. Selection follows the current
+filter and never comes from the retained DOM. A new scene, a different
+page size, a server cursor, a failed read or a change of scope invalidates it.
+The default ten-row page remains synchronous.
 
-Use navigation start for reload including session restoration, excluding
-credential entry. For interactions, start at the actual input event and stop
-at DOM completion for the requested row count or positioned, focused option.
-Two animation frame callbacks after completion estimate visual settling.
-They do not measure display hardware. Figures are local nearest-rank
-p50 / p95 milliseconds and are not CI thresholds.
+#### Directory performance budget
 
-| 80 users, ms | Original | UI | UI + IAM | Final |
-| --- | ---: | ---: | ---: | ---: |
-| Refresh to first 10 rows | 479.5 / 749.5 | 514.5 / 877.9 | 317.8 / 1768.5 | 309.0 / 646.6 |
-| Refresh to enabled Create command | 479.7 / 749.8 | 514.7 / 878.2 | 318.1 / 1769.0 | 309.5 / 647.3 |
-| Users HTTP request | 336.5 / 548.3 | 355.6 / 631.2 | 159.4 / 1259.3 | 158.6 / 309.8 |
-| Response end to first rows | 19.8 / 27.0 | 21.5 / 46.4 | 22.5 / 48.9 | 22.5 / 52.3 |
-| Search the default page | 10.1 / 16.5 | 3.1 / 7.4 | 3.1 / 7.6 | 3.2 / 6.9 |
-| Clear the default page | 15.1 / 29.2 | 4.6 / 11.2 | 5.5 / 12.1 | 4.9 / 10.7 |
-| Next page | 5.2 / 10.2 | 4.1 / 10.7 | 4.1 / 9.3 | 4.2 / 12.4 |
-| Previous page | 8.6 / 16.6 | 8.6 / 17.2 | 8.7 / 19.3 | 8.7 / 20.0 |
-| Pointer open to focused option | 13.2 / 24.0 | 6.5 / 15.0 | 6.6 / 17.2 | 7.1 / 15.4 |
-| Pointer open through two animation frames | 45.8 / 47.2 | 29.2 / 30.4 | 28.9 / 30.4 | 29.4 / 31.2 |
-| Keyboard open to focused option | 6.8 / 14.2 | 4.3 / 12.5 | 4.3 / 11.8 | 4.4 / 9.9 |
-| Escape to trigger focus | 10.9 / 18.4 | 1.9 / 2.7 | 1.4 / 2.9 | 1.5 / 2.6 |
-| Select page size 50 and show 50 rows | 25.6 / 68.3 | 11.0 / 27.6 | 11.5 / 28.1 | 11.1 / 22.3 |
-| Filter from 50 rows | 12.6 / 18.7 | 5.9 / 13.1 | 6.1 / 15.0 | 5.6 / 14.4 |
-| Clear to restore 50 rows | 22.6 / 31.5 | 23.8 / 61.4 | 24.8 / 66.5 | 24.2 / 65.5 |
-| Restore 50 rows through two animation frames | 46.6 / 85.8 | 46.9 / 120.6 | 46.1 / 131.2 | 49.4 / 118.2 |
+The required checks run the real browser journey on relevant MR and main
+changes and during full acceptance. The selector covers the directory,
+console shell, shared controls, exports without accompanying UI sources and
+the performance harness. Unrelated product work does not trigger the gate
+just because the embedded build ID changed.
 
-In a separate comparison of UI + IAM and Final, keep a 50-row page open and
-alternate 40 pairs of filters and clears. Clearing to 50 rows went from
-15.7 / 32.5 ms to 15.2 / 32.6 ms, and the first animation frame
-callback after the input went from 4.2 / 6.7 ms to 3.8 / 10.3 ms.
-In another 20 pairs using Select All and Backspace in the search field,
-time to the first animation frame went from 5.2 / 14.5 ms to 4.9 / 12.5 ms.
-Restoring 50 rows still trails Original, particularly at p95. The original
-and final reload medians differ primarily in HTTP request duration. Tail
-samples are variable and do not establish a faster network from UI rendering
-changes. Keep large updates interruptible.
+`TestIAMDirectoryPerformance` starts the embedded console and backing
+processes. Check 50 and 30 distinct users across two pages, then alternate
+clearing the input directly and using Select All with Backspace. Discard
+four warm-up cycles. Evaluate 40 samples per path separately and measure
+102 individual characters across six typing sequences. Require exact
+names and order, focus, cleared selection, no further IAM requests, a rapid
+query sequence ending in zero matches and a verified audit chain. A missing
+or invalid sample fails the run. The [executable budgets](../../test/authorityprocess/directory_performance.mjs)
+own the limits. Both the median and p95 of clearing must beat the original
+`d9de85a6c` reference of 22.6 / 31.5 ms. Input responsiveness is a separate
+gate, so synchronous rendering cannot pass on row readiness alone.
+
+#### Paired measurements
+
+Use the same 80 persisted operators and identical backend for `7677b7919`
+and the current UI in separate signed-in Chromium contexts at 1440 × 980.
+For the full journey, warm each version once and alternate the first version
+for 20 pairs. Each reload makes seven IAM reads. For continuous input, pool
+two balanced runs of 40 pairs per path. Report nearest-rank p50 / p95 in
+milliseconds. Input measures the first animation frame callback following
+the input event. Row readiness requires the requested row count with no
+pending filter. Two additional frame callbacks estimate visual settling.
+These are local browser observations, not display hardware latency.
+The separate typing comparison enters 170 characters per version at a
+50 ms delay between keystrokes, after one warm-up sequence.
+
+| Journey | Before | After |
+| --- | ---: | ---: |
+| Refresh to ten rows | 280.5 / 329.4 | 280.4 / 366.8 |
+| Open page-size selector | 5.5 / 6.6 | 5.6 / 7.1 |
+| Switch to 50 rows | 10.3 / 13.3 | 11.9 / 28.5 |
+| Search from 50 rows | 8.7 / 15.6 | 6.9 / 13.5 |
+| Clear to restore 50 rows | 20.3 / 31.9 | 11.8 / 13.1 |
+| Restore plus two animation frames | 44.4 / 63.9 | 43.0 / 47.1 |
+| Direct clear · input | 5.1 / 7.8 | 5.4 / 10.0 |
+| Direct clear · rows | 15.5 / 33.6 | 8.8 / 22.4 |
+| Backspace · input | 2.5 / 13.5 | 2.3 / 13.2 |
+| Backspace · rows | 25.2 / 30.5 | 17.4 / 21.6 |
+| Individual character · input | 2.2 / 12.6 | 2.2 / 11.5 |
+
+Opening the 50-row page costs extra work. The first-page body is built
+once instead of extending the ten-row body. Direct clear's first callback
+also varies by a few milliseconds. Both input paths remain within budget.
+Refresh includes session restoration and the [request-local IAM policy
+checks](iam/FEAT-IAM-002-policy-authority.md#用户目录的请求内校验).
+Isolated preview routes and first credential entry are excluded.
 
 A separate UI-only comparison found that switching from IAM overview
 to users required no additional IAM reads and moved from 17.2 / 27.1 ms
