@@ -1,0 +1,27 @@
+name: DevOps guest bootstrap check
+on:
+  push:
+    branches: [feat/devops-cloud-host-recovery]
+    paths:
+      - '.github/workflows/devops-host-probe.yml'
+      - '.github/scripts/devops-guest.sh'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Confirm native KVM and disposable guest
+        run: |
+          set -euo pipefail
+          uname -r
+          df -h /
+          sudo ls -l /dev/kvm /boot/vmlinuz-$(uname -r)
+          test -f "/lib/modules/$(uname -r)/modules.dep"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 busybox-static cpio
+          sudo unshare -n bash .github/scripts/devops-guest.sh probe "$RUNNER_TEMP/guest"
