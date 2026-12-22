@@ -337,8 +337,15 @@ func (q DeliveryQuote) settle(r DeliveryReceipt, now time.Time) (DeliveryBill, e
 			}
 		}
 		u.Transit = p
-	} else if r.Standby != nil || a.Transit != nil || z.Transit != nil {
+	} else if r.Standby != nil {
 		return zero, cost.Conflict
+	} else if a.Transit != nil || z.Transit != nil {
+		// An existing pool may acquire a meter before its original order
+		// settles. Accept only a continuous, inactive link at those terms.
+		if q.Pool == nil || a.Transit == nil || z.Transit == nil || *a.Transit != *z.Transit ||
+			a.Transit.Site == "" || a.Transit.Sent < 0 || a.Transit.Received < 0 || a.Transit.Returned < 0 {
+			return zero, cost.Conflict
+		}
 	}
 	if v.From.Before(q.Issued) || v.Until.After(now.Add(30*time.Second)) || v.Until.After(q.Contract.Until) || v.Until.Sub(v.From) > 24*time.Hour {
 		return zero, cost.Conflict
