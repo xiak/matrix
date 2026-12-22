@@ -54,14 +54,13 @@ func (db Database) Provision(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, schema); err != nil {
 			return err
 		}
-		if db.publishing != nil && len(db.publishing.Delivery) > 0 {
-			var registry publication.Registry
-			if err := tx.QueryRow(ctx, `SELECT coalesce((SELECT snapshot FROM commerce.publication_history ORDER BY revision DESC LIMIT 1),'{}'::jsonb)`).Scan(&registry); err != nil {
-				return err
-			}
-			if err := db.publishing.CheckReservations(registry); err != nil {
-				return err
-			}
+		// Removing the last delivery policy must also respect a pending drain.
+		var registry publication.Registry
+		if err := tx.QueryRow(ctx, `SELECT coalesce((SELECT snapshot FROM commerce.publication_history ORDER BY revision DESC LIMIT 1),'{}'::jsonb)`).Scan(&registry); err != nil {
+			return err
+		}
+		if err := db.publishing.CheckReservations(registry); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(ctx, "INSERT INTO commerce.periods(period,basis) VALUES($1,$2) ON CONFLICT DO NOTHING", b.Period, b); err != nil {
 			return err

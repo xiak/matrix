@@ -43,6 +43,10 @@ async function main() {
       step = "pool cost center";
       await login(cfg.accountant, "进入工作区");
       await page.getByText("共享通知池 · messages").waitFor();
+      if (cfg.elastic) {
+        await page.getByText(/已分配投递池 2 \/ 2/).waitFor();
+        await page.getByText(/投递池 2 · 1 个预留席位/).waitFor();
+      }
       if (cfg.commitment)
         await page.getByText(/整池容量保底 ¥1.55.*最低消费 ¥0.75/).waitFor();
       await page.getByLabel("核算编号").fill(cfg.id);

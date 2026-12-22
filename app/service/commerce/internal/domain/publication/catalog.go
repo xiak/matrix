@@ -171,11 +171,12 @@ type Registry struct {
 	Subscriptions map[string]Subscription `json:"subscriptions"`
 }
 type Actor struct {
-	Account   string
-	Principal string
-	Author    bool
-	Reviewer  bool
-	Consume   []string
+	DrainBeforeCancel bool
+	Account           string
+	Principal         string
+	Author            bool
+	Reviewer          bool
+	Consume           []string
 }
 type Change struct {
 	Spec        *Specification `json:"spec,omitempty"`
@@ -315,6 +316,9 @@ func (r Registry) consume(i Inventory, a Actor, c Change, now time.Time) error {
 	if !ok || !slices.Contains(a.Consume, b.ID) || b.Account != a.Account || exists && s.Binding != b {
 		return Denied
 	}
+	if s.State == "draining" {
+		return Conflict
+	}
 	v := r.Releases[c.Key]
 	current := r.Releases[s.Release]
 	switch c.Action {
@@ -366,6 +370,9 @@ func (r Registry) consume(i Inventory, a Actor, c Change, now time.Time) error {
 			s.State = "active"
 		case "cancel":
 			s.State = "cancelled"
+			if a.DrainBeforeCancel {
+				s.State = "draining"
+			}
 		}
 	default:
 		return Invalid
@@ -377,10 +384,30 @@ func (r Registry) consume(i Inventory, a Actor, c Change, now time.Time) error {
 // Sales closure and proof expiry stop new admissions only. Cancellation
 // never grants the same identity to another subscription.
 func (r Registry) Access(i Inventory, key, binding string, now time.Time) (Contract, error) {
+	return r.access(i, key, binding, now, false)
+}
+
+func (r Registry) DispatchAccess(i Inventory, key, binding string, now time.Time) (Contract, error) {
+	return r.access(i, key, binding, now, true)
+}
+func (r Registry) access(i Inventory, key, binding string, now time.Time, dispatch bool) (Contract, error) {
 	s, ok := r.Subscriptions[binding]
 	v := r.Releases[key]
-	if !ok || s.State != "active" || s.Release != key || i.Bindings[binding] != s.Binding || !s.permits(v.Contract) || !now.Before(v.Until) || (v.State != "published" && v.State != "closed") {
+	if !ok || (s.State != "active" && !(dispatch && s.State == "draining")) || s.Release != key || i.Bindings[binding] != s.Binding || !s.permits(v.Contract) || !now.Before(v.Until) || (v.State != "published" && v.State != "closed") {
 		return Contract{}, Denied
 	}
 	return v.Public(), nil
+}
+
+// CompleteDrain is a release-runtime acknowledgement, never a subscriber
+// command. A stale acknowledgement cannot free a different reservation.
+func (r *Registry) CompleteDrain(release, binding string, revision int64) (Change, error) {
+	s, ok := r.Subscriptions[binding]
+	if !ok || s.Release != release || s.State != "draining" || revision != r.Revision {
+		return Change{}, Conflict
+	}
+	s.State = "cancelled"
+	r.Subscriptions[binding] = s
+	r.Revision++
+	return Change{Key: release, Binding: binding, Action: "drained", Revision: revision}, nil
 }

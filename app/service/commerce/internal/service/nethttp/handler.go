@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/xiak/matrix/api/contractjson"
+	notification "github.com/xiak/matrix/api/notification/v1"
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/cost"
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/publication"
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/quote"
@@ -127,6 +128,17 @@ func New(s usecase.Service, identity Identity, ready func(context.Context) error
 				return nil, publication.Invalid
 			}
 			return nil, s.ChangePublication(r.Context(), g, c)
+		})
+		mux.HandleFunc("POST /v1/notification-dispatch", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			var q notification.DispatchRequest
+			a := r.Header.Values("Authorization")
+			if r.URL.RawQuery != "" || len(a) != 1 || !strings.HasPrefix(a[0], "Bearer ") || len(a[0]) > 256 || !decode(r, &q) {
+				reply(w, nil, usecase.Denied)
+				return
+			}
+			v, err := s.NotificationDispatch(r.Context(), a[0][7:], q)
+			reply(w, v, err)
 		})
 		mux.HandleFunc("POST /v1/product-access", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")

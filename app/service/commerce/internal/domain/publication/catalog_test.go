@@ -77,6 +77,44 @@ func TestReleaseIsolationAndExit(t *testing.T) {
 		t.Fatal("tenant reassigned")
 	}
 	i.Bindings[b.ID] = b
+	t.Run("runtime must drain the original release before cancellation", func(t *testing.T) {
+		r := Registry{Revision: s.Revision, Releases: s.Releases, Subscriptions: map[string]Subscription{b.ID: s.Subscriptions[b.ID]}}
+		actor := user
+		actor.DrainBeforeCancel = true
+		if e := r.Apply(i, actor, Change{Action: "cancel", Key: m.Key(), Binding: b.ID, Revision: r.Revision}, now); e != nil {
+			t.Fatal(e)
+		}
+		if _, e := r.Access(i, m.Key(), b.ID, now); e != Denied {
+			t.Fatal("accepted after cancellation request")
+		}
+		if _, e := r.DispatchAccess(i, m.Key(), b.ID, now); e != nil {
+			t.Fatal("could not drain", e)
+		}
+		if _, e := r.DispatchAccess(i, v.Key(), b.ID, now); e != Denied {
+			t.Fatal("drain crossed versions")
+		}
+		if _, e := r.CompleteDrain(m.Key(), b.ID, r.Revision-1); e != Conflict {
+			t.Fatal("stale ack")
+		}
+		if _, e := r.CompleteDrain(v.Key(), b.ID, r.Revision); e != Conflict {
+			t.Fatal("wrong version")
+		}
+		for _, action := range []string{"cancel", "resume", "pause", "drained", "subscribe", "upgrade"} {
+			if e := r.Apply(i, actor, Change{Action: action, Key: m.Key(), Binding: b.ID, Revision: r.Revision}, now); e == nil {
+				t.Fatal("drain interrupted", action)
+			}
+		}
+		before := r.Revision
+		if c, e := r.CompleteDrain(m.Key(), b.ID, before); e != nil || c.Binding != b.ID || c.Revision != before || r.Revision != before+1 {
+			t.Fatal(c, e)
+		}
+		if _, e := r.DispatchAccess(i, m.Key(), b.ID, now); e != Denied {
+			t.Fatal("dispatch survived release")
+		}
+		if _, e := r.CompleteDrain(m.Key(), b.ID, r.Revision); e != Conflict {
+			t.Fatal("double release")
+		}
+	})
 	change(user, "cancel", m, b.ID, nil)
 	change(user, "subscribe", v, b.ID, Conflict)
 	change(author, "retire", m, "", nil)

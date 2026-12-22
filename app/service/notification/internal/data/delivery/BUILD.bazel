@@ -7,6 +7,7 @@ matrix_go_library(
     importpath = "github.com/xiak/matrix/app/service/notification/internal/data/delivery",
     visibility = ["//app/service/notification:__subpackages__"],
     deps = [
+        "//api/notification/v1:notification",
         "//app/service/notification/internal/domain",
         "//app/service/notification/internal/usecase",
     ],

@@ -10,6 +10,7 @@ const states = {
   new: "未订阅",
   active: "使用中",
   paused: "已暂停",
+  draining: "退订排空中",
   cancelled: "已退订",
 };
 const actions = {
@@ -104,7 +105,8 @@ function button(parent, type, key, binding = "", fingerprint = "") {
     const d = el("decision");
     el("action").textContent = label;
     const effect = {
-      cancel: "将停止投递并保留历史，此订阅无法恢复。",
+      cancel:
+        "将停止接收新消息并保留历史。启用弹性投递池的订阅会先排空已接收消息。退订后无法恢复。",
       close: "原订阅仍可继续使用。",
       retire: "存在消费或回退依赖时无法退役。",
       pause: "暂停期间不可调用服务。",
@@ -503,6 +505,37 @@ function economics(root, data) {
     bar.max = cap;
     bar.value = used;
     bar.setAttribute("aria-label", "通知吞吐配额使用量");
+    if (p.dispatch) {
+      const pools = p.reservations || [];
+      node(
+        row,
+        "p",
+        "已分配投递池 " +
+          pools.length +
+          " / " +
+          p.dispatch.maxPools +
+          " · 空闲 " +
+          p.dispatch.idleSeconds +
+          " 秒后休眠",
+      );
+      pools.forEach((load, i) =>
+        node(
+          row,
+          "p",
+          "投递池 " +
+            (i + 1) +
+            " · " +
+            load.members +
+            " 个预留席位 · " +
+            load.used["messages-per-minute"].toLocaleString("zh-CN") +
+            " / " +
+            p.dispatch.perPool.limits["messages-per-minute"].toLocaleString(
+              "zh-CN",
+            ) +
+            " 条/分钟",
+        ),
+      );
+    }
   }
   node(
     box,
@@ -733,6 +766,12 @@ function draw(data) {
       if (s.state === "active" && key !== s.release)
         button(item, s.previous === key ? "rollback" : "upgrade", key, s.id);
     }
+    if (s.state === "draining")
+      node(
+        box,
+        "p",
+        "正在排空已接收的消息，排空后自动释放容量。若有死信，请在通知中心重放。",
+      );
     if (["active", "paused"].includes(s.state)) {
       if (s.previous && s.state === "active")
         button(box, "finalize", s.release, s.id);

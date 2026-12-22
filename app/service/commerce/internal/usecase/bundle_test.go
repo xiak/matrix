@@ -211,3 +211,37 @@ func TestSharedWindowRejectsTamperingAndChargesEachAccount(t *testing.T) {
 		}
 	})
 }
+
+func TestElasticDispatchRetainsNonServingReservations(t *testing.T) {
+	pool := NotificationPool{ID: "shared", Capacity: cost.Capacity{MaxMembers: 4, Limits: map[string]int64{throughput: 20}}, Reservations: map[string]int64{"audit": 6, "tenancy": 4, "app": 4}, Dispatch: &DispatchPolicy{MaxPools: 2, IdleSeconds: 4, PerPool: cost.Capacity{MaxMembers: 2, Limits: map[string]int64{throughput: 6}}}}
+	r := publication.Registry{Subscriptions: map[string]publication.Subscription{"audit": {State: "active", Release: "next", Previous: "old"}, "tenancy": {State: "paused", Release: "old"}}}
+	r.Releases = map[string]publication.Release{"old": {Spec: publication.Specification{Quota: 20}}}
+	b, e := pool.booking("old", r)
+	if e != nil || b.Members["audit"].Active || b.Members["tenancy"].Active || len(b.Occupancy.Reservations) != 2 {
+		t.Fatal("missing reservation", b, e)
+	}
+	r.Subscriptions["app"] = publication.Subscription{Release: "old", State: "active"}
+	if _, e := pool.booking("old", r); e != cost.Exhausted {
+		t.Fatal("per-pool boundary bypassed", e)
+	}
+	r.Subscriptions["audit"] = publication.Subscription{State: "active", Release: "next"}
+	b, e = pool.booking("old", r)
+	if e != nil || len(b.Occupancy.Reservations) != 2 {
+		t.Fatal("failed to reclaim")
+	}
+	r.Subscriptions["tenancy"] = publication.Subscription{Release: "old", State: "draining"}
+	pub := Publishing{Delivery: map[string]DeliveryPolicy{"old": {Pool: &pool}}}
+	if e = pub.CheckReservations(r); e != nil {
+		t.Fatal(e)
+	}
+	pool.Dispatch = nil
+	if e = pub.CheckReservations(r); e != cost.Conflict {
+		t.Fatal("disabled dispatch mid-drain")
+	}
+	if e = (*Publishing)(nil).CheckReservations(r); e != cost.Conflict {
+		t.Fatal("removed all publishing mid-drain")
+	}
+	if e = (*Publishing)(nil).CheckReservations(publication.Registry{}); e != nil {
+		t.Fatal("unchanged nonpublishing installation", e)
+	}
+}

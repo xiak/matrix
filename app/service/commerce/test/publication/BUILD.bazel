@@ -7,6 +7,7 @@ go_test(
         "channels_test.go",
         "commitment_test.go",
         "economics_test.go",
+        "elastic_test.go",
         "lifecycle_test.go",
         "meter_test.go",
         "pool_test.go",

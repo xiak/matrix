@@ -17,6 +17,7 @@ type Journal interface {
 }
 type Authority interface {
 	Limit(context.Context, string) (int64, error)
+	DispatchLimit(context.Context, string) (int64, error)
 	Permits(string, domain.Message) bool
 }
 type Channel interface {
@@ -48,7 +49,7 @@ func (s Router) Receipt(ctx context.Context, binding, id string, replay bool) (d
 	if !domain.ValidKey(id) {
 		return domain.Receipt{}, domain.Invalid
 	}
-	if _, e := s.Authority.Limit(ctx, binding); e != nil {
+	if _, e := s.Authority.DispatchLimit(ctx, binding); e != nil {
 		return domain.Receipt{}, e
 	}
 	r, e := s.Store.Get(ctx, binding, id)
@@ -62,13 +63,13 @@ func (s Router) Receipt(ctx context.Context, binding, id string, replay bool) (d
 	return next, s.Store.Save(ctx, binding, r, next, 0)
 }
 func (s Router) Recent(ctx context.Context, binding string) ([]domain.Receipt, error) {
-	if _, e := s.Authority.Limit(ctx, binding); e != nil {
+	if _, e := s.Authority.DispatchLimit(ctx, binding); e != nil {
 		return nil, e
 	}
 	return s.Store.Recent(ctx, binding)
 }
 func (s Router) Ready(ctx context.Context, binding string, capacity int) ([]string, error) {
-	if _, e := s.Authority.Limit(ctx, binding); e != nil {
+	if _, e := s.Authority.DispatchLimit(ctx, binding); e != nil {
 		return nil, e
 	}
 	return s.Store.Due(ctx, binding, capacity)
@@ -84,7 +85,7 @@ func (s Router) Dispatch(ctx context.Context, binding, id string) error {
 	if r.State != "pending" && r.State != "retry" {
 		return nil
 	}
-	if _, err = s.Authority.Limit(ctx, binding); err != nil {
+	if _, err = s.Authority.DispatchLimit(ctx, binding); err != nil {
 		return err
 	}
 	if !s.Authority.Permits(binding, r.Message) {
