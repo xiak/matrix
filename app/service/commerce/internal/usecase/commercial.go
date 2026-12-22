@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/cost"
+	"github.com/xiak/matrix/app/service/commerce/internal/domain/publication"
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/quote"
 )
 
@@ -18,6 +19,9 @@ var (
 )
 
 type Grant struct {
+	Develop       bool      `json:"develop,omitempty"`
+	Review        bool      `json:"review,omitempty"`
+	Consume       []string  `json:"consume,omitempty"`
 	MaintainPools []string  `json:"maintainPools,omitempty"`
 	ReleasePools  []string  `json:"releasePools,omitempty"`
 	Advises       string    `json:"advises,omitempty"`
@@ -30,17 +34,21 @@ type Grant struct {
 	Finance       bool      `json:"finance,omitempty"`
 }
 type Policy struct {
-	placement *poolPlacement
-	Workbench *Workbench                          `json:"workbench,omitempty"`
-	Tokens    map[string]TokenStudy               `json:"tokens,omitempty"`
-	Pricing   map[string]map[string]quote.Pricing `json:"pricing,omitempty"`
-	Studies   map[string]Study                    `json:"studies,omitempty"`
-	Offers    []quote.Offer                       `json:"offers"`
-	Book      cost.Book                           `json:"book"`
-	Grants    []Grant                             `json:"grants"`
+	Publishing *Publishing `json:"publishing,omitempty"`
+	placement  *poolPlacement
+	Workbench  *Workbench                          `json:"workbench,omitempty"`
+	Tokens     map[string]TokenStudy               `json:"tokens,omitempty"`
+	Pricing    map[string]map[string]quote.Pricing `json:"pricing,omitempty"`
+	Studies    map[string]Study                    `json:"studies,omitempty"`
+	Offers     []quote.Offer                       `json:"offers"`
+	Book       cost.Book                           `json:"book"`
+	Grants     []Grant                             `json:"grants"`
 }
 
 func (p Policy) Valid() bool {
+	if p.Publishing != nil && !p.Publishing.valid() {
+		return false
+	}
 	if p.Workbench != nil && !p.Workbench.valid(p) {
 		return false
 	}
@@ -76,6 +84,14 @@ func (p Policy) Valid() bool {
 	}
 	users := map[[2]string]bool{}
 	for _, g := range p.Grants {
+		if (g.Develop || g.Review || len(g.Consume) > 0) && p.Publishing == nil {
+			return false
+		}
+		for _, id := range g.Consume {
+			if p.Publishing.Bindings[id].Account != g.Account {
+				return false
+			}
+		}
 		k := [2]string{g.Account, g.Principal}
 		if g.Account == "" || g.Principal == "" || g.Until.IsZero() || users[k] {
 			return false
@@ -128,6 +144,8 @@ type Record struct {
 	Confirmed *time.Time  `json:"confirmed,omitempty"`
 }
 type Storage interface {
+	Registry(context.Context) (publication.Registry, error)
+	RecordRelease(context.Context, publication.Registry, publication.Change, string, string) error
 	PoolState(context.Context, string, int64) (PoolSnapshot, error)
 	ChangePool(context.Context, PoolSnapshot, string) error
 	ChangePair(context.Context, PoolSnapshot, PoolSnapshot, string) error

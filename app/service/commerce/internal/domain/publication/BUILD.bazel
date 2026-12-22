@@ -1,0 +1,15 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "publication",
+    srcs = ["catalog.go"],
+    importpath = "github.com/xiak/matrix/app/service/commerce/internal/domain/publication",
+    visibility = ["//app/service/commerce:__subpackages__"],
+)
+
+go_test(
+    name = "publication_test",
+    srcs = ["catalog_test.go"],
+    embed = [":publication"],
+)

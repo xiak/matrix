@@ -13,6 +13,7 @@ matrix_go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//api/contractjson",
+        "//api/notification/v1:notification",
         "//app/service/businessaudit/internal/data/elk",
         "//app/service/businessaudit/internal/data/exchange",
         "//app/service/businessaudit/internal/data/identity",

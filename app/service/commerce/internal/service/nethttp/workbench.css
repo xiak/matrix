@@ -33,6 +33,10 @@ header {
 header strong {
   letter-spacing: 0.12em;
 }
+header a {
+  color: white;
+  text-underline-offset: 4px;
+}
 header span {
   color: #c6d3e2;
   font-weight: 400;
@@ -300,4 +304,50 @@ html {
 }
 .pool details {
   margin: 6px 0 0;
+}
+dialog {
+  width: min(92vw, 460px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 24px;
+  color: inherit;
+}
+dialog::backdrop {
+  background: #12203970;
+}
+dialog,
+#results {
+  overflow-wrap: anywhere;
+}
+.release-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.release-heading h3 {
+  font-size: 19px;
+  margin: 0;
+}
+.release-heading .placement {
+  font-size: 13px;
+  margin-bottom: 0;
+}
+#results .release-heading + small {
+  padding-bottom: 14px;
+  margin: 4px 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+#results .release-heading ~ details {
+  margin: 10px 0;
+}
+#results .intro {
+  margin: 6px 0;
+}
+header:has(#logout) .bar {
+  padding-block: 12px;
+}
+dialog .bar {
+  margin-top: 16px;
 }

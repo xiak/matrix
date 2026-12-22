@@ -209,7 +209,7 @@ func TestAuthorityDomainsKeepPureDependencies(t *testing.T) {
 
 func TestAuthoritiesUsePragmaticDDDDependencies(t *testing.T) {
 	root := repositoryRoot(t)
-	for _, boundedContext := range []string{"iam", "audit", "tenancy", "businessaudit", "commerce"} {
+	for _, boundedContext := range []string{"iam", "audit", "tenancy", "businessaudit", "commerce", "notification"} {
 		t.Run(boundedContext, func(t *testing.T) {
 			contextRoot := filepath.Join(root, "app", "service", boundedContext, "internal")
 			err := filepath.WalkDir(contextRoot, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -235,11 +235,11 @@ func TestAuthoritiesUsePragmaticDDDDependencies(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					if boundedContext == "tenancy" || boundedContext == "businessaudit" || boundedContext == "commerce" {
+					if boundedContext == "tenancy" || boundedContext == "businessaudit" || boundedContext == "commerce" || boundedContext == "notification" {
 						pure := []string{"errors", "regexp", "strings", "time", "unicode", "unicode/utf8"}
 						if boundedContext == "commerce" {
 							pure = append(pure, "math/big")
-							for _, area := range []string{"cost", "quote"} {
+							for _, area := range []string{"cost", "quote", "publication"} {
 								if strings.HasPrefix(relative, sourcePrefix+"domain/"+area+"/") && strings.HasPrefix(imported, contextPrefix+"domain/") {
 									t.Errorf("%s: commercial domains must be independent of %q", relative, imported)
 								}

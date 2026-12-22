@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>产品开发与发布中心 · MATRIX</title>
+    <link rel="stylesheet" href="/products.css" />
+    <script defer src="/products.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <strong>MATRIX <span> / 产品与解决方案</span></strong>
+        <!-- workspace-link -->
+        <button hidden id="logout">切换身份</button>
+      </div>
+    </header>
+    <main class="wrap">
+      <p class="eyebrow">PRODUCT STUDIO</p>
+      <h1>产品开发与发布中心</h1>
+      <div id="status" role="status" aria-live="polite"></div>
+      <section id="access">
+        <h2>团队工作区</h2>
+        <p>
+          开发者从已验收的应用修订创建产品版本。审核通过后，获授权的团队可以独立订阅和升级。
+        </p>
+        <form id="login" autocomplete="off">
+          <label
+            >临时 IAM 会话<input
+              id="credential"
+              type="password"
+              required
+              maxlength="8192"
+              autocomplete="off" /></label
+          ><button class="primary">进入工作区</button>
+        </form>
+        <small>权限由当前身份决定。切换身份或离开页面后清除会话。</small>
+      </section>
+      <div hidden id="studio">
+        <div class="bar" id="context">
+          <strong id="summary"></strong><button id="refresh">刷新</button>
+        </div>
+        <div id="results"></div>
+      </div>
+      <dialog id="decision">
+        <h2 id="action"></h2>
+        <p id="detail"></p>
+        <form method="dialog" class="bar">
+          <button value="no" autofocus>取消</button
+          ><button class="primary" value="yes">确认操作</button>
+        </form>
+      </dialog>
+    </main>
+  </body>
+</html>

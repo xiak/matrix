@@ -84,7 +84,7 @@ func Provision(ctx context.Context, admin *pgxpool.Pool, space, login string, pl
 			}
 		}
 		_, err = tx.Exec(ctx, "GRANT USAGE ON SCHEMA "+n+" TO "+role+"; REVOKE UPDATE(closed_at) ON workspace FROM "+role+"; GRANT SELECT, UPDATE(admission_lock) ON workspace TO "+role+
-			"; GRANT SELECT, INSERT ON evidence TO "+role+"; GRANT SELECT, INSERT, UPDATE ON consumption TO "+role+
+			"; GRANT SELECT, INSERT ON evidence,notification_receipts TO "+role+"; GRANT SELECT, INSERT, UPDATE ON consumption TO "+role+
 			"; GRANT SELECT, INSERT, UPDATE(approver,approved_at,consumed_at,content_digest) ON exports TO "+role+"; GRANT SELECT, INSERT, UPDATE, DELETE ON rebuilds TO "+role+"; GRANT SELECT, INSERT, DELETE ON deliveries TO "+role)
 		return err
 	})

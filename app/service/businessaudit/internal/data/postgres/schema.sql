@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS evidence(
         AND receipt->>'digest'=digest AND payload->>'eventId'=event_id)
 );
 CREATE INDEX IF NOT EXISTS admission_second ON evidence(received_at);
+CREATE TABLE IF NOT EXISTS notification_receipts(
+ binding text NOT NULL, reference text NOT NULL, message_id text NOT NULL,
+ PRIMARY KEY(binding,reference)
+);
 CREATE TABLE IF NOT EXISTS consumption(
  day date PRIMARY KEY, accepted bigint NOT NULL CHECK(accepted>0),
  event_bytes bigint NOT NULL CHECK(event_bytes>0)

@@ -1,0 +1,12 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "rabbit",
+    srcs = ["worker.go"],
+    importpath = "github.com/xiak/matrix/app/service/notification/internal/data/rabbit",
+    visibility = ["//app/service/notification:__subpackages__"],
+    deps = [
+        "//app/service/notification/internal/usecase",
+        "@com_github_rabbitmq_amqp091_go//:amqp091-go",
+    ],
+)

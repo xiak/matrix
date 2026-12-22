@@ -1,0 +1,18 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "nethttp",
+    srcs = ["handler.go"],
+    embedsrcs = [
+        "inbox.css",
+        "inbox.html",
+        "inbox.js",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/notification/internal/service/nethttp",
+    visibility = ["//app/service/notification:__subpackages__"],
+    deps = [
+        "//api/contractjson",
+        "//app/service/notification/internal/domain",
+        "//app/service/notification/internal/usecase",
+    ],
+)

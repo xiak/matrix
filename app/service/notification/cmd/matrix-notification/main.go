@@ -1,0 +1,82 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	redis "github.com/redis/go-redis/v9"
+	"github.com/xiak/matrix/api/contractjson"
+	"github.com/xiak/matrix/app/service/internal/processconfig"
+	"github.com/xiak/matrix/app/service/internal/processhttp"
+	"github.com/xiak/matrix/app/service/notification/internal/data/delivery"
+	"github.com/xiak/matrix/app/service/notification/internal/data/rabbit"
+	journal "github.com/xiak/matrix/app/service/notification/internal/data/redis"
+	"github.com/xiak/matrix/app/service/notification/internal/service/nethttp"
+	"github.com/xiak/matrix/app/service/notification/internal/usecase"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if run(ctx) != nil {
+		fmt.Fprintln(os.Stderr, "notification unavailable")
+		os.Exit(1)
+	}
+}
+func run(ctx context.Context) error {
+	env := func(k string) string { return os.Getenv("MATRIX_NOTIFICATION_" + k) }
+	raw, err := processconfig.ReadFile(env("CONFIG_FILE"), 1<<20, true)
+	if err != nil {
+		return err
+	}
+	defer clear(raw)
+	var cfg struct {
+		Redis  string          `json:"redis"`
+		Rabbit string          `json:"rabbit"`
+		Routes delivery.Routes `json:"routes"`
+	}
+	if err = contractjson.DecodeObjectBytes(raw, 1<<20, &cfg); err != nil {
+		return err
+	}
+	if err = cfg.Routes.Prepare(); err != nil {
+		return err
+	}
+	opt, err := redis.ParseURL(cfg.Redis)
+	if err != nil {
+		return err
+	}
+	client := redis.NewClient(opt)
+	defer client.Close()
+	store := journal.Journal{Client: client}
+	if err = store.Check(ctx); err != nil {
+		return err
+	}
+	router := usecase.Router{Store: store, Authority: cfg.Routes, Channel: cfg.Routes, Now: time.Now}
+	key, err := processconfig.ReadFile(env("TLS_KEY_FILE"), 32768, true)
+	if err != nil {
+		return err
+	}
+	defer clear(key)
+	cert, err := processconfig.ReadFile(env("TLS_CERT_FILE"), 65536, false)
+	if err != nil {
+		return err
+	}
+	pair, err := tls.X509KeyPair(cert, key)
+	if err != nil {
+		return err
+	}
+	h := nethttp.New(router, cfg.Routes.Authenticate, store.Check)
+	return processhttp.ServeTLSWithBackground(ctx, env("LISTEN_ADDRESS"), h, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}}, func(ctx context.Context) error {
+		for id := range cfg.Routes.Subscriptions {
+			w := rabbit.Worker{URL: cfg.Rabbit, Release: cfg.Routes.Release, Binding: id, Router: router}
+			go w.Run(ctx)
+		}
+		<-ctx.Done()
+		return nil
+	})
+}
