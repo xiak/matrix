@@ -173,6 +173,7 @@ type policyEvaluationContext struct {
 	accountID      iamv1.AccountID
 	subject        iamv1.Subject
 	currentProfile iamv1.AuthorizationProfile
+	checks         *iamv1.PolicyCompilationChecks
 	profiles       map[iamv1.AuthorizationProfileReference]iamv1.AuthorizationProfile
 }
 
@@ -269,6 +270,12 @@ func EvaluateAttachedPolicies(databaseTime time.Time, accountID iamv1.AccountID,
 func EvaluateAttachedPoliciesForProfile(databaseTime time.Time, accountID iamv1.AccountID, installationID string, subject iamv1.Subject,
 	attached []AttachedPolicy, request iamv1.AuthorizationRequest, currentProfile iamv1.AuthorizationProfile,
 ) (PolicyEvaluation, []PolicyAttachmentEvidence, error) {
+	return evaluateAttachedPolicies(databaseTime, accountID, installationID, subject, attached, request, currentProfile, nil)
+}
+
+func evaluateAttachedPolicies(databaseTime time.Time, accountID iamv1.AccountID, installationID string, subject iamv1.Subject,
+	attached []AttachedPolicy, request iamv1.AuthorizationRequest, currentProfile iamv1.AuthorizationProfile, checks *iamv1.PolicyCompilationChecks,
+) (PolicyEvaluation, []PolicyAttachmentEvidence, error) {
 	if iamv1.ValidateID("accountId", string(accountID)) != nil ||
 		iamv1.ValidateSubject(subject) != nil ||
 		(installationID != "" && iamv1.ValidateID("installationId", installationID) != nil) ||
@@ -277,7 +284,7 @@ func EvaluateAttachedPoliciesForProfile(databaseTime time.Time, accountID iamv1.
 	}
 	versions := make([]iamv1.PolicyVersion, 0, len(attached))
 	context := policyEvaluationContext{databaseTime: databaseTime, accountID: accountID, subject: subject,
-		currentProfile: currentProfile, profiles: make(map[iamv1.AuthorizationProfileReference]iamv1.AuthorizationProfile)}
+		currentProfile: currentProfile, checks: checks, profiles: make(map[iamv1.AuthorizationProfileReference]iamv1.AuthorizationProfile)}
 	seen := make(map[iamv1.PolicyAttachmentID]bool, len(attached))
 	for _, row := range attached {
 		policy, attachment := row.Policy, row.Attachment
@@ -367,7 +374,7 @@ func evaluatePolicies(context policyEvaluationContext, versions []iamv1.PolicyVe
 		if context.subject.AccessKeyID != "" {
 			err = iamv1.CheckAccessKeyPolicyCompilationRequest(version.Document, compilation, digest, profiles, currentProfile, request)
 		} else {
-			err = iamv1.CheckPolicyCompilationRequest(version.Document, compilation, digest, profiles, currentProfile, request, context.subject.Type)
+			err = context.checks.CheckRequest(version.Document, compilation, digest, profiles, currentProfile, request, context.subject.Type)
 		}
 		if err != nil {
 			return PolicyEvaluation{}, ErrInvalidPolicyState

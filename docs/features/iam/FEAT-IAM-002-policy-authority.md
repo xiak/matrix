@@ -35,6 +35,12 @@ API owning codec 规范化语句/动作/选择器的集合顺序，输出唯一 
 
 求值位于现有 `internal/authority`；策略 JSON/版本编码在 `api/iam/v1`。这两个新文件分别承载此前没有的策略语言边界与纯求值复杂度，不新增服务、框架或平行权限入口。
 
+### 用户目录的请求内编译校验
+
+`ListUsers` 在当前事务内为一次串行的用户能力投影创建独立校验集。只复用已通过规范化和内容摘要校验的策略编译输入。摘要仅用于定位，策略文档、编译内容和冻结的权限声明必须与首次校验时的私有深拷贝逐项一致。未命中时重新完整校验，失败时不写入校验集。请求结束即丢弃，不跨请求、协程或租户共享。
+
+每个用户、动作、资源仍逐项鉴权。当前主体、请求和权限声明的兼容性、条件匹配、显式拒绝、用户权限边界及最终决策均按原规则重新计算。访问密钥路径不参与复用。
+
 ### 事务
 
 控制台策略目录使用 `GET /v1/policies`（`iam.policy.list`，当前 Account 的 ORGANIZATION target）和 `GET /v1/platform-policies`（`iam.platform-policy.list`，封存 INSTALLATION target）。两者仅允许 IAM 作为调用服务，独立验证当前 USER 决定，不接受任何账号、安装、scope、排序或过滤 selector。平台目录读取不隐含租户目录读取或关联写入权限。
@@ -104,6 +110,13 @@ PostgreSQL 新增一个不可变 `policy_attachment_changes` owner，而不是�
 初始契约增量固定于 `3b370ca2c3ab299ec80b554ef970e70d609e2b29`，其独立 Verification `34570914253` 已核实 `completed/success`。默认版本改为另一不可变内容后，同一关联产生对应的新求值结果与版本证据；坏记录位于有效 Allow 之后仍整体拒绝。当前存储、运行时及累计证据以下述验收段为准，不把该早期纯契约结果单独当作交付结论。
 
 ## 验收
+
+### 用户目录的请求内校验
+
+- `TestCompilationChecksRejectChangedInputsWithOriginalDigest` 和 `TestDirectoryProjectionEvaluatesEachTargetAndCurrentAuthority` 覆盖嵌套输入变更、旧摘要、不同资源、显式拒绝、权限边界、强制改密和跨租户场景。
+- `BenchmarkDirectoryCapabilities` 每批对 80 个不同用户执行读取鉴权，`GOMAXPROCS=2`，三轮中位数由 46.58 ms 降至 21.11 ms，分配量由 13,636,770 降至 3,094,576 字节。此基准不包含网络或数据库。
+- 以 `7a26d6559` 的同一控制台对照原 IAM 与请求内校验。隔离的 PostgreSQL 18、IAM、审计和控制面进程使用同一批经 IAM 创建并持久化的 80 位业务操作员，无生产数据。新旧目录响应含全部操作权限标记逐字节相同。跨四页选择并筛除一人后保留三人。另选结算和账务两位操作员创建对账角色，仅一次写入返回 201。新会话回读的两个主体标识完全匹配，审计链校验通过。
+- Chromium 登录后预热一次，每组 20 次，三组按正序和逆序交替执行，按最近秩报告 p50 / p95。固定控制台后，用户接口耗时从 385.2 / 654.8 ms 降至 165.7 / 308.3 ms。页面刷新至首批 10 行就绪从 532.8 / 863.2 ms 降至 332.4 / 620.0 ms。每次仍有七次 IAM 读取。第三组采用 [FEAT-007](../FEAT-007-control-plane-console.md) 的原控制台和原 IAM，同场刷新为 553.7 / 1027.6 ms。以上为本机样本，不能外推为线上承诺。
 
 ### 已实现的单一权威与完成查询；未完成的发布闭环
 
