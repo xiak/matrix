@@ -1972,3 +1972,48 @@ func testOperation(
 	}
 	return operation
 }
+
+type deploymentPage struct{ fakeWorkflow }
+
+func (*deploymentPage) ListDeployments(_ context.Context, a port.Authorization, _ paasv1.ResourceID) (paasv1.DeploymentList, error) {
+	now := time.Now().UTC().Truncate(time.Second)
+	scope := paasv1.ResourceScope{Kind: paasv1.AuthorityTenant, TenantID: a.TenantID}
+	page := paasv1.DeploymentList{APIVersion: paasv1.APIVersion, Kind: "DeploymentList", Scope: scope, NextAfter: "private"}
+	for _, id := range []paasv1.ResourceID{"available", "private"} {
+		page.Items = append(page.Items, paasv1.Deployment{APIVersion: paasv1.APIVersion, Kind: "Deployment",
+			Metadata: paasv1.ResourceMetadata{ID: id, Name: string(id), Scope: scope, ResourceVersion: 1, CreatedAt: now, UpdatedAt: now}, Generation: 1,
+			Spec:   paasv1.DeploymentSpec{ApplicationRevisionID: "revision-a", PlacementPolicyID: "placement-a", DesiredState: "RUNNING", Components: []paasv1.DeploymentComponent{{Name: "web", Replicas: 1}}},
+			Status: paasv1.DeploymentStatus{Phase: "PENDING", ObservedAt: now}})
+	}
+	return page, nil
+}
+
+type deploymentIAM struct {
+	fakeAuthorizer
+	drift bool
+}
+
+func (a *deploymentIAM) Authorize(ctx context.Context, r port.AuthorizationRequest) (port.Authorization, error) {
+	if r.Resource.ID == "private" {
+		return port.Authorization{}, port.ErrPermissionDenied
+	}
+	d, err := a.fakeAuthorizer.Authorize(ctx, r)
+	if a.drift && r.Resource.ID == "available" {
+		d.TenantID = "tenant-other"
+	}
+	return d, err
+}
+func TestDeploymentListRequiresEachInstanceAndRedactsTheCursor(t *testing.T) {
+	a := &deploymentIAM{}
+	h := mustHandler(t, a, &deploymentPage{})
+	for _, status := range []int{200, 503} {
+		a.drift = status == 503
+		r := httptest.NewRequest(http.MethodGet, "/v1/deployments", nil)
+		r.Header.Set("Authorization", "Bearer opaque-credential")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status || strings.Contains(w.Body.String(), "private") || strings.Contains(w.Body.String(), `"nextAfter":"available"`) != (status == 200) {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+		}
+	}
+}

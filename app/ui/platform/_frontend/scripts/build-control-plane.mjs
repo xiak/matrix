@@ -25,6 +25,7 @@ const inputs = [
   "src/features/auth", "src/features/audit", "src/features/devops",
   "src/features/control-plane/domain/selection.ts", "src/features/control-plane/domain/resources.ts",
   "src/features/control-plane/domain/managedServiceProduct.ts",
+  "src/features/control-plane/renderers/InstalledServices.tsx",
   "src/features/control-plane/renderers/AccessContent.tsx",
   "src/features/control-plane/repositories/installedProducts.ts",
   "src/features/control-plane/routes/ConsoleNavigation.tsx",

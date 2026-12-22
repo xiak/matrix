@@ -24,13 +24,14 @@ const validPolicy = (p: PoolPolicy, nodes?: PoolNode[]) => {
 export type Catalog = {
   digest: string; online: boolean; policy: PoolPolicy; members: Slot["profile"][];
   capacity: {
-    nodes?: PoolNode[];
+    nodes?: PoolNode[]; artifactRepositories?: string[];
     sourceConnectionId: string; scope: { tenantId: string }; registryPin: string;
     repositories: Slot["profile"]["binding"][]; hosting: boolean; starter?: Starter;
   };
 };
 export type Registration = {
   executorId: string; repository: string; externalRepositoryId: string; authorizeRepository: boolean;
+  selectedTarget?: Location;
   hosting: "none" | "new" | "existing"; applicationId: string; deploymentId: string; component: string;
 };
 const validName = new RegExp("^" + namePattern + "$");
@@ -60,7 +61,7 @@ export function registrationClient(tenant: string, credential: string, signal: A
     body: JSON.stringify(body)
   });
   const route = (source: string) => {
-    if (!tenant || !validName.test(source)) conflict();
+    if (!tenant || !pipelineID.test(source)) conflict();
     return devops + "source-connections/" + source + "/";
   };
 
@@ -103,6 +104,9 @@ export function registrationClient(tenant: string, credential: string, signal: A
           !positive(d.metadata.resourceVersion) || !positive(d.generation) || !pipelineID.test(d.spec.applicationRevisionId) ||
           !d.spec.components.some((v) => v.name === c.component && v.replicas > 0) ||
           (c.hosting === "new" && (d.generation !== 1 || d.spec.applicationRevisionId !== c.applicationId + "-r1"))) conflict();
+      if (c.hosting === "existing" && (!c.selectedTarget || c.selectedTarget.generation !== d.generation ||
+          c.selectedTarget.resourceVersion !== d.metadata.resourceVersion || c.selectedTarget.applicationId !== c.applicationId ||
+          c.selectedTarget.deploymentId !== c.deploymentId || c.selectedTarget.component !== c.component)) conflict();
       if (d.status.phase === "READY" && d.generation === d.status.observedGeneration &&
           d.spec.applicationRevisionId === d.status.observedApplicationRevisionId) {
         const r = await read<Revision>(hosting + "application-revisions/" + d.spec.applicationRevisionId);
@@ -118,9 +122,51 @@ export function registrationClient(tenant: string, credential: string, signal: A
   }
 
   return {
+    async provision(c: Registration, data: Catalog) {
+      if (!data.online || data.capacity.scope.tenantId !== tenant || !data.capacity.hosting || !data.capacity.starter ||
+          c.hosting !== "new" || ![c.applicationId,c.deploymentId,c.component].every((n) => validName.test(n))) conflict();
+      await launch(c, data.capacity.starter);
+      return target(c);
+    },
+    async targets() {
+      type Page = { scope: { tenantId: string }; items: Deployment[]; nextAfter?: string };
+      let after = "";
+      const result: Location[] = [];
+      do {
+        const page: Page = await read<Page>(hosting + "deployments" + (after ? "?after=" + encodeURIComponent(after) : ""));
+        if (page.scope.tenantId !== tenant || !Array.isArray(page.items)) conflict();
+        for (const d of page.items) {
+          const { id, resourceVersion, scope } = d.metadata;
+          if (scope.tenantId !== tenant || !pipelineID.test(id) || id <= after || !positive(d.generation) ||
+              !positive(resourceVersion) || !pipelineID.test(d.spec.applicationRevisionId)) conflict();
+          after = id;
+          if (d.status.phase !== "READY" || d.status.observedGeneration !== d.generation ||
+              d.spec.applicationRevisionId !== d.status.observedApplicationRevisionId) continue;
+          let revision: Revision;
+          try { revision = await read<Revision>(hosting + "application-revisions/" + d.spec.applicationRevisionId); }
+          catch (error) {
+            if (error instanceof HttpProblem && (error.status === 403 || error.status === 404)) continue;
+            throw error;
+          }
+          const { applicationId } = revision.spec;
+          if (revision.metadata.id !== d.spec.applicationRevisionId || revision.metadata.scope.tenantId !== tenant ||
+              !pipelineID.test(applicationId)) conflict();
+          for (const component of d.spec.components) {
+            if (component.replicas > 0 && validName.test(component.name) && revision.spec.components.some((v) => v.name === component.name))
+              result.push({ applicationId, deploymentId: id, generation: d.generation, resourceVersion, component: component.name });
+          }
+        }
+        if (page.nextAfter === undefined) return result;
+        if (!page.items.length || page.nextAfter !== after) conflict();
+      } while (!signal.aborted);
+      throw signal.reason;
+    },
     async catalog(source: string) {
       const result = await read<Catalog>(route(source) + "capacity");
       const v = result.capacity;
+      const paths = v.artifactRepositories;
+      if (paths !== undefined && (!Array.isArray(paths) || !paths.length || paths.length > 64 || new Set(paths).size !== paths.length ||
+          paths.some((path) => typeof path !== "string" || !registry.test(path) || path.length > 128))) conflict();
       if (v.nodes !== undefined && (!Array.isArray(v.nodes) || v.nodes.length > 8 ||
           new Set(v.nodes.map((n) => n.id)).size !== v.nodes.length ||
           v.nodes.some((n) => !validName.test(n.name) || !nodeId.test(n.id) || !nodeStates.includes(n.state) ||
@@ -148,7 +194,7 @@ export function registrationClient(tenant: string, credential: string, signal: A
       const v = data.capacity;
       const binding = v.repositories.find((b) => b.externalRepositoryId === c.externalRepositoryId);
       if (!validPolicy(data.policy, v.nodes) || data.policy.paused || v.scope.tenantId !== tenant || !binding || !validName.test(c.executorId) || !registry.test(c.repository) || c.repository.length > 128 ||
-          !c.authorizeRepository || !data.online || !digest.test(data.digest)) conflict();
+          (v.artifactRepositories && !v.artifactRepositories.includes(c.repository)) || !c.authorizeRepository || !data.online || !digest.test(data.digest)) conflict();
       // Check immutable route claims before creating any hosting resources.
       if (data.members.some((m) => m.id !== c.executorId &&
           (m.repository === c.repository || (c.hosting !== "none" && m.target?.deploymentId === c.deploymentId)))) conflict();
@@ -158,12 +204,9 @@ export function registrationClient(tenant: string, credential: string, signal: A
             previous.target.applicationId !== c.applicationId || previous.target.component !== c.component))) conflict();
       let location: Location | undefined;
       if (c.hosting !== "none") {
-        if (!v.hosting || ![c.applicationId,c.deploymentId,c.component].every((id) => validName.test(id))) conflict();
+        if (!v.hosting || c.hosting !== "existing" || !c.selectedTarget || !validName.test(c.component) ||
+            ![c.applicationId, c.deploymentId].every((v) => pipelineID.test(v))) conflict();
         stage("establish");
-        if (c.hosting === "new") {
-          if (!v.starter) conflict();
-          await launch(c, v.starter);
-        }
         location = await target(c);
       }
       stage("registering");

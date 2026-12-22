@@ -13,10 +13,10 @@ export const serviceDirectory = [
     id, category, group, icon, discovery: "managed" as const,
     href: `/console/products/${id}/`, sections: [] as const
   })),
-  { id: "devops", discovery: "preview", category: "delivery", group: "delivery", icon: "devops", href: "/console/devops/", sections: ["devops"] },
+  { id: "devops", discovery: "installed", category: "delivery", group: "delivery", icon: "devops", href: "/console/devops/", sections: ["devops"] },
   { id: "monitoring", discovery: "preview", category: "management", group: "monitoring", icon: "observability", href: "/console/observability/", sections: ["observability"] },
   { id: "logs", discovery: "preview", category: "management", group: "logData", icon: "observability", href: "/console/logs/", sections: ["logs"] },
-] as const satisfies ReadonlyArray<{ id: string; discovery: "application" | "managed" | "preview"; category: ServiceCategory; group: string; icon: ExperienceIconKind; href: string; sections: readonly ConsoleSection[] }>;
+] as const satisfies ReadonlyArray<{ id: string; discovery: "application" | "managed" | "installed" | "preview"; category: ServiceCategory; group: string; icon: ExperienceIconKind; href: string; sections: readonly ConsoleSection[] }>;
 
 // Console administration has routes and navigation, but cannot be activated,
 // counted, searched or favorited as tenant products.

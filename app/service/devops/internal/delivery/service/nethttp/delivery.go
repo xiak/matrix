@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
 	iam "github.com/xiak/matrix/api/iam/v1"
@@ -230,4 +231,36 @@ func (v *handler) environment(w http.ResponseWriter, r *http.Request, actionName
 	}
 	out, err := v.config.Mainline.Capacities(r.Context(), a, id, h)
 	writeDelivery(w, r, out, err)
+}
+
+func (v *handler) workspace(w http.ResponseWriter, r *http.Request, action iam.Action, kind iam.ResourceKind) {
+	if !v.acceptQueryEnvelope(w, r, http.MethodGet) {
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	after := query.Get("after")
+	if err != nil || r.URL.ForceQuery || (len(query) > 0 && (len(query) != 1 || len(query["after"]) != 1 || devops.ValidateID("after", after) != nil)) {
+		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid argument", "workspace cursor is invalid", false)
+		return
+	}
+	a, ok := v.authorizeResource(w, r, action, kind, "collection", true)
+	if !ok {
+		return
+	}
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, port.ErrAuthorizationUnavailable)
+		return
+	}
+	page, err := v.config.Mainline.Workspace(r.Context(), a, devops.ResourceID(after), func(id devops.ResourceID) (bool, error) {
+		check := port.AuthorizationRequest{Credential: r.Header.Get("Authorization"), Action: action, Resource: iam.ResourceReference{Kind: kind, ID: string(id)}, RequestID: a.RequestID, CorrelationID: a.CorrelationID, TraceParent: a.TraceParent}
+		instance, err := v.authorizer.Authorize(r.Context(), check)
+		if errors.Is(err, port.ErrPermissionDenied) {
+			return false, nil
+		}
+		if err != nil || port.ValidateDecision(instance, check) != nil || instance.TenantID != a.TenantID || instance.Subject != a.Subject {
+			return false, port.ErrAuthorizationUnavailable
+		}
+		return true, nil
+	})
+	writeDelivery(w, r, page, err)
 }

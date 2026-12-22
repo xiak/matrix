@@ -366,7 +366,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		discover := auth(iamv1.ActionDevOpsSourceConnectionRead, iamv1.ResourceSourceConnection, connectionID)
 		access := auth(iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, secondaryPipelineID)
 		offer := domain.CapacityObservation{Capacity: domain.Capacity{Scope: push.Scope, Connection: connectionID, PublicKey: h.Profile.PublicKey,
-			Source: h.Profile.Source, RegistryPin: h.Profile.RegistryPin, Repositories: []devopsv1.RepositoryBindingSpec{h.Profile.Binding}, Hosting: true},
+			Source: h.Profile.Source, RegistryPin: h.Profile.RegistryPin, ArtifactRepositories: []string{"team/orders", "team/dispatch"}, Repositories: []devopsv1.RepositoryBindingSpec{h.Profile.Binding}, Hosting: true},
 			ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
 		offer.Signature = hex.EncodeToString(ed25519.Sign(key, offer.SigningBytes()))
 		catalog, err := ledger.Capacities(ctx, observe, connectionID, &offer)
@@ -390,10 +390,36 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				t.Fatalf("pool setup %v", err)
 			}
 		}
+		list := func(a port.Authorization, expected devopsv1.ResourceID) {
+			t.Helper()
+			a.Resource.ID = "collection"
+			a.List = true
+			if port.ValidateAuthorizationForRequest(a, a.Action, a.Resource.Kind, "collection") == nil {
+				t.Fatal("list decision authorized instance")
+			}
+			page, err := ledger.Workspace(ctx, a, "", func(id devopsv1.ResourceID) (bool, error) { return expected == "" || id == expected, nil })
+			if err != nil || page.Scope.TenantID != a.TenantID || (expected == "" && len(page.Items) > 0) || (expected != "" && (len(page.Items) != 1 || page.Items[0].ID != expected)) {
+				t.Fatalf("workspace %s %v %v", a.Action, page, err)
+			}
+			if expected != "" {
+				next, err := ledger.Workspace(ctx, a, expected, func(id devopsv1.ResourceID) (bool, error) { return id <= expected, nil })
+				if err != nil || len(next.Items) > 0 {
+					t.Fatal("workspace cursor repeated a prior resource")
+				}
+			}
+		}
+		list(discover, connectionID)
+		list(auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID), projectID)
+		list(auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, pipelineID), pipelineID)
+		outsidePrincipal := discover
+		outsidePrincipal.Subject.ID = "another-user"
+		list(outsidePrincipal, "")
+		list(authForTenant("other-tenant", discover.Action, discover.Resource.Kind, connectionID), "")
 		grant := domain.Registration{PoolID: policy.ID, PoolVersion: policy.Version, CapacityDigest: catalog.Digest, Executor: h.Profile.ID, RepositoryID: h.Profile.Binding.ExternalRepositoryID,
 			Authorized: true, Repository: h.Profile.Repository, Target: h.Profile.Target}
 		for _, mutate := range []func(*domain.Registration){
 			func(c *domain.Registration) { c.Authorized = false }, func(c *domain.Registration) { c.RepositoryID = "777777" },
+			func(c *domain.Registration) { c.Repository = "team/forbidden" },
 			func(c *domain.Registration) { c.Repository = "team/../foreign" }, func(c *domain.Registration) { c.CapacityDigest = domain.ContentDigest([]byte("stale")) },
 		} {
 			denied := grant

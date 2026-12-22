@@ -144,6 +144,8 @@ func buildDocument() object {
 			"PipelineRun":                    openapi31.StructType[devopsv1.PipelineRun](),
 			"PipelineRunLogChunk":            openapi31.StructType[devopsv1.PipelineRunLogChunk](),
 			"PipelineRunLogPage":             openapi31.StructType[devopsv1.PipelineRunLogPage](),
+			"WorkspacePage":                  openapi31.StructType[devopsv1.WorkspacePage](),
+			"WorkspaceResource":              openapi31.StructType[devopsv1.WorkspaceResource](),
 			"Readiness":                      openapi31.StructType[devopsv1.Readiness](),
 			"FieldViolation":                 openapi31.StructType[devopsv1.FieldViolation](),
 			"Problem":                        openapi31.StructType[devopsv1.Problem](),
@@ -172,6 +174,7 @@ func buildPaths() object {
 			},
 		},
 		"/v1/projects": object{
+			"get": workspaceOperation("listDevOpsProjects", "List authorized projects"),
 			"post": createOperation(
 				"createDevOpsProject", "Create a DevOps project",
 				"CreateDevOpsProjectRequest", "DevOpsProject",
@@ -183,6 +186,7 @@ func buildPaths() object {
 			),
 		},
 		"/v1/source-connections": object{
+			"get": workspaceOperation("listDeliveryConnections", "List authorized signed delivery connections for the current principal"),
 			"post": createOperation(
 				"createSourceConnection", "Create a source connection",
 				"CreateSourceConnectionRequest", "SourceConnection",
@@ -227,6 +231,7 @@ func buildPaths() object {
 			),
 		},
 		"/v1/pipelines": object{
+			"get": workspaceOperation("listPipelines", "List authorized pipelines"),
 			"post": createOperation(
 				"createPipeline", "Create a Pipeline with a mutable draft",
 				"CreatePipelineRequest", "Pipeline",
@@ -272,6 +277,14 @@ func createOperation(operationID, summary, requestSchema, responseSchema string)
 		"requestBody": openapi31.JSONRequestBody(requestSchema),
 		"responses":   responses,
 	}
+}
+
+func workspaceOperation(operationID, summary string) object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "405", "503")
+	responses["200"] = response("One page of accessible resources.", "WorkspacePage", nil)
+	return object{"operationId": operationID, "summary": summary, "parameters": []any{object{
+		"name": "after", "in": "query", "schema": object{"type": "string", "maxLength": 128, "minLength": 1},
+	}}, "responses": responses}
 }
 
 func readOperation(operationID, summary, pathParameter, responseSchema string) object {

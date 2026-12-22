@@ -514,7 +514,7 @@ prepare_console() {
   # The linked Gitea account and the template are independent of the user's choices.
   jq -nc --arg gateway "$MATRIX_PHASE1_EDGE" --arg registry "$registry" --arg grantRoot "$worker_root/registry-grants" \
     --arg origin "$origin" --slurpfile starter "$work/private/starter.json" '{
-    gateway:$gateway,registry:$registry,runnerSocket:"/run/delivery.sock",registryGrantRoot:$grantRoot,starter:$starter[0],
+    gateway:$gateway,registry:$registry,artifactRepositories:["team/sum","team/freight","team/packing","team/tax"],runnerSocket:"/run/delivery.sock",registryGrantRoot:$grantRoot,starter:$starter[0],
     scope:{tenantId:"organization-default"},sourceConnectionId:"phase1-source",
     source:{adapterId:"source-adapter-gitea-v1",endpointOrigin:$origin,webhookSecretRef:"phase1-webhook",
       fetchCredentialRef:"phase1-fetch",reportCredentialRef:"phase1-report"}}' > "$node/environment.json"
@@ -543,7 +543,8 @@ prepare_console() {
     gitea "$repo/hooks" | jq -c 'map({active,branch_filter,events})'
     return 1
   }
-  jq -e '.execution.consoleStage=="paused"' "$work/evidence/create-pipeline/report.json" >/dev/null
+  jq -e '.execution.consoleStage=="paused" and (.execution.consoleRequests|index("GET deployments 200")!=null)' "$work/evidence/create-pipeline/report.json" >/dev/null
+  echo "PASS DevOps product opening, project discovery, signed Gitea / Zot / pool grants and existing PaaS component selection in Chromium"
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.executor_registrations')" == 1 ]]
   [[ "$(delivery_sql 'SELECT count(*) FROM delivery.delivery_executors')" == 1 ]]
   jq -e '.profile.id=="runner-one" and .profile.repository=="team/sum" and .profile.binding.repositoryPath=="matrix_owner/service" and .profile.target.deploymentId=="phase1-deployment"' "$node/pool.json" >/dev/null
@@ -792,9 +793,9 @@ GO
 service_change() {
   local name=$1 repo="/api/v1/repos/$owner/$1" rule assertions
   case "$name" in
-    freight) rule='if n>=10000{return 0};return 800'; assertions='Quote(9999)!=800 || Quote(10000)!=0 || Quote(12345)!=0' ;;
-    packing) rule='if n==0{return 0};if n<5000{return 250};return 125'; assertions='Quote(0)!=0 || Quote(4999)!=250 || Quote(5000)!=125 || Quote(12345)!=125' ;;
-    tax) rule='return (n*7+50)/100'; assertions='Quote(0)!=0 || Quote(50)!=4 || Quote(12345)!=864' ;;
+    freight) rule='if n>=12000{return 0};return 750'; assertions='Quote(9999)!=750 || Quote(10000)!=750 || Quote(11999)!=750 || Quote(12000)!=0 || Quote(12345)!=0' ;;
+    packing) rule='if n==0{return 0};if n<5000{return 250};return 150'; assertions='Quote(0)!=0 || Quote(4999)!=250 || Quote(5000)!=150 || Quote(12345)!=150' ;;
+    tax) rule='return (n*825+5000)/10000'; assertions='Quote(0)!=0 || Quote(50)!=4 || Quote(199)!=16 || Quote(200)!=17 || Quote(12345)!=1018' ;;
     *) return 1 ;;
   esac
   printf 'package main\nimport ("testing";"os")\nfunc TestFees(t *testing.T){if %s {t.Fatal("fee schedule")}; for _,p:=range []string{"/run/delivery.sock","/workspace/gateway-token","/workspace/registry-reader"}{if _,e:=os.Stat(p);!os.IsNotExist(e){t.Fatal("credential visible")}}}\n' "$assertions" |
@@ -1120,8 +1121,8 @@ verify_shared_pool() {
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase='PUBLISHED' AND pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")" == 3 ]]
   echo 'PASS identical source recovered on a surviving node, one publish intent and one confirmed artifact per service'
   check_service freight 0
-  check_service packing 125
-  check_service tax 864
+  check_service packing 150
+  check_service tax 1018
   [[ "$(jq -r .manifestDigest "$work/evidence/freight.json")" != "$(jq -r .manifestDigest "$work/evidence/tax.json")" ]]
   [[ "$(jq -rs '[.[].manifestDigest] | unique | length' "$work/evidence/"{freight,packing,tax}.json)" == 3 ]]
   [[ "$(awk '$1=="manifest-put" {n++} END{print n+0}' "$delivery/watcher-log")" -eq "$((before_puts+3))" ]]

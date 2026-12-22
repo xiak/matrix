@@ -15,6 +15,7 @@ import (
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/pipelineconfiguration"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runcontrol"
 )
@@ -841,4 +842,66 @@ func (workflow *fakeWorkflow) UpdatePipelineDraft(context.Context, pipelineconfi
 }
 func (workflow *fakeWorkflow) ActivatePipeline(context.Context, pipelineconfiguration.ActivatePipelineCommand) (pipelineconfiguration.Result[devopsv1.PipelineActivation], error) {
 	return pipelineconfiguration.Result[devopsv1.PipelineActivation]{Value: workflow.activation}, workflow.err
+}
+
+type workspaceRows struct{ mainline.Transaction }
+
+func (r workspaceRows) WithinMainline(_ context.Context, _ port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
+	return fn(r, time.Time{})
+}
+func (workspaceRows) Resources(_ context.Context, after devopsv1.ResourceID, _ int) ([]devopsv1.WorkspaceResource, error) {
+	if after != "" {
+		return nil, nil
+	}
+	return []devopsv1.WorkspaceResource{{ID: "collection", Name: "Visible"}, {ID: "hidden", Name: "Hidden"}}, nil
+}
+
+type workspaceIAM struct {
+	fakeAuthorizer
+	mismatch bool
+}
+
+func (a *workspaceIAM) Authorize(ctx context.Context, r port.AuthorizationRequest) (port.Authorization, error) {
+	d, err := a.fakeAuthorizer.Authorize(ctx, r)
+	d.List = r.List
+	if !r.List && r.Resource.ID == "hidden" {
+		return port.Authorization{}, port.ErrPermissionDenied
+	}
+	if a.mismatch && !r.List {
+		d.Subject.ID = "other-user"
+	}
+	return d, err
+}
+func TestWorkspaceSeparatesCollectionAndInstanceGrants(t *testing.T) {
+	a := &workspaceIAM{}
+	h, err := NewHandler(a, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: workspaceRows{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/v1/projects", "/v1/source-connections", "/v1/pipelines"} {
+		check := func(query string, status int) {
+			t.Helper()
+			req := httptest.NewRequest(http.MethodGet, path+query, nil)
+			req.Header.Set("Authorization", "Bearer browser")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			body := w.Body.String()
+			if w.Code != status || strings.Contains(body, "hidden") || strings.Contains(body, "Visible") != (status == 200 && query == "") {
+				t.Fatalf("%s%s: status=%d body=%s", path, query, w.Code, body)
+			}
+		}
+		check("?tenantId=other", 400)
+		check("?after=x&after=y", 400)
+		check("", 200)
+		check("?after=collection", 200)
+		a.mismatch = true
+		check("", 503)
+		a.mismatch = false
+		a.err = port.ErrPermissionDenied
+		check("", 403)
+		a.err = nil
+	}
 }

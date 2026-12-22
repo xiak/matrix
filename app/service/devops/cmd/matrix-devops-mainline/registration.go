@@ -20,18 +20,19 @@ import (
 	"github.com/xiak/matrix/app/service/devops/sourcetrust"
 )
 
-// Infrastructure only. No executor, repository, application, deployment,
+// Infrastructure and Zot grants only. No executor, source binding, application, deployment,
 // component, pipeline or revision is known to the installation at this point.
 type environment struct {
-	Workers    *nodeListener               `json:"workers,omitempty"`
-	Gateway    string                      `json:"gateway"`
-	Registry   string                      `json:"registry"`
-	Socket     string                      `json:"runnerSocket"`
-	Scope      devops.ResourceScope        `json:"scope"`
-	Connection devops.ResourceID           `json:"sourceConnectionId"`
-	Source     devops.SourceConnectionSpec `json:"source"`
-	GrantRoot  string                      `json:"registryGrantRoot,omitempty"`
-	Starter    *domain.ApplicationStarter  `json:"starter,omitempty"`
+	Workers              *nodeListener               `json:"workers,omitempty"`
+	Gateway              string                      `json:"gateway"`
+	ArtifactRepositories []string                    `json:"artifactRepositories,omitempty"`
+	Registry             string                      `json:"registry"`
+	Socket               string                      `json:"runnerSocket"`
+	Scope                devops.ResourceScope        `json:"scope"`
+	Connection           devops.ResourceID           `json:"sourceConnectionId"`
+	Source               devops.SourceConnectionSpec `json:"source"`
+	GrantRoot            string                      `json:"registryGrantRoot,omitempty"`
+	Starter              *domain.ApplicationStarter  `json:"starter,omitempty"`
 }
 
 // Never follow a link or overwrite a pre-existing permission on retry.
@@ -150,7 +151,7 @@ func (o operator) offer(ctx context.Context, n environment, key ed25519.PrivateK
 		return mainline.Catalog{}, err
 	}
 	c := domain.Capacity{Source: n.Source, Connection: n.Connection, PublicKey: hex.EncodeToString(key.Public().(ed25519.PublicKey)),
-		Scope: n.Scope, RegistryPin: domain.ContentDigest(registry), Repositories: repositories, Starter: n.Starter, Hosting: n.GrantRoot != ""}
+		Scope: n.Scope, RegistryPin: domain.ContentDigest(registry), Repositories: repositories, ArtifactRepositories: n.ArtifactRepositories, Starter: n.Starter, Hosting: n.GrantRoot != ""}
 	if o.workers != nil {
 		c.Nodes = o.workers.Roster()
 	}
