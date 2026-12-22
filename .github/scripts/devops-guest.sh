@@ -66,6 +66,12 @@ mkdir -p /dev/pts /dev/shm /sys/fs/cgroup
 mount -t devpts devpts /dev/pts
 mount -t tmpfs tmpfs /dev/shm
 mount -t cgroup2 none /sys/fs/cgroup
+# The root cgroup lacks the per-process swap controller file. Put the
+# guest services in a leaf so the engine can attest all limits at startup.
+echo '+memory +cpu +pids' > /sys/fs/cgroup/cgroup.subtree_control
+mkdir /sys/fs/cgroup/services
+echo $$ > /sys/fs/cgroup/services/cgroup.procs
+test -e /sys/fs/cgroup/services/memory.swap.max
 mount -t tmpfs tmpfs /run
 ip link set lo up
 ip link set eth0 up

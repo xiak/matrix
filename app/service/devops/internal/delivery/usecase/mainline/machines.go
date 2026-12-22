@@ -59,6 +59,11 @@ func (f *Fleet) Reconcile(ctx context.Context, infra Machines) error {
 			}
 		} else {
 			s.node.Power = "UNAVAILABLE"
+			if c.instance == "" {
+				// Re-observe before any further changes. A confirmed cold
+				// but unbootable slot must not starve a healthy spare.
+				s.lost = f.now()
+			}
 		}
 		f.mu.Unlock()
 		if err != nil {
