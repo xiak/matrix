@@ -1,18 +1,18 @@
 package usecase
 
 import (
+	"math"
+
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/cost"
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/publication"
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/quote"
-	"math"
 )
 
 // BundleTerms is provider-only. Measure one complete public unit against
 // the original release price. Retries are resource usage, never new units.
 type BundleTerms struct {
-	Pricing quote.Pricing        `json:"pricing"`
-	CPU     cost.Rate            `json:"cpu"`
-	Running map[string]cost.Rate `json:"running"`
+	Pricing quote.Pricing       `json:"pricing"`
+	Tariff  cost.DeliveryTariff `json:"tariff"`
 }
 type BundleMargin struct {
 	CostNano    int64            `json:"costNano"`
@@ -23,30 +23,34 @@ type BundleMargin struct {
 
 func (t BundleTerms) Assess(m publication.Manifest, delivered int64, usage map[string]cost.Effort) (BundleMargin, error) {
 	var out BundleMargin
-	if delivered != m.Bundle || m.PriceMinor <= 0 || m.PriceMinor > math.MaxInt64/10000000 || len(usage) != len(m.Bindings)+1 || len(usage) != len(t.Running) || t.CPU.Version == "" {
+	if delivered != m.Bundle || m.PriceMinor <= 0 || m.PriceMinor > math.MaxInt64/10000000 || !t.covers(m) {
 		return out, cost.Incomplete
 	}
-	for service, u := range usage {
-		rate := t.Running[service]
-		if (service != m.Application && m.Bindings[service] == "") || rate.Version != t.CPU.Version || u.Running <= 0 || u.CPU < 0 || u.Storage != 0 {
-			return BundleMargin{}, cost.Incomplete
-		}
-		cpu, e := t.CPU.Nano(u.CPU)
-		if e != nil {
-			return BundleMargin{}, e
-		}
-		running, e := rate.Nano(u.Running)
-		if e != nil {
-			return BundleMargin{}, e
-		}
-		if cpu > math.MaxInt64-running || out.CostNano > math.MaxInt64-running-cpu {
-			return BundleMargin{}, cost.Overflow
-		}
-		out.CostNano += cpu + running
+	v, e := t.Tariff.Capacity(usage)
+	if e != nil {
+		return out, e
 	}
-	out.RevenueNano = m.PriceMinor * 10000000
+	return t.margin(m.PriceMinor, v, delivered)
+}
+func (t BundleTerms) covers(m publication.Manifest) bool {
+	if len(t.Tariff.Running) != len(m.Bindings)+1 || t.Tariff.Running[m.Application].Version == "" {
+		return false
+	}
+	for service := range t.Tariff.Running {
+		if service != m.Application && m.Bindings[service] == "" {
+			return false
+		}
+	}
+	return true
+}
+func (t BundleTerms) margin(price, expense, delivered int64) (BundleMargin, error) {
+	if price <= 0 || price > math.MaxInt64/10000000 {
+		return BundleMargin{}, cost.Overflow
+	}
+	out := BundleMargin{CostNano: expense}
+	out.RevenueNano = price * 10000000
 	out.GrossNano = out.RevenueNano - out.CostNano
 	var err error
-	out.Assessment, err = t.Pricing.AssessVolume(m.PriceMinor, out.CostNano, delivered, m.Bundle)
+	out.Assessment, err = t.Pricing.AssessVolume(price, out.CostNano, delivered, delivered)
 	return out, err
 }

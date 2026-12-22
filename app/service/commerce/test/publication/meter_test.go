@@ -19,7 +19,8 @@ type sample struct {
 
 func (x *trial) sample() map[string]sample {
 	values := map[string]sample{}
-	for service, name := range map[string]string{"matrix-notification": "router", "rabbitmq": "broker", "redis": "redis"} {
+	for _, service := range []string{"matrix-notification", "rabbitmq", "redis"} {
+		name := map[string]string{"matrix-notification": "router", "rabbitmq": "broker", "redis": "redis"}[service]
 		fields := strings.Fields(x.docker("exec", x.containers[name], "cat", "/sys/fs/cgroup/cpu.stat"))
 		if len(fields) < 2 || fields[0] != "usage_usec" {
 			x.t.Fatal("cgroup v2 required")
@@ -33,9 +34,9 @@ func (x *trial) sample() map[string]sample {
 func (c *center) measure(url, key string) {
 	// synthetic-window-v1, CNY fen. Running covers allocated memory and
 	// local disk. CPU is measured separately. No external delivery fee.
-	tariff := usecase.BundleTerms{Pricing: quote.Pricing{TargetBPS: 3000, BudgetMinor: 3, ForecastMinor: 2}, CPU: cost.Rate{Version: "synthetic-window-v1", Minor: 6, Block: time.Hour.Nanoseconds()}, Running: map[string]cost.Rate{}}
+	tariff := usecase.BundleTerms{Pricing: quote.Pricing{TargetBPS: 3000, BudgetMinor: 3, ForecastMinor: 2}, Tariff: cost.DeliveryTariff{CPU: cost.Rate{Version: "synthetic-window-v1", Minor: 6, Block: time.Hour.Nanoseconds()}, Running: map[string]cost.Rate{}}}
 	for service, v := range map[string]int64{"matrix-notification": 3, "redis": 2, "rabbitmq": 3} {
-		tariff.Running[service] = cost.Rate{Version: "synthetic-window-v1", Minor: v, Block: (10 * time.Hour).Milliseconds()}
+		tariff.Tariff.Running[service] = cost.Rate{Version: "synthetic-window-v1", Minor: v, Block: (10 * time.Hour).Milliseconds()}
 	}
 	const count = 10000
 	before := c.sample()

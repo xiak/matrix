@@ -93,3 +93,19 @@ CREATE TABLE IF NOT EXISTS commerce.publication_history(
  changed timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 GRANT SELECT,INSERT ON commerce.publication_history TO commerce_runtime;
+
+CREATE TABLE IF NOT EXISTS commerce.delivery_quotes(
+ account text NOT NULL, id text NOT NULL, actor text NOT NULL,
+ snapshot jsonb NOT NULL, PRIMARY KEY(account,id)
+);
+CREATE TABLE IF NOT EXISTS commerce.delivery_bills(
+ account text NOT NULL, id text NOT NULL, actor text NOT NULL,
+ receipt jsonb NOT NULL, bill jsonb NOT NULL,
+ starts timestamptz NOT NULL, ends timestamptz NOT NULL CHECK(ends>starts),
+ resources text[] NOT NULL, meter text NOT NULL,
+ first_count bigint NOT NULL, last_count bigint NOT NULL CHECK(last_count>first_count),
+ PRIMARY KEY(account,id), FOREIGN KEY(account,id) REFERENCES commerce.delivery_quotes(account,id)
+);
+CREATE INDEX IF NOT EXISTS delivery_window ON commerce.delivery_bills(account,ends);
+CREATE INDEX IF NOT EXISTS delivery_counts ON commerce.delivery_bills(account,meter,last_count);
+GRANT SELECT,INSERT ON commerce.delivery_quotes, commerce.delivery_bills TO commerce_runtime;

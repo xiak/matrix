@@ -11,6 +11,7 @@ import (
 // Deployment attestation and service credentials are offline operator inputs.
 // Neither a developer nor a reviewer can grant a new artifact through the API.
 type Publishing struct {
+	Delivery              map[string]DeliveryPolicy `json:"delivery,omitempty"`
 	publication.Inventory `json:"inventory"`
 	Runtimes              map[string]string `json:"runtimes"`
 }
@@ -32,6 +33,8 @@ func (p Publishing) valid() bool {
 }
 
 type Studio struct {
+	CostCenter  string               `json:"costCenter,omitempty"`
+	Bundles     []BundleOption       `json:"bundles,omitempty"`
 	Revision    int64                `json:"revision"`
 	Author      bool                 `json:"author"`
 	Reviewer    bool                 `json:"reviewer"`
@@ -51,7 +54,16 @@ type Connection struct {
 func (s Service) Studio(ctx context.Context, g Grant) (Studio, error) {
 	out := Studio{Author: g.Develop, Reviewer: g.Review, Builds: map[string]Candidate{}}
 	p := s.Policy.Publishing
-	if p == nil || !g.Develop && !g.Review && len(g.Consume) == 0 {
+	if p == nil {
+		return out, Denied
+	}
+	for release, d := range p.Delivery {
+		if g.Center != "" && g.Center == d.Center && p.Builds[release].Provider == g.Account {
+			out.CostCenter = g.Center
+			break
+		}
+	}
+	if !g.Develop && !g.Review && len(g.Consume) == 0 && out.CostCenter == "" {
 		return out, Denied
 	}
 	r, err := s.DB.Registry(ctx)
@@ -59,6 +71,9 @@ func (s Service) Studio(ctx context.Context, g Grant) (Studio, error) {
 		return out, err
 	}
 	out.Revision = r.Revision
+	if out.CostCenter != "" {
+		out.Bundles = p.bundleOptions(r, g, s.Now())
+	}
 	if g.Develop || g.Review {
 		for k, m := range p.Builds {
 			if m.Provider != g.Account {

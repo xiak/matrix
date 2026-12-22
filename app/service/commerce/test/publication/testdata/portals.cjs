@@ -38,8 +38,37 @@ async function main() {
           fullPage: true,
         });
     };
-    step = "provider";
     await page.goto(cfg.commerce + "/products");
+    if (cfg.accountant) {
+      step = "cost center";
+      await login(cfg.accountant, "进入工作区");
+      const id = page.getByLabel("核算编号");
+      await id.fill("new-" + cfg.id);
+      await page.getByRole("button", { name: "锁定试算报价" }).click();
+      await page.getByText(/等待采集端/).waitFor();
+      step = "receipt";
+      await id.fill(cfg.id);
+      await page.getByRole("button", { name: "查询核算单" }).click();
+      await page.getByText("闲置容量", { exact: true }).waitFor();
+      const values = await page.locator(".amount").allTextContents();
+      assert.equal(values[0], cfg.price);
+      assert.equal(values[2], cfg.total);
+      assert(
+        (await page.locator("select option:checked").textContent()).includes(
+          cfg.id,
+        ),
+      );
+      await capture("cost-" + cfg.id);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await capture("cost-" + cfg.id + "-mobile");
+      await page.locator("#logout").click();
+      assert.equal(await page.locator("#results").textContent(), "");
+      await login(cfg.buyer, "进入工作区");
+      assert.equal(await page.getByLabel("核算编号").count(), 0);
+      assert.equal(errors.length, 0);
+      return;
+    }
+    step = "provider";
     await login(cfg.developer, "进入工作区");
     assert.equal(await page.getByRole("button", { name: "停售" }).count(), 2);
     await capture("provider");

@@ -98,6 +98,23 @@ func New(s usecase.Service, identity Identity, ready func(context.Context) error
 		})
 	}
 	if s.Policy.Publishing != nil {
+		route("POST /v1/products/bundle-quotes", func(r *http.Request, g usecase.Grant) (any, error) {
+			var order usecase.DeliveryOrder
+			if !decode(r, &order) {
+				return nil, cost.Invalid
+			}
+			return s.QuoteDelivery(r.Context(), g, order)
+		})
+		route("GET /v1/products/bundle-quotes/{id}", func(r *http.Request, g usecase.Grant) (any, error) {
+			return s.Delivery(r.Context(), g, r.PathValue("id"))
+		})
+		route("POST /v1/products/bundle-quotes/{id}/receipt", func(r *http.Request, g usecase.Grant) (any, error) {
+			var usage usecase.DeliveryReceipt
+			if !decode(r, &usage) {
+				return nil, cost.Invalid
+			}
+			return nil, s.SettleDelivery(r.Context(), g, r.PathValue("id"), usage)
+		})
 		route("GET /v1/products", func(r *http.Request, g usecase.Grant) (any, error) { return s.Studio(r.Context(), g) })
 		route("POST /v1/products", func(r *http.Request, g usecase.Grant) (any, error) {
 			var c publication.Change
