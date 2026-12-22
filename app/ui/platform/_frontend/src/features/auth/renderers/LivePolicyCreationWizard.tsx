@@ -2,7 +2,7 @@
 
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Button, Card, FormField, HelpDisclosure, Input } from "@ui/xiak";
+import { Checkbox, Alert, Button, Card, FormField, HelpDisclosure, Input } from "@ui/xiak";
 import type { PolicyCreateClient, PolicyCreateIntent } from "../application/AccountAccessProvider";
 import type { AccountPolicyDocument, AuthorizationProfileDirectory } from "../domain/accounts";
 import { visualDraftHasIncompleteFields } from "../domain/accountPolicyVisualAuthoring";
@@ -40,7 +40,7 @@ export function PolicyCreateRecovery({ authorizationPending = false, client, pen
       {onInspect ? <Button variant="ghost" onClick={onInspect}>{t("inspectDirectory")}</Button> : null}
     </div>
     {!busy ? <div className={styles.policyVersionAcknowledge}>
-      <label><input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} /> {t("acknowledgeUnknown")}</label>
+      <Checkbox checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)}>{t("acknowledgeUnknown")}</Checkbox>
       <Button variant="secondary" disabled={!acknowledged} onClick={() => { if (client.acknowledge()) onInspect?.(); }}>{t("endOldIntent")}</Button>
     </div> : null}
   </section>;

@@ -94,6 +94,22 @@ strong {
   ::-webkit-scrollbar-thumb:active { background-color: var(--xiak-color-scrollbar-thumb-pressed); }
 }
 
+/* Disclosure content is native and keeps its tab and find-in-page behavior.
+   Do not animate height in large policy or delivery documents. */
+@media (prefers-reduced-motion: no-preference) {
+  details[open]::details-content {
+    animation: reveal var(--xiak-motion-panel) var(--xiak-ease-enter);
+  }
+  @keyframes reveal {
+    from { opacity: 0; transform: translateY(calc(-1 * var(--xiak-motion-offset))); }
+  }
+}
+
+:where(summary, button, a[href], [tabindex="0"]):focus-visible {
+  outline: 0.125rem solid var(--xiak-color-border-focus);
+  outline-offset: 0.125rem;
+}
+
 @media (forced-colors: active) {
   * { scrollbar-color: auto; }
   ::-webkit-scrollbar-thumb { background-color: CanvasText; }
@@ -104,9 +120,8 @@ strong {
   *::before,
   *::after {
     scroll-behavior: auto !important;
-    transition-duration: 1ms !important;
-    animation-duration: 1ms !important;
-    animation-iteration-count: 1 !important;
+    transition: none !important;
+    animation: none !important;
   }
 }
 }

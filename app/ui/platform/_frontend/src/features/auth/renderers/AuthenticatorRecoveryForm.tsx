@@ -2,7 +2,7 @@
 
 import { useId, useState, type FormEvent } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ArrowLeft, ArrowRight, Copy, KeyRound, LoaderCircle, ShieldAlert, Smartphone } from "lucide-react";
+import { ArrowLeft, ArrowRight, Copy, KeyRound, ShieldAlert, Smartphone } from "lucide-react";
 import { Alert, Button, FormField, Input } from "@ui/xiak";
 import { uxPreviewEnabled } from "@/infrastructure/runtime/uxPreviewMode";
 import { useSession } from "../application/SessionProvider";
@@ -78,8 +78,7 @@ export function AuthenticatorRecoveryForm() {
       <Alert status="warning">{t("recoveryResultBoundary")}</Alert>
       {error}
       <div className={styles.recoveryActions}>
-        <Button block disabled={inspecting} onClick={() => void session.inspectAuthenticatorRecovery()} size="large">
-          {inspecting ? <LoaderCircle aria-hidden="true" className={styles.spinner} /> : null}
+        <Button block disabled={inspecting} onClick={() => void session.inspectAuthenticatorRecovery()} size="large" loading={inspecting}>
           {t(inspecting ? "inspectingRecovery" : "inspectRecovery")}
         </Button>
         <Button block disabled={inspecting} onClick={session.leaveAuthenticatorRecovery} variant="ghost">
@@ -152,8 +151,7 @@ export function AuthenticatorRecoveryForm() {
         </FormField>
         {uxPreviewEnabled ? <p className={styles.previewChallengeHint}>{t("previewRecoveryOtpHint")}</p> : null}
         {error}
-        <Button block disabled={confirming || verificationCode.length !== 6} size="large" type="submit">
-          {confirming ? <LoaderCircle aria-hidden="true" className={styles.spinner} /> : null}
+        <Button block disabled={confirming || verificationCode.length !== 6} size="large" type="submit" loading={confirming}>
           {t(confirming ? "confirmingRecovery" : "confirmRecovery")}
         </Button>
       </form>
@@ -178,8 +176,7 @@ export function AuthenticatorRecoveryForm() {
       </FormField>
       {uxPreviewEnabled ? <p className={styles.previewChallengeHint}>{t("previewRecoveryCodeHint")}</p> : null}
       {error}
-      <Button block disabled={starting || !recoveryCode.trim()} size="large" type="submit">
-        {starting ? <LoaderCircle aria-hidden="true" className={styles.spinner} /> : null}
+      <Button block disabled={starting || !recoveryCode.trim()} size="large" type="submit" loading={starting}>
         {t(starting ? "startingRecovery" : "startRecovery")} {!starting ? <ArrowRight aria-hidden="true" /> : null}
       </Button>
     </form>

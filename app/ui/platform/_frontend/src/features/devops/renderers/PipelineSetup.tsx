@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight, Boxes, CheckCheck, GitBranch, Server } from "lucide-react";
-import { Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
+import { Checkbox, NativeSelect, Radio, Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
@@ -162,14 +162,13 @@ export function PipelineSetup({ routes, project, connections, hosting, canProvis
           </div>
           <Typography.Text tone="muted">{t(managed ? "hostHint" : "nodeHint")}</Typography.Text>
           <div className={styles.nodeList}>
-            {nodes.map((n) => <label key={n.id} className={styles.choice}>
-              <input type="checkbox" name="poolNode" value={n.id} checked={selected.includes(n.id)}
-                disabled={!catalog.online && Boolean(saved?.version)} onChange={() => selectNode(n.id)} />
+            {nodes.map((n) => <Checkbox key={n.id} className={styles.choice} name="poolNode" value={n.id} checked={selected.includes(n.id)}
+                disabled={!catalog.online && Boolean(saved?.version)} onChange={() => selectNode(n.id)}>
               <strong>{n.name}</strong>
               {n.power && <span title={n.instanceId}>{t(`hostState.${catalog.online ? n.power : "UNAVAILABLE"}`)}
                 {n.instanceId ? " · " + n.instanceId.slice(0, 8) : ""}</span>}
               <Typography.Text tone="muted">{t(`nodeState.${catalog.online ? n.state : "OFFLINE"}`)}</Typography.Text>
-            </label>)}
+            </Checkbox>)}
           </div>
           {managed && selected.length > 0 && <div className={styles.actions} role="group" aria-label={t("recycle")}>
             <strong>{t("recycle")}</strong>
@@ -221,11 +220,11 @@ export function PipelineSetup({ routes, project, connections, hosting, canProvis
         back={() => { if (!busy) { setCatalog(undefined); setFailure(undefined); } }} />}
     </> : !profile ? <>
       <div className={styles.lookup}>
-        <FormField label={t("connection")}><select className={styles.select} name="connection" value={alias} required disabled={busy}
+        <FormField label={t("connection")}><NativeSelect className={styles.select} name="connection" value={alias} required disabled={busy}
           onChange={(e) => { setAlias(e.currentTarget.value); setPool([]); setFailure(undefined); }}>
           <option value="">{t("pickConnection")}</option>
           {connections.map((item) => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
-        </select></FormField>
+        </NativeSelect></FormField>
         <Button type="submit" disabled={busy || !alias}>{t(manage ? "openPool" : "discover")}</Button>
       </div>
       <Typography.Text tone="muted">{t("sourceHint")}</Typography.Text>
@@ -309,12 +308,12 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
     <div className={styles.fields}>
       {field("executorId", "orders-runner")}
       <FormField label={t("zotPath")}>{options.artifactRepositories ?
-        <select className={styles.select} required disabled={busy} name="repository" value={value.repository}
+        <NativeSelect className={styles.select} required disabled={busy} name="repository" value={value.repository}
           onChange={(e) => patch({ repository: e.currentTarget.value })}>
           <option value="">{t("pickRepository")}</option>
           {options.artifactRepositories.map((path) => <option key={path} value={path}
             disabled={catalog.members.some((item) => item.repository === path && item.id !== value.executorId)}>{path}</option>)}
-        </select> : <Input name="repository" required maxLength={128} autoComplete="off"
+        </NativeSelect> : <Input name="repository" required maxLength={128} autoComplete="off"
         disabled={busy} placeholder="team/orders" pattern="team/[a-z0-9]+(?:[._\-][a-z0-9]+)*"
         value={value.repository} onChange={(e) => patch({ repository: e.currentTarget.value })} />}</FormField>
       <div><strong>{t("environment")}</strong><code>{options.sourceConnectionId} · Linux/amd64</code>
@@ -322,12 +321,11 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
     </div>
     <fieldset className={styles.choices} disabled={busy}>
       <legend>{t("permission")}</legend>
-      {options.repositories.map((b) => <label key={b.externalRepositoryId} className={styles.choice}>
-        <input type="radio" name="repositoryId" value={b.externalRepositoryId} required
+      {options.repositories.map((b) => <Radio key={b.externalRepositoryId} className={styles.choice} name="repositoryId" value={b.externalRepositoryId} required
           checked={b.externalRepositoryId === value.externalRepositoryId}
-          onChange={() => patch({ externalRepositoryId: b.externalRepositoryId, authorizeRepository: false })} />
+          onChange={() => patch({ externalRepositoryId: b.externalRepositoryId, authorizeRepository: false })}>
         <strong>{b.repositoryPath}</strong><code>{b.trustedDefaultBranch}</code>
-      </label>)}
+      </Radio>)}
     </fieldset>
     <div className={styles.actions}>
       <strong>{t("target")}</strong>
@@ -341,13 +339,12 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
     {value.hosting === "existing" && <fieldset className={styles.choices} disabled={busy}>
       <legend>{t("liveHint")}</legend>
       {!targets.length && <p>{t("noTargets")}</p>}
-      {targets.map((item) => <label className={styles.choice} key={item.deploymentId + "/" + item.component}>
-        <input type="radio" name="hostTarget" required value={item.deploymentId + "/" + item.component}
+      {targets.map((item) => <Radio className={styles.choice} key={item.deploymentId + "/" + item.component} name="hostTarget" required value={item.deploymentId + "/" + item.component}
           checked={value.selectedTarget === item} onChange={() => patch({ applicationId: item.applicationId,
-            deploymentId: item.deploymentId, component: item.component, selectedTarget: item })} />
+            deploymentId: item.deploymentId, component: item.component, selectedTarget: item })}>
         <strong>{item.applicationId} / {item.deploymentId} / {item.component}</strong>
         <code>{t("generation")} {item.generation} · v{item.resourceVersion}</code>
-      </label>)}
+      </Radio>)}
     </fieldset>}
     {value.hosting === "new" ? <>
       <div className={styles.fields}>{field("applicationId","orders")}{field("deploymentId","orders-production")}{field("component","web")}</div>
@@ -368,12 +365,11 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
           <code>{value.hosting === "none" ? t("publishOnly") : value.selectedTarget ?
             value.deploymentId + " / " + value.component : t("noSelection")}</code>
         </div>
-        <label className={styles.consent}>
-          <input type="checkbox" name="authorizeRepository" required disabled={!selected || !value.executorId || !value.repository ||
+        <Checkbox className={styles.consent} name="authorizeRepository" required disabled={!selected || !value.executorId || !value.repository ||
             (value.hosting === "existing" && !value.selectedTarget)} checked={value.authorizeRepository}
-            onChange={(e) => patch({ authorizeRepository: e.currentTarget.checked })} />
+            onChange={(e) => patch({ authorizeRepository: e.currentTarget.checked })}>
           <span>{t("authorizeRepository")} {value.selectedTarget && t("authorizeTarget")}</span>
-        </label>
+        </Checkbox>
       </fieldset>
       <div className={styles.actions}>
         <Button type="submit" disabled={busy || !value.authorizeRepository}>{t("grant")}<ArrowRight aria-hidden /></Button>

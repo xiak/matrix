@@ -3,9 +3,9 @@
 @layer xiak {
 .root { min-width: 0; max-width: 100%; }
 .list { display: flex; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-inline: contain; gap: var(--xiak-spacing-narrow); outline: none; }
-.trigger { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: var(--xiak-spacing-narrow); white-space: nowrap; min-height: var(--xiak-tab-height); border: 0; border-radius: var(--xiak-radius-control); padding: 0 var(--xiak-spacing-tight); font-size: var(--xiak-font-size-control); font-weight: var(--xiak-font-weight-regular); line-height: var(--xiak-line-height-control); background: transparent; color: var(--xiak-color-text-muted); cursor: pointer; transition: background var(--xiak-motion-fast) var(--xiak-ease-standard), color var(--xiak-motion-fast) var(--xiak-ease-standard); }
+.trigger { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: var(--xiak-spacing-narrow); white-space: nowrap; min-height: var(--xiak-tab-height); border: 0; border-radius: var(--xiak-radius-control); padding: 0 var(--xiak-spacing-tight); font-size: var(--xiak-font-size-control); font-weight: var(--xiak-font-weight-regular); line-height: var(--xiak-line-height-control); background: transparent; color: var(--xiak-color-text-muted); cursor: pointer; transition: background-color var(--xiak-motion-fast) var(--xiak-ease-standard), color var(--xiak-motion-fast) var(--xiak-ease-standard); }
 .trigger:hover:not(:disabled) { background: var(--xiak-color-bg-item-hover); color: var(--xiak-color-text-strong); }
-.trigger[data-state="active"] { background: var(--xiak-color-bg-item-selected); color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-semibold); }
+.trigger[data-state="active"] { background: var(--xiak-color-bg-item-selected); color: var(--xiak-color-accent-text); }
 .trigger[data-state="active"]:hover:not(:disabled) { background: var(--xiak-color-bg-control-hover); }
 .trigger:active:not(:disabled), .trigger[data-state="active"]:active:not(:disabled) { background: var(--xiak-color-bg-control-pressed); color: var(--xiak-color-text-strong); }
 .trigger:focus-visible, .content:focus-visible { outline: 0.125rem solid var(--xiak-color-border-focus); outline-offset: -0.125rem; }
@@ -62,12 +62,25 @@
 .underline .trigger[data-state="active"]:active:not(:disabled) {
   background: var(--xiak-color-bg-control-pressed);
 }
-.underline .trigger[data-state="active"]::after {
+.underline .trigger::after {
   content: "";
   position: absolute;
   inset-inline: var(--xiak-spacing-tight);
   inset-block-end: 0;
-  border-block-end: var(--xiak-spacing-micro) solid currentColor;
+  height: var(--xiak-spacing-micro);
+  border-radius: var(--xiak-radius-pill);
+  background-color: currentColor;
+  transform: scaleX(0);
+  transition: transform var(--xiak-motion-panel) var(--xiak-ease-standard);
   pointer-events: none;
+}
+
+.underline .trigger[data-state="active"]::after { transform: scaleX(1); }
+@media (prefers-reduced-motion: no-preference) {
+  .content[data-state="active"] { animation: revealPanel var(--xiak-motion-panel) var(--xiak-ease-enter); }
+}
+@keyframes revealPanel { from { opacity: 0.55; } }
+@media (forced-colors: active) {
+  .trigger[data-state="active"] { text-decoration: underline; }
 }
 }

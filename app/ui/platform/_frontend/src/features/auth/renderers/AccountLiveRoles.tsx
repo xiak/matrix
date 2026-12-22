@@ -184,7 +184,7 @@ function LiveRoleAuthorizationOverview({ access, client, onAccessChanged, onOpen
 
   const boundaryValue = phase === "loading" ? <span aria-label={t("boundaryLoading")} role="status"><Skeleton /></span>
     : phase === "error" ? <Badge status="neutral">{t("boundaryUnknown")}</Badge>
-      : boundary?.policy ? <span><button className={styles.userLink} onClick={() => onOpen("policies", currentPolicyId)} type="button">{currentPolicy?.displayName ?? boundary.policy.policyId}</button>{currentPolicy ? <small><code>{boundary.policy.policyId}</code></small> : null}<small>{t("boundaryPolicyVersion", { version: boundary.policy.versionId, revision: boundary.resourceVersion })}</small></span>
+      : boundary?.policy ? <span><Table.PrimaryAction onClick={() => onOpen("policies", currentPolicyId)} type="button">{currentPolicy?.displayName ?? boundary.policy.policyId}</Table.PrimaryAction>{currentPolicy ? <small><code>{boundary.policy.policyId}</code></small> : null}<small>{t("boundaryPolicyVersion", { version: boundary.policy.versionId, revision: boundary.resourceVersion })}</small></span>
         : <span><Badge status="warning">{t("boundaryClosed")}</Badge><small>{t("boundaryClosedHint")}</small></span>;
   return <>
     <AuthorizationOverview title={t("authorizationOverview")} hint={t("liveAuthorizationOverviewHint")} items={[
@@ -480,7 +480,7 @@ function RoleDetail({ client, roleId, onOpen, onDeleted, revokeIntent, onRevokeI
             <tbody>{access.trustVersion.document.statements.map((statement) => <tr key={statement.sid}>
               <td data-label="SID"><code>{statement.sid}</code></td>
               <td data-label={t("effect")}><Badge status={statement.effect === "ALLOW" ? "success" : "warning"}>{statement.effect}</Badge></td>
-              <td data-label={t("trustedUsers")}><div className={styles.roleTags}>{statement.principals.map((principal) => <button className={styles.userLink} key={principal.id} onClick={() => onOpen("users", principal.id)} type="button"><Badge>USER · {principal.id}</Badge></button>)}</div></td>
+              <td data-label={t("trustedUsers")}><div className={styles.roleTags}>{statement.principals.map((principal) => <Table.PrimaryAction key={principal.id} onClick={() => onOpen("users", principal.id)} type="button"><Badge>USER · {principal.id}</Badge></Table.PrimaryAction>)}</div></td>
             </tr>)}</tbody>
           </Table> : <EmptyState title={t("trustClosed")} description={t("trustClosedHint")} />}
           <details className={styles.trustDocuments}>

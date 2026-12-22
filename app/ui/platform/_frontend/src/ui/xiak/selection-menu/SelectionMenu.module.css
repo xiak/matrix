@@ -20,4 +20,29 @@
 .separator { height: 0.0625rem; margin-block: var(--xiak-spacing-narrow); background: var(--xiak-color-border-subtle); }
 .reason { max-width: 16.25rem; margin: 0; padding: var(--xiak-spacing-tight) var(--xiak-spacing-default); color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); line-height: 1.5; overflow-wrap: anywhere; }
 .item[data-danger="true"]:not([data-disabled]) { color: var(--xiak-color-danger-text); }
+
+.trigger, .item {
+  transition: background-color var(--xiak-motion-fast), color var(--xiak-motion-fast);
+}
+.chevron { transition: transform var(--xiak-motion-panel) var(--xiak-ease-standard); }
+[data-state="open"] > .chevron { transform: rotate(180deg); }
+.item:is([data-state="checked"], [aria-selected="true"]):not([data-disabled]) {
+  background-color: var(--xiak-color-accent-haze);
+  color: var(--xiak-color-accent-text);
+}
+.item:is([data-state="checked"], [aria-selected="true"])[data-highlighted]:not([data-disabled]) {
+  background-color: var(--xiak-color-accent-haze-hover);
+}
+.popup {
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin);
+  overscroll-behavior: contain;
+}
+/* Radix keeps a menu and its outside-pointer handler mounted for exit
+   animations. Close immediately so Esc then click can reopen in one frame. */
+@media (prefers-reduced-motion: no-preference) {
+  .popup[data-state="open"] { animation: expand var(--xiak-motion-panel) var(--xiak-ease-enter); }
+  .check > svg { animation: select var(--xiak-motion-panel) var(--xiak-ease-select); }
+}
+@keyframes expand { from { opacity: 0; transform: scale(0.965); } }
+@keyframes select { from { transform: scale(0.55); } }
 }

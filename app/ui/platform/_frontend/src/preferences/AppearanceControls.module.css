@@ -1,5 +1,6 @@
 .controls { display: flex; align-items: center; gap: var(--xiak-spacing-narrow); }
 @media (max-width: 37.5em) { .themeLabel { display: none; } }
+@media (max-width: 24em) { .localeLabel { display: none; } }
 .panel {
   container: appearance-options / inline-size;
   display: grid;

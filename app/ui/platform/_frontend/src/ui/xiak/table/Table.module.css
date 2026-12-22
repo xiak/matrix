@@ -28,7 +28,10 @@
 .table:where([data-mobile-layout="stack"], [data-mobile-layout="grid"]) :is(th, td) { min-width: 0; }
 .table th { height: var(--xiak-table-header-height); background: var(--xiak-color-bg-panel-hover); color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-caption); font-weight: var(--xiak-font-weight-medium); white-space: normal; }
 .table thead th { position: sticky; top: 0; z-index: 1; }
-.table tbody tr:hover, .table tbody tr:focus-within { background: var(--xiak-color-bg-panel-hover); }
+@media (hover: hover) {
+  .table tbody tr:hover { background: var(--xiak-color-bg-panel-hover); }
+}
+.table tbody tr:focus-within { background: var(--xiak-color-bg-panel-hover); }
 .table tbody tr:last-child td { border-bottom: 0; }
 .table td strong { display: block; color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-semibold); }
 .table td small { display: block; margin-top: var(--xiak-spacing-micro); color: var(--xiak-color-text-subtle); font-size: var(--xiak-font-size-caption); line-height: var(--xiak-line-height-caption); }
@@ -79,7 +82,9 @@
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.primaryAction:hover:not(:disabled) { text-decoration: underline; }
+.primaryAction:hover:not(:disabled) { color: var(--xiak-color-accent-text-hover); text-decoration: underline; }
+.primaryAction { transition: color var(--xiak-motion-fast); text-underline-offset: 0.15em; }
+.identifier summary svg { transition: transform var(--xiak-motion-panel) var(--xiak-ease-standard); }
 .primaryAction:focus-visible { outline: 0.125rem solid var(--xiak-color-border-focus); outline-offset: 0.125rem; }
 .primaryAction:disabled { color: var(--xiak-color-text-disabled); cursor: not-allowed; text-decoration: none; }
 .table .selectionCell { width: var(--xiak-table-selection-width); min-width: 0; padding-inline: var(--xiak-spacing-narrow); text-align: center; }

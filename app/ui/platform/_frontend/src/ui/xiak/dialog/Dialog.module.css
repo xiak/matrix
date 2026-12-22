@@ -15,4 +15,24 @@
   .dialog, .dialog[data-size="wide"] { width: calc(100vw - var(--xiak-spacing-tight) * 2); max-height: calc(100dvh - var(--xiak-spacing-tight) * 2); }
   .header, .body, .footer { padding-inline: var(--xiak-spacing-comfortable); }
 }
+
+/* Native close restores focus and drops sensitive children immediately.
+   Only the non-interactive backdrop may linger during dismissal. */
+@media (prefers-reduced-motion: no-preference) {
+  .dialog[open] { animation: showDialog var(--xiak-motion-dialog) var(--xiak-ease-enter); }
+  .dialog::backdrop {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--xiak-motion-exit) var(--xiak-ease-exit),
+      display var(--xiak-motion-exit) allow-discrete,
+      overlay var(--xiak-motion-exit) allow-discrete;
+  }
+  .dialog[open]::backdrop { opacity: 1; pointer-events: auto; transition-duration: var(--xiak-motion-panel); }
+  @starting-style {
+    .dialog[open]::backdrop { opacity: 0; }
+  }
+}
+@keyframes showDialog {
+  from { opacity: 0; transform: translateY(var(--xiak-motion-offset)) scale(0.985); }
+}
 }

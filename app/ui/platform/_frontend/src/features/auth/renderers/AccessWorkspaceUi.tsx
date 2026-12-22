@@ -251,7 +251,7 @@ export function WorkspaceInlineForm({ title, onClose, onBack, onSubmit, children
     }}>
       {error ? <Alert status="danger" tabIndex={-1}>{error}</Alert> : null}
       <fieldset className={styles.editorFields} disabled={busy}>{children}</fieldset>
-      <div className={styles.actions}><Button type="submit" variant={submitVariant} disabled={busy || submitDisabled}>{submitLabel ?? t("save")}</Button><Button type="button" variant="secondary" disabled={busy} onClick={leave}>{cancelLabel ?? t("cancel")}</Button></div>
+      <div className={styles.actions}><Button type="submit" variant={submitVariant} disabled={submitDisabled} loading={busy}>{submitLabel ?? t("save")}</Button><Button type="button" variant="secondary" disabled={busy} onClick={leave}>{cancelLabel ?? t("cancel")}</Button></div>
     </form>
   </section>;
 }
@@ -274,7 +274,7 @@ export function WorkspaceDialog({ title, onClose, onSubmit, children, submitLabe
     alert?.focus({ preventScroll: true });
     alert?.scrollIntoView?.({ block: "nearest" });
   }, [error, busy]);
-  return <Dialog open size={size} fallbackFocusRef={fallbackFocusRef} title={title} closeLabel={t("close")} onClose={close} busy={busy} footer={<><Button disabled={busy} onClick={close} variant="secondary">{t("cancel")}</Button><Button disabled={busy || submitDisabled} variant={submitVariant} type="submit" form={formId}>{submitLabel ?? t("save")}</Button></>}>
+  return <Dialog open size={size} fallbackFocusRef={fallbackFocusRef} title={title} closeLabel={t("close")} onClose={close} busy={busy} footer={<><Button disabled={busy} onClick={close} variant="secondary">{t("cancel")}</Button><Button disabled={submitDisabled} loading={busy} variant={submitVariant} type="submit" form={formId}>{submitLabel ?? t("save")}</Button></>}>
     <form id={formId} ref={form} className={styles.stack} onSubmit={async (event) => { event.preventDefault(); if (submitting.current || busy || submitDisabled) return; submitting.current = true; clearError(); try { if (await onSubmit()) onClose(); } finally { submitting.current = false; } }}>
       {error ? <Alert status="danger" tabIndex={-1}>{error}</Alert> : null}
       <fieldset className={styles.editorFields} disabled={busy}>{children}</fieldset>

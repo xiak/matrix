@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { Boxes, CheckCheck, GitMerge, GitPullRequest, RefreshCw } from "lucide-react";
-import { Alert, Badge, Button, FormField, Typography } from "@ui/xiak";
+import { NativeSelect, Alert, Badge, Button, FormField, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline } from "../repositories/delivery";
@@ -162,12 +162,12 @@ function Workspace({ view = "overview", routes, tenant, credential, directory, p
         {!environments && <Button type="button" disabled={!canCreate || !directory.connections.length} onClick={() => { clear(); setCreating("create"); }}>{t("create")}</Button>}
       </div>}
       {!creating && view === "overview" && pipelines.length > 0 && <form className={styles.lookup} onSubmit={(e) => { e.preventDefault(); void load(); }}>
-        <FormField label={t("pipeline")}><select className={styles.select} name="pipeline" required value={query}
+        <FormField label={t("pipeline")}><NativeSelect className={styles.select} name="pipeline" required value={query}
           onChange={(e) => { clear(); setQuery(e.currentTarget.value); }}>
           <option value="">{t("pickPipeline")}</option>
           {pipelines.map((item) =>
             <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
-        </select></FormField>
+        </NativeSelect></FormField>
         <Button type="submit" disabled={pending || !query}><RefreshCw size={15} aria-hidden />{result ? t("refresh") : t("open")}</Button>
       </form>}
     </div>

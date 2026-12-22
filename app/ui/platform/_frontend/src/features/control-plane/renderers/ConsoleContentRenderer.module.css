@@ -38,32 +38,6 @@
   height: 0.9375rem;
 }
 
-.instanceLink {
-  display: block;
-  max-width: 100%;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--xiak-color-accent-text);
-  font: inherit;
-  font-weight: var(--xiak-font-weight-semibold);
-  text-align: start;
-  overflow-wrap: anywhere;
-  cursor: pointer;
-}
-
-.instanceLink:hover {
-  color: var(--xiak-color-accent-text-hover);
-  text-decoration: underline;
-  text-underline-offset: 0.1875rem;
-}
-
-.instanceLink:focus-visible {
-  border-radius: var(--xiak-radius-small);
-  box-shadow: var(--xiak-shadow-focus);
-  outline: none;
-}
-
 .installationDetail {
   display: grid;
   min-width: 0;

@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Button, FormField, HelpDisclosure, Select, Typography } from "@ui/xiak";
+import { Table, Alert, Button, FormField, HelpDisclosure, Select, Typography } from "@ui/xiak";
 import { requestToken } from "@/infrastructure/http/jsonRequest";
 import { accountError, type UserBoundaryClient, type UserBoundarySnapshot } from "../application/AccountAccessProvider";
 import type { UserPermissionBoundary } from "../domain/accounts";
@@ -34,7 +34,7 @@ export function PermissionBoundary({ owner, workspace, value, onSave, onOpen }: 
     previousEditing.current = editing;
   }, [editing]);
   if (editing) return <BoundaryEditor owner={owner} workspace={workspace} current={value} onSave={onSave} onClose={() => setEditing(false)} />;
-  return <section className={styles.stack} aria-label={t("boundary")}><div className={styles.actionHeader}><h3>{t("boundary")}</h3><Button ref={editTrigger} variant="ghost" onClick={() => setEditing(true)}>{t("editBoundary")}</Button></div><p className={styles.note}>{owner === "user" ? u("hint") : t("boundaryHint")}</p>{value ? <div><button className={styles.userLink} onClick={() => onOpen(value)}>{workspace.policies.find((policy) => policy.id === value)?.name ?? value}</button></div> : <p className={styles.note}>{owner === "role" ? t("boundaryClosedHint") : u("none")}</p>}</section>;
+  return <section className={styles.stack} aria-label={t("boundary")}><div className={styles.actionHeader}><h3>{t("boundary")}</h3><Button ref={editTrigger} variant="ghost" onClick={() => setEditing(true)}>{t("editBoundary")}</Button></div><p className={styles.note}>{owner === "user" ? u("hint") : t("boundaryHint")}</p>{value ? <div><Table.PrimaryAction onClick={() => onOpen(value)}>{workspace.policies.find((policy) => policy.id === value)?.name ?? value}</Table.PrimaryAction></div> : <p className={styles.note}>{owner === "role" ? t("boundaryClosedHint") : u("none")}</p>}</section>;
 }
 
 export function UserBoundarySummary({ boundary }: { boundary: UserPermissionBoundary }) {

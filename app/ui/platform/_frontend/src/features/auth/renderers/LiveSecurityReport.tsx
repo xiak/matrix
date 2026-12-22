@@ -74,8 +74,8 @@ function SecurityReportDocument({ report, actions }: { report: AccountSecurityRe
         <Card.Header><div><Typography.Title as="h2" level={3}>{t("scopeTitle")}</Typography.Title><Typography.Text tone="muted">{t("scopeHint")}</Typography.Text></div><Badge status="success">{live("verifiedSnapshot")}</Badge></Card.Header>
         <Card.Body className={styles.securityReportBody}>
           <dl className={styles.securityReportSummary} aria-label={t("limitsTitle")}>
-            <div><dt>{t("users")}</dt><dd><button type="button" className={styles.userLink} aria-label={t("usersTab", { count: report.metadata.userCount })} onClick={() => showRows("users")}>{report.metadata.userCount}</button> / {accountSecurityReportLimits.users}</dd></div>
-            <div><dt>{t("accessKeys")}</dt><dd><button type="button" className={styles.userLink} aria-label={t("accessKeysTab", { count: report.metadata.accessKeyCount })} onClick={() => showRows("accessKeys")}>{report.metadata.accessKeyCount}</button> / {accountSecurityReportLimits.accessKeys}</dd></div>
+            <div><dt>{t("users")}</dt><dd><Table.PrimaryAction type="button" aria-label={t("usersTab", { count: report.metadata.userCount })} onClick={() => showRows("users")}>{report.metadata.userCount}</Table.PrimaryAction> / {accountSecurityReportLimits.users}</dd></div>
+            <div><dt>{t("accessKeys")}</dt><dd><Table.PrimaryAction type="button" aria-label={t("accessKeysTab", { count: report.metadata.accessKeyCount })} onClick={() => showRows("accessKeys")}>{report.metadata.accessKeyCount}</Table.PrimaryAction> / {accountSecurityReportLimits.accessKeys}</dd></div>
             <div><dt>{t("rows")}</dt><dd>{report.metadata.rowCount} / {accountSecurityReportLimits.rows}</dd></div>
             <div><dt>{t("content")}</dt><dd>{report.metadata.csvBytes.toLocaleString()} B</dd></div>
           </dl>

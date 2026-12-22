@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { Plus } from "lucide-react";
-import { ActionMenu, Alert, Badge, Button, Card, ContentPage, EmptyState, FormField, Input, LoadingNotice, Table, TablePagination, TableSkeleton, TableToolbar, Tabs, type PageCommandsHandle } from "@ui/xiak";
+import { Checkbox, ActionMenu, Alert, Badge, Button, Card, ContentPage, EmptyState, FormField, Input, LoadingNotice, Table, TablePagination, TableSkeleton, TableToolbar, Tabs, type PageCommandsHandle } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { useAccountAccess, type AccountPolicyReadClient, type AccountPolicyReadLoad, type AccountPolicyVersionDirectoryLoad, type AccountPolicyVersionReadLoad, type PolicyVersionMutationClient, type PolicyVersionMutationResult } from "../application/AccountAccessProvider";
 import type { PolicyMutationClient } from "../application/policyMutation";
@@ -125,7 +125,7 @@ function PolicyMetadataRecovery({ mutation, onApplied, onInspect }: { mutation: 
       <Button variant="ghost" disabled={mutation.busy} onClick={() => onInspect(pending.policy.id)}>{t("inspect")}</Button>
     </div>
     <div className={styles.policyVersionAcknowledge}>
-      <label><input type="checkbox" checked={acknowledged} disabled={mutation.busy} onChange={(event) => setAcknowledged(event.target.checked)} /> {t("abandonAcknowledgement")}</label>
+      <Checkbox checked={acknowledged} disabled={mutation.busy} onChange={(event) => setAcknowledged(event.target.checked)}>{t("abandonAcknowledgement")}</Checkbox>
       <Button variant="secondary" disabled={!acknowledged || mutation.busy} onClick={async () => { setShowBusy(true); if (await mutation.abandon()) onInspect(pending.policy.id); }}>{t("abandon")}</Button>
     </div>
   </section>;
@@ -175,7 +175,7 @@ function PolicyVersionRecovery({ mutation, onApplied, onInspect }: { mutation: P
       <Button variant="ghost" onClick={() => onInspect(pending.policyId)}>{t("inspectAffectedPolicy")}</Button>
     </div>
     {pending.observation ? <div className={styles.policyVersionAcknowledge}>
-      <label><input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} /> {t("acknowledgeUnknown")}</label>
+      <Checkbox checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)}>{t("acknowledgeUnknown")}</Checkbox>
       <Button variant="secondary" disabled={!acknowledged || busy} onClick={() => void mutation.acknowledge().then((cleared) => { if (cleared) onApplied(); })}>{t("endOldIntent")}</Button>
     </div> : null}
   </section>;

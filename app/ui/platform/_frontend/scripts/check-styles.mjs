@@ -38,6 +38,12 @@ for (const file of allFiles) {
     for (const match of source.matchAll(/var\((--xiak-[\w-]+)/g)) {
       if (!tokenNames.has(match[1])) violations.push(`${path}: undefined theme token ${match[1]}`);
     }
+    if (/\btransition(?:-property)?\s*:\s*all\b/.test(source)) {
+      violations.push(`${path}: name the properties to animate`);
+    }
+    if (/\b(?:transition|animation)(?:-duration|-delay)?\s*:[^;{}]*\b(?!0m?s\b)\d+(?:\.\d+)?m?s\b/.test(source)) {
+      violations.push(`${path}: use the shared motion tokens`);
+    }
     if (source.includes("@layer ") && !source.trimStart().startsWith("@layer base, xiak, features;")) {
       violations.push(`${path}: declare the shared cascade order before defining any layer`);
     }
@@ -119,6 +125,12 @@ const contrastPairs = [
   ["text-on-danger", "danger", 4.5],
   ["text-on-danger", "danger-hover", 4.5],
   ["text-on-danger", "danger-pressed", 4.5],
+  ...["bg-panel", "bg-control", "bg-panel-hover", "accent-haze", "bg-canvas"].map(background => [
+    "border-focus", background, 3
+  ]),
+  ["accent-text", "bg-item-selected", 4.5],
+  ["text-base", "bg-panel-hover", 4.5],
+  ["text-subtle", "bg-panel-hover", 4.5],
   ["text-base", "bg-input", 4.5],
   ["text-base", "bg-control-hover", 4.5],
   ["text-base", "bg-control-pressed", 4.5],
