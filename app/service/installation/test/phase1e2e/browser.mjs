@@ -616,6 +616,7 @@ try {
           phase("register");
           await fill("executorId","runner-one");
           await fill("repository","team/sum");
+          phase("verify-consent");
           const register = button(/授权并注册执行器|Authorize and register executor/);
           assert.ok(await register.isDisabled());
           await workspace.locator('input[name="repositoryId"][value="1"]').check();
@@ -625,9 +626,13 @@ try {
           await fill("applicationId","phase1-application");
           await fill("deploymentId","phase1-deployment");
           await fill("component","web");
+          phase("verify-private-inputs");
           assert.equal(await workspace.locator('input[type="password"]').count(),0);
+          phase("verify-register-width");
           await page.setViewportSize({ width: 360, height: 800 });
-          assert.ok(await workspace.evaluate((el) => el.scrollWidth <= el.clientWidth+1));
+          const layout = await workspace.evaluate((el) => ({ width:el.clientWidth,content:el.scrollWidth }));
+          report.execution.registrationLayout=layout;
+          assert.ok(layout.content <= layout.width+1);
           await page.setViewportSize({ width: 1280, height: 900 });
           phase("provision");
           await register.click();
