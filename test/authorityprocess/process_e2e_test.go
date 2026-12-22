@@ -427,6 +427,16 @@ func TestManagedWorkerPrivateInputsContainer(t *testing.T) {
 	t.Log("fixed client copied only root-owned private inputs; exact cap-drop bootstrap consumed them without exposing source ownership")
 }
 
+func TestIAMDirectoryPerformance(t *testing.T) {
+	if os.Getenv("MATRIX_DIRECTORY_PLAYWRIGHT") == "" {
+		t.Skip("set MATRIX_DIRECTORY_PLAYWRIGHT to Playwright's index.mjs to run the user directory budget")
+	}
+	if os.Getenv(authorityProcessDSN) == "" {
+		t.Fatal("directory budget requires a disposable PostgreSQL 18 database")
+	}
+	testIndependentAuthorityProcesses(t, authorityProcessDirectoryPerformance)
+}
+
 func TestIndependentIAMAuditAndPaaSProcesses(t *testing.T) {
 	testIndependentAuthorityProcesses(t, authorityProcessFull)
 }
@@ -435,6 +445,7 @@ type authorityProcessMode uint8
 
 const (
 	authorityProcessFull authorityProcessMode = iota
+	authorityProcessDirectoryPerformance
 	authorityProcessIdentityBrowser
 	authorityProcessPersonalSecurityBrowser
 	authorityProcessBrowser
@@ -870,7 +881,9 @@ func runAuthorityProcessMode(
 		t.Skipf("set %s to a clean disposable PostgreSQL 18 database", variable)
 	}
 	duration := 6 * time.Minute
-	if mode == authorityProcessPasswordCapacity {
+	if mode == authorityProcessDirectoryPerformance {
+		duration = 12 * time.Minute
+	} else if mode == authorityProcessPasswordCapacity {
 		// One hundred production-cost password-history changes take slightly
 		// more than six minutes on the bounded CI runner. This extends only the
 		// observation harness; sample count, password cost and product request
@@ -1476,6 +1489,31 @@ func runAuthorityProcessMode(
 		exerciseDevOpsConfigurationJourney(t, ctx, admin, devopsEndpoint, adminLogin.Credential)
 		assertDevOpsAuditProducerProofs(t, ctx, admin, iamEndpoint)
 		waitAllDevOpsOutboxDelivered(t, ctx, admin)
+	}
+	if mode == authorityProcessDirectoryPerformance {
+		teams := []string{"sales", "billing", "catalog", "finance", "orders", "checkout", "search", "support", "payroll", "logistics", "delivery", "metrics", "warehouse", "refund", "routing", "audit"}
+		for site, suffix := range []string{"", "-north", "-south", "-east", "-west"} {
+			for i, team := range teams {
+				name := team + suffix
+				createIAMUser(t, iamEndpoint, adminLogin.Credential, name+".operator",
+					fmt.Sprintf("%s Service Operator %02d", name, site*len(teams)+i+1), initialDeveloperPassword, "matrix-directory-create-"+name)
+			}
+		}
+		waitAllIAMOutboxDelivered(t, ctx, admin)
+		server, _, closeBrowser := startIAMConsoleBrowser(t, ctx, root, t.TempDir(), iamEndpoint, auditEndpoint, paasEndpoint, start)
+		defer closeBrowser()
+		browser := exec.CommandContext(ctx, "node", filepath.Join(root, "test", "authorityprocess", "directory_performance.mjs"), server.URL)
+		browser.Env = append(os.Environ(), "MATRIX_DIRECTORY_TEST_PASSWORD="+changedAdminPassword)
+		output, err := browser.CombinedOutput()
+		t.Log(strings.ReplaceAll(string(output), changedAdminPassword, "[redacted]"))
+		if err != nil {
+			t.Fatalf("directory performance: %v", err)
+		}
+		waitAllIAMOutboxDelivered(t, ctx, admin)
+		if chain := verifyAudit(t, auditEndpoint, adminLogin.Credential); chain.State != auditv1.VerificationVerified || !chain.Complete {
+			t.Fatal("incomplete directory audit chain")
+		}
+		return
 	}
 	if mode == authorityProcessIdentityBrowser {
 		runIAMIdentityConsoleBrowser(t, ctx, admin, root, temporary,

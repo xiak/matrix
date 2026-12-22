@@ -109,6 +109,18 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue(plan['node'] and plan['ha'] and plan['api'])
         self.assertEqual(plan['console'], 'full')
 
+    def test_directory_budget_tracks_shared_controls_and_iam_without_build_id_fanout(self):
+        export = ci.ASSETS + 'index.html'
+        for change in (None, {export}, {ci.UI + 'src/ui/xiak/table/Table.tsx'},
+                       {ci.UI + 'src/features/auth/renderers/AccountUserDirectory.tsx', export},
+                       {ci.UI + 'src/styles/tokens.css'}, {'test/authorityprocess/directory_performance.mjs'},
+                       {'test/authorityprocess/process_e2e_test.go'}, {'.github/workflows/tests.yml'}):
+            self.assertTrue(ci.scope(change)[0]['directory_performance'], change)
+        for change in ({'docs/guide.md'}, {'app/service/other/read.go'},
+                       {ci.UI + 'src/features/devops/Build.tsx', export},
+                       {ci.UI + 'src/features/auth/Directory.test.tsx', export}):
+            self.assertFalse(ci.scope(change)[0]['directory_performance'], change)
+
     def test_source_and_its_embedded_export_keep_related_selection(self):
         self.query.return_value = 'app/ui/platform/cmd/matrix-ui'
         with patch.object(Path, 'is_file', lambda path: (

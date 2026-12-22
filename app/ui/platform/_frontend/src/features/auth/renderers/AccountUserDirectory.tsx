@@ -1,6 +1,7 @@
 "use client";
 
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslations } from "next-intl";
 import { Plus } from "lucide-react";
 import { Alert, HelpDisclosure, Table, TableSelectionCell, TableToolbar, TablePagination, ContentPage, EmptyState, Badge, Button, Card, type PageCommandsHandle } from "@ui/xiak";
@@ -123,7 +124,8 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
       return { scene, ids: [...ids] };
     });
   }, [scene]);
-  const clearSelection = () => setSelection({ scene, ids: [] });
+  const clearSelection = () => setSelection((current) =>
+    current.scene === scene && !current.ids.length ? current : { scene, ids: [] });
   const closeBatch = () => {
     if (batchOperation && !restoreBatchAction.current) restoreBatchAction.current = batchOperation.action;
     setBatchOperation(null);
@@ -187,10 +189,36 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pages);
   const visible = cursorMode ? filtered : filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  // Search always returns to page one. Reuse only this projection of a
+  // complete, authorized directory. A new scene discards its entire body.
+  const pageSource = pageSize > 10 && !cursorMode && currentPage === 1 && state === "all" && role === "all"
+    && scene.canListUsers && !directoryFailed && !entityId ? scene : null;
+  const firstPage = useMemo(() => pageSource && {
+    body: document.createElement("tbody"), users: pageSource.users.slice(0, pageSize)
+  }, [pageSource, pageSize]);
+  const activeBody = firstPage && (!searching || (visible.length === firstPage.users.length &&
+    visible.every((user, index) => user === firstPage.users[index]))) ? firstPage.body : null;
+  // React owns the rows through the portal. Only the current results belong
+  // in the table, including for find-in-page, keyboard and screen readers.
+  const attachBody = useCallback((head: HTMLTableSectionElement | null) => {
+    if (!head || !activeBody) return;
+    head.after(activeBody);
+    return () => {
+      activeBody.remove();
+      for (const item of activeBody.querySelectorAll("details[open]")) item.removeAttribute("open");
+    };
+  }, [activeBody]);
   const checkedUsers = checkedIds.size ? filtered.filter((user) => checkedIds.has(user.id)) : [];
   const visibleCheckedUsers = checkedIds.size ? visible.filter((user) => checkedIds.has(user.id)) : [];
   const allChecked = visible.length > 0 && visibleCheckedUsers.length === visible.length;
   const blocked = access.busy || access.loading || filtering || !access.supportsUserBatch;
+  const atLimit = checkedUsers.length >= userBatchLimit;
+  const renderUser = useCallback((user: DirectoryUser) => <AccountUserRow key={user.id}
+    user={user} principalId={scene.currentUserId} workspace={workspace} grants={associations.get(user.id)}
+    checked={checkedIds.has(user.id)} disabled={blocked || !checkedIds.has(user.id) && atLimit}
+    onSelect={selectUser} onOpen={onOpen} />,
+  [associations, atLimit, blocked, checkedIds, onOpen, scene.currentUserId, selectUser, workspace]);
+  const firstPageRows = useMemo(() => firstPage && createPortal(firstPage.users.map(renderUser), firstPage.body), [firstPage, renderUser]);
   const batchContext = { canListUsers: scene.canListUsers, supported: access.supportsUserBatch, rootId: scene.accountOwner.id, actorId: scene.currentUserId, targets: checkedUsers.map((user) => ({ id: user.id, enabled: user.enabled, canSetStatus: user.canSetStatus, canAttachPolicy: user.canAttachTenantPolicy, canDelete: user.canDelete, protected: user.protected })) };
   if (deleted && deleted.id === entityId) {
     const finishDeletion = () => {
@@ -239,11 +267,10 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
         {!access.supportsUserBatch ? <p>{batch("unsupportedHint")}</p> : null}
       </HelpDisclosure> : null}
       {access.supportsUserBatch && visible.length > userBatchLimit ? <Alert status="warning">{batch("limitHint", { limit: userBatchLimit })}</Alert> : null}
+      {firstPageRows}
       {directoryFailed ? <AccountDirectoryReadFailure kind="users" onRetry={() => { clearSelection(); setCursorPage(1); setPage(1); }} /> : filtered.length ? <Table aria-label={t("userTable")} aria-busy={filtering || undefined} className={styles.userTable} mobileLayout="stack">
-          <thead><tr><TableSelectionCell header label={batch("selectPage")} checked={allChecked ? true : visibleCheckedUsers.length ? "mixed" : false} disabled={blocked || visible.length > userBatchLimit} onChange={(checked) => setSelection({ scene, ids: checked ? visible.map((user) => user.id) : [] })} /><th scope="col">{t("user")}</th><th scope="col">{t("userType")}</th><th scope="col">{t("accessMethods")}</th><th scope="col">{workspace ? w("policyAssociations") : t("directPolicyAttachments")}</th><th scope="col">{t("status")}</th></tr></thead>
-          <tbody>{visible.map((user) => <AccountUserRow key={user.id} user={user} principalId={scene.currentUserId} workspace={workspace} grants={associations.get(user.id)}
-            checked={checkedIds.has(user.id)} disabled={blocked || !checkedIds.has(user.id) && checkedUsers.length >= userBatchLimit}
-            onSelect={selectUser} onOpen={onOpen} />)}</tbody>
+          <thead ref={attachBody}><tr><TableSelectionCell header label={batch("selectPage")} checked={allChecked ? true : visibleCheckedUsers.length ? "mixed" : false} disabled={blocked || visible.length > userBatchLimit} onChange={(checked) => setSelection({ scene, ids: checked ? visible.map((user) => user.id) : [] })} /><th scope="col">{t("user")}</th><th scope="col">{t("userType")}</th><th scope="col">{t("accessMethods")}</th><th scope="col">{workspace ? w("policyAssociations") : t("directPolicyAttachments")}</th><th scope="col">{t("status")}</th></tr></thead>
+          {!activeBody && <tbody>{visible.map(renderUser)}</tbody>}
         </Table> : <EmptyState title={t(hasFilters ? "noMatchingUsers" : "noUsers")} description={t(hasFilters ? "noMatchingUsersHint" : "noUsersHint")} action={hasFilters ? <Button onClick={clearFilters} variant="secondary">{toolbarLabels.resetQuery}</Button> : undefined} />}
       <Table.Footer note={t("userPageHint")}>
         {directoryFailed ? null : cursorMode ? <TablePagination mode="cursor" disabled={access.busy || access.loading} summary={w("cursorPage", { page: cursorPage })}

@@ -398,6 +398,42 @@ describe("selection-driven user directory", () => {
     expect(screen.getByRole("button", { name: "更多操作" }).hasAttribute("disabled")).toBe(true);
     expect(repository.executeUserBatch).not.toHaveBeenCalled();
   });
+  it("restores a large directory without stale rows, expanded details or permissions", async () => {
+    const directory = Array.from({ length: 55 }, (_, index) => userAccess("operator-" + (100 + index)));
+    const listUsers = vi.fn().mockResolvedValue({ items: directory, nextAfter: null });
+    const { user } = await open("users", { users: directory, repository: { listUsers } });
+    await select(user, "每页条数", "50");
+    const search = screen.getByRole("searchbox", { name: "搜索用户" });
+    const rows = () => screen.getByRole("table", { name: "租户用户列表" }).querySelectorAll("tbody tr");
+    const filter = (value: string) => fireEvent.change(search, { target: { value } });
+    expect(rows()).toHaveLength(50);
+    const summary = rows()[0]!.querySelector("summary")!;
+    fireEvent.click(summary);
+    expect(summary.closest("details")!.open).toBe(true);
+    filter("operator-154");
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(rows()[0]!.textContent).toContain("operator-154");
+    expect(screen.queryByText("operator-100")).toBeNull();
+    filter("no-match");
+    await screen.findByText("没有匹配的用户");
+    filter("");
+    await waitFor(() => expect(rows()).toHaveLength(50));
+    expect(rows()[0]!.querySelector("details[open]")).toBeNull();
+    expect(screen.queryByText("operator-154")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "下一页" }));
+    expect(rows()).toHaveLength(5);
+    filter("operator-100");
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    listUsers.mockResolvedValue({ items: [{ ...directory[0]!, capabilities: [] }, ...directory.slice(2)], nextAfter: null });
+    await user.click(screen.getByTestId("refresh-account"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "查看用户 operator-100" })).toBeNull());
+    await user.clear(screen.getByRole("searchbox", { name: "搜索用户" }));
+    await waitFor(() => expect(rows()).toHaveLength(50));
+    expect(screen.queryByText("operator-101")).toBeNull();
+    expect(screen.getByText("operator-100")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "查看用户 operator-100" })).toBeNull();
+  });
+
   it("reviews additive user memberships and retains existing associations", async () => {
     const { user, repository } = await openBatch();
     await user.click(screen.getByRole("checkbox", { name: "选择当前筛选页的全部用户" }));

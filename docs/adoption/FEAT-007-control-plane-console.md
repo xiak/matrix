@@ -9,6 +9,7 @@
 
 | Donor | Commit | Worktree policy |
 | --- | --- | --- |
+| MATRIX first-page projection | `7677b7919c1505439f82631b8360464fe84720f5` | `REUSE` the authorized scene, row semantics and interruptible search. `ADAPT` the lifetime of the first table body within a complete local directory. `REJECT` invisible rows in the live table, cross-scene reuse, synchronous insertion during typing and estimated heights that shift scroll position. |
 | MATRIX directory | `ab861edb273d4b9ec183fc41e158adbbf2ffc3fb` | `REUSE` page limits, interruptible matching, selection invalidation and the access-method disclosure. `ADAPT` rendering of unreported switches. `REJECT` forcing a full page into the input update or retaining hidden rows. |
 | MATRIX shared UI | `d9de85a6c44eb1092f42bc577ebe1134a33d893d` | `REUSE` Xiak public exports, themes, SSR, keyboard and native form semantics. `ADAPT` interaction states, user-list rendering and indexed matching. `REUSE` the existing Radix positioning primitive and native form controls. `REJECT` duplicate feature styles for the same interaction. |
 | [Semi Design](https://github.com/DouyinFE/semi-design/tree/e87b11535de2bd3b91d671456c322e1739e23e5f/packages/semi-foundation) | `e87b11535de2bd3b91d671456c322e1739e23e5f` | `REFERENCE` field and form states, listbox selection and placement, table and transfer controls, navigation, typography, loading indicators, button states, tabs and distinct modal surface and mask timing. `REJECT` runtime imports, global resets, copied assets and keeping inactive sensitive forms mounted for exit effects. |

@@ -27,6 +27,7 @@ jobs:
       ci: ${{ steps.select.outputs.ci }}
       console: ${{ steps.select.outputs.console }}
       console_jobs: ${{ steps.select.outputs.console_jobs }}
+      directory_performance: ${{ steps.select.outputs.directory_performance }}
       deps_key: ${{ steps.deps.outputs.cache-primary-key }}
       deps_hit: ${{ steps.deps.outputs.cache-hit }}
     steps:
@@ -198,6 +199,46 @@ jobs:
         with:
           path: ~/.cache/matrix-development
           key: ${{ steps.development.outputs.cache-primary-key }}
+
+  directory-performance:
+    needs: changes
+    if: needs.changes.outputs.directory_performance == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres@sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a
+        env:
+          POSTGRES_PASSWORD: matrix-authority-ci-test-only
+          POSTGRES_DB: matrix_authority_process_directory
+        ports:
+          - 5432
+        options: >-
+          --cpus 1 --memory 768m --pids-limit 192
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: go.sum
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Verify the budget and install Chromium
+        run: |
+          node --test test/authorityprocess/directory_performance.test.mjs
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright@1.64.1
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps --only-shell chromium
+      - name: Measure the embedded directory with live IAM and Audit
+        env:
+          MATRIX_AUTHORITY_PROCESS_POSTGRES_TEST_DSN: postgres://postgres:matrix-authority-ci-test-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/matrix_authority_process_directory?sslmode=disable
+          MATRIX_DIRECTORY_PLAYWRIGHT: ${{ runner.temp }}/browser/node_modules/playwright/index.mjs
+        run: go test -v -count=1 -timeout=14m -run '^TestIAMDirectoryPerformance$' ./test/authorityprocess
 
   console:
     needs: changes
