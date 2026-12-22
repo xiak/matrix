@@ -1,18 +1,27 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
@@ -234,4 +243,110 @@ func TestPoolRouteJournalIsolationAndRestart(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(second.root, "gateway-token")); !os.IsNotExist(err) {
 		t.Fatal("duplicated a secret")
 	}
+}
+
+// Both clients belong to the same installation and present its valid
+// certificates. Only the tenant owning the slot may use its UUID or ticket.
+func TestCloudSlotChecksTenantEvenWithCurrentInstanceAndTicket(t *testing.T) {
+	const namespace = "spiffe://matrix.test/installation/runners"
+	const instance = "74af39fe-8f80-4202-b433-22135d4a1fbc"
+	identity := func(tenant devops.TenantID) string {
+		return namespace + "/nodes/mxp-" + strings.TrimPrefix(devops.PoolRunnerPrefix(tenant), "pool-") + "east/slots/1"
+	}
+	id, err := executorgatewayhttp.RunnerID(identity("orders"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fleet := mainline.NewFleet([]domain.PoolNode{{ID: id, Name: "east", Power: "STARTING", InstanceID: instance}})
+	fleet.Configure(domain.PoolPolicy{ID: "checkout", Version: 1, Nodes: id, Parallelism: 1, RecycleSeconds: 30}, 1)
+
+	now := time.Now()
+	ca := &x509.Certificate{SerialNumber: big.NewInt(1), IsCA: true, BasicConstraintsValid: true,
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageCertSign}
+	public, signing, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, ca, ca, public, signing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err = x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	issue := func(serial int64, uri string) tls.Certificate {
+		t.Helper()
+		leaf := &x509.Certificate{SerialNumber: big.NewInt(serial), KeyUsage: x509.KeyUsageDigitalSignature,
+			NotBefore: ca.NotBefore, NotAfter: ca.NotAfter}
+		if uri == "" {
+			leaf.IPAddresses = []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
+			leaf.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+		} else {
+			u, err := url.Parse(uri)
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaf.URIs = []*url.URL{u}
+			leaf.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+		}
+		pub, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := x509.CreateCertificate(rand.Reader, leaf, ca, pub, signing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tls.Certificate{Certificate: [][]byte{raw}, PrivateKey: key}
+	}
+	server := httptest.NewUnstartedServer(workerReceiver{fleet})
+	server.TLS, err = executorgatewayhttp.NewRunnerTLSConfig(issue(2, ""), roots, namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.StartTLS()
+	defer server.Close()
+	client := func(cert tls.Certificate) *http.Client {
+		c := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
+			RootCAs: roots, MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert},
+		}}}
+		t.Cleanup(c.CloseIdleConnections)
+		return c
+	}
+	owner := client(issue(3, identity("orders")))
+	foreign := client(issue(4, identity("other-tenant")))
+	post := func(client *http.Client, action, ticket string, want int) string {
+		t.Helper()
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/v1/pool/"+action, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("X-Matrix-Instance", instance)
+		r.Header.Set("X-Matrix-Ticket", ticket)
+		resp, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != want || len(body) != 0 || resp.Header.Get("X-Matrix-Source") != "" || resp.Header.Get("X-Matrix-Package") != "" {
+			t.Fatalf("%s status %d want %d, response bytes %d, read error %v", action, resp.StatusCode, want, len(body), err)
+		}
+		result := resp.Header.Get("X-Matrix-Ticket")
+		if (result != "") != (want == http.StatusOK) {
+			t.Fatalf("unexpected ticket disclosure or missing grant for %s", action)
+		}
+		return result
+	}
+
+	post(foreign, "poll", "", http.StatusForbidden)
+	ticket := post(owner, "poll", "", http.StatusOK)
+	for _, action := range []string{"renew", "complete"} {
+		post(foreign, action, ticket, http.StatusConflict)
+		post(owner, action, ticket, http.StatusNoContent)
+	}
+	post(owner, "complete", ticket, http.StatusConflict)
 }

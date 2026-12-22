@@ -67,6 +67,19 @@ uses `pool-server.crt`, `pool-server.key` and `pool-runner-ca.pem` from its priv
 account directory. It accepts only the current ticket's result from its
 assigned certificate. No worker can publish, sign or deploy.
 
+The [private cloud pool](devops/FEAT-015-design.md#67-跨主机调度与私有云执行器)
+additionally sets `workers.hostDirectory` on the publisher. The installation
+owns that absolute, symlink-free, private directory (mode `0700`) on Linux.
+Its fixed files are `kernel`, `initrd` and `image.raw`. Each configured name
+has a private subdirectory with `owner` (the tenant-scoped runner ID without
+a newline) and `seed.raw` (a read-only disk carrying this slot's client
+material and trust anchors). Files are accessible only to the owner.
+The guest boots with its own writable overlay, reads the firmware UUID into
+`MATRIX_DEVOPS_RUNNER_MACHINE_ID` and initializes private workspace and
+journal directories. The installation provides KVM, QEMU, network isolation
+and host capacity for the permitted concurrency. Omit `hostDirectory` for
+operator-managed nodes.
+
 All inputs are private regular files. Keep the directory and its receipts
 outside the source tree. The operator must preserve it across retries. The
 agent reads the matching run through the gateway, requires its active
