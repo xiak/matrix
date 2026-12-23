@@ -80,6 +80,9 @@ func (s Router) Recent(ctx context.Context, binding string) ([]domain.Receipt, e
 	return s.Store.Recent(ctx, binding)
 }
 func (s Router) Ready(ctx context.Context, binding string, capacity int) ([]string, error) {
+	if s.Recovery != nil && s.Recovery.Term() == 0 {
+		return nil, nil
+	}
 	if _, e := s.Authority.DispatchLimit(ctx, binding); e != nil {
 		return nil, e
 	}
@@ -105,6 +108,7 @@ func (s Router) Dispatch(ctx context.Context, binding, id string) error {
 		return nil
 	}
 	if _, err = s.Authority.DispatchLimit(ctx, binding); err != nil {
+		s.deferUnsent(ctx, binding, r, epoch)
 		return err
 	}
 	if !s.Authority.Permits(binding, r.Message) {
@@ -112,6 +116,7 @@ func (s Router) Dispatch(ctx context.Context, binding, id string) error {
 	}
 	if s.Recovery != nil {
 		if e := s.Recovery.Confirm(ctx, epoch); e != nil {
+			s.deferUnsent(ctx, binding, r, epoch)
 			return e
 		}
 	}
@@ -125,6 +130,15 @@ func (s Router) Dispatch(ctx context.Context, binding, id string) error {
 	err = s.Store.Save(ctx, binding, r, next, delay)
 	finish(ok, err == nil)
 	return err
+}
+
+// No external call started. Reoffer a claimed item on a short delay
+// only through the original owner's compare-and-set and committed log.
+// An unavailable quorum leaves the original lease intact.
+func (s Router) deferUnsent(ctx context.Context, binding string, r domain.Receipt, epoch uint64) {
+	if s.Recovery != nil && epoch != 0 && s.Recovery.Term() == epoch && ctx.Err() == nil {
+		_ = s.Store.Save(ctx, binding, r, r, 350*time.Millisecond)
+	}
 }
 
 // FlushWebhooks is an explicit collection barrier, never a side effect of

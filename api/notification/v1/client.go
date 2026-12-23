@@ -170,7 +170,7 @@ func (f *Failover) Post(ctx context.Context, client *http.Client, primary, alter
 		return send(first)
 	}
 	timeout := c.Timeout
-	if timeout > 0 {
+	if timeout > 0 && first == primary {
 		c.Timeout = min(timeout, 1500*time.Millisecond)
 	}
 	status, data, err := send(first)
