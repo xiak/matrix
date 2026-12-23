@@ -16,6 +16,8 @@ import (
 )
 
 var (
+	// Only a proven transport outage permits single-site continuity.
+	ErrOffline  = errors.New("archive site offline")
 	ErrConflict = errors.New("archive evidence conflict")
 	ErrDenied   = errors.New("archive authority denied")
 	ErrUnproven = errors.New("archive protection not proven")
@@ -239,4 +241,30 @@ func Renewal(now, until time.Time, seconds int64) (time.Time, bool) {
 
 func (p Proof) Protects(until time.Time) bool {
 	return p.Mode == "COMPLIANCE" && !until.IsZero() && !p.Until.Before(until) && p.Hold
+}
+
+// Pairing is an explicit, ordered placement decision. A single bucket
+// registration cannot silently grant permission to copy to another site.
+func PairedTarget(primary, secondary string) string {
+	if len(primary) != 64 || len(secondary) != 64 || primary == secondary {
+		return ""
+	}
+	return Digest([]byte("matrix.audit.pair.v1\x00" + primary + "\x00" + secondary))
+}
+
+type Locations [2]string
+
+func (l Locations) ID() string {
+	if l == (Locations{}) || l[0] == "null" || l[1] == "null" {
+		return ""
+	}
+	value, _ := json.Marshal(l)
+	return string(value)
+}
+func ParseLocations(id string) (Locations, error) {
+	var l Locations
+	if id == "" || json.Unmarshal([]byte(id), &l) != nil || l.ID() != id {
+		return Locations{}, ErrUnproven
+	}
+	return l, nil
 }

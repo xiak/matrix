@@ -1,5 +1,5 @@
-// matrix-archive executes a single approved Audit order or verifies a detached
-// checkpoint set. It has no HTTP listener and never handles tenant requests.
+// matrix-archive signs approved orders, publishes protected objects or
+// verifies detached checkpoints. It never handles tenant requests.
 package main
 
 import (
@@ -30,6 +30,7 @@ type installation struct {
 	Binding            d.Binding
 	Chain              authority.ChainID
 	Store              objectlock.Config
+	Standby            *objectlock.Config
 	Data, Public, Seed []byte
 	Database           string
 	History            []flow.Generation
@@ -40,13 +41,13 @@ func main() {
 	order := flag.String("order", "", "approved operation")
 	anchor := flag.String("anchor", "", "trusted checkpoint digest")
 	output := flag.String("out", "", "new private recovery file")
-	mode := flag.String("mode", "sign", "sign, publish, maintain, backup, import or replica")
+	mode := flag.String("mode", "sign", "sign, follow, publish, maintain, backup, import or replica")
 	source := flag.String("source", "", "portable archive file")
 	expected := flag.String("expected", "", "independently retained package or replica index digest")
 	flag.Parse()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	if *mode == "publish" {
+	if *mode == "publish" || *mode == "follow" {
 		ctx = context.Background()
 	}
 	if err := run(ctx, *path, *order, *anchor, *output, *mode, *source, *expected); err != nil {
@@ -57,6 +58,8 @@ func main() {
 		switch {
 		case errors.As(err, &db):
 			code = "db " + db.Code
+		case errors.Is(err, d.ErrOffline):
+			code = d.ErrOffline.Error()
 		case errors.As(err, &remote):
 			code = "store " + remote.ErrorCode()
 		case errors.Is(err, d.ErrDenied), errors.Is(err, d.ErrUnproven), errors.Is(err, d.ErrConflict):
@@ -82,9 +85,25 @@ func run(ctx context.Context, path, order, anchor, output, mode, source, expecte
 	}
 	defer clear(c.Seed)
 	defer clear(c.Data)
-	store, err := objectlock.Open(c.Store)
+	primary, err := objectlock.Open(c.Store)
 	if err != nil {
 		return err
+	}
+	var store flow.Vault = primary
+	var sites *flow.Mirror
+	if c.Standby != nil {
+		if c.Store.Endpoint == c.Standby.Endpoint || mode == "import" || mode == "replica" {
+			return d.ErrDenied
+		}
+		secondary, err := objectlock.Open(*c.Standby)
+		if err != nil {
+			return err
+		}
+		sites = flow.NewMirror(primary, secondary)
+		if sites.Target() == "" || c.Binding.Target != sites.Target() {
+			return d.ErrDenied
+		}
+		store = sites
 	}
 	keys := flow.Custody{Public: c.Public, Data: c.Data}
 	if c.Seed != nil {
@@ -128,10 +147,47 @@ func run(ctx context.Context, path, order, anchor, output, mode, source, expecte
 			return err
 		}
 		defer conn.Close(context.Background())
-		return pub.Serve(ctx, &postgres.Archive{Conn: conn, Binding: c.Binding}, maintain)
+		queue := &postgres.Archive{Conn: conn, Binding: c.Binding}
+		if err = queue.Own(ctx, mode); err != nil {
+			return err
+		}
+		var replication func(context.Context) error
+		if c.Standby != nil {
+			replication = func(ctx context.Context) error {
+				reader, err := pgx.Connect(ctx, c.Database)
+				if err != nil {
+					return err
+				}
+				defer reader.Close(context.Background())
+				return pub.Replicate(ctx, &postgres.Archive{Conn: reader, Binding: c.Binding}, c.History, sites)
+			}
+		}
+		return pub.Serve(ctx, queue, maintain, replication)
 	}
 	if mode != "import" && source != "" || mode != "replica" && mode != "import" && expected != "" {
 		return d.ErrDenied
+	}
+	if mode == "follow" {
+		if order != "" || anchor != "" || output != "" || c.Database == "" || !c.Binding.Valid() || !keys.Valid(c.Binding, true) || store.Target() != c.Binding.Target {
+			return d.ErrDenied
+		}
+		for _, g := range c.History {
+			if g.Data != nil {
+				return d.ErrDenied
+			}
+		}
+		conn, err := pgx.Connect(ctx, c.Database)
+		if err != nil {
+			return err
+		}
+		defer conn.Close(context.Background())
+		queue := &postgres.Archive{Conn: conn, Binding: c.Binding, Chain: c.Chain}
+		if err = queue.Own(ctx, mode); err != nil {
+			return err
+		}
+		w.Journal = queue
+		enc := json.NewEncoder(os.Stdout)
+		return w.Follow(ctx, queue, func(s flow.Signed) error { return enc.Encode(s) })
 	}
 	if mode != "sign" && mode != "import" && mode != "backup" && mode != "replica" || mode != "sign" && order != "" {
 		return d.ErrDenied

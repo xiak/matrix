@@ -18,4 +18,5 @@ go_test(
     name = "objectlock_test",
     srcs = ["store_test.go"],
     embed = [":objectlock"],
+    deps = ["//app/service/audit/internal/domain/archive"],
 )

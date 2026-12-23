@@ -7,10 +7,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -36,9 +40,11 @@ func Open(c Config) (*Store, error) {
 		c.Access == "" || c.Secret == "" || c.Region == "" || c.Bucket == "" || strings.ContainsAny(c.Bucket, "/:\\\n") {
 		return nil, d.ErrDenied
 	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = 16
 	cfg := aws.Config{Region: c.Region, RetryMaxAttempts: 1,
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
-		HTTPClient:                 &http.Client{Transport: observedClock{http.DefaultTransport}, Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		HTTPClient:                 &http.Client{Transport: observedClock{transport}, Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 			return aws.Credentials{AccessKeyID: c.Access, SecretAccessKey: c.Secret, Source: "installation"}, nil
 		})}
@@ -107,20 +113,33 @@ func (s *Store) Read(ctx context.Context, v d.Version) ([]byte, d.Proof, error) 
 	if v.ID == "" || v.ID == "null" || v.Key == "" || v.Size < 1 || v.Size > d.MaxBytes+1<<20 {
 		return nil, proof, d.ErrUnproven
 	}
+	// Fetch all evidence for the same immutable version concurrently. A
+	// missing component invalidates the complete read, even on a fast path.
+	var b []byte
+	var payloadErr, proofErr error
+	var group sync.WaitGroup
+	group.Go(func() { b, payloadErr = s.content(ctx, v) })
+	proof, proofErr = s.Protection(ctx, v)
+	group.Wait()
+	if err := evidenceError(payloadErr, proofErr); err != nil {
+		return nil, d.Proof{}, err
+	}
+	return b, proof, nil
+}
+func (s *Store) content(ctx context.Context, v d.Version) ([]byte, error) {
 	res, err := s.client.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: &v.Key, VersionId: &v.ID})
 	if err != nil {
-		return nil, proof, err
+		return nil, err
 	}
 	defer res.Body.Close()
 	if aws.ToString(res.VersionId) != v.ID || aws.ToInt64(res.ContentLength) != int64(v.Size) {
-		return nil, proof, d.ErrUnproven
+		return nil, d.ErrUnproven
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, int64(v.Size+1)))
 	if err != nil {
-		return nil, proof, err
+		return nil, err
 	}
-	proof, err = s.Protection(ctx, v)
-	return b, proof, err
+	return b, nil
 }
 
 func (s *Store) Protection(ctx context.Context, v d.Version) (d.Proof, error) {
@@ -128,12 +147,15 @@ func (s *Store) Protection(ctx context.Context, v d.Version) (d.Proof, error) {
 	if v.Key == "" || v.ID == "" || v.ID == "null" {
 		return proof, d.ErrUnproven
 	}
-	r, err := s.client.GetObjectRetention(ctx, &s3.GetObjectRetentionInput{Bucket: &s.bucket, Key: &v.Key, VersionId: &v.ID})
-	if err != nil {
-		return proof, err
-	}
+	var r *s3.GetObjectRetentionOutput
+	var retentionErr error
+	var group sync.WaitGroup
+	group.Go(func() {
+		r, retentionErr = s.client.GetObjectRetention(ctx, &s3.GetObjectRetentionInput{Bucket: &s.bucket, Key: &v.Key, VersionId: &v.ID})
+	})
 	h, err := s.client.GetObjectLegalHold(ctx, &s3.GetObjectLegalHoldInput{Bucket: &s.bucket, Key: &v.Key, VersionId: &v.ID})
-	if err != nil {
+	group.Wait()
+	if err = evidenceError(err, retentionErr); err != nil {
 		return proof, err
 	}
 	if r.Retention == nil || r.Retention.RetainUntilDate == nil || h.LegalHold == nil {
@@ -145,12 +167,32 @@ func (s *Store) Protection(ctx context.Context, v d.Version) (d.Proof, error) {
 	return proof, nil
 }
 
+// A simultaneous denial or invalid response must never be hidden by a
+// transient transport failure on the other evidence request.
+func evidenceError(a, b error) error {
+	if a == nil {
+		return b
+	}
+	if b != nil && (errors.Is(a, d.ErrOffline) || errors.Is(a, context.DeadlineExceeded)) {
+		return b
+	}
+	return a
+}
+
 type observedClock struct{ base http.RoundTripper }
 
 func (c observedClock) RoundTrip(req *http.Request) (*http.Response, error) {
 	res, err := c.base.RoundTrip(req)
 	if err != nil {
+		var op *net.OpError
+		if req.Context().Err() == nil && (errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, io.EOF) || errors.As(err, &op) && op.Timeout()) {
+			return nil, d.ErrOffline
+		}
 		return nil, err
+	}
+	if res.StatusCode == http.StatusBadGateway || res.StatusCode == http.StatusServiceUnavailable || res.StatusCode == http.StatusGatewayTimeout {
+		res.Body.Close()
+		return nil, d.ErrOffline
 	}
 	stamp, err := http.ParseTime(res.Header.Get("Date"))
 	if err != nil || d.CheckClock(time.Now(), stamp) != nil {

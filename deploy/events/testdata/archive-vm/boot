@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+umask 077
+if ! test -f /data/disk; then
+  truncate -s 1G /data/fresh
+  mkfs.ext4 -q -F /data/fresh
+  mv /data/fresh /data/disk
+fi
+cd /tmp
+cp /etc/weed/identities.json .
+echo identities.json | cpio -o -H newc | gzip > config
+cat /initrd.gz config > boot.img
+exec qemu-system-x86_64 -nodefaults -no-reboot -display none -serial stdio \
+  -machine q35,accel=kvm -cpu host -smp 2 -m 1024M \
+  -kernel /vmlinuz-virt -initrd boot.img -append 'console=ttyS0 quiet panic=1' \
+  -drive file=/data/disk,format=raw,if=virtio,cache=none \
+  -netdev user,id=isolated,restrict=on,hostfwd=tcp::8333-:8333 -device virtio-net-pci,netdev=isolated

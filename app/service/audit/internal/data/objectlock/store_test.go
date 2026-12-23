@@ -1,6 +1,14 @@
 package objectlock
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"net/http"
+	"testing"
+	"time"
+
+	d "github.com/xiak/matrix/app/service/audit/internal/domain/archive"
+)
 
 func TestBindingExcludesCredentialsButPinsCustodyLocation(t *testing.T) {
 	c := Config{Endpoint: "https://archive.invalid", Bucket: "approved", Region: "local", Access: "writer", Secret: "test"}
@@ -22,6 +30,44 @@ func TestBindingExcludesCredentialsButPinsCustodyLocation(t *testing.T) {
 		c.Endpoint = s
 		if _, err = Open(c); err == nil {
 			t.Fatal("accepted insecure endpoint")
+		}
+	}
+}
+
+type storageStatus int
+
+func (s storageStatus) RoundTrip(*http.Request) (*http.Response, error) {
+	res := &http.Response{StatusCode: int(s), Body: http.NoBody, Header: http.Header{}}
+	if s != 200 {
+		res.Header.Set("Date", time.Now().UTC().Format(http.TimeFormat))
+	}
+	return res, nil
+}
+func TestOnlyTransportLossAdmitsADegradedWrite(t *testing.T) {
+	req, err := http.NewRequestWithContext(t.Context(), "GET", "https://archive.invalid", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []storageStatus{200, 403, 404, 502, 503, 504} {
+		res, err := (observedClock{status}).RoundTrip(req)
+		switch status {
+		case 200:
+			if !errors.Is(err, d.ErrUnproven) {
+				t.Fatal("missing time accepted")
+			}
+		case 403, 404:
+			if err != nil || res.StatusCode != int(status) {
+				t.Fatal("lost service rejection", err)
+			}
+		default:
+			if !errors.Is(err, d.ErrOffline) {
+				t.Fatal("unrecognized transport loss", status, err)
+			}
+		}
+	}
+	for _, loss := range []error{d.ErrOffline, context.DeadlineExceeded} {
+		if evidenceError(loss, d.ErrDenied) != d.ErrDenied || evidenceError(d.ErrDenied, loss) != d.ErrDenied {
+			t.Fatal("transport error hid denial")
 		}
 	}
 }

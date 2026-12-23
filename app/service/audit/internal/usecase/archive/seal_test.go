@@ -17,14 +17,15 @@ import (
 )
 
 type memory struct {
-	state             State
-	publisher         Publisher
-	rows              []audit.AuditRecord
-	objects           map[string][]byte
-	saves, fail, puts int
-	ambiguous, lost   bool
-	hold              bool
-	commit            bool
+	state           State
+	publisher       Publisher
+	rows            []audit.AuditRecord
+	objects         map[string][]byte
+	puts            int
+	stopBefore      string
+	ambiguous, lost bool
+	hold            bool
+	commit          bool
 }
 
 var stopped = errors.New("interrupted")
@@ -38,8 +39,19 @@ func (m *memory) Records(_ context.Context, first uint64, n int) ([]audit.AuditR
 	return m.rows[first-1 : first-1+uint64(n)], nil
 }
 func (m *memory) Save(_ context.Context, s *State, signed *Signed) error {
-	m.saves++
-	if m.fail == m.saves {
+	phase := "checkpoint"
+	if signed == nil {
+		switch {
+		case s.Pending.Supplemental.Key != "":
+			phase = "repair statement"
+		case s.Pending.Manifest.Key != "":
+			phase = "manifest"
+		default:
+			phase = "ciphertext"
+		}
+	}
+	if m.stopBefore == phase {
+		m.stopBefore = ""
 		return stopped
 	}
 	m.state = State{}
@@ -116,16 +128,16 @@ func fixture(t *testing.T) (Worker, *memory) {
 }
 
 func TestInterruptionsReconcileOriginalBytesAndVersion(t *testing.T) {
-	for i := 0; i <= 5; i++ {
+	for _, phase := range []string{"ciphertext", "lost write response", "manifest", "checkpoint"} {
 		w, m := fixture(t)
-		m.fail = i
-		m.lost = i == 0
+		m.stopBefore = phase
+		m.lost = phase == "lost write response"
 		if _, err := w.Run(t.Context(), "initial"); !errors.Is(err, stopped) || m.commit {
-			t.Fatalf("stage %d: %v", i, err)
+			t.Fatalf("stage %s: %v", phase, err)
 		}
 		s, err := w.Run(t.Context(), "initial")
 		if err != nil || m.puts != 2 || m.state.Head.Prefix != 2 || !m.commit {
-			t.Fatalf("stage %d: %v", i, err)
+			t.Fatalf("stage %s: %v", phase, err)
 		}
 		for _, body := range m.objects {
 			if bytes.Contains(body, []byte("mysql-42")) {
@@ -156,7 +168,10 @@ func TestRepairDoesNotRewriteOrAuthorizeForeignEvidence(t *testing.T) {
 		req := d.Request{ID: fmt.Sprintf("repair%d", seq), Kind: "recovery", Limit: 1, Repair: seq, Reason: "incident", Approval: "ticket"}
 		m.state.Request, m.state.Existing = req, nil
 		m.commit = false
-		m.fail = m.saves + 5
+		m.stopBefore = "checkpoint"
+		if i == 0 {
+			m.stopBefore = "repair statement"
+		}
 		if _, err = w.Run(t.Context(), req.ID); !errors.Is(err, stopped) || m.commit {
 			t.Fatal(err)
 		}
@@ -336,5 +351,136 @@ func TestReplicaReconcilesInterruptedImportAndPreservesKnownGaps(t *testing.T) {
 	index.Versions[0].Local = "different"
 	if _, err = w.RestoreReplica(ctx, index, target.Target(), anchor, nil); err == nil {
 		t.Fatal("wrong replica reference")
+	}
+}
+
+// Return a transport error independently of application-level rejections.
+type testVault struct {
+	*memory
+	name        string
+	unavailable error
+}
+
+func site(name string) *testVault {
+	return &testVault{memory: &memory{objects: map[string][]byte{}, hold: true}, name: name}
+}
+func (s *testVault) Target() string { return d.Digest([]byte(s.name)) }
+func (s *testVault) Versions(ctx context.Context, key string) ([]string, error) {
+	if s.unavailable != nil {
+		return nil, s.unavailable
+	}
+	return s.memory.Versions(ctx, key)
+}
+func (s *testVault) Read(ctx context.Context, v d.Version) ([]byte, d.Proof, error) {
+	if s.unavailable != nil {
+		return nil, d.Proof{}, s.unavailable
+	}
+	return s.memory.Read(ctx, v)
+}
+func (s *testVault) Protection(ctx context.Context, v d.Version) (d.Proof, error) {
+	_, proof, err := s.Read(ctx, v)
+	return proof, err
+}
+func (s *testVault) Extend(context.Context, d.Version, time.Time) error { return d.ErrDenied }
+
+func TestMirrorRequiresProofOnEveryReachableSite(t *testing.T) {
+	ctx := t.Context()
+	a, b := site("a"), site("b")
+	m := NewMirror(a, b)
+	if m.Target() == NewMirror(b, a).Target() || NewMirror(a, a).Target() != "" {
+		t.Fatal("unbound destination")
+	}
+	payload := []byte("encrypted")
+	until := time.Now().Add(time.Hour)
+	id, err := m.Create(ctx, "sealed", payload, until)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := d.Version{Key: "sealed", Size: len(payload), ID: id, SHA256: d.Digest(payload)}
+	if _, _, err = m.Read(ctx, v); err != nil {
+		t.Fatal(err)
+	}
+	b.hold = false
+	if _, _, err = m.Read(ctx, v); !errors.Is(err, d.ErrUnproven) {
+		t.Fatal("ignored missing hold", err)
+	}
+	b.hold = true
+	b.objects[v.Key] = []byte("tampered!")
+	if _, _, err = m.Read(ctx, v); !errors.Is(err, d.ErrConflict) {
+		t.Fatal("ignored tampered copy", err)
+	}
+	b.objects[v.Key] = payload
+	b.unavailable = d.ErrDenied
+	if _, _, err = m.Read(ctx, v); !errors.Is(err, d.ErrDenied) {
+		t.Fatal("failed open after access denial", err)
+	}
+	b.unavailable = d.ErrOffline
+	if raw, proof, err := m.Read(ctx, v); err != nil || v.Check(raw, proof, until) != nil {
+		t.Fatal("missing healthy side", err)
+	}
+	a.unavailable = d.ErrOffline
+	if _, _, err = m.Read(ctx, v); !errors.Is(err, d.ErrOffline) {
+		t.Fatal("both sites down", err)
+	}
+	if _, err = m.Create(ctx, "new", payload, until); !errors.Is(err, d.ErrOffline) {
+		t.Fatal("published without a site", err)
+	}
+}
+func TestMirrorAdoptsLostRepairWithoutRewritingOriginal(t *testing.T) {
+	ctx := t.Context()
+	a, b := site("a"), site("b")
+	a.unavailable = d.ErrOffline
+	m := NewMirror(a, b)
+	payload := []byte("protected")
+	until := time.Now().Add(time.Hour)
+	id, err := m.Create(ctx, "sealed", payload, until)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc, err := d.ParseLocations(id)
+	if err != nil || loc[0] != "" || loc[1] == "" {
+		t.Fatal("unconfirmed location", err)
+	}
+	v := d.Version{Key: "sealed", Size: len(payload), ID: id, SHA256: d.Digest(payload)}
+	if err = m.repair(ctx, v, until); !errors.Is(err, d.ErrOffline) {
+		t.Fatal("advanced over outage", err)
+	}
+	a.unavailable = nil
+	a.lost = true
+	if err = m.repair(ctx, v, until); !errors.Is(err, stopped) {
+		t.Fatal("missing interrupt", err)
+	}
+	a.lost = false
+	if err = m.repair(ctx, v, until); err != nil || a.puts != 1 || b.puts != 1 {
+		t.Fatal("duplicate repair", err)
+	}
+	b.unavailable = d.ErrOffline
+	raw, proof, err := NewMirror(a, b).Read(ctx, v)
+	if err != nil || v.Check(raw, proof, until) != nil {
+		t.Fatal("unreadable after reverse failure", err)
+	}
+	a.ambiguous = true
+	if _, _, err = NewMirror(a, b).Read(ctx, v); !errors.Is(err, d.ErrUnproven) {
+		t.Fatal("ambiguous repair", err)
+	}
+}
+
+func TestSurvivorIsProbedWhenBothSitesAreCoolingDown(t *testing.T) {
+	a, b := site("a"), site("b")
+	pair := NewMirror(a, b)
+	raw := []byte("signed")
+	until := time.Now().Add(time.Hour)
+	id, err := pair.Create(t.Context(), "item", raw, until)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.unavailable = d.ErrOffline
+	// Both recently returned a transport error. One has already recovered.
+	later := time.Now().Add(time.Minute)
+	pair.retry[0].Store(&later)
+	pair.retry[1].Store(&later)
+	data, proof, err := pair.Read(t.Context(), d.Version{Key: "item", ID: id, Size: len(raw), SHA256: d.Digest(raw)})
+	if err != nil || !bytes.Equal(data, raw) || !proof.Protects(until) {
+		t.Fatal("healthy survivor excluded", err)
 	}
 }

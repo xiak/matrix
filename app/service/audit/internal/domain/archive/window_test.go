@@ -83,3 +83,17 @@ func TestIndependentClockAndRenewalBoundaries(t *testing.T) {
 		t.Fatal("unapproved relocation")
 	}
 }
+
+func TestSignedPhysicalLocationsAreExplicit(t *testing.T) {
+	for _, id := range []string{"", "null", `[]`, `["",""]`, `["null","valid"]`, `["x","y","z"]`, `["left"]`, `[null,"right"]`} {
+		if _, err := ParseLocations(id); err == nil {
+			t.Fatal("noncanonical version reference accepted", id)
+		}
+	}
+	for _, ids := range []Locations{{"left", "right"}, {"", "right"}, {"left", ""}} {
+		actual, err := ParseLocations(ids.ID())
+		if err != nil || actual != ids {
+			t.Fatal("lost physical reference", actual, err)
+		}
+	}
+}

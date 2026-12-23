@@ -5,6 +5,7 @@ matrix_go_library(
     name = "archive",
     srcs = [
         "evidence.go",
+        "mirror.go",
         "publication.go",
         "replica.go",
         "restore.go",
