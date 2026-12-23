@@ -97,45 +97,51 @@ func Ingress(sites []string) (http.Handler, error) {
 		ok   bool
 	}
 	var pending atomic.Pointer[probe]
+	probeOwner := func(p *probe) {
+		// A short-lived submitter must not cancel the election probe for
+		// every other tenant. This loop has no request body or credentials.
+		ctx, cancel := context.WithTimeout(context.Background(), 4800*time.Millisecond)
+		defer cancel()
+		defer func() { close(p.done); pending.CompareAndSwap(p, nil) }()
+		for ctx.Err() == nil {
+			for i, site := range sites {
+				round, stop := context.WithTimeout(ctx, 450*time.Millisecond)
+				req, e := http.NewRequestWithContext(round, "GET", site+"/ready", nil)
+				if e == nil {
+					if resp, err := client.Do(req); err == nil {
+						resp.Body.Close()
+						p.ok = resp.StatusCode == 204
+					}
+				}
+				stop()
+				if p.ok {
+					preferred.Store(uint32(i))
+					return
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}
 	waitForOwner := func(ctx context.Context) bool {
 		for {
-			if other := pending.Load(); other != nil {
-				select {
-				case <-other.done:
-					return other.ok
-				case <-ctx.Done():
-					return false
+			p := pending.Load()
+			if p == nil {
+				p = &probe{done: make(chan struct{})}
+				if !pending.CompareAndSwap(nil, p) {
+					continue
 				}
+				go probeOwner(p)
 			}
-			p := &probe{done: make(chan struct{})}
-			if !pending.CompareAndSwap(nil, p) {
-				continue
+			select {
+			case <-p.done:
+				return p.ok
+			case <-ctx.Done():
+				return false
 			}
-			defer func() { pending.Store(nil); close(p.done) }()
-			for ctx.Err() == nil {
-				for i, site := range sites {
-					round, cancel := context.WithTimeout(ctx, 450*time.Millisecond)
-					req, e := http.NewRequestWithContext(round, "GET", site+"/ready", nil)
-					if e == nil {
-						res, err := client.Do(req)
-						if err == nil {
-							res.Body.Close()
-							p.ok = res.StatusCode == 204
-						}
-					}
-					cancel()
-					if p.ok {
-						preferred.Store(uint32(i))
-						return true
-					}
-				}
-				select {
-				case <-ctx.Done():
-					return false
-				case <-time.After(120 * time.Millisecond):
-				}
-			}
-			return false
 		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

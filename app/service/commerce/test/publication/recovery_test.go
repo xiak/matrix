@@ -901,14 +901,18 @@ func TestNotificationRecovery(t *testing.T) {
 		}
 		// The secondary must deliver both real source events before
 		// restoring either failed endpoint, not just catch up at the end.
-		var during int
+		var during, prior int
 		for _, id := range ids[:4] {
 			at := window.success[digest(m.binding+"/"+id)]
+			t.Log("business timing", m.binding, "accepted_us", rows[id].Accepted.Sub(stopped).Microseconds(), "received_us", at.Sub(stopped).Microseconds())
+			if at.Before(stopped) {
+				prior++
+			}
 			if at.After(stopped) && at.Before(gatesRestoring) {
 				during++
 			}
 		}
-		if dual && during == 0 {
+		if prior != 1 || dual && during != 1 {
 			t.Fatal("SaaS did not reach standby while primary entry and authority were down", m.binding)
 		}
 		priorToStop := 0
