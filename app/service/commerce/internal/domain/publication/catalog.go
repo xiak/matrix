@@ -13,6 +13,7 @@ import (
 
 var (
 	Denied   = errors.New("not_authorized")
+	Upgraded = errors.New("subscription_upgraded")
 	Conflict = errors.New("publication_conflict")
 	Invalid  = errors.New("invalid_manifest")
 	id       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$`)
@@ -397,6 +398,18 @@ func (r Registry) access(i Inventory, key, binding string, now time.Time, dispat
 		return Contract{}, Denied
 	}
 	return v.Public(), nil
+}
+
+// Replaced reports a binding's explicit upgrade only to the predecessor
+// retained for rollback. It grants neither release permission to deliver.
+func (r Registry) Replaced(i Inventory, key, binding string, now time.Time) bool {
+	s, ok := r.Subscriptions[binding]
+	old := r.Releases[key]
+	if !ok || key == "" || s.Previous != key || s.Release == key || !s.permits(old.Contract) || !now.Before(old.Until) || (old.State != "published" && old.State != "closed") {
+		return false
+	}
+	_, err := r.Access(i, s.Release, binding, now)
+	return err == nil
 }
 
 // CompleteDrain is a release-runtime acknowledgement, never a subscriber

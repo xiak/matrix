@@ -177,7 +177,11 @@ func (s Service) ProductAccess(ctx context.Context, key string, q AccessRequest)
 	if q.Dispatch && q.Elastic {
 		access = r.DispatchAccess
 	}
-	contract, err := access(p.Inventory, q.Key, q.Binding, s.Now())
+	now := s.Now()
+	contract, err := access(p.Inventory, q.Key, q.Binding, now)
+	if err == publication.Denied && !q.Dispatch && r.Replaced(p.Inventory, q.Key, q.Binding, now) {
+		return publication.Contract{}, publication.Upgraded
+	}
 	if err != nil {
 		return publication.Contract{}, err
 	}

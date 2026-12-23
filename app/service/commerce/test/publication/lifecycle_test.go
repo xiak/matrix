@@ -167,6 +167,9 @@ func (c *center) serveRegistry() {
 	x, p := c.trial, c.policy
 	ctx := x.t.Context()
 	db, e := postgres.New(c.runtime, p)
+	if x.writers != nil {
+		db, e = x.writers.Bind(p)
+	}
 	check(x.t, e)
 	check(x.t, db.Check(ctx))
 	h := nethttp.New(usecase.Service{Policy: p, DB: db, Now: time.Now}, func(ctx context.Context, token string) (string, string, error) {

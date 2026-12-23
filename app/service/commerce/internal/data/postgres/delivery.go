@@ -32,7 +32,7 @@ func (db Database) LockDelivery(ctx context.Context, q usecase.DeliveryQuote, ac
 
 func (db Database) Delivery(ctx context.Context, account, id string) (usecase.DeliveryRecord, error) {
 	var v usecase.DeliveryRecord
-	err := db.Pool.QueryRow(ctx, `SELECT q.snapshot,b.bill FROM commerce.delivery_quotes q
+	err := db.row(ctx, `SELECT q.snapshot,b.bill FROM commerce.delivery_quotes q
  LEFT JOIN commerce.delivery_bills b USING(account,id)
  JOIN commerce.active a ON a.fingerprint=$3 WHERE q.account=$1 AND q.id=$2`, account, id, db.fingerprint).Scan(&v.Quote, &v.Bill)
 	if errors.Is(err, pgx.ErrNoRows) {

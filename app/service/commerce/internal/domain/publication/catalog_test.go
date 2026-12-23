@@ -61,6 +61,14 @@ func TestReleaseIsolationAndExit(t *testing.T) {
 	if _, err := s.Access(i, m.Key(), b.ID, now); err != Denied {
 		t.Fatal("old release still active")
 	}
+	if !s.Replaced(i, m.Key(), b.ID, now) || s.Replaced(i, x.Key(), b.ID, now) || s.Replaced(i, m.Key(), b.ID, m.Until) {
+		t.Fatal("invalid upgrade signal")
+	}
+	change(user, "pause", v, b.ID, nil)
+	if s.Replaced(i, m.Key(), b.ID, now) {
+		t.Fatal("paused grant routed to another version")
+	}
+	change(user, "resume", v, b.ID, nil)
 	change(user, "rollback", m, b.ID, nil)
 	change(user, "pause", m, b.ID, nil)
 	if _, err := s.Access(i, m.Key(), b.ID, now); err != Denied {

@@ -279,6 +279,9 @@ func (r Routes) authorize(ctx context.Context, id string, dispatch bool) (int64,
 		PerMinute int64 `json:"perMinute"`
 	}
 	if e := r.query(ctx, "product-access", q, &v); e != nil {
+		if dispatch && e == domain.Upgraded {
+			return 0, domain.Denied
+		}
 		return 0, e
 	}
 	if v.PerMinute < 1 {
@@ -329,6 +332,9 @@ func (r Routes) query(ctx context.Context, path string, request, reply any) erro
 	code, data, err := r.failover.Post(ctx, r.client, r.Registry, r.AlternateRegistry, path, headers, body, safe)
 	if err != nil {
 		return err
+	}
+	if path == "product-access" && notification.UpgradeResponse(code, data) {
+		return domain.Upgraded
 	}
 	if code == 401 || code == 403 {
 		return domain.Denied
