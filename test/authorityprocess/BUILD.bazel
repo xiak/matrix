@@ -6,6 +6,7 @@ go_test(
     srcs = [
         "composition_test.go",
         "devops_process_test.go",
+        "events_test.go",
         "host_admission_e2e_test.go",
         "local_recovery_test.go",
         "mysql_isolation_test.go",
@@ -42,6 +43,8 @@ go_test(
         "//app/service/audit/migration",
         "//app/service/businessaudit/client",
         "//app/service/devops/migration",
+        "//app/service/devops/sourcecredential",
+        "//app/service/devops/sourcetrust",
         "//app/service/iam/migration",
         "//app/service/installation/nodeconfig",
         "//app/service/installation/release",

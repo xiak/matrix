@@ -174,3 +174,85 @@ type Problem struct {
 	Detail    string `json:"detail,omitempty"`
 	RequestID string `json:"requestId"`
 }
+
+// TimelineRequest selects only the caller's current tenant. A cursor cannot
+// switch principals or policies and never carries a readable chain position.
+type TimelineRequest struct {
+	PageSize int    `json:"pageSize"`
+	Cursor   string `json:"cursor,omitempty"`
+}
+
+type TimelineEntry struct {
+	Action      Action      `json:"action"`
+	Result      Result      `json:"result"`
+	OccurredAt  time.Time   `json:"occurredAt"`
+	RequestID   string      `json:"requestId"`
+	DecisionID  DecisionID  `json:"decisionId,omitempty"`
+	ResourceID  string      `json:"resourceId,omitempty"`
+	OperationID OperationID `json:"operationId,omitempty"`
+	Outcome     Outcome     `json:"outcome,omitempty"`
+	Reason      Reason      `json:"reason,omitempty"`
+}
+
+type TimelinePage struct {
+	TenantID   TenantID        `json:"tenantId"`
+	APIVersion string          `json:"apiVersion"`
+	Kind       string          `json:"kind"`
+	Entries    []TimelineEntry `json:"entries"`
+	NextCursor string          `json:"nextCursor,omitempty"`
+}
+
+// ExchangeEvent is the closed CloudEvents 1.0 view of a committed fact.
+// Original IAM decisions and producer request material never leave Audit.
+type ExchangeEvent struct {
+	SpecVersion     string       `json:"specversion"`
+	Source          string       `json:"source"`
+	ID              string       `json:"id"`
+	Type            string       `json:"type"`
+	Subject         string       `json:"subject"`
+	Time            time.Time    `json:"time"`
+	DataSchema      string       `json:"dataschema"`
+	DataContentType string       `json:"datacontenttype"`
+	Data            ExchangeData `json:"data"`
+}
+type ExchangeData struct {
+	Result       Result  `json:"result"`
+	OperationRef string  `json:"operationRef,omitempty"`
+	Outcome      Outcome `json:"outcome,omitempty"`
+	Reason       Reason  `json:"reason,omitempty"`
+}
+
+// ExchangeRequest never accepts an account, a publisher fact, a receipt or
+// a network address. The only destination is the local read-only projection.
+type ExchangeRequest struct {
+	Command       string `json:"command"`
+	Producer      Source `json:"producer"`
+	RequestID     string `json:"requestId,omitempty"`
+	Revision      uint64 `json:"revision,omitempty"`
+	EventType     string `json:"eventType,omitempty"`
+	SubjectPrefix string `json:"subjectPrefix,omitempty"`
+	Destination   string `json:"destination,omitempty"`
+	DeliveryID    string `json:"deliveryId,omitempty"`
+}
+
+type ExchangeDelivery struct {
+	ID      string        `json:"id"`
+	State   string        `json:"state"`
+	Event   ExchangeEvent `json:"event"`
+	Receipt string        `json:"receipt,omitempty"`
+}
+
+type ExchangeStatus struct {
+	TenantID      TenantID           `json:"tenantId"`
+	Producer      Source             `json:"producer"`
+	Source        string             `json:"source,omitempty"`
+	Revision      uint64             `json:"revision"`
+	State         string             `json:"state"`
+	EventType     string             `json:"eventType,omitempty"`
+	SubjectPrefix string             `json:"subjectPrefix,omitempty"`
+	Destination   string             `json:"destination,omitempty"`
+	CanApprove    bool               `json:"canApprove"`
+	CanOperate    bool               `json:"canOperate"`
+	More          bool               `json:"more"`
+	Deliveries    []ExchangeDelivery `json:"deliveries"`
+}

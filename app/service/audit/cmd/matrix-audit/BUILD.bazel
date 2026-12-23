@@ -8,10 +8,12 @@ matrix_go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//api/iam/v1:iam",
+        "//app/service/audit/internal/data/exchange",
         "//app/service/audit/internal/data/iamhttp",
         "//app/service/audit/internal/data/postgres",
         "//app/service/audit/internal/service/nethttp",
         "//app/service/audit/internal/usecase/auditlog",
+        "//app/service/audit/internal/usecase/exchange",
         "//app/service/internal/processconfig",
         "//app/service/internal/processhttp",
         "@com_github_jackc_pgx_v5//pgxpool",

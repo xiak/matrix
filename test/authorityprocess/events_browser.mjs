@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+
+const origin = new URL(process.argv[2]);
+assert.equal(origin.protocol, "http:");
+assert.equal(origin.hostname, "127.0.0.1");
+const { chromium } = await import(pathToFileURL(process.env.MATRIX_DIRECTORY_PLAYWRIGHT).href);
+const browser = await chromium.launch({ headless: true });
+try {
+  const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 850 } });
+  page.setDefaultTimeout(15000);
+  const failures = [];
+  page.on("pageerror", () => failures.push("page error"));
+  page.on("response", r => {
+    if (r.status() >= 400 && r.url().includes("/api/audit/")) failures.push(r.status());
+  });
+  await page.goto(origin.origin + "/console/audit/");
+  await page.locator("#login-name").fill("admin");
+  await page.locator("#login-password").fill(process.env.MATRIX_EVENT_TEST_PASSWORD);
+  const button = name => page.getByRole("button", { name, exact: true });
+  await button("登录控制台").click();
+  await button("操作时间线").waitFor();
+  const start = performance.now();
+  await button("操作时间线").focus();
+  await page.keyboard.press("Enter");
+  const table = page.getByRole("table", { name: "已确认的事件" });
+  await table.getByText("创建已受理", { exact: true }).waitFor();
+  await table.getByText("实例已就绪", { exact: true }).waitFor();
+  await table.getByText("授权拒绝", { exact: true }).first().waitFor();
+  await table.getByText("流水线终态 · CANCELLED", { exact: true }).waitFor();
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const elapsed = Math.round(performance.now() - start);
+  await button("查看订阅状态").click();
+  await page.getByText(/回执 [0-9a-f-]{36}/).waitFor();
+  assert.equal(await button("投递").count(), 0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button("刷新时间线").click();
+  await table.getByText("实例已就绪", { exact: true }).waitFor();
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+  assert.deepEqual(failures, []);
+  console.log("Keyboard timeline, cancellation outcome, revoked delivery receipt and narrow refresh passed. First timeline paint " + elapsed + " ms");
+} finally {
+  await browser.close();
+}

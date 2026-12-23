@@ -12,10 +12,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
+	ledger "github.com/xiak/matrix/app/service/audit/internal/data/exchange"
 	iamhttp "github.com/xiak/matrix/app/service/audit/internal/data/iamhttp"
 	auditpostgres "github.com/xiak/matrix/app/service/audit/internal/data/postgres"
 	audithttp "github.com/xiak/matrix/app/service/audit/internal/service/nethttp"
 	"github.com/xiak/matrix/app/service/audit/internal/usecase/auditlog"
+	exchange "github.com/xiak/matrix/app/service/audit/internal/usecase/exchange"
 	"github.com/xiak/matrix/app/service/internal/processconfig"
 	"github.com/xiak/matrix/app/service/internal/processhttp"
 )
@@ -116,12 +118,27 @@ func run(ctx context.Context) error {
 		clear(cursorKey)
 		return err
 	}
-	workflow, err := auditlog.NewService(repository, iamClient, auditlog.Config{CursorKey: cursorKey})
+	workflow, err := auditlog.NewService(repository, iamClient, auditlog.Config{CursorKey: cursorKey, InstallationID: config.installationID})
 	clear(cursorKey)
 	if err != nil {
 		return err
 	}
+	// An optional projection cannot make mandatory evidence ingestion depend
+	// on the availability of the exchange pool.
+	var pilot *exchange.Service
+	if path := os.Getenv("MATRIX_AUDIT_EXCHANGE_DSN_FILE"); path != "" {
+		if pool, err := exchangePool(ctx, path); err == nil && config.installationID != "" {
+			defer pool.Close()
+			pilot = &exchange.Service{Outlet: workflow, Ledger: &ledger.Ledger{Pool: pool}}
+		} else {
+			if pool != nil {
+				pool.Close()
+			}
+			fmt.Fprintln(os.Stderr, "Restricted event exchange configuration unavailable")
+		}
+	}
 	handler, err := audithttp.NewHandler(workflow, audithttp.Config{
+		Exchange:         pilot,
 		NorthboundOrigin: config.northboundOrigin,
 		InstallationID:   config.installationID,
 		EdgeAssertion:    edgeAssertion,
@@ -163,4 +180,19 @@ func loadConfiguration() (configuration, error) {
 		return configuration{}, errors.New("Audit AccessKey configuration is incomplete")
 	}
 	return config, nil
+}
+
+func exchangePool(ctx context.Context, path string) (*pgxpool.Pool, error) {
+	dsn, err := processconfig.ReadText(path, 16*1024, true)
+	if err != nil {
+		return nil, err
+	}
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	config.MaxConns = 3
+	config.MinConns = 0
+	config.ConnConfig.RuntimeParams["application_name"] = "matrix-evidence-exchange"
+	return pgxpool.NewWithConfig(ctx, config)
 }

@@ -10,7 +10,9 @@ matrix_go_library(
         "//api/audit/v1:audit",
         "//api/contractjson",
         "//api/iam/v1:iam",
+        "//app/service/audit/internal/domain/exchange",
         "//app/service/audit/internal/usecase/auditlog",
+        "//app/service/audit/internal/usecase/exchange",
         "//app/service/internal/externalrequest",
     ],
 )

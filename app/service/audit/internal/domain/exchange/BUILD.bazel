@@ -1,0 +1,23 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "exchange",
+    srcs = [
+        "projection.go",
+        "subscription.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/audit/internal/domain/exchange",
+    visibility = ["//app/service/audit:__subpackages__"],
+    deps = ["//api/audit/v1:audit"],
+)
+
+go_test(
+    name = "exchange_test",
+    srcs = [
+        "projection_test.go",
+        "subscription_test.go",
+    ],
+    embed = [":exchange"],
+    deps = ["//api/audit/v1:audit"],
+)

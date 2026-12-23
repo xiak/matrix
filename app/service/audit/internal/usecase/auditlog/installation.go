@@ -53,7 +53,7 @@ func (service *Service) VerifyInstallation(
 	tenantID := auditv1.TenantID(decision.TenantID)
 	chainID := authority.TenantChain(tenantID)
 	var verification auditv1.InstallationVerification
-	err = service.withinTransaction(ctx, func(transactionContext context.Context, transaction Transaction) error {
+	err = service.withinChain(ctx, chainID, func(transactionContext context.Context, transaction Transaction) error {
 		now, err := transactionTime(transactionContext, transaction)
 		if err != nil {
 			return err

@@ -71,6 +71,14 @@ func buildPaths() object {
 			"getAuditReadiness", "Get Audit readiness", "Readiness", []any{},
 		)},
 		"/v1/events": object{"post": ingestOperation()},
+		"/v1/exchange:execute": object{"post": mutationOperation(
+			"executeEvidenceExchange", "Manage or advance a scoped read-only evidence subscription",
+			"ExchangeRequest", "ExchangeStatus", "200", []any{object{"UserSession": []string{}}},
+		)},
+		"/v1/timeline:query": object{"post": mutationOperation(
+			"queryAuditTimeline", "Read a fixed prefix of tenant installation and pipeline facts and IAM denials",
+			"TimelineRequest", "TimelinePage", "200", []any{object{"UserSession": []string{}}},
+		)},
 		"/v1/records:query": object{"post": mutationOperation(
 			"queryAuditRecords", "Query the IAM-derived tenant's Audit records",
 			"QueryRecordsRequest", "RecordPage", "200",
@@ -200,6 +208,14 @@ func structContracts() map[string]reflect.Type {
 		"Event":                     openapi31.StructType[auditv1.Event](),
 		"AuditRecord":               openapi31.StructType[auditv1.AuditRecord](),
 		"IngestionResult":           openapi31.StructType[auditv1.IngestionResult](),
+		"ExchangeData":              openapi31.StructType[auditv1.ExchangeData](),
+		"ExchangeEvent":             openapi31.StructType[auditv1.ExchangeEvent](),
+		"ExchangeRequest":           openapi31.StructType[auditv1.ExchangeRequest](),
+		"ExchangeDelivery":          openapi31.StructType[auditv1.ExchangeDelivery](),
+		"ExchangeStatus":            openapi31.StructType[auditv1.ExchangeStatus](),
+		"TimelineRequest":           openapi31.StructType[auditv1.TimelineRequest](),
+		"TimelineEntry":             openapi31.StructType[auditv1.TimelineEntry](),
+		"TimelinePage":              openapi31.StructType[auditv1.TimelinePage](),
 		"QueryRecordsRequest":       openapi31.StructType[auditv1.QueryRecordsRequest](),
 		"RecordPage":                openapi31.StructType[auditv1.RecordPage](),
 		"VerifyChainRequest":        openapi31.StructType[auditv1.VerifyChainRequest](),
@@ -223,6 +239,10 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 		base = object{
 			"type": "string", "minLength": 55, "maxLength": 55,
 			"pattern": `^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$`,
+		}
+	case "cursor", "nextCursor":
+		if owner == "TimelineRequest" || owner == "TimelinePage" {
+			base = object{"type": "string", "pattern": `^t1\.[A-Za-z0-9_-]{48}$`}
 		}
 	case "pageSize":
 		base["minimum"] = 1
@@ -250,7 +270,8 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 
 func applySemanticOverlays(schemas object) {
 	kinds := map[string]string{
-		"Event": "AuditEvent", "AuditRecord": "AuditRecord",
+		"TimelinePage": "AuditTimelinePage",
+		"Event":        "AuditEvent", "AuditRecord": "AuditRecord",
 		"IngestionResult": "IngestionResult", "RecordPage": "AuditRecordPage",
 		"ChainVerification": "ChainVerification", "Readiness": "Readiness",
 		"InstallationVerification": "InstallationVerification",
@@ -262,6 +283,18 @@ func applySemanticOverlays(schemas object) {
 		}
 		properties["kind"] = object{"const": kind}
 	}
+
+	schemas["TimelinePage"].(object)["properties"].(object)["entries"].(object)["maxItems"] = auditv1.MaxPageSize
+	entry := schemas["TimelineEntry"].(object)
+	entry["properties"].(object)["resourceId"] = openapi31.Ref("ID")
+	entry["oneOf"] = []any{
+		timelineShape(auditv1.ActionIAMAuthorizationDecided, auditv1.ResultDenied, "decisionId"),
+		timelineShape(auditv1.ActionManagedServiceInstallationCreated, auditv1.ResultAccepted, "resourceId", "operationId", "decisionId"),
+		timelineShape(auditv1.ActionManagedServiceInstallationReady, auditv1.ResultSucceeded, "resourceId", "decisionId"),
+		timelineShape(auditv1.ActionDevOpsPipelineRunCompleted, auditv1.ResultSucceeded, "resourceId", "operationId", "outcome", "reason"),
+	}
+
+	exchangeRules(schemas)
 
 	eventRules, recordRules := actionRules()
 	eventRules = append(eventRules, pipelineRunOutcomeRules()...)
@@ -465,4 +498,50 @@ func appendUnique(values []string, value string) []string {
 func fatalf(format string, arguments ...any) {
 	fmt.Fprintf(os.Stderr, format+"\n", arguments...)
 	os.Exit(1)
+}
+
+func timelineShape(action auditv1.Action, result auditv1.Result, fields ...string) object {
+	properties := object{"action": object{"const": action}, "result": object{"const": result},
+		"resourceId": false, "operationId": false, "decisionId": false, "outcome": false, "reason": false}
+	for _, field := range fields {
+		properties[field] = true
+	}
+	if action == auditv1.ActionDevOpsPipelineRunCompleted {
+		properties["outcome"] = object{"enum": []string{"SUCCEEDED", "FAILED", "CANCELLED", "MANUAL_INTERVENTION"}}
+		return object{"properties": properties, "required": fields, "allOf": pipelineRunOutcomeRules()}
+	}
+	return object{"properties": properties, "required": fields}
+}
+
+func exchangeRules(schemas object) {
+	properties := func(name string) object { return schemas[name].(object)["properties"].(object) }
+	request := properties("ExchangeRequest")
+	request["command"] = object{"enum": []string{"status", "register", "verify", "preview", "approve", "activate", "collect", "send", "reconcile", "pause", "resume", "revoke"}}
+	request["producer"] = object{"enum": []string{"PAAS", "DEVOPS"}}
+	request["destination"] = object{"const": "timeline.v1"}
+	request["eventType"] = object{"enum": []string{"com.xiak.matrix.installation.created.v1", "com.xiak.matrix.installation.ready.v1", "com.xiak.matrix.pipeline-run.completed.v1"}}
+	request["subjectPrefix"] = object{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"}
+	request["deliveryId"] = openapi31.Ref("ID")
+	properties("ExchangeStatus")["producer"] = request["producer"]
+	properties("ExchangeStatus")["deliveries"].(object)["maxItems"] = 25
+	properties("ExchangeDelivery")["state"] = object{"enum": []string{"PENDING", "UNKNOWN", "CONFIRMED", "QUARANTINED"}}
+	e := properties("ExchangeEvent")
+	e["specversion"] = object{"const": "1.0"}
+	e["datacontenttype"] = object{"const": "application/json"}
+	e["source"] = object{"type": "string", "pattern": "^urn:matrix:source:[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"}
+	id := object{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"}
+	e["id"] = id
+	variant := func(kind, schema, path, result string, data object, fields []string) object {
+		return object{"properties": object{
+			"type":       object{"const": "com.xiak.matrix." + kind + ".v1"},
+			"dataschema": object{"const": "urn:matrix:schema:" + schema + ":1.0.0"},
+			"subject":    object{"type": "string", "pattern": "^" + path + "/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
+			"data":       object{"allOf": []any{object{"properties": object{"result": object{"const": result}}}, data}, "required": fields},
+		}}
+	}
+	schemas["ExchangeEvent"].(object)["oneOf"] = []any{
+		variant("installation.created", "installation-created", "service-installations", "ACCEPTED", object{"properties": object{"operationRef": id, "outcome": false, "reason": false}}, []string{"operationRef"}),
+		variant("installation.ready", "installation-ready", "service-installations", "SUCCEEDED", object{"properties": object{"operationRef": false, "outcome": false, "reason": false}}, []string{"result"}),
+		variant("pipeline-run.completed", "pipeline-run-completed", "pipeline-runs", "SUCCEEDED", object{"properties": object{"operationRef": false, "outcome": object{"enum": []string{"SUCCEEDED", "FAILED", "CANCELLED", "MANUAL_INTERVENTION"}}}, "allOf": pipelineRunOutcomeRules()}, []string{"outcome", "reason"}),
+	}
 }

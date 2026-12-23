@@ -79,7 +79,7 @@ func exerciseDevOpsConfigurationJourney(
 	ctx context.Context,
 	admin *pgx.Conn,
 	endpoint string,
-	bearer string,
+	bearer, origin string, repository devopsv1.ResourceID,
 ) {
 	t.Helper()
 	projectRequest := devopsv1.CreateDevOpsProjectRequest{
@@ -140,7 +140,7 @@ func exerciseDevOpsConfigurationJourney(
 		ID: devopsSourceConnectionID, Name: "gitea-process",
 		Spec: devopsv1.SourceConnectionSpec{
 			AdapterID:           "source-adapter-gitea-v1",
-			EndpointOrigin:      "https://gitea.process.example",
+			EndpointOrigin:      origin,
 			WebhookSecretRef:    "secret-webhook-process",
 			FetchCredentialRef:  "secret-fetch-process",
 			ReportCredentialRef: "secret-report-process",
@@ -172,7 +172,7 @@ func exerciseDevOpsConfigurationJourney(
 		ProjectID: devopsProjectID,
 		Spec: devopsv1.RepositoryBindingSpec{
 			SourceConnectionID:   devopsSourceConnectionID,
-			ExternalRepositoryID: "repository-process-42",
+			ExternalRepositoryID: repository,
 			RepositoryPath:       "matrix/process",
 			TrustedDefaultBranch: "main",
 		},

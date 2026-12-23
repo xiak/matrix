@@ -39,7 +39,7 @@ func (service *Service) Ingest(
 		return auditv1.IngestionResult{}, ErrUnavailable
 	}
 	var result auditv1.IngestionResult
-	err = service.withinTransaction(ctx, func(transactionContext context.Context, transaction Transaction) error {
+	err = service.withinChain(ctx, authority.ChainFor(event.TenantID, event.InstallationID), func(transactionContext context.Context, transaction Transaction) error {
 		if err := transaction.LockEvent(transactionContext, source, event.EventID); err != nil {
 			return err
 		}

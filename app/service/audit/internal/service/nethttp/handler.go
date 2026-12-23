@@ -17,13 +17,16 @@ import (
 	auditv1 "github.com/xiak/matrix/api/audit/v1"
 	"github.com/xiak/matrix/api/contractjson"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
+	domain "github.com/xiak/matrix/app/service/audit/internal/domain/exchange"
 	"github.com/xiak/matrix/app/service/audit/internal/usecase/auditlog"
+	"github.com/xiak/matrix/app/service/audit/internal/usecase/exchange"
 	"github.com/xiak/matrix/app/service/internal/externalrequest"
 )
 
 type Workflow interface {
 	Readiness(context.Context) (auditv1.Readiness, error)
 	Ingest(context.Context, iamv1.Secret, auditv1.Event) (auditv1.IngestionResult, error)
+	QueryTimeline(context.Context, iamv1.Secret, string, auditv1.TimelineRequest) (auditv1.TimelinePage, error)
 	QueryRecords(
 		context.Context,
 		iamv1.Secret,
@@ -49,6 +52,7 @@ type Workflow interface {
 }
 
 type Config struct {
+	Exchange         *exchange.Service
 	NewRequestID     func() (string, error)
 	NorthboundOrigin string
 	InstallationID   string
@@ -87,6 +91,10 @@ func NewHandler(workflow Workflow, config Config) (http.Handler, error) {
 	routes := http.NewServeMux()
 	routes.HandleFunc("/ready", value.ready)
 	routes.HandleFunc("/v1/events", value.ingest)
+	if config.Exchange != nil {
+		routes.HandleFunc("/v1/exchange:execute", value.exchange)
+	}
+	routes.HandleFunc("/v1/timeline:query", value.timeline)
 	routes.HandleFunc("/v1/records:query", value.queryRecords)
 	routes.HandleFunc("/v1/integrity:verify", value.verifyChain)
 	routes.HandleFunc("/v1/platform/records:query", value.queryRecords)
@@ -460,4 +468,52 @@ func writeProblem(
 	response.Header().Set("Content-Type", "application/problem+json")
 	response.WriteHeader(status)
 	_, _ = response.Write(encoded)
+}
+
+func (value *handler) timeline(w http.ResponseWriter, r *http.Request) {
+	if !value.requireMethod(w, r, http.MethodPost) || !rejectQuery(w, r) {
+		return
+	}
+	credential, ok := bearerCredential(w, r)
+	if !ok {
+		return
+	}
+	body, ok := decodeJSON[auditv1.TimelineRequest](w, r)
+	if !ok {
+		return
+	}
+	page, err := value.workflow.QueryTimeline(r.Context(), credential, requestID(r), body)
+	if err != nil {
+		value.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (value *handler) exchange(w http.ResponseWriter, r *http.Request) {
+	if !value.requireMethod(w, r, http.MethodPost) || !rejectQuery(w, r) {
+		return
+	}
+	credential, ok := bearerCredential(w, r)
+	if !ok {
+		return
+	}
+	request, ok := decodeJSON[auditv1.ExchangeRequest](w, r)
+	if !ok {
+		return
+	}
+	status, err := value.config.Exchange.Execute(r.Context(), credential, requestID(r), request)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, status)
+		return
+	case errors.Is(err, domain.ErrInvalid):
+		writeProblem(w, requestID(r), http.StatusBadRequest, "audit.exchange.invalid", "Invalid exchange command")
+		return
+	case errors.Is(err, domain.ErrForbidden):
+		err = auditlog.ErrForbidden
+	case errors.Is(err, domain.ErrConflict):
+		err = auditlog.ErrConflict
+	}
+	value.writeError(w, r, err)
 }

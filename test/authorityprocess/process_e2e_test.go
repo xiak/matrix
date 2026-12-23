@@ -445,6 +445,7 @@ type authorityProcessMode uint8
 
 const (
 	authorityProcessFull authorityProcessMode = iota
+	authorityProcessEvents
 	authorityProcessDirectoryPerformance
 	authorityProcessIdentityBrowser
 	authorityProcessPersonalSecurityBrowser
@@ -913,7 +914,7 @@ func runAuthorityProcessMode(
 		} else if poolTrial() != "" {
 			duration += billedMinutes * time.Minute // independent calibration window
 		}
-	} else if mode == authorityProcessManagedProducts || mode == authorityProcessServiceTeams || mode == authorityProcessComposition {
+	} else if mode == authorityProcessManagedProducts || mode == authorityProcessServiceTeams || mode == authorityProcessComposition || mode == authorityProcessEvents {
 		duration = 18 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
@@ -942,7 +943,7 @@ func runAuthorityProcessMode(
 	// production worker, so preloading the synthetic machine fingerprint would
 	// correctly make its first host observation fail closed. Let that worker
 	// create the profile from the actual bounded Docker host instead.
-	if mode != authorityProcessBrowser && mode != authorityProcessCommandRecoveryBrowser && mode != authorityProcessManagedProducts && mode != authorityProcessServiceTeams && mode != authorityProcessComposition {
+	if mode != authorityProcessBrowser && mode != authorityProcessCommandRecoveryBrowser && mode != authorityProcessManagedProducts && mode != authorityProcessServiceTeams && mode != authorityProcessComposition && mode != authorityProcessEvents {
 		seedProcessExecutionProfile(t, ctx, adminConfig)
 	}
 
@@ -966,7 +967,7 @@ func runAuthorityProcessMode(
 	reportCredentialRoot := devopsRuntimeRoots["devops-report-credentials"]
 	sourceArchiveRoot := devopsRuntimeRoots["devops-source-archives"]
 	sourceTrustRoot := devopsRuntimeRoots["devops-source-trust"]
-	binaries := buildAuthorityBinaries(t, ctx, root, temporary, mode == authorityProcessFull)
+	binaries := buildAuthorityBinaries(t, ctx, root, temporary, mode == authorityProcessFull || mode == authorityProcessEvents)
 	bootstrap := processBootstrap(t)
 	enrollmentAuthority := writeProcessEnrollmentAuthority(t, temporary, bootstrap.InstallationID)
 	node := nodeFixture(t, temporary, bootstrap.InstallationID)
@@ -1343,7 +1344,7 @@ func runAuthorityProcessMode(
 	waitHTTPStatus(t, ctx, dispatcher, "http://"+iamDispatcherAddress+"/ready", http.StatusOK)
 	waitAllIAMOutboxDelivered(t, ctx, admin)
 	assertIAMEventsStoredOnce(t, ctx, admin)
-	if mode == authorityProcessFull {
+	if mode == authorityProcessFull || mode == authorityProcessEvents {
 		enrollDevOpsService(t, ctx, dsn, bootstrap.InstallationID)
 		waitAllIAMOutboxDelivered(t, ctx, admin)
 		iamAccessAnalysisReservationA.release(t)
@@ -1368,7 +1369,7 @@ func runAuthorityProcessMode(
 	if mode == authorityProcessComposition {
 		executionTenant = "team-" + newManagedHexSuffix(t)
 	}
-	if mode == authorityProcessBrowser || mode == authorityProcessCommandRecoveryBrowser || mode == authorityProcessManagedProducts || mode == authorityProcessServiceTeams || mode == authorityProcessComposition {
+	if mode == authorityProcessBrowser || mode == authorityProcessCommandRecoveryBrowser || mode == authorityProcessManagedProducts || mode == authorityProcessServiceTeams || mode == authorityProcessComposition || mode == authorityProcessEvents {
 		managedRuntime = startManagedProductWorker(
 			t, ctx, admin, adminConfig, root, temporary,
 			bootstrap.InstallationID, executionTenant, node.configurationPath, enrollmentAuthority,
@@ -1403,7 +1404,7 @@ func runAuthorityProcessMode(
 	)
 	waitHTTPStatus(t, ctx, paasDispatcher, "http://"+paasDispatcherAddress+"/ready", http.StatusOK)
 	runtimeLogins := []string{iamAPILogin, iamWorkerLogin, auditRuntimeLogin, paasAPILogin, paasWorkerLogin}
-	if mode == authorityProcessFull {
+	if mode == authorityProcessFull || mode == authorityProcessEvents {
 		devopsCheckReporterReservation.release(t)
 		devopsCheckReporter := start(binaries.devopsCheckReporter, devopsCheckReporterEnvironment)
 		waitHTTPStatus(t, ctx, devopsCheckReporter, "http://"+devopsCheckReporterAddress+"/ready", http.StatusOK)
@@ -1441,6 +1442,11 @@ func runAuthorityProcessMode(
 			assertRuntimeProcessApplicationLogin(
 				t, ctx, admin, login, devopsProcessApplicationName(login), 2,
 			)
+		}
+		if mode == authorityProcessEvents {
+			// Hold fetch capacity offline for the queued cancellation case.
+			// The real observer, ingress, control API and outbox stay live.
+			devopsSourceFetcher.stop()
 		}
 	}
 	assertRuntimeProcessLogins(t, ctx, admin, runtimeLogins...)
@@ -1486,9 +1492,47 @@ func runAuthorityProcessMode(
 		"request-admin-password",
 	)
 	if mode == authorityProcessFull {
-		exerciseDevOpsConfigurationJourney(t, ctx, admin, devopsEndpoint, adminLogin.Credential)
+		exerciseDevOpsConfigurationJourney(t, ctx, admin, devopsEndpoint, adminLogin.Credential, "https://gitea.process.example", "repository-process-42")
 		assertDevOpsAuditProducerProofs(t, ctx, admin, iamEndpoint)
 		waitAllDevOpsOutboxDelivered(t, ctx, admin)
+	}
+	if mode == authorityProcessEvents {
+		source := provisionEventSource(t, ctx, webhookSecretRoot, fetchCredentialRoot, reportCredentialRoot, sourceTrustRoot)
+		exerciseDevOpsConfigurationJourney(t, ctx, admin, devopsEndpoint, adminLogin.Credential, source.origin, "1")
+		auditProcess.stop()
+		exchangeDB, exchangeDSN := prepareExchangeStore(t, ctx, admin, root, temporary)
+		auditEnvironment = append(auditEnvironment, "MATRIX_AUDIT_EXCHANGE_DSN_FILE="+exchangeDSN)
+		compose := composeEventAuthority(t, ctx, root, temporary, auditEnvironment)
+		waitEventAuthority(t, ctx, auditEndpoint)
+		var rollback func(func())
+		if predecessor := os.Getenv("MATRIX_EVENT_BASELINE_ROOT"); predecessor != "" {
+			rollback = func(probe func()) {
+				compose("stop", "audit")
+				prior := composeEventAuthority(t, ctx, predecessor, t.TempDir(), auditEnvironment[:len(auditEnvironment)-1])
+				waitEventAuthority(t, ctx, auditEndpoint)
+				probe()
+				prior("stop", "audit")
+				compose("start", "audit")
+				waitEventAuthority(t, ctx, auditEndpoint)
+			}
+		}
+		exerciseEventExchange(t, ctx, admin, managedRuntime, iamEndpoint, auditEndpoint, paasEndpoint, devopsEndpoint, adminLogin.Credential, source, compose, exchangeDB, bootstrap.InstallationID, string(adminLogin.Session.PrincipalID), rollback)
+		if os.Getenv("MATRIX_DIRECTORY_PLAYWRIGHT") != "" {
+			server, _, closeBrowser := startIAMConsoleBrowser(t, ctx, root, t.TempDir(), iamEndpoint, auditEndpoint, paasEndpoint, start)
+			defer closeBrowser()
+			browser := exec.CommandContext(ctx, "node", filepath.Join(root, "test", "authorityprocess", "events_browser.mjs"), server.URL)
+			browser.Env = append(os.Environ(), "MATRIX_EVENT_TEST_PASSWORD="+changedAdminPassword)
+			output, err := browser.CombinedOutput()
+			t.Log(strings.ReplaceAll(string(output), changedAdminPassword, "[redacted]"))
+			if err != nil {
+				t.Fatal("timeline browser", err)
+			}
+			waitAllIAMOutboxDelivered(t, ctx, admin)
+			if chain := verifyAudit(t, auditEndpoint, adminLogin.Credential); chain.State != auditv1.VerificationVerified || !chain.Complete {
+				t.Fatal("post-browser verification")
+			}
+		}
+		return
 	}
 	if mode == authorityProcessDirectoryPerformance {
 		teams := []string{"sales", "billing", "catalog", "finance", "orders", "checkout", "search", "support", "payroll", "logistics", "delivery", "metrics", "warehouse", "refund", "routing", "audit"}
