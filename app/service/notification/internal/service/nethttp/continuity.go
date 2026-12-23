@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	notification "github.com/xiak/matrix/api/notification/v1"
 	"io"
 	"net/http"
 	"net/url"
@@ -179,7 +180,7 @@ func Ingress(sites []string) (http.Handler, error) {
 				w.WriteHeader(400)
 				return
 			}
-			for _, h := range []string{"Content-Type", "Authorization", "X-Matrix-Subscription", "X-Matrix-Tenant"} {
+			for _, h := range []string{"Content-Type", "Authorization", "X-Matrix-Subscription", "X-Matrix-Tenant", notification.ReleaseCheckHeader} {
 				for _, v := range r.Header.Values(h) {
 					req.Header.Add(h, v)
 				}

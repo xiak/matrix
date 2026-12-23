@@ -9,6 +9,7 @@ import (
 
 var (
 	Denied   = errors.New("denied")
+	Upgraded = errors.New("subscription_upgraded")
 	Invalid  = errors.New("invalid_notification")
 	Conflict = errors.New("message_conflict")
 	Limited  = errors.New("quota_exceeded")
