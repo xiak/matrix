@@ -453,6 +453,26 @@ attachment the menu contained 135 entries. At 390 CSS pixels with reduced
 motion, focus stayed visible at both ends and the menu's scroll width
 fell from 550 to 368 pixels for a 368-pixel viewport inside the menu.
 
+#### Visible menu acceptance
+
+**Proposed diagnostic.** Keep the existing open, focus, two-animation-frame,
+selection, search and typing gates. Two animation callbacks do not establish
+when pixels appeared. In a separate browser trace, correlate the opening input
+with the first presented frame showing the selected option, correct accessible
+name and visible focus. Use the accessibility tree for the name and frame
+evidence for visibility. Report a missing presentation timestamp as unknown.
+Keep trace and screenshot overhead out of the normal budget run.
+
+Compare ordinary menus, the 64-option boundary, the 136-option role picker
+and its 135-option state after attachment. Cover pointer and keyboard,
+Home/End, typeahead, long wrapping labels, disabled options, a narrow viewport
+and reduced motion. Recheck the submitted policy and directory after reload.
+Try reducing synchronous layout reads and measuring only visible content
+before considering windowing. Reject blank frames, focus jumps, clipped
+options, incomplete assistive navigation and hidden pre-rendering that moves
+the delay to typing or first load. Use the
+[paired performance protocol](iam/FEAT-IAM-011-acceptance.md#目录延迟与投递成本验收).
+
 ## Ownership and boundaries
 
 | Concern | Owner |

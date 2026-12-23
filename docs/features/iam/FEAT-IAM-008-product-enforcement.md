@@ -353,6 +353,14 @@ LOGIN_SESSION与ROLE继续使用现有`authorize`加`authorize:batch`协议。AC
 
 固定`71c7882b4f8a1aa11ee1a2408b8ae111f375f25a`已将本片落到真实`GET /v1/applications?after=<opaque>`。PaaS先从当前凭据解析不可切换的Account，在强制RLS下按ID读取最多50个候选，再以一个collection和0–50个instance请求调用一次对应授权协议；只返回逐项Allow且重读版本/标签仍一致的资源。游标由PaaS安装密钥加密并绑定安装、Account、严格主体、Profile、Action、固定查询和最后扫描ID，15分钟到期。明文ID、重复`after`、额外query、大小写和percent-encoding路由别名均在IAM前拒绝；候选跨Account父引用、游标换Account/主体/Profile、第二页撤权、部分与全部Deny、零/一/五十/超过五十项、同nonce并发及重启由现有owner覆盖。聚焦PaaS race、全仓普通Go/vet及API生成稳定已本地通过；独立[Verification 37571650568](https://github.com/xiak/matrix/actions/runs/37571650568)已终态completed/failure，十三项job成功，但`authority-runtime`的过期滚动前驱/decision查询断言失败并使最终`authority-process`汇总失败。当前修复尚未取得新精确SHA的独立CI，签名安装组合也未完成，所以本节仍为当前切片而非最终验收。
 
+## 跨产品受托读取
+
+**后继设计，未开放。** 复用[服务来源会话](FEAT-IAM-006-roles-and-sts.md)。先验证一个账号中一个 DevOps 项目核对指定 PaaS Deployment。登录用户翻页沿用当前凭据。现有服务来源会话必须匹配调用服务，不能把 DevOps 的会话交给 PaaS 重用。
+
+1. 账号管理员分别确认 DevOps 的项目到连接授权和 PaaS 的来源安装、服务主体、绑定引用、部署实例、只读用途及有效期。用新的版本化授权声明显式准入这组绑定、撤销和角色模板。一个绑定引用只关联一个经授权的项目和同账号目标。禁止复用其他托管产品的绑定。
+2. DevOps 负责核对项目、交付意图和执行代次。PaaS 通过自身版本化契约核实调用服务、受信绑定引用及绑定代次，按本地绑定派生账号和目标。PaaS 不导入 DevOps 契约，不查询流水线状态。禁止调用方指定任意角色、动作或代查地址。目标服务按自身登记身份申请限时会话，IAM 复核当前信任、模板、绑定及逐资源权限。会话只在目标服务内使用，结束时撤销。调用方只获得最小核对结果和非秘密关联号。
+3. 先验证来源与目标可关联的证据、撤销后下一请求、过期、错实例、错项目、错安装、同名跨账号、旧代次及依赖失联全部按契约处理。请求结果未知只核对原回执，不能凭请求号取回秘密。此切片不授予部署写权限、跨账号信任或通用换证入口。
+
 ## 验收
 
 真实两个产品/两个 Account 的同名/同 ID/key、跨租户资源/cursor/配额/Operation、修改 tag 攻击、多个相关资源任一拒绝即无效果；服务跨租户请求必须有目标角色和用途；verifier probe 无业务写权。暂停之后的已提交事实可投递，新请求拒绝。独立 PG18/RLS/受限进程、真实部署和 UI 路径均通过才接受。

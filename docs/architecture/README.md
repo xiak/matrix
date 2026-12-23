@@ -6,4 +6,5 @@
 - [AccessKey authentication and secret custody](ADR-0004-access-key-trust-boundary.md)
 - [ADR-0005 云产品、客户应用与解决方案的整体架构](ADR-0005-cloud-solutions.md)
 - [ADR-0006 DevOps、代码托管、制品仓库与应用交付](ADR-0006-devops-composition.md)
+- [ADR-0007 多租户部署中的分区、写入权与故障隔离](ADR-0007-tenant-partitioning.md)
 - [Normative dependency rules](DEPENDENCY-RULES.md)
