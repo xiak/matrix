@@ -74,15 +74,26 @@ func (db Database) Settle(ctx context.Context, c usecase.TokenTrial, facts []cos
 }
 
 func (db Database) TokenCalls(ctx context.Context, binding, call string) ([]usecase.TokenTrial, error) {
-	rows, err := db.Pool.Query(ctx, `SELECT e.estimate,e.actor,r.receipt,r.settled
+	p, lease, err := db.primary(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := p.Query(ctx, `SELECT e.estimate,e.actor,r.receipt,r.settled
  FROM commerce.token_estimates e LEFT JOIN commerce.token_receipts r USING(binding,call_id)
  WHERE binding=$1 AND ($2='' OR call_id=$2) ORDER BY call_id`, binding, call)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (usecase.TokenTrial, error) {
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (usecase.TokenTrial, error) {
 		var c usecase.TokenTrial
 		err := row.Scan(&c.Estimate, &c.Actor, &c.Receipt, &c.Settled)
 		return c, err
 	})
+	if err != nil {
+		return nil, err
+	}
+	if err := db.confirm(ctx, lease); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
