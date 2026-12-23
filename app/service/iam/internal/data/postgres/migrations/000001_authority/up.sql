@@ -1040,13 +1040,20 @@ BEGIN
 END
 $function$;
 
+-- Reuse the statement plan across decisions. Product and digest narrow
+-- the candidate set only. Still require exact JSON, action and shape.
 CREATE OR REPLACE FUNCTION iam.authorization_decision_profile_matches(decision jsonb)
-RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $function$
-    SELECT COALESCE(EXISTS(
+RETURNS boolean LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp
+SET plan_cache_mode = force_generic_plan
+AS $function$
+BEGIN
+    RETURN COALESCE(EXISTS(
         SELECT 1 FROM iam.authorization_profiles archive
         CROSS JOIN LATERAL jsonb_array_elements(archive.declared_actions) action
         CROSS JOIN LATERAL jsonb_array_elements(action->'resourceShapes') shape
-        WHERE decision->'profile'=jsonb_build_object('product',archive.product,'revision',archive.revision,'contentDigest',archive.content_digest)
+        WHERE archive.product=decision#>>'{profile,product}'
+          AND archive.content_digest=decision#>>'{profile,contentDigest}'
+          AND decision->'profile'=jsonb_build_object('product',archive.product,'revision',archive.revision,'contentDigest',archive.content_digest)
           AND action->'action'=decision->'action'
           AND action->'resourceKind'=decision#>'{resource,kind}'
           AND (decision->'allowed'='false'::jsonb OR CASE WHEN action ? 'subjectTypes'
@@ -1086,7 +1093,8 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $fu
                  AND decision->'collectionUsage'=shape->'collectionUsage'
                  AND decision->>'collectionUsage' IN ('COLLECTION_LIST','COLLECTION_CREATE')
                ELSE false END)
-    ),false)
+    ),false);
+END
 $function$;
 
 CREATE TABLE IF NOT EXISTS iam.authorization_decisions (
@@ -1314,6 +1322,12 @@ CREATE TABLE IF NOT EXISTS iam.audit_outbox (
         )
     )
 );
+
+-- Preserve oldest-first dispatch while excluding terminal history.
+-- Readiness and lease expiry remain transaction-time predicates.
+CREATE INDEX IF NOT EXISTS audit_outbox_claim_candidates
+    ON iam.audit_outbox(created_at, event_id)
+    WHERE attempts < 100 AND status IN ('PENDING', 'RETRY', 'IN_FLIGHT');
 
 -- Exact self-revocation completion is a historical relation, not a permit.
 -- A new intent cannot claim a session ended by logout, a reset, or an admin.
@@ -2657,25 +2671,29 @@ $function$;
 -- second CASE catalog. Callers hold current_authorization_profiles() locks for
 -- the transaction; historical proof uses exact archive references separately.
 CREATE OR REPLACE FUNCTION iam.resource_kind_for_action(submitted_action text)
-RETURNS text LANGUAGE sql STABLE PARALLEL UNSAFE
+RETURNS text LANGUAGE plpgsql STABLE PARALLEL UNSAFE
 SET search_path = pg_catalog, pg_temp AS $function$
-    SELECT (SELECT action->>'resourceKind'
+BEGIN
+    RETURN (SELECT action->>'resourceKind'
       FROM iam.authorization_profile_heads head
       JOIN iam.authorization_profiles archive ON archive.product=head.product AND archive.revision=head.revision
       CROSS JOIN LATERAL jsonb_array_elements(archive.declared_actions) action
-     WHERE head.product=split_part(submitted_action,'.',1) AND action->>'action'=submitted_action)
+     WHERE head.product=split_part(submitted_action,'.',1) AND action->>'action'=submitted_action);
+END
 $function$;
 
 CREATE OR REPLACE FUNCTION iam.is_platform_action(submitted_action text)
-RETURNS boolean LANGUAGE sql STABLE PARALLEL UNSAFE
+RETURNS boolean LANGUAGE plpgsql STABLE PARALLEL UNSAFE
 SET search_path = pg_catalog, pg_temp AS $function$
-    SELECT (SELECT CASE WHEN action->>'scope' IN ('TENANT','INSTALLATION','INSTALLATION_PROBE')
+BEGIN
+    RETURN (SELECT CASE WHEN action->>'scope' IN ('TENANT','INSTALLATION','INSTALLATION_PROBE')
                         THEN action->>'scope'='INSTALLATION' END
         FROM iam.authorization_profile_heads head
         JOIN iam.authorization_profiles archive ON archive.product=head.product AND archive.revision=head.revision
         CROSS JOIN LATERAL jsonb_array_elements(archive.declared_actions) action
         WHERE head.product=split_part(submitted_action,'.',1)
-          AND action->>'action'=submitted_action)
+          AND action->>'action'=submitted_action);
+END
 $function$;
 
 CREATE OR REPLACE FUNCTION iam.lookup_login(submitted_login_name text)
@@ -3295,6 +3313,8 @@ DROP FUNCTION IF EXISTS iam.record_authorization(text,text,jsonb,jsonb,jsonb);
 DROP FUNCTION IF EXISTS iam.record_authorization(text,text,jsonb,jsonb,jsonb,jsonb);
 DROP FUNCTION IF EXISTS iam.record_authorization(text,text,jsonb,jsonb,jsonb,jsonb,integer);
 DROP FUNCTION IF EXISTS iam.record_authorization(text,text,jsonb,jsonb,jsonb,jsonb,integer,jsonb);
+-- Cache the parameterized plans only for this routine. Every invocation
+-- still checks the locked heads and its own attachment and boundary proofs.
 CREATE OR REPLACE FUNCTION iam.record_authorization(
     submitted_tenant_id text,
     submitted_subject_id text,
@@ -3310,6 +3330,7 @@ RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
+SET plan_cache_mode = force_generic_plan
 AS $function$
 DECLARE
     effective_now timestamptz(6) := transaction_timestamp();
@@ -3358,10 +3379,12 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization request profile is invalid';
     END IF;
     -- Lock current selection for the complete transaction, not merely lookup.
-    PERFORM * FROM iam.current_authorization_profiles();
+    PERFORM head.product FROM iam.authorization_profile_heads head ORDER BY head.product FOR SHARE OF head;
     IF NOT EXISTS(SELECT 1 FROM iam.authorization_profile_heads head
         JOIN iam.authorization_profiles archive ON archive.product=head.product AND archive.revision=head.revision
-        WHERE submitted_request->'profile'=jsonb_build_object('product',archive.product,'revision',archive.revision,'contentDigest',archive.content_digest))
+        WHERE head.product=submitted_request#>>'{profile,product}'
+          AND archive.content_digest=submitted_request#>>'{profile,contentDigest}'
+          AND submitted_request->'profile'=jsonb_build_object('product',archive.product,'revision',archive.revision,'contentDigest',archive.content_digest))
         OR NOT iam.authorization_decision_profile_matches(submitted_decision) THEN
         RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization profile or target is not current';
     END IF;
@@ -4768,6 +4791,9 @@ BEGIN
         SELECT outbox.tenant_id, outbox.event_id
           FROM iam.audit_outbox AS outbox
          WHERE outbox.attempts < 100
+           -- Match the partial index directly so ORDER BY can stop at the
+           -- first eligible row instead of sorting both deadline branches.
+           AND outbox.status IN ('PENDING', 'RETRY', 'IN_FLIGHT')
            AND (
                 (
                     outbox.status IN ('PENDING', 'RETRY')

@@ -3312,6 +3312,20 @@ func proveAuthorizationProfileRegistry(t *testing.T, ctx context.Context, dsn st
 		}
 	}
 	resolveHistory()
+	// Candidate selection must never substitute for checking the whole
+	// registration. Keep product/digest intact while altering revision or
+	// introducing a foreign member. Check an unrelated resource shape too.
+	var exact bool
+	if err := admin.QueryRow(ctx, `SELECT count(*)>0 AND bool_and(
+    iam.authorization_decision_profile_matches(document)
+    AND NOT iam.authorization_decision_profile_matches(jsonb_set(document,'{profile,revision}','0'::jsonb))
+    AND NOT iam.authorization_decision_profile_matches(jsonb_set(document,'{profile,extra}','true'::jsonb))
+    AND NOT iam.authorization_decision_profile_matches(document #- '{profile,contentDigest}')
+    AND NOT iam.authorization_decision_profile_matches(jsonb_set(document,'{resource,kind}','"unregistered"'::jsonb))
+  ) FROM iam.authorization_decisions
+    WHERE request_id='registry-historical' AND contract_version=7`).Scan(&exact); err != nil || !exact {
+		t.Fatal("retained decision lost exact declaration binding", err)
+	}
 	// Original source facts are synthetic, but their authority is obtained from
 	// actual HTTP decisions. Replaying them must use each immutable archive, not
 	// a current-head check or a newly inferred request shape.
@@ -35165,6 +35179,33 @@ func proveIAMOutboxClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, co
 		}
 		if !found {
 			break
+		}
+		if count == 0 {
+			// Age only this fixture's deadlines. The same oldest event must
+			// remain eligible after retry and after a worker loses its lease.
+			const owner = "iam-http-scope-worker"
+			if err := repository.Complete(ctx, auditdispatch.Completion{EventID: claim.EventID,
+				WorkerID: owner, FencingToken: claim.FencingToken, Outcome: auditdispatch.OutcomeRetry, RetryDelay: time.Hour}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := admin.Exec(ctx, "UPDATE iam.audit_outbox SET next_attempt_at=now() WHERE event_id=$1 AND status='RETRY'", claim.EventID); err != nil {
+				t.Fatal(err)
+			}
+			retry, found, err := repository.Claim(ctx, "iam-lost-worker", time.Minute)
+			if err != nil || !found || retry.EventID != claim.EventID || retry.FencingToken <= claim.FencingToken {
+				t.Fatal("oldest due retry unavailable", err)
+			}
+			if _, err := admin.Exec(ctx, "UPDATE iam.audit_outbox SET lease_expires_at=now() WHERE event_id=$1 AND status='IN_FLIGHT'", claim.EventID); err != nil {
+				t.Fatal(err)
+			}
+			claim, found, err = repository.Claim(ctx, owner, time.Minute)
+			if err != nil || !found || claim.EventID != retry.EventID || claim.FencingToken <= retry.FencingToken {
+				t.Fatal("expired claim could not be recovered", err)
+			}
+			if err := repository.Complete(ctx, auditdispatch.Completion{EventID: retry.EventID,
+				WorkerID: "iam-lost-worker", FencingToken: retry.FencingToken, Outcome: auditdispatch.OutcomeDelivered}); err == nil {
+				t.Fatal("previous worker completed a reclaimed event")
+			}
 		}
 		if claim.Event.InstallationID != "" {
 			if claim.AccountID != "organization-http-integration" || claim.InstallationID != "installation-http-integration" || claim.Event.TenantID != "" {
