@@ -1,6 +1,7 @@
 package publication_test
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
@@ -501,7 +502,9 @@ func TestNotificationRecovery(t *testing.T) {
 	zones := []string{"a", "b", "c"}
 	roots := x.client.Transport.(*http.Transport).TLSClientConfig.RootCAs.Clone()
 	bundle := string(x.trust)
-	dbDSN := x.dsn("commerce_runtime", "postgres")
+	// Both profiles use the same bounded session budget per authority.
+	// Four local CPU-sized sessions cannot serve 128 clients across a WAN.
+	dbDSN := x.dsn("commerce_runtime", "postgres") + "&pool_max_conns=40"
 	if remote {
 		for i, h := range placement.Hosts {
 			zones[i] = h.Zone
@@ -654,11 +657,16 @@ func TestNotificationRecovery(t *testing.T) {
 	var entry notification.Failover
 	baseline := samples()
 	start := time.Now()
+	load, cancel := context.WithCancel(t.Context())
 	for _, m := range g.subscribers {
 		for slot := range burst {
 			wg.Go(func() {
 				for i := slot; i < direct; i += burst {
-					time.Sleep(time.Until(start.Add(time.Duration(i/burst) * 650 * time.Millisecond)))
+					select {
+					case <-load.Done():
+						return
+					case <-time.After(time.Until(start.Add(time.Duration(i/burst) * 650 * time.Millisecond))):
+					}
 					id := fmt.Sprintf("service-%05d", i)
 					message := doc{"id": id, "kind": kind(m.binding), "channel": "webhook"}
 					began := time.Now()
@@ -670,7 +678,10 @@ func TestNotificationRecovery(t *testing.T) {
 						headers.Set("Authorization", "Bearer "+m.key)
 						headers.Set("X-Matrix-Tenant", cBinding(m.binding))
 						headers.Set("X-Matrix-Subscription", m.binding)
-						status, body, err := entry.Post(t.Context(), submit, gates[0].Entry, gates[1].Entry, "messages", headers, raw(message), true)
+						status, body, err := entry.Post(load, submit, gates[0].Entry, gates[1].Entry, "messages", headers, raw(message), true)
+						if load.Err() != nil {
+							return
+						}
 						if status == 200 && err == nil {
 							var row observationRow
 							if json.Unmarshal(body, &row) != nil || row.ID != id || row.Kind != kind(m.binding) || row.Accepted.IsZero() {
@@ -697,6 +708,7 @@ func TestNotificationRecovery(t *testing.T) {
 		}
 	}
 	defer wg.Wait()
+	defer cancel()
 	business := func(name string) {
 		g.call(audit, source, "events", doc{"eventId": name, "occurredAt": time.Now().UTC().Format(time.RFC3339Nano), "actorRef": "agent", "action": "contract.approved", "targetRef": "invoice", "outcome": "failure", "correlationId": name}, 200)
 		g.call(tenants, tenantKey, "enterprises/acme/invitations", doc{"subject": "member-" + name}, 200)
@@ -716,6 +728,8 @@ func TestNotificationRecovery(t *testing.T) {
 	restoreEntry := func() {
 		gatesRestoring = time.Now()
 		ctrl[0](siteCommand{Op: "recover-gates"})
+		x.ready("authrouter", gates[0].Registry)
+		x.ready("front", g.url)
 	}
 	if !dual {
 		time.Sleep(time.Until(stopped.Add(10 * time.Second)))
@@ -738,8 +752,6 @@ func TestNotificationRecovery(t *testing.T) {
 		}
 		restoreEntry()
 	}
-	x.ready("authrouter", gates[0].Registry)
-	x.ready("front", g.url)
 	time.Sleep(2 * time.Second)
 	if mark() <= before {
 		t.Fatal("no continued admissions")
@@ -904,7 +916,7 @@ func TestNotificationRecovery(t *testing.T) {
 		var during, prior int
 		for _, id := range ids[:4] {
 			at := window.success[digest(m.binding+"/"+id)]
-			t.Log("business timing", m.binding, "accepted_us", rows[id].Accepted.Sub(stopped).Microseconds(), "received_us", at.Sub(stopped).Microseconds())
+			t.Log("business timing", m.binding, "received_us", at.Sub(stopped).Microseconds())
 			if at.Before(stopped) {
 				prior++
 			}
