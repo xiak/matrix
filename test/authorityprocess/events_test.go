@@ -99,6 +99,19 @@ func composeEventAuthority(t *testing.T, ctx context.Context, root, dir string, 
 			settings[k] = v
 		}
 	}
+	withJetStream := pilot && os.Getenv("MATRIX_EVENT_JETSTREAM") == "1"
+	if withJetStream {
+		password := []byte(newManagedHexSuffix(t) + newManagedHexSuffix(t) + newManagedHexSuffix(t))
+		for _, name := range []string{"exchange/jetstream-password", "broker/password"} {
+			if tw.WriteHeader(&tar.Header{Name: name, Mode: 0400, Uid: 65532, Gid: 65532, Size: int64(len(password))}) != nil {
+				t.Fatal("protected broker input")
+			}
+			if _, err := tw.Write(password); err != nil {
+				t.Fatal(err)
+			}
+		}
+		clear(password)
+	}
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +132,12 @@ func composeEventAuthority(t *testing.T, ctx context.Context, root, dir string, 
 	if pilot {
 		volumes = append(volumes, "exchange-private:/private/exchange")
 	}
+	if withJetStream {
+		volumes = append(volumes, "broker-private:/private/broker")
+		if runtime.GOOS != "linux" {
+			service["networks"] = []string{"default"}
+		}
+	}
 	manifest, err := json.Marshal(map[string]any{"services": map[string]any{"audit": service, "stage": map[string]any{
 		"image": image, "network_mode": "none", "entrypoint": []string{"tar", "-xpf", "-", "-C", "/private"}, "volumes": volumes}}, "volumes": map[string]any{"inputs": map[string]any{}}})
 	if err != nil {
@@ -128,6 +147,20 @@ func composeEventAuthority(t *testing.T, ctx context.Context, root, dir string, 
 	options := []string{"compose", "-p", project, "-f", path}
 	if pilot {
 		options = append(options, "-f", filepath.Join(root, "deploy", "events", "compose.yaml"))
+	}
+	if withJetStream {
+		options = append(options, "-f", filepath.Join(root, "deploy", "events", "jetstream.yaml"))
+		if runtime.GOOS == "linux" {
+			override := writeProtectedFile(t, dir, "host.yaml", []byte(`services:
+  audit:
+    networks: !reset []
+    extra_hosts: ["event-broker:127.0.0.1"]
+  event-broker:
+    networks: [default]
+    ports: ["127.0.0.1:4222:4222"]
+`))
+			options = append(options, "-f", override)
+		}
 	}
 	run := func(args ...string) {
 		t.Helper()
@@ -147,6 +180,9 @@ func composeEventAuthority(t *testing.T, ctx context.Context, root, dir string, 
 		_ = exec.Command("docker", "image", "rm", project+":test").Run()
 	})
 	run("run", "--rm", "-T", "--no-deps", "stage")
+	if withJetStream {
+		run("up", "-d", "--wait", "event-broker")
+	}
 	run("up", "-d", "--build", "audit")
 	t.Log("audit image", strings.TrimSpace(string(eventCommand(t, ctx, "image", "inspect", "--format", "{{.Id}}", project+":test"))))
 	return run
@@ -215,14 +251,8 @@ func exerciseEventExchange(t *testing.T, ctx context.Context, admin *pgx.Conn, m
 	gate.inject("GRANT USAGE ON SCHEMA exchange TO matrix_exchange_runtime")
 	gate.activate(t, auditv1.SourcePaaS, "com.xiak.matrix.installation.created.v1")
 	gate.activate(t, auditv1.SourceDevOps, "com.xiak.matrix.pipeline-run.completed.v1")
-	triggerOrderCheck(t, ctx, admin, devops, source, owner)
-	waitDatabase(t, ctx, "DevOps run evidence", func() (bool, error) {
-		var ok bool
-		err := admin.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM delivery.audit_outbox d LEFT JOIN audit.records a ON a.source='DEVOPS' AND a.event_id=d.event_id
-    WHERE d.status<>'DELIVERED' OR a.event_document IS DISTINCT FROM d.document)
-    AND (SELECT count(*) FROM delivery.audit_outbox WHERE document->>'action'='devops.pipeline-run.completed' AND document->>'outcome'='CANCELLED')=1`).Scan(&ok)
-		return ok, err
-	})
+	changeOrder := triggerOrderCheck(t, ctx, admin, devops, source, owner)
+	waitOrderChanges(t, ctx, admin, 1)
 	var deniedRequest string
 	for i, item := range []struct {
 		p   managedProductFixture
@@ -397,6 +427,20 @@ func exerciseEventExchange(t *testing.T, ctx context.Context, admin *pgx.Conn, m
 			}
 		}
 	}
+	if os.Getenv("MATRIX_EVENT_JETSTREAM") == "1" {
+		// Regrant through IAM, using the same principal and policy. A revoked
+		// pilot registration must not be resurrected by this fresh authorization.
+		createIAMPolicyAttachment(t, iam, owner, reader.ID, attachment.PolicyID, "grant-t04")
+		gate.exerciseRoutes(t, admin, compose, changeOrder)
+		if browser != nil {
+			browser("--t04", "")
+			waitAllIAMOutboxDelivered(t, ctx, admin)
+			if result := verifyAudit(t, endpoint, owner); !result.Complete || result.State != auditv1.VerificationVerified {
+				t.Fatal("browser rebuild audit integrity")
+			}
+		}
+	}
+
 }
 
 func grantEventReader(t *testing.T, iam, owner string, id iamv1.PrincipalID) iamv1.PolicyAttachment {
@@ -414,7 +458,7 @@ func grantEventReader(t *testing.T, iam, owner string, id iamv1.PrincipalID) iam
 	return createIAMPolicyAttachment(t, iam, owner, id, p.Policy.ID, "attach-evidence-policy")
 }
 
-func triggerOrderCheck(t *testing.T, ctx context.Context, admin *pgx.Conn, endpoint string, source eventSource, owner string) {
+func triggerOrderCheck(t *testing.T, ctx context.Context, admin *pgx.Conn, endpoint string, source eventSource, owner string) func(int) {
 	t.Helper()
 	// All pushes are to this test’s private, loopback-only Gitea.
 	checkout := t.TempDir()
@@ -464,42 +508,52 @@ func triggerOrderCheck(t *testing.T, ctx context.Context, admin *pgx.Conn, endpo
 	}
 
 	repo := map[string]any{"id": 1, "full_name": "matrix/process", "url": origin + "/api/v1/repos/matrix/process", "html_url": origin + "/matrix/process", "clone_url": origin + "/matrix/process.git", "object_format_name": "sha1"}
-	payload := map[string]any{"action": "opened", "number": 1, "repository": repo, "pull_request": map[string]any{
-		"number": 1, "base": map[string]any{"ref": "main", "sha": base, "repo_id": 1, "repo": repo}, "head": map[string]any{"ref": "feat/order-validation", "sha": head, "repo_id": 1}}}
-	body, _ := json.Marshal(payload)
-	mac := hmac.New(sha256.New, source.secret)
-	mac.Write(body)
-	for range 2 {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v1/source-ingress/organization-process/"+string(devopsSourceConnectionID), bytes.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
+	submit := func(iteration int) {
+		action := "opened"
+		if iteration > 0 {
+			action = "synchronized"
+			head = commit(fmt.Sprintf("quantity > 0 && quantity <= %d && stock >= quantity", 1000+iteration))
+			git("push", "origin", "feat/order-validation")
 		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Gitea-Delivery", "123e4567-e89b-42d3-a456-000000000702")
-		req.Header.Set("X-Gitea-Event", "pull_request")
-		req.Header.Set("X-Gitea-Signature", hex.EncodeToString(mac.Sum(nil)))
-		res, err := processHTTPClient().Do(req)
-		if err != nil {
-			t.Fatal(err)
+		payload := map[string]any{"action": action, "number": 1, "repository": repo, "pull_request": map[string]any{
+			"number": 1, "base": map[string]any{"ref": "main", "sha": base, "repo_id": 1, "repo": repo}, "head": map[string]any{"ref": "feat/order-validation", "sha": head, "repo_id": 1}}}
+		body, _ := json.Marshal(payload)
+		mac := hmac.New(sha256.New, source.secret)
+		mac.Write(body)
+		for range 2 {
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v1/source-ingress/organization-process/"+string(devopsSourceConnectionID), bytes.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Gitea-Delivery", fmt.Sprintf("123e4567-e89b-42d3-a456-%012d", 702+iteration))
+			req.Header.Set("X-Gitea-Event", "pull_request")
+			req.Header.Set("X-Gitea-Signature", hex.EncodeToString(mac.Sum(nil)))
+			res, err := processHTTPClient().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != 204 {
+				t.Fatal("signed order change", res.StatusCode)
+			}
 		}
-		res.Body.Close()
-		if res.StatusCode != 204 {
-			t.Fatal("signed order change", res.StatusCode)
+		var b []byte
+		var count int
+		var run devopsv1.PipelineRun
+		err := admin.QueryRow(ctx, `SELECT document,count(*) OVER() FROM delivery.pipeline_runs WHERE tenant_id='organization-process' ORDER BY created_at DESC LIMIT 1`).Scan(&b, &count)
+		if err != nil || count != iteration+1 || json.Unmarshal(b, &run) != nil || devopsv1.ValidatePipelineRun(run) != nil {
+			t.Fatal("admitted run", count, err)
+		}
+		r := performJSONWithHeaders(t, http.MethodPost, endpoint+"/v1/runs/"+string(run.ID)+"/cancel", owner, fmt.Sprintf("cancel-order-validation-%d", iteration), nil,
+			map[string]string{"If-Match": fmt.Sprintf(`"%d"`, run.Status.ResourceVersion)})
+		if r.Status != 200 || json.Unmarshal(r.Body, &run) != nil || run.Status.State != devopsv1.PipelineRunCancelled {
+			t.Fatal("cancel pending run", r.Status, run.Status.State)
 		}
 	}
-	var b []byte
-	var count int
-	var run devopsv1.PipelineRun
-	err := admin.QueryRow(ctx, `SELECT document,count(*) OVER() FROM delivery.pipeline_runs WHERE tenant_id='organization-process'`).Scan(&b, &count)
-	if err != nil || count != 1 || json.Unmarshal(b, &run) != nil || devopsv1.ValidatePipelineRun(run) != nil {
-		t.Fatal("admitted run", count, err)
-	}
-	r := performJSONWithHeaders(t, http.MethodPost, endpoint+"/v1/runs/"+string(run.ID)+"/cancel", owner, "cancel-order-validation", nil,
-		map[string]string{"If-Match": fmt.Sprintf(`"%d"`, run.Status.ResourceVersion)})
-	if r.Status != 200 || json.Unmarshal(r.Body, &run) != nil || run.Status.State != devopsv1.PipelineRunCancelled {
-		t.Fatal("cancel pending run", r.Status, run.Status.State)
-	}
+	submit(0)
 	t.Log("duplicate signed order change produced one cancelled run")
+	return submit
 }
 
 type eventSource struct {
@@ -657,7 +711,7 @@ func (g pilotGate) execute(key string, r auditv1.ExchangeRequest, want int) audi
 	g.t.Helper()
 	result := performJSON(g.t, http.MethodPost, g.endpoint+"/v1/exchange:execute", key, r)
 	if result.Status != want {
-		g.t.Fatalf("exchange %s %s status %d want %d", r.Producer, r.Command, result.Status, want)
+		g.t.Fatalf("exchange %s %s %s status %d want %d", r.Producer, r.Subscription, r.Command, result.Status, want)
 	}
 	var s auditv1.ExchangeStatus
 	if want == 200 && (json.Unmarshal(result.Body, &s) != nil || s.State == "" || s.Producer != r.Producer || s.Deliveries == nil) {
@@ -677,20 +731,32 @@ func (g pilotGate) command(producer auditv1.Source, cmd string, revision uint64,
 	return r
 }
 func (g pilotGate) activate(t *testing.T, source auditv1.Source, kind string) {
+	g.activateRoute(t, source, kind, "", "", 0)
+}
+func (g pilotGate) activateRoute(t *testing.T, source auditv1.Source, kind, name, transport string, rate int) {
+	command := func(source auditv1.Source, cmd string, rev uint64, id string) auditv1.ExchangeRequest {
+		r := g.command(source, cmd, rev, id)
+		r.Subscription = name
+		return r
+	}
 	t.Helper()
-	status := g.command(source, "status", 0, "")
-	g.execute(g.foreign, status, 403)
-	r := g.command(source, "register", 0, "")
+	status := command(source, "status", 0, "")
+	if name == "" {
+		g.execute(g.foreign, status, 403)
+	}
+	r := command(source, "register", 0, "")
 	s := g.execute(g.owner, r, 200)
 	if g.execute(g.owner, r, 200).Source != s.Source || s.Source == "" {
 		t.Fatal("registration replay")
 	}
-	changed := g.command(source, "verify", s.Revision, "")
+	changed := command(source, "verify", s.Revision, "")
 	changed.RequestID = r.RequestID
 	g.execute(g.owner, changed, 409)
-	s = g.execute(g.owner, g.command(source, "verify", s.Revision, ""), 200)
-	r = g.command(source, "preview", s.Revision, "")
+	s = g.execute(g.owner, command(source, "verify", s.Revision, ""), 200)
+	r = command(source, "preview", s.Revision, "")
 	r.EventType = kind
+	r.Transport = transport
+	r.RatePerSecond = rate
 	r.Destination = "https://example.invalid"
 	g.execute(g.owner, r, 400)
 	r.Destination = "timeline.v1"
@@ -698,9 +764,11 @@ func (g pilotGate) activate(t *testing.T, source auditv1.Source, kind string) {
 	if s.EventType != kind || len(s.Deliveries) > 0 || s.Destination != r.Destination {
 		t.Fatal("preview leaked data or mutated destination")
 	}
-	r = g.command(source, "approve", s.Revision, "")
+	r = command(source, "approve", s.Revision, "")
 	g.execute(g.owner, r, 403)
-	g.execute(g.foreign, r, 403)
+	if name == "" {
+		g.execute(g.foreign, r, 403)
+	}
 	r.Revision--
 	g.execute(g.reviewer, r, 409)
 	r.Revision++
@@ -708,7 +776,7 @@ func (g pilotGate) activate(t *testing.T, source auditv1.Source, kind string) {
 	if s.State != "APPROVED" {
 		t.Fatal(s.State)
 	}
-	s = g.execute(g.owner, g.command(source, "activate", s.Revision, ""), 200)
+	s = g.execute(g.owner, command(source, "activate", s.Revision, ""), 200)
 	if s.State != "ACTIVE" || s.Revision != 5 {
 		t.Fatal("activation")
 	}
@@ -779,6 +847,9 @@ func (g pilotGate) deliver(t *testing.T, compose func(...string), installation s
 			s = g.execute(g.owner, g.command(source, "pause", 5, ""), 200)
 			g.execute(g.owner, g.command(source, "send", s.Revision, id), 409)
 			s = g.execute(g.owner, g.command(source, "resume", s.Revision, ""), 200)
+			if at := s.Deliveries[0].RetryAt; at != nil {
+				time.Sleep(time.Until(*at) + 30*time.Millisecond)
+			}
 			send = g.command(source, "send", s.Revision, id)
 			s = g.execute(g.owner, send, 200)
 		}
@@ -805,4 +876,379 @@ func (g pilotGate) deliver(t *testing.T, compose func(...string), installation s
 		}
 		t.Logf("producer=%s count=%d verified receipt and %d immutable bytes", source, count, len(payload))
 	}
+}
+
+func (g pilotGate) exerciseRoutes(t *testing.T, admin *pgx.Conn, compose func(...string), change func(int)) {
+	t.Helper()
+	const producer = auditv1.SourceDevOps
+	const kind = "com.xiak.matrix.pipeline-run.completed.v1"
+	revisions := map[string]uint64{}
+	command := func(name, cmd, id string) auditv1.ExchangeRequest {
+		rev := revisions[name]
+		if cmd == "status" {
+			rev = 0
+		}
+		r := g.command(producer, cmd, rev, id)
+		r.Subscription = name
+		return r
+	}
+	activate := func(name, transport string, rate int) {
+		g.activateRoute(t, producer, kind, name, transport, rate)
+		revisions[name] = 5
+	}
+	issue := func(name, cmd, id string, want int) auditv1.ExchangeStatus {
+		t.Helper()
+		r := command(name, cmd, id)
+		s := g.execute(g.owner, r, want)
+		if want == 200 {
+			if s.Subscription != name || s.Transport == "" {
+				t.Fatal("subscription identity")
+			}
+			revisions[name] = s.Revision
+		}
+		return s
+	}
+	waitDue := func(d auditv1.ExchangeDelivery) {
+		if d.RetryAt == nil {
+			t.Fatal("missing backoff")
+		}
+		time.Sleep(time.Until(*d.RetryAt) + 50*time.Millisecond)
+	}
+	pending := func(name string, want int) []auditv1.ExchangeDelivery {
+		t.Helper()
+		s := issue(name, "collect", "", 200)
+		var items []auditv1.ExchangeDelivery
+		for _, d := range s.Deliveries {
+			if d.State == "PENDING" {
+				items = append(items, d)
+			}
+		}
+		if len(items) != want {
+			t.Fatalf("%s pending=%d expected=%d", name, len(items), want)
+		}
+		return items
+	}
+	send := func(name string, d auditv1.ExchangeDelivery) string {
+		t.Helper()
+		s := issue(name, "send", d.ID, 200)
+		if len(s.Deliveries) != 1 || s.Deliveries[0].Event.ID != d.Event.ID || s.Deliveries[0].Receipt == "" || s.Deliveries[0].State != "CONFIRMED" {
+			t.Fatalf("%s missing original receipt", name)
+		}
+		return s.Deliveries[0].Receipt
+	}
+	activate("fast", "postgres", 100)
+	activate("broker", "jetstream", 100)
+	activate("constrained", "postgres", 1)
+	activate("failure", "postgres", 100)
+	change(1)
+	waitOrderChanges(t, g.ctx, admin, 2)
+	pg, js := pending("fast", 1)[0], pending("broker", 1)[0]
+	if pg.ID == js.ID || pg.Event != js.Event {
+		t.Fatal("same event must fan out with independent delivery IDs")
+	}
+	issue("broker", "send", pg.ID, 409)
+	if send("fast", pg) == send("broker", js) {
+		t.Fatal("shared receipt")
+	}
+	hidden := g.execute(g.foreign, command("fast", "status", pg.ID), 200)
+	if len(hidden.Deliveries) > 0 || len(hidden.Subscriptions) > 0 || hidden.Source != "" || hidden.Replay != nil {
+		t.Fatal("foreign route exposed")
+	}
+	g.execute(g.foreign, command("fast", "send", pg.ID), 409)
+	t.Log("same committed cancellation reached isolated PostgreSQL and JetStream recipients")
+	change(2)
+	waitOrderChanges(t, g.ctx, admin, 3)
+	throttled := pending("constrained", 2)
+	send("constrained", throttled[0])
+	issue("constrained", "send", throttled[1].ID, 429)
+	slow := pending("failure", 2)[0]
+	g.inject(`CREATE FUNCTION exchange.target_offline() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'isolated target unavailable';END $$;
+ CREATE TRIGGER target_offline BEFORE INSERT ON exchange.projection FOR EACH ROW WHEN (NEW.subscription='failure') EXECUTE FUNCTION exchange.target_offline()`)
+	pg, js = pending("fast", 1)[0], pending("broker", 1)[0]
+	compose("kill", "event-broker")
+	offline := time.Now()
+	issue("broker", "send", js.ID, 503)
+	t.Logf("unavailable broker returned in %v", time.Since(offline))
+	if issue("broker", "status", js.ID, 200).Deliveries[0].State != "UNKNOWN" {
+		t.Fatal("ambiguous broker write")
+	}
+	send("fast", pg)
+	miss := issue("broker", "reconcile", js.ID, 200).Deliveries[0]
+	waitDue(miss)
+	start := time.Now()
+	compose("up", "-d", "--wait", "--force-recreate", "event-broker")
+	send("broker", js)
+	t.Logf("broker loss isolated; restart through confirmed handoff %v", time.Since(start))
+	send("constrained", throttled[1])
+	for attempt := 1; attempt <= 3; attempt++ {
+		issue("failure", "send", slow.ID, 503)
+		d := issue("failure", "reconcile", slow.ID, 200).Deliveries[0]
+		if d.Attempts != attempt {
+			t.Fatal("retry count")
+		}
+		if attempt < 3 {
+			waitDue(d)
+		} else if d.State != "DEAD" || d.Failure != "RETRY_EXHAUSTED" {
+			t.Fatal("missing dead letter")
+		}
+	}
+	g.inject(`DROP TRIGGER target_offline ON exchange.projection; DROP FUNCTION exchange.target_offline()`)
+	issue("failure", "send", slow.ID, 409)
+	issue("failure", "requestRedrive", slow.ID, 200)
+	issue("failure", "approveRedrive", slow.ID, 403)
+	issue("failure", "redrive", slow.ID, 409)
+	g.execute(g.reviewer, command("failure", "approveRedrive", slow.ID), 200)
+	old := command("failure", "redrive", slow.ID)
+	issue("failure", "pause", "", 200)
+	issue("failure", "resume", "", 200)
+	g.execute(g.owner, old, 409)
+	issue("failure", "redrive", slow.ID, 403)
+	issue("failure", "requestRedrive", slow.ID, 200)
+	g.execute(g.reviewer, command("failure", "approveRedrive", slow.ID), 200)
+	redrive := command("failure", "redrive", slow.ID)
+	recovered := g.execute(g.owner, redrive, 200).Deliveries[0]
+	if recovered.Receipt == "" || recovered.Event != slow.Event || recovered.Attempts != 4 || g.execute(g.owner, redrive, 200).Deliveries[0] != recovered {
+		t.Fatal("redrive identity or approval was reused")
+	}
+	issue("failure", "redrive", slow.ID, 409)
+	t.Log("rate rejection and three failures isolated; stale and self approvals blocked; fourth attempt confirmed once")
+
+	// Deny replay by default. Pin the caller and the source window, then
+	// revoke authority between batches. No flow may enqueue from this manifest.
+	startReplay := func(name string, limit int, want int) *auditv1.ExchangeReplay {
+		r := command(name, "startReplay", "")
+		r.ReplayLimit = limit
+		return g.execute(g.owner, r, want).Replay
+	}
+	step := func(name, cmd, id string, want int) *auditv1.ExchangeReplay {
+		r := command(name, cmd, "")
+		r.ReplayID = id
+		return g.execute(g.owner, r, want).Replay
+	}
+	setReplay := func(enable bool) {
+		if _, err := g.db.Exec(g.ctx, `UPDATE exchange.grants SET replay=$1 WHERE scope=$2 AND operate AND approve`, enable, g.scope); err != nil {
+			t.Fatal(err)
+		}
+	}
+	startReplay("fast", 1000, 403)
+	setReplay(true)
+	job := startReplay("fast", 1000, 200)
+	if job == nil || job.Selected != 2 || job.Completed != 0 {
+		t.Fatal("missing fixed replay window")
+	}
+	setReplay(false)
+	step("fast", "advanceReplay", job.ID, 403)
+	setReplay(true)
+	step("broker", "advanceReplay", job.ID, 409)
+	if step("fast", "cancelReplay", job.ID, 200).State != "CANCELLED" {
+		t.Fatal("cancelled replay remained live")
+	}
+	step("fast", "advanceReplay", job.ID, 409)
+	t.Log("replay grant revoked between commands, foreign subscription and cancelled job rejected")
+
+	n := 30
+	if os.Getenv("MATRIX_EVENT_LONG_RUN") == "1" {
+		n = 100
+	}
+	// Alternate order for each pair. Each sample gets a distinct real git
+	// revision and a committed DevOps terminal, with the same bytes on both paths.
+	elapsed := map[string][]time.Duration{}
+	var endToEnd []time.Duration
+	for k := 0; k < n+3; k++ {
+		change(k + 3)
+		if k == 0 {
+			waitOrderChanges(t, g.ctx, admin, k+4)
+			blockedA := pending("constrained", 1)[0]
+			blockedB := pending("failure", 2)[0]
+			g.proveReservedSlot(t, command("constrained", "send", blockedA.ID), command("failure", "send", blockedB.ID), command("fast", "status", ""))
+		}
+		start := time.Now()
+		waitOrderChanges(t, g.ctx, admin, k+4)
+		routes := []string{"fast", "broker"}
+		if k%2 == 1 {
+			slices.Reverse(routes)
+		}
+		var original auditv1.ExchangeEvent
+		for j, name := range routes {
+			d := pending(name, 1)[0]
+			if j == 0 {
+				original = d.Event
+			} else if d.Event != original {
+				t.Fatal("comparison input drift")
+			}
+			if k == 0 && name == "broker" {
+				g.inject(`CREATE FUNCTION exchange.block_stage() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'inbox unavailable'; END $$;
+ CREATE TRIGGER block_stage BEFORE INSERT ON exchange.inbox FOR EACH ROW EXECUTE FUNCTION exchange.block_stage()`)
+				issue(name, "send", d.ID, 503)
+				g.inject(`DROP TRIGGER block_stage ON exchange.inbox; DROP FUNCTION exchange.block_stage()`)
+				// Confirm the unacknowledged message is still present on both sides
+				// of a hard restart, before any publisher is allowed to retry.
+				pendingOnDisk := func() {
+					compose("exec", "-T", "event-broker", "/bin/sh", "-ec", `wget -q -O - http://127.0.0.1:8222/jsz | grep -Eq '"messages":[[:space:]]*1,'`)
+				}
+				pendingOnDisk()
+				compose("kill", "event-broker")
+				compose("up", "-d", "--wait", "--force-recreate", "event-broker")
+				pendingOnDisk()
+				waitDue(issue(name, "reconcile", d.ID, 200).Deliveries[0])
+				t.Log("one unacknowledged broker message survived forced replacement before retry")
+			}
+			before := time.Now()
+			send(name, d)
+			if k >= 3 {
+				elapsed[name] = append(elapsed[name], time.Since(before))
+			}
+		}
+		if k >= 3 {
+			endToEnd = append(endToEnd, time.Since(start))
+		}
+		if (k+1)%10 == 0 {
+			t.Logf("compared %d/%d signed order updates", k+1, n+3)
+		}
+	}
+	report := func(name string, s []time.Duration) {
+		slices.Sort(s)
+		t.Logf("T04 %s n=%d p50=%v p95=%v p99=%v", name, len(s), s[(len(s)-1)/2], s[(len(s)*95-1)/100], s[(len(s)*99-1)/100])
+	}
+	for _, name := range []string{"fast", "broker"} {
+		report(name, elapsed[name])
+	}
+	report("outbox wait + both collect/send", endToEnd)
+	// The final event arrives after the rebuild snapshot, while the live
+	// receiver is healthy. It must never leak into that older generation.
+	job = startReplay("fast", 1000, 200)
+	if job.Selected != n+5 {
+		t.Fatal("rebuild missing facts", job.Selected)
+	}
+	change(n + 6)
+	waitOrderChanges(t, g.ctx, admin, n+7)
+	for _, name := range []string{"fast", "broker"} {
+		send(name, pending(name, 1)[0])
+	}
+	fingerprints := func() string {
+		var result string
+		err := g.db.QueryRow(g.ctx, `SELECT encode(sha256(convert_to(string_agg(p.receipt::text||encode(sha256(p.content),'hex'),'' ORDER BY p.receipt),'UTF8')),'hex')
+  FROM exchange.projection p WHERE p.scope=$1`, g.scope).Scan(&result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	before := fingerprints()
+	var checksum string
+	for _, name := range []string{"fast", "broker"} {
+		if name == "broker" {
+			// The most recent n+5 items would be a different range, so also
+			// verify the full n+6 projection independently against the manifest.
+			job = startReplay(name, 1000, 200)
+		}
+		initial := job.Selected
+		for job.State == "RUNNING" {
+			prior := job.Completed
+			job = step(name, "advanceReplay", job.ID, 200)
+			if job.Selected != initial || job.Completed != min(initial, prior+25) {
+				t.Fatal("replay scope changed")
+			}
+			if job.State == "RUNNING" {
+				time.Sleep(275 * time.Millisecond)
+			}
+		}
+		if job.State != "COMPLETE" || job.Completed != initial || len(job.Digest) != 64 {
+			t.Fatal("incomplete replay")
+		}
+		err := g.db.QueryRow(g.ctx, `SELECT encode(sha256(convert_to(string_agg(encode(sha256(a.content),'hex'),'' ORDER BY m.ordinal),'UTF8')),'hex')
+  FROM exchange.replay_manifest m JOIN exchange.accepted a ON a.scope=m.scope AND a.event_id=m.event_id AND a.producer='DEVOPS'
+  WHERE m.scope=$1 AND m.replay_id::text=$2`, g.scope, job.ID).Scan(&checksum)
+		if err != nil || checksum != job.Digest {
+			t.Fatal("independent replay hash mismatch", err)
+		}
+		t.Log("read-only verification", name, job.Completed)
+	}
+	if fingerprints() != before {
+		t.Fatal("rebuild changed a live receipt")
+	}
+	var pairs, distinct, inbox int
+	err := g.db.QueryRow(g.ctx, `SELECT count(*),count(DISTINCT a.event_id),count(i.event_id)
+ FROM exchange.projection a JOIN exchange.projection b USING(scope,producer,event_id)
+ LEFT JOIN exchange.inbox i ON i.scope=a.scope AND i.producer=a.producer AND i.subscription='broker' AND i.event_id=a.event_id AND i.content=a.content
+ WHERE a.scope=$1 AND a.subscription='fast' AND b.subscription='broker' AND a.content=b.content AND a.receipt<>b.receipt`, g.scope).Scan(&pairs, &distinct, &inbox)
+	if err != nil || pairs != n+6 || distinct != pairs || inbox != pairs {
+		t.Fatal("receipt parity", pairs, distinct, inbox, err)
+	}
+	t.Log("identical event bytes, distinct receipts, durable broker inbox", pairs)
+	waitAllIAMOutboxDelivered(t, g.ctx, admin)
+	for _, key := range []string{g.owner, g.foreign} {
+		v := verifyAudit(t, g.endpoint, key)
+		if !v.Complete || v.State != auditv1.VerificationVerified {
+			t.Fatal("post-replay chain", v.RecordCount)
+		}
+		t.Log("post-replay complete chain", v.RecordCount)
+	}
+}
+
+func waitOrderChanges(t *testing.T, ctx context.Context, admin *pgx.Conn, count int) {
+	t.Helper()
+	waitDatabase(t, ctx, "committed order run evidence", func() (bool, error) {
+		var ok bool
+		err := admin.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM delivery.audit_outbox d LEFT JOIN audit.records a ON a.source='DEVOPS' AND a.event_id=d.event_id
+    WHERE d.status<>'DELIVERED' OR a.event_document IS DISTINCT FROM d.document)
+    AND (SELECT count(*) FROM delivery.audit_outbox WHERE document->>'action'='devops.pipeline-run.completed' AND document->>'outcome'='CANCELLED')=$1`, count).Scan(&ok)
+		return ok, err
+	})
+}
+
+// Hold two actual target transactions behind a database lock. Concurrent
+// callers cannot consume the last exchange connection allocated to other tenants.
+func (g pilotGate) proveReservedSlot(t *testing.T, a, b, status auditv1.ExchangeRequest) {
+	t.Helper()
+	g.inject(`CREATE FUNCTION exchange.slow_target() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN PERFORM pg_advisory_xact_lock(77132,92145); RETURN NEW; END $$;
+ CREATE TRIGGER slow_target BEFORE INSERT ON exchange.projection FOR EACH ROW WHEN (NEW.subscription IN ('constrained','failure')) EXECUTE FUNCTION exchange.slow_target();
+ SELECT pg_advisory_lock(77132,92145)`)
+	results := make(chan int, 2)
+	for _, cmd := range []auditv1.ExchangeRequest{a, b} {
+		body, _ := json.Marshal(cmd)
+		req, err := http.NewRequestWithContext(g.ctx, "POST", g.endpoint+"/v1/exchange:execute", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+g.owner)
+		go func() {
+			res, err := processHTTPClient().Do(req)
+			if err != nil {
+				results <- 0
+				return
+			}
+			res.Body.Close()
+			results <- res.StatusCode
+		}()
+	}
+	deadline := time.Now().Add(1700 * time.Millisecond)
+	for {
+		var n int
+		if err := g.db.QueryRow(g.ctx, `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND classid=77132 AND objid=92145 AND NOT granted`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("did not observe both blocked receivers")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	g.execute(g.owner, status, 429)
+	start := time.Now()
+	if v := g.execute(g.foreign, status, 200); v.State != "UNREGISTERED" || len(v.Deliveries) != 0 {
+		t.Fatal("exposed hot tenant data")
+	}
+	t.Logf("isolated tenant read completed in %v with two blocked receivers", time.Since(start))
+	g.inject(`SELECT pg_advisory_unlock(77132,92145)`)
+	for range 2 {
+		if code := <-results; code != 200 {
+			t.Fatal("receiver failed after releasing lock", code)
+		}
+	}
+	g.inject(`DROP TRIGGER slow_target ON exchange.projection; DROP FUNCTION exchange.slow_target()`)
 }

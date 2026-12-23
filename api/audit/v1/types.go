@@ -225,6 +225,11 @@ type ExchangeData struct {
 // ExchangeRequest never accepts an account, a publisher fact, a receipt or
 // a network address. The only destination is the local read-only projection.
 type ExchangeRequest struct {
+	Subscription  string `json:"subscription,omitempty"`
+	Transport     string `json:"transport,omitempty"`
+	RatePerSecond int    `json:"ratePerSecond,omitempty"`
+	ReplayID      string `json:"replayId,omitempty"`
+	ReplayLimit   int    `json:"replayLimit,omitempty"`
 	Command       string `json:"command"`
 	Producer      Source `json:"producer"`
 	RequestID     string `json:"requestId,omitempty"`
@@ -236,23 +241,48 @@ type ExchangeRequest struct {
 }
 
 type ExchangeDelivery struct {
-	ID      string        `json:"id"`
-	State   string        `json:"state"`
-	Event   ExchangeEvent `json:"event"`
-	Receipt string        `json:"receipt,omitempty"`
+	CanRedrive        bool          `json:"canRedrive"`
+	Attempts          int           `json:"attempts"`
+	Failure           string        `json:"failure,omitempty"`
+	RetryAt           *time.Time    `json:"retryAt,omitempty"`
+	Redrive           string        `json:"redrive,omitempty"`
+	CanApproveRedrive bool          `json:"canApproveRedrive"`
+	ID                string        `json:"id"`
+	State             string        `json:"state"`
+	Event             ExchangeEvent `json:"event"`
+	Receipt           string        `json:"receipt,omitempty"`
+}
+
+// ExchangeReplay is scoped to the caller's read-only rebuild. The digest
+// covers the fixed, ordered set and is never accepted as a delivery receipt.
+type ExchangeReplay struct {
+	ID        string    `json:"id"`
+	State     string    `json:"state"`
+	Revision  uint64    `json:"revision"`
+	Selected  int       `json:"selected"`
+	Completed int       `json:"completed"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	Digest    string    `json:"digest,omitempty"`
 }
 
 type ExchangeStatus struct {
-	TenantID      TenantID           `json:"tenantId"`
-	Producer      Source             `json:"producer"`
-	Source        string             `json:"source,omitempty"`
-	Revision      uint64             `json:"revision"`
-	State         string             `json:"state"`
-	EventType     string             `json:"eventType,omitempty"`
-	SubjectPrefix string             `json:"subjectPrefix,omitempty"`
-	Destination   string             `json:"destination,omitempty"`
-	CanApprove    bool               `json:"canApprove"`
-	CanOperate    bool               `json:"canOperate"`
-	More          bool               `json:"more"`
-	Deliveries    []ExchangeDelivery `json:"deliveries"`
+	JetStreamEnabled bool               `json:"jetStreamEnabled"`
+	Subscription     string             `json:"subscription"`
+	Subscriptions    []string           `json:"subscriptions"`
+	Transport        string             `json:"transport"`
+	RatePerSecond    int                `json:"ratePerSecond"`
+	CanReplay        bool               `json:"canReplay"`
+	Replay           *ExchangeReplay    `json:"replay,omitempty"`
+	TenantID         TenantID           `json:"tenantId"`
+	Producer         Source             `json:"producer"`
+	Source           string             `json:"source,omitempty"`
+	Revision         uint64             `json:"revision"`
+	State            string             `json:"state"`
+	EventType        string             `json:"eventType,omitempty"`
+	SubjectPrefix    string             `json:"subjectPrefix,omitempty"`
+	Destination      string             `json:"destination,omitempty"`
+	CanApprove       bool               `json:"canApprove"`
+	CanOperate       bool               `json:"canOperate"`
+	More             bool               `json:"more"`
+	Deliveries       []ExchangeDelivery `json:"deliveries"`
 }

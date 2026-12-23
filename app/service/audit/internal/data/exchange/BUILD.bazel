@@ -3,8 +3,12 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "exchange",
     srcs = [
+        "inbox.go",
+        "jetstream.go",
         "ledger.go",
         "projection.go",
+        "recovery.go",
+        "replay.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/audit/internal/data/exchange",
     visibility = ["//app/service/audit:__subpackages__"],
@@ -14,5 +18,7 @@ matrix_go_library(
         "//app/service/audit/internal/usecase/exchange",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )

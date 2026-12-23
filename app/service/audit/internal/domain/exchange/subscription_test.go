@@ -1,8 +1,10 @@
 package exchange
 
 import (
-	auditv1 "github.com/xiak/matrix/api/audit/v1"
 	"testing"
+	"time"
+
+	auditv1 "github.com/xiak/matrix/api/audit/v1"
 )
 
 func TestSubscriptionIsClosedAndFenced(t *testing.T) {
@@ -72,5 +74,72 @@ func TestSubscriptionIsClosedAndFenced(t *testing.T) {
 	r.SubjectPrefix = "*"
 	if Validate(r) == nil {
 		t.Fatal("unbounded expression")
+	}
+}
+
+func TestIsolatedSubscriptionsAndRestrictedRebuilds(t *testing.T) {
+	r := auditv1.ExchangeRequest{Producer: auditv1.SourceDevOps, Command: "preview", Subscription: "orders-1", RequestID: "plan", Revision: 2, Destination: Destination, Transport: JetStream, RatePerSecond: 10, EventType: Completed}
+	if err := Validate(r); err != nil {
+		t.Fatal(err)
+	}
+	original := Subscription{State: "VERIFIED", Revision: 2}
+	approved, err := original.Apply("operator", r, 0)
+	if err != nil || approved.Transport != JetStream || approved.Rate != 10 || original.Rate != 0 {
+		t.Fatal("preview must pin the transport and budget")
+	}
+	for _, change := range []func(*auditv1.ExchangeRequest){
+		func(v *auditv1.ExchangeRequest) { v.Subscription = "orders.>" },
+		func(v *auditv1.ExchangeRequest) { v.Subscription = "X" },
+		func(v *auditv1.ExchangeRequest) { v.Transport = "http://destination" },
+		func(v *auditv1.ExchangeRequest) { v.RatePerSecond = 101 },
+		func(v *auditv1.ExchangeRequest) { v.RatePerSecond = -1 },
+		func(v *auditv1.ExchangeRequest) { v.ReplayLimit = 1 },
+		func(v *auditv1.ExchangeRequest) { v.Command = "approve" },
+		func(v *auditv1.ExchangeRequest) { v.Command = "send"; v.DeliveryID = "item" },
+	} {
+		other := r
+		change(&other)
+		if Validate(other) == nil {
+			t.Errorf("unexpectedly accepted %+v", other)
+		}
+	}
+	for _, cmd := range []string{"startReplay", "advanceReplay", "cancelReplay"} {
+		if (Grant{Operate: true, Approve: true}).Allows(cmd) || !(Grant{Replay: true}).Allows(cmd) {
+			t.Fatal("rebuild requires an explicit grant")
+		}
+	}
+	for _, cmd := range []string{"collect", "send", "redrive", "approveRedrive", "reconcile", "activate"} {
+		if (Grant{Replay: true}).Allows(cmd) {
+			t.Fatal("rebuild grant allowed", cmd)
+		}
+	}
+	for _, limit := range []int{-1, 0, 1, 1000, 1001} {
+		v := auditv1.ExchangeRequest{Producer: auditv1.SourceDevOps, Command: "startReplay", Revision: 5, RequestID: "r", ReplayLimit: limit}
+		if (Validate(v) == nil) != (limit > 0 && limit <= 1000) {
+			t.Fatal(limit)
+		}
+	}
+}
+func TestDeadLetterNeedsNegativeEvidenceAndIndependentApproval(t *testing.T) {
+	for attempt := 1; attempt < 3; attempt++ {
+		state, why, wait := MissingReceipt(attempt, 2*time.Second)
+		if state != "PENDING" || why != "RECEIPT_MISSING" || wait != time.Duration(200<<(attempt-1)+100)*time.Millisecond {
+			t.Fatal(state, why, wait)
+		}
+	}
+	state, why, wait := MissingReceipt(3, 0)
+	if state != "DEAD" || why != "RETRY_EXHAUSTED" || wait != 0 {
+		t.Fatal(state, why, wait)
+	}
+	for _, cmd := range []string{"requestRedrive", "approveRedrive", "redrive"} {
+		if Redrive(cmd, "a", "a", "b", "UNKNOWN", true) == nil || Redrive(cmd, "a", "a", "b", "DEAD", false) == nil {
+			t.Fatal("unresolved or already committed", cmd)
+		}
+	}
+	if Redrive("approveRedrive", "a", "a", "", "DEAD", true) != ErrForbidden ||
+		Redrive("redrive", "b", "a", "b", "DEAD", true) != ErrForbidden ||
+		Redrive("redrive", "a", "a", "a", "DEAD", true) == nil ||
+		Redrive("redrive", "a", "a", "b", "DEAD", true) != nil {
+		t.Fatal("separation of duties")
 	}
 }

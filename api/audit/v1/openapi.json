@@ -10820,8 +10820,28 @@
       "ExchangeDelivery": {
         "additionalProperties": false,
         "properties": {
+          "attempts": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "canApproveRedrive": {
+            "type": "boolean"
+          },
+          "canRedrive": {
+            "type": "boolean"
+          },
           "event": {
             "$ref": "#/components/schemas/ExchangeEvent"
+          },
+          "failure": {
+            "enum": [
+              "RECEIPT_MISSING",
+              "RETRY_EXHAUSTED",
+              "CONTENT_MISMATCH",
+              "TRANSPORT_UNAVAILABLE",
+              "RECEIVER_UNAVAILABLE"
+            ]
           },
           "id": {
             "$ref": "#/components/schemas/ID"
@@ -10829,16 +10849,29 @@
           "receipt": {
             "type": "string"
           },
+          "redrive": {
+            "enum": [
+              "REQUESTED",
+              "APPROVED"
+            ]
+          },
+          "retryAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
           "state": {
             "enum": [
               "PENDING",
               "UNKNOWN",
               "CONFIRMED",
-              "QUARANTINED"
+              "QUARANTINED",
+              "DEAD"
             ]
           }
         },
         "required": [
+          "attempts",
+          "canApproveRedrive",
+          "canRedrive",
           "event",
           "id",
           "state"
@@ -11100,6 +11133,53 @@
         ],
         "type": "object"
       },
+      "ExchangeReplay": {
+        "additionalProperties": false,
+        "properties": {
+          "completed": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "selected": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "RUNNING",
+              "COMPLETE",
+              "CANCELLED",
+              "EXPIRED",
+              "INVALIDATED"
+            ]
+          }
+        },
+        "required": [
+          "completed",
+          "expiresAt",
+          "id",
+          "revision",
+          "selected",
+          "state"
+        ],
+        "type": "object"
+      },
       "ExchangeRequest": {
         "additionalProperties": false,
         "properties": {
@@ -11116,7 +11196,13 @@
               "reconcile",
               "pause",
               "resume",
-              "revoke"
+              "revoke",
+              "requestRedrive",
+              "approveRedrive",
+              "redrive",
+              "startReplay",
+              "advanceReplay",
+              "cancelReplay"
             ]
           },
           "deliveryId": {
@@ -11138,6 +11224,19 @@
               "DEVOPS"
             ]
           },
+          "ratePerSecond": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "replayId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "replayLimit": {
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          },
           "requestId": {
             "$ref": "#/components/schemas/ID"
           },
@@ -11149,6 +11248,16 @@
           "subjectPrefix": {
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
             "type": "string"
+          },
+          "subscription": {
+            "pattern": "^[a-z][a-z0-9-]{0,31}$",
+            "type": "string"
+          },
+          "transport": {
+            "enum": [
+              "postgres",
+              "jetstream"
+            ]
           }
         },
         "required": [
@@ -11166,6 +11275,9 @@
           "canOperate": {
             "type": "boolean"
           },
+          "canReplay": {
+            "type": "boolean"
+          },
           "deliveries": {
             "items": {
               "$ref": "#/components/schemas/ExchangeDelivery"
@@ -11179,6 +11291,9 @@
           "eventType": {
             "type": "string"
           },
+          "jetStreamEnabled": {
+            "type": "boolean"
+          },
           "more": {
             "type": "boolean"
           },
@@ -11187,6 +11302,14 @@
               "PAAS",
               "DEVOPS"
             ]
+          },
+          "ratePerSecond": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "replay": {
+            "$ref": "#/components/schemas/ExchangeReplay"
           },
           "revision": {
             "maximum": 9007199254740991,
@@ -11202,19 +11325,43 @@
           "subjectPrefix": {
             "type": "string"
           },
+          "subscription": {
+            "pattern": "^[a-z][a-z0-9-]{0,31}$",
+            "type": "string"
+          },
+          "subscriptions": {
+            "items": {
+              "pattern": "^[a-z][a-z0-9-]{0,31}$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
           "tenantId": {
             "$ref": "#/components/schemas/TenantID"
+          },
+          "transport": {
+            "enum": [
+              "postgres",
+              "jetstream"
+            ]
           }
         },
         "required": [
           "canApprove",
           "canOperate",
+          "canReplay",
           "deliveries",
+          "jetStreamEnabled",
           "more",
           "producer",
+          "ratePerSecond",
           "revision",
           "state",
-          "tenantId"
+          "subscription",
+          "subscriptions",
+          "tenantId",
+          "transport"
         ],
         "type": "object"
       },
@@ -12149,6 +12296,9 @@
           "422": {
             "$ref": "#/components/responses/ProblemResponse"
           },
+          "429": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
           "500": {
             "$ref": "#/components/responses/ProblemResponse"
           },
@@ -12161,7 +12311,7 @@
             "UserSession": []
           }
         ],
-        "summary": "Manage or advance a scoped read-only evidence subscription"
+        "summary": "Manage isolated delivery, recovery and read-only replay"
       }
     },
     "/v1/installation:verify": {

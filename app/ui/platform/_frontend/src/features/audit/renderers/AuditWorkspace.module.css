@@ -63,3 +63,7 @@
   .detailMeta { justify-content: space-between; }
   .evidence > div { grid-template-columns: minmax(0, 1fr); gap: var(--xiak-spacing-narrow); padding-block: var(--xiak-spacing-tight); }
 }
+
+.subscriptionControls { display: flex; gap: var(--xiak-spacing-default); flex-wrap: wrap; align-items: center; min-width: 0; overflow-wrap: anywhere; }
+.subscriptionControls > * { max-width: 100%; min-width: 0; }
+.subscriptionControls > button { align-self: flex-end; }

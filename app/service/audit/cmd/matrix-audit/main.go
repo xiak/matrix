@@ -130,6 +130,14 @@ func run(ctx context.Context) error {
 		if pool, err := exchangePool(ctx, path); err == nil && config.installationID != "" {
 			defer pool.Close()
 			pilot = &exchange.Service{Outlet: workflow, Ledger: &ledger.Ledger{Pool: pool}}
+			if secret := os.Getenv("MATRIX_AUDIT_JETSTREAM_PASSWORD_FILE"); secret != "" {
+				if password, readErr := processconfig.ReadText(secret, 256, true); readErr == nil && len(password) >= 32 {
+					pilot.Broker = ledger.NewBroker(password)
+					defer pilot.Broker.Close()
+				} else {
+					fmt.Fprintln(os.Stderr, "Optional event handoff configuration unavailable")
+				}
+			}
 		} else {
 			if pool != nil {
 				pool.Close()
