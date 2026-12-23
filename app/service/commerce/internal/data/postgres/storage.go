@@ -103,7 +103,7 @@ func (db Database) Check(ctx context.Context) error {
 
 func (db Database) Registry(ctx context.Context) (r publication.Registry, err error) {
 	err = db.Pool.QueryRow(ctx, `SELECT coalesce((SELECT snapshot FROM commerce.publication_history ORDER BY revision DESC LIMIT 1),'{}'::jsonb)
- FROM commerce.active WHERE fingerprint=$1`, db.fingerprint).Scan(&r)
+ FROM commerce.active WHERE fingerprint=$1 AND NOT pg_is_in_recovery()`, db.fingerprint).Scan(&r)
 	return
 }
 func (db Database) RecordRelease(ctx context.Context, r publication.Registry, c publication.Change, account, actor string) error {

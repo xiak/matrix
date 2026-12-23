@@ -156,7 +156,10 @@ func (c *Continuity) Monitor(ctx context.Context) error {
 		// compare the last committed pulse inside the majority log.
 		active := current.Owner == c.Site
 		if active || time.Since(since) > 2400*time.Millisecond {
-			if c.Log.Sync(round) == nil {
+			// An ordinary owner pulse already requires majority commit and
+			// checks the epoch in the state machine. A redundant read round
+			// can starve the heartbeat behind busy confirmation readers.
+			if active && current.Drain == 0 || c.Log.Sync(round) == nil {
 				state := c.status()
 				if state.Epoch == current.Epoch && c.Dispatch.Status().Healthy && (active || state.Prepared) {
 					e := domain.Election{Site: c.Site, Epoch: current.Epoch}

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	notification "github.com/xiak/matrix/api/notification/v1"
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/cost"
 	"github.com/xiak/matrix/app/service/commerce/internal/domain/quote"
 	"io"
@@ -63,6 +64,9 @@ type siteCommand struct {
 	Op                     string
 	Group, Contract, Trust string
 	Routes                 doc
+	Sources                []string
+	Policy                 json.RawMessage
+	Database               string
 }
 type observationRow struct {
 	ID, Kind, Channel, State string
@@ -70,6 +74,7 @@ type observationRow struct {
 }
 type siteRead struct {
 	URL, Cache, Queue string
+	Entry, Registry   string
 	CPU               map[string]int64
 	Network           int64
 	Drained           bool
@@ -82,14 +87,19 @@ type recoveryHost struct {
 	key                  []byte
 	ip                   string
 	address, replication atomic.Value
+	entry, authority     atomic.Value
 	password, imageID    string
 	carried              map[string]int64
 }
 
 var labels = []string{"router", "next", "witness"}
 
-func (l *recoveryHost) forward(port string, target *atomic.Value) {
-	s, e := net.Listen("tcp4", l.ip+":"+port)
+func (l *recoveryHost) forward(port string, target *atomic.Value) string {
+	bind := l.ip + ":" + port
+	if l.ip == "" {
+		bind = "127.0.0.1:0"
+	}
+	s, e := net.Listen("tcp4", bind)
 	check(l.t, e)
 	l.t.Cleanup(func() { s.Close() })
 	go func() {
@@ -114,8 +124,12 @@ func (l *recoveryHost) forward(port string, target *atomic.Value) {
 			}()
 		}
 	}()
+	return "https://" + s.Addr().String()
 }
 
+func (l *recoveryHost) gates() (string, string) {
+	return []string{"front", "frontnext"}[l.slot], "auth" + labels[l.slot]
+}
 func (l *recoveryHost) sample() siteRead {
 	out := siteRead{CPU: map[string]int64{}}
 	name := labels[l.slot]
@@ -136,6 +150,13 @@ func (l *recoveryHost) sample() siteRead {
 			key = "rabbitmq"
 		}
 		out.CPU[key] = l.carried[key] + n*1000
+	}
+	if l.slot < 2 {
+		front, auth := l.gates()
+		if l.containers[front] != "" {
+			out.CPU["edge"] = l.carried["edge"] + containerCPU(l.trial, front)
+			out.CPU["authority"] = l.carried["authority"] + containerCPU(l.trial, auth)
+		}
 	}
 	if l.ip != "" {
 		s, e := os.ReadFile("/sys/class/net/mxha/statistics/tx_bytes")
@@ -161,6 +182,35 @@ func (l *recoveryHost) operate(cmd siteCommand) siteRead {
 			l.start(mq, 0, []string{"-e", "RABBITMQ_DEFAULT_USER=notify", "-e", "RABBITMQ_DEFAULT_PASS=" + pw, "--hostname", mq, "-e", "RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2"}, "rabbitmq:3.13-alpine")
 		}
 		return siteRead{Cache: l.containers[cache], Queue: l.containers[mq]}
+	case "gates":
+		if l.slot >= 2 || len(cmd.Sources) != 2 || len(cmd.Policy) == 0 || cmd.Database == "" {
+			l.t.Fatal("invalid authorization deployment")
+		}
+		front, auth := l.gates()
+		opts := l.options("COMMERCE", map[string][]byte{"POLICY_FILE": cmd.Policy, "DATABASE_DSN_FILE": []byte(cmd.Database)}, map[string]string{"IAM_ENDPOINT": "https://unused.invalid"})
+		l.authority.Store(l.start(auth, 8443, opts, l.image("matrix-commerce", "1.0.0-"+auth)))
+		opts = l.options("NOTIFICATION", map[string][]byte{"CONFIG_FILE": raw(doc{"ingress": cmd.Sources}), "TRUST_FILE": []byte(cmd.Trust)}, map[string]string{})
+		opts = append(opts, "-e", "SSL_CERT_FILE=/tmp/private/TRUST_FILE")
+		image := l.imageID
+		if image == "" {
+			image = l.image("matrix-notification", "edge")
+		}
+		l.entry.Store(l.start(front, 8443, opts, image))
+		return siteRead{Entry: l.forward("18308", &l.entry), Registry: l.forward("18309", &l.authority)}
+	case "recover-gates":
+		front, auth := l.gates()
+		l.docker("start", l.containers[auth], l.containers[front])
+		l.authority.Store(l.docker("port", l.containers[auth], "8443"))
+		l.entry.Store(l.docker("port", l.containers[front], "8443"))
+		return siteRead{}
+	case "isolate", "resume":
+		_, auth := l.gates()
+		op := "pause"
+		if cmd.Op == "resume" {
+			op = "unpause"
+		}
+		l.docker(op, l.containers[auth])
+		return siteRead{}
 	case "deploy":
 		if l.containers[name] != "" || cmd.Group == "" || l.password == "" {
 			l.t.Fatal("deployment")
@@ -193,8 +243,9 @@ func (l *recoveryHost) operate(cmd siteCommand) siteRead {
 		}
 		sample := l.sample()
 		l.carried = sample.CPU
-		l.docker("kill", l.containers[name], l.containers[mq], l.containers[cache])
-		for _, s := range []string{name, mq, cache} {
+		front, auth := l.gates()
+		l.docker("kill", l.containers[front], l.containers[auth], l.containers[name], l.containers[mq], l.containers[cache])
+		for _, s := range []string{name, mq, cache, front, auth} {
 			if l.docker("inspect", "--format", "{{.State.Running}}", l.containers[s]) != "false" {
 				l.t.Fatal("incomplete site loss")
 			}
@@ -310,17 +361,46 @@ func (m mesh) serveSite(t *testing.T) {
 
 type sinkWindow struct {
 	sync.Mutex
-	success             map[string]time.Time
-	times               []time.Time
-	duplicates, invalid int
-	duplicateOf         []time.Time
+	success                                   map[string]time.Time
+	times                                     []time.Time
+	duplicates, invalid                       int
+	missing, repeatMissing, proofs, confirmed int
+	duplicateOf                               []time.Time
 }
 
 func (x *trial) protectedReceiver(b string) (subscriber, *sinkWindow) {
 	s := &sandbox{secret: secret(), mailbox: "localhost:2525"}
 	sub := subscriber{b, secret(), secret(), s}
 	v := &sinkWindow{success: map[string]time.Time{}}
+	uncertain := map[string]bool{}
+	for i := 0; i < 9996; i += 64 {
+		uncertain[digest(fmt.Sprintf("%s/service-%05d", b, i))] = true
+	}
 	s.webhook = internal(x.serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			v.Lock()
+			defer v.Unlock()
+			id, nonce := r.Header.Get("Idempotency-Key"), r.Header.Get("X-Matrix-Challenge")
+			sign := func(purpose string) string {
+				mac := hmac.New(sha256.New, []byte(s.secret))
+				fmt.Fprintf(mac, "matrix.notification.receipt.v1\n%s\n%s\n%s", purpose, id, nonce)
+				return hex.EncodeToString(mac.Sum(nil))
+			}
+			v.proofs++
+			if len(id) != 64 || len(nonce) < 20 || !hmac.Equal([]byte(r.Header.Get("X-Matrix-Signature")), []byte(sign("query"))) {
+				v.invalid++
+				w.WriteHeader(403)
+				return
+			}
+			if _, ok := v.success[id]; !ok {
+				w.WriteHeader(404)
+				return
+			}
+			v.confirmed++
+			w.Header().Set("X-Matrix-Receipt", sign("delivered"))
+			w.WriteHeader(204)
+			return
+		}
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 2048))
 		mac := hmac.New(sha256.New, []byte(s.secret))
 		mac.Write(body)
@@ -334,11 +414,20 @@ func (x *trial) protectedReceiver(b string) (subscriber, *sinkWindow) {
 		}
 		if _, exists := v.success[msg.DeliveryID]; exists {
 			v.duplicates++
+			if uncertain[msg.DeliveryID] {
+				v.repeatMissing++
+			}
 			v.duplicateOf = append(v.duplicateOf, v.success[msg.DeliveryID])
 		} else {
 			at := time.Now()
 			v.success[msg.DeliveryID] = at
 			v.times = append(v.times, at)
+			// The receiver committed, but its response reported an upstream failure.
+			if uncertain[msg.DeliveryID] {
+				v.missing++
+				w.WriteHeader(503)
+				return
+			}
 		}
 		w.WriteHeader(204)
 	})))
@@ -371,14 +460,19 @@ func (g notificationTrial) waitSite(url string, owner uint64) siteStatus {
 // different site separately from a client resubmission or a /ready probe.
 type ingressCounts struct {
 	http.RoundTripper
-	retried, unknown atomic.Int64
+	retried, unknown, calls, secondaryOK atomic.Int64
+	alternate                            string
 }
 
 func (c *ingressCounts) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.calls.Add(1)
 	resp, e := c.RoundTripper.RoundTrip(r)
 	if e != nil {
 		c.unknown.Add(1)
 		return resp, e
+	}
+	if resp.StatusCode == 200 && "https://"+r.URL.Host == c.alternate {
+		c.secondaryOK.Add(1)
 	}
 	n, parse := strconv.Atoi(resp.Header.Get("X-Matrix-Ingress-Attempts"))
 	if parse != nil || n < 1 || n > 3 {
@@ -393,6 +487,7 @@ func TestNotificationRecovery(t *testing.T) {
 	if os.Getenv("MATRIX_POOL_COSTS") != "recovery" || os.Getenv("MATRIX_PUBLICATION_BIN") == "" {
 		t.Skip("isolated three-voter trial")
 	}
+	dual := os.Getenv("MATRIX_RECOVERY_PROFILE") != "single"
 	placement := recoveryMesh(t)
 	remote := len(placement.Hosts) > 0
 	if remote && placement.Local != 2 {
@@ -405,18 +500,26 @@ func TestNotificationRecovery(t *testing.T) {
 	origins := []string{"https://router:8443", "https://next:8443"}
 	zones := []string{"a", "b", "c"}
 	roots := x.client.Transport.(*http.Transport).TLSClientConfig.RootCAs.Clone()
+	bundle := string(x.trust)
+	dbDSN := x.dsn("commerce_runtime", "postgres")
 	if remote {
 		for i, h := range placement.Hosts {
 			zones[i] = h.Zone
 			if i < 2 {
 				ctrl[i] = placement.link(t, i)
 				origins[i] = "https://" + h.IP + ":18303"
+				bundle += h.Entrance
 				if !roots.AppendCertsFromPEM([]byte(h.Entrance)) {
 					t.Fatal("untrusted endpoint")
 				}
 			} else {
 				site := placement.host(t, x, i)
 				site.imageID = image
+				// Only the per-run encrypted network can reach this runtime-role connection.
+				var db atomic.Value
+				db.Store(x.docker("port", x.containers["database"], "5432"))
+				site.forward("18307", &db)
+				dbDSN = strings.Replace(dbDSN, "database:5432", h.IP+":18307", 1)
 				ctrl[i] = site.operate
 			}
 		}
@@ -456,33 +559,59 @@ func TestNotificationRecovery(t *testing.T) {
 	}
 	routes := c.routerConfig(0, "", a.sinks, map[string]doc{"audit": a.route(), "tenancy": b.route()}, g.collector)["routes"].(doc)
 	routes["operatorDigest"] = digest(operator)
+	x.entryTrust = []byte(bundle)
+	var gates [2]siteRead
+	for i := 0; i < 2; i++ {
+		if i == 1 && !dual {
+			break
+		}
+		gates[i] = ctrl[i](siteCommand{Op: "gates", Sources: origins, Trust: bundle, Policy: raw(c.policy), Database: dbDSN})
+		x.entry[i] = gates[i].Entry
+		if !remote {
+			x.entry[i] = []string{"https://front:8443", "https://frontnext:8443"}[i]
+		}
+	}
+	routes["registry"] = gates[0].Registry
+	if !remote {
+		routes["registry"] = "https://authrouter:8443"
+	}
+	if dual {
+		routes["alternateRegistry"] = gates[1].Registry
+		if !remote {
+			routes["alternateRegistry"] = "https://authnext:8443"
+		}
+		for _, m := range g.subscribers {
+			routes["subscriptions"].(map[string]doc)[m.binding]["verifyReceipt"] = true
+		}
+	}
 
 	tr := x.client.Transport.(*http.Transport).Clone()
 	tr.TLSClientConfig.RootCAs = roots
 	tr.MaxIdleConnsPerHost = 160
 	x.client = &http.Client{Transport: tr, Timeout: 7 * time.Second}
 	t.Cleanup(x.client.CloseIdleConnections)
-	cmd := siteCommand{Op: "deploy", Group: secret(), Contract: digest(string(raw(routes))), Trust: string(x.trust), Routes: routes}
-	var addr [3]string
-	for i, op := range ctrl {
-		if i == 2 {
-			cmd.Routes = nil
+	for i, v := range gates {
+		if v.Registry != "" {
+			x.ready([]string{"authrouter", "authnext"}[i], v.Registry)
 		}
-		addr[i] = op(cmd).URL
 	}
-	t.Log("three sites provisioned", zones)
+	cmd := siteCommand{Op: "deploy", Group: secret(), Contract: digest(string(raw(routes))), Trust: bundle, Routes: routes}
+	var addr [3]string
+	// Commission A with the witness before admitting the second
+	// contender. Bootstrap is not a simulated takeover.
+	witness := cmd
+	witness.Routes = nil
+	addr[2] = ctrl[2](witness).URL
+	addr[0] = ctrl[0](cmd).URL
 	g.waitSite(addr[0], 1)
+	addr[1] = ctrl[1](cmd).URL
+	t.Log("three sites provisioned", zones)
 	g.waitSite(addr[1], 1)
-	// Public service address is independent of both notification sites.
-	// In local mode only, use separate names for the two serving containers.
-	bundle := string(x.trust)
-	if remote {
-		bundle = placement.Hosts[0].Entrance + placement.Hosts[1].Entrance
-	}
-	opts := x.options("NOTIFICATION", map[string][]byte{"CONFIG_FILE": raw(doc{"ingress": origins}), "TRUST_FILE": []byte(bundle)}, map[string]string{})
-	opts = append(opts, "-e", "SSL_CERT_FILE=/tmp/private/TRUST_FILE")
-	g.url = "https://" + x.start("front", 8443, opts, image)
+	g.url = gates[0].Entry
 	x.ready("front", g.url)
+	if dual {
+		x.ready("frontnext", gates[1].Entry)
+	}
 	source, tenantKey := secret(), secret()
 	audit := g.consumerChannel("audit", a.key, source, "webhook")
 	tenants := g.consumerChannel("tenancy", b.key, tenantKey, "webhook")
@@ -508,7 +637,7 @@ func TestNotificationRecovery(t *testing.T) {
 	prices := quote.Pricing{TargetBPS: 3000, BudgetMinor: 100, ForecastMinor: 50}
 	tariff := plan.Tariff
 	// Three-site capacity and all encrypted traffic, priced once before ingress.
-	projected := recoveryBill(t, tariff, 260000, nil, 512<<20, 2*count)
+	projected := recoveryBill(t, tariff, 260000, nil, 512<<20, 2*count, dual)
 	prices.ForecastMinor = (projected.Total + 19999999) / 20000000
 	assessment, e := prices.AssessBundle(1, projected.Total, 2*count, count)
 	check(t, e)
@@ -518,11 +647,11 @@ func TestNotificationRecovery(t *testing.T) {
 		for i, op := range ctrl {
 			out[i] = op(siteCommand{Op: "sample"})
 		}
-		out[2].CPU["edge"] = containerCPU(x, "front")
 		return out
 	}
-	metrics := &ingressCounts{RoundTripper: tr}
-	send := trial{client: &http.Client{Transport: metrics, Timeout: x.client.Timeout}}
+	metrics := &ingressCounts{RoundTripper: tr, alternate: gates[1].Entry}
+	submit := &http.Client{Transport: metrics, Timeout: x.client.Timeout}
+	var entry notification.Failover
 	baseline := samples()
 	start := time.Now()
 	for _, m := range g.subscribers {
@@ -537,7 +666,11 @@ func TestNotificationRecovery(t *testing.T) {
 					for prior := peak.Load(); n > prior && !peak.CompareAndSwap(prior, n); prior = peak.Load() {
 					}
 					for {
-						status, body, err := send.request(g.url, m.key, "messages", message)
+						headers := http.Header{}
+						headers.Set("Authorization", "Bearer "+m.key)
+						headers.Set("X-Matrix-Tenant", cBinding(m.binding))
+						headers.Set("X-Matrix-Subscription", m.binding)
+						status, body, err := entry.Post(t.Context(), submit, gates[0].Entry, gates[1].Entry, "messages", headers, raw(message), true)
 						if status == 200 && err == nil {
 							var row observationRow
 							if json.Unmarshal(body, &row) != nil || row.ID != id || row.Kind != kind(m.binding) || row.Accepted.IsZero() {
@@ -576,14 +709,38 @@ func TestNotificationRecovery(t *testing.T) {
 	loss := time.Now()
 	ctrl[0](siteCommand{Op: "kill"})
 	stopped := time.Now()
+	// Trigger actual SaaS work while the entry, authority and delivery
+	// processes are all down. The sources retain their own outboxes.
+	business("disaster")
+	var gatesRestoring time.Time
+	restoreEntry := func() {
+		gatesRestoring = time.Now()
+		ctrl[0](siteCommand{Op: "recover-gates"})
+	}
+	if !dual {
+		time.Sleep(time.Until(stopped.Add(10 * time.Second)))
+		restoreEntry()
+	}
 	standby := g.waitSite(addr[1], 2)
 	if standby.Epoch == 1 || before < 64 {
 		t.Fatal("no takeover", standby, before)
 	}
 	t.Log("takeover", time.Since(loss), "before", before, "epoch", standby.Epoch)
-	business("disaster")
-	g.call(g.url, a.key, "messages/service-00001", nil, 200)
-	time.Sleep(10 * time.Second)
+	live := gates[0].Entry
+	if dual {
+		live = gates[1].Entry
+	}
+	g.call(live, a.key, "messages/service-00001", nil, 200)
+	if dual {
+		time.Sleep(time.Until(stopped.Add(10 * time.Second)))
+		if mark() <= before || metrics.secondaryOK.Load() == 0 {
+			t.Fatal("no admissions before restoring failed processes")
+		}
+		restoreEntry()
+	}
+	x.ready("authrouter", gates[0].Registry)
+	x.ready("front", g.url)
+	time.Sleep(2 * time.Second)
 	if mark() <= before {
 		t.Fatal("no continued admissions")
 	}
@@ -650,6 +807,13 @@ func TestNotificationRecovery(t *testing.T) {
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
+	for i := range addr[:2] {
+		current := g.waitSite(addr[i], 1)
+		if current.Epoch != returned.Epoch {
+			t.Fatal("ownership changed after controlled return", returned.Epoch, current)
+		}
+	}
+	t.Log("ownership stable through drain", returned.Epoch)
 	// Stop the meters before moving ledger evidence to the verifier.
 	measured := samples()
 	span := time.Since(start).Milliseconds()
@@ -694,7 +858,7 @@ func TestNotificationRecovery(t *testing.T) {
 	if remote && bytes == 0 {
 		t.Fatal("no encrypted traffic")
 	}
-	report := doc{"forward_retries": metrics.retried.Load(), "unobserved": metrics.unknown.Load(), "stop_us": stopped.Sub(loss).Microseconds(), "regions": zones, "peak": peak.Load(), "duration_ms": elapsed, "direct": mark(), "retries": retries.Load(), "sites": final, "bytes": bytes, "primary": returned, "secondary": standby, "caught": caught, "ack_latency": quantiles(ack.latency), "takeover": interruption(t, ack.acks, stopped), "return": interruption(t, ack.acks, back), "return_us": returnTime.Microseconds()}
+	report := doc{"dual": dual, "entry_switches": metrics.calls.Load() - int64(mark()) - retries.Load(), "secondary_ok": metrics.secondaryOK.Load(), "gate_outage_us": gatesRestoring.Sub(stopped).Microseconds(), "forward_retries": metrics.retried.Load(), "unobserved": metrics.unknown.Load(), "stop_us": stopped.Sub(loss).Microseconds(), "regions": zones, "peak": peak.Load(), "duration_ms": elapsed, "direct": mark(), "retries": retries.Load(), "sites": final, "bytes": bytes, "primary": returned, "secondary": standby, "caught": caught, "ack_latency": quantiles(ack.latency), "takeover": interruption(t, ack.acks, stopped), "return": interruption(t, ack.acks, back), "return_us": returnTime.Microseconds()}
 	var attempts int64
 	for i, m := range g.subscribers {
 		schema := "tenancy"
@@ -735,19 +899,35 @@ func TestNotificationRecovery(t *testing.T) {
 			delete(rows, id)
 			elapsedUS = append(elapsedUS, row.Delivered.Sub(row.Accepted).Microseconds())
 		}
+		// The secondary must deliver both real source events before
+		// restoring either failed endpoint, not just catch up at the end.
+		var during int
+		for _, id := range ids[:4] {
+			at := window.success[digest(m.binding+"/"+id)]
+			if at.After(stopped) && at.Before(gatesRestoring) {
+				during++
+			}
+		}
+		if dual && during == 0 {
+			t.Fatal("SaaS did not reach standby while primary entry and authority were down", m.binding)
+		}
 		priorToStop := 0
 		for _, at := range window.duplicateOf {
 			if !at.After(stopped) {
 				priorToStop++
 			}
 		}
-		report[m.binding] = doc{"duplicate_original_before_stop": priorToStop, "delivered": len(ids), "business": 4, "duplicates": window.duplicates, "takeover": interruption(t, window.times, stopped), "return": interruption(t, window.times, back), "delay": quantiles(elapsedUS)}
-		attempts += int64(len(ids) + window.duplicates)
+		report[m.binding] = doc{"during_failure": during, "duplicate_original_before_stop": priorToStop, "faults": window.missing, "repeated_faults": window.repeatMissing, "checks": window.proofs, "verified": window.confirmed, "delivered": len(ids), "business": 4, "duplicates": window.duplicates, "takeover": interruption(t, window.times, stopped), "return": interruption(t, window.times, back), "delay": quantiles(elapsedUS)}
+		if window.missing != 157 || dual && (window.confirmed == 0 || window.repeatMissing >= window.missing) {
+			t.Fatal("external acknowledgement not exercised", m.binding, window.missing, window.confirmed, window.repeatMissing)
+		}
+		// Price every provider request, including the receipt query.
+		attempts += int64(len(ids) + window.duplicates + window.proofs)
 		duplicates := window.duplicates
 		window.Unlock()
 		t.Log(m.binding, "10000 IDs both journals, 4 real SaaS records, foreign reads denied", duplicates, "duplicate callbacks, first delivery before stop", priorToStop)
 	}
-	expense := recoveryBill(t, tariff, elapsed, final[:], bytes, attempts)
+	expense := recoveryBill(t, tariff, elapsed, final[:], bytes, attempts, dual)
 	revenue, actual, e := prices.SettleBundle(price, expense.Total, 2*count, count)
 	check(t, e)
 	report["forecast"] = projected
@@ -756,6 +936,24 @@ func TestNotificationRecovery(t *testing.T) {
 	report["assessment"] = actual
 	if actual.BelowTarget {
 		t.Error("margin alert")
+	}
+	if dual {
+		// Expire any routing preference. A paused primary is a silent
+		// socket, not a fast refusal. The secondary must read revocations.
+		ctrl[0](siteCommand{Op: "isolate"})
+		c.change("tenancy", "pause", 0, 204)
+		g.call(addr[0], b.key, "messages", doc{"id": "paused", "kind": kind(b.binding), "channel": "webhook"}, 403)
+		g.call(addr[0], a.key, "messages/service-00001", nil, 200)
+		ctrl[1](siteCommand{Op: "isolate"})
+		g.call(addr[0], a.key, "messages/service-00001", nil, 503)
+		g.call(addr[0], a.key, "messages", doc{"id": "unauthorized", "kind": kind(a.binding), "channel": "webhook"}, 503)
+		ctrl[1](siteCommand{Op: "resume"})
+		ctrl[0](siteCommand{Op: "resume"})
+		g.waitSite(addr[0], 1)
+		c.change("tenancy", "resume", 0, 204)
+		g.call(g.url, a.key, "messages/unauthorized", nil, 404)
+		g.call(g.url, b.key, "messages/paused", nil, 404)
+		t.Log("live revocation seen through alternate, loss of both authorities failed closed")
 	}
 	// A solitary former primary cannot issue new receipts or serve stale ones.
 	ctrl[1](siteCommand{Op: "pause"})
@@ -795,10 +993,10 @@ func interruption(t *testing.T, times []time.Time, when time.Time) doc {
 }
 
 type protectionExpense struct {
-	Primary, Secondary, Witness, Ingress, Traffic, Channel, Labor, Total int64
+	Primary, Secondary, Witness, Ingress, Authority, Traffic, Channel, Labor, Total int64
 }
 
-func recoveryBill(t *testing.T, tariff cost.DeliveryTariff, ms int64, sites []siteRead, wire, attempts int64) protectionExpense {
+func recoveryBill(t *testing.T, tariff cost.DeliveryTariff, ms int64, sites []siteRead, wire, attempts int64, dual bool) protectionExpense {
 	n := func(rate cost.Rate, v int64) int64 { amount, e := rate.Nano(v); check(t, e); return amount }
 	resource := func(i int, key string) int64 {
 		cpu := ms * 700000
@@ -809,13 +1007,17 @@ func recoveryBill(t *testing.T, tariff cost.DeliveryTariff, ms int64, sites []si
 				t.Fatal("cost meter missing")
 			}
 		}
-		if key == "edge" {
+		if key == "edge" || key == "authority" {
 			key = "matrix-notification"
 		}
 		return n(tariff.CPU, cpu) + n(tariff.Running[key], ms)
 	}
 	station := func(i int) int64 { return resource(i, "matrix-notification") + resource(i, "redis") }
-	p := protectionExpense{Primary: station(0) + resource(0, "rabbitmq"), Secondary: station(1) + resource(1, "rabbitmq"), Witness: station(2), Ingress: resource(2, "edge"), Traffic: n(tariff.Egress, wire), Channel: n(tariff.Webhook, attempts), Labor: n(tariff.Labor, (ms*tariff.LaborBPS+9999)/10000)}
-	p.Total = p.Primary + p.Secondary + p.Witness + p.Ingress + p.Traffic + p.Channel + p.Labor
+	p := protectionExpense{Primary: station(0) + resource(0, "rabbitmq"), Secondary: station(1) + resource(1, "rabbitmq"), Witness: station(2), Ingress: resource(0, "edge"), Authority: resource(0, "authority"), Traffic: n(tariff.Egress, wire), Channel: n(tariff.Webhook, attempts), Labor: n(tariff.Labor, (ms*tariff.LaborBPS+9999)/10000)}
+	if dual {
+		p.Ingress += resource(1, "edge")
+		p.Authority += resource(1, "authority")
+	}
+	p.Total = p.Primary + p.Secondary + p.Witness + p.Ingress + p.Authority + p.Traffic + p.Channel + p.Labor
 	return p
 }

@@ -172,8 +172,13 @@ func (m *member) run(list <-chan amqp.Delivery) {
 	}
 	// Lease only the next dispatch window. Deep broker queues renew Redis
 	// tickets before the first copy reaches a worker, starving slow channels.
-	const readyLimit = 32
-	ticker := time.NewTicker(100 * time.Millisecond)
+	readyLimit, interval := 32, 100*time.Millisecond
+	// Match a protected consumer window. A long round-trip must not
+	// leave half the workers waiting for the next lease.
+	if p.Protected {
+		readyLimit, interval = 64, 45*time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {

@@ -83,8 +83,17 @@ func NewReplica(ctx context.Context, v *Votes, peers Consensus, site uint64, bin
 	return r, nil
 }
 
-func (r *Replica) apply(ctx context.Context, index uint64, raw []byte) error {
-	prior := r.current.Load()
+// Stage a contiguous committed prefix. Redis still checks every predecessor
+// and persists each script atomically. The process publishes no progress
+// or successful response until the complete pipeline has been confirmed.
+type projectionBatch struct {
+	tail    view
+	pipe    redis.Pipeliner
+	results []func() error
+}
+
+func (r *Replica) stage(ctx context.Context, batch *projectionBatch, index uint64, raw []byte) error {
+	prior := batch.tail
 	if index != prior.applied+1 {
 		return domain.Invalid
 	}
@@ -131,21 +140,28 @@ func (r *Replica) apply(ctx context.Context, index uint64, raw []byte) error {
 	if e != nil {
 		return e
 	}
-	values, e := project.Run(ctx, r.log.client, []string{logKey}, p.At, encoded, index-1, index, snapshot, flag(state.Drain != 0)).Slice()
-	if e != nil {
-		return e
-	}
-	if len(values) != len(ops) {
-		return domain.Invalid
-	}
-	r.current.Store(&view{state, index})
-	if ch, ok := r.waiting.LoadAndDelete(p.Token); ok {
-		ch.(chan result) <- result{values, reject}
-	}
+	command := project.EvalSha(ctx, batch.pipe, []string{logKey}, p.At, encoded, index-1, index, snapshot, flag(state.Drain != 0))
+	batch.tail = view{state, index}
+	batch.results = append(batch.results, func() error {
+		values, err := command.Slice()
+		if err != nil {
+			return err
+		}
+		if len(values) != len(ops) {
+			return domain.Invalid
+		}
+		if ch, ok := r.waiting.LoadAndDelete(p.Token); ok {
+			ch.(chan result) <- result{values, reject}
+		}
+		return nil
+	})
 	return nil
 }
 
 func (r *Replica) Run(ctx context.Context) error {
+	if err := project.Load(ctx, r.log.client).Err(); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }()
@@ -157,11 +173,22 @@ func (r *Replica) Run(ctx context.Context) error {
 			if e != nil {
 				return e
 			}
+			batch := projectionBatch{tail: *r.current.Load(), pipe: r.log.client.Pipeline()}
 			for _, entry := range rows {
-				if e = r.apply(ctx, from, entry.GetData()); e != nil {
+				if e = r.stage(ctx, &batch, from, entry.GetData()); e != nil {
 					return e
 				}
 				from++
+			}
+			if _, e = batch.pipe.Exec(ctx); e != nil {
+				return e
+			}
+			tail := batch.tail
+			r.current.Store(&tail)
+			for _, respond := range batch.results {
+				if e = respond(); e != nil {
+					return e
+				}
 			}
 		}
 		select {

@@ -210,7 +210,12 @@ func (x *trial) consumerChannel(name, token, key, channel string) string {
 	binding := doc{"tenant": tenant, "subscription": name, "endpoint": "https://router:8443", "credential": token, "channel": channel, "since": time.Now().Add(-time.Minute).UTC()}
 	extra := []string{}
 	if os.Getenv("MATRIX_POOL_COSTS") == "recovery" {
-		binding["endpoint"] = "https://front:8443"
+		binding["endpoint"] = x.entry[0]
+		if x.entry[1] != "" {
+			binding["alternate"] = x.entry[1]
+		}
+		files["ENTRANCE_TRUST"] = x.entryTrust
+		extra = append(extra, "-e", "SSL_CERT_FILE=/tmp/private/ENTRANCE_TRUST")
 	} else {
 		binding["alternate"] = "https://next:8443"
 	}

@@ -6,19 +6,20 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/mail"
 	"net/smtp"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	notification "github.com/xiak/matrix/api/notification/v1"
@@ -27,27 +28,31 @@ import (
 )
 
 type Subscription struct {
-	MeterDigest string   `json:"meterDigest,omitempty"`
-	Tenant      string   `json:"tenant"`
-	Consumer    string   `json:"consumer"`
-	Digest      string   `json:"digest"`
-	Kinds       []string `json:"kinds"`
-	Webhook     string   `json:"webhook,omitempty"`
-	Secret      string   `json:"secret,omitempty"`
-	Mailbox     string   `json:"mailbox,omitempty"`
+	MeterDigest   string   `json:"meterDigest,omitempty"`
+	Tenant        string   `json:"tenant"`
+	Consumer      string   `json:"consumer"`
+	Digest        string   `json:"digest"`
+	Kinds         []string `json:"kinds"`
+	VerifyReceipt bool     `json:"verifyReceipt,omitempty"`
+	Webhook       string   `json:"webhook,omitempty"`
+	Secret        string   `json:"secret,omitempty"`
+	Mailbox       string   `json:"mailbox,omitempty"`
 }
 type Routes struct {
-	OperatorDigest string                  `json:"operatorDigest,omitempty"`
-	Elastic        bool                    `json:"elastic,omitempty"`
-	PoolDigest     string                  `json:"poolDigest,omitempty"`
-	Registry       string                  `json:"registry"`
-	Release        string                  `json:"release"`
-	Credential     string                  `json:"credential"`
-	Subscriptions  map[string]Subscription `json:"subscriptions"`
-	SMTP           string                  `json:"smtp,omitempty"`
-	client         *http.Client
-	webhooks       map[string]*http.Client
-	usage          *usecase.Usage
+	OperatorDigest    string                  `json:"operatorDigest,omitempty"`
+	Elastic           bool                    `json:"elastic,omitempty"`
+	PoolDigest        string                  `json:"poolDigest,omitempty"`
+	AlternateRegistry string                  `json:"alternateRegistry,omitempty"`
+	Registry          string                  `json:"registry"`
+	Release           string                  `json:"release"`
+	Credential        string                  `json:"credential"`
+	Subscriptions     map[string]Subscription `json:"subscriptions"`
+	SMTP              string                  `json:"smtp,omitempty"`
+	failover          *notification.Failover
+	checks            map[string][2]*accessWindow
+	client            *http.Client
+	webhooks          map[string]*http.Client
+	usage             *usecase.Usage
 }
 
 // Count bytes accepted by the TCP socket below TLS. Never share a webhook
@@ -75,6 +80,11 @@ func (r *Routes) Prepare() error {
 	if !secure(r.Registry) || len(r.Credential) < 32 || len(r.Subscriptions) == 0 || len(strings.Split(r.Release, "/")) != 4 {
 		return domain.Invalid
 	}
+	if r.AlternateRegistry != "" && !notification.DistinctOrigins(r.Registry, r.AlternateRegistry) {
+		return domain.Invalid
+	}
+	r.failover = new(notification.Failover)
+	r.checks = map[string][2]*accessWindow{}
 	r.usage = usecase.NewUsage(r.Release)
 	r.webhooks = map[string]*http.Client{}
 	service := sha256.Sum256([]byte(r.Credential))
@@ -111,6 +121,12 @@ func (r *Routes) Prepare() error {
 				return domain.Invalid
 			}
 		}
+		if s.VerifyReceipt && s.Webhook == "" {
+			return domain.Invalid
+		}
+		if r.AlternateRegistry != "" {
+			r.checks[binding] = [2]*accessWindow{{}, {}}
+		}
 		if s.Webhook != "" && (!secure(s.Webhook) || len(s.Secret) < 32) {
 			return domain.Invalid
 		}
@@ -124,6 +140,7 @@ func (r *Routes) Prepare() error {
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
+	tr.MaxIdleConnsPerHost = 96
 	r.client = &http.Client{Transport: tr, Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for id, s := range r.Subscriptions {
 		if s.Webhook == "" {
@@ -199,7 +216,53 @@ func (r Routes) Limit(ctx context.Context, id string) (int64, error) {
 func (r Routes) DispatchLimit(ctx context.Context, id string) (int64, error) {
 	return r.limit(ctx, id, true)
 }
+
+// Separate admission from dispatch and every subscription from its peers.
+// Seal a cohort before making its query. A later caller cannot reuse a
+// response, including while the request is in flight across regions.
+type accessWindow struct {
+	sync.Mutex
+	pending *decision
+}
+type decision struct {
+	done  chan struct{}
+	limit int64
+	err   error
+}
+
 func (r Routes) limit(ctx context.Context, id string, dispatch bool) (int64, error) {
+	pair, ok := r.checks[id]
+	if !ok {
+		return r.authorize(ctx, id, dispatch)
+	}
+	w := pair[0]
+	if dispatch {
+		w = pair[1]
+	}
+	w.Lock()
+	d := w.pending
+	if d == nil {
+		d = &decision{done: make(chan struct{})}
+		w.pending = d
+		time.AfterFunc(2*time.Millisecond, func() {
+			w.Lock()
+			w.pending = nil
+			w.Unlock()
+			bounded, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer stop()
+			d.limit, d.err = r.authorize(bounded, id, dispatch)
+			close(d.done)
+		})
+	}
+	w.Unlock()
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-d.done:
+		return d.limit, d.err
+	}
+}
+func (r Routes) authorize(ctx context.Context, id string, dispatch bool) (int64, error) {
 	s, ok := r.Subscriptions[id]
 	if !ok {
 		return 0, domain.Denied
@@ -256,21 +319,18 @@ func (r Routes) query(ctx context.Context, path string, request, reply any) erro
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", r.Registry+"/v1/"+path, bytes.NewReader(body))
+	headers := http.Header{}
+	headers.Set("Authorization", "Bearer "+r.Credential)
+	plan, ok := request.(notification.DispatchRequest)
+	safe := path == "product-access" || ok && plan.Drained == ""
+	code, data, err := r.failover.Post(ctx, r.client, r.Registry, r.AlternateRegistry, path, headers, body, safe)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+r.Credential)
-	res, err := r.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	if res.StatusCode == 403 {
+	if code == 401 || code == 403 {
 		return domain.Denied
 	}
-	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(reply) != nil {
+	if code != 200 || json.Unmarshal(data, reply) != nil {
 		return fmt.Errorf("access unavailable")
 	}
 	return nil
@@ -293,6 +353,10 @@ func (r Routes) Deliver(ctx context.Context, id string, m domain.Receipt) error 
 	if m.Channel != "webhook" || s.Webhook == "" {
 		return domain.Denied
 	}
+	// The last worker may have died after the receiver committed.
+	if s.VerifyReceipt && (m.Reclaimed || m.Attempts > 0) && r.verified(ctx, id, delivery) {
+		return nil
+	}
 	raw, _ := json.Marshal(map[string]string{"deliveryId": delivery, "kind": m.Kind, "title": m.Title})
 	req, err := http.NewRequestWithContext(ctx, "POST", s.Webhook, bytes.NewReader(raw))
 	if err != nil {
@@ -303,15 +367,49 @@ func (r Routes) Deliver(ctx context.Context, id string, m domain.Receipt) error 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", delivery)
 	req.Header.Set("X-Matrix-Signature", hex.EncodeToString(mac.Sum(nil)))
+	// Do not let net/http silently repeat a channel side effect on a stale socket.
+	req.GetBody = nil
 	res, err := r.webhooks[id].Do(req)
+	if err == nil {
+		res.Body.Close()
+		if res.StatusCode/100 == 2 {
+			return nil
+		}
+		err = fmt.Errorf("webhook rejected")
+	}
+	if s.VerifyReceipt && r.verified(ctx, id, delivery) {
+		return nil
+	}
+	return err
+}
+
+// A delivery is confirmed only by a fresh positive proof from the
+// configured recipient. Never follow a Location or an unsigned response.
+func (r Routes) verified(ctx context.Context, id, delivery string) bool {
+	s := r.Subscriptions[id]
+	ctx, cancel := context.WithTimeout(ctx, 850*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "HEAD", s.Webhook, nil)
 	if err != nil {
-		return err
+		return false
 	}
-	defer res.Body.Close()
-	if res.StatusCode/100 != 2 {
-		return fmt.Errorf("webhook rejected")
+	nonce := rand.Text()
+	sign := func(purpose string) string {
+		mac := hmac.New(sha256.New, []byte(s.Secret))
+		fmt.Fprintf(mac, "matrix.notification.receipt.v1\n%s\n%s\n%s", purpose, delivery, nonce)
+		return hex.EncodeToString(mac.Sum(nil))
 	}
-	return nil
+	req.Header.Set("Idempotency-Key", delivery)
+	req.Header.Set("X-Matrix-Challenge", nonce)
+	req.Header.Set("X-Matrix-Signature", sign("query"))
+	req.Header.Set("Cache-Control", "no-store")
+	resp, e := r.webhooks[id].Do(req)
+	if e != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	proof := resp.Header.Values("X-Matrix-Receipt")
+	return resp.StatusCode == 204 && len(proof) == 1 && hmac.Equal([]byte(proof[0]), []byte(sign("delivered")))
 }
 func (r Routes) mail(ctx context.Context, binding, to, id, title string) error {
 	host, _, _ := net.SplitHostPort(r.SMTP)

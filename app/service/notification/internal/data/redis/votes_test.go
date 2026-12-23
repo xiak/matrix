@@ -56,6 +56,14 @@ func TestRecoveryNeverRepurposesAnInstalledJournal(t *testing.T) {
 	if _, e = OpenVotes(ctx, old.Client, "fresh/1", true); e != domain.Invalid {
 		t.Fatal("overwrote installed outbox", e)
 	}
+	firstLease, e := old.Due(ctx, "audit", 1)
+	if e != nil || len(firstLease) != 1 {
+		t.Fatal("missing first lease", e)
+	}
+	firstClaim, e := old.Claim(ctx, "audit", firstLease[0])
+	if e != nil || firstClaim.Reclaimed || firstClaim.Message != event {
+		t.Fatal("invalid initial handoff", e)
+	}
 	c := open(1)
 	if _, e = OpenVotes(ctx, c, "fresh/1", false); e != domain.Invalid {
 		t.Fatal("silently created unknown voter")
@@ -100,5 +108,25 @@ func TestRecoveryNeverRepurposesAnInstalledJournal(t *testing.T) {
 	saved, e := old.Get(ctx, "audit", event.ID)
 	if e != nil || saved.Message != event || !saved.Accepted.Equal(r.Accepted) {
 		t.Fatal("installed receipt changed")
+	}
+	// The channel may have committed just before the crash. Move only
+	// this isolated lease's deadline instead of sleeping twenty seconds.
+	if e = old.Client.Do(ctx, "ZADD", prefix("audit")+"due", "XX", 0, event.ID).Err(); e != nil {
+		t.Fatal(e)
+	}
+	renewed, e := old.Due(ctx, "audit", 1)
+	if e != nil || len(renewed) != 1 {
+		t.Fatal("lease not recovered", e)
+	}
+	reclaimed, e := old.Claim(ctx, "audit", renewed[0])
+	if e != nil || !reclaimed.Reclaimed || reclaimed.Message != event {
+		t.Fatal("missing handoff uncertainty", e)
+	}
+	finished, _, e := reclaimed.Finish(time.Now(), true)
+	if e != nil || old.Save(ctx, "audit", reclaimed, finished, 0) != nil {
+		t.Fatal("failed to finalize reclaimed handoff")
+	}
+	if pending, e := old.Due(ctx, "audit", 1); e != nil || len(pending) != 0 {
+		t.Fatal("reissued terminal receipt")
 	}
 }
