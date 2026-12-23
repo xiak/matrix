@@ -1,0 +1,29 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "archive",
+    srcs = [
+        "evidence.go",
+        "restore.go",
+        "seal.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/audit/internal/usecase/archive",
+    visibility = ["//app/service/audit:__subpackages__"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//app/service/audit/internal/authority",
+        "//app/service/audit/internal/domain/archive",
+    ],
+)
+
+go_test(
+    name = "archive_test",
+    srcs = ["seal_test.go"],
+    embed = [":archive"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//app/service/audit/internal/authority",
+        "//app/service/audit/internal/domain/archive",
+    ],
+)

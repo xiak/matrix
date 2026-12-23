@@ -1,0 +1,244 @@
+package archive
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"time"
+
+	audit "github.com/xiak/matrix/api/audit/v1"
+	"github.com/xiak/matrix/app/service/audit/internal/authority"
+	d "github.com/xiak/matrix/app/service/audit/internal/domain/archive"
+)
+
+// Store cannot release a hold, delete objects, or read an unspecified version.
+type Store interface {
+	Target() string
+	Versions(context.Context, string) ([]string, error)
+	Create(context.Context, string, []byte, time.Time) (string, error)
+	Read(context.Context, d.Version) ([]byte, d.Proof, error)
+}
+
+type Manifest struct {
+	Format     string
+	Plan       d.WindowPlan
+	Compressed int
+	Data       d.Version
+}
+type Repair struct {
+	Format   string
+	Batch    Manifest
+	Manifest d.Version
+}
+type Receipt struct {
+	Format                 string
+	Batch                  Manifest
+	Manifest, Supplemental d.Version
+	After                  d.Head
+	Verified               time.Time
+}
+type Pending struct {
+	Batch                  Manifest
+	Manifest, Supplemental d.Version
+	Next                   []byte
+	Candidates             []string
+	HighHash               string
+}
+type State struct {
+	Generation int64
+	Head       d.Head
+	Request    d.Request
+	Pending    *Pending
+	Previous   *Signed
+	Existing   *Signed
+	Now        time.Time
+}
+
+// Journal versions every state transition. Claim fences the previous worker.
+// Commit records the checkpoint and advances coverage in the same transaction.
+type Journal interface {
+	Claim(context.Context, string, d.Binding) (State, error)
+	Records(context.Context, uint64, int) ([]audit.AuditRecord, error)
+	Save(context.Context, *State, *Signed) error
+}
+
+type Worker struct {
+	Binding d.Binding
+	Chain   authority.ChainID
+	Keys    Custody
+	Objects Store
+	Journal Journal
+}
+
+func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
+	var empty Signed
+	b := w.Binding
+	if !b.Valid() || !w.Keys.Valid(b, true) || w.Objects.Target() != b.Target {
+		return empty, d.ErrDenied
+	}
+	s, err := w.Journal.Claim(ctx, operation, b)
+	if err != nil {
+		return empty, err
+	}
+	if s.Request.ID != operation {
+		return empty, d.ErrDenied
+	}
+	if s.Existing != nil {
+		var r Receipt
+		if !w.Keys.authentic(*s.Existing, &r) || r.Batch.Plan.Request.ID != operation || r.Batch.Plan.Binding != b {
+			return empty, d.ErrConflict
+		}
+		return *s.Existing, nil
+	}
+	if s.Head.Number > 0 || s.Previous != nil {
+		var last Receipt
+		if s.Previous == nil || !w.Keys.authentic(*s.Previous, &last) || last.Batch.Plan.Binding != b {
+			return empty, d.ErrConflict
+		}
+		previous := last.After
+		previous.Link = d.Digest(encode(s.Previous))
+		if !slices.Equal(encode(s.Head), encode(previous)) {
+			return empty, d.ErrConflict
+		}
+	} else if s.Head.High != 0 || s.Head.Link != "" || len(s.Head.Gaps) != 0 {
+		return empty, d.ErrConflict
+	}
+	if err = s.Request.Validate(s.Head); err != nil {
+		return empty, err
+	}
+	if s.Pending == nil {
+		first := s.Head.High + 1
+		if s.Request.Kind == "recovery" {
+			first = s.Request.Repair
+		}
+		rows, err := w.Journal.Records(ctx, first, s.Request.Limit)
+		if err != nil {
+			return empty, err
+		}
+		rows, err = d.Cut(rows)
+		if err != nil {
+			return empty, err
+		}
+		p, body, err := d.Seal(w.Chain, b, s.Head, s.Request, s.Now, rows)
+		if err != nil {
+			return empty, err
+		}
+		packed, n, err := w.Keys.pack(p, body)
+		if err != nil {
+			return empty, err
+		}
+		s.Pending = &Pending{Batch: Manifest{Format: "matrix.audit.jsonl.gzip.aes256gcm.v1", Plan: p, Compressed: n}, HighHash: rows[len(rows)-1].RecordHash}
+		s.Pending.prepare(&s.Pending.Batch.Data, packed, "jsonl.gz.enc")
+		if err = w.Journal.Save(ctx, &s, nil); err != nil {
+			return empty, err
+		}
+	}
+	pend := s.Pending
+	p := pend.Batch.Plan
+	if p.Binding != b || p.Previous != s.Head.Link || p.Number != s.Head.Number+1 || !slices.Equal(encode(p.Request), encode(s.Request)) || !time.Now().Before(p.RetainUntil) {
+		return empty, d.ErrConflict
+	}
+	if err = w.ensure(ctx, &s, &pend.Batch.Data); err != nil {
+		return empty, err
+	}
+	if pend.Manifest.Key == "" {
+		pend.prepare(&pend.Manifest, encode(w.Keys.sign(pend.Batch)), "manifest")
+		if err = w.Journal.Save(ctx, &s, nil); err != nil {
+			return empty, err
+		}
+	}
+	if err = w.ensure(ctx, &s, &pend.Manifest); err != nil {
+		return empty, err
+	}
+	if p.Restores != nil {
+		if pend.Supplemental.Key == "" {
+			pend.prepare(&pend.Supplemental, encode(w.Keys.sign(Repair{"matrix.audit.repair.v1", pend.Batch, pend.Manifest})), "repair")
+			if err = w.Journal.Save(ctx, &s, nil); err != nil {
+				return empty, err
+			}
+		}
+		if err = w.ensure(ctx, &s, &pend.Supplemental); err != nil {
+			return empty, err
+		}
+	}
+	after := d.Head{Number: p.Number, High: max(s.Head.High, p.Last), Prefix: p.Prefix, Gaps: p.Missing, Closed: p.SealedAt, Hash: pend.HighHash}
+	if p.Restores != nil {
+		after.Hash = s.Head.Hash
+	}
+	r := Receipt{"matrix.audit.checkpoint.v1", pend.Batch, pend.Manifest, pend.Supplemental, after, time.Now().UTC()}
+	raw, err := w.read(ctx, r)
+	if err != nil {
+		return empty, err
+	}
+	if err = w.verifyRecords(s.Head, r, raw); err != nil {
+		return empty, err
+	}
+	result := w.Keys.sign(r)
+	s.Head = after
+	s.Head.Link = d.Digest(encode(result))
+	if err = w.Journal.Save(ctx, &s, &result); err != nil {
+		return empty, err
+	}
+	return result, nil
+}
+
+func (p *Pending) prepare(v *d.Version, body []byte, kind string) {
+	plan := p.Batch.Plan
+	v.Key = fmt.Sprintf("%s/event-day=%s/%s/%020d-%s.%s", plan.Binding.Alias, plan.Day, plan.Request.Kind, plan.Number, plan.Request.ID, kind)
+	v.Size = len(body)
+	v.SHA256 = d.Digest(body)
+	p.Next, p.Candidates = body, nil
+}
+
+// The write intent (including the original random ciphertext) is durable
+// before any call. An ambiguous response is reconciled before another PUT.
+func (w Worker) ensure(ctx context.Context, s *State, v *d.Version) error {
+	if v.ID != "" {
+		return nil
+	}
+	p := s.Pending
+	if len(p.Next) != v.Size || d.Digest(p.Next) != v.SHA256 {
+		return d.ErrConflict
+	}
+	ids, err := w.Objects.Versions(ctx, v.Key)
+	if err != nil {
+		return err
+	}
+	if len(p.Candidates) > 0 {
+		return d.ErrUnproven
+	}
+	if len(ids) > 1 {
+		p.Candidates = ids
+		if err = w.Journal.Save(ctx, s, nil); err != nil {
+			return err
+		}
+		return d.ErrUnproven
+	}
+	if len(ids) == 1 {
+		v.ID = ids[0]
+	} else {
+		v.ID, err = w.Objects.Create(ctx, v.Key, p.Next, p.Batch.Plan.RetainUntil)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err = w.readVersion(ctx, *v, p.Batch.Plan.RetainUntil); err != nil {
+		return err
+	}
+	p.Next = nil
+	return w.Journal.Save(ctx, s, nil)
+}
+
+func (w Worker) readVersion(ctx context.Context, v d.Version, until time.Time) ([]byte, error) {
+	if v.ID == "" || v.ID == "null" || v.Size <= 0 || v.Size > d.MaxBytes+(1<<20) {
+		return nil, d.ErrConflict
+	}
+	body, proof, err := w.Objects.Read(ctx, v)
+	if err != nil {
+		return nil, err
+	}
+	if err = v.Check(body, proof, until); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
