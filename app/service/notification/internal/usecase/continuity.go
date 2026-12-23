@@ -153,7 +153,10 @@ func (c *Continuity) Monitor(ctx context.Context) error {
 		}
 		round, stop := context.WithTimeout(ctx, 1300*time.Millisecond)
 		current, _, _, _ := c.Log.Position()
-		if current != seen {
+		// A shared authority outage can prevent both sites from
+		// refreshing their roster. Time spent unhealthy is not evidence
+		// that a newly recovered contender should replace the owner.
+		if current != seen || !c.Dispatch.Status().Healthy {
 			seen = current
 			since = time.Now()
 		}
