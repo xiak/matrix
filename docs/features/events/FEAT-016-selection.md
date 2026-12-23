@@ -12,7 +12,7 @@
 
 | 决策点 | 首选方案与理由 | 备选和重开条件 |
 | --- | --- | --- |
-| 站点接入 | 自研受控连接器契约。优先厂商归档、API、集群原生后端和本地留证，能说明覆盖与恢复位置 | 文件采集首选 Fluent Bit，已有 OpenTelemetry Collector 时按同一[受限输入契约](FEAT-016-contracts.md#接入适配契约提案)验证。直接读取 APISIX 文件只作为[现有试点基线](FEAT-016-delivery.md#7-t05-linux-文件接入验收)。采集代理不得签发原生事实或替代源端覆盖证明 |
+| 站点接入 | 自研受控连接器契约。优先厂商归档、API、集群原生后端和本地留证，能说明覆盖与恢复位置 | 文件采集可选 Fluent Bit 或 OpenTelemetry Collector，均按同一[受限输入契约](FEAT-016-contracts.md#接入适配契约)验证。直接读取 APISIX 文件只作为[现有试点基线](FEAT-016-delivery.md#7-t05-linux-文件接入验收)。采集代理不得签发原生事实或替代源端覆盖证明 |
 | 身份 | 复用 IAM、受信服务绑定及[服务来源会话](../iam/FEAT-IAM-006-roles-and-sts.md)。接入、读取、发送、执行各有凭据和受众 | 外部工作负载联合另按 IAM 的延期范围准入。现有服务会话不能跨服务转交。首版不新增公有云兼容 STS |
 | 交换协议 | 采用 [CloudEvents 1.0.2 规范](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/spec.md)与[结构化 JSON](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/formats/json-format.md)。类型和内容按领域独立版本化 | 厂商信封在入口转换。二进制或列式格式只在带宽、CPU 或存储成为瓶颈并通过等价性校验后引入 |
 | 提交与收件 | PostgreSQL 本域事务写业务事实和待发项，接收方独立事务去重。先用现有数据库权限与备份体系 | CDC 可传送显式待发记录，原始业务表 CDC 无法补出只读、拒绝和完整主体语义。直接在请求内双写数据库和消息系统不满足原子性 |

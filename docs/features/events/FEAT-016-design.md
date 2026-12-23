@@ -19,15 +19,15 @@
 
 [ADR-0009 提案](../../architecture/ADR-0009-component-adapters.md)在本域的首要约束是**拆开组件身份、来源身份、事件身份和投递身份**。同一站点改用另一款采集器，业务来源不变。更换消息系统，事实和目标幂等键不变。更换分析规则，原证据不变。
 
-以下对照[试点实现](https://github.com/xiak/matrix/commit/749f10034d82a7cb904932001b07569637038c51)。右列是目标设计，尚未实现。
+当前安装的可替换范围限于受控文件输入、只读投递与类型发布。下列每项分别由实际承担责任的上下文约束。
 
-| 优先次序与影响 | 现有证据 | 修改边界 |
+| 变化 | 归属 | 修改边界 |
 | --- | --- | --- |
-| 第一，接入其他代理会同时改变读文件、保存进度和回执核对 | [Journal 接口](../../../app/service/audit/internal/usecase/site/collect.go)同时要求扫描和保存。[文件适配器](../../../app/service/audit/internal/data/sitefile/journal.go)同时负责读取、解析、证据和加密持久化 | 输入适配器交付原生记录，证明适配器核实来源位置，格式映射独立演进。用例一次提交待发证据和已核实位置，提交后才确认输入 |
-| 第一，复用站点协议接入新来源会被迫模拟文件和 HTTP 请求 | [来源领域](../../../app/service/audit/internal/domain/site/source.go)的记录、链头及摘要都依赖文件和 HTTP 字段。[站点表](../../../app/service/audit/internal/data/site/schema.sql)要求文件偏移。[控制台](../../../app/ui/platform/_frontend/src/features/audit/repositories/eventExchange.ts)只允许已知 HTTP 方法 | 来源绑定、审批、覆盖与收件保留公共不变量。原生位置与内容按来源契约验证。文件连续性留在文件规则，云 API 不填虚构字节。控制台通用状态与已批准的类型详情分开 |
-| 第二，新增传输要修改领域、存储、API 和页面 | 已有 [Handoff](../../../app/service/audit/internal/usecase/exchange/delivery.go)，但[订阅规则](../../../app/service/audit/internal/domain/exchange/subscription.go)、[收件判定](../../../app/service/audit/internal/data/exchange/inbox.go)、[数据库约束](../../../app/service/audit/internal/data/exchange/schema.sql)、[OpenAPI 生成器](../../../api/audit/v1/cmd/contractgen/main.go)和[页面](../../../app/ui/platform/_frontend/src/features/audit/renderers/EventTimeline.tsx)均认识具体传输 | 将用户批准的目的、路径保证和范围同实际驱动分开。按绑定选择直达或代理交接。收件依据是否要求持久中转及既有回执判定，禁止按组件名称推断送达 |
-| 第二，增加合法事件类型需要重复编辑多处枚举 | [投影逻辑](../../../app/service/audit/internal/domain/exchange/projection.go)、接口生成器和控制台各自列举类型 | 产品发布声明是类型、可见字段及版本的唯一来源。由受信构建生成封闭校验和展示元数据。新增同语义来源只增加映射。新增业务语义需要产品审批和对应类型测试 |
-| 第三，检索、归档和外部目标的成功定义不同 | [企业审计投影](../../../app/service/businessaudit/internal/usecase/delivery.go)与[平台投递](../../../app/service/audit/internal/usecase/exchange/delivery.go)各自有提交边界 | 新增查询索引只能重建受权视图。归档必须核实锁定的版本与恢复材料。命令目标须另有当前授权、原意图和结果查询能力 |
+| 更换文件代理 | [受限入口](../../../app/service/audit/internal/service/sitehttp/otlp.go)只接收已绑定代理。[原件核对](../../../app/service/audit/internal/data/sitefile/proof.go)不持有上行密钥。[加密快照](../../../app/service/audit/internal/data/sitefile/journal.go)不扫描文件 | [站点用例](../../../app/service/audit/internal/usecase/site/collect.go)控制绑定、批次确认、缺口和恢复。等价代理通过凭据和配置交接，禁止同时运行两个生产写入方 |
+| 未来接入非文件来源 | [来源领域](../../../app/service/audit/internal/domain/site/source.go)的记录、链头及摘要都依赖文件和 HTTP 字段。[站点表](../../../app/service/audit/internal/data/site/schema.sql)要求文件偏移。[控制台](../../../app/ui/platform/_frontend/src/features/audit/repositories/eventExchange.ts)只允许已知 HTTP 方法 | 来源绑定、审批、覆盖与收件保留公共不变量。原生位置与内容按来源契约验证。文件连续性留在文件规则，云 API 不填虚构字节。控制台通用状态与已批准的类型详情分开 |
+| 更换投递组件 | [启动装配](../../../app/service/audit/cmd/matrix-audit/main.go)选择实际驱动。[可用路径](../../../app/service/audit/internal/usecase/exchange/delivery.go)按当前身份返回。组件名仅在安装配置、实现与旧库迁移中出现 | [订阅](../../../app/service/audit/internal/domain/exchange/subscription.go)固定投递保证、路径引用、版本和配置摘要。[登记](../../../app/service/audit/internal/data/exchange/ledger.go)、[持久收件](../../../app/service/audit/internal/data/exchange/inbox.go)与[投影](../../../app/service/audit/internal/data/exchange/projection.go)在原声明与代次上核对。增加同类实现只改变适配和装配 |
+| 新增可订阅类型 | [发布声明](../../../api/audit/v1/types.go)显式列举动作、类型、模式、资源路径、字段组合与显示键。[生产方契约](../../../api/audit/v1/enums.go)决定发布账号内的生产方和允许结果 | [投影](../../../app/service/audit/internal/domain/exchange/projection.go)与 [OpenAPI 生成器](../../../api/audit/v1/cmd/contractgen/main.go)按相同声明收窄字段。[控制台](../../../app/ui/platform/_frontend/src/features/audit/renderers/EventTimeline.tsx)按获准的生产方展示可选类型。新增动作不自动导出，新的数据语义或字段组合仍须契约审批和行为验证 |
+| 检索、归档和外部目标的成功定义不同 | [企业审计投影](../../../app/service/businessaudit/internal/usecase/delivery.go)与[平台投递](../../../app/service/audit/internal/usecase/exchange/delivery.go)各自有提交边界 | 新增查询索引只能重建受权视图。归档必须核实锁定的版本与恢复材料。命令目标须另有当前授权、原意图和结果查询能力 |
 
 ### 接入、交换和分析的协作
 
@@ -59,7 +59,7 @@ flowchart TB
 
 | 能力与所属用例 | 输入和对外承诺 | 实现可变的部分 |
 | --- | --- | --- |
-| 来源接入 | 由认证连接和当前绑定解析受信上下文。按[来源契约](FEAT-016-contracts.md#接入适配契约提案)提交受限批次，返回可重试、被拒或已持久接收的结果 | 代理提交、厂商拉取、归档导入。拉取分页和限速遵循来源能力，文件代理不承担厂商游标 |
+| 来源接入 | 由认证连接和当前绑定解析受信上下文。按[来源契约](FEAT-016-contracts.md#接入适配契约)提交受限批次，返回可重试、被拒或已持久接收的结果 | 代理提交、厂商拉取、归档导入。拉取分页和限速遵循来源能力，文件代理不承担厂商游标 |
 | 位置及覆盖核对 | 对比原始材料、上次已证实位置、原生身份与范围。给出可推进、重复、冲突或无法证明及其证据 | 文件、分区日志、云 API、有版本对象各自核实顺序与缺口。禁止统一强转为整数序号 |
 | 本地证据提交 | 在同一持久边界保存来源位置、原文或受限引用、摘要、结果与待发项。恢复时从最近共同确认位置继续 | 加密本地快照或来源自有事务。不把采集器数据库与站点进度做无保护的双写 |
 | 授权投影 | 以已提交前缀、批准的目录项和视图版本生成稳定信封。没有出口批准就留在本地 | 解析器、源字段映射和脱敏规则独立于采集驱动。对原始字段变更做隔离试读 |
