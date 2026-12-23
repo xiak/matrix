@@ -781,7 +781,28 @@ func TestNotificationRecovery(t *testing.T) {
 		t.Fatal("premature failback", caught)
 	}
 	g.call(addr[0], a.key, "messages/service-00001", nil, 503)
-	g.call(addr[0], operator, "site/failback", doc{"epoch": 1}, 409)
+	// A legacy voter can lose its read barrier during catch-up. A 503
+	// proves nothing. Re-establish ownership before repeating only the
+	// obsolete challenge. Every window must still observe a conflict.
+	rejectStale := func(old uint64, expected siteStatus) {
+		for attempt := range 3 {
+			status, _, err := g.request(addr[0], operator, "site/failback", doc{"epoch": old})
+			check(t, err)
+			if status == 409 {
+				return
+			}
+			if status != 503 || dual || attempt == 2 {
+				t.Fatal("stale epoch was not definitively rejected", status)
+			}
+			t.Log("stale return challenge unavailable, checking ownership", old)
+			for _, endpoint := range addr[:2] {
+				if v := g.waitSite(endpoint, expected.Owner); v.Epoch != expected.Epoch {
+					t.Fatal("ownership changed during stale challenge", v)
+				}
+			}
+		}
+	}
+	rejectStale(1, caught)
 	g.call(addr[0], b.key, "site/failback", doc{"epoch": standby.Epoch}, 403)
 	business("caught")
 	time.Sleep(5 * time.Second)
@@ -805,7 +826,7 @@ func TestNotificationRecovery(t *testing.T) {
 	if returned.Epoch == standby.Epoch || atReturn == 2*direct {
 		t.Fatal("no live return")
 	}
-	g.call(addr[0], operator, "site/failback", doc{"epoch": standby.Epoch}, 409)
+	rejectStale(standby.Epoch, returned)
 	t.Log("guarded return", returnTime, atReturn, "epoch", returned.Epoch)
 	business("returned")
 	wg.Wait()

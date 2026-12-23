@@ -92,6 +92,11 @@ func (c *Continuity) Failback(ctx context.Context, epoch uint64) error {
 	if c.Site != 1 {
 		return domain.Conflict
 	}
+	// The applied epoch is a committed log index. A stale request can
+	// never become valid again. This local check can only deny a return.
+	if applied, _, _, _ := c.Log.Position(); epoch < applied.Epoch {
+		return domain.Conflict
+	}
 	state, e := c.Inspect(ctx)
 	if e != nil {
 		return e
