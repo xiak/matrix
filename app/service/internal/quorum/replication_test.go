@@ -96,7 +96,18 @@ func TestThreeVotersRequireFreshMajority(t *testing.T) {
 	start := func(i int) {
 		ctx, cancel := context.WithCancel(t.Context())
 		halt[i] = cancel
-		go func() { done[i] <- nodes[i].Run(ctx, stores[i]) }()
+		// Different transport capacities must agree on the same log
+		// and still require live votes after a partition.
+		if i == 1 {
+			for _, limit := range []int{0, 9} {
+				if err := nodes[i].Listen(ctx, stores[i], peers[i].Address, limit); err != invalid {
+					t.Fatal("unbounded peer transport", err)
+				}
+			}
+			go func() { done[i] <- nodes[i].Listen(ctx, stores[i], peers[i].Address, 8) }()
+		} else {
+			go func() { done[i] <- nodes[i].Run(ctx, stores[i]) }()
+		}
 	}
 	stop := func(i int) {
 		halt[i]()

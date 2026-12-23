@@ -327,9 +327,16 @@ func (v *Voter) enqueue(to uint64, data []byte) {
 }
 
 func (v *Voter) Run(ctx context.Context, j Storage) error {
-	return v.Listen(ctx, j, v.peers[v.id-1].Address)
+	return v.Listen(ctx, j, v.peers[v.id-1].Address, 3)
 }
-func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
+
+// Bound transport concurrency per peer by the existing Raft inflight
+// window. Only the number of independent HTTP round trips changes.
+func (v *Voter) Listen(ctx context.Context, j Storage, address string, sendersPerPeer int) error {
+	const inflight = 8
+	if sendersPerPeer < 1 || sendersPerPeer > inflight {
+		return invalid
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Persistent committed entries are the state machine inbox. Projection
@@ -342,7 +349,7 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 	// new ReadIndex. The randomized election interval is 500–950ms,
 	// with a 150ms heartbeat. Keep pre-voting and quorum checks enabled.
 	const tick = 50 * time.Millisecond
-	n, e := raft.NewRawNode(&raft.Config{ID: v.id, Storage: j, Applied: h.GetCommit(), ElectionTick: 10, HeartbeatTick: 3, MaxSizePerMsg: 512 << 10, MaxCommittedSizePerReady: 1 << 20, MaxInflightMsgs: 8, MaxUncommittedEntriesSize: 2 << 20, PreVote: true, CheckQuorum: true})
+	n, e := raft.NewRawNode(&raft.Config{ID: v.id, Storage: j, Applied: h.GetCommit(), ElectionTick: 10, HeartbeatTick: 3, MaxSizePerMsg: 512 << 10, MaxCommittedSizePerReady: 1 << 20, MaxInflightMsgs: inflight, MaxUncommittedEntriesSize: 2 << 20, PreVote: true, CheckQuorum: true})
 	if e != nil {
 		return e
 	}
@@ -359,7 +366,7 @@ func (v *Voter) Listen(ctx context.Context, j Storage, address string) error {
 			// Do not serialize all AppendEntries, ReadIndex and heartbeat
 			// acknowledgements behind one WAN round trip. The Raft state
 			// machine already tolerates loss and reordering.
-			for range 3 {
+			for range sendersPerPeer {
 				workers.Go(func() { v.send(ctx, i) })
 			}
 		}
