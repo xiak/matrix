@@ -241,3 +241,43 @@ func TestInvalidClockAndRollbackDoNotAdvanceCoverage(t *testing.T) {
 		t.Fatal("unsigned change to the coverage head accepted", err)
 	}
 }
+
+func TestPublicationPermitCannotBeRepurposed(t *testing.T) {
+	w, m := fixture(t)
+	m.ambiguous = true
+	if _, err := w.Run(t.Context(), "initial"); err == nil || m.state.Pending == nil {
+		t.Fatal("missing pending intent")
+	}
+	m.ambiguous = false
+	pub := m.publisher
+	m.publisher = Publisher{}
+	original := m.state.Pending
+	for _, change := range []func(*Pending){
+		func(p *Pending) { p.Permit = nil },
+		func(p *Pending) { p.Permit.Signature[0] ^= 1 },
+		func(p *Pending) { p.Batch.Data.Key = "other" },
+		func(p *Pending) { p.Next[0] ^= 1 },
+		func(p *Pending) { p.Batch.Plan.Binding.Alias = "other" },
+		func(p *Pending) { p.Batch.Plan.RetainUntil = p.Batch.Plan.RetainUntil.Add(-time.Minute) },
+	} {
+		var attempt Pending
+		if err := json.Unmarshal(encode(original), &attempt); err != nil {
+			t.Fatal(err)
+		}
+		attempt.Candidates = nil
+		change(&attempt)
+		if pub.Publish(t.Context(), "initial", attempt) == nil || m.puts != 0 {
+			t.Fatal("substituted publication")
+		}
+	}
+	original.Candidates = nil
+	if pub.Publish(t.Context(), "other", *original) == nil || m.puts != 0 {
+		t.Fatal("foreign order")
+	}
+	if err := pub.Publish(t.Context(), "initial", *original); err != nil {
+		t.Fatal(err)
+	}
+	if err := pub.Publish(t.Context(), "initial", *original); err != nil || m.puts != 1 {
+		t.Fatal("duplicate", err)
+	}
+}

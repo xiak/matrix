@@ -453,6 +453,7 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 	start()
 	waitForData()
 	stopA = startPublisher(a)
+	stopB = startPublisher(b)
 	interrupted(5, "P0712")
 	sql("DROP TRIGGER drop_checkpoint ON archive.checkpoints")
 	three := execute("repair3")
@@ -581,31 +582,35 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 	if report.Checkpoints != uint64(len(proofs)) || report.Verified != 2*report.Checkpoints+2 || report.Extended != 0 {
 		t.Fatal("active lifecycle", report)
 	}
+	type ref struct{ Key, ID string }
 	var bcp struct {
 		Document struct {
 			Batch struct {
-				Data struct{ Key, ID string }
+				Data ref
 				Plan struct{ RetainUntil time.Time }
 			}
+			Manifest ref
 		}
 	}
 	check(json.Unmarshal(wb, &bcp))
-	dataRef := bcp.Document.Batch.Data
-	if wait := time.Until(bcp.Document.Batch.Plan.RetainUntil.Add(-19 * time.Second)); wait > 0 {
-		time.Sleep(wait)
+	initial := bcp.Document.Batch.Plan.RetainUntil
+	for _, object := range []ref{bcp.Document.Batch.Data, bcp.Document.Manifest} {
+		for {
+			renewed, err := clients[4].GetObjectRetention(ctx, &s3.GetObjectRetentionInput{Bucket: &buckets[1], Key: &object.Key, VersionId: &object.ID})
+			check(err)
+			if renewed.Retention != nil && renewed.Retention.RetainUntilDate != nil && renewed.Retention.RetainUntilDate.After(initial) {
+				break
+			}
+			if time.Now().After(initial.Add(12 * time.Second)) {
+				t.Fatal("lifecycle worker did not extend protected version")
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
 	}
+	stopB()
 	check(json.Unmarshal(invoke(true, b.publisher, nil, "-mode", "maintain"), &report))
-	if report.Checkpoints != 1 || report.Extended != 2 || report.Verified != 2 {
-		t.Fatal("renewal did not cover data and manifest", report)
-	}
-	renewed, err := clients[4].GetObjectRetention(ctx, &s3.GetObjectRetentionInput{Bucket: &buckets[1], Key: &dataRef.Key, VersionId: &dataRef.ID})
-	check(err)
-	if renewed.Retention == nil || !renewed.Retention.RetainUntilDate.After(bcp.Document.Batch.Plan.RetainUntil) {
-		t.Fatal("missing extension")
-	}
-	check(json.Unmarshal(invoke(true, b.publisher, nil, "-mode", "maintain"), &report))
-	if report.Extended != 0 {
-		t.Fatal("renewed twice")
+	if report.Checkpoints != 1 || report.Extended != 0 || report.Verified != 2 {
+		t.Fatal("scheduled renewal repeated", report)
 	}
 	t.Log("retention renewed in place for both versions, second pass no-op")
 	stopA()

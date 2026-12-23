@@ -144,6 +144,12 @@ func (a *Archive) Save(ctx context.Context, s *flow.State, receipt *flow.Signed)
 			return d.ErrConflict
 		}
 		if receipt == nil {
+			if s.Pending != nil && len(s.Pending.Next) > 0 && len(s.Pending.Candidates) == 0 {
+				// A hint is emitted only on commit. Neither alias nor event data
+				// travels through LISTEN, and a wakeup confers no read/write right.
+				_, err = tx.Exec(ctx, "SELECT pg_notify($1,'')", a.channel())
+				return err
+			}
 			return nil
 		}
 		raw, err := json.Marshal(receipt)
@@ -155,7 +161,23 @@ func (a *Archive) Save(ctx context.Context, s *flow.State, receipt *flow.Signed)
 	})
 }
 
-func (a *Archive) Publication(ctx context.Context) (string, flow.Pending, error) {
+func (a *Archive) channel() string { return "archive_" + d.Digest([]byte(a.Binding.Keys))[:48] }
+
+func (a *Archive) Publication(ctx context.Context, wait bool) (string, flow.Pending, error) {
+	if !wait {
+		if _, err := a.Conn.Exec(ctx, "LISTEN "+pgx.Identifier{a.channel()}.Sanitize()); err != nil {
+			return "", flow.Pending{}, err
+		}
+	} else {
+		// Subscribe before the initial read. A bounded reconciliation scan also
+		// discovers reservations that predate the listener or a missed hint.
+		wake, cancel := context.WithTimeout(ctx, 2*time.Second)
+		_, err := a.Conn.WaitForNotification(wake)
+		cancel()
+		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			return "", flow.Pending{}, err
+		}
+	}
 	var job string
 	var work flow.Pending
 	var data []byte

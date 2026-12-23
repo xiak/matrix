@@ -123,7 +123,7 @@ func (w Worker) signedReceipt(s Signed, decrypt bool) (Receipt, Worker, error) {
 func (w Worker) waitVersion(ctx context.Context, key string) ([]string, error) {
 	timer := time.NewTimer(20 * time.Second)
 	defer timer.Stop()
-	ticker := time.NewTicker(25 * time.Millisecond)
+	ticker := time.NewTicker(15 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
@@ -141,12 +141,13 @@ func (w Worker) waitVersion(ctx context.Context, key string) ([]string, error) {
 }
 
 type ExtensionStore interface {
+	Protection(context.Context, d.Version) (d.Proof, error)
 	Store
 	Extend(context.Context, d.Version, time.Time) error
 }
 
 type Queue interface {
-	Publication(context.Context) (string, Pending, error)
+	Publication(context.Context, bool) (string, Pending, error)
 	Retained(context.Context, uint64) (*Signed, error)
 }
 
@@ -176,14 +177,17 @@ func (p Publisher) Maintain(ctx context.Context, store ExtensionStore, q Queue, 
 			return report, d.ErrConflict
 		}
 		for _, v := range r.Versions() {
-			raw, proof, err := store.Read(ctx, v)
+			proof, err := store.Protection(ctx, v)
 			if err != nil {
 				return report, err
 			}
-			if v.Check(raw, proof, plan.RetainUntil) != nil {
+			if !proof.Protects(plan.RetainUntil) {
 				return report, d.ErrUnproven
 			}
 			if until, due := d.Renewal(time.Now(), proof.Until, plan.Binding.RetainSeconds); due {
+				if _, err = w.readVersion(ctx, v, plan.RetainUntil); err != nil {
+					return report, err
+				}
 				if err = store.Extend(ctx, v, until); err != nil {
 					return report, err
 				}
@@ -228,31 +232,29 @@ func (p Publisher) Serve(ctx context.Context, q Queue, maintenance func(context.
 			}
 		}
 	}()
-	ticker := time.NewTicker(40 * time.Millisecond)
-	defer ticker.Stop()
 	var last string
-	for {
+	for wait := false; ; wait = true {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case err := <-faults:
 			return err
-		case <-ticker.C:
-			order, pending, err := q.Publication(ctx)
-			if err != nil {
-				return err
-			}
-			if order == "" {
-				continue
-			}
-			id := d.Digest(encode(pending.Permit))
-			if last == id {
-				continue
-			}
-			if err = p.Publish(ctx, order, pending); err != nil {
-				return err
-			}
-			last = id
+		default:
 		}
+		order, pending, err := q.Publication(ctx, wait)
+		if err != nil {
+			return err
+		}
+		if order == "" {
+			continue
+		}
+		id := d.Digest(encode(pending.Permit))
+		if last == id {
+			continue
+		}
+		if err = p.Publish(ctx, order, pending); err != nil {
+			return err
+		}
+		last = id
 	}
 }

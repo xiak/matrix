@@ -203,7 +203,7 @@ type Proof struct {
 }
 
 func (v Version) Check(body []byte, p Proof, until time.Time) error {
-	if v.Key == "" || v.ID == "" || v.ID == "null" || len(body) != v.Size || Digest(body) != v.SHA256 || p.Mode != "COMPLIANCE" || p.Until.Before(until) || !p.Hold {
+	if v.Key == "" || v.ID == "" || v.ID == "null" || len(body) != v.Size || Digest(body) != v.SHA256 || !p.Protects(until) {
 		return ErrUnproven
 	}
 	return nil
@@ -235,4 +235,8 @@ func Renewal(now, until time.Time, seconds int64) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return now.UTC().Truncate(time.Second).Add(term + time.Second), true
+}
+
+func (p Proof) Protects(until time.Time) bool {
+	return p.Mode == "COMPLIANCE" && !until.IsZero() && !p.Until.Before(until) && p.Hold
 }

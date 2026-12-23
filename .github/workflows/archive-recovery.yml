@@ -42,6 +42,14 @@ jobs:
           redis_image='redis:8.2.11-bookworm@sha256:8faf1ffc0fa573b9b0f5a8f886e45e27b498cdd5e9c7ee3c611856d30d0d4401'
           worker_image='docker:27.5.1-cli-alpine3.21@sha256:f56779b4e86550493153cc8642c9c8e40b5d934e43cb5b4ea463aea5245c5c01'
           gitea_image='docker.gitea.com/gitea@sha256:95b0ae18fb99b4a579b3dd383ea5ad8d8f77534c030c1fe554e6378ac8a5c496'
+          # The shared worker admits every configured managed adapter, even
+          # when this business change provisions only MySQL.
+          initial_maps=$(sysctl -n vm.max_map_count)
+          echo "Initial vm.max_map_count=$initial_maps"
+          if (( initial_maps < 1048576 )); then
+            sudo sysctl -w vm.max_map_count=1048576
+          fi
+          test "$(sysctl -n vm.max_map_count)" -ge 1048576
           for product in postgres mysql elasticsearch rabbitmq logstash kibana redis gitea worker; do
             ref="${product}_image"
             docker pull "${!ref}"

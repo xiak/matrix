@@ -119,21 +119,30 @@ func (s *Store) Read(ctx context.Context, v d.Version) ([]byte, d.Proof, error) 
 	if err != nil {
 		return nil, proof, err
 	}
+	proof, err = s.Protection(ctx, v)
+	return b, proof, err
+}
+
+func (s *Store) Protection(ctx context.Context, v d.Version) (d.Proof, error) {
+	var proof d.Proof
+	if v.Key == "" || v.ID == "" || v.ID == "null" {
+		return proof, d.ErrUnproven
+	}
 	r, err := s.client.GetObjectRetention(ctx, &s3.GetObjectRetentionInput{Bucket: &s.bucket, Key: &v.Key, VersionId: &v.ID})
 	if err != nil {
-		return nil, proof, err
+		return proof, err
 	}
 	h, err := s.client.GetObjectLegalHold(ctx, &s3.GetObjectLegalHoldInput{Bucket: &s.bucket, Key: &v.Key, VersionId: &v.ID})
 	if err != nil {
-		return nil, proof, err
+		return proof, err
 	}
 	if r.Retention == nil || r.Retention.RetainUntilDate == nil || h.LegalHold == nil {
-		return nil, proof, d.ErrUnproven
+		return proof, d.ErrUnproven
 	}
 	proof.Mode = string(r.Retention.Mode)
 	proof.Until = *r.Retention.RetainUntilDate
 	proof.Hold = h.LegalHold.Status == types.ObjectLockLegalHoldStatusOn
-	return b, proof, nil
+	return proof, nil
 }
 
 type observedClock struct{ base http.RoundTripper }
