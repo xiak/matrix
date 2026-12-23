@@ -228,6 +228,28 @@ describe("shared themed controls", () => {
     expect(change).toHaveBeenCalledExactlyOnceWith("b");
   });
 
+  it("keeps a long directory navigable and drops options removed between opens", async () => {
+    const user = userEvent.setup({ delay: null });
+    const commit = vi.fn();
+    const options = Array.from({ length: 136 }, (_, index) => ({
+      value: String(index), label: `Read application ${index}`, disabled: index === 135
+    }));
+    const view = (count: number) => <Select aria-label="Policy" value="0" onValueChange={commit} options={options.slice(0, count)} />;
+    const { rerender } = render(view(options.length));
+    const picker = screen.getByRole("combobox", { name: "Policy" });
+    await user.click(picker);
+    await user.keyboard("{End}");
+    expect(document.activeElement?.textContent).toBe("Read application 134");
+    await user.keyboard("{Escape}");
+    expect(commit).not.toHaveBeenCalled();
+    rerender(view(70));
+    await user.click(picker);
+    expect(screen.queryByText("Read application 134")).toBeNull();
+    await user.keyboard("{End}{Enter}");
+    expect(commit).toHaveBeenCalledExactlyOnceWith("69");
+    expect(document.activeElement).toBe(picker);
+  });
+
   it("cycles matching choices, skips disabled ends and closes when authorization changes", async () => {
     const user = userEvent.setup({ delay: null });
     const commit = vi.fn();

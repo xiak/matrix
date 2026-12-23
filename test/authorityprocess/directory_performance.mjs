@@ -26,7 +26,7 @@ const journeys = {
     rowsRender: [25, 55], nextRender: [25, 55], lastRender: [25, 55], backRender: [25, 55],
   },
   trust: { match: [10, 23], reset: [12, 25], review: [12, 25] },
-  policy: { open: [24, 42], openFrames: [65, 100], choose: [12, 23], review: [12, 25] },
+  policy: { open: [18, 30], openFrames: [55, 85], choose: [12, 23], review: [12, 25] },
 };
 export const journeyRounds = 20;
 const address = "checkout.operator";
