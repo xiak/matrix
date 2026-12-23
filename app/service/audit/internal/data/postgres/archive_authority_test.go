@@ -1,0 +1,142 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	d "github.com/xiak/matrix/app/service/audit/internal/domain/archive"
+)
+
+// A health response can select only its pinned database. Losing authority
+// must discard the old session and re-enter through the election path.
+func TestArchiveAuthorityRequiresFreshStrictSynchronousLeader(t *testing.T) {
+	const dsn = "postgres://localhost/archive?sslmode=disable"
+	c := ArchiveCluster{Scope: "audit", System: "78"}
+	var current atomic.Int32
+	var state atomic.Int32
+	for i := range 3 {
+		name := fmt.Sprintf("member%d", i)
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if int(current.Load()) != i {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if r.URL.Path == "/config" {
+				switch state.Load() {
+				case 6:
+					_, _ = io.WriteString(w, `{"synchronous_mode":true,"synchronous_mode_strict":true,"ttl":20}{}`)
+					return
+				case 7:
+					http.Redirect(w, r, "/undisclosed-node", http.StatusTemporaryRedirect)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"synchronous_mode": true, "synchronous_mode_strict": state.Load() != 1, "ttl": 20})
+				return
+			}
+			if r.URL.Path != "/primary" {
+				w.WriteHeader(404)
+				return
+			}
+			now, system, sync := time.Now().Unix(), "78", "sync"
+			switch state.Load() {
+			case 2:
+				system = "90"
+			case 3:
+				sync = "async"
+			case 4:
+				now -= 30
+			case 8:
+				now += 60
+			case 5:
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": "running", "role": "primary", "database_system_identifier": system, "dcs_last_seen": now,
+				"patroni": map[string]string{"name": name, "scope": "audit"}, "replication": []map[string]string{{"state": "streaming", "sync_state": sync}}})
+		}))
+		t.Cleanup(s.Close)
+		c.Members = append(c.Members, ArchiveMember{name, fmt.Sprintf("127.0.0.1:%d", 24000+i), s.URL})
+	}
+	deny := func(context.Context, ArchiveConnect) error { t.Fatal("authority accepted without proof"); return nil }
+	for i, want := range []error{d.ErrUnproven, d.ErrDenied, noPrimary, noPrimary, d.ErrDenied, d.ErrUnproven, noPrimary, noPrimary} {
+		state.Store(int32(i + 1))
+		if e := WithArchiveAuthority(t.Context(), dsn, &c, false, deny); !errors.Is(e, want) {
+			t.Fatalf("gate %d: %v", i, e)
+		}
+	}
+	state.Store(0)
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	calls := 0
+	e := WithArchiveAuthority(ctx, dsn, &c, true, func(run context.Context, _ ArchiveConnect) error {
+		calls++
+		if calls == 1 {
+			current.Store(1)
+			<-run.Done()
+			return run.Err()
+		}
+		return d.ErrConflict
+	})
+	if !errors.Is(e, d.ErrConflict) || calls != 2 {
+		t.Fatal("lost session was retained or permanent conflict retried", e, calls)
+	}
+	for _, err := range []error{d.ErrUnproven, d.ErrDenied, d.ErrConflict, &pgconn.PgError{Code: "42501"}, &pgconn.PgError{Code: "23505"}} {
+		if transientAuthority(err) {
+			t.Fatal("permanent failure treated as election", err)
+		}
+	}
+	for _, err := range []error{pgconn.ErrConnClosed, io.ErrUnexpectedEOF, &pgconn.PgError{Code: "57P01"}, &pgconn.PgError{Code: "08006"}} {
+		if !transientAuthority(err) {
+			t.Fatal("process will exit during promotion", err)
+		}
+	}
+}
+
+func TestArchiveClusterPinsAllThreeMembers(t *testing.T) {
+	cfg, e := pgx.ParseConfig("postgres://localhost/archive?sslmode=disable")
+	if e != nil {
+		t.Fatal(e)
+	}
+	c := ArchiveCluster{Scope: "audit", System: "91", Members: []ArchiveMember{
+		{"a", "127.0.0.1:1", "http://127.0.0.1:4"}, {"b", "127.0.0.1:2", "http://127.0.0.1:5"}, {"c", "127.0.0.1:3", "http://127.0.0.1:6"},
+	}}
+	if !c.valid(cfg) {
+		t.Fatal("local test topology")
+	}
+	remote := ArchiveCluster{Scope: c.Scope, System: c.System}
+	for i, m := range c.Members {
+		host := fmt.Sprintf("authority%d.invalid", i)
+		remote.Members = append(remote.Members, ArchiveMember{m.Name, host + ":5432", "https://" + host + ":8008"})
+	}
+	secure, err := pgx.ParseConfig("postgres://authority.invalid/archive?sslmode=verify-full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !remote.valid(secure) || remote.valid(cfg) {
+		t.Fatal("remote configuration must verify TLS peers")
+	}
+	secure.TLSConfig.InsecureSkipVerify = true
+	if remote.valid(secure) {
+		t.Fatal("unverified remote peer accepted")
+	}
+	for _, bad := range []ArchiveMember{
+		{"d", "127.0.0.1:3", "http://127.0.0.1:5"}, {"a", "127.0.0.1:3", "http://127.0.0.1:6"},
+		{"c", "127.0.0.1:2", "http://127.0.0.1:6"}, {"c", "remote.test:3", "http://127.0.0.1:6"},
+		{"c", "127.0.0.1:3", "http://remote.test:6"}, {"c", "127.0.0.1:3", "http://127.0.0.1:6/untrusted"},
+	} {
+		c.Members[2] = bad
+		if c.valid(cfg) {
+			t.Fatal("untrusted route", bad)
+		}
+	}
+}

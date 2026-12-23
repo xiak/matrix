@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	audit "github.com/xiak/matrix/api/audit/v1"
 	"github.com/xiak/matrix/app/service/audit/internal/authority"
 	d "github.com/xiak/matrix/app/service/audit/internal/domain/archive"
@@ -265,6 +266,13 @@ func (a *Archive) Own(ctx context.Context, duty string) error {
 	}
 	domain := "matrix.archive." + a.Binding.Alias + "." + a.Binding.Keys + "." + duty
 	if _, err := a.Conn.Exec(ctx, "SELECT pg_advisory_lock(hashtextextended($1,0))", domain); err != nil {
+		// A waiter may be disconnected before acquiring the lock. There
+		// is no statement outcome to replay. Rejoin via a new session,
+		// without converting a database rejection into a transport retry.
+		var server *pgconn.PgError
+		if a.Conn.IsClosed() && !errors.As(err, &server) {
+			return pgconn.ErrConnClosed
+		}
 		return err
 	}
 	if duty == "follow" {

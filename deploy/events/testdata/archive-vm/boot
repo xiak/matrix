@@ -6,12 +6,27 @@ if ! test -f /data/disk; then
   mkfs.ext4 -q -F /data/fresh
   mv /data/fresh /data/disk
 fi
+network=restrict=on
+set --
+if test -e /system.img; then
+  if ! test -f /data/db; then
+    truncate -s 3G /data/new-db
+    mkfs.ext4 -q -F /data/new-db
+    mv /data/new-db /data/db
+  fi
+  set -- -drive file=/system.img,format=raw,if=virtio,readonly=on \
+    -drive file=/data/db,format=raw,if=virtio,cache=none
+  network=hostfwd=tcp::5432-:5432,hostfwd=tcp::8008-:8008,hostfwd=tcp::2379-:2379,hostfwd=tcp::2380-:2380
+fi
 cd /tmp
 cp /etc/weed/identities.json .
-echo identities.json | cpio -o -H newc | gzip > config
+if test -e /system.img; then
+  cp /etc/cluster/config.json /etc/cluster/site /start-authority .
+fi
+find . -type f ! -name config | cpio -o -H newc | gzip > config
 cat /initrd.gz config > boot.img
 exec qemu-system-x86_64 -nodefaults -no-reboot -display none -serial stdio \
   -machine q35,accel=kvm -cpu host -smp 2 -m 1024M \
   -kernel /vmlinuz-virt -initrd boot.img -append 'console=ttyS0 quiet panic=1' \
   -drive file=/data/disk,format=raw,if=virtio,cache=none \
-  -netdev user,id=isolated,restrict=on,hostfwd=tcp::8333-:8333 -device virtio-net-pci,netdev=isolated
+  "$@" -netdev user,id=isolated,$network,hostfwd=tcp::8333-:8333 -device virtio-net-pci,netdev=isolated

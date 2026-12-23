@@ -131,23 +131,17 @@ func (m *Mirror) Versions(ctx context.Context, key string) ([]string, error) {
 }
 
 func (m *Mirror) Create(ctx context.Context, key string, raw []byte, until time.Time) (string, error) {
+	return m.place(ctx, d.Version{Key: key, Size: len(raw), SHA256: d.Digest(raw)}, raw, until)
+}
+
+// A fast host can verify its PUT while its peer is still admitting the
+// bucket. Only the completed per-site proofs cross the join.
+func (m *Mirror) place(ctx context.Context, v d.Version, raw []byte, until time.Time) (string, error) {
 	var ids d.Locations
 	err := m.visit(ctx, func(ctx context.Context, i int, site Vault) error {
-		id, err := candidate(ctx, site, key)
-		if err != nil {
-			return err
-		}
-		if id == "" {
-			id, err = site.Create(ctx, key, raw, until)
-		}
-		if err != nil {
-			return err
-		}
-		if id == "" || id == "null" {
-			return d.ErrUnproven
-		}
+		id, err := place(ctx, site, v, raw, until)
 		ids[i] = id
-		return nil
+		return err
 	})
 	return ids.ID(), err
 }
