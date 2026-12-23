@@ -14,6 +14,16 @@ x-process: &process
   environment:
     GOMEMLIMIT: 64MiB
     GOMAXPROCS: "2"
+x-agent: &agent
+  user: "65532:65532"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  pids_limit: 64
+  mem_limit: 160m
+  cpus: 0.5
+  networks: [agent-link]
 services:
   site-intake:
     <<: *process
@@ -24,15 +34,40 @@ services:
   site-reader:
     <<: *process
     command: ["collect"]
-    networks: [site-link]
+    networks: [site-link, agent-link]
     volumes:
       - site-reader-private:/run/site:ro
       - site-state:/state
       - site-logs:/source:ro
+  site-fluent-bit:
+    <<: *agent
+    profiles: [fluent-bit]
+    image: cr.fluentbit.io/fluent/fluent-bit@sha256:eea52a2acac36efb36a1c19b14adce3b739ac2fe75aaa1a2cb6947a314db4caa
+    command: ["-c", "/reader.conf"]
+    volumes:
+      - site-logs:/source:ro
+      - site-fluent-private:/run/agent:ro
+      - ./fluent-bit.conf:/reader.conf:ro
+  site-otel:
+    <<: *agent
+    profiles: [otel]
+    image: otel/opentelemetry-collector-contrib@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+    command: ["--config=/receiver.yaml"]
+    environment:
+      GOMEMLIMIT: 112MiB
+      GOMAXPROCS: "2"
+    volumes:
+      - site-logs:/source:ro
+      - site-otel-private:/run/agent:ro
+      - ./otel.yaml:/receiver.yaml:ro
 networks:
+  agent-link:
+    internal: true
   site-link:
     internal: true
 volumes:
+  site-fluent-private: {}
+  site-otel-private: {}
   site-state: {}
   site-logs: {}
   site-reader-private: {}

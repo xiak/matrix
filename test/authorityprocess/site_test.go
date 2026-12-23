@@ -37,6 +37,8 @@ const apisixSiteImage = "matrix.local/matrix/apisix:sha256-e0a9df884bdc2f46d30aa
 
 type linuxSite struct {
 	firstReceipt                   string
+	agent                          string
+	bind                           func(string, int)
 	t                              *testing.T
 	ctx                            context.Context
 	db                             *pgx.Conn
@@ -53,7 +55,7 @@ func siteHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-func siteTrust(t *testing.T) func(int, bool) ([]byte, []byte, []byte, string) {
+func siteTrust(t *testing.T, host string) func(int, bool) ([]byte, []byte, []byte, string) {
 	now := time.Now()
 	rootPub, rootKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -71,7 +73,7 @@ func siteTrust(t *testing.T) func(int, bool) ([]byte, []byte, []byte, string) {
 		}
 		c := &x509.Certificate{SerialNumber: big.NewInt(int64(n)), Subject: pkix.Name{CommonName: "file observer"}, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(40 * time.Minute), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
 		if server {
-			c.DNSNames = []string{"site-intake"}
+			c.DNSNames = []string{host}
 			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
 		}
 		der, err := x509.CreateCertificate(rand.Reader, c, ca, pub, rootKey)
@@ -114,7 +116,7 @@ func (v *linuxSite) stage() {
 	for _, item := range []struct {
 		path string
 		uid  int
-	}{{"reader", 65532}, {"intake", 65532}, {"state", 65532}, {"logs", 636}, {"gateway", 636}} {
+	}{{"fluent", 65532}, {"otel", 65532}, {"reader", 65532}, {"intake", 65532}, {"state", 65532}, {"logs", 636}, {"gateway", 636}} {
 		mode := int64(0700)
 		if item.path == "logs" {
 			mode = 0755
@@ -254,7 +256,7 @@ deployment:
 #END
 `, host, upstream.Port()))
 	stage := map[string]any{"image": os.Getenv("MATRIX_EVENT_INIT_IMAGE"), "network_mode": "none", "entrypoint": []string{"tar", "-xpf", "-", "-C", "/mnt"},
-		"volumes": []string{"site-intake-private:/mnt/intake", "site-reader-private:/mnt/reader", "site-logs:/mnt/logs", "site-state:/mnt/state", "gateway-config:/mnt/gateway"}}
+		"volumes": []string{"site-fluent-private:/mnt/fluent", "site-otel-private:/mnt/otel", "site-intake-private:/mnt/intake", "site-reader-private:/mnt/reader", "site-logs:/mnt/logs", "site-state:/mnt/state", "gateway-config:/mnt/gateway"}}
 	body, err := json.Marshal(map[string]any{"services": map[string]any{"stage": stage, "site-intake": receiver, "edge": proxy}, "volumes": map[string]any{"gateway-config": map[string]any{}}})
 	if err != nil {
 		t.Fatal(err)
@@ -264,7 +266,7 @@ deployment:
 		for _, b := range v.inputs {
 			clear(b)
 		}
-		cmd := exec.Command("docker", "compose", "-p", v.project, "-f", v.overlay, "-f", v.files, "down", "-v", "-t", "2")
+		cmd := exec.Command("docker", "compose", "-p", v.project, "-f", v.overlay, "-f", v.files, "--profile", "*", "down", "-v", "-t", "2")
 		cmd.Env = append(os.Environ(), "MATRIX_SITE_IMAGE="+v.image)
 		if cmd.Run() != nil {
 			t.Error("site teardown")
@@ -278,7 +280,7 @@ deployment:
 		eventCommand(t, v.ctx, "network", "connect", "--alias", "trial-db", network, dbName)
 		t.Cleanup(func() { _ = exec.Command("docker", "network", "disconnect", network, dbName).Run() })
 	}
-	v.run(nil, "up", "-d", "edge", "site-intake", "site-reader")
+	v.run(nil, "up", "-d", "edge", "site-intake", "site-reader", v.agent)
 	deadline := time.Now().Add(24 * time.Second)
 	for time.Now().Before(deadline) {
 		if resp, err := http.Get(v.gateway + "/site-ready"); err == nil {
@@ -303,7 +305,7 @@ func commissionSites(t *testing.T, ctx context.Context, root string, db *pgx.Con
 	eventCommand(t, ctx, "build", "-q", "-t", tag, stage)
 	t.Cleanup(func() { _ = exec.Command("docker", "image", "rm", tag).Run() })
 	t.Log("site image", strings.TrimSpace(string(eventCommand(t, ctx, "image", "inspect", "--format", "{{.Id}}", tag))))
-	issue := siteTrust(t)
+	issue := siteTrust(t, "site-intake")
 	var sites []*linuxSite
 	for i, key := range owners {
 		if i > 0 {
@@ -325,6 +327,24 @@ func commissionSites(t *testing.T, ctx context.Context, root string, db *pgx.Con
 			v.sql("INSERT INTO site.credentials(scope,source,epoch,fingerprint) VALUES($1,$2,$3,$4)", v.scope, v.source, epoch, pin)
 		}
 		v.renew(1)
+		agentCert := siteTrust(t, "site-reader")
+		cert, pk, ca, _ = agentCert(1, true)
+		v.inputs["reader/ingress.pem"], v.inputs["reader/ingress-key.pem"], v.inputs["reader/agent-ca.pem"] = cert, pk, ca
+		v.bind = func(agent string, epoch int) {
+			dir := "fluent/"
+			if agent == "site-otel" {
+				dir = "otel/"
+			}
+			cert, pk, ca, pin := agentCert(10+epoch, false)
+			v.inputs[dir+"cert.pem"], v.inputs[dir+"key.pem"], v.inputs[dir+"ca.pem"] = cert, pk, ca
+			v.inputs["reader/agent"] = []byte(fmt.Sprintf("%d %s", epoch, pin))
+			v.agent = agent
+		}
+		first := "site-fluent-bit"
+		if (i == 1) != (os.Getenv("MATRIX_EVENT_FIRST_AGENT") == "otel") {
+			first = "site-otel"
+		}
+		v.bind(first, 1)
 		if !v.control(key, "status", 0, 200).CanRequest {
 			t.Fatal("missing preprovisioned pin")
 		}
@@ -373,7 +393,7 @@ func (v *linuxSite) wait(want int64) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	v.t.Fatalf("expected %d, head %d; %.450s", want, v.head(), v.run(nil, "logs", "--tail", "6", "site-reader", "site-intake"))
+	v.t.Fatalf("expected %d, head %d; %.1250s", want, v.head(), v.run(nil, "logs", "--tail", "6", "site-reader", "site-intake", v.agent))
 }
 
 func (v *linuxSite) read() {
@@ -406,6 +426,9 @@ func proveSiteRecovery(t *testing.T, ctx context.Context, sites []*linuxSite, fi
 	b.match(b.logLines(), false)
 	t.Log("matched every original APISIX request, including MySQL acceptance and denial")
 	a.compare()
+	a.swap(2)
+	a.compare()
+	a.swap(3)
 	before := a.head()
 	a.disconnect()
 	for range 4 {
@@ -425,7 +448,7 @@ func proveSiteRecovery(t *testing.T, ctx context.Context, sites []*linuxSite, fi
 	if a.head() != before {
 		t.Fatal("disconnected upload")
 	}
-	snapshot := a.snapshot()
+	snapshot := a.snapshot(8)
 	a.run(nil, "kill", "site-reader")
 	start := time.Now()
 	a.run(nil, "up", "-d", "--force-recreate", "site-intake", "site-reader")
@@ -513,7 +536,7 @@ func (v *linuxSite) security() {
 		}
 		if role == "site-reader" {
 			mounts := strings.TrimSpace(string(eventCommand(t, v.ctx, "inspect", "--format", "{{range .Mounts}}{{.Destination}}:{{.RW}} {{end}}", cid)))
-			if !strings.HasSuffix(flags, " 1") || !strings.Contains(mounts, "/source:false") || !strings.Contains(mounts, "/run/site:false") || !strings.Contains(mounts, "/state:true") || len(strings.Fields(mounts)) != 3 {
+			if !strings.HasSuffix(flags, " 2") || !strings.Contains(mounts, "/source:false") || !strings.Contains(mounts, "/run/site:false") || !strings.Contains(mounts, "/state:true") || len(strings.Fields(mounts)) != 3 {
 				t.Fatal("unexpected reader boundaries", mounts)
 			}
 		}
@@ -601,7 +624,7 @@ func (v *linuxSite) written(count int64) []string {
 	return nil
 }
 
-func (v *linuxSite) snapshot() []byte {
+func (v *linuxSite) snapshot(count int) []byte {
 	v.waitLog("DEFERRED")
 	block, err := aes.NewCipher(v.inputs["reader/journal-key"])
 	if err != nil {
@@ -625,16 +648,54 @@ func (v *linuxSite) snapshot() []byte {
 			v.t.Fatal("failed to authenticate site snapshot")
 		}
 		clear(payload)
-		if len(saved.Pending) == 8 {
+		if len(saved.Pending) == count {
 			return data
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	v.t.Fatal("pending snapshot did not cover both generations")
+	v.t.Fatal("pending snapshot did not cover the expected records")
 	return nil
 }
 
+// Switch on the same mounted source with one durable, unconfirmed row and
+// one row missed during the outage. No agent offset database is transferred.
+func (v *linuxSite) swap(epoch int) {
+	t := v.t
+	t.Helper()
+	old, next := v.agent, "site-otel"
+	if old == next {
+		next = "site-fluent-bit"
+	}
+	n := v.head()
+	v.disconnect()
+	v.read()
+	_ = v.snapshot(1)
+	v.run(nil, "stop", "-t", "2", old)
+	v.run(nil, "kill", "site-reader")
+	v.read()
+	v.written(n + 2)
+	v.bind(next, epoch)
+	v.stage()
+	v.run(nil, "up", "-d", "--force-recreate", "site-reader", "site-intake")
+	v.wait(n + 1)
+	// A restarted old process has a valid local certificate, but its pin
+	// is no longer the active binding. It must not forward the missed row.
+	v.run(nil, "start", old)
+	time.Sleep(2 * time.Second)
+	if v.head() != n+1 {
+		t.Fatal("retired agent advanced the new binding")
+	}
+	v.run(nil, "stop", "-t", "2", old)
+	begin := time.Now()
+	v.run(nil, "up", "-d", "--force-recreate", next)
+	v.wait(n + 2)
+	elapsed := time.Since(begin)
+	v.match(v.logLines(), true)
+	t.Logf("T05a %s to %s epoch=%d, queued and missed rows confirmed once, old writer fenced, new agent catch-up %v", old, next, epoch, elapsed)
+}
+
 func (v *linuxSite) compare() {
+	v.t.Log("measuring", v.agent)
 	samples := 12
 	if os.Getenv("MATRIX_EVENT_LONG_RUN") == "1" {
 		samples = 100
@@ -678,4 +739,9 @@ func (v *linuxSite) compare() {
 	}
 	measure("reader active", online)
 	measure("response to durable receipt", delay)
+	for _, service := range []string{v.agent, "site-reader"} {
+		t := v.t
+		sample := eventCommand(t, v.ctx, "stats", "--no-stream", "--format", "{{.MemUsage}} {{.CPUPerc}}", v.run(nil, "ps", "-q", service))
+		t.Log("container sample", service, strings.TrimSpace(string(sample)))
+	}
 }
