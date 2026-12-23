@@ -255,7 +255,9 @@ func (r *Replica) writeLoop(ctx context.Context) {
 		case q = <-r.queue:
 		}
 		group := []pending{q}
-		stop := time.NewTimer(4 * time.Millisecond)
+		// Collect bursty claims and outcomes together. Keep the same
+		// 128-operation limit and the original deadline for each sender.
+		stop := time.NewTimer(8 * time.Millisecond)
 	collect:
 		for len(group) < 128 {
 			select {

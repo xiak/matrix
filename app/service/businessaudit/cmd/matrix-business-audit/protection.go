@@ -260,7 +260,7 @@ func (p protection) runVoter(ctx context.Context, l postgres.Ledger, src domain.
 		done := make(chan error, 2)
 		go func() {
 			if addr := env("PEER_LISTEN"); addr != "" {
-				done <- v.Listen(ctx, journal, addr)
+				done <- v.Listen(ctx, journal, addr, 3)
 			} else {
 				done <- v.Run(ctx, journal)
 			}

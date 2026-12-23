@@ -147,6 +147,9 @@ func (r *Routes) Prepare() error {
 			continue
 		}
 		transport := tr.Clone()
+		if r.AlternateRegistry != "" {
+			transport.MaxIdleConns, transport.MaxIdleConnsPerHost = 128, 128
+		}
 		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			c, e := tr.DialContext(ctx, network, addr)
 			if e != nil {

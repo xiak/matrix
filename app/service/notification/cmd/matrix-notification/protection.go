@@ -61,7 +61,9 @@ func (p protection) open(ctx context.Context, keyFile string, c *redis.Client, r
 	if e != nil {
 		return nil, nil, e
 	}
-	listen := func(ctx context.Context) error { return v.Listen(ctx, log, p.Listen) }
+	// Each handoff needs a claim, a fresh read proof and a committed
+	// outcome. Allow the whole inflight window to cross the WAN.
+	listen := func(ctx context.Context) error { return v.Listen(ctx, log, p.Listen, 8) }
 	if p.Site == 3 {
 		return nil, listen, nil
 	}

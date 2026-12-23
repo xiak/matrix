@@ -810,6 +810,11 @@ func TestNotificationRecovery(t *testing.T) {
 		t.Fatal("automatic return")
 	}
 	atReturn := mark()
+	for i, w := range windows {
+		w.Lock()
+		t.Log("signed before handback", g.subscribers[i].binding, len(w.success))
+		w.Unlock()
+	}
 	back := time.Now()
 	for {
 		status, _, err := g.request(addr[0], operator, "site/failback", doc{"epoch": standby.Epoch})

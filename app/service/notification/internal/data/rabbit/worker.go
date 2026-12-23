@@ -54,6 +54,10 @@ type connection struct {
 	pool Pool
 }
 
+// One protected subscription can occupy a single replicated batch.
+// Bound its broker credit, active handoffs and next lease together.
+const protectedWindow = 128
+
 func (p Pool) Connect(ctx context.Context) (usecase.DispatchConnection, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -86,7 +90,7 @@ func (c *connection) Prepare(parent context.Context, binding string) (usecase.Pr
 	if err == nil {
 		prefetch := 16
 		if c.pool.Protected {
-			prefetch = 64
+			prefetch = protectedWindow
 		}
 		err = ch.Qos(prefetch, 0, false)
 	}
@@ -148,7 +152,7 @@ func (m *member) run(list <-chan amqp.Delivery) {
 	defer cancel()
 	parallel := 4
 	if p.Protected {
-		parallel = 64
+		parallel = protectedWindow
 	}
 	for range parallel {
 		workers.Go(func() {
@@ -176,7 +180,7 @@ func (m *member) run(list <-chan amqp.Delivery) {
 	// Match a protected consumer window. A long round-trip must not
 	// leave half the workers waiting for the next lease.
 	if p.Protected {
-		readyLimit, interval = 64, 45*time.Millisecond
+		readyLimit, interval = protectedWindow, 45*time.Millisecond
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
