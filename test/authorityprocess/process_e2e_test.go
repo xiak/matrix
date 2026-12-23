@@ -1516,22 +1516,21 @@ func runAuthorityProcessMode(
 				waitEventAuthority(t, ctx, auditEndpoint)
 			}
 		}
-		exerciseEventExchange(t, ctx, admin, managedRuntime, iamEndpoint, auditEndpoint, paasEndpoint, devopsEndpoint, adminLogin.Credential, source, compose, exchangeDB, bootstrap.InstallationID, string(adminLogin.Session.PrincipalID), rollback)
+		var eventBrowser func(string, string)
 		if os.Getenv("MATRIX_DIRECTORY_PLAYWRIGHT") != "" {
-			server, _, closeBrowser := startIAMConsoleBrowser(t, ctx, root, t.TempDir(), iamEndpoint, auditEndpoint, paasEndpoint, start)
-			defer closeBrowser()
-			browser := exec.CommandContext(ctx, "node", filepath.Join(root, "test", "authorityprocess", "events_browser.mjs"), server.URL)
-			browser.Env = append(os.Environ(), "MATRIX_EVENT_TEST_PASSWORD="+changedAdminPassword)
-			output, err := browser.CombinedOutput()
-			t.Log(strings.ReplaceAll(string(output), changedAdminPassword, "[redacted]"))
-			if err != nil {
-				t.Fatal("timeline browser", err)
-			}
-			waitAllIAMOutboxDelivered(t, ctx, admin)
-			if chain := verifyAudit(t, auditEndpoint, adminLogin.Credential); chain.State != auditv1.VerificationVerified || !chain.Complete {
-				t.Fatal("post-browser verification")
+			eventBrowser = func(westLogin, westReviewer string) {
+				server, _, closeBrowser := startIAMConsoleBrowser(t, ctx, root, t.TempDir(), iamEndpoint, auditEndpoint, paasEndpoint, start)
+				defer closeBrowser()
+				browser := exec.CommandContext(ctx, "node", filepath.Join(root, "test", "authorityprocess", "events_browser.mjs"), server.URL, westLogin, westReviewer)
+				browser.Env = append(os.Environ(), "MATRIX_EVENT_TEST_PASSWORD="+changedAdminPassword, "MATRIX_EVENT_WEST_PASSWORD="+changedDeveloperPassword, "MATRIX_EVENT_REVIEWER_PASSWORD="+changedReaderPassword)
+				output, err := browser.CombinedOutput()
+				t.Log(strings.NewReplacer(changedAdminPassword, "[redacted]", changedDeveloperPassword, "[redacted]", changedReaderPassword, "[redacted]").Replace(string(output)))
+				if err != nil {
+					t.Fatal("timeline browser", err)
+				}
 			}
 		}
+		exerciseEventExchange(t, ctx, admin, managedRuntime, iamEndpoint, auditEndpoint, paasEndpoint, devopsEndpoint, adminLogin.Credential, source, compose, exchangeDB, bootstrap.InstallationID, string(adminLogin.Session.PrincipalID), rollback, eventBrowser)
 		return
 	}
 	if mode == authorityProcessDirectoryPerformance {

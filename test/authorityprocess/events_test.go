@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"github.com/xiak/matrix/app/service/devops/sourcetrust"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -31,6 +30,7 @@ import (
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 	managedservicev1 "github.com/xiak/matrix/api/managedservice/v1"
 	"github.com/xiak/matrix/app/service/devops/sourcecredential"
+	"github.com/xiak/matrix/app/service/devops/sourcetrust"
 )
 
 func TestEventExchangeProcesses(t *testing.T) {
@@ -174,7 +174,7 @@ func waitEventAuthority(t *testing.T, ctx context.Context, endpoint string) {
 	}
 	t.Fatal("compose audit readiness")
 }
-func exerciseEventExchange(t *testing.T, ctx context.Context, admin *pgx.Conn, managed managedProductRuntime, iam, endpoint, paas, devops, owner string, source eventSource, compose func(...string), exchangeDB *pgx.Conn, installation, principal string, rollback func(func())) {
+func exerciseEventExchange(t *testing.T, ctx context.Context, admin *pgx.Conn, managed managedProductRuntime, iam, endpoint, paas, devops, owner string, source eventSource, compose func(...string), exchangeDB *pgx.Conn, installation, principal string, rollback func(func()), browser func(string, string)) {
 	t.Helper()
 	first := managedMySQLFixture(t, "east", managed.images.mysql)
 	second := managedMySQLFixture(t, "west", managed.images.mysql)
@@ -371,6 +371,31 @@ func exerciseEventExchange(t *testing.T, ctx context.Context, admin *pgx.Conn, m
 			t.Fatal("chain", r.Status, v.RecordCount)
 		}
 		t.Log("verified chain", v.RecordCount)
+	}
+	if browser != nil {
+		// Reuse the first account's reviewer name in an independent account.
+		// Its existing, already committed MySQL facts must not be sent on activation.
+		reviewer := createIAMUser(t, iam, west.Credential, "event.reader", "West reviewer", initialReaderPassword, "west-reviewer")
+		westReviewer := "event.reader@" + second.tenantID
+		session := loginIAM(t, iam, westReviewer, initialReaderPassword, "west-reviewer-login")
+		changePasswordIAM(t, iam, session.Credential, initialReaderPassword, changedReaderPassword, "west-reviewer-password")
+		grantEventReader(t, iam, west.Credential, reviewer.ID)
+		if _, err := exchangeDB.Exec(ctx, `INSERT INTO exchange.grants(scope,principal,operate,approve) VALUES($1,$2,false,true)`, string(otherScope), string(reviewer.ID)); err != nil {
+			t.Fatal(err)
+		}
+		browser(login, westReviewer)
+		status := gate.command(auditv1.SourcePaaS, "status", 0, "")
+		eastStatus, westStatus := gate.execute(owner, status, 200), gate.execute(west.Credential, status, 200)
+		if eastStatus.State != "REVOKED" || len(eastStatus.Deliveries) != 1 || eastStatus.Deliveries[0].Receipt == "" ||
+			westStatus.State != "REVOKED" || westStatus.Revision != 8 || westStatus.Source == eastStatus.Source || len(westStatus.Deliveries) != 0 {
+			t.Fatal("browser crossed scope, lost original receipt or delivered historical facts")
+		}
+		waitAllIAMOutboxDelivered(t, ctx, admin)
+		for _, key := range []string{owner, west.Credential} {
+			if chain := verifyAudit(t, endpoint, key); chain.State != auditv1.VerificationVerified || !chain.Complete {
+				t.Fatal("post-browser verification")
+			}
+		}
 	}
 }
 

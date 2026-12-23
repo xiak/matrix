@@ -37,6 +37,41 @@ try {
   await button("刷新时间线").click();
   await table.getByText("实例已就绪", { exact: true }).waitFor();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+  const session = async (name, password) => {
+    const p = await browser.newPage({ locale: "zh-CN" });
+    p.setDefaultTimeout(15000);
+    p.on("pageerror", () => failures.push("page error"));
+    p.on("response", r => {
+      if (r.status() >= 400 && r.url().includes("/api/audit/")) failures.push(r.status());
+    });
+    const click = label => p.getByRole("button", { name: label, exact: true }).click();
+    await p.goto(origin.origin + "/console/audit/");
+    if (name.includes("@")) await p.getByRole("tab", { name: "IAM 子账号", exact: true }).click();
+    await p.locator("#login-name").fill(name);
+    await p.locator("#login-password").fill(password);
+    await click("登录控制台");
+    await click("操作时间线");
+    await p.getByRole("table", { name: "已确认的事件" }).getByText("实例已就绪", { exact: true }).waitFor();
+    assert.equal(await p.getByText("流水线终态 · CANCELLED", { exact: true }).count(), 0);
+    await click("查看订阅状态");
+    return { p, click };
+  };
+  const owner = await session(process.argv[3], process.env.MATRIX_EVENT_WEST_PASSWORD);
+  await owner.click("登记来源");
+  await owner.click("验证来源和目标");
+  await owner.click("预览规则");
+  await owner.p.getByText("待审批 · 3", { exact: true }).waitFor();
+  assert.equal(await owner.p.getByRole("button", { name: "批准此规则" }).count(), 0);
+  const reviewer = await session(process.argv[4], process.env.MATRIX_EVENT_REVIEWER_PASSWORD);
+  await reviewer.p.getByText("待审批 · 3", { exact: true }).waitFor();
+  assert.equal(await reviewer.p.getByRole("button", { name: "撤销订阅" }).count(), 0);
+  await reviewer.click("批准此规则");
+  await reviewer.p.getByText("已批准 · 4", { exact: true }).waitFor();
+  await owner.click("查看订阅状态");
+  for (const label of ["启用订阅", "收取新事件", "暂停", "恢复", "撤销订阅", "确认撤销"]) await owner.click(label);
+  await owner.p.getByText("已撤销 · 8", { exact: true }).waitFor();
+  assert.equal(await owner.p.getByText(/回执 [0-9a-f-]{36}/).count(), 0);
+  console.log("West owner and reviewer independently registered, verified, previewed, approved, activated, collected, paused, resumed and revoked without backfill.");
   assert.deepEqual(failures, []);
   console.log("Keyboard timeline, cancellation outcome, revoked delivery receipt and narrow refresh passed. First timeline paint " + elapsed + " ms");
 } finally {
