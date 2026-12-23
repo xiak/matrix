@@ -334,6 +334,13 @@ BEGIN
        OR iam.is_platform_action('unsupported') IS NOT NULL THEN
         RAISE EXCEPTION 'IAM authorization action mapping is invalid';
     END IF;
+    IF NOT EXISTS(SELECT 1 FROM pg_attribute
+        WHERE attrelid='iam.authorization_profiles'::regclass AND attname='declared_actions'
+          AND NOT attisdropped AND attgenerated='s' AND attnotnull AND atttypid='jsonb'::regtype)
+       OR EXISTS(SELECT 1 FROM iam.authorization_profiles
+                 WHERE declared_actions IS DISTINCT FROM canonical_document::jsonb->'actions') THEN
+        RAISE EXCEPTION 'IAM archived actions differ from their declarations';
+    END IF;
     IF EXISTS(SELECT 1 FROM iam.authorization_profile_heads head
         JOIN iam.authorization_profiles archive ON archive.product=head.product AND archive.revision=head.revision
         CROSS JOIN LATERAL jsonb_array_elements(archive.canonical_document::jsonb->'actions') action

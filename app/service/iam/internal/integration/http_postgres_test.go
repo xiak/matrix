@@ -3267,6 +3267,17 @@ func proveAuthorizationProfileRegistry(t *testing.T, ctx context.Context, dsn st
 		}
 		return result
 	}
+	// A retained installation may have declarations and decisions from
+	// before the generated action projection. Rebuild it without touching
+	// any immutable bytes, timestamps or selected revisions.
+	registered := snapshot()
+	if _, err := admin.Exec(ctx, `ALTER TABLE iam.authorization_profiles DROP COLUMN declared_actions`); err != nil {
+		t.Fatal("prepare retained profile registry", err)
+	}
+	applyIAMSchema(t, ctx, admin)
+	if !bytes.Equal(registered, snapshot()) {
+		t.Fatal("backfilling action projections changed existing registrations")
+	}
 	before := snapshot()
 	applyIAMSchema(t, ctx, admin)
 	if !bytes.Equal(before, snapshot()) {

@@ -498,7 +498,6 @@ func (service *Authority) AuthorizeBatch(
 	}
 	first := request.Requests[0]
 	var result iamv1.AuthorizationBatchDecision
-	var currentProfile iamv1.AuthorizationProfile
 	err := service.withinTransaction(ctx, func(transactionContext context.Context, transaction Transaction) error {
 		now, err := transactionTime(transactionContext, transaction)
 		if err != nil {
@@ -515,7 +514,6 @@ func (service *Authority) AuthorizeBatch(
 		if !known || iamv1.ValidateAuthorizationBatchRequestForProfile(request, profile) != nil {
 			return ErrInvalidArgument
 		}
-		currentProfile = profile
 		digests := make([]string, len(request.Requests))
 		for index := range request.Requests {
 			digest, err := digestSanitized("authorization", request.Requests[index])
@@ -530,9 +528,10 @@ func (service *Authority) AuthorizeBatch(
 		if err != nil {
 			return err
 		}
-		decisions := make([]iamv1.AuthorizationDecision, 0, len(request.Requests))
+		decisions := make([]iamv1.AuthorizationDecision, len(request.Requests))
+		mutations := make([]AuthorizationMutation, len(request.Requests))
 		for index, item := range request.Requests {
-			decision, decisionErr := service.decideAndRecord(
+			mutation, decisionErr := service.prepareAuthorization(
 				transactionContext, transaction, item, digests[index], now, actor,
 				func(id iamv1.DecisionID) (authority.AuthorizationEvaluation, error) {
 					return decide(item, id)
@@ -541,7 +540,8 @@ func (service *Authority) AuthorizeBatch(
 			if decisionErr != nil {
 				return decisionErr
 			}
-			decisions = append(decisions, decision)
+			mutations[index] = mutation
+			decisions[index] = mutation.Decision
 		}
 		result = iamv1.AuthorizationBatchDecision{
 			APIVersion: iamv1.APIVersion, Kind: "AuthorizationBatchDecision",
@@ -550,13 +550,13 @@ func (service *Authority) AuthorizeBatch(
 			NetworkContext: first.NetworkContext, CorrelationID: first.CorrelationID,
 			DecidedAt: now, Decisions: decisions,
 		}
-		return nil
+		if iamv1.CheckAuthorizationBatchDecisionForProfileAndRequest(result, request, profile) != nil {
+			return ErrUnavailable
+		}
+		return transaction.RecordAuthorizations(transactionContext, mutations...)
 	})
 	if err != nil {
 		return iamv1.AuthorizationBatchDecision{}, err
-	}
-	if iamv1.CheckAuthorizationBatchDecisionForProfileAndRequest(result, request, currentProfile) != nil {
-		return iamv1.AuthorizationBatchDecision{}, ErrUnavailable
 	}
 	return result, nil
 }
@@ -578,8 +578,11 @@ func (service *Authority) batchAuthorizationActor(
 			installationID: subject.Subject.InstallationID,
 			subject:        iamv1.Subject{Type: iamv1.SubjectType(subject.Subject.Principal.Type), ID: string(subject.Subject.Principal.ID)},
 		}
+		// This sequential batch owns one authenticated policy snapshot. Reuse
+		// only compilation checks, never the result for a different resource.
+		projection := subject.Subject.ForCapabilityProjection()
 		return actor, func(request iamv1.AuthorizationRequest, id iamv1.DecisionID) (authority.AuthorizationEvaluation, error) {
-			return authority.DecideWithProfile(subject.Subject, caller.Identity.Purpose, request, profile, id, now)
+			return authority.DecideWithProfile(projection, caller.Identity.Purpose, request, profile, id, now)
 		}, nil
 	}
 	if !errors.Is(err, ErrUnauthenticated) {
@@ -684,20 +687,39 @@ func (service *Authority) decideAndRecord(
 	actor authorizationActor,
 	decide func(iamv1.DecisionID) (authority.AuthorizationEvaluation, error),
 ) (iamv1.AuthorizationDecision, error) {
-	if err := transaction.CheckCurrentAuthorizationProfiles(ctx); err != nil {
+	mutation, err := service.prepareAuthorization(ctx, transaction, request, requestDigest, now, actor, decide)
+	if err != nil {
 		return iamv1.AuthorizationDecision{}, err
+	}
+	if err := transaction.RecordAuthorizations(ctx, mutation); err != nil {
+		return iamv1.AuthorizationDecision{}, err
+	}
+	return mutation.Decision, nil
+}
+
+func (service *Authority) prepareAuthorization(
+	ctx context.Context,
+	transaction Transaction,
+	request iamv1.AuthorizationRequest,
+	requestDigest string,
+	now time.Time,
+	actor authorizationActor,
+	decide func(iamv1.DecisionID) (authority.AuthorizationEvaluation, error),
+) (AuthorizationMutation, error) {
+	if err := transaction.CheckCurrentAuthorizationProfiles(ctx); err != nil {
+		return AuthorizationMutation{}, err
 	}
 	decisionID, err := service.config.NewID("decision")
 	if err != nil {
-		return iamv1.AuthorizationDecision{}, ErrUnavailable
+		return AuthorizationMutation{}, ErrUnavailable
 	}
 	decision, err := decide(iamv1.DecisionID(decisionID))
 	if err != nil {
-		return iamv1.AuthorizationDecision{}, ErrUnavailable
+		return AuthorizationMutation{}, ErrUnavailable
 	}
 	eventID, err := service.config.NewID("event")
 	if err != nil {
-		return iamv1.AuthorizationDecision{}, ErrUnavailable
+		return AuthorizationMutation{}, ErrUnavailable
 	}
 	result := auditv1.ResultDenied
 	if decision.Allowed {
@@ -705,7 +727,7 @@ func (service *Authority) decideAndRecord(
 	}
 	auditActor, err := auditActorForSubject(actor.subject)
 	if err != nil {
-		return iamv1.AuthorizationDecision{}, err
+		return AuthorizationMutation{}, err
 	}
 	event, err := newAuditEvent(
 		eventID,
@@ -725,9 +747,9 @@ func (service *Authority) decideAndRecord(
 		now,
 	)
 	if err != nil {
-		return iamv1.AuthorizationDecision{}, err
+		return AuthorizationMutation{}, err
 	}
-	if err := transaction.RecordAuthorization(ctx, AuthorizationMutation{
+	return AuthorizationMutation{
 		AccountID:         actor.organizationID,
 		Subject:           actor.subject,
 		Request:           request,
@@ -737,10 +759,7 @@ func (service *Authority) decideAndRecord(
 		RoleEvidence:      decision.RoleEvidence,
 		AccessKeyEvidence: actor.accessKeyEvidence,
 		AuditEvent:        event,
-	}); err != nil {
-		return iamv1.AuthorizationDecision{}, err
-	}
-	return decision.AuthorizationDecision, nil
+	}, nil
 }
 
 func auditActorForSubject(subject iamv1.Subject) (auditv1.ActorReference, error) {

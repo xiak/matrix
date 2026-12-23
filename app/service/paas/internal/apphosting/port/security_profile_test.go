@@ -272,15 +272,16 @@ func TestApplicationDirectoryAuthorizationShapesAreExactAndBounded(t *testing.T)
 		}
 	}
 	batch := AuthorizationBatchRequest{Credential: "Bearer subject", Requests: requests}
-	if ValidateAuthorizationBatchRequest(batch) != nil {
+	bound, err := NewIAMAuthorizationBatchRequest(batch)
+	if err != nil || len(bound.Requests) != len(requests) {
 		t.Fatal("valid Application candidate batch rejected")
 	}
 	result := AuthorizationBatch{TenantID: "account-a", Subject: paasv1.SubjectRef{Type: paasv1.SubjectUser, ID: "user-a"},
 		Items: make([]AuthorizationBatchItem, len(requests))}
 	for index, request := range requests {
 		mapped, err := NewIAMAuthorizationRequest(request)
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || !reflect.DeepEqual(mapped, bound.Requests[index]) {
+			t.Fatalf("batch item %d differs from its standalone authorization", index)
 		}
 		result.Items[index] = AuthorizationBatchItem{Resource: request.Resource, Allowed: index == 0,
 			DecisionID: "decision-" + string(rune('a'+index)), RequestID: request.RequestID,
@@ -289,16 +290,37 @@ func TestApplicationDirectoryAuthorizationShapesAreExactAndBounded(t *testing.T)
 	if ValidateAuthorizationBatchForRequest(result, batch) != nil {
 		t.Fatal("exact Application candidate decisions rejected")
 	}
+	for _, credential := range []string{"", " Bearer subject", strings.Repeat("a", 16*1024+1)} {
+		invalid := AuthorizationBatchRequest{Credential: credential, Requests: append([]AuthorizationRequest(nil), requests...)}
+		for i := range invalid.Requests {
+			invalid.Requests[i].Credential = credential
+		}
+		if _, err := NewIAMAuthorizationBatchRequest(invalid); err == nil {
+			t.Fatal("invalid shared credential admitted")
+		}
+	}
+	for _, mutate := range []func(*AuthorizationRequest){
+		func(item *AuthorizationRequest) { item.Credential = "Bearer other" },
+		func(item *AuthorizationRequest) { item.ResourceLabels = map[string]string{"environment": "production"} },
+		func(item *AuthorizationRequest) { item.SourceIP = "192.0.2.51" },
+	} {
+		altered := batch
+		altered.Requests = append([]AuthorizationRequest(nil), requests...)
+		mutate(&altered.Requests[1])
+		if ValidateAuthorizationBatchForRequest(result, altered) == nil {
+			t.Fatal("changed candidate reused an unrelated decision")
+		}
+	}
 	changed := batch
 	changed.Requests = append([]AuthorizationRequest(nil), batch.Requests...)
 	changed.Requests[1].CorrelationID = "other-correlation"
-	if ValidateAuthorizationBatchRequest(changed) == nil {
+	if _, err := NewIAMAuthorizationBatchRequest(changed); err == nil {
 		t.Fatal("mixed-correlation candidate batch accepted")
 	}
 	changed = batch
 	changed.Requests = append([]AuthorizationRequest(nil), batch.Requests...)
 	changed.Requests[0], changed.Requests[1] = changed.Requests[1], changed.Requests[0]
-	if ValidateAuthorizationBatchRequest(changed) == nil {
+	if _, err := NewIAMAuthorizationBatchRequest(changed); err == nil {
 		t.Fatal("reordered candidate batch accepted")
 	}
 

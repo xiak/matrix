@@ -22,7 +22,8 @@ const journeys = {
   typing: { keyInput: searchBudgets.filterInput },
   users: { rows: [400, 650], ready: [460, 750], rowsRender: [35, 75], picker: [14, 25], expand: [14, 23], expandFrames: [55, 85], next: [16, 30], back: [12, 23] },
   resources: {
-    rows: [850, 1400], next: [650, 1100], last: [480, 850], back: [650, 1100],
+    rows: [520, 720], next: [400, 600], last: [280, 390], back: [400, 600],
+    rowsHTTP: [395, 580], nextHTTP: [380, 550], lastHTTP: [265, 370], backHTTP: [380, 550],
     rowsRender: [25, 55], nextRender: [25, 55], lastRender: [25, 55], backRender: [25, 55],
   },
   trust: { match: [10, 23], reset: [12, 25], review: [12, 25] },
@@ -226,11 +227,12 @@ async function loadDirectory(page) {
 
 // A slow rendering regression must not fit inside a network-sized budget.
 // Match the response to each window in request order without logging cursors.
-async function renderDurations(page, path, stamps) {
-  const ends = await page.evaluate(path => performance.getEntriesByType("resource")
-    .filter(entry => new URL(entry.name).pathname === path).map(entry => entry.responseEnd), path);
-  assert.equal(ends.length, stamps.length, "missing or duplicate directory request");
-  return stamps.map((stamp, i) => stamp - ends[i]);
+async function directoryTimings(page, path, stamps) {
+  const requests = await page.evaluate(path => performance.getEntriesByType("resource")
+    .filter(entry => new URL(entry.name).pathname === path)
+    .map(entry => ({ start: entry.startTime, end: entry.responseEnd })), path);
+  assert.equal(requests.length, stamps.length, "missing or duplicate directory request");
+  return requests.map(({ start, end }, i) => ({ http: end - start, render: stamps[i] - end }));
 }
 
 async function firstPage(page, names) {
@@ -246,7 +248,7 @@ async function firstPage(page, names) {
   assert.deepEqual(await namesOf(page), names.slice(50));
   const back = await timeAction(page, "click", "rows", () => button(page, "上一页").click(), 50);
   assert.deepEqual(await namesOf(page), names.slice(0, 50));
-  const [rowsRender] = await renderDurations(page, "/api/iam/v1/users", [load.rows]);
+  const [{ render: rowsRender }] = await directoryTimings(page, "/api/iam/v1/users", [load.rows]);
   return { ...load, rowsRender, picker: open.ready, expand: expand.ready, expandFrames: expand.frames, next: next.ready, back: back.ready };
 }
 
@@ -268,9 +270,13 @@ async function resources(page) {
   const last = await move("下一个授权窗口", 100);
   assert(await button(page, "下一个授权窗口").isDisabled());
   const back = await move("上一个授权窗口", 50);
-  const [rowsRender, nextRender, lastRender, backRender] = await renderDurations(page, "/api/paas/v1/applications",
+  const [initial, second, final, previous] = await directoryTimings(page, "/api/paas/v1/applications",
     [load.rows, next.at, last.at, back.at]);
-  return { rows: load.rows, next: next.ready, last: last.ready, back: back.ready, rowsRender, nextRender, lastRender, backRender };
+  return {
+    rows: load.rows, next: next.ready, last: last.ready, back: back.ready,
+    rowsHTTP: initial.http, nextHTTP: second.http, lastHTTP: final.http, backHTTP: previous.http,
+    rowsRender: initial.render, nextRender: second.render, lastRender: final.render, backRender: previous.render,
+  };
 }
 
 const roleName = "CheckoutReconciliation";

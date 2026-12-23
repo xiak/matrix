@@ -1041,11 +1041,13 @@ func ValidateRevocation(value Revocation) error {
 }
 
 func ValidateAuthorizationRequest(value AuthorizationRequest) error {
-	profile, known := LookupAuthorizationProfile(value.Profile.Product)
+	// The immutable source declaration stays private. Do not clone its entire
+	// action tree for every source IP and tag binding on a directory page.
+	source, known := sourceProfileCommitments[value.Profile.Product]
 	if !known {
 		return errors.New("authorization action is invalid")
 	}
-	return ValidateAuthorizationRequestForProfile(value, profile)
+	return ValidateAuthorizationRequestForProfile(value, source.profile)
 }
 
 // ValidateAuthorizationRequestForProfile validates one request against exact

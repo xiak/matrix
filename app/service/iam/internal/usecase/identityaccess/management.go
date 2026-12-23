@@ -936,7 +936,7 @@ func (service *Authority) managementDecision(
 	if err != nil {
 		return iamv1.AuthorizationDecision{}, err
 	}
-	if err := transaction.RecordAuthorization(ctx, AuthorizationMutation{
+	if err := transaction.RecordAuthorizations(ctx, AuthorizationMutation{
 		AccountID:        subject.Subject.Organization.ID,
 		Subject:          iamv1.Subject{Type: iamv1.SubjectType(subject.Subject.Principal.Type), ID: string(subject.Subject.Principal.ID)},
 		Request:          request,

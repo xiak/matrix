@@ -112,6 +112,10 @@ class SelectionTests(unittest.TestCase):
     def test_directory_budget_tracks_shared_controls_and_iam_without_build_id_fanout(self):
         export = ci.ASSETS + 'index.html'
         for change in (None, {export}, {ci.UI + 'src/ui/xiak/table/Table.tsx'},
+                       {'app/service/paas/internal/apphosting/data/postgres/application_resources.go'},
+                       {'api/iam/v1/authorization_profile.go'},
+                       {'app/service/iam/internal/usecase/identityaccess/authorization.go'},
+                       {'app/service/iam/internal/data/postgres/migrations/000001_authority/up.sql'},
                        {ci.UI + 'src/features/auth/renderers/AccountUserDirectory.tsx', export},
                        {ci.UI + 'src/features/control-plane/renderers/ExperienceContentRenderer.tsx', export},
                        {ci.UI + 'src/features/auth/renderers/LiveRoleManagement.tsx'},
@@ -120,6 +124,8 @@ class SelectionTests(unittest.TestCase):
                        {'test/authorityprocess/process_e2e_test.go'}, {'.github/workflows/tests.yml'}):
             self.assertTrue(ci.scope(change)[0]['directory_performance'], change)
         for change in ({'docs/guide.md'}, {'app/service/other/read.go'},
+                       {'app/service/iam/internal/usecase/identityaccess/service_test.go'},
+                       {'app/service/paas/internal/apphosting/usecase/nodeenrollment/service.go'},
                        {ci.UI + 'src/features/devops/Build.tsx', export},
                        {ci.UI + 'src/features/auth/Directory.test.tsx', export}):
             self.assertFalse(ci.scope(change)[0]['directory_performance'], change)

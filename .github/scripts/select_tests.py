@@ -119,6 +119,20 @@ def measures_directory(files):
               'test/authorityprocess/process_e2e_test.go'}
     if direct.intersection(files) or any(p.startswith('test/authorityprocess/directory_performance') for p in files):
         return True
+    # Network and transaction time is part of the live resource budget even
+    # when the browser bundle is unchanged. Ignore unrelated workload tests.
+    directory_paths = (
+        'api/iam/v1/', 'api/paas/v1/', 'app/service/iam/cmd/matrix-iam/',
+        'app/service/iam/internal/authority/', 'app/service/iam/internal/usecase/identityaccess/',
+        'app/service/iam/internal/data/postgres/', 'app/service/iam/internal/service/nethttp/',
+        'app/service/paas/cmd/matrix-paas/', 'app/service/paas/internal/apphosting/port/',
+        'app/service/paas/internal/apphosting/service/nethttp/', 'app/service/paas/internal/apphosting/data/iamhttp/',
+        'app/service/paas/internal/apphosting/data/postgres/',
+        'app/service/paas/internal/apphosting/usecase/applicationlifecycle/',
+    )
+    if any(path.startswith(directory_paths) and path.endswith(('.go', '.sql')) and not path.endswith('_test.go')
+           for path in files):
+        return True
     # The exported files carry a build ID that also changes for unrelated
     # features and tests. Use the source diff when it accompanies that export.
     sources = [path[len(UI):] for path in files if path.startswith(UI)]

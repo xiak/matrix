@@ -5319,15 +5319,14 @@ func (transaction *coreTransaction) attachedPolicies(principalID iamv1.Principal
 	return result
 }
 
-func (transaction *coreTransaction) RecordAuthorization(
-	_ context.Context,
-	mutation AuthorizationMutation,
-) error {
-	profile, found, err := transaction.LookupCurrentAuthorizationProfile(context.Background(), mutation.Request.Profile)
-	if err != nil || !found || iamv1.CheckAuthorizationDecisionForProfileAndRequest(mutation.Decision, mutation.Request, profile) != nil {
-		return ErrInvalidArgument
+func (transaction *coreTransaction) RecordAuthorizations(ctx context.Context, mutations ...AuthorizationMutation) error {
+	for _, mutation := range mutations {
+		profile, found, err := transaction.LookupCurrentAuthorizationProfile(ctx, mutation.Request.Profile)
+		if err != nil || !found || iamv1.CheckAuthorizationDecisionForProfileAndRequest(mutation.Decision, mutation.Request, profile) != nil {
+			return ErrInvalidArgument
+		}
 	}
-	transaction.authorizations = append(transaction.authorizations, mutation)
+	transaction.authorizations = append(transaction.authorizations, mutations...)
 	return nil
 }
 

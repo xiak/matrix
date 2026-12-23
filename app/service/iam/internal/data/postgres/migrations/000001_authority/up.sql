@@ -377,6 +377,11 @@ CREATE TABLE IF NOT EXISTS iam.authorization_profiles (
             convert_to('matrix.iam.authorization-profile.v1','UTF8')||decode('00','hex')||convert_to(canonical_document,'UTF8')),'hex')
     )
 );
+-- Derive the searchable action array from the exact archived declaration.
+-- Existing revisions are populated on upgrade. This does not select the
+-- current head or introduce a second writable action catalog.
+ALTER TABLE iam.authorization_profiles ADD COLUMN IF NOT EXISTS declared_actions
+    jsonb GENERATED ALWAYS AS (canonical_document::jsonb->'actions') STORED NOT NULL;
 CREATE TABLE IF NOT EXISTS iam.authorization_profile_heads (
     product text PRIMARY KEY,
     revision bigint NOT NULL,
@@ -1039,7 +1044,7 @@ CREATE OR REPLACE FUNCTION iam.authorization_decision_profile_matches(decision j
 RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $function$
     SELECT COALESCE(EXISTS(
         SELECT 1 FROM iam.authorization_profiles archive
-        CROSS JOIN LATERAL jsonb_array_elements(archive.canonical_document::jsonb->'actions') action
+        CROSS JOIN LATERAL jsonb_array_elements(archive.declared_actions) action
         CROSS JOIN LATERAL jsonb_array_elements(action->'resourceShapes') shape
         WHERE decision->'profile'=jsonb_build_object('product',archive.product,'revision',archive.revision,'contentDigest',archive.content_digest)
           AND action->'action'=decision->'action'
@@ -2657,7 +2662,7 @@ SET search_path = pg_catalog, pg_temp AS $function$
     SELECT (SELECT action->>'resourceKind'
       FROM iam.authorization_profile_heads head
       JOIN iam.authorization_profiles archive ON archive.product=head.product AND archive.revision=head.revision
-      CROSS JOIN LATERAL jsonb_array_elements(archive.canonical_document::jsonb->'actions') action
+      CROSS JOIN LATERAL jsonb_array_elements(archive.declared_actions) action
      WHERE head.product=split_part(submitted_action,'.',1) AND action->>'action'=submitted_action)
 $function$;
 
@@ -2668,7 +2673,7 @@ SET search_path = pg_catalog, pg_temp AS $function$
                         THEN action->>'scope'='INSTALLATION' END
         FROM iam.authorization_profile_heads head
         JOIN iam.authorization_profiles archive ON archive.product=head.product AND archive.revision=head.revision
-        CROSS JOIN LATERAL jsonb_array_elements(archive.canonical_document::jsonb->'actions') action
+        CROSS JOIN LATERAL jsonb_array_elements(archive.declared_actions) action
         WHERE head.product=split_part(submitted_action,'.',1)
           AND action->>'action'=submitted_action)
 $function$;
