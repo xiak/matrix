@@ -380,7 +380,10 @@ func TestRecoveryRequiresFreshMajorityReplayedJournalAndPreparedConsumers(t *tes
 	}
 	status("ready")
 	p.err = errors.New("no majority")
-	if c.Failback(ctx, 19) == nil {
+	if c.Failback(ctx, 18) != domain.Conflict || p.elections != 0 {
+		t.Fatal("a committed higher epoch already fences this request")
+	}
+	if c.Failback(ctx, 19) != p.err {
 		t.Fatal("lost proof")
 	}
 	p.err = nil
