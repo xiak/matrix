@@ -121,7 +121,7 @@ func TestFreshAuthorizationDoesNotReuseAnOutstandingGrant(t *testing.T) {
 	}))
 	defer primary.Close()
 	defer close(release)
-	r := Routes{Registry: primary.URL, AlternateRegistry: backup.URL, Credential: strings.Repeat("r", 40), Release: "team/n/prod/v1", Subscriptions: map[string]Subscription{"audit": {Tenant: "t", Consumer: "audit", Digest: strings.Repeat("a", 64), Kinds: []string{"audit.failure"}}}}
+	r := Routes{Registry: primary.URL, AlternateRegistry: backup.URL, Elastic: true, PoolDigest: strings.Repeat("b", 64), Credential: strings.Repeat("r", 40), Release: "team/n/prod/v1", Subscriptions: map[string]Subscription{"audit": {Tenant: "t", Consumer: "audit", Digest: strings.Repeat("a", 64), Kinds: []string{"audit.failure"}}}}
 	if e := r.Prepare(); e != nil {
 		t.Fatal(e)
 	}
@@ -137,6 +137,10 @@ func TestFreshAuthorizationDoesNotReuseAnOutstandingGrant(t *testing.T) {
 	}
 	if _, e := r.Limit(ctx, "audit"); e != domain.Denied || alternate.Load() != 0 {
 		t.Fatal("stale or alternate grant on denial", e)
+	}
+	// A lost response to a drain can hide a committed seat release.
+	if _, e := r.Plan(ctx, "audit", 1); e == nil || count.Load() != 3 || alternate.Load() != 0 {
+		t.Fatal("repeated an ambiguous drain acknowledgement", e)
 	}
 	if _, e := r.DispatchLimit(ctx, "audit"); e != domain.Denied || alternate.Load() != 1 {
 		t.Fatal("unavailable authority did not switch", e)
