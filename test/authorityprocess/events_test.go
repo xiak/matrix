@@ -468,6 +468,10 @@ func exerciseEventExchange(t *testing.T, ctx context.Context, admin *pgx.Conn, m
 		}
 	}
 
+	if os.Getenv("MATRIX_EVENT_ARCHIVE") == "1" {
+		exerciseArchive(t, ctx, root, admin, first.tenantID, second.tenantID)
+	}
+
 }
 
 func grantEventReader(t *testing.T, iam, owner string, id iamv1.PrincipalID) iamv1.PolicyAttachment {

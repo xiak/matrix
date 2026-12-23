@@ -4,6 +4,7 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "postgres",
     srcs = [
+        "archive.go",
         "repository.go",
         "transaction.go",
     ],
@@ -12,6 +13,8 @@ matrix_go_library(
     deps = [
         "//api/audit/v1:audit",
         "//app/service/audit/internal/authority",
+        "//app/service/audit/internal/domain/archive",
+        "//app/service/audit/internal/usecase/archive",
         "//app/service/audit/internal/usecase/auditlog",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

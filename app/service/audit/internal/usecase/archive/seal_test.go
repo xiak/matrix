@@ -1,0 +1,232 @@
+package archive
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	audit "github.com/xiak/matrix/api/audit/v1"
+	"github.com/xiak/matrix/app/service/audit/internal/authority"
+	d "github.com/xiak/matrix/app/service/audit/internal/domain/archive"
+)
+
+type memory struct {
+	state             State
+	rows              []audit.AuditRecord
+	objects           map[string][]byte
+	saves, fail, puts int
+	ambiguous, lost   bool
+	hold              bool
+	commit            bool
+}
+
+var stopped = errors.New("interrupted")
+
+func (m *memory) Claim(_ context.Context, _ string, _ d.Binding) (State, error) {
+	var s State
+	err := json.Unmarshal(encode(m.state), &s)
+	return s, err
+}
+func (m *memory) Records(_ context.Context, first uint64, n int) ([]audit.AuditRecord, error) {
+	return m.rows[first-1 : first-1+uint64(n)], nil
+}
+func (m *memory) Save(_ context.Context, s *State, signed *Signed) error {
+	m.saves++
+	if m.fail == m.saves {
+		return stopped
+	}
+	m.state = State{}
+	if signed != nil {
+		m.commit = true
+		s.Pending = nil
+		s.Existing = signed
+		s.Previous = signed
+	}
+	return json.Unmarshal(encode(s), &m.state)
+}
+func (m *memory) Target() string { return d.Digest([]byte("target")) }
+func (m *memory) Versions(_ context.Context, key string) ([]string, error) {
+	if m.ambiguous {
+		return []string{"older", "newer"}, nil
+	}
+	if m.objects[key] != nil {
+		return []string{"verified-version"}, nil
+	}
+	return nil, nil
+}
+func (m *memory) Create(_ context.Context, key string, data []byte, _ time.Time) (string, error) {
+	if m.objects[key] != nil {
+		panic("writing again")
+	}
+	m.puts++
+	m.objects[key] = bytes.Clone(data)
+	if m.lost {
+		m.lost = false
+		return "", stopped
+	}
+	return "verified-version", nil
+}
+func (m *memory) Read(_ context.Context, v d.Version) ([]byte, d.Proof, error) {
+	if v.ID != "verified-version" {
+		return nil, d.Proof{}, d.ErrUnproven
+	}
+	return m.objects[v.Key], d.Proof{Hold: m.hold, Mode: "COMPLIANCE", Until: time.Now().Add(24 * time.Hour)}, nil
+}
+func fixture(t *testing.T) (Worker, *memory) {
+	t.Helper()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := Custody{make([]byte, 32), pub, priv}
+	m := &memory{hold: true, objects: map[string][]byte{}, state: State{Now: now, Request: d.Request{ID: "initial", Kind: "normal", Approval: "accepted", Reason: "routine", Limit: 10, Withhold: []uint64{3, 7}}}}
+	w := Worker{Chain: authority.TenantChain("tenant-one"), Binding: d.Binding{Alias: "site", Policy: "regulated", Keys: k.ID(), Target: m.Target(), Epoch: 1, RetainSeconds: 600}, Keys: k, Objects: m, Journal: m}
+	c, _ := authority.GenesisCheckpoint(w.Chain)
+	for i := 1; i <= 10; i++ {
+		e := audit.Event{APIVersion: audit.APIVersion, Kind: "AuditEvent", EventID: audit.EventID(fmt.Sprintf("event-%d", i)), TenantID: "tenant-one",
+			Actor: audit.ActorReference{ID: "actor", Type: audit.ActorUser}, IAMDecisionID: "decision", Action: audit.ActionManagedServiceInstallationCreated,
+			Target: audit.TargetReference{Kind: audit.TargetServiceInstallation, ID: "mysql-42"}, Result: audit.ResultAccepted, OperationID: "operation", RequestID: "request", CorrelationID: "correlation",
+			RequestDigest: "sha256:" + d.Digest(nil), OccurredAt: now.Add(-time.Second)}
+		rec, _, err := authority.AppendRecord(c, uint64(i), audit.SourcePaaS, e, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Sequence, c.RecordHash = rec.Sequence, rec.RecordHash
+		m.rows = append(m.rows, rec)
+	}
+	return w, m
+}
+
+func TestInterruptionsReconcileOriginalBytesAndVersion(t *testing.T) {
+	for i := 0; i <= 5; i++ {
+		w, m := fixture(t)
+		m.fail = i
+		m.lost = i == 0
+		if _, err := w.Run(t.Context(), "initial"); !errors.Is(err, stopped) || m.commit {
+			t.Fatalf("stage %d: %v", i, err)
+		}
+		s, err := w.Run(t.Context(), "initial")
+		if err != nil || m.puts != 2 || m.state.Head.Prefix != 2 || !m.commit {
+			t.Fatalf("stage %d: %v", i, err)
+		}
+		for _, body := range m.objects {
+			if bytes.Contains(body, []byte("mysql-42")) {
+				t.Fatal("plaintext disclosure")
+			}
+		}
+		reader := w
+		reader.Keys.Signer = nil
+		reader.Journal = nil
+		if _, err = reader.Restore(t.Context(), []Signed{s}, d.Digest(encode(s)), nil); err != nil {
+			t.Fatal(err)
+		}
+		m.hold = false
+		if _, err = reader.Restore(t.Context(), []Signed{s}, d.Digest(encode(s)), nil); !errors.Is(err, d.ErrUnproven) {
+			t.Fatal("lost protection", err)
+		}
+	}
+}
+
+func TestRepairDoesNotRewriteOrAuthorizeForeignEvidence(t *testing.T) {
+	w, m := fixture(t)
+	initial, err := w.Run(t.Context(), "initial")
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipts := []Signed{initial}
+	for i, seq := range []uint64{3, 7} {
+		req := d.Request{ID: fmt.Sprintf("repair%d", seq), Kind: "recovery", Limit: 1, Repair: seq, Reason: "incident", Approval: "ticket"}
+		m.state.Request, m.state.Existing = req, nil
+		m.commit = false
+		m.fail = m.saves + 5
+		if _, err = w.Run(t.Context(), req.ID); !errors.Is(err, stopped) || m.commit {
+			t.Fatal(err)
+		}
+		result, err := w.Run(t.Context(), req.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipts = append(receipts, result)
+		h, err := w.Restore(t.Context(), receipts, d.Digest(encode(result)), nil)
+		if err != nil || h.High != 10 || h.Prefix != uint64(6+4*i) || m.puts != 5+3*i {
+			t.Fatal(h, err)
+		}
+		if req.Validate(h) == nil {
+			t.Fatal("repaired twice")
+		}
+	}
+	reader := w
+	reader.Chain = authority.TenantChain("tenant-two")
+	if _, err = reader.Restore(t.Context(), receipts, m.state.Head.Link, nil); err == nil {
+		t.Fatal("wrong chain")
+	}
+	reader = w
+	reader.Keys.Data = []byte("wrong key")
+	if _, err = reader.Restore(t.Context(), receipts, m.state.Head.Link, nil); err == nil {
+		t.Fatal("missing key")
+	}
+	var r Receipt
+	if !w.Keys.authentic(initial, &r) {
+		t.Fatal("no signature")
+	}
+	m.objects[r.Batch.Data.Key][0] ^= 1
+	if _, err = w.Restore(t.Context(), receipts, m.state.Head.Link, nil); err == nil {
+		t.Fatal("altered material")
+	}
+}
+
+func TestRejectInvalidRowsAndMissingLockBeforeCommit(t *testing.T) {
+	w, m := fixture(t)
+	m.rows[2].Event.RequestID = "altered"
+	if _, err := w.Run(t.Context(), "initial"); err == nil || m.puts != 0 {
+		t.Fatal("tampered withheld record accepted")
+	}
+	w, m = fixture(t)
+	m.hold = false
+	if _, err := w.Run(t.Context(), "initial"); err == nil || m.commit {
+		t.Fatal("accepted an unprotected version")
+	}
+	m.hold = true
+	if _, err := w.Run(t.Context(), "initial"); err != nil || m.puts != 2 {
+		t.Fatal(err)
+	}
+}
+
+func TestConflictingVersionsRemainBlockedAfterRestart(t *testing.T) {
+	w, m := fixture(t)
+	m.ambiguous = true
+	for range 2 {
+		if _, err := w.Run(t.Context(), "initial"); !errors.Is(err, d.ErrUnproven) || m.commit || m.puts != 0 ||
+			m.state.Pending == nil || len(m.state.Pending.Candidates) != 2 {
+			t.Fatal("ambiguous reservation was not preserved", err)
+		}
+		// The disappearance of one or both candidates does not prove
+		// which immutable version the first attempt protected.
+		m.ambiguous = false
+	}
+}
+
+func TestInvalidClockAndRollbackDoNotAdvanceCoverage(t *testing.T) {
+	w, m := fixture(t)
+	m.state.Now = m.state.Now.Add(-time.Hour)
+	if _, err := w.Run(t.Context(), "initial"); err == nil || m.commit || m.puts != 0 {
+		t.Fatal("expired protection submitted for upload")
+	}
+	w, m = fixture(t)
+	if _, err := w.Run(t.Context(), "initial"); err != nil {
+		t.Fatal(err)
+	}
+	m.state.Request = d.Request{ID: "recover", Kind: "recovery", Reason: "repair", Approval: "proof", Limit: 1, Repair: 3}
+	m.state.Existing, m.commit = nil, false
+	m.state.Head.Prefix++
+	if _, err := w.Run(t.Context(), "recover"); !errors.Is(err, d.ErrConflict) || m.commit || m.puts != 2 {
+		t.Fatal("unsigned change to the coverage head accepted", err)
+	}
+}

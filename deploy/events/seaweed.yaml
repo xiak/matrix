@@ -1,0 +1,24 @@
+# Isolated test profile. Only the loopback S3 endpoint is published.
+services:
+  seaweed:
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
+    user: "1000:1000"
+    entrypoint: ["/usr/bin/weed"]
+    command: ["server", "-dir=/data", "-master.telemetry=false", "-ip=127.0.0.1", "-ip.bind=127.0.0.1", "-s3", "-s3.ip.bind=0.0.0.0", "-s3.iam=false", "-s3.config=/etc/weed/identities.json", "-volume.max=12", "-master.volumeSizeLimitMB=128"]
+    ports: ["127.0.0.1:${MATRIX_ARCHIVE_PORT:-0}:8333"]
+    networks: [vault]
+    volumes:
+      - media:/data
+      - ${MATRIX_ARCHIVE_IDENTITIES:?required}:/etc/weed/identities.json:ro
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=32m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1.5
+    mem_limit: 768m
+    pids_limit: 256
+networks:
+  vault:
+    driver: bridge
+volumes:
+  media:
