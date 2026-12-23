@@ -25,6 +25,7 @@ import (
 var schema string
 
 type Database struct {
+	writers     *Writers
 	publishing  *usecase.Publishing
 	Pool        *pgxpool.Pool
 	fingerprint string
@@ -47,7 +48,7 @@ func New(pool *pgxpool.Pool, p usecase.Policy) (Database, error) {
 // prices is allowed, rewriting a period's allocation rules is not.
 func (db Database) Provision(ctx context.Context) error {
 	b := db.basis
-	return pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+	return db.transaction(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(140301)"); err != nil {
 			return err
 		}
@@ -84,7 +85,7 @@ func (db Database) Provision(ctx context.Context) error {
 
 func (db Database) Check(ctx context.Context) error {
 	var ok bool
-	err := db.Pool.QueryRow(ctx, `SELECT current_user='commerce_runtime' AND fingerprint=$1
+	err := db.row(ctx, `SELECT current_user='commerce_runtime' AND fingerprint=$1
  AND NOT(rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
  AND NOT has_schema_privilege(current_user,'commerce','CREATE')
  AND NOT EXISTS(SELECT FROM pg_class t WHERE t.relnamespace='commerce'::regnamespace AND t.relkind='r'
@@ -102,8 +103,11 @@ func (db Database) Check(ctx context.Context) error {
 }
 
 func (db Database) Registry(ctx context.Context) (r publication.Registry, err error) {
-	err = db.Pool.QueryRow(ctx, `SELECT coalesce((SELECT snapshot FROM commerce.publication_history ORDER BY revision DESC LIMIT 1),'{}'::jsonb)
+	err = db.row(ctx, `SELECT coalesce((SELECT snapshot FROM commerce.publication_history ORDER BY revision DESC LIMIT 1),'{}'::jsonb)
  FROM commerce.active WHERE fingerprint=$1 AND NOT pg_is_in_recovery()`, db.fingerprint).Scan(&r)
+	if err != nil {
+		return publication.Registry{}, err
+	}
 	return
 }
 func (db Database) RecordRelease(ctx context.Context, r publication.Registry, c publication.Change, account, actor string) error {
@@ -125,7 +129,7 @@ func (db Database) RecordRelease(ctx context.Context, r publication.Registry, c 
 }
 
 func (db Database) write(ctx context.Context, fn func(pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+	return db.transaction(ctx, func(tx pgx.Tx) error {
 		// Provisioning and admissions use the same transaction lock. Recheck
 		// the policy after waiting for a concurrent policy change.
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(140301)"); err != nil {
@@ -175,7 +179,7 @@ func read(row pgx.Row) (usecase.Record, error) {
 	return r, err
 }
 func (db Database) Lookup(ctx context.Context, buyer, id string) (usecase.Record, error) {
-	return read(db.Pool.QueryRow(ctx, lookup, buyer, id))
+	return read(db.row(ctx, lookup, buyer, id))
 }
 func (db Database) Confirm(ctx context.Context, q quote.Trial, actor string) (at time.Time, err error) {
 	err = db.write(ctx, func(tx pgx.Tx) error {
@@ -265,7 +269,11 @@ func (db Database) Facts(ctx context.Context, b cost.Book) ([]cost.Fact, map[str
 			break
 		}
 	}
-	rows, err := db.Pool.Query(ctx, query, b.Period)
+	p, lease, err := db.primary(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := p.Query(ctx, query, b.Period)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -285,12 +293,18 @@ func (db Database) Facts(ctx context.Context, b cost.Book) ([]cost.Fact, map[str
 			facts = append(facts, f)
 		}
 	}
-	return facts, pending, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if err := db.confirm(ctx, lease); err != nil {
+		return nil, nil, err
+	}
+	return facts, pending, nil
 }
 
 func (db Database) History(ctx context.Context, period string) (cost.Book, error) {
 	var b cost.Book
-	err := db.Pool.QueryRow(ctx, "SELECT basis FROM commerce.periods WHERE period=$1", period).Scan(&b)
+	err := db.row(ctx, "SELECT basis FROM commerce.periods WHERE period=$1", period).Scan(&b)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return b, usecase.Missing
 	}
@@ -301,7 +315,7 @@ const solutionByBuyer = `SELECT snapshot FROM commerce.solution_offers WHERE buy
 
 func (db Database) Solution(ctx context.Context, buyer, id string) (usecase.Solution, error) {
 	var v usecase.Solution
-	err := db.Pool.QueryRow(ctx, `SELECT o.snapshot,a.confirmed FROM commerce.solution_offers o
+	err := db.row(ctx, `SELECT o.snapshot,a.confirmed FROM commerce.solution_offers o
  LEFT JOIN commerce.solution_acceptances a USING(buyer,id) WHERE o.buyer=$1 AND o.id=$2`, buyer, id).Scan(&v, &v.Confirmed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return v, usecase.Missing
@@ -371,7 +385,7 @@ func (db Database) AcceptSolution(ctx context.Context, v usecase.Solution, actor
 func (db Database) PoolState(ctx context.Context, id string, version int64) (usecase.PoolSnapshot, error) {
 	var p usecase.PoolSnapshot
 	var at time.Time
-	err := db.Pool.QueryRow(ctx, `SELECT snapshot,changed FROM commerce.pool_history WHERE pool=$1 AND ($2::bigint=0 OR revision=$2) ORDER BY revision DESC LIMIT 1`, id, version).Scan(&p, &at)
+	err := db.row(ctx, `SELECT snapshot,changed FROM commerce.pool_history WHERE pool=$1 AND ($2::bigint=0 OR revision=$2) ORDER BY revision DESC LIMIT 1`, id, version).Scan(&p, &at)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if version != 0 {
 			return p, usecase.Missing

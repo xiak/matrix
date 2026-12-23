@@ -8,6 +8,7 @@ matrix_go_library(
         "sample.go",
         "storage.go",
         "tokens.go",
+        "writer.go",
     ],
     embedsrcs = ["schema.sql"],
     importpath = "github.com/xiak/matrix/app/service/commerce/internal/data/postgres",
@@ -24,7 +25,10 @@ matrix_go_library(
 
 go_test(
     name = "postgres_test",
-    srcs = ["storage_test.go"],
+    srcs = [
+        "storage_test.go",
+        "writer_test.go",
+    ],
     embed = [":postgres"],
     deps = [
         "//app/service/commerce/internal/domain/cost",

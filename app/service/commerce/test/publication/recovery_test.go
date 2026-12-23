@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,6 +63,8 @@ func localVoter(t *testing.T, name string) (string, []byte) {
 }
 
 type siteCommand struct {
+	Setup                  clusterSetup
+	Writers                json.RawMessage
 	Op                     string
 	Group, Contract, Trust string
 	Routes                 doc
@@ -82,6 +85,8 @@ type siteRead struct {
 	Rows              map[string][]observationRow
 }
 type recoveryHost struct {
+	ledger authorityHost
+	peer   atomic.Value
 	*trial
 	peers                []doc
 	slot                 int
@@ -99,6 +104,9 @@ func (l *recoveryHost) forward(port string, target *atomic.Value) string {
 	bind := l.ip + ":" + port
 	if l.ip == "" {
 		bind = "127.0.0.1:0"
+		if port == "18313" && l.gateway != "" {
+			bind = l.gateway + ":0"
+		}
 	}
 	s, e := net.Listen("tcp4", bind)
 	check(l.t, e)
@@ -152,6 +160,11 @@ func (l *recoveryHost) sample() siteRead {
 		}
 		out.CPU[key] = l.carried[key] + n*1000
 	}
+	if l.ledger.net != nil {
+		db, dcs := l.ledgerNames()
+		out.CPU["postgres"] = l.carried["postgres"] + containerCPU(l.trial, db)
+		out.CPU["etcd"] = l.carried["etcd"] + containerCPU(l.trial, dcs)
+	}
 	if l.slot < 2 {
 		front, auth := l.gates()
 		if l.containers[front] != "" {
@@ -172,6 +185,8 @@ func (l *recoveryHost) operate(cmd siteCommand) siteRead {
 	name := labels[l.slot]
 	cache, mq := "cache"+name, "mq"+name
 	switch cmd.Op {
+	case "directory", "postgres", "lose-writer", "restore-db", "restore-cluster", "freeze-directory", "thaw-directory":
+		return l.ledgerOp(cmd)
 	case "provision":
 		if l.password != "" {
 			l.t.Fatal("provision twice")
@@ -188,7 +203,12 @@ func (l *recoveryHost) operate(cmd siteCommand) siteRead {
 			l.t.Fatal("invalid authorization deployment")
 		}
 		front, auth := l.gates()
-		opts := l.options("COMMERCE", map[string][]byte{"POLICY_FILE": cmd.Policy, "DATABASE_DSN_FILE": []byte(cmd.Database)}, map[string]string{"IAM_ENDPOINT": "https://unused.invalid"})
+		files := map[string][]byte{"POLICY_FILE": cmd.Policy, "DATABASE_DSN_FILE": []byte(cmd.Database)}
+		if len(cmd.Writers) > 0 {
+			files["WRITERS_FILE"] = cmd.Writers
+			files["ROOTS_FILE"] = []byte(cmd.Trust)
+		}
+		opts := l.options("COMMERCE", files, map[string]string{"IAM_ENDPOINT": "https://unused.invalid"})
 		l.authority.Store(l.start(auth, 8443, opts, l.image("matrix-commerce", "1.0.0-"+auth)))
 		opts = l.options("NOTIFICATION", map[string][]byte{"CONFIG_FILE": raw(doc{"ingress": cmd.Sources}), "TRUST_FILE": []byte(cmd.Trust)}, map[string]string{})
 		opts = append(opts, "-e", "SSL_CERT_FILE=/tmp/private/TRUST_FILE")
@@ -245,8 +265,17 @@ func (l *recoveryHost) operate(cmd siteCommand) siteRead {
 		sample := l.sample()
 		l.carried = sample.CPU
 		front, auth := l.gates()
-		l.docker("kill", l.containers[front], l.containers[auth], l.containers[name], l.containers[mq], l.containers[cache])
-		for _, s := range []string{name, mq, cache, front, auth} {
+		targets := []string{name, mq, cache, front, auth}
+		if l.ledger.net != nil {
+			db, dcs := l.ledgerNames()
+			targets = append(targets, db, dcs)
+		}
+		args := []string{"kill"}
+		for _, s := range targets {
+			args = append(args, l.containers[s])
+		}
+		l.docker(args...)
+		for _, s := range targets {
 			if l.docker("inspect", "--format", "{{.State.Running}}", l.containers[s]) != "false" {
 				l.t.Fatal("incomplete site loss")
 			}
@@ -495,7 +524,17 @@ func TestNotificationRecovery(t *testing.T) {
 	if os.Getenv("MATRIX_POOL_COSTS") != "recovery" || os.Getenv("MATRIX_PUBLICATION_BIN") == "" {
 		t.Skip("isolated three-voter trial")
 	}
-	dual := os.Getenv("MATRIX_RECOVERY_PROFILE") != "single"
+	profile := os.Getenv("MATRIX_RECOVERY_PROFILE")
+	dual := profile != "single"
+	dbOnly := profile == "authority-db"
+	protected := dbOnly || profile == "authority-site"
+	if !protected && dual && profile != "" && profile != "dual" {
+		t.Fatal("unknown failure profile")
+	}
+	retryBudget := 30 * time.Second
+	if protected {
+		retryBudget = 80 * time.Second
+	}
 	placement := recoveryMesh(t)
 	remote := len(placement.Hosts) > 0
 	if remote && placement.Local != 2 {
@@ -526,10 +565,12 @@ func TestNotificationRecovery(t *testing.T) {
 				site := placement.host(t, x, i)
 				site.imageID = image
 				// Only the per-run encrypted network can reach this runtime-role connection.
-				var db atomic.Value
-				db.Store(x.docker("port", x.containers["database"], "5432"))
-				site.forward("18307", &db)
-				dbDSN = strings.Replace(dbDSN, "database:5432", h.IP+":18307", 1)
+				if !protected {
+					var db atomic.Value
+					db.Store(x.docker("port", x.containers["database"], "5432"))
+					site.forward("18307", &db)
+					dbDSN = strings.Replace(dbDSN, "database:5432", h.IP+":18307", 1)
+				}
 				ctrl[i] = site.operate
 			}
 		}
@@ -546,6 +587,14 @@ func TestNotificationRecovery(t *testing.T) {
 			ctrl[i] = h.operate
 		}
 	}
+	var cluster *authorityTrial
+	images := []string{image}
+	if protected {
+		cluster, admin, runtime = x.startAuthority(placement, ctrl, bundle)
+		x.writers = cluster.reader
+		dbDSN = cluster.appDSN
+		images = append(images, x.image("matrix-notification", "1.1.0"))
+	}
 	for i, op := range ctrl {
 		ids := op(siteCommand{Op: "provision"})
 		if i == 0 {
@@ -555,7 +604,7 @@ func TestNotificationRecovery(t *testing.T) {
 	}
 	plan := forecastPlan(false)
 	plan.Pool.Dispatch.IdleSeconds = 60
-	c := x.registry(admin, runtime, []string{image}, &plan)
+	c := x.registry(admin, runtime, images, &plan)
 	c.change("dev", "draft", 0, 204)
 	c.change("dev", "submit", 0, 204)
 	c.change("reviewer", "approve", 0, 204)
@@ -567,6 +616,10 @@ func TestNotificationRecovery(t *testing.T) {
 	for _, m := range g.subscribers {
 		c.change(m.binding, "subscribe", 0, 204)
 	}
+	if protected {
+		c.change("dev", "draft", 1, 204)
+		cluster.reconcile(c, 0, 1, 2)
+	}
 	routes := c.routerConfig(0, "", a.sinks, map[string]doc{"audit": a.route(), "tenancy": b.route()}, g.collector)["routes"].(doc)
 	routes["operatorDigest"] = digest(operator)
 	x.entryTrust = []byte(bundle)
@@ -575,7 +628,14 @@ func TestNotificationRecovery(t *testing.T) {
 		if i == 1 && !dual {
 			break
 		}
-		gates[i] = ctrl[i](siteCommand{Op: "gates", Sources: origins, Trust: bundle, Policy: raw(c.policy), Database: dbDSN})
+		op := siteCommand{Op: "gates", Sources: origins, Trust: bundle, Policy: raw(c.policy), Database: dbDSN}
+		if protected {
+			cfg := cluster.config
+			cfg.Members = slices.Clone(cfg.Members)
+			cfg.Members[0], cfg.Members[i] = cfg.Members[i], cfg.Members[0]
+			op.Writers = raw(cfg)
+		}
+		gates[i] = ctrl[i](op)
 		x.entry[i] = gates[i].Entry
 		if !remote {
 			x.entry[i] = []string{"https://front:8443", "https://frontnext:8443"}[i]
@@ -638,8 +698,9 @@ func TestNotificationRecovery(t *testing.T) {
 	const burst = 64
 	type times struct {
 		sync.Mutex
-		acks    []time.Time
-		latency []int64
+		acks     []time.Time
+		latency  []int64
+		attempts []time.Time
 	}
 	ack := &times{}
 	var current, peak, errors, retries atomic.Int64
@@ -647,7 +708,11 @@ func TestNotificationRecovery(t *testing.T) {
 	prices := quote.Pricing{TargetBPS: 3000, BudgetMinor: 100, ForecastMinor: 50}
 	tariff := plan.Tariff
 	// Three-site capacity and all encrypted traffic, priced once before ingress.
-	projected := recoveryBill(t, tariff, 260000, nil, 512<<20, 2*count, dual)
+	window, traffic := int64(260000), int64(512<<20)
+	if protected {
+		window, traffic = 360000, 1024<<20
+	}
+	projected := recoveryBill(t, tariff, window, nil, traffic, 2*count, dual, protected)
 	prices.ForecastMinor = (projected.Total + 19999999) / 20000000
 	assessment, e := prices.AssessBundle(1, projected.Total, 2*count, count)
 	check(t, e)
@@ -685,6 +750,7 @@ func TestNotificationRecovery(t *testing.T) {
 						headers.Set("Authorization", "Bearer "+m.key)
 						headers.Set("X-Matrix-Tenant", cBinding(m.binding))
 						headers.Set("X-Matrix-Subscription", m.binding)
+						attempt := time.Now()
 						status, body, err := entry.Post(load, submit, gates[0].Entry, gates[1].Entry, "messages", headers, raw(message), true)
 						if load.Err() != nil {
 							return
@@ -696,11 +762,12 @@ func TestNotificationRecovery(t *testing.T) {
 							}
 							ack.Lock()
 							ack.acks = append(ack.acks, time.Now())
+							ack.attempts = append(ack.attempts, attempt)
 							ack.latency = append(ack.latency, time.Since(began).Microseconds())
 							ack.Unlock()
 							break
 						}
-						if time.Since(began) > 30*time.Second || (err == nil && status != 503) {
+						if time.Since(began) > retryBudget || (err == nil && status != 503) {
 							if errors.Add(1) <= 3 {
 								t.Logf("unconfirmed %s %d status %d %v", m.binding, i, status, err)
 							}
@@ -738,10 +805,13 @@ func TestNotificationRecovery(t *testing.T) {
 	mark := func() (n int) { ack.Lock(); defer ack.Unlock(); return len(ack.acks) }
 	before := mark()
 	loss := time.Now()
-	ctrl[0](siteCommand{Op: "kill"})
+	if dbOnly {
+		ctrl[0](siteCommand{Op: "lose-writer"})
+	} else {
+		ctrl[0](siteCommand{Op: "kill"})
+	}
 	stopped := time.Now()
-	// Trigger actual SaaS work while the entry, authority and delivery
-	// processes are all down. The sources retain their own outboxes.
+	// Trigger actual SaaS work before any repair. The sources retain their own outboxes.
 	business("disaster")
 	var gatesRestoring time.Time
 	restoreEntry := func() {
@@ -754,85 +824,172 @@ func TestNotificationRecovery(t *testing.T) {
 		time.Sleep(time.Until(stopped.Add(10 * time.Second)))
 		restoreEntry()
 	}
-	standby := g.waitSite(addr[1], 2)
-	if standby.Epoch == 1 || before < 64 {
-		t.Fatal("no takeover", standby, before)
-	}
-	t.Log("takeover", time.Since(loss), "before", before, "epoch", standby.Epoch)
-	live := gates[0].Entry
-	if dual {
-		live = gates[1].Entry
-	}
-	g.call(live, a.key, "messages/service-00001", nil, 200)
-	if dual {
-		time.Sleep(time.Until(stopped.Add(10 * time.Second)))
-		if mark() <= before || metrics.secondaryOK.Load() == 0 {
-			t.Fatal("no admissions before restoring failed processes")
+	var standby, caught, returned siteStatus
+	var back, dbBack time.Time
+	var returnTime time.Duration
+	databaseReport := doc{}
+	if protected {
+		// An unreachable writer must never authorize via an old connection.
+		if dbOnly {
+			g.call(addr[0], a.key, "messages/service-00001", nil, 503)
+		} else {
+			g.call(addr[1], a.key, "messages/service-00001", nil, 503)
 		}
-		restoreEntry()
-	}
-	time.Sleep(2 * time.Second)
-	if mark() <= before {
-		t.Fatal("no continued admissions")
-	}
-	addr[0] = ctrl[0](siteCommand{Op: "restore"}).URL
-	caught := g.waitSite(addr[0], 2)
-	if caught.Epoch != standby.Epoch || caught.Applied < standby.Committed {
-		t.Fatal("premature failback", caught)
-	}
-	g.call(addr[0], a.key, "messages/service-00001", nil, 503)
-	// A legacy voter can lose its read barrier during catch-up. A 503
-	// proves nothing. Re-establish ownership before repeating only the
-	// obsolete challenge. Every window must still observe a conflict.
-	rejectStale := func(old uint64, expected siteStatus) {
-		for attempt := range 3 {
-			status, _, err := g.request(addr[0], operator, "site/failback", doc{"epoch": old})
-			check(t, err)
-			if status == 409 {
-				return
+		writer := cluster.ready(-1, 1)
+		databaseReport["eligible_us"] = time.Since(stopped).Microseconds()
+		databaseReport["promoted"] = nodes[writer]
+		cluster.reconcile(c, 1, 2)
+		c.change("dev", "submit", 1, 204)
+		databaseReport["committed_us"] = time.Since(stopped).Microseconds()
+		cluster.reconcile(c, 1, 2)
+		if dbOnly {
+			standby = g.waitSite(addr[0], 1)
+			if standby.Epoch != 1 {
+				t.Fatal("unnecessary delivery transfer")
 			}
-			if status != 503 || dual || attempt == 2 {
-				t.Fatal("stale epoch was not definitively rejected", status)
-			}
-			t.Log("stale return challenge unavailable, checking ownership", old)
-			for _, endpoint := range addr[:2] {
-				if v := g.waitSite(endpoint, expected.Owner); v.Epoch != expected.Epoch {
-					t.Fatal("ownership changed during stale challenge", v)
+		} else {
+			standby = g.waitSite(addr[1], 2)
+			databaseReport["delivery_ready_us"] = time.Since(stopped).Microseconds()
+		}
+		// Keep the failed member down until both distinct SaaS events have
+		// reached their own signed receivers and source outboxes.
+		for i, m := range g.subscribers {
+			for until := stopped.Add(88 * time.Second); ; time.Sleep(250 * time.Millisecond) {
+				ids := sourceIDs(m)
+				w := windows[i]
+				w.Lock()
+				confirmed := len(ids) == 2
+				for _, id := range ids {
+					if w.success[digest(m.binding+"/"+id)].IsZero() {
+						confirmed = false
+					}
+				}
+				w.Unlock()
+				if confirmed {
+					break
+				}
+				if time.Now().After(until) {
+					t.Fatal("missing real event during outage", m.binding, len(ids))
 				}
 			}
 		}
-	}
-	rejectStale(1, caught)
-	g.call(addr[0], b.key, "site/failback", doc{"epoch": standby.Epoch}, 403)
-	business("caught")
-	time.Sleep(5 * time.Second)
-	if v := g.waitSite(addr[1], 2); v.Epoch != standby.Epoch {
-		t.Fatal("automatic return")
-	}
-	atReturn := mark()
-	for i, w := range windows {
-		w.Lock()
-		t.Log("signed before handback", g.subscribers[i].binding, len(w.success))
-		w.Unlock()
-	}
-	back := time.Now()
-	for {
-		status, _, err := g.request(addr[0], operator, "site/failback", doc{"epoch": standby.Epoch})
-		if status == 204 && err == nil {
-			break
+		if before < 64 || mark() <= before || mark() == 2*direct {
+			t.Fatal("failure outside active load")
 		}
-		if status != 409 || time.Since(back) > 8*time.Second {
-			t.Fatal("return failed", status, err)
+		gatesRestoring = time.Now()
+		databaseReport["offline_us"] = gatesRestoring.Sub(stopped).Microseconds()
+		if dbOnly {
+			ctrl[0](siteCommand{Op: "restore-db"})
+		} else {
+			if metrics.secondaryOK.Load() == 0 {
+				t.Fatal("no secondary ingress")
+			}
+			ctrl[0](siteCommand{Op: "restore-cluster"})
 		}
-		time.Sleep(100 * time.Millisecond)
+		dbBack = cluster.handback(writer)
+		databaseReport["rejoin_us"] = dbBack.Sub(gatesRestoring).Microseconds()
+		databaseReport["return_us"] = time.Since(dbBack).Microseconds()
+		cluster.reconcile(c, 0, 1, 2)
+		c.change("reviewer", "approve", 1, 204)
+		cluster.reconcile(c, 0, 1, 2)
+		databaseReport["revisions"] = c.revision
+		databaseReport["digest"] = digest(strings.Join(cluster.history, ""))
 	}
-	returned := g.waitSite(addr[0], 1)
-	returnTime := time.Since(back)
-	if returned.Epoch == standby.Epoch || atReturn == 2*direct {
-		t.Fatal("no live return")
+	if dbOnly {
+		back = dbBack
+		returnTime = time.Duration(databaseReport["return_us"].(int64)) * time.Microsecond
+		caught = g.waitSite(addr[1], 1)
+		returned = g.waitSite(addr[0], 1)
+		if returned.Epoch != standby.Epoch || caught.Epoch != standby.Epoch {
+			t.Fatal("unexpected delivery transfer")
+		}
+		business("caught")
+		time.Sleep(2 * time.Second)
+	} else {
+		if !protected {
+			standby = g.waitSite(addr[1], 2)
+		} else if v := g.waitSite(addr[1], 2); v.Epoch != standby.Epoch {
+			t.Fatal("delivery ownership changed during database return")
+		}
+		if standby.Epoch == 1 || before < 64 {
+			t.Fatal("no takeover", standby, before)
+		}
+		t.Log("confirmed ownership before restarting entry", time.Since(loss), "before", before, "epoch", standby.Epoch)
+		live := gates[0].Entry
+		if dual {
+			live = gates[1].Entry
+		}
+		g.call(live, a.key, "messages/service-00001", nil, 200)
+		if dual {
+			time.Sleep(time.Until(stopped.Add(10 * time.Second)))
+			if mark() <= before || metrics.secondaryOK.Load() == 0 {
+				t.Fatal("no admissions before restoring failed processes")
+			}
+			restoreEntry()
+		}
+		time.Sleep(2 * time.Second)
+		if mark() <= before {
+			t.Fatal("no continued admissions")
+		}
+		addr[0] = ctrl[0](siteCommand{Op: "restore"}).URL
+		caught = g.waitSite(addr[0], 2)
+		if caught.Epoch != standby.Epoch || caught.Applied < standby.Committed {
+			t.Fatal("premature failback", caught)
+		}
+		g.call(addr[0], a.key, "messages/service-00001", nil, 503)
+		// A legacy voter can lose its read barrier during catch-up. A 503
+		// proves nothing. Re-establish ownership before repeating only the
+		// obsolete challenge. Every window must still observe a conflict.
+		rejectStale := func(old uint64, expected siteStatus) {
+			for attempt := range 3 {
+				status, _, err := g.request(addr[0], operator, "site/failback", doc{"epoch": old})
+				check(t, err)
+				if status == 409 {
+					return
+				}
+				if status != 503 || dual || attempt == 2 {
+					t.Fatal("stale epoch was not definitively rejected", status)
+				}
+				t.Log("stale return challenge unavailable, checking ownership", old)
+				for _, endpoint := range addr[:2] {
+					if v := g.waitSite(endpoint, expected.Owner); v.Epoch != expected.Epoch {
+						t.Fatal("ownership changed during stale challenge", v)
+					}
+				}
+			}
+		}
+		rejectStale(1, caught)
+		g.call(addr[0], b.key, "site/failback", doc{"epoch": standby.Epoch}, 403)
+		business("caught")
+		time.Sleep(5 * time.Second)
+		if v := g.waitSite(addr[1], 2); v.Epoch != standby.Epoch {
+			t.Fatal("automatic return")
+		}
+		atReturn := mark()
+		for i, w := range windows {
+			w.Lock()
+			t.Log("signed before handback", g.subscribers[i].binding, len(w.success))
+			w.Unlock()
+		}
+		back = time.Now()
+		for {
+			status, _, err := g.request(addr[0], operator, "site/failback", doc{"epoch": standby.Epoch})
+			if status == 204 && err == nil {
+				break
+			}
+			if status != 409 || time.Since(back) > 8*time.Second {
+				t.Fatal("return failed", status, err)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		returned = g.waitSite(addr[0], 1)
+		returnTime = time.Since(back)
+		if returned.Epoch == standby.Epoch || atReturn == 2*direct {
+			t.Fatal("no live return")
+		}
+		rejectStale(standby.Epoch, returned)
+		t.Log("guarded return", returnTime, atReturn, "epoch", returned.Epoch)
 	}
-	rejectStale(standby.Epoch, returned)
-	t.Log("guarded return", returnTime, atReturn, "epoch", returned.Epoch)
 	business("returned")
 	wg.Wait()
 	if peak.Load() < 64 || errors.Load() != 0 || mark() != 2*direct {
@@ -916,6 +1073,23 @@ func TestNotificationRecovery(t *testing.T) {
 		t.Fatal("no encrypted traffic")
 	}
 	report := doc{"dual": dual, "entry_switches": metrics.calls.Load() - int64(mark()) - retries.Load(), "secondary_ok": metrics.secondaryOK.Load(), "gate_outage_us": gatesRestoring.Sub(stopped).Microseconds(), "forward_retries": metrics.retried.Load(), "unobserved": metrics.unknown.Load(), "stop_us": stopped.Sub(loss).Microseconds(), "regions": zones, "peak": peak.Load(), "duration_ms": elapsed, "direct": mark(), "retries": retries.Load(), "sites": final, "bytes": bytes, "primary": returned, "secondary": standby, "caught": caught, "ack_latency": quantiles(ack.latency), "takeover": interruption(t, ack.acks, stopped), "return": interruption(t, ack.acks, back), "return_us": returnTime.Microseconds()}
+	if protected {
+		for i, at := range ack.attempts {
+			if at.After(stopped) {
+				databaseReport["fresh_ack_us"] = ack.acks[i].Sub(stopped).Microseconds()
+				break
+			}
+		}
+		if dbOnly {
+			report["gate_outage_us"] = 0
+		}
+		if databaseReport["fresh_ack_us"] == nil {
+			t.Fatal("no fresh admission")
+		}
+		databaseReport["return"] = interruption(t, ack.acks, dbBack)
+		report["database"] = databaseReport
+		report["profile"] = profile
+	}
 	var attempts int64
 	for i, m := range g.subscribers {
 		ids := sourceIDs(m)
@@ -984,7 +1158,7 @@ func TestNotificationRecovery(t *testing.T) {
 		window.Unlock()
 		t.Log(m.binding, "10000 IDs both journals, 4 real SaaS records, foreign reads denied", duplicates, "duplicate callbacks, first delivery before stop", priorToStop)
 	}
-	expense := recoveryBill(t, tariff, elapsed, final[:], bytes, attempts, dual)
+	expense := recoveryBill(t, tariff, elapsed, final[:], bytes, attempts, dual, protected)
 	revenue, actual, e := prices.SettleBundle(price, expense.Total, 2*count, count)
 	check(t, e)
 	report["forecast"] = projected
@@ -1030,6 +1204,11 @@ func TestNotificationRecovery(t *testing.T) {
 	g.waitSite(addr[0], 1)
 	g.call(g.url, a.key, "messages/service-00001", nil, 200)
 	t.Log("no minority confirmation or stale query")
+	if protected {
+		cluster.minority(c, ctrl)
+		databaseReport["final_revisions"] = c.revision
+		databaseReport["final_digest"] = digest(strings.Join(cluster.history, ""))
+	}
 	t.Log("RECOVERY", string(raw(report)))
 }
 func containerCPU(x *trial, name string) int64 {
@@ -1052,10 +1231,10 @@ func interruption(t *testing.T, times []time.Time, when time.Time) doc {
 }
 
 type protectionExpense struct {
-	Primary, Secondary, Witness, Ingress, Authority, Traffic, Channel, Labor, Total int64
+	Primary, Secondary, Witness, Ingress, Authority, Postgres, Directory, Traffic, Channel, Labor, Total int64
 }
 
-func recoveryBill(t *testing.T, tariff cost.DeliveryTariff, ms int64, sites []siteRead, wire, attempts int64, dual bool) protectionExpense {
+func recoveryBill(t *testing.T, tariff cost.DeliveryTariff, ms int64, sites []siteRead, wire, attempts int64, dual, protected bool) protectionExpense {
 	n := func(rate cost.Rate, v int64) int64 { amount, e := rate.Nano(v); check(t, e); return amount }
 	resource := func(i int, key string) int64 {
 		cpu := ms * 700000
@@ -1066,7 +1245,7 @@ func recoveryBill(t *testing.T, tariff cost.DeliveryTariff, ms int64, sites []si
 				t.Fatal("cost meter missing")
 			}
 		}
-		if key == "edge" || key == "authority" {
+		if key == "edge" || key == "authority" || key == "postgres" || key == "etcd" {
 			key = "matrix-notification"
 		}
 		return n(tariff.CPU, cpu) + n(tariff.Running[key], ms)
@@ -1077,6 +1256,12 @@ func recoveryBill(t *testing.T, tariff cost.DeliveryTariff, ms int64, sites []si
 		p.Ingress += resource(1, "edge")
 		p.Authority += resource(1, "authority")
 	}
-	p.Total = p.Primary + p.Secondary + p.Witness + p.Ingress + p.Authority + p.Traffic + p.Channel + p.Labor
+	if protected {
+		for i := range nodes {
+			p.Postgres += resource(i, "postgres")
+			p.Directory += resource(i, "etcd")
+		}
+	}
+	p.Total = p.Postgres + p.Directory + p.Primary + p.Secondary + p.Witness + p.Ingress + p.Authority + p.Traffic + p.Channel + p.Labor
 	return p
 }

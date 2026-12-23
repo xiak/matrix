@@ -414,7 +414,13 @@ stateDiagram-v2
 
 #### 共享通知池整站容灾
 
-**部署单位**　同一产品版本和订阅集合组成一个保护组。A、B 各自部署独立 HTTPS 入口、商务授权进程、通知 API、弹性调度器、RabbitMQ 与 Redis。第三地 C 运行独立投票进程并持久化命令日志，投票进程不具备通知授权或渠道凭据。两个授权进程使用相同策略指纹和同一商务写库，授权查询在读副本上失败关闭。写库、客户系统及签收端须在主站故障域之外。数据库自身的复制和提升由数据库服务负责。
+**部署单位**　同一产品版本和订阅集合组成一个保护组。A、B 各自部署独立 HTTPS 入口、商务授权进程、通知 API、弹性调度器、RabbitMQ 与 Redis。第三地 C 运行独立投票进程并持久化命令日志，投票进程不具备通知授权或渠道凭据。两个授权进程使用相同策略指纹和同一商务写库，授权查询在读副本上失败关闭。客户系统及签收端保持独立故障域。使用既有单库连接时，外部可用写库仍是前提。
+
+**[商务写库选择](../../../app/service/commerce/internal/data/postgres/writer.go)**　两个商务进程可显式装配私有文件 `MATRIX_COMMERCE_WRITERS_FILE`。字段为 Patroni 的 `scope`、固定的十进制 etcd `clusterId` 和三项 `members`，每项指定唯一的 `name`、`region`、PostgreSQL 的 `postgres` 主机及端口、只读目录的 `directory` HTTPS 根地址。原 DSN 继续提供数据库名、运行角色、密码、连接池上限和 `sslmode=verify-full` 的信任根。地址由拓扑固定。目录与数据库证书须分别覆盖所访问的名称。拓扑和信任根由部署方核准，部署方还须核实地域及磁盘相互独立。未配置时保持原 DSN，配置错误时拒绝启动。
+
+目录只开放 `POST /v3/kv/range`，只允许线性一致读取 `/service/<scope>/leader`。租约值只能选择预配节点。每次操作先查当前租约，取连接时核对 PostgreSQL 的集群、恢复状态、读写权限、持久化和同步提交设置。读取后、提交前和提交后再次检查目录中的成员、租约编号和键修订号。无主、证据变化或查询失败时不确认授权。提交结果不确定时按原单号或修订号对账。通知服务不能执行数据库提升，商务运行角色不获得复制、仲裁写入或回切权限。
+
+**[复制及回切](../../../app/service/commerce/test/publication/authority_test.go)**　三地均需获准持有完整商务数据。各站独立部署 PostgreSQL、Patroni 和一个 etcd 成员，复制与管理面由隔离网络保护。采用 [Patroni 严格同步复制](https://patroni.readthedocs.io/en/latest/replication_modes.html)，`synchronous_mode` 与 `synchronous_mode_strict` 开启，`synchronous_node_count=2`、`synchronous_commit=remote_apply`、`fsync=on`，校验时间线，启用校验和及回绕。正常两台同步备库，单站丢失后保留一台，不允许降级为异步确认。数据库仲裁和通知投票相互独立。验收使用 20 秒租约、1 秒循环与 3 秒重试预算。仲裁租约失效后由 Patroni 选择同步成员。旧主按原卷恢复，核对同步资格和原卷已重放的位置达到现主刷盘位置。独立运维身份向现主发起指定原主的受控 switchover。核对新主、两台同步备库和订单历史后才允许交还通知投递权。禁止强制提升、自动清空分叉数据目录或在不确定时绕过仲裁。此保护覆盖单站失联，跨站同时损坏、多数派永久丢失及误删恢复仍需独立备份。
 
 **[装配](../../../app/service/notification/cmd/matrix-notification/protection.go)**　原安装不配置 `protection` 时保留原账本和队列交接。整站模式与 `station`、`standby` 互斥。三地使用相同的 `group`、`contract` 和有序 `voters`（region、address、certificate），各自指定 `site` 1、2、3 以及 `listen` 和独立的 `MATRIX_NOTIFICATION_VOTER_KEY_FILE`。两投递站对完整路由配置按 Go JSON 对象键序编码后取 SHA-256，与 contract 十六进制值核对。三个地域、地址、证书公钥须分别独立。组、合同、选票顺序和版本共同限定复制路径，使用 TLS 1.3 双向认证。客户访问地址由独立进程的 `ingress` 绑定两个固定 HTTPS 源站。入口仅转发消息和站内信接口，跳转、站点管理、计量接口及动态目的地址均不可用。只对读取和同一编号的提交尝试另一站。两端都不可用时并发请求共用就绪探测，单个请求总预算 4.8 秒。死信重放不自动重试。
 

@@ -89,12 +89,30 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		return err
+	var db postgres.Database
+	if file := env("WRITERS_FILE"); file != "" {
+		raw, e := processconfig.ReadFile(file, 16384, true)
+		if e != nil {
+			return e
+		}
+		var cfg postgres.WriterTopology
+		if e = contractjson.DecodeObjectBytes(raw, 16384, &cfg); e != nil {
+			return e
+		}
+		writers, e := postgres.OpenWriters(ctx, dsn, cfg)
+		if e != nil {
+			return e
+		}
+		defer writers.Close()
+		db, err = writers.Bind(policy)
+	} else {
+		pool, e := pgxpool.New(ctx, dsn)
+		if e != nil {
+			return e
+		}
+		defer pool.Close()
+		db, err = postgres.New(pool, policy)
 	}
-	defer pool.Close()
-	db, err := postgres.New(pool, policy)
 	if err != nil {
 		return err
 	}

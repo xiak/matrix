@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"github.com/xiak/matrix/app/service/commerce/internal/data/postgres"
 	"math/big"
 	"net"
 	"net/http"
@@ -33,6 +34,7 @@ import (
 
 type doc = map[string]any
 type trial struct {
+	writers               *postgres.Writers
 	t                     *testing.T
 	network, bin, gateway string
 	recoveryPort          int

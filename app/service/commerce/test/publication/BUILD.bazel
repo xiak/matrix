@@ -4,6 +4,7 @@ load("//tools/bazel:go.bzl", "architecture_sources")
 go_test(
     name = "publication_test",
     srcs = [
+        "authority_test.go",
         "channels_test.go",
         "commitment_test.go",
         "economics_test.go",
