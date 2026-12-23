@@ -105,6 +105,13 @@ BEGIN
   IF EXISTS(SELECT FROM archive.progress WHERE scope=b.scope AND (job IS NOT NULL OR pending IS NOT NULL)) THEN
    RAISE EXCEPTION 'complete pending operation before rotation';
   END IF;
+  -- A subsequent checkpoint must either reuse or immediately follow
+  -- its predecessor's generation. Never strand a chain by skipping one.
+  IF (SELECT o.profile FROM archive.checkpoints c
+      JOIN archive.orders o ON o.scope=c.scope AND o.id=c.id
+      WHERE c.scope=b.scope ORDER BY c.sequence DESC LIMIT 1) <> b.profile THEN
+   RAISE EXCEPTION 'seal the current generation before rotating again';
+  END IF;
   INSERT INTO archive.generations(scope,epoch,fingerprint)
    VALUES(b.scope,(b.profile->>'Epoch')::bigint,b.profile->>'Keys') ON CONFLICT(scope,epoch) DO NOTHING;
   INSERT INTO archive.generations(scope,epoch,fingerprint,operation)

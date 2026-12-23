@@ -502,6 +502,16 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 		t.Fatal("ordinary maker froze data")
 	}
 	grant("freeze")
+	if _, err = a.maker.Exec(ctx, "SELECT archive.propose('revoked','freeze','revoked-case',0,'{}',0)"); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"maker", "review"} {
+		sql("REVOKE matrix_archive_freeze FROM " + a.alias + role)
+		if _, err = a.reviewer.Exec(ctx, "SELECT archive.approve('revoked')"); err == nil {
+			t.Fatal("freeze approved after permission revoked from", role)
+		}
+		grant("freeze")
+	}
 	propose(a, "order-a", "freeze", "case-a", 0, nil, 0)
 	propose(a, "order-b", "freeze", "case-b", 0, nil, 0)
 	if _, err = a.maker.Exec(ctx, "SELECT archive.propose('deny','release','case-a',0,'{}',0)"); err == nil {
@@ -521,11 +531,11 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 	oldID := a.binding["Keys"].(string)
 	_, err = a.reviewer.Exec(ctx, "SELECT archive.approve('roll')")
 	check(err)
-	if _, err = a.maker.Exec(ctx, "SELECT archive.propose('rollback','rotate',$1,0,'{}',0)", oldID); err != nil {
+	if _, err = a.maker.Exec(ctx, "SELECT archive.propose('skip','rotate',$1,0,'{}',0)", digest([]byte("unused-generation"))); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = a.reviewer.Exec(ctx, "SELECT archive.approve('rollback')"); err == nil {
-		t.Fatal("reactivated retired generation")
+	if _, err = a.reviewer.Exec(ctx, "SELECT archive.approve('skip')"); err == nil {
+		t.Fatal("skipped an unused generation after the first checkpoint")
 	}
 	a.binding["Epoch"] = 2
 	a.binding["Keys"] = fingerprint
@@ -544,6 +554,12 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 	propose(a, "late", "late", "delay", 1, nil, 0)
 	invoke(false, oldWriter, nil, "-order", "late")
 	execute("late")
+	if _, err = a.maker.Exec(ctx, "SELECT archive.propose('rollback','rotate',$1,0,'{}',0)", oldID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.reviewer.Exec(ctx, "SELECT archive.approve('rollback')"); err == nil {
+		t.Fatal("reactivated retired generation")
+	}
 	invoke(false, oldReader, doc(proofs), "-anchor", digest(proofs[len(proofs)-1]))
 	invoke(false, publicOnly, doc(proofs), "-anchor", digest(proofs[len(proofs)-1]))
 	restore(proofs, 11, 11, "")
