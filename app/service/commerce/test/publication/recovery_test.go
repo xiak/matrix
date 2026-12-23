@@ -313,7 +313,11 @@ func (m mesh) link(t *testing.T, i int) controlSite {
 	enc, dec := json.NewEncoder(ch), json.NewDecoder(ch)
 	t.Cleanup(func() {
 		_ = ch.SetDeadline(time.Now().Add(5 * time.Second))
-		_ = enc.Encode(siteCommand{Op: "done"})
+		op := "done"
+		if t.Failed() {
+			op = "abort"
+		}
+		_ = enc.Encode(siteCommand{Op: op})
 		_ = ch.Close()
 	})
 	return func(cmd siteCommand) (v siteRead) {
@@ -353,6 +357,9 @@ func (m mesh) serveSite(t *testing.T) {
 	for {
 		var op siteCommand
 		check(t, dec.Decode(&op))
+		if op.Op == "abort" {
+			t.Fatal("trial failed at verifier")
+		}
 		if op.Op == "done" {
 			return
 		}
@@ -713,8 +720,20 @@ func TestNotificationRecovery(t *testing.T) {
 		g.call(audit, source, "events", doc{"eventId": name, "occurredAt": time.Now().UTC().Format(time.RFC3339Nano), "actorRef": "agent", "action": "contract.approved", "targetRef": "invoice", "outcome": "failure", "correlationId": name}, 200)
 		g.call(tenants, tenantKey, "enterprises/acme/invitations", doc{"subject": "member-" + name}, 200)
 	}
+	sourceIDs := func(m subscriber) []string {
+		schema := "tenancy"
+		if m.binding == "audit" {
+			schema = "audit_" + digest("business-audit/v1/beta")[:24]
+		}
+		return strings.Fields(g.docker("exec", g.containers["database"], "psql", "-U", "postgres", "-d", m.binding, "-Atc", "SELECT message_id FROM "+schema+".notification_receipts"))
+	}
 	business("begin")
 	time.Sleep(9 * time.Second)
+	for _, m := range g.subscribers {
+		if len(sourceIDs(m)) != 1 {
+			t.Fatal("source did not confirm first business notification", m.binding)
+		}
+	}
 	g.call(g.url, a.key, "messages/service-00001", nil, 200)
 	mark := func() (n int) { ack.Lock(); defer ack.Unlock(); return len(ack.acks) }
 	before := mark()
@@ -873,11 +892,7 @@ func TestNotificationRecovery(t *testing.T) {
 	report := doc{"dual": dual, "entry_switches": metrics.calls.Load() - int64(mark()) - retries.Load(), "secondary_ok": metrics.secondaryOK.Load(), "gate_outage_us": gatesRestoring.Sub(stopped).Microseconds(), "forward_retries": metrics.retried.Load(), "unobserved": metrics.unknown.Load(), "stop_us": stopped.Sub(loss).Microseconds(), "regions": zones, "peak": peak.Load(), "duration_ms": elapsed, "direct": mark(), "retries": retries.Load(), "sites": final, "bytes": bytes, "primary": returned, "secondary": standby, "caught": caught, "ack_latency": quantiles(ack.latency), "takeover": interruption(t, ack.acks, stopped), "return": interruption(t, ack.acks, back), "return_us": returnTime.Microseconds()}
 	var attempts int64
 	for i, m := range g.subscribers {
-		schema := "tenancy"
-		if i == 0 {
-			schema = "audit_" + digest("business-audit/v1/beta")[:24]
-		}
-		ids := strings.Fields(g.docker("exec", g.containers["database"], "psql", "-U", "postgres", "-d", m.binding, "-Atc", "SELECT message_id FROM "+schema+".notification_receipts"))
+		ids := sourceIDs(m)
 		if len(ids) != 4 {
 			t.Fatal("SaaS receipt count", m.binding, len(ids))
 		}

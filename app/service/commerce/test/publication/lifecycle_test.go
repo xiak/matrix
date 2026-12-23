@@ -228,7 +228,7 @@ func (x *trial) consumerChannel(name, token, key, channel string) string {
 		files["PROVISION_DSN_FILE"] = []byte(x.dsn("postgres", name))
 		volume := x.docker("volume", "create", x.network+"-policy")
 		x.t.Cleanup(func() { x.docker("volume", "rm", volume) })
-		extra = []string{"-v", volume + ":/policy"}
+		extra = append(extra, "-v", volume+":/policy")
 		x.docker("run", "--pull=never", "--rm", "--network", "none", "-v", volume+":/policy", "postgres:16-alpine", "sh", "-ec", "chown 65532:65532 /policy && chmod 700 /policy")
 		values["POLICY_DIR"] = "/policy"
 	} else {
