@@ -9,12 +9,6 @@ import (
 	auditv1 "github.com/xiak/matrix/api/audit/v1"
 )
 
-const (
-	Created   = "com.xiak.matrix.installation.created.v1"
-	Ready     = "com.xiak.matrix.installation.ready.v1"
-	Completed = "com.xiak.matrix.pipeline-run.completed.v1"
-)
-
 var (
 	ErrInvalid   = errors.New("invalid exchange request")
 	ErrConflict  = errors.New("exchange evidence conflict")
@@ -23,11 +17,13 @@ var (
 )
 
 func Producer(kind string) auditv1.Source {
-	switch kind {
-	case Created, Ready:
-		return auditv1.SourcePaaS
-	case Completed:
-		return auditv1.SourceDevOps
+	for _, item := range auditv1.ExchangePublications() {
+		if item.Event.Type == kind {
+			contract, ok := auditv1.ContractForAction(item.Action)
+			if ok {
+				return contract.Source
+			}
+		}
 	}
 	return ""
 }
@@ -41,27 +37,24 @@ func Project(alias string, producer auditv1.Source, e auditv1.Event) (auditv1.Ex
 	}
 	out := auditv1.ExchangeEvent{SpecVersion: "1.0", Source: "urn:matrix:source:" + alias, ID: string(e.EventID),
 		Time: e.OccurredAt.UTC(), DataContentType: "application/json", Data: auditv1.ExchangeData{Result: e.Result}}
-	switch e.Action {
-	case auditv1.ActionManagedServiceInstallationCreated:
-		if !segment.MatchString(string(e.OperationID)) {
-			return auditv1.ExchangeEvent{}, ErrConflict
+	for _, item := range auditv1.ExchangePublications() {
+		if item.Action != e.Action {
+			continue
 		}
-		out.Type = Created
-		out.DataSchema = "urn:matrix:schema:installation-created:1.0.0"
-		out.Subject = "service-installations/" + e.Target.ID
-		out.Data.OperationRef = string(e.OperationID)
-	case auditv1.ActionManagedServiceInstallationReady:
-		out.Type = Ready
-		out.DataSchema = "urn:matrix:schema:installation-ready:1.0.0"
-		out.Subject = "service-installations/" + e.Target.ID
-	case auditv1.ActionDevOpsPipelineRunCompleted:
-		out.Type = Completed
-		out.DataSchema = "urn:matrix:schema:pipeline-run-completed:1.0.0"
-		out.Subject = "pipeline-runs/" + e.Target.ID
-		out.Data.Outcome = e.Outcome
-		out.Data.Reason = e.Reason
-	default:
-		return auditv1.ExchangeEvent{}, ErrForbidden
+		out.Type, out.DataSchema, out.Subject = item.Event.Type, item.Schema, item.Subject+"/"+e.Target.ID
+		switch item.Fields {
+		case auditv1.OperationReference:
+			if !segment.MatchString(string(e.OperationID)) {
+				return auditv1.ExchangeEvent{}, ErrConflict
+			}
+			out.Data.OperationRef = string(e.OperationID)
+		case auditv1.ResultOnly:
+		case auditv1.PipelineOutcome:
+			out.Data.Outcome, out.Data.Reason = e.Outcome, e.Reason
+		default:
+			return auditv1.ExchangeEvent{}, ErrForbidden
+		}
+		return out, nil
 	}
-	return out, nil
+	return auditv1.ExchangeEvent{}, ErrForbidden
 }

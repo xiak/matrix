@@ -1,11 +1,11 @@
-// matrix-site runs exactly one of two principals. The edge reader has a
-// read-only log mount and no database access. Only the receiver can append.
+// The site verifies agent observations locally. Only the receiver can append centrally.
 package main
 
 import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -98,7 +100,7 @@ func collect(ctx context.Context, cfg *tls.Config) error {
 	if err != nil {
 		return err
 	}
-	local, p, err := sitefile.Open(source, "/source", "/state", key)
+	local, p, err := sitefile.Open(source, "/state", key)
 	clear(key)
 	if err != nil {
 		return err
@@ -106,29 +108,100 @@ func collect(ctx context.Context, cfg *tls.Config) error {
 	defer local.Close()
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true, DisableCompression: true}, Timeout: 3 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	c := workflow.Collector{Local: local, Source: source, Progress: p, Remote: sitefile.Uplink{Client: client}}
+	root, err := os.OpenRoot("/source")
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	binding, ingress, err := input()
+	if err != nil {
+		return err
+	}
+	c := workflow.Collector{Local: local, Evidence: sitefile.Proof{Root: root}, Input: binding, Source: source, Progress: p, Remote: sitefile.Uplink{Client: client}}
+	var writer sync.Mutex
+	wake := make(chan struct{}, 1)
+	var closed bool
+	handler := sitehttp.Logs(binding.Fingerprint, func(records []workflow.Record, digest string) error {
+		writer.Lock()
+		defer writer.Unlock()
+		if closed {
+			return workflow.ErrNotReady
+		}
+		err := c.Accept(records, digest)
+		if c.NextContact.IsZero() {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+		return err
+	})
+	server := &http.Server{Addr: ":4318", TLSConfig: ingress, Handler: handler, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 4 * time.Second, WriteTimeout: 9 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096, ErrorLog: log.New(io.Discard, "", 0)}
+	stopped := make(chan error, 1)
+	go func() { stopped <- server.ListenAndServeTLS("", "") }()
+	defer func() {
+		_ = server.Close()
+		writer.Lock()
+		// Prevent queued handlers from accessing the journal after shutdown.
+		closed = true
+		writer.Unlock()
+	}()
+
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	last := ""
+	wake <- struct{}{}
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case err := <-stopped:
+			return err
 		case <-tick.C:
-			err = c.Tick(ctx, time.Now().UTC())
-			state := c.Progress.Coverage
-			switch {
-			case errors.Is(err, site.ErrForbidden):
-				state = "DENIED"
-			case errors.Is(err, site.ErrGap):
-				state = "GAP"
-			case err != nil:
-				state = "DEFERRED"
-			}
-			if last != state {
-				fmt.Println("Site transfer", state)
-				last = state
-			}
+		case <-wake:
+		}
+		writer.Lock()
+		err = c.Tick(ctx, time.Now().UTC())
+		state := c.Progress.Coverage
+		writer.Unlock()
+		switch {
+		case errors.Is(err, site.ErrForbidden):
+			state = "DENIED"
+		case errors.Is(err, site.ErrGap):
+			state = "GAP"
+		case err != nil:
+			state = "DEFERRED"
+		}
+		if last != state {
+			fmt.Println("Site transfer", state)
+			last = state
 		}
 	}
+}
+
+// Local installation controls both ends of this private connection. Agent
+// certificates are not trusted by intake, nor are uplink keys mounted there.
+func input() (workflow.InputBinding, *tls.Config, error) {
+	var b workflow.InputBinding
+	pin, err := os.ReadFile(secrets + "agent")
+	if err != nil {
+		return b, nil, err
+	}
+	epoch, fingerprint, ok := strings.Cut(strings.TrimSpace(string(pin)), " ")
+	raw, decode := hex.DecodeString(fingerprint)
+	b.Epoch, err = strconv.ParseUint(epoch, 10, 64)
+	if !ok || decode != nil || len(raw) != 32 || err != nil || b.Epoch == 0 {
+		return b, nil, site.ErrInvalid
+	}
+	b.Fingerprint = hex.EncodeToString(raw)
+	cert, err := tls.LoadX509KeyPair(secrets+"ingress.pem", secrets+"ingress-key.pem")
+	if err != nil {
+		return b, nil, err
+	}
+	pem, err := os.ReadFile(secrets + "agent-ca.pem")
+	roots := x509.NewCertPool()
+	if err != nil || !roots.AppendCertsFromPEM(pem) {
+		return b, nil, site.ErrInvalid
+	}
+	return b, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}, nil
 }

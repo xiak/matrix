@@ -15,15 +15,15 @@ func (l *Ledger) Parcel(ctx context.Context, p domain.Principal, r auditv1.Excha
 	var parcel usecase.Parcel
 	err := l.within(ctx, p, r, func(tx pgx.Tx, _ domain.Grant) error {
 		var needed bool
-		err := tx.QueryRow(ctx, `SELECT s.transport='jetstream' AND i.event_id IS NULL,
-   x.alias::text,a.event_id,CASE WHEN s.transport='jetstream' AND i.event_id IS NULL THEN a.content ELSE ''::bytea END
+		err := tx.QueryRow(ctx, `SELECT s.requires_inbox AND i.event_id IS NULL,
+   s.transport,s.route_epoch,s.route_digest,s.requires_inbox,x.alias::text,a.event_id,CASE WHEN s.requires_inbox AND i.event_id IS NULL THEN a.content ELSE ''::bytea END
    FROM exchange.deliveries d JOIN exchange.subscriptions s USING(scope,producer,subscription)
    JOIN exchange.sources x USING(scope,producer)
    JOIN exchange.accepted a USING(scope,producer,event_id)
    LEFT JOIN exchange.inbox i USING(scope,producer,subscription,event_id)
    WHERE d.scope=`+current+` AND d.producer=$1 AND d.subscription=$2 AND d.id::text=$3 AND d.generation=$4 AND d.state='UNKNOWN'
     AND s.state='ACTIVE' AND s.revision=$5 AND encode(sha256(a.content),'hex')=a.digest AND (i.content IS NULL OR i.content=a.content)`,
-			r.Producer, domain.Name(r), r.DeliveryID, int64(gen), int64(r.Revision)).Scan(&needed, &parcel.Source, &parcel.EventID, &parcel.Content)
+			r.Producer, domain.Name(r), r.DeliveryID, int64(gen), int64(r.Revision)).Scan(&needed, &parcel.Route.ID, &parcel.Route.Epoch, &parcel.Route.Digest, &parcel.Route.Durable, &parcel.Source, &parcel.EventID, &parcel.Content)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && needed && len(parcel.Content) == 0) {
 			return domain.ErrConflict
 		}
@@ -34,7 +34,7 @@ func (l *Ledger) Parcel(ctx context.Context, p domain.Principal, r auditv1.Excha
 
 // Consumer ACK is permitted only after this transaction commits. A duplicate
 // can be drained after restart but cannot create an intent or a live receipt.
-func (l *Ledger) Stage(ctx context.Context, p domain.Principal, r auditv1.ExchangeRequest, gen uint64, content []byte) error {
+func (l *Ledger) Stage(ctx context.Context, p domain.Principal, r auditv1.ExchangeRequest, gen uint64, route auditv1.ExchangeRoute, content []byte) error {
 	var event auditv1.ExchangeEvent
 	if len(content) > 65536 || json.Unmarshal(content, &event) != nil {
 		return domain.ErrConflict
@@ -44,7 +44,7 @@ func (l *Ledger) Stage(ctx context.Context, p domain.Principal, r auditv1.Exchan
 		if err != nil {
 			return err
 		}
-		if sub.Revision != r.Revision || sub.Transport != domain.JetStream || !sub.Matches(event) {
+		if sub.Revision != r.Revision || sub.Route != route || !sub.Route.Durable || !sub.Matches(event) {
 			return domain.ErrConflict
 		}
 		var ok bool

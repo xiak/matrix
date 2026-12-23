@@ -3,6 +3,7 @@ package exchange
 import (
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,8 +13,6 @@ import (
 const (
 	Destination         = "timeline.v1"
 	DefaultSubscription = "default"
-	Postgres            = "postgres"
-	JetStream           = "jetstream"
 	DefaultRate         = 20
 	MaxSubscriptions    = 16
 	MaxAttempts         = 3
@@ -37,7 +36,7 @@ type Principal struct {
 }
 type Grant struct{ Operate, Approve, Replay bool }
 type Subscription struct {
-	Transport                string
+	Route                    auditv1.ExchangeRoute
 	Rate                     int
 	Alias                    string
 	State                    string
@@ -45,6 +44,28 @@ type Subscription struct {
 	Owner, Reviewer          string
 	EventType, SubjectPrefix string
 	Position                 uint64
+}
+
+var profileDigest = regexp.MustCompile("^[0-9a-f]{64}$")
+
+func ValidRoute(route auditv1.ExchangeRoute) bool {
+	return namePattern.MatchString(route.ID) && route.Epoch > 0 && route.Epoch <= 9007199254740991 && profileDigest.MatchString(route.Digest)
+}
+
+// Keep revocation, pausing and reconciliation available after withdrawal.
+// A driver change cannot turn a relayed obligation into direct delivery.
+func (s Subscription) CheckRoute(cmd auditv1.ExchangeRequest, routes []auditv1.ExchangeRoute) error {
+	switch cmd.Command {
+	case "preview":
+		if cmd.Route == nil || !slices.Contains(routes, *cmd.Route) {
+			return ErrConflict
+		}
+	case "approve", "activate", "resume", "collect", "send", "requestRedrive", "approveRedrive", "redrive", "startReplay", "advanceReplay":
+		if !slices.Contains(routes, s.Route) {
+			return ErrConflict
+		}
+	}
+	return nil
 }
 
 func Validate(r auditv1.ExchangeRequest) error {
@@ -78,13 +99,13 @@ func Validate(r auditv1.ExchangeRequest) error {
 		return ErrInvalid
 	}
 	if r.Command == "preview" {
-		if r.RatePerSecond < 0 || r.RatePerSecond > 100 || (r.Transport != "" && r.Transport != Postgres && r.Transport != JetStream) {
+		if r.RatePerSecond < 0 || r.RatePerSecond > 100 || (r.Route == nil || !ValidRoute(*r.Route)) {
 			return ErrInvalid
 		}
 		if Producer(r.EventType) != r.Producer || r.Destination != Destination || (r.SubjectPrefix != "" && !segment.MatchString(r.SubjectPrefix)) {
 			return ErrInvalid
 		}
-	} else if r.RatePerSecond != 0 || r.Transport != "" || r.EventType != "" || r.SubjectPrefix != "" || r.Destination != "" {
+	} else if r.RatePerSecond != 0 || r.Route != nil || r.EventType != "" || r.SubjectPrefix != "" || r.Destination != "" {
 		return ErrInvalid
 	}
 	if r.Command == "send" || r.Command == "reconcile" || r.Command == "requestRedrive" || r.Command == "approveRedrive" || r.Command == "redrive" {
@@ -132,12 +153,12 @@ func (s Subscription) Apply(user string, cmd auditv1.ExchangeRequest, head uint6
 			return s, ErrConflict
 		}
 		s.EventType, s.SubjectPrefix, s.Owner = cmd.EventType, cmd.SubjectPrefix, user
-		s.Rate, s.Transport = cmd.RatePerSecond, cmd.Transport
+		if cmd.Route == nil || !ValidRoute(*cmd.Route) {
+			return s, ErrInvalid
+		}
+		s.Rate, s.Route = cmd.RatePerSecond, *cmd.Route
 		if s.Rate == 0 {
 			s.Rate = DefaultRate
-		}
-		if s.Transport == "" {
-			s.Transport = Postgres
 		}
 		s.State = "PREVIEWED"
 	case "approve":

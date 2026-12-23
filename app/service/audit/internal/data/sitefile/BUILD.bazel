@@ -7,6 +7,7 @@ matrix_go_library(
         "identity_linux.go",
         "identity_other.go",
         "journal.go",
+        "proof.go",
         "uplink.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/audit/internal/data/sitefile",

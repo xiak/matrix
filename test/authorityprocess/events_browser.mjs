@@ -43,7 +43,7 @@ try {
     await page.getByRole("option", { name: "DevOps", exact: true }).click();
     await page.getByLabel("订阅名称", { exact: true }).fill("broker");
     await button("查看订阅状态").click();
-    await page.getByText(/JetStream · 每秒最多 100 次/).waitFor();
+    await page.getByText(/持久中转 · 每秒最多 100 次/).waitFor();
     await page.getByText(/回执 [0-9a-f-]{36}/).first().waitFor();
     const receipts = await page.getByText(/回执 [0-9a-f-]{36}/).allTextContents();
     assert.equal(receipts.length, 25);
@@ -55,7 +55,7 @@ try {
     await page.getByLabel("订阅名称", { exact: true }).fill("fast");
     assert.equal(await page.getByText(/回执 [0-9a-f-]{36}/).count(), 0);
     await button("查看订阅状态").click();
-    await page.getByText(/PostgreSQL · 每秒最多 100 次/).waitFor();
+    await page.getByText(/直接投递 · 每秒最多 100 次/).waitFor();
     for (const receipt of await page.getByText(/回执 [0-9a-f-]{36}/).allTextContents()) assert(!receipts.includes(receipt));
     assert.deepEqual(failures, []);
     console.log("Browser rebuilt a 25-event snapshot with live receipts unchanged and switched to a distinct subscriber.");

@@ -1,12 +1,32 @@
+load("@rules_go//go:def.bzl", "go_test")
 load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "sitehttp",
-    srcs = ["ingress.go"],
+    srcs = [
+        "ingress.go",
+        "otlp.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/audit/internal/service/sitehttp",
     visibility = ["//app/service/audit:__subpackages__"],
     deps = [
         "//app/service/audit/internal/domain/site",
         "//app/service/audit/internal/usecase/site",
+        "@io_opentelemetry_go_proto_otlp//common/v1:common",
+        "@io_opentelemetry_go_proto_otlp//logs/v1:logs",
+        "@org_golang_google_protobuf//proto",
+    ],
+)
+
+go_test(
+    name = "sitehttp_test",
+    srcs = ["otlp_test.go"],
+    embed = [":sitehttp"],
+    deps = [
+        "//app/service/audit/internal/domain/site",
+        "//app/service/audit/internal/usecase/site",
+        "@io_opentelemetry_go_proto_otlp//common/v1:common",
+        "@io_opentelemetry_go_proto_otlp//logs/v1:logs",
+        "@org_golang_google_protobuf//proto",
     ],
 )

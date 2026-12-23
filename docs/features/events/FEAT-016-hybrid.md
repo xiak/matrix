@@ -51,7 +51,7 @@ flowchart LR
 
 ### Linux 文件试点
 
-下述为当前直接读文件的基线。采集代理的[协议试验](FEAT-016-delivery.md#8-采集协议对照试验)尚未接入本试点。首个接入配置为 `linux.access.v1`，用于一个有明确归属的 APISIX 访问日志文件。沿用 MATRIX 的 [APISIX 3.17.0 镜像选型](../../../deploy/releasebuild/specs.go)与独立配置模式。试验使用账号专属的入口和卷。安装器现有的共享网关继续输出到标准输出，不默认启用文件采集，不从 URL、请求头、主机名或混合日志推断账号。客户已有的 Linux 文件生产者也必须满足同一格式与封卷约定才能接入。当前不采集通用 syslog、auditd 多行记录或容器集群日志。
+[文件代理](FEAT-016-contracts.md#接入适配契约)负责采集，站点按原文件核对。首个接入配置为 `linux.access.v1`，用于一个有明确归属的 APISIX 访问日志文件。沿用 MATRIX 的 [APISIX 3.17.0 镜像选型](../../../deploy/releasebuild/specs.go)与独立配置模式。试验使用账号专属的入口和卷。安装器现有的共享网关继续输出到标准输出，不默认启用文件采集，不从 URL、请求头、主机名或混合日志推断账号。客户已有的 Linux 文件生产者也必须满足同一格式与封卷约定才能接入。当前不采集通用 syslog、auditd 多行记录或容器集群日志。
 
 试验实际采用的 APISIX 日志字段如下。只有网关生成的请求号、时间、方法和状态进入记录。保留键序和 LF 换行，禁止额外字段及多行。客户端地址、凭据、路径和正文不进入文件。
 
@@ -67,14 +67,20 @@ nginx_config:
     access_log /capture/access.jsonl site_access buffer=16k flush=100ms;
 ```
 
-[站点 Compose](../../../deploy/events/site.yaml)一项目绑定一份来源，独立于控制面、订阅与消息代理。安装方提供固定摘要的 `MATRIX_SITE_IMAGE` 和以下卷。`matrix-site` 以两个进程分别持有读日志和持久接收的权限，两者均使用 UID 65532、只读根目录、无 Linux capabilities、0.5 核与 96 MiB 限额。仅接收端还需访问交换数据库，采集器只能经内部网络访问固定接收端。此配额为部署限制，未经多租户容量定级。
+[站点 Compose](../../../deploy/events/site.yaml)一项目绑定一份来源。安装方提供固定摘要的 `MATRIX_SITE_IMAGE`、专属 Linux 卷与凭据，选择一个配置组。`fluent-bit` 使用 [Fluent Bit 配置](../../../deploy/events/fluent-bit.conf)，`otel` 使用 [OpenTelemetry Collector 配置](../../../deploy/events/otel.yaml)。代理最多 160 MiB，站点和中心接收进程各 96 MiB。三个进程分别限制 0.5 核，使用 UID 65532、只读根目录并移除所有 capabilities。此配额为部署限制，未经多租户容量定级。
+
+代理仅通过封闭的 `agent-link` 向本站 `site-reader:4318` 提交。站点经独立的 `site-link` 将证据发往 `site-intake:8443`，仅后者可连数据库。两段都要求 TLS 1.3 双向认证，使用独立信任根。代理不得读取上行凭据、加密进度、数据库或 Docker 套接字。
 
 | 卷 | 用途和边界 |
 | --- | --- |
 | `site-logs` | 已获准的单一目录。网关可写，采集器只读。约定活跃文件为 `access.jsonl`，保留上一个已封卷的 `access.jsonl.1` |
-| `site-state` | 仅采集身份可写。单写者锁、加密暂存、文件位置和最近确认的链头。与同一来源的本地密钥共同恢复 |
+| `site-state` | 仅站点核对身份可写。单写者锁、加密暂存、文件位置和最近确认的链头。与同一来源的本地密钥共同恢复 |
 | `site-reader-private` | 只读的 `source`（32 位小写十六进制来源 ID）、`journal-key`（32 个随机字节）、客户端 `cert.pem`、`key.pem` 与服务端信任根 `ca.pem` |
+| `site-reader-private` 内的本地入口材料 | `ingress.pem` 和 `ingress-key.pem` 对应 `site-reader`，`agent-ca.pem` 校验输入身份。`agent` 保存正整数代次、单个空格和当前客户端证书 DER 的 SHA-256 十六进制指纹 |
+| `site-fluent-private` 或 `site-otel-private` | 各自的 `cert.pem`、`key.pem` 与 `ca.pem`，只读。切换后禁止让退役代理读取新凭据 |
 | `site-intake-private` | 只读的接收端 `cert.pem`、`key.pem`、客户端信任根 `ca.pem` 和独立的 `dsn`。服务端身份必须覆盖 `site-intake`，密钥文件限对应服务读取 |
+
+**切换和回切。** 保留原卷、来源 ID、中心授权、进度卷及原密钥，停用原代理并停止站点写入进程。安装方以新客户端证书、新指纹和递增代次重新绑定。站点持有独占写锁，先重验中心授权与原链头，再接收新提交。新代理从保留文件开头重读，站点只追加缺失部分。回切也使用新代次。代理缓存不可替代保留原件。旧版本加密快照无输入绑定，第一次接管仍先核对原待发前缀。中心撤权和本地代理停用分别执行，中心失联期间允许在既有许可内有限暂存，不能宣称已即时停止宿主机读文件。
 
 本地轮转先重命名，再按 [OpenResty 所用的 NGINX 重开约定](https://nginx.org/en/docs/control.html)通知网关重开。保留前一代直至排空，不使用复制截断。切换前读完旧文件，未封闭的半行、缺失的上一代和已确认位置的内容不符会阻断正常追赶。文件身份与尾部锚点只能检查已观测的连续性，无法证明源端从未删除整代文件或发生等长同尾重写。采集器无法证明未观测时段的完整性。保留异常材料并另行核实缺口，不能靠清空游标或重装使旧来源自动恢复绿色状态。
 

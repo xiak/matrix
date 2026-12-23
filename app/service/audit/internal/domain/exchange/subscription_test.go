@@ -1,11 +1,14 @@
 package exchange
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	auditv1 "github.com/xiak/matrix/api/audit/v1"
 )
+
+var trialRoute = auditv1.ExchangeRoute{ID: "regional", Epoch: 2, Digest: strings.Repeat("a", 64), Durable: true}
 
 func TestSubscriptionIsClosedAndFenced(t *testing.T) {
 	sub := Subscription{Alias: "a1", State: "UNREGISTERED"}
@@ -13,7 +16,8 @@ func TestSubscriptionIsClosedAndFenced(t *testing.T) {
 		req := auditv1.ExchangeRequest{Command: cmd, RequestID: "r1", Producer: auditv1.SourcePaaS, Revision: sub.Revision}
 		if cmd == "preview" {
 			req.Destination = Destination
-			req.EventType = Ready
+			req.Route = &trialRoute
+			req.EventType = "com.xiak.matrix.installation.ready.v1"
 			req.SubjectPrefix = "orders-"
 		}
 		if cmd == "send" || cmd == "reconcile" {
@@ -44,7 +48,7 @@ func TestSubscriptionIsClosedAndFenced(t *testing.T) {
 	if sub.Position != 23 {
 		t.Fatal("activation consumed history")
 	}
-	e := auditv1.ExchangeEvent{Source: "urn:matrix:source:a1", Subject: "service-installations/orders-1", Type: Ready}
+	e := auditv1.ExchangeEvent{Source: "urn:matrix:source:a1", Subject: "service-installations/orders-1", Type: "com.xiak.matrix.installation.ready.v1"}
 	if !sub.Matches(e) {
 		t.Fatal("missing approved match")
 	}
@@ -61,11 +65,11 @@ func TestSubscriptionIsClosedAndFenced(t *testing.T) {
 	step("send", "a", false)
 	step("reconcile", "a", true)
 	step("resume", "a", false)
-	r := auditv1.ExchangeRequest{Command: "preview", RequestID: "r", Producer: auditv1.SourcePaaS, Revision: 2, Destination: Destination, EventType: Completed}
+	r := auditv1.ExchangeRequest{Command: "preview", RequestID: "r", Producer: auditv1.SourcePaaS, Revision: 2, Destination: Destination, Route: &trialRoute, EventType: "com.xiak.matrix.pipeline-run.completed.v1"}
 	if Validate(r) == nil {
 		t.Fatal("cross producer")
 	}
-	r.EventType = Ready
+	r.EventType = "com.xiak.matrix.installation.ready.v1"
 	r.Destination = "https://example.org"
 	if Validate(r) == nil {
 		t.Fatal("network target")
@@ -78,19 +82,19 @@ func TestSubscriptionIsClosedAndFenced(t *testing.T) {
 }
 
 func TestIsolatedSubscriptionsAndRestrictedRebuilds(t *testing.T) {
-	r := auditv1.ExchangeRequest{Producer: auditv1.SourceDevOps, Command: "preview", Subscription: "orders-1", RequestID: "plan", Revision: 2, Destination: Destination, Transport: JetStream, RatePerSecond: 10, EventType: Completed}
+	r := auditv1.ExchangeRequest{Producer: auditv1.SourceDevOps, Command: "preview", Subscription: "orders-1", RequestID: "plan", Revision: 2, Destination: Destination, Route: &trialRoute, RatePerSecond: 10, EventType: "com.xiak.matrix.pipeline-run.completed.v1"}
 	if err := Validate(r); err != nil {
 		t.Fatal(err)
 	}
 	original := Subscription{State: "VERIFIED", Revision: 2}
 	approved, err := original.Apply("operator", r, 0)
-	if err != nil || approved.Transport != JetStream || approved.Rate != 10 || original.Rate != 0 {
+	if err != nil || approved.Route != trialRoute || approved.Rate != 10 || original.Rate != 0 {
 		t.Fatal("preview must pin the transport and budget")
 	}
 	for _, change := range []func(*auditv1.ExchangeRequest){
 		func(v *auditv1.ExchangeRequest) { v.Subscription = "orders.>" },
 		func(v *auditv1.ExchangeRequest) { v.Subscription = "X" },
-		func(v *auditv1.ExchangeRequest) { v.Transport = "http://destination" },
+		func(v *auditv1.ExchangeRequest) { v.Route = &auditv1.ExchangeRoute{ID: "http://destination"} },
 		func(v *auditv1.ExchangeRequest) { v.RatePerSecond = 101 },
 		func(v *auditv1.ExchangeRequest) { v.RatePerSecond = -1 },
 		func(v *auditv1.ExchangeRequest) { v.ReplayLimit = 1 },
@@ -141,5 +145,29 @@ func TestDeadLetterNeedsNegativeEvidenceAndIndependentApproval(t *testing.T) {
 		Redrive("redrive", "a", "a", "a", "DEAD", true) == nil ||
 		Redrive("redrive", "a", "a", "b", "DEAD", true) != nil {
 		t.Fatal("separation of duties")
+	}
+}
+
+func TestRetiredAndReplacedDeliveryProfiles(t *testing.T) {
+	s := Subscription{Route: trialRoute}
+	for _, mutate := range []func(*auditv1.ExchangeRoute){
+		func(v *auditv1.ExchangeRoute) { v.ID = "other" },
+		func(v *auditv1.ExchangeRoute) { v.Epoch++ },
+		func(v *auditv1.ExchangeRoute) { v.Digest = strings.Repeat("0", 64) },
+		func(v *auditv1.ExchangeRoute) { v.Durable = false },
+	} {
+		changed := trialRoute
+		mutate(&changed)
+		for _, cmd := range []string{"preview", "approve", "activate", "resume", "collect", "send", "redrive", "advanceReplay"} {
+			r := auditv1.ExchangeRequest{Command: cmd, Route: &trialRoute}
+			if s.CheckRoute(r, []auditv1.ExchangeRoute{trialRoute}) != nil || s.CheckRoute(r, []auditv1.ExchangeRoute{changed}) != ErrConflict || s.CheckRoute(r, nil) != ErrConflict {
+				t.Fatalf("unfenced %s", cmd)
+			}
+		}
+		for _, cmd := range []string{"pause", "revoke", "reconcile", "cancelReplay"} {
+			if s.CheckRoute(auditv1.ExchangeRequest{Command: cmd}, nil) != nil {
+				t.Fatal(cmd)
+			}
+		}
 	}
 }

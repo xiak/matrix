@@ -1,6 +1,6 @@
 # ADR-0009　组件适配、能力协商与状态交接
 
-**状态　提议，待评审。** 约束平台和产品采用外部组件时的依赖方向，以及跨版本替换时谁有权改变绑定、数据和业务结果。沿用 [ADR-0002 产品边界](ADR-0002-product-boundary.md)、[依赖规则](DEPENDENCY-RULES.md)、[ADR-0007 写入权](ADR-0007-tenant-partitioning.md)与 [ADR-0008 事实归属](ADR-0008-event-boundaries.md)。
+**状态　[已通过评审](https://github.com/xiak/matrix/pull/137)。** 约束平台和产品采用外部组件时的依赖方向，以及跨版本替换时谁有权改变绑定、数据和业务结果。沿用 [ADR-0002 产品边界](ADR-0002-product-boundary.md)、[依赖规则](DEPENDENCY-RULES.md)、[ADR-0007 写入权](ADR-0007-tenant-partitioning.md)与 [ADR-0008 事实归属](ADR-0008-event-boundaries.md)。
 
 ## 1 决策及适用范围
 

@@ -1,3 +1,4 @@
+load("@rules_go//go:def.bzl", "go_test")
 load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
@@ -8,6 +9,16 @@ matrix_go_library(
     deps = [
         "//api/audit/v1:audit",
         "//api/iam/v1:iam",
+        "//app/service/audit/internal/domain/exchange",
+    ],
+)
+
+go_test(
+    name = "exchange_test",
+    srcs = ["delivery_test.go"],
+    embed = [":exchange"],
+    deps = [
+        "//api/audit/v1:audit",
         "//app/service/audit/internal/domain/exchange",
     ],
 )
