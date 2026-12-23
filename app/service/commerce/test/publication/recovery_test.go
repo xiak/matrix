@@ -999,9 +999,11 @@ func TestNotificationRecovery(t *testing.T) {
 		ctrl[1](siteCommand{Op: "isolate"})
 		g.call(addr[0], a.key, "messages/service-00001", nil, 503)
 		g.call(addr[0], a.key, "messages", doc{"id": "unauthorized", "kind": kind(a.binding), "channel": "webhook"}, 503)
-		ctrl[1](siteCommand{Op: "resume"})
 		ctrl[0](siteCommand{Op: "resume"})
-		g.waitSite(addr[0], 1)
+		ctrl[1](siteCommand{Op: "resume"})
+		if status := g.waitSite(addr[0], 1); status.Epoch != returned.Epoch {
+			t.Fatal("unexpected transfer on authority recovery", status)
+		}
 		c.change("tenancy", "resume", 0, 204)
 		g.call(g.url, a.key, "messages/unauthorized", nil, 404)
 		g.call(g.url, b.key, "messages/paused", nil, 404)

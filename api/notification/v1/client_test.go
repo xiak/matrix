@@ -2,6 +2,7 @@ package notificationv1
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,6 +11,28 @@ import (
 	"testing"
 	"time"
 )
+
+func TestPreferredAlternateCannotSpendEntireAuthorizationBudget(t *testing.T) {
+	restored := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(403)
+	}))
+	defer restored.Close()
+	silent := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	defer silent.Close()
+	var f Failover
+	f.avoidPrimaryUntil.Store(time.Now().Add(2 * time.Second).UnixNano())
+	client := restored.Client()
+	client.Timeout = 3 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	code, _, err := f.Post(ctx, client, restored.URL, silent.URL, "product-access", nil, []byte("{}"), true)
+	if err != nil || code != 403 {
+		t.Fatal("did not obtain the live denial", code, err)
+	}
+}
 
 func TestFailoverKeepsIdentityAndHonorsDenials(t *testing.T) {
 	var calls atomic.Int64
