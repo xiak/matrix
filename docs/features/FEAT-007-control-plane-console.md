@@ -395,6 +395,12 @@ resizing, forward and return trips, detail reset, fast search, application
 paging and policy review. The isolated component checks cover disabled
 choices, draft discard, retry and loading for each theme and viewport.
 
+Live user rows share translated status and unreported-access labels for
+the current locale. Each row still owns its native disclosures. Reported
+access, action availability, selections and target IDs are resolved from
+the current user and workspace. Table and access disclosures use CSS
+chevrons to avoid mounting repeated SVG trees when adding forty rows.
+
 #### Long policy menus
 
 The shared Select keeps every option in the DOM. At 64 or more choices,
