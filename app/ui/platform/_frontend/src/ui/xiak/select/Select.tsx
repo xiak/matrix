@@ -178,7 +178,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
       <Popper.Root>
         <Popper.Anchor virtualRef={trigger} />
         <Popper.Content align="start" aria-label={popup.label} aria-labelledby={props["aria-labelledby"]} id={listId}
-          className={classNames(menu.popup, styles.popup)} collisionPadding={10}
+          className={classNames(menu.popup, styles.popup, options.length >= 64 && styles.large)} collisionPadding={10}
           data-surface={popup.shell ? "shell" : undefined} data-state="open"
           onKeyDown={navigate} ref={list} role="listbox" sideOffset={7.5} tabIndex={-1}>
           {options.map((option) => <div aria-selected={option.value === selectedValue} aria-disabled={option.disabled}

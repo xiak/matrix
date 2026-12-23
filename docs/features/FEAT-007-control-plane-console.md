@@ -382,21 +382,48 @@ the existing budget. No search or key budget was relaxed.
 | Trusted user match | 1.5 / 2.7 | 1.2 / 2.2 |
 | Restore 20 candidates | 2.1 / 3.4 | 2.0 / 3.3 |
 | Review two principals | 2.2 / 3.2 | 2.2 / 3.0 |
-| Open 136 options | 10.1 / 18.6 | 9.8 / 22.0 |
-| Select a policy | 1.6 / 2.3 | 1.6 / 2.5 |
-| Review attachment | 0.9 / 1.6 | 1.3 / 1.7 |
 
-Role and picker measurements use 20 pairs. Application totals include all
+Trusted principal measurements use 20 pairs. Application totals include all
 60 pairs. The last 40 also capture Resource Timing. First-window response
 duration p95 was 753.1 / 832.8 ms before / after, with 16.0 / 14.9 ms
 between response completion and rows. Next-window values were
 701.4 / 769.4 ms and 13.7 / 12.5 ms respectively. End-to-end resource
-tails and picker opening require continued observation. Both versions used
+tails require continued observation. Both versions used
 the same backend. A difference between runs does not identify its cause.
 The touch journey at 390 CSS pixels with reduced motion exercised page
 resizing, forward and return trips, detail reset, fast search, application
 paging and policy review. The isolated component checks cover disabled
 choices, draft discard, retry and loading for each theme and viewport.
+
+#### Long policy menus
+
+The shared Select keeps every option in the DOM. At 64 or more choices,
+the browser can defer layout outside the viewport. The initial height
+estimate uses one control line. Wrapped identifiers expand naturally. The
+native form field, selected option, disabled choices, keyboard navigation
+and assistive names use the complete current list.
+
+The baseline is `ac3b0addd`. Each build used a separate installation of
+the same business scenario. A reconciliation role trusted the checkout
+and billing operators. Both versions loaded all 128 customer policies
+before timing any local interaction. After one warm-up, 40 alternating
+pairs measured the same 136-option picker in Chromium at 1440 × 980.
+Each trial checked every customer option, Home and End, selection and
+review of the exact requested application. Only the final attachment
+was submitted. The role reload showed the selected policy ID.
+
+| Local interaction, p50 / p95 ms | Before | After |
+| --- | ---: | ---: |
+| Open and focus the selected option | 21.4 / 28.1 | 15.3 / 20.2 |
+| Open plus two frame callbacks | 31.2 / 40.0 | 32.5 / 42.7 |
+| Choose a policy | 2.7 / 3.6 | 3.4 / 4.4 |
+| Review the attachment | 1.6 / 2.1 | 1.6 / 2.2 |
+
+Opening was faster in 39 of 40 pairs. The two-frame and selection tails
+increased by 2.7 and 0.8 ms. Both remain independently budgeted. After
+attachment the menu contained 135 entries. At 390 CSS pixels with reduced
+motion, focus stayed visible at both ends and the menu's scroll width
+fell from 550 to 368 pixels for a 368-pixel viewport inside the menu.
 
 ## Ownership and boundaries
 
