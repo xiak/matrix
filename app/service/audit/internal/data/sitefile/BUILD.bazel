@@ -1,0 +1,25 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "sitefile",
+    srcs = [
+        "identity_linux.go",
+        "identity_other.go",
+        "journal.go",
+        "uplink.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/audit/internal/data/sitefile",
+    visibility = ["//app/service/audit:__subpackages__"],
+    deps = [
+        "//app/service/audit/internal/domain/site",
+        "//app/service/audit/internal/usecase/site",
+    ],
+)
+
+go_test(
+    name = "sitefile_test",
+    srcs = ["journal_test.go"],
+    embed = [":sitefile"],
+    deps = ["//app/service/audit/internal/usecase/site"],
+)

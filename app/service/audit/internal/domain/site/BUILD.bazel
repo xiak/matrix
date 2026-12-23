@@ -1,0 +1,17 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "site",
+    srcs = ["source.go"],
+    importpath = "github.com/xiak/matrix/app/service/audit/internal/domain/site",
+    visibility = ["//app/service/audit:__subpackages__"],
+    deps = ["//api/audit/v1:audit"],
+)
+
+go_test(
+    name = "site_test",
+    srcs = ["source_test.go"],
+    embed = [":site"],
+    deps = ["//api/audit/v1:audit"],
+)

@@ -1,0 +1,23 @@
+load("@rules_go//go:def.bzl", "go_binary")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "matrix-site_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/xiak/matrix/app/service/audit/cmd/matrix-site",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//app/service/audit/internal/data/site",
+        "//app/service/audit/internal/data/sitefile",
+        "//app/service/audit/internal/domain/site",
+        "//app/service/audit/internal/service/sitehttp",
+        "//app/service/audit/internal/usecase/site",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_binary(
+    name = "matrix-site",
+    embed = [":matrix-site_lib"],
+    visibility = ["//visibility:public"],
+)

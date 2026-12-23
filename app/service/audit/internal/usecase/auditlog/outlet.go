@@ -6,6 +6,7 @@ import (
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/audit/internal/authority"
 	domain "github.com/xiak/matrix/app/service/audit/internal/domain/exchange"
+	"github.com/xiak/matrix/app/service/audit/internal/domain/site"
 	"github.com/xiak/matrix/app/service/audit/internal/usecase/exchange"
 )
 
@@ -65,4 +66,16 @@ func (s *Service) Collect(ctx context.Context, credential iamv1.Secret, requestI
 		return nil
 	})
 	return batch, err
+}
+
+func (s *Service) IdentifySite(ctx context.Context, credential iamv1.Secret, requestID string, req auditv1.SiteRequest) (site.Principal, error) {
+	var actor site.Principal
+	err := s.accessTimeline(ctx, credential, requestID, []any{"linux-site", req}, func(_ context.Context, _ Transaction, d iamv1.AuthorizationDecision, _ uint64) error {
+		if d.Subject.Type != iamv1.SubjectUser || d.Subject.AccessKeyID != "" || s.config.InstallationID == "" {
+			return ErrForbidden
+		}
+		actor = site.Principal{Installation: s.config.InstallationID, Tenant: string(d.TenantID), User: d.Subject.ID, Decision: string(d.ID)}
+		return nil
+	})
+	return actor, err
 }

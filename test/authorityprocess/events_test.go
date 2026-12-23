@@ -130,6 +130,9 @@ func composeEventAuthority(t *testing.T, ctx context.Context, root, dir string, 
 	}
 	volumes := []string{"inputs:/private"}
 	if pilot {
+		if os.Getenv("MATRIX_EVENT_SITE") == "1" {
+			settings["MATRIX_AUDIT_SITES"] = "1"
+		}
 		volumes = append(volumes, "exchange-private:/private/exchange")
 	}
 	if withJetStream {
@@ -210,7 +213,7 @@ func waitEventAuthority(t *testing.T, ctx context.Context, endpoint string) {
 	}
 	t.Fatal("compose audit readiness")
 }
-func exerciseEventExchange(t *testing.T, ctx context.Context, admin *pgx.Conn, managed managedProductRuntime, iam, endpoint, paas, devops, owner string, source eventSource, compose func(...string), exchangeDB *pgx.Conn, installation, principal string, rollback func(func()), browser func(string, string)) {
+func exerciseEventExchange(t *testing.T, ctx context.Context, admin *pgx.Conn, managed managedProductRuntime, iam, endpoint, paas, devops, owner string, source eventSource, compose func(...string), exchangeDB *pgx.Conn, root, installation, principal string, rollback func(func()), browser func(string, string)) {
 	t.Helper()
 	first := managedMySQLFixture(t, "east", managed.images.mysql)
 	second := managedMySQLFixture(t, "west", managed.images.mysql)
@@ -253,6 +256,10 @@ func exerciseEventExchange(t *testing.T, ctx context.Context, admin *pgx.Conn, m
 	gate.activate(t, auditv1.SourceDevOps, "com.xiak.matrix.pipeline-run.completed.v1")
 	changeOrder := triggerOrderCheck(t, ctx, admin, devops, source, owner)
 	waitOrderChanges(t, ctx, admin, 1)
+	var sites []*linuxSite
+	if os.Getenv("MATRIX_EVENT_SITE") == "1" {
+		sites = commissionSites(t, ctx, root, exchangeDB, endpoint, paas, installation, []string{principal, string(west.Session.PrincipalID)}, []string{owner, west.Credential}, []string{"organization-process", second.tenantID}, string(reader.ID), user.Credential, iam)
+	}
 	var deniedRequest string
 	for i, item := range []struct {
 		p   managedProductFixture
@@ -261,9 +268,13 @@ func exerciseEventExchange(t *testing.T, ctx context.Context, admin *pgx.Conn, m
 		product := item.p
 		t.Cleanup(func() { cleanupManagedProduct(t, product) })
 		started := time.Now()
-		instance := orderTrialResource(t, ctx, paas, serviceTeam{credential: item.key}, product, nil)
+		target := paas
+		if sites != nil {
+			target = sites[i].gateway
+		}
+		instance := orderTrialResource(t, ctx, target, serviceTeam{credential: item.key}, product, nil)
 		if i == 0 {
-			denied := performJSONWithIdempotency(t, http.MethodPost, paas+"/managed-services/v1/service-installations", user.Credential, "unapproved-order-db",
+			denied := performJSONWithIdempotency(t, http.MethodPost, target+"/managed-services/v1/service-installations", user.Credential, "unapproved-order-db",
 				managedservicev1.CreateInstallationRequest{ID: "unapproved-order-db", Name: "Unapproved order database", OfferingID: instance.OfferingID, QuotaEntitlementID: instance.QuotaEntitlementID, RegionID: instance.RegionID})
 			deniedRequest = denied.Header.Get("X-Request-ID")
 			if denied.Status != 403 || deniedRequest == "" {
@@ -427,10 +438,26 @@ func exerciseEventExchange(t *testing.T, ctx context.Context, admin *pgx.Conn, m
 			}
 		}
 	}
+	if sites != nil {
+		sites[0].control(user.Credential, "status", 0, 403)
+	}
+	if sites != nil || os.Getenv("MATRIX_EVENT_JETSTREAM") == "1" {
+		createIAMPolicyAttachment(t, iam, owner, reader.ID, attachment.PolicyID, "grant-event-recovery")
+	}
+	if sites != nil {
+		proveSiteRecovery(t, ctx, sites, first, second, browser)
+		waitAllIAMOutboxDelivered(t, ctx, admin)
+		for _, key := range []string{owner, west.Credential} {
+			result := verifyAudit(t, endpoint, key)
+			if result.State != auditv1.VerificationVerified || !result.Complete {
+				t.Fatal("site control audit verification")
+			}
+			t.Log("verified after site recovery", result.RecordCount)
+		}
+	}
 	if os.Getenv("MATRIX_EVENT_JETSTREAM") == "1" {
 		// Regrant through IAM, using the same principal and policy. A revoked
 		// pilot registration must not be resurrected by this fresh authorization.
-		createIAMPolicyAttachment(t, iam, owner, reader.ID, attachment.PolicyID, "grant-t04")
 		gate.exerciseRoutes(t, admin, compose, changeOrder)
 		if browser != nil {
 			browser("--t04", "")
@@ -455,7 +482,7 @@ func grantEventReader(t *testing.T, iam, owner string, id iamv1.PrincipalID) iam
 	if r.Status != 201 || json.Unmarshal(r.Body, &p) != nil {
 		t.Fatal("read policy", r.Status)
 	}
-	return createIAMPolicyAttachment(t, iam, owner, id, p.Policy.ID, "attach-evidence-policy")
+	return createIAMPolicyAttachment(t, iam, owner, id, p.Policy.ID, "attach-evidence-"+string(id))
 }
 
 func triggerOrderCheck(t *testing.T, ctx context.Context, admin *pgx.Conn, endpoint string, source eventSource, owner string) func(int) {
@@ -694,6 +721,17 @@ func prepareExchangeStore(t *testing.T, ctx context.Context, admin *pgx.Conn, ro
 	}
 	if _, err = db.Exec(ctx, string(schema)); err != nil {
 		t.Fatal(err)
+	}
+	if os.Getenv("MATRIX_EVENT_SITE") == "1" {
+		schema, err := os.ReadFile(filepath.Join(root, "app/service/audit/internal/data/site/schema.sql"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if _, err = db.Exec(ctx, string(schema)); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	login := "exchange_" + newManagedHexSuffix(t)
 	createProcessLogin(t, ctx, db, login, "matrix_exchange_runtime")

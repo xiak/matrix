@@ -71,6 +71,10 @@ func buildPaths() object {
 			"getAuditReadiness", "Get Audit readiness", "Readiness", []any{},
 		)},
 		"/v1/events": object{"post": ingestOperation()},
+		"/v1/sites:execute": object{"post": mutationOperation(
+			"executeSiteControl", "Review, approve, revoke or verify a bound Linux file source",
+			"SiteRequest", "SiteStatus", "200", []any{object{"UserSession": []string{}}},
+		)},
 		"/v1/exchange:execute": object{"post": mutationOperation(
 			"executeEvidenceExchange", "Manage isolated delivery, recovery and read-only replay",
 			"ExchangeRequest", "ExchangeStatus", "200", []any{object{"UserSession": []string{}}},
@@ -211,6 +215,9 @@ func structContracts() map[string]reflect.Type {
 		"Event":                     openapi31.StructType[auditv1.Event](),
 		"AuditRecord":               openapi31.StructType[auditv1.AuditRecord](),
 		"IngestionResult":           openapi31.StructType[auditv1.IngestionResult](),
+		"SiteRequest":               openapi31.StructType[auditv1.SiteRequest](),
+		"SiteStatus":                openapi31.StructType[auditv1.SiteStatus](),
+		"SiteObservation":           openapi31.StructType[auditv1.SiteObservation](),
 		"ExchangeData":              openapi31.StructType[auditv1.ExchangeData](),
 		"ExchangeEvent":             openapi31.StructType[auditv1.ExchangeEvent](),
 		"ExchangeRequest":           openapi31.StructType[auditv1.ExchangeRequest](),

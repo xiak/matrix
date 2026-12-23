@@ -1,0 +1,12 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "sitehttp",
+    srcs = ["ingress.go"],
+    importpath = "github.com/xiak/matrix/app/service/audit/internal/service/sitehttp",
+    visibility = ["//app/service/audit:__subpackages__"],
+    deps = [
+        "//app/service/audit/internal/domain/site",
+        "//app/service/audit/internal/usecase/site",
+    ],
+)

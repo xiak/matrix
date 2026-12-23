@@ -306,6 +306,29 @@ describe("EventTimeline", () => {
     occurredAt: "2026-12-01T12:00:00Z", outcome: "CANCELLED", reason: "CANCELLED" };
   const window = { tenantId: "organization-test", kind: "AuditTimelinePage", entries: [fact] };
 
+  it("keeps a verified file prefix separate from a source gap and clears it on scope changes", async () => {
+    const site = { name: "orders", tenantId: window.tenantId, state: "ACTIVE", revision: 3, epoch: 1, source: "a".repeat(32),
+      certificateFingerprint: "1".repeat(64), receipt: "5".repeat(64), position: 1, coverage: "GAP", canApprove: false, canRequest: false,
+      canRevoke: true, verified: false, recent: [{ sequence: 1, occurredAt: fact.occurredAt, receivedAt: fact.occurredAt,
+        requestId: "b".repeat(32), method: "POST", status: 202 }] };
+    const { user } = await renderLiveEvidence({}, [evidencePage({}), { ...window, sitesEnabled: true }, site,
+      { ...site, verified: true }, { ...site, name: "foreign", tenantId: "another-account" }]);
+    await user.click(await screen.findByRole("button", { name: "操作时间线" }));
+    const field = await screen.findByLabelText("站点来源名称");
+    await user.type(field, "orders");
+    await user.click(screen.getByRole("button", { name: "查看站点状态" }));
+    await user.click(await screen.findByRole("button", { name: "核验接收记录" }));
+    await screen.findByText(/已核验前 1 条/);
+    expect(screen.getByText("存在未核实缺口")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "批准站点接入" })).toBeNull();
+    await user.clear(field);
+    expect(screen.queryByText(/已核验前/)).toBeNull();
+    await user.type(field, "foreign");
+    await user.click(screen.getByRole("button", { name: "查看站点状态" }));
+    await screen.findByText(/无法核对站点/);
+    expect(screen.queryByText("b".repeat(32))).toBeNull();
+  });
+
   it("distinguishes recording a cancellation from a successful run and restricts the preview author", async () => {
     const { user, fetchMock } = await renderLiveEvidence({}, [evidencePage({}), window, {
       tenantId: window.tenantId, producer: "PAAS", state: "PREVIEWED", revision: 3, eventType: "com.xiak.matrix.installation.ready.v1",

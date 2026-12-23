@@ -195,11 +195,12 @@ type TimelineEntry struct {
 }
 
 type TimelinePage struct {
-	TenantID   TenantID        `json:"tenantId"`
-	APIVersion string          `json:"apiVersion"`
-	Kind       string          `json:"kind"`
-	Entries    []TimelineEntry `json:"entries"`
-	NextCursor string          `json:"nextCursor,omitempty"`
+	SitesEnabled bool            `json:"sitesEnabled,omitempty"`
+	TenantID     TenantID        `json:"tenantId"`
+	APIVersion   string          `json:"apiVersion"`
+	Kind         string          `json:"kind"`
+	Entries      []TimelineEntry `json:"entries"`
+	NextCursor   string          `json:"nextCursor,omitempty"`
 }
 
 // ExchangeEvent is the closed CloudEvents 1.0 view of a committed fact.
@@ -285,4 +286,39 @@ type ExchangeStatus struct {
 	CanOperate       bool               `json:"canOperate"`
 	More             bool               `json:"more"`
 	Deliveries       []ExchangeDelivery `json:"deliveries"`
+}
+
+// SiteRequest manages a pre-provisioned, tenant-local Linux file source.
+// Neither an account, file path, destination nor credential can be supplied.
+type SiteRequest struct {
+	Command   string `json:"command"`
+	Name      string `json:"name"`
+	Revision  int64  `json:"revision,omitempty"`
+	RequestID string `json:"requestId,omitempty"`
+}
+type SiteStatus struct {
+	TenantID               TenantID          `json:"tenantId"`
+	Name                   string            `json:"name"`
+	Source                 string            `json:"source"`
+	State                  string            `json:"state"`
+	Revision               int64             `json:"revision"`
+	Epoch                  int64             `json:"epoch"`
+	CertificateFingerprint string            `json:"certificateFingerprint"`
+	CanRequest             bool              `json:"canRequest"`
+	CanApprove             bool              `json:"canApprove"`
+	CanRevoke              bool              `json:"canRevoke"`
+	Coverage               string            `json:"coverage"`
+	LastContact            *time.Time        `json:"lastContact,omitempty"`
+	Position               int64             `json:"position"`
+	Receipt                string            `json:"receipt,omitempty"`
+	Verified               bool              `json:"verified"`
+	Recent                 []SiteObservation `json:"recent"`
+}
+type SiteObservation struct {
+	Sequence   int64     `json:"sequence"`
+	OccurredAt time.Time `json:"occurredAt"`
+	ReceivedAt time.Time `json:"receivedAt"`
+	Method     string    `json:"method"`
+	Status     int       `json:"status"`
+	RequestID  string    `json:"requestId"`
 }

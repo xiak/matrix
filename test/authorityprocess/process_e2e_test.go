@@ -1530,7 +1530,7 @@ func runAuthorityProcessMode(
 				}
 			}
 		}
-		exerciseEventExchange(t, ctx, admin, managedRuntime, iamEndpoint, auditEndpoint, paasEndpoint, devopsEndpoint, adminLogin.Credential, source, compose, exchangeDB, bootstrap.InstallationID, string(adminLogin.Session.PrincipalID), rollback, eventBrowser)
+		exerciseEventExchange(t, ctx, admin, managedRuntime, iamEndpoint, auditEndpoint, paasEndpoint, devopsEndpoint, adminLogin.Credential, source, compose, exchangeDB, root, bootstrap.InstallationID, string(adminLogin.Session.PrincipalID), rollback, eventBrowser)
 		return
 	}
 	if mode == authorityProcessDirectoryPerformance {

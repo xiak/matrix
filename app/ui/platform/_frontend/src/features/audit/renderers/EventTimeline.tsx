@@ -5,7 +5,7 @@ import { useFormatter, useTranslations } from "next-intl";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { Alert, Badge, Button, Card, ContentPage, FormField, Input, Select, Table, TableSkeleton, Typography } from "@ui/xiak";
-import { exchange, timeline, subscriptionName, type Timeline, type Subscription, type Producer } from "../repositories/eventExchange";
+import { siteCommand, type SiteCommand, type SiteStatus, exchange, timeline, subscriptionName, type Timeline, type Subscription, type Producer } from "../repositories/eventExchange";
 import styles from "./AuditWorkspace.module.css";
 
 const created = "com.xiak.matrix.installation.created.v1";
@@ -205,5 +205,88 @@ export function EventTimeline({ credential, tenantId, onBack }: Props) {
         {status?.more && <Typography.Text>{t("more")}</Typography.Text>}
       </Card.Body>
     </Card>}
+    {page?.sitesEnabled && <FileSource key={tenantId} credential={credential} tenantId={tenantId} />}
   </section>;
+}
+
+function FileSource({ credential, tenantId }: Pick<Props, "credential" | "tenantId">) {
+  const t = useTranslations("AuditService.events.site");
+  const format = useFormatter();
+  const expire = useExpireEffectiveCredential();
+  const [name, setName] = useState("");
+  const [data, setData] = useState<SiteStatus>();
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [error, setError] = useState(false);
+  const session = useRef<symbol | undefined>(undefined);
+  const [bound, setBound] = useState(credential);
+  if (bound !== credential) {
+    setBound(credential);
+    setName("");
+    setData(undefined);
+    setConfirm(false);
+    setError(false);
+    setBusy(false);
+  }
+  useEffect(() => {
+    session.current = Symbol();
+    return () => { session.current = undefined; };
+  }, [credential, tenantId]);
+  async function run(cmd: SiteCommand) {
+    if (busy || !subscriptionName.test(name)) return;
+    const current = session.current;
+    setBusy(true);
+    setConfirm(false);
+    setData(undefined);
+    setError(false);
+    try {
+      const result = await siteCommand(credential, tenantId, name, cmd, data);
+      if (current === session.current) setData(result);
+    } catch (e) {
+      if (current !== session.current) return;
+      if (e instanceof HttpProblem && e.status === 401) expire(credential);
+      setError(true);
+    } finally {
+      if (current === session.current) setBusy(false);
+    }
+  }
+  return <Card>
+    <Card.Header><Typography.Title as="h2" level={3}>{t("title")}</Typography.Title></Card.Header>
+    <Card.Body className={styles.stack}>
+      <Typography.Text tone="muted">{t("scope")}</Typography.Text>
+      <div className={styles.subscriptionControls}>
+        <FormField label={t("name")}><Input disabled={busy} aria-label={t("name")} value={name} maxLength={32} onChange={e => {
+          setName(e.target.value); setData(undefined); setConfirm(false); setError(false);
+        }} /></FormField>
+        <Button disabled={busy || !subscriptionName.test(name)} onClick={() => void run("status")}>{t("status")}</Button>
+        {data && <Button variant="secondary" onClick={() => void run("verify")}>{t("verify")}</Button>}
+        {data?.canRequest && <Button variant="secondary" onClick={() => void run("request")}>{t("request")}</Button>}
+        {data?.canApprove && <Button onClick={() => void run("approve")}>{t("approve")}</Button>}
+        {data?.canRevoke && <Button variant="secondary" onClick={() => confirm ? void run("revoke") : setConfirm(true)}>{t(confirm ? "confirm" : "revoke")}</Button>}
+        {confirm && <Button variant="secondary" onClick={() => setConfirm(false)}>{t("cancel")}</Button>}
+      </div>
+      {busy && <Typography.Text role="status">{t("loading")}</Typography.Text>}
+      {error && <Alert status="danger" role="alert">{t("error")}</Alert>}
+      {data && <>
+        <div className={styles.subscriptionControls} role="status">
+          <Badge status={data.state === "ACTIVE" ? "success" : "warning"}>{t(data.state)}</Badge>
+          <Badge status={data.coverage === "GAP" ? "danger" : data.coverage === "OBSERVING" ? "info" : "warning"}>{t(data.coverage)}</Badge>
+          <Typography.Text>{t("position", { count: data.position })}</Typography.Text>
+          {data.lastContact && <Typography.Text>{t("contact")} {format.dateTime(new Date(data.lastContact), { dateStyle: "short", timeStyle: "medium" })}</Typography.Text>}
+        </div>
+        <div className={styles.subscriptionControls}>
+          <Typography.Text>{t("source")} {data.source}</Typography.Text>
+          {data.certificateFingerprint && <Typography.Text>{t("fingerprint")} {data.certificateFingerprint}</Typography.Text>}
+          {data.receipt && <Typography.Text>{t("head")} {data.receipt}</Typography.Text>}
+        </div>
+        {data.verified && <Typography.Text>{t("verified", { count: data.position })}</Typography.Text>}
+        {data.recent.length > 0 && <Table aria-label={t("recent")} className={styles.auditTable}>
+          <thead><tr>{(["seq", "when", "http", "id"] as const).map(k => <th key={k} scope="col">{t(k)}</th>)}</tr></thead>
+          <tbody>{data.recent.map(item => <tr key={item.sequence}><td>{item.sequence}</td>
+            <td>{format.dateTime(new Date(item.occurredAt), { dateStyle: "short", timeStyle: "medium" })}</td>
+            <td>{item.method} · {item.status}</td><td>{item.requestId}</td></tr>)}</tbody>
+        </Table>}
+      </>}
+    </Card.Body>
+  </Card>;
 }
