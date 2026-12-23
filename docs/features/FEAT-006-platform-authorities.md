@@ -448,12 +448,37 @@ equal-replay success at Audit. Delivery failure never erases the committed IAM
 fact; a saturated or dead-lettered outbox is unhealthy and visible without
 payload leakage.
 
+### IAM dispatch under directory load
+
+**Proposed experiments.** The current worker claims one eligible event with
+`FOR UPDATE SKIP LOCKED`, commits the lease, calls Audit outside the claim
+transaction and completes with the worker identity and fencing token. First
+compare the actual claim plan with an index restricted to active states below
+the attempt limit and ordered by creation time and event ID. Keep time-dependent
+eligibility in the query. Measure delayed retries and expired leases among both
+old and new rows, including a large delivered history. Count pages touched,
+lock and pool waits, write amplification, oldest due age and drain time.
+
+Only test bounded multi-claim if single claims still dominate. Size the claim
+to free worker slots and remaining lease time. Keep per-event validation, lease,
+fence, retry limit and completion. A late worker cannot acknowledge a reclaimed
+event. A poison event must not block the other tenant or an installation chain.
+A broker acknowledgement is insufficient to complete an Audit delivery.
+
+Freeze a set of committed event identities at the producer. Interrupt delivery
+before sending and after Audit commits but before acknowledgement, then reclaim
+and drain. Match each identity, scope, content and outcome to exactly one chain
+record. Require changed replays and stale completions to fail. Account separately
+for in-flight and dead-letter events until repaired. Verify each resulting chain
+and reconcile the verification access fact separately, outside the frozen set.
+Never verify recursively to wait for an empty system.
+
 ## Audit authority
 
 ### Ingestion and integrity
 
 Audit admits only authenticated service identities and a closed versioned
-event union for IAM, PaaS and Audit facts. Every event has source, event ID,
+event union for IAM, PaaS, DevOps and Audit facts. Every event has source, event ID,
 exactly one tenant or installation chain scope,
 actor, IAM decision correlation where applicable, fixed action, typed target,
 result, request/content digest, safe correlation IDs, and UTC occurrence time.
@@ -562,6 +587,90 @@ tenant deletion path. Configurable expiry, archive tiers, legal hold, and
 cryptographic checkpoint export require a later accepted contract. Indefinite
 retention is intentionally stronger than silently implementing an incomplete
 purge path, and backup/recovery remains owned by installation.
+
+### Evidence and derived events
+
+**Design for review.** Keep platform evidence under the existing producer proof,
+canonical encoding, scope and retention contracts. A future subscriber may read
+a permitted projection of committed facts. It cannot append records as the
+producer, change evidence or authorize an action. The
+[customer audit product](cloud-solutions/FEAT-014-design.md#12-审计事件与检索完整性)
+keeps its own workspace, source registration, receipts and retention. Its
+events and third-party observations cannot enter a platform chain.
+
+| Fact | Required separation |
+| --- | --- |
+| Control-plane request | Keep the authorization result, accepted operation and completed resource transition distinct. For example, an accepted installation creation does not establish readiness. |
+| Data access | Track the product, operation, coverage policy and actual outcome. A permitted request alone proves no data was returned. Never copy content, queries or credentials into the evidence. |
+| System action | Retain the executing service and triggering reference when available. Record security-relevant transitions under a reviewed action contract. Keep worker heartbeats, retries and operational metrics out of the chain. |
+
+These are analytical dimensions. A service can perform a control-plane change
+or access data. Preserve initiator, delegate, executing identity, request stage
+and denial independently. Attribute an actor or historical resource tag only
+with an applicable binding at the event time. Preserve unresolved identity and
+original references. A tenant, workspace or installation is derived from the
+authenticated context, never a routing attribute supplied by a publisher.
+
+Start with a read-only projection of one supported action family. A separately
+authorized reader consumes a bounded committed prefix per chain. Exclude the
+reader's own access events from its delivery filter without suppressing their
+audit. Advance its cursor over the scanned prefix in the same local transaction
+as durable output or a tracked quarantine entry. Idle polling must not create
+an unbounded sequence of audited reads. Preserve the source record identity,
+sequence, digest, occurrence and receipt times, original action, typed target,
+decision and operation references where present, and mapping version. The
+projection can be rebuilt without rewriting a chain. Ordering is local to the
+chain and denotes append order. A correlation ID confers no authority.
+
+Before enabling subscriptions, require independent authorization at creation
+and delivery, bounded queues per scope, explicit data minimization, revocation
+tests and isolated retry budgets. Deduplicate each subscriber's effect by
+subscription and original fact identity. Replay for analysis cannot invoke
+production side effects. A mapping change rebuilds a separate projection
+without causing another notification. Exercise wrong scope, mixed tenants,
+redaction, delayed and reordered records, interrupted indexing, concurrent
+replay and denied access after revocation. Report source coverage, last
+contiguous processed sequence and unresolved gaps separately from chain
+integrity. An intact chain cannot prove that an external producer emitted
+every expected event.
+
+#### Partitioning and recovery
+
+**Proposal under [ADR-0007](../architecture/ADR-0007-tenant-partitioning.md).**
+Separate the unit of scheduling from the unit of commit. Different chains
+can make progress concurrently. Each chain still has one committed sequence.
+The current [SQL constraints](../../app/service/audit/internal/data/postgres/migrations/000001_authority/up.sql)
+bind both records and registry to `(source, event_id)` across all scopes
+in the authority. Chain ID and sequence locate a record. A tenant-local
+registry alone would permit conflicting reuse in another shard. Keep the
+registry, record and head in one transaction until a separately reviewed
+design can preserve both invariants during failure and migration.
+
+Start by assigning bounded worker capacity to independent scopes. Charge
+a busy scope for bytes and outstanding work as well as event count. Reserve
+recovery capacity and limit retries. A single hot chain requires explicit
+backpressure when its append capacity is exhausted. Additional consumers do
+not remove serialization at its head. Keep the producer's committed evidence
+until its own retention rules allow a change. Never shed a committed security
+fact or turn a failed durable write into an allow.
+
+Move a derived projection first. Authorize the destination, copy through a
+fixed sequence and digest, then catch up from that position. Check the exact
+scope, distinct identities, per-record digests and contiguous progress against
+the authority. A quarantine marker permits continued scanning but leaves a
+visible gap in the verified prefix. Activate the new reader under a fenced
+generation only after its prefix is complete. Recheck access before serving
+results. Stop old workers from publishing or advancing the new cursor.
+Rebuild under a new generation on mismatch. This migration grants no right
+to ingest authoritative events or send external notifications.
+
+Exercise two tenants plus an installation with the same raw ID as one
+tenant. Race same-source same-ID events across scopes, pause a worker after
+append, expire its lease, move a projection while revoking the subscriber,
+and restart with stale routing. Require one durable identity, no leaked rows
+or counts, no skipped gap, no duplicate effect and independent progress for
+the healthy scope. Test full downstream outage and recovery under continued
+input. Report the capacity and lag of each stage separately.
 
 ### Query
 
