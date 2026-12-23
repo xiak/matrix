@@ -15,9 +15,11 @@ import (
 	ledger "github.com/xiak/matrix/app/service/audit/internal/data/exchange"
 	iamhttp "github.com/xiak/matrix/app/service/audit/internal/data/iamhttp"
 	auditpostgres "github.com/xiak/matrix/app/service/audit/internal/data/postgres"
+	sitedb "github.com/xiak/matrix/app/service/audit/internal/data/site"
 	audithttp "github.com/xiak/matrix/app/service/audit/internal/service/nethttp"
 	"github.com/xiak/matrix/app/service/audit/internal/usecase/auditlog"
 	exchange "github.com/xiak/matrix/app/service/audit/internal/usecase/exchange"
+	site "github.com/xiak/matrix/app/service/audit/internal/usecase/site"
 	"github.com/xiak/matrix/app/service/internal/processconfig"
 	"github.com/xiak/matrix/app/service/internal/processhttp"
 )
@@ -125,10 +127,14 @@ func run(ctx context.Context) error {
 	}
 	// An optional projection cannot make mandatory evidence ingestion depend
 	// on the availability of the exchange pool.
+	var sites *site.Control
 	var pilot *exchange.Service
 	if path := os.Getenv("MATRIX_AUDIT_EXCHANGE_DSN_FILE"); path != "" {
 		if pool, err := exchangePool(ctx, path); err == nil && config.installationID != "" {
 			defer pool.Close()
+			if os.Getenv("MATRIX_AUDIT_SITES") == "1" {
+				sites = &site.Control{Identity: workflow, Registry: sitedb.Registry{Pool: pool}}
+			}
 			pilot = &exchange.Service{Outlet: workflow, Ledger: &ledger.Ledger{Pool: pool}}
 			if secret := os.Getenv("MATRIX_AUDIT_JETSTREAM_PASSWORD_FILE"); secret != "" {
 				if password, readErr := processconfig.ReadText(secret, 256, true); readErr == nil && len(password) >= 32 {
@@ -146,6 +152,7 @@ func run(ctx context.Context) error {
 		}
 	}
 	handler, err := audithttp.NewHandler(workflow, audithttp.Config{
+		Sites:            sites,
 		Exchange:         pilot,
 		NorthboundOrigin: config.northboundOrigin,
 		InstallationID:   config.installationID,

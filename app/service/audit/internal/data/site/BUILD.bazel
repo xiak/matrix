@@ -1,0 +1,17 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "site",
+    srcs = [
+        "intake.go",
+        "registry.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/audit/internal/data/site",
+    visibility = ["//app/service/audit:__subpackages__"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//app/service/audit/internal/domain/site",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

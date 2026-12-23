@@ -3,7 +3,7 @@ import type { AuditResult } from "../domain/audit";
 
 export type Producer = "PAAS" | "DEVOPS";
 export type Entry = { action: string; result: AuditResult; outcome?: string; reason?: string; occurredAt: string; requestId: string; decisionId?: string; resourceId?: string; operationId?: string };
-export type Timeline = { tenantId: string; kind: string; entries: Entry[]; nextCursor?: string };
+export type Timeline = { sitesEnabled?: boolean; tenantId: string; kind: string; entries: Entry[]; nextCursor?: string };
 const states = ["UNREGISTERED", "REGISTERED", "VERIFIED", "PREVIEWED", "APPROVED", "ACTIVE", "PAUSED", "REVOKED", "QUARANTINED"] as const;
 const deliveryStates = ["UNKNOWN", "PENDING", "CONFIRMED", "QUARANTINED", "DEAD"] as const;
 const replayStates = ["RUNNING", "COMPLETE", "CANCELLED", "EXPIRED", "INVALIDATED"] as const;
@@ -54,5 +54,35 @@ export async function exchange(credential: string, tenantId: string, producer: P
       !Number.isInteger(entry.attempts) || entry.attempts < 0 || typeof entry.canRedrive !== "boolean" || typeof entry.canApproveRedrive !== "boolean" ||
       (entry.failure && !failures.includes(entry.failure)) || (entry.redrive && !["REQUESTED", "APPROVED"].includes(entry.redrive)) ||
       (entry.state === "CONFIRMED") !== !!entry.receipt)) throw new Error("INVALID_SUBSCRIPTION");
+  return result;
+}
+
+const siteStates = ["REGISTERED", "REQUESTED", "ACTIVE", "REVOKED"] as const;
+const coverage = ["UNSEEN", "OBSERVING", "PARTIAL", "CATCHING_UP", "UNAVAILABLE", "STALE", "GAP"] as const;
+export type SiteStatus = {
+  tenantId: string; source: string; name: string; revision: number; epoch: number;
+  state: typeof siteStates[number]; coverage: typeof coverage[number]; certificateFingerprint: string;
+  position: number; receipt?: string; verified: boolean; lastContact?: string;
+  canRequest: boolean; canApprove: boolean; canRevoke: boolean;
+  recent: { sequence: number; occurredAt: string; receivedAt: string; requestId: string; method: string; status: number }[];
+};
+export type SiteCommand = "status" | "request" | "approve" | "revoke" | "verify";
+export async function siteCommand(credential: string, tenantId: string, name: string, command: SiteCommand, prior?: SiteStatus) {
+  const read = command === "status" || command === "verify";
+  const result = await requestJSON<SiteStatus>("/api/audit/v1/sites:execute", body(credential,
+    read ? { name, command } : { name, command, revision: prior?.revision, requestId: crypto.randomUUID() }));
+  const validID = /^[0-9a-f]{32}$/;
+  const validHash = /^[0-9a-f]{64}$/;
+  if (!result || result.tenantId !== tenantId || result.name !== name || !validID.test(result.source) ||
+    (prior && result.source !== prior.source) || !siteStates.includes(result.state) || !coverage.includes(result.coverage) ||
+    !Number.isSafeInteger(result.revision) || result.revision < 1 || !Number.isSafeInteger(result.epoch) || result.epoch < 0 ||
+    !Number.isSafeInteger(result.position) || result.position < 0 || (result.position > 0 ? !validHash.test(result.receipt ?? "") : !!result.receipt) ||
+    (result.certificateFingerprint !== "" && !validHash.test(result.certificateFingerprint)) || (result.lastContact && !Number.isFinite(Date.parse(result.lastContact))) ||
+    [result.canRequest, result.canApprove, result.canRevoke].some(v => typeof v !== "boolean") ||
+    result.verified !== (command === "verify") || !Array.isArray(result.recent) || result.recent.length !== Math.min(12, result.position) ||
+    result.recent.some((item, i) => !item || item.sequence !== result.position - i || !validID.test(item.requestId) ||
+      !Number.isFinite(Date.parse(item.occurredAt)) || !Number.isFinite(Date.parse(item.receivedAt)) ||
+      !Number.isInteger(item.status) || item.status < 100 || item.status > 599 ||
+      !["GET", "HEAD", "PUT", "POST", "PATCH", "DELETE", "OPTIONS"].includes(item.method))) throw new Error("INVALID_SITE_STATUS");
   return result;
 }

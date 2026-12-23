@@ -20,6 +20,7 @@ matrix_go_library(
         "//api/iam/v1:iam",
         "//app/service/audit/internal/authority",
         "//app/service/audit/internal/domain/exchange",
+        "//app/service/audit/internal/domain/site",
         "//app/service/audit/internal/usecase/exchange",
     ],
 )

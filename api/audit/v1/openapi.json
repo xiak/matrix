@@ -11736,6 +11736,145 @@
         ],
         "type": "object"
       },
+      "SiteObservation": {
+        "additionalProperties": false,
+        "properties": {
+          "method": {
+            "type": "string"
+          },
+          "occurredAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "receivedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "sequence": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "status": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "method",
+          "occurredAt",
+          "receivedAt",
+          "requestId",
+          "sequence",
+          "status"
+        ],
+        "type": "object"
+      },
+      "SiteRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "command",
+          "name"
+        ],
+        "type": "object"
+      },
+      "SiteStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "canApprove": {
+            "type": "boolean"
+          },
+          "canRequest": {
+            "type": "boolean"
+          },
+          "canRevoke": {
+            "type": "boolean"
+          },
+          "certificateFingerprint": {
+            "type": "string"
+          },
+          "coverage": {
+            "type": "string"
+          },
+          "epoch": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lastContact": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "receipt": {
+            "type": "string"
+          },
+          "recent": {
+            "items": {
+              "$ref": "#/components/schemas/SiteObservation"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "tenantId": {
+            "$ref": "#/components/schemas/TenantID"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "canApprove",
+          "canRequest",
+          "canRevoke",
+          "certificateFingerprint",
+          "coverage",
+          "epoch",
+          "name",
+          "position",
+          "recent",
+          "revision",
+          "source",
+          "state",
+          "tenantId",
+          "verified"
+        ],
+        "type": "object"
+      },
       "Source": {
         "enum": [
           "IAM",
@@ -12052,6 +12191,9 @@
           "nextCursor": {
             "pattern": "^t1\\.[A-Za-z0-9_-]{48}$",
             "type": "string"
+          },
+          "sitesEnabled": {
+            "type": "boolean"
           },
           "tenantId": {
             "$ref": "#/components/schemas/TenantID"
@@ -12612,6 +12754,66 @@
           }
         ],
         "summary": "Query the IAM-derived tenant's Audit records"
+      }
+    },
+    "/v1/sites:execute": {
+      "post": {
+        "operationId": "executeSiteControl",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SiteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteStatus"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "security": [
+          {
+            "UserSession": []
+          }
+        ],
+        "summary": "Review, approve, revoke or verify a bound Linux file source"
       }
     },
     "/v1/timeline:query": {

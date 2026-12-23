@@ -24,7 +24,20 @@ try {
   await button("操作时间线").focus();
   await page.keyboard.press("Enter");
   const table = page.getByRole("table", { name: "已确认的事件" });
-  if (process.argv[3] === "--t04") {
+  if (process.argv[3] === "--t05") {
+    const input = page.getByLabel("站点来源名称", { exact: true });
+    await input.fill("orders");
+    await button("查看站点状态").click();
+    await page.getByText("接入已批准", { exact: true }).waitFor();
+    await page.getByRole("table", { name: "最近的网关访问记录" }).waitFor();
+    await button("核验接收记录").click();
+    await page.getByText(/已核验前 \d+ 条接收记录/).waitFor();
+    await input.fill("foreign");
+    assert.equal(await page.getByText(/已核验前/).count(), 0);
+    assert.equal(await page.getByRole("table", { name: "最近的网关访问记录" }).count(), 0);
+    assert.deepEqual(failures, []);
+    console.log("Verified the APISIX prefix and cleared the previous site after a name change.");
+  } else if (process.argv[3] === "--t04") {
     await table.getByText("流水线终态 · CANCELLED", { exact: true }).first().waitFor();
     await page.getByRole("combobox", { name: "事件来源", exact: true }).click();
     await page.getByRole("option", { name: "DevOps", exact: true }).click();

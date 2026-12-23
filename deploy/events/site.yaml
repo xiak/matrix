@@ -1,0 +1,39 @@
+# One private file source per Compose project. The installer supplies an
+# immutable local image, an empty writable state directory owned by 65532
+# and distinct private inputs. No published ports or Docker socket.
+x-process: &process
+  image: ${MATRIX_SITE_IMAGE:?pin the installed site image}
+  user: "65532:65532"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  pids_limit: 64
+  mem_limit: 96m
+  cpus: 0.5
+  environment:
+    GOMEMLIMIT: 64MiB
+    GOMAXPROCS: "2"
+services:
+  site-intake:
+    <<: *process
+    command: ["receive"]
+    networks: [site-link, default]
+    volumes:
+      - site-intake-private:/run/site:ro
+  site-reader:
+    <<: *process
+    command: ["collect"]
+    networks: [site-link]
+    volumes:
+      - site-reader-private:/run/site:ro
+      - site-state:/state
+      - site-logs:/source:ro
+networks:
+  site-link:
+    internal: true
+volumes:
+  site-state: {}
+  site-logs: {}
+  site-reader-private: {}
+  site-intake-private: {}

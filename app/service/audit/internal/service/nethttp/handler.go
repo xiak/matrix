@@ -18,8 +18,10 @@ import (
 	"github.com/xiak/matrix/api/contractjson"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 	domain "github.com/xiak/matrix/app/service/audit/internal/domain/exchange"
+	site "github.com/xiak/matrix/app/service/audit/internal/domain/site"
 	"github.com/xiak/matrix/app/service/audit/internal/usecase/auditlog"
 	"github.com/xiak/matrix/app/service/audit/internal/usecase/exchange"
+	sitectl "github.com/xiak/matrix/app/service/audit/internal/usecase/site"
 	"github.com/xiak/matrix/app/service/internal/externalrequest"
 )
 
@@ -52,6 +54,7 @@ type Workflow interface {
 }
 
 type Config struct {
+	Sites            *sitectl.Control
 	Exchange         *exchange.Service
 	NewRequestID     func() (string, error)
 	NorthboundOrigin string
@@ -91,6 +94,9 @@ func NewHandler(workflow Workflow, config Config) (http.Handler, error) {
 	routes := http.NewServeMux()
 	routes.HandleFunc("/ready", value.ready)
 	routes.HandleFunc("/v1/events", value.ingest)
+	if config.Sites != nil {
+		routes.HandleFunc("/v1/sites:execute", value.site)
+	}
 	if config.Exchange != nil {
 		routes.HandleFunc("/v1/exchange:execute", value.exchange)
 	}
@@ -487,6 +493,7 @@ func (value *handler) timeline(w http.ResponseWriter, r *http.Request) {
 		value.writeError(w, r, err)
 		return
 	}
+	page.SitesEnabled = value.config.Sites != nil
 	writeJSON(w, http.StatusOK, page)
 }
 
@@ -517,6 +524,33 @@ func (value *handler) exchange(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, domain.ErrForbidden):
 		err = auditlog.ErrForbidden
 	case errors.Is(err, domain.ErrConflict):
+		err = auditlog.ErrConflict
+	}
+	value.writeError(w, r, err)
+}
+
+func (value *handler) site(w http.ResponseWriter, r *http.Request) {
+	if !value.requireMethod(w, r, http.MethodPost) || !rejectQuery(w, r) {
+		return
+	}
+	key, ok := bearerCredential(w, r)
+	if !ok {
+		return
+	}
+	body, ok := decodeJSON[auditv1.SiteRequest](w, r)
+	if !ok {
+		return
+	}
+	result, err := value.config.Sites.Execute(r.Context(), key, requestID(r), body)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, result)
+		return
+	case errors.Is(err, site.ErrInvalid):
+		err = auditlog.ErrInvalidArgument
+	case errors.Is(err, site.ErrForbidden):
+		err = auditlog.ErrForbidden
+	case errors.Is(err, site.ErrConflict), errors.Is(err, site.ErrGap):
 		err = auditlog.ErrConflict
 	}
 	value.writeError(w, r, err)
