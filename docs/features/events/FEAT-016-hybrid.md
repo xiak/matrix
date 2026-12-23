@@ -49,6 +49,35 @@ flowchart LR
 - **持久化。** 日志游标、发件箱、数据库、可选消息存储、归档临时文件与已确认清单分别计量。容器重建保留受管数据。健康探针区分就绪、存活与覆盖滞后。停机先关闭领取并保存位置，超过期限交给新代次核对。
 - **离线交付。** 锁版本与镜像摘要，验证签名、来源、许可证和迁移兼容性。预检磁盘、端口、时钟、信任链、恢复空间及权限。先小范围升级，校验前缀与回执再推广。升级中断重启后按持久位置恢复。回退不得覆盖新数据或复活被撤销绑定。Docker、RPM、DEB 与 Kubernetes 分别列支持矩阵，不承诺全部自动安装。
 
+### Linux 文件试点
+
+首个接入配置为 `linux.access.v1`，用于一个有明确归属的 APISIX 访问日志文件。沿用 MATRIX 的 [APISIX 3.17.0 镜像选型](../../../deploy/releasebuild/specs.go)与独立配置模式。试验使用账号专属的入口和卷。安装器现有的共享网关继续输出到标准输出，不默认启用文件采集，不从 URL、请求头、主机名或混合日志推断账号。客户已有的 Linux 文件生产者也必须满足同一格式与封卷约定才能接入。当前不采集通用 syslog、auditd 多行记录或容器集群日志。
+
+试验实际采用的 APISIX 日志字段如下。只有网关生成的请求号、时间、方法和状态进入记录。保留键序和 LF 换行，禁止额外字段及多行。客户端地址、凭据、路径和正文不进入文件。
+
+```yaml
+nginx_config:
+  worker_processes: 1
+  error_log: /dev/stderr
+  http:
+    enable_access_log: false
+  http_configuration_snippet: |
+    log_format site_access escape=json '{"id":"$request_id","at":"$time_iso8601","method":"$request_method","status":$status}';
+  http_server_configuration_snippet: |
+    access_log /capture/access.jsonl site_access buffer=16k flush=100ms;
+```
+
+[站点 Compose](../../../deploy/events/site.yaml)一项目绑定一份来源，独立于控制面、订阅与消息代理。安装方提供固定摘要的 `MATRIX_SITE_IMAGE` 和以下卷。`matrix-site` 以两个进程分别持有读日志和持久接收的权限，两者均使用 UID 65532、只读根目录、无 Linux capabilities、0.5 核与 96 MiB 限额。仅接收端还需访问交换数据库，采集器只能经内部网络访问固定接收端。此配额为部署限制，未经多租户容量定级。
+
+| 卷 | 用途和边界 |
+| --- | --- |
+| `site-logs` | 已获准的单一目录。网关可写，采集器只读。约定活跃文件为 `access.jsonl`，保留上一个已封卷的 `access.jsonl.1` |
+| `site-state` | 仅采集身份可写。单写者锁、加密暂存、文件位置和最近确认的链头。与同一来源的本地密钥共同恢复 |
+| `site-reader-private` | 只读的 `source`（32 位小写十六进制来源 ID）、`journal-key`（32 个随机字节）、客户端 `cert.pem`、`key.pem` 与服务端信任根 `ca.pem` |
+| `site-intake-private` | 只读的接收端 `cert.pem`、`key.pem`、客户端信任根 `ca.pem` 和独立的 `dsn`。服务端身份必须覆盖 `site-intake`，密钥文件限对应服务读取 |
+
+本地轮转先重命名，再按 [OpenResty 所用的 NGINX 重开约定](https://nginx.org/en/docs/control.html)通知网关重开。保留前一代直至排空，不使用复制截断。切换前读完旧文件，未封闭的半行、缺失的上一代和已确认位置的内容不符会阻断正常追赶。文件身份与尾部锚点只能检查已观测的连续性，无法证明源端从未删除整代文件或发生等长同尾重写。采集器无法证明未观测时段的完整性。保留异常材料并另行核实缺口，不能靠清空游标或重装使旧来源自动恢复绿色状态。
+
 ## 2 注册、断连与重连
 
 **注册。** 站点管理员和管理域审批人分别确认站点身份、安装、服务范围、允许方向、驻留和密钥归属。用一次性受限登记材料交换短期工作负载身份，绑定证书代次和允许的出口。代理只向批准的目标出站，支持私网、客户代理和明确的 DNS 信任。站点名、IP、主机名、云标签均不能作为租户授权。克隆磁盘或回滚快照后须重新确认站点代次，旧副本不能写入。
