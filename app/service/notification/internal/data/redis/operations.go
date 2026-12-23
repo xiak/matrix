@@ -55,8 +55,8 @@ local function run(op)
 	}
 	add("accept", 3, admit, "receipts", "due", "recent", "quota", "sealed")
 	add("lease", 2, lease, "due", "tickets")
-	add("claim", 2, claim, "tickets", "receipts")
-	add("save", 5, save, "receipts", "due", "tickets")
+	add("claim", 2, claim, "tickets", "receipts", "handoffs")
+	add("save", 5, save, "receipts", "due", "tickets", "handoffs")
 	add("backlog", 1, backlog, "due", "sealed", "receipts")
 	add("requeue", 0, releaseTickets, "due", "tickets")
 	body.WriteString(`

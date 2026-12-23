@@ -36,6 +36,8 @@ type trial struct {
 	t                     *testing.T
 	network, bin, gateway string
 	recoveryPort          int
+	entry                 [2]string
+	entryTrust            []byte
 	trust, private        []byte
 	client                *http.Client
 	roles                 map[string]string
@@ -197,7 +199,7 @@ func (x *trial) ready(name, address string) {
 func (x *trial) issueTrialCert() {
 	t := x.t
 	now := time.Now()
-	ca := &x509.Certificate{Subject: pkix.Name{CommonName: "T13 test only"}, SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, DNSNames: []string{"host.docker.internal", "router", "next", "audit", "tenancy", "station", "front"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
+	ca := &x509.Certificate{Subject: pkix.Name{CommonName: "T13 test only"}, SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, DNSNames: []string{"host.docker.internal", "router", "next", "audit", "tenancy", "station", "front", "frontnext", "authrouter", "authnext"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
 	if x.gateway != "" {
 		ca.IPAddresses = append(ca.IPAddresses, net.ParseIP(x.gateway))
 	}

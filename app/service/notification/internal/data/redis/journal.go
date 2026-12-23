@@ -191,7 +191,9 @@ func (j Journal) RequeueUnclaimed(ctx context.Context, b string) error {
 const claim = `
 if redis.call('HGET',KEYS[1],ARGV[1])~=ARGV[2] then return '' end
 redis.call('HDEL',KEYS[1],ARGV[1])
-return redis.call('HGET',KEYS[2],ARGV[1])`
+local receipt=redis.call('HGET',KEYS[2],ARGV[1])
+if receipt and redis.call('HSET',KEYS[3],ARGV[1],'1')==0 then return '?'..receipt end
+return receipt`
 
 func (j Journal) Claim(ctx context.Context, b, job string) (r domain.Receipt, err error) {
 	id, ticket, ok := strings.Cut(job, ":")
@@ -202,7 +204,9 @@ func (j Journal) Claim(ctx context.Context, b, job string) (r domain.Receipt, er
 	if err != nil || raw == "" {
 		return r, err
 	}
-	return r, json.Unmarshal([]byte(raw), &r)
+	raw, r.Reclaimed = strings.CutPrefix(raw, "?")
+	err = json.Unmarshal([]byte(raw), &r)
+	return r, err
 }
 
 const save = `
@@ -210,7 +214,7 @@ if redis.call('HGET',KEYS[1],ARGV[1])~=ARGV[2] then return 0 end
 redis.call('HSET',KEYS[1],ARGV[1],ARGV[3])
 redis.call('HDEL',KEYS[3],ARGV[1])
 if ARGV[4]=='1' then redis.call('ZADD',KEYS[2],now+tonumber(ARGV[5]),ARGV[1])
-else redis.call('ZREM',KEYS[2],ARGV[1]) end
+else redis.call('ZREM',KEYS[2],ARGV[1]); redis.call('HDEL',KEYS[4],ARGV[1]) end
 return 1`
 
 func (j Journal) Save(ctx context.Context, b string, prior, next domain.Receipt, delay time.Duration) error {

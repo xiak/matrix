@@ -1,13 +1,17 @@
 package delivery
 
 import (
+	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"fmt"
 	"github.com/xiak/matrix/app/service/notification/internal/domain"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestBindingAndChannelIsolation(t *testing.T) {
@@ -92,5 +96,90 @@ func TestFlushChargesWebhookClosureToOriginalWindow(t *testing.T) {
 	r.CloseIdleWebhooks()
 	if r.Usage().ReadPool("webhook").SentBytes != after.SentBytes {
 		t.Fatal("double charge")
+	}
+}
+
+func TestFreshAuthorizationDoesNotReuseAnOutstandingGrant(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var count, alternate atomic.Int64
+	backup := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		alternate.Add(1)
+		w.WriteHeader(403)
+	}))
+	defer backup.Close()
+	primary := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch count.Add(1) {
+		case 1:
+			close(started)
+			<-release
+			_, _ = w.Write([]byte(`{"perMinute":10}`))
+		case 2:
+			w.WriteHeader(403)
+		default:
+			w.WriteHeader(503)
+		}
+	}))
+	defer primary.Close()
+	defer close(release)
+	r := Routes{Registry: primary.URL, AlternateRegistry: backup.URL, Credential: strings.Repeat("r", 40), Release: "team/n/prod/v1", Subscriptions: map[string]Subscription{"audit": {Tenant: "t", Consumer: "audit", Digest: strings.Repeat("a", 64), Kinds: []string{"audit.failure"}}}}
+	if e := r.Prepare(); e != nil {
+		t.Fatal(e)
+	}
+	r.client = primary.Client()
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	first := make(chan bool, 1)
+	go func() { v, err := r.Limit(ctx, "audit"); first <- v == 10 && err == nil }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("missing access")
+	}
+	if _, e := r.Limit(ctx, "audit"); e != domain.Denied || alternate.Load() != 0 {
+		t.Fatal("stale or alternate grant on denial", e)
+	}
+	if _, e := r.DispatchLimit(ctx, "audit"); e != domain.Denied || alternate.Load() != 1 {
+		t.Fatal("unavailable authority did not switch", e)
+	}
+	// One of the requests was in flight before revocation and can finish.
+	release <- struct{}{}
+	if !<-first {
+		t.Fatal("mixed access decisions")
+	}
+}
+
+func TestSignedReceiptIsScopedToDeliveryChallenge(t *testing.T) {
+	var posts, queries atomic.Int64
+	secret := strings.Repeat("w", 40)
+	var first string
+	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "HEAD" {
+			if queries.Add(1) == 1 {
+				mac := hmac.New(sha256.New, []byte(secret))
+				fmt.Fprintf(mac, "matrix.notification.receipt.v1\ndelivered\n%s\n%s", r.Header.Get("Idempotency-Key"), r.Header.Get("X-Matrix-Challenge"))
+				first = fmt.Sprintf("%x", mac.Sum(nil))
+			}
+			w.Header().Set("X-Matrix-Receipt", first)
+		} else {
+			posts.Add(1)
+		}
+		w.WriteHeader(204)
+	}))
+	defer receiver.Close()
+	r := Routes{Registry: "https://authority", Credential: strings.Repeat("e", 40), Release: "team/n/prod/v1", Subscriptions: map[string]Subscription{"audit": {Tenant: "beta", Consumer: "audit", Digest: strings.Repeat("c", 64), Kinds: []string{"audit.failure"}, Webhook: receiver.URL, Secret: secret, VerifyReceipt: true}}}
+	if e := r.Prepare(); e != nil {
+		t.Fatal(e)
+	}
+	r.webhooks["audit"] = receiver.Client()
+	m := domain.Receipt{Message: domain.Message{ID: "one", Channel: "webhook", Kind: "audit.failure"}, Reclaimed: true}
+	if r.Deliver(t.Context(), "audit", m) != nil || posts.Load() != 0 {
+		t.Fatal("repeated an already confirmed handoff")
+	}
+	if r.Deliver(t.Context(), "audit", m) != nil || posts.Load() != 1 {
+		t.Fatal("trusted proof replay")
+	}
+	m.Reclaimed = false
+	if r.Deliver(t.Context(), "audit", m) != nil || queries.Load() != 2 || posts.Load() != 2 {
+		t.Fatal("unexpected probe on first handoff")
 	}
 }

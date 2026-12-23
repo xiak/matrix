@@ -12,6 +12,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,7 +36,7 @@ func (b Binding) Valid() bool {
 	if b.Alternate != "" {
 		next := b
 		next.Endpoint, next.Alternate = b.Alternate, ""
-		if next.Endpoint == b.Endpoint || !next.Valid() {
+		if !DistinctOrigins(b.Endpoint, next.Endpoint) || !next.Valid() {
 			return false
 		}
 	}
@@ -65,6 +67,7 @@ func (b Binding) Run(ctx context.Context, s Source) {
 	tr.Proxy = nil
 	client := &http.Client{Transport: tr, Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
+	var route Failover
 	delay := time.Duration(0)
 	for ctx.Err() == nil {
 		select {
@@ -75,14 +78,7 @@ func (b Binding) Run(ctx context.Context, s Source) {
 		batch, err := s.Pending(ctx, b)
 		if err == nil {
 			for _, m := range batch {
-				err = b.send(ctx, client, m.Message)
-				// Both endpoints are deployment inputs. Never follow a
-				// redirect or accept an endpoint from a message body.
-				if err != nil && b.Alternate != "" {
-					next := b
-					next.Endpoint = b.Alternate
-					err = next.send(ctx, client, m.Message)
-				}
+				err = b.publish(ctx, client, &route, m.Message)
 				if err != nil {
 					break
 				}
@@ -100,27 +96,94 @@ func (b Binding) Run(ctx context.Context, s Source) {
 		}
 	}
 }
-func (b Binding) send(ctx context.Context, client *http.Client, m Message) error {
+func (b Binding) publish(ctx context.Context, client *http.Client, route *Failover, m Message) error {
 	raw, _ := json.Marshal(m)
-	req, err := http.NewRequestWithContext(ctx, "POST", b.Endpoint+"/v1/messages", bytes.NewReader(raw))
+	h := http.Header{}
+	h.Set("Authorization", "Bearer "+b.Credential)
+	h.Set("X-Matrix-Subscription", b.Subscription)
+	h.Set("X-Matrix-Tenant", b.Tenant)
+	code, body, err := route.Post(ctx, client, b.Endpoint, b.Alternate, "messages", h, raw, true)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+b.Credential)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Matrix-Subscription", b.Subscription)
-	req.Header.Set("X-Matrix-Tenant", b.Tenant)
-	res, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
 	var receipt struct {
 		Message
 		State string `json:"state"`
 	}
-	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&receipt) != nil || receipt.Message != m || receipt.State == "" {
+	if code != 200 || json.Unmarshal(body, &receipt) != nil || receipt.Message != m || receipt.State == "" {
 		return errors.New("notification not confirmed")
 	}
 	return nil
+}
+
+// Failover remembers reachability only. Each deployment pair owns one instance.
+// An explicit denial, invalid response or redirect is never retried elsewhere.
+type Failover struct{ avoidPrimaryUntil atomic.Int64 }
+
+func DistinctOrigins(a, b string) bool {
+	host := func(s string) string {
+		u, e := url.Parse(s)
+		if e != nil || u.Scheme != "https" || u.Hostname() == "" || s != "https://"+u.Host {
+			return ""
+		}
+		return strings.TrimSuffix(strings.ToLower(u.Host), ":443")
+	}
+	left, right := host(a), host(b)
+	return left != "" && right != "" && left != right
+}
+
+// Post is restricted to an immutable submission or runtime access query.
+// A draining acknowledgement may be routed to the healthy endpoint but
+// must never be reissued by this transport after an ambiguous outcome.
+func (f *Failover) Post(ctx context.Context, client *http.Client, primary, alternate, path string, headers http.Header, body []byte, repeat bool) (int, []byte, error) {
+	if path != "messages" && path != "product-access" && path != "notification-dispatch" || alternate != "" && !DistinctOrigins(primary, alternate) {
+		return 0, nil, errors.New("invalid notification endpoints")
+	}
+	c := *client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	first, second := primary, alternate
+	if alternate != "" && time.Now().UnixNano() < f.avoidPrimaryUntil.Load() {
+		first, second = second, first
+	}
+	send := func(url string) (int, []byte, error) {
+		req, err := http.NewRequestWithContext(ctx, "POST", url+"/v1/"+path, bytes.NewReader(body))
+		if err != nil {
+			return 0, nil, err
+		}
+		req.Header = headers.Clone()
+		if req.Header == nil {
+			req.Header = make(http.Header)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		res, err := c.Do(req)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer res.Body.Close()
+		data, err := io.ReadAll(io.LimitReader(res.Body, 65537))
+		if len(data) > 65536 {
+			return res.StatusCode, nil, errors.New("oversized notification response")
+		}
+		return res.StatusCode, data, err
+	}
+	if !repeat || second == "" {
+		return send(first)
+	}
+	timeout := c.Timeout
+	if timeout > 0 {
+		c.Timeout = min(timeout, 1500*time.Millisecond)
+	}
+	status, data, err := send(first)
+	if ctx.Err() != nil || !(status == 0 && err != nil || status == 502 || status == 503 || status == 504) {
+		return status, data, err
+	}
+	if first == primary {
+		f.avoidPrimaryUntil.Store(time.Now().Add(2 * time.Second).UnixNano())
+	}
+	c.Timeout = timeout
+	code, result, e := send(second)
+	if second == primary && e == nil && code == 200 {
+		f.avoidPrimaryUntil.Store(0)
+	}
+	return code, result, e
 }

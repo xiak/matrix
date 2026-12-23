@@ -41,6 +41,8 @@ func (m Message) Valid() bool {
 
 type Receipt struct {
 	Message
+	// Reclaimed is local claim metadata. It is never part of a customer receipt.
+	Reclaimed bool       `json:"-"`
 	State     string     `json:"state"`
 	Title     string     `json:"title"`
 	Attempts  int        `json:"attempts"`
