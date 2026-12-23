@@ -130,12 +130,14 @@ func (w Worker) Restore(ctx context.Context, records []Signed, anchor string, st
 		d.Digest(encode(records[len(records)-1])) != anchor {
 		return h, d.ErrDenied
 	}
-	for _, s := range records {
-		var r Receipt
-		if !w.Keys.authentic(s, &r) || r.Batch.Plan.Previous != h.Link {
+	var prior d.Binding
+	for i, s := range records {
+		r, reader, err := w.signedReceipt(s, true)
+		if err != nil || i > 0 && !reader.Binding.Follows(prior) || r.Batch.Plan.Previous != h.Link {
 			return d.Head{}, d.ErrConflict
 		}
-		b, err := w.read(ctx, r)
+		prior = reader.Binding
+		b, err := reader.read(ctx, r)
 		if err != nil {
 			return d.Head{}, err
 		}

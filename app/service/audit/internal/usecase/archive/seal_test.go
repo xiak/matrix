@@ -18,6 +18,7 @@ import (
 
 type memory struct {
 	state             State
+	publisher         Publisher
 	rows              []audit.AuditRecord
 	objects           map[string][]byte
 	saves, fail, puts int
@@ -51,7 +52,16 @@ func (m *memory) Save(_ context.Context, s *State, signed *Signed) error {
 	return json.Unmarshal(encode(s), &m.state)
 }
 func (m *memory) Target() string { return d.Digest([]byte("target")) }
-func (m *memory) Versions(_ context.Context, key string) ([]string, error) {
+func (m *memory) Versions(ctx context.Context, key string) ([]string, error) {
+	if !m.ambiguous && m.objects[key] == nil && m.state.Pending != nil && m.publisher.Objects != nil {
+		publisher := m.publisher
+		m.publisher.Objects = nil
+		err := publisher.Publish(ctx, m.state.Request.ID, *m.state.Pending)
+		m.publisher = publisher
+		if err != nil {
+			return nil, err
+		}
+	}
 	if m.ambiguous {
 		return []string{"older", "newer"}, nil
 	}
@@ -101,6 +111,7 @@ func fixture(t *testing.T) (Worker, *memory) {
 		c.Sequence, c.RecordHash = rec.Sequence, rec.RecordHash
 		m.rows = append(m.rows, rec)
 	}
+	m.publisher = Publisher{Binding: w.Binding, Public: k.Public, Objects: m}
 	return w, m
 }
 

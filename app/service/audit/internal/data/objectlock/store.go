@@ -38,7 +38,7 @@ func Open(c Config) (*Store, error) {
 	}
 	cfg := aws.Config{Region: c.Region, RetryMaxAttempts: 1,
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
-		HTTPClient:                 &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		HTTPClient:                 &http.Client{Transport: observedClock{http.DefaultTransport}, Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 			return aws.Credentials{AccessKeyID: c.Access, SecretAccessKey: c.Secret, Source: "installation"}, nil
 		})}
@@ -134,4 +134,27 @@ func (s *Store) Read(ctx context.Context, v d.Version) ([]byte, d.Proof, error) 
 	proof.Until = *r.Retention.RetainUntilDate
 	proof.Hold = h.LegalHold.Status == types.ObjectLockLegalHoldStatusOn
 	return b, proof, nil
+}
+
+type observedClock struct{ base http.RoundTripper }
+
+func (c observedClock) RoundTrip(req *http.Request) (*http.Response, error) {
+	res, err := c.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	stamp, err := http.ParseTime(res.Header.Get("Date"))
+	if err != nil || d.CheckClock(time.Now(), stamp) != nil {
+		res.Body.Close()
+		return nil, d.ErrUnproven
+	}
+	return res, nil
+}
+
+// Extend is deliberately separate from creation. The application has no
+// interface for deleting versions, disabling a hold or setting governance.
+func (s *Store) Extend(ctx context.Context, v d.Version, until time.Time) error {
+	_, err := s.client.PutObjectRetention(ctx, &s3.PutObjectRetentionInput{
+		Bucket: &s.bucket, Key: &v.Key, VersionId: &v.ID, Retention: &types.ObjectLockRetention{Mode: types.ObjectLockRetentionModeCompliance, RetainUntilDate: &until}})
+	return err
 }
