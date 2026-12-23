@@ -94,3 +94,25 @@ func TestHandoffPreservesRejectionAndFencesEpoch(t *testing.T) {
 		}
 	}
 }
+
+type unavailableDisk struct{}
+
+func (unavailableDisk) Save(Progress) error { return errors.New("storage unavailable") }
+
+type matchingProof struct{}
+
+func (matchingProof) Verify(p *Progress, rows []Record) error {
+	p.Cursor.Offset += int64(len(rows))
+	return nil
+}
+
+func TestNoAcknowledgementOrPositionOnFailedSnapshot(t *testing.T) {
+	input := InputBinding{Epoch: 1, Fingerprint: "approved"}
+	p := Progress{Binding: input, Coverage: "OBSERVING"}
+	for _, verifier := range []Evidence{matchingProof{}, rejectingProof{}} {
+		c := Collector{Input: input, Local: unavailableDisk{}, Progress: p, Evidence: verifier, ready: true}
+		if err := c.Accept([]Record{{Offset: 0}, {Offset: 1}}, "batch"); err != ErrNotReady || c.Progress.Cursor.Offset != 0 || c.Progress.Rejected != nil || c.Progress.Coverage != "OBSERVING" {
+			t.Fatal("released or modified an uncommitted batch", err, c.Progress)
+		}
+	}
+}

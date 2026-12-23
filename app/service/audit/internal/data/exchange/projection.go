@@ -31,13 +31,13 @@ func verifyTarget(ctx context.Context, tx pgx.Tx) error {
 
 // Locking the original subscription and claim also serializes a concurrent
 // pause/revocation or a negative receipt lookup. No lock spans an RPC.
-func (l *Ledger) Receive(ctx context.Context, p domain.Principal, r auditv1.ExchangeRequest, generation uint64) error {
+func (l *Ledger) Receive(ctx context.Context, p domain.Principal, r auditv1.ExchangeRequest, generation uint64, route auditv1.ExchangeRoute) error {
 	return l.within(ctx, p, r, func(tx pgx.Tx, _ domain.Grant) error {
 		sub, err := load(ctx, tx, r, true)
 		if err != nil {
 			return err
 		}
-		if sub.State != "ACTIVE" || sub.Revision != r.Revision || generation == 0 {
+		if sub.Route != route || sub.State != "ACTIVE" || sub.Revision != r.Revision || generation == 0 {
 			return domain.ErrConflict
 		}
 		if err = verifyTarget(ctx, tx); err != nil {
@@ -49,7 +49,7 @@ func (l *Ledger) Receive(ctx context.Context, p domain.Principal, r auditv1.Exch
         JOIN exchange.accepted a USING(scope,producer,event_id)
         LEFT JOIN exchange.inbox i USING(scope,producer,subscription,event_id)
         WHERE d.subscription=$4 AND (NOT $5 OR i.content=a.content) AND d.scope=`+current+` AND d.producer=$1 AND d.id::text=$2 AND d.generation=$3 AND d.state='UNKNOWN'
-        AND a.digest=encode(sha256(a.content),'hex') FOR UPDATE OF d`, r.Producer, r.DeliveryID, int64(generation), domain.Name(r), sub.Transport == domain.JetStream).Scan(&id, &payload)
+        AND a.digest=encode(sha256(a.content),'hex') FOR UPDATE OF d`, r.Producer, r.DeliveryID, int64(generation), domain.Name(r), sub.Route.Durable).Scan(&id, &payload)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.ErrConflict
 		}

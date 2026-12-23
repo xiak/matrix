@@ -703,6 +703,70 @@ func provisionEventSource(t *testing.T, ctx context.Context, webhook, fetch, rep
 	return s
 }
 
+// Run the installed schema in this disposable database only. Keep its
+// source in Git (98276d867), not in a parallel set of runtime migrations.
+func exerciseInstalledRoutes(t *testing.T, ctx context.Context, db *pgx.Conn, path string) func() {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256(body)) != "a87de4209b2e546d94e82949cedd1d5607456dea39fdea53e61b5b9ad5faf396" {
+		t.Fatal("expected the pre-catalog exchange schema from #137")
+	}
+	if _, err = db.Exec(ctx, string(body)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(ctx, `
+ INSERT INTO exchange.sources(scope,producer) VALUES('upgrade','DEVOPS');
+ INSERT INTO exchange.grants(scope,principal,operate,approve,replay) VALUES('upgrade','author',true,false,true),('upgrade','reviewer',false,true,false);
+ INSERT INTO exchange.subscriptions(scope,producer,subscription,transport,state,revision,owner_id,reviewer,event_type,prefix,position)
+ SELECT 'upgrade','DEVOPS',p||'-'||k,p,CASE WHEN k='retired' THEN 'REVOKED' ELSE 'ACTIVE' END,7,'author','reviewer','com.xiak.matrix.pipeline-run.completed.v1','orders',42
+ FROM unnest(ARRAY['postgres','jetstream']) p CROSS JOIN unnest(ARRAY['live','retired']) k;
+ INSERT INTO exchange.accepted(scope,producer,event_id,content,digest)
+ SELECT 'upgrade','DEVOPS',v,v::bytea,encode(sha256(v::bytea),'hex') FROM unnest(ARRAY['pending','sent','dead','confirmed']) v;
+ INSERT INTO exchange.deliveries(scope,producer,subscription,event_id,revision,state,generation,attempts,receipt)
+ SELECT scope,producer,subscription,event_id,7,
+  CASE event_id WHEN 'pending' THEN 'PENDING' WHEN 'sent' THEN 'UNKNOWN' WHEN 'dead' THEN 'DEAD' ELSE 'CONFIRMED' END,
+  CASE WHEN event_id='pending' THEN 0 ELSE 3 END, CASE WHEN event_id='dead' THEN 3 ELSE 0 END,CASE WHEN event_id='confirmed' THEN gen_random_uuid() END
+ FROM exchange.subscriptions JOIN exchange.accepted USING(scope,producer);
+ INSERT INTO exchange.projection(scope,producer,subscription,event_id,receipt,content)
+ SELECT scope,producer,subscription,event_id,coalesce(receipt,gen_random_uuid()),content FROM exchange.deliveries JOIN exchange.accepted USING(scope,producer,event_id) WHERE event_id IN ('confirmed','sent');
+ INSERT INTO exchange.inbox(scope,producer,subscription,event_id,content)
+ SELECT scope,producer,subscription,event_id,content FROM exchange.projection WHERE subscription LIKE 'jetstream%';
+ INSERT INTO exchange.replays(scope,producer,subscription,actor,revision)
+ SELECT scope,producer,subscription,'author',revision FROM exchange.subscriptions WHERE state='ACTIVE';
+ INSERT INTO exchange.replay_manifest SELECT scope,id,1,'confirmed',digest FROM exchange.replays JOIN exchange.accepted USING(scope,producer) WHERE event_id='confirmed';`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func() string {
+		var b strings.Builder
+		for _, name := range []string{"sources", "grants", "subscriptions", "accepted", "deliveries", "inbox", "projection", "replays", "replay_manifest"} {
+			fields := "to_jsonb(t)"
+			if name == "subscriptions" {
+				fields += " - 'transport' - 'route_epoch' - 'route_digest' - 'requires_inbox'"
+			}
+			var rows string
+			if err := db.QueryRow(ctx, "SELECT jsonb_agg(x ORDER BY x)::text FROM (SELECT "+fields+" x FROM exchange."+pgx.Identifier{name}.Sanitize()+" t WHERE scope='upgrade') a").Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			b.WriteString(rows)
+		}
+		return b.String()
+	}
+	before := snapshot()
+	return func() {
+		if snapshot() != before {
+			t.Fatal("subscription upgrade changed grants, approval, pending effects or receipts")
+		}
+		var n int
+		if err := db.QueryRow(ctx, `SELECT count(*) FROM exchange.subscriptions WHERE scope='upgrade' AND route_epoch=1 AND
+   ((subscription LIKE 'postgres%' AND transport='direct' AND NOT requires_inbox AND route_digest=encode(sha256('timeline.v1/local-transaction-v1'::bytea),'hex')) OR
+    (subscription LIKE 'jetstream%' AND transport='relay' AND requires_inbox AND route_digest=encode(sha256('timeline.v1/internal-stream-inbox-v1'::bytea),'hex')))`).Scan(&n); err != nil || n != 4 {
+			t.Fatal("unsafe route conversion", err, n)
+		}
+		t.Log("preserved both installed routes across two upgrades, including revoked, pending, unknown, dead, replaying and confirmed records")
+	}
+}
+
 func prepareExchangeStore(t *testing.T, ctx context.Context, admin *pgx.Conn, root, dir string) (*pgx.Conn, string) {
 	t.Helper()
 	config := admin.Config().Copy()
@@ -719,8 +783,17 @@ func prepareExchangeStore(t *testing.T, ctx context.Context, admin *pgx.Conn, ro
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec(ctx, string(schema)); err != nil {
-		t.Fatal(err)
+	var verify func()
+	if old := os.Getenv("MATRIX_EVENT_LEGACY_SCHEMA"); old != "" {
+		verify = exerciseInstalledRoutes(t, ctx, db, old)
+	}
+	for range 2 {
+		if _, err = db.Exec(ctx, string(schema)); err != nil {
+			t.Fatal(err)
+		}
+		if verify != nil {
+			verify()
+		}
 	}
 	if os.Getenv("MATRIX_EVENT_SITE") == "1" {
 		schema, err := os.ReadFile(filepath.Join(root, "app/service/audit/internal/data/site/schema.sql"))
@@ -793,13 +866,26 @@ func (g pilotGate) activateRoute(t *testing.T, source auditv1.Source, kind, name
 	s = g.execute(g.owner, command(source, "verify", s.Revision, ""), 200)
 	r = command(source, "preview", s.Revision, "")
 	r.EventType = kind
-	r.Transport = transport
+	for _, opt := range s.Routes {
+		if opt.ID == transport || transport == "" && !opt.Durable {
+			r.Route = &opt
+			break
+		}
+	}
+	if r.Route == nil {
+		t.Fatalf("missing route %s", transport)
+	}
 	r.RatePerSecond = rate
 	r.Destination = "https://example.invalid"
 	g.execute(g.owner, r, 400)
 	r.Destination = "timeline.v1"
+	stale := r
+	fake := *r.Route
+	fake.Epoch++
+	stale.Route = &fake
+	g.execute(g.owner, stale, 409)
 	s = g.execute(g.owner, r, 200)
-	if s.EventType != kind || len(s.Deliveries) > 0 || s.Destination != r.Destination {
+	if s.Route == nil || *s.Route != *r.Route || s.EventType != kind || len(s.Deliveries) > 0 || s.Destination != r.Destination {
 		t.Fatal("preview leaked data or mutated destination")
 	}
 	r = command(source, "approve", s.Revision, "")
@@ -939,7 +1025,7 @@ func (g pilotGate) exerciseRoutes(t *testing.T, admin *pgx.Conn, compose func(..
 		r := command(name, cmd, id)
 		s := g.execute(g.owner, r, want)
 		if want == 200 {
-			if s.Subscription != name || s.Transport == "" {
+			if s.Subscription != name || s.Route == nil {
 				t.Fatal("subscription identity")
 			}
 			revisions[name] = s.Revision
@@ -974,10 +1060,10 @@ func (g pilotGate) exerciseRoutes(t *testing.T, admin *pgx.Conn, compose func(..
 		}
 		return s.Deliveries[0].Receipt
 	}
-	activate("fast", "postgres", 100)
-	activate("broker", "jetstream", 100)
-	activate("constrained", "postgres", 1)
-	activate("failure", "postgres", 100)
+	activate("fast", "direct", 100)
+	activate("broker", "relay", 100)
+	activate("constrained", "direct", 1)
+	activate("failure", "direct", 100)
 	change(1)
 	waitOrderChanges(t, g.ctx, admin, 2)
 	pg, js := pending("fast", 1)[0], pending("broker", 1)[0]

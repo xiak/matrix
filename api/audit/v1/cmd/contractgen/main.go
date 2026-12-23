@@ -221,6 +221,8 @@ func structContracts() map[string]reflect.Type {
 		"ExchangeData":              openapi31.StructType[auditv1.ExchangeData](),
 		"ExchangeEvent":             openapi31.StructType[auditv1.ExchangeEvent](),
 		"ExchangeRequest":           openapi31.StructType[auditv1.ExchangeRequest](),
+		"ExchangeEventType":         openapi31.StructType[auditv1.ExchangeEventType](),
+		"ExchangeRoute":             openapi31.StructType[auditv1.ExchangeRoute](),
 		"ExchangeDelivery":          openapi31.StructType[auditv1.ExchangeDelivery](),
 		"ExchangeReplay":            openapi31.StructType[auditv1.ExchangeReplay](),
 		"ExchangeStatus":            openapi31.StructType[auditv1.ExchangeStatus](),
@@ -529,20 +531,22 @@ func exchangeRules(schemas object) {
 	request := properties("ExchangeRequest")
 	request["command"] = object{"enum": []string{"status", "register", "verify", "preview", "approve", "activate", "collect", "send", "reconcile", "pause", "resume", "revoke", "requestRedrive", "approveRedrive", "redrive", "startReplay", "advanceReplay", "cancelReplay"}}
 	request["subscription"] = object{"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"}
-	request["transport"] = object{"enum": []string{"postgres", "jetstream"}}
+	properties("ExchangeRoute")["id"] = request["subscription"]
+	properties("ExchangeRoute")["epoch"] = object{"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+	properties("ExchangeRoute")["digest"] = object{"type": "string", "pattern": "^[0-9a-f]{64}$"}
 	request["ratePerSecond"] = object{"type": "integer", "minimum": 1, "maximum": 100}
 	request["replayLimit"] = object{"type": "integer", "minimum": 1, "maximum": 1000}
 	request["replayId"] = openapi31.Ref("ID")
 	properties("ExchangeStatus")["subscription"] = request["subscription"]
 	properties("ExchangeStatus")["subscriptions"] = object{"type": "array", "items": request["subscription"], "maxItems": 16}
-	properties("ExchangeStatus")["transport"] = request["transport"]
+	properties("ExchangeStatus")["routes"].(object)["maxItems"] = 16
 	properties("ExchangeStatus")["ratePerSecond"] = request["ratePerSecond"]
 	properties("ExchangeReplay")["state"] = object{"enum": []string{"RUNNING", "COMPLETE", "CANCELLED", "EXPIRED", "INVALIDATED"}}
 	properties("ExchangeDelivery")["redrive"] = object{"enum": []string{"REQUESTED", "APPROVED"}}
 	properties("ExchangeDelivery")["failure"] = object{"enum": []string{"RECEIPT_MISSING", "RETRY_EXHAUSTED", "CONTENT_MISMATCH", "TRANSPORT_UNAVAILABLE", "RECEIVER_UNAVAILABLE"}}
 	request["producer"] = object{"enum": []string{"PAAS", "DEVOPS"}}
 	request["destination"] = object{"const": "timeline.v1"}
-	request["eventType"] = object{"enum": []string{"com.xiak.matrix.installation.created.v1", "com.xiak.matrix.installation.ready.v1", "com.xiak.matrix.pipeline-run.completed.v1"}}
+	properties("ExchangeStatus")["eventTypes"].(object)["maxItems"] = 64
 	request["subjectPrefix"] = object{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"}
 	request["deliveryId"] = openapi31.Ref("ID")
 	properties("ExchangeStatus")["producer"] = request["producer"]
@@ -554,17 +558,41 @@ func exchangeRules(schemas object) {
 	e["source"] = object{"type": "string", "pattern": "^urn:matrix:source:[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"}
 	id := object{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"}
 	e["id"] = id
-	variant := func(kind, schema, path, result string, data object, fields []string) object {
-		return object{"properties": object{
-			"type":       object{"const": "com.xiak.matrix." + kind + ".v1"},
-			"dataschema": object{"const": "urn:matrix:schema:" + schema + ":1.0.0"},
-			"subject":    object{"type": "string", "pattern": "^" + path + "/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
-			"data":       object{"allOf": []any{object{"properties": object{"result": object{"const": result}}}, data}, "required": fields},
-		}}
+	var variants []any
+	var types []string
+	seen := map[auditv1.Action]bool{}
+	seenTypes := map[string]bool{}
+	for _, offer := range auditv1.ExchangePublications() {
+		contract, ok := auditv1.ContractForAction(offer.Action)
+		if !ok || len(contract.Results) != 1 || seen[offer.Action] || seenTypes[offer.Event.Type] || offer.Event.Label == "" {
+			panic("ambiguous event publication")
+		}
+		seen[offer.Action], seenTypes[offer.Event.Type] = true, true
+		types = append(types, offer.Event.Type)
+		props := object{"result": object{"const": string(contract.Results[0])}, "operationRef": false, "outcome": false, "reason": false}
+		fields := []string{"result"}
+		data := object{"properties": props}
+		switch offer.Fields {
+		case auditv1.ResultOnly:
+		case auditv1.OperationReference:
+			props["operationRef"] = id
+			fields = append(fields, "operationRef")
+		case auditv1.PipelineOutcome:
+			props["outcome"] = object{"enum": []string{"SUCCEEDED", "FAILED", "CANCELLED", "MANUAL_INTERVENTION"}}
+			delete(props, "reason")
+			data["allOf"] = pipelineRunOutcomeRules()
+			fields = append(fields, "outcome", "reason")
+		default:
+			panic("unsupported export fields")
+		}
+		data["required"] = fields
+		variants = append(variants, object{"properties": object{
+			"type": object{"const": offer.Event.Type}, "dataschema": object{"const": offer.Schema},
+			"subject": object{"type": "string", "pattern": "^" + offer.Subject + "/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
+			"data":    data,
+		}})
 	}
-	schemas["ExchangeEvent"].(object)["oneOf"] = []any{
-		variant("installation.created", "installation-created", "service-installations", "ACCEPTED", object{"properties": object{"operationRef": id, "outcome": false, "reason": false}}, []string{"operationRef"}),
-		variant("installation.ready", "installation-ready", "service-installations", "SUCCEEDED", object{"properties": object{"operationRef": false, "outcome": false, "reason": false}}, []string{"result"}),
-		variant("pipeline-run.completed", "pipeline-run-completed", "pipeline-runs", "SUCCEEDED", object{"properties": object{"operationRef": false, "outcome": object{"enum": []string{"SUCCEEDED", "FAILED", "CANCELLED", "MANUAL_INTERVENTION"}}}, "allOf": pipelineRunOutcomeRules()}, []string{"outcome", "reason"}),
-	}
+	request["eventType"] = object{"enum": types}
+	properties("ExchangeEventType")["type"] = request["eventType"]
+	schemas["ExchangeEvent"].(object)["oneOf"] = variants
 }

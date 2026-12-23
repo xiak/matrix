@@ -223,22 +223,62 @@ type ExchangeData struct {
 	Reason       Reason  `json:"reason,omitempty"`
 }
 
+// ExchangePublications is the closed product export list. The underlying
+// action contract owns producer and result. Projection and OpenAPI consume
+// the same field sets. Adding an audit action alone never grants export.
+type ExchangeFields string
+
+const (
+	ResultOnly         ExchangeFields = "result"
+	OperationReference ExchangeFields = "operationRef"
+	PipelineOutcome    ExchangeFields = "outcome"
+)
+
+type ExchangeEventType struct {
+	Type  string `json:"type"`
+	Label string `json:"label"`
+}
+
+type ExchangePublication struct {
+	Action          Action
+	Event           ExchangeEventType
+	Schema, Subject string
+	Fields          ExchangeFields
+}
+
+func ExchangePublications() []ExchangePublication {
+	return []ExchangePublication{
+		{ActionManagedServiceInstallationCreated, ExchangeEventType{"com.xiak.matrix.installation.created.v1", "created"}, "urn:matrix:schema:installation-created:1.0.0", "service-installations", OperationReference},
+		{ActionManagedServiceInstallationReady, ExchangeEventType{"com.xiak.matrix.installation.ready.v1", "ready"}, "urn:matrix:schema:installation-ready:1.0.0", "service-installations", ResultOnly},
+		{ActionDevOpsPipelineRunCompleted, ExchangeEventType{"com.xiak.matrix.pipeline-run.completed.v1", "run"}, "urn:matrix:schema:pipeline-run-completed:1.0.0", "pipeline-runs", PipelineOutcome},
+	}
+}
+
+// ExchangeRoute is a public offer, not a driver name or credential. The
+// digest pins its approved delivery profile. A different epoch needs preview.
+type ExchangeRoute struct {
+	ID      string `json:"id"`
+	Epoch   uint64 `json:"epoch"`
+	Digest  string `json:"digest"`
+	Durable bool   `json:"durable"`
+}
+
 // ExchangeRequest never accepts an account, a publisher fact, a receipt or
 // a network address. The only destination is the local read-only projection.
 type ExchangeRequest struct {
-	Subscription  string `json:"subscription,omitempty"`
-	Transport     string `json:"transport,omitempty"`
-	RatePerSecond int    `json:"ratePerSecond,omitempty"`
-	ReplayID      string `json:"replayId,omitempty"`
-	ReplayLimit   int    `json:"replayLimit,omitempty"`
-	Command       string `json:"command"`
-	Producer      Source `json:"producer"`
-	RequestID     string `json:"requestId,omitempty"`
-	Revision      uint64 `json:"revision,omitempty"`
-	EventType     string `json:"eventType,omitempty"`
-	SubjectPrefix string `json:"subjectPrefix,omitempty"`
-	Destination   string `json:"destination,omitempty"`
-	DeliveryID    string `json:"deliveryId,omitempty"`
+	Subscription  string         `json:"subscription,omitempty"`
+	Route         *ExchangeRoute `json:"route,omitempty"`
+	RatePerSecond int            `json:"ratePerSecond,omitempty"`
+	ReplayID      string         `json:"replayId,omitempty"`
+	ReplayLimit   int            `json:"replayLimit,omitempty"`
+	Command       string         `json:"command"`
+	Producer      Source         `json:"producer"`
+	RequestID     string         `json:"requestId,omitempty"`
+	Revision      uint64         `json:"revision,omitempty"`
+	EventType     string         `json:"eventType,omitempty"`
+	SubjectPrefix string         `json:"subjectPrefix,omitempty"`
+	Destination   string         `json:"destination,omitempty"`
+	DeliveryID    string         `json:"deliveryId,omitempty"`
 }
 
 type ExchangeDelivery struct {
@@ -267,25 +307,26 @@ type ExchangeReplay struct {
 }
 
 type ExchangeStatus struct {
-	JetStreamEnabled bool               `json:"jetStreamEnabled"`
-	Subscription     string             `json:"subscription"`
-	Subscriptions    []string           `json:"subscriptions"`
-	Transport        string             `json:"transport"`
-	RatePerSecond    int                `json:"ratePerSecond"`
-	CanReplay        bool               `json:"canReplay"`
-	Replay           *ExchangeReplay    `json:"replay,omitempty"`
-	TenantID         TenantID           `json:"tenantId"`
-	Producer         Source             `json:"producer"`
-	Source           string             `json:"source,omitempty"`
-	Revision         uint64             `json:"revision"`
-	State            string             `json:"state"`
-	EventType        string             `json:"eventType,omitempty"`
-	SubjectPrefix    string             `json:"subjectPrefix,omitempty"`
-	Destination      string             `json:"destination,omitempty"`
-	CanApprove       bool               `json:"canApprove"`
-	CanOperate       bool               `json:"canOperate"`
-	More             bool               `json:"more"`
-	Deliveries       []ExchangeDelivery `json:"deliveries"`
+	EventTypes    []ExchangeEventType `json:"eventTypes"`
+	Routes        []ExchangeRoute     `json:"routes"`
+	Subscription  string              `json:"subscription"`
+	Subscriptions []string            `json:"subscriptions"`
+	Route         *ExchangeRoute      `json:"route,omitempty"`
+	RatePerSecond int                 `json:"ratePerSecond"`
+	CanReplay     bool                `json:"canReplay"`
+	Replay        *ExchangeReplay     `json:"replay,omitempty"`
+	TenantID      TenantID            `json:"tenantId"`
+	Producer      Source              `json:"producer"`
+	Source        string              `json:"source,omitempty"`
+	Revision      uint64              `json:"revision"`
+	State         string              `json:"state"`
+	EventType     string              `json:"eventType,omitempty"`
+	SubjectPrefix string              `json:"subjectPrefix,omitempty"`
+	Destination   string              `json:"destination,omitempty"`
+	CanApprove    bool                `json:"canApprove"`
+	CanOperate    bool                `json:"canOperate"`
+	More          bool                `json:"more"`
+	Deliveries    []ExchangeDelivery  `json:"deliveries"`
 }
 
 // SiteRequest manages a pre-provisioned, tenant-local Linux file source.

@@ -5,12 +5,9 @@ import { useFormatter, useTranslations } from "next-intl";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { Alert, Badge, Button, Card, ContentPage, FormField, Input, Select, Table, TableSkeleton, Typography } from "@ui/xiak";
-import { siteCommand, type SiteCommand, type SiteStatus, exchange, timeline, subscriptionName, type Timeline, type Subscription, type Producer } from "../repositories/eventExchange";
+import { siteCommand, type DeliveryRoute, type SiteCommand, type SiteStatus, exchange, timeline, subscriptionName, type Timeline, type Subscription, type Producer } from "../repositories/eventExchange";
 import styles from "./AuditWorkspace.module.css";
 
-const created = "com.xiak.matrix.installation.created.v1";
-const ready = "com.xiak.matrix.installation.ready.v1";
-const completed = "com.xiak.matrix.pipeline-run.completed.v1";
 type Props = { credential: string; tenantId: string; onBack: () => void };
 
 export function EventTimeline({ credential, tenantId, onBack }: Props) {
@@ -22,13 +19,21 @@ export function EventTimeline({ credential, tenantId, onBack }: Props) {
   const [status, setStatus] = useState<Subscription>();
   const [name, setName] = useState("default");
   const [names, setNames] = useState<string[]>([]);
-  const [transport, setTransport] = useState("postgres");
+  const [transport, setTransport] = useState("");
+  const selected = status?.routes.find(route => route.id === transport);
+  const available = !status?.route || status.routes.some(route => route.id === status.route?.id &&
+    route.epoch === status.route.epoch && route.digest === status.route.digest && route.durable === status.route.durable);
+  const eventOptions = status?.eventTypes.map(item => {
+    const label = item.label as Parameters<typeof t>[0];
+    return { value: item.type, label: t.has(label) ? t(label) : item.type };
+  }) ?? [];
+  const routeTitle = (route: DeliveryRoute) => `${route.id} · v${route.epoch} · ${t(route.durable ? "relayed" : "direct")}`;
   const [rate, setRate] = useState("20");
   const [limit, setLimit] = useState("25");
   const validName = subscriptionName.test(name);
   const validRate = /^[1-9]\d?$|^100$/.test(rate);
   const validLimit = /^[1-9]\d{0,2}$|^1000$/.test(limit);
-  const [filter, setFilter] = useState(created);
+  const [filter, setFilter] = useState("");
   const [prefix, setPrefix] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
@@ -66,8 +71,8 @@ export function EventTimeline({ credential, tenantId, onBack }: Props) {
     setConfirm(false);
     setError("");
     setPrefix("");
-    setFilter(nextProducer === "PAAS" ? created : completed);
-    setTransport("postgres");
+    setFilter("");
+    setTransport("");
     setRate("20");
     setLimit("25");
   }
@@ -82,7 +87,7 @@ export function EventTimeline({ credential, tenantId, onBack }: Props) {
     try {
       const request = command === "status" ? { command } : {
         command, requestId: crypto.randomUUID(), revision: status?.revision || undefined, deliveryId,
-        ...(command === "preview" ? { destination: "timeline.v1", eventType: filter, subjectPrefix: prefix || undefined, transport, ratePerSecond: Number(rate) } : {}),
+        ...(command === "preview" ? { destination: "timeline.v1", eventType: filter, subjectPrefix: prefix || undefined, route: selected, ratePerSecond: Number(rate) } : {}),
         ...(command === "startReplay" ? { replayLimit: Number(limit) } : {}),
         ...(command === "advanceReplay" || command === "cancelReplay" ? { replayId: status?.replay?.id } : {})
       };
@@ -90,10 +95,10 @@ export function EventTimeline({ credential, tenantId, onBack }: Props) {
       if (active.current !== id) return;
       setStatus(data);
       setNames(data.subscriptions);
-      setTransport(data.transport);
+      setTransport(data.route?.id ?? data.routes[0]?.id ?? "");
       setRate(String(data.ratePerSecond));
+      setFilter(data.eventType ?? data.eventTypes[0]?.type ?? "");
       if (data.eventType) {
-        setFilter(data.eventType);
         setPrefix(data.subjectPrefix ?? "");
       }
     } catch (err) {
@@ -114,7 +119,8 @@ export function EventTimeline({ credential, tenantId, onBack }: Props) {
   }
 
   const action = (command: Parameters<typeof t>[0], deliveryId?: string) => <Button key={command} disabled={busy || !validName ||
-    (command === "preview" && !validRate) || (command === "startReplay" && !validLimit)} variant="secondary" onClick={() => void run(command, deliveryId)}>{t(command)}</Button>;
+    (!available && !["status", "preview", "pause", "revoke", "reconcile", "cancelReplay"].includes(command)) ||
+    (command === "preview" && (!validRate || !selected || !status?.eventTypes.some(item => item.type === filter))) || (command === "startReplay" && !validLimit)} variant="secondary" onClick={() => void run(command, deliveryId)}>{t(command)}</Button>;
   const state = status?.state;
   return <section className={styles.stack}>
     <ContentPage.Heading title={t("title")} scrollKey="audit-timeline" back={{ label: t("back"), onClick: onBack }} focus />
@@ -153,11 +159,12 @@ export function EventTimeline({ credential, tenantId, onBack }: Props) {
           {action("status")}
           {status && <Badge>{t(status.state)} · {status.revision}</Badge>}
         </div>
-        {status?.eventType && <Typography.Text>{status.eventType} · {status.subjectPrefix || t("all")} → {status.destination} · {status.transport === "postgres" ? "PostgreSQL" : "JetStream"} · {t("rateSummary", { count: status.ratePerSecond })}</Typography.Text>}
+        {status?.eventType && <Typography.Text>{status.eventType} · {status.subjectPrefix || t("all")} → {status.destination} · {status.route ? routeTitle(status.route) : t("routeWithdrawn")} · {t("rateSummary", { count: status.ratePerSecond })}</Typography.Text>}
+        {!available && <Alert status="warning">{t("routeWithdrawn")}</Alert>}
         {status?.canOperate && (state === "VERIFIED" || state === "PREVIEWED") && <div className={styles.subscriptionControls}>
-          <FormField label={t("phase")}><Select disabled={busy} aria-label={t("phase")} options={producer === "PAAS" ? [{ value: created, label: t("created") }, { value: ready, label: t("ready") }] : [{ value: completed, label: t("run") }]} value={filter} onValueChange={setFilter} /></FormField>
+          <FormField label={t("phase")}><Select disabled={busy} aria-label={t("phase")} options={eventOptions} value={filter} onValueChange={setFilter} /></FormField>
           <FormField label={t("prefix")}><Input disabled={busy} aria-label={t("prefix")} maxLength={128} value={prefix} onChange={(e) => setPrefix(e.target.value)} /></FormField>
-          <FormField label={t("transport")}><Select aria-label={t("transport")} disabled={busy} options={[{ value: "postgres", label: "PostgreSQL" }, ...(status.jetStreamEnabled ? [{ value: "jetstream", label: "JetStream" }] : [])]} value={transport} onValueChange={setTransport} /></FormField>
+          <FormField label={t("transport")}><Select aria-label={t("transport")} disabled={busy} options={status.routes.map(route => ({ value: route.id, label: routeTitle(route) }))} value={selected?.id ?? ""} onValueChange={setTransport} /></FormField>
           <FormField label={t("rate")}><Input aria-label={t("rate")} inputMode="numeric" disabled={busy} maxLength={3} value={rate} onChange={e => setRate(e.target.value)} /></FormField>
           {action("preview")}
         </div>}

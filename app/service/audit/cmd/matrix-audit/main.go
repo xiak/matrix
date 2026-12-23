@@ -135,11 +135,12 @@ func run(ctx context.Context) error {
 			if os.Getenv("MATRIX_AUDIT_SITES") == "1" {
 				sites = &site.Control{Identity: workflow, Registry: sitedb.Registry{Pool: pool}}
 			}
-			pilot = &exchange.Service{Outlet: workflow, Ledger: &ledger.Ledger{Pool: pool}}
+			pilot = &exchange.Service{Outlet: workflow, Ledger: &ledger.Ledger{Pool: pool}, Routes: []exchange.Route{exchange.Bind("direct", 1, "local-transaction-v1", nil)}}
 			if secret := os.Getenv("MATRIX_AUDIT_JETSTREAM_PASSWORD_FILE"); secret != "" {
 				if password, readErr := processconfig.ReadText(secret, 256, true); readErr == nil && len(password) >= 32 {
-					pilot.Broker = ledger.NewBroker(password)
-					defer pilot.Broker.Close()
+					broker := ledger.NewBroker(password)
+					defer broker.Close()
+					pilot.Routes = append(pilot.Routes, exchange.Bind("relay", 1, "internal-stream-inbox-v1", broker))
 				} else {
 					fmt.Fprintln(os.Stderr, "Optional event handoff configuration unavailable")
 				}

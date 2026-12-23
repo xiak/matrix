@@ -78,10 +78,42 @@ CREATE TABLE IF NOT EXISTS exchange.subscriptions (
     CHECK (state NOT IN ('APPROVED','ACTIVE','PAUSED') OR (owner_id<>'' AND reviewer<>'' AND event_type<>''))
 );
 ALTER TABLE exchange.subscriptions
-    ADD COLUMN IF NOT EXISTS transport text NOT NULL DEFAULT 'postgres' CHECK(transport IN ('postgres','jetstream')),
+    ADD COLUMN IF NOT EXISTS transport text NOT NULL DEFAULT 'postgres',
     ADD COLUMN IF NOT EXISTS rate integer NOT NULL DEFAULT 20 CHECK(rate BETWEEN 1 AND 100),
     ADD COLUMN IF NOT EXISTS next_send timestamptz,
     ADD COLUMN IF NOT EXISTS next_replay timestamptz;
+-- Convert the two installed T04 profiles once, under the same exclusive
+-- transaction as the schema change. No update of events, claims or receipts.
+DO $profiles$
+BEGIN
+ IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='exchange.subscriptions'::regclass
+     AND attname='route_epoch' AND NOT attisdropped) THEN
+    ALTER TABLE exchange.subscriptions NO FORCE ROW LEVEL SECURITY;
+    ALTER TABLE exchange.subscriptions
+      DROP CONSTRAINT IF EXISTS subscriptions_transport_check,
+      ALTER COLUMN transport SET DEFAULT '',
+      ADD COLUMN route_epoch bigint NOT NULL DEFAULT 0,
+      ADD COLUMN route_digest text NOT NULL DEFAULT '',
+      ADD COLUMN requires_inbox boolean NOT NULL DEFAULT false;
+    -- A single-route installation predating T04 had only local delivery.
+    UPDATE exchange.subscriptions SET
+      requires_inbox=transport='jetstream',route_epoch=1,
+      route_digest=encode(sha256(CASE WHEN transport='jetstream'
+         THEN 'timeline.v1/internal-stream-inbox-v1'::bytea ELSE 'timeline.v1/local-transaction-v1'::bytea END),'hex'),
+      transport=CASE WHEN transport='jetstream' THEN 'relay' ELSE 'direct' END
+      WHERE event_type<>'' AND transport IN ('postgres','jetstream');
+    UPDATE exchange.subscriptions SET state='QUARANTINED', revision=revision+1
+      WHERE event_type<>'' AND route_epoch=0;
+    UPDATE exchange.subscriptions SET transport='' WHERE route_epoch=0 AND event_type='';
+    ALTER TABLE exchange.subscriptions ADD CONSTRAINT delivery_profile CHECK(
+      (route_epoch=0 AND route_digest='' AND NOT requires_inbox
+       AND ((event_type='' AND transport='') OR state IN ('QUARANTINED','REVOKED')))
+      OR (transport ~ '^[a-z][a-z0-9-]{0,31}$' AND route_epoch BETWEEN 1 AND 9007199254740991
+          AND route_digest ~ '^[0-9a-f]{64}$'));
+    ALTER TABLE exchange.subscriptions FORCE ROW LEVEL SECURITY;
+ END IF;
+END
+$profiles$;
 CREATE TABLE IF NOT EXISTS exchange.commands (
     scope text NOT NULL, principal text NOT NULL, request_id text NOT NULL,
     producer text NOT NULL, subscription text NOT NULL DEFAULT 'default', decision text NOT NULL, command text NOT NULL,
@@ -177,7 +209,7 @@ GRANT INSERT ON exchange.commands,exchange.accepted,exchange.deliveries,exchange
     exchange.inbox,exchange.replay_manifest,exchange.rebuilt TO matrix_exchange_runtime;
 GRANT INSERT(scope,producer) ON exchange.sources TO matrix_exchange_runtime;
 GRANT INSERT(scope,producer,subscription), UPDATE(state,revision,owner_id,reviewer,event_type,prefix,position,
-    rate,transport,next_send,next_replay) ON exchange.subscriptions TO matrix_exchange_runtime;
+    rate,transport,route_epoch,route_digest,requires_inbox,next_send,next_replay) ON exchange.subscriptions TO matrix_exchange_runtime;
 GRANT UPDATE(state,generation,receipt,attempts,failure,retry_at,requester,approver,approved_revision,approval_until)
     ON exchange.deliveries TO matrix_exchange_runtime;
 GRANT INSERT(scope,producer,subscription,actor,revision), UPDATE(state) ON exchange.replays TO matrix_exchange_runtime;

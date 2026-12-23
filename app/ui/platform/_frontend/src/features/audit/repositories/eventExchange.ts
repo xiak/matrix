@@ -9,9 +9,17 @@ const deliveryStates = ["UNKNOWN", "PENDING", "CONFIRMED", "QUARANTINED", "DEAD"
 const replayStates = ["RUNNING", "COMPLETE", "CANCELLED", "EXPIRED", "INVALIDATED"] as const;
 const failures = ["RECEIPT_MISSING", "RETRY_EXHAUSTED", "CONTENT_MISMATCH", "TRANSPORT_UNAVAILABLE", "RECEIVER_UNAVAILABLE"] as const;
 export const subscriptionName = /^[a-z][a-z0-9-]{0,31}$/;
+export type DeliveryRoute = { id: string; epoch: number; digest: string; durable: boolean };
+
+function validRoute(route: DeliveryRoute) {
+  return typeof route?.id === "string" && subscriptionName.test(route.id) &&
+    typeof route.durable === "boolean" && Number.isSafeInteger(route.epoch) && route.epoch > 0 &&
+    typeof route.digest === "string" && /^[0-9a-f]{64}$/.test(route.digest);
+}
+
 export type Subscription = {
-  subscription: string; subscriptions: string[]; transport: "postgres" | "jetstream"; ratePerSecond: number;
-  canReplay: boolean; jetStreamEnabled: boolean;
+  subscription: string; subscriptions: string[]; route?: DeliveryRoute; routes: DeliveryRoute[]; eventTypes: { type: string; label: string }[]; ratePerSecond: number;
+  canReplay: boolean;
   replay?: { id: string; revision: number; state: typeof replayStates[number]; selected: number; completed: number; digest?: string };
   tenantId: string; producer: Producer; source?: string; state: typeof states[number]; revision: number;
   canApprove: boolean; canOperate: boolean; eventType?: string; subjectPrefix?: string; destination?: string; more: boolean;
@@ -42,8 +50,16 @@ export async function exchange(credential: string, tenantId: string, producer: P
   if (result?.tenantId !== tenantId || result.producer !== producer || !states.includes(result.state) || !Number.isSafeInteger(result.revision) ||
     result.subscription !== subscription || !subscriptionName.test(subscription) || !Array.isArray(result.subscriptions) ||
     result.subscriptions.length > 16 || result.subscriptions.some(name => typeof name !== "string" || !subscriptionName.test(name)) ||
-    !["postgres", "jetstream"].includes(result.transport) || !Number.isInteger(result.ratePerSecond) || result.ratePerSecond < 1 || result.ratePerSecond > 100 ||
-    typeof result.canReplay !== "boolean" || typeof result.jetStreamEnabled !== "boolean" ||
+    !Array.isArray(result.eventTypes) || result.eventTypes.length > 64 ||
+    result.eventTypes.some(item => typeof item?.type !== "string" || !/^[a-z][a-z0-9.-]{0,127}$/.test(item.type) ||
+      typeof item.label !== "string" || !/^[a-z][A-Za-z0-9]{0,31}$/.test(item.label)) ||
+    new Set(result.eventTypes.map(item => item.type)).size !== result.eventTypes.length ||
+    !Array.isArray(result.routes) || result.routes.length > 16 || result.routes.some(route => !validRoute(route)) ||
+    new Set(result.routes.map(route => route.id)).size !== result.routes.length ||
+    (result.route !== undefined && !validRoute(result.route)) ||
+    (!!result.eventType && !result.route && !["QUARANTINED", "REVOKED"].includes(result.state)) ||
+    !Number.isInteger(result.ratePerSecond) || result.ratePerSecond < 1 || result.ratePerSecond > 100 ||
+    typeof result.canReplay !== "boolean" ||
     (result.replay && (!result.canReplay || !result.replay.id || !replayStates.includes(result.replay.state) ||
       !Number.isInteger(result.replay.completed) || !Number.isInteger(result.replay.selected) ||
       result.replay.completed < 0 || result.replay.selected > 1000 || result.replay.completed > result.replay.selected ||

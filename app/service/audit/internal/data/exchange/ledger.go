@@ -85,15 +85,15 @@ func (l *Ledger) within(ctx context.Context, p domain.Principal, r auditv1.Excha
 
 func load(ctx context.Context, tx pgx.Tx, r auditv1.ExchangeRequest, lock bool) (domain.Subscription, error) {
 	var s domain.Subscription
-	query := `SELECT alias::text,state,revision,owner_id,reviewer,event_type,prefix,position,transport,rate
+	query := `SELECT alias::text,state,revision,owner_id,reviewer,event_type,prefix,position,transport,route_epoch,route_digest,requires_inbox,rate
  FROM exchange.subscriptions s JOIN exchange.sources USING(scope,producer)
  WHERE scope=` + current + ` AND producer=$1 AND subscription=$2`
 	if lock {
 		query += " FOR UPDATE OF s"
 	}
-	err := tx.QueryRow(ctx, query, r.Producer, domain.Name(r)).Scan(&s.Alias, &s.State, &s.Revision, &s.Owner, &s.Reviewer, &s.EventType, &s.SubjectPrefix, &s.Position, &s.Transport, &s.Rate)
+	err := tx.QueryRow(ctx, query, r.Producer, domain.Name(r)).Scan(&s.Alias, &s.State, &s.Revision, &s.Owner, &s.Reviewer, &s.EventType, &s.SubjectPrefix, &s.Position, &s.Route.ID, &s.Route.Epoch, &s.Route.Digest, &s.Route.Durable, &s.Rate)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.Subscription{State: "UNREGISTERED", Transport: domain.Postgres, Rate: domain.DefaultRate}, nil
+		return domain.Subscription{State: "UNREGISTERED", Rate: domain.DefaultRate}, nil
 	}
 	return s, err
 }
@@ -108,7 +108,7 @@ func (l *Ledger) Current(ctx context.Context, p domain.Principal, r auditv1.Exch
 	return s, err
 }
 
-func (l *Ledger) Commit(ctx context.Context, p domain.Principal, r auditv1.ExchangeRequest, digest string, head uint64, batch usecase.Batch) (uint64, error) {
+func (l *Ledger) Commit(ctx context.Context, p domain.Principal, r auditv1.ExchangeRequest, digest string, head uint64, batch usecase.Batch, routes []auditv1.ExchangeRoute) (uint64, error) {
 	var generation uint64
 	var conflict bool
 	err := l.within(ctx, p, r, func(tx pgx.Tx, _ domain.Grant) error {
@@ -141,6 +141,9 @@ func (l *Ledger) Commit(ctx context.Context, p domain.Principal, r auditv1.Excha
 			return nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err = s.CheckRoute(r, routes); err != nil {
 			return err
 		}
 		next, err := s.Apply(p.User, r, head)
@@ -192,8 +195,8 @@ func (l *Ledger) Commit(ctx context.Context, p domain.Principal, r auditv1.Excha
 			}
 		}
 		if next != s {
-			if _, err = tx.Exec(ctx, `UPDATE exchange.subscriptions SET state=$2,revision=$3,owner_id=$4,reviewer=$5,event_type=$6,prefix=$7,position=$8,transport=$9,rate=$10
-            WHERE scope=`+current+` AND producer=$1 AND subscription=$11`, r.Producer, next.State, next.Revision, next.Owner, next.Reviewer, next.EventType, next.SubjectPrefix, int64(next.Position), next.Transport, next.Rate, domain.Name(r)); err != nil {
+			if _, err = tx.Exec(ctx, `UPDATE exchange.subscriptions SET state=$2,revision=$3,owner_id=$4,reviewer=$5,event_type=$6,prefix=$7,position=$8,transport=$9,rate=$10,route_epoch=$12,route_digest=$13,requires_inbox=$14
+            WHERE scope=`+current+` AND producer=$1 AND subscription=$11`, r.Producer, next.State, next.Revision, next.Owner, next.Reviewer, next.EventType, next.SubjectPrefix, int64(next.Position), next.Route.ID, next.Rate, domain.Name(r), next.Route.Epoch, next.Route.Digest, next.Route.Durable); err != nil {
 				return err
 			}
 		}
@@ -245,7 +248,10 @@ func (l *Ledger) Status(ctx context.Context, p domain.Principal, r auditv1.Excha
 		if err != nil {
 			return err
 		}
-		out.Transport, out.RatePerSecond, out.CanReplay = s.Transport, s.Rate, g.Replay
+		out.RatePerSecond, out.CanReplay = s.Rate, g.Replay
+		if domain.ValidRoute(s.Route) {
+			out.Route = &s.Route
+		}
 		if err = tx.QueryRow(ctx, `SELECT ARRAY(SELECT subscription FROM exchange.subscriptions
         WHERE scope=`+current+` AND producer=$1 ORDER BY subscription)`, r.Producer).Scan(&out.Subscriptions); err != nil {
 			return err

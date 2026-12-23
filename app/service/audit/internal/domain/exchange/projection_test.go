@@ -29,7 +29,7 @@ func TestStableClosedProjection(t *testing.T) {
 	e.Result = auditv1.ResultSucceeded
 	e.OperationID = ""
 	ready, err := Project("s7a", auditv1.SourcePaaS, e)
-	if err != nil || ready.Type != Ready || ready.Data.OperationRef != "" || ready.Subject != view.Subject {
+	if err != nil || ready.Type != "com.xiak.matrix.installation.ready.v1" || ready.Data.OperationRef != "" || ready.Subject != view.Subject {
 		t.Fatal(ready, err)
 	}
 	e.Actor = auditv1.ActorReference{Type: auditv1.ActorSystem, ID: "system-devops-run-worker"}

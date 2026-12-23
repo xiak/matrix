@@ -10884,26 +10884,19 @@
           {
             "properties": {
               "data": {
-                "allOf": [
-                  {
-                    "properties": {
-                      "result": {
-                        "const": "ACCEPTED"
-                      }
-                    }
+                "properties": {
+                  "operationRef": {
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                    "type": "string"
                   },
-                  {
-                    "properties": {
-                      "operationRef": {
-                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
-                        "type": "string"
-                      },
-                      "outcome": false,
-                      "reason": false
-                    }
+                  "outcome": false,
+                  "reason": false,
+                  "result": {
+                    "const": "ACCEPTED"
                   }
-                ],
+                },
                 "required": [
+                  "result",
                   "operationRef"
                 ]
               },
@@ -10922,22 +10915,14 @@
           {
             "properties": {
               "data": {
-                "allOf": [
-                  {
-                    "properties": {
-                      "result": {
-                        "const": "SUCCEEDED"
-                      }
-                    }
-                  },
-                  {
-                    "properties": {
-                      "operationRef": false,
-                      "outcome": false,
-                      "reason": false
-                    }
+                "properties": {
+                  "operationRef": false,
+                  "outcome": false,
+                  "reason": false,
+                  "result": {
+                    "const": "SUCCEEDED"
                   }
-                ],
+                },
                 "required": [
                   "result"
                 ]
@@ -10959,119 +10944,112 @@
               "data": {
                 "allOf": [
                   {
-                    "properties": {
-                      "result": {
-                        "const": "SUCCEEDED"
+                    "if": {
+                      "properties": {
+                        "outcome": {
+                          "const": "SUCCEEDED"
+                        }
+                      },
+                      "required": [
+                        "outcome"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "reason": {
+                          "enum": [
+                            "COMPLETED"
+                          ]
+                        }
                       }
                     }
                   },
                   {
-                    "allOf": [
-                      {
-                        "if": {
-                          "properties": {
-                            "outcome": {
-                              "const": "SUCCEEDED"
-                            }
-                          },
-                          "required": [
-                            "outcome"
-                          ]
-                        },
-                        "then": {
-                          "properties": {
-                            "reason": {
-                              "enum": [
-                                "COMPLETED"
-                              ]
-                            }
-                          }
+                    "if": {
+                      "properties": {
+                        "outcome": {
+                          "const": "FAILED"
                         }
                       },
-                      {
-                        "if": {
-                          "properties": {
-                            "outcome": {
-                              "const": "FAILED"
-                            }
-                          },
-                          "required": [
-                            "outcome"
+                      "required": [
+                        "outcome"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "reason": {
+                          "enum": [
+                            "SOURCE_UNAVAILABLE",
+                            "COMMIT_MISMATCH",
+                            "EXECUTOR_UNAVAILABLE",
+                            "VERIFICATION_FAILED",
+                            "DEADLINE_EXCEEDED",
+                            "REPORT_UNAVAILABLE",
+                            "REPORT_CONFLICT"
                           ]
-                        },
-                        "then": {
-                          "properties": {
-                            "reason": {
-                              "enum": [
-                                "SOURCE_UNAVAILABLE",
-                                "COMMIT_MISMATCH",
-                                "EXECUTOR_UNAVAILABLE",
-                                "VERIFICATION_FAILED",
-                                "DEADLINE_EXCEEDED",
-                                "REPORT_UNAVAILABLE",
-                                "REPORT_CONFLICT"
-                              ]
-                            }
-                          }
-                        }
-                      },
-                      {
-                        "if": {
-                          "properties": {
-                            "outcome": {
-                              "const": "CANCELLED"
-                            }
-                          },
-                          "required": [
-                            "outcome"
-                          ]
-                        },
-                        "then": {
-                          "properties": {
-                            "reason": {
-                              "enum": [
-                                "CANCELLED"
-                              ]
-                            }
-                          }
-                        }
-                      },
-                      {
-                        "if": {
-                          "properties": {
-                            "outcome": {
-                              "const": "MANUAL_INTERVENTION"
-                            }
-                          },
-                          "required": [
-                            "outcome"
-                          ]
-                        },
-                        "then": {
-                          "properties": {
-                            "reason": {
-                              "enum": [
-                                "RECONCILIATION_EXHAUSTED"
-                              ]
-                            }
-                          }
                         }
                       }
-                    ],
-                    "properties": {
-                      "operationRef": false,
-                      "outcome": {
-                        "enum": [
-                          "SUCCEEDED",
-                          "FAILED",
-                          "CANCELLED",
-                          "MANUAL_INTERVENTION"
-                        ]
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "outcome": {
+                          "const": "CANCELLED"
+                        }
+                      },
+                      "required": [
+                        "outcome"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "reason": {
+                          "enum": [
+                            "CANCELLED"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "outcome": {
+                          "const": "MANUAL_INTERVENTION"
+                        }
+                      },
+                      "required": [
+                        "outcome"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "reason": {
+                          "enum": [
+                            "RECONCILIATION_EXHAUSTED"
+                          ]
+                        }
                       }
                     }
                   }
                 ],
+                "properties": {
+                  "operationRef": false,
+                  "outcome": {
+                    "enum": [
+                      "SUCCEEDED",
+                      "FAILED",
+                      "CANCELLED",
+                      "MANUAL_INTERVENTION"
+                    ]
+                  },
+                  "result": {
+                    "const": "SUCCEEDED"
+                  }
+                },
                 "required": [
+                  "result",
                   "outcome",
                   "reason"
                 ]
@@ -11129,6 +11107,26 @@
           "specversion",
           "subject",
           "time",
+          "type"
+        ],
+        "type": "object"
+      },
+      "ExchangeEventType": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "com.xiak.matrix.installation.created.v1",
+              "com.xiak.matrix.installation.ready.v1",
+              "com.xiak.matrix.pipeline-run.completed.v1"
+            ]
+          }
+        },
+        "required": [
+          "label",
           "type"
         ],
         "type": "object"
@@ -11245,6 +11243,9 @@
             "minimum": 0,
             "type": "integer"
           },
+          "route": {
+            "$ref": "#/components/schemas/ExchangeRoute"
+          },
           "subjectPrefix": {
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
             "type": "string"
@@ -11252,17 +11253,39 @@
           "subscription": {
             "pattern": "^[a-z][a-z0-9-]{0,31}$",
             "type": "string"
-          },
-          "transport": {
-            "enum": [
-              "postgres",
-              "jetstream"
-            ]
           }
         },
         "required": [
           "command",
           "producer"
+        ],
+        "type": "object"
+      },
+      "ExchangeRoute": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "durable": {
+            "type": "boolean"
+          },
+          "epoch": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^[a-z][a-z0-9-]{0,31}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "digest",
+          "durable",
+          "epoch",
+          "id"
         ],
         "type": "object"
       },
@@ -11291,8 +11314,12 @@
           "eventType": {
             "type": "string"
           },
-          "jetStreamEnabled": {
-            "type": "boolean"
+          "eventTypes": {
+            "items": {
+              "$ref": "#/components/schemas/ExchangeEventType"
+            },
+            "maxItems": 64,
+            "type": "array"
           },
           "more": {
             "type": "boolean"
@@ -11315,6 +11342,16 @@
             "maximum": 9007199254740991,
             "minimum": 0,
             "type": "integer"
+          },
+          "route": {
+            "$ref": "#/components/schemas/ExchangeRoute"
+          },
+          "routes": {
+            "items": {
+              "$ref": "#/components/schemas/ExchangeRoute"
+            },
+            "maxItems": 16,
+            "type": "array"
           },
           "source": {
             "type": "string"
@@ -11339,12 +11376,6 @@
           },
           "tenantId": {
             "$ref": "#/components/schemas/TenantID"
-          },
-          "transport": {
-            "enum": [
-              "postgres",
-              "jetstream"
-            ]
           }
         },
         "required": [
@@ -11352,16 +11383,16 @@
           "canOperate",
           "canReplay",
           "deliveries",
-          "jetStreamEnabled",
+          "eventTypes",
           "more",
           "producer",
           "ratePerSecond",
           "revision",
+          "routes",
           "state",
           "subscription",
           "subscriptions",
-          "tenantId",
-          "transport"
+          "tenantId"
         ],
         "type": "object"
       },

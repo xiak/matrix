@@ -332,7 +332,7 @@ describe("EventTimeline", () => {
   it("distinguishes recording a cancellation from a successful run and restricts the preview author", async () => {
     const { user, fetchMock } = await renderLiveEvidence({}, [evidencePage({}), window, {
       tenantId: window.tenantId, producer: "PAAS", state: "PREVIEWED", revision: 3, eventType: "com.xiak.matrix.installation.ready.v1",
-      subscription: "default", subscriptions: ["default"], transport: "postgres", ratePerSecond: 20, canReplay: false, jetStreamEnabled: false,
+      subscription: "default", subscriptions: ["default"], eventTypes: [{ type: "com.xiak.matrix.installation.ready.v1", label: "ready" }], route: { id: "private", epoch: 1, digest: "a".repeat(64), durable: false }, routes: [{ id: "private", epoch: 1, digest: "a".repeat(64), durable: false }], ratePerSecond: 20, canReplay: false,
       destination: "timeline.v1", canOperate: true, canApprove: false, deliveries: [], more: false
     }]);
     await user.click(await screen.findByRole("button", { name: "操作时间线" }));
@@ -344,10 +344,30 @@ describe("EventTimeline", () => {
     expect(JSON.parse(fetchMock.mock.calls[2]![1].body)).toEqual({ command: "status", producer: "PAAS", subscription: "default" });
   });
 
+  it("does not silently rebind an approved subscription when a route is replaced", async () => {
+    const approved = { id: "regional", epoch: 1, digest: "b".repeat(64), durable: true };
+    const { user } = await renderLiveEvidence({}, [evidencePage({}), window, {
+      tenantId: window.tenantId, producer: "PAAS", state: "ACTIVE", revision: 5, eventType: "com.xiak.matrix.installation.ready.v1",
+      subscription: "default", subscriptions: ["default"], eventTypes: [{ type: "com.xiak.matrix.installation.ready.v1", label: "ready" }], route: approved, routes: [{ ...approved, epoch: 2 }],
+      ratePerSecond: 20, canReplay: true, destination: "timeline.v1", canOperate: true, canApprove: false, deliveries: [], more: false
+    }]);
+    await user.click(await screen.findByRole("button", { name: "操作时间线" }));
+    await screen.findByText(/流水线终态 · CANCELLED/);
+    await user.click(screen.getByRole("button", { name: "查看订阅状态" }));
+    await screen.findByText(/已批准的投递路径不可用/);
+    expect(screen.getByText(/regional · v1 · 持久中转/)).toBeTruthy();
+    for (const name of ["收取新事件", "创建回放"]) {
+      expect(screen.getByRole("button", { name }).hasAttribute("disabled")).toBe(true);
+    }
+    for (const name of ["暂停", "撤销订阅"]) {
+      expect(screen.getByRole("button", { name }).hasAttribute("disabled")).toBe(false);
+    }
+  });
+
   it("keeps failed deliveries distinct from a read-only rebuild and requests a scoped approval", async () => {
     const event = { type: "com.xiak.matrix.installation.created.v1", source: "urn:matrix:source:p", subject: "service-installations/orders", data: { result: "ACCEPTED" } };
     const status = { tenantId: window.tenantId, producer: "PAAS", state: "ACTIVE", revision: 5, eventType: event.type, source: event.source,
-      subscription: "billing", subscriptions: ["billing", "default"], transport: "jetstream", ratePerSecond: 10, canReplay: true, jetStreamEnabled: true,
+      subscription: "billing", subscriptions: ["billing", "default"], eventTypes: [{ type: event.type, label: "created" }], route: { id: "regional", epoch: 1, digest: "a".repeat(64), durable: true }, routes: [{ id: "regional", epoch: 1, digest: "a".repeat(64), durable: true }], ratePerSecond: 10, canReplay: true,
       destination: "timeline.v1", canOperate: true, canApprove: false, more: false,
       deliveries: [{ id: "delivery-42", state: "DEAD", event, attempts: 3, failure: "RETRY_EXHAUSTED", canRedrive: false, canApproveRedrive: false }]
     };
