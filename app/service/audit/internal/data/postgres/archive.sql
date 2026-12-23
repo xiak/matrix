@@ -5,7 +5,7 @@ BEGIN;
 DO $roles$
 DECLARE r text;
 BEGIN
- FOREACH r IN ARRAY ARRAY['matrix_archive_owner','matrix_archive_operator','matrix_archive_worker'] LOOP
+ FOREACH r IN ARRAY ARRAY['matrix_archive_owner','matrix_archive_operator','matrix_archive_worker','matrix_archive_publisher','matrix_archive_freeze','matrix_archive_release','matrix_archive_rotate'] LOOP
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname=r) THEN
    EXECUTE format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOBYPASSRLS',r);
   END IF;
@@ -19,7 +19,7 @@ GRANT EXECUTE ON FUNCTION audit.read_chain(text,bigint,integer) TO matrix_archiv
 CREATE SCHEMA IF NOT EXISTS archive AUTHORIZATION matrix_archive_owner;
 SET LOCAL ROLE matrix_archive_owner;
 REVOKE ALL ON SCHEMA archive FROM PUBLIC;
-GRANT USAGE ON SCHEMA archive TO matrix_archive_worker,matrix_archive_operator;
+GRANT USAGE ON SCHEMA archive TO matrix_archive_worker,matrix_archive_operator,matrix_archive_publisher;
 ALTER DEFAULT PRIVILEGES IN SCHEMA archive REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
 CREATE TABLE IF NOT EXISTS archive.bindings(
@@ -29,6 +29,19 @@ CREATE TABLE IF NOT EXISTS archive.bindings(
  enabled boolean NOT NULL DEFAULT false,
  CHECK (worker<>proposer AND worker<>reviewer AND proposer<>reviewer)
 );
+-- Existing scopes remain readable. Enabling publication requires a
+-- separately provisioned storage identity, even for an upgraded installation.
+ALTER TABLE archive.bindings ADD COLUMN IF NOT EXISTS publisher name;
+CREATE UNIQUE INDEX IF NOT EXISTS publisher_scope ON archive.bindings(publisher);
+CREATE TABLE IF NOT EXISTS archive.generations(
+ scope text NOT NULL REFERENCES archive.bindings, epoch bigint NOT NULL, fingerprint text NOT NULL,
+ registered_at timestamptz NOT NULL DEFAULT clock_timestamp(), operation text,
+ PRIMARY KEY(scope,epoch), UNIQUE(scope,fingerprint)
+);
+INSERT INTO archive.generations(scope,epoch,fingerprint)
+ SELECT scope,(profile->>'Epoch')::bigint,profile->>'Keys' FROM archive.bindings
+ ON CONFLICT(scope,epoch) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS archive.progress(
  scope text PRIMARY KEY REFERENCES archive.bindings,
  generation bigint NOT NULL DEFAULT 0, head bytea, job text, pending bytea,
@@ -54,12 +67,24 @@ CREATE TABLE IF NOT EXISTS archive.cases(
  FOREIGN KEY(scope,released) REFERENCES archive.orders
 );
 
+CREATE OR REPLACE FUNCTION archive.check_duty(kind text,actor name)
+ RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF kind IN ('freeze','release','rotate') AND
+    NOT pg_has_role(actor,('matrix_archive_'||kind)::name,'USAGE') THEN
+  RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='archive duty required';
+ END IF;
+END $$;
+
 CREATE OR REPLACE FUNCTION archive.propose(op text,kind text,reason text,amount integer,omitted bigint[],repair bigint)
  RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE b archive.bindings;
 BEGIN
  SELECT * INTO STRICT b FROM archive.bindings WHERE proposer=session_user AND enabled FOR SHARE;
- IF kind IS NULL OR kind NOT IN ('normal','late','recovery','freeze','release') OR reason IS NULL
+ PERFORM archive.check_duty(kind,session_user);
+ IF kind IN ('freeze','release','rotate') AND (amount<>0 OR cardinality(omitted)<>0 OR repair<>0)
+    OR kind='rotate' AND reason !~ '^[a-f0-9]{64}$' THEN RAISE EXCEPTION 'invalid custody order'; END IF;
+ IF kind IS NULL OR kind NOT IN ('normal','late','recovery','freeze','release','rotate') OR reason IS NULL
     OR reason !~ '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$' OR amount NOT BETWEEN 0 AND 10000
     OR amount IS NULL OR omitted IS NULL OR repair IS NULL OR cardinality(omitted)>256 THEN RAISE EXCEPTION 'invalid archive order'; END IF;
  INSERT INTO archive.orders(scope,id,request,profile,requested_by)
@@ -74,7 +99,26 @@ BEGIN
  request=request||jsonb_build_object('Approval',gen_random_uuid()::text)
  WHERE scope=b.scope AND id=op AND profile=b.profile AND requested_by=b.proposer AND approved_by IS NULL
  RETURNING request INTO STRICT q;
- IF q->>'Kind'='freeze' THEN
+ PERFORM archive.check_duty(q->>'Kind',session_user);
+ PERFORM archive.check_duty(q->>'Kind',b.proposer);
+ IF q->>'Kind'='rotate' THEN
+  IF EXISTS(SELECT FROM archive.progress WHERE scope=b.scope AND (job IS NOT NULL OR pending IS NOT NULL)) THEN
+   RAISE EXCEPTION 'complete pending operation before rotation';
+  END IF;
+  -- A subsequent checkpoint must either reuse or immediately follow
+  -- its predecessor's generation. Never strand a chain by skipping one.
+  IF (SELECT o.profile FROM archive.checkpoints c
+      JOIN archive.orders o ON o.scope=c.scope AND o.id=c.id
+      WHERE c.scope=b.scope ORDER BY c.sequence DESC LIMIT 1) <> b.profile THEN
+   RAISE EXCEPTION 'seal the current generation before rotating again';
+  END IF;
+  INSERT INTO archive.generations(scope,epoch,fingerprint)
+   VALUES(b.scope,(b.profile->>'Epoch')::bigint,b.profile->>'Keys') ON CONFLICT(scope,epoch) DO NOTHING;
+  INSERT INTO archive.generations(scope,epoch,fingerprint,operation)
+   VALUES(b.scope,(b.profile->>'Epoch')::bigint+1,q->>'Reason',op);
+  UPDATE archive.bindings SET profile=b.profile||jsonb_build_object(
+    'Keys',q->>'Reason','Epoch',(b.profile->>'Epoch')::bigint+1) WHERE scope=b.scope;
+ ELSIF q->>'Kind'='freeze' THEN
   INSERT INTO archive.cases(scope,case_ref,opened) VALUES(b.scope,q->>'Reason',op);
  ELSIF q->>'Kind'='release' THEN
   UPDATE archive.cases SET released=op WHERE scope=b.scope AND case_ref=q->>'Reason' AND released IS NULL;
@@ -107,7 +151,31 @@ CREATE OR REPLACE FUNCTION archive.records(first_seq bigint,n integer)
  ORDER BY r.sequence
 $$;
 
+-- A publisher sees no authoritative rows or table grants. Every attempt
+-- rechecks the current registration, both approvals, and the reserved job.
+CREATE OR REPLACE FUNCTION archive.publication(alias_ref text,pinned jsonb)
+ RETURNS TABLE(operation text,envelope bytea,observed timestamptz)
+ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT p.job,p.pending,clock_timestamp() FROM archive.bindings b
+ JOIN archive.progress p ON p.scope=b.scope
+ JOIN archive.orders o ON o.scope=p.scope AND o.id=p.job AND o.profile=b.profile
+ WHERE b.scope=alias_ref AND b.publisher=session_user AND b.enabled AND b.profile=pinned
+ AND b.publisher NOT IN (b.proposer,b.reviewer,b.worker) AND o.approved_by=b.reviewer AND o.requested_by=b.proposer
+ AND o.request->>'Kind' IN ('normal','late','recovery') AND p.pending IS NOT NULL
+ AND NOT EXISTS(SELECT FROM archive.checkpoints c WHERE c.scope=p.scope AND c.id=p.job)
+$$;
+CREATE OR REPLACE FUNCTION archive.retained(alias_ref text,pinned jsonb,after_sequence bigint)
+ RETURNS TABLE(receipt bytea,observed timestamptz)
+ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT c.receipt,clock_timestamp() FROM archive.bindings b
+ JOIN archive.checkpoints c ON c.scope=b.scope
+ WHERE b.scope=alias_ref AND b.publisher=session_user AND b.enabled AND b.profile=pinned
+ AND b.publisher NOT IN (b.proposer,b.reviewer,b.worker) AND c.sequence>after_sequence
+ ORDER BY c.sequence LIMIT 1
+$$;
+
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA archive FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION archive.publication(text,jsonb),archive.retained(text,jsonb,bigint) TO matrix_archive_publisher;
 GRANT EXECUTE ON FUNCTION archive.propose(text,text,text,integer,bigint[],bigint),archive.approve(text) TO matrix_archive_operator;
 GRANT EXECUTE ON FUNCTION archive.authorized(text,text,jsonb,text),archive.records(bigint,integer) TO matrix_archive_worker;
 ALTER TABLE archive.bindings ENABLE ROW LEVEL SECURITY;

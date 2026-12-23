@@ -5,7 +5,6 @@ services:
     user: "1000:1000"
     entrypoint: ["/usr/bin/weed"]
     command: ["server", "-dir=/data", "-master.telemetry=false", "-ip=127.0.0.1", "-ip.bind=127.0.0.1", "-s3", "-s3.ip.bind=0.0.0.0", "-s3.iam=false", "-s3.config=/etc/weed/identities.json", "-volume.max=12", "-master.volumeSizeLimitMB=128"]
-    ports: ["127.0.0.1:${MATRIX_ARCHIVE_PORT:-0}:8333"]
     networks: [vault]
     volumes:
       - media:/data
@@ -17,8 +16,24 @@ services:
     cpus: 1.5
     mem_limit: 768m
     pids_limit: 256
+  retention:
+    image: nginx:1.30.6-alpine@sha256:0e52bd054126cdc040b1276c0af347aeb02a41b9cfe305d6094767ac30e97949
+    depends_on: [seaweed]
+    user: "101:101"
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    ports: ["127.0.0.1:${MATRIX_ARCHIVE_PORT:-0}:8080"]
+    volumes: ["./retention.conf:/etc/nginx/nginx.conf:ro"]
+    networks: [vault, default]
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=8m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 0.5
+    mem_limit: 64m
+    pids_limit: 32
 networks:
   vault:
     driver: bridge
+    internal: true
 volumes:
   media:

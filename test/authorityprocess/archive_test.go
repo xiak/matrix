@@ -12,6 +12,9 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
@@ -19,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,11 +33,23 @@ import (
 	audit "github.com/xiak/matrix/api/audit/v1"
 )
 
-// This fixture runs the released entry point and separately uses an
-// installation administrator for negative tests. No external endpoint.
-func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.Conn, east, west string) {
+type archiveSite struct {
+	binary, endpoint string
+	buckets          []string
+	clients          []*s3.Client
+	configs          []map[string]any
+	start            func()
+	compose          func(...string)
+	check            func(error)
+	denied           func(error)
+	doc              func(any) []byte
+	digest           func([]byte) string
+	invoke           func(bool, string, []byte, ...string) []byte
+	skew             *atomic.Int64
+}
+
+func openArchiveSite(t *testing.T, ctx context.Context, root, dir string) archiveSite {
 	t.Helper()
-	dir := t.TempDir()
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -42,16 +58,28 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 	}
 	doc := func(v any) []byte { t.Helper(); b, err := json.Marshal(v); check(err); return b }
 	digest := func(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
-	sql := func(q string, args ...any) { t.Helper(); _, err := admin.Exec(ctx, q, args...); check(err) }
 	binary := buildAuthorityBinary(t, ctx, root, dir, "matrix-archive", "./app/service/audit/cmd/matrix-archive")
-	schema, err := os.ReadFile(filepath.Join(root, "app/service/audit/internal/data/postgres/archive.sql"))
-	check(err)
-	sql(string(schema))
 	project := "mxa7-" + newManagedHexSuffix(t)
 	address := freeAddress(t)
 	_, port, err := net.SplitHostPort(address)
 	check(err)
-	endpoint := "http://127.0.0.1:" + port
+	upstream, err := url.Parse("http://127.0.0.1:" + port)
+	check(err)
+	skew := new(atomic.Int64)
+	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	proxy.ModifyResponse = func(r *http.Response) error {
+		if delta := skew.Load(); delta != 0 {
+			r.Header.Set("Date", time.Now().UTC().Add(time.Duration(delta)*time.Second).Format(http.TimeFormat))
+		}
+		return nil
+	}
+	gateway := httptest.NewServer(proxy)
+	t.Cleanup(gateway.Close)
+	endpoint := gateway.URL
+	// Provisioning port exists only for this isolated administrative test.
+	_, adminPort, err := net.SplitHostPort(freeAddress(t))
+	check(err)
+	adminOnly := writeProtectedFile(t, dir, "admin.yaml", []byte("services:\n  seaweed:\n    networks: [vault, default]\n    ports: [\"127.0.0.1:"+adminPort+":8333\"]\n"))
 	buckets := []string{"east-t07", "west-t07"}
 	var ids []any
 	var clients []*s3.Client
@@ -59,9 +87,13 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 	account := func(name, bucket string, actions []string) {
 		access, secret := newManagedHexSuffix(t)+newManagedHexSuffix(t), newManagedHexSuffix(t)+newManagedHexSuffix(t)+newManagedHexSuffix(t)
 		ids = append(ids, map[string]any{"name": name, "actions": actions, "credentials": []any{map[string]string{"accessKey": access, "secretKey": secret}}})
+		api := endpoint
+		if name == "setup" {
+			api = "http://127.0.0.1:" + adminPort
+		}
 		clients = append(clients, s3.NewFromConfig(aws.Config{Region: "us-east-1", Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 			return aws.Credentials{AccessKeyID: access, SecretAccessKey: secret}, nil
-		})}, func(o *s3.Options) { o.UsePathStyle = true; o.BaseEndpoint = &endpoint; o.RetryMaxAttempts = 1 }))
+		})}, func(o *s3.Options) { o.UsePathStyle = true; o.BaseEndpoint = &api; o.RetryMaxAttempts = 1 }))
 		configs = append(configs, map[string]any{"Endpoint": endpoint, "Region": "us-east-1", "Bucket": bucket, "Access": access, "Secret": secret})
 	}
 	account("setup", "", []string{"Admin"})
@@ -78,9 +110,20 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 		}
 	}
 	identity := writeProtectedFile(t, dir, "identities.json", doc(map[string]any{"identities": ids}))
+	// Docker UID 1000 reads the bind-mounted identity from a private directory.
+	if os.Getuid() >= 0 && os.Getuid() != 1000 {
+		check(os.Chmod(dir, 0700))
+		check(os.Chmod(identity, 0444))
+	}
 	compose := func(args ...string) {
 		t.Helper()
-		cmd := exec.CommandContext(ctx, "docker", append([]string{"compose", "-f", filepath.Join(root, "deploy/events/seaweed.yaml"), "-p", project}, args...)...)
+		callctx := ctx
+		if len(args) > 0 && args[0] == "down" {
+			var cancel context.CancelFunc
+			callctx, cancel = context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+		}
+		cmd := exec.CommandContext(callctx, "docker", append([]string{"compose", "-f", filepath.Join(root, "deploy/events/seaweed.yaml"), "-f", adminOnly, "-p", project}, args...)...)
 		cmd.Env = append(os.Environ(), "MATRIX_ARCHIVE_IDENTITIES="+filepath.ToSlash(identity), "MATRIX_ARCHIVE_PORT="+port)
 		if b, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("compose %s %v %s", args[0], err, b)
@@ -97,7 +140,7 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 		}
 		t.Fatal("object store not ready")
 	}
-	defer compose("down", "-v")
+	t.Cleanup(func() { compose("down", "-v") })
 	start()
 	for _, b := range buckets {
 		_, err = setup.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: &b, ObjectLockEnabledForBucket: aws.Bool(true)})
@@ -110,6 +153,42 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 			t.Fatalf("expected denied, got %v", err)
 		}
 	}
+	invoke := func(want bool, config string, in []byte, flags ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, binary, append([]string{"-config", config}, flags...)...)
+		cmd.Stdin = bytes.NewReader(in)
+		var diagnostics bytes.Buffer
+		cmd.Stderr = &diagnostics
+		out, err := cmd.Output()
+		if want != (err == nil) {
+			t.Fatalf("archive success expected %v: %v %s", want, err, diagnostics.String())
+		}
+		if !want {
+			if len(out) != 0 {
+				t.Fatal("failed invocation disclosed output")
+			}
+			return bytes.TrimSpace(diagnostics.Bytes())
+		}
+		return bytes.TrimSpace(out)
+	}
+
+	return archiveSite{binary, endpoint, buckets, clients, configs, start, compose, check, denied, doc, digest, invoke, skew}
+}
+
+// This fixture runs the released entry point and separately uses an
+// installation administrator for negative tests. No external endpoint.
+func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.Conn, east, west string) {
+	t.Helper()
+	dir := t.TempDir()
+
+	site := openArchiveSite(t, ctx, root, dir)
+	binary, endpoint, buckets, clients, configs := site.binary, site.endpoint, site.buckets, site.clients, site.configs
+	check, denied, doc, digest, invoke := site.check, site.denied, site.doc, site.digest, site.invoke
+	start, compose, setup := site.start, site.compose, clients[0]
+	sql := func(q string, args ...any) { t.Helper(); _, err := admin.Exec(ctx, q, args...); check(err) }
+	schema, err := os.ReadFile(filepath.Join(root, "app/service/audit/internal/data/postgres/archive.sql"))
+	check(err)
+	sql(string(schema))
 	// Short-lived sentinels contain no business data. Removing the legal
 	// hold on a sentinel must not defeat compliance retention. The other
 	// sentinel remains on hold beyond expiry and a storage restart.
@@ -130,6 +209,8 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 	released, held := sentinel("release-probe"), sentinel("hold-probe")
 	off := &s3.PutObjectLegalHoldInput{Bucket: released.Bucket, Key: released.Key, VersionId: released.VersionId,
 		LegalHold: &types.ObjectLockLegalHold{Status: types.ObjectLockLegalHoldStatusOff}}
+	_, err = clients[3].PutObjectLegalHold(ctx, off)
+	denied(err)
 	_, err = clients[4].PutObjectLegalHold(ctx, off)
 	denied(err)
 	_, err = setup.PutObjectLegalHold(ctx, off)
@@ -138,8 +219,11 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 	denied(err)
 	t.Log("isolated archive storage ready")
 	type scope struct {
-		alias, chain, writer, reader string
-		maker, reviewer, agent       *pgx.Conn
+		alias, chain, writer, reader, publisher string
+		pub                                     *pgx.Conn
+		binding                                 map[string]any
+		public, data                            []byte
+		maker, reviewer, agent                  *pgx.Conn
 	}
 	dsn := func(user string) string {
 		u, err := url.Parse(runtimeDSN(t, admin.Config(), user, processDBPassword))
@@ -161,15 +245,21 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 			t.Cleanup(func() { c.Close(context.Background()) })
 			return c
 		}
-		s := scope{alias: alias, chain: "tenant:" + name, maker: login("maker", "matrix_archive_operator"), reviewer: login("review", "matrix_archive_operator"), agent: login("writer", "matrix_archive_worker")}
+		s := scope{alias: alias, chain: "tenant:" + name, maker: login("maker", "matrix_archive_operator"), reviewer: login("review", "matrix_archive_operator"), agent: login("writer", "matrix_archive_worker"), pub: login("storage", "matrix_archive_publisher")}
 		pub, priv, err := ed25519.GenerateKey(rand.Reader)
 		check(err)
 		key := make([]byte, 32)
 		_, err = rand.Read(key)
 		check(err)
 		binding := map[string]any{"Alias": alias, "Epoch": 1, "RetainSeconds": 3600, "Policy": "authority-v1", "Keys": digest(append(bytes.Clone(pub), key...)), "Target": digest([]byte("s3-lock-v1\x00" + endpoint + "\x00us-east-1\x00" + b))}
-		sql("INSERT INTO archive.bindings(scope,chain,profile,worker,proposer,reviewer,enabled) VALUES($1,$2,$3,$4,$5,$6,true)", alias, s.chain, string(doc(binding)), alias+"writer", alias+"maker", alias+"review")
-		config := map[string]any{"Binding": binding, "Chain": s.chain, "Store": configs[1+i*2], "Database": dsn(alias + "writer"), "Public": pub, "Data": key, "Seed": priv.Seed()}
+		if i == 1 {
+			binding["RetainSeconds"] = 60
+		}
+		s.binding, s.public, s.data = binding, pub, key
+		sql("INSERT INTO archive.bindings(scope,chain,profile,worker,proposer,reviewer,enabled,publisher) VALUES($1,$2,$3,$4,$5,$6,true,$7)", alias, s.chain, string(doc(binding)), alias+"writer", alias+"maker", alias+"review", alias+"storage")
+		publish := map[string]any{"Binding": binding, "Chain": s.chain, "Store": configs[1+i*2], "Database": dsn(alias + "storage"), "Public": pub}
+		s.publisher = writeProtectedFile(t, dir, alias+"-store", doc(publish))
+		config := map[string]any{"Binding": binding, "Chain": s.chain, "Store": configs[2+i*2], "Database": dsn(alias + "writer"), "Public": pub, "Data": key, "Seed": priv.Seed()}
 		s.writer = writeProtectedFile(t, dir, alias+"-worker", doc(config))
 		delete(config, "Seed")
 		delete(config, "Database")
@@ -178,6 +268,29 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 		tenants = append(tenants, s)
 	}
 	a, b := tenants[0], tenants[1]
+	startPublisher := func(s scope) func() {
+		t.Helper()
+		var diagnostics bytes.Buffer
+		cmd := exec.CommandContext(ctx, binary, "-config", s.publisher, "-mode", "publish")
+		cmd.Stderr = &diagnostics
+		check(cmd.Start())
+		finished := make(chan struct{})
+		go func() { cmd.Wait(); close(finished) }()
+		var stopped bool
+		stop := func() {
+			if !stopped {
+				stopped = true
+				_ = cmd.Process.Kill()
+				<-finished
+				if diagnostics.Len() > 0 {
+					t.Errorf("storage publisher failed: %s", diagnostics.String())
+				}
+			}
+		}
+		t.Cleanup(stop)
+		return stop
+	}
+	stopA, stopB := startPublisher(a), startPublisher(b)
 	propose := func(s scope, id, kind, reason string, n int, missing []int64, seq int) {
 		t.Helper()
 		if missing == nil {
@@ -190,24 +303,6 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 		}
 		_, err = s.reviewer.Exec(ctx, "SELECT archive.approve($1)", id)
 		check(err)
-	}
-	invoke := func(want bool, config string, in []byte, flags ...string) []byte {
-		t.Helper()
-		cmd := exec.CommandContext(ctx, binary, append([]string{"-config", config}, flags...)...)
-		cmd.Stdin = bytes.NewReader(in)
-		var diagnostics bytes.Buffer
-		cmd.Stderr = &diagnostics
-		out, err := cmd.Output()
-		if want != (err == nil) {
-			t.Fatalf("archive success expected %v: %v %s", want, err, diagnostics.String())
-		}
-		if !want {
-			if len(out) != 0 {
-				t.Fatal("failed invocation disclosed output")
-			}
-			return bytes.TrimSpace(diagnostics.Bytes())
-		}
-		return bytes.TrimSpace(out)
 	}
 	var proofs []json.RawMessage
 	execute := func(id string) []byte {
@@ -226,6 +321,27 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 		}
 		return time.Since(start)
 	}
+	invoke(false, a.writer, nil, "-mode", "maintain")
+	invoke(false, a.publisher, nil, "-order", "first")
+	if _, err = a.pub.Exec(ctx, "SELECT * FROM archive.progress"); err == nil {
+		t.Fatal("publisher can read journal")
+	}
+	if _, err = a.pub.Exec(ctx, "SELECT * FROM audit.read_chain($1,1,1)", a.chain); err == nil {
+		t.Fatal("publisher can read source")
+	}
+	if _, err = a.agent.Exec(ctx, "SELECT * FROM archive.publication($1,$2)", a.alias, string(doc(a.binding))); err == nil {
+		t.Fatal("signer can assume publisher")
+	}
+	grant := func(role string) {
+		sql("GRANT matrix_archive_" + role + " TO " + a.alias + "maker," + a.alias + "review")
+	}
+	grant("rotate")
+	newPublic, newPrivate, err := ed25519.GenerateKey(rand.Reader)
+	check(err)
+	newData := make([]byte, 32)
+	_, err = rand.Read(newData)
+	check(err)
+	fingerprint := digest(append(bytes.Clone(newPublic), newData...))
 	propose(a, "first", "normal", "incident1", 10, []int64{3, 7}, 0)
 	invoke(false, b.writer, nil, "-order", "first")
 	if _, err = a.agent.Exec(ctx, "SELECT * FROM audit.read_chain($1,1,10)", b.chain); err == nil {
@@ -252,6 +368,15 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 	}
 	restore(proofs, 2, 10, "")
 	invoke(false, b.reader, doc(proofs), "-anchor", digest(one))
+	for _, skew := range []int64{-120, 120} {
+		site.skew.Store(skew)
+		if got := invoke(false, a.reader, doc(proofs), "-anchor", digest(one)); !bytes.Contains(got, []byte("not proven")) && !bytes.Contains(got, []byte("unavailable")) {
+			t.Fatalf("clock evidence %q", got)
+		}
+	}
+	site.skew.Store(0)
+	restore(proofs, 2, 10, "")
+	t.Log("storage clock plus/minus 120s rejected, original clock verified")
 	propose(b, "first", "normal", "routine", 100, nil, 0)
 	wb := invoke(true, b.writer, nil, "-order", "first")
 	invoke(true, b.reader, doc([]json.RawMessage{wb}), "-anchor", digest(wb))
@@ -313,12 +438,22 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 	propose(a, "repair3", "recovery", "incident1", 1, nil, 3)
 	interrupted(3, "P0711")
 	sql("DROP TRIGGER drop_result ON archive.progress")
-	compose("stop", "-t", "2", "seaweed")
+	stopA()
+	stopB()
+	if _, err = a.maker.Exec(ctx, "SELECT archive.propose('roll','rotate',$1,0,'{}',0)", fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.reviewer.Exec(ctx, "SELECT archive.approve('roll')"); err == nil {
+		t.Fatal("switched keys during a pending publication")
+	}
+	compose("stop", "-t", "2", "retention", "seaweed")
 	invoke(false, a.writer, nil, "-order", "repair3")
 	sql(`CREATE TRIGGER drop_checkpoint BEFORE INSERT ON archive.checkpoints FOR EACH ROW EXECUTE FUNCTION archive.interrupt('P0712')`)
 	recovered := time.Now()
 	start()
 	waitForData()
+	stopA = startPublisher(a)
+	stopB = startPublisher(b)
 	interrupted(5, "P0712")
 	sql("DROP TRIGGER drop_checkpoint ON archive.checkpoints")
 	three := execute("repair3")
@@ -363,8 +498,26 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 	check(err)
 	restore(proofs, 10, 10, "")
 	t.Log("8 versions checked; cross-account, reader write, retention shortening and version deletion denied; newer version and marker did not displace original")
+	if _, err = a.maker.Exec(ctx, "SELECT archive.propose('deny','freeze','case-a',0,'{}',0)"); err == nil {
+		t.Fatal("ordinary maker froze data")
+	}
+	grant("freeze")
+	if _, err = a.maker.Exec(ctx, "SELECT archive.propose('revoked','freeze','revoked-case',0,'{}',0)"); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"maker", "review"} {
+		sql("REVOKE matrix_archive_freeze FROM " + a.alias + role)
+		if _, err = a.reviewer.Exec(ctx, "SELECT archive.approve('revoked')"); err == nil {
+			t.Fatal("freeze approved after permission revoked from", role)
+		}
+		grant("freeze")
+	}
 	propose(a, "order-a", "freeze", "case-a", 0, nil, 0)
 	propose(a, "order-b", "freeze", "case-b", 0, nil, 0)
+	if _, err = a.maker.Exec(ctx, "SELECT archive.propose('deny','release','case-a',0,'{}',0)"); err == nil {
+		t.Fatal("freeze principal could unfreeze")
+	}
+	grant("release")
 	propose(a, "end-a", "release", "case-a", 0, nil, 0)
 	check(a.agent.QueryRow(ctx, "SELECT count(*) FROM archive.cases WHERE released IS NULL").Scan(&visible))
 	if visible != 1 {
@@ -373,8 +526,44 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 	// Reapply the optional schema over nonempty data; then measure actual
 	// orders from both the order-validation and MySQL life cycles.
 	sql(string(schema))
+	stopA()
+	oldWriter, oldReader := a.writer, a.reader
+	oldID := a.binding["Keys"].(string)
+	_, err = a.reviewer.Exec(ctx, "SELECT archive.approve('roll')")
+	check(err)
+	if _, err = a.maker.Exec(ctx, "SELECT archive.propose('skip','rotate',$1,0,'{}',0)", digest([]byte("unused-generation"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.reviewer.Exec(ctx, "SELECT archive.approve('skip')"); err == nil {
+		t.Fatal("skipped an unused generation after the first checkpoint")
+	}
+	a.binding["Epoch"] = 2
+	a.binding["Keys"] = fingerprint
+	history := []map[string]any{{"Epoch": 1, "Public": a.public}}
+	update := map[string]any{"Binding": a.binding, "Chain": a.chain, "History": history, "Public": newPublic, "Store": configs[1], "Database": dsn(a.alias + "storage")}
+	a.publisher = writeProtectedFile(t, dir, a.alias+"-publish2", doc(update))
+	update["Database"] = dsn(a.alias + "writer")
+	update["Store"], update["Data"], update["Seed"] = configs[2], newData, newPrivate.Seed()
+	a.writer = writeProtectedFile(t, dir, a.alias+"-writer2", doc(update))
+	delete(update, "Database")
+	delete(update, "Seed")
+	publicOnly := writeProtectedFile(t, dir, a.alias+"-incomplete", doc(update))
+	history[0]["Data"] = a.data
+	a.reader = writeProtectedFile(t, dir, a.alias+"-reader2", doc(update))
+	stopA = startPublisher(a)
 	propose(a, "late", "late", "delay", 1, nil, 0)
+	invoke(false, oldWriter, nil, "-order", "late")
 	execute("late")
+	if _, err = a.maker.Exec(ctx, "SELECT archive.propose('rollback','rotate',$1,0,'{}',0)", oldID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.reviewer.Exec(ctx, "SELECT archive.approve('rollback')"); err == nil {
+		t.Fatal("reactivated retired generation")
+	}
+	invoke(false, oldReader, doc(proofs), "-anchor", digest(proofs[len(proofs)-1]))
+	invoke(false, publicOnly, doc(proofs), "-anchor", digest(proofs[len(proofs)-1]))
+	restore(proofs, 11, 11, "")
+	t.Log("epoch switch rejected in-flight and reused keys, both epochs independently restored")
 	var times []time.Duration
 	for i := 0; i < 21; i++ {
 		id := "page" + strconv.Itoa(i)
@@ -404,6 +593,43 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 		t.Fatal("expired protection silently lost its independent hold")
 	}
 	t.Log("expiry removed only the unheld sentinel, independent hold survived restart")
+	var report struct{ Checkpoints, Verified, Extended uint64 }
+	check(json.Unmarshal(invoke(true, a.publisher, nil, "-mode", "maintain"), &report))
+	if report.Checkpoints != uint64(len(proofs)) || report.Verified != 2*report.Checkpoints+2 || report.Extended != 0 {
+		t.Fatal("active lifecycle", report)
+	}
+	type ref struct{ Key, ID string }
+	var bcp struct {
+		Document struct {
+			Batch struct {
+				Data ref
+				Plan struct{ RetainUntil time.Time }
+			}
+			Manifest ref
+		}
+	}
+	check(json.Unmarshal(wb, &bcp))
+	initial := bcp.Document.Batch.Plan.RetainUntil
+	for _, object := range []ref{bcp.Document.Batch.Data, bcp.Document.Manifest} {
+		for {
+			renewed, err := clients[4].GetObjectRetention(ctx, &s3.GetObjectRetentionInput{Bucket: &buckets[1], Key: &object.Key, VersionId: &object.ID})
+			check(err)
+			if renewed.Retention != nil && renewed.Retention.RetainUntilDate != nil && renewed.Retention.RetainUntilDate.After(initial) {
+				break
+			}
+			if time.Now().After(initial.Add(12 * time.Second)) {
+				t.Fatal("lifecycle worker did not extend protected version")
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
+	stopB()
+	check(json.Unmarshal(invoke(true, b.publisher, nil, "-mode", "maintain"), &report))
+	if report.Checkpoints != 1 || report.Extended != 0 || report.Verified != 2 {
+		t.Fatal("scheduled renewal repeated", report)
+	}
+	t.Log("retention renewed in place for both versions, second pass no-op")
+	stopA()
 	sql("UPDATE archive.bindings SET enabled=false WHERE scope=$1", a.alias)
 	invoke(false, a.writer, nil, "-order", "first")
 	native := filepath.Join(dir, "read-only.jsonl")
@@ -435,5 +661,123 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 		}
 	}
 	check(rows.Err())
+	output := os.Getenv("MATRIX_ARCHIVE_DR_OUT")
+	if output == "" {
+		output = t.TempDir()
+	}
+	check(os.MkdirAll(output, 0700))
+	anchor := digest(proofs[len(proofs)-1])
+	var shipment struct{ Digest string }
+	check(json.Unmarshal(invoke(true, a.reader, doc(proofs), "-mode", "backup", "-anchor", anchor, "-out", filepath.Join(output, "sealed.bin")), &shipment))
+	// Only the isolated fixture's recovery keys may accompany its ciphertext.
+	// No source or destination credential, endpoint, login or signing seed.
+	transfer := map[string]any{"Binding": a.binding, "Chain": a.chain, "Public": newPublic, "Data": newData, "History": history}
+	pins := doc(map[string]string{"anchor": anchor, "package": shipment.Digest, "restored": digest(material), "credentials": digest(doc(transfer))})
+	writeProtectedFile(t, output, "fixture.json", doc(transfer))
+	writeProtectedFile(t, output, "receipts.json", pins)
+	t.Logf("portable archive prepared %d protected versions", 2*len(proofs)+2)
 	t.Logf("independent restore %d records, %d bytes, %d checkpoints in %v", high, len(material), len(proofs), elapsed)
+}
+
+// Run on a fresh Docker host. Only the sealed transfer and a test reader
+// cross the boundary. The receipt digest travels independently.
+func TestArchiveStandby(t *testing.T) {
+	src := os.Getenv("MATRIX_ARCHIVE_DR_IN")
+	if src == "" {
+		t.Skip("requires an isolated source archive")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 7*time.Minute)
+	defer cancel()
+	dir := t.TempDir()
+	started := time.Now()
+	site := openArchiveSite(t, ctx, repositoryRoot(t), dir)
+	check, digest, doc, invoke := site.check, site.digest, site.doc, site.invoke
+	read := func(path string) []byte {
+		t.Helper()
+		body, err := os.ReadFile(path)
+		check(err)
+		return body
+	}
+	receipt := read(filepath.Join(src, "receipts.json"))
+	if digest(receipt) != os.Getenv("MATRIX_ARCHIVE_DR_PIN") {
+		t.Fatal("untrusted receipt file")
+	}
+	var pins map[string]string
+	check(json.Unmarshal(receipt, &pins))
+	credentials := read(filepath.Join(src, "fixture.json"))
+	if digest(credentials) != pins["credentials"] {
+		t.Fatal("untrusted exercise reader")
+	}
+	var config map[string]any
+	check(json.Unmarshal(credentials, &config))
+	bucket := site.buckets[0]
+	dest := digest([]byte("s3-lock-v1\x00" + site.endpoint + "\x00us-east-1\x00" + bucket))
+	config["ReplicaTarget"] = dest
+	config["Store"] = site.configs[2]
+	reader := writeProtectedFile(t, dir, "standby-reader", doc(config))
+	config["Store"] = site.configs[1]
+	delete(config, "Data")
+	for _, entry := range config["History"].([]any) {
+		delete(entry.(map[string]any), "Data")
+	}
+	writer := writeProtectedFile(t, dir, "standby-importer", doc(config))
+	index := filepath.Join(dir, "index")
+	transfer := filepath.Join(src, "sealed.bin")
+	anchor := pins["anchor"]
+	restore := func(want bool, path, hash, output string) []byte {
+		t.Helper()
+		return invoke(want, writer, nil, "-mode", "import", "-source", path, "-expected", hash, "-anchor", anchor, "-out", output)
+	}
+	restore(false, transfer, strings.Repeat("0", 64), index)
+	count := func() int {
+		v, err := site.clients[2].ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &bucket})
+		check(err)
+		return len(v.Versions)
+	}
+	if count() != 0 {
+		t.Fatal("untrusted import changed target")
+	}
+	copying := time.Now()
+	var result struct{ Digest string }
+	check(json.Unmarshal(restore(true, transfer, pins["package"], index), &result))
+	elapsed := time.Since(copying)
+	raw := read(index)
+	if digest(raw) != result.Digest {
+		t.Fatal("detached version index")
+	}
+	var refs struct {
+		Versions []struct {
+			Local  string
+			Source struct{ Key, ID string }
+		}
+	}
+	check(json.Unmarshal(raw, &refs))
+	n := count()
+	if n == 0 || n != len(refs.Versions) {
+		t.Fatal("replica version count", n)
+	}
+	again := filepath.Join(dir, "again")
+	restore(true, transfer, pins["package"], again)
+	if count() != n || !bytes.Equal(read(again), raw) {
+		t.Fatal("restart created a duplicate or different version")
+	}
+	v := refs.Versions[0]
+	_, err := site.clients[0].DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &bucket, Key: &v.Source.Key, VersionId: &v.Local})
+	site.denied(err)
+	_, err = site.clients[3].GetObject(ctx, &s3.GetObjectInput{Bucket: &bucket, Key: &v.Source.Key, VersionId: &v.Local})
+	site.denied(err)
+	out := filepath.Join(dir, "restored.jsonl")
+	invoke(false, reader, raw, "-mode", "replica", "-anchor", anchor, "-expected", strings.Repeat("0", 64), "-out", out)
+	invoke(false, reader, raw, "-mode", "replica", "-anchor", strings.Repeat("0", 64), "-expected", result.Digest, "-out", out)
+	if _, err = os.Stat(out); !os.IsNotExist(err) {
+		t.Fatal("failed check exposed a partial export")
+	}
+	restoring := time.Now()
+	var h struct{ Prefix, High, Missing int }
+	check(json.Unmarshal(invoke(true, reader, raw, "-mode", "replica", "-anchor", anchor, "-expected", result.Digest, "-out", out), &h))
+	data := read(out)
+	if digest(data) != pins["restored"] || h.Missing != 0 || h.High != h.Prefix || h.Prefix != bytes.Count(data, []byte{'\n'}) {
+		t.Fatal("source and target differ")
+	}
+	t.Logf("empty second site %d versions, %d records, copy=%v restore=%v total=%v, duplicate import no-op", n, h.Prefix, elapsed, time.Since(restoring), time.Since(started))
 }

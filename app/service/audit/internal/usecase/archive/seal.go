@@ -15,7 +15,6 @@ import (
 type Store interface {
 	Target() string
 	Versions(context.Context, string) ([]string, error)
-	Create(context.Context, string, []byte, time.Time) (string, error)
 	Read(context.Context, d.Version) ([]byte, d.Proof, error)
 }
 
@@ -38,6 +37,7 @@ type Receipt struct {
 	Verified               time.Time
 }
 type Pending struct {
+	Permit                 *Signed
 	Batch                  Manifest
 	Manifest, Supplemental d.Version
 	Next                   []byte
@@ -66,6 +66,7 @@ type Worker struct {
 	Binding d.Binding
 	Chain   authority.ChainID
 	Keys    Custody
+	History []Generation
 	Objects Store
 	Journal Journal
 }
@@ -80,7 +81,7 @@ func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
 	if err != nil {
 		return empty, err
 	}
-	if s.Request.ID != operation {
+	if s.Request.ID != operation || d.CheckClock(time.Now(), s.Now) != nil {
 		return empty, d.ErrDenied
 	}
 	if s.Existing != nil {
@@ -91,8 +92,11 @@ func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
 		return *s.Existing, nil
 	}
 	if s.Head.Number > 0 || s.Previous != nil {
-		var last Receipt
-		if s.Previous == nil || !w.Keys.authentic(*s.Previous, &last) || last.Batch.Plan.Binding != b {
+		if s.Previous == nil {
+			return empty, d.ErrConflict
+		}
+		last, _, err := w.signedReceipt(*s.Previous, false)
+		if err != nil || !b.Follows(last.Batch.Plan.Binding) {
 			return empty, d.ErrConflict
 		}
 		previous := last.After
@@ -128,7 +132,7 @@ func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
 			return empty, err
 		}
 		s.Pending = &Pending{Batch: Manifest{Format: "matrix.audit.jsonl.gzip.aes256gcm.v1", Plan: p, Compressed: n}, HighHash: rows[len(rows)-1].RecordHash}
-		s.Pending.prepare(&s.Pending.Batch.Data, packed, "jsonl.gz.enc")
+		s.Pending.prepare(w.Keys, &s.Pending.Batch.Data, packed, "jsonl.gz.enc")
 		if err = w.Journal.Save(ctx, &s, nil); err != nil {
 			return empty, err
 		}
@@ -142,7 +146,7 @@ func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
 		return empty, err
 	}
 	if pend.Manifest.Key == "" {
-		pend.prepare(&pend.Manifest, encode(w.Keys.sign(pend.Batch)), "manifest")
+		pend.prepare(w.Keys, &pend.Manifest, encode(w.Keys.sign(pend.Batch)), "manifest")
 		if err = w.Journal.Save(ctx, &s, nil); err != nil {
 			return empty, err
 		}
@@ -152,7 +156,7 @@ func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
 	}
 	if p.Restores != nil {
 		if pend.Supplemental.Key == "" {
-			pend.prepare(&pend.Supplemental, encode(w.Keys.sign(Repair{"matrix.audit.repair.v1", pend.Batch, pend.Manifest})), "repair")
+			pend.prepare(w.Keys, &pend.Supplemental, encode(w.Keys.sign(Repair{"matrix.audit.repair.v1", pend.Batch, pend.Manifest})), "repair")
 			if err = w.Journal.Save(ctx, &s, nil); err != nil {
 				return empty, err
 			}
@@ -182,12 +186,14 @@ func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
 	return result, nil
 }
 
-func (p *Pending) prepare(v *d.Version, body []byte, kind string) {
+func (p *Pending) prepare(k Custody, v *d.Version, body []byte, kind string) {
 	plan := p.Batch.Plan
 	v.Key = fmt.Sprintf("%s/event-day=%s/%s/%020d-%s.%s", plan.Binding.Alias, plan.Day, plan.Request.Kind, plan.Number, plan.Request.ID, kind)
 	v.Size = len(body)
 	v.SHA256 = d.Digest(body)
 	p.Next, p.Candidates = body, nil
+	authorization := k.sign(permit(plan, *v))
+	p.Permit = &authorization
 }
 
 // The write intent (including the original random ciphertext) is durable
@@ -200,12 +206,23 @@ func (w Worker) ensure(ctx context.Context, s *State, v *d.Version) error {
 	if len(p.Next) != v.Size || d.Digest(p.Next) != v.SHA256 {
 		return d.ErrConflict
 	}
-	ids, err := w.Objects.Versions(ctx, v.Key)
-	if err != nil {
-		return err
-	}
 	if len(p.Candidates) > 0 {
 		return d.ErrUnproven
+	}
+	if p.Permit == nil {
+		// A pre-upgrade reservation may already have its exact ciphertext.
+		grant := w.Keys.sign(permit(p.Batch.Plan, *v))
+		p.Permit = &grant
+		if err := w.Journal.Save(ctx, s, nil); err != nil {
+			return err
+		}
+	}
+	ids, err := w.Objects.Versions(ctx, v.Key)
+	if err == nil && len(ids) == 0 {
+		ids, err = w.waitVersion(ctx, v.Key)
+	}
+	if err != nil {
+		return err
 	}
 	if len(ids) > 1 {
 		p.Candidates = ids
@@ -214,18 +231,14 @@ func (w Worker) ensure(ctx context.Context, s *State, v *d.Version) error {
 		}
 		return d.ErrUnproven
 	}
-	if len(ids) == 1 {
-		v.ID = ids[0]
-	} else {
-		v.ID, err = w.Objects.Create(ctx, v.Key, p.Next, p.Batch.Plan.RetainUntil)
-		if err != nil {
-			return err
-		}
+	if len(ids) != 1 {
+		return d.ErrUnproven
 	}
+	v.ID = ids[0]
 	if _, err = w.readVersion(ctx, *v, p.Batch.Plan.RetainUntil); err != nil {
 		return err
 	}
-	p.Next = nil
+	p.Next, p.Permit = nil, nil
 	return w.Journal.Save(ctx, s, nil)
 }
 

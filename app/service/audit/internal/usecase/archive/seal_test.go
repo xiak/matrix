@@ -18,6 +18,7 @@ import (
 
 type memory struct {
 	state             State
+	publisher         Publisher
 	rows              []audit.AuditRecord
 	objects           map[string][]byte
 	saves, fail, puts int
@@ -51,7 +52,16 @@ func (m *memory) Save(_ context.Context, s *State, signed *Signed) error {
 	return json.Unmarshal(encode(s), &m.state)
 }
 func (m *memory) Target() string { return d.Digest([]byte("target")) }
-func (m *memory) Versions(_ context.Context, key string) ([]string, error) {
+func (m *memory) Versions(ctx context.Context, key string) ([]string, error) {
+	if !m.ambiguous && m.objects[key] == nil && m.state.Pending != nil && m.publisher.Objects != nil {
+		publisher := m.publisher
+		m.publisher.Objects = nil
+		err := publisher.Publish(ctx, m.state.Request.ID, *m.state.Pending)
+		m.publisher = publisher
+		if err != nil {
+			return nil, err
+		}
+	}
 	if m.ambiguous {
 		return []string{"older", "newer"}, nil
 	}
@@ -101,6 +111,7 @@ func fixture(t *testing.T) (Worker, *memory) {
 		c.Sequence, c.RecordHash = rec.Sequence, rec.RecordHash
 		m.rows = append(m.rows, rec)
 	}
+	m.publisher = Publisher{Binding: w.Binding, Public: k.Public, Objects: m}
 	return w, m
 }
 
@@ -228,5 +239,102 @@ func TestInvalidClockAndRollbackDoNotAdvanceCoverage(t *testing.T) {
 	m.state.Head.Prefix++
 	if _, err := w.Run(t.Context(), "recover"); !errors.Is(err, d.ErrConflict) || m.commit || m.puts != 2 {
 		t.Fatal("unsigned change to the coverage head accepted", err)
+	}
+}
+
+func TestPublicationPermitCannotBeRepurposed(t *testing.T) {
+	w, m := fixture(t)
+	m.ambiguous = true
+	if _, err := w.Run(t.Context(), "initial"); err == nil || m.state.Pending == nil {
+		t.Fatal("missing pending intent")
+	}
+	m.ambiguous = false
+	pub := m.publisher
+	m.publisher = Publisher{}
+	original := m.state.Pending
+	for _, change := range []func(*Pending){
+		func(p *Pending) { p.Permit = nil },
+		func(p *Pending) { p.Permit.Signature[0] ^= 1 },
+		func(p *Pending) { p.Batch.Data.Key = "other" },
+		func(p *Pending) { p.Next[0] ^= 1 },
+		func(p *Pending) { p.Batch.Plan.Binding.Alias = "other" },
+		func(p *Pending) { p.Batch.Plan.RetainUntil = p.Batch.Plan.RetainUntil.Add(-time.Minute) },
+	} {
+		var attempt Pending
+		if err := json.Unmarshal(encode(original), &attempt); err != nil {
+			t.Fatal(err)
+		}
+		attempt.Candidates = nil
+		change(&attempt)
+		if pub.Publish(t.Context(), "initial", attempt) == nil || m.puts != 0 {
+			t.Fatal("substituted publication")
+		}
+	}
+	original.Candidates = nil
+	if pub.Publish(t.Context(), "other", *original) == nil || m.puts != 0 {
+		t.Fatal("foreign order")
+	}
+	if err := pub.Publish(t.Context(), "initial", *original); err != nil {
+		t.Fatal(err)
+	}
+	if err := pub.Publish(t.Context(), "initial", *original); err != nil || m.puts != 1 {
+		t.Fatal("duplicate", err)
+	}
+}
+
+type secondSite struct{ *memory }
+
+func (s secondSite) Target() string { return d.Digest([]byte("standby")) }
+
+func TestReplicaReconcilesInterruptedImportAndPreservesKnownGaps(t *testing.T) {
+	w, m := fixture(t)
+	ctx := t.Context()
+	first, err := w.Run(ctx, "initial")
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchor := m.state.Head.Link
+	w.Keys.Signer = nil
+	w.Journal = nil
+	var out bytes.Buffer
+	hash, err := w.Backup(ctx, []Signed{first}, anchor, &out)
+	if err != nil || hash != d.Digest(out.Bytes()) || bytes.Contains(out.Bytes(), []byte("mysql-42")) {
+		t.Fatal("partial or exposed material", err)
+	}
+	target := secondSite{&memory{objects: map[string][]byte{}, hold: true}}
+	importer := w
+	importer.Keys.Data = nil
+	try := func(raw []byte, expect string) (ReplicaIndex, error) {
+		return importer.Import(ctx, target, target.Target(), bytes.NewReader(raw), expect, anchor)
+	}
+	substituted := bytes.Clone(out.Bytes())
+	substituted[len(substituted)-1] ^= 1
+	if _, err = try(substituted, hash); err == nil || target.puts != 0 {
+		t.Fatal("modified source written")
+	}
+	if _, err = importer.Import(ctx, target, w.Binding.Target, bytes.NewReader(out.Bytes()), hash, anchor); err == nil || target.puts != 0 {
+		t.Fatal("loopback import")
+	}
+	target.lost = true
+	if _, err = try(out.Bytes(), hash); !errors.Is(err, stopped) || target.puts != 1 {
+		t.Fatal("missing interrupt", err)
+	}
+	index, err := try(out.Bytes(), hash)
+	if err != nil || target.puts != 2 {
+		t.Fatal("duplicate version on restart", err)
+	}
+	w.Objects = target
+	head, err := w.RestoreReplica(ctx, index, target.Target(), anchor, nil)
+	if err != nil || head.Prefix != 2 || head.High != 10 || len(head.Gaps) != 2 {
+		t.Fatal("unknown range became complete", err)
+	}
+	target.hold = false
+	if _, err = w.RestoreReplica(ctx, index, target.Target(), anchor, nil); err == nil {
+		t.Fatal("lost hold accepted")
+	}
+	target.hold = true
+	index.Versions[0].Local = "different"
+	if _, err = w.RestoreReplica(ctx, index, target.Target(), anchor, nil); err == nil {
+		t.Fatal("wrong replica reference")
 	}
 }

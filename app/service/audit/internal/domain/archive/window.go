@@ -203,8 +203,40 @@ type Proof struct {
 }
 
 func (v Version) Check(body []byte, p Proof, until time.Time) error {
-	if v.Key == "" || v.ID == "" || v.ID == "null" || len(body) != v.Size || Digest(body) != v.SHA256 || p.Mode != "COMPLIANCE" || p.Until.Before(until) || !p.Hold {
+	if v.Key == "" || v.ID == "" || v.ID == "null" || len(body) != v.Size || Digest(body) != v.SHA256 || !p.Protects(until) {
 		return ErrUnproven
 	}
 	return nil
+}
+
+// CheckClock guards the hand-off between independent database, storage and
+// process clocks. An unavailable reference is not an indication of freshness.
+func CheckClock(local, observed time.Time) error {
+	if local.IsZero() || observed.IsZero() || local.Sub(observed).Abs() > 5*time.Second {
+		return ErrUnproven
+	}
+	return nil
+}
+
+// SamePartition excludes credentials but pins custody, residency and retention.
+func (b Binding) SamePartition(other Binding) bool {
+	b.Epoch, b.Keys = other.Epoch, other.Keys
+	return b == other
+}
+
+func (b Binding) Follows(previous Binding) bool {
+	return b.Valid() && previous.Valid() && b.SamePartition(previous) &&
+		(b == previous || b.Epoch == previous.Epoch+1 && b.Keys != previous.Keys)
+}
+
+func Renewal(now, until time.Time, seconds int64) (time.Time, bool) {
+	term := time.Duration(seconds) * time.Second
+	if until.After(now.Add(term / 3)) {
+		return time.Time{}, false
+	}
+	return now.UTC().Truncate(time.Second).Add(term + time.Second), true
+}
+
+func (p Proof) Protects(until time.Time) bool {
+	return p.Mode == "COMPLIANCE" && !until.IsZero() && !p.Until.Before(until) && p.Hold
 }

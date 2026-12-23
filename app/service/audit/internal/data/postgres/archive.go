@@ -3,6 +3,8 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	audit "github.com/xiak/matrix/api/audit/v1"
@@ -25,8 +27,12 @@ func (a *Archive) guard(ctx context.Context, tx pgx.Tx, op string) (d.Request, e
 	if err != nil {
 		return r, err
 	}
-	if err = tx.QueryRow(ctx, "SELECT archive.authorized($1,$2,$3,$4)", a.Binding.Alias, string(a.Chain), string(body), op).Scan(&r); err != nil {
+	var observed time.Time
+	if err = tx.QueryRow(ctx, "SELECT archive.authorized($1,$2,$3,$4),clock_timestamp()", a.Binding.Alias, string(a.Chain), string(body), op).Scan(&r, &observed); err != nil {
 		return r, err
+	}
+	if d.CheckClock(time.Now(), observed) != nil {
+		return r, d.ErrUnproven
 	}
 	if r.ID != op {
 		return r, d.ErrDenied
@@ -138,6 +144,12 @@ func (a *Archive) Save(ctx context.Context, s *flow.State, receipt *flow.Signed)
 			return d.ErrConflict
 		}
 		if receipt == nil {
+			if s.Pending != nil && len(s.Pending.Next) > 0 && len(s.Pending.Candidates) == 0 {
+				// A hint is emitted only on commit. Neither alias nor event data
+				// travels through LISTEN, and a wakeup confers no read/write right.
+				_, err = tx.Exec(ctx, "SELECT pg_notify($1,'')", a.channel())
+				return err
+			}
 			return nil
 		}
 		raw, err := json.Marshal(receipt)
@@ -147,4 +159,69 @@ func (a *Archive) Save(ctx context.Context, s *flow.State, receipt *flow.Signed)
 		_, err = tx.Exec(ctx, "INSERT INTO archive.checkpoints(scope,id,sequence,receipt) VALUES($1,$2,$3,$4)", scope, id, s.Head.Number, raw)
 		return err
 	})
+}
+
+func (a *Archive) channel() string { return "archive_" + d.Digest([]byte(a.Binding.Keys))[:48] }
+
+func (a *Archive) Publication(ctx context.Context, wait bool) (string, flow.Pending, error) {
+	if !wait {
+		if _, err := a.Conn.Exec(ctx, "LISTEN "+pgx.Identifier{a.channel()}.Sanitize()); err != nil {
+			return "", flow.Pending{}, err
+		}
+	} else {
+		// Subscribe before the initial read. A bounded reconciliation scan also
+		// discovers reservations that predate the listener or a missed hint.
+		wake, cancel := context.WithTimeout(ctx, 2*time.Second)
+		_, err := a.Conn.WaitForNotification(wake)
+		cancel()
+		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			return "", flow.Pending{}, err
+		}
+	}
+	var job string
+	var work flow.Pending
+	var data []byte
+	var observed time.Time
+	raw, err := json.Marshal(a.Binding)
+	if err != nil {
+		return "", work, err
+	}
+	err = a.Conn.QueryRow(ctx, "SELECT * FROM archive.publication($1,$2)", a.Binding.Alias, string(raw)).Scan(&job, &data, &observed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", work, nil
+	}
+	if err != nil {
+		return "", work, err
+	}
+	if err = d.CheckClock(time.Now(), observed); err != nil {
+		return "", work, err
+	}
+	if err = json.Unmarshal(data, &work); err != nil {
+		return "", work, err
+	}
+	if len(work.Next) == 0 || work.Permit == nil {
+		return "", work, nil
+	}
+	return job, work, nil
+}
+
+func (a *Archive) Retained(ctx context.Context, after uint64) (*flow.Signed, error) {
+	var data []byte
+	var observed time.Time
+	raw, err := json.Marshal(a.Binding)
+	if err != nil {
+		return nil, err
+	}
+	err = a.Conn.QueryRow(ctx, "SELECT * FROM archive.retained($1,$2,$3)", a.Binding.Alias, string(raw), after).Scan(&data, &observed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = d.CheckClock(time.Now(), observed); err != nil {
+		return nil, err
+	}
+	var result flow.Signed
+	return &result, json.Unmarshal(data, &result)
 }

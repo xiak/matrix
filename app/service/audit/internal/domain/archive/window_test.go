@@ -51,3 +51,35 @@ func TestOneApprovedPartitionOneWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestIndependentClockAndRenewalBoundaries(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, foreign := range []time.Time{{}, now.Add(-6 * time.Second), now.Add(6 * time.Second)} {
+		if CheckClock(now, foreign) == nil {
+			t.Fatal("untrusted clock admitted")
+		}
+	}
+	if CheckClock(now, now.Add(-5*time.Second)) != nil {
+		t.Fatal("skew boundary rejected")
+	}
+	if _, due := Renewal(now, now.Add(21*time.Second), 60); due {
+		t.Fatal("premature renewal")
+	}
+	if next, due := Renewal(now, now.Add(20*time.Second), 60); !due || next.Before(now.Add(time.Minute)) {
+		t.Fatal("retention gap")
+	}
+	b := Binding{Alias: "site", Policy: "ref", Keys: Digest(nil), Epoch: 4, Target: Digest([]byte("one")), RetainSeconds: 60}
+	next := b
+	next.Epoch++
+	if next.Follows(b) {
+		t.Fatal("reused key generation")
+	}
+	next.Keys = Digest([]byte("new"))
+	if !next.Follows(b) || b.Follows(next) {
+		t.Fatal("wrong rotation order")
+	}
+	next.Target = Digest([]byte("other"))
+	if next.Follows(b) {
+		t.Fatal("unapproved relocation")
+	}
+}
