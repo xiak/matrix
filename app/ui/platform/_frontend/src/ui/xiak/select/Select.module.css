@@ -10,5 +10,12 @@
 .trigger[data-state="open"] .icon { transform: rotate(180deg); }
 .trigger:disabled .icon { color: var(--xiak-color-text-disabled); }
 .popup[role="listbox"] { min-width: var(--radix-popper-anchor-width); max-width: min(26.25rem, var(--radix-popper-available-width)); max-height: min(20rem, var(--radix-popper-available-height)); overscroll-behavior: contain; transform-origin: var(--radix-popper-transform-origin); }
+/* Keep every option available for keyboard search and assistive technology.
+   Defer offscreen layout and let wrapped labels take their natural height. */
+.large > [role="option"] {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto var(--xiak-line-height-control);
+  overflow-wrap: anywhere;
+}
 .native { position: absolute; width: 0.0625rem; height: 0.0625rem; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }

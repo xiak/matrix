@@ -45,7 +45,7 @@ test("slow individual keys fail even when batch input passes", () => {
 test("navigation, resource, trust and policy journeys reject independent tail regressions", () => {
   const journeys = {
     users: ["rows", "ready", "rowsRender", "picker", "expand", "expandFrames", "next", "back"],
-    resources: ["rows", "next", "last", "back", "rowsRender", "nextRender", "lastRender", "backRender"],
+    resources: ["rows", "next", "last", "back", "rowsHTTP", "nextHTTP", "lastHTTP", "backHTTP", "rowsRender", "nextRender", "lastRender", "backRender"],
     trust: ["match", "reset", "review"],
     policy: ["open", "openFrames", "choose", "review"],
   };
@@ -67,4 +67,15 @@ test("a return of the 28.5 ms first expansion tail fails despite a fast median",
     rows: 270, ready: 275, rowsRender: 20, picker: 7, expand: i < 2 ? 28.5 : 10, expandFrames: 32, next: 9, back: 4,
   }));
   assert.match(evaluate(samples, "users").failures.join(), /expand p95/);
+});
+
+test("an application HTTP regression cannot hide behind a fast table and median", () => {
+  const samples = Array.from({ length: journeyRounds }, (_, i) => ({
+    rows: 381, next: i < 2 ? 580 : 291, last: 207, back: 288,
+    rowsHTTP: 281, nextHTTP: i < 2 ? 565 : 275, lastHTTP: 196, backHTTP: 279,
+    rowsRender: 10, nextRender: 8, lastRender: 5, backRender: 7,
+  }));
+  const failures = evaluate(samples, "resources").failures;
+  assert.equal(failures.length, 1);
+  assert.match(failures[0], /nextHTTP p95/);
 });

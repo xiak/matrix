@@ -808,11 +808,11 @@ func BindAuthorizationRequestTags(request AuthorizationRequest, labels map[strin
 	if request.RequestTags != nil || ValidateAuthorizationRequest(request) != nil || len(labels) > 64 {
 		return AuthorizationRequest{}, ErrInvalidAuthorizationProfile
 	}
-	profile, known := LookupAuthorizationProfile(request.Profile.Product)
-	if !known || CheckAuthorizationProfileReference(profile, request.Profile) != nil {
+	source, known := sourceProfileCommitments[request.Profile.Product]
+	if !known || source.reference != request.Profile {
 		return AuthorizationRequest{}, ErrInvalidAuthorizationProfile
 	}
-	tags, err := authorizationTagsForAction(profile, request.Action, labels, ConditionCallingServiceRequestTag, requestTagName)
+	tags, err := authorizationTagsForAction(source.profile, request.Action, labels, ConditionCallingServiceRequestTag, requestTagName)
 	if err != nil {
 		return AuthorizationRequest{}, err
 	}
@@ -849,11 +849,11 @@ func BindAuthorizationResourceTags(request AuthorizationRequest, labels map[stri
 	if request.ResourceTags != nil || ValidateAuthorizationRequest(request) != nil || len(labels) > 64 {
 		return AuthorizationRequest{}, ErrInvalidAuthorizationProfile
 	}
-	profile, known := LookupAuthorizationProfile(request.Profile.Product)
-	if !known || CheckAuthorizationProfileReference(profile, request.Profile) != nil {
+	source, known := sourceProfileCommitments[request.Profile.Product]
+	if !known || source.reference != request.Profile {
 		return AuthorizationRequest{}, ErrInvalidAuthorizationProfile
 	}
-	tags, err := authorizationTagsForAction(profile, request.Action, labels, ConditionCallingServiceResourceTag, resourceTagName)
+	tags, err := authorizationTagsForAction(source.profile, request.Action, labels, ConditionCallingServiceResourceTag, resourceTagName)
 	if err != nil {
 		return AuthorizationRequest{}, err
 	}

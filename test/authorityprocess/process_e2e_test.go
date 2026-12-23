@@ -1513,6 +1513,7 @@ func runAuthorityProcessMode(
 				t.Fatalf("create application policy %d status=%d", i, response.Status)
 			}
 		}
+		proveDirectoryBatchRollback(t, ctx, admin, paasEndpoint, adminLogin.Credential)
 		waitAllPaaSOutboxDelivered(t, ctx, admin)
 		waitAllIAMOutboxDelivered(t, ctx, admin)
 		server, _, closeBrowser := startIAMConsoleBrowser(t, ctx, root, t.TempDir(), iamEndpoint, auditEndpoint, paasEndpoint, start)
@@ -26384,6 +26385,51 @@ func waitAllIAMOutboxDelivered(t *testing.T, ctx context.Context, admin *pgx.Con
 		outstanding, err := pendingIAMEvents(ctx, admin)
 		return outstanding == 0, err
 	})
+}
+
+// Fail the final candidate in a real page. The separately authorized
+// collection remains recorded. Neither partial results nor any earlier
+// instance decisions or audit events may escape the failed transaction.
+func proveDirectoryBatchRollback(t *testing.T, ctx context.Context, admin *pgx.Conn, endpoint, credential string) {
+	t.Helper()
+	if _, err := admin.Exec(ctx, `CREATE FUNCTION public.reject_directory_tail() RETURNS trigger
+		LANGUAGE plpgsql AS $body$ BEGIN RAISE EXCEPTION 'directory tail write failed'; END $body$;
+		CREATE TRIGGER reject_directory_tail BEFORE INSERT ON iam.authorization_decisions
+		FOR EACH ROW WHEN (NEW.action_name='paas.application.read' AND NEW.target_id='checkout-service-050')
+		EXECUTE FUNCTION public.reject_directory_tail()`); err != nil {
+		t.Fatal("install directory write failure", err)
+	}
+	failed := performJSON(t, http.MethodGet, endpoint+"/v1/applications", credential, nil)
+	if _, err := admin.Exec(ctx, `DROP TRIGGER reject_directory_tail ON iam.authorization_decisions;
+		DROP FUNCTION public.reject_directory_tail()`); err != nil {
+		t.Fatal("remove directory write failure", err)
+	}
+	if failed.Status != http.StatusServiceUnavailable || bytes.Contains(failed.Body, []byte("checkout-service-")) {
+		t.Fatalf("partial directory after failed decision write: status=%d", failed.Status)
+	}
+	assertEvidence := func(response processResponse, expected int) {
+		t.Helper()
+		var decisions, events, bound int
+		id := response.Header.Get("X-Request-ID")
+		if id == "" || admin.QueryRow(ctx, `WITH decisions AS (
+			SELECT id,request_id FROM iam.authorization_decisions WHERE document->>'correlationId'=$1
+		), events AS (
+			SELECT event_document FROM iam.audit_outbox WHERE event_document->>'correlationId'=$1
+		) SELECT (SELECT count(*) FROM decisions), (SELECT count(*) FROM events), count(*)
+			FROM decisions d JOIN events e ON e.event_document->>'iamDecisionId'=d.id
+				AND e.event_document->>'requestId'=d.request_id`, id).Scan(&decisions, &events, &bound) != nil ||
+			decisions != expected || events != expected || bound != expected {
+			t.Fatalf("directory decisions=%d events=%d bound=%d want=%d", decisions, events, bound, expected)
+		}
+	}
+	assertEvidence(failed, 1)
+	retry := performJSON(t, http.MethodGet, endpoint+"/v1/applications", credential, nil)
+	var page paasv1.ApplicationList
+	if retry.Status != http.StatusOK || json.Unmarshal(retry.Body, &page) != nil ||
+		paasv1.ValidateApplicationList(page) != nil || len(page.Items) != paasv1.ApplicationDirectoryPageSize {
+		t.Fatalf("incomplete directory retry: status=%d", retry.Status)
+	}
+	assertEvidence(retry, 1+len(page.Items))
 }
 
 // Every Application window produces a separate decision per candidate.

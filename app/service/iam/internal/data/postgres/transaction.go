@@ -32,6 +32,9 @@ const maxCurrentAuthorizationProfileBytes = 4 * 1024 * 1024
 // This cache is confined to one transaction, which retains share locks on the
 // current heads. It must never become an across-request catalog/permission cache.
 func (value *transaction) CheckCurrentAuthorizationProfiles(ctx context.Context) error {
+	if value.currentProfiles != nil {
+		return nil
+	}
 	_, err := value.CurrentAuthorizationProfiles(ctx)
 	return err
 }
@@ -105,7 +108,7 @@ func (value *transaction) CurrentAuthorizationProfiles(ctx context.Context) ([]i
 }
 
 func (value *transaction) LookupCurrentAuthorizationProfile(ctx context.Context, reference iamv1.AuthorizationProfileReference) (iamv1.AuthorizationProfile, bool, error) {
-	if _, err := value.CurrentAuthorizationProfiles(ctx); err != nil {
+	if err := value.CheckCurrentAuthorizationProfiles(ctx); err != nil {
 		return iamv1.AuthorizationProfile{}, false, err
 	}
 	profile, found := value.currentProfilesByProduct[reference.Product]
@@ -825,87 +828,79 @@ func (value *transaction) decodeAttachedPolicies(ctx context.Context, encoded []
 	return policies, nil
 }
 
-func (value *transaction) RecordAuthorization(
-	ctx context.Context,
-	mutation identityaccess.AuthorizationMutation,
-) error {
-	profile, known, err := value.LookupCurrentAuthorizationProfile(ctx, mutation.Request.Profile)
-	if err != nil {
-		return err
-	}
-	if !known || iamv1.CheckAuthorizationDecisionForProfileAndRequest(mutation.Decision, mutation.Request, profile) != nil ||
-		iamv1.ValidateSubject(mutation.Subject) != nil ||
-		(mutation.Subject.Type == iamv1.SubjectRole) != (mutation.RoleEvidence != nil) ||
-		(mutation.Subject.AccessKeyID != "") != (mutation.AccessKeyEvidence != nil) ||
-		(mutation.AccessKeyEvidence != nil && mutation.AccessKeyEvidence.AccessKeyID != mutation.Subject.AccessKeyID) ||
-		auditv1.ValidateEventForSource(auditv1.SourceIAM, mutation.AuditEvent) != nil {
+// RecordAuthorizations keeps each decision and its audit event in the
+// existing serializable transaction. Pipeline the individual checked writes,
+// never their results. Closing a batch drains every result before commit.
+func (value *transaction) RecordAuthorizations(ctx context.Context, mutations ...identityaccess.AuthorizationMutation) error {
+	if len(mutations) == 0 || len(mutations) > iamv1.MaxAuthorizationBatchItems {
 		return identityaccess.ErrInvalidArgument
 	}
-	decision, err := json.Marshal(struct {
-		Request  iamv1.AuthorizationRequest  `json:"request"`
-		Decision iamv1.AuthorizationDecision `json:"decision"`
-	}{mutation.Request, mutation.Decision})
-	if err != nil {
-		return identityaccess.ErrUnavailable
-	}
-	event, err := json.Marshal(mutation.AuditEvent)
-	if err != nil {
-		clear(decision)
-		return identityaccess.ErrUnavailable
-	}
-	evidence, err := json.Marshal(mutation.PolicyEvidence)
-	if err != nil || mutation.PolicyEvidence == nil || len(mutation.PolicyEvidence) > authority.MaxEvaluationPolicies {
-		clear(decision)
-		clear(event)
-		return identityaccess.ErrUnavailable
-	}
-	boundary, err := json.Marshal(mutation.BoundaryEvidence)
-	if err != nil {
-		clear(decision)
-		clear(event)
-		clear(evidence)
-		return identityaccess.ErrUnavailable
-	}
-	defer clear(boundary)
-	roleEvidence, err := json.Marshal(mutation.RoleEvidence)
-	if err != nil {
-		clear(decision)
-		clear(event)
-		clear(evidence)
-		return identityaccess.ErrUnavailable
-	}
-	defer clear(roleEvidence)
-	// This local wire is the only explicit database encoder. The private
-	// evidence type still rejects ordinary JSON and redacts formatting.
-	type keyEvidenceWire identityaccess.AccessKeyAuthorizationEvidence
-	keyEvidence, err := json.Marshal((*keyEvidenceWire)(mutation.AccessKeyEvidence))
-	if err != nil {
-		clear(decision)
-		clear(event)
-		clear(evidence)
-		return identityaccess.ErrUnavailable
-	}
-	defer clear(keyEvidence)
-	_, err = value.tx.Exec(
-		ctx,
-		"SELECT iam.record_authorization($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6::jsonb, $7::integer, $8::jsonb, $9::jsonb)",
-		string(mutation.AccountID),
-		mutation.Subject.ID,
-		decision,
-		event,
-		evidence,
-		boundary,
-		authorizationDecisionContractVersion,
-		roleEvidence,
-		keyEvidence,
-	)
-	clear(decision)
-	clear(event)
-	clear(evidence)
-	if err != nil {
-		return mapSubjectDatabaseError("record IAM authorization", err)
+	for len(mutations) > 0 {
+		written, err := value.writeAuthorizationGroup(ctx, mutations)
+		if err != nil {
+			return err
+		}
+		mutations = mutations[written:]
 	}
 	return nil
+}
+
+func (value *transaction) writeAuthorizationGroup(ctx context.Context, mutations []identityaccess.AuthorizationMutation) (int, error) {
+	const record = "SELECT iam.record_authorization($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6::jsonb, $7::integer, $8::jsonb, $9::jsonb)"
+	var batch pgx.Batch
+	// Bound retained JSON for large policy evidence to one group plus
+	// the final entry. A failure in any group rolls back the whole batch.
+	const groupBytes = 1 << 20
+	size := 0
+	for _, mutation := range mutations {
+		profile, known, err := value.LookupCurrentAuthorizationProfile(ctx, mutation.Request.Profile)
+		if err != nil {
+			return 0, err
+		}
+		if !known || iamv1.CheckAuthorizationDecisionForProfileAndRequest(mutation.Decision, mutation.Request, profile) != nil ||
+			iamv1.ValidateSubject(mutation.Subject) != nil ||
+			(mutation.Subject.Type == iamv1.SubjectRole) != (mutation.RoleEvidence != nil) ||
+			(mutation.Subject.AccessKeyID != "") != (mutation.AccessKeyEvidence != nil) ||
+			(mutation.AccessKeyEvidence != nil && mutation.AccessKeyEvidence.AccessKeyID != mutation.Subject.AccessKeyID) ||
+			auditv1.ValidateEventForSource(auditv1.SourceIAM, mutation.AuditEvent) != nil {
+			return 0, identityaccess.ErrInvalidArgument
+		}
+		if mutation.PolicyEvidence == nil || len(mutation.PolicyEvidence) > authority.MaxEvaluationPolicies {
+			return 0, identityaccess.ErrUnavailable
+		}
+		// The private access-key evidence type rejects ordinary JSON.
+		type keyEvidenceWire identityaccess.AccessKeyAuthorizationEvidence
+		inputs := [...]any{
+			struct {
+				Request  iamv1.AuthorizationRequest  `json:"request"`
+				Decision iamv1.AuthorizationDecision `json:"decision"`
+			}{mutation.Request, mutation.Decision},
+			mutation.AuditEvent, mutation.PolicyEvidence, mutation.BoundaryEvidence,
+			mutation.RoleEvidence, (*keyEvidenceWire)(mutation.AccessKeyEvidence),
+		}
+		var encoded [len(inputs)][]byte
+		for index, input := range inputs {
+			data, err := json.Marshal(input)
+			if err != nil {
+				return 0, identityaccess.ErrUnavailable
+			}
+			defer clear(data)
+			encoded[index] = data
+			size += len(data)
+		}
+		batch.Queue(record, string(mutation.AccountID), mutation.Subject.ID, encoded[0], encoded[1],
+			encoded[2], encoded[3], authorizationDecisionContractVersion, encoded[4], encoded[5])
+		if size >= groupBytes {
+			break
+		}
+	}
+	var err error
+	if batch.Len() == 1 {
+		_, err = value.tx.Exec(ctx, record, batch.QueuedQueries[0].Arguments...)
+	} else {
+		err = value.tx.SendBatch(ctx, &batch).Close()
+	}
+	return batch.Len(), mapSubjectDatabaseError("record IAM authorization", err)
 }
 
 func (value *transaction) ChangePassword(

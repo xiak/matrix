@@ -11,36 +11,36 @@ import { useAccountAccess } from "../application/AccountAccessProvider";
 import type { AccountAccessView } from "../domain/accounts";
 import type { AccessWorkspace } from "../domain/accessWorkspace";
 import type { AccountAccessScene } from "../scenes/accountAccessScene";
-import { AccountLiveUserWorkspace, AccountPrimaryWorkspace, AccountUserAccessMethods, AccountUserStatus, AccountUserWorkspace, type AccountUserDetailTab } from "./AccountUserWorkspace";
+import { AccountLiveUserWorkspace, AccountPrimaryWorkspace, AccountUserAccessMethods, useDirectoryCells, AccountUserWorkspace, type AccountUserDetailTab } from "./AccountUserWorkspace";
 import { isUserBatchAssociationAction, UserBatchConfirmationDialog, UserBatchWorkflow, type DirectoryUser } from "./UserBatchOperation";
 import { userBatchActions, userBatchDisabledReason, userBatchLimit, type UserBatchAction } from "../domain/userBatch";
 import styles from "./AccountAccessRenderer.module.css";
 import { AccountDirectoryReadFailure } from "./AccountReadBoundary";
 import { RelationshipLink, WorkspaceDelete, WorkspaceDetail } from "./AccessWorkspaceUi";
 
-const AccountUserRow = memo(function AccountUserRow({ user, principalId, workspace, grants, checked, disabled, onSelect, onOpen }: {
-  user: DirectoryUser; principalId: string; workspace: AccessWorkspace | null;
+const AccountUserRow = memo(function AccountUserRow({ cells, user, principalId, workspace, grants, checked, disabled, onSelect, onOpen }: {
+  cells: ReturnType<typeof useDirectoryCells>; user: DirectoryUser; principalId: string; workspace: AccessWorkspace | null;
   grants?: { direct: number; inherited: number }; checked: boolean; disabled: boolean;
   onSelect(id: string, checked: boolean): void; onOpen(view: AccountAccessView, id?: string): void;
 }) {
-  const t = useTranslations("AccountAccess"), w = useTranslations("IamWorkspace"), batch = useTranslations("UserBatch");
+  const { t, w, batch } = cells;
   return <tr data-selected={checked || undefined}>
     <TableSelectionCell label={batch("selectUser", { name: user.loginName })} checked={checked} disabled={disabled} onChange={(next) => onSelect(user.id, next)} />
     <td><div className={styles.userIdentity}>
       {user.canRead ? <Table.PrimaryAction aria-label={t("viewUser", { name: user.loginName })} onClick={() => onOpen("users", user.id)}>{user.loginName}</Table.PrimaryAction> : <strong>{user.loginName}</strong>}
       {user.name && user.name !== user.loginName ? <span className={styles.userDisplayName}>{user.name}</span> : null}
     </div><Table.Identifier value={user.id} /></td>
-    <td>{t("child")}{user.id === principalId ? <small>{t("signedIn")}</small> : null}</td>
-    <td data-label={t("accessMethods")}><AccountUserAccessMethods user={user} workspace={workspace} directory /></td>
-    <td data-label={workspace ? w("policyAssociations") : t("directPolicyAttachments")}>{workspace ? <div className={styles.permissionSources}>
+    <td>{cells.child}{user.id === principalId ? <small>{t("signedIn")}</small> : null}</td>
+    <td data-label={cells.methods}>{workspace ? <AccountUserAccessMethods user={user} workspace={workspace} directory /> : cells.unreported}</td>
+    <td data-label={workspace ? w("policyAssociations") : cells.direct}>{workspace ? <div className={styles.permissionSources}>
       {grants!.direct > 0 ? <RelationshipLink view="users" id={user.id} tab="policies" scope="direct" enabled={user.canRead}>{w("directPolicyCount", { count: grants!.direct })}</RelationshipLink> : null}
       {grants!.inherited > 0 ? <RelationshipLink view="users" id={user.id} tab="policies" scope="inherited" enabled={user.canRead}>{w("groupPolicyCount", { count: grants!.inherited })}</RelationshipLink> : null}
       {!grants!.direct && !grants!.inherited ? w("noPolicyGrants") : null}
     </div> : <div className={styles.roleTags}>{user.attachments.length ? <>
       {user.attachments.slice(0, 2).map((attachment) => <Badge key={attachment.id} status={attachment.policyStatus === "RETIRED" ? "neutral" : undefined}>{attachment.label}</Badge>)}
       {user.attachments.length > 2 ? <RelationshipLink view="users" id={user.id} tab="policies" enabled={user.canRead}>{t("morePolicyAttachments", { count: user.attachments.length - 2 })}</RelationshipLink> : null}
-    </> : t("noDirectPolicyAttachments")}</div>}</td>
-    <td>{user.state ? <AccountUserStatus state={user.state} directory /> : t("unknown")}</td>
+    </> : cells.none}</div>}</td>
+    <td>{user.state ? cells.states[user.state] : t("unknown")}</td>
   </tr>;
 });
 
@@ -77,9 +77,8 @@ function PreviewUserDeletionReceipt({ user }: { user: DirectoryUser }) {
 }
 
 export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChangeDetailTab, onCreate, onOpen }: { scene: AccountAccessScene; entityId?: string; initialDetailTab?: AccountUserDetailTab; onChangeDetailTab(id: string, tab: AccountUserDetailTab): void; onCreate(): void; onOpen(view: AccountAccessView, id?: string): void }) {
-  const t = useTranslations("AccountAccess");
-  const w = useTranslations("IamWorkspace");
-  const batch = useTranslations("UserBatch");
+  const cells = useDirectoryCells();
+  const { t, w, batch } = cells;
   const collection = useTranslations("Collection");
   const toolbarLabels = useTableToolbarLabels();
   const access = useAccountAccess();
@@ -216,11 +215,11 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   const allChecked = visible.length > 0 && visibleCheckedUsers.length === visible.length;
   const blocked = access.busy || access.loading || filtering || !access.supportsUserBatch;
   const atLimit = checkedUsers.length >= userBatchLimit;
-  const renderUser = useCallback((user: DirectoryUser) => <AccountUserRow key={user.id}
+  const renderUser = useCallback((user: DirectoryUser) => <AccountUserRow key={user.id} cells={cells}
     user={user} principalId={scene.currentUserId} workspace={workspace} grants={associations.get(user.id)}
     checked={checkedIds.has(user.id)} disabled={blocked || !checkedIds.has(user.id) && atLimit}
     onSelect={selectUser} onOpen={onOpen} />,
-  [associations, atLimit, blocked, checkedIds, onOpen, scene.currentUserId, selectUser, workspace]);
+  [associations, atLimit, blocked, cells, checkedIds, onOpen, scene.currentUserId, selectUser, workspace]);
   const firstPageRows = useMemo(() => firstBody && firstPage && createPortal(firstPage.map(renderUser), firstBody), [firstBody, firstPage, renderUser]);
   const batchContext = { canListUsers: scene.canListUsers, supported: access.supportsUserBatch, rootId: scene.accountOwner.id, actorId: scene.currentUserId, targets: checkedUsers.map((user) => ({ id: user.id, enabled: user.enabled, canSetStatus: user.canSetStatus, canAttachPolicy: user.canAttachTenantPolicy, canDelete: user.canDelete, protected: user.protected })) };
   if (deleted && deleted.id === entityId) {
