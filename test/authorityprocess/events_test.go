@@ -50,7 +50,7 @@ func composeEventAuthority(t *testing.T, ctx context.Context, root, dir string, 
 		t.Fatal(err)
 	}
 	buildAuthorityLinuxBinary(t, ctx, root, stage, "matrix-audit", "./app/service/audit/cmd/matrix-audit")
-	if err := os.WriteFile(filepath.Join(stage, "Dockerfile"), []byte("FROM scratch\nCOPY matrix-audit /matrix-audit\nUSER 65532:65532\nENTRYPOINT [\"/matrix-audit\"]\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(stage, "Dockerfile"), []byte("FROM scratch\nCOPY --chmod=0555 matrix-audit /matrix-audit\nUSER 65532:65532\nENTRYPOINT [\"/matrix-audit\"]\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	project := "mx016-" + newManagedHexSuffix(t)

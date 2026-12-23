@@ -281,3 +281,60 @@ func TestPublicationPermitCannotBeRepurposed(t *testing.T) {
 		t.Fatal("duplicate", err)
 	}
 }
+
+type secondSite struct{ *memory }
+
+func (s secondSite) Target() string { return d.Digest([]byte("standby")) }
+
+func TestReplicaReconcilesInterruptedImportAndPreservesKnownGaps(t *testing.T) {
+	w, m := fixture(t)
+	ctx := t.Context()
+	first, err := w.Run(ctx, "initial")
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchor := m.state.Head.Link
+	w.Keys.Signer = nil
+	w.Journal = nil
+	var out bytes.Buffer
+	hash, err := w.Backup(ctx, []Signed{first}, anchor, &out)
+	if err != nil || hash != d.Digest(out.Bytes()) || bytes.Contains(out.Bytes(), []byte("mysql-42")) {
+		t.Fatal("partial or exposed material", err)
+	}
+	target := secondSite{&memory{objects: map[string][]byte{}, hold: true}}
+	importer := w
+	importer.Keys.Data = nil
+	try := func(raw []byte, expect string) (ReplicaIndex, error) {
+		return importer.Import(ctx, target, target.Target(), bytes.NewReader(raw), expect, anchor)
+	}
+	substituted := bytes.Clone(out.Bytes())
+	substituted[len(substituted)-1] ^= 1
+	if _, err = try(substituted, hash); err == nil || target.puts != 0 {
+		t.Fatal("modified source written")
+	}
+	if _, err = importer.Import(ctx, target, w.Binding.Target, bytes.NewReader(out.Bytes()), hash, anchor); err == nil || target.puts != 0 {
+		t.Fatal("loopback import")
+	}
+	target.lost = true
+	if _, err = try(out.Bytes(), hash); !errors.Is(err, stopped) || target.puts != 1 {
+		t.Fatal("missing interrupt", err)
+	}
+	index, err := try(out.Bytes(), hash)
+	if err != nil || target.puts != 2 {
+		t.Fatal("duplicate version on restart", err)
+	}
+	w.Objects = target
+	head, err := w.RestoreReplica(ctx, index, target.Target(), anchor, nil)
+	if err != nil || head.Prefix != 2 || head.High != 10 || len(head.Gaps) != 2 {
+		t.Fatal("unknown range became complete", err)
+	}
+	target.hold = false
+	if _, err = w.RestoreReplica(ctx, index, target.Target(), anchor, nil); err == nil {
+		t.Fatal("lost hold accepted")
+	}
+	target.hold = true
+	index.Versions[0].Local = "different"
+	if _, err = w.RestoreReplica(ctx, index, target.Target(), anchor, nil); err == nil {
+		t.Fatal("wrong replica reference")
+	}
+}
