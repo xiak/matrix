@@ -311,7 +311,9 @@ result update and block stale batch actions.
 
 The required browser job runs on relevant MR and main changes and in full
 acceptance. It covers the IAM and control-plane UI, shared controls, harness,
-CI selector and standalone exports. A build ID change with unrelated product
+CI selector and standalone exports. Changes to the IAM and PaaS contracts,
+application directory, authorization path or corresponding PostgreSQL
+adapters and migrations also select the job without requiring a UI diff. A build ID change with unrelated product
 sources does not select it. [Executable budgets](../../test/authorityprocess/directory_performance.mjs)
 own the limits. Missing or invalid readings, a missing journey or either
 percentile exceeding its budget fail the check.
@@ -328,7 +330,10 @@ percentile exceeding its budget fail the check.
   Every window requires a new authorized read. The aggregate resource
   center has no live inventory in this fixture. Preview data is excluded.
   Measure row readiness after response completion independently of total
-  elapsed time on the user and Application directories.
+  elapsed time on the user and Application directories. The Application
+  gate also limits the HTTP duration of each read separately. The
+  [IAM contract](iam/FEAT-IAM-002-policy-authority.md#应用目录的逐资源授权)
+  owns decision persistence, rollback and migration checks.
 - Choose checkout and billing operators from the trusted-user list, review
   and reset. Create one reconciliation role. Open the policy picker (136
   entries in this installation), verify all customer policies, keyboard
@@ -373,23 +378,12 @@ made none. The full-journey clear p95 rose by 2.2 ms. The two separate
 continuous-clear measurements rose by 0.2 and 0.7 ms while staying inside
 the existing budget. No search or key budget was relaxed.
 
-| Resource and authorization journeys | Before | After |
+| Trusted principals, 20 pairs | Before | After |
 | --- | ---: | ---: |
-| Applications, navigation to 50 rows | 596.5 / 865.8 | 601.1 / 932.6 |
-| Applications, next 50 | 476.0 / 702.4 | 518.7 / 792.5 |
-| Applications, last 29 | 329.8 / 468.2 | 325.1 / 511.0 |
-| Applications, previous 50 | 481.1 / 675.2 | 496.4 / 675.3 |
 | Trusted user match | 1.5 / 2.7 | 1.2 / 2.2 |
 | Restore 20 candidates | 2.1 / 3.4 | 2.0 / 3.3 |
 | Review two principals | 2.2 / 3.2 | 2.2 / 3.0 |
 
-Trusted principal measurements use 20 pairs. Application totals include all
-60 pairs. The last 40 also capture Resource Timing. First-window response
-duration p95 was 753.1 / 832.8 ms before / after, with 16.0 / 14.9 ms
-between response completion and rows. Next-window values were
-701.4 / 769.4 ms and 13.7 / 12.5 ms respectively. End-to-end resource
-tails require continued observation. Both versions used
-the same backend. A difference between runs does not identify its cause.
 The touch journey at 390 CSS pixels with reduced motion exercised page
 resizing, forward and return trips, detail reset, fast search, application
 paging and policy review. The isolated component checks cover disabled
@@ -400,6 +394,34 @@ the current locale. Each row still owns its native disclosures. Reported
 access, action availability, selections and target IDs are resolved from
 the current user and workspace. Table and access disclosures use CSS
 chevrons to avoid mounting repeated SVG trees when adding forty rows.
+
+#### Application directory
+
+Measure `ac3b0addd` and the updated production stack side by side. Each
+installation has its own IAM, PaaS, Audit and PostgreSQL 18 processes. The
+same API setup creates 80 operators, 128 checkout Applications and 128
+customer policies. Installation verification supplies one more Application.
+Use separate authenticated Chromium contexts, one warm-up and 40 measured
+pairs at 1440 × 980. Alternate the first version in each pair. Verify all
+ordered names on every window. Return to the middle window via a new request.
+
+| P50 / P95 in ms | Total before | Total after | HTTP before | HTTP after | Response to rows before | Response to rows after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Navigation to 50 | 568.1 / 757.3 | 381.1 / 491.1 | 461.7 / 642.2 | 281.2 / 381.5 | 10.7 / 15.4 | 9.8 / 14.7 |
+| Next 50 | 468.7 / 632.4 | 291.5 / 390.9 | 453.7 / 615.7 | 275.2 / 377.2 | 8.2 / 12.7 | 8.0 / 12.6 |
+| Last 29 | 309.9 / 406.2 | 206.7 / 297.2 | 300.4 / 392.5 | 196.2 / 279.2 | 6.1 / 8.9 | 5.2 / 8.5 |
+| Previous 50 | 462.3 / 671.7 | 288.4 / 391.6 | 452.9 / 651.8 | 278.6 / 381.2 | 7.5 / 11.0 | 6.8 / 10.2 |
+
+Each total improved in all 40 pairs. End-to-end timing begins at navigation
+or the click. HTTP runs from Resource Timing start to response end. Compute
+percentiles independently. With warm-up, both installations made 164
+candidate queries, 164 snapshot rechecks and 7,503 decision writes (179
+instances and four collections per round). PostgreSQL recorded mean
+execution times of 0.194 / 0.186 ms, 0.323 / 0.287 ms and 4.139 / 3.080 ms
+respectively, before / after. Server execution time excludes the cost of
+database round trips. The changes preserve the tenant-scoped candidate
+query and full snapshot recheck. Most of the measured gain is in the
+authorized request path. These local timings do not define a production SLA.
 
 #### Long policy menus
 

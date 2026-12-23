@@ -116,7 +116,7 @@ type Transaction interface {
 		iamv1.AccountID,
 		iamv1.PrincipalID,
 	) ([]authority.AttachedPolicy, error)
-	RecordAuthorization(context.Context, AuthorizationMutation) error
+	RecordAuthorizations(context.Context, ...AuthorizationMutation) error
 	ChangePassword(context.Context, PasswordMutation) (iamv1.ChangePasswordResponse, error)
 	RevokeSession(context.Context, SessionRevocationMutation) (iamv1.Revocation, bool, error)
 	RevokeOtherSessions(context.Context, OtherSessionRevocationMutation) (iamv1.RevokeOtherSessionsResponse, error)

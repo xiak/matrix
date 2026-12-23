@@ -105,11 +105,21 @@ PostgreSQL 新增一个不可变 `policy_attachment_changes` owner，而不是�
 
 `lookup_session` 最后一列为 `policies jsonb`，服务读取使用 `lookup_service_policies`；主体验证只采用当前凭据和封存安装归属。快照严格解码并限制总字节与 256 条关联；SQL 最多返回 257 条用于检测溢出，不能截掉后面的 Deny。CurrentIdentity 以 `policyAttachments` 替换旧 `roles`，返回当前 USER 的关联引用而非可复用 permit；其 OpenAPI 和 Go 校验同步拒绝旧字段、跨账号/主体、重复或撤销关联。
 
-领域求值结果将公开 AuthorizationDecision 与私有 PolicyEvidence 分开。新五参数 `record_authorization` 在同一事务核对关联 ID/修订、主体与 scope、当前默认版本/digest，并保存 `authorization_decisions.policy_evidence` 和原 outbox；没有证据的 Allow、重复/额外字段、错误关联或摘要失败关闭。决定及其证据禁止 UPDATE/DELETE/TRUNCATE。已有历史决定保留 NULL，不按迁移时的权限补造原始证据，也不重写原 decision document 或 Audit canonical bytes。新管理动作已接入，产品 Profile revision 的完整决定证据仍待后续同片完成；不宣称此列已覆盖全部最终证据字段。
+领域求值结果将公开 AuthorizationDecision 与私有 PolicyEvidence 分开。`record_authorization` 在同一事务核对关联 ID/修订、主体与 scope、当前默认版本/digest，并保存 `authorization_decisions.policy_evidence` 和原 outbox；没有证据的 Allow、重复/额外字段、错误关联或摘要失败关闭。决定及其证据禁止 UPDATE/DELETE/TRUNCATE。已有历史决定保留 NULL，不按迁移时的权限补造原始证据，也不重写原 decision document 或 Audit canonical bytes。新管理动作已接入，产品 Profile revision 的完整决定证据仍待后续同片完成；不宣称此列已覆盖全部最终证据字段。
 
 初始契约增量固定于 `3b370ca2c3ab299ec80b554ef970e70d609e2b29`，其独立 Verification `34570914253` 已核实 `completed/success`。默认版本改为另一不可变内容后，同一关联产生对应的新求值结果与版本证据；坏记录位于有效 Allow 之后仍整体拒绝。当前存储、运行时及累计证据以下述验收段为准，不把该早期纯契约结果单独当作交付结论。
 
 ## 验收
+
+### 应用目录的逐资源授权
+
+PaaS 先校验集合访问权，在租户范围内按游标读取候选应用，再把同一主体的候选项按顺序交给 IAM。返回前重新读取候选应用并核对授权时的资源版本与标签。分页、返回和重试都使用当前凭据重新授权。跨租户游标、换主体和快照漂移均不能返回旧数据。
+
+- 每次批量请求在一个串行化事务中确认当前声明和主体。登录用户仅在本批次内复用不可变策略编译输入的完整性校验。每项仍独立检查账号、主体、动作、目标、网络、标签、权限边界及显式拒绝，并绑定自己的请求、决策与审计事件。
+- PostgreSQL 由不可变声明的原文生成 `declared_actions`。迁移回填历史版本，验证生成列属性和逐版本内容。当前声明仍由带锁的产品版本选择决定。生成列没有独立写入入口。安装或升级需为声明表预留重写及锁定时间。
+- PostgreSQL 适配器用 pgx 批量发送原有 `iam.record_authorization` 调用。累计编码量达到 1 MiB 后发送已编码的一组，单条证据保持完整。所有组在同一事务中提交，数据库逐条复核并记录允许或拒绝。任何一项失败都回滚本批次，独立完成的集合鉴权仍有审计。
+- `TestIAMPolicyAuthorityStoragePostgres` 验证已有声明回填、重复应用、不可变版本和当前权限。以 `ac3b0addd` 生成的独立旧库再做两次升级，42 份声明、7 个当前版本、486 条决策、699 条审计发件箱记录、129 个应用和 137 个策略版本的既有字段逐行一致。
+- `TestIAMDirectoryPerformance` 在隔离库对首个窗口的最后一条决策注入写入失败，断言 503、无应用数据、只留下集合决策和对应审计。重试得到 50 个应用并验证全部 51 组决策与审计绑定。[FEAT-007](../FEAT-007-control-plane-console.md#directory-performance-budget) 维护浏览器性能口径及测量结果。
 
 ### 用户目录的请求内校验
 

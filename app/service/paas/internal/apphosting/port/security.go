@@ -183,10 +183,13 @@ type AccessKeyListAuthorizer interface {
 	AuthorizeAccessKeyList(context.Context, AccessKeyListAuthorizationRequest) (AccessKeyListAuthorization, error)
 }
 
+func validAuthorizationCredential(credential string) bool {
+	return credential != "" && strings.TrimSpace(credential) == credential && len(credential) <= 16*1024
+}
+
 func ValidateAuthorizationRequest(value AuthorizationRequest) error {
 	var problems []error
-	if value.Credential == "" || strings.TrimSpace(value.Credential) != value.Credential ||
-		len([]byte(value.Credential)) > 16*1024 {
+	if !validAuthorizationCredential(value.Credential) {
 		problems = append(problems, errors.New("authorization credential is invalid"))
 	}
 	_, requestErr := NewIAMAuthorizationRequest(value)
@@ -322,40 +325,43 @@ func authorizationActionAcceptsSourceIP(profile iamv1.AuthorizationProfile, acti
 	return false
 }
 
-func ValidateAuthorizationBatchRequest(value AuthorizationBatchRequest) error {
-	if value.Credential == "" || value.Requests == nil || len(value.Requests) < 1 ||
+// NewIAMAuthorizationBatchRequest binds each candidate once, then verifies
+// the complete ordered batch against the same credential and PaaS profile.
+func NewIAMAuthorizationBatchRequest(value AuthorizationBatchRequest) (iamv1.AuthorizationBatchRequest, error) {
+	if !validAuthorizationCredential(value.Credential) || len(value.Requests) < 1 ||
 		len(value.Requests) > iamv1.MaxAuthorizationBatchItems {
-		return errors.New("authorization batch is invalid")
+		return iamv1.AuthorizationBatchRequest{}, errors.New("authorization batch is invalid")
 	}
-	requests := make([]iamv1.AuthorizationRequest, len(value.Requests))
+	batch := iamv1.AuthorizationBatchRequest{Requests: make([]iamv1.AuthorizationRequest, len(value.Requests))}
 	for index, request := range value.Requests {
-		if request.Credential != value.Credential || ValidateAuthorizationRequest(request) != nil {
-			return errors.New("authorization batch item is invalid")
+		if request.Credential != value.Credential {
+			return iamv1.AuthorizationBatchRequest{}, errors.New("authorization batch credential differs")
 		}
 		mapped, err := NewIAMAuthorizationRequest(request)
 		if err != nil {
-			return errors.New("authorization batch item is invalid")
+			return iamv1.AuthorizationBatchRequest{}, errors.New("authorization batch item is invalid")
 		}
-		requests[index] = mapped
+		batch.Requests[index] = mapped
 	}
-	if iamv1.ValidateAuthorizationBatchRequest(iamv1.AuthorizationBatchRequest{Requests: requests}) != nil {
-		return errors.New("authorization batch is outside the PaaS profile")
+	if iamv1.ValidateAuthorizationBatchRequest(batch) != nil {
+		return iamv1.AuthorizationBatchRequest{}, errors.New("authorization batch is outside the PaaS profile")
 	}
-	return nil
+	return batch, nil
 }
 
 func ValidateAuthorizationBatchForRequest(value AuthorizationBatch, request AuthorizationBatchRequest) error {
-	if ValidateAuthorizationBatchRequest(request) != nil || value.Items == nil || len(value.Items) != len(request.Requests) ||
+	mapped, err := NewIAMAuthorizationBatchRequest(request)
+	if err != nil || value.Items == nil || len(value.Items) != len(request.Requests) ||
 		paasv1.ValidateID("authorization.tenantId", string(value.TenantID)) != nil ||
 		paasv1.ValidateSubjectRef(value.Subject) != nil ||
 		(value.Subject.Type != paasv1.SubjectUser && value.Subject.Type != paasv1.SubjectRole) {
 		return errors.New("authorization batch response is invalid")
 	}
 	for index, item := range value.Items {
-		mapped, err := NewIAMAuthorizationRequest(request.Requests[index])
-		if err != nil || item.Resource != request.Requests[index].Resource || item.RequestID != request.Requests[index].RequestID ||
+		expected := mapped.Requests[index]
+		if item.Resource != request.Requests[index].Resource || item.RequestID != request.Requests[index].RequestID ||
 			paasv1.ValidateID("authorization.decisionId", item.DecisionID) != nil ||
-			!slices.Equal(item.RequestTags, mapped.RequestTags) || !slices.Equal(item.ResourceTags, mapped.ResourceTags) {
+			!slices.Equal(item.RequestTags, expected.RequestTags) || !slices.Equal(item.ResourceTags, expected.ResourceTags) {
 			return errors.New("authorization batch response differs")
 		}
 	}

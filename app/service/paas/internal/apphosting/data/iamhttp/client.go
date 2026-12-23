@@ -182,22 +182,14 @@ func (client *Client) AuthorizeBatch(
 	if client == nil || client.http == nil {
 		return port.AuthorizationBatch{}, port.ErrAuthorizationUnavailable
 	}
-	if ctx == nil || port.ValidateAuthorizationBatchRequest(request) != nil {
+	iamRequest, err := port.NewIAMAuthorizationBatchRequest(request)
+	if ctx == nil || err != nil {
 		return port.AuthorizationBatch{}, port.ErrUnauthenticated
 	}
 	subjectCredential, err := parseBearer(request.Credential)
 	if err != nil {
 		return port.AuthorizationBatch{}, port.ErrUnauthenticated
 	}
-	iamRequests := make([]iamv1.AuthorizationRequest, len(request.Requests))
-	for index := range request.Requests {
-		mapped, mapErr := toIAMRequest(request.Requests[index])
-		if mapErr != nil {
-			return port.AuthorizationBatch{}, port.ErrAuthorizationUnavailable
-		}
-		iamRequests[index] = mapped
-	}
-	iamRequest := iamv1.AuthorizationBatchRequest{Requests: iamRequests}
 	body, err := json.Marshal(iamRequest)
 	if err != nil {
 		return port.AuthorizationBatch{}, port.ErrAuthorizationUnavailable
