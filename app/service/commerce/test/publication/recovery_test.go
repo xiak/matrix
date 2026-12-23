@@ -64,7 +64,7 @@ func localVoter(t *testing.T, name string) (string, []byte) {
 
 type siteCommand struct {
 	Setup                  clusterSetup
-	Writers                json.RawMessage
+	Writers                json.RawMessage `json:",omitempty"`
 	Op                     string
 	Group, Contract, Trust string
 	Routes                 doc
@@ -584,7 +584,13 @@ func TestNotificationRecovery(t *testing.T) {
 		}
 		for i := range labels {
 			h := &recoveryHost{trial: x, peers: voters, slot: i, key: keys[i], imageID: image}
-			ctrl[i] = h.operate
+			// Exercise the same command encoding as a remote site, including
+			// absence of the optional writer topology on existing deployments.
+			ctrl[i] = func(cmd siteCommand) siteRead {
+				var received siteCommand
+				check(t, json.Unmarshal(raw(cmd), &received))
+				return h.operate(received)
+			}
 		}
 	}
 	var cluster *authorityTrial

@@ -149,6 +149,10 @@ func New(s usecase.Service, identity Identity, ready func(context.Context) error
 				return
 			}
 			v, err := s.ProductAccess(r.Context(), a[0][7:], q)
+			if err == publication.Upgraded {
+				notification.ReplyUpgrade(w, r)
+				return
+			}
 			reply(w, v, err)
 		})
 	}

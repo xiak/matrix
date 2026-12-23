@@ -116,6 +116,26 @@ func (b Binding) publish(ctx context.Context, client *http.Client, route *Failov
 	return nil
 }
 
+// A confirmed subscription upgrade is distinct from a refusal. Only the
+// fixed alternate in the binding can receive the identical message.
+const ReleaseCheckHeader = "X-Matrix-Release-Check"
+const movedResponse = `{"error":"subscription_upgraded"}`
+
+func ReplyUpgrade(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get(ReleaseCheckHeader) != "1" {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusMisdirectedRequest)
+	_, _ = io.WriteString(w, movedResponse)
+}
+
+func UpgradeResponse(code int, body []byte) bool {
+	return code == http.StatusMisdirectedRequest && string(body) == movedResponse
+}
+
 // Failover remembers reachability only. Each deployment pair owns one instance.
 // An explicit denial, invalid response or redirect is never retried elsewhere.
 type Failover struct{ avoidPrimaryUntil atomic.Int64 }
@@ -155,6 +175,9 @@ func (f *Failover) Post(ctx context.Context, client *http.Client, primary, alter
 			req.Header = make(http.Header)
 		}
 		req.Header.Set("Content-Type", "application/json")
+		if path == "product-access" || path == "messages" && repeat && second != "" {
+			req.Header.Set(ReleaseCheckHeader, "1")
+		}
 		res, err := c.Do(req)
 		if err != nil {
 			return 0, nil, err
@@ -174,10 +197,11 @@ func (f *Failover) Post(ctx context.Context, client *http.Client, primary, alter
 		c.Timeout = min(timeout, 1500*time.Millisecond)
 	}
 	status, data, err := send(first)
-	if ctx.Err() != nil || !(status == 0 && err != nil || status == 502 || status == 503 || status == 504) {
+	moved := path == "messages" && err == nil && UpgradeResponse(status, data)
+	if ctx.Err() != nil || !(moved || status == 0 && err != nil || status == 502 || status == 503 || status == 504) {
 		return status, data, err
 	}
-	if first == primary {
+	if !moved && first == primary {
 		f.avoidPrimaryUntil.Store(time.Now().Add(2 * time.Second).UnixNano())
 	}
 	c.Timeout = timeout

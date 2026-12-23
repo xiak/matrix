@@ -48,7 +48,12 @@ func TestFailoverKeepsIdentityAndHonorsDenials(t *testing.T) {
 	}))
 	defer backup.Close()
 	var status atomic.Int64
-	primary := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var upgraded atomic.Bool
+	primary := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if upgraded.Load() {
+			ReplyUpgrade(w, r)
+			return
+		}
 		w.Header().Set("Location", backup.URL+"/v1/messages")
 		w.WriteHeader(int(status.Load()))
 	}))
@@ -56,7 +61,7 @@ func TestFailoverKeepsIdentityAndHonorsDenials(t *testing.T) {
 	client := primary.Client()
 	client.Timeout = 3 * time.Second
 	b := Binding{Endpoint: primary.URL, Alternate: backup.URL, Tenant: "beta", Subscription: "audit", Credential: "key"}
-	for _, c := range []int64{200, 307, 400, 401, 403, 409, 429} {
+	for _, c := range []int64{200, 307, 400, 401, 403, 409, 421, 429} {
 		status.Store(c)
 		if b.publish(t.Context(), client, new(Failover), m) == nil || calls.Load() != 0 {
 			t.Fatalf("retried status %d", c)
@@ -65,6 +70,13 @@ func TestFailoverKeepsIdentityAndHonorsDenials(t *testing.T) {
 	status.Store(503)
 	if err := b.publish(t.Context(), client, new(Failover), m); err != nil || calls.Load() != 1 {
 		t.Fatalf("failover %v", err)
+	}
+	upgraded.Store(true)
+	if err := b.publish(t.Context(), client, new(Failover), m); err != nil || calls.Load() != 2 {
+		t.Fatalf("verified upgrade missing %v", err)
+	}
+	if code, _, err := new(Failover).Post(t.Context(), client, b.Endpoint, b.Alternate, "product-access", nil, nil, true); err != nil || code != 421 || calls.Load() != 2 {
+		t.Fatal("upgraded version treated as alternate registry")
 	}
 	for _, v := range []string{"https://user@alt", "http://alt", "https://primary:443", "https://alt?q", "https://alt/", "https://alt#x"} {
 		if DistinctOrigins("https://primary", v) {

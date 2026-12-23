@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"github.com/xiak/matrix/api/contractjson"
+	notification "github.com/xiak/matrix/api/notification/v1"
 	"github.com/xiak/matrix/app/service/notification/internal/domain"
 	"github.com/xiak/matrix/app/service/notification/internal/usecase"
 	"net/http"
@@ -139,6 +140,12 @@ func New(s usecase.Router, authenticate func(string, string, string) string, met
 					w.WriteHeader(400)
 				case domain.Denied:
 					w.WriteHeader(403)
+				case domain.Upgraded:
+					if path == "POST /v1/messages" && r.Header.Get("X-Matrix-Subscription") != "" && r.Header.Get("X-Matrix-Tenant") != "" {
+						notification.ReplyUpgrade(w, r)
+					} else {
+						w.WriteHeader(403)
+					}
 				case domain.Missing:
 					w.WriteHeader(404)
 				case domain.Conflict:
