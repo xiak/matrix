@@ -1,6 +1,6 @@
 # FEAT-016　统一事件架构 · 组件与协议选型
 
-先读[五家云厂商的边界选择与分层](../../architecture/ADR-0008-event-boundaries.md#1-五家云厂商的边界选择)与[需求](FEAT-016-requirements.md)。下面选择能力和实现顺序。尚未引入运行时依赖或采购产品。
+先读[五家云厂商的边界选择与分层](../../architecture/ADR-0008-event-boundaries.md#1-五家云厂商的边界选择)与[需求](FEAT-016-requirements.md)。已实测范围见[验收证据](FEAT-016-delivery.md)。候选实现须遵循[组件适配提案](../../architecture/ADR-0009-component-adapters.md)的准入与替换条件。
 
 ## 1 筛选条件
 
@@ -12,7 +12,7 @@
 
 | 决策点 | 首选方案与理由 | 备选和重开条件 |
 | --- | --- | --- |
-| 站点接入 | 自研受控连接器契约。优先厂商归档、API、集群原生后端和本地留证，能说明覆盖与恢复位置 | APISIX 单一格式先由站点进程直接读取，保留原始字节摘要、文件代次和独立回执。扩展到更多文件来源时评估 [Fluent Bit 文件缓冲](https://docs.fluentbit.io/manual/administration/buffering-and-storage)，多格式转换可评估 Vector。采集代理不得签发原生事实或替代源端覆盖证明 |
+| 站点接入 | 自研受控连接器契约。优先厂商归档、API、集群原生后端和本地留证，能说明覆盖与恢复位置 | 文件采集首选 Fluent Bit，已有 OpenTelemetry Collector 时按同一[受限输入契约](FEAT-016-contracts.md#接入适配契约提案)验证。直接读取 APISIX 文件只作为[现有试点基线](FEAT-016-delivery.md#7-t05-linux-文件接入验收)。采集代理不得签发原生事实或替代源端覆盖证明 |
 | 身份 | 复用 IAM、受信服务绑定及[服务来源会话](../iam/FEAT-IAM-006-roles-and-sts.md)。接入、读取、发送、执行各有凭据和受众 | 外部工作负载联合另按 IAM 的延期范围准入。现有服务会话不能跨服务转交。首版不新增公有云兼容 STS |
 | 交换协议 | 采用 [CloudEvents 1.0.2 规范](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/spec.md)与[结构化 JSON](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/formats/json-format.md)。类型和内容按领域独立版本化 | 厂商信封在入口转换。二进制或列式格式只在带宽、CPU 或存储成为瓶颈并通过等价性校验后引入 |
 | 提交与收件 | PostgreSQL 本域事务写业务事实和待发项，接收方独立事务去重。先用现有数据库权限与备份体系 | CDC 可传送显式待发记录，原始业务表 CDC 无法补出只读、拒绝和完整主体语义。直接在请求内双写数据库和消息系统不满足原子性 |
@@ -29,12 +29,26 @@
 
 | 候选 | 本次决定 | 准入前要解决的问题 |
 | --- | --- | --- |
-| Fluent Bit、OpenTelemetry Collector | 文件日志首选前者，有 OTLP 生态时按需使用后者。厂商 API 由有检查点的专用适配器读取 | [Fluent Bit 的 NATS 输出](https://docs.fluentbit.io/manual/data-pipeline/outputs/nats)与[Collector 的处理管道](https://opentelemetry.io/docs/collector/configuration/)本身不足以证明具备本设计的模式、租户校验和持久化回执。首选先交给本地受控入口 |
+| Fluent Bit、OpenTelemetry Collector | 文件日志首选前者，有 OTLP 生态时按需使用后者。厂商 API 由有检查点的专用适配器读取 | 分别验证 [Fluent Bit OTLP 输出](https://docs.fluentbit.io/manual/data-pipeline/outputs/opentelemetry)及 [Collector 文件接收器](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.167.0/receiver/filelogreceiver)到本地入口的原生记录、轮转、背压和恢复。禁止未经审批直接投递总线 |
 | Falco、Linux Audit | 两类独立来源。Falco 对[内核事件与插件](https://falco.org/docs/concepts/event-sources/)做运行时检测，Linux Audit 保留原生主机证据 | 检查内核、BTF、ring buffer、必要权限与[事件丢弃](https://falco.org/docs/troubleshooting/dropping/)。Kubernetes 审计需要单独配置来源。数据库内部动作还须由数据库或可信代理证明 |
 | OPA、SPIFFE 与 SPIRE | [OPA 决策日志](https://www.openpolicyagent.org/docs/management-decision-logs)可作为外部准入依据之一。[SPIFFE 身份](https://spiffe.io/docs/latest/spiffe-about/overview/)用于已有受信域内的工作负载认证 | 验证信任域、受众和轮换，过滤决策输入中的机密。保持 MATRIX IAM 负责最终资源授权，不建立并行的账号策略权威 |
 | NATS JetStream | **首个可选持久消息系统试点**，针对边缘断联与多个独立消费者。单机首片仍从本域数据库开始 | 必须能量化减轻出口积压或独立回放成本。普通 [Core NATS](https://docs.nats.io/nats-concepts/jetstream) 最多一次，不承担可靠审计。不能把订阅主题当成 CloudEvents 字段级规则引擎 |
 | Vector、Benthos 系列 | 接受定时或定量封包思路。首片由归档用例拥有批次、清单和版本回执，优先复用已有 Go 运行环境 | 只有可证明封包可恢复、锁定可回查且交付许可合适时，才委托具体版本的外部进程做转换或压缩 |
 | Zot、SeaweedFS | Zot 管理 OCI 制品。SeaweedFS 进入对象锁候选测试，生产优先客户已验收的合规存储 | [Zot 标签不可变策略](https://zotregistry.dev/v2.1.24/articles/immutable-tags/)不能证明归档对象版本受保护。制品热存储与审计档案隔离桶、账号、密钥及回收策略，避免阻塞镜像清理 |
+
+### 审计采集、处理与存储的选择
+
+**默认部署**沿用已有权威和本地事务。先验证可替换的采集入口、受控投递和独立归档。需要验证的增强项按用途逐个加入并单独计量，不捆绑采购或要求客户先开通消息、数据库、检索产品。真实 Kubernetes 不在本轮范围内。
+
+| 能力 | 选择与依据 | 扩容或替换时的准入条件 |
+| --- | --- | --- |
+| 控制面和应用事件 | 保留 IAM、PaaS、DevOps 的事务和强制审计。SDK 可统一关联号、类型校验和出口编码。外部客户应用沿企业审计授权入口接入 | 应用进程或网络中断后，从本地提交记录恢复。SDK 不持有任意来源签发权，不要求业务域输出 OCSF |
+| 主机和异构云 | 区分 APISIX 请求观察、Linux Audit 原生记录与 Falco 检测结果。允许在获准管理站集中拉取，也可在驻留区域就地处理 | 按[来源矩阵](FEAT-016-hybrid.md#3-异构来源接入矩阵)逐一核验。通用 HTTP 或 S3 输入可读取数据，原生授权、游标、分页、限速和核对仍由来源连接器负责 |
+| 缓冲与路由 | PostgreSQL 默认，JetStream 可选。[现有代理实现](../../../app/service/audit/internal/data/exchange/jetstream.go)每流一个消费者，不能用一条竞争消费队列承担三个独立目标 | 若采用[三节点 JetStream](https://docs.nats.io/learn/topologies/jetstream-in-a-cluster)，分别核实流和消费者的副本、独立故障域、失去多数派后的行为、保留和恢复。代理故障不得阻断强制审计 |
+| 转换与批量处理 | Vector 或 Benthos 系列可作为受限转换、压缩适配器。[Vector S3 输出](https://vector.dev/docs/reference/configuration/sinks/aws_s3/)支持批量处理，仍需验证与本域的分包规则一致 | [Vector NATS 输入](https://vector.dev/docs/reference/configuration/sources/nats/)虽列出 JetStream 配置，但交付标为尽力而为且未声明确认支持。[端到端确认](https://vector.dev/docs/architecture/end-to-end-acknowledgements/)要求输入与输出共同支持。固定版本通过崩溃重投及两目标分离验证前，不能用它保管唯一证据副本 |
+| 热查询 | 平台先用受权数据库查询，企业审计沿用[既有 ELK 投影](../../../app/service/businessaudit/internal/data/elk/projection.go)。当聚合、成本或容量超预算时对照 ClickHouse | 查询服务从当前 IAM 授权推导范围。共享表要有独立只读身份、[行策略](https://clickhouse.com/docs/reference/statements/create/row-policy)、写读分权与跨账号反例。索引不能核实授权或进度时停止相应查询 |
+| 冷归档 | 以按版本可核验的对象存储为端口。SeaweedFS 继续作为候选。受保护对象、签名清单和密钥恢复各有独立权限 | 按[不可变归档条件](FEAT-016-hybrid.md#4-轻量防篡改归档)验证。S3 协议兼容、启用桶开关、上传成功均不足以证明某一指定版本已受保护 |
+| 风险检测与告警 | 规则使用版本化的已授权字段。告警经[通知受理与投递](../../../app/service/notification/internal/usecase/router.go)，以发现和目标身份防止重复 | Webhook 端点需审批，敏感证据仅传受限引用。外部响应未知时按原意图核对。依赖故障告警使用可独立工作的出口 |
 
 ### JetStream 验证设计
 
