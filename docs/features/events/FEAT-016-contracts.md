@@ -1,6 +1,6 @@
 # FEAT-016　事件目录、交换契约与安全数据模型
 
-**目标契约，待实现。** 原始事实由[所属域](../../architecture/ADR-0008-event-boundaries.md#5-跨域契约和依赖)持有。下列类型是交换出口提案，不变更 `api/audit/v1`、客户事件 v1 或已发布的回执。文中示例均使用虚构标识。
+原始事实由[所属域](../../architecture/ADR-0008-event-boundaries.md#5-跨域契约和依赖)持有。已开放部分见[交付范围](FEAT-016-delivery.md)。新增受限读接口，沿用生产者事件、客户事件 v1 和已发布回执的原始格式。文中示例均使用虚构标识。
 
 ## 1 事件目录
 
@@ -72,6 +72,25 @@
 ```
 
 这两个类型要求上述八个顶层字段。`id`、源别名、实例引用尾段及操作引用只允许 1 至 128 位 ASCII 字母、数字、点、下划线和连字符。`subject` 必须包含所示前缀和单段实例引用。数据对象仅允许示例中列出的必填字段和固定结果。`ready` 先到时保留原记录并核对权威状态，不退回较旧状态。缺少前序显示缺口，不推断前序已收到。
+
+### 流水线终态与试点接口
+
+`com.xiak.matrix.pipeline-run.completed.v1` 使用 `urn:matrix:schema:pipeline-run-completed:1.0.0` 和 `pipeline-runs/<runId>`。`data` 限定为 `result`、`outcome` 和 `reason`。`result=SUCCEEDED` 表示成功记录终态。只有 `outcome` 表示运行结局，允许的原因组合沿用[生产者约束](../../../api/audit/v1/validation.go)。不导出包含内部版本的操作号、日志、仓库凭据或主体。取消时的示例数据如下。
+
+```json
+{"result":"SUCCEEDED","outcome":"CANCELLED","reason":"CANCELLED"}
+```
+
+[Audit v1](../../../api/audit/v1/openapi.json) 增加两条用户会话接口。未启用交换时只注册时间线。交换只接受管理命令，CloudEvents 对象作为投递数据返回，不开放客户端上传信封。下表是已实现的调用边界，后续独立产品的接口与当前试点分开评审。
+
+| 接口 | 输入和作用 |
+| --- | --- |
+| `POST /v1/timeline:query` | 每页 1 至 200 项，不透明 `cursor` 可选。按接收位置倒序，返回当前账号、最小事件字段和下一页游标。没有总数、原始证据、链序号或其他账号信息 |
+| `POST /v1/exchange:execute` | `producer` 限定为 `PAAS` 或 `DEVOPS`。`status` 可按原投递 ID 核对。写命令需要原请求号，登记以外还需当前修订号，主体和作用域由当前授权决定 |
+| 登记、核验和审批 | `register` 分配不可转移的来源，`verify` 验证受限出口及本地接收端，`preview` 锁定类型、可选单段资源 ID 前缀与 `timeline.v1`，`approve` 只允许另一位获准用户，`activate` 从核准的当前链头之后开始 |
+| 收取、投递与核对 | `collect` 每次最多推进 50 条候选记录。`send` 按原投递 ID 显式送达。`reconcile` 只认目标存储的回执，不能输入结果。`pause`、`resume` 和 `revoke` 保留已确认数据。列表优先显示未决项，最多显示 25 条，支持凭 ID 精确核对 |
+
+同主体、同请求号、同内容重试返回当前可见状态，不重复产生效果。内容不同返回 409。无效游标沿用 Audit 的 422。无授权或未开通时不返回来源身份、投递状态或总数。对拒绝只显示 IAM 判决及对应请求引用。生产者没有交付资源标识时，不尝试从其他授权判决推导资源。
 
 ## 3 身份、资源与安全分析
 

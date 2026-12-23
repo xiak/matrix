@@ -1,6 +1,8 @@
 package authority
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -177,4 +179,44 @@ func writeCursorString(target hash.Hash, value string) {
 	binary.BigEndian.PutUint16(length[:], uint16(len(value)))
 	target.Write(length[:])
 	target.Write([]byte(value))
+}
+
+// Timeline positions count evidence outside the limited view. Authenticate
+// the current query and encrypt the position rather than disclosing it.
+func (codec CursorCodec) timelineCipher() (cipher.AEAD, error) {
+	key := codec.tag([]byte("matrix.audit.timeline.v1"))
+	defer clear(key)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCMWithRandomNonce(block)
+}
+
+func (codec CursorCodec) SealPosition(position uint64, binding string) (string, error) {
+	aead, err := codec.timelineCipher()
+	if err != nil || position == 0 || binding == "" {
+		return "", ErrInvalidCursor
+	}
+	payload := binary.BigEndian.AppendUint64(nil, position)
+	return "t1." + base64.RawURLEncoding.EncodeToString(aead.Seal(nil, nil, payload, []byte(binding))), nil
+}
+
+func (codec CursorCodec) OpenPosition(cursor, binding string) (uint64, error) {
+	if len(cursor) != 51 || !strings.HasPrefix(cursor, "t1.") || binding == "" {
+		return 0, ErrInvalidCursor
+	}
+	sealed, err := base64.RawURLEncoding.Strict().DecodeString(cursor[3:])
+	if err != nil || len(sealed) != 36 {
+		return 0, ErrInvalidCursor
+	}
+	aead, err := codec.timelineCipher()
+	if err != nil {
+		return 0, ErrInvalidCursor
+	}
+	payload, err := aead.Open(nil, nil, sealed, []byte(binding))
+	if err != nil || len(payload) != 8 || binary.BigEndian.Uint64(payload) == 0 {
+		return 0, ErrInvalidCursor
+	}
+	return binary.BigEndian.Uint64(payload), nil
 }

@@ -42,6 +42,7 @@ import {
 import type { AuditRepository } from "../repositories/auditRepository";
 import { httpAuditRepository } from "../repositories/httpAuditRepository";
 import { previewAuditRepository, previewAuditTenantId } from "../repositories/previewAuditRepository";
+import { EventTimeline } from "./EventTimeline";
 import styles from "./AuditWorkspace.module.css";
 
 type LoadError = "expired" | "forbidden" | "conflict" | "invalid" | "unavailable";
@@ -300,6 +301,7 @@ export function AuditWorkspace({ preview = false, tenantId: accountId }: { previ
   const [error, setError] = useState<LoadError | null>(null);
   const [refreshRevision, setRefreshRevision] = useState(0);
   const [selected, setSelected] = useState<AuditRecord | null>(null);
+  const [timelineSession, setTimelineSession] = useState<string>();
   const [verifying, setVerifying] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const opener = useRef<number | null>(null);
@@ -373,6 +375,7 @@ export function AuditWorkspace({ preview = false, tenantId: accountId }: { previ
     restoreSequence.current = opener.current;
     setSelected(null);
   }} />;
+  if (!preview && credential && tenantId && timelineSession === credential) return <EventTimeline key={tenantId} credential={credential} tenantId={tenantId} onBack={() => { setTimelineSession(undefined); setRefreshRevision((n) => n + 1); }} />;
   if (verifying) return <IntegrityWorkspace credential={credential} tenantId={tenantId} expireCredential={expireEffectiveCredential} repository={repository} onBack={() => setVerifying(false)} />;
 
   const status = page ? t("directory.pageStatus", { page: pageIndex + 1, count: page.records.length }) : t("directory.loading");
@@ -383,6 +386,7 @@ export function AuditWorkspace({ preview = false, tenantId: accountId }: { previ
       <Card.Body className={styles.stack}>
         <HelpDisclosure label={t("boundary.title")}>{t("boundary.description")}</HelpDisclosure>
         <div className={styles.queryBar}>
+          {!preview && page && credential && <Button variant="secondary" onClick={() => setTimelineSession(credential)}>{t("events.title")}</Button>}
           <Button aria-expanded={filtersOpen} aria-controls="audit-query-filters" ref={filterTrigger} type="button" variant="secondary" onClick={() => setFiltersOpen((value) => !value)}><ListFilter aria-hidden="true" />{t("filters.toggle")}{filterCount ? <Badge status="info">{t("filters.activeCount", { count: filterCount })}</Badge> : null}</Button>
           <Button aria-label={t("actions.refresh")} loading={loading} iconOnly size="small" type="button" variant="ghost" onClick={() => setRefreshRevision((value) => value + 1)}><RefreshCcw aria-hidden="true" /></Button>
         </div>

@@ -708,6 +708,9 @@ func (transaction *auditTransaction) ReadRecords(
 	result := make([]RecordQueryRow, 0, query.Limit)
 	for index := len(stored) - 1; index >= 0 && len(result) < query.Limit; index-- {
 		record := stored[index]
+		if query.Timeline && record.Source == auditv1.SourceAudit {
+			continue
+		}
 		if record.Sequence >= query.BeforeSequence || !recordMatchesQuery(record, query.ChainID, auditv1.QueryRecordsRequest{
 			PageSize: query.Limit,
 			From:     query.From,
@@ -771,4 +774,117 @@ func (transaction *auditTransaction) Readiness(context.Context) (ReadinessSnapsh
 
 func registryKey(source auditv1.Source, eventID auditv1.EventID) string {
 	return string(source) + "\x00" + string(eventID)
+}
+
+func TestTimelineBindsPrefixAndRechecksPermissions(t *testing.T) {
+	ctx := context.Background()
+	tx := newAuditTransaction()
+	iam := &auditIAM{now: tx.now}
+	svc, err := NewService(&auditRepository{transaction: tx}, iam, Config{CursorKey: bytes.Repeat([]byte{0x42}, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential := auditSecret(t, "subject-credential-example-1234567890")
+	chain := authority.TenantChain("organization-example")
+	insert := func(id string, action auditv1.Action) {
+		head, _, _ := tx.LockChainHead(ctx, chain)
+		event := auditEvent(auditv1.EventID(id), action, auditv1.TargetServiceInstallation, "mysql-42", tx.now)
+		event.Actor = auditv1.ActorReference{Type: auditv1.ActorUser, ID: "principal-admin"}
+		event.IAMDecisionID = "decision-1"
+		source := auditv1.SourcePaaS
+		switch action {
+		case auditv1.ActionManagedServiceInstallationCreated:
+			event.Result = auditv1.ResultAccepted
+			event.OperationID = "operation-1"
+		case auditv1.ActionIAMAuthorizationDecided:
+			source = auditv1.SourceIAM
+			event.Result = auditv1.ResultDenied
+			event.Target = auditv1.TargetReference{Kind: auditv1.TargetAuthorizationDecision, ID: "decision-1"}
+		}
+		rec, fact, err := authority.AppendRecord(head, head.Sequence+1, source, event, tx.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.AppendRecord(ctx, AppendMutation{Record: rec, Fact: fact}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("denial", auditv1.ActionIAMAuthorizationDecided)
+	insert("created", auditv1.ActionManagedServiceInstallationCreated)
+	insert("ready", auditv1.ActionManagedServiceInstallationReady)
+	req := auditv1.TimelineRequest{PageSize: 1}
+	first, err := svc.QueryTimeline(ctx, credential, "read-one", req)
+	if err != nil || len(first.Entries) != 1 || first.NextCursor == "" || first.Entries[0].OperationID != "" || first.Entries[0].Action != auditv1.ActionManagedServiceInstallationReady {
+		t.Fatalf("ready: %+v %v", first, err)
+	}
+	insert("late", auditv1.ActionIAMAuthorizationDecided)
+	req.Cursor = first.NextCursor
+	iam.deny = true
+	if _, err = svc.QueryTimeline(ctx, credential, "read-revoked", req); !errors.Is(err, ErrForbidden) {
+		t.Fatal("revoked cursor accepted", err)
+	}
+	iam.deny = false
+	changed := req
+	changed.PageSize++
+	if _, err = svc.QueryTimeline(ctx, credential, "read-changed", changed); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatal("cursor reused", err)
+	}
+	second, err := svc.QueryTimeline(ctx, credential, "read-two", req)
+	if err != nil || len(second.Entries) != 1 || second.Entries[0].OperationID != "operation-1" || second.Entries[0].Result != auditv1.ResultAccepted {
+		t.Fatal(second, err)
+	}
+	req.Cursor = second.NextCursor
+	last, err := svc.QueryTimeline(ctx, credential, "read-last", req)
+	if err != nil || len(last.Entries) != 1 || last.Entries[0].Result != auditv1.ResultDenied || last.Entries[0].ResourceID != "" || last.NextCursor != "" {
+		t.Fatal(last, err)
+	}
+	if len(tx.records[chain]) != 7 || iam.decisions != 5 {
+		t.Fatal("read evidence or decision missing")
+	}
+	tx.records[chain][4].RecordHash = testDigest
+	if _, err = svc.QueryTimeline(ctx, credential, "read-corrupt", auditv1.TimelineRequest{PageSize: 1}); !errors.Is(err, ErrConflict) {
+		t.Fatal("tamper undetected", err)
+	}
+}
+
+func TestChainWaitIsCancellableAndDoesNotBlockOtherTenants(t *testing.T) {
+	repo := auditTransactionAttempt(func(ctx context.Context, fn func(context.Context, Transaction) error) error { return fn(ctx, nil) })
+	s := &Service{repository: repo, config: Config{MaxTransactionAttempts: 1}}
+	a, b := authority.TenantChain("a"), authority.TenantChain("b")
+	held, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	go func() {
+		done <- s.withinChain(ctx, a, func(context.Context, Transaction) error {
+			close(held)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	select {
+	case <-held:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	fn := func(context.Context, Transaction) error { return nil }
+	if err := s.withinChain(ctx, b, fn); err != nil {
+		t.Fatal(err)
+	}
+	waiter, stop := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer stop()
+	if err := s.withinChain(waiter, a, fn); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("competing transaction bypassed the queue", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.withinChain(ctx, a, fn); err != nil {
+		t.Fatal("cancelled waiter retained the lane", err)
+	}
 }

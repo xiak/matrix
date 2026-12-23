@@ -161,20 +161,29 @@ func (value *transaction) ReadRecords(
 		}
 		actor = string(encoded)
 	}
-	rows, err := value.tx.Query(
-		ctx,
-		`SELECT chain_id, sequence, source, event_id, event_document,
+	var rows pgx.Rows
+	var err error
+	if query.Timeline {
+		rows, err = value.tx.Query(ctx, `SELECT chain_id, sequence, source, event_id, event_document,
+            canonical_document, content_digest, previous_hash, record_hash, ingested_at, retention
+            FROM audit.read_timeline($1,$2,$3,$4,$5)`, string(query.ChainID), int64(query.AfterSequence),
+			int64(query.BeforeSequence), query.Limit, query.Forward)
+	} else {
+		rows, err = value.tx.Query(
+			ctx,
+			`SELECT chain_id, sequence, source, event_id, event_document,
 			   canonical_document, content_digest, previous_hash, record_hash,
 			   ingested_at, retention
 		  FROM audit.read_records($1, $2, $3, $4, $5, $6, $7::jsonb)`,
-		string(query.ChainID),
-		int64(query.BeforeSequence),
-		query.Limit,
-		query.From,
-		query.To,
-		action,
-		actor,
-	)
+			string(query.ChainID),
+			int64(query.BeforeSequence),
+			query.Limit,
+			query.From,
+			query.To,
+			action,
+			actor,
+		)
+	}
 	if err != nil {
 		return nil, mapDatabaseError("query Audit records", err)
 	}

@@ -1,6 +1,6 @@
 # ADR-0007　多租户部署中的分区、写入权与故障隔离
 
-**状态　提议，待评审。** 沿用 [平台与产品边界](ADR-0002-product-boundary.md)、[两种租户](ADR-0005-cloud-solutions.md#23-两种租户)和[交付权限](ADR-0006-devops-composition.md)。本决策限定跨域扩容和迁移时必须保持的身份及一致性。具体部署、数据结构与验收仍由各领域负责。
+**状态　已采纳。** 沿用 [平台与产品边界](ADR-0002-product-boundary.md)、[两种租户](ADR-0005-cloud-solutions.md#23-两种租户)和[交付权限](ADR-0006-devops-composition.md)。本决策限定跨域扩容和迁移时必须保持的身份及一致性。具体部署、数据结构与验收仍由各领域负责。
 
 ## 1　需要共同决定的事
 

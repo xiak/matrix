@@ -1,6 +1,6 @@
 # ADR-0008　统一事件架构中的事实归属、投递与执行权
 
-**状态　提议，待评审。** 继承 [ADR-0002 平台与产品](ADR-0002-product-boundary.md)、[ADR-0005 两种租户](ADR-0005-cloud-solutions.md#23-两种租户)和 [ADR-0007 分区与写入权](ADR-0007-tenant-partitioning.md)。[FEAT-016](../features/events/README.md) 管理需求、契约、交付和验收。
+**状态　已采纳。** 继承 [ADR-0002 平台与产品](ADR-0002-product-boundary.md)、[ADR-0005 两种租户](ADR-0005-cloud-solutions.md#23-两种租户)和 [ADR-0007 分区与写入权](ADR-0007-tenant-partitioning.md)。[FEAT-016](../features/events/README.md) 管理需求、契约、交付和验收。
 
 ## 1 五家云厂商的边界选择
 

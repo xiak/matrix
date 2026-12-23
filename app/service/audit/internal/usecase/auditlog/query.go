@@ -80,7 +80,7 @@ func (service *Service) queryRecords(
 		return auditv1.RecordPage{}, err
 	}
 	var page auditv1.RecordPage
-	err = service.withinTransaction(ctx, func(transactionContext context.Context, transaction Transaction) error {
+	err = service.withinChain(ctx, chainID, func(transactionContext context.Context, transaction Transaction) error {
 		now, err := transactionTime(transactionContext, transaction)
 		if err != nil {
 			return err
@@ -208,7 +208,7 @@ func (service *Service) verifyChain(
 		return auditv1.ChainVerification{}, err
 	}
 	var verification auditv1.ChainVerification
-	err = service.withinTransaction(ctx, func(transactionContext context.Context, transaction Transaction) error {
+	err = service.withinChain(ctx, chainID, func(transactionContext context.Context, transaction Transaction) error {
 		now, err := transactionTime(transactionContext, transaction)
 		if err != nil {
 			return err

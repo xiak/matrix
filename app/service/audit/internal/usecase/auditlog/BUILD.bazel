@@ -6,9 +6,11 @@ matrix_go_library(
     srcs = [
         "ingestion.go",
         "installation.go",
+        "outlet.go",
         "query.go",
         "readiness.go",
         "service.go",
+        "timeline.go",
         "types.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/audit/internal/usecase/auditlog",
@@ -17,6 +19,8 @@ matrix_go_library(
         "//api/audit/v1:audit",
         "//api/iam/v1:iam",
         "//app/service/audit/internal/authority",
+        "//app/service/audit/internal/domain/exchange",
+        "//app/service/audit/internal/usecase/exchange",
     ],
 )
 

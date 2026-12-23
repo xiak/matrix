@@ -3,6 +3,7 @@ package auditlog
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	auditv1 "github.com/xiak/matrix/api/audit/v1"
@@ -20,6 +21,7 @@ var (
 )
 
 type Config struct {
+	InstallationID         string
 	CursorKey              []byte
 	MaxTransactionAttempts int
 	NewID                  func(prefix string) (string, error)
@@ -82,6 +84,9 @@ type AppendMutation struct {
 }
 
 type RecordQuery struct {
+	Timeline       bool
+	Forward        bool
+	AfterSequence  uint64
 	ChainID        authority.ChainID
 	BeforeSequence uint64
 	Limit          int
@@ -105,6 +110,8 @@ type ReadinessSnapshot struct {
 }
 
 type Service struct {
+	mu         sync.Mutex
+	writers    map[authority.ChainID]*chainWriters
 	repository Repository
 	iam        IAM
 	config     Config

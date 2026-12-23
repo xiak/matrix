@@ -136,6 +136,9 @@ BEGIN
             'EXECUTE'
        )
        OR NOT has_function_privilege(
+            'matrix_audit_runtime', 'audit.read_timeline(text,bigint,bigint,integer,boolean)', 'EXECUTE'
+       ) OR to_regclass('audit.records_timeline_idx') IS NULL
+       OR NOT has_function_privilege(
             'matrix_audit_runtime', 'audit.read_checkpoint(text,bigint)', 'EXECUTE'
        )
        OR NOT has_function_privilege(

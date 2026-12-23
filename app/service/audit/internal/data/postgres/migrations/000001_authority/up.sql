@@ -1124,6 +1124,40 @@ BEGIN
 END
 $function$;
 
+-- The same sparse index serves descending UI pages and ascending authorized
+-- exports. An audit of a read never feeds the next batch.
+CREATE INDEX IF NOT EXISTS records_timeline_idx ON audit.records (chain_id, sequence)
+WHERE (event_document->>'action' IN ('managedservice.service-installation.created',
+        'managedservice.service-installation.ready','devops.pipeline-run.completed')
+    OR (event_document->>'action'='iam.authorization.decided' AND event_document->>'result'='DENIED'));
+
+CREATE OR REPLACE FUNCTION audit.read_timeline(
+    scope_id text, after_seq bigint, before_seq bigint, page_limit integer, forward_scan boolean
+)
+RETURNS SETOF audit.records
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $function$
+BEGIN
+    IF COALESCE(scope_id,'') COLLATE "C" !~ '^tenant:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR after_seq IS NULL OR after_seq < 0 OR before_seq IS NULL
+       OR before_seq NOT BETWEEN 1 AND 9007199254740992
+       OR after_seq >= before_seq OR page_limit IS NULL OR page_limit NOT BETWEEN 1 AND 201
+       OR forward_scan IS NULL THEN
+        RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Invalid timeline scope';
+    END IF;
+    PERFORM set_config('matrix.audit_chain_id', scope_id, true);
+    -- Direction is a boolean, never caller-provided SQL.
+    RETURN QUERY EXECUTE
+      'SELECT * FROM audit.records
+        WHERE chain_id=$1 AND sequence>$2 AND sequence<$3
+          AND (event_document->>''action'' IN (''managedservice.service-installation.created'',
+            ''managedservice.service-installation.ready'',''devops.pipeline-run.completed'')
+            OR (event_document->>''action''=''iam.authorization.decided'' AND event_document->>''result''=''DENIED''))
+        ORDER BY sequence ' || CASE WHEN forward_scan THEN 'ASC' ELSE 'DESC' END || ' LIMIT $4'
+        USING scope_id, after_seq, before_seq, page_limit;
+END
+$function$;
+
 CREATE OR REPLACE FUNCTION audit.read_checkpoint(
     submitted_chain_id text,
     submitted_sequence bigint
@@ -1230,6 +1264,8 @@ GRANT EXECUTE ON FUNCTION audit.append_record(
 GRANT EXECUTE ON FUNCTION audit.read_records(
     text, bigint, integer, timestamptz, timestamptz, text, jsonb
 )
+    TO matrix_audit_runtime;
+GRANT EXECUTE ON FUNCTION audit.read_timeline(text,bigint,bigint,integer,boolean)
     TO matrix_audit_runtime;
 GRANT EXECUTE ON FUNCTION audit.read_checkpoint(text, bigint)
     TO matrix_audit_runtime;

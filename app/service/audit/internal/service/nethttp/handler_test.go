@@ -588,3 +588,7 @@ func accessKeyJSONRequest(t *testing.T, method, target, externalTarget string, b
 func testAuditEdgeAssertion() []byte {
 	return []byte("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
 }
+
+func (*httpWorkflow) QueryTimeline(context.Context, iamv1.Secret, string, auditv1.TimelineRequest) (auditv1.TimelinePage, error) {
+	return auditv1.TimelinePage{}, errors.New("unexpected timeline query")
+}

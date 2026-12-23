@@ -1,0 +1,15 @@
+# Optional companion to the installed control plane. Provision only the
+# restricted exchange database login in this private, project-scoped volume.
+services:
+  audit:
+    environment:
+      MATRIX_AUDIT_EXCHANGE_DSN_FILE: /run/matrix/exchange/runtime-dsn
+    volumes:
+      - type: volume
+        source: exchange-private
+        target: /run/matrix/exchange
+        read_only: true
+        volume:
+          nocopy: true
+volumes:
+  exchange-private: {}

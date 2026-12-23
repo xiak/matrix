@@ -1,0 +1,13 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "exchange",
+    srcs = ["delivery.go"],
+    importpath = "github.com/xiak/matrix/app/service/audit/internal/usecase/exchange",
+    visibility = ["//app/service/audit:__subpackages__"],
+    deps = [
+        "//api/audit/v1:audit",
+        "//api/iam/v1:iam",
+        "//app/service/audit/internal/domain/exchange",
+    ],
+)

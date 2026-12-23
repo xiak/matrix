@@ -10796,6 +10796,428 @@
           }
         ]
       },
+      "ExchangeData": {
+        "additionalProperties": false,
+        "properties": {
+          "operationRef": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "result": {
+            "$ref": "#/components/schemas/Result"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object"
+      },
+      "ExchangeDelivery": {
+        "additionalProperties": false,
+        "properties": {
+          "event": {
+            "$ref": "#/components/schemas/ExchangeEvent"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "receipt": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "PENDING",
+              "UNKNOWN",
+              "CONFIRMED",
+              "QUARANTINED"
+            ]
+          }
+        },
+        "required": [
+          "event",
+          "id",
+          "state"
+        ],
+        "type": "object"
+      },
+      "ExchangeEvent": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "data": {
+                "allOf": [
+                  {
+                    "properties": {
+                      "result": {
+                        "const": "ACCEPTED"
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "operationRef": {
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                        "type": "string"
+                      },
+                      "outcome": false,
+                      "reason": false
+                    }
+                  }
+                ],
+                "required": [
+                  "operationRef"
+                ]
+              },
+              "dataschema": {
+                "const": "urn:matrix:schema:installation-created:1.0.0"
+              },
+              "subject": {
+                "pattern": "^service-installations/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                "type": "string"
+              },
+              "type": {
+                "const": "com.xiak.matrix.installation.created.v1"
+              }
+            }
+          },
+          {
+            "properties": {
+              "data": {
+                "allOf": [
+                  {
+                    "properties": {
+                      "result": {
+                        "const": "SUCCEEDED"
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "operationRef": false,
+                      "outcome": false,
+                      "reason": false
+                    }
+                  }
+                ],
+                "required": [
+                  "result"
+                ]
+              },
+              "dataschema": {
+                "const": "urn:matrix:schema:installation-ready:1.0.0"
+              },
+              "subject": {
+                "pattern": "^service-installations/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                "type": "string"
+              },
+              "type": {
+                "const": "com.xiak.matrix.installation.ready.v1"
+              }
+            }
+          },
+          {
+            "properties": {
+              "data": {
+                "allOf": [
+                  {
+                    "properties": {
+                      "result": {
+                        "const": "SUCCEEDED"
+                      }
+                    }
+                  },
+                  {
+                    "allOf": [
+                      {
+                        "if": {
+                          "properties": {
+                            "outcome": {
+                              "const": "SUCCEEDED"
+                            }
+                          },
+                          "required": [
+                            "outcome"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "reason": {
+                              "enum": [
+                                "COMPLETED"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "outcome": {
+                              "const": "FAILED"
+                            }
+                          },
+                          "required": [
+                            "outcome"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "reason": {
+                              "enum": [
+                                "SOURCE_UNAVAILABLE",
+                                "COMMIT_MISMATCH",
+                                "EXECUTOR_UNAVAILABLE",
+                                "VERIFICATION_FAILED",
+                                "DEADLINE_EXCEEDED",
+                                "REPORT_UNAVAILABLE",
+                                "REPORT_CONFLICT"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "outcome": {
+                              "const": "CANCELLED"
+                            }
+                          },
+                          "required": [
+                            "outcome"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "reason": {
+                              "enum": [
+                                "CANCELLED"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "outcome": {
+                              "const": "MANUAL_INTERVENTION"
+                            }
+                          },
+                          "required": [
+                            "outcome"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "reason": {
+                              "enum": [
+                                "RECONCILIATION_EXHAUSTED"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "properties": {
+                      "operationRef": false,
+                      "outcome": {
+                        "enum": [
+                          "SUCCEEDED",
+                          "FAILED",
+                          "CANCELLED",
+                          "MANUAL_INTERVENTION"
+                        ]
+                      }
+                    }
+                  }
+                ],
+                "required": [
+                  "outcome",
+                  "reason"
+                ]
+              },
+              "dataschema": {
+                "const": "urn:matrix:schema:pipeline-run-completed:1.0.0"
+              },
+              "subject": {
+                "pattern": "^pipeline-runs/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                "type": "string"
+              },
+              "type": {
+                "const": "com.xiak.matrix.pipeline-run.completed.v1"
+              }
+            }
+          }
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ExchangeData"
+          },
+          "datacontenttype": {
+            "const": "application/json"
+          },
+          "dataschema": {
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+            "type": "string"
+          },
+          "source": {
+            "pattern": "^urn:matrix:source:[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+            "type": "string"
+          },
+          "specversion": {
+            "const": "1.0"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "time": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "datacontenttype",
+          "dataschema",
+          "id",
+          "source",
+          "specversion",
+          "subject",
+          "time",
+          "type"
+        ],
+        "type": "object"
+      },
+      "ExchangeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "enum": [
+              "status",
+              "register",
+              "verify",
+              "preview",
+              "approve",
+              "activate",
+              "collect",
+              "send",
+              "reconcile",
+              "pause",
+              "resume",
+              "revoke"
+            ]
+          },
+          "deliveryId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "destination": {
+            "const": "timeline.v1"
+          },
+          "eventType": {
+            "enum": [
+              "com.xiak.matrix.installation.created.v1",
+              "com.xiak.matrix.installation.ready.v1",
+              "com.xiak.matrix.pipeline-run.completed.v1"
+            ]
+          },
+          "producer": {
+            "enum": [
+              "PAAS",
+              "DEVOPS"
+            ]
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subjectPrefix": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "command",
+          "producer"
+        ],
+        "type": "object"
+      },
+      "ExchangeStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "canApprove": {
+            "type": "boolean"
+          },
+          "canOperate": {
+            "type": "boolean"
+          },
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/ExchangeDelivery"
+            },
+            "maxItems": 25,
+            "type": "array"
+          },
+          "destination": {
+            "type": "string"
+          },
+          "eventType": {
+            "type": "string"
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "producer": {
+            "enum": [
+              "PAAS",
+              "DEVOPS"
+            ]
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "subjectPrefix": {
+            "type": "string"
+          },
+          "tenantId": {
+            "$ref": "#/components/schemas/TenantID"
+          }
+        },
+        "required": [
+          "canApprove",
+          "canOperate",
+          "deliveries",
+          "more",
+          "producer",
+          "revision",
+          "state",
+          "tenantId"
+        ],
+        "type": "object"
+      },
       "ID": {
         "maxLength": 128,
         "minLength": 1,
@@ -11246,6 +11668,274 @@
           }
         ]
       },
+      "TimelineEntry": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "action": {
+                "const": "iam.authorization.decided"
+              },
+              "decisionId": true,
+              "operationId": false,
+              "outcome": false,
+              "reason": false,
+              "resourceId": false,
+              "result": {
+                "const": "DENIED"
+              }
+            },
+            "required": [
+              "decisionId"
+            ]
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "managedservice.service-installation.created"
+              },
+              "decisionId": true,
+              "operationId": true,
+              "outcome": false,
+              "reason": false,
+              "resourceId": true,
+              "result": {
+                "const": "ACCEPTED"
+              }
+            },
+            "required": [
+              "resourceId",
+              "operationId",
+              "decisionId"
+            ]
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "managedservice.service-installation.ready"
+              },
+              "decisionId": true,
+              "operationId": false,
+              "outcome": false,
+              "reason": false,
+              "resourceId": true,
+              "result": {
+                "const": "SUCCEEDED"
+              }
+            },
+            "required": [
+              "resourceId",
+              "decisionId"
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "outcome": {
+                      "const": "SUCCEEDED"
+                    }
+                  },
+                  "required": [
+                    "outcome"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "reason": {
+                      "enum": [
+                        "COMPLETED"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "outcome": {
+                      "const": "FAILED"
+                    }
+                  },
+                  "required": [
+                    "outcome"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "reason": {
+                      "enum": [
+                        "SOURCE_UNAVAILABLE",
+                        "COMMIT_MISMATCH",
+                        "EXECUTOR_UNAVAILABLE",
+                        "VERIFICATION_FAILED",
+                        "DEADLINE_EXCEEDED",
+                        "REPORT_UNAVAILABLE",
+                        "REPORT_CONFLICT"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "outcome": {
+                      "const": "CANCELLED"
+                    }
+                  },
+                  "required": [
+                    "outcome"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "reason": {
+                      "enum": [
+                        "CANCELLED"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "outcome": {
+                      "const": "MANUAL_INTERVENTION"
+                    }
+                  },
+                  "required": [
+                    "outcome"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "reason": {
+                      "enum": [
+                        "RECONCILIATION_EXHAUSTED"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "properties": {
+              "action": {
+                "const": "devops.pipeline-run.completed"
+              },
+              "decisionId": false,
+              "operationId": true,
+              "outcome": {
+                "enum": [
+                  "SUCCEEDED",
+                  "FAILED",
+                  "CANCELLED",
+                  "MANUAL_INTERVENTION"
+                ]
+              },
+              "reason": true,
+              "resourceId": true,
+              "result": {
+                "const": "SUCCEEDED"
+              }
+            },
+            "required": [
+              "resourceId",
+              "operationId",
+              "outcome",
+              "reason"
+            ]
+          }
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/Action"
+          },
+          "decisionId": {
+            "$ref": "#/components/schemas/DecisionID"
+          },
+          "occurredAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "operationId": {
+            "$ref": "#/components/schemas/OperationID"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "resourceId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "result": {
+            "$ref": "#/components/schemas/Result"
+          }
+        },
+        "required": [
+          "action",
+          "occurredAt",
+          "requestId",
+          "result"
+        ],
+        "type": "object"
+      },
+      "TimelinePage": {
+        "additionalProperties": false,
+        "properties": {
+          "apiVersion": {
+            "const": "audit.matrix.xiak.com/v1"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/TimelineEntry"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "kind": {
+            "const": "AuditTimelinePage"
+          },
+          "nextCursor": {
+            "pattern": "^t1\\.[A-Za-z0-9_-]{48}$",
+            "type": "string"
+          },
+          "tenantId": {
+            "$ref": "#/components/schemas/TenantID"
+          }
+        },
+        "required": [
+          "apiVersion",
+          "entries",
+          "kind",
+          "tenantId"
+        ],
+        "type": "object"
+      },
+      "TimelineRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "pattern": "^t1\\.[A-Za-z0-9_-]{48}$",
+            "type": "string"
+          },
+          "pageSize": {
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pageSize"
+        ],
+        "type": "object"
+      },
       "Timestamp": {
         "format": "date-time",
         "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$",
@@ -11412,6 +12102,66 @@
           }
         ],
         "summary": "Ingest a sanitized event from its authenticated source"
+      }
+    },
+    "/v1/exchange:execute": {
+      "post": {
+        "operationId": "executeEvidenceExchange",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExchangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExchangeStatus"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "security": [
+          {
+            "UserSession": []
+          }
+        ],
+        "summary": "Manage or advance a scoped read-only evidence subscription"
       }
     },
     "/v1/installation:verify": {
@@ -11712,6 +12462,66 @@
           }
         ],
         "summary": "Query the IAM-derived tenant's Audit records"
+      }
+    },
+    "/v1/timeline:query": {
+      "post": {
+        "operationId": "queryAuditTimeline",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TimelineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimelinePage"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "security": [
+          {
+            "UserSession": []
+          }
+        ],
+        "summary": "Read a fixed prefix of tenant installation and pipeline facts and IAM denials"
       }
     }
   },

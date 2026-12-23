@@ -300,3 +300,31 @@ describe("AuditWorkspace", () => {
     expect(document.activeElement).toBe(filterTrigger);
   });
 });
+
+describe("EventTimeline", () => {
+  const fact = { action: "devops.pipeline-run.completed", requestId: "trace", result: "SUCCEEDED", resourceId: "orders-build",
+    occurredAt: "2026-12-01T12:00:00Z", outcome: "CANCELLED", reason: "CANCELLED" };
+  const window = { tenantId: "organization-test", kind: "AuditTimelinePage", entries: [fact] };
+
+  it("distinguishes recording a cancellation from a successful run and restricts the preview author", async () => {
+    const { user, fetchMock } = await renderLiveEvidence({}, [evidencePage({}), window, {
+      tenantId: window.tenantId, producer: "PAAS", state: "PREVIEWED", revision: 3, eventType: "com.xiak.matrix.installation.ready.v1",
+      destination: "timeline.v1", canOperate: true, canApprove: false, deliveries: [], more: false
+    }]);
+    await user.click(await screen.findByRole("button", { name: "操作时间线" }));
+    await screen.findByText(/流水线终态 · CANCELLED/);
+    expect(screen.queryByText("SUCCEEDED")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "查看订阅状态" }));
+    await screen.findByText(/待审批/);
+    expect(screen.queryByRole("button", { name: "批准此规则" })).toBeNull();
+    expect(JSON.parse(fetchMock.mock.calls[2]![1].body)).toEqual({ command: "status", producer: "PAAS" });
+  });
+
+  it.each([{ ...window, tenantId: "other" }, { ...window, entries: [{ ...fact, outcome: undefined }] }])("refuses foreign or incomplete results", async (page) => {
+    const { user } = await renderLiveEvidence({}, [evidencePage({}), page]);
+    await user.click(await screen.findByRole("button", { name: "操作时间线" }));
+    await screen.findByText(/无法获取时间线/);
+    expect(screen.queryByText("orders-build")).toBeNull();
+    expect(screen.queryByRole("button", { name: "查看订阅状态" })).toBeNull();
+  });
+});

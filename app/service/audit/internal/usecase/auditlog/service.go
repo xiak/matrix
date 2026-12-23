@@ -180,3 +180,40 @@ func actorForDecision(decision iamv1.AuthorizationDecision) (auditv1.ActorRefere
 	}
 	return actor, nil
 }
+
+// A read which must append its own evidence is also a writer. Wait before
+// taking the repeatable-read snapshot, so local requests do not invalidate
+// each other's snapshots. PostgreSQL remains authoritative across processes.
+type chainWriters struct {
+	active chan struct{}
+	users  int
+}
+
+func (s *Service) withinChain(ctx context.Context, chain authority.ChainID, fn func(context.Context, Transaction) error) error {
+	s.mu.Lock()
+	if s.writers == nil {
+		s.writers = make(map[authority.ChainID]*chainWriters)
+	}
+	lane := s.writers[chain]
+	if lane == nil {
+		lane = &chainWriters{active: make(chan struct{}, 1)}
+		s.writers[chain] = lane
+	}
+	lane.users++
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		lane.users--
+		if lane.users == 0 {
+			delete(s.writers, chain)
+		}
+		s.mu.Unlock()
+	}()
+	select {
+	case lane.active <- struct{}{}:
+		defer func() { <-lane.active }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return s.withinTransaction(ctx, fn)
+}
