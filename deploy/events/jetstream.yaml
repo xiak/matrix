@@ -1,0 +1,57 @@
+# Optional single-host transport. Pre-provision the same random password
+# for UID 65532 in the two private volumes. No public port or host mounts.
+services:
+  audit:
+    environment:
+      MATRIX_AUDIT_JETSTREAM_PASSWORD_FILE: /run/matrix/exchange/jetstream-password
+    networks: [event-transport]
+  event-broker:
+    image: nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
+    networks: [event-transport]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        export MATRIX_HANDOFF_PASSWORD="$$(cat /run/private/password)"
+        test "$${#MATRIX_HANDOFF_PASSWORD}" -ge 32
+        umask 077
+        cat > /tmp/nats.conf <<'NATS'
+        port: 4222
+        http: "127.0.0.1:8222"
+        max_payload: 131072
+        jetstream {
+          store_dir: "/tmp/jetstream"
+          max_mem_store: 32MB
+          max_file_store: 1GB
+          sync_interval: always
+        }
+        accounts {
+          MATRIX {
+            jetstream: enabled
+            users: [{user: matrix, password: $$MATRIX_HANDOFF_PASSWORD}]
+          }
+        }
+        NATS
+        exec /usr/local/bin/nats-server -c /tmp/nats.conf
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      interval: 2s
+      timeout: 3s
+      retries: 6
+      start_interval: 1s
+      start_period: 4s
+    restart: unless-stopped
+    mem_limit: 384m
+    cpus: 1
+    volumes:
+      - broker-private:/run/private:ro
+      - broker-files:/tmp
+networks:
+  event-transport:
+    internal: true
+volumes:
+  broker-private: {}
+  broker-files: {}

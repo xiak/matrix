@@ -309,6 +309,7 @@ describe("EventTimeline", () => {
   it("distinguishes recording a cancellation from a successful run and restricts the preview author", async () => {
     const { user, fetchMock } = await renderLiveEvidence({}, [evidencePage({}), window, {
       tenantId: window.tenantId, producer: "PAAS", state: "PREVIEWED", revision: 3, eventType: "com.xiak.matrix.installation.ready.v1",
+      subscription: "default", subscriptions: ["default"], transport: "postgres", ratePerSecond: 20, canReplay: false, jetStreamEnabled: false,
       destination: "timeline.v1", canOperate: true, canApprove: false, deliveries: [], more: false
     }]);
     await user.click(await screen.findByRole("button", { name: "操作时间线" }));
@@ -317,7 +318,32 @@ describe("EventTimeline", () => {
     await user.click(screen.getByRole("button", { name: "查看订阅状态" }));
     await screen.findByText(/待审批/);
     expect(screen.queryByRole("button", { name: "批准此规则" })).toBeNull();
-    expect(JSON.parse(fetchMock.mock.calls[2]![1].body)).toEqual({ command: "status", producer: "PAAS" });
+    expect(JSON.parse(fetchMock.mock.calls[2]![1].body)).toEqual({ command: "status", producer: "PAAS", subscription: "default" });
+  });
+
+  it("keeps failed deliveries distinct from a read-only rebuild and requests a scoped approval", async () => {
+    const event = { type: "com.xiak.matrix.installation.created.v1", source: "urn:matrix:source:p", subject: "service-installations/orders", data: { result: "ACCEPTED" } };
+    const status = { tenantId: window.tenantId, producer: "PAAS", state: "ACTIVE", revision: 5, eventType: event.type, source: event.source,
+      subscription: "billing", subscriptions: ["billing", "default"], transport: "jetstream", ratePerSecond: 10, canReplay: true, jetStreamEnabled: true,
+      destination: "timeline.v1", canOperate: true, canApprove: false, more: false,
+      deliveries: [{ id: "delivery-42", state: "DEAD", event, attempts: 3, failure: "RETRY_EXHAUSTED", canRedrive: false, canApproveRedrive: false }]
+    };
+    const awaiting = { ...status, deliveries: [{ ...status.deliveries[0], redrive: "REQUESTED" }] };
+    const { user, fetchMock } = await renderLiveEvidence({}, [evidencePage({}), window, status, awaiting]);
+    await user.click(await screen.findByRole("button", { name: "操作时间线" }));
+    const name = await screen.findByLabelText("订阅名称");
+    await user.clear(name);
+    await user.type(name, "billing");
+    await user.click(screen.getByRole("button", { name: "查看订阅状态" }));
+    await screen.findByText("重试次数已用尽");
+    expect(screen.queryByRole("button", { name: "投递" })).toBeNull();
+    expect(screen.getByRole("button", { name: "创建回放" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "申请补发" }));
+    await screen.findByText("补发待审批");
+    expect(JSON.parse(fetchMock.mock.calls[3]![1].body)).toMatchObject({ subscription: "billing", command: "requestRedrive", deliveryId: "delivery-42", revision: 5 });
+    expect(screen.queryByRole("button", { name: "批准补发" })).toBeNull();
+    await user.clear(name);
+    expect(screen.queryByText("补发待审批")).toBeNull();
   });
 
   it.each([{ ...window, tenantId: "other" }, { ...window, entries: [{ ...fact, outcome: undefined }] }])("refuses foreign or incomplete results", async (page) => {

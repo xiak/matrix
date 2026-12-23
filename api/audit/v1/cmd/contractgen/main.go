@@ -72,7 +72,7 @@ func buildPaths() object {
 		)},
 		"/v1/events": object{"post": ingestOperation()},
 		"/v1/exchange:execute": object{"post": mutationOperation(
-			"executeEvidenceExchange", "Manage or advance a scoped read-only evidence subscription",
+			"executeEvidenceExchange", "Manage isolated delivery, recovery and read-only replay",
 			"ExchangeRequest", "ExchangeStatus", "200", []any{object{"UserSession": []string{}}},
 		)},
 		"/v1/timeline:query": object{"post": mutationOperation(
@@ -125,6 +125,9 @@ func mutationOperation(
 	security []any,
 ) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "409", "413", "415", "422", "500", "503")
+	if requestSchema == "ExchangeRequest" {
+		responses["429"] = openapi31.ProblemResponses("429")["429"]
+	}
 	responses[status] = openapi31.JSONResponse("Command completed.", responseSchema)
 	return object{
 		"operationId": operationID,
@@ -212,6 +215,7 @@ func structContracts() map[string]reflect.Type {
 		"ExchangeEvent":             openapi31.StructType[auditv1.ExchangeEvent](),
 		"ExchangeRequest":           openapi31.StructType[auditv1.ExchangeRequest](),
 		"ExchangeDelivery":          openapi31.StructType[auditv1.ExchangeDelivery](),
+		"ExchangeReplay":            openapi31.StructType[auditv1.ExchangeReplay](),
 		"ExchangeStatus":            openapi31.StructType[auditv1.ExchangeStatus](),
 		"TimelineRequest":           openapi31.StructType[auditv1.TimelineRequest](),
 		"TimelineEntry":             openapi31.StructType[auditv1.TimelineEntry](),
@@ -516,7 +520,19 @@ func timelineShape(action auditv1.Action, result auditv1.Result, fields ...strin
 func exchangeRules(schemas object) {
 	properties := func(name string) object { return schemas[name].(object)["properties"].(object) }
 	request := properties("ExchangeRequest")
-	request["command"] = object{"enum": []string{"status", "register", "verify", "preview", "approve", "activate", "collect", "send", "reconcile", "pause", "resume", "revoke"}}
+	request["command"] = object{"enum": []string{"status", "register", "verify", "preview", "approve", "activate", "collect", "send", "reconcile", "pause", "resume", "revoke", "requestRedrive", "approveRedrive", "redrive", "startReplay", "advanceReplay", "cancelReplay"}}
+	request["subscription"] = object{"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"}
+	request["transport"] = object{"enum": []string{"postgres", "jetstream"}}
+	request["ratePerSecond"] = object{"type": "integer", "minimum": 1, "maximum": 100}
+	request["replayLimit"] = object{"type": "integer", "minimum": 1, "maximum": 1000}
+	request["replayId"] = openapi31.Ref("ID")
+	properties("ExchangeStatus")["subscription"] = request["subscription"]
+	properties("ExchangeStatus")["subscriptions"] = object{"type": "array", "items": request["subscription"], "maxItems": 16}
+	properties("ExchangeStatus")["transport"] = request["transport"]
+	properties("ExchangeStatus")["ratePerSecond"] = request["ratePerSecond"]
+	properties("ExchangeReplay")["state"] = object{"enum": []string{"RUNNING", "COMPLETE", "CANCELLED", "EXPIRED", "INVALIDATED"}}
+	properties("ExchangeDelivery")["redrive"] = object{"enum": []string{"REQUESTED", "APPROVED"}}
+	properties("ExchangeDelivery")["failure"] = object{"enum": []string{"RECEIPT_MISSING", "RETRY_EXHAUSTED", "CONTENT_MISMATCH", "TRANSPORT_UNAVAILABLE", "RECEIVER_UNAVAILABLE"}}
 	request["producer"] = object{"enum": []string{"PAAS", "DEVOPS"}}
 	request["destination"] = object{"const": "timeline.v1"}
 	request["eventType"] = object{"enum": []string{"com.xiak.matrix.installation.created.v1", "com.xiak.matrix.installation.ready.v1", "com.xiak.matrix.pipeline-run.completed.v1"}}
@@ -524,7 +540,7 @@ func exchangeRules(schemas object) {
 	request["deliveryId"] = openapi31.Ref("ID")
 	properties("ExchangeStatus")["producer"] = request["producer"]
 	properties("ExchangeStatus")["deliveries"].(object)["maxItems"] = 25
-	properties("ExchangeDelivery")["state"] = object{"enum": []string{"PENDING", "UNKNOWN", "CONFIRMED", "QUARANTINED"}}
+	properties("ExchangeDelivery")["state"] = object{"enum": []string{"PENDING", "UNKNOWN", "CONFIRMED", "QUARANTINED", "DEAD"}}
 	e := properties("ExchangeEvent")
 	e["specversion"] = object{"const": "1.0"}
 	e["datacontenttype"] = object{"const": "application/json"}

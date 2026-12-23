@@ -3,6 +3,9 @@ package exchange
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
+	"time"
+
 	"github.com/jackc/pgx/v5"
 	auditv1 "github.com/xiak/matrix/api/audit/v1"
 	domain "github.com/xiak/matrix/app/service/audit/internal/domain/exchange"
@@ -30,7 +33,7 @@ func verifyTarget(ctx context.Context, tx pgx.Tx) error {
 // pause/revocation or a negative receipt lookup. No lock spans an RPC.
 func (l *Ledger) Receive(ctx context.Context, p domain.Principal, r auditv1.ExchangeRequest, generation uint64) error {
 	return l.within(ctx, p, r, func(tx pgx.Tx, _ domain.Grant) error {
-		sub, err := load(ctx, tx, r.Producer, true)
+		sub, err := load(ctx, tx, r, true)
 		if err != nil {
 			return err
 		}
@@ -42,18 +45,19 @@ func (l *Ledger) Receive(ctx context.Context, p domain.Principal, r auditv1.Exch
 		}
 		var id string
 		var payload []byte
-		err = tx.QueryRow(ctx, `SELECT d.event_id,a.content FROM exchange.deliveries d
+		err = tx.QueryRow(ctx, `SELECT d.event_id,CASE WHEN $5 THEN i.content ELSE a.content END FROM exchange.deliveries d
         JOIN exchange.accepted a USING(scope,producer,event_id)
-        WHERE d.scope=`+current+` AND d.producer=$1 AND d.id::text=$2 AND d.generation=$3 AND d.state='UNKNOWN'
-        AND a.digest=encode(sha256(a.content),'hex') FOR UPDATE OF d`, r.Producer, r.DeliveryID, int64(generation)).Scan(&id, &payload)
+        LEFT JOIN exchange.inbox i USING(scope,producer,subscription,event_id)
+        WHERE d.subscription=$4 AND (NOT $5 OR i.content=a.content) AND d.scope=`+current+` AND d.producer=$1 AND d.id::text=$2 AND d.generation=$3 AND d.state='UNKNOWN'
+        AND a.digest=encode(sha256(a.content),'hex') FOR UPDATE OF d`, r.Producer, r.DeliveryID, int64(generation), domain.Name(r), sub.Transport == domain.JetStream).Scan(&id, &payload)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.ErrConflict
 		}
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO exchange.projection(scope,producer,event_id,content)
-        VALUES(`+current+`,$1,$2,$3) ON CONFLICT(scope,producer,event_id) DO NOTHING`, r.Producer, id, payload)
+		_, err = tx.Exec(ctx, `INSERT INTO exchange.projection(scope,producer,event_id,content,subscription)
+        VALUES(`+current+`,$1,$2,$3,$4) ON CONFLICT(scope,producer,subscription,event_id) DO NOTHING`, r.Producer, id, payload, domain.Name(r))
 		return err
 	})
 }
@@ -72,8 +76,9 @@ func (l *Ledger) Confirm(ctx context.Context, p domain.Principal, r auditv1.Exch
 func resolve(ctx context.Context, tx pgx.Tx, r auditv1.ExchangeRequest, generation uint64) error {
 	var state, id string
 	var actual uint64
-	err := tx.QueryRow(ctx, `SELECT state,event_id,generation FROM exchange.deliveries
-      WHERE scope=`+current+` AND producer=$1 AND id::text=$2 FOR UPDATE`, r.Producer, r.DeliveryID).Scan(&state, &id, &actual)
+	var attempts int
+	err := tx.QueryRow(ctx, `SELECT state,event_id,generation,attempts FROM exchange.deliveries
+      WHERE scope=`+current+` AND producer=$1 AND id::text=$2 AND subscription=$3 FOR UPDATE`, r.Producer, r.DeliveryID, domain.Name(r)).Scan(&state, &id, &actual, &attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.ErrConflict
 	}
@@ -93,20 +98,24 @@ func resolve(ctx context.Context, tx pgx.Tx, r auditv1.ExchangeRequest, generati
 	var same bool
 	err = tx.QueryRow(ctx, `SELECT p.receipt::text,p.content=a.content AND a.digest=encode(sha256(a.content),'hex')
      FROM exchange.projection p JOIN exchange.accepted a USING(scope,producer,event_id)
-     WHERE p.scope=`+current+` AND p.producer=$1 AND p.event_id=$2`, r.Producer, id).Scan(&receipt, &same)
+     WHERE p.scope=`+current+` AND p.producer=$1 AND p.event_id=$2 AND p.subscription=$3`, r.Producer, id, domain.Name(r)).Scan(&receipt, &same)
+	var delay time.Duration
+	failure := ""
 	switch {
 	case errors.Is(err, pgx.ErrNoRows) && generation == 0:
-		state = "PENDING"
+		state, failure, delay = domain.MissingReceipt(attempts, time.Duration(rand.IntN(101))*time.Millisecond)
 		actual++
 	case err != nil:
 		return err
 	case !same:
 		state = "QUARANTINED"
+		failure = "CONTENT_MISMATCH"
 		receipt = nil
 	default:
 		state = "CONFIRMED"
 	}
-	_, err = tx.Exec(ctx, `UPDATE exchange.deliveries SET state=$3,receipt=$4::uuid,generation=$5
-    WHERE scope=`+current+` AND producer=$1 AND event_id=$2`, r.Producer, id, state, receipt, int64(actual))
+	_, err = tx.Exec(ctx, `UPDATE exchange.deliveries SET state=$3,receipt=$4::uuid,generation=$5,failure=$7,
+    retry_at=CASE WHEN $8::int>0 THEN clock_timestamp()+$8*interval '1 millisecond' END
+    WHERE scope=`+current+` AND producer=$1 AND event_id=$2 AND subscription=$6`, r.Producer, id, state, receipt, int64(actual), domain.Name(r), failure, delay.Milliseconds())
 	return err
 }

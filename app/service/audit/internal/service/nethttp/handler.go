@@ -507,6 +507,10 @@ func (value *handler) exchange(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		writeJSON(w, http.StatusOK, status)
 		return
+	case errors.Is(err, domain.ErrLimited):
+		w.Header().Set("Retry-After", "1")
+		writeProblem(w, requestID(r), http.StatusTooManyRequests, "audit.exchange.limited", "Exchange rate limit exceeded")
+		return
 	case errors.Is(err, domain.ErrInvalid):
 		writeProblem(w, requestID(r), http.StatusBadRequest, "audit.exchange.invalid", "Invalid exchange command")
 		return

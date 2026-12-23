@@ -17,7 +17,7 @@
 | 交换协议 | 采用 [CloudEvents 1.0.2 规范](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/spec.md)与[结构化 JSON](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/formats/json-format.md)。类型和内容按领域独立版本化 | 厂商信封在入口转换。二进制或列式格式只在带宽、CPU 或存储成为瓶颈并通过等价性校验后引入 |
 | 提交与收件 | PostgreSQL 本域事务写业务事实和待发项，接收方独立事务去重。先用现有数据库权限与备份体系 | CDC 可传送显式待发记录，原始业务表 CDC 无法补出只读、拒绝和完整主体语义。直接在请求内双写数据库和消息系统不满足原子性 |
 | 投递调度 | 先采用有界批次和[带锁跳过已领取项](https://www.postgresql.org/docs/18/sql-select.html)的工作队列。每项独立租约、代次和结果。队列视图不能用于完整性核对 | 独立任务型消费者可比较 [RabbitMQ 仲裁队列](https://www.rabbitmq.com/docs/quorum-queues)。不得借用客户购买的 MQ 实例承载平台强制审计 |
-| 多订阅与长回放 | 第一阶段保留有界的持久事件记录和各订阅进度。过滤与路由语义由 MATRIX 掌握 | 轻量试点先测下节的 JetStream。多方独立历史回放或长保留仍未达标时，再试验 [Kafka 分区日志](https://kafka.apache.org/42/getting-started/introduction/)，有既有运维体系时同测 [RabbitMQ Streams](https://www.rabbitmq.com/docs/streams)。传输确认不得消除目标回执 |
+| 多订阅与长回放 | 第一阶段保留有界的持久事件记录和各订阅进度。过滤与路由语义由 MATRIX 掌握 | [单机试点](FEAT-016-delivery.md#6-t04-单机多订阅验收)保留数据库默认路径，JetStream 可选。多方独立历史回放或长保留仍未达标时，再试验 [Kafka 分区日志](https://kafka.apache.org/42/getting-started/introduction/)，有既有运维体系时同测 [RabbitMQ Streams](https://www.rabbitmq.com/docs/streams)。传输确认不得消除目标回执 |
 | 安全语义 | 用 [OCSF](https://schema.ocsf.io/) 做安全数据交换和分析投影，保留领域原意、原生标识与映射版本。先选固定版本的小集合 | [ECS](https://www.elastic.co/docs/reference/ecs/ecs-event)按需做出口。UDM、ASIM 用于适配目标系统。内置检测不依赖某一家查询引擎 |
 | 检索与留存 | 先用有界数据库索引与历史证据引用。云审计可独立使用已获授权的检索服务和支持对象锁的归档 | 全文与复杂筛选再评估 Elasticsearch，列式聚合再评估 ClickHouse。以读开销、索引重建时间、驻留和成本复审。物理归档须实测锁定、保留及恢复 |
 | 检测与处置 | 先做确定性的单条规则和有界时间窗，独立审批与命令回执。可从证据重算 | 大规模多流关联、长状态窗口和乱序处理无法达标时再评估流处理集群。禁止将任意用户代码放入投递路径 |

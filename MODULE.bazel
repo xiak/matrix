@@ -25,6 +25,7 @@ use_repo(
     "com_github_jackc_pgx_v5",
     "com_github_klauspost_compress",
     "com_github_microsoft_go_winio",
+    "com_github_nats_io_nats_go",
     "com_github_pquerna_otp",
     "com_github_prometheus_client_model",
     "com_github_prometheus_common",
