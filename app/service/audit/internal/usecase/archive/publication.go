@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"time"
 
 	d "github.com/xiak/matrix/app/service/audit/internal/domain/archive"
@@ -147,11 +148,33 @@ type ExtensionStore interface {
 }
 
 type Queue interface {
+	Published(context.Context, *Signed) error
 	Publication(context.Context, bool) (string, Pending, error)
 	Retained(context.Context, uint64) (*Signed, error)
 }
 
 type RenewalReport struct{ Checkpoints, Verified, Extended uint64 }
+
+// The signed journal is the durable source. A restart can rebuild this
+// cursor from sequence one without trusting a mutable bucket listing.
+type verifiedPrefix struct {
+	count uint64
+	link  string
+	prior d.Binding
+}
+
+func (c verifiedPrefix) next(ctx context.Context, w Worker, q Queue) (*Receipt, verifiedPrefix, error) {
+	signed, err := q.Retained(ctx, c.count)
+	if err != nil || signed == nil {
+		return nil, c, err
+	}
+	r, _, err := w.signedReceipt(*signed, false)
+	plan := r.Batch.Plan
+	if err != nil || r.Format != "matrix.audit.checkpoint.v1" || plan.Previous != c.link || plan.Number != c.count+1 || c.count != 0 && !plan.Binding.Follows(c.prior) {
+		return nil, c, d.ErrConflict
+	}
+	return &r, verifiedPrefix{plan.Number, d.Digest(encode(signed)), plan.Binding}, nil
+}
 
 // Maintain traverses signed receipts, never a bucket listing. Only immutable
 // versions that still prove the original protection may be extended.
@@ -161,21 +184,13 @@ func (p Publisher) Maintain(ctx context.Context, store ExtensionStore, q Queue, 
 		return report, d.ErrDenied
 	}
 	w := Worker{Binding: p.Binding, Keys: Custody{Public: p.Public}, History: history, Objects: store}
-	var link string
-	var prior d.Binding
+	var cursor verifiedPrefix
 	for {
-		signed, err := q.Retained(ctx, report.Checkpoints)
-		if err != nil {
+		r, next, err := cursor.next(ctx, w, q)
+		if err != nil || r == nil {
 			return report, err
 		}
-		if signed == nil {
-			return report, nil
-		}
-		r, _, err := w.signedReceipt(*signed, false)
 		plan := r.Batch.Plan
-		if err != nil || plan.Previous != link || plan.Number != report.Checkpoints+1 || report.Checkpoints != 0 && !plan.Binding.Follows(prior) {
-			return report, d.ErrConflict
-		}
 		for _, v := range r.Versions() {
 			proof, err := store.Protection(ctx, v)
 			if err != nil {
@@ -198,7 +213,7 @@ func (p Publisher) Maintain(ctx context.Context, store ExtensionStore, q Queue, 
 			}
 			report.Verified++
 		}
-		link, prior = d.Digest(encode(signed)), plan.Binding
+		cursor = next
 		report.Checkpoints++
 	}
 }
@@ -212,16 +227,27 @@ func (r Receipt) Versions() []d.Version {
 
 // A stopped process can restart from the signed reservation. Storage never
 // acknowledges a checkpoint. Only the signing process can advance coverage.
-func (p Publisher) Serve(ctx context.Context, q Queue, maintenance func(context.Context) error) error {
+func (p Publisher) Serve(ctx context.Context, q Queue, maintenance, replicate func(context.Context) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	faults := make(chan error, 1)
+	faults := make(chan error, 2)
+	if replicate != nil {
+		go func() { faults <- replicate(ctx) }()
+	}
 	go func() {
 		interval := min(time.Hour, time.Duration(p.Binding.RetainSeconds)*time.Second/5)
 		tick := time.NewTicker(interval)
 		defer tick.Stop()
 		for {
 			if err := maintenance(ctx); err != nil {
+				if errors.Is(err, d.ErrOffline) {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(2 * time.Second):
+						continue
+					}
+				}
 				faults <- err
 				return
 			}
@@ -233,6 +259,7 @@ func (p Publisher) Serve(ctx context.Context, q Queue, maintenance func(context.
 		}
 	}()
 	var last string
+	var completed time.Time
 	for wait := false; ; wait = true {
 		select {
 		case <-ctx.Done():
@@ -249,12 +276,19 @@ func (p Publisher) Serve(ctx context.Context, q Queue, maintenance func(context.
 			continue
 		}
 		id := d.Digest(encode(pending.Permit))
-		if last == id {
+		if last == id && time.Since(completed) < time.Second {
 			continue
 		}
 		if err = p.Publish(ctx, order, pending); err != nil {
+			if errors.Is(err, d.ErrOffline) {
+				continue
+			}
 			return err
 		}
+		if err = q.Published(ctx, pending.Permit); err != nil {
+			return err
+		}
+		completed = time.Now()
 		last = id
 	}
 }

@@ -16,28 +16,10 @@ import (
 // Archive is a single worker session with its own installation login. It
 // cannot use the Audit runtime role or choose a scope via SET.
 type Archive struct {
-	Conn    *pgx.Conn
-	Chain   authority.ChainID
-	Binding d.Binding
-}
-
-func (a *Archive) guard(ctx context.Context, tx pgx.Tx, op string) (d.Request, error) {
-	var r d.Request
-	body, err := json.Marshal(a.Binding)
-	if err != nil {
-		return r, err
-	}
-	var observed time.Time
-	if err = tx.QueryRow(ctx, "SELECT archive.authorized($1,$2,$3,$4),clock_timestamp()", a.Binding.Alias, string(a.Chain), string(body), op).Scan(&r, &observed); err != nil {
-		return r, err
-	}
-	if d.CheckClock(time.Now(), observed) != nil {
-		return r, d.ErrUnproven
-	}
-	if r.ID != op {
-		return r, d.ErrDenied
-	}
-	return r, nil
+	Conn      *pgx.Conn
+	Chain     authority.ChainID
+	Binding   d.Binding
+	listening bool
 }
 
 func (a *Archive) Claim(ctx context.Context, id string, b d.Binding) (flow.State, error) {
@@ -46,28 +28,42 @@ func (a *Archive) Claim(ctx context.Context, id string, b d.Binding) (flow.State
 		return s, d.ErrDenied
 	}
 	err := pgx.BeginFunc(ctx, a.Conn, func(tx pgx.Tx) error {
-		var err error
-		if s.Request, err = a.guard(ctx, tx, id); err != nil {
+		// Preserve statement order and the row lock across the fresh
+		// checkpoint snapshot. Pipelining changes round trips, not isolation.
+		profile, err := json.Marshal(b)
+		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, "INSERT INTO archive.progress(scope) VALUES($1) ON CONFLICT DO NOTHING", b.Alias); err != nil {
-			return err
-		}
-		var head, pending, existing []byte
+		var head, pending, existing, previous []byte
 		var job string
-		if err = tx.QueryRow(ctx, `SELECT generation,head,coalesce(job,''),pending,clock_timestamp() FROM archive.progress
-  WHERE scope=$1 FOR UPDATE`, b.Alias).Scan(&s.Generation, &head, &job, &pending, &s.Now); err != nil {
+		var observed time.Time
+		var batch pgx.Batch
+		if !a.listening {
+			batch.Queue("LISTEN " + pgx.Identifier{a.channel() + "_ready"}.Sanitize())
+		}
+		batch.Queue("SELECT archive.authorized($1,$2,$3,$4),clock_timestamp()", b.Alias, string(a.Chain), string(profile), id).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&s.Request, &observed)
+		})
+		batch.Queue("INSERT INTO archive.progress(scope) VALUES($1) ON CONFLICT DO NOTHING", b.Alias)
+		batch.Queue(`SELECT generation,head,coalesce(job,''),pending,clock_timestamp() FROM archive.progress
+   WHERE scope=$1 FOR UPDATE`, b.Alias).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&s.Generation, &head, &job, &pending, &s.Now)
+		})
+		batch.Queue(`SELECT (SELECT receipt FROM archive.checkpoints WHERE scope=$1 AND id=$2),
+          (SELECT receipt FROM archive.checkpoints WHERE scope=$1 ORDER BY sequence DESC LIMIT 1)`, b.Alias, id).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&existing, &previous)
+		})
+		if err = tx.SendBatch(ctx, &batch).Close(); err != nil {
 			return err
 		}
-		if err = tx.QueryRow(ctx, "SELECT (SELECT receipt FROM archive.checkpoints WHERE scope=$1 AND id=$2)", b.Alias, id).Scan(&existing); err != nil {
-			return err
+		if d.CheckClock(time.Now(), observed) != nil {
+			return d.ErrUnproven
+		}
+		if s.Request.ID != id {
+			return d.ErrDenied
 		}
 		if existing != nil {
 			return json.Unmarshal(existing, &s.Existing)
-		}
-		var previous []byte
-		if err = tx.QueryRow(ctx, "SELECT (SELECT receipt FROM archive.checkpoints WHERE scope=$1 ORDER BY sequence DESC LIMIT 1)", b.Alias).Scan(&previous); err != nil {
-			return err
 		}
 		if previous != nil {
 			if err = json.Unmarshal(previous, &s.Previous); err != nil {
@@ -92,6 +88,9 @@ func (a *Archive) Claim(ctx context.Context, id string, b d.Binding) (flow.State
 		}
 		return tx.QueryRow(ctx, `UPDATE archive.progress SET job=$2,generation=generation+1 WHERE scope=$1 RETURNING generation`, b.Alias, id).Scan(&s.Generation)
 	})
+	if err == nil {
+		a.listening = true
+	}
 	return s, err
 }
 
@@ -130,35 +129,66 @@ func (a *Archive) Save(ctx context.Context, s *flow.State, receipt *flow.Signed)
 		}
 	}
 	scope, id := a.Binding.Alias, s.Request.ID
-	return pgx.BeginFunc(ctx, a.Conn, func(tx pgx.Tx) error {
-		if _, err := a.guard(ctx, tx, id); err != nil {
-			return err
-		}
-		tag, err := tx.Exec(ctx, `UPDATE archive.progress SET pending=$4,head=coalesce($5,head),
-   job=CASE WHEN $5::bytea IS NULL THEN job END
-   WHERE scope=$1 AND generation=$2 AND job=$3`, scope, s.Generation, id, next, head)
+	dispatch := receipt == nil && s.Pending != nil && len(s.Pending.Next) > 0 && len(s.Pending.Candidates) == 0
+	body, err := json.Marshal(a.Binding)
+	if err != nil {
+		return err
+	}
+	var raw []byte
+	if receipt != nil {
+		raw, err = json.Marshal(receipt)
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() != 1 {
-			return d.ErrConflict
+	}
+	// One atomic statement fences the generation, rechecks the installation
+	// and persists either the next intent or the checkpoint. No S3 wait occurs
+	// under a database lock. The notification is delivered only on commit.
+	var changed int
+	err = a.Conn.QueryRow(ctx, `WITH authorized AS MATERIALIZED (
+ SELECT archive.authorized($1,$2,$3::jsonb,$4) AS request
+ ), saved AS (
+ UPDATE archive.progress SET pending=$6,head=coalesce($7,head),
+   job=CASE WHEN $7::bytea IS NULL THEN job END
+ FROM authorized WHERE scope=$1 AND generation=$5 AND job=$4 AND request->>'ID'=$4
+ AND clock_timestamp() BETWEEN $8::timestamptz-interval '5 seconds' AND $8::timestamptz+interval '5 seconds'
+ RETURNING scope
+ ), checkpoint AS (
+ INSERT INTO archive.checkpoints(scope,id,sequence,receipt)
+ SELECT scope,$4,$9,$10 FROM saved WHERE $10::bytea IS NOT NULL
+ )
+ SELECT count(*)::int FROM (SELECT CASE WHEN $11 THEN pg_notify($12,'') END FROM saved) notified`,
+		scope, string(a.Chain), string(body), id, s.Generation, next, head, time.Now(), s.Head.Number, raw, dispatch, a.channel()).Scan(&changed)
+	if err == nil && changed != 1 {
+		return d.ErrConflict
+	}
+	if err != nil || !dispatch {
+		return err
+	}
+	// No transaction is held here. A wake-up is only a hint to perform
+	// independent version, bytes and lock checks. Timeout reconciles lost hints.
+	wake, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	for {
+		msg, err := a.Conn.WaitForNotification(wake)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return ctx.Err()
 		}
-		if receipt == nil {
-			if s.Pending != nil && len(s.Pending.Next) > 0 && len(s.Pending.Candidates) == 0 {
-				// A hint is emitted only on commit. Neither alias nor event data
-				// travels through LISTEN, and a wakeup confers no read/write right.
-				_, err = tx.Exec(ctx, "SELECT pg_notify($1,'')", a.channel())
-				return err
-			}
+		if err != nil {
+			return err
+		}
+		if msg.Channel == a.channel()+"_ready" && msg.Payload == ticket(s.Pending.Permit) {
 			return nil
 		}
-		raw, err := json.Marshal(receipt)
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, "INSERT INTO archive.checkpoints(scope,id,sequence,receipt) VALUES($1,$2,$3,$4)", scope, id, s.Head.Number, raw)
-		return err
-	})
+	}
+}
+func ticket(permit *flow.Signed) string {
+	raw, _ := json.Marshal(permit)
+	return d.Digest(raw)
+}
+func (a *Archive) Published(ctx context.Context, permit *flow.Signed) error {
+	_, err := a.Conn.Exec(ctx, "SELECT pg_notify($1,$2)", a.channel()+"_ready", ticket(permit))
+	return err
 }
 
 func (a *Archive) channel() string { return "archive_" + d.Digest([]byte(a.Binding.Keys))[:48] }
@@ -224,4 +254,51 @@ func (a *Archive) Retained(ctx context.Context, after uint64) (*flow.Signed, err
 	}
 	var result flow.Signed
 	return &result, json.Unmarshal(data, &result)
+}
+
+// Own elects one consumer per installation, generation and responsibility.
+// Session loss releases the lock. Progress CAS and conditional creates fence
+// a delayed operation independently of the lifetime of this connection.
+func (a *Archive) Own(ctx context.Context, duty string) error {
+	if duty != "publish" && duty != "follow" {
+		return d.ErrDenied
+	}
+	domain := "matrix.archive." + a.Binding.Alias + "." + a.Binding.Keys + "." + duty
+	if _, err := a.Conn.Exec(ctx, "SELECT pg_advisory_lock(hashtextextended($1,0))", domain); err != nil {
+		return err
+	}
+	if duty == "follow" {
+		_, err := a.Conn.Exec(ctx, "LISTEN "+pgx.Identifier{a.channel() + "_orders"}.Sanitize())
+		return err
+	}
+	return nil
+}
+
+// Orders already in flight take priority over newer approvals. Never read
+// or automatically approve other commands (including freezes and rotation).
+func (a *Archive) Next(ctx context.Context) (string, error) {
+	profile, err := json.Marshal(a.Binding)
+	if err != nil {
+		return "", err
+	}
+	for {
+		var id string
+		err = a.Conn.QueryRow(ctx, `SELECT o.id FROM archive.orders o
+   JOIN archive.bindings b ON b.scope=o.scope AND b.profile=o.profile
+   LEFT JOIN archive.progress p ON p.scope=o.scope
+   WHERE o.scope=$1 AND b.profile=$2::jsonb AND b.enabled AND b.worker=session_user
+   AND o.requested_by=b.proposer AND o.approved_by=b.reviewer AND b.chain=$3
+   AND o.request->>'Kind' IN ('normal','late','recovery')
+   AND NOT EXISTS(SELECT FROM archive.checkpoints c WHERE c.scope=o.scope AND c.id=o.id)
+   ORDER BY (o.id=p.job) DESC NULLS LAST,o.approved_at,o.id LIMIT 1`, a.Binding.Alias, string(profile), string(a.Chain)).Scan(&id)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return id, err
+		}
+		wake, cancel := context.WithTimeout(ctx, 2*time.Second)
+		_, err = a.Conn.WaitForNotification(wake)
+		cancel()
+		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			return "", err
+		}
+	}
 }

@@ -45,6 +45,10 @@ type archiveSite struct {
 	doc              func(any) []byte
 	digest           func([]byte) string
 	invoke           func(bool, string, []byte, ...string) []byte
+	boot             func() string
+	block            *atomic.Bool
+	writing          chan struct{}
+	release          chan struct{}
 	skew             *atomic.Int64
 }
 
@@ -67,13 +71,32 @@ func openArchiveSite(t *testing.T, ctx context.Context, root, dir string) archiv
 	check(err)
 	skew := new(atomic.Int64)
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	block := new(atomic.Bool)
+	writing, release := make(chan struct{}, 1), make(chan struct{}, 1)
 	proxy.ModifyResponse = func(r *http.Response) error {
+		if r.StatusCode >= 500 && os.Getenv("MATRIX_ARCHIVE_PAIR") == "kvm" {
+			t.Logf("storage gateway %s response %d", r.Request.Method, r.StatusCode)
+		}
+		if r.Request.Method == http.MethodPut && r.StatusCode == http.StatusOK && block.CompareAndSwap(true, false) {
+			writing <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+			case <-time.After(30 * time.Second):
+			}
+		}
 		if delta := skew.Load(); delta != 0 {
 			r.Header.Set("Date", time.Now().UTC().Add(time.Duration(delta)*time.Second).Format(http.TimeFormat))
 		}
 		return nil
 	}
-	gateway := httptest.NewServer(proxy)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		began := time.Now()
+		proxy.ServeHTTP(w, r)
+		if elapsed := time.Since(began); elapsed > 300*time.Millisecond && os.Getenv("MATRIX_ARCHIVE_PAIR") == "kvm" {
+			t.Logf("slow storage request %s %v", r.Method, elapsed)
+		}
+	}))
 	t.Cleanup(gateway.Close)
 	endpoint := gateway.URL
 	// Provisioning port exists only for this isolated administrative test.
@@ -115,6 +138,33 @@ func openArchiveSite(t *testing.T, ctx context.Context, root, dir string) archiv
 		check(os.Chmod(dir, 0700))
 		check(os.Chmod(identity, 0444))
 	}
+	cli := []string{"compose", "-f", filepath.Join(root, "deploy/events/seaweed.yaml"), "-f", adminOnly, "-p", project}
+	env := append(os.Environ(), "MATRIX_ARCHIVE_IDENTITIES="+filepath.ToSlash(identity), "MATRIX_ARCHIVE_PORT="+port)
+	vm := os.Getenv("MATRIX_ARCHIVE_PAIR") == "kvm"
+	if vm {
+		gid, err := exec.CommandContext(ctx, "docker", "run", "--rm", "--network", "none", "--device", "/dev/kvm", "--entrypoint", "/bin/busybox", "nginx:1.30.6-alpine@sha256:0e52bd054126cdc040b1276c0af347aeb02a41b9cfe305d6094767ac30e97949", "stat", "-c", "%g", "/dev/kvm").Output()
+		check(err)
+		group, err := strconv.Atoi(strings.TrimSpace(string(gid)))
+		check(err)
+		env = append(env, "MATRIX_TEST_KVM_GROUP="+strconv.Itoa(group))
+		cli = append(cli, "-f", filepath.Join(root, "deploy/events/testdata/archive-vm/compose.yaml"))
+	}
+	boot := func() string {
+		cmd := exec.CommandContext(ctx, "docker", append(slices.Clone(cli), "logs", "--no-log-prefix", "seaweed")...)
+		cmd.Env = env
+		output, err := cmd.Output()
+		check(err)
+		var id string
+		for _, line := range strings.Split(string(output), "\n") {
+			if strings.HasPrefix(line, "archive-boot ") {
+				id = strings.TrimSpace(strings.TrimPrefix(line, "archive-boot "))
+			}
+		}
+		if len(id) != 36 {
+			t.Fatal("Linux guest boot not proven")
+		}
+		return id
+	}
 	compose := func(args ...string) {
 		t.Helper()
 		callctx := ctx
@@ -123,15 +173,19 @@ func openArchiveSite(t *testing.T, ctx context.Context, root, dir string) archiv
 			callctx, cancel = context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 		}
-		cmd := exec.CommandContext(callctx, "docker", append([]string{"compose", "-f", filepath.Join(root, "deploy/events/seaweed.yaml"), "-f", adminOnly, "-p", project}, args...)...)
-		cmd.Env = append(os.Environ(), "MATRIX_ARCHIVE_IDENTITIES="+filepath.ToSlash(identity), "MATRIX_ARCHIVE_PORT="+port)
+		cmd := exec.CommandContext(callctx, "docker", append(slices.Clone(cli), args...)...)
+		cmd.Env = env
 		if b, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("compose %s %v %s", args[0], err, b)
 		}
 	}
 	setup := clients[0]
 	start := func() {
-		compose("up", "-d", "--force-recreate")
+		if vm {
+			compose("up", "-d", "--force-recreate", "--build")
+		} else {
+			compose("up", "-d", "--force-recreate")
+		}
 		for deadline := time.Now().Add(65 * time.Second); time.Now().Before(deadline); {
 			if _, err := setup.ListBuckets(ctx, &s3.ListBucketsInput{}); err == nil {
 				return
@@ -172,7 +226,15 @@ func openArchiveSite(t *testing.T, ctx context.Context, root, dir string) archiv
 		return bytes.TrimSpace(out)
 	}
 
-	return archiveSite{binary, endpoint, buckets, clients, configs, start, compose, check, denied, doc, digest, invoke, skew}
+	return archiveSite{binary, endpoint, buckets, clients, configs, start, compose, check, denied, doc, digest, invoke, boot, block, writing, release, skew}
+}
+
+type archiveScope struct {
+	alias, chain, writer, reader, publisher string
+	pub                                     *pgx.Conn
+	binding                                 map[string]any
+	public, data                            []byte
+	maker, reviewer, agent                  *pgx.Conn
 }
 
 // This fixture runs the released entry point and separately uses an
@@ -218,13 +280,6 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 	_, err = setup.DeleteObject(ctx, released)
 	denied(err)
 	t.Log("isolated archive storage ready")
-	type scope struct {
-		alias, chain, writer, reader, publisher string
-		pub                                     *pgx.Conn
-		binding                                 map[string]any
-		public, data                            []byte
-		maker, reviewer, agent                  *pgx.Conn
-	}
 	dsn := func(user string) string {
 		u, err := url.Parse(runtimeDSN(t, admin.Config(), user, processDBPassword))
 		check(err)
@@ -233,7 +288,16 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 		u.RawQuery = q.Encode()
 		return u.String()
 	}
-	var tenants []scope
+	var peer archiveSite
+	paired := os.Getenv("MATRIX_ARCHIVE_PAIR") == "kvm"
+	if paired {
+		peer = openArchiveSite(t, ctx, root, t.TempDir())
+		if site.boot() == peer.boot() {
+			t.Fatal("sites share an OS boot")
+		}
+		t.Log("independent Linux storage hosts ready")
+	}
+	var tenants []archiveScope
 	for i, name := range []string{east, west} {
 		b := buckets[i]
 		alias := "p" + newManagedHexSuffix(t)
@@ -245,7 +309,7 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 			t.Cleanup(func() { c.Close(context.Background()) })
 			return c
 		}
-		s := scope{alias: alias, chain: "tenant:" + name, maker: login("maker", "matrix_archive_operator"), reviewer: login("review", "matrix_archive_operator"), agent: login("writer", "matrix_archive_worker"), pub: login("storage", "matrix_archive_publisher")}
+		s := archiveScope{alias: alias, chain: "tenant:" + name, maker: login("maker", "matrix_archive_operator"), reviewer: login("review", "matrix_archive_operator"), agent: login("writer", "matrix_archive_worker"), pub: login("storage", "matrix_archive_publisher")}
 		pub, priv, err := ed25519.GenerateKey(rand.Reader)
 		check(err)
 		key := make([]byte, 32)
@@ -255,11 +319,22 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 		if i == 1 {
 			binding["RetainSeconds"] = 60
 		}
+		if paired {
+			secondary := digest([]byte("s3-lock-v1\x00" + peer.endpoint + "\x00us-east-1\x00" + b))
+			binding["Target"] = digest([]byte("matrix.audit.pair.v1\x00" + binding["Target"].(string) + "\x00" + secondary))
+			binding["RetainSeconds"] = 3600
+		}
 		s.binding, s.public, s.data = binding, pub, key
 		sql("INSERT INTO archive.bindings(scope,chain,profile,worker,proposer,reviewer,enabled,publisher) VALUES($1,$2,$3,$4,$5,$6,true,$7)", alias, s.chain, string(doc(binding)), alias+"writer", alias+"maker", alias+"review", alias+"storage")
 		publish := map[string]any{"Binding": binding, "Chain": s.chain, "Store": configs[1+i*2], "Database": dsn(alias + "storage"), "Public": pub}
+		if paired {
+			publish["Standby"] = peer.configs[1+i*2]
+		}
 		s.publisher = writeProtectedFile(t, dir, alias+"-store", doc(publish))
 		config := map[string]any{"Binding": binding, "Chain": s.chain, "Store": configs[2+i*2], "Database": dsn(alias + "writer"), "Public": pub, "Data": key, "Seed": priv.Seed()}
+		if paired {
+			config["Standby"] = peer.configs[2+i*2]
+		}
 		s.writer = writeProtectedFile(t, dir, alias+"-worker", doc(config))
 		delete(config, "Seed")
 		delete(config, "Database")
@@ -268,7 +343,11 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 		tenants = append(tenants, s)
 	}
 	a, b := tenants[0], tenants[1]
-	startPublisher := func(s scope) func() {
+	if paired {
+		exerciseContinuity(t, ctx, admin, site, peer, a, b)
+		return
+	}
+	startPublisher := func(s archiveScope) func() {
 		t.Helper()
 		var diagnostics bytes.Buffer
 		cmd := exec.CommandContext(ctx, binary, "-config", s.publisher, "-mode", "publish")
@@ -291,7 +370,7 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 		return stop
 	}
 	stopA, stopB := startPublisher(a), startPublisher(b)
-	propose := func(s scope, id, kind, reason string, n int, missing []int64, seq int) {
+	propose := func(s archiveScope, id, kind, reason string, n int, missing []int64, seq int) {
 		t.Helper()
 		if missing == nil {
 			missing = []int64{}
@@ -780,4 +859,205 @@ func TestArchiveStandby(t *testing.T) {
 		t.Fatal("source and target differ")
 	}
 	t.Logf("empty second site %d versions, %d records, copy=%v restore=%v total=%v, duplicate import no-op", n, h.Prefix, elapsed, time.Since(restoring), time.Since(started))
+}
+
+// Kill a guest before the caller receives a successful PUT response, then independently lose
+// the active publisher and signer. Neither tenant submits a replacement order.
+func exerciseContinuity(t *testing.T, ctx context.Context, admin *pgx.Conn, first, second archiveSite, a, b archiveScope) {
+	t.Helper()
+	check, doc := first.check, first.doc
+	leader := func(s archiveScope, mode string) func() {
+		config := s.publisher
+		if mode == "follow" {
+			config = s.writer
+		}
+		cmd := exec.CommandContext(ctx, first.binary, "-mode", mode, "-config", config)
+		var diag bytes.Buffer
+		cmd.Stderr = &diag
+		check(cmd.Start())
+		done := make(chan struct{})
+		go func() { cmd.Wait(); close(done) }()
+		stopped := false
+		stop := func() {
+			if stopped {
+				return
+			}
+			stopped = true
+			_ = cmd.Process.Kill()
+			<-done
+			if diag.Len() != 0 {
+				t.Errorf("%s: %s", mode, diag.String())
+			}
+		}
+		t.Cleanup(stop)
+		return stop
+	}
+	approve := func(s archiveScope, id string, n int) {
+		_, err := s.maker.Exec(ctx, "SELECT archive.propose($1,'normal','periodic',$2,'{}',0)", id, n)
+		check(err)
+		_, err = s.reviewer.Exec(ctx, "SELECT archive.approve($1)", id)
+		check(err)
+	}
+	receipts := map[string][]json.RawMessage{}
+	wait := func(s archiveScope, id string) {
+		t.Helper()
+		deadline := time.Now().Add(45 * time.Second)
+		for {
+			var raw []byte
+			var n int
+			err := s.agent.QueryRow(ctx, "SELECT sequence,receipt FROM archive.checkpoints WHERE id=$1", id).Scan(&n, &raw)
+			if err == nil {
+				if n != len(receipts[s.alias])+1 {
+					t.Fatal("out of order or repeated checkpoint", n)
+				}
+				receipts[s.alias] = append(receipts[s.alias], raw)
+				return
+			}
+			if err != pgx.ErrNoRows || time.Now().After(deadline) {
+				t.Fatal("checkpoint unavailable", id, err)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	atSite := func(site archiveSite, s archiveScope, index int) int {
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		out, err := site.clients[0].ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &site.buckets[index], Prefix: &s.alias})
+		if err != nil {
+			return -1
+		}
+		if aws.ToBool(out.IsTruncated) || len(out.DeleteMarkers) != 0 {
+			t.Fatal("unexpected object history")
+		}
+		return len(out.Versions)
+	}
+	count := func(site archiveSite) int { return atSite(site, a, 0) }
+	pub, sign := leader(a, "publish"), leader(a, "follow")
+	leader(b, "publish")
+	leader(b, "follow")
+	for _, s := range []archiveScope{a, b} {
+		approve(s, "warm", 10)
+		wait(s, "warm")
+	}
+	leader(a, "publish")
+	leader(a, "follow")
+	var samples []time.Duration
+	for i := 0; i < 20; i++ {
+		id := "steady" + strconv.Itoa(i)
+		now := time.Now()
+		approve(a, id, 20)
+		wait(a, id)
+		elapsed := time.Since(now)
+		if elapsed > 500*time.Millisecond {
+			t.Logf("paired batch %d duration %v", i+1, elapsed)
+		}
+		samples = append(samples, elapsed)
+	}
+	slices.Sort(samples)
+	t.Logf("paired 20 x 20 including approval and observation p50=%v p95=%v max=%v", samples[9], samples[18], samples[19])
+	if count(first) != 42 || count(second) != 42 {
+		t.Fatal("both sites must have all steady checkpoints")
+	}
+	var waiting int
+	check(admin.QueryRow(ctx, `SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE NOT l.granted AND l.locktype='advisory' AND a.usename IN ($1,$2)`, a.alias+"writer", a.alias+"storage").Scan(&waiting))
+	if waiting != 2 {
+		t.Fatal("standby election not proven", waiting)
+	}
+	initial := first.boot()
+	first.block.Store(true)
+	approve(a, "crash", 10)
+	select {
+	case <-first.writing:
+	case <-time.After(25 * time.Second):
+		t.Fatal("missed in-flight PUT")
+	}
+	start := time.Now()
+	first.compose("kill", "seaweed")
+	pub()
+	sign()
+	first.release <- struct{}{}
+	wait(a, "crash")
+	if count(second) != 44 {
+		t.Fatal("survivor did not reconcile the interrupted write")
+	}
+	t.Log("in-flight guest and both elected processes lost to unique confirmation", time.Since(start))
+	approve(b, "crash", 10)
+	wait(b, "crash")
+	approve(a, "offline", 20)
+	wait(a, "offline")
+	if count(second) != 46 {
+		t.Fatal("degraded duplicate or gap")
+	}
+	restore := func(s archiveScope) []byte {
+		t.Helper()
+		r := receipts[s.alias]
+		anchor := first.digest(r[len(r)-1])
+		path := filepath.Join(t.TempDir(), "verified")
+		first.invoke(true, s.reader, doc(r), "-anchor", anchor, "-out", path)
+		raw, err := os.ReadFile(path)
+		check(err)
+		return raw
+	}
+	during := restore(a)
+	r := receipts[a.alias]
+	first.invoke(false, b.reader, doc(r), "-anchor", first.digest(r[len(r)-1]))
+	start = time.Now()
+	first.compose("start", "seaweed")
+	observed := -2
+	for n := count(first); n != 46 || atSite(first, b, 1) != 4; n = count(first) {
+		if n != observed {
+			t.Log("rejoining host visible versions", n)
+			observed = n
+		}
+
+		if time.Since(start) > 90*time.Second {
+			t.Fatal("rejoined site did not automatically catch up", count(first))
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if initial == first.boot() {
+		t.Fatal("original OS did not reboot")
+	}
+	t.Log("restart through catch-up on original disk", time.Since(start))
+	t.Log("checking both hosts after replication")
+	if !bytes.Equal(during, restore(a)) {
+		t.Fatal("rejoin altered sealed bytes")
+	}
+	second.compose("kill", "seaweed")
+	t.Log("checking repaired host with peer powered off")
+	if !bytes.Equal(during, restore(a)) {
+		t.Fatal("repaired host cannot recover alone")
+	}
+	for _, s := range []archiveScope{a, b} {
+		approve(s, "tail", 10000)
+		wait(s, "tail")
+		t.Log("checking complete tenant archive", len(receipts[s.alias]))
+		data := restore(s)
+		lines := bytes.Split(bytes.TrimSpace(data), []byte{'\n'})
+		rows, err := admin.Query(ctx, "SELECT sequence,record_hash FROM audit.records WHERE chain_id=$1 ORDER BY sequence", s.chain)
+		check(err)
+		n := 0
+		for rows.Next() {
+			if n >= len(lines) {
+				t.Fatal("truncated replica")
+			}
+			var seq uint64
+			var hash string
+			check(rows.Scan(&seq, &hash))
+			var row audit.AuditRecord
+			check(json.Unmarshal(lines[n], &row))
+			if row.Sequence != seq || row.RecordHash != hash || "tenant:"+string(row.Event.TenantID) != s.chain {
+				t.Fatal("altered or foreign record")
+			}
+			n++
+		}
+		check(rows.Err())
+		if n == 0 || n != len(lines) {
+			t.Fatal("wrong restored size", n, len(lines))
+		}
+		t.Logf("surviving host %d records, %d checkpoints, all source hashes verified", n, len(receipts[s.alias]))
+	}
+	if count(first) != 48 || atSite(first, b, 1) != 6 {
+		t.Fatal("extra physical version after failback")
+	}
 }

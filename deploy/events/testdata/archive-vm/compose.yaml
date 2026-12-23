@@ -1,0 +1,12 @@
+# Opt-in test overlay. Only the VM process receives the KVM device.
+services:
+  seaweed:
+    image: matrix-t07-dr-vm:local
+    build: ./testdata/archive-vm
+    entrypoint: ["/boot-vm"]
+    command: []
+    group_add: ["${MATRIX_TEST_KVM_GROUP:?required}"]
+    devices: ["/dev/kvm:/dev/kvm:rw"]
+    tmpfs: !override ["/tmp:rw,nosuid,nodev,noexec,size=180m,uid=1000,gid=1000"]
+    mem_limit: 1440m
+    cpus: 2

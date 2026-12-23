@@ -123,6 +123,8 @@ BEGIN
  ELSIF q->>'Kind'='release' THEN
   UPDATE archive.cases SET released=op WHERE scope=b.scope AND case_ref=q->>'Reason' AND released IS NULL;
   IF NOT FOUND THEN RAISE EXCEPTION 'case not open'; END IF;
+ ELSE
+  PERFORM pg_notify('archive_'||left(encode(sha256(convert_to(b.profile->>'Keys','UTF8')),'hex'),48)||'_orders','');
  END IF;
 END $$;
 

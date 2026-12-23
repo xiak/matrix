@@ -2,6 +2,7 @@ package archive
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -238,8 +239,10 @@ func (w Worker) ensure(ctx context.Context, s *State, v *d.Version) error {
 	if _, err = w.readVersion(ctx, *v, p.Batch.Plan.RetainUntil); err != nil {
 		return err
 	}
+	// Persist this verified version with the next intent (or the final
+	// receipt). A crash before that commit reconciles the original bytes.
 	p.Next, p.Permit = nil, nil
-	return w.Journal.Save(ctx, s, nil)
+	return nil
 }
 
 func (w Worker) readVersion(ctx context.Context, v d.Version, until time.Time) ([]byte, error) {
@@ -254,4 +257,32 @@ func (w Worker) readVersion(ctx context.Context, v d.Version, until time.Time) (
 		return nil, err
 	}
 	return body, nil
+}
+
+// Follow consumes only independently approved orders. The journal stores
+// the signed result atomically, including when the leader dies before output.
+func (w Worker) Follow(ctx context.Context, orders interface {
+	Next(context.Context) (string, error)
+}, emit func(Signed) error) error {
+	for {
+		id, err := orders.Next(ctx)
+		if err != nil {
+			return err
+		}
+		receipt, err := w.Run(ctx, id)
+		if errors.Is(err, d.ErrOffline) {
+			select {
+			case <-time.After(time.Second):
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if err = emit(receipt); err != nil {
+			return err
+		}
+	}
 }

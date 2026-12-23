@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs none /dev
+mount -t proc none /proc
+mount -t sysfs none /sys
+while read -r path; do insmod "$path"; done < /modules
+ip link set lo up
+ip link set eth0 up
+ip address add 10.0.2.15/24 dev eth0
+ip route add default via 10.0.2.2
+# ACKs must survive removal of guest RAM, including LevelDB metadata.
+mount -t ext4 -o sync /dev/vda /data
+mount -t tmpfs -o size=32m tmpfs /tmp
+chown 1000:1000 /data /identities.json /tmp
+chmod 400 /identities.json
+echo "archive-boot $(cat /proc/sys/kernel/random/boot_id)"
+export GOMEMLIMIT=416MiB
+exec su-exec 1000:1000 /weed server -dir=/data -master.telemetry=false \
+  -ip=127.0.0.1 -ip.bind=127.0.0.1 -s3 -s3.ip.bind=0.0.0.0 \
+  -s3.iam=false -s3.config=/identities.json -volume.max=12 -master.volumeSizeLimitMB=128
