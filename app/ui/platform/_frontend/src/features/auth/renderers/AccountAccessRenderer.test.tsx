@@ -907,6 +907,13 @@ describe("account access", () => {
     expect(accessSummary.closest("details")).toHaveProperty("open", false);
     await user.click(accessSummary);
     expect(accessSummary.closest("details")).toHaveProperty("open", true);
+    const other = within(screen.getByRole("button", { name: "查看用户 new.user" }).closest("tr")!);
+    const otherDisclosure = other.getByLabelText("访问方式 · 未报告").closest("details");
+    expect(otherDisclosure).toHaveProperty("open", false);
+    await user.click(other.getByLabelText("访问方式 · 未报告"));
+    await user.click(accessSummary);
+    expect(otherDisclosure).toHaveProperty("open", true);
+    expect(accessSummary.closest("details")).toHaveProperty("open", false);
     expect(admin.getByText("IAM 未报告控制台访问和编程访问是否启用。")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "筛选" }));
     await user.click(screen.getByRole("combobox", { name: "筛选策略来源" }));

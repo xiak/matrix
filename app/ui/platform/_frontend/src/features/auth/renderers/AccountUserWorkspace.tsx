@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { DirectoryScope, useDirectoryQuery, useDirectoryTab } from "@/features/control-plane/routes/ConsoleNavigation";
-import { Ban, Check, ChevronDown, CircleCheck, CircleHelp, CodeXml, KeyRound, Monitor } from "lucide-react";
+import { Ban, Check, CircleCheck, CircleHelp, CodeXml, KeyRound, Monitor } from "lucide-react";
 import { Alert, Badge, Button, Card, EmptyState, FormField, HelpDisclosure, Input, Table, TableSkeleton, Tabs, useLeaveConfirmation } from "@ui/xiak";
 import { requestToken } from "@/infrastructure/http/jsonRequest";
 import { UserDeletionRecoveryUnavailable, UserDeletionRejected, useAccountAccess, type UserBoundarySnapshot, type UserDeletionClient } from "../application/AccountAccessProvider";
@@ -23,6 +23,15 @@ import styles from "./AccountAccessRenderer.module.css";
 
 export type AccountUserDetailTab = "identity" | "access" | "policies" | "groups" | "security" | "keys";
 
+function unreportedMethods(title: string, short: string, explanation: string) {
+  return <details className={styles.directoryAccess}>
+    <summary aria-label={title + " · " + short} title={explanation}>
+      <span className={styles.methodIndicator}><CircleHelp aria-hidden="true" />{short}</span>
+    </summary>
+    <p>{explanation}</p>
+  </details>;
+}
+
 export function AccountUserAccessMethods({ user, workspace, directory = false }: { user: AccountUserScene; workspace: AccessWorkspace | null; directory?: boolean }) {
   const t = useTranslations("UserWizard");
   const a = useTranslations("AccountAccess");
@@ -30,7 +39,9 @@ export function AccountUserAccessMethods({ user, workspace, directory = false }:
   // An unreported directory row shows only the explanation. Keep the full
   // state list for the detail view and for partially reported profiles.
   const bothUnknown = directory && typeof profile?.consoleAccess !== "boolean" && typeof profile?.programmaticAccess !== "boolean";
-  const methods = bothUnknown ? [] : [
+  if (bothUnknown) return unreportedMethods(a("accessMethods"), a(workspace ? "unknown" : "accessUnreportedShort"),
+    a(workspace ? "unknownAccessMethodsHint" : "unreportedAccessMethodsHint"));
+  const methods = [
     { label: t("consoleAccess"), short: a("consoleShort"), Icon: Monitor, enabled: profile?.consoleAccess },
     { label: t("programmaticAccess"), short: "API", Icon: CodeXml, enabled: profile?.programmaticAccess }
   ];
@@ -39,39 +50,53 @@ export function AccountUserAccessMethods({ user, workspace, directory = false }:
     if (enabled === false) return t("disabled");
     return workspace ? a("accessUnknown") : a("accessSwitchUnreported");
   }
-  const list = bothUnknown ? null : <ul className={styles.accessMethods}>
+  const list = <ul className={styles.accessMethods}>
     {methods.map(({ label, enabled }) => <li key={label} data-enabled={enabled}><span>{label}</span><span>{stateLabel(enabled)}</span></li>)}
   </ul>;
   if (!directory) return list;
 
-  const unknownLabel = bothUnknown ? a(workspace ? "unknown" : "accessUnreportedShort") : undefined;
-  const explanation = bothUnknown
-    ? a(workspace ? "unknownAccessMethodsHint" : "unreportedAccessMethodsHint")
-    : methods.map(({ label, enabled }) => label + " · " + stateLabel(enabled)).join(" / ");
+  const explanation = methods.map(({ label, enabled }) => label + " · " + stateLabel(enabled)).join(" / ");
   return <details className={styles.directoryAccess}>
-    <summary aria-label={bothUnknown ? a("accessMethods") + " · " + unknownLabel : explanation} title={explanation}>
-      {bothUnknown ? <span className={styles.methodIndicator}><CircleHelp aria-hidden="true" />{unknownLabel}</span>
-        : methods.map(({ label, short, Icon, enabled }) => {
-          const StateIcon = enabled === true ? Check : enabled === false ? Ban : CircleHelp;
-          return <span key={label} className={styles.methodIndicator} data-enabled={enabled} aria-hidden="true">
-            <Icon /><span className={styles.methodName}>{short}</span><StateIcon className={styles.methodState} />
-          </span>;
-        })}
-      <ChevronDown className={styles.methodChevron} aria-hidden="true" />
+    <summary aria-label={explanation} title={explanation}>
+      {methods.map(({ label, short, Icon, enabled }) => {
+        const StateIcon = enabled === true ? Check : enabled === false ? Ban : CircleHelp;
+        return <span key={label} className={styles.methodIndicator} data-enabled={enabled} aria-hidden="true">
+          <Icon /><span className={styles.methodName}>{short}</span><StateIcon className={styles.methodState} />
+        </span>;
+      })}
     </summary>
-    {bothUnknown ? <p>{explanation}</p> : list}
+    {list}
   </details>;
 }
 
-export function AccountUserStatus({ state, directory = false }: { state: AccountUserScene["state"]; directory?: boolean }) {
+const statusTone = { active: "success", passwordChangeRequired: "warning", disabled: "neutral" } as const;
+
+function AccountUserStatus({ state }: { state: AccountUserScene["state"] }) {
   const t = useTranslations("AccountAccess");
-  const tone = { active: "success", passwordChangeRequired: "warning", disabled: "neutral" } as const;
-  const label = t(`states.${state}`);
-  if (!directory) return <Badge status={tone[state]}>{label}</Badge>;
-  const Icon = { active: CircleCheck, passwordChangeRequired: KeyRound, disabled: Ban }[state];
-  return <Badge status={tone[state]} className={styles.directoryStatus} title={label}>
-    <Icon aria-hidden="true" />{state === "passwordChangeRequired" ? t("passwordChangeShort") : label}
-  </Badge>;
+  return <Badge status={statusTone[state]}>{t(`states.${state}`)}</Badge>;
+}
+
+// The live directory has no switch report. Format its common cells and
+// finite status vocabulary once per language, keeping native details per row.
+export function useDirectoryCells() {
+  const t = useTranslations("AccountAccess");
+  const w = useTranslations("IamWorkspace");
+  const batch = useTranslations("UserBatch");
+  return useMemo(() => {
+    const status = (state: AccountUserScene["state"]) => {
+      const Icon = { active: CircleCheck, passwordChangeRequired: KeyRound, disabled: Ban }[state];
+      const label = t(`states.${state}`);
+      return <Badge status={statusTone[state]} className={styles.directoryStatus} title={label}>
+        <Icon aria-hidden="true" />{state === "passwordChangeRequired" ? t("passwordChangeShort") : label}
+      </Badge>;
+    };
+    return {
+      t, w, batch, child: t("child"), methods: t("accessMethods"), direct: t("directPolicyAttachments"),
+      unreported: unreportedMethods(t("accessMethods"), t("accessUnreportedShort"), t("unreportedAccessMethodsHint")),
+      none: t("noDirectPolicyAttachments"),
+      states: { active: status("active"), disabled: status("disabled"), passwordChangeRequired: status("passwordChangeRequired") }
+    };
+  }, [t, w, batch]);
 }
 
 function UserIdentitySummary({ user }: { user: AccountUserScene }) {
