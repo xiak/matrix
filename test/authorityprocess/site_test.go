@@ -435,11 +435,16 @@ func proveSiteRecovery(t *testing.T, ctx context.Context, sites []*linuxSite, fi
 		a.read()
 	}
 	old := a.written(before + 4)
+	// The retained file, not a steady agent or its own offset store, must
+	// cover the four rows written while both centre and agent are absent.
+	_ = a.snapshot(4)
+	a.run(nil, "stop", "-t", "2", a.agent)
 	a.run(nil, "exec", "-T", "edge", "/bin/sh", "-ec", "mv /capture/access.jsonl /capture/access.jsonl.1; kill -USR1 $(cat /usr/local/apisix/logs/nginx.pid); for i in 1 2 3 4 5; do if test -f /capture/access.jsonl; then exit 0; fi; sleep 1; done; exit 1")
 	for range 4 {
 		a.read()
 	}
 	a.written(4)
+	a.run(nil, "up", "-d", "--force-recreate", a.agent)
 	bpos := b.head()
 	started := time.Now()
 	b.read()
@@ -528,6 +533,13 @@ func proveSiteRecovery(t *testing.T, ctx context.Context, sites []*linuxSite, fi
 
 func (v *linuxSite) security() {
 	t := v.t
+	agent := v.run(nil, "ps", "-q", v.agent)
+	details := strings.TrimSpace(string(eventCommand(t, v.ctx, "inspect", "--format", "{{.Config.User}} {{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{len .NetworkSettings.Networks}} {{range .Mounts}}{{.Destination}}:{{.RW}} {{end}}", agent)))
+	if !strings.HasPrefix(details, "65532:65532 false true [ALL] [no-new-privileges:true] 1 ") ||
+		!strings.Contains(details, "/run/agent:false") || !strings.Contains(details, "/source:false") ||
+		strings.Contains(details, ":true ") || strings.Contains(details, "/run/site:") || strings.Contains(details, "/state:") || len(strings.Fields(details)) != 9 {
+		t.Fatal("unexpected agent trust boundary", details)
+	}
 	for _, role := range []string{"site-reader", "site-intake"} {
 		cid := v.run(nil, "ps", "-q", role)
 		flags := strings.TrimSpace(string(eventCommand(t, v.ctx, "inspect", "--format", "{{.Config.User}} {{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{len .NetworkSettings.Networks}}", cid)))
@@ -690,6 +702,7 @@ func (v *linuxSite) swap(epoch int) {
 	v.run(nil, "up", "-d", "--force-recreate", next)
 	v.wait(n + 2)
 	elapsed := time.Since(begin)
+	v.security()
 	v.match(v.logLines(), true)
 	t.Logf("T05a %s to %s epoch=%d, queued and missed rows confirmed once, old writer fenced, new agent catch-up %v", old, next, epoch, elapsed)
 }

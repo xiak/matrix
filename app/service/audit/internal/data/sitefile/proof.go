@@ -245,6 +245,11 @@ func (p Proof) verify(state *s.Progress, rows []s.Record) error {
 	if rotating && state.Cursor.Offset == files[0].size {
 		state.Sealed, state.Cursor, state.Successor = state.Cursor, state.Successor, s.FileCursor{}
 	}
+	// Reserve one full sender batch for the missing prefix. Otherwise a
+	// burst from the successor can consume every slot and deadlock recovery.
+	if len(offered) > d.Capacity-128 {
+		return s.ErrBusy
+	}
 	state.Staged = nil
 	for _, o := range offered {
 		state.Staged = append(state.Staged, o)

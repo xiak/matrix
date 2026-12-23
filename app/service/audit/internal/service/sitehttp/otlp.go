@@ -43,7 +43,9 @@ func Logs(pin string, accept func([]control.Record, string) error) http.Handler 
 		select {
 		case slots <- struct{}{}:
 			defer func() { <-slots }()
-		default:
+		case <-r.Context().Done():
+			return
+		case <-time.After(125 * time.Millisecond):
 			w.WriteHeader(429)
 			return
 		}

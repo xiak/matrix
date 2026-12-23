@@ -119,10 +119,22 @@ func collect(ctx context.Context, cfg *tls.Config) error {
 	}
 	c := workflow.Collector{Local: local, Evidence: sitefile.Proof{Root: root}, Input: binding, Source: source, Progress: p, Remote: sitefile.Uplink{Client: client}}
 	var writer sync.Mutex
+	wake := make(chan struct{}, 1)
+	var closed bool
 	handler := sitehttp.Logs(binding.Fingerprint, func(records []workflow.Record, digest string) error {
 		writer.Lock()
 		defer writer.Unlock()
-		return c.Accept(records, digest)
+		if closed {
+			return workflow.ErrNotReady
+		}
+		err := c.Accept(records, digest)
+		if c.NextContact.IsZero() {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+		return err
 	})
 	server := &http.Server{Addr: ":4318", TLSConfig: ingress, Handler: handler, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 4 * time.Second, WriteTimeout: 9 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096, ErrorLog: log.New(io.Discard, "", 0)}
 	stopped := make(chan error, 1)
@@ -130,13 +142,15 @@ func collect(ctx context.Context, cfg *tls.Config) error {
 	defer func() {
 		_ = server.Close()
 		writer.Lock()
-		// Wait for in-flight commits before releasing the journal lock.
+		// Prevent queued handlers from accessing the journal after shutdown.
+		closed = true
 		writer.Unlock()
 	}()
 
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	last := ""
+	wake <- struct{}{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -144,22 +158,23 @@ func collect(ctx context.Context, cfg *tls.Config) error {
 		case err := <-stopped:
 			return err
 		case <-tick.C:
-			writer.Lock()
-			err = c.Tick(ctx, time.Now().UTC())
-			state := c.Progress.Coverage
-			writer.Unlock()
-			switch {
-			case errors.Is(err, site.ErrForbidden):
-				state = "DENIED"
-			case errors.Is(err, site.ErrGap):
-				state = "GAP"
-			case err != nil:
-				state = "DEFERRED"
-			}
-			if last != state {
-				fmt.Println("Site transfer", state)
-				last = state
-			}
+		case <-wake:
+		}
+		writer.Lock()
+		err = c.Tick(ctx, time.Now().UTC())
+		state := c.Progress.Coverage
+		writer.Unlock()
+		switch {
+		case errors.Is(err, site.ErrForbidden):
+			state = "DENIED"
+		case errors.Is(err, site.ErrGap):
+			state = "GAP"
+		case err != nil:
+			state = "DEFERRED"
+		}
+		if last != state {
+			fmt.Println("Site transfer", state)
+			last = state
 		}
 	}
 }

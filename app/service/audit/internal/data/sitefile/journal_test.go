@@ -110,10 +110,13 @@ func TestLinuxFileBoundary(t *testing.T) {
 	if offer(0, 513) != s.ErrBusy || len(p.Pending) != 0 {
 		t.Fatal("partial commit under load")
 	}
-	if err := offer(1, 511); err != nil || len(p.Pending) != 0 || len(p.Staged) != 511 {
+	if offer(1, 512) != s.ErrBusy || len(p.Staged) != 0 {
+		t.Fatal("out of order input starved the missing prefix")
+	}
+	if err := offer(128, 384); err != nil || len(p.Pending) != 0 || len(p.Staged) != 384 {
 		t.Fatal("unproven prefix", err)
 	}
-	if err := offer(0, 1); err != nil {
+	if err := offer(0, 128); err != nil {
 		t.Fatal(err)
 	}
 	if len(p.Pending) != 512 || p.Coverage != "CATCHING_UP" {
