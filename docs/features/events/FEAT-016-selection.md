@@ -1,6 +1,6 @@
 # FEAT-016　统一事件架构 · 组件与协议选型
 
-先读[五家云厂商的边界选择与分层](../../architecture/ADR-0008-event-boundaries.md#1-五家云厂商的边界选择)与[需求](FEAT-016-requirements.md)。已实测范围见[验收证据](FEAT-016-delivery.md)。候选实现须遵循[组件适配提案](../../architecture/ADR-0009-component-adapters.md)的准入与替换条件。
+先读[五家云厂商的边界选择与分层](../../architecture/ADR-0008-event-boundaries.md#1-五家云厂商的边界选择)与[需求](FEAT-016-requirements.md)。已实测范围见[验收证据](FEAT-016-delivery.md)。候选实现须遵循[组件适配决策](../../architecture/ADR-0009-component-adapters.md)的准入与替换条件。
 
 ## 1 筛选条件
 
