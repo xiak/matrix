@@ -360,7 +360,13 @@ async function verifyDirectories(page, origin, names) {
   page.on("request", record);
   modes.users = await repeat(() => firstPage(page, names));
   // Each protected window, including the return trip, must reauthorize.
-  await page.goto(origin + "/console/applications/");
+  const [inventory] = await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname === "/api/platform/v1/installed-products"),
+    page.goto(origin + "/console/applications/"),
+  ]);
+  assert.equal(inventory.status(), 200);
+  const { products } = await inventory.json();
+  assert(products.some(p => p.id === "APPLICATION_PAAS" && p.state === "READY"), "PaaS is not ready in the tenant inventory");
   await page.locator('main tbody a[href*="?resource="]').first().waitFor();
   modes.resources = await repeat(() => resources(page));
   page.off("request", record);

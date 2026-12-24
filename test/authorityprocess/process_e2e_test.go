@@ -55,6 +55,7 @@ import (
 	devopsmigration "github.com/xiak/matrix/app/service/devops/migration"
 	iammigration "github.com/xiak/matrix/app/service/iam/migration"
 	installationrelease "github.com/xiak/matrix/app/service/installation/release"
+	"github.com/xiak/matrix/app/service/installation/test/platformfixture"
 	paasmigration "github.com/xiak/matrix/app/service/paas/migration"
 	productonboarding "github.com/xiak/matrix/test/managedserviceonboarding"
 )
@@ -969,6 +970,10 @@ func runAuthorityProcessMode(
 	sourceTrustRoot := devopsRuntimeRoots["devops-source-trust"]
 	binaries := buildAuthorityBinaries(t, ctx, root, temporary, mode == authorityProcessFull || mode == authorityProcessEvents)
 	bootstrap := processBootstrap(t)
+	if mode == authorityProcessDirectoryPerformance {
+		// Platform discovery validates the installation's canonical ID.
+		bootstrap.InstallationID = "mxi-873a21b6af7e479bace1deafc10261be"
+	}
 	enrollmentAuthority := writeProcessEnrollmentAuthority(t, temporary, bootstrap.InstallationID)
 	node := nodeFixture(t, temporary, bootstrap.InstallationID)
 	bootstrapBytes, err := iamv1.EncodeBootstrapDocument(bootstrap)
@@ -1579,7 +1584,24 @@ func runAuthorityProcessMode(
 		proveDirectoryBatchRollback(t, ctx, admin, paasEndpoint, owner.Credential)
 		waitAllPaaSOutboxDelivered(t, ctx, admin)
 		waitAllIAMOutboxDelivered(t, ctx, admin)
-		server, _, closeBrowser := startIAMConsoleBrowser(t, ctx, root, t.TempDir(), iamEndpoint, auditEndpoint, paasEndpoint, start)
+		// The combined console must discover PaaS through the same signed
+		// inventory, live readiness checks and IAM decision as an installation.
+		platformEnv, err := platformfixture.ReleaseEnvironment(t.TempDir())
+		if err != nil {
+			t.Fatal("prepare directory release", err)
+		}
+		address := freeAddress(t)
+		platformEndpoint := "http://" + address
+		platform := start(buildAuthorityBinary(t, ctx, root, temporary, "matrix-platform", "./app/service/installation/cmd/matrix-platform"), append(platformEnv,
+			"MATRIX_BROWSER_ORIGIN="+browserProcessOrigin, "MATRIX_PLATFORM_LISTEN_ADDRESS="+address,
+			"MATRIX_PLATFORM_INSTALLATION_ID="+bootstrap.InstallationID, "MATRIX_PLATFORM_IAM_ENDPOINT="+iamEndpoint,
+			"MATRIX_PLATFORM_PAAS_ENDPOINT="+paasEndpoint,
+			"MATRIX_PLATFORM_IAM_CREDENTIAL_FILE="+writeProtectedFile(t, temporary, "platform-iam", []byte(platformServiceCredential))))
+		waitHTTPStatus(t, ctx, platform, platformEndpoint+"/ready", http.StatusOK)
+		server, _, closeBrowser := startIAMConsoleBrowserWithHandler(t, ctx, root, t.TempDir(), iamEndpoint, auditEndpoint, paasEndpoint,
+			start, func(mux http.Handler) http.Handler {
+				return iamConsoleBrowserFixtureHandler(mux, make(chan struct{}, 16), nil)
+			}, browserUpstream{"/api/platform/", "/api/platform", platformEndpoint})
 		defer closeBrowser()
 		browser := exec.CommandContext(ctx, "node", filepath.Join(root, "test", "authorityprocess", "directory_performance.mjs"), server.URL, browserRootLoginName, browserAccountID)
 		browser.Env = append(os.Environ(), "MATRIX_DIRECTORY_TEST_PASSWORD="+changedReaderPassword)
@@ -15441,6 +15463,7 @@ func startIAMConsoleBrowserWithHandler(
 	root, temporary, iamEndpoint, auditEndpoint, paasEndpoint string,
 	start func(string, []string) *childProcess,
 	wrap func(http.Handler) http.Handler,
+	extra ...browserUpstream,
 ) (*httptest.Server, *childProcess, func()) {
 	t.Helper()
 	uiAddress := freeAddress(t)
@@ -15455,7 +15478,7 @@ func startIAMConsoleBrowserWithHandler(
 	transport.MaxConnsPerHost = 8
 	transport.MaxIdleConnsPerHost = 8
 	transport.ResponseHeaderTimeout = 15 * time.Second
-	mux := iamConsoleBrowserUpstreams(t, transport, iamEndpoint, auditEndpoint, paasEndpoint, "http://"+uiAddress)
+	mux := iamConsoleBrowserUpstreams(t, transport, iamEndpoint, auditEndpoint, paasEndpoint, "http://"+uiAddress, extra...)
 	listenAddress, err := browserFixtureListenAddress(
 		os.Getenv("MATRIX_IAM_PERMISSION_BROWSER_BIND_IP"),
 		os.Getenv("MATRIX_IAM_PERMISSION_AWARE_BROWSER"),
@@ -15811,16 +15834,19 @@ func TestPermissionBrowserProbePreservesAuthority(t *testing.T) {
 	}
 }
 
-func iamConsoleBrowserUpstreams(t *testing.T, transport *http.Transport, iamEndpoint, auditEndpoint, paasEndpoint, uiEndpoint string) *http.ServeMux {
+type browserUpstream struct{ prefix, strip, endpoint string }
+
+func iamConsoleBrowserUpstreams(t *testing.T, transport *http.Transport, iamEndpoint, auditEndpoint, paasEndpoint, uiEndpoint string, extra ...browserUpstream) *http.ServeMux {
 	t.Helper()
 	mux := http.NewServeMux()
-	for _, route := range []struct{ prefix, strip, endpoint string }{
+	routes := []browserUpstream{
 		{"/api/iam/", "/api/iam", iamEndpoint},
 		{"/api/audit/", "/api/audit", auditEndpoint},
 		{"/api/paas/", "/api/paas", paasEndpoint},
 		{"/api/managed-services/", "/api", paasEndpoint},
 		{"/", "", uiEndpoint},
-	} {
+	}
+	for _, route := range append(routes, extra...) {
 		target, err := url.Parse(route.endpoint)
 		if err != nil {
 			t.Fatal("invalid local browser upstream")

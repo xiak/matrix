@@ -1,0 +1,12 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "platformfixture",
+    srcs = ["release.go"],
+    importpath = "github.com/xiak/matrix/app/service/installation/test/platformfixture",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//app/service/installation/internal/releasetest",
+        "//app/service/installation/release",
+    ],
+)
