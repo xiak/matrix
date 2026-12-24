@@ -1,9 +1,11 @@
 package archive
 
 import (
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"time"
 
@@ -68,12 +70,13 @@ type Journal interface {
 }
 
 type Worker struct {
-	Binding d.Binding
-	Chain   authority.ChainID
-	Keys    Custody
-	History []Generation
-	Objects Store
-	Journal Journal
+	Binding    d.Binding
+	Chain      authority.ChainID
+	Keys       Custody
+	History    []Generation
+	Objects    Store
+	Journal    Journal
+	compressor *gzip.Writer
 }
 
 // Limit the work under the reservation lock. Large batches and clock
@@ -147,7 +150,7 @@ func (w Worker) prepare(ctx context.Context, s *State, inline bool) error {
 	if inline && len(body) > inlineBytes {
 		return nil
 	}
-	packed, n, err := w.Keys.pack(p, body)
+	packed, n, err := w.Keys.pack(p, body, w.compressor)
 	if err != nil {
 		return err
 	}
@@ -193,7 +196,7 @@ func (w Worker) Run(ctx context.Context, operation string) (_ Signed, err error)
 		return empty, d.ErrConflict
 	}
 	freshManifest := pend.Manifest.Key == ""
-	if err = w.resolveVersion(ctx, &s, &pend.Batch.Data, freshManifest); err != nil {
+	if err = w.resolveVersion(ctx, &s, &pend.Batch.Data, freshManifest, nil); err != nil {
 		return empty, err
 	}
 	if freshManifest {
@@ -203,7 +206,11 @@ func (w Worker) Run(ctx context.Context, operation string) (_ Signed, err error)
 		}
 	}
 	freshRepair := p.Restores != nil && pend.Supplemental.Key == ""
-	if err = w.resolveVersion(ctx, &s, &pend.Manifest, freshRepair); err != nil {
+	var final *freshManifestProof
+	if freshManifest && p.Restores == nil {
+		final = &freshManifestProof{}
+	}
+	if err = w.resolveVersion(ctx, &s, &pend.Manifest, freshRepair, final); err != nil {
 		return empty, err
 	}
 	if p.Restores != nil {
@@ -213,7 +220,7 @@ func (w Worker) Run(ctx context.Context, operation string) (_ Signed, err error)
 				return empty, err
 			}
 		}
-		if err = w.resolveVersion(ctx, &s, &pend.Supplemental, false); err != nil {
+		if err = w.resolveVersion(ctx, &s, &pend.Supplemental, false, nil); err != nil {
 			return empty, err
 		}
 	}
@@ -225,7 +232,7 @@ func (w Worker) Run(ctx context.Context, operation string) (_ Signed, err error)
 	// Verify the terminal object once, together with every prerequisite.
 	// A durable ID, a publisher notification or an earlier data check alone
 	// cannot advance the head, even when resuming a partially sealed order.
-	raw, err := w.read(ctx, r, freshManifest)
+	raw, err := w.read(ctx, r, final)
 	if err != nil {
 		return empty, err
 	}
@@ -288,7 +295,7 @@ func (p *Pending) prepare(k Custody, v *d.Version, body []byte, kind string) {
 // before any call. An ambiguous response is reconciled before another PUT.
 // Before signing a successor permit the signer must independently prove
 // the prerequisite. This proof never replaces the final read at checkpoint.
-func (w Worker) resolveVersion(ctx context.Context, s *State, v *d.Version, prerequisite bool) error {
+func (w Worker) resolveVersion(ctx context.Context, s *State, v *d.Version, prerequisite bool, final *freshManifestProof) error {
 	p := s.Pending
 	prove := func() error {
 		if !prerequisite {
@@ -317,11 +324,16 @@ func (w Worker) resolveVersion(ctx context.Context, s *State, v *d.Version, prer
 	}
 	var ids []string
 	var err error
-	if pair, ok := w.Objects.(*Mirror); ok && prerequisite {
+	pair, paired := w.Objects.(*Mirror)
+	if paired && final != nil {
+		stop := Track(ctx, DiscoverVersion)
+		ids, err = final.discover(ctx, pair, w.Keys, p.Batch, *v)
+		stop()
+	} else if paired && prerequisite {
 		// Charge the parallel join once. A missing peer invalidates this
 		// attempt's proof, even if the other peer has already been read.
 		stop := Track(ctx, ProveVersion)
-		ids, err = pair.discover(ctx, v.Key, func(call context.Context, site Vault, id string) error {
+		ids, err = pair.discover(ctx, v.Key, func(call context.Context, _ int, site Vault, id string) error {
 			local := *v
 			local.ID = id
 			_, e := readVersion(call, site, local, p.Batch.Plan.RetainUntil)
@@ -380,6 +392,9 @@ func readVersion(ctx context.Context, store Store, v d.Version, until time.Time)
 func (w Worker) Follow(ctx context.Context, orders interface {
 	Next(context.Context) (string, error)
 }, emit func(Signed) error) error {
+	// One sequential signing stream owns the deflate workspace. The value
+	// receiver isolates concurrent followers, bindings and key rotations.
+	w.compressor = gzip.NewWriter(io.Discard)
 	for {
 		id, err := orders.Next(ctx)
 		if err != nil {

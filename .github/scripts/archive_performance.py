@@ -53,3 +53,4 @@ def run(scenario):
 if __name__ == '__main__':
     run('TestArchivePerformance')
     run('TestArchivePublicationRecovery')
+    run('TestArchiveIncrementalCatchUp')
