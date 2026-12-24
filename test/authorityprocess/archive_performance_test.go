@@ -15,12 +15,15 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/jackc/pgx/v5"
+
 	auditmigration "github.com/xiak/matrix/app/service/audit/migration"
 )
 
-const archiveBursts = 3
-const archiveBurstSize = 40
-const archiveOrders = archiveBursts * archiveBurstSize
+const (
+	archiveBursts    = 3
+	archiveBurstSize = 40
+	archiveOrders    = archiveBursts * archiveBurstSize
+)
 
 type archiveLatency struct{ Median, P95, P99, Max time.Duration }
 
@@ -69,6 +72,32 @@ type archiveIO struct {
 	peer  int
 	since time.Time
 	syncs int64
+}
+
+func (baseline archiveIO) sameStream(next archiveIO) bool {
+	return baseline.peer == next.peer && baseline.since.Equal(next.since) && next.syncs >= baseline.syncs
+}
+
+func (baseline archiveIO) cost(after archiveIO, orders int) (float64, bool) {
+	if orders <= 0 || !baseline.sameStream(after) {
+		return 0, false
+	}
+	perOrder := float64(after.syncs-baseline.syncs) / float64(orders)
+	return perOrder, perOrder > 0 && perOrder <= 5.5
+}
+
+func TestArchiveLatencyBudgetRequiresStableWALCounters(t *testing.T) {
+	before := archiveIO{peer: 7, since: time.Unix(10, 0), syncs: 100}
+	edge := before
+	edge.syncs += 1320
+	if cost, ok := before.cost(edge, 240); !ok || cost != 5.5 {
+		t.Fatal(cost, ok)
+	}
+	for _, v := range []archiveIO{before, {7, before.since, 1421}, {7, before.since, 90}, {8, before.since, 1300}, {7, time.Unix(11, 0), 1300}} {
+		if _, ok := before.cost(v, 240); ok {
+			t.Fatal("accepted missing, reset or excessive WAL cost", v)
+		}
+	}
 }
 
 func archiveCounters(t *testing.T, ctx context.Context, c *pgx.Conn) archiveIO {
@@ -180,6 +209,7 @@ func TestArchivePerformance(t *testing.T) {
 	}
 	time.Sleep(1200 * time.Millisecond)
 	before := archiveCounters(t, ctx, admin)
+	last := before
 	for k := range archiveBursts {
 		if k > 0 {
 			time.Sleep(time.Second)
@@ -187,18 +217,25 @@ func TestArchivePerformance(t *testing.T) {
 		ready := make(chan struct{})
 		done := make(chan error, len(runs))
 		for i := range runs {
-			go func() { <-ready; done <- runs[i].burst(ctx, k) }()
+			go func() {
+				<-ready
+				done <- runs[i].burst(ctx, k)
+			}()
 		}
 		close(ready)
 		one, two := <-done, <-done
 		check(errors.Join(one, two))
-		_ = archiveCounters(t, ctx, admin)
+		current := archiveCounters(t, ctx, admin)
+		if !last.sameStream(current) {
+			t.Fatal("lost synchronous stream or reset WAL counters during burst", k)
+		}
+		last = current
 	}
 	time.Sleep(1200 * time.Millisecond)
 	after := archiveCounters(t, ctx, admin)
-	delta := after.syncs - before.syncs
-	t.Logf("archive WAL client fsyncs=%d per order=%.3f", delta, float64(delta)/(2*archiveOrders))
-	if before.peer != after.peer || !before.since.Equal(after.since) || delta <= 0 || delta > 11*archiveOrders {
+	perOrder, within := before.cost(after, len(runs)*archiveOrders)
+	t.Logf("archive WAL client fsyncs=%d per order=%.3f", after.syncs-before.syncs, perOrder)
+	if !last.sameStream(after) || !within {
 		t.Error("replica or statistics changed, or WAL client fsyncs exceeded 5.5 per order")
 	}
 	report := func(label string, samples []time.Duration, expected int) {
