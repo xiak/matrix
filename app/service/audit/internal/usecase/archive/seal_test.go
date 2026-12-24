@@ -97,9 +97,12 @@ func (m *memory) Versions(ctx context.Context, key string) ([]string, error) {
 	}
 	return nil, nil
 }
-func (m *memory) Create(_ context.Context, key string, data []byte, _ time.Time) (string, error) {
+func (m *memory) FindOrCreate(_ context.Context, key string, data []byte, _ time.Time) (string, error) {
+	if m.ambiguous {
+		return "", d.ErrUnproven
+	}
 	if m.objects[key] != nil {
-		panic("writing again")
+		return "verified-version", nil
 	}
 	m.puts++
 	m.objects[key] = bytes.Clone(data)
@@ -434,6 +437,12 @@ func (s *testVault) Versions(ctx context.Context, key string) ([]string, error) 
 	}
 	return s.memory.Versions(ctx, key)
 }
+func (s *testVault) FindOrCreate(ctx context.Context, key string, data []byte, until time.Time) (string, error) {
+	if s.unavailable != nil {
+		return "", s.unavailable
+	}
+	return s.memory.FindOrCreate(ctx, key, data, until)
+}
 func (s *testVault) Read(ctx context.Context, v d.Version) ([]byte, d.Proof, error) {
 	if s.unavailable != nil {
 		return nil, d.Proof{}, s.unavailable
@@ -455,7 +464,7 @@ func TestMirrorRequiresProofOnEveryReachableSite(t *testing.T) {
 	}
 	payload := []byte("encrypted")
 	until := time.Now().Add(time.Hour)
-	id, err := m.Create(ctx, "sealed", payload, until)
+	id, err := m.FindOrCreate(ctx, "sealed", payload, until)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,7 +494,7 @@ func TestMirrorRequiresProofOnEveryReachableSite(t *testing.T) {
 	if _, _, err = m.Read(ctx, v); !errors.Is(err, d.ErrOffline) {
 		t.Fatal("both sites down", err)
 	}
-	if _, err = m.Create(ctx, "new", payload, until); !errors.Is(err, d.ErrOffline) {
+	if _, err = m.FindOrCreate(ctx, "new", payload, until); !errors.Is(err, d.ErrOffline) {
 		t.Fatal("published without a site", err)
 	}
 }
@@ -496,7 +505,7 @@ func TestMirrorAdoptsLostRepairWithoutRewritingOriginal(t *testing.T) {
 	m := NewMirror(a, b)
 	payload := []byte("protected")
 	until := time.Now().Add(time.Hour)
-	id, err := m.Create(ctx, "sealed", payload, until)
+	id, err := m.FindOrCreate(ctx, "sealed", payload, until)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +542,7 @@ func TestSurvivorIsProbedWhenBothSitesAreCoolingDown(t *testing.T) {
 	pair := NewMirror(a, b)
 	raw := []byte("signed")
 	until := time.Now().Add(time.Hour)
-	id, err := pair.Create(t.Context(), "item", raw, until)
+	id, err := pair.FindOrCreate(t.Context(), "item", raw, until)
 	if err != nil {
 		t.Fatal(err)
 	}

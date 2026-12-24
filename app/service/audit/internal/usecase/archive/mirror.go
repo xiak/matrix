@@ -102,13 +102,7 @@ func candidate(ctx context.Context, site Store, key string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(ids) == 0 {
-		return "", nil
-	}
-	if len(ids) != 1 || ids[0] == "" || ids[0] == "null" {
-		return "", d.ErrUnproven
-	}
-	return ids[0], nil
+	return d.SoleVersion(ids)
 }
 
 func (m *Mirror) Versions(ctx context.Context, key string) ([]string, error) {
@@ -130,7 +124,7 @@ func (m *Mirror) Versions(ctx context.Context, key string) ([]string, error) {
 	return []string{ids.ID()}, nil
 }
 
-func (m *Mirror) Create(ctx context.Context, key string, raw []byte, until time.Time) (string, error) {
+func (m *Mirror) FindOrCreate(ctx context.Context, key string, raw []byte, until time.Time) (string, error) {
 	return m.place(ctx, d.Version{Key: key, Size: len(raw), SHA256: d.Digest(raw)}, raw, until)
 }
 
@@ -277,7 +271,7 @@ func (m *Mirror) repair(ctx context.Context, v d.Version, until time.Time) error
 		if !time.Now().Before(proof.Until) {
 			return d.ErrUnproven
 		}
-		id, err = m.sites[dst].Create(ctx, v.Key, raw, proof.Until)
+		id, err = m.sites[dst].FindOrCreate(ctx, v.Key, raw, proof.Until)
 		if err != nil {
 			return err
 		}

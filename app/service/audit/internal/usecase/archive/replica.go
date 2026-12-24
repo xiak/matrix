@@ -136,24 +136,20 @@ func (w Worker) Import(ctx context.Context, dst Destination, target string, src 
 		if _, err := io.ReadFull(stream, raw); err != nil || d.Digest(raw) != v.SHA256 || until.Before(limits[i]) {
 			return ReplicaIndex{}, d.ErrConflict
 		}
-		ids, err := dst.Versions(ctx, v.Key)
+		local := v
+		var err error
+		local.ID, err = candidate(ctx, dst, v.Key)
 		if err != nil {
 			return ReplicaIndex{}, err
 		}
-		if len(ids) > 1 {
-			return ReplicaIndex{}, d.ErrUnproven
-		}
-		local := v
-		if len(ids) == 0 {
+		if local.ID == "" {
 			if fresh := time.Now().UTC().Truncate(time.Second).Add(time.Duration(w.Binding.RetainSeconds+1) * time.Second); fresh.After(until) {
 				until = fresh
 			}
-			local.ID, err = dst.Create(ctx, v.Key, raw, until)
+			local.ID, err = dst.FindOrCreate(ctx, v.Key, raw, until)
 			if err != nil {
 				return ReplicaIndex{}, err
 			}
-		} else {
-			local.ID = ids[0]
 		}
 		body, proof, err := dst.Read(ctx, local)
 		if err != nil {

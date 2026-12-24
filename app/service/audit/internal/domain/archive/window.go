@@ -198,6 +198,19 @@ type Version struct {
 	Key, ID, SHA256 string
 	Size            int
 }
+
+// SoleVersion distinguishes a vacant name from an ambiguous or mutable
+// version. A unique ID is only a candidate, never proof of its contents.
+func SoleVersion(ids []string) (string, error) {
+	if len(ids) == 0 {
+		return "", nil
+	}
+	if len(ids) != 1 || ids[0] == "" || ids[0] == "null" {
+		return "", ErrUnproven
+	}
+	return ids[0], nil
+}
+
 type Proof struct {
 	Mode  string
 	Until time.Time

@@ -1,14 +1,17 @@
 package authorityprocess
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,6 +119,63 @@ func archiveCounters(t *testing.T, ctx context.Context, c *pgx.Conn) archiveIO {
 	return v
 }
 
+// A failed attempt, a missing frame or a drop makes the tail unknowable.
+// There is one private diagnostic pipe per signer. Exclude only its warm-up.
+func archiveSigningSamples(log *bytes.Buffer, count int) (map[string][]time.Duration, error) {
+	dec := json.NewDecoder(log)
+	samples := map[string][]time.Duration{"sign": nil, "claim_commit": nil, "intent": nil, "checkpoint": nil, "publication_wait": nil}
+	for {
+		var event struct {
+			Role    string
+			Success bool
+			Dropped *uint64
+			US      int64            `json:"elapsed_us"`
+			Stages  map[string]int64 `json:"stages_us"`
+		}
+		err := dec.Decode(&event)
+		if err == io.EOF {
+			break
+		}
+		if err != nil || event.Role != "sign" || !event.Success || event.Dropped == nil || *event.Dropped != 0 || event.US <= 0 || event.US > int64(time.Hour/time.Microsecond) {
+			return nil, errors.New("invalid or incomplete archive signing measurement")
+		}
+		for name := range samples {
+			us, present := event.Stages[name]
+			if name == "sign" {
+				us, present = event.US, true
+			}
+			if !present || us < 0 || us > event.US {
+				return nil, fmt.Errorf("invalid signing stage %s", name)
+			}
+			samples[name] = append(samples[name], time.Duration(us)*time.Microsecond)
+		}
+	}
+	if count < 1 || len(samples["sign"]) != count+1 {
+		return nil, errors.New("unexpected archive signing sample count")
+	}
+	for name, values := range samples {
+		samples[name] = values[1:]
+	}
+	return samples, nil
+}
+
+func TestArchiveSigningSamplesRequireCompleteSuccessfulAttempts(t *testing.T) {
+	const valid = `{"role":"sign","success":true,"dropped":0,"elapsed_us":%d,"stages_us":{"claim_commit":2,"intent":6,"checkpoint":7,"publication_wait":%d}}`
+	warm, good := fmt.Sprintf(valid, 987, 20), fmt.Sprintf(valid, 321, 54)
+	if got, e := archiveSigningSamples(bytes.NewBufferString(warm+good), 1); e != nil || !slices.Equal(got["sign"], []time.Duration{321 * time.Microsecond}) || !slices.Equal(got["publication_wait"], []time.Duration{54 * time.Microsecond}) {
+		t.Fatal(got, e)
+	}
+	for _, bad := range []string{"", good + good, good + "{", fmt.Sprintf(valid, 0, 1), fmt.Sprintf(valid, 321, 322), fmt.Sprintf(valid, 321, -1),
+		strings.Replace(good, "sign", "publish", 1), strings.Replace(good, "true", "false", 1),
+		strings.Replace(good, `"dropped":0`, `"dropped":1`, 1), strings.Replace(good, `"dropped":0,`, "", 1),
+		strings.Replace(good, `"checkpoint":7,`, "", 1),
+	} {
+		if _, e := archiveSigningSamples(bytes.NewBufferString(warm+bad), 1); e == nil {
+			t.Fatal("accepted incomplete trace", bad)
+		}
+	}
+}
+
 type archiveRun struct {
 	scope   archiveScope
 	proofs  []json.RawMessage
@@ -200,11 +260,13 @@ func TestArchivePerformance(t *testing.T) {
 	first := openArchiveSite(t, ctx, root, dir, nil)
 	second := openArchiveSite(t, ctx, root, t.TempDir(), nil)
 	a, b := bindArchiveTenants(t, ctx, admin, dir, "east", "west", first, second, nil)
-	start := archiveCandidate(t, ctx, first)
+	signing := map[string]*bytes.Buffer{}
+	var stopSigners []func()
+	start := archiveCandidate(t, ctx, first, signing)
 	runs := [2]archiveRun{{scope: a}, {scope: b}}
 	for i := range runs {
 		start(runs[i].scope, "publish")
-		start(runs[i].scope, "follow")
+		stopSigners = append(stopSigners, start(runs[i].scope, "follow"))
 		check(runs[i].order(ctx, "warm", 10))
 	}
 	time.Sleep(1200 * time.Millisecond)
@@ -244,6 +306,24 @@ func TestArchivePerformance(t *testing.T) {
 		if e != nil {
 			t.Error(label, e)
 		}
+	}
+
+	// Drain each pipe before inspecting it. No diagnostics enter the order loop.
+	for _, stop := range stopSigners {
+		stop()
+	}
+	combined := map[string][]time.Duration{}
+	for i := range runs {
+		s := runs[i].scope
+		samples, err := archiveSigningSamples(signing[s.alias], archiveOrders)
+		check(err)
+		report("sign "+s.chain, samples["sign"], archiveOrders)
+		for name, values := range samples {
+			combined[name] = append(combined[name], values...)
+		}
+	}
+	for _, name := range []string{"sign", "claim_commit", "intent", "checkpoint", "publication_wait"} {
+		report(name+" both", combined[name], 2*archiveOrders)
 	}
 	report("both", slices.Concat(runs[0].samples, runs[1].samples), 2*archiveOrders)
 	for i, r := range runs {

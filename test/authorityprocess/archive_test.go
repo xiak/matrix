@@ -890,7 +890,7 @@ func TestArchiveStandby(t *testing.T) {
 
 // Kill a guest before the caller receives a successful PUT response, then independently lose
 // the active publisher and signer. Neither tenant submits a replacement order.
-func archiveCandidate(t *testing.T, ctx context.Context, first archiveSite) func(archiveScope, string) func() {
+func archiveCandidate(t *testing.T, ctx context.Context, first archiveSite, signing map[string]*bytes.Buffer) func(archiveScope, string) func() {
 	check := first.check
 	return func(s archiveScope, mode string) func() {
 		config := s.publisher
@@ -900,6 +900,11 @@ func archiveCandidate(t *testing.T, ctx context.Context, first archiveSite) func
 		cmd := exec.CommandContext(ctx, first.binary, "-mode", mode, "-config", config)
 		var diag bytes.Buffer
 		cmd.Stderr = &diag
+		if mode == "follow" && signing != nil {
+			cmd.Args = append(cmd.Args, "-timings", "-quiet")
+			signing[s.alias] = new(bytes.Buffer)
+			cmd.Stderr = signing[s.alias]
+		}
 		check(cmd.Start())
 		done := make(chan struct{})
 		go func() { cmd.Wait(); close(done) }()
@@ -923,7 +928,7 @@ func archiveCandidate(t *testing.T, ctx context.Context, first archiveSite) func
 func exerciseContinuity(t *testing.T, ctx context.Context, admin *pgx.Conn, first, second archiveSite, a, b archiveScope, cluster *archiveCluster) {
 	t.Helper()
 	check, doc := first.check, first.doc
-	leader := archiveCandidate(t, ctx, first)
+	leader := archiveCandidate(t, ctx, first, nil)
 	approve := func(s archiveScope, id string, n int) {
 		_, err := s.maker.Exec(ctx, "SELECT archive.propose($1,'normal','periodic',$2,'{}',0)", id, n)
 		check(err)
