@@ -65,5 +65,46 @@ func newClusterCommand(out io.Writer, format *string) *cobra.Command {
 		}
 		group.AddCommand(cmd)
 	}
+	group.AddCommand(newTimeHealthCommand(out, format))
 	return group
+}
+
+func newTimeHealthCommand(out io.Writer, format *string) *cobra.Command {
+	var dir, node, reference string
+	cmd := &cobra.Command{Use: "time-health", Short: "Check this node against an admitted private NTP reference", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		invalid := &invocationError{subject: SubjectPlatform, action: "CLUSTER_TIME_HEALTH", usage: true, err: processmtls.ErrDirectory}
+		d, err := (processmtls.Directory{}).Refresh(dir)
+		if err != nil {
+			return invalid
+		}
+		report, err := cluster.CheckTime(cmd.Context(), d, node, reference)
+		if err != nil {
+			if cmd.Context().Err() != nil {
+				return &invocationError{subject: SubjectPlatform, action: "CLUSTER_TIME_HEALTH", err: cmd.Context().Err()}
+			}
+			return invalid
+		}
+		if outputFormat(*format) == formatJSON {
+			err = json.NewEncoder(out).Encode(report)
+		} else {
+			_, err = fmt.Fprintf(out, "%s against %s: %s (%s), kernel synchronized=%t\n", node, reference, report.Status, report.Reason, report.KernelSynchronized)
+			if m := report.Measurement; err == nil && m != nil {
+				_, err = fmt.Fprintf(out, "offset=%d us worst=%d us spread=%d us max RTT=%d us stratum=%d\n", m.OffsetUS, m.WorstOffsetUS, m.SpreadUS, m.MaxRTTUS, m.Stratum)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if report.Status != "healthy" {
+			return &invocationError{subject: SubjectPlatform, action: "CLUSTER_TIME_HEALTH", err: mustFault(FaultVerification, "NODE_TIME_OUTSIDE_TARGET")}
+		}
+		return nil
+	}}
+	cmd.Flags().StringVar(&dir, "directory", "", "protected installation directory")
+	cmd.Flags().StringVar(&node, "node", "", "local member name")
+	cmd.Flags().StringVar(&reference, "reference", "", "registered NTP member name")
+	for _, name := range []string{"directory", "node", "reference"} {
+		_ = cmd.MarkFlagRequired(name)
+	}
+	return cmd
 }

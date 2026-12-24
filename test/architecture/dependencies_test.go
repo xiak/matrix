@@ -394,7 +394,11 @@ func TestInstallationKeepsGoOnlyClosedLifecycleBoundaries(t *testing.T) {
 				if _, allowed := allowedExternal[imported]; !allowed {
 					nativeSupervisor := strings.HasPrefix(relative, "app/service/installation/internal/localmachine/") &&
 						(imported == "github.com/coreos/go-systemd/v22/dbus" || imported == "github.com/godbus/dbus/v5")
-					if !nativeSupervisor {
+
+					// The installation's clock probe is the sole NTP consumer.
+					clockProbe := filepath.ToSlash(filepath.Dir(relative)) == "app/service/installation/internal/cluster" &&
+						imported == "github.com/beevik/ntp"
+					if !nativeSupervisor && !clockProbe {
 						t.Errorf("%s: installation has unapproved external dependency %q", relative, imported)
 					}
 				}

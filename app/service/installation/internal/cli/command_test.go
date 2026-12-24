@@ -1005,3 +1005,12 @@ func TestPlatformClusterDiscoversOnlyAdmittedEndpoints(t *testing.T) {
 		t.Fatal(result)
 	}
 }
+
+func TestClusterTimeHealthRejectsUnregisteredReference(t *testing.T) {
+	var out, failures bytes.Buffer
+	args := []string{"platform", "cluster", "time-health", "--format", "json", "--directory", t.TempDir(), "--node", "worker", "--reference", "192.0.2.10"}
+	code := Run(t.Context(), args, Streams{In: strings.NewReader(""), Out: &out, ErrOut: &failures}, testBackends(noopPlatformBackend()))
+	if code != ExitInvalidInput || out.Len() != 0 || !strings.Contains(failures.String(), "CLUSTER_TIME_HEALTH") || strings.Contains(failures.String(), "192.0.2.10") {
+		t.Fatalf("exit=%d output=%s error=%s", code, out.String(), failures.String())
+	}
+}
