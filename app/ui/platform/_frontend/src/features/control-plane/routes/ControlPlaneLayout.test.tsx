@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import type { AccountIdentity, ActionCapability, IamAction } from "@/features/auth/domain/accounts";
@@ -17,6 +17,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(window.location.search)
 }));
 vi.mock("@/features/auth/application/SessionProvider", () => ({
+  useSessionCredential: () => route.id,
   useSession: () => ({
     current: { session: { id: route.id, organizationId: "company", principalId: route.user }, loginName: route.user },
     phase: "authenticated", logout: route.exit
@@ -65,6 +66,50 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe("live console authority and navigation", () => {
+  it("shares only the initial IAM check and discovers managed services when the product menu opens", async () => {
+    const who = vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(
+      identity("ROOT_IDENTITY", [ability("iam.user.list")]));
+    const definitions = vi.spyOn(httpControlPlaneRepository, "listServiceDefinitions")
+      .mockRejectedValue(new HttpProblem(403, "denied"));
+    const combined = { repository: httpControlPlaneRepository, href: () => "/console/", render: () => null };
+    const shell = () => <LocaleProvider><ControlPlaneLayout combined={combined}>{null}</ControlPlaneLayout></LocaleProvider>;
+    window.history.replaceState(null, "", "/console/access/users/");
+    const page = render(shell());
+    await waitFor(() => expect(httpAccountRepository.listUsers).toHaveBeenCalledTimes(1));
+    expect(who).toHaveBeenCalledTimes(1);
+    expect(definitions).not.toHaveBeenCalled();
+    expect(httpAuditRepository.query).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "打开产品与服务" }));
+    await waitFor(() => expect(definitions).toHaveBeenCalledExactlyOnceWith("one"));
+    expect(httpAccountRepository.listUsers).toHaveBeenCalledTimes(1);
+    window.history.replaceState(null, "", "/console/");
+    page.rerender(shell());
+    window.history.replaceState(null, "", "/console/access/users/");
+    page.rerender(shell());
+    await waitFor(() => expect(who).toHaveBeenCalledTimes(2));
+  });
+
+  it("checks PaaS installation on direct entry without probing audit or managed services", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", []));
+    const definitions = vi.spyOn(httpControlPlaneRepository, "listServiceDefinitions");
+    const enter = vi.fn(() => <p>Application list</p>);
+    const combined = { repository: httpControlPlaneRepository, href: () => "/console/applications/", render: enter };
+    const shell = () => <LocaleProvider><ControlPlaneLayout combined={combined}>{null}</ControlPlaneLayout></LocaleProvider>;
+    const app = { id: "application-paas", version: "v0.1.0", salesClosed: false };
+    vi.mocked(controlPlaneInventory).mockResolvedValueOnce([{ ...app, health: "UNAVAILABLE" }])
+      .mockResolvedValueOnce([{ ...app, health: "READY" }]);
+    window.history.replaceState(null, "", "/console/applications/");
+    const page = render(shell());
+    await screen.findByText("当前身份无法访问此页面");
+    expect(enter).not.toHaveBeenCalled();
+    route.id = "two";
+    page.rerender(shell());
+    await screen.findByText("Application list");
+    expect(controlPlaneInventory).toHaveBeenCalledWith("two", expect.any(AbortSignal), "products");
+    expect(definitions).not.toHaveBeenCalled();
+    expect(httpAuditRepository.query).not.toHaveBeenCalled();
+  });
+
   it("keeps a platform administrator in the platform portal even when they have account grants", async () => {
     route.user = "another-root";
     vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [

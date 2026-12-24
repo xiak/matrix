@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, type ReactNode } from "react";
+import { Suspense, useCallback, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import {
@@ -11,7 +11,7 @@ import { Alert, Button, EmptyState, PageSkeleton, useLeaveConfirmation } from "@
 import { AuditWorkspace } from "@/features/audit/renderers/AuditWorkspace";
 import { httpAuditRepository, queryPlatformAudit } from "@/features/audit/repositories/httpAuditRepository";
 import { AccountAccessProvider } from "@/features/auth/application/AccountAccessProvider";
-import { useRoleSession } from "@/features/auth/application/RoleSessionProvider";
+import { useEffectiveCredential, useRoleSession } from "@/features/auth/application/RoleSessionProvider";
 import { useSession } from "@/features/auth/application/SessionProvider";
 import { accountAccessViews, type AccountAccessView, type AccountIdentity } from "@/features/auth/domain/accounts";
 import { LivePersonalSecuritySettings } from "@/features/auth/renderers/LivePersonalSecuritySettings";
@@ -91,6 +91,14 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
   const requested = section === "overview" ? query.get("view") : null;
   const requestedService = section === "overview" ? query.get("service") : null;
   const atHome = section === "overview" && !requestedService && !requested;
+  // A direct IAM or application visit needs only the installed product rail.
+  // Resolve additional navigation when its page or menu is actually opened.
+  const catalogPage = atHome || requested === "products" || Boolean(product) ||
+    section === "catalog" || section === "quotas" || section === "installations";
+  const [browsed, setBrowsed] = useState(catalogPage);
+  const [accountOpened, setAccountOpened] = useState(false);
+  const showCatalog = catalogPage || browsed;
+  const showAudit = platform || showCatalog || accountOpened || section === "audit";
   const detailId = requested === "products" ? query.get("item") : null;
   const page = requested === "status" && platform ? "status" : requested === "products" ? "products"
     : requested === "grants" && !platform && !owner && !roleMode ? "grants" : "home";
@@ -99,7 +107,7 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
     return platform ? queryPlatformAudit(credential, { pageSize: 20 }) :
       httpAuditRepository.query(credential, { pageSize: 1 }, tenant);
   }, [platform, tenant]);
-  const audit = useConsoleRead(readAudit, Boolean(tenant) && role.mode !== "BLOCKED");
+  const audit = useConsoleRead(readAudit, Boolean(tenant) && role.mode !== "BLOCKED" && showAudit);
   const health = useConsoleRead(readiness, platform);
   const inventory = useInstalledServices(role.mode !== "BLOCKED", combined ? "products" : "services");
   const services = Array.isArray(inventory.state) ? inventory.state : [];
@@ -107,7 +115,7 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
     if (!combined?.repository.listServiceDefinitions) throw new Error("NO_SERVICE_DIRECTORY");
     return combined.repository.listServiceDefinitions(credential);
   }, [combined]);
-  const definitions = useConsoleRead(readDefinitions, Boolean(combined && tenant && !platform && role.mode !== "BLOCKED"));
+  const definitions = useConsoleRead(readDefinitions, Boolean(combined && tenant && !platform && role.mode !== "BLOCKED" && showCatalog));
   const readRegions = useCallback(async (credential: string) =>
     (await combined!.repository.load(credential, ["regions"])).regions ?? [], [combined]);
   const regions = useConsoleRead(readRegions, Boolean(combined && platform));
@@ -190,6 +198,7 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
   const accountName = account?.displayName ?? tenant ?? "";
   const roleLabel = roleMode ? t("role") : t(platform ? "admin" : director ? "director" : owner ? "owner" : "member");
   const header = <ScopeHeader platform={platform}
+    onBrowse={(menu) => menu === "products" ? setBrowsed(true) : setAccountOpened(true)}
     home={home} manageAccount={manageAccount} auditHref={auditHref} links={basics} products={productNavigation} empty={inventoryMessage}
     identity={{ loginName: role.identity?.role.name ?? session.current?.loginName ?? "", accountType: roleLabel,
       principalId: role.identity?.role.id ?? identity?.user.id ?? "", tenant: platform ? { name: t("platform") } : { name: accountName, id: tenant } }} />;
@@ -199,6 +208,17 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
       (query.get("section") !== "sign-in" || access.signIn)));
   const personal = platform && section === "access" && (iamView === "sessions" ||
     iamView === "settings" && (!query.has("section") || query.get("section") === "personal-security"));
+  const directoryActive = iamView !== "sessions" && iamView !== "role-access";
+  // Only a direct entry can consume the just-verified identity. Subsequent
+  // directory mounts and refreshes must observe changes in IAM capabilities.
+  const credential = useEffectiveCredential();
+  const firstDirectory = useRef(section === "access" && allowedView && directoryActive && !roleMode
+    ? { credential, identity } : null);
+  const takeInitialIdentity = useCallback((expected: string) => {
+    const first = firstDirectory.current;
+    firstDirectory.current = null;
+    return first?.credential === expected ? first.identity : undefined;
+  }, []);
   const selected = items.find((entry) => entry.selected);
   const pageTitle = platform && requested === "enterprises" && access?.provision && query.get("action") === "create" ? enterpriseText("open") :
     platform && requested === "enterprises" && access?.provision && query.get("action") === "add" ? enterpriseText("addTenant") :
@@ -237,7 +257,7 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
       personal ? iamView === "sessions" ? <OwnSessionsPage /> : <LivePersonalSecuritySettings /> :
       section === "access" ? allowedView ? <AccountAccessProvider key={platform && query.get("action") === "create" ? "create" : "directory"}
         directoryScope={platform ? "platform" : "account"}
-        active={iamView !== "sessions" && iamView !== "role-access"} usersFirst={iamView === "users"}>
+        active={directoryActive} takeInitialIdentity={takeInitialIdentity} usersFirst={iamView === "users"}>
         <DirectoryQueryProvider><AccessContent view={iamView} /></DirectoryQueryProvider>
       </AccountAccessProvider> : blocked :
       requestedService ? loading ? waiting : !platform && currentProduct?.id === "devops" && !combined ?

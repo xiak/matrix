@@ -24,6 +24,7 @@ type Props = {
   links: FrameLink[];
   products: FrameLink[];
   empty: string;
+  onBrowse(menu: "products" | "account"): void;
 };
 
 function MenuContents({ links, products, empty, close, navigate }: Pick<Props, "links" | "products" | "empty"> & {
@@ -47,7 +48,7 @@ function MenuContents({ links, products, empty, close, navigate }: Pick<Props, "
   </div>;
 }
 
-export function ScopeHeader({ identity, home, platform, manageAccount, auditHref, links, products, empty }: Props) {
+export function ScopeHeader({ identity, home, platform, manageAccount, auditHref, links, products, empty, onBrowse }: Props) {
   const t = useTranslations("ConsoleScope");
   const session = useSession();
   const role = useRoleSession();
@@ -56,6 +57,10 @@ export function ScopeHeader({ identity, home, platform, manageAccount, auditHref
   const active = useConsoleUiStore((state) => state.headerPanel);
   const setActive = useConsoleUiStore((state) => state.setHeaderPanel);
   const open = active === "products";
+  function toggle(menu: "products" | "account", show: boolean) {
+    if (show) onBrowse(menu);
+    setActive(show ? menu : null);
+  }
   const logout = () => {
     setActive(null);
     leave(async () => {
@@ -65,7 +70,7 @@ export function ScopeHeader({ identity, home, platform, manageAccount, auditHref
   };
   const left = <div className={styles.navigation}>
     <ConsoleBrand home={home} inactive={open} />
-    <ProductMenu open={open} compact onOpenChange={(show) => setActive(show ? "products" : null)}>
+    <ProductMenu open={open} compact onOpenChange={(show) => toggle("products", show)}>
       {(close, accepted) => <MenuContents links={links} products={products} empty={empty} close={close} navigate={accepted} />}
     </ProductMenu>
     <div className={styles.scope} inert={open}>
@@ -74,7 +79,7 @@ export function ScopeHeader({ identity, home, platform, manageAccount, auditHref
     </div>
   </div>;
   return <ConsoleHeaderBar navigation={left} inactive={open} tools={
-    <AccountMenu identity={identity} platform={platform} showIdentity open={active === "account"} onOpenChange={(show) => setActive(show ? "account" : null)}
+    <AccountMenu identity={identity} platform={platform} showIdentity open={active === "account"} onOpenChange={(show) => toggle("account", show)}
       accessHref={role.mode === "USER" && !platform && manageAccount ? "/console/access/" : null}
       roleAccessHref={role.supported && !platform ? "/console/access/role-access/" : undefined}
       administration={auditHref && !platform ? [{ id: "audit", href: auditHref }] : []}

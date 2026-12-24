@@ -8,6 +8,7 @@ import { useLivePolicyMutation, type PolicyMutationClient } from "./policyMutati
 import { UserManagementReviewRejected } from "./userManagementMutation";
 import type {
   Account,
+  AccountIdentity,
   AccountLifecycleIntent,
   AccountLifecycleCompletion,
   AccountAccess as AccountAccessResource,
@@ -913,7 +914,14 @@ function accountCommandAvailable(scene: AccountAccessScene, command: AccountComm
   return policy.scope === "INSTALLATION" ? user.canAttachPlatformPolicy : user.canAttachTenantPolicy;
 }
 
-export function AccountAccessProvider({ children, repository = httpAccountRepository, active = true, usersFirst = false, directoryScope }: { children: ReactNode; repository?: AccountRepository; active?: boolean; usersFirst?: boolean; directoryScope?: "platform" | "account" }) {
+export function AccountAccessProvider({ children, repository = httpAccountRepository, active = true, usersFirst = false, directoryScope, takeInitialIdentity }: {
+  children: ReactNode;
+  repository?: AccountRepository;
+  active?: boolean;
+  usersFirst?: boolean;
+  directoryScope?: "platform" | "account";
+  takeInitialIdentity?(credential: string): AccountIdentity | undefined;
+}) {
   const credential = useSessionCredential();
   const session = useSession();
   const expireSession = session.expire;
@@ -1404,7 +1412,8 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
     directoryRequest.current.tenantPolicies += 1;
     directoryRequest.current.platformPolicies += 1;
     async function read() {
-      const identity = await repository.currentIdentity(credential!);
+      const initial = revision === 0 ? takeInitialIdentity?.(credential!) : undefined;
+      const identity = initial ?? await repository.currentIdentity(credential!);
       if (identity.account.id !== tenantId || identity.user.id !== principalId) throw new Error("INVALID_IAM_IDENTITY");
       const currentCapability = (action: Parameters<typeof findActionCapability>[1], id = identity.account.id) =>
         findActionCapability(identity.capabilities, action, "ACCOUNT", id)?.available === true;
@@ -1506,7 +1515,7 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
       mounted = false;
       if (reveal !== undefined) cancelAnimationFrame(reveal);
     };
-  }, [accessKeyOwner, active, credential, directoryScope, expireSession, markAccessKeyStorage, principalId, repository, revision, sessionRevision, tenantId, viewSession]);
+  }, [accessKeyOwner, active, credential, directoryScope, expireSession, markAccessKeyStorage, principalId, repository, revision, sessionRevision, takeInitialIdentity, tenantId, viewSession]);
 
   const loadUser = useCallback(async (userId: string): Promise<AccountUserScene> => {
     if (!active || !credential || !scene || !userId || userId === scene.accountOwner.id ||
