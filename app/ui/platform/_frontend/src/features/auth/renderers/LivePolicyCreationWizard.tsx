@@ -60,6 +60,7 @@ export function LivePolicyCreationWizard(props: {
   const nameInput = useRef<HTMLInputElement>(null);
   const returningFromReview = useRef(false);
   const [name, setName] = useState("");
+  const [invalidName, setInvalidName] = useState(false);
   const [text, setText] = useState(initialText);
   const [mode, setMode] = useState<PolicyAuthorMode>("json");
   const [visualReady, setVisualReady] = useState(false);
@@ -98,7 +99,11 @@ export function LivePolicyCreationWizard(props: {
   const openReview = () => {
     setError(null);
     const displayName = name.trim();
-    if (!displayName || new TextEncoder().encode(displayName).length > 128 || /[<>\p{Cc}]/u.test(displayName)) { setError(t("invalidName")); return; }
+    if (!displayName || new TextEncoder().encode(displayName).length > 128 || /[<>\p{Cc}]/u.test(displayName)) {
+      setInvalidName(true);
+      nameInput.current?.focus();
+      return;
+    }
     let parsed: unknown;
     try { parsed = JSON.parse(text); } catch { setError(t("invalidJson")); return; }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
@@ -138,8 +143,11 @@ export function LivePolicyCreationWizard(props: {
             <pre tabIndex={0}>{JSON.stringify(review.document, null, 2)}</pre></details> : <pre tabIndex={0}>{JSON.stringify(review.document, null, 2)}</pre>}</section>
         </> : null}
         <div hidden={Boolean(review)}>
-          <FormField id={id + "-name"} label={t("name")} hint={t(props.preview ? "previewNameHint" : "nameHint")}>
-            <Input ref={nameInput} id={id + "-name"} maxLength={128} value={name} onChange={(event) => { setName(event.target.value); setError(null); }} />
+          <FormField id={id + "-name"} label={t("name")} hint={t(props.preview ? "previewNameHint" : "nameHint")}
+            error={invalidName ? t("invalidName") : undefined} replaceHintOnError>
+            <Input ref={nameInput} id={id + "-name"} aria-required="true" invalid={invalidName}
+              aria-describedby={id + (invalidName ? "-name-error" : "-name-hint")} maxLength={128}
+              value={name} onChange={(event) => { setName(event.target.value); setInvalidName(false); setError(null); }} />
           </FormField>
           <AccountPolicyDocumentAuthor text={text} onChange={setText} error={Boolean(error)} onClearError={() => setError(null)}
             mode={mode} onModeChange={setMode} onVisualReadyChange={setVisualReady} onVisualDirectoryChange={setVisualDirectory}

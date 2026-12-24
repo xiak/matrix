@@ -24,6 +24,7 @@ export function CreateUserWizard({ onBack }: { onBack(): void }) {
   const id = useId();
   const form = useRef<HTMLFormElement>(null);
   const submitting = useRef(false);
+  const focusInvalid = useRef(false);
   const [step, setStep] = useState(0);
   const [persona, setPersona] = useState("person");
   const [login, setLogin] = useState("");
@@ -47,9 +48,21 @@ export function CreateUserWizard({ onBack }: { onBack(): void }) {
   const dirty = Boolean(login || name || password || permissions.policyIds.length || permissions.groupIds.length || boundaryChoice || profile.tags.length || persona !== "person"
     || passwordMode !== "auto" || !profile.consoleAccess || profile.programmaticAccess || !profile.passwordResetRequired || !profile.loginProtection);
   const requestLeave = useAccessDraft({ dirty: (dirty || liveState?.phase === "unknown") && !complete, busy, title: t(liveState?.phase === "unknown" ? "liveLeaveTitle" : "cancelTitle"), description: t(liveState?.phase === "unknown" ? "liveLeaveHint" : "cancelHint"), form });
-  useEffect(() => { if (Object.keys(errors).length) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(); }, [errors]);
+  useEffect(() => {
+    if (!focusInvalid.current) return;
+    focusInvalid.current = false;
+    form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [errors]);
   if (!scene) return null;
   function changeStep(next: number) { setErrors({}); setStep(next); }
+  function reportErrors(next: Errors) { focusInvalid.current = true; setErrors(next); }
+  function clearError(field: keyof Errors) {
+    if (errors[field]) setErrors((current) => {
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
+  }
   function cancel() { requestLeave(() => { setPassword(""); creation?.finish(); onBack(); }); }
   if (!workspace && !creation) return <div className={styles.wizard}>
     <ContentPage.Heading title={a("createUserTitle")} scrollKey="create-user-unavailable" back={{ label: t("backUsers"), parentLabel: a("usersTitle"), disabled: busy, onClick: cancel }} />
@@ -84,14 +97,14 @@ export function CreateUserWizard({ onBack }: { onBack(): void }) {
     event.preventDefault();
     if (busy || submitting.current) return;
     const invalid = current === "identity" ? validateIdentity() : current === "permissions" ? validatePermissions() : current === "tags" ? validateTags() : {};
-    if (Object.keys(invalid).length) { setErrors(invalid); return; }
+    if (Object.keys(invalid).length) { reportErrors(invalid); return; }
     if (current !== "review") { changeStep(step + 1); return; }
     const identityErrors = validateIdentity();
-    if (Object.keys(identityErrors).length) { setStep(steps.indexOf("identity")); setErrors(identityErrors); return; }
+    if (Object.keys(identityErrors).length) { setStep(steps.indexOf("identity")); reportErrors(identityErrors); return; }
     const permissionErrors = validatePermissions();
-    if (Object.keys(permissionErrors).length) { setStep(steps.indexOf("permissions")); setErrors(permissionErrors); return; }
+    if (Object.keys(permissionErrors).length) { setStep(steps.indexOf("permissions")); reportErrors(permissionErrors); return; }
     const tagErrors = validateTags();
-    if (preview && Object.keys(tagErrors).length) { setStep(steps.indexOf("tags")); setErrors(tagErrors); return; }
+    if (preview && Object.keys(tagErrors).length) { setStep(steps.indexOf("tags")); reportErrors(tagErrors); return; }
     submitting.current = true;
     setPassword("");
     const accepted = preview
@@ -99,7 +112,7 @@ export function CreateUserWizard({ onBack }: { onBack(): void }) {
       : Boolean(await creation!.create({ loginName: login.trim(), displayName: name.trim(), initialPassword: password }));
     submitting.current = false;
     if (accepted) { if (preview) setComplete(true); }
-    else { setStep(steps.indexOf("identity")); if (!preview || passwordMode === "custom") setErrors({ password: "reenterPassword" }); }
+    else { setStep(steps.indexOf("identity")); if (!preview || passwordMode === "custom") reportErrors({ password: "reenterPassword" }); }
   }
   const policyIds = new Set([...permissions.policyIds, ...workspace?.groups.filter((group) => permissions.groupIds.includes(group.id)).flatMap((group) => group.policyIds) ?? []]);
   const elevated = Boolean(workspace?.policies.some((policy) => policyIds.has(policy.id) && policy.versions.find((version) => version.id === policy.defaultVersion)?.document.statement.some((statement) => statement.effect === "allow" && statement.action.includes("*"))));
@@ -118,15 +131,30 @@ export function CreateUserWizard({ onBack }: { onBack(): void }) {
             {current === "identity" ? <div className={styles.identity}>
               <p className={styles.muted}>{a("userType")}：{a("child")} · {a("subuserOwnershipHint")}</p>
               <div className={styles.formSection}><h3>{t("basicInfo")}</h3><div className={styles.formGrid}>
-                <FormField id={`${id}-login`} label={a("childLogin")} hint={a("loginHint")} error={errorText("login")}><Input id={`${id}-login`} aria-required="true" aria-describedby={[`${id}-login-hint`, errorFor("login")].filter(Boolean).join(" ")} invalid={Boolean(errors.login)} maxLength={64} autoComplete="off" placeholder={a("childPlaceholder")} value={login} onChange={(event) => setLogin(event.target.value)} /></FormField>
-                <FormField id={`${id}-name`} label={a("displayName")} hint={t("nameHint")} error={errorText("name")}><Input id={`${id}-name`} aria-required="true" aria-describedby={[`${id}-name-hint`, errorFor("name")].filter(Boolean).join(" ")} invalid={Boolean(errors.name)} maxLength={128} autoComplete="off" placeholder={t("namePlaceholder")} value={name} onChange={(event) => setName(event.target.value)} /></FormField>
+                <FormField id={`${id}-login`} label={a("childLogin")} hint={a("loginHint")} error={errorText("login")} replaceHintOnError>
+                  <Input id={`${id}-login`} aria-required="true" aria-describedby={errorFor("login") ?? `${id}-login-hint`}
+                    invalid={Boolean(errors.login)} maxLength={64} autoComplete="off" placeholder={a("childPlaceholder")}
+                    value={login} onChange={(event) => { setLogin(event.target.value); clearError("login"); }} />
+                </FormField>
+                <FormField id={`${id}-name`} label={a("displayName")} hint={t("nameHint")} error={errorText("name")} replaceHintOnError>
+                  <Input id={`${id}-name`} aria-required="true" aria-describedby={errorFor("name") ?? `${id}-name-hint`}
+                    invalid={Boolean(errors.name)} maxLength={128} autoComplete="off" placeholder={t("namePlaceholder")}
+                    value={name} onChange={(event) => { setName(event.target.value); clearError("name"); }} />
+                </FormField>
               </div></div>
               {preview ? <div className={styles.formSection}><h3>{t("accessMethods")}</h3><p className={styles.muted}>{t("accessHint")}</p><div className={styles.accessOptions}>
                 <Checkbox aria-label={t("consoleAccess")} aria-invalid={Boolean(errors.access)} aria-describedby={errorFor("access")} checked={profile.consoleAccess} onChange={(event) => { updateProfile({ consoleAccess: event.target.checked }); setPassword(""); }}>{t("consoleAccess")}</Checkbox>
                 <Checkbox aria-label={t("programmaticAccess")} checked={profile.programmaticAccess} onChange={(event) => updateProfile({ programmaticAccess: event.target.checked })}>{t("programmaticAccess")}</Checkbox>
               </div>{errors.access ? <p className={styles.error} id={`${id}-access-error`} role="alert">{errorText("access")}</p> : null}{profile.programmaticAccess ? <p className={styles.muted}>{t("keyHint")}</p> : null}</div> : null}
               {!preview || profile.consoleAccess ? <div className={styles.formSection}><h3>{a("loginSecurity")}</h3>{preview ? <RadioGroup label={a("initialPassword")} options={[{ value: "auto", label: t("autoPassword") }, { value: "custom", label: t("customPassword") }]} value={passwordMode} onValueChange={(mode) => { setPasswordMode(mode); setPassword(""); }} /> : null}
-                {!preview || passwordMode === "custom" ? <div className={styles.passwordField}><FormField id={`${id}-password`} label={a("initialPassword")} hint={a("passwordHint")} error={errorText("password")}><PasswordInput id={`${id}-password`} aria-required="true" aria-invalid={Boolean(errors.password)} aria-describedby={[`${id}-password-hint`, errorFor("password")].filter(Boolean).join(" ")} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" showLabel={auth("showPassword")} hideLabel={auth("hidePassword")} capsLockLabel={auth("capsLock")} /></FormField></div> : null}
+                {!preview || passwordMode === "custom" ? <div className={styles.passwordField}>
+                  <FormField id={`${id}-password`} label={a("initialPassword")} hint={a("passwordHint")} error={errorText("password")} replaceHintOnError>
+                    <PasswordInput id={`${id}-password`} aria-required="true" aria-invalid={Boolean(errors.password)}
+                      aria-describedby={errorFor("password") ?? `${id}-password-hint`} value={password}
+                      onChange={(event) => { setPassword(event.target.value); clearError("password"); }} autoComplete="new-password"
+                      showLabel={auth("showPassword")} hideLabel={auth("hidePassword")} capsLockLabel={auth("capsLock")} />
+                  </FormField>
+                </div> : null}
                 {preview ? <div className={styles.securityOptions}><Checkbox checked={profile.passwordResetRequired} onChange={(event) => updateProfile({ passwordResetRequired: event.target.checked })}>{t("forceReset")}</Checkbox><Checkbox checked={profile.loginProtection} onChange={(event) => updateProfile({ loginProtection: event.target.checked })}>{t("loginProtection")}</Checkbox><p className={styles.muted}>{t("mockSecurity")}</p></div> : <p className={styles.muted}>{a("firstLoginHint")}</p>}
               </div> : null}
             </div> : null}
@@ -138,7 +166,7 @@ export function CreateUserWizard({ onBack }: { onBack(): void }) {
                 <FormField id={`${id}-boundary`} label={t("permissionBoundary")} hint={t("permissionBoundaryHint")} error={errorText("boundary")}>
                   <Select id={`${id}-boundary`} aria-required="true" aria-invalid={Boolean(errors.boundary)} aria-describedby={[`${id}-boundary-hint`, errorFor("boundary")].filter(Boolean).join(" ")}
                     value={boundaryChoice} placeholder={t("chooseBoundary")} options={[{ value: "none", label: t("explicitNoBoundary") }, ...(workspace?.policies ?? []).map((policy) => ({ value: policy.id, label: `${policy.name} · ${policy.id}` }))]}
-                    onValueChange={(value) => { setBoundaryChoice(value); setErrors((current) => { const next = { ...current }; delete next.boundary; return next; }); }} />
+                    onValueChange={(value) => { setBoundaryChoice(value); clearError("boundary"); }} />
                 </FormField>
               </section>
             </div> : null}

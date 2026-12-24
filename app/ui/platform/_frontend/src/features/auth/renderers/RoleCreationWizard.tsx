@@ -27,7 +27,13 @@ export function RoleCreationWizard({ workspace, scene, onBack, onDone }: { works
   const requestLeave = useAccessDraft({ dirty: dirty && !created, busy: access.busy, title: t("cancelTitle"), description: t("cancelHint"), form });
   const clear = access.clearWorkspaceError;
   useEffect(() => { clear(); }, [clear]);
-  useEffect(() => { if (!error) return; const target = form.current?.querySelector<HTMLElement>('[role="alert"]'); target?.focus({ preventScroll: true }); target?.scrollIntoView?.({ block: "center" }); }, [error]);
+  const nameError = error === "invalidName" || error === "duplicate" ? error : null;
+  useEffect(() => {
+    if (!error) return;
+    const target = form.current?.querySelector<HTMLElement>(nameError ? '[aria-invalid="true"]' : '[role="alert"]');
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "nearest" });
+  }, [error, nameError]);
   function cancel() { requestLeave(onBack); }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); if (busy || submitting.current) return;
@@ -49,11 +55,18 @@ export function RoleCreationWizard({ workspace, scene, onBack, onDone }: { works
     <Wizard label={w("createRole")} steps={steps.map((key) => ({ id: key, label: t(`steps.${key}`) }))} currentStep={step} onStepChange={(step) => { setError(null); clear(); setStep(step); }} completed={created} busy={busy} formRef={form} onSubmit={submit} title={created ? t("created") : t(`steps.${steps[step] ?? "trust"}`)} description={created ? t("createdHint") : t(`hints.${steps[step] ?? "trust"}`)} progressLabel={u("stepCount", { current: step + 1, total: 4 })} hint={<><ShieldCheck aria-hidden="true" />{w("roleSecurity")}</>}
       actions={created ? <Button onClick={() => { const role = workspace.roles.find((role) => role.name === name.trim()); if (role) onDone(role.id); else onBack(); }}>{t("viewRole")}</Button> : <><Button variant="ghost" disabled={busy} onClick={cancel}>{w("cancel")}</Button>{step ? <Button variant="secondary" disabled={busy} onClick={() => { setStep(step - 1); setError(null); }}>{a("previousStep")}</Button> : null}<Button type="submit" disabled={busy}>{busy ? t("saving") : step < 3 ? t("next") : w("createRole")}</Button></>}>
       {created ? <Alert status="success">{t("createdHint")}</Alert> : <>
-        {error ? <Alert status="danger" tabIndex={-1}>{t(error)}</Alert> : null}
+        {error && !nameError ? <Alert status="danger" tabIndex={-1}>{t(error)}</Alert> : null}
         {(step === 1 || step === 3) ? <PolicySecurityReview policies={selectedPolicies} /> : null}
         {step === 0 ? <RoleTrustFields workspace={workspace} users={scene.users.map((user) => ({ id: user.id, name: user.loginName }))} value={trust} onChange={(next) => { setTrust(next); setError(null); }} /> : null}
         {step === 1 ? <div className={styles.stack}><HelpDisclosure label={t("rolePermissionsHelp")}>{t("permissionsHint")}</HelpDisclosure><WorkspaceSelection label={w("selectPolicies")} options={workspace.policies} value={policyIds} onChange={setPolicyIds} /><section className={styles.section}><BoundarySelector owner="role" workspace={workspace} value={boundaryPolicyId} onChange={setBoundary} /></section></div> : null}
-        {step === 2 ? <div className={styles.metadata}><FormField id={id + "-name"} label={w("name")} hint={t("nameHint")}><Input id={id + "-name"} required maxLength={64} value={name} aria-describedby={id + "-name-hint"} onChange={(event) => { setName(event.target.value); setError(null); }} /></FormField><FormField id={id + "-description"} label={w("description")}><TextArea id={id + "-description"} maxLength={256} rows={3} value={description} onChange={(event) => setDescription(event.target.value)} /></FormField><section className={styles.section}><h3>{t("tags")}</h3><RoleTags value={tags} onChange={setTags} /></section><RoleSessionSettings value={settings} onChange={setSettings} /></div> : null}
+        {step === 2 ? <div className={styles.metadata}>
+          <FormField id={id + "-name"} label={w("name")} hint={t("nameHint")} error={nameError ? t(nameError) : undefined} replaceHintOnError>
+            <Input id={id + "-name"} required maxLength={64} value={name} invalid={Boolean(nameError)}
+              aria-describedby={id + (nameError ? "-name-error" : "-name-hint")} onChange={(event) => { setName(event.target.value); setError(null); }} />
+          </FormField>
+          <FormField id={id + "-description"} label={w("description")}><TextArea id={id + "-description"} maxLength={256} rows={3} value={description} onChange={(event) => setDescription(event.target.value)} /></FormField>
+          <section className={styles.section}><h3>{t("tags")}</h3><RoleTags value={tags} onChange={setTags} /></section><RoleSessionSettings value={settings} onChange={setSettings} />
+        </div> : null}
         {step === 3 ? <div className={styles.stack}><Alert>{t("reviewHint")}</Alert><dl className={styles.facts}><div><dt>{w("name")}</dt><dd>{name.trim()}</dd></div><div><dt>{w("description")}</dt><dd>{description || "—"}</dd></div><div><dt>{t("roleType")}</dt><dd>{t("customerRole")}</dd></div><div><dt>{t("trustedUsers")}</dt><dd>{trust.trustedUserIds.map((id) => scene.users.find((user) => user.id === id)?.loginName ?? id).join(" · ")}</dd></div><div><dt>{w("permissions")}</dt><dd>{selectedNames(policyIds) || t("noPermissions")}</dd></div><div><dt>{t("boundary")}</dt><dd>{boundaryPolicyId ? selectedNames([boundaryPolicyId]) : t("boundaryClosed")}</dd></div><div><dt>{w("sessionMinutes")}</dt><dd>{settings.sessionMinutes}</dd></div><div><dt>{w("consoleAccess")}</dt><dd>{w(settings.consoleAccess ? "enabled" : "disabled")}</dd></div><div><dt>{t("tags")}</dt><dd>{tags.length ? tags.map((tag) => <Badge key={tag.key}>{tag.key} : {tag.value || "—"}</Badge>) : "—"}</dd></div></dl></div> : null}
         {access.workspaceError ? <Alert status="danger">{w(`errors.${access.workspaceError}`)}</Alert> : null}
       </>}
