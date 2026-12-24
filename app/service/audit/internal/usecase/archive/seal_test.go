@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	audit "github.com/xiak/matrix/api/audit/v1"
@@ -514,16 +515,16 @@ func TestMirrorAdoptsLostRepairWithoutRewritingOriginal(t *testing.T) {
 		t.Fatal("unconfirmed location", err)
 	}
 	v := d.Version{Key: "sealed", Size: len(payload), ID: id, SHA256: d.Digest(payload)}
-	if err = m.repair(ctx, v, until); !errors.Is(err, d.ErrOffline) {
+	if err = m.repair(ctx, v, until, false); !errors.Is(err, d.ErrOffline) {
 		t.Fatal("advanced over outage", err)
 	}
 	a.unavailable = nil
 	a.lost = true
-	if err = m.repair(ctx, v, until); !errors.Is(err, stopped) {
+	if err = m.repair(ctx, v, until, true); !errors.Is(err, stopped) {
 		t.Fatal("missing interrupt", err)
 	}
 	a.lost = false
-	if err = m.repair(ctx, v, until); err != nil || a.puts != 1 || b.puts != 1 {
+	if err = m.repair(ctx, v, until, true); err != nil || a.puts != 1 || b.puts != 1 {
 		t.Fatal("duplicate repair", err)
 	}
 	b.unavailable = d.ErrOffline
@@ -693,4 +694,226 @@ func TestTimingDoesNotBecomeAuditEvidence(t *testing.T) {
 	if err != nil || !bytes.Equal(encode(got), encode(signed)) || len(reports) != 2 {
 		t.Fatal("timing changed receipt or escaped attempt")
 	}
+}
+
+type pendingVersion struct {
+	Store
+	calls int
+	query func(context.Context) ([]string, error)
+}
+
+func (s *pendingVersion) Versions(ctx context.Context, key string) ([]string, error) {
+	s.calls++
+	return s.query(ctx)
+}
+
+func TestVersionReconciliationHasBoundedLoadAndDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		store := &pendingVersion{query: func(context.Context) ([]string, error) { return nil, nil }}
+		w := Worker{Objects: store}
+		if _, err := w.waitVersion(t.Context(), "x", nil); !errors.Is(err, d.ErrUnproven) || time.Since(start) != 20*time.Second || store.calls > 45 {
+			t.Fatalf("unbounded missing version: %v calls=%d elapsed=%v", err, store.calls, time.Since(start))
+		}
+		start = time.Now()
+		store.query = func(ctx context.Context) ([]string, error) {
+			<-ctx.Done()
+			return []string{"late"}, nil
+		}
+		if ids, err := w.waitVersion(t.Context(), "x", nil); !errors.Is(err, d.ErrUnproven) || ids != nil || time.Since(start) != 20*time.Second {
+			t.Fatal("late evidence crossed discovery deadline", ids, err, time.Since(start))
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := w.waitVersion(ctx, "x", nil); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestVersionReconciliationPreservesAmbiguityAndDenial(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		store := &pendingVersion{query: func(context.Context) ([]string, error) {
+			if time.Since(start) < 2*time.Second {
+				return nil, nil
+			}
+			return []string{"old", "new"}, nil
+		}}
+		w := Worker{Objects: store}
+		ids, err := w.waitVersion(t.Context(), "x", nil)
+		if err != nil || len(ids) != 2 || time.Since(start) > 2500*time.Millisecond || store.calls > 10 {
+			t.Fatalf("ambiguous recovery: %v %v, calls=%d", ids, err, store.calls)
+		}
+		store.calls = 0
+		store.query = func(context.Context) ([]string, error) { return nil, d.ErrDenied }
+		if _, err = w.waitVersion(t.Context(), "x", nil); !errors.Is(err, d.ErrDenied) || store.calls != 1 {
+			t.Fatal("retried failed evidence", err)
+		}
+	})
+}
+
+// Hold the second listing until the first exact read has begun. A global
+// list-then-read barrier would exhaust the site's deadline.
+type proofSite struct {
+	*testVault
+	wait, read chan struct{}
+	failure    error
+	until      time.Time
+}
+
+func (s proofSite) Versions(ctx context.Context, key string) ([]string, error) {
+	if s.wait != nil {
+		select {
+		case <-s.wait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return s.testVault.Versions(ctx, key)
+}
+
+func (s proofSite) Read(ctx context.Context, v d.Version) ([]byte, d.Proof, error) {
+	if s.read != nil {
+		close(s.read)
+	}
+	if s.failure != nil {
+		return nil, d.Proof{}, s.failure
+	}
+	raw, proof, err := s.testVault.Read(ctx, v)
+	if !s.until.IsZero() {
+		proof.Until = s.until
+	}
+	return raw, proof, err
+}
+
+func TestConcurrentDiscoveryRequiresEachReachablePrerequisite(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*proofSite)
+		want   error
+	}{
+		{"both", func(*proofSite) {}, nil},
+		{"denied", func(s *proofSite) { s.failure = d.ErrDenied }, d.ErrDenied},
+		{"ambiguous", func(s *proofSite) { s.ambiguous = true }, d.ErrUnproven},
+		{"wrong content", func(s *proofSite) { s.objects["data"] = []byte("altered") }, d.ErrUnproven},
+		{"hold lost", func(s *proofSite) { s.hold = false }, d.ErrUnproven},
+		{"short lock", func(s *proofSite) { s.until = time.Now() }, d.ErrUnproven},
+		{"lost read", func(s *proofSite) { s.failure = d.ErrOffline }, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ready := make(chan struct{})
+			a, b := proofSite{testVault: site("a"), read: ready}, proofSite{testVault: site("b"), wait: ready}
+			data := []byte("payload")
+			a.objects["data"], b.objects["data"] = data, data
+			tc.change(&b)
+			w := Worker{Objects: NewMirror(a, b)}
+			p := &Pending{Permit: &Signed{}, Next: data}
+			p.Batch.Plan.RetainUntil = time.Now().Add(time.Hour)
+			v := d.Version{Key: "data", Size: len(data), SHA256: d.Digest(data)}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			err := w.resolveVersion(ctx, &State{Pending: p}, &v, true)
+			if !errors.Is(err, tc.want) {
+				t.Fatal(err)
+			}
+			if err != nil {
+				if v.ID != "" || p.Permit == nil || !bytes.Equal(p.Next, data) {
+					t.Fatal("invalid evidence consumed the intent")
+				}
+				return
+			}
+			ids, err := d.ParseLocations(v.ID)
+			if err != nil || ids[0] == "" || (ids[1] == "") != (b.failure == d.ErrOffline) || p.Next != nil || p.Permit != nil {
+				t.Fatal("receipt must contain only proved sites", ids, err)
+			}
+		})
+	}
+}
+
+func TestRepairNeverCreatesFromExpiredProof(t *testing.T) {
+	a, b := site("a"), site("b")
+	body := []byte("preserved")
+	a.objects["k"] = body
+	expired := time.Now().Add(-time.Minute)
+	m := NewMirror(proofSite{testVault: a, until: expired}, b)
+	v := d.Version{Key: "k", Size: len(body), SHA256: d.Digest(body), ID: d.Locations{"verified-version", ""}.ID()}
+	if err := m.repair(t.Context(), v, expired, false); !errors.Is(err, d.ErrUnproven) || b.puts != 0 {
+		t.Fatal("created an unprotected copy", err)
+	}
+	b.objects["k"] = body
+	if err := m.repair(t.Context(), v, expired, false); err != nil || b.puts != 0 {
+		t.Fatal("did not adopt an existing protected copy", err)
+	}
+	b.ambiguous = true
+	if err := m.repair(t.Context(), v, expired, false); !errors.Is(err, d.ErrUnproven) {
+		t.Fatal("adopted ambiguous evidence", err)
+	}
+}
+
+func TestOfflineRepairProbesBeforeReadingTheSurvivorAgain(t *testing.T) {
+	a, b := site("a"), site("b")
+	b.unavailable = d.ErrOffline
+	read := make(chan struct{})
+	m := NewMirror(proofSite{testVault: a, read: read}, b)
+	v := d.Version{Key: "k", Size: 1024, ID: d.Locations{"verified-version", ""}.ID()}
+	if err := m.repair(t.Context(), v, time.Now().Add(time.Hour), true); !errors.Is(err, d.ErrOffline) {
+		t.Fatal(err)
+	}
+	select {
+	case <-read:
+		t.Fatal("reread the survivor while the destination is offline")
+	default:
+	}
+}
+
+type delayedPublication struct {
+	Journal
+	wake      time.Time
+	want      *Signed
+	delivered int
+}
+
+func (s *delayedPublication) WaitForPublication(ctx context.Context, permit *Signed, limit time.Duration) (bool, error) {
+	if s.want != permit {
+		return false, d.ErrDenied
+	}
+	remaining := time.Until(s.wake)
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-time.After(min(remaining, limit)):
+	}
+	if remaining > limit {
+		return false, nil
+	}
+	s.delivered++
+	return true, nil
+}
+
+func TestLatePublicationInterruptsOnceAndStillRequiresIndependentDiscovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, missing := range []bool{false, true} {
+			start := time.Now()
+			signal := &delayedPublication{wake: start.Add(2 * time.Second), want: &Signed{}}
+			store := &pendingVersion{query: func(context.Context) ([]string, error) {
+				if missing || time.Now().Before(signal.wake) {
+					return nil, nil
+				}
+				return []string{"exact"}, nil
+			}}
+			w := Worker{Objects: store, Journal: signal}
+			ids, err := w.waitVersion(t.Context(), "x", signal.want)
+			if signal.delivered != 1 || store.calls > 46 {
+				t.Fatal("notification amplified lookups", signal.delivered, store.calls)
+			}
+			if missing {
+				if !errors.Is(err, d.ErrUnproven) || ids != nil || time.Since(start) != 20*time.Second {
+					t.Fatal("trusted a hint", err, ids)
+				}
+			} else if err != nil || len(ids) != 1 || ids[0] != "exact" || time.Since(start) != 2*time.Second {
+				t.Fatal("missed late publication", err, ids, time.Since(start))
+			}
+		}
+	})
 }

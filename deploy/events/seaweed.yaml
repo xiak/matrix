@@ -20,9 +20,26 @@ services:
     cpus: 1.5
     mem_limit: 768m
     pids_limit: 256
+    # ListBuckets and /healthz can succeed before the embedded filer joins
+    # the lock ring. Keep the single-site writer behind actual registration.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          wget -q -T 1 -O /dev/null http://127.0.0.1:9333/readyz &&
+          wget -q -T 1 -O /dev/null http://127.0.0.1:8888/healthz &&
+          echo cluster.ps | /usr/bin/weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1 |
+          grep -Fxq '* filers 1'
+      start_period: 30s
+      start_interval: 1s
+      interval: 30s
+      timeout: 5s
+      retries: 3
   retention:
     image: nginx:1.30.6-alpine@sha256:0e52bd054126cdc040b1276c0af347aeb02a41b9cfe305d6094767ac30e97949
-    depends_on: [seaweed]
+    depends_on:
+      seaweed:
+        condition: service_healthy
     user: "101:101"
     entrypoint: ["nginx", "-g", "daemon off;"]
     ports: ["127.0.0.1:${MATRIX_ARCHIVE_PORT:-0}:8080"]

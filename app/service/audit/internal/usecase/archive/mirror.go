@@ -106,12 +106,25 @@ func candidate(ctx context.Context, site Store, key string) (string, error) {
 }
 
 func (m *Mirror) Versions(ctx context.Context, key string) ([]string, error) {
+	return m.discover(ctx, key, nil)
+}
+
+// Each site can start its own exact read as soon as its listing is unique.
+// No proof crosses sites or survives this discovery attempt.
+func (m *Mirror) discover(ctx context.Context, key string, prove func(context.Context, Vault, string) error) ([]string, error) {
 	var ids d.Locations
 	var absent [2]bool
 	err := m.visit(ctx, func(ctx context.Context, i int, site Vault) error {
 		id, err := candidate(ctx, site, key)
 		absent[i] = err == nil && id == ""
-		ids[i] = id
+		if err == nil && id != "" && prove != nil {
+			err = prove(ctx, site, id)
+		}
+		// A listing alone cannot occupy a position after a lost read.
+		ids[i] = ""
+		if err == nil {
+			ids[i] = id
+		}
 		return err
 	})
 	if err != nil {
@@ -242,7 +255,7 @@ func (m *Mirror) Extend(ctx context.Context, v d.Version, until time.Time) error
 
 // Fill a single vacant position using the surviving exact version. A retry
 // after a lost PUT response reconciles the candidate instead of rewriting it.
-func (m *Mirror) repair(ctx context.Context, v d.Version, until time.Time) error {
+func (m *Mirror) repair(ctx context.Context, v d.Version, until time.Time, retry bool) error {
 	ids, err := d.ParseLocations(v.ID)
 	if err != nil {
 		return err
@@ -254,9 +267,15 @@ func (m *Mirror) repair(ctx context.Context, v d.Version, until time.Time) error
 	if ids[0] != "" {
 		dst = 1
 	}
-	id, err := candidate(ctx, m.sites[dst], v.Key)
-	if err != nil {
-		return err
+	// A failed destination must not force a large source GET every second.
+	// After a transport loss probe the gap before reading the survivor.
+	// An empty probe never authorizes a PUT.
+	v.ID = ""
+	if retry {
+		v.ID, err = candidate(ctx, m.sites[dst], v.Key)
+		if err != nil {
+			return err
+		}
 	}
 	src := v
 	src.ID = ids[1-dst]
@@ -267,16 +286,21 @@ func (m *Mirror) repair(ctx context.Context, v d.Version, until time.Time) error
 	if err = src.Check(raw, proof, until); err != nil {
 		return err
 	}
-	if id == "" {
-		if !time.Now().Before(proof.Until) {
-			return d.ErrUnproven
-		}
-		id, err = m.sites[dst].FindOrCreate(ctx, v.Key, raw, proof.Until)
-		if err != nil {
-			return err
+	// FindOrCreate already reconciles a unique version before a conditional
+	// PUT. After expiry only an already protected copy can be adopted.
+	if v.ID == "" {
+		if time.Now().Before(proof.Until) {
+			v.ID, err = m.sites[dst].FindOrCreate(ctx, v.Key, raw, proof.Until)
+		} else if !retry {
+			v.ID, err = candidate(ctx, m.sites[dst], v.Key)
 		}
 	}
-	v.ID = id
+	if err != nil {
+		return err
+	}
+	if v.ID == "" || v.ID == "null" {
+		return d.ErrUnproven
+	}
 	copied, lock, err := m.sites[dst].Read(ctx, v)
 	if err != nil {
 		return err
@@ -284,14 +308,15 @@ func (m *Mirror) repair(ctx context.Context, v d.Version, until time.Time) error
 	if err = v.Check(copied, lock, until); err != nil {
 		return err
 	}
-	if lock.Until.Before(proof.Until) {
-		if err = m.sites[dst].Extend(ctx, v, proof.Until); err != nil {
-			return err
-		}
-		copied, lock, err = m.sites[dst].Read(ctx, v)
-		if err != nil {
-			return err
-		}
+	if !lock.Until.Before(proof.Until) {
+		return nil
+	}
+	if err = m.sites[dst].Extend(ctx, v, proof.Until); err != nil {
+		return err
+	}
+	copied, lock, err = m.sites[dst].Read(ctx, v)
+	if err != nil {
+		return err
 	}
 	return v.Check(copied, lock, proof.Until)
 }
@@ -305,6 +330,7 @@ func (p Publisher) Replicate(ctx context.Context, q Queue, history []Generation,
 	}
 	worker := Worker{Binding: p.Binding, Keys: Custody{Public: p.Public}, History: history}
 	var cursor verifiedPrefix
+	var retry bool
 	for {
 		r, next, err := cursor.next(ctx, worker, q)
 		if err != nil {
@@ -312,15 +338,16 @@ func (p Publisher) Replicate(ctx context.Context, q Queue, history []Generation,
 		}
 		if r != nil {
 			for _, v := range r.Versions() {
-				if err = sites.repair(ctx, v, r.Batch.Plan.RetainUntil); err != nil {
+				if err = sites.repair(ctx, v, r.Batch.Plan.RetainUntil, retry); err != nil {
 					break
 				}
 			}
+			retry = errors.Is(err, d.ErrOffline)
 			if err == nil {
 				cursor = next
 				continue
 			}
-			if !errors.Is(err, d.ErrOffline) {
+			if !retry {
 				return err
 			}
 		}

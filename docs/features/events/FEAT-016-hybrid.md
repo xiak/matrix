@@ -304,6 +304,10 @@ nginx_config:
 
 发布者仅凭台账和有效授权写入。等意图提交返回后单独唤醒，避免写事务在等待同步复制时持有 [PostgreSQL 通知队列的共享资源](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/commands/async.c#L850-L869)。若提交后、唤醒前断线，发布端在启动与 2 秒超时后重新查台账。签署端收到匹配提示或等满 200 ms 均须独立核对确切版本。数据库会话中断时遵循上文的选主和重入规则。
 
+**站点就绪。** [单进程存储站](../../../deploy/events/seaweed.yaml)先检查 master 就绪、filer 健康和本机唯一 filer 已注册，再启动写入网关。两个站点各自判定，不要求对站在线。列桶成功不足以证明写锁可用，注册也不代表每个卷已完成预热。保留 SeaweedFS 的[拓扑预热与分配保护](https://github.com/seaweedfs/seaweedfs/blob/4.59/weed/topology/topology.go#L2250-L2330)。探针不创建测试对象。此条件限定在固定版本的单进程部署，不作为领域层的存储契约。
+
+**版本协调。** 提示和空列表都不能证明写入结果。签署方遇到空列表才进入 20 秒查版窗口，从 15 ms 开始，每次请求结束后将间隔加倍，上限 500 ms。在途查询受同一期限约束。PostgreSQL 适配器复用签署方原监听会话，只有匹配当前分区和签名授权摘要的迟到通知能提前唤醒一次查版。重复通知不能加速重试，通知丢失仍按期查询。拒绝、冲突、多版本和删除标记不可转换为缺失。双站签发后继授权时，各站一旦查到唯一版本即可独立回读，汇合后方可签署。任一可达站尚未查到版本则丢弃本次证明。只有既有传输失联策略可以留下空位，列表成功但读取失联的站点不能登记为已证明。补齐空位时先验证来源签名链、确切版本和保护，目标通过同一唯一性检查和条件创建协调丢失的响应。目标持续失联时，重试先探测目标，避免每秒从幸存站拉取整包。空探测结果不能代替创建前的独立检查。原保护已到期则仅允许核实已有副本。延长保护后重新取证。
+
 **归档回读。** [封存用例](../../../app/service/audit/internal/usecase/archive/seal.go)在签发下一份写入授权前核实前置版本。最后一份对象随同所有前置对象在签署检查点前一起核验，恢复中断的批次也须重新取证。仅当本次已核验数据并新签发普通清单，才并行回读数据与清单，等待两者全部核验通过再解密。已有清单、补录证明和独立恢复保持先验文档再读数据的顺序。[存储适配器](../../../app/service/audit/internal/data/objectlock/store.go)使用指定版本的 [GetObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html) 读取正文、版本、长度、合规锁模式、冻结与到期时间。锁字段不全时向同站同版本补查保留和冻结两项，证据冲突、重复或无法证明保护时停止推进。授权、站点、续期或回读之间不共享证明。
 
 **性能观测。** [归档进程](../../../app/service/audit/cmd/matrix-archive/main.go)的 `follow` 和 `publish` 可用 `-timings` 或 Compose 的 `MATRIX_ARCHIVE_TIMINGS=true` 开启[阶段耗时](../../../app/service/audit/internal/usecase/archive/timing.go)，默认关闭。用单调时钟累计每次尝试实际经过的微秒数。异步输出到标准错误，每行 JSON 含 `started`、`role`、`success`、`elapsed_us`、`stages_us` 及进程累计排队丢弃数 `dropped`。不记录租户、业务编号、地址、正文、SQL 或错误字符串。队列最多 64 条，满时丢弃诊断样本，诊断输出失败或进程退出可能缺尾。不能从日志推导成功订单数或恢复归档。
@@ -312,7 +316,7 @@ nginx_config:
 | --- | --- |
 | `claim`、`records`、`pack`、`claim_commit` | 预留及前序读取、受限取数、封包、显式提交各自计时。提交含驱动与网络往返 |
 | `intent`、`checkpoint` | 同类写入累计。首份意图随预留提交时只计写语句，独立写入含隐式提交。检查点包括核准、条件更新、回执与隐式提交 |
-| `notify_publisher`、`publication_wait`、`discovery`、`proof`、`verification` | 发送提示、等候发布、独立查版、版本证明与解包、链核验。并行取证计至汇合 |
+| `notify_publisher`、`publication_wait`、`discovery`、`proof`、`verification` | 发送提示、等候发布、独立查版、版本证明与解包、链核验。前置对象的并行查版与回读只在 `proof` 计至汇合，未命中后的查版等待计入 `discovery` |
 | `place`、`notify` | 发布端的授权校验与双站安放、发送完成提示。与签署端等待时间重叠，不能相加 |
 | 外部对照 | 以客户端提单至看到检查点度量端到端耗时。用同窗 [pg_stat_activity 和 pg_stat_io](https://www.postgresql.org/docs/18/monitoring-stats.html) 对照主库 `WalSync`、`WALWrite`、`SyncRep`、备库 WAL 接收和刷盘。采样命中数与耗时分开报告，不从两机墙钟差反推单次提交时间 |
 
