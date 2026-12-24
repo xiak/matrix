@@ -4,7 +4,9 @@ services:
     image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
     user: "1000:1000"
     entrypoint: ["/usr/bin/weed"]
-    command: ["server", "-dir=/data", "-master.telemetry=false", "-ip=127.0.0.1", "-ip.bind=127.0.0.1", "-s3", "-s3.ip.bind=0.0.0.0", "-s3.iam=false", "-s3.config=/etc/weed/identities.json", "-volume.max=12", "-master.volumeSizeLimitMB=128"]
+    # Two tenant collections filled all twelve slots in the dual-site trial.
+    # Leave room for filer metadata and the default collection on each site.
+    command: ["server", "-dir=/data", "-master.telemetry=false", "-ip=127.0.0.1", "-ip.bind=127.0.0.1", "-s3", "-s3.ip.bind=0.0.0.0", "-s3.iam=false", "-s3.config=/etc/weed/identities.json", "-volume.max=24", "-master.volumeSizeLimitMB=128"]
     networks: [vault]
     volumes:
       - media:/data

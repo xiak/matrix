@@ -88,9 +88,14 @@ func TestArchiveAuthorityRequiresFreshStrictSynchronousLeader(t *testing.T) {
 			<-run.Done()
 			return run.Err()
 		}
+		if calls == 2 {
+			// During promotion the health endpoint can change before PostgreSQL
+			// leaves recovery. Re-elect on read-only, never on an order conflict.
+			return &pgconn.PgError{Code: "25006"}
+		}
 		return d.ErrConflict
 	})
-	if !errors.Is(e, d.ErrConflict) || calls != 2 {
+	if !errors.Is(e, d.ErrConflict) || calls != 3 {
 		t.Fatal("lost session was retained or permanent conflict retried", e, calls)
 	}
 	for _, err := range []error{d.ErrUnproven, d.ErrDenied, d.ErrConflict, &pgconn.PgError{Code: "42501"}, &pgconn.PgError{Code: "23505"}} {

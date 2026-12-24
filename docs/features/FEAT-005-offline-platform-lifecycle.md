@@ -111,6 +111,44 @@ issuing intermediate and its backups separately. Initial enrollment,
 revocation at each relying party, CA replacement and server certificate
 maintenance remain operator responsibilities.
 
+### Node time health
+
+Clock diagnostics belong to the installation. A host administrator maintains
+the time service and the network path. For this optional Linux profile, admit
+a dedicated private time reference with `"Services": {"ntp": 123}`. Use the
+normal membership lifecycle. An existing node's service map is immutable.
+A check runs on the member being examined, including during join or drain.
+
+`mx platform cluster time-health` accepts the protected `--directory`, local
+`--node` and a different active `--reference` by name. It binds the local
+member's address, reads kernel synchronization status and obtains three
+[NTPv4](https://www.rfc-editor.org/rfc/rfc5905.html) observations with a
+one-second timeout each and a one-second interval between replies. Use
+`--format json` for monitoring. The report identifies the revision and
+observation time. `OffsetUS` is the median local time minus reference time.
+Positive means the node is ahead. `WorstOffsetUS` is the largest absolute
+offset. The range, maximum round-trip time and maximum root distance are
+also in microseconds. Root distance describes uncertainty upstream as well
+as on the local link. A small relative offset alone cannot establish UTC
+accuracy.
+
+| [Private LAN targets](../../app/service/installation/internal/cluster/time_health.go) | Warning starting at | Unhealthy starting at |
+| --- | ---: | ---: |
+| Worst offset | 10 ms | 50 ms |
+| Offset range | 5 ms | 20 ms |
+| Worst round-trip time | 10 ms | 100 ms |
+| Maximum root distance | — | 1 s |
+
+A missing or invalid reply, an upstream update older than one hour, a wall
+clock step over 5 ms relative to elapsed time, or an unsynchronized kernel
+also fails the check. Incomplete or stepped windows omit the measurement.
+Only `healthy` exits successfully. Warnings and unhealthy reports exit 5
+with `NODE_TIME_OUTSIDE_TARGET` on stderr. Invalid membership is an input
+error. Diagnose the host, upstream and bridge before admitting new duties.
+The command has no clock-setting, membership, election or write authority.
+Plain NTP relies on the protected network. It cannot authenticate a workload
+or replace mTLS, PostgreSQL fencing or the archive's own time checks.
+
 ## Local HTTPS proxy ingress
 
 The browser-session candidate additionally seals `MATRIX_BROWSER_ORIGIN` for
