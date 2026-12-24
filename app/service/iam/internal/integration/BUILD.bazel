@@ -6,6 +6,7 @@ go_test(
     srcs = [
         "authentication_recovery_postgres_test.go",
         "http_postgres_test.go",
+        "enterprise_postgres_test.go",
         "local_recovery_postgres_test.go",
     ],
     deps = [

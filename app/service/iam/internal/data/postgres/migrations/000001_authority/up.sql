@@ -1663,7 +1663,8 @@ DECLARE
         'iam.policy-attachment.created','iam.policy-attachment.revoked',
         'iam.platform-policy-attachment.created','iam.platform-policy-attachment.revoked');
     platform_lifecycle boolean := expected_action IN (
-        'iam.account.created','iam.account.disabled','iam.account.enabled','iam.account-root.credentials-recovered',
+        'iam.enterprise.created','iam.enterprise.account-added','iam.enterprise.limit-set',
+            'iam.account.created','iam.account.disabled','iam.account.enabled','iam.account-root.credentials-recovered',
         'iam.tenant.created','iam.tenant.disabled','iam.tenant.enabled','iam.tenant-administrator.recovered',
         'iam.installation-primary.credentials-recovered',
         'iam.platform-policy-attachment.created','iam.platform-policy-attachment.revoked');
@@ -1798,8 +1799,10 @@ BEGIN
             'iam.authenticator.recovery-started','iam.authenticator.recovered','iam.recovery-codes.regenerated'
         ) AND submitted_event ? 'iamDecisionId')
         OR (expected_action IN (
+            'iam.enterprise.created','iam.enterprise.account-added','iam.enterprise.limit-set',
             'iam.account.created', 'iam.account.disabled', 'iam.account.enabled',
             'iam.account-root.credentials-recovered', 'iam.account.alias-set','iam.security-settings.updated',
+            'iam.department.created','iam.department.updated','iam.department.deleted','iam.department.member-assigned',
             'iam.user.created', 'iam.user.updated', 'iam.user.deleted',
             'iam.user.permission-boundary.set','iam.user.permission-boundary.removed',
             'iam.policy.created','iam.policy.updated','iam.policy.deleted','iam.policy-version.created','iam.policy-version.deleted','iam.policy.default-version-set','iam.group.created','iam.group.updated','iam.group.deleted',

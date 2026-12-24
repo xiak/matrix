@@ -16,6 +16,7 @@ matrix_go_library(
         "enums.go",
         "local_recovery.go",
         "policy.go",
+        "enterprise.go",
         "product_authorization_release.go",
         "role.go",
         "secret.go",

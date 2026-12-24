@@ -28,6 +28,13 @@ const (
 )
 
 const (
+	ActionIAMEnterpriseCreated                      Action = "iam.enterprise.created"
+	ActionIAMEnterpriseAccountAdded                 Action = "iam.enterprise.account-added"
+	ActionIAMEnterpriseLimitSet                     Action = "iam.enterprise.limit-set"
+	ActionIAMDepartmentCreated                      Action = "iam.department.created"
+	ActionIAMDepartmentUpdated                      Action = "iam.department.updated"
+	ActionIAMDepartmentDeleted                      Action = "iam.department.deleted"
+	ActionIAMDepartmentMemberAssigned               Action = "iam.department.member-assigned"
 	ActionIAMAccountCreated                         Action = "iam.account.created"
 	ActionIAMAccountDisabled                        Action = "iam.account.disabled"
 	ActionIAMAccountEnabled                         Action = "iam.account.enabled"
@@ -174,6 +181,8 @@ const (
 )
 
 const (
+	TargetEnterprise            TargetKind = "ENTERPRISE"
+	TargetDepartment            TargetKind = "DEPARTMENT"
 	TargetAccount               TargetKind = "ACCOUNT"
 	TargetUser                  TargetKind = "USER"
 	TargetGroup                 TargetKind = "GROUP"
@@ -303,6 +312,13 @@ func ContractForAction(action Action) (ActionContract, bool) {
 }
 
 var allActions = []Action{
+	ActionIAMEnterpriseCreated,
+	ActionIAMEnterpriseAccountAdded,
+	ActionIAMEnterpriseLimitSet,
+	ActionIAMDepartmentCreated,
+	ActionIAMDepartmentUpdated,
+	ActionIAMDepartmentDeleted,
+	ActionIAMDepartmentMemberAssigned,
 	ActionIAMAccountCreated,
 	ActionIAMAccountDisabled,
 	ActionIAMAccountEnabled,
@@ -443,6 +459,13 @@ var allActions = []Action{
 }
 
 var actionContracts = map[Action]ActionContract{
+	ActionIAMEnterpriseCreated:        {Source: SourceIAM, Target: TargetEnterprise, Results: []Result{ResultSucceeded}, IAMDecisionRequired: true, UserActorRequired: true, PlatformOnly: true},
+	ActionIAMEnterpriseAccountAdded:   {Source: SourceIAM, Target: TargetEnterprise, Results: []Result{ResultSucceeded}, IAMDecisionRequired: true, UserActorRequired: true, PlatformOnly: true},
+	ActionIAMEnterpriseLimitSet:       {Source: SourceIAM, Target: TargetEnterprise, Results: []Result{ResultSucceeded}, IAMDecisionRequired: true, UserActorRequired: true, PlatformOnly: true},
+	ActionIAMDepartmentCreated:        {Source: SourceIAM, Target: TargetDepartment, Results: []Result{ResultSucceeded}, IAMDecisionRequired: true, UserActorRequired: true},
+	ActionIAMDepartmentUpdated:        {Source: SourceIAM, Target: TargetDepartment, Results: []Result{ResultSucceeded}, IAMDecisionRequired: true, UserActorRequired: true},
+	ActionIAMDepartmentDeleted:        {Source: SourceIAM, Target: TargetDepartment, Results: []Result{ResultSucceeded}, IAMDecisionRequired: true, UserActorRequired: true},
+	ActionIAMDepartmentMemberAssigned: {Source: SourceIAM, Target: TargetUser, Results: []Result{ResultSucceeded}, IAMDecisionRequired: true, UserActorRequired: true},
 	ActionIAMAccountCreated: {
 		Source: SourceIAM, Target: TargetAccount, Results: []Result{ResultSucceeded}, IAMDecisionRequired: true, PlatformOnly: true,
 	},

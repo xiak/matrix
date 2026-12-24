@@ -1747,6 +1747,25 @@
         ],
         "type": "object"
       },
+      "AccountEnterprise": {
+        "additionalProperties": false,
+        "properties": {
+          "enterprise": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Enterprise"
+              }
+            ]
+          }
+        },
+        "required": [
+          "enterprise"
+        ],
+        "type": "object"
+      },
       "AccountID": {
         "allOf": [
           {
@@ -2531,6 +2550,8 @@
           "iam.access-analyzer.set-disposition",
           "iam.policy-attachment-change.read",
           "iam.platform-policy-attachment-change.read",
+          "iam.enterprise.directory.read",
+          "iam.enterprise.directory.manage",
           "paas.execution-pool.create",
           "paas.execution-pool.read",
           "paas.execution-target.register",
@@ -2641,6 +2662,58 @@
           "action",
           "available",
           "resource"
+        ],
+        "type": "object"
+      },
+      "AddEnterpriseAccountRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/EnterpriseAccountOpening"
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "resourceVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "account",
+          "requestId",
+          "resourceVersion"
+        ],
+        "type": "object"
+      },
+      "AssignDepartmentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "departmentId": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+                "type": "string"
+              }
+            ]
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "resourceVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "departmentId",
+          "requestId",
+          "resourceVersion"
         ],
         "type": "object"
       },
@@ -3451,9 +3524,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -3528,9 +3601,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -3584,9 +3657,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -3640,9 +3713,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -3696,9 +3769,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -3752,9 +3825,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -3808,9 +3881,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -3864,9 +3937,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -3920,9 +3993,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -3976,9 +4049,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4032,9 +4105,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4088,9 +4161,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4144,9 +4217,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4200,9 +4273,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4256,9 +4329,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4312,9 +4385,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4368,9 +4441,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4424,9 +4497,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4480,9 +4553,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4536,9 +4609,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4592,9 +4665,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4648,9 +4721,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4704,9 +4777,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4760,9 +4833,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4816,9 +4889,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4872,9 +4945,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4928,9 +5001,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -4984,9 +5057,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5040,9 +5113,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5096,9 +5169,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5152,9 +5225,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5208,9 +5281,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5264,9 +5337,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5320,9 +5393,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5376,9 +5449,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5432,9 +5505,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5488,9 +5561,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5544,9 +5617,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5600,9 +5673,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5656,9 +5729,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5712,9 +5785,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5768,9 +5841,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5824,9 +5897,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5880,9 +5953,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5936,9 +6009,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -5992,9 +6065,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6048,9 +6121,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6104,9 +6177,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6160,9 +6233,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6216,9 +6289,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6272,9 +6345,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6328,9 +6401,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6384,9 +6457,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6440,9 +6513,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6496,9 +6569,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6552,9 +6625,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6608,9 +6681,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6664,9 +6737,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6720,9 +6793,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6776,9 +6849,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6832,9 +6905,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6888,9 +6961,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -6944,9 +7017,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7000,9 +7073,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7056,9 +7129,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7112,9 +7185,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7168,9 +7241,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7224,9 +7297,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7280,9 +7353,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7336,9 +7409,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7392,9 +7465,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7448,9 +7521,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7504,9 +7577,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7560,9 +7633,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7616,9 +7689,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7672,9 +7745,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7728,9 +7801,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7784,9 +7857,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7840,9 +7913,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7896,9 +7969,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -7952,9 +8025,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -8008,9 +8081,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -8064,9 +8137,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -8074,6 +8147,118 @@
                   "properties": {
                     "kind": {
                       "const": "POLICY_ATTACHMENT"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "iam.enterprise.directory.read"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
+                    "product": "iam",
+                    "revision": 15
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "ACCOUNT"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "iam.enterprise.directory.manage"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
+                    "product": "iam",
+                    "revision": 15
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "ACCOUNT"
                     }
                   }
                 },
@@ -12961,9 +13146,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13028,9 +13213,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13074,9 +13259,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13120,9 +13305,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13166,9 +13351,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13212,9 +13397,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13258,9 +13443,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13304,9 +13489,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13350,9 +13535,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13396,9 +13581,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13442,9 +13627,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13488,9 +13673,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13534,9 +13719,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13580,9 +13765,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13626,9 +13811,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13672,9 +13857,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13718,9 +13903,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13764,9 +13949,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13810,9 +13995,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13856,9 +14041,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13902,9 +14087,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13948,9 +14133,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -13994,9 +14179,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14040,9 +14225,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14086,9 +14271,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14132,9 +14317,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14178,9 +14363,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14224,9 +14409,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14270,9 +14455,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14316,9 +14501,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14362,9 +14547,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14408,9 +14593,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14454,9 +14639,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14500,9 +14685,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14546,9 +14731,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14592,9 +14777,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14638,9 +14823,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14684,9 +14869,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14730,9 +14915,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14776,9 +14961,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14822,9 +15007,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14868,9 +15053,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14914,9 +15099,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -14960,9 +15145,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15006,9 +15191,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15052,9 +15237,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15098,9 +15283,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15144,9 +15329,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15190,9 +15375,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15236,9 +15421,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15282,9 +15467,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15328,9 +15513,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15374,9 +15559,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15420,9 +15605,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15466,9 +15651,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15512,9 +15697,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15558,9 +15743,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15604,9 +15789,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15650,9 +15835,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15696,9 +15881,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15742,9 +15927,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15788,9 +15973,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15834,9 +16019,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15880,9 +16065,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15926,9 +16111,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -15972,9 +16157,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16018,9 +16203,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16064,9 +16249,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16110,9 +16295,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16156,9 +16341,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16202,9 +16387,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16248,9 +16433,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16294,9 +16479,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16340,9 +16525,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16386,9 +16571,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16432,9 +16617,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16478,9 +16663,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16524,9 +16709,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16570,9 +16755,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16616,9 +16801,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16662,9 +16847,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16708,9 +16893,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16754,9 +16939,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -16764,6 +16949,98 @@
                   "properties": {
                     "kind": {
                       "const": "POLICY_ATTACHMENT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "iam.enterprise.directory.read"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
+                    "product": "iam",
+                    "revision": 15
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "ACCOUNT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "iam.enterprise.directory.manage"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
+                    "product": "iam",
+                    "revision": 15
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "ACCOUNT"
                     }
                   }
                 },
@@ -21387,6 +21664,78 @@
         ],
         "type": "object"
       },
+      "CreateDepartmentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "parentId": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+                "type": "string"
+              }
+            ]
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "resourceVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "displayName",
+          "id",
+          "parentId",
+          "requestId",
+          "resourceVersion"
+        ],
+        "type": "object"
+      },
+      "CreateEnterpriseRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/EnterpriseAccountOpening"
+          },
+          "accountLimit": {
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "administrator": {
+            "$ref": "#/components/schemas/EnterpriseAdministratorOpening"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/ID"
+          }
+        },
+        "required": [
+          "account",
+          "accountLimit",
+          "administrator",
+          "displayName",
+          "id",
+          "requestId"
+        ],
+        "type": "object"
+      },
       "CreateGroupMembershipRequest": {
         "additionalProperties": false,
         "properties": {
@@ -21699,9 +22048,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -21766,9 +22115,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -21812,9 +22161,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -21858,9 +22207,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -21904,9 +22253,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -21950,9 +22299,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -21996,9 +22345,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22042,9 +22391,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22088,9 +22437,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22134,9 +22483,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22180,9 +22529,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22226,9 +22575,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22272,9 +22621,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22318,9 +22667,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22364,9 +22713,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22410,9 +22759,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22456,9 +22805,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22502,9 +22851,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22548,9 +22897,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22594,9 +22943,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22640,9 +22989,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22686,9 +23035,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22732,9 +23081,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22778,9 +23127,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22824,9 +23173,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22870,9 +23219,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22916,9 +23265,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -22962,9 +23311,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23008,9 +23357,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23054,9 +23403,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23100,9 +23449,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23146,9 +23495,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23192,9 +23541,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23238,9 +23587,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23284,9 +23633,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23330,9 +23679,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23376,9 +23725,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23422,9 +23771,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23468,9 +23817,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23514,9 +23863,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23560,9 +23909,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23606,9 +23955,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23652,9 +24001,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23698,9 +24047,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23744,9 +24093,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23790,9 +24139,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23836,9 +24185,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23882,9 +24231,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23928,9 +24277,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -23974,9 +24323,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24020,9 +24369,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24066,9 +24415,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24112,9 +24461,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24158,9 +24507,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24204,9 +24553,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24250,9 +24599,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24296,9 +24645,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24342,9 +24691,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24388,9 +24737,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24434,9 +24783,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24480,9 +24829,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24526,9 +24875,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24572,9 +24921,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24618,9 +24967,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24664,9 +25013,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24710,9 +25059,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24756,9 +25105,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24802,9 +25151,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24848,9 +25197,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24894,9 +25243,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24940,9 +25289,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -24986,9 +25335,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25032,9 +25381,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25078,9 +25427,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25124,9 +25473,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25170,9 +25519,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25216,9 +25565,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25262,9 +25611,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25308,9 +25657,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25354,9 +25703,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25400,9 +25749,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25446,9 +25795,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25492,9 +25841,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:a7edd37668d74dbc265e513d34008fc5321cbc9e105accf30eec4fa84e0953cc",
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
                     "product": "iam",
-                    "revision": 14
+                    "revision": 15
                   }
                 },
                 "requestTags": false,
@@ -25502,6 +25851,98 @@
                   "properties": {
                     "kind": {
                       "const": "POLICY_ATTACHMENT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "iam.enterprise.directory.read"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
+                    "product": "iam",
+                    "revision": 15
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "ACCOUNT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "iam.enterprise.directory.manage"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:e8ca8758db6499c41003a5198c0498678a771fb5f1a7ba30b9b2e109a95a7950",
+                    "product": "iam",
+                    "revision": 15
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "ACCOUNT"
                     }
                   }
                 },
@@ -30774,6 +31215,46 @@
             "if": {
               "properties": {
                 "action": {
+                  "const": "iam.enterprise.directory.read"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "iam.enterprise.directory.manage"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
                   "const": "paas.execution-pool.create"
                 }
               },
@@ -32631,6 +33112,9 @@
             "type": "array",
             "uniqueItems": true
           },
+          "enterpriseAdministrator": {
+            "type": "boolean"
+          },
           "identityKind": {
             "$ref": "#/components/schemas/IdentityKind"
           },
@@ -32753,6 +33237,24 @@
         ],
         "type": "object"
       },
+      "DeleteDepartmentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "requestId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "resourceVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requestId",
+          "resourceVersion"
+        ],
+        "type": "object"
+      },
       "DeleteGroupRequest": {
         "additionalProperties": false,
         "properties": {
@@ -32840,6 +33342,34 @@
         "required": [
           "requestId",
           "resourceVersion"
+        ],
+        "type": "object"
+      },
+      "Department": {
+        "additionalProperties": false,
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "parentId": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "required": [
+          "displayName",
+          "id",
+          "parentId"
         ],
         "type": "object"
       },
@@ -32947,6 +33477,237 @@
         },
         "required": [
           "challenge"
+        ],
+        "type": "object"
+      },
+      "Enterprise": {
+        "additionalProperties": false,
+        "properties": {
+          "accountCount": {
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "accountLimit": {
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "administratorId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "homeAccountId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "resourceVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "accountCount",
+          "accountLimit",
+          "administratorId",
+          "createdAt",
+          "displayName",
+          "homeAccountId",
+          "id",
+          "resourceVersion",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "EnterpriseAccountOpening": {
+        "additionalProperties": false,
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "initialPassword": {
+            "$ref": "#/components/schemas/Secret",
+            "writeOnly": true
+          },
+          "rootDisplayName": {
+            "type": "string"
+          },
+          "rootLoginName": {
+            "maxLength": 64,
+            "minLength": 3,
+            "pattern": "^[a-z][a-z0-9._-]{2,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "displayName",
+          "id",
+          "initialPassword",
+          "rootDisplayName",
+          "rootLoginName"
+        ],
+        "type": "object"
+      },
+      "EnterpriseAccounts": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Account"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "EnterpriseAdministratorOpening": {
+        "additionalProperties": false,
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "initialPassword": {
+            "$ref": "#/components/schemas/Secret",
+            "writeOnly": true
+          },
+          "loginName": {
+            "maxLength": 64,
+            "minLength": 3,
+            "pattern": "^[a-z][a-z0-9._-]{2,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "displayName",
+          "initialPassword",
+          "loginName"
+        ],
+        "type": "object"
+      },
+      "EnterpriseDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/Account"
+            },
+            "type": "array"
+          },
+          "enterprise": {
+            "$ref": "#/components/schemas/Enterprise"
+          }
+        },
+        "required": [
+          "accounts",
+          "enterprise"
+        ],
+        "type": "object"
+      },
+      "EnterpriseDirectory": {
+        "additionalProperties": false,
+        "properties": {
+          "accountId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/Account"
+            },
+            "type": "array"
+          },
+          "departments": {
+            "items": {
+              "$ref": "#/components/schemas/Department"
+            },
+            "type": "array"
+          },
+          "enterprise": {
+            "$ref": "#/components/schemas/Enterprise"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/EnterpriseMember"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "accountId",
+          "accounts",
+          "departments",
+          "enterprise",
+          "members"
+        ],
+        "type": "object"
+      },
+      "EnterpriseList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Enterprise"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "EnterpriseMember": {
+        "additionalProperties": false,
+        "properties": {
+          "departmentId": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+                "type": "string"
+              }
+            ]
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "loginName": {
+            "maxLength": 64,
+            "minLength": 3,
+            "pattern": "^[a-z][a-z0-9._-]{2,63}$",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PrincipalStatus"
+          },
+          "userId": {
+            "$ref": "#/components/schemas/ID"
+          }
+        },
+        "required": [
+          "departmentId",
+          "displayName",
+          "loginName",
+          "status",
+          "userId"
         ],
         "type": "object"
       },
@@ -35019,6 +35780,8 @@
                             "iam.access-key.set-network-restrictions",
                             "iam.access-key.set-status",
                             "iam.account.alias-set",
+                            "iam.enterprise.directory.manage",
+                            "iam.enterprise.directory.read",
                             "iam.group-membership.*",
                             "iam.group-membership.create",
                             "iam.group-membership.list",
@@ -35641,6 +36404,8 @@
                       "iam.access-key.set-network-restrictions",
                       "iam.access-key.set-status",
                       "iam.account.alias-set",
+                      "iam.enterprise.directory.manage",
+                      "iam.enterprise.directory.read",
                       "iam.group-membership.*",
                       "iam.group-membership.create",
                       "iam.group-membership.list",
@@ -35843,6 +36608,8 @@
                       "iam.access-key.set-network-restrictions",
                       "iam.access-key.set-status",
                       "iam.account.alias-set",
+                      "iam.enterprise.directory.manage",
+                      "iam.enterprise.directory.read",
                       "iam.group-membership.*",
                       "iam.group-membership.create",
                       "iam.group-membership.list",
@@ -36045,6 +36812,8 @@
                       "iam.access-key.set-network-restrictions",
                       "iam.access-key.set-status",
                       "iam.account.alias-set",
+                      "iam.enterprise.directory.manage",
+                      "iam.enterprise.directory.read",
                       "iam.group-membership.*",
                       "iam.group-membership.create",
                       "iam.group-membership.list",
@@ -36363,6 +37132,8 @@
                         "iam.account.read",
                         "iam.account.recover-root-credentials",
                         "iam.account.set-status",
+                        "iam.enterprise.directory.manage",
+                        "iam.enterprise.directory.read",
                         "iam.group.*",
                         "iam.group.create",
                         "iam.group.list",
@@ -36419,6 +37190,8 @@
                       "iam.account.read",
                       "iam.account.recover-root-credentials",
                       "iam.account.set-status",
+                      "iam.enterprise.directory.manage",
+                      "iam.enterprise.directory.read",
                       "iam.group.*",
                       "iam.group.create",
                       "iam.group.list",
@@ -39594,6 +40367,58 @@
                     "properties": {
                       "kind": {
                         "const": "POLICY_ATTACHMENT"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "iam.enterprise.directory.read"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "ACCOUNT"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "iam.enterprise.directory.manage"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "ACCOUNT"
                       }
                     }
                   }
@@ -42919,6 +43744,8 @@
                 "iam.access-analyzer.set-disposition",
                 "iam.policy-attachment-change.read",
                 "iam.platform-policy-attachment-change.read",
+                "iam.enterprise.directory.read",
+                "iam.enterprise.directory.manage",
                 "paas.execution-pool.create",
                 "paas.execution-pool.read",
                 "paas.execution-target.register",
@@ -46407,6 +47234,30 @@
         ],
         "type": "object"
       },
+      "SetEnterpriseLimitRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "accountLimit": {
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "resourceVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "accountLimit",
+          "requestId",
+          "resourceVersion"
+        ],
+        "type": "object"
+      },
       "SetRolePermissionBoundaryRequest": {
         "additionalProperties": false,
         "properties": {
@@ -47600,6 +48451,40 @@
         "required": [
           "change",
           "outcome"
+        ],
+        "type": "object"
+      },
+      "UpdateDepartmentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "parentId": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+                "type": "string"
+              }
+            ]
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "resourceVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "displayName",
+          "parentId",
+          "requestId",
+          "resourceVersion"
         ],
         "type": "object"
       },
@@ -49416,6 +50301,58 @@
           }
         },
         "summary": "Read account metadata and management capabilities as a platform operator"
+      }
+    },
+    "/v1/accounts/{accountId}/enterprise": {
+      "get": {
+        "operationId": "getAccountEnterprise",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountEnterprise"
+                }
+              }
+            },
+            "description": "Current authority state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Look up ownership without changing unassigned accounts"
       }
     },
     "/v1/accounts/{accountId}/lifecycle-completions/{commandRequestId}": {
@@ -52718,6 +53655,628 @@
           }
         ],
         "summary": "Get bootstrap status"
+      }
+    },
+    "/v1/enterprise": {
+      "get": {
+        "operationId": "getEnterpriseDirectory",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnterpriseDirectory"
+                }
+              }
+            },
+            "description": "Current authority state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read the current home account directory"
+      }
+    },
+    "/v1/enterprise/departments": {
+      "post": {
+        "operationId": "createDepartment",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDepartmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnterpriseDirectory"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Create a local department"
+      }
+    },
+    "/v1/enterprise/departments/{departmentId}": {
+      "post": {
+        "operationId": "updateDepartment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "departmentId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDepartmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnterpriseDirectory"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Rename or move a local department"
+      }
+    },
+    "/v1/enterprise/departments/{departmentId}/delete": {
+      "post": {
+        "operationId": "deleteDepartment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "departmentId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteDepartmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnterpriseDirectory"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Delete an empty local department"
+      }
+    },
+    "/v1/enterprise/members/{userId}": {
+      "post": {
+        "operationId": "assignDepartment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignDepartmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnterpriseDirectory"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Set or clear a local member assignment without changing grants"
+      }
+    },
+    "/v1/enterprises": {
+      "get": {
+        "operationId": "listEnterprises",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnterpriseList"
+                }
+              }
+            },
+            "description": "Current authority state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List enterprises as a platform operator"
+      },
+      "post": {
+        "operationId": "createEnterprise",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEnterpriseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnterpriseDetail"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Open the enterprise, home account, root and directory administrator atomically"
+      }
+    },
+    "/v1/enterprises/{enterpriseId}": {
+      "get": {
+        "operationId": "getEnterprise",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "enterpriseId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnterpriseDetail"
+                }
+              }
+            },
+            "description": "Current authority state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read one enterprise and its accounts"
+      }
+    },
+    "/v1/enterprises/{enterpriseId}/accounts": {
+      "get": {
+        "operationId": "listEnterpriseAccounts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "enterpriseId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnterpriseAccounts"
+                }
+              }
+            },
+            "description": "Current authority state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List the accounts owned by an enterprise"
+      },
+      "post": {
+        "operationId": "addEnterpriseAccount",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "enterpriseId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddEnterpriseAccountRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnterpriseDetail"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Provision a new account within the enterprise quota"
+      }
+    },
+    "/v1/enterprises/{enterpriseId}/limit": {
+      "post": {
+        "operationId": "setEnterpriseLimit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "enterpriseId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetEnterpriseLimitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnterpriseDetail"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Change the enterprise account limit"
       }
     },
     "/v1/groups": {

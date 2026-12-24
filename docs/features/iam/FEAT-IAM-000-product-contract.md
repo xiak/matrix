@@ -58,6 +58,7 @@ STS 固定表示 Security Token Service。服务长期密钥、登录 bearer 和
 | --- | --- | --- |
 | 产品变更/兼容 | 变更公告、API/语言/profile 版本、升级和回滚边界 | [011](./FEAT-IAM-011-acceptance.md) |
 | 账号域 | 开通/列表/详情/暂停/恢复、稳定归属、别名/realm、主账号保护 | [003](./FEAT-IAM-003-account-identities.md) |
+| 企业归属与本地目录 | 平台开通企业、租户限额与归属查询，首租户指定管理员维护本地部门与成员 | [003](./FEAT-IAM-003-account-identities.md#企业归属与本地目录)，显式组委派归 [004](./FEAT-IAM-004-groups-and-delegation.md#部门成员的显式组授权) |
 | 日常用户 | 独立凭据、创建/查询/停用/恢复/删除、自助资料、管理策略 | [003](./FEAT-IAM-003-account-identities.md) |
 | 用户组 | CRUD、成员加入移除、策略关联、直接/继承权限来源 | [004](./FEAT-IAM-004-groups-and-delegation.md) |
 | 策略权威 | 系统策略、稳定策略 ID、不可变版本、附件、单一评估器 | [002](./FEAT-IAM-002-policy-authority.md) |

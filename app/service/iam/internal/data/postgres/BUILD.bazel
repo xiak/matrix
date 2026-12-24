@@ -7,6 +7,7 @@ matrix_go_library(
         "access_analyzers.go",
         "access_keys.go",
         "accounts.go",
+        "enterprise.go",
         "audit.go",
         "authentication_recovery.go",
         "backup_custody.go",
