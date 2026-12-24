@@ -10,6 +10,7 @@ matrix_go_library(
         "replica.go",
         "restore.go",
         "seal.go",
+        "timing.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/audit/internal/usecase/archive",
     visibility = ["//app/service/audit:__subpackages__"],

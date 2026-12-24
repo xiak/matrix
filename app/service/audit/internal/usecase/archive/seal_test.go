@@ -32,9 +32,16 @@ type memory struct {
 
 var stopped = errors.New("interrupted")
 
-func (m *memory) Claim(_ context.Context, _ string, _ d.Binding) (State, error) {
+func (m *memory) Claim(ctx context.Context, _ string, _ d.Binding, reserve func(*State) error) (State, error) {
 	var s State
 	err := json.Unmarshal(encode(m.state), &s)
+	if err != nil {
+		return s, err
+	}
+	fresh := s.Pending == nil
+	if err = reserve(&s); err == nil && fresh && s.Pending != nil {
+		err = m.Save(ctx, &s, nil)
+	}
 	return s, err
 }
 func (m *memory) ObservedAt(_ context.Context) (time.Time, error) {
@@ -252,6 +259,32 @@ func TestTerminalVersionNeedsProofEvenAfterSuccessfulPublication(t *testing.T) {
 	w.Objects = m
 	if _, err := w.Run(t.Context(), "initial"); err != nil || !m.commit || m.puts != 2 {
 		t.Fatalf("retry must prove original versions: err=%v committed=%v writes=%d", err, m.commit, m.puts)
+	}
+}
+
+// A second read of the data is required after publication, even if
+// the previous proof was good and the final manifest is authentic.
+type expiredDataProof struct{ *memory }
+
+func (s expiredDataProof) Read(ctx context.Context, v d.Version) ([]byte, d.Proof, error) {
+	body, proof, err := s.memory.Read(ctx, v)
+	if strings.HasSuffix(v.Key, ".jsonl.gz.enc") && s.state.Pending != nil && s.state.Pending.Manifest.Key != "" {
+		proof.Hold = false
+	}
+	return body, proof, err
+}
+
+func TestFinalDataProofIsRequiredBeforeCommit(t *testing.T) {
+	w, m := fixture(t)
+	w.Objects = expiredDataProof{m}
+	var sample Timing
+	ctx := WithTimings(t.Context(), func(v Timing) { sample = v })
+	if _, err := w.Run(ctx, "initial"); !errors.Is(err, d.ErrUnproven) || m.commit || m.puts != 2 || sample.Success || sample.Role != "sign" {
+		t.Fatalf("data no longer protected: %v, committed=%t, writes=%d", err, m.commit, m.puts)
+	}
+	w.Objects = m
+	if _, err := w.Run(ctx, "initial"); err != nil || !m.commit || m.puts != 2 || !sample.Success {
+		t.Fatalf("resume: %v, committed=%t, writes=%d", err, m.commit, m.puts)
 	}
 }
 
@@ -541,6 +574,12 @@ func TestPairedPublicationProvesEachCopyAndReusesOnlyIdenticalVersions(t *testin
 		t.Fatal("unprotected delivery", e)
 	}
 	b.hold = true
+	var sample Timing
+	ctx := WithTimings(t.Context(), func(v Timing) { sample = v })
+	err := pub.Serve(ctx, onePublication{p}, func(context.Context) error { return nil }, nil)
+	if !errors.Is(err, stopped) || sample.Role != "publish" || sample.Success || len(sample.Stages) != 2 {
+		t.Fatalf("parallel placement and failed notification: %v %+v", err, sample)
+	}
 	if e := send(); e != nil || a.puts != 1 || b.puts != 1 {
 		t.Fatal("repeated publication", e)
 	}
@@ -561,5 +600,88 @@ func TestVerificationUsesSameClockAsSealAndFailsClosedOnSkew(t *testing.T) {
 		if _, err = w.Run(t.Context(), "initial"); !errors.Is(err, d.ErrUnproven) || m.commit {
 			t.Fatalf("accepted skew %v %v", shift, err)
 		}
+	}
+}
+
+// A stalled publication or clock correction must never hold the claim open.
+func TestBoundedReservation(t *testing.T) {
+	w, m := fixture(t)
+	for _, tc := range []struct {
+		name   string
+		limit  int
+		inline bool
+	}{
+		{"small", 10, true}, {"large", inlineRecords + 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := m.state
+			s.Request.Limit = tc.limit
+			if err := w.reserve(t.Context(), "initial", &s); err != nil || (s.Pending != nil) != tc.inline || len(m.objects) > 0 || m.commit {
+				t.Fatalf("reserve: %v, pending=%t", err, s.Pending != nil)
+			}
+		})
+	}
+	if _, err := w.Run(t.Context(), "wrong-id"); !errors.Is(err, d.ErrDenied) || m.commit || m.puts != 0 {
+		t.Fatal("wrong order id", err)
+	}
+	m.stopBefore = "ciphertext"
+	if _, err := w.Run(t.Context(), "initial"); !errors.Is(err, stopped) || m.state.Pending != nil || m.puts != 0 || m.commit {
+		t.Fatal("uncommitted intent became visible", err)
+	}
+	if _, err := w.Run(t.Context(), "initial"); err != nil || m.puts != 2 || !m.commit {
+		t.Fatal(err)
+	}
+	// A lagging primary must release the reservation before waiting for
+	// clock catch-up. A repair still needs a separate supplemental proof.
+	m.state.Request = d.Request{ID: "recover", Kind: "recovery", Reason: "repair", Approval: "proof", Limit: 1, Repair: 3}
+	m.state.Existing, m.commit = nil, false
+	m.state.Now = m.state.Head.Closed.Add(-time.Millisecond)
+	m.observed = m.state.Head.Closed.Add(time.Millisecond)
+	s := m.state
+	if err := w.reserve(t.Context(), "recover", &s); err != nil || s.Pending != nil || m.puts != 2 {
+		t.Fatal("prepared before time caught up", err)
+	}
+	if _, err := w.Run(t.Context(), "recover"); err != nil || !m.commit || m.puts != 5 {
+		t.Fatal("repair after clock catch-up", err)
+	}
+}
+
+type onePublication struct{ pending Pending }
+
+func (q onePublication) Publication(context.Context, bool) (string, Pending, error) {
+	return "batch", q.pending, nil
+}
+func (onePublication) Published(context.Context, *Signed) error          { return stopped }
+func (onePublication) Retained(context.Context, uint64) (*Signed, error) { return nil, nil }
+
+func TestTimingDoesNotBecomeAuditEvidence(t *testing.T) {
+	w, m := fixture(t)
+	var reports []Timing
+	ctx := WithTimings(t.Context(), func(v Timing) { reports = append(reports, v) })
+	m.stopBefore = "manifest"
+	if _, err := w.Run(ctx, "initial"); !errors.Is(err, stopped) || m.commit {
+		t.Fatal(err)
+	}
+	signed, err := w.Run(ctx, "initial")
+	if err != nil || !m.commit || m.puts != 2 || len(reports) != 2 || reports[0].Success || !reports[1].Success {
+		t.Fatalf("retry %v, reports %+v", err, reports)
+	}
+	if _, ok := reports[0].Stages["pack"]; !ok {
+		t.Fatal("missing preparation")
+	}
+	if _, ok := reports[1].Stages["pack"]; ok {
+		t.Fatal("repacked durable ciphertext")
+	}
+	if _, ok := reports[1].Stages["verification"]; !ok {
+		t.Fatal("missing verification")
+	}
+	for _, needle := range []string{"tenant-one", "mysql-42", "initial", "accepted", w.Binding.Keys, w.Binding.Target, string(signed.Document)} {
+		if bytes.Contains(encode(reports), []byte(needle)) {
+			t.Fatal("evidence or identifiers in timing output")
+		}
+	}
+	got, err := w.Run(t.Context(), "initial")
+	if err != nil || !bytes.Equal(encode(got), encode(signed)) || len(reports) != 2 {
+		t.Fatal("timing changed receipt or escaped attempt")
 	}
 }

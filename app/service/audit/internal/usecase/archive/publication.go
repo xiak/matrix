@@ -288,13 +288,24 @@ func (p Publisher) Serve(ctx context.Context, q Queue, maintenance, replicate fu
 		if last == id && time.Since(completed) < time.Second {
 			continue
 		}
-		if err = p.Publish(ctx, order, pending); err != nil {
+		attempt, finish := beginAttempt(ctx, "publish")
+		placed := Track(attempt, PlaceCopies)
+		// Time the join only. Concurrent site reads belong to the publisher,
+		// not to a signer proof or two concurrent updates of the same sample.
+		err = p.Publish(ctx, order, pending)
+		placed()
+		if err != nil {
+			finish(false)
 			if errors.Is(err, d.ErrOffline) {
 				continue
 			}
 			return err
 		}
-		if err = q.Published(ctx, pending.Permit); err != nil {
+		notified := Track(attempt, NotifySigner)
+		err = q.Published(ctx, pending.Permit)
+		notified()
+		finish(err == nil)
+		if err != nil {
 			return err
 		}
 		completed = time.Now()

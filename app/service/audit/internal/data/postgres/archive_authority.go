@@ -26,6 +26,7 @@ type ArchiveCluster struct {
 	suspended     map[string]bool
 	Scope, System string
 	Members       []ArchiveMember
+	Quorum        bool // Installation must explicitly pin Patroni quorum commit.
 }
 type ArchiveMember struct{ Name, Postgres, Primary string }
 
@@ -35,7 +36,7 @@ func (c ArchiveCluster) Bind(lease processmtls.Lease) (*ArchiveCluster, error) {
 	if c.Scope != lease.Directory.Installation || lease.TLS == nil || len(lease.TLS.Certificates) != 1 || lease.TLS.InsecureSkipVerify || lease.TLS.MinVersion < tls.VersionTLS12 || lease.TLS.RootCAs == nil || lease.TLS.ServerName != "" || len(c.Members) != 3 {
 		return nil, d.ErrDenied
 	}
-	r := ArchiveCluster{Scope: c.Scope, System: c.System, clientTLS: lease.TLS, suspended: map[string]bool{}}
+	r := ArchiveCluster{Scope: c.Scope, Quorum: c.Quorum, System: c.System, clientTLS: lease.TLS, suspended: map[string]bool{}}
 	domains := map[string]bool{}
 	for _, m := range c.Members {
 		n, ok := lease.Directory.Member(m.Name)
@@ -132,6 +133,7 @@ func (c ArchiveCluster) check(ctx context.Context, client *http.Client, m Archiv
 		Replication []struct {
 			State string
 			Sync  string `json:"sync_state"`
+			Name  string `json:"application_name"`
 		}
 	}
 	if e := readStatus(ctx, client, m.Primary+"/primary", &status); e != nil {
@@ -144,23 +146,56 @@ func (c ArchiveCluster) check(ctx context.Context, client *http.Client, m Archiv
 		return d.ErrDenied
 	}
 	var cfg struct {
-		Sync   bool `json:"synchronous_mode"`
-		Strict bool `json:"synchronous_mode_strict"`
-		TTL    int  `json:"ttl"`
+		Sync   json.RawMessage `json:"synchronous_mode"`
+		Count  int             `json:"synchronous_node_count"`
+		Strict bool            `json:"synchronous_mode_strict"`
+		TTL    int             `json:"ttl"`
+	}
+	// A quorum installation must declare its required replica count.
+	if !c.Quorum {
+		cfg.Count = 1
 	}
 	if e := readStatus(ctx, client, m.Primary+"/config", &cfg); e != nil {
 		return e
 	}
-	if !cfg.Sync || !cfg.Strict || cfg.TTL < 10 {
+	// Never infer authority from a non-empty mode or from async followers.
+	mode, expected := "true", "sync"
+	if c.Quorum {
+		mode, expected = `"quorum"`, "quorum"
+	}
+	if string(cfg.Sync) != mode || !cfg.Strict || cfg.TTL < 10 || cfg.Count < 1 || cfg.Count >= len(c.Members) {
 		return d.ErrUnproven
 	}
 	if age := time.Now().Unix() - status.Seen; age < -5 || age >= int64(cfg.TTL)/2 {
 		return noPrimary
 	}
+	// Every eligible standby must be a distinct, admitted peer. Do not
+	// accept a fast but unregistered sender in the commit set.
+	seen := make(map[string]bool)
 	for _, p := range status.Replication {
-		if p.State == "streaming" && p.Sync == "sync" {
-			return nil
+		if p.Sync != expected {
+			if p.Sync == "sync" || p.Sync == "quorum" {
+				return noPrimary
+			}
+			continue
 		}
+		admitted := false
+		for _, peer := range c.Members {
+			if peer.Name == p.Name && peer.Name != m.Name && !c.suspended[peer.Name] {
+				admitted = true
+				break
+			}
+		}
+		if !admitted || seen[p.Name] {
+			return d.ErrDenied
+		}
+		if p.State != "streaming" {
+			return noPrimary
+		}
+		seen[p.Name] = true
+	}
+	if len(seen) >= cfg.Count {
+		return nil
 	}
 	return noPrimary
 }
@@ -185,9 +220,10 @@ func (c ArchiveCluster) session(ctx context.Context, base *pgx.ConnConfig, m Arc
 	var identity, ready bool
 	e = db.QueryRow(ctx, `SELECT current_setting('cluster_name')=$1 AND system_identifier::text=$2,
        NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off'
-       AND current_setting('fsync')='on' AND current_setting('synchronous_commit')='remote_apply'
+       AND current_setting('fsync')='on' AND current_setting('full_page_writes')='on' AND current_setting('synchronous_commit')='remote_apply'
+       AND CASE WHEN $3 THEN current_setting('synchronous_standby_names') ~ '^ANY [12] [(]' ELSE current_setting('synchronous_standby_names') NOT LIKE 'ANY %' END
        AND current_setting('synchronous_standby_names') NOT IN ('','__patroni_strict_sync_replica_placeholder__')
-       FROM pg_control_system()`, c.Scope, c.System).Scan(&identity, &ready)
+       FROM pg_control_system()`, c.Scope, c.System, c.Quorum).Scan(&identity, &ready)
 	if e == nil && identity && ready {
 		return db, nil
 	}
