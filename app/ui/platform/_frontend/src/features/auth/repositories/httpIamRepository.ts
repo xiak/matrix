@@ -268,7 +268,7 @@ function requireAccountKind(wire: Record<string, unknown>, kind: string) {
   if (wire.apiVersion !== "iam.matrix.xiak.com/v1" || wire.kind !== kind) throw new Error("INVALID_IAM_RESPONSE");
 }
 
-function parseAccount(value: unknown): Account {
+export function parseAccount(value: unknown): Account {
   const wire = accountRecord(value);
   exactKeys(wire, ["apiVersion", "kind", "id", "displayName", "status", "rootIdentity", "loginAlias", "resourceVersion", "createdAt", "updatedAt"]);
   requireAccountKind(wire, "Account");
@@ -2475,8 +2475,10 @@ function parseUserPermissionBoundary(value: unknown, accountId: string, userId: 
 
 function parseAccountIdentity(value: unknown): AccountIdentity {
   const wire = accountRecord(value);
-  exactKeys(wire, ["apiVersion", "kind", "account", "user", "identityKind", "policySources", "permissionBoundary", "capabilities"]);
+  exactKeys(wire, ["apiVersion", "kind", "account", "user", "identityKind", "policySources", "permissionBoundary", "capabilities"], ["enterpriseAdministrator"]);
   requireAccountKind(wire, "CurrentIdentity");
+  if (wire.enterpriseAdministrator !== undefined && (typeof wire.enterpriseAdministrator !== "boolean" ||
+      wire.enterpriseAdministrator && wire.identityKind !== "USER")) throw new Error("INVALID_IAM_RESPONSE");
   if (!Array.isArray(wire.policySources) || wire.policySources.length > 256 ||
       (wire.identityKind !== "ROOT_IDENTITY" && wire.identityKind !== "USER")) throw new Error("INVALID_IAM_RESPONSE");
   const account = parseAccount(wire.account);
@@ -2516,7 +2518,8 @@ function parseAccountIdentity(value: unknown): AccountIdentity {
         : source.membership.userId !== user.id || wire.identityKind !== "USER")) ||
     policySources.some((source, index) => index > 0 && policySources[index - 1]!.attachment.id >= source.attachment.id)
   ) throw new Error("INVALID_IAM_RESPONSE");
-  return { account, user, identityKind: wire.identityKind, policySources, permissionBoundary, capabilities };
+  return { account, user, identityKind: wire.identityKind, policySources, permissionBoundary, capabilities,
+    ...(wire.enterpriseAdministrator === true ? { enterpriseAdministrator: true } : {}) };
 }
 
 function parseUserAccess(value: unknown): UserAccess {
@@ -3010,11 +3013,15 @@ export const httpAccountRepository: AccountRepository = {
     }
   },
   async createUser(credential, accountId, command) {
-    if (command.permissionBoundary !== null || !command.requestId || !accountId) throw new Error("INVALID_IAM_REQUEST");
+    if (!command.requestId || !accountId) throw new Error("INVALID_IAM_REQUEST");
+    const permissionBoundary = command.permissionBoundary === null ? null : {
+      policyId: accountIdentifier(command.permissionBoundary.policyId),
+      policyResourceVersion: accountVersion(command.permissionBoundary.policyResourceVersion)
+    };
     const value = await requestJSON<unknown>("/api/iam/v1/users", {
       method: "POST", headers: { ...accountHeaders(credential), "Content-Type": "application/json" },
       body: JSON.stringify({ loginName: command.loginName, displayName: command.displayName,
-        initialPassword: command.initialPassword, permissionBoundary: null, requestId: command.requestId })
+        initialPassword: command.initialPassword, permissionBoundary, requestId: command.requestId })
     });
     const user = parseUser(value);
     if (user.accountId !== accountId || user.loginName !== command.loginName || user.displayName !== command.displayName ||

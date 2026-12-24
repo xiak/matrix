@@ -2015,6 +2015,27 @@ describe("CAM-style access workspace", () => {
     await user.click(screen.getByRole("button", { name: "完成并返回" }));
     expect(await screen.findByRole("heading", { name: "lin" })).toBeTruthy();
   });
+  it("replaces the login hint on a duplicate and keeps focus while correcting multiple fields", async () => {
+    const { user, repository } = await open("create-user");
+    await screen.findByRole("heading", { name: "选择使用场景" });
+    await user.click(screen.getByRole("button", { name: "下一步" }));
+    const login = screen.getByLabelText("子用户名");
+    const hint = login.getAttribute("aria-describedby");
+    await user.type(login, "admin");
+    await user.click(screen.getByRole("button", { name: "下一步" }));
+    expect(document.activeElement).toBe(login);
+    const duplicate = screen.getByText("该登录名已存在，请使用其他名称。");
+    expect(login.getAttribute("aria-describedby")).toBe(duplicate.id);
+    expect(screen.getByRole("textbox", { description: duplicate.textContent! })).toBe(login);
+    await user.keyboard(".ops");
+    expect(document.activeElement).toBe(login);
+    expect((login as HTMLInputElement).value).toBe("admin.ops");
+    expect(login.getAttribute("aria-describedby")).toBe(hint);
+    expect(screen.getByRole("alert").textContent).toBe("请填写显示名称。");
+    await user.type(screen.getByLabelText("用户显示名称"), "Ops");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(repository.workspace!.execute).not.toHaveBeenCalled();
+  });
   it("validates access methods inline and preserves identity fields while localizing the error", async () => {
     const { user, repository } = await open("create-user");
     await screen.findByRole("heading", { name: "选择使用场景" });
@@ -2824,7 +2845,7 @@ describe("CAM-style access workspace", () => {
     expect(document.activeElement).toBe(screen.getByLabelText("名称"));
     await user.type(screen.getByLabelText("名称"), "deliveryteam");
     await user.click(screen.getByRole("button", { name: "下一步" }));
-    expect(screen.getByText("用户组名称已存在。")).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "名称", description: "用户组名称已存在。" })).toBe(document.activeElement);
     await user.clear(screen.getByLabelText("名称")); await user.type(screen.getByLabelText("名称"), "Draft Team");
     await user.click(screen.getByRole("button", { name: "下一步" }));
     await user.click(screen.getByRole("button", { name: "上一步" }));

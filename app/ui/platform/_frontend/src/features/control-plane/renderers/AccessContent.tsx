@@ -1,3 +1,4 @@
+import { TenantAffiliation } from "@/features/enterprise/renderers/Enterprises";
 import { useSearchParams } from "next/navigation";
 import { useConsoleNavigation } from "../routes/ConsoleNavigation";
 import { AccountAccessRenderer } from "@/features/auth/renderers/AccountAccessRenderer";
@@ -13,8 +14,9 @@ export function AccessContent({ pendingHref, view }: { pendingHref?: string | nu
   const requestedUserTab = view === "users" ? params.get("tab") : null;
   const userTab = requestedUserTab && ["identity", "access", "policies", "groups", "security", "keys"].includes(requestedUserTab) ? requestedUserTab as AccountUserDetailTab : undefined;
   const settingsSection = view === "settings" ? accountSettingsSection(params.get("section")) : undefined;
-  const viewKey = view === "policies" ? view : [view, entityId, policyMethod].join(":");
-  return <AccountAccessRenderer key={viewKey} view={view} entityId={entityId} policyMethod={policyMethod} settingsSection={settingsSection} userTab={userTab} onSettingsSectionChange={(section) => navigate(`/console/access/settings/?section=${section}`)} onNavigate={(next, id, method, nextUserTab) => {
+  const createAccount = view === "tenants" && params.get("action") === "create";
+  const viewKey = view === "policies" ? view : [view, entityId, policyMethod, createAccount].join(":");
+  return <AccountAccessRenderer affiliation={id => <TenantAffiliation id={id} />} key={viewKey} view={view} createAccount={createAccount} entityId={entityId} policyMethod={policyMethod} settingsSection={settingsSection} userTab={userTab} onSettingsSectionChange={(section) => navigate(`/console/access/settings/?section=${section}`)} onNavigate={(next, id, method, nextUserTab) => {
     const query = new URLSearchParams();
     if (id) query.set("id", id);
     if (next === "create-policy" && method) query.set("method", method);

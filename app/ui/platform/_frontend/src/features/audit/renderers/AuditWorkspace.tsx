@@ -40,7 +40,7 @@ import {
   type AuditResult
 } from "../domain/audit";
 import type { AuditRepository } from "../repositories/auditRepository";
-import { httpAuditRepository } from "../repositories/httpAuditRepository";
+import { httpAuditRepository, queryPlatformAudit } from "../repositories/httpAuditRepository";
 import { previewAuditRepository, previewAuditTenantId } from "../repositories/previewAuditRepository";
 import { EventTimeline } from "./EventTimeline";
 import styles from "./AuditWorkspace.module.css";
@@ -283,8 +283,9 @@ const resultStatuses = {
   UNSUPPORTED: "warning", EXPIRED: "neutral", DISCONNECTED: "warning", REVOKED: "neutral", REPLACED: "neutral", FAILED: "danger"
 } as const satisfies Record<AuditResult, string>;
 
-export function AuditWorkspace({ preview = false, tenantId: accountId }: { preview?: boolean; tenantId?: string }) {
+export function AuditWorkspace({ preview = false, tenantId: accountId, platform = false }: { preview?: boolean; tenantId?: string; platform?: boolean }) {
   const t = useTranslations("AuditService");
+  const scopeText = useTranslations("ConsoleScope");
   const collection = useTranslations("Collection");
   const format = useFormatter();
   const effectiveCredential = useEffectiveCredential();
@@ -325,7 +326,7 @@ export function AuditWorkspace({ preview = false, tenantId: accountId }: { previ
       setLoading(true);
       setError(null);
       try {
-        const next = await repository.query(credential, { ...request, cursor }, tenantId);
+        const next = platform ? await queryPlatformAudit(credential, { ...request, cursor }) : await repository.query(credential, { ...request, cursor }, tenantId);
         if (revision === loadRevision.current) setPage(next);
       } catch (reason) {
         if (revision === loadRevision.current) {
@@ -337,7 +338,7 @@ export function AuditWorkspace({ preview = false, tenantId: accountId }: { previ
         if (revision === loadRevision.current) setLoading(false);
       }
     })();
-  }, [credential, cursor, expireEffectiveCredential, refreshRevision, repository, request, tenantId]);
+  }, [credential, cursor, expireEffectiveCredential, platform, refreshRevision, repository, request, tenantId]);
 
   useEffect(() => () => { loadRevision.current += 1; }, []);
   useLayoutEffect(() => {
@@ -378,15 +379,16 @@ export function AuditWorkspace({ preview = false, tenantId: accountId }: { previ
   if (!preview && credential && tenantId && timelineSession === credential) return <EventTimeline key={tenantId} credential={credential} tenantId={tenantId} onBack={() => { setTimelineSession(undefined); setRefreshRevision((n) => n + 1); }} />;
   if (verifying) return <IntegrityWorkspace credential={credential} tenantId={tenantId} expireCredential={expireEffectiveCredential} repository={repository} onBack={() => setVerifying(false)} />;
 
+  const description = platform ? scopeText("platformLogHint") : t("description");
   const status = page ? t("directory.pageStatus", { page: pageIndex + 1, count: page.records.length }) : t("directory.loading");
   return <section className={styles.stack}>
-    <ContentPage.Heading title={t("title")} scrollKey="audit-records" actions={<ContentPage.Commands label={collection("pageActions")} primary={{ id: "verify", label: t("actions.verify"), icon: <ShieldCheck aria-hidden="true" />, onSelect: () => setVerifying(true) }} />} />
-    <Card aria-description={t("description")}>
-      <Card.Header className={styles.directoryHeader}><div><Typography.Title as="h2" level={3}>{t("directory.heading")}</Typography.Title><Typography.Text tone="muted">{t("description")}</Typography.Text></div><Badge>{preview ? t("preview") : t("live")}</Badge></Card.Header>
+    <ContentPage.Heading title={platform ? scopeText("platformLog") : t("title")} scrollKey="audit-records" actions={platform ? undefined : <ContentPage.Commands label={collection("pageActions")} primary={{ id: "verify", label: t("actions.verify"), icon: <ShieldCheck aria-hidden="true" />, onSelect: () => setVerifying(true) }} />} />
+    <Card aria-description={description}>
+      <Card.Header className={styles.directoryHeader}><div><Typography.Title as="h2" level={3}>{platform ? scopeText("platformLog") : t("directory.heading")}</Typography.Title><Typography.Text tone="muted">{description}</Typography.Text></div><Badge>{preview ? t("preview") : t("live")}</Badge></Card.Header>
       <Card.Body className={styles.stack}>
-        <HelpDisclosure label={t("boundary.title")}>{t("boundary.description")}</HelpDisclosure>
+        {!platform && <HelpDisclosure label={t("boundary.title")}>{t("boundary.description")}</HelpDisclosure>}
         <div className={styles.queryBar}>
-          {!preview && page && credential && <Button variant="secondary" onClick={() => setTimelineSession(credential)}>{t("events.title")}</Button>}
+          {!platform && !preview && page && credential && <Button variant="secondary" onClick={() => setTimelineSession(credential)}>{t("events.title")}</Button>}
           <Button aria-expanded={filtersOpen} aria-controls="audit-query-filters" ref={filterTrigger} type="button" variant="secondary" onClick={() => setFiltersOpen((value) => !value)}><ListFilter aria-hidden="true" />{t("filters.toggle")}{filterCount ? <Badge status="info">{t("filters.activeCount", { count: filterCount })}</Badge> : null}</Button>
           <Button aria-label={t("actions.refresh")} loading={loading} iconOnly size="small" type="button" variant="ghost" onClick={() => setRefreshRevision((value) => value + 1)}><RefreshCcw aria-hidden="true" /></Button>
         </div>

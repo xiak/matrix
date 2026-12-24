@@ -10,7 +10,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent
 } from "react";
-import { ChevronRight, ClipboardList, LogOut, MapPin, Repeat2, ShieldCheck } from "lucide-react";
+import { ChevronRight, ClipboardList, LogOut, MapPin, Monitor, Repeat2, ShieldCheck } from "lucide-react";
 import { HeaderPopover } from "./HeaderPopover";
 import styles from "./AccountMenu.module.css";
 
@@ -26,6 +26,8 @@ export type AccountIdentity = Readonly<{
 
 type AccountMenuProps = Readonly<{
   identity: AccountIdentity;
+  showIdentity?: boolean;
+  platform?: boolean;
   accessHref?: string | null;
   onLogout(): void;
   onOpenChange(open: boolean): void;
@@ -38,10 +40,17 @@ type AccountMenuProps = Readonly<{
 
 const accountMenuId = "global-account-menu";
 
-export function AccountMenu({ identity, administration = [], accessHref = "/console/access/", onLogout, onOpenChange, open, revoking, roleAccessHref, roleSessionActive = false }: AccountMenuProps) {
+export function AccountMenu({ identity, showIdentity, platform, administration = [], accessHref = "/console/access/", onLogout, onOpenChange, open, revoking, roleAccessHref, roleSessionActive = false }: AccountMenuProps) {
   const t = useTranslations("AccountMenu");
   const directory = useTranslations("ServiceDirectory");
+  const scope = useTranslations("ConsoleScope");
+  const context = platform ? scope("scopeLabel") : t("tenant");
+  const platformText = useTranslations("Platform");
   const links = [
+    ...(platform ? [
+      { href: "/console/access/settings/?section=personal-security", label: scope("personal"), hint: t("personalHint"), Icon: ShieldCheck },
+      { href: "/console/access/sessions/", label: platformText("sessions"), hint: t("sessionsHint"), Icon: Monitor }
+    ] : []),
     ...(accessHref ? [{ href: accessHref, label: t("access"), hint: t("accessHint"), Icon: ShieldCheck }] : []),
     ...(roleAccessHref ? [{ href: roleAccessHref, label: t("roleAccess"), hint: t("roleAccessHint"), Icon: Repeat2 }] : []),
     ...administration.map(({ id, href }) => ({
@@ -100,7 +109,7 @@ export function AccountMenu({ identity, administration = [], accessHref = "/cons
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={t(open ? "close" : "open", { name: identity.loginName })}
-        className={styles.trigger}
+        className={styles.trigger} data-identity={showIdentity || undefined}
         onClick={() => {
           if (!open) setActiveItem(0);
           onOpenChange(!open);
@@ -109,6 +118,7 @@ export function AccountMenu({ identity, administration = [], accessHref = "/cons
         title={t("account", { name: identity.loginName })}
         type="button"
       >
+        {showIdentity && <span className={styles.summary}><strong>{identity.loginName}</strong><span>{identity.accountType}</span></span>}
         <span aria-hidden="true" className={styles.avatar}>{initial}</span>
       </button>
 
@@ -131,10 +141,10 @@ export function AccountMenu({ identity, administration = [], accessHref = "/cons
               </header>
             </PanelSections.Section>
 
-            <PanelSections.Section aria-label={t("tenant")} role="group">
+            <PanelSections.Section aria-label={context} role="group">
               <dl className={styles.metadata}>
                 <div>
-                  <dt>{t("tenant")}</dt>
+                  <dt>{context}</dt>
                   <dd>
                     <strong title={identity.tenant.name}>{identity.tenant.name}</strong>
                     {identity.tenant.id && identity.tenant.id !== identity.tenant.name ? (

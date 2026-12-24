@@ -16,6 +16,21 @@
   background: var(--xiak-color-bg-overlay);
 }
 
+/* A continuous page uses the rail and toolbar as its structural boundaries. */
+.shellBase[data-continuous] {
+  --xiak-color-bg-sider: var(--xiak-color-bg-panel);
+  --console-divider: color-mix(in srgb, var(--xiak-color-text-strong) 8%, transparent);
+}
+.shellBase[data-continuous] .sider { border-right-color: transparent; }
+.shellBase[data-continuous] .contextHeader,
+.shellBase[data-continuous] .pageHeader { border-bottom-color: var(--console-divider); }
+.shellBase[data-continuous] .rail { border-right-color: color-mix(in srgb, var(--xiak-color-text-strong) 8%, transparent); }
+.shellBase[data-continuous] .railHeader::after { background: color-mix(in srgb, var(--xiak-color-text-strong) 8%, transparent); }
+.workspaceBody {
+  background: var(--xiak-color-bg-panel);
+  --xiak-border-subtle: var(--xiak-border-width) var(--xiak-border-style) var(--console-divider);
+}
+
 .sider {
   border-color: var(--xiak-color-border-subtle);
 }
@@ -372,39 +387,6 @@
 .contextItem[data-selected="true"] em {
   background: var(--xiak-color-accent-haze-hover);
   color: var(--xiak-color-text-strong);
-}
-
-.contextCallout {
-  display: flex;
-  align-items: center;
-  gap: var(--xiak-spacing-tight);
-  margin: var(--xiak-spacing-comfortable) var(--xiak-spacing-default);
-  border: var(--xiak-border-subtle);
-  border-radius: var(--xiak-radius-control);
-  padding: var(--xiak-spacing-default);
-  background: var(--xiak-color-bg-canvas);
-  font-size: var(--xiak-font-size-control);
-  font-weight: var(--xiak-font-weight-navigation);
-  line-height: var(--xiak-line-height-control);
-}
-
-.contextCallout > svg {
-  width: var(--xiak-icon-size);
-  height: var(--xiak-icon-size);
-  flex: none;
-  color: var(--xiak-color-status-success);
-}
-
-.contextCallout > div {
-  display: grid;
-  min-width: 0;
-}
-
-.contextCallout strong { font-weight: var(--xiak-font-weight-medium); }
-
-.contextCallout span {
-  color: var(--xiak-color-text-subtle);
-  font-size: var(--xiak-font-size-caption);
 }
 
 .mobileMenuButton {
