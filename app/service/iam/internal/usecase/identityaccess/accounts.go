@@ -70,6 +70,18 @@ func (service *Authority) CurrentIdentity(ctx context.Context, credential iamv1.
 		}
 		result = iamv1.CurrentIdentity{APIVersion: iamv1.APIVersion, Kind: "CurrentIdentity", Account: account,
 			User: user, IdentityKind: identityKind, PolicySources: sources, Capabilities: capabilities}
+		if identityKind == iamv1.IdentityUser && !user.MustChangePassword {
+			read, err := projectCapability(binding, iamv1.ActionIAMEnterpriseDirectoryRead, iamv1.ResourceReference{Kind: iamv1.ResourceAccount, ID: string(account.ID)}, iamv1.AuthorizationResourceInstance, "", now)
+			if err != nil {
+				return err
+			}
+			if read.Available {
+				result.EnterpriseAdministrator, err = tx.IsEnterpriseAdministrator(ctx, account.ID, user.ID)
+				if err != nil {
+					return err
+				}
+			}
+		}
 		result.PermissionBoundary = iamv1.UserPermissionBoundary{APIVersion: iamv1.APIVersion, Kind: "UserPermissionBoundary", AccountID: account.ID, UserID: user.ID, ResourceVersion: user.ResourceVersion}
 		if subject.Boundary.Version != nil {
 			result.PermissionBoundary.Policy = &iamv1.PolicyVersionReference{PolicyID: subject.Boundary.Version.PolicyID, VersionID: subject.Boundary.Version.ID, ContentDigest: subject.Boundary.Version.ContentDigest}
@@ -982,6 +994,14 @@ func (service *Authority) CreateAccount(ctx context.Context, credential iamv1.Se
 	if iamv1.ValidateCreateAccountRequest(request) != nil || authority.ValidatePassword(request.InitialPassword) != nil {
 		return iamv1.Account{}, ErrInvalidArgument
 	}
+	return withAccountAuthorization(service, ctx, credential, iamv1.ActionIAMAccountCreate, iamv1.AuthorizationResourceCollection, iamv1.AuthorizationCollectionCreate,
+		iamv1.ResourceReference{Kind: iamv1.ResourceAccount, ID: "collection"}, request.RequestID,
+		func(ctx context.Context, tx Transaction, subject SessionCredential, decision iamv1.AuthorizationDecision, now time.Time) (iamv1.Account, error) {
+			return service.openAccount(ctx, tx, subject, decision, request, now)
+		})
+}
+
+func (service *Authority) openAccount(ctx context.Context, tx Transaction, subject SessionCredential, decision iamv1.AuthorizationDecision, request iamv1.CreateAccountRequest, now time.Time) (iamv1.Account, error) {
 	digest, err := digestSanitized("account-create", struct {
 		ID                                          iamv1.AccountID
 		DisplayName, LoginName, RootName, RequestID string
@@ -990,26 +1010,22 @@ func (service *Authority) CreateAccount(ctx context.Context, credential iamv1.Se
 	if err != nil {
 		return iamv1.Account{}, err
 	}
-	return withAccountAuthorization(service, ctx, credential, iamv1.ActionIAMAccountCreate, iamv1.AuthorizationResourceCollection, iamv1.AuthorizationCollectionCreate,
-		iamv1.ResourceReference{Kind: iamv1.ResourceAccount, ID: "collection"}, request.RequestID,
-		func(ctx context.Context, tx Transaction, subject SessionCredential, decision iamv1.AuthorizationDecision, now time.Time) (iamv1.Account, error) {
-			hash, err := service.passwords.Hash(request.InitialPassword)
-			if err != nil {
-				return iamv1.Account{}, ErrUnavailable
-			}
-			id, err := service.config.NewID("principal")
-			if err != nil {
-				return iamv1.Account{}, ErrUnavailable
-			}
-			event, err := service.newTenantLifecycleEvent(subject, decision, auditv1.ActionIAMAccountCreated,
-				auditv1.TargetReference{Kind: auditv1.TargetAccount, ID: string(request.ID)}, digest, request.RequestID, now)
-			if err != nil {
-				return iamv1.Account{}, err
-			}
-			return tx.CreateAccount(ctx, AccountMutation{ActorAccountID: subject.Subject.Organization.ID, ActorPrincipalID: subject.Subject.Principal.ID,
-				DecisionID: decision.ID, Account: iamv1.InitialOrganization{ID: request.ID, DisplayName: request.DisplayName},
-				Root: BootstrapAdministrator{ID: iamv1.PrincipalID(id), LoginName: request.RootLoginName, DisplayName: request.RootDisplayName, PasswordHash: hash}, AuditEvent: event})
-		})
+	hash, err := service.passwords.Hash(request.InitialPassword)
+	if err != nil {
+		return iamv1.Account{}, ErrUnavailable
+	}
+	id, err := service.config.NewID("principal")
+	if err != nil {
+		return iamv1.Account{}, ErrUnavailable
+	}
+	event, err := service.newTenantLifecycleEvent(subject, decision, auditv1.ActionIAMAccountCreated,
+		auditv1.TargetReference{Kind: auditv1.TargetAccount, ID: string(request.ID)}, digest, request.RequestID, now)
+	if err != nil {
+		return iamv1.Account{}, err
+	}
+	return tx.CreateAccount(ctx, AccountMutation{ActorAccountID: subject.Subject.Organization.ID, ActorPrincipalID: subject.Subject.Principal.ID,
+		DecisionID: decision.ID, Account: iamv1.InitialOrganization{ID: request.ID, DisplayName: request.DisplayName},
+		Root: BootstrapAdministrator{ID: iamv1.PrincipalID(id), LoginName: request.RootLoginName, DisplayName: request.RootDisplayName, PasswordHash: hash}, AuditEvent: event})
 }
 
 func (service *Authority) SetAccountStatus(ctx context.Context, credential iamv1.Secret, id iamv1.AccountID, request iamv1.SetAccountStatusRequest) (iamv1.Account, error) {

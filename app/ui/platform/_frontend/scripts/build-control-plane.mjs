@@ -22,15 +22,19 @@ for (const path of ["src", "public", "scripts"]) {
 const inputs = [
   "package.json", "package-lock.json", "next.config.mjs", "tsconfig.json", "public", "scripts",
   "src/infrastructure", "src/i18n", "src/preferences", "src/styles", "src/ui",
-  "src/features/auth", "src/features/audit", "src/features/devops",
-  "src/features/control-plane/domain/selection.ts", "src/features/control-plane/domain/resources.ts",
-  "src/features/control-plane/domain/managedServiceProduct.ts",
-  "src/features/control-plane/renderers/InstalledServices.tsx",
-  "src/features/control-plane/renderers/AccessContent.tsx",
-  "src/features/control-plane/repositories/installedProducts.ts",
-  "src/features/control-plane/routes/ConsoleNavigation.tsx",
-  "src/features/control-plane/routes/ControlPlaneLayout.tsx",
-  "src/features/control-plane/routes/ControlPlaneLayout.module.css",
+  "src/features/auth", "src/features/audit", "src/features/devops", "src/features/enterprise",
+  ...[
+    "domain", "scenes/serviceDirectory.ts", "scenes/consoleScene.ts",
+    "application/consoleUiStore.ts", "application/useConsoleAccess.ts",
+    "repositories/installedProducts.ts", "repositories/controlPlaneRepository.ts",
+    "routes/ControlPlaneLayout.tsx", "routes/ConsoleNavigation.tsx", "routes/parseControlPlaneRoute.ts",
+    "renderers/ConsoleFrame.tsx", "renderers/ConsoleShellRenderer.module.css",
+    "renderers/ConsoleHeaderBar.tsx", "renderers/ConsoleHeader.module.css", "renderers/ScopeHeader.tsx",
+    "renderers/ProductMenu.tsx", "renderers/ProductLauncher.module.css",
+    "renderers/AccessContent.tsx", "renderers/InstalledServices.tsx",
+    ...["HeaderPopover", "AccountMenu", "ConsoleOverview"].flatMap((name) =>
+      [`renderers/${name}.tsx`, `renderers/${name}.module.css`])
+  ].map((file) => `src/features/control-plane/${file}`),
   "src/app/layout.tsx", "src/app/page.tsx", "src/app/providers.tsx", "src/app/error.tsx",
   "src/app/not-found.tsx", "src/app/not-found.module.css",
   "src/app/ApplicationLoadRecovery.tsx", "src/app/ApplicationLoadRecovery.module.css",
@@ -46,14 +50,15 @@ await writeFile(resolve(output, "src/app/console/layout.tsx"),
 for (const name of ["en", "zh-CN"]) {
   const path = resolve(output, `src/i18n/messages/${name}.json`);
   const messages = JSON.parse(await readFile(path, "utf8"));
-  // Existing IAM policy documents may refer to permissions from another
-  // profile. Keep the labels needed to read them, without its service catalog.
-  messages.ServiceDirectory = { services: Object.fromEntries(["audit", "devops", "iam", "applications"]
-    .map((key) => [key, { name: messages.ServiceDirectory.services[key].name }])) };
-  messages.Console = { managedServices: messages.Console.managedServices };
-  for (const key of ["RegionScope", "Dashboard", "ServiceNavigation",
-    "ApplicationDeploymentManagement", "LogService", "GlobalSearch", "Notifications",
-    "ConsoleMetrics", "ConsoleValues", "ServiceActivation", "ManagedService", "ServiceWorkflow", "CloudExperience"]) {
+  // This entry imports the shared shell, without registering combined
+  // product routes. Retain shared navigation and IAM policy labels only.
+  for (const [id, service] of Object.entries(messages.ServiceDirectory.services)) {
+    if (!["audit", "regions"].includes(id)) messages.ServiceDirectory.services[id] = { name: service.name };
+  }
+  messages.ManagedService = { installationPhases: messages.ManagedService.installationPhases };
+  for (const key of ["RegionScope", "Dashboard", "ApplicationDeploymentManagement",
+    "LogService", "GlobalSearch", "Notifications", "ConsoleMetrics", "ConsoleValues",
+    "ServiceActivation", "ServiceWorkflow", "CloudExperience"]) {
     delete messages[key];
   }
   await writeFile(path, JSON.stringify(messages));

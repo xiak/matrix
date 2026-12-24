@@ -464,6 +464,7 @@ export type AuthorizationProfileDirectory = {
 };
 
 export type AccountIdentity = {
+  enterpriseAdministrator?: boolean;
   account: Account;
   user: User;
   identityKind: IdentityKind;
@@ -639,7 +640,7 @@ export type CreateUserCommand = Readonly<{
   loginName: string;
   displayName: string;
   initialPassword: string;
-  permissionBoundary: null;
+  permissionBoundary: Readonly<{ policyId: string; policyResourceVersion: number }> | null;
   requestId: string;
 }>;
 

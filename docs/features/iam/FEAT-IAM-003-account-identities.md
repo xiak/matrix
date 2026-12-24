@@ -18,10 +18,38 @@
 | IAM-ID-08 | 删除/停用用户不改变已有资源、Operation 和审计归属；恢复不激活旧 session |
 | IAM-ID-09 | 原 root 凭据恢复不换 owner、不授平台、不启用暂停账号；平台 primary 仍需离线限定能力 |
 | IAM-ID-10 | 账号开通、停复用、原 root 凭据恢复及 User 资料/状态命令在提交结果不确定后，原 USER 可在新的浏览器会话中按原操作、目标、requestId 和预期版本只读查询永久完成事实；查询不重放写入、不证明秘密输入相同，也不替代当前权限校验 |
+| IAM-ID-11 | 平台在一个事务中开通企业、首租户、独立 Root 与日常管理员。增开租户受企业限额约束，保留无企业归属的账号 |
+| IAM-ID-12 | 首租户指定管理员只维护本地部门、归属和岗位调整。企业名下其他 Account 的授权及登录仍独立 |
 
 ## 详细设计
 
 复用现有 `login_index.account_owner` 所证明的原 primary、原 USER ID 与 credential generation，并迁移成显式、不可转让的 root relation；不把该旧索引布尔值继续当领域真相。Account 与 User 有独立 resourceVersion。不可撤销的 root 关系取代旧管理员 binding 保底，日常管理员附件可正常撤销。
+
+### 企业归属与本地目录
+
+遵循 [ADR-0005 §2.7](../../architecture/ADR-0005-cloud-solutions.md#27-统一云账号与独立成本责任)。`Enterprise` 保存企业资料、首租户、指定管理员、Account 上限及并发版本。Account ID 仍标识唯一的资源和安全边界。企业归属、部门归属、成本责任和授权各自独立。读写均使用现有 IAM 会话。接口字段、请求和响应以 [IAM OpenAPI](../../../api/iam/v1/openapi.json) 为准。
+
+| 操作 | 权限和约束 |
+| --- | --- |
+| 平台 `GET /v1/enterprises`、`/{enterpriseId}`、`/{enterpriseId}/accounts` 及 `GET /v1/accounts/{accountId}/enterprise` | 安装级 `iam.account.read` 集合查询。历史账号和系统账号返回 `enterprise: null`，不存在返回 404。平台视图不返回成员目录 |
+| 平台 `POST /v1/enterprises` | 安装级 `iam.account.create`。沿用开户、凭据散列和 Root 生命周期回执。独立管理员使用首租户普通 USER、显式策略附件和独立初始密码。Root 用全局唯一的裸登录名，普通 USER 用 `loginName@accountId` 或别名，两者均强制首次改密。无代登接口 |
+| 平台 `POST /v1/enterprises/{enterpriseId}/accounts`、`/limit` | 同一安装级开户权限。上限 1～10000，已停用的租户仍计数。只接受本事务同一操作者、授权决定和请求下新建的 Account，禁止收编任何既有账号。企业行锁、版本及唯一归属约束保护并发增开 |
+| 首租户 `GET /v1/enterprise` | IAM Profile 15 的 `iam.enterprise.directory.read`，资源为本租户 ACCOUNT 实例。额外检查指定管理员关系。返回企业及所属租户元数据、本租户部门与非 Root 的本地 USER。服务主体和已删除人员不可见 |
+| 首租户 `POST /v1/enterprise/departments`、`/{departmentId}`、`/{departmentId}/delete` 与 `POST /v1/enterprise/members/{userId}` | 同时需要目录读取、`iam.enterprise.directory.manage` 和指定关系。主体限定登录会话，租户从会话取得。父部门和成员必须在本租户。禁止环、同级重名、删除含子部门或人员的部门。一个成员至多一个部门。显式 null 表示移至顶层或解除归属，缺字段拒绝。停用成员可解除归属 |
+
+仅指定管理员具有有效目录读取权限时，`GET /v1/auth/me` 返回 `enterpriseAdministrator: true`。每次请求均重新鉴权，Root、平台管理员及其他账号同名用户不因其身份得到目录权限。普通成员的授权与撤销见 [004](FEAT-IAM-004-groups-and-delegation.md#部门成员的显式组授权)。外部目录及跨账号组织策略范围归 [012](FEAT-IAM-012-external-integrations.md)。
+
+企业从版本 1 开始。其后的限额、增开租户、部门树及成员归属写入携带同一企业的 `resourceVersion` 和 `requestId`。变更在 IAM 可串行化事务内验证并推进版本，写入审计 outbox 和去重记录，任一步骤失败整体回滚。操作、目标、公开字段和预期版本相同的重试须通过当前鉴权，返回当前视图，不重复写入、轮换密码或证明密码输入相同。复用请求号改变意图、版本过期、超额或树冲突返回 409。账号自身的状态、User 和组授权继续使用各自的版本。平台变更进入安装审计链，人员和部门变更进入首租户审计链。
+
+#### 增量部署与验证
+
+在隔离还原库预演并保留升级前可恢复备份。先完成 Audit 迁移与消费者更新，使其识别新增事件。暂停旧 IAM 写入和调度，使用本次同一版本的 IAM 迁移器及原安装凭据、产品授权目录执行完整 apply 与 verify，再启用新 IAM API 和工作进程。迁移 `000025_enterprise_directory` 与既有迁移共同提交，不单独执行 SQL，不重复初始化，不复制或重置历史密码，不自动绑定存量租户。核验旧账号、原服务身份、授权 Profile 与审计消费后再开放入口。Profile 14 保留供历史证据解释，旧进程无法使用新的当前 Profile。迁移失败保留原事务状态，升级后回退需隔离新写入并恢复配套数据与二进制，禁止直接降级旧 IAM。
+
+`TestIAMEnterpriseDirectoryPostgres` 在独立 PostgreSQL 18.4 上用受限运行角色验证开户末尾故障回滚、重试、末位并发竞争、两种登录、同名异租户隔离、目录变更和重复迁移。通过真实 IAM HTTP 处理链检查账号保留、实际授权和撤权。两家企业的 19 条变更事件在独立 Audit 库通过 `audit.assert_event`。使用 `c4a8c6872` 的迁移器和服务创建旧库及历史租户后，增量迁移前后的 Account、Root、用户、凭据和安装回执快照一致，原有登录与服务身份仍可用。浏览器和签名安装验收分别归控制台与安装 owner。
+
+在开发安装的隔离副本上用 `b73434585` 复验 IAM Profile 15。PostgreSQL 18.4 重跑迁移和校验前后，`accounts`、`account_roots`、`principals`、`user_credentials`、`service_credentials` 和 `bootstrap_receipts` 的行数和内容摘要一致。存量系统账号没有被纳入新企业。通过控制台会话并发争用企业最后一个租户名额，一次 200、一次 409。失败方查询归属返回 404。成功方重放不再增加租户数和版本，修改原意图重放或满额增开返回 409。
+
+两家企业使用相同的本地管理员登录名和相同的部门 ID，目录各自独立。双向跨企业调岗和读取对方企业、租户归属均返回 403，成员归属和版本保持原值。同一企业的第二租户 Root 无法访问首租户目录。按事件 ID 对账，开户与配额变更落在安装链，部门变更落在首租户链。组授权的独立验证见[部门成员的显式组授权](FEAT-IAM-004-groups-and-delegation.md#部门成员的显式组授权)。
 
 ### 对象与投影
 

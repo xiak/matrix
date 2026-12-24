@@ -125,7 +125,7 @@ function TenantDirectory({ scene }: { scene: AccountAccessScene }) {
   </Tabs.Root>;
 }
 
-type AccountAccessRendererProps = { view?: AccountAccessView; entityId?: string; policyMethod?: string; userTab?: AccountUserDetailTab; settingsSection?: AccountSettingsSection; onSettingsSectionChange?(section: AccountSettingsSection): void; onNavigate(view: AccountAccessView, id?: string, method?: PolicyCreationMethod, userTab?: AccountUserDetailTab): void };
+type AccountAccessRendererProps = { affiliation?(id: string): React.ReactNode; createAccount?: boolean; view?: AccountAccessView; entityId?: string; policyMethod?: string; userTab?: AccountUserDetailTab; settingsSection?: AccountSettingsSection; onSettingsSectionChange?(section: AccountSettingsSection): void; onNavigate(view: AccountAccessView, id?: string, method?: PolicyCreationMethod, userTab?: AccountUserDetailTab): void };
 
 function AccountAccessInitialLoading({ entityId, view }: { entityId?: string; view: AccountAccessView }) {
   const t = useTranslations("AccountAccess");
@@ -183,7 +183,7 @@ export function AccountAccessRenderer(props: AccountAccessRendererProps) {
   return <ManagedAccountAccessRenderer {...props} />;
 }
 
-function ManagedAccountAccessRenderer({ view = "overview", entityId, policyMethod, userTab, settingsSection = defaultAccountSettingsSection, onSettingsSectionChange, onNavigate }: AccountAccessRendererProps) {
+function ManagedAccountAccessRenderer({ view = "overview", affiliation, createAccount, entityId, policyMethod, userTab, settingsSection = defaultAccountSettingsSection, onSettingsSectionChange, onNavigate }: AccountAccessRendererProps) {
   const t = useTranslations("AccountAccess");
   const w = useTranslations("IamWorkspace");
   const access = useAccountAccess();
@@ -241,7 +241,7 @@ function ManagedAccountAccessRenderer({ view = "overview", entityId, policyMetho
       view === "overview" ? <AccountOverview scene={scene} onNavigate={onNavigate} /> :
       view === "users" ? <AccountUserDirectory key={workspace ? `${entityId ?? "users"}:${userTab ?? "identity"}` : entityId ?? "users"} entityId={entityId} initialDetailTab={userTab} onChangeDetailTab={(id, tab) => onNavigate("users", id, undefined, tab)} scene={scene} onCreate={() => onNavigate("create-user")} onOpen={onNavigate} /> :
       view === "create-user" ? <CreateUserWizard onBack={() => onNavigate("users")} /> :
-      view === "tenants" && access.accountLifecycle ? <LiveAccountTenants client={access.accountLifecycle} scene={scene} /> :
+      view === "tenants" && access.accountLifecycle ? <LiveAccountTenants accountId={entityId} backToList={() => onNavigate("tenants")} affiliation={affiliation} client={access.accountLifecycle} scene={scene} onCloseCreate={createAccount ? () => onNavigate("tenants") : undefined} /> :
       view === "tenants" ? <TenantDirectory scene={scene} /> :
       view === "settings" ? settingsSection === "sign-in" ? <UserSettings key={scene.accountVersion} scene={scene} />
         : workspace ? <AccessSecuritySettings onOpenPersonalSecurity={() => onSettingsSectionChange?.("personal-security")} section={settingsSection} workspace={workspace} />

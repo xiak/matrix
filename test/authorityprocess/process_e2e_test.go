@@ -55,6 +55,7 @@ import (
 	devopsmigration "github.com/xiak/matrix/app/service/devops/migration"
 	iammigration "github.com/xiak/matrix/app/service/iam/migration"
 	installationrelease "github.com/xiak/matrix/app/service/installation/release"
+	"github.com/xiak/matrix/app/service/installation/test/platformfixture"
 	paasmigration "github.com/xiak/matrix/app/service/paas/migration"
 	productonboarding "github.com/xiak/matrix/test/managedserviceonboarding"
 )
@@ -969,6 +970,10 @@ func runAuthorityProcessMode(
 	sourceTrustRoot := devopsRuntimeRoots["devops-source-trust"]
 	binaries := buildAuthorityBinaries(t, ctx, root, temporary, mode == authorityProcessFull || mode == authorityProcessEvents)
 	bootstrap := processBootstrap(t)
+	if mode == authorityProcessDirectoryPerformance {
+		// Platform discovery validates the installation's canonical ID.
+		bootstrap.InstallationID = "mxi-873a21b6af7e479bace1deafc10261be"
+	}
 	enrollmentAuthority := writeProcessEnrollmentAuthority(t, temporary, bootstrap.InstallationID)
 	node := nodeFixture(t, temporary, bootstrap.InstallationID)
 	bootstrapBytes, err := iamv1.EncodeBootstrapDocument(bootstrap)
@@ -1534,43 +1539,80 @@ func runAuthorityProcessMode(
 		return
 	}
 	if mode == authorityProcessDirectoryPerformance {
+		// The installation administrator can open accounts but cannot enter a
+		// tenant's console. Seed and exercise this entire journey as its Root.
+		opened := performJSON(t, http.MethodPost, iamEndpoint+"/v1/accounts", adminLogin.Credential, map[string]any{
+			"id": browserAccountID, "displayName": "Directory performance", "rootLoginName": browserRootLoginName,
+			"rootDisplayName": "Directory owner", "initialPassword": initialReaderPassword, "requestId": "directory-open",
+		})
+		var account iamv1.Account
+		if opened.Status != http.StatusCreated || json.Unmarshal(opened.Body, &account) != nil ||
+			iamv1.ValidateAccount(account) != nil || account.ID != browserAccountID {
+			t.Fatalf("open directory account status=%d", opened.Status)
+		}
+		owner := loginIAM(t, iamEndpoint, browserRootLoginName, initialReaderPassword, "directory-owner-login")
+		sensitive = append(sensitive, owner.Credential)
+		if owner.Session.AccountID != account.ID || owner.Session.PrincipalID != account.RootIdentity.PrincipalID {
+			t.Fatal("directory login escaped its tenant")
+		}
+		changePasswordIAM(t, iamEndpoint, owner.Credential, initialReaderPassword, changedReaderPassword, "directory-owner-password")
 		teams := []string{"sales", "billing", "catalog", "finance", "orders", "checkout", "search", "support", "payroll", "logistics", "delivery", "metrics", "warehouse", "refund", "routing", "audit"}
 		for site, suffix := range []string{"", "-north", "-south", "-east", "-west"} {
 			for i, team := range teams {
 				name := team + suffix
-				createIAMUser(t, iamEndpoint, adminLogin.Credential, name+".operator",
+				createIAMUser(t, iamEndpoint, owner.Credential, name+".operator",
 					fmt.Sprintf("%s Service Operator %02d", name, site*len(teams)+i+1), initialDeveloperPassword, "matrix-directory-create-"+name)
 			}
 		}
+		// Preserve the 129th application in the last window, without relying
+		// on access to the installation verification application.
+		createPaaSApplication(t, paasEndpoint, owner.Credential, "directory-tail", "directory-tail", "directory-tail", http.StatusCreated)
 		for i := 1; i <= iamv1.MaxCustomerPolicies; i++ {
 			id := fmt.Sprintf("checkout-service-%03d", i)
-			createPaaSApplication(t, paasEndpoint, adminLogin.Credential, paasv1.ResourceID(id), id, "directory-"+id, http.StatusCreated)
+			createPaaSApplication(t, paasEndpoint, owner.Credential, paasv1.ResourceID(id), id, "directory-"+id, http.StatusCreated)
 			document := iamv1.PolicyDocument{LanguageVersion: iamv1.PolicyLanguageVersion, Scope: iamv1.AuthorityScopeTenant,
 				Statements: []iamv1.PolicyStatement{{SID: "selected-application", Effect: iamv1.PolicyAllow,
 					Actions:   []iamv1.Action{iamv1.ActionPaaSApplicationRead},
 					Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceApplication, Match: iamv1.PolicyResourceExact, ID: id}}}}}
-			response := performJSON(t, http.MethodPost, iamEndpoint+"/v1/policies", adminLogin.Credential,
+			response := performJSON(t, http.MethodPost, iamEndpoint+"/v1/policies", owner.Credential,
 				iamv1.CreatePolicyRequest{DisplayName: "Read " + id, Document: document, RequestID: "directory-policy-" + id})
 			var policy iamv1.PolicyDetail
-			if response.Status != http.StatusCreated || json.Unmarshal(response.Body, &policy) != nil || iamv1.ValidatePolicyDetail(policy) != nil {
+			if response.Status != http.StatusCreated || json.Unmarshal(response.Body, &policy) != nil || iamv1.ValidatePolicyDetail(policy) != nil || policy.Policy.AccountID != account.ID {
 				t.Fatalf("create application policy %d status=%d", i, response.Status)
 			}
 		}
-		proveDirectoryBatchRollback(t, ctx, admin, paasEndpoint, adminLogin.Credential)
+		proveDirectoryBatchRollback(t, ctx, admin, paasEndpoint, owner.Credential)
 		waitAllPaaSOutboxDelivered(t, ctx, admin)
 		waitAllIAMOutboxDelivered(t, ctx, admin)
-		server, _, closeBrowser := startIAMConsoleBrowser(t, ctx, root, t.TempDir(), iamEndpoint, auditEndpoint, paasEndpoint, start)
+		// The combined console must discover PaaS through the same signed
+		// inventory, live readiness checks and IAM decision as an installation.
+		platformEnv, err := platformfixture.ReleaseEnvironment(t.TempDir())
+		if err != nil {
+			t.Fatal("prepare directory release", err)
+		}
+		address := freeAddress(t)
+		platformEndpoint := "http://" + address
+		platform := start(buildAuthorityBinary(t, ctx, root, temporary, "matrix-platform", "./app/service/installation/cmd/matrix-platform"), append(platformEnv,
+			"MATRIX_BROWSER_ORIGIN="+browserProcessOrigin, "MATRIX_PLATFORM_LISTEN_ADDRESS="+address,
+			"MATRIX_PLATFORM_INSTALLATION_ID="+bootstrap.InstallationID, "MATRIX_PLATFORM_IAM_ENDPOINT="+iamEndpoint,
+			"MATRIX_PLATFORM_PAAS_ENDPOINT="+paasEndpoint,
+			"MATRIX_PLATFORM_IAM_CREDENTIAL_FILE="+writeProtectedFile(t, temporary, "platform-iam", []byte(platformServiceCredential))))
+		waitHTTPStatus(t, ctx, platform, platformEndpoint+"/ready", http.StatusOK)
+		server, _, closeBrowser := startIAMConsoleBrowserWithHandler(t, ctx, root, t.TempDir(), iamEndpoint, auditEndpoint, paasEndpoint,
+			start, func(mux http.Handler) http.Handler {
+				return iamConsoleBrowserFixtureHandler(mux, make(chan struct{}, 16), nil)
+			}, browserUpstream{"/api/platform/", "/api/platform", platformEndpoint})
 		defer closeBrowser()
-		browser := exec.CommandContext(ctx, "node", filepath.Join(root, "test", "authorityprocess", "directory_performance.mjs"), server.URL)
-		browser.Env = append(os.Environ(), "MATRIX_DIRECTORY_TEST_PASSWORD="+changedAdminPassword)
+		browser := exec.CommandContext(ctx, "node", filepath.Join(root, "test", "authorityprocess", "directory_performance.mjs"), server.URL, browserRootLoginName, browserAccountID)
+		browser.Env = append(os.Environ(), "MATRIX_DIRECTORY_TEST_PASSWORD="+changedReaderPassword)
 		output, err := browser.CombinedOutput()
-		t.Log(strings.ReplaceAll(string(output), changedAdminPassword, "[redacted]"))
+		t.Log(strings.ReplaceAll(string(output), changedReaderPassword, "[redacted]"))
 		if err != nil {
 			t.Fatalf("directory performance: %v", err)
 		}
 		waitAllPaaSOutboxDelivered(t, ctx, admin)
 		waitDirectoryAudit(t, ctx, admin)
-		if chain := verifyAudit(t, auditEndpoint, adminLogin.Credential); chain.State != auditv1.VerificationVerified || !chain.Complete {
+		if chain := verifyAudit(t, auditEndpoint, owner.Credential); chain.TenantID != auditv1.TenantID(account.ID) || chain.State != auditv1.VerificationVerified || !chain.Complete {
 			t.Fatal("incomplete directory audit chain")
 		}
 		return
@@ -15421,6 +15463,7 @@ func startIAMConsoleBrowserWithHandler(
 	root, temporary, iamEndpoint, auditEndpoint, paasEndpoint string,
 	start func(string, []string) *childProcess,
 	wrap func(http.Handler) http.Handler,
+	extra ...browserUpstream,
 ) (*httptest.Server, *childProcess, func()) {
 	t.Helper()
 	uiAddress := freeAddress(t)
@@ -15435,7 +15478,7 @@ func startIAMConsoleBrowserWithHandler(
 	transport.MaxConnsPerHost = 8
 	transport.MaxIdleConnsPerHost = 8
 	transport.ResponseHeaderTimeout = 15 * time.Second
-	mux := iamConsoleBrowserUpstreams(t, transport, iamEndpoint, auditEndpoint, paasEndpoint, "http://"+uiAddress)
+	mux := iamConsoleBrowserUpstreams(t, transport, iamEndpoint, auditEndpoint, paasEndpoint, "http://"+uiAddress, extra...)
 	listenAddress, err := browserFixtureListenAddress(
 		os.Getenv("MATRIX_IAM_PERMISSION_BROWSER_BIND_IP"),
 		os.Getenv("MATRIX_IAM_PERMISSION_AWARE_BROWSER"),
@@ -15791,16 +15834,19 @@ func TestPermissionBrowserProbePreservesAuthority(t *testing.T) {
 	}
 }
 
-func iamConsoleBrowserUpstreams(t *testing.T, transport *http.Transport, iamEndpoint, auditEndpoint, paasEndpoint, uiEndpoint string) *http.ServeMux {
+type browserUpstream struct{ prefix, strip, endpoint string }
+
+func iamConsoleBrowserUpstreams(t *testing.T, transport *http.Transport, iamEndpoint, auditEndpoint, paasEndpoint, uiEndpoint string, extra ...browserUpstream) *http.ServeMux {
 	t.Helper()
 	mux := http.NewServeMux()
-	for _, route := range []struct{ prefix, strip, endpoint string }{
+	routes := []browserUpstream{
 		{"/api/iam/", "/api/iam", iamEndpoint},
 		{"/api/audit/", "/api/audit", auditEndpoint},
 		{"/api/paas/", "/api/paas", paasEndpoint},
 		{"/api/managed-services/", "/api", paasEndpoint},
 		{"/", "", uiEndpoint},
-	} {
+	}
+	for _, route := range append(routes, extra...) {
 		target, err := url.Parse(route.endpoint)
 		if err != nil {
 			t.Fatal("invalid local browser upstream")

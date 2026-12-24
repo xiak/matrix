@@ -824,14 +824,15 @@ type ActionCapability struct {
 // Missing capabilities are an invalid response, not implicit denial. Entry
 // capabilities never stand in for a different owner or concrete-resource read.
 type CurrentIdentity struct {
-	APIVersion         string                 `json:"apiVersion"`
-	Kind               string                 `json:"kind"`
-	Account            Account                `json:"account"`
-	User               User                   `json:"user"`
-	IdentityKind       IdentityKind           `json:"identityKind"`
-	PolicySources      []PolicyGrantSource    `json:"policySources"`
-	PermissionBoundary UserPermissionBoundary `json:"permissionBoundary"`
-	Capabilities       []ActionCapability     `json:"capabilities"`
+	EnterpriseAdministrator bool                   `json:"enterpriseAdministrator,omitempty"`
+	APIVersion              string                 `json:"apiVersion"`
+	Kind                    string                 `json:"kind"`
+	Account                 Account                `json:"account"`
+	User                    User                   `json:"user"`
+	IdentityKind            IdentityKind           `json:"identityKind"`
+	PolicySources           []PolicyGrantSource    `json:"policySources"`
+	PermissionBoundary      UserPermissionBoundary `json:"permissionBoundary"`
+	Capabilities            []ActionCapability     `json:"capabilities"`
 }
 
 type UserAccess struct {

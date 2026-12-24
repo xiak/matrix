@@ -43,6 +43,9 @@ type Repository interface {
 }
 
 type Transaction interface {
+	IsEnterpriseAdministrator(context.Context, iamv1.AccountID, iamv1.PrincipalID) (bool, error)
+	ReadEnterprise(context.Context, AccountRead, EnterpriseQuery) (EnterpriseView, error)
+	ApplyEnterpriseChange(context.Context, EnterpriseMutation) error
 	TransactionTime(context.Context) (time.Time, error)
 	CheckCurrentAuthorizationProfiles(context.Context) error
 	CurrentAuthorizationProfiles(context.Context) ([]iamv1.AuthorizationProfile, error)

@@ -52,6 +52,7 @@ go_test(
         "//app/service/iam/migration",
         "//app/service/installation/nodeconfig",
         "//app/service/installation/release",
+        "//app/service/installation/test/platformfixture",
         "//app/service/installation/test/postgresqlha",
         "//app/service/paas/migration",
         "//test/managedserviceonboarding",
