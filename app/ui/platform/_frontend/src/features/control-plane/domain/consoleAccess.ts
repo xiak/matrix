@@ -7,6 +7,8 @@ export function consoleAccess(identity: AccountIdentity) {
       c.resource.kind === kind && c.resource.id === id);
   const platform = may("iam.account.read", "collection");
   const owner = !platform && identity.identityKind === "ROOT_IDENTITY";
+  const directory = !platform && identity.identityKind === "USER" && identity.enterpriseAdministrator === true;
+  const provision = platform && may("iam.account.create", "collection");
   const views = new Set<AccountAccessView>(["overview", "sessions", "settings", "role-access"]);
   if (may("iam.user.list")) {
     views.add("users");
@@ -28,7 +30,7 @@ export function consoleAccess(identity: AccountIdentity) {
   if (may("iam.access-key.list", identity.user.id, "USER")) views.add("keys");
   if (may("iam.access-analyzer.list") || may("iam.access-analyzer.create")) views.add("access-analysis");
   if (may("iam.security-report.create")) views.add("security-reports");
-  return { platform, owner, views, accountSettings: may("iam.security-settings.read"), signIn: may("iam.account.alias-set") };
+  return { platform, owner, directory, provision, views, accountSettings: may("iam.security-settings.read"), signIn: may("iam.account.alias-set") };
 }
 
 export type ConsoleAccess = ReturnType<typeof consoleAccess>;

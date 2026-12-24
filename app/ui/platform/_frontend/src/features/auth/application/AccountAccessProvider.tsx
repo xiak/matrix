@@ -3173,9 +3173,10 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
   // Route activation pauses reads, not the originating Session's frozen command.
   // Keep that command while another service is visible; expose actions only in IAM.
   const retainedUserCreation = useLiveUserCreation({
-    active: Boolean(!repository.workspace && scene?.isRoot && scene.canCreateUsers && scene.accountEnabled &&
+    active: Boolean(!repository.workspace && scene && (scene.isRoot || scene.creationBoundary) && scene.canCreateUsers && scene.accountEnabled &&
       scene.accountId === tenantId && verifiedIdentityOwner?.session === viewSession && verifiedIdentityOwner.repository === repository),
-    accountId: tenantId, credential: credential ?? undefined, rootUserId: scene?.currentUserId,
+    accountId: tenantId, credential: credential ?? undefined, rootUserId: scene?.rootUserId,
+    permissionBoundary: scene?.creationBoundary,
     sessionRevision, repository, onExpired: expireUserCreationOwner, onCreated: refreshCreatedUserDirectory
   });
   const userCreation = active ? retainedUserCreation : null;

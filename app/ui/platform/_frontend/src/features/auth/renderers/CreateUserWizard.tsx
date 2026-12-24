@@ -33,19 +33,21 @@ export function CreateUserWizard({ onBack }: { onBack(): void }) {
   const [passwordMode, setPasswordMode] = useState("auto");
   const [profile, setProfile] = useState<PreviewUserProfile>({ consoleAccess: true, programmaticAccess: false, passwordResetRequired: true, loginProtection: true, tags: [] });
   const [permissions, setPermissions] = useState<UserPermissions>({ policyIds: [], groupIds: [] });
-  const [boundaryChoice, setBoundaryChoice] = useState("");
+  const [chosenBoundary, setBoundaryChoice] = useState("");
   const [errors, setErrors] = useState<Errors>({});
   const [previewComplete, setComplete] = useState(false);
   const workspace = access.workspace;
   const scene = access.scene;
   const preview = Boolean(workspace);
+  const delegated = !preview ? scene?.creationBoundary : null;
+  const boundaryChoice = delegated?.policyId ?? chosenBoundary;
   const creation = access.userCreation;
   const liveState = creation?.state;
   const complete = previewComplete || (!preview && liveState?.phase === "applied");
   const steps: Step[] = preview ? ["type", "identity", "permissions", "tags", "review"] : ["identity", "permissions", "review"];
   const current = steps[step] ?? "review";
   const busy = access.busy || access.loading || liveState?.phase === "submitting" || (liveState?.phase === "applied" && liveState.read === "checking");
-  const dirty = Boolean(login || name || password || permissions.policyIds.length || permissions.groupIds.length || boundaryChoice || profile.tags.length || persona !== "person"
+  const dirty = Boolean(login || name || password || permissions.policyIds.length || permissions.groupIds.length || chosenBoundary || profile.tags.length || persona !== "person"
     || passwordMode !== "auto" || !profile.consoleAccess || profile.programmaticAccess || !profile.passwordResetRequired || !profile.loginProtection);
   const requestLeave = useAccessDraft({ dirty: (dirty || liveState?.phase === "unknown") && !complete, busy, title: t(liveState?.phase === "unknown" ? "liveLeaveTitle" : "cancelTitle"), description: t(liveState?.phase === "unknown" ? "liveLeaveHint" : "cancelHint"), form });
   useEffect(() => {
@@ -108,7 +110,7 @@ export function CreateUserWizard({ onBack }: { onBack(): void }) {
     submitting.current = true;
     setPassword("");
     const accepted = preview
-      ? Boolean(await access.executeWorkspace({ kind: "create-subuser", loginName: login.trim(), displayName: name.trim(), profile, ...permissions, boundaryPolicyId: boundaryChoice === "none" ? null : boundaryChoice }))
+      ? Boolean(await access.executeWorkspace({ kind: "create-subuser", loginName: login.trim(), displayName: name.trim(), profile, ...permissions, boundaryPolicyId: !delegated && boundaryChoice === "none" ? null : boundaryChoice }))
       : Boolean(await creation!.create({ loginName: login.trim(), displayName: name.trim(), initialPassword: password }));
     submitting.current = false;
     if (accepted) { if (preview) setComplete(true); }
@@ -166,17 +168,18 @@ export function CreateUserWizard({ onBack }: { onBack(): void }) {
               <section className={styles.boundarySection} aria-labelledby={`${id}-boundary-title`}>
                 <div><h3 id={`${id}-boundary-title`}>{t("delegationCeiling")}</h3><p className={styles.muted}>{t("delegationCeilingHint")}</p></div>
                 <HelpDisclosure label={t("boundaryHelp")}>{t("boundaryDoesNotGrant")}</HelpDisclosure>
+                {delegated ? <Alert>{t("delegated", { policy: delegated.policyId, version: delegated.policyResourceVersion })}</Alert> :
                 <FormField id={`${id}-boundary`} label={t("permissionBoundary")} hint={t(preview ? "permissionBoundaryHint" : "liveBoundaryHint")} error={errorText("boundary")}>
                   <Select id={`${id}-boundary`} aria-required="true" aria-invalid={Boolean(errors.boundary)} aria-describedby={[`${id}-boundary-hint`, errorFor("boundary")].filter(Boolean).join(" ")}
                     value={boundaryChoice} placeholder={t("chooseBoundary")} options={[{ value: "none", label: t("explicitNoBoundary") }, ...(workspace?.policies ?? []).map((policy) => ({ value: policy.id, label: `${policy.name} · ${policy.id}` }))]}
                     onValueChange={(value) => { setBoundaryChoice(value); clearError("boundary"); }} />
-                </FormField>
+                </FormField>}
               </section>
             </div> : null}
             {current === "tags" ? <div className={styles.tags}><p className={styles.muted}>{t("tagHint")}</p><TagEditor value={profile.tags} onChange={(tags) => updateProfile({ tags })} error={errorText("tags")} labels={{ key: (index) => t("tagKey", { index }), value: (index) => t("tagValue", { index }), remove: (index) => t("removeTag", { index }), add: t("addTag"), empty: t("noTagsHint"), count: t("tagCount", { count: profile.tags.length }) }} /></div> : null}
             {current === "review" ? <div className={styles.review}><Alert status={elevated ? "warning" : "info"}>{elevated ? preview ? t("widePermissionWarning") : a("adminGrantWarning") : t("reviewHint")}</Alert>
               <section><div className={styles.reviewHeading}><h3>{t("basicInfo")}</h3><Button size="small" variant="ghost" onClick={() => changeStep(steps.indexOf("identity"))}>{t("editIdentity")}</Button></div><dl><div><dt>{a("userType")}</dt><dd>{a("child")}</dd></div><div><dt>{a("ownership")}</dt><dd>{scene.accountName} · {scene.accountId}</dd></div><div><dt>{a("childLogin")}</dt><dd>{login.trim()}</dd></div><div><dt>{a("displayName")}</dt><dd>{name.trim()}</dd></div><div><dt>{a("qualifiedLogin")}</dt><dd>{login.trim()}@{scene.loginAlias ?? scene.accountId}</dd></div><div><dt>{t("accessMethods")}</dt><dd>{[!preview || profile.consoleAccess ? t("consoleAccess") : "", preview && profile.programmaticAccess ? t("programmaticAccess") : ""].filter(Boolean).join(" · ")}</dd></div>{!preview || profile.consoleAccess ? <div><dt>{a("initialPassword")}</dt><dd>{preview && passwordMode === "auto" ? t("autoPassword") : a("passwordReady")}</dd></div> : null}{preview && profile.consoleAccess ? <><div><dt>{t("forceReset")}</dt><dd>{t(profile.passwordResetRequired ? "enabled" : "disabled")}</dd></div><div><dt>{t("loginProtection")}</dt><dd>{t(profile.loginProtection ? "enabled" : "disabled")}</dd></div></> : null}</dl></section>
-              <section><div className={styles.reviewHeading}><h3>{t("steps.permissions")}</h3><Button size="small" variant="ghost" onClick={() => changeStep(steps.indexOf("permissions"))}>{t("editPermissions")}</Button></div><dl><div><dt>{t("direct")}</dt><dd>{(workspace?.policies ?? []).filter((policy) => permissions.policyIds.includes(policy.id)).map((policy) => <Badge key={policy.id}>{policy.name}</Badge>)}{!permissions.policyIds.length ? a("noGrantLabel") : null}</dd></div><div><dt>{t("joinGroups")}</dt><dd>{(workspace?.groups ?? []).filter((group) => permissions.groupIds.includes(group.id)).map((group) => <Badge key={group.id}>{group.name}</Badge>)}{!permissions.groupIds.length ? t("none") : null}</dd></div><div><dt>{t("delegationCeiling")}</dt><dd>{boundaryChoice === "none" ? t("explicitNoBoundary") : (workspace?.policies ?? []).find((policy) => policy.id === boundaryChoice)?.name ?? boundaryChoice}</dd></div></dl><Alert status={boundaryChoice === "none" ? "warning" : "info"}>{t(boundaryChoice === "none" ? "explicitNoBoundaryReview" : "boundaryReviewHint")}</Alert></section>
+              <section><div className={styles.reviewHeading}><h3>{t("steps.permissions")}</h3><Button size="small" variant="ghost" onClick={() => changeStep(steps.indexOf("permissions"))}>{t("editPermissions")}</Button></div><dl><div><dt>{t("direct")}</dt><dd>{(workspace?.policies ?? []).filter((policy) => permissions.policyIds.includes(policy.id)).map((policy) => <Badge key={policy.id}>{policy.name}</Badge>)}{!permissions.policyIds.length ? a("noGrantLabel") : null}</dd></div><div><dt>{t("joinGroups")}</dt><dd>{(workspace?.groups ?? []).filter((group) => permissions.groupIds.includes(group.id)).map((group) => <Badge key={group.id}>{group.name}</Badge>)}{!permissions.groupIds.length ? t("none") : null}</dd></div><div><dt>{t("delegationCeiling")}</dt><dd>{!delegated && boundaryChoice === "none" ? t("explicitNoBoundary") : (workspace?.policies ?? []).find((policy) => policy.id === boundaryChoice)?.name ?? boundaryChoice}</dd></div></dl><Alert status={!delegated && boundaryChoice === "none" ? "warning" : "info"}>{t(!delegated && boundaryChoice === "none" ? "explicitNoBoundaryReview" : "boundaryReviewHint")}</Alert></section>
               {preview ? <section><div className={styles.reviewHeading}><h3>{t("steps.tags")}</h3><Button size="small" variant="ghost" onClick={() => changeStep(steps.indexOf("tags"))}>{t("editTags")}</Button></div><div className={styles.tagActions}>{profile.tags.map((tag) => <Badge key={tag.key}>{tag.key} : {tag.value || "—"}</Badge>)}{!profile.tags.length ? <span className={styles.muted}>{t("none")}</span> : null}</div></section> : null}
             </div> : null}
             {access.workspaceError ? <Alert status="danger">{w(`errors.${access.workspaceError}`)}</Alert> : null}{liveState?.phase === "rejected" ? <Alert status="danger">{a(`errors.${liveState.reason}`)}</Alert> : null}{access.error ? <Alert status="danger">{a(`errors.${access.error}`)}</Alert> : null}

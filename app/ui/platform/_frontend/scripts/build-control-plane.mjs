@@ -22,7 +22,7 @@ for (const path of ["src", "public", "scripts"]) {
 const inputs = [
   "package.json", "package-lock.json", "next.config.mjs", "tsconfig.json", "public", "scripts",
   "src/infrastructure", "src/i18n", "src/preferences", "src/styles", "src/ui",
-  "src/features/auth", "src/features/audit", "src/features/devops",
+  "src/features/auth", "src/features/audit", "src/features/devops", "src/features/enterprise",
   ...[
     "domain", "scenes/serviceDirectory.ts", "scenes/consoleScene.ts",
     "application/consoleUiStore.ts", "application/useConsoleAccess.ts",

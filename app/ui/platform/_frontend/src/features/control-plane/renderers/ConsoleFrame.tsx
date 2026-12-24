@@ -128,6 +128,8 @@ export function loopOverlayFocus(
   }
 }
 
+export type RenderConsolePage = (content: ReactNode, navigation?: (close: () => void) => ReactNode) => ReactNode;
+
 type ConsoleFrameProps = {
   header: ReactNode;
   home: string;
@@ -137,6 +139,8 @@ type ConsoleFrameProps = {
   productName: string;
   productIcon: LucideIcon;
   items: FrameLink[];
+  contextNavigation?: (close: () => void) => ReactNode;
+  continuous?: boolean;
   pageTitle: string;
   actions?: ReactNode;
   utility?: ComponentProps<typeof ContentPage>["utility"];
@@ -149,13 +153,13 @@ type ConsoleFrameProps = {
 };
 
 export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon: ProductContextIcon,
-  productName, items, pageTitle, actions, utility, progress, transitionKey, workspaceVisible, workspace, onDismissWorkspace, children }: ConsoleFrameProps) {
+  productName, items, contextNavigation, continuous, pageTitle, actions, utility, progress, transitionKey, workspaceVisible, workspace, onDismissWorkspace, children }: ConsoleFrameProps) {
   const t = useTranslations("Console");
   const navigationText = useTranslations("ServiceNavigation");
   const navigation = useConsoleNavigation();
   const { pendingSelection } = navigation;
   const sidebarPanel = useRef<HTMLDivElement>(null);
-  const sidebarTrigger = useRef<HTMLButtonElement>(null);
+  const [sidebarTrigger, setSidebarTrigger] = useState<HTMLButtonElement | null>(null);
   const sidebarCloseButton = useRef<HTMLButtonElement>(null);
   const [sidebarIsDrawer, setSidebarIsDrawer] = useState(false);
   const sidebarOverlayOpen = useConsoleUiStore((state) => state.sidebarOverlayOpen);
@@ -166,8 +170,8 @@ export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon:
 
   const closeSidebarAndRestoreFocus = useCallback(() => {
     closeSidebar();
-    if (sidebarOverlayOpen) sidebarTrigger.current?.focus({ preventScroll: true });
-  }, [closeSidebar, sidebarOverlayOpen]);
+    if (sidebarOverlayOpen) sidebarTrigger?.focus({ preventScroll: true });
+  }, [closeSidebar, sidebarOverlayOpen, sidebarTrigger]);
 
   useEffect(() => {
     if (navigation.pendingHref) closeSidebar();
@@ -222,7 +226,7 @@ export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon:
   return (
     <ShellFrame>
       <App>
-        <App.Base className={styles.shellBase} data-sidebar-overlay-open={sidebarOverlayOpen ? "true" : "false"} data-workspace-overlay-open={workspaceVisible ? "true" : "false"}>
+        <App.Base className={styles.shellBase} data-continuous={continuous || undefined} data-sidebar-overlay-open={sidebarOverlayOpen ? "true" : "false"} data-workspace-overlay-open={workspaceVisible ? "true" : "false"}>
           {header}
           <HeaderBackdrop />
 
@@ -259,7 +263,7 @@ export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon:
                     <strong title={productName}>{productName}</strong>
                     <Button aria-label={t("closeNavigation")} className={styles.contextCloseButton} onClick={closeSidebarAndRestoreFocus} ref={sidebarCloseButton} iconOnly size="small" variant="ghost"><X aria-hidden="true" /></Button>
                   </div>
-                  <nav aria-label={t("navigation")} className={styles.contextNavigation}>
+                  {contextNavigation ? contextNavigation(closeSidebarAndRestoreFocus) : <nav aria-label={t("navigation")} className={styles.contextNavigation}>
                     {items.map((item, index) => {
                       const Icon = item.icon;
                       return (
@@ -273,7 +277,7 @@ export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon:
                         </Fragment>
                       );
                     })}
-                  </nav>
+                  </nav>}
                 </div>
               </Sider.ContextMenu>
               <Sider.ResizeHandle />
@@ -284,10 +288,10 @@ export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon:
             <Layout.Content>
               <ContentPage parentLabel={pageTitle} utility={utility} pending={Boolean(pendingSelection)} data-navigating={pendingSelection ? "true" : undefined}>
                 <Suspense fallback={<ContentPage.Header title={pageTitle} />}><ConsolePageHeader title={pageTitle} selection={pendingSelection ?? navigation.selection} pendingHref={navigation.pendingHref} navigationFocusKey={navigation.navigationFocusKey} className={styles.pageHeader}
-                  leading={<Button aria-controls="console-product-navigation" aria-expanded={sidebarOverlayOpen} aria-label={t("openNavigation")} className={styles.mobileMenuButton} onClick={openSidebar} ref={sidebarTrigger} iconOnly size="small" variant="ghost"><Menu aria-hidden="true" /></Button>}
+                  leading={<Button aria-controls="console-product-navigation" aria-expanded={sidebarOverlayOpen} aria-label={t("openNavigation")} className={styles.mobileMenuButton} onClick={openSidebar} ref={setSidebarTrigger} iconOnly size="small" variant="ghost"><Menu aria-hidden="true" /></Button>}
                   trailing={actions}
                   progress={progress ? <Progress aria-label={progress} className={styles.navigationProgress} /> : null} /></Suspense>
-                <ContentPage.Body inactive={Boolean(pendingSelection)} transitionKey={transitionKey}>
+                <ContentPage.Body className={continuous ? styles.workspaceBody : undefined} inactive={Boolean(pendingSelection)} transitionKey={transitionKey}>
                   {children}
                 </ContentPage.Body>
               </ContentPage>

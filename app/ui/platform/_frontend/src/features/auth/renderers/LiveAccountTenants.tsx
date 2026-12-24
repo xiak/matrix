@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { Plus } from "lucide-react";
 import {
@@ -27,7 +27,7 @@ import {
 } from "../application/AccountAccessProvider";
 import type { Account, AccountAccess } from "../domain/accounts";
 import { withinNewPasswordProductBounds } from "../domain/passwordEntry";
-import { buildAccountTenantScene, isEnterpriseAccount, type AccountAccessScene, type AccountTenantScene } from "../scenes/accountAccessScene";
+import { buildAccountTenantScene, isCustomerTenant, type AccountAccessScene, type AccountTenantScene } from "../scenes/accountAccessScene";
 import { TenantIdentityFacts } from "./AccountTenantWorkspace";
 import { WorkspaceDetail } from "./AccessWorkspaceUi";
 import styles from "./AccountAccessRenderer.module.css";
@@ -157,7 +157,8 @@ function CreateLiveAccount({ client, onBack, onCreated }: {
   </WorkspaceDetail>;
 }
 
-function LiveAccountDetail({ access, client, error, loading, onBack, onRefresh, onUpdated, summary }: {
+function LiveAccountDetail({ affiliation, access, client, error, loading, onBack, onRefresh, onUpdated, summary }: {
+  affiliation?: (id: string) => ReactNode;
   access: AccountAccess | null;
   client: AccountLifecycleClient;
   error: ReturnType<typeof accountError> | null;
@@ -240,6 +241,7 @@ function LiveAccountDetail({ access, client, error, loading, onBack, onRefresh, 
     {rejected ? <Alert status="danger">{t(`errors.${rejected}`)}</Alert> : null}
     {notice ? <Alert status="success">{t(notice === "status" ? "tenantStatusUpdated" : "tenantRootRecovered")}</Alert> : null}
     {exact ? <Card><Card.Body className={styles.identitySection}>
+      {isCustomerTenant(exact) && affiliation?.(exact.id)}
       <h3>{t("tenantLifecycle")}</h3>
       <div className={styles.actions}>
         <Button disabled={busy || blocked || Boolean(pending) || !exact.canSetStatus} title={!exact.canSetStatus ? restriction(exact.statusRestrictionReason) : undefined} onClick={() => { setConfirmation("status"); setFailure(null); }} variant="secondary">{t(exact.enabled ? "disableTenant" : "enableTenant")}</Button>
@@ -270,7 +272,13 @@ function LiveAccountDetail({ access, client, error, loading, onBack, onRefresh, 
   </WorkspaceDetail>;
 }
 
-function LiveAccountDirectoryGeneration({ client, initialAccounts, initialNextAfter }: {
+type TenantRoute = {
+  accountId?: string;
+  backToList?(): void;
+  affiliation?: (id: string) => ReactNode;
+};
+
+function LiveAccountDirectoryGeneration({ client, initialAccounts, initialNextAfter, accountId, backToList, affiliation }: TenantRoute & {
   client: AccountLifecycleClient;
   initialAccounts: AccountTenantScene[];
   initialNextAfter: string | null;
@@ -284,10 +292,10 @@ function LiveAccountDirectoryGeneration({ client, initialAccounts, initialNextAf
   const [pageIndex, setPageIndex] = useState(0);
   const [listLoading, setListLoading] = useState(false);
   const [listError, setListError] = useState<ReturnType<typeof accountError> | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(accountId ?? null);
   const [selectedSummary, setSelectedSummary] = useState<AccountTenantScene | null>(null);
   const [selectedAccess, setSelectedAccess] = useState<AccountAccess | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(!!accountId);
   const [detailError, setDetailError] = useState<ReturnType<typeof accountError> | null>(null);
   const [creating, setCreating] = useState(false);
   const createActionFocus = useRef<PageCommandsHandle>(null);
@@ -380,12 +388,12 @@ function LiveAccountDirectoryGeneration({ client, initialAccounts, initialNextAf
   }
 
   if (creating) return <CreateLiveAccount client={client} onBack={() => setCreating(false)} onCreated={refreshAfterCreate} />;
-  if (selectedId) return <LiveAccountDetail access={selectedAccess} client={client} error={detailError} loading={detailLoading}
-    onBack={() => { detailRequest.current += 1; returnToAccount.current = selectedId; setSelectedId(null); setSelectedAccess(null); setDetailError(null); }}
+  if (selectedId) return <LiveAccountDetail affiliation={affiliation} access={selectedAccess} client={client} error={detailError} loading={detailLoading}
+    onBack={() => { if (accountId && backToList) { backToList(); return; } detailRequest.current += 1; returnToAccount.current = selectedId; setSelectedId(null); setSelectedAccess(null); setDetailError(null); }}
     onRefresh={async () => { await readSelected(selectedId); }} onUpdated={updateAfterMutation} summary={selectedSummary} />;
 
-  const companies = accounts.filter(isEnterpriseAccount);
-  const system = accounts.filter((account) => !isEnterpriseAccount(account));
+  const tenants = accounts.filter(isCustomerTenant);
+  const system = accounts.filter((account) => !isCustomerTenant(account));
   function accountLink(account: AccountTenantScene) {
     return <Table.PrimaryAction ref={(node) => { if (node) accountTriggers.current.set(account.id, node); else accountTriggers.current.delete(account.id); }}
       onClick={() => { setSelectedSummary(account); setSelectedAccess(null); setDetailError(null); setDetailLoading(true); setSelectedId(account.id); }}>
@@ -399,9 +407,9 @@ function LiveAccountDirectoryGeneration({ client, initialAccounts, initialNextAf
         {listError ? <Alert status="danger"><div className={styles.confirmation}><span>{t(`errors.${listError}`)}</span><Button onClick={() => void loadPage(cursorStack[pageIndex], pageIndex)} size="small" variant="secondary">{t("retryTenantRead")}</Button></div></Alert> : null}
         {listLoading ? <LoadingNotice label={t("loadingTenants")} /> : null}
         <Table aria-label={t("tenantTable")} mobileLayout="stack"><thead><tr><th scope="col">{t("tenant")}</th><th scope="col">{t("primaryLogin")}</th><th scope="col">{t("alias")}</th><th scope="col">{t("status")}</th></tr></thead>
-          <tbody>{companies.map((account) => <tr key={account.id}><td data-label={t("tenant")}>{accountLink(account)}<small>{account.id}</small></td><td data-label={t("primaryLogin")}>{account.rootLoginName}</td><td data-label={t("alias")}>{account.loginAlias ?? t("aliasUnset")}</td><td data-label={t("status")}><Badge status={account.enabled ? "success" : "neutral"}>{t(account.enabled ? "tenantActive" : "tenantDisabled")}</Badge></td></tr>)}</tbody>
+          <tbody>{tenants.map((account) => <tr key={account.id}><td data-label={t("tenant")}>{accountLink(account)}<small>{account.id}</small></td><td data-label={t("primaryLogin")}>{account.rootLoginName}</td><td data-label={t("alias")}>{account.loginAlias ?? t("aliasUnset")}</td><td data-label={t("status")}><Badge status={account.enabled ? "success" : "neutral"}>{t(account.enabled ? "tenantActive" : "tenantDisabled")}</Badge></td></tr>)}</tbody>
         </Table>
-        {!companies.length && !listLoading && !listError ? <EmptyState title={t("noTenants")} /> : null}
+        {!tenants.length && !listLoading && !listError ? <EmptyState title={t("noTenants")} /> : null}
         <Table.Footer note={t("tenantScopeHint")}><TablePagination mode="cursor" disabled={listLoading} summary={w("cursorPage", { page: pageIndex + 1 })}
           previous={{ label: t("firstPage"), disabled: pageIndex === 0, onClick: () => { const next = Math.max(0, pageIndex - 1); void loadPage(cursorStack[next], next); } }}
           next={{ label: t("nextPage"), disabled: !nextAfter, onClick: () => { if (!nextAfter) return; const next = pageIndex + 1; setCursorStack((current) => { const updated = current.slice(0, next); updated[next] = nextAfter; return updated; }); void loadPage(nextAfter, next); } }} /></Table.Footer>
@@ -412,7 +420,7 @@ function LiveAccountDirectoryGeneration({ client, initialAccounts, initialNextAf
   </>;
 }
 
-export function LiveAccountTenants({ client, scene, onCloseCreate }: { client: AccountLifecycleClient; scene: AccountAccessScene; onCloseCreate?(): void }) {
+export function LiveAccountTenants({ client, scene, onCloseCreate, ...route }: TenantRoute & { client: AccountLifecycleClient; scene: AccountAccessScene; onCloseCreate?(): void }) {
   const [binding, setBinding] = useState(() => ({ identity: client.identity, generation: 0 }));
   let current = binding;
   if (binding.identity !== client.identity) {
@@ -421,5 +429,5 @@ export function LiveAccountTenants({ client, scene, onCloseCreate }: { client: A
   }
   if (onCloseCreate && client.canCreate)
     return <CreateLiveAccount key={current.generation} client={client} onBack={onCloseCreate} onCreated={onCloseCreate} />;
-  return <LiveAccountDirectoryGeneration client={client} initialAccounts={scene.accounts} initialNextAfter={scene.nextAccountPage} key={current.generation} />;
+  return <LiveAccountDirectoryGeneration {...route} client={client} initialAccounts={scene.accounts} initialNextAfter={scene.nextAccountPage} key={current.generation} />;
 }

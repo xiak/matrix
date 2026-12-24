@@ -16,6 +16,21 @@
   background: var(--xiak-color-bg-overlay);
 }
 
+/* A continuous page uses the rail and toolbar as its structural boundaries. */
+.shellBase[data-continuous] {
+  --xiak-color-bg-sider: var(--xiak-color-bg-panel);
+  --console-divider: color-mix(in srgb, var(--xiak-color-text-strong) 8%, transparent);
+}
+.shellBase[data-continuous] .sider { border-right-color: transparent; }
+.shellBase[data-continuous] .contextHeader,
+.shellBase[data-continuous] .pageHeader { border-bottom-color: var(--console-divider); }
+.shellBase[data-continuous] .rail { border-right-color: color-mix(in srgb, var(--xiak-color-text-strong) 8%, transparent); }
+.shellBase[data-continuous] .railHeader::after { background: color-mix(in srgb, var(--xiak-color-text-strong) 8%, transparent); }
+.workspaceBody {
+  background: var(--xiak-color-bg-panel);
+  --xiak-border-subtle: var(--xiak-border-width) var(--xiak-border-style) var(--console-divider);
+}
+
 .sider {
   border-color: var(--xiak-color-border-subtle);
 }

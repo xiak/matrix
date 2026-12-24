@@ -1,8 +1,9 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import type { AccountIdentity, ActionCapability, IamAction } from "@/features/auth/domain/accounts";
 import { httpAccountRepository } from "@/features/auth/repositories/httpIamRepository";
+import * as enterprises from "@/features/enterprise/repositories/httpEnterprise";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { httpAuditRepository, queryPlatformAudit } from "@/features/audit/repositories/httpAuditRepository";
 import { httpControlPlaneRepository } from "../repositories/httpControlPlaneRepository";
@@ -52,6 +53,7 @@ beforeEach(() => {
   route.id = "one";
   window.history.replaceState(null, "", "/console/");
   vi.mocked(controlPlaneInventory).mockResolvedValue("empty");
+  vi.spyOn(enterprises, "listEnterprises").mockResolvedValue([]);
   vi.spyOn(httpAccountRepository, "listAccounts").mockResolvedValue({ items: [], nextAfter: null });
   vi.spyOn(httpAccountRepository, "listUsers").mockResolvedValue({ items: [], nextAfter: null });
   vi.mocked(httpAuditRepository.query).mockRejectedValue(new HttpProblem(403, "denied"));
@@ -71,7 +73,8 @@ describe("live console authority and navigation", () => {
     vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
     const page = render(app());
     await screen.findByText("平台管理员");
-    expect(menu().getByText("企业账号")).toBeTruthy();
+    expect(menu().getByText("企业管理")).toBeTruthy();
+    expect(menu().getByText("租户管理")).toBeTruthy();
     expect(menu().queryByText("访问管理")).toBeNull();
     expect(screen.queryByRole("group", { name: "切换管理范围" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Acme" })).toBeNull();
@@ -103,15 +106,73 @@ describe("live console authority and navigation", () => {
     vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValueOnce(admin)
       .mockResolvedValue(identity("ROOT_IDENTITY", [read]));
     const page = render(app());
-    await screen.findByText("暂无企业账号");
+    await screen.findByText("暂无企业");
     expect(screen.queryByText("Acme")).toBeNull();
-    const link = new URL((screen.getByRole("link", { name: "开通企业账号" }) as HTMLAnchorElement).href);
-    expect(link.pathname.replace(/\/$/, "")).toBe("/console/access/tenants");
+    const link = new URL((screen.getByRole("link", { name: "开通企业" }) as HTMLAnchorElement).href);
+    expect(link.searchParams.get("view")).toBe("enterprises");
     expect(link.searchParams.get("action")).toBe("create");
     route.id = "read-only";
     page.rerender(app());
-    await screen.findByText("暂无企业账号");
-    expect(screen.queryByRole("link", { name: "开通企业账号" })).toBeNull();
+    await screen.findByText("暂无企业");
+    expect(screen.queryByRole("link", { name: "开通企业" })).toBeNull();
+  });
+
+  it("searches the department menu without replacing the member filter or the saved expansion state", async () => {
+    route.user = "director";
+    const delegated = identity("USER", [ability("iam.user.list"), ability("iam.group.list")]);
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue({ ...delegated, enterpriseAdministrator: true });
+    const createdAt = "2026-12-01T00:00:00Z";
+    const read = vi.spyOn(enterprises, "readOrganization").mockResolvedValue({
+      enterprise: { id: "acme", displayName: "Acme", accountCount: 1, accountLimit: 2, homeAccountId: "company",
+        administratorId: route.user, resourceVersion: 1, createdAt, updatedAt: createdAt },
+      accounts: [delegated.account], accountId: "company",
+      departments: [{ id: "org", displayName: "技术部", parentId: null }, { id: "dev", displayName: "研发部", parentId: "org" }],
+      members: [
+        { userId: "director", displayName: "主管", loginName: "director", departmentId: null, status: "ACTIVE" },
+        { userId: "emma", displayName: "李晓", loginName: "emma", departmentId: "dev", status: "ACTIVE" }
+      ]
+    });
+    window.history.pushState(null, "", "/console/?view=organization");
+    render(app());
+    const departments = await screen.findByRole("searchbox", { name: /搜索部门/ });
+    const members = screen.getByRole("searchbox", { name: /搜索姓名/ });
+    fireEvent.click(menu().getByRole("button", { name: "收起技术部" }));
+    expect(menu().queryByText("研发部")).toBeNull();
+    fireEvent.change(members, { target: { value: "emma" } });
+    fireEvent.change(departments, { target: { value: "DEV" } });
+    expect(menu().getByText("技术部")).toBeTruthy();
+    fireEvent.click(menu().getByText("研发部"));
+    fireEvent.change(departments, { target: { value: "missing" } });
+    expect(menu().getByText("没有匹配的部门")).toBeTruthy();
+    expect(screen.getByText("李晓")).toBeTruthy();
+    fireEvent.keyDown(departments, { key: "Escape" });
+    expect(menu().queryByText("研发部")).toBeNull();
+    expect(screen.getByRole("heading", { name: "研发部" })).toBeTruthy();
+    expect(screen.getByDisplayValue("emma")).toBe(members);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("admits only the designated administrator and checks the same session on direct access", async () => {
+    route.user = "director";
+    const delegated = identity("USER", [ability("iam.user.list"), ability("iam.group.list")]);
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValueOnce({ ...delegated, enterpriseAdministrator: true })
+      .mockResolvedValue(delegated);
+    const reader = vi.spyOn(enterprises, "readOrganization").mockRejectedValue(new HttpProblem(403, "iam.authorization.denied"));
+    window.history.pushState(null, "", "/console/?view=organization");
+    const page = render(app());
+    await screen.findByText("当前身份没有操作权限。");
+    expect(reader).toHaveBeenCalledExactlyOnceWith("one", "company", "director");
+    expect(menu().getByText("组织架构")).toBeTruthy();
+    expect(menu().queryByText("企业管理")).toBeNull();
+    route.id = "two";
+    page.rerender(app());
+    await screen.findByText("当前身份无法访问此页面");
+    expect(menu().queryByText("组织架构")).toBeNull();
+    expect(reader).toHaveBeenCalledTimes(1);
+    window.history.pushState(null, "", "/console/?view=enterprises&action=create");
+    page.rerender(app());
+    expect(screen.queryByRole("form", { name: "开通企业" })).toBeNull();
+    expect(enterprises.listEnterprises).not.toHaveBeenCalled();
   });
 
   it("keeps installed tenant workspaces closed to platform identities in the combined export", async () => {

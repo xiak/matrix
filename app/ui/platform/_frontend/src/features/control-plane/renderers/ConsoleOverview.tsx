@@ -4,7 +4,10 @@ import { useCallback, type ReactNode } from "react";
 import { useFormatter, useTranslations } from "next-intl";
 import { Activity, ArrowRight, Boxes, Building2, CheckCircle2, Database, History, KeyRound, ShieldCheck, Users, type LucideIcon } from "lucide-react";
 import { Alert, Badge, Button, Card, ContentLayout, Statistic, Table, Typography } from "@ui/xiak";
-import { buildAccountTenantScene, findActionCapability, isEnterpriseAccount } from "@/features/auth/scenes/accountAccessScene";
+import { buildAccountTenantScene, findActionCapability, isCustomerTenant } from "@/features/auth/scenes/accountAccessScene";
+import { NoEnterprises } from "@/features/enterprise/renderers/EnterpriseIdentity";
+import { EnterpriseTable } from "@/features/enterprise/renderers/Enterprises";
+import { listEnterprises } from "@/features/enterprise/repositories/httpEnterprise";
 import type { AccountIdentity } from "@/features/auth/domain/accounts";
 import type { AuditRecordPage } from "@/features/audit/domain/audit";
 import { httpAccountRepository } from "@/features/auth/repositories/httpIamRepository";
@@ -38,7 +41,7 @@ type OverviewProps = {
 
 async function accounts(credential: string) {
   const { items, nextAfter } = await httpAccountRepository.listAccounts(credential);
-  return { items: items.map(buildAccountTenantScene).filter(isEnterpriseAccount), nextAfter };
+  return { items: items.map(buildAccountTenantScene).filter(isCustomerTenant), nextAfter };
 }
 function Metric({ label, value, hint, icon: Icon, href }: { label: string; value: ReactNode; hint?: string; icon: LucideIcon; href?: string }) {
   return <Statistic icon={<Icon />} label={label} value={value} hint={hint} status="info" link={href ? <Link href={href} /> : undefined} />;
@@ -67,11 +70,11 @@ export function ConsoleOverview({ platform, identity, products, inventoryMessage
   const t = useTranslations("ConsoleScope");
   const p = useTranslations("Platform");
   const format = useFormatter();
-  const iam = useTranslations("AccountAccess");
   const phases = useTranslations("ManagedService.installationPhases");
   const owner = identity?.identityKind === "ROOT_IDENTITY";
   const home = page === "home";
   const accountDirectory = useConsoleRead(accounts, home && platform);
+  const companies = useConsoleRead(listEnterprises, home && platform);
   const readUsers = useCallback(async (credential: string) => {
     const result = await httpAccountRepository.listUsers(credential);
     if (result.items.some(({ user }) => user.accountId !== identity?.account.id || user.id === identity.account.rootIdentity.principalId))
@@ -126,20 +129,10 @@ export function ConsoleOverview({ platform, identity, products, inventoryMessage
     </Table> : <Note>{t("noPolicies")}</Note>}
     <Card.Body><Typography.Text tone="muted">{t("grantsHint")}</Typography.Text></Card.Body>
   </Panel>;
-  const companyList = <Panel label={t("companies")} sub={t("companyHint")} href={action("tenants")}>
-    {accountDirectory.error ? <Note>{t("readFailed")} <Button variant="secondary" size="small" onClick={accountDirectory.retry}>{p("retry")}</Button></Note> :
-      !tenants?.items.length ? <Note>
-        {accountDirectory.loading ? t("loading") : t("noAccounts")}
-        {tenants && canCreate && <Button asChild size="small"><Link href={action("tenants") + "?action=create"}>{iam("openTenant")}</Link></Button>}
-      </Note> :
-      <Table aria-label={t("companies")} className={styles.summaryTable}>
-        <thead><tr><th>{t("account")}</th><th>{t("status")}</th><th>{t("alias")}</th></tr></thead>
-        <tbody>{tenants.items.slice(0, 6).map((account) => <tr key={account.id}>
-          <td data-label={t("account")}><strong>{account.name}</strong><small>{account.id}</small></td>
-          <td data-label={t("status")}><Badge status={account.enabled ? "success" : "neutral"}>{t(account.enabled ? "enabled" : "paused")}</Badge></td>
-          <td data-label={t("alias")}>{account.loginAlias ?? "–"}</td>
-        </tr>)}</tbody>
-      </Table>}
+  const companyList = <Panel label={t("companies")} sub={t("companyHint")} href={action("enterprises")}>
+    {companies.error ? <Note>{t("readFailed")} <Button variant="secondary" size="small" onClick={companies.retry}>{p("retry")}</Button></Note> :
+      companies.loading ? <Note>{t("loading")}</Note> : !companies.value?.length ? <NoEnterprises small canCreate={!!canCreate} /> :
+        <EnterpriseTable rows={companies.value.slice(0, 6)} />}
   </Panel>;
   const recentEvents = audit?.records.filter(({ event }) => event.action !== "audit.platform-records.read");
   const recent = <Panel label={t("recent")} sub={t("platform")} icon={History} href={auditHref}>
@@ -154,16 +147,16 @@ export function ConsoleOverview({ platform, identity, products, inventoryMessage
         <tr key={id}><td data-label={t("instance")}><Link href={href} className={styles.link}>{name}</Link></td><td data-label={t("product")}>{product}</td><td data-label={t("status")}>{phases(state)}</td></tr>)}</tbody>
     </Table>
   </Panel> : productList;
-  const quick = <Panel label={t(owner ? "team" : "self")} sub={accountName} icon={ShieldCheck}>
+  const quick = <Panel label={t(owner || action("organization") ? "team" : "self")} sub={accountName} icon={ShieldCheck}>
     <div className={styles.entries}>{actions.map(({ id, icon: Icon, href, label }) =>
       <Link href={href} key={id}><Icon aria-hidden="true" />{label}<ArrowRight aria-hidden="true" /></Link>)}</div>
   </Panel>;
   return <div className={styles.stack}>
     <section className={styles.metrics} aria-label={t("summary")}>
-      {platform && <Metric label={t("companies")} value={count} icon={Building2} href={action("tenants")} hint={t("companyHint")} />}
+      {platform && <Metric label={t("companies")} value={companies.value ? format.number(companies.value.length) : "–"} icon={Building2} href={action("enterprises")} hint={t("companyHint")} />}
       <Metric label={productTitle} value={productCount} icon={Boxes} href={listHref} hint={t(platform ? "installedHint" : "authorized")} />
       {platform ? <>
-        <Metric label={t("activeAccounts")} value={active === undefined ? "–" : String(active) + (tenants?.nextAfter ? "+" : "")} icon={CheckCircle2} href={action("tenants")} hint={t("activeHint")} />
+        <Metric label={t("tenants")} value={count} icon={CheckCircle2} href={action("tenants")} hint={active === undefined ? t("readFailed") : t("activeHint", { count: active })} />
         <Metric label={t("control")} value={statusText} icon={Activity} href={action("status")} hint={timestamp} />
       </> : <>
         {instances && <Metric label={t("instances")} value={format.number(instances.length)} href={instancesHref} icon={Database} hint={t("authorized")} />}

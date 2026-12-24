@@ -143,7 +143,7 @@ export function buildAccountTenantScene(access: AccountAccess) {
 }
 
 // The installation account is protected by IAM. Its login and organization names are configurable.
-export function isEnterpriseAccount(account: AccountTenantScene) {
+export function isCustomerTenant(account: AccountTenantScene) {
   return account.statusRestrictionReason !== "SYSTEM_ACCOUNT_PROTECTED";
 }
 
@@ -165,6 +165,10 @@ export function buildAccountAccessScene(
   const identityCapability = (action: IamAction, id = account.id, kind: ActionCapability["resource"]["kind"] = "ACCOUNT") =>
     findActionCapability(identity.capabilities, action, kind, id);
   const rootIsCurrent = identity.identityKind === "ROOT_IDENTITY";
+  const ceiling = identity.permissionBoundary.policy;
+  const delegated = !rootIsCurrent && ceiling ? tenantPolicies?.items.find(policy =>
+    policy.id === ceiling.policyId && policy.accountId === account.id && policy.scope === "TENANT" &&
+    policy.management === "CUSTOMER" && policy.status === "ACTIVE" && policy.defaultVersionId === ceiling.versionId) : undefined;
 
   return {
     accountId: account.id,
@@ -180,6 +184,8 @@ export function buildAccountAccessScene(
     identityKind: identity.identityKind,
     permissionBoundary: identity.permissionBoundary,
     isRoot: rootIsCurrent,
+    rootUserId: account.rootIdentity.principalId,
+    creationBoundary: delegated ? { policyId: delegated.id, policyResourceVersion: delegated.resourceVersion } : null,
     identityAttachments: identity.policySources.map((source) => describeIdentitySource(source, policyById)),
     directoryFailures,
     canListUsers: identityCapability("iam.user.list")?.available === true && (users !== null || Boolean(directoryFailures.users)),

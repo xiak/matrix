@@ -5,7 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import {
   Activity, Boxes, Building2, ClipboardList, Database, FileText, Gauge, GitBranch, Group, KeyRound,
-  LayoutDashboard, MapPin, Monitor, PackageCheck, RefreshCcw, ShieldCheck, Users, Workflow, type LucideIcon
+  LayoutDashboard, MapPin, Monitor, PackageCheck, RefreshCcw, ShieldCheck, Users, Network, Layers3, Workflow, type LucideIcon
 } from "lucide-react";
 import { Alert, Button, EmptyState, PageSkeleton, useLeaveConfirmation } from "@ui/xiak";
 import { AuditWorkspace } from "@/features/audit/renderers/AuditWorkspace";
@@ -18,6 +18,8 @@ import { LivePersonalSecuritySettings } from "@/features/auth/renderers/LivePers
 import { OwnSessionsPage } from "@/features/auth/renderers/OwnSessionsPage";
 import { LiveRoleSelfService } from "@/features/auth/renderers/LiveRoleSelfService";
 import { LoginRenderer } from "@/features/auth/renderers/LoginRenderer";
+import { companiesHref, Enterprises } from "@/features/enterprise/renderers/Enterprises";
+import { OrganizationWorkspace } from "@/features/enterprise/renderers/OrganizationWorkspace";
 import { requestJSON } from "@/infrastructure/http/jsonRequest";
 import { useConsoleAccess, useConsoleRead } from "../application/useConsoleAccess";
 import type { ConsoleAccess } from "../domain/consoleAccess";
@@ -25,7 +27,7 @@ import { managedServiceProducts } from "../domain/managedServiceProduct";
 import type { ControlPlaneRouteSelection } from "../domain/selection";
 import type { ControlPlaneRepository } from "../repositories/controlPlaneRepository";
 import { AccessContent } from "../renderers/AccessContent";
-import { ConsoleFrame, ShellFrame, type FrameLink } from "../renderers/ConsoleFrame";
+import { ConsoleFrame, ShellFrame, type FrameLink, type RenderConsolePage } from "../renderers/ConsoleFrame";
 import { ConsoleOverview, type ConsoleProduct } from "../renderers/ConsoleOverview";
 import { InstalledServices, useInstalledServices } from "../renderers/InstalledServices";
 import { ScopeHeader } from "../renderers/ScopeHeader";
@@ -71,6 +73,7 @@ type WorkspaceProps = {
 function Workspace({ combined, access, identity, platform, refresh }: WorkspaceProps) {
   const t = useTranslations("ConsoleScope");
   const p = useTranslations("Platform");
+  const enterpriseText = useTranslations("Enterprise");
   const navigationText = useTranslations("ServiceNavigation");
   const directory = useTranslations("ServiceDirectory");
   const leave = useLeaveConfirmation();
@@ -83,6 +86,7 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
   const account = role.identity?.account ?? identity?.account;
   const tenant = account?.id;
   const owner = Boolean(access?.owner);
+  const director = Boolean(access?.directory);
   const roleMode = role.mode !== "USER";
   const requested = section === "overview" ? query.get("view") : null;
   const requestedService = section === "overview" ? query.get("service") : null;
@@ -142,12 +146,14 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
     const registered = productNavigation.find((entry) => entry.offeringId === row.offeringId);
     return registered ? [{ id: row.id, name: row.name, product: registered.label, href: registered.href + "instances/", state: row.phase }] : [];
   });
-  const title = t(platform ? "platformHome" : owner ? "accountHome" : "memberHome");
+  const title = t(platform ? "platformHome" : director ? "enterpriseHome" : owner ? "accountHome" : "memberHome");
   const start: FrameLink = { id: "home", label: title, icon: LayoutDashboard, href: home, selected: atHome };
   const auditHref = audit.value ? auditPath : undefined;
   const auditItem: FrameLink = { id: "audit", label: t(platform ? "platformLog" : "audit"), icon: ClipboardList, href: auditPath, selected: section === "audit" };
   const productList: FrameLink = { id: "products", label: t(platform ? "installed" : "catalog"), icon: PackageCheck, href: listHref, selected: page === "products" && (platform || !detail) };
-  const companies: FrameLink = { id: "tenants", label: t("companies"), icon: Building2, href: accessHref("tenants"), selected: section === "access" && iamView === "tenants" };
+  const companies: FrameLink = { id: "enterprises", label: t("companies"), icon: Building2, href: companiesHref, selected: requested === "enterprises" };
+  const organization: FrameLink = { id: "organization", label: t("organization"), icon: Network, href: "/console/?view=organization", selected: requested === "organization" };
+  const tenants: FrameLink = { id: "tenants", label: t("tenants"), icon: Layers3, href: accessHref("tenants"), selected: section === "access" && iamView === "tenants" };
   const status: FrameLink = { id: "status", label: t("statusPage"), icon: Activity, href: "/console/?view=status", selected: page === "status" };
   const grants: FrameLink = { id: "grants", label: t("grants"), icon: KeyRound, href: "/console/?view=grants", selected: page === "grants" };
   const accessItem: FrameLink = { id: "access", label: t("access"), icon: ShieldCheck, href: accessHref("overview"), selected: section === "access" };
@@ -171,17 +177,18 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
       business.push({ id: key, label: navigationText(`items.${key}.label`), href: combined.href({ section: key }), icon });
     }
   } else if (products.length) business.push(productList);
-  const adminLinks = [companies, productList, status];
+  const adminLinks = [companies, tenants, productList, status];
   if (combined && regions.value?.length) adminLinks.push({ id: "regions", icon: MapPin, href: combined.href({ section: "regions" }), label: t("regions"), selected: section === "regions" });
-  const basics = platform ? adminLinks : roleMode ? [] : owner ? [accessItem] : [grants, ...self, ...(manageAccount ? [accessItem] : [])];
+  const basics = platform ? adminLinks : roleMode ? [] : director ? [organization, ...team.filter(item => item.id === "groups" || item.id === "users"), accessItem, grants] : owner ? [accessItem] : [grants, ...self, ...(manageAccount ? [accessItem] : [])];
   const actions = platform ? [...adminLinks] : owner ? [...team, ...(!team.length ? self : [])] : [...basics];
   if (auditHref) { basics.push(auditItem); actions.push(auditItem); }
+  if (director) userLinks.unshift(organization);
   const iam = !platform && section === "access" && !roleMode && manageAccount;
   const items = iam ? [start, { ...accessItem, label: t("accessHome"), selected: !view }, ...userLinks]
     : platform ? [start, ...basics] : [start, ...business, ...productNavigation, ...basics];
   const rail = platform ? basics.filter(item => item.id !== "status") : [...productNavigation, ...basics.filter(item => item.id !== "sessions")];
   const accountName = account?.displayName ?? tenant ?? "";
-  const roleLabel = roleMode ? t("role") : t(platform ? "admin" : owner ? "owner" : "member");
+  const roleLabel = roleMode ? t("role") : t(platform ? "admin" : director ? "director" : owner ? "owner" : "member");
   const header = <ScopeHeader platform={platform}
     home={home} manageAccount={manageAccount} auditHref={auditHref} links={basics} products={productNavigation} empty={inventoryMessage}
     identity={{ loginName: role.identity?.role.name ?? session.current?.loginName ?? "", accountType: roleLabel,
@@ -193,7 +200,9 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
   const personal = platform && section === "access" && (iamView === "sessions" ||
     iamView === "settings" && (!query.has("section") || query.get("section") === "personal-security"));
   const selected = items.find((entry) => entry.selected);
-  const pageTitle = personal ? (iamView === "sessions" ? p("sessions") : t("personal")) : detail ? detail.label : !platform && requestedService === "devops" ? p("products.devops") : selected?.label ??
+  const pageTitle = platform && requested === "enterprises" && access?.provision && query.get("action") === "create" ? enterpriseText("open") :
+    platform && requested === "enterprises" && access?.provision && query.get("action") === "add" ? enterpriseText("addTenant") :
+    personal ? (iamView === "sessions" ? p("sessions") : t("personal")) : detail ? detail.label : !platform && requestedService === "devops" ? p("products.devops") : selected?.label ??
     (section === "audit" ? auditItem.label : page === "products" ? productList.label : title);
   const retry = () => { inventory.reload(); definitions.retry(); };
   const productPage = !["overview", "access", "audit"].includes(section);
@@ -210,12 +219,19 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
   const currentProduct = productNavigation.find(item => item.id === requestedService);
   const shortcut = platform ? status : owner ? products.length ? productList : accessItem : !roleMode ? grants : null;
   const refreshAction = section === "access" && !roleMode && !platform ? <Button iconOnly size="small" variant="ghost" aria-label={t("refresh")} onClick={() => leave(refresh)}><RefreshCcw /></Button> : null;
-  return <ConsoleFrame header={header} home={home} atHome={atHome} rail={rail} items={items} pageTitle={pageTitle}
-    productName={t(platform ? "platform" : iam ? "access" : "console")} productIcon={iam ? ShieldCheck : LayoutDashboard}
+  const frame: RenderConsolePage = (content, contextNavigation) => <ConsoleFrame header={header} home={home} atHome={atHome} rail={rail}
+    continuous={Boolean(contextNavigation || platform && requested === "enterprises" && !requestedService)}
+    items={items} contextNavigation={contextNavigation} pageTitle={pageTitle}
+    productName={contextNavigation ? organization.label : t(platform ? "platform" : iam ? "access" : "console")}
+    productIcon={contextNavigation ? Network : iam ? ShieldCheck : LayoutDashboard}
     transitionKey={navigation.currentHref} progress={navigation.pendingHref ? t("loading") : undefined}
     actions={atHome && shortcut ? <Button asChild variant="secondary" size="small"><ConsoleLink href={shortcut.href}><shortcut.icon aria-hidden="true" />{platform ? t("viewStatus") : shortcut.label}</ConsoleLink></Button> : refreshAction}>
     {session.error === "logoutUnavailable" && <Alert status="danger">{p("logoutFailed")}</Alert>}
-    {role.mode === "BLOCKED" ? <LiveRoleSelfService /> :
+    {content}
+  </ConsoleFrame>;
+  if (requested === "organization" && !requestedService && !roleMode && director && identity && access)
+    return <OrganizationWorkspace accountId={identity.account.id} actorId={identity.user.id} views={access.views} frame={frame} />;
+  return frame(role.mode === "BLOCKED" ? <LiveRoleSelfService /> :
       productPage ? loading ? waiting : blocked :
       section === "audit" ? audit.loading ? waiting : auditHref ? <AuditWorkspace platform={platform} tenantId={tenant} /> : blocked :
       personal ? iamView === "sessions" ? <OwnSessionsPage /> : <LivePersonalSecuritySettings /> :
@@ -226,13 +242,13 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
       </AccountAccessProvider> : blocked :
       requestedService ? loading ? waiting : !platform && currentProduct?.id === "devops" && !combined ?
         <InstalledServices tenant={tenant} view={view ?? requested ?? undefined} /> : blocked :
+      requested === "enterprises" && platform ? <Enterprises id={query.get("id")} action={query.get("action")} canCreate={!!access?.provision} /> :
       requested && page === "home" ? blocked :
       detailId && !detail ? loading ? waiting : blocked :
       <ConsoleOverview page={page} platform={platform} detail={detail} products={products} inventoryMessage={inventoryMessage}
         pending={loading} inventoryError={inventoryError} retry={retry} accountName={accountName} identity={identity}
         actions={actions} listHref={listHref} auditHref={auditHref} audit={audit.value} health={health.value}
-        instances={instanceRows} instancesHref={business.find(item => item.id === "installations")?.href} />}
-  </ConsoleFrame>;
+        instances={instanceRows} instancesHref={business.find(item => item.id === "installations")?.href} />);
 }
 
 function VerifiedConsole({ combined }: { combined?: CombinedProducts }) {
