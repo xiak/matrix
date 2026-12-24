@@ -28,6 +28,8 @@
 
 授权通过现有 GroupMembership 和 PolicyAttachment 分别提交，部门仅用于选择本地 USER。以 `system.group-reader` 为例，成员入组并绑定策略后可读用户组列表和详情。调岗保留该权限，撤销组附件或移除成员后，原会话下一次请求重新评估。操作能力以当前服务端投影为准，界面不得根据策略名放行。
 
+在开发安装的隔离副本上，使用一个持续登录的成员会话访问 `GET /v1/groups`。创建成员并分配部门后返回 403。加入已绑定 `system.group-reader` 的组后返回 200，调岗后仍为 200。移出组后下一次访问立即返回 403，重新加组恢复 200。只撤销策略时组内仍有一名成员，同一会话再次返回 403。组列表在控制台随授权变化。尝试把另一企业的用户加入本组返回 403，成员数保持不变。
+
 ## 对象与 API
 
 `Group` 包含 `accountId`、稳定 `id`、可变 `name`、可选 `description`、`resourceVersion` 和创建/更新时间。删除使用内部 tombstone；历史 Audit 始终引用 Group ID，名称可重复使用但不能改变旧事实含义。Group 没有 status、密码、会话、AccessKey、成员身份或资源所有权。

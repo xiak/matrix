@@ -47,6 +47,10 @@
 
 `TestIAMEnterpriseDirectoryPostgres` 在独立 PostgreSQL 18.4 上用受限运行角色验证开户末尾故障回滚、重试、末位并发竞争、两种登录、同名异租户隔离、目录变更和重复迁移。通过真实 IAM HTTP 处理链检查账号保留、实际授权和撤权。两家企业的 19 条变更事件在独立 Audit 库通过 `audit.assert_event`。使用 `c4a8c6872` 的迁移器和服务创建旧库及历史租户后，增量迁移前后的 Account、Root、用户、凭据和安装回执快照一致，原有登录与服务身份仍可用。浏览器和签名安装验收分别归控制台与安装 owner。
 
+在开发安装的隔离副本上用 `b73434585` 复验 IAM Profile 15。PostgreSQL 18.4 重跑迁移和校验前后，`accounts`、`account_roots`、`principals`、`user_credentials`、`service_credentials` 和 `bootstrap_receipts` 的行数和内容摘要一致。存量系统账号没有被纳入新企业。通过控制台会话并发争用企业最后一个租户名额，一次 200、一次 409。失败方查询归属返回 404。成功方重放不再增加租户数和版本，修改原意图重放或满额增开返回 409。
+
+两家企业使用相同的本地管理员登录名和相同的部门 ID，目录各自独立。双向跨企业调岗和读取对方企业、租户归属均返回 403，成员归属和版本保持原值。同一企业的第二租户 Root 无法访问首租户目录。按事件 ID 对账，开户与配额变更落在安装链，部门变更落在首租户链。组授权的独立验证见[部门成员的显式组授权](FEAT-IAM-004-groups-and-delegation.md#部门成员的显式组授权)。
+
 ### 对象与投影
 
 `Account` 是唯一资源与安全归属聚合，直接包含稳定 `id`、展示名、状态、登录别名、`RootIdentity` 关系、资源版本和时间。`RootIdentity` 只投影原 primary 的稳定 `principalId` 与不可变登录名；它没有第二套凭据或主体 ID。`User` 是 Account 内可管理的日常 USER 投影，包含 `accountId`、稳定 `id`、登录名、展示名、状态、强制改密、资源版本和时间。服务主体不进入 User API。
