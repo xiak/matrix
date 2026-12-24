@@ -7,15 +7,25 @@ import { previewAccountRepository } from "@/features/auth/repositories/previewIa
 import { useLocalePreference } from "@/i18n/LocaleProvider";
 import { uxPreviewEnabled } from "@/infrastructure/runtime/uxPreviewMode";
 import { ConsoleHeader } from "../renderers/ConsoleHeader";
-import { ConsoleShellRenderer } from "../renderers/ConsoleShellRenderer";
+import { ConsoleProviders, ConsoleShellRenderer } from "../renderers/ConsoleShellRenderer";
 import { previewControlPlaneRepository } from "../repositories/previewControlPlaneRepository";
 import { previewExperienceSnapshotForLocale } from "../repositories/previewExperienceSnapshot";
 import { parseControlPlanePathname } from "./parseControlPlaneRoute";
+import ControlPlaneLayout, { type CombinedProducts } from "./ControlPlaneLayout";
+import { httpControlPlaneRepository } from "../repositories/httpControlPlaneRepository";
+import { consoleRouteHref } from "../domain/selection";
+
+const combined: CombinedProducts = {
+  repository: httpControlPlaneRepository,
+  href: consoleRouteHref,
+  render: (selection, scoped) => <ConsoleProviders selection={selection} scoped={scoped} header={ConsoleHeader} auditWorkspace={AuditWorkspace} />
+};
 
 export function ConsoleRouteLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const { locale } = useLocalePreference();
 
+  if (!uxPreviewEnabled) return <ControlPlaneLayout combined={combined}>{children}</ControlPlaneLayout>;
   return (
     <>
       <ConsoleShellRenderer

@@ -98,3 +98,46 @@
 @media (prefers-reduced-motion: reduce) {
   .brand { transition: none; }
 }
+
+.scope {
+  border-inline-start: var(--xiak-border-subtle);
+  padding-inline-start: var(--xiak-spacing-default);
+}
+.organization, .entry {
+  display: flex;
+  align-items: center;
+  gap: var(--xiak-spacing-tight);
+}
+.entry:hover { background: var(--xiak-color-header-hover); }
+.scope svg, .entry svg { width: var(--xiak-icon-size); height: var(--xiak-icon-size); flex: none; }
+.organization strong {
+  max-width: min(26vw, 17rem);
+  font-size: var(--xiak-font-size-control);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.directory { padding: var(--xiak-spacing-tight); overflow: auto; max-height: calc(100dvh - var(--xiak-layout-header-height) - 2rem); }
+.directory > div, .directory > p {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--xiak-spacing-tight);
+  color: var(--xiak-color-text-subtle);
+  font-size: var(--xiak-font-size-caption);
+}
+.directory > div:not(:first-child) { border-top: var(--xiak-border-subtle); margin-top: var(--xiak-spacing-tight); }
+.entry {
+  padding: var(--xiak-spacing-tight);
+  border-radius: var(--xiak-radius-control);
+  color: inherit;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  font-size: var(--xiak-font-size-control);
+}
+.entry svg { color: var(--xiak-color-header-accent); }
+.entry small { display: block; font-size: var(--xiak-font-size-caption); color: var(--xiak-color-text-subtle); }
+@container matrix-control-shell (max-width: 38.75rem) {
+  .scope { padding-inline-start: 0; border: 0; }
+  .organization strong { max-width: 40vw; }
+}

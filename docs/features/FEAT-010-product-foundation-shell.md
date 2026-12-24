@@ -174,11 +174,29 @@ shell never lets a browser-supplied tenant, route, cached role, or product
 availability override IAM and API authority.
 
 The `app/ui/platform` console composes one signed `matrix-ui` component.
-The combined executable retains the Application PaaS and DevOps routes.
-The control-plane executable embeds its own production export with sign-in,
-overview, account access, and audit. Both use the same session, account, audit,
-navigation and HTTP transport code. Product code cannot extend the
-control-plane export by being present in the checkout.
+The control-plane and combined exports use the same Next.js and React
+frame, session, navigation, overview, account, audit and HTTP transport.
+The combined entry supplies Application PaaS and DevOps routes through the
+product slot. The control-plane export includes only its declared route
+tree. Product code cannot extend that tree by being present in the checkout.
+
+The console verifies the active user and account against the current IAM
+session before choosing a portal. A principal with `iam.account.read` on
+the account collection enters platform administration even if the same
+principal holds enterprise permissions. This portal shows the enterprise
+directory, installed products, platform health and permitted platform
+audit. The installation's protected system account is separate from the
+enterprise totals. Opening an enterprise account requires the independent
+create capability. Administrators retain access to their own security and
+sessions.
+
+An independent enterprise root signs in to manage its services and team.
+IAM users get a personal workspace, their tenant policy sources and the
+tools available to their identity. The portal is fixed for the verified
+identity. A URL, a saved navigation state or an account name cannot select
+another portal. Moving from administration to an enterprise requires a
+separate sign-in. This presentation rule leaves IAM grants and server-side
+authorization unchanged.
 
 The standalone overview reads discovery through the current IAM browser
 session. A cookie is insufficient without the matching page reference and

@@ -17,7 +17,6 @@ import {
   PasswordInput,
   Table,
   TablePagination,
-  Tabs,
   type PageCommandsHandle
 } from "@ui/xiak";
 import { requestToken } from "@/infrastructure/http/jsonRequest";
@@ -28,13 +27,12 @@ import {
 } from "../application/AccountAccessProvider";
 import type { Account, AccountAccess } from "../domain/accounts";
 import { withinNewPasswordProductBounds } from "../domain/passwordEntry";
-import { buildAccountTenantScene, type AccountAccessScene, type AccountTenantScene } from "../scenes/accountAccessScene";
+import { buildAccountTenantScene, isEnterpriseAccount, type AccountAccessScene, type AccountTenantScene } from "../scenes/accountAccessScene";
 import { TenantIdentityFacts } from "./AccountTenantWorkspace";
-import { OrganizationGovernancePreview } from "./OrganizationGovernancePreview";
 import { WorkspaceDetail } from "./AccessWorkspaceUi";
 import styles from "./AccountAccessRenderer.module.css";
 
-const loginPattern = "[A-Za-z0-9][A-Za-z0-9._-]{2,63}";
+const loginPattern = "[a-z][a-z0-9._\\-]{2,63}";
 
 type MutationNotice = "status" | "recovered" | null;
 type MutationFailure = "conflict" | "unknown" | "blocked" | "refresh" | ReturnType<typeof accountError> | null;
@@ -63,7 +61,7 @@ function accountSummary(account: Account, previous?: AccountTenantScene | null):
 function CreateLiveAccount({ client, onBack, onCreated }: {
   client: AccountLifecycleClient;
   onBack(): void;
-  onCreated(account: Account): Promise<void>;
+  onCreated(account: Account): Promise<void> | void;
 }) {
   const t = useTranslations("AccountAccess");
   const auth = useTranslations("Auth");
@@ -280,7 +278,6 @@ function LiveAccountDirectoryGeneration({ client, initialAccounts, initialNextAf
   const t = useTranslations("AccountAccess");
   const w = useTranslations("IamWorkspace");
   const collection = useTranslations("Collection");
-  const [section, setSection] = useState<"accounts" | "governance">("accounts");
   const [accounts, setAccounts] = useState(initialAccounts);
   const [nextAfter, setNextAfter] = useState(initialNextAfter);
   const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([undefined]);
@@ -387,36 +384,42 @@ function LiveAccountDirectoryGeneration({ client, initialAccounts, initialNextAf
     onBack={() => { detailRequest.current += 1; returnToAccount.current = selectedId; setSelectedId(null); setSelectedAccess(null); setDetailError(null); }}
     onRefresh={async () => { await readSelected(selectedId); }} onUpdated={updateAfterMutation} summary={selectedSummary} />;
 
-  return <Tabs.Root value={section} onValueChange={(value) => setSection(value as typeof section)}>
-    <Tabs.List variant="underline" aria-label={t("tenantManagementSections")}>
-      <Tabs.Trigger value="accounts">{t("tenantAccounts")}</Tabs.Trigger>
-      <Tabs.Trigger value="governance">{t("organizationGovernance.tab")}</Tabs.Trigger>
-    </Tabs.List>
-    <Tabs.Content value="accounts">
+  const companies = accounts.filter(isEnterpriseAccount);
+  const system = accounts.filter((account) => !isEnterpriseAccount(account));
+  function accountLink(account: AccountTenantScene) {
+    return <Table.PrimaryAction ref={(node) => { if (node) accountTriggers.current.set(account.id, node); else accountTriggers.current.delete(account.id); }}
+      onClick={() => { setSelectedSummary(account); setSelectedAccess(null); setDetailError(null); setDetailLoading(true); setSelectedId(account.id); }}>
+      {account.name}
+    </Table.PrimaryAction>;
+  }
+  return <>
       <Card>
         <ContentPage.Heading title={t("tenantAccounts")} scrollKey="live-tenant-directory" actions={client.canCreate ? <ContentPage.Commands label={collection("pageActions")} focusRef={createActionFocus} primary={{ id: "create", label: t("openTenant"), icon: <Plus aria-hidden="true" />, disabled: listLoading || Boolean(client.pending) || !client.ready, onSelect: () => { setCreating(true); setSelectedId(null); } }} /> : undefined} />
         <HelpDisclosure label={t("tenantDirectoryHelp")}>{t("tenantLiveBoundary")}</HelpDisclosure>
         {listError ? <Alert status="danger"><div className={styles.confirmation}><span>{t(`errors.${listError}`)}</span><Button onClick={() => void loadPage(cursorStack[pageIndex], pageIndex)} size="small" variant="secondary">{t("retryTenantRead")}</Button></div></Alert> : null}
         {listLoading ? <LoadingNotice label={t("loadingTenants")} /> : null}
         <Table aria-label={t("tenantTable")} mobileLayout="stack"><thead><tr><th scope="col">{t("tenant")}</th><th scope="col">{t("primaryLogin")}</th><th scope="col">{t("alias")}</th><th scope="col">{t("status")}</th></tr></thead>
-          <tbody>{accounts.map((account) => <tr key={account.id}><td data-label={t("tenant")}><Table.PrimaryAction ref={(node) => { if (node) accountTriggers.current.set(account.id, node); else accountTriggers.current.delete(account.id); }} onClick={() => { setSelectedSummary(account); setSelectedAccess(null); setDetailError(null); setDetailLoading(true); setSelectedId(account.id); }}>{account.name}</Table.PrimaryAction><small>{account.id}</small></td><td data-label={t("primaryLogin")}>{account.rootLoginName}</td><td data-label={t("alias")}>{account.loginAlias ?? t("aliasUnset")}</td><td data-label={t("status")}><Badge status={account.enabled ? "success" : "neutral"}>{t(account.enabled ? "tenantActive" : "tenantDisabled")}</Badge></td></tr>)}</tbody>
+          <tbody>{companies.map((account) => <tr key={account.id}><td data-label={t("tenant")}>{accountLink(account)}<small>{account.id}</small></td><td data-label={t("primaryLogin")}>{account.rootLoginName}</td><td data-label={t("alias")}>{account.loginAlias ?? t("aliasUnset")}</td><td data-label={t("status")}><Badge status={account.enabled ? "success" : "neutral"}>{t(account.enabled ? "tenantActive" : "tenantDisabled")}</Badge></td></tr>)}</tbody>
         </Table>
-        {!accounts.length && !listLoading ? <EmptyState title={t("noTenants")} /> : null}
+        {!companies.length && !listLoading && !listError ? <EmptyState title={t("noTenants")} /> : null}
         <Table.Footer note={t("tenantScopeHint")}><TablePagination mode="cursor" disabled={listLoading} summary={w("cursorPage", { page: pageIndex + 1 })}
           previous={{ label: t("firstPage"), disabled: pageIndex === 0, onClick: () => { const next = Math.max(0, pageIndex - 1); void loadPage(cursorStack[next], next); } }}
           next={{ label: t("nextPage"), disabled: !nextAfter, onClick: () => { if (!nextAfter) return; const next = pageIndex + 1; setCursorStack((current) => { const updated = current.slice(0, next); updated[next] = nextAfter; return updated; }); void loadPage(nextAfter, next); } }} /></Table.Footer>
       </Card>
-    </Tabs.Content>
-    <Tabs.Content value="governance"><OrganizationGovernancePreview /></Tabs.Content>
-  </Tabs.Root>;
+      {system.length > 0 && <HelpDisclosure label={t("systemAccounts")}>
+        {system.map((account) => <div key={account.id}>{accountLink(account)} · {account.id}</div>)}
+      </HelpDisclosure>}
+  </>;
 }
 
-export function LiveAccountTenants({ client, scene }: { client: AccountLifecycleClient; scene: AccountAccessScene }) {
+export function LiveAccountTenants({ client, scene, onCloseCreate }: { client: AccountLifecycleClient; scene: AccountAccessScene; onCloseCreate?(): void }) {
   const [binding, setBinding] = useState(() => ({ identity: client.identity, generation: 0 }));
   let current = binding;
   if (binding.identity !== client.identity) {
     current = { identity: client.identity, generation: binding.generation + 1 };
     setBinding(current);
   }
+  if (onCloseCreate && client.canCreate)
+    return <CreateLiveAccount key={current.generation} client={client} onBack={onCloseCreate} onCreated={onCloseCreate} />;
   return <LiveAccountDirectoryGeneration client={client} initialAccounts={scene.accounts} initialNextAfter={scene.nextAccountPage} key={current.generation} />;
 }

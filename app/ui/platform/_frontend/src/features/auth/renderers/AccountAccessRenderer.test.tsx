@@ -1689,23 +1689,23 @@ describe("account access", () => {
     await user.click(screen.getByTestId("nav-policies"));
     expect(screen.getByRole("table", { name: "Policy metadata directory" })).toBeTruthy();
     await user.click(screen.getByTestId("nav-tenants"));
-    expect(screen.getByRole("table", { name: "Tenant accounts" })).toBeTruthy();
+    expect(screen.getByRole("table", { name: "Enterprise accounts" })).toBeTruthy();
   });
 
   it("opens account lifecycle management from the object name without adding an operation column", async () => {
     const repository = accounts();
     const { user } = await openAccess(repository, iam(), "tenants");
-    const table = await screen.findByRole("table", { name: "租户账号列表" });
+    const table = await screen.findByRole("table", { name: "企业账号列表" });
     expect(table.getAttribute("data-mobile-layout")).toBe("stack");
     const firstRow = within(table).getByRole("row", { name: /Team A/ });
-    expect(within(firstRow).getByRole("cell", { name: /Team A/ }).getAttribute("data-label")).toBe("租户");
+    expect(within(firstRow).getByRole("cell", { name: /Team A/ }).getAttribute("data-label")).toBe("企业");
     expect(within(firstRow).getByRole("cell", { name: "admin" }).getAttribute("data-label")).toBe("主账号登录名");
     expect(within(firstRow).getByRole("cell", { name: "未设置" }).getAttribute("data-label")).toBe("主账号别名");
     expect(within(firstRow).getByRole("cell", { name: "正常" }).getAttribute("data-label")).toBe("状态");
     expect(within(table).queryByRole("columnheader", { name: "操作" })).toBeNull();
     await user.click(within(table).getByRole("button", { name: "Team A" }));
     expect(screen.getByRole("heading", { name: "Team A" })).toBeTruthy();
-    expect(screen.queryByRole("table", { name: "租户账号列表" })).toBeNull();
+    expect(screen.queryByRole("table", { name: "企业账号列表" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "停用账户" }));
     await user.click(screen.getByRole("button", { name: "确认停用账户" }));
     await waitFor(() => expect(repository.execute).toHaveBeenCalledWith(credential, {
@@ -1719,7 +1719,7 @@ describe("account access", () => {
   it("separates deferred organization guardrails from the live tenant lifecycle", async () => {
     const repository = accounts();
     const { user } = await openAccess(repository, iam(), "tenants");
-    expect(await screen.findByRole("table", { name: "租户账号列表" })).toBeTruthy();
+    expect(await screen.findByRole("table", { name: "企业账号列表" })).toBeTruthy();
     await user.click(screen.getByRole("tab", { name: "组织治理预览" }));
     const preview = screen.getByRole("region", { name: "组织目录与权限护栏" });
     expect(within(preview).getByText(/不创建组织节点、不移动账号、不发布策略/)).toBeTruthy();
@@ -1728,20 +1728,20 @@ describe("account access", () => {
     expect(within(preview).getByText(/护栏通过不等于获准/)).toBeTruthy();
     expect(within(preview).queryByRole("button")).toBeNull();
     expect(repository.execute).not.toHaveBeenCalled();
-    expect(screen.queryByRole("table", { name: "租户账号列表" })).toBeNull();
-    await user.click(screen.getByRole("tab", { name: "租户账号" }));
-    expect(screen.getByRole("table", { name: "租户账号列表" })).toBeTruthy();
+    expect(screen.queryByRole("table", { name: "企业账号列表" })).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "企业账号" }));
+    expect(screen.getByRole("table", { name: "企业账号列表" })).toBeTruthy();
   });
 
   it("opens tenant creation in the content area and restores the create action", async () => {
     const { user } = await openAccess(accounts(), iam(), "tenants");
-    await user.click(await screen.findByRole("button", { name: "开通租户" }));
+    await user.click(await screen.findByRole("button", { name: "开通企业账号" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByRole("heading", { level: 1, name: "开通租户账号" })).toBe(document.activeElement);
-    expect(screen.getByRole("form", { name: "开通租户账号" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "开通企业账号" })).toBe(document.activeElement);
+    expect(screen.getByRole("form", { name: "开通企业账号" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "返回列表" }));
-    expect(screen.getByRole("table", { name: "租户账号列表" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "开通租户" })).toBe(document.activeElement);
+    expect(screen.getByRole("table", { name: "企业账号列表" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "开通企业账号" })).toBe(document.activeElement);
   });
 
   it("keeps the live account detail shell stable while exact target capabilities load", async () => {
@@ -1793,7 +1793,7 @@ describe("account access", () => {
 
     await user.click(screen.getByTestId("nav-roles"));
     await user.click(screen.getByTestId("nav-tenants"));
-    const row = within(await screen.findByRole("table", { name: "租户账号列表" })).getByRole("row", { name: /Team A/ });
+    const row = within(await screen.findByRole("table", { name: "企业账号列表" })).getByRole("row", { name: /Team A/ });
     expect(within(row).getByText("已停用")).toBeTruthy();
   });
 
@@ -1813,9 +1813,9 @@ describe("account access", () => {
           : { recoverRootCredentials: fail, read: vi.fn().mockResolvedValue(accountAccess({ ...account, status: "DISABLED", resourceVersion: 3 })) });
       const first = await openAccess(accounts({ accountLifecycle: firstLifecycle }), iam(), "tenants");
       if (operation === "ACCOUNT_CREATE") {
-        await first.user.click(await screen.findByRole("button", { name: "开通租户" }));
-        const form = within(screen.getByRole("form", { name: "开通租户账号" }));
-        for (const [label, value] of [["主账号 ID", "cold-created-account"], ["租户名称", "Cold account"],
+        await first.user.click(await screen.findByRole("button", { name: "开通企业账号" }));
+        const form = within(screen.getByRole("form", { name: "开通企业账号" }));
+        for (const [label, value] of [["主账号 ID", "cold-created-account"], ["企业名称", "Cold account"],
           ["主账号登录名", "cold.owner"], ["用户显示名称", "Cold owner"], ["初始密码", secret]]) {
           fireEvent.change(form.getByLabelText(label!, { exact: true }), { target: { value } });
         }
@@ -1880,7 +1880,7 @@ describe("account access", () => {
     await importAccountSummary(user, JSON.stringify(intent));
     expect(await screen.findByText("原操作结果未知")).toBeTruthy();
     expect(readCompletion).toHaveBeenCalledExactlyOnceWith(credential, intent);
-    expect((screen.getByRole("button", { name: "开通租户" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "开通企业账号" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByLabelText("账号操作只读恢复摘要") as HTMLTextAreaElement).value).toContain(intent.commandRequestId);
     expect(screen.queryByRole("button", { name: "登录控制台" })).toBeNull();
     expect(document.body.textContent).not.toContain("PRIVATE_FAILURE_DETAIL");
@@ -1993,7 +1993,7 @@ describe("account access", () => {
 
     expect(await screen.findByText("原操作结果未知")).toBeTruthy();
     expect(screen.getByText(originalRequestId)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "开通租户" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "开通企业账号" }) as HTMLButtonElement).disabled).toBe(true);
     expect(setStatus).toHaveBeenCalledTimes(1);
   });
 
@@ -2013,7 +2013,7 @@ describe("account access", () => {
     await waitFor(() => expect(newRepository.currentIdentity).toHaveBeenCalledWith(credential));
     expect(await screen.findByText("原操作结果未知")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "精确重试原请求" })).toBeNull();
-    expect((screen.getByRole("button", { name: "开通租户" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "开通企业账号" }) as HTMLButtonElement).disabled).toBe(true);
     expect(oldSetStatus).toHaveBeenCalledTimes(1);
     expect(newSetStatus).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "只读检查原账号操作" }));
@@ -2086,7 +2086,7 @@ describe("account access", () => {
     await user.click(await screen.findByRole("button", { name: "Team A" }));
 
     expect(await screen.findByRole("button", { name: "登录控制台" })).toBeTruthy();
-    expect(screen.queryByRole("table", { name: "租户账号列表" })).toBeNull();
+    expect(screen.queryByRole("table", { name: "企业账号列表" })).toBeNull();
     expect(screen.queryByText("Team A")).toBeNull();
   });
 
@@ -3327,6 +3327,7 @@ describe("account access", () => {
     await user.click(screen.getByRole("button", { name: "确认创建用户" }));
     expect(await screen.findByText("用户创建成功")).toBeTruthy();
     expect(screen.getByText(created.id)).toBeTruthy();
+    expect(screen.getByText(`live.new@${account.id}`)).toBeTruthy();
     expect(screen.queryByText("授权配置已保存")).toBeNull();
     expect(screen.queryByLabelText(/^初始密码/)).toBeNull();
     expect(createUser).toHaveBeenCalledExactlyOnceWith(credential, account.id, {

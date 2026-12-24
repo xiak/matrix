@@ -142,6 +142,11 @@ export function buildAccountTenantScene(access: AccountAccess) {
   };
 }
 
+// The installation account is protected by IAM. Its login and organization names are configurable.
+export function isEnterpriseAccount(account: AccountTenantScene) {
+  return account.statusRestrictionReason !== "SYSTEM_ACCOUNT_PROTECTED";
+}
+
 export function buildAccountAccessScene(
   identity: AccountIdentity,
   users: DirectoryPage<UserAccess> | null,
