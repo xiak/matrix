@@ -70,6 +70,53 @@ func TestAuditDatabaseRetryClassification(t *testing.T) {
 	}
 }
 
+// TestArchiveTrialChains supplies two equally sized, independently checked
+// chains for the process budget. Exercise the actual append contract and
+// database roles, leaving the end-to-end business flow to the event suite.
+func TestArchiveTrialChains(t *testing.T) {
+	port := os.Getenv("MATRIX_ARCHIVE_TRIAL_PORT")
+	if port == "" {
+		t.Skip("requires the disposable archive performance pair")
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		t.Fatal("invalid local trial port")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	cfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://postgres@127.0.0.1:%d/matrix_authority_archive_trial?sslmode=disable", n))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Password = os.Getenv("MATRIX_ARCHIVE_TRIAL_PASSWORD")
+	admin, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(ctx)
+	assertPostgres18(t, ctx, admin)
+	assertCleanAuthoritySchemas(t, ctx, admin)
+	if err := auditmigration.Bootstrap(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	if err := auditmigration.Up(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	if err := auditmigration.Verify(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	ensureAuthorityLoginRole(t, ctx, admin, auditRuntimeTestRole, "matrix_audit_runtime")
+	runtime := openAuthorityConnection(t, ctx, cfg, auditRuntimeTestRole)
+	defer runtime.Close(ctx)
+	for _, tenant := range []auditv1.TenantID{"east", "west"} {
+		for i := range 490 {
+			id := fmt.Sprintf("%s-installation-%d", tenant, i)
+			event := authorityAuditEvent(id, tenant, id, auditv1.ActionManagedServiceInstallationCreated)
+			appendAcceptedAuditRecord(t, ctx, runtime, auditv1.SourcePaaS, event)
+		}
+	}
+}
+
 func TestPostgresAuthorityIntegration(t *testing.T) {
 	dsn := os.Getenv(authorityPostgresIntegrationDSN)
 	if dsn == "" {

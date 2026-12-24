@@ -1,0 +1,19 @@
+# Optional overlay for one member with a pre-provisioned WAL filesystem.
+# Apply to authority-private.yaml. The normal data directory is never moved.
+services:
+  pg:
+    entrypoint: ["/opt/matrix/matrix-authority"]
+    environment:
+      MATRIX_WAL_VOLUME_ID: ${MATRIX_WAL_VOLUME_ID:?required}
+      MATRIX_INSTALLATION: ${MATRIX_INSTALLATION:?required}
+      MATRIX_MEMBER_NAME: ${MATRIX_MEMBER_NAME:?required}
+    volumes:
+      - type: bind
+        source: ${MATRIX_WAL_ADMISSION:?required}
+        target: /opt/matrix/matrix-authority
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${MATRIX_DATABASE_WAL:?required}
+        target: /wal
+        bind: {create_host_path: false}

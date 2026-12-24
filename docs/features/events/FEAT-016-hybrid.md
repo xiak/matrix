@@ -207,6 +207,21 @@ nginx_config:
 
 同步提交及故障边界见 [PostgreSQL WAL 参数](https://www.postgresql.org/docs/18/runtime-config-wal.html)、[Patroni 同步复制](https://patroni.readthedocs.io/en/latest/replication_modes.html)及[主库健康接口](https://patroni.readthedocs.io/en/latest/rest_api.html)。本项目实测以[归档验收](FEAT-016-delivery.md#10-t07-归档与异机恢复验收)为准。
 
+### T07 数据库磁盘和节点放置
+
+**归属与准入。** 审计域继续以一条已审批的订单、单次签署和可验证的连续回执判定完成。存储设备变更属于安装侧。默认数据卷布局不变。新安装或从可信副本重新构建的成员可在 [私网配置](../../../deploy/events/authority-private.yaml)上叠加[独立 WAL 配置](../../../deploy/events/authority-wal.yaml)。不在运行中的主库迁移文件，不让归档进程接触块设备、宿主机控制接口或选主凭据。
+
+| 证据 | 安装侧约束 |
+| --- | --- |
+| 物理拓扑 | 运维逐节点追溯数据、WAL、投票和对象站点的虚拟盘、存储池及底层盘，登记宿主机、供电和存储故障域。同一底层盘的不同分区、卷或虚拟盘不能证明物理隔离。WAL 分盘也不增加选票或副本 |
+| 挂载 | `MATRIX_DATABASE_WAL` 绑定已挂载文件系统内的专用目录，`MATRIX_WAL_ADMISSION` 只读绑定与架构匹配的 [matrix-authority](../../../deploy/cmd/matrix-authority) Linux 程序。根目录和 `.matrix-wal` 由 root 所有，组与其他用户不可写。标记仅含 `scope`、`member`、`volume`，对应安装、成员和预登记的规范小写 UUID `MATRIX_WAL_VOLUME_ID`。`segments` 为 UID 999 专用、权限 0700。安装侧需在挂载前独立核对盘序列号和文件系统 UUID，容器只比较登记标记和设备号 |
+| 首建与重建 | 受保护的 Patroni 配置固定 `postgresql.data_dir=/state/pg`。`bootstrap.initdb` 与 `postgresql.basebackup` 选项列表都需且只能包含一次 `{"waldir":"/wal/segments/pg_wal"}`。只接受内置初始化和基础备份路径，见 [initdb](https://www.postgresql.org/docs/18/app-initdb.html)、[pg_basebackup](https://www.postgresql.org/docs/18/app-pgbasebackup.html) 和 [Patroni 副本初始化](https://patroni.readthedocs.io/en/latest/replica_bootstrap.html) |
+| 失败与恢复 | 启动时挂载缺失、数据与 WAL 同设备、标记不符、非空孤卷、链接指错或 WAL 缺段目录均拒绝启动。已有数据仅允许原链接指向同一挂载并有控制文件和段文件，系统标识、时间线和可恢复性仍由 PostgreSQL、Patroni 及归档权威校验。无自动格式化、删除或回退。重建失败先隔离该成员，核验剩余同步副本和备份后，用空的一对目录重新加入。同步条件缺失时阻塞写入，禁止以降级换可用性 |
+
+**选择策略。** 在独立故障域、时间健康、容量与可恢复性满足后，以同一业务样本固定并交换主备位置，分别记录每租户端到端 P95、P99、最大值及超时笔数。结合主库 `pg_stat_io` 的 WAL 刷盘时间、`SyncRep` 和同步端 `walreceiver` 的 `WalSync` 区分本地和远端瓶颈。监测可用空间、归档与复制积压、WAL 生成速率和预计耗尽时间，按峰值生成速率、最长允许失联窗口与重建余量配置容量。试验盘大小不作为交付规格。
+
+初建时按已验证的优先级引导主库。显式配置 [Patroni 成员标签](https://patroni.readthedocs.io/en/latest/yaml_configuration.html)时，严格指定同步模式使用正数 `sync_priority` 优先选取已验证副本，`failover_priority` 仅在回放进度等条件允许时参与选择，保留健康候选。严格仲裁模式使用两条可用候选流中的任一条完成回放，不依赖同步优先级。不得以性能为由取消 `synchronous_mode_strict`、降低 `synchronous_node_count` 或关闭 `remote_apply`、`fsync`、`full_page_writes`。试验结果仅供安装时选择，禁止按一次尖峰在线迁移、强切或自动回切。
+
 ### 私网直连与身份轮换
 
 [安装上下文](../FEAT-005-offline-platform-lifecycle.md#private-membership-and-workload-identity)拥有节点登记、唯一命名和逐机分发的目录。归档上下文拥有分区、保留策略、签名授权、双站位置与接管条件。目录变更不得替代数据库选主、重签放置策略或把安装身份映射成用户登录。管理工作站只在预置和取证阶段参与。正常复制、签署、仲裁、换钥和恢复路径均只使用私网地址。

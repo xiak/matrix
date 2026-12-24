@@ -240,73 +240,13 @@ type archiveScope struct {
 	maker, reviewer, agent                  *pgx.Conn
 }
 
-// This fixture runs the released entry point and separately uses an
-// installation administrator for negative tests. No external endpoint.
-func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.Conn, east, west string) {
+func bindArchiveTenants(t *testing.T, ctx context.Context, admin *pgx.Conn, dir, east, west string, site, peer archiveSite, cluster *archiveCluster) (archiveScope, archiveScope) {
 	t.Helper()
-	dir := t.TempDir()
-
-	var cluster *archiveCluster
-	if os.Getenv("MATRIX_ARCHIVE_AUTHORITY") == "patroni" {
-		cluster = startArchiveCluster(t, ctx, root)
-		admin = cluster.carryChains(t, ctx, admin, east, west)
-	}
-	var site archiveSite
-	if cluster != nil {
-		site = cluster.sites[0]
-	} else {
-		site = openArchiveSite(t, ctx, root, dir, nil)
-	}
-	binary, endpoint, buckets, clients, configs := site.binary, site.endpoint, site.buckets, site.clients, site.configs
-	check, denied, doc, digest, invoke := site.check, site.denied, site.doc, site.digest, site.invoke
-	start, compose, setup := site.start, site.compose, clients[0]
+	check, doc, digest := site.check, site.doc, site.digest
+	endpoint, buckets, configs := site.endpoint, site.buckets, site.configs
 	sql := func(q string, args ...any) { t.Helper(); _, err := admin.Exec(ctx, q, args...); check(err) }
-	schema, err := os.ReadFile(filepath.Join(root, "app/service/audit/internal/data/postgres/archive.sql"))
-	check(err)
-	sql(string(schema))
-	// Short-lived sentinels contain no business data. Removing the legal
-	// hold on a sentinel must not defeat compliance retention. The other
-	// sentinel remains on hold beyond expiry and a storage restart.
-	expiry := time.Now().UTC().Add(18 * time.Second)
-	sentinel := func(key string) *s3.DeleteObjectInput {
-		raw := []byte("retention probe")
-		sum := sha256.Sum256(raw)
-		out, err := setup.PutObject(ctx, &s3.PutObjectInput{Bucket: &buckets[1], Key: &key, Body: bytes.NewReader(raw),
-			ChecksumSHA256: aws.String(base64.StdEncoding.EncodeToString(sum[:])),
-			ObjectLockMode: types.ObjectLockModeCompliance, ObjectLockRetainUntilDate: &expiry,
-			ObjectLockLegalHoldStatus: types.ObjectLockLegalHoldStatusOn})
-		check(err)
-		if aws.ToString(out.VersionId) == "" || aws.ToString(out.VersionId) == "null" {
-			t.Fatal("sentinel missing version")
-		}
-		return &s3.DeleteObjectInput{Bucket: &buckets[1], Key: &key, VersionId: out.VersionId}
-	}
-	released, held := sentinel("release-probe"), sentinel("hold-probe")
-	off := &s3.PutObjectLegalHoldInput{Bucket: released.Bucket, Key: released.Key, VersionId: released.VersionId,
-		LegalHold: &types.ObjectLockLegalHold{Status: types.ObjectLockLegalHoldStatusOff}}
-	_, err = clients[3].PutObjectLegalHold(ctx, off)
-	denied(err)
-	_, err = clients[4].PutObjectLegalHold(ctx, off)
-	denied(err)
-	_, err = setup.PutObjectLegalHold(ctx, off)
-	check(err)
-	_, err = setup.DeleteObject(ctx, released)
-	denied(err)
-	t.Log("isolated archive storage ready")
 	dsn := func(user string) string { return runtimeDSNForArchive(t, admin, user) }
-	var peer archiveSite
-	paired := os.Getenv("MATRIX_ARCHIVE_PAIR") == "kvm"
-	if paired {
-		if cluster != nil {
-			peer = cluster.sites[1]
-		} else {
-			peer = openArchiveSite(t, ctx, root, t.TempDir(), nil)
-		}
-		if site.boot() == peer.boot() {
-			t.Fatal("sites share an OS boot")
-		}
-		t.Log("independent Linux storage hosts ready")
-	}
+	paired := peer.endpoint != ""
 	var tenants []archiveScope
 	for i, name := range []string{east, west} {
 		b := buckets[i]
@@ -359,7 +299,77 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 		s.reader = writeProtectedFile(t, dir, alias+"-review", doc(config))
 		tenants = append(tenants, s)
 	}
-	a, b := tenants[0], tenants[1]
+	return tenants[0], tenants[1]
+}
+
+// This fixture runs the released entry point and separately uses an
+// installation administrator for negative tests. No external endpoint.
+func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.Conn, east, west string) {
+	t.Helper()
+	dir := t.TempDir()
+
+	var cluster *archiveCluster
+	if os.Getenv("MATRIX_ARCHIVE_AUTHORITY") == "patroni" {
+		cluster = startArchiveCluster(t, ctx, root)
+		admin = cluster.carryChains(t, ctx, admin, east, west)
+	}
+	var site archiveSite
+	if cluster != nil {
+		site = cluster.sites[0]
+	} else {
+		site = openArchiveSite(t, ctx, root, dir, nil)
+	}
+	binary, buckets, clients, configs := site.binary, site.buckets, site.clients, site.configs
+	check, denied, doc, digest, invoke := site.check, site.denied, site.doc, site.digest, site.invoke
+	start, compose, setup := site.start, site.compose, clients[0]
+	sql := func(q string, args ...any) { t.Helper(); _, err := admin.Exec(ctx, q, args...); check(err) }
+	schema, err := os.ReadFile(filepath.Join(root, "app/service/audit/internal/data/postgres/archive.sql"))
+	check(err)
+	sql(string(schema))
+	// Short-lived sentinels contain no business data. Removing the legal
+	// hold on a sentinel must not defeat compliance retention. The other
+	// sentinel remains on hold beyond expiry and a storage restart.
+	expiry := time.Now().UTC().Add(18 * time.Second)
+	sentinel := func(key string) *s3.DeleteObjectInput {
+		raw := []byte("retention probe")
+		sum := sha256.Sum256(raw)
+		out, err := setup.PutObject(ctx, &s3.PutObjectInput{Bucket: &buckets[1], Key: &key, Body: bytes.NewReader(raw),
+			ChecksumSHA256: aws.String(base64.StdEncoding.EncodeToString(sum[:])),
+			ObjectLockMode: types.ObjectLockModeCompliance, ObjectLockRetainUntilDate: &expiry,
+			ObjectLockLegalHoldStatus: types.ObjectLockLegalHoldStatusOn})
+		check(err)
+		if aws.ToString(out.VersionId) == "" || aws.ToString(out.VersionId) == "null" {
+			t.Fatal("sentinel missing version")
+		}
+		return &s3.DeleteObjectInput{Bucket: &buckets[1], Key: &key, VersionId: out.VersionId}
+	}
+	released, held := sentinel("release-probe"), sentinel("hold-probe")
+	off := &s3.PutObjectLegalHoldInput{Bucket: released.Bucket, Key: released.Key, VersionId: released.VersionId,
+		LegalHold: &types.ObjectLockLegalHold{Status: types.ObjectLockLegalHoldStatusOff}}
+	_, err = clients[3].PutObjectLegalHold(ctx, off)
+	denied(err)
+	_, err = clients[4].PutObjectLegalHold(ctx, off)
+	denied(err)
+	_, err = setup.PutObjectLegalHold(ctx, off)
+	check(err)
+	_, err = setup.DeleteObject(ctx, released)
+	denied(err)
+	t.Log("isolated archive storage ready")
+	dsn := func(user string) string { return runtimeDSNForArchive(t, admin, user) }
+	var peer archiveSite
+	paired := os.Getenv("MATRIX_ARCHIVE_PAIR") == "kvm"
+	if paired {
+		if cluster != nil {
+			peer = cluster.sites[1]
+		} else {
+			peer = openArchiveSite(t, ctx, root, t.TempDir(), nil)
+		}
+		if site.boot() == peer.boot() {
+			t.Fatal("sites share an OS boot")
+		}
+		t.Log("independent Linux storage hosts ready")
+	}
+	a, b := bindArchiveTenants(t, ctx, admin, dir, east, west, site, peer, cluster)
 	if paired {
 		exerciseContinuity(t, ctx, admin, site, peer, a, b, cluster)
 		return
@@ -880,10 +890,9 @@ func TestArchiveStandby(t *testing.T) {
 
 // Kill a guest before the caller receives a successful PUT response, then independently lose
 // the active publisher and signer. Neither tenant submits a replacement order.
-func exerciseContinuity(t *testing.T, ctx context.Context, admin *pgx.Conn, first, second archiveSite, a, b archiveScope, cluster *archiveCluster) {
-	t.Helper()
-	check, doc := first.check, first.doc
-	leader := func(s archiveScope, mode string) func() {
+func archiveCandidate(t *testing.T, ctx context.Context, first archiveSite) func(archiveScope, string) func() {
+	check := first.check
+	return func(s archiveScope, mode string) func() {
 		config := s.publisher
 		if mode == "follow" {
 			config = s.writer
@@ -909,6 +918,12 @@ func exerciseContinuity(t *testing.T, ctx context.Context, admin *pgx.Conn, firs
 		t.Cleanup(stop)
 		return stop
 	}
+}
+
+func exerciseContinuity(t *testing.T, ctx context.Context, admin *pgx.Conn, first, second archiveSite, a, b archiveScope, cluster *archiveCluster) {
+	t.Helper()
+	check, doc := first.check, first.doc
+	leader := archiveCandidate(t, ctx, first)
 	approve := func(s archiveScope, id string, n int) {
 		_, err := s.maker.Exec(ctx, "SELECT archive.propose($1,'normal','periodic',$2,'{}',0)", id, n)
 		check(err)
@@ -1108,31 +1123,43 @@ func exerciseContinuity(t *testing.T, ctx context.Context, admin *pgx.Conn, firs
 		wait(s, "tail")
 		t.Log("checking complete tenant archive", len(receipts[s.alias]))
 		data := restore(s)
-		lines := bytes.Split(bytes.TrimSpace(data), []byte{'\n'})
-		rows, err := admin.Query(ctx, "SELECT sequence,record_hash FROM audit.records WHERE chain_id=$1 ORDER BY sequence", s.chain)
-		check(err)
-		n := 0
-		for rows.Next() {
-			if n >= len(lines) {
-				t.Fatal("truncated replica")
-			}
-			var seq uint64
-			var hash string
-			check(rows.Scan(&seq, &hash))
-			var row audit.AuditRecord
-			check(json.Unmarshal(lines[n], &row))
-			if row.Sequence != seq || row.RecordHash != hash || "tenant:"+string(row.Event.TenantID) != s.chain {
-				t.Fatal("altered or foreign record")
-			}
-			n++
-		}
-		check(rows.Err())
-		if n == 0 || n != len(lines) {
-			t.Fatal("wrong restored size", n, len(lines))
-		}
+		n := verifyArchiveRecords(t, ctx, admin, s, data)
 		t.Logf("surviving host %d records, %d checkpoints, all source hashes verified", n, len(receipts[s.alias]))
 	}
 	if count(first) != 48 || atSite(first, b, 1) != 6 {
 		t.Fatal("extra physical version after failback")
 	}
+}
+
+func verifyArchiveRecords(t *testing.T, ctx context.Context, admin *pgx.Conn, s archiveScope, data []byte) int {
+	t.Helper()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := bytes.Split(bytes.TrimSpace(data), []byte{'\n'})
+	rows, err := admin.Query(ctx, "SELECT sequence,record_hash FROM audit.records WHERE chain_id=$1 ORDER BY sequence", s.chain)
+	check(err)
+	n := 0
+	for rows.Next() {
+		if n >= len(lines) {
+			t.Fatal("truncated replica")
+		}
+		var seq uint64
+		var hash string
+		check(rows.Scan(&seq, &hash))
+		var row audit.AuditRecord
+		check(json.Unmarshal(lines[n], &row))
+		if row.Sequence != seq || row.RecordHash != hash || "tenant:"+string(row.Event.TenantID) != s.chain {
+			t.Fatal("altered or foreign record")
+		}
+		n++
+	}
+	check(rows.Err())
+	if n == 0 || n != len(lines) {
+		t.Fatal("wrong restored size", n, len(lines))
+	}
+	return n
 }
