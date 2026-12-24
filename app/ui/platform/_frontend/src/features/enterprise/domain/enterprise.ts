@@ -82,3 +82,23 @@ export function subtree(tree: ReturnType<typeof departmentTree>, id: string) {
   }
   return ids;
 }
+
+// Undo is another versioned directory command. IAM account and group
+// mutations never enter this history.
+export function inverseChange(value: Organization, change: DirectoryChange): DirectoryChange {
+  switch (change.operation) {
+    case "add": return { operation: "delete", id: change.department.id };
+    case "assign": {
+      const member = value.members.find(item => item.userId === change.userId);
+      if (!member) throw new Error("MISSING_MEMBER");
+      return { ...change, departmentId: member.departmentId };
+    }
+    case "edit":
+    case "delete": {
+      const id = change.operation === "delete" ? change.id : change.department.id;
+      const department = value.departments.find(item => item.id === id);
+      if (!department) throw new Error("MISSING_DEPARTMENT");
+      return { operation: change.operation === "edit" ? "edit" : "add", department };
+    }
+  }
+}
