@@ -78,13 +78,13 @@ function observeInput({ value, count }) {
   }, { once: true, capture: true });
 }
 
-export async function prepare(page, origin, password) {
+export async function prepare(page, origin, login, password) {
   const { hostname, protocol } = new URL(origin);
   assert.equal(protocol, "http:");
   assert(["127.0.0.1", "[::1]"].includes(hostname));
   page.setDefaultTimeout(15000);
   await page.goto(origin + "/console/access/users/");
-  await page.locator("#login-name").fill("admin");
+  await page.locator("#login-name").fill(login);
   await page.locator("#login-password").fill(password);
   await page.getByRole("button", { name: "登录控制台", exact: true }).click();
   const combo = page.getByRole("combobox", { name: "每页条数" });
@@ -260,8 +260,7 @@ async function resources(page) {
   const load = await loadDirectory(page);
   assert.deepEqual(await names(), services.slice(0, 50));
   async function move(label, offset) {
-    // Installation verification creates a separate Application before seeding.
-    const expected = [...services, "installation-verification"].slice(offset, offset + 50);
+    const expected = [...services, "directory-tail"].slice(offset, offset + 50);
     const result = await timeAction(page, "click", "window", () => button(page, label).click(), expected.length);
     assert.deepEqual(await names(), expected);
     return result;
@@ -414,10 +413,14 @@ async function run() {
     let errors = 0;
     page.on("pageerror", () => errors++);
     await page.addInitScript(observeLoad);
-    const origin = process.argv[2];
-    const firstRead = page.waitForResponse(r => new URL(r.url()).pathname === "/api/iam/v1/users");
-    const sample = await prepare(page, origin, process.env.MATRIX_DIRECTORY_TEST_PASSWORD);
-    const { items } = await (await firstRead).json();
+    const [origin, login, account] = process.argv.slice(2);
+    const [firstRead, sample] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === "/api/iam/v1/users"),
+      prepare(page, origin, login, process.env.MATRIX_DIRECTORY_TEST_PASSWORD),
+    ]);
+    assert.equal(firstRead.status(), 200);
+    const { items } = await firstRead.json();
+    assert(items.every(item => item.user.accountId === account), "directory contains a foreign user");
     const names = items.map(item => item.user.loginName);
     const principals = trusted.map(name => items.find(item => item.user.loginName === name).user.id);
     assert.equal(names.length, 80);

@@ -6,8 +6,8 @@ matrix_go_library(
     srcs = [
         "access_keys.go",
         "browser_session.go",
-        "handler.go",
         "enterprise.go",
+        "handler.go",
         "notification_contact.go",
         "roles.go",
         "step_up.go",
