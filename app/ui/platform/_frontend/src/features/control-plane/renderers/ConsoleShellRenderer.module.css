@@ -16,6 +16,41 @@
   background: var(--xiak-color-bg-overlay);
 }
 
+/* A continuous page uses the rail and toolbar as its structural boundaries. */
+.shellBase[data-continuous] {
+  --xiak-color-bg-sider: var(--xiak-color-bg-panel);
+  --console-divider: color-mix(in srgb, var(--xiak-color-text-strong) 8%, transparent);
+}
+.shellBase[data-continuous] .sider { border-right-color: transparent; }
+.shellBase[data-continuous] .contextHeader,
+.shellBase[data-continuous] .pageHeader { border-bottom-color: var(--console-divider); }
+.shellBase[data-continuous] .rail { border-right-color: color-mix(in srgb, var(--xiak-color-text-strong) 8%, transparent); }
+.shellBase[data-continuous] .railHeader::after { background: color-mix(in srgb, var(--xiak-color-text-strong) 8%, transparent); }
+.workspaceBody {
+  background: var(--xiak-color-bg-panel);
+  --xiak-border-subtle: var(--xiak-border-width) var(--xiak-border-style) var(--console-divider);
+}
+
+.shellBase[data-rail-only] {
+  --xiak-layout-rail-width: 56px;
+  --xiak-rail-target-size: 36px;
+  --xiak-content-header-height: 54px;
+}
+.shellBase[data-rail-only] .sider { width: var(--xiak-layout-rail-width); min-width: 0; border: 0; }
+.shellBase[data-rail-only] .railItem[data-selected] { background: var(--xiak-color-text-global); color: var(--xiak-color-bg-global); }
+.shellBase[data-rail-only] .railHeader::after { display: none; }
+.shellBase[data-rail-only] .railItems { padding-block-start: 0; gap: var(--xiak-spacing-default); }
+.shellBase[data-rail-only] .workspaceBody { padding: 0; overflow: hidden; scrollbar-gutter: auto; }
+.shellBase[data-rail-only] .workspaceBody > div { height: 100%; }
+.shellBase[data-rail-only] .pageHeader { padding-inline: var(--xiak-spacing-comfortable); }
+.shellBase[data-rail-only] .rail :is(a,button) > svg { width: 20px; height: 20px; }
+.shellBase[data-rail-only] .pageHeader :is(button:has(+ svg + h1) span, svg:has(+ h1)) { display: none; }
+.shellBase[data-rail-only] .pageHeader button:has(+ svg + h1) { width: 30px; padding: 0; }
+@container matrix-control-shell (max-width: 38.75rem) {
+  .shellBase[data-rail-only] .sider { display: none; }
+  .shellBase[data-rail-only] .pageHeader { padding-inline: var(--xiak-spacing-tight); gap: var(--xiak-spacing-narrow); }
+}
+
 .sider {
   border-color: var(--xiak-color-border-subtle);
 }
@@ -372,39 +407,6 @@
 .contextItem[data-selected="true"] em {
   background: var(--xiak-color-accent-haze-hover);
   color: var(--xiak-color-text-strong);
-}
-
-.contextCallout {
-  display: flex;
-  align-items: center;
-  gap: var(--xiak-spacing-tight);
-  margin: var(--xiak-spacing-comfortable) var(--xiak-spacing-default);
-  border: var(--xiak-border-subtle);
-  border-radius: var(--xiak-radius-control);
-  padding: var(--xiak-spacing-default);
-  background: var(--xiak-color-bg-canvas);
-  font-size: var(--xiak-font-size-control);
-  font-weight: var(--xiak-font-weight-navigation);
-  line-height: var(--xiak-line-height-control);
-}
-
-.contextCallout > svg {
-  width: var(--xiak-icon-size);
-  height: var(--xiak-icon-size);
-  flex: none;
-  color: var(--xiak-color-status-success);
-}
-
-.contextCallout > div {
-  display: grid;
-  min-width: 0;
-}
-
-.contextCallout strong { font-weight: var(--xiak-font-weight-medium); }
-
-.contextCallout span {
-  color: var(--xiak-color-text-subtle);
-  font-size: var(--xiak-font-size-caption);
 }
 
 .mobileMenuButton {

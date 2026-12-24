@@ -2,10 +2,14 @@
 
 @layer xiak {
 .field, .implicit { display: grid; align-content: start; min-width: 0; gap: var(--xiak-spacing-narrow); }
-.field > label:not(.implicit), .implicit > span { color: var(--xiak-color-text-strong); font-size: var(--xiak-font-size-control); font-weight: var(--xiak-font-weight-regular); line-height: var(--xiak-line-height-control); }
+.labelRow { display: flex; align-items: center; justify-content: space-between; gap: var(--xiak-spacing-narrow); }
+.field > label:not(.implicit), .labelRow > label, .implicit > span { color: var(--xiak-color-text-strong); font-size: var(--xiak-font-size-control); font-weight: var(--xiak-font-weight-regular); line-height: var(--xiak-line-height-control); }
 .required { display: none; margin-inline-start: var(--xiak-spacing-narrow); color: var(--xiak-color-danger-text); }
 .required::after { content: "*"; }
-.field:has(:required, [aria-required="true"]) > label .required { display: inline; }
+.field:has(:required, [aria-required="true"]) > :is(label, .labelRow) .required { display: inline; }
 .hint, .implicit > small { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-control); line-height: var(--xiak-line-height-control); overflow-wrap: anywhere; }
 .error { color: var(--xiak-color-danger-text); font-size: var(--xiak-font-size-control); line-height: var(--xiak-line-height-control); }
+.feedback { display: grid; }
+.feedback > p { grid-area: 1 / 1; overflow-wrap: anywhere; }
+.feedback > [aria-hidden="true"] { visibility: hidden; }
 }

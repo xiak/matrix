@@ -1,11 +1,11 @@
-:HL["/_next/static/chunks/0kwq-lsjc4-gt.css","style"]
+:HL["/_next/static/chunks/1bjutmoj2usu7.css","style"]
 :HL["/_next/static/chunks/3mubxf3pmruv_.css","style"]
-:HL["/_next/static/chunks/2jp4jl2bz6lh1.css","style"]
-:HL["/_next/static/chunks/23nfecm3fy3-g.css","style"]
-:HL["/_next/static/chunks/3ws9p4sdvkzcz.css","style"]
+:HL["/_next/static/chunks/05y92bxqxtyew.css","style"]
+:HL["/_next/static/chunks/29i-s_g11d8lb.css","style"]
+:HL["/_next/static/chunks/0catnbso3y4pr.css","style"]
 5:[["children",{"s":"__PAGE__","h":160}]]
 4:[["children",{"s":{"n":"view","t":"d","k":"specifications","s":[]},"h":65632,"c":"$Q5"}]]
 3:[["children",{"s":{"n":"product","t":"d","k":"mysql","s":[]},"h":196704,"c":"$Q4"}]]
 2:[["children",{"s":"products","h":131168,"c":"$Q3"}]]
 1:[["children",{"s":"console","h":131168,"c":"$Q2"}]]
-0:{"b":"matrix-8bc932c5523e7c5f28ab","t":{"t":{"s":"","h":131152,"c":"$Q1"}}}
+0:{"b":"matrix-0e24c0727791415f3c75","t":{"t":{"s":"","h":131152,"c":"$Q1"}}}

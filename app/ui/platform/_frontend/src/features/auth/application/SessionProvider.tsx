@@ -28,7 +28,7 @@ import { OwnSessionsProvider } from "./OwnSessionsProvider";
 import { PersonalSecurityProvider } from "./PersonalSecurityProvider";
 import { RoleSessionProvider } from "./RoleSessionProvider";
 
-export type SessionErrorCode = "invalidCredentials" | "tooManyAttempts" | "loginUnavailable"
+export type SessionErrorCode = "invalidCredentials" | "invalidLoginFormat" | "tooManyAttempts" | "loginUnavailable"
   | "invalidVerificationCode" | "challengeExpired" | "challengeUnavailable"
   | "invalidRecoveryCode" | "recoveryExpired" | "recoveryUnavailable" | "recoveryOutcomeUnknown" | "recoveryNotFound"
   | "invalidCurrentPassword" | "passwordPolicy" | "passwordConflict" | "passwordUnavailable" | "logoutUnavailable"
@@ -85,6 +85,9 @@ const CredentialContext = createContext<CredentialContextValue | null>(null);
 function authenticationError(error: unknown): SessionErrorCode {
   if (error instanceof HttpProblem && error.status === 401) {
     return "invalidCredentials";
+  }
+  if (error instanceof HttpProblem && error.status === 422 && error.code === "iam.argument.invalid") {
+    return "invalidLoginFormat";
   }
   if (error instanceof HttpProblem && error.status === 429) {
     return "tooManyAttempts";
@@ -322,10 +325,11 @@ export function SessionProvider({
     setFirstEnrollment(null);
     setReauthenticationReason(null);
     setPhase("authenticating");
-    setError(null);
     try {
       const result = await repository.login({ loginName, password });
       if (authenticationRevisionRef.current !== authenticationRevision) return null;
+      // Keep the last result visible until this attempt has a result of its own.
+      setError(null);
       if (result.outcome === "CHALLENGE_REQUIRED") {
         credentialRef.current = null;
         setCredential(null);

@@ -22,19 +22,15 @@ import {
   Boxes,
   Building2,
   ChartNoAxesCombined,
-  ChevronRight,
-  CircleGauge,
   Clock3,
   Database,
   FileText,
-  Star,
   Gauge,
   GitBranch,
   KeyRound,
   Network,
   LayoutDashboard,
   MapPin,
-  Menu,
   PackageSearch,
   PackagePlus,
   PanelRightClose,
@@ -48,21 +44,17 @@ import {
   X
 } from "lucide-react";
 import { useSession } from "@/features/auth/application/SessionProvider";
-import { accountSettingsSection, accountSettingsSections, defaultAccountSettingsSection, type AccountSettingsSection } from "@/features/auth/domain/accounts";
 import { useEffectiveCredential, useRoleSession } from "@/features/auth/application/RoleSessionProvider";
 import { LiveRoleSelfService } from "@/features/auth/renderers/LiveRoleSelfService";
 import { AccountAccessProvider, useAccountAccess, useAccountCapabilities } from "@/features/auth/application/AccountAccessProvider";
 import { LoginRenderer } from "@/features/auth/renderers/LoginRenderer";
 import type { AccountRepository } from "@/features/auth/repositories/iamRepository";
 import {
-  App,
   Alert,
   Button,
   ContentPage,
   Layout,
-  Sider,
   PageSkeleton,
-  Progress,
   ReadBoundary,
   useLeaveConfirmation,
   type PageCommand
@@ -78,7 +70,6 @@ import { consoleRouteHref, productWorkspaceFor, type ControlPlaneRouteSelection 
 import type { ControlPlaneRepository } from "../repositories/controlPlaneRepository";
 import { httpControlPlaneRepository } from "../repositories/httpControlPlaneRepository";
 import type {
-  ConsoleNavigationItemScene,
   ConsoleWorkspaceScene,
   NavigationIconKind
 } from "../scenes/consoleScene";
@@ -88,6 +79,7 @@ import { ConsoleContentRenderer } from "./ConsoleContentRenderer";
 import { ManagedProductActivation } from "./ManagedProductActivation";
 import { ConsoleWorkspaceRenderer } from "./ConsoleWorkspaceRenderer";
 import { ManagedServiceCommandNotice, ManagedServicePageActions } from "./ManagedServiceCommandNotice";
+import { ConsoleFrame, ShellFrame, loopOverlayFocus, type FrameLink } from "./ConsoleFrame";
 import styles from "./ConsoleShellRenderer.module.css";
 import { managedProductIcons, useServiceDirectory } from "./ServiceDirectory";
 import type { WorkspaceId } from "../scenes/serviceDirectory";
@@ -130,15 +122,6 @@ const navigationIcons = {
   access: ShieldCheck
 } satisfies Record<NavigationIconKind, typeof Database>;
 
-function ShellFrame({ children }: { children: React.ReactNode }) {
-  return (
-    <App.Frame className={styles.shellContainer}>
-      <App.Background />
-      <App.Layers><App.Layer>{children}</App.Layer></App.Layers>
-    </App.Frame>
-  );
-}
-
 function ConsoleReadFailure({ failure, loading, onRetry }: {
   failure: NonNullable<ReturnType<typeof useControlPlane>["error"]>;
   loading: boolean;
@@ -159,72 +142,7 @@ function ConsoleReadFailure({ failure, loading, onRetry }: {
     diagnostic={diagnostic} retryDisabled={loading} onRetry={status === "unavailable" ? () => { void onRetry(); } : undefined} />;
 }
 
-// Header state must not invalidate the service page, its forms or sidebars.
-// Only these overlay boundaries subscribe to the header's open/closed state.
-function HeaderBackdrop() {
-  const t = useTranslations("Console");
-  const panel = useConsoleUiStore((state) => state.headerPanel);
-  const setPanel = useConsoleUiStore((state) => state.setHeaderPanel);
-  if (!panel || panel === "products") return null;
-  return <button tabIndex={-1} aria-label={t("closeOverlay")} className={styles.globalBackdrop} onClick={() => setPanel(null)} type="button" />;
-}
-
-function ServiceLayout({ children }: { children: React.ReactNode }) {
-  const catalogOpen = useConsoleUiStore((state) => state.headerPanel === "products");
-  return <Layout inert={catalogOpen}>{children}</Layout>;
-}
-
-const settingsSectionMessages = {
-  "sign-in": "settingsSignIn",
-  "personal-security": "settingsPersonalSecurity",
-  "account-security": "settingsAccountSecurity"
-} as const satisfies Record<AccountSettingsSection, "settingsSignIn" | "settingsPersonalSecurity" | "settingsAccountSecurity">;
-
-function SettingsNavigationFallback({ item, onAccepted }: { item: ConsoleNavigationItemScene; onAccepted(): void }) {
-  const navigationText = useTranslations("ServiceNavigation");
-  return <Link aria-current={item.selected ? "page" : undefined} aria-description={navigationText("items.settings.hint")} className={styles.contextItem} data-selected={item.selected ? "true" : undefined} href={`/console/access/settings/?section=${defaultAccountSettingsSection}`} onAccepted={onAccepted} title={navigationText("items.settings.hint")}>
-    <span className={styles.contextIcon}><Settings2 aria-hidden="true" /></span><span className={styles.contextLabel}>{navigationText("items.settings.label")}</span>
-  </Link>;
-}
-
-function SettingsNavigationBranch({ item, onAccepted, pendingHref }: { item: ConsoleNavigationItemScene; onAccepted(): void; pendingHref: string | null }) {
-  const query = useSearchParams();
-  const navigationText = useTranslations("ServiceNavigation");
-  const accountText = useTranslations("AccountAccess");
-  const [expanded, setExpanded] = useState(item.selected);
-  const requested = item.selected
-    ? pendingHref ? new URL(pendingHref, "https://matrix.invalid").searchParams.get("section") : query.get("section")
-    : null;
-  const selectedSection = accountSettingsSection(requested);
-  return <div className={styles.settingsBranch} data-active={item.selected ? "true" : undefined}>
-    <button aria-controls="iam-settings-navigation" aria-expanded={expanded} className={`${styles.contextItem} ${styles.contextItemButton}`} data-branch-active={item.selected ? "true" : undefined} onClick={() => setExpanded((current) => !current)} title={navigationText("items.settings.hint")} type="button">
-      <span className={styles.contextIcon}><Settings2 aria-hidden="true" /></span><span className={styles.contextLabel}>{navigationText("items.settings.label")}</span><ChevronRight aria-hidden="true" className={styles.settingsChevron} />
-    </button>
-    {expanded ? <nav aria-label={accountText("settingsNavigation")} className={styles.settingsChildren} id="iam-settings-navigation">
-      {accountSettingsSections.map((section) => {
-        const active = item.selected && selectedSection === section;
-        const label = accountText(settingsSectionMessages[section]);
-        return <Link aria-current={active ? "page" : undefined} className={styles.settingsChild} data-selected={active ? "true" : undefined} href={`/console/access/settings/?section=${section}`} key={section} onAccepted={onAccepted} title={label}>{label}</Link>;
-      })}
-    </nav> : null}
-  </div>;
-}
-
 type WorkspaceSize = "compact" | "medium" | "wide";
-
-// Route-level identity is known before feature data or heading contributions
-// arrive. Keep query subscriptions here rather than rerendering the shell.
-function ConsolePageHeader({ selection, pendingHref, title, ...props }: Omit<ComponentProps<typeof ContentPage.Header>, "back"> & { selection: ControlPlaneRouteSelection; pendingHref: string | null }) {
-  const query = useSearchParams();
-  const { navigate } = useConsoleNavigation();
-  const navigationText = useTranslations("ServiceNavigation");
-  const w = useTranslations("IamWorkspace");
-  const workflowParents = { "create-user": "users", "create-group": "groups", "create-policy": "policies", "policy-language": "policies", "create-role": "roles" } as const;
-  const view = selection.view;
-  const id = pendingHref ? new URL(pendingHref, "https://matrix.invalid").searchParams.get("id") : query.get("id");
-  const parent = selection.section !== "access" || !view ? null : view in workflowParents ? workflowParents[view as keyof typeof workflowParents] : id && ["users", "groups", "policies", "roles"].includes(view) ? view : null;
-  return <ContentPage.Header {...props} title={title} back={parent ? { label: w("back"), parentLabel: navigationText(`items.${parent}.label`), disabled: Boolean(pendingHref), onClick: () => navigate(`/console/access/${parent}/`) } : undefined} />;
-}
 
 const workspaceActions = {
   "quota-order": { icon: PackagePlus, primary: true },
@@ -234,43 +152,13 @@ const workspaceActions = {
   icon: typeof Activity;
   primary: boolean;
 }>;
-
-const focusableControlSelector = [
-  "a[href]",
-  "button:not([disabled])",
-  "input:not([disabled])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  '[tabindex="0"]:not([role="separator"])'
-].join(",");
-
-function loopOverlayFocus(
-  event: ReactKeyboardEvent<HTMLElement>,
-  container: HTMLElement | null
-) {
-  if (event.key !== "Tab" || !container) return;
-  const controls = Array.from(
-    container.querySelectorAll<HTMLElement>(focusableControlSelector)
-  ).filter((control) => control.getAttribute("aria-hidden") !== "true");
-  const first = controls[0];
-  const last = controls[controls.length - 1];
-  if (!first || !last) return;
-  if (event.shiftKey && document.activeElement === first) {
-    event.preventDefault();
-    last.focus();
-  } else if (!event.shiftKey && document.activeElement === last) {
-    event.preventDefault();
-    first.focus();
-  }
-}
-
 type ProductActivationController = ReturnType<typeof usePreviewServiceActivation> | ReturnType<typeof useLiveServiceActivation>;
 
-function ConsoleShell({ activation, activationAccountId, auditWorkspace, experience, header: Header }: {
+function ConsoleShell({ activation, activationAccountId, auditWorkspace, experience, header: Header, scoped }: {
   activation: ProductActivationController;
   activationAccountId?: string;
   experience?: ExperienceSnapshot;
-} & Pick<ConsoleShellProps, "auditWorkspace" | "header">) {
+} & Pick<ConsoleShellProps, "auditWorkspace" | "header" | "scoped">) {
   const t = useTranslations("Console");
   const collection = useTranslations("Collection");
   const authErrors = useTranslations("Auth.errors");
@@ -308,19 +196,12 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
   const content = pendingContent ?? scene?.content;
   const contentTransitionPending = Boolean(pendingSelection && !pendingContent);
   const contentTransitionKey = pendingSelection ? consoleRouteHref(pendingSelection) : navigation.currentHref;
-  const sidebarPanel = useRef<HTMLDivElement>(null);
-  const sidebarTrigger = useRef<HTMLButtonElement>(null);
-  const sidebarCloseButton = useRef<HTMLButtonElement>(null);
-  const [sidebarIsDrawer, setSidebarIsDrawer] = useState(false);
   const workspacePanel = useRef<HTMLElement>(null);
   const workspaceTrigger = useRef<{ focus(): void }>(null);
   const workspaceCloseButton = useRef<HTMLButtonElement>(null);
   const workspaceFocusRequested = useRef(false);
   const handledWorkspaceRequest = useRef<string | null>(null);
-  const sidebarOverlayOpen = useConsoleUiStore((state) => state.sidebarOverlayOpen);
   const workspaceOpen = useConsoleUiStore((state) => state.workspaceOpen);
-  const openSidebar = useConsoleUiStore((state) => state.openSidebar);
-  const closeSidebar = useConsoleUiStore((state) => state.closeSidebar);
   const toggleWorkspace = useConsoleUiStore((state) => state.toggleWorkspace);
   const closeWorkspace = useConsoleUiStore((state) => state.closeWorkspace);
   const [workspaceSize, setWorkspaceSize] = useState<WorkspaceSize>("medium");
@@ -356,13 +237,6 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
     setRegionId(next);
     replaceDirectoryQuery({ region: next === "all" ? null : next });
   } }), [regionId]);
-  useEffect(() => () => useConsoleUiStore.getState().resetSessionUi(), []);
-
-  const closeSidebarAndRestoreFocus = useCallback(() => {
-    closeSidebar();
-    if (sidebarOverlayOpen) sidebarTrigger.current?.focus({ preventScroll: true });
-  }, [closeSidebar, sidebarOverlayOpen]);
-
   const closeWorkspaceAndRestoreFocus = useCallback(() => {
     closeWorkspace();
     window.setTimeout(() => workspaceTrigger.current?.focus(), 0);
@@ -384,57 +258,21 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
 
   useEffect(() => {
     if (!navigation.pendingHref) return;
-    closeSidebar();
     closeWorkspace();
-  }, [navigation.pendingHref, closeSidebar, closeWorkspace]);
+  }, [navigation.pendingHref, closeWorkspace]);
 
   // Static product discovery never starts a business-data read. The accepted
   // destination owns preparation, including favorites, search and direct links.
   useEffect(() => {
-    if (!pendingSelection || pendingSelection.section === "access") return;
+    if (scoped || !pendingSelection || pendingSelection.section === "access") return;
     void prepareControlPlane(pendingSelection);
-  }, [pendingSelection, prepareControlPlane]);
-
-  useEffect(() => {
-    const panel = sidebarPanel.current;
-    if (!panel?.parentElement || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      const isDrawer = getComputedStyle(panel).position === "fixed";
-      setSidebarIsDrawer(isDrawer);
-      if (!isDrawer && useConsoleUiStore.getState().sidebarOverlayOpen) closeSidebar();
-    });
-    observer.observe(panel.parentElement);
-    return () => observer.disconnect();
-  }, [closeSidebar]);
-
-  useEffect(() => {
-    if (sidebarOverlayOpen) sidebarCloseButton.current?.focus({ preventScroll: true });
-  }, [sidebarOverlayOpen]);
+  }, [pendingSelection, prepareControlPlane, scoped]);
 
   useEffect(() => {
     if (!workspaceOpen || !workspaceFocusRequested.current) return;
     workspaceFocusRequested.current = false;
     workspaceCloseButton.current?.focus();
   }, [workspaceOpen]);
-
-  useEffect(() => {
-    const dismiss = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      const headerPanel = useConsoleUiStore.getState().headerPanel;
-      if (headerPanel === "products") return;
-      if (headerPanel) {
-        setHeaderPanel(null);
-        return;
-      }
-      if (sidebarOverlayOpen) {
-        closeSidebarAndRestoreFocus();
-        return;
-      }
-      if (workspaceOpen) closeWorkspaceAndRestoreFocus();
-    };
-    window.addEventListener("keydown", dismiss);
-    return () => window.removeEventListener("keydown", dismiss);
-  }, [setHeaderPanel, closeSidebarAndRestoreFocus, closeWorkspaceAndRestoreFocus, sidebarOverlayOpen, workspaceOpen]);
 
   const sessionLogout = session.logout;
   const logout = useCallback(async () => {
@@ -540,17 +378,6 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
     toggleWorkspace();
   }
 
-  function handleSidebarKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
-    if (!sidebarOverlayOpen) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      closeSidebarAndRestoreFocus();
-      return;
-    }
-    loopOverlayFocus(event, sidebarPanel.current);
-  }
-
   function handleWorkspaceKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -563,11 +390,22 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
     }
   }
 
-  return (
-    <ShellFrame>
-      <App>
-        <App.Base className={styles.shellBase} data-sidebar-overlay-open={sidebarOverlayOpen ? "true" : "false"} data-workspace-overlay-open={workspaceVisible ? "true" : "false"}>
-          <Header
+  const rail: FrameLink[] = frame.preview
+    ? favorites.flatMap((id) => services.filter((service) => service.id === id)).map((service) => ({
+      ...service, icon: contextIcons[service.id], selected: service.id === frame.productId,
+      visit: () => useConsoleUiStore.getState().visitService(service.id)
+    }))
+    : frame.rail.map((item) => ({ ...item, icon: contextIcons[item.id], label: contextName(item.id) }));
+  const items = localNavigation.map((item) => ({
+    ...item, icon: navigationIcons[item.icon], group: item.group && iamWorkspaceText(item.group),
+    label: navigationText(`items.${item.messageKey}.label`), hint: navigationText(`items.${item.messageKey}.hint`)
+  }));
+  return <ConsoleFrame home={scoped?.home ?? "/console/"} atHome={frame.section === "overview"} preview={frame.preview}
+    rail={scoped?.rail ?? rail} productIcon={ProductContextIcon} productName={productName} items={items} pageTitle={pageTitle}
+    utility={recheckPermissions} actions={headerCommands} transitionKey={contentTransitionKey}
+    progress={pendingSelection || controlPlane.loading && frame.section !== "access" ? loadingLabel : undefined}
+    workspaceVisible={workspaceVisible} onDismissWorkspace={closeWorkspaceAndRestoreFocus}
+    header={scoped?.header ?? <Header
             identity={headerIdentity}
             onLogout={headerLogout}
             revoking={session.phase === "revoking" || roleSession.busy === "exit" || roleSession.busy === "restore" || roleSession.mode === "BLOCKED"}
@@ -576,94 +414,8 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
             scene={committedFrame}
             readServiceDefinitions={controlPlane.readServiceDefinitions}
             scope={headerScope}
-          />
-
-          <HeaderBackdrop />
-
-          <ServiceLayout>
-            <Sider className={styles.sider}>
-              <Sider.RailMenu data-surface="shell" aria-label={frame.preview ? navigationText("favorites") : t("productNavigation")} className={styles.rail}>
-                <div className={styles.railHeader}>
-                  <Link aria-current={frame.section === "overview" ? "page" : undefined} aria-label={t("dashboardHome")} className={styles.railHome} href="/console/" onAccepted={closeSidebarAndRestoreFocus} title={t("dashboardHome")}><LayoutDashboard aria-hidden="true" /></Link>
-                </div>
-                <div className={styles.railItems}>
-                  {frame.preview ? favorites.flatMap((id) => services.filter((service) => service.id === id)).map((service) => {
-                    const Icon = contextIcons[service.id];
-                    const selected = service.id === frame.productId;
-                    return <Link aria-current={selected ? "page" : undefined} aria-label={service.label} className={styles.railItem} data-selected={selected ? "true" : undefined} href={service.href} key={service.id} onAccepted={() => { closeSidebarAndRestoreFocus(); useConsoleUiStore.getState().visitService(service.id); }} title={service.label}><Icon aria-hidden="true" /><span className={styles.railTooltip}>{service.label}</span></Link>;
-                  }) : frame.rail.map((item) => {
-                    const Icon = contextIcons[item.id];
-                    const label = contextName(item.id);
-                    return (
-                      <Link aria-current={item.selected ? (item.href === consoleRouteHref(selection) ? "page" : "location") : undefined} aria-label={label} className={styles.railItem} data-selected={item.selected ? "true" : undefined} href={item.href} key={item.id} onAccepted={closeSidebarAndRestoreFocus} title={label}>
-                        <Icon aria-hidden="true" /><span className={styles.railTooltip}>{label}</span>
-                      </Link>
-                    );
-                  })}
-                  {frame.preview ? <button aria-label={navigationText("addFavorite")} className={styles.railItem} onClick={() => setHeaderPanel("products")} title={navigationText("addFavorite")} type="button"><Star aria-hidden="true" /><span className={styles.railTooltip}>{navigationText("addFavorite")}</span></button> : null}
-                </div>
-              </Sider.RailMenu>
-
-              <Sider.ContextMenu
-                aria-label={sidebarOverlayOpen ? t("productNavigation") : undefined}
-                aria-modal={sidebarOverlayOpen ? true : undefined}
-                className={styles.contextMenu}
-                id="console-product-navigation"
-                inert={sidebarIsDrawer && !sidebarOverlayOpen}
-                onKeyDown={handleSidebarKeyDown}
-                ref={sidebarPanel}
-                role={sidebarOverlayOpen ? "dialog" : undefined}
-              >
-                <div className={styles.contextSlide}>
-                  <div className={styles.contextHeader}>
-                    <span className={styles.contextProductIcon}><ProductContextIcon aria-hidden="true" /></span>
-                    <strong title={productName}>{productName}</strong>
-                    <Button aria-label={t("closeNavigation")} className={styles.contextCloseButton} onClick={closeSidebarAndRestoreFocus} ref={sidebarCloseButton} iconOnly size="small" variant="ghost"><X aria-hidden="true" /></Button>
-                  </div>
-                  <nav aria-label={t("navigation")} className={styles.contextNavigation}>
-                    {localNavigation.map((item, index) => {
-                      const Icon = navigationIcons[item.icon];
-                      return (
-                        <Fragment key={item.id}>
-                          {item.group && item.group !== localNavigation[index - 1]?.group ? <p>{iamWorkspaceText(item.group)}</p> : null}
-                          {item.id === "settings" ? <Suspense fallback={<SettingsNavigationFallback item={item} onAccepted={closeSidebarAndRestoreFocus} />}>
-                            <SettingsNavigationBranch item={item} key={item.selected ? "selected" : "idle"} onAccepted={closeSidebarAndRestoreFocus} pendingHref={navigation.pendingHref} />
-                          </Suspense> : <Link aria-current={item.selected ? "page" : undefined} aria-description={navigationText(`items.${item.messageKey}.hint`)} className={styles.contextItem} data-selected={item.selected ? "true" : undefined} href={item.href} onAccepted={closeSidebarAndRestoreFocus} title={navigationText(`items.${item.messageKey}.hint`)}>
-                            <span className={styles.contextIcon}><Icon aria-hidden="true" /></span><span className={styles.contextLabel}>{navigationText(`items.${item.messageKey}.label`)}</span>{typeof item.count === "number" ? <em>{item.count}</em> : null}
-                          </Link>}
-                        </Fragment>
-                      );
-                    })}
-                  </nav>
-                  <div className={styles.contextCallout}>
-                    <CircleGauge aria-hidden="true" />
-                    <div><strong>{frame.preview ? t("previewEnvironment") : t("localDeployment")}</strong><span>{frame.preview ? t("previewDescription") : t("deploymentDescription")}</span></div>
-                  </div>
-                </div>
-              </Sider.ContextMenu>
-              <Sider.ResizeHandle />
-            </Sider>
-
-            <button aria-hidden="true" aria-label={t("closeNavigation")} className={styles.overlayBackdrop} onClick={closeSidebarAndRestoreFocus} tabIndex={-1} type="button" />
-
-            <Layout.Content>
-              <ContentPage parentLabel={pageTitle} utility={recheckPermissions} pending={Boolean(pendingSelection)} data-navigating={pendingSelection ? "true" : undefined}>
-                <Suspense fallback={<ContentPage.Header title={pageTitle} />}><ConsolePageHeader title={pageTitle} selection={pendingSelection ?? navigation.selection} pendingHref={navigation.pendingHref} navigationFocusKey={navigation.navigationFocusKey} className={styles.pageHeader}
-                  leading={<Button aria-controls="console-product-navigation" aria-expanded={sidebarOverlayOpen} aria-label={t("openNavigation")} className={styles.mobileMenuButton} onClick={openSidebar} ref={sidebarTrigger} iconOnly size="small" variant="ghost"><Menu aria-hidden="true" /></Button>}
-                  trailing={headerCommands}
-                  progress={pendingSelection || controlPlane.loading && frame.section !== "access" ? <Progress aria-label={loadingLabel} className={styles.navigationProgress} /> : null} /></Suspense>
-                <ContentPage.Body inactive={Boolean(pendingSelection)} transitionKey={contentTransitionKey}>
-                  {contentTransitionPending && pendingSelection ? <div className={styles.pageCanvas}><ConsoleContentLoadingRenderer experience={Boolean(experience)} label={loadingLabel} selection={pendingSelection} /></div> : <div aria-busy={controlPlane.loading && frame.section !== "access"} className={styles.pageCanvas}>
-                    {session.error ? <Alert className={styles.feedback} status="danger">{authErrors(session.error)}</Alert> : null}
-                    {managedServicePage && !workspaceVisible ? <ManagedServiceCommandNotice installations={content?.kind === "installations" ? content.installations : undefined} offeringId={navigation.selection.product && managedServiceProduct(navigation.selection.product).offeringId} /> : null}
-                    {roleBlocked ? <LiveRoleSelfService /> : product ? <ManagedProductActivation account={{ id: activationAccountId ?? "", name: frame.scope?.organization.name }} activation={activation} preview={frame.preview} product={product}>
-                      {resourceContent}
-                    </ManagedProductActivation> : resourceContent}
-                  </div>}
-                </ContentPage.Body>
-              </ContentPage>
-            </Layout.Content>
-
+          />}
+    workspace={<>
             <button aria-hidden="true" aria-label={t("closeWorkspace")} className={styles.workspaceBackdrop} onClick={closeWorkspaceAndRestoreFocus} tabIndex={-1} type="button" />
             <Layout.Workspace inert={!workspaceVisible} aria-hidden={!workspaceVisible} className={styles.workspacePane} data-size={workspaceSize} data-visible={workspaceVisible ? "true" : "false"} id="console-workspace" onKeyDown={handleWorkspaceKeyDown} ref={workspacePanel}>
               <div
@@ -688,11 +440,15 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
               <Button aria-label={t("closeWorkspace")} className={styles.workspaceCloseButton} onClick={closeWorkspaceAndRestoreFocus} ref={workspaceCloseButton} iconOnly size="small" variant="ghost"><X aria-hidden="true" /></Button>
               {workspaceMounted && scene?.workspace ? <ConsoleWorkspaceRenderer key={dataOwnerKey} scene={scene.workspace} showCommandRecovery={workspaceVisible} /> : null}
             </Layout.Workspace>
-          </ServiceLayout>
-        </App.Base>
-      </App>
-    </ShellFrame>
-  );
+    </>}>
+                  {contentTransitionPending && pendingSelection ? <div className={styles.pageCanvas}><ConsoleContentLoadingRenderer experience={Boolean(experience)} label={loadingLabel} selection={pendingSelection} /></div> : <div aria-busy={controlPlane.loading && frame.section !== "access"} className={styles.pageCanvas}>
+                    {session.error ? <Alert className={styles.feedback} status="danger">{authErrors(session.error)}</Alert> : null}
+                    {managedServicePage && !workspaceVisible ? <ManagedServiceCommandNotice installations={content?.kind === "installations" ? content.installations : undefined} offeringId={navigation.selection.product && managedServiceProduct(navigation.selection.product).offeringId} /> : null}
+                    {roleBlocked ? <LiveRoleSelfService /> : product ? <ManagedProductActivation account={{ id: activationAccountId ?? "", name: frame.scope?.organization.name }} activation={activation} preview={frame.preview} product={product}>
+                      {resourceContent}
+                    </ManagedProductActivation> : resourceContent}
+                  </div>}
+  </ConsoleFrame>;
 }
 
 function ConsoleSignIn({ returnTo }: { returnTo: string }) {
@@ -705,16 +461,17 @@ type ConsoleShellProps = {
   experience?: ExperienceSnapshot;
   auditWorkspace: ComponentProps<typeof ConsoleContentRenderer>["auditWorkspace"];
   header: ComponentType<ConsoleHeaderProps>;
+  scoped?: { home: string; header: React.ReactNode; rail: FrameLink[] };
   repository?: ControlPlaneRepository;
   selection: ControlPlaneRouteSelection;
 };
 
-function ConsoleProviders({ accountRepository, auditWorkspace, experience, header, repository, selection }: ConsoleShellProps) {
+export function ConsoleProviders({ accountRepository, auditWorkspace, experience, header, repository, selection, scoped }: ConsoleShellProps) {
   const navigation = useConsoleNavigation();
   const session = useSession();
   const roleSession = useRoleSession();
   const credential = useEffectiveCredential();
-  const product = productWorkspaceFor(navigation.pendingSelection ?? selection);
+  const product = productWorkspaceFor(scoped ? selection : navigation.pendingSelection ?? selection);
   const activationAccountId = roleSession.identity?.account.id ?? experience?.organization.id ?? session.current?.session.organizationId;
   const previewActivation = usePreviewServiceActivation({
     accountId: activationAccountId,
@@ -739,7 +496,7 @@ function ConsoleProviders({ accountRepository, auditWorkspace, experience, heade
   const productAccess = useMemo(() => product ? { product, ready } : null, [product, ready]);
   return <AccountAccessProvider usersFirst={selection.view === "users"} active={roleSession.mode === "USER" && selection.section === "access" && selection.view !== "sessions" && selection.view !== "role-access"} repository={accountRepository}>
     <ControlPlaneProvider experience={experience} productAccess={productAccess} repository={effectiveRepository} selection={selection}>
-      <ConsoleShell activation={activation} activationAccountId={activationAccountId} auditWorkspace={auditWorkspace} experience={experience} header={header} />
+      <ConsoleShell scoped={scoped} activation={activation} activationAccountId={activationAccountId} auditWorkspace={auditWorkspace} experience={experience} header={header} />
     </ControlPlaneProvider>
   </AccountAccessProvider>;
 }

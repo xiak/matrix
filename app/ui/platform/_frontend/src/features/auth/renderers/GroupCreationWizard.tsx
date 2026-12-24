@@ -36,7 +36,7 @@ export function GroupCreationWizard({ workspace, onBack, onDone }: { workspace?:
   useEffect(() => { clearWorkspaceError(); }, [clearWorkspaceError]);
   useEffect(() => {
     const target = form.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
-    if (error) { target?.focus({ preventScroll: true }); target?.scrollIntoView?.({ block: "center" }); }
+    if (error) { target?.focus({ preventScroll: true }); target?.scrollIntoView?.({ block: "nearest" }); }
   }, [error]);
   function cancel() { requestLeave(onBack); }
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -69,7 +69,14 @@ export function GroupCreationWizard({ workspace, onBack, onDone }: { workspace?:
       title={created ? t("created") : t(`steps.${currentStep}`)} description={created ? t("createdHint") : t(`hints.${currentStep}`)} progressLabel={u("stepCount", { current: step + 1, total: 2 })} hint={<><ShieldCheck aria-hidden="true" />{t(workspace ? "mockHint" : "liveHint")}</>}
       actions={created ? <Button onClick={() => { const groupId = createdId ?? workspace?.groups.find((entry) => entry.name === name.trim())?.id; if (groupId) onDone(groupId); else onBack(); }}>{t("viewGroup")}</Button> : <><Button variant="ghost" disabled={busy} onClick={cancel}>{w("cancel")}</Button>{step ? <Button variant="secondary" disabled={busy} onClick={() => setStep(step - 1)}>{a("previousStep")}</Button> : null}<Button type="submit" disabled={busy}>{busy ? t("saving") : step < 1 ? t("next") : w("createGroup")}</Button></>}>
       {created ? <Alert status="success">{t(workspace ? "createdScope" : "liveCreatedScope")}</Alert> : <>
-        {step === 0 ? <div className={styles.metadata}><FormField id={id + "-name"} label={w("name")} hint={t("nameHint")} error={error ? t(error) : undefined}><Input id={id + "-name"} aria-required="true" value={name} maxLength={64} invalid={Boolean(error)} aria-describedby={[id + "-name-hint", error ? id + "-name-error" : ""].filter(Boolean).join(" ")} onChange={(event) => { setName(event.target.value); setError(null); setLiveError(null); requestId.current = crypto.randomUUID(); }} /></FormField><FormField id={id + "-description"} label={w("description")}><TextArea id={id + "-description"} rows={3} maxLength={workspace ? 256 : 512} value={description} onChange={(event) => { setDescription(event.target.value); setLiveError(null); requestId.current = crypto.randomUUID(); }} /></FormField></div> : null}
+        {step === 0 ? <div className={styles.metadata}>
+          <FormField id={id + "-name"} label={w("name")} hint={t("nameHint")} error={error ? t(error) : undefined} replaceHintOnError>
+            <Input id={id + "-name"} aria-required="true" value={name} maxLength={64} invalid={Boolean(error)}
+              aria-describedby={id + (error ? "-name-error" : "-name-hint")}
+              onChange={(event) => { setName(event.target.value); setError(null); setLiveError(null); requestId.current = crypto.randomUUID(); }} />
+          </FormField>
+          <FormField id={id + "-description"} label={w("description")}><TextArea id={id + "-description"} rows={3} maxLength={workspace ? 256 : 512} value={description} onChange={(event) => { setDescription(event.target.value); setLiveError(null); requestId.current = crypto.randomUUID(); }} /></FormField>
+        </div> : null}
         {step === 1 ? <div className={styles.stack}><Alert>{t("reviewHint")}</Alert><dl className={styles.facts}><div><dt>{w("name")}</dt><dd>{name.trim()}</dd></div><div><dt>{w("description")}</dt><dd>{description || "—"}</dd></div><div><dt>{w("members")}</dt><dd>0</dd></div><div><dt>{t("directPolicies")}</dt><dd>{t("directPolicyCount", { count: 0 })}</dd></div></dl></div> : null}
         {workspace && access.workspaceError ? <Alert status="danger">{w(`errors.${access.workspaceError}`)}</Alert> : null}
         {liveError ? <Alert status="danger">{liveError}</Alert> : null}

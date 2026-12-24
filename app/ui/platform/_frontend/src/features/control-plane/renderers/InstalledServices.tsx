@@ -2,13 +2,13 @@
 
 import { lazy, Suspense, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowLeft, ArrowRight, Boxes, Database, GitBranch, Layers3, Server } from "lucide-react";
-import { Alert, Badge, Button, Typography } from "@ui/xiak";
+import { ArrowLeft } from "lucide-react";
+import { Alert, Button } from "@ui/xiak";
 import { useEffectiveCredential, useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import type { DeliveryRoutes } from "@/features/devops/repositories/delivery";
 import { controlPlaneInventory, type ServiceListState } from "../repositories/installedProducts";
 import { useConsoleNavigation } from "../routes/ConsoleNavigation";
-import styles from "../routes/ControlPlaneLayout.module.css";
+import styles from "./ConsoleOverview.module.css";
 
 const DevOpsWorkspace = lazy(() => import("@/features/devops/renderers/DevOpsWorkspace"));
 
@@ -36,7 +36,7 @@ export function useInstalledServices(active: boolean, source: "services" | "prod
   return { state, credential, reload: () => retry((n) => n + 1) };
 }
 
-export function InstalledServices({ tenant, workspace, combined, view }: { view?: string; tenant?: string; workspace: boolean; combined?: DeliveryRoutes }) {
+export function InstalledServices({ tenant, combined, view }: { view?: string; tenant?: string; combined?: DeliveryRoutes }) {
   const t = useTranslations("Platform");
   const { navigate } = useConsoleNavigation();
   const { state, credential, reload } = useInstalledServices(true, combined ? "products" : "services");
@@ -44,11 +44,11 @@ export function InstalledServices({ tenant, workspace, combined, view }: { view?
   const product = services.find((s) => s.id === "devops");
   const hosting = services.find((s) => s.id === "application-paas" && s.health !== "UNAVAILABLE");
   return <section className={styles.inventory}>
-    {workspace && !combined && <Button variant="ghost" onClick={() => navigate("/console/")}>
+    {!combined && <Button variant="ghost" onClick={() => navigate("/console/")}>
       <ArrowLeft aria-hidden />{t("backProducts")}</Button>}
-    {workspace && product?.health === "DEGRADED" && <Alert status="warning">{t("degraded")}</Alert>}
-    {workspace && product?.health === "UNAVAILABLE" ? <Alert status="warning">{t("unavailable")}</Alert> :
-      workspace && tenant && credential && product ?
+    {product?.health === "DEGRADED" && <Alert status="warning">{t("degraded")}</Alert>}
+    {product?.health === "UNAVAILABLE" ? <Alert status="warning">{t("unavailable")}</Alert> :
+      tenant && credential && product ?
       <Suspense fallback={<p role="status">{t("loading")}</p>}>
         <DevOpsWorkspace routes={combined} view={view === "environments" || view === "pipelines" ? view : "overview"}
           changeView={combined ? undefined : (tab) => navigate("/console/?service=devops" + (tab === "overview" ? "" : "&view=" + tab))}
@@ -56,24 +56,8 @@ export function InstalledServices({ tenant, workspace, combined, view }: { view?
           git={services.some((s) => s.id === "gitea")} zot={services.some((s) => s.id === "zot")}
           hosting={Boolean(hosting)} canProvision={Boolean(hosting && !hosting.salesClosed)} />
       </Suspense> :
-      !workspace && services.length ? <>
-        <h2>{t("serviceTitle")}</h2>
-        <ul className={styles.products} aria-label={t("serviceTitle")}>
-          {services.map((service) => {
-            const id = service.id;
-            const Icon = id === "devops" ? Layers3 : id === "application-paas" ? Server : id === "gitea" ? GitBranch : id === "zot" ? Boxes : Database;
-            const known = id === "devops" || id === "gitea" || id === "zot" || id === "application-paas";
-            return <li key={id}>
-              <div><Icon aria-hidden /><strong>{known ? t(`products.${id}`) : id}</strong></div>
-              <Typography.Text tone="muted">{known && <code>{id}</code>} {service.version}</Typography.Text>
-              <Badge status={service.salesClosed ? "warning" : "success"}>{t(service.salesClosed ? "salesClosed" : "salesOpen")}</Badge>
-              {id === "devops" && tenant && <Button onClick={() => navigate("/console/?service=devops")}>
-                {t("pipelineConsole")}<ArrowRight aria-hidden /></Button>}
-            </li>;
-          })}
-        </ul>
-      </> : <p role="status">{t(!state ? "loading" : state === "denied" ? "denied" : state === "unavailable" ? "unavailable" :
-        workspace ? "notInstalled" : "noProducts")}</p>}
+      <p role="status">{t(!state ? "loading" : state === "denied" ? "denied" : state === "unavailable" ? "unavailable" :
+        "notInstalled")}</p>}
     {(state === "unavailable" || product?.health === "UNAVAILABLE") && <Button onClick={reload}>{t("retry")}</Button>}
   </section>;
 }

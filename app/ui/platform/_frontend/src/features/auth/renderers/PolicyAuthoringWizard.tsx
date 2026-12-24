@@ -74,7 +74,7 @@ export function PolicyAuthoringWizard({ policy, copy = false, method = "visual",
     if (!Object.keys(errors).length) return;
     const target = form.current?.querySelector<HTMLElement>('[aria-invalid="true"], [data-policy-validation]');
     target?.focus({ preventScroll: true });
-    target?.scrollIntoView?.({ block: "center", inline: "nearest" });
+    target?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [errors]);
   function changeStep(next: number) { setErrors({}); clearError(); setStep(next); }
   function cancel() { requestLeave(onBack); }
@@ -112,7 +112,11 @@ export function PolicyAuthoringWizard({ policy, copy = false, method = "visual",
         {step === 0 ? <PolicyDocumentEditor initialMode={editorMode} onModeChange={setEditorMode} accountId={workspace.accountId} resources={workspace.testResources} text={text} hasDocumentChanges={text !== initialDocument} onChange={(next) => { setText(next); setErrors({}); }} policies={workspace.policies} error={errors.document === "resourceTagsRequired" ? t("resourceTagsRequired") : errors.document ? w(`errors.${errors.document}`) : undefined} /> : null}
         {step === 1 ? <div className={styles.stack}>
           <div className={styles.metadata}><div className={styles.fields}>
-            <FormField id={id + "-name"} label={w("name")} hint={editing ? w("policyNameImmutable") : t("nameHint")} error={errors.name ? errors.name === "duplicate" ? w("errors.duplicate") : t("invalidName") : undefined}><Input id={id + "-name"} aria-required={!editing} readOnly={editing} maxLength={64} value={name} invalid={Boolean(errors.name)} aria-describedby={[id + "-name-hint", errors.name ? id + "-name-error" : ""].filter(Boolean).join(" ")} onChange={(event) => { setName(event.target.value); setErrors({}); }} /></FormField>
+            <FormField id={id + "-name"} label={w("name")} hint={editing ? w("policyNameImmutable") : t("nameHint")}
+              error={errors.name ? errors.name === "duplicate" ? w("errors.duplicate") : t("invalidName") : undefined} replaceHintOnError>
+              <Input id={id + "-name"} aria-required={!editing} readOnly={editing} maxLength={64} value={name} invalid={Boolean(errors.name)}
+                aria-describedby={id + (errors.name ? "-name-error" : "-name-hint")} onChange={(event) => { setName(event.target.value); setErrors({}); }} />
+            </FormField>
             <FormField id={id + "-description"} label={w("description")}><TextArea id={id + "-description"} maxLength={256} rows={2} value={description} onChange={(event) => setDescription(event.target.value)} /></FormField>
           </div><section className={styles.section}><h3>{t("metadataTags")}</h3><p className={styles.note}>{t("tagsHint")}</p><TagEditor value={tags} onChange={(next) => { setTags(next); setErrors({}); }} error={errors.tags ? u("invalidTags") : undefined} labels={{ key: (index) => u("tagKey", { index }), value: (index) => u("tagValue", { index }), remove: (index) => u("removeTag", { index }), add: u("addTag"), empty: u("noTagsHint"), count: u("tagCount", { count: tags.length }) }} /></section></div>
           <section className={styles.section}><h3>{t("optionalTargets")}</h3><p className={styles.note}>{t("targetsHint")}</p><PolicyTargetSelector workspace={workspace} scene={scene} value={targets} onChange={setTargets} /></section>

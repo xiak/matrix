@@ -538,6 +538,93 @@ describe("branded sign-in flows", () => {
     expect((screen.getByLabelText("Username") as HTMLInputElement).value).toBe("admin");
     expect(document.body.textContent).not.toContain("private-upstream-details");
     expect(Object.keys(localStorage)).toEqual(["matrix.locale"]);
+    const password = screen.getByLabelText("Password", { exact: true }) as HTMLInputElement;
+    expect(password.value).toBe("");
+    expect(password.getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+    await user.type(password, "R");
+    expect(screen.getByRole("alert").textContent).toContain("username, account identifier or password is incorrect");
+    expect(password.getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+    expect(iam.login).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    { status: 401, code: "iam.authentication.failed", login: "developer@acme", message: "账号、主账号标识或密码不正确" },
+    { status: 422, code: "iam.argument.invalid", login: "1212@xia1212", message: "请检查登录名格式，用户名须以小写字母开头。" }
+  ])("keeps the last $status response visible while editing and retrying an IAM login", async ({ status, code, login, message }) => {
+    const iam = repository(true);
+    let rejectRetry!: (error: HttpProblem) => void;
+    vi.mocked(iam.login).mockRejectedValueOnce(new HttpProblem(status, code))
+      .mockImplementationOnce(() => new Promise<never>((_, reject) => { rejectRetry = reject; }));
+    const { user } = open(iam);
+    await user.click(screen.getByRole("tab", { name: "IAM 子账号" }));
+    const name = screen.getByLabelText("子账号登录名");
+    const password = screen.getByLabelText("密码", { exact: true });
+    const submit = screen.getByRole("button", { name: "登录控制台" });
+    fireEvent.change(name, { target: { value: login } });
+    fireEvent.change(password, { target: { value: "first-attempt" } });
+    await user.click(submit);
+    expect((await screen.findByRole("alert")).textContent).toBe(message);
+    expect(name.getAttribute("aria-invalid")).toBe(status === 422 ? "true" : null);
+    await user.type(password, "retry");
+    expect(screen.getByRole("alert").textContent).toBe(message);
+    await user.type(name, "a");
+    expect(screen.getByRole("alert").textContent).toBe(message);
+    await user.click(submit);
+    expect(submit.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("alert").textContent).toBe(message);
+    expect(screen.getByText("欢迎回来，连接你的 Matrix 工作空间。").getAttribute("aria-hidden")).toBe("true");
+    await act(async () => rejectRetry(new HttpProblem(429, "iam.rate.limited")));
+    expect(screen.getByRole("alert").textContent).toContain("登录尝试过于频繁");
+    expect((password as HTMLInputElement).value).toBe("");
+    fireEvent.change(name, { target: { value: "developer@acme" } });
+    fireEvent.change(password, { target: { value: "test-password" } });
+    await user.click(submit);
+    await screen.findByRole("heading", { name: "设置你的正式密码" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+  it("explains the IAM identifier on demand without submitting or losing the draft", async () => {
+    const { user, iam } = open();
+    expect(screen.queryByRole("button", { name: "格式说明" })).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "IAM 子账号" }));
+    const help = screen.getByRole("button", { name: "格式说明" });
+    const name = screen.getByRole("textbox", { name: "子账号登录名", description: /主账号 ID 或专属别名/ });
+    expect(name.getAttribute("placeholder")).toBe("例如 developer@acme");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    await user.hover(help);
+    expect(screen.getByRole("tooltip").textContent).toContain("请勿填写邮箱地址");
+    await user.unhover(help);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    await user.type(name, "developer@acme");
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(help);
+    expect(help.getAttribute("aria-expanded")).toBe("true");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(document.activeElement).toBe(help);
+    await user.click(help);
+    await user.unhover(help);
+    expect(screen.getByRole("tooltip").id).toBe(name.getAttribute("aria-describedby"));
+    await user.click(name);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect((name as HTMLInputElement).value).toBe("developer@acme");
+    expect(iam.login).not.toHaveBeenCalled();
+  });
+  it("keeps the format guidance during correction and resets it when switching modes", async () => {
+    const { user, iam } = open();
+    await user.click(screen.getByRole("tab", { name: "IAM 子账号" }));
+    const name = screen.getByLabelText("子账号登录名");
+    await user.type(name, "developer");
+    await user.type(screen.getByLabelText("密码", { exact: true }), "test");
+    await user.click(screen.getByRole("button", { name: "登录控制台" }));
+    expect(document.activeElement).toBe(name);
+    expect(name.getAttribute("aria-invalid")).toBe("true");
+    expect(name.getAttribute("aria-describedby")?.split(" ")).toContain(screen.getByRole("alert").id);
+    await user.type(name, "@acme");
+    expect(screen.getByRole("alert").textContent).toContain("子用户名@主账号ID或别名");
+    expect(name.hasAttribute("aria-invalid")).toBe(false);
+    expect(screen.getByRole("textbox", { description: /主账号 ID 或专属别名/ })).toBe(name);
+    await user.click(screen.getByRole("tab", { name: "主账号" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(iam.login).not.toHaveBeenCalled();
   });
   it("uses arrow-key account tabs and clears a revealed password when changing the account type", async () => {
     const { user } = open();

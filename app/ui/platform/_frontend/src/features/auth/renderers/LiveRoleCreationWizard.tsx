@@ -89,7 +89,7 @@ export function LiveRoleCreationWizard({ client, scene, onBack, onDone }: {
     if (!validationError) return;
     const target = form.current?.querySelector<HTMLElement>('[aria-invalid="true"], [role="alert"]');
     target?.focus({ preventScroll: true });
-    target?.scrollIntoView?.({ block: "center" });
+    target?.scrollIntoView?.({ block: "nearest" });
   }, [validationError]);
 
   function changeIntent(change: () => void) {
@@ -195,9 +195,9 @@ export function LiveRoleCreationWizard({ client, scene, onBack, onDone }: {
             onChange={(ids) => changeIntent(() => setTrustedUserIds(ids))} />
         </div> : null}
         {step === 1 ? <div className={styles.metadata}>
-          <FormField id={`${id}-name`} label={w("name")} hint={t("nameHint")} error={validationError === "invalidName" ? t("liveErrors.invalidName") : undefined}>
+          <FormField id={`${id}-name`} label={w("name")} hint={t("nameHint")} error={validationError === "invalidName" ? t("liveErrors.invalidName") : undefined} replaceHintOnError>
             <Input id={`${id}-name`} required maxLength={64} value={name} invalid={validationError === "invalidName"}
-              aria-describedby={`${id}-name-hint${validationError === "invalidName" ? ` ${id}-name-error` : ""}`}
+              aria-describedby={id + (validationError === "invalidName" ? "-name-error" : "-name-hint")}
               onChange={(event) => changeIntent(() => setName(event.target.value))} />
           </FormField>
           <FormField id={`${id}-description`} label={w("description")}>
