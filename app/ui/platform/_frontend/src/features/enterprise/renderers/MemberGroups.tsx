@@ -6,6 +6,7 @@ import { Alert, Button, Dialog, FormField, NativeSelect } from "@ui/xiak";
 import { AccountAccessProvider, useAccountAccess, type GroupAccessClient } from "@/features/auth/application/AccountAccessProvider";
 import { useGroupMembershipMutation } from "@/features/auth/application/groupMembershipMutation";
 import type { GroupAccess } from "@/features/auth/domain/accounts";
+import { httpAccountRepository } from "@/features/auth/repositories/httpIamRepository";
 import { findActionCapability } from "@/features/auth/scenes/accountAccessScene";
 import { useConsoleRead } from "@/features/control-plane/application/useConsoleAccess";
 import { ConsoleLink as Link } from "@/features/control-plane/routes/ConsoleNavigation";
@@ -15,11 +16,68 @@ import styles from "./Enterprise.module.css";
 
 type Props = { member: Member; accountId: string; actorId: string; close(): void; done(): void };
 
+async function readGroups(accountId: string, list: GroupAccessClient["list"]) {
+  const rows: GroupAccess[] = [];
+  const cursors = new Set<string>();
+  let after: string | undefined;
+  do {
+    const page = await list(after);
+    if (page.items.some(item => item.group.accountId !== accountId)) throw new Error("INVALID_GROUP_SCOPE");
+    rows.push(...page.items);
+    after = page.nextAfter ?? undefined;
+    if (after && cursors.has(after)) throw new Error("INVALID_GROUP_CURSOR");
+    if (after) cursors.add(after);
+  } while (after);
+  return rows;
+}
+
+function mayListMembers(group: GroupAccess) {
+  return !!findActionCapability(group.capabilities, "iam.group-membership.list", "GROUP", group.group.id)?.available;
+}
+
+// IAM grants group discovery and membership reads independently. Bound the
+// automatic fan-out and use the selected group for larger directories.
+export function useOrganizationGroups(accountId: string, enabled: boolean, selected: string) {
+  const read = useCallback((credential: string) =>
+    readGroups(accountId, after => httpAccountRepository.listGroups(credential, accountId, after)), [accountId]);
+  const directory = useConsoleRead(read, enabled);
+  const groups = directory.value;
+  const large = !!groups && groups.length > 8;
+  const target = large ? selected : "";
+  const members = useCallback(async (credential: string) => {
+    const result = new Map<string, Array<{ id: string; name: string }>>();
+    for (const group of groups ?? []) {
+      const { id, name } = group.group;
+      if (!mayListMembers(group) || target && id !== target) continue;
+      let after: string | undefined;
+      do {
+        const page = await httpAccountRepository.listGroupMemberships(credential, accountId, id, after);
+        if (page.accountId !== accountId || page.groupId !== id) throw new Error("INVALID_MEMBERSHIP_SCOPE");
+        for (const { membership } of page.items) {
+          if (membership.accountId !== accountId || membership.groupId !== id) throw new Error("INVALID_MEMBERSHIP_SCOPE");
+          const names = result.get(membership.userId) ?? [];
+          names.push({ id, name });
+          result.set(membership.userId, names);
+        }
+        after = page.nextAfter ?? undefined;
+      } while (after);
+    }
+    return result;
+  }, [accountId, groups, target]);
+  const membership = useConsoleRead(members, !!groups && (!large || !!selected));
+  return {
+    groups: groups?.filter(mayListMembers) ?? [],
+    partial: large && !selected || !!groups?.some(item => !mayListMembers(item)),
+    byUser: membership.value, error: directory.error ?? membership.error,
+    loading: directory.loading || membership.loading, reload: directory.retry
+  };
+}
+
 function Relationship({ client, group, member, done, close }: Props & { client: GroupAccessClient; group: GroupAccess }) {
   const t = useTranslations("Enterprise");
   const a = useTranslations("AccountAccess");
   const id = group.group.id;
-  const canList = !!findActionCapability(group.capabilities, "iam.group-membership.list", "GROUP", id)?.available;
+  const canList = mayListMembers(group);
   const command = useGroupMembershipMutation(client, id);
   const read = useCallback(async () => {
     let after: string | undefined;
@@ -74,17 +132,7 @@ function PickGroup(props: Props) {
   const [selection, setSelection] = useState("");
   const [review, setReview] = useState(false);
   const allowed = groups?.canList && groups.accountId === props.accountId && groups.actorPrincipalId === props.actorId;
-  const read = useCallback(async () => {
-    const rows: GroupAccess[] = [];
-    let after: string | undefined;
-    do {
-      const page = await groups!.list(after);
-      if (page.items.some(item => item.group.accountId !== props.accountId)) throw new Error("INVALID_GROUP_SCOPE");
-      rows.push(...page.items);
-      after = page.nextAfter ?? undefined;
-    } while (after);
-    return rows;
-  }, [groups, props.accountId]);
+  const read = useCallback(() => readGroups(props.accountId, after => groups!.list(after)), [groups, props.accountId]);
   const query = useConsoleRead(read, !!allowed);
   const selected = query.value?.find(item => item.group.id === selection);
   if (review && selected && groups && allowed) return <Relationship {...props} client={groups} group={selected} />;

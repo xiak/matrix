@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { inverseChange } from "../domain/enterprise";
 import { accountEnterprise, addTenant, changeLimit, changeOrganization, getEnterprise, listEnterprises, openEnterprise, readOrganization } from "./httpEnterprise";
 
 const createdAt = "2026-11-01T12:00:00Z";
@@ -67,5 +68,27 @@ describe("enterprise HTTP contracts", () => {
     expect(fetcher).toHaveBeenLastCalledWith("/api/iam/v1/enterprise/members/alex", expect.objectContaining({
       body: JSON.stringify({ resourceVersion: 5, requestId: "req", departmentId: null })
     }));
+  });
+
+  it("undoes a reassignment through the current revision and rejects a receipt with the wrong effect", async () => {
+    const moved = { ...directory, enterprise: { ...enterprise, resourceVersion: 6 }, members: [{ ...member, departmentId: null }] };
+    const fetcher = reply(directory, moved, { ...moved, enterprise: { ...enterprise, resourceVersion: 7 } });
+    const original = await readOrganization(credential, "east", "director");
+    const action = { operation: "assign", userId: "alex", departmentId: null } as const;
+    const result = await changeOrganization(credential, original, action, "move");
+    await expect(changeOrganization(credential, result, inverseChange(original, action), "undo")).rejects.toThrow("INVALID_ENTERPRISE_RESPONSE");
+    expect(fetcher).toHaveBeenLastCalledWith("/api/iam/v1/enterprise/members/alex", expect.objectContaining({
+      body: JSON.stringify({ resourceVersion: 6, requestId: "undo", departmentId: "dev" })
+    }));
+  });
+
+  it("restores the original parent and name without trusting a newer but unrelated receipt", async () => {
+    reply(directory, { ...directory, enterprise: { ...enterprise, resourceVersion: 6 } });
+    const current = await readOrganization(credential, "east", "director");
+    const move = { operation: "edit", department: { ...department, displayName: "Platform" } } as const;
+    expect(inverseChange(current, move)).toEqual({ operation: "edit", department });
+    expect(inverseChange(current, { operation: "delete", id: "dev" })).toEqual({ operation: "add", department });
+    expect(inverseChange(current, { operation: "add", department })).toEqual({ operation: "delete", id: "dev" });
+    await expect(changeOrganization(credential, current, move, "edit")).rejects.toThrow("INVALID_ENTERPRISE_RESPONSE");
   });
 });

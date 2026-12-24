@@ -239,17 +239,18 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
   const currentProduct = productNavigation.find(item => item.id === requestedService);
   const shortcut = platform ? status : owner ? products.length ? productList : accessItem : !roleMode ? grants : null;
   const refreshAction = section === "access" && !roleMode && !platform ? <Button iconOnly size="small" variant="ghost" aria-label={t("refresh")} onClick={() => leave(refresh)}><RefreshCcw /></Button> : null;
-  const frame: RenderConsolePage = (content, contextNavigation) => <ConsoleFrame header={header} home={home} atHome={atHome} rail={rail}
-    continuous={Boolean(contextNavigation || platform && requested === "enterprises" && !requestedService)}
-    items={items} contextNavigation={contextNavigation} pageTitle={pageTitle}
-    productName={contextNavigation ? organization.label : t(platform ? "platform" : iam ? "access" : "console")}
-    productIcon={contextNavigation ? Network : iam ? ShieldCheck : LayoutDashboard}
+  const focus = requested === "organization" && !requestedService && !roleMode && director;
+  const frame: RenderConsolePage = (content, railOnly = false) => <ConsoleFrame header={header} home={home} atHome={atHome} rail={rail}
+    railOnly={railOnly} continuous={Boolean(railOnly || platform && requested === "enterprises" && !requestedService)}
+    items={items} pageTitle={pageTitle}
+    productName={t(platform ? "platform" : iam ? "access" : "console")}
+    productIcon={iam ? ShieldCheck : LayoutDashboard}
     transitionKey={navigation.currentHref} progress={navigation.pendingHref ? t("loading") : undefined}
     actions={atHome && shortcut ? <Button asChild variant="secondary" size="small"><ConsoleLink href={shortcut.href}><shortcut.icon aria-hidden="true" />{platform ? t("viewStatus") : shortcut.label}</ConsoleLink></Button> : refreshAction}>
     {session.error === "logoutUnavailable" && <Alert status="danger">{p("logoutFailed")}</Alert>}
     {content}
   </ConsoleFrame>;
-  if (requested === "organization" && !requestedService && !roleMode && director && identity && access)
+  if (focus && identity && access)
     return <OrganizationWorkspace accountId={identity.account.id} actorId={identity.user.id} views={access.views} frame={frame} />;
   return frame(role.mode === "BLOCKED" ? <LiveRoleSelfService /> :
       productPage ? loading ? waiting : blocked :

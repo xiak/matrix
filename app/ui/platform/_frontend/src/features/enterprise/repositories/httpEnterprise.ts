@@ -131,5 +131,13 @@ export async function changeOrganization(credential: string, current: Organizati
   }
   const value = organization(response, current.accountId, enterprise.administratorId);
   check(value.enterprise.id === enterprise.id && value.enterprise.resourceVersion > enterprise.resourceVersion);
+  if (change.operation === "assign") {
+    check(value.members.find(member => member.userId === change.userId)?.departmentId === change.departmentId);
+  } else if (change.operation === "delete") {
+    check(!value.departments.some(department => department.id === change.id));
+  } else {
+    const result = value.departments.find(department => department.id === change.department.id);
+    check(result?.displayName === change.department.displayName && result.parentId === change.department.parentId);
+  }
   return value;
 }

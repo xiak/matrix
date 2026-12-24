@@ -165,6 +165,7 @@ describe("live console authority and navigation", () => {
   it("searches the department menu without replacing the member filter or the saved expansion state", async () => {
     route.user = "director";
     const delegated = identity("USER", [ability("iam.user.list"), ability("iam.group.list")]);
+    vi.spyOn(httpAccountRepository, "listGroups").mockResolvedValue({ items: [], nextAfter: null });
     vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue({ ...delegated, enterpriseAdministrator: true });
     const createdAt = "2026-12-01T00:00:00Z";
     const read = vi.spyOn(enterprises, "readOrganization").mockResolvedValue({
@@ -195,6 +196,52 @@ describe("live console authority and navigation", () => {
     expect(screen.getByRole("heading", { name: "研发部" })).toBeTruthy();
     expect(screen.getByDisplayValue("emma")).toBe(members);
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps department edits while switching views, excludes descendants, and never infers user or group grants", async () => {
+    route.user = "director";
+    const delegated = identity("USER", []);
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue({ ...delegated, enterpriseAdministrator: true });
+    const list = vi.spyOn(httpAccountRepository, "listGroups");
+    const membership = vi.spyOn(httpAccountRepository, "listGroupMemberships");
+    const write = vi.spyOn(enterprises, "changeOrganization").mockRejectedValue(new HttpProblem(409, "conflict"));
+    const createdAt = "2026-12-01T00:00:00Z";
+    vi.spyOn(enterprises, "readOrganization").mockResolvedValue({
+      enterprise: { id: "acme", displayName: "Acme", accountCount: 1, accountLimit: 2, homeAccountId: "company",
+        administratorId: route.user, resourceVersion: 4, createdAt, updatedAt: createdAt },
+      accounts: [delegated.account], accountId: "company",
+      departments: [{ id: "org", displayName: "技术部", parentId: null }, { id: "dev", displayName: "研发部", parentId: "org" }],
+      members: [{ userId: "emma", displayName: "李晓", loginName: "emma", departmentId: "dev", status: "ACTIVE" }]
+    });
+    window.history.replaceState(null, "", "/console/?view=organization");
+    render(app());
+    await screen.findByRole("group", { name: "组织图" });
+    const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    fireEvent.click(menu().getByText("技术部"));
+    const name = () => screen.getByRole("textbox", { name: "部门名称" });
+    fireEvent.change(name(), { target: { value: "平台部" } });
+    expect(screen.getByRole("combobox", { name: "上级部门" }).querySelectorAll("option")).toHaveLength(1);
+    press("部门目录");
+    fireEvent.click(menu().getByText("研发部"));
+    press("组织图");
+    fireEvent.click(menu().getByText("技术部"));
+    expect((name() as HTMLInputElement).value).toBe("平台部");
+    press("仅直属");
+    expect(screen.queryByText("李晓")).toBeNull();
+    press("含下级部门");
+    press("李晓");
+    expect(screen.queryByRole("link", { name: "用户详情" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "管理用户组" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "创建子账号" })).toBeNull();
+    expect(list).not.toHaveBeenCalled();
+    expect(membership).not.toHaveBeenCalled();
+    press("返回部门");
+    expect(write).not.toHaveBeenCalled();
+    press("保存更改");
+    await screen.findByRole("button", { name: "核对最新状态" });
+    expect(write).toHaveBeenCalledTimes(1);
+    expect((screen.getByRole("button", { name: "保存更改" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(menu().queryByText("平台部")).toBeNull();
   });
 
   it("admits only the designated administrator and checks the same session on direct access", async () => {
