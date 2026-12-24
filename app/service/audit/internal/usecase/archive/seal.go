@@ -152,26 +152,33 @@ func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
 	if p.Binding != b || p.Previous != s.Head.Link || p.Number != s.Head.Number+1 || !slices.Equal(encode(p.Request), encode(s.Request)) || !time.Now().Before(p.RetainUntil) {
 		return empty, d.ErrConflict
 	}
-	if err = w.ensure(ctx, &s, &pend.Batch.Data); err != nil {
+	if err = w.resolveVersion(ctx, &s, &pend.Batch.Data); err != nil {
 		return empty, err
 	}
 	if pend.Manifest.Key == "" {
+		// Verify each prerequisite before signing the next authorization.
+		if _, err = w.readVersion(ctx, pend.Batch.Data, p.RetainUntil); err != nil {
+			return empty, err
+		}
 		pend.prepare(w.Keys, &pend.Manifest, encode(w.Keys.sign(pend.Batch)), "manifest")
 		if err = w.Journal.Save(ctx, &s, nil); err != nil {
 			return empty, err
 		}
 	}
-	if err = w.ensure(ctx, &s, &pend.Manifest); err != nil {
+	if err = w.resolveVersion(ctx, &s, &pend.Manifest); err != nil {
 		return empty, err
 	}
 	if p.Restores != nil {
 		if pend.Supplemental.Key == "" {
+			if _, err = w.readVersion(ctx, pend.Manifest, p.RetainUntil); err != nil {
+				return empty, err
+			}
 			pend.prepare(w.Keys, &pend.Supplemental, encode(w.Keys.sign(Repair{"matrix.audit.repair.v1", pend.Batch, pend.Manifest})), "repair")
 			if err = w.Journal.Save(ctx, &s, nil); err != nil {
 				return empty, err
 			}
 		}
-		if err = w.ensure(ctx, &s, &pend.Supplemental); err != nil {
+		if err = w.resolveVersion(ctx, &s, &pend.Supplemental); err != nil {
 			return empty, err
 		}
 	}
@@ -180,6 +187,9 @@ func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
 		after.Hash = s.Head.Hash
 	}
 	r := Receipt{"matrix.audit.checkpoint.v1", pend.Batch, pend.Manifest, pend.Supplemental, after, time.Time{}}
+	// Verify the terminal object once, together with every prerequisite.
+	// A durable ID, a publisher notification or an earlier data check alone
+	// cannot advance the head, even when resuming a partially sealed order.
 	raw, err := w.read(ctx, r)
 	if err != nil {
 		return empty, err
@@ -238,7 +248,7 @@ func (p *Pending) prepare(k Custody, v *d.Version, body []byte, kind string) {
 
 // The write intent (including the original random ciphertext) is durable
 // before any call. An ambiguous response is reconciled before another PUT.
-func (w Worker) ensure(ctx context.Context, s *State, v *d.Version) error {
+func (w Worker) resolveVersion(ctx context.Context, s *State, v *d.Version) error {
 	if v.ID != "" {
 		return nil
 	}
@@ -275,11 +285,6 @@ func (w Worker) ensure(ctx context.Context, s *State, v *d.Version) error {
 		return d.ErrUnproven
 	}
 	v.ID = ids[0]
-	if _, err = w.readVersion(ctx, *v, p.Batch.Plan.RetainUntil); err != nil {
-		return err
-	}
-	// Persist this verified version with the next intent (or the final
-	// receipt). A crash before that commit reconciles the original bytes.
 	p.Next, p.Permit = nil, nil
 	return nil
 }
