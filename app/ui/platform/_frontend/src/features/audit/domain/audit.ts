@@ -7,12 +7,18 @@ export const auditActorTypes = ["USER", "ROLE", "SERVICE_ACCOUNT", "SYSTEM"] as 
 export const auditRetentions = ["INDEFINITE"] as const;
 // Each action admits one target kind and a closed set of results in Audit v1.
 export const auditEventVariants = [
+  { target: "ENTERPRISE", results: ["SUCCEEDED"], actions: [
+    "iam.enterprise.created", "iam.enterprise.account-added", "iam.enterprise.limit-set"
+  ] },
+  { target: "DEPARTMENT", results: ["SUCCEEDED"], actions: [
+    "iam.department.created", "iam.department.updated", "iam.department.deleted"
+  ] },
   { target: "ACCOUNT", results: ["SUCCEEDED"], actions: [
     "iam.account.created", "iam.account.disabled", "iam.account.enabled", "iam.account.alias-set",
     "iam.security-settings.updated"
   ] },
   { target: "USER", results: ["SUCCEEDED"], actions: [
-    "iam.account-root.credentials-recovered", "iam.user.created", "iam.user.updated", "iam.user.deleted",
+    "iam.department.member-assigned", "iam.account-root.credentials-recovered", "iam.user.created", "iam.user.updated", "iam.user.deleted",
     "iam.user.permission-boundary.set", "iam.user.permission-boundary.removed", "iam.user.status-set",
     "iam.user.password-reset", "iam.user.password-changed", "iam.notification-contact.verification-started",
     "iam.notification-contact.verified", "iam.notification-contact.replaced"

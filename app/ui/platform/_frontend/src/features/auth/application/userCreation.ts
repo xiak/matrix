@@ -25,12 +25,15 @@ type Confirmed = { owner: Owner; user: User; requestId: string; reading: boolean
 
 // Own the sensitive command outside route remounts. Only its non-secret
 // projection reaches the renderer; a changed Session/repository cannot replay it.
-export function useLiveUserCreation({ active, accountId, credential, rootUserId, sessionRevision, repository, onExpired, onCreated }: {
+export function useLiveUserCreation({ active, accountId, credential, rootUserId, permissionBoundary, sessionRevision, repository, onExpired, onCreated }: {
+  permissionBoundary?: CreateUserCommand["permissionBoundary"];
   active: boolean; accountId?: string; credential?: string; rootUserId?: string; sessionRevision: number;
   repository: Pick<AccountRepository, "createUser" | "getUser">;
   onExpired(credential: string, revision: number): void;
   onCreated(): void;
 }): UserCreationClient | null {
+  const policyId = permissionBoundary?.policyId;
+  const policyResourceVersion = permissionBoundary?.policyResourceVersion;
   const owner = useMemo<Owner | null>(() => active && accountId && credential && rootUserId && repository.createUser
     ? { accountId, credential, rootUserId, sessionRevision, repository } : null,
   [active, accountId, credential, rootUserId, sessionRevision, repository]);
@@ -99,7 +102,8 @@ export function useLiveUserCreation({ active, accountId, credential, rootUserId,
       create(input) {
         if (currentOwner.current !== owner || pending.current) return Promise.resolve(false);
         const intent: Intent = { owner, retrying: false, phase: "submitting", command: Object.freeze({ loginName: input.loginName, displayName: input.displayName,
-          initialPassword: input.initialPassword, permissionBoundary: null, requestId: requestToken("ui-user-create-") }) };
+          initialPassword: input.initialPassword, permissionBoundary: policyId !== undefined && policyResourceVersion !== undefined ?
+            Object.freeze({ policyId, policyResourceVersion }) : null, requestId: requestToken("ui-user-create-") }) };
         pending.current = intent;
         return attempt(intent);
       },
@@ -121,5 +125,5 @@ export function useLiveUserCreation({ active, accountId, credential, rootUserId,
         }
       }
     } satisfies UserCreationClient;
-  }, [owner, repository, state, onCreated, onExpired]);
+  }, [owner, repository, state, onCreated, onExpired, policyId, policyResourceVersion]);
 }

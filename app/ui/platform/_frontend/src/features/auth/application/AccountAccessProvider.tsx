@@ -8,6 +8,7 @@ import { useLivePolicyMutation, type PolicyMutationClient } from "./policyMutati
 import { UserManagementReviewRejected } from "./userManagementMutation";
 import type {
   Account,
+  AccountIdentity,
   AccountLifecycleIntent,
   AccountLifecycleCompletion,
   AccountAccess as AccountAccessResource,
@@ -913,7 +914,14 @@ function accountCommandAvailable(scene: AccountAccessScene, command: AccountComm
   return policy.scope === "INSTALLATION" ? user.canAttachPlatformPolicy : user.canAttachTenantPolicy;
 }
 
-export function AccountAccessProvider({ children, repository = httpAccountRepository, active = true, usersFirst = false }: { children: ReactNode; repository?: AccountRepository; active?: boolean; usersFirst?: boolean }) {
+export function AccountAccessProvider({ children, repository = httpAccountRepository, active = true, usersFirst = false, directoryScope, takeInitialIdentity }: {
+  children: ReactNode;
+  repository?: AccountRepository;
+  active?: boolean;
+  usersFirst?: boolean;
+  directoryScope?: "platform" | "account";
+  takeInitialIdentity?(credential: string): AccountIdentity | undefined;
+}) {
   const credential = useSessionCredential();
   const session = useSession();
   const expireSession = session.expire;
@@ -1024,9 +1032,9 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
     };
   }, [accessKeyOwner]);
   const accountLifecycleOwner = useMemo<AccountLifecycleOwner | null>(() => {
-    if (!active || !credential || !tenantId || !principalId || !repository.accountLifecycle || repository.workspace) return null;
+    if (directoryScope === "account" || !active || !credential || !tenantId || !principalId || !repository.accountLifecycle || repository.workspace) return null;
     return { repository: repository.accountLifecycle, credential, sessionRevision, actorAccountId: tenantId, actorPrincipalId: principalId };
-  }, [active, credential, tenantId, principalId, repository, sessionRevision]);
+  }, [active, credential, directoryScope, tenantId, principalId, repository, sessionRevision]);
   const currentLifecycleOwner = useRef(accountLifecycleOwner);
   useLayoutEffect(() => { currentLifecycleOwner.current = accountLifecycleOwner; }, [accountLifecycleOwner]);
   const lifecycleObservationRef = useRef<AccountLifecycleObservation | null>(null);
@@ -1404,14 +1412,15 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
     directoryRequest.current.tenantPolicies += 1;
     directoryRequest.current.platformPolicies += 1;
     async function read() {
-      const identity = await repository.currentIdentity(credential!);
+      const initial = revision === 0 ? takeInitialIdentity?.(credential!) : undefined;
+      const identity = initial ?? await repository.currentIdentity(credential!);
       if (identity.account.id !== tenantId || identity.user.id !== principalId) throw new Error("INVALID_IAM_IDENTITY");
       const currentCapability = (action: Parameters<typeof findActionCapability>[1], id = identity.account.id) =>
         findActionCapability(identity.capabilities, action, "ACCOUNT", id)?.available === true;
       const absent = { value: null, failed: false };
       const isolate = !repository.workspace;
       const [userRead, accountRead, tenantRead, platformRead] = await Promise.all([
-        currentCapability("iam.user.list") ? observeDirectory(async () => {
+        directoryScope !== "platform" && currentCapability("iam.user.list") ? observeDirectory(async () => {
           const page = await repository.listUsers(credential!);
           if (page.items.some((entry) => entry.user.accountId !== tenantId || entry.user.id === identity.account.rootIdentity.principalId)) throw new Error("INVALID_IAM_TENANT");
           // Keep reads parallel. Only project a second scene if another directory
@@ -1427,13 +1436,13 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
           }
           return page;
         }, isolate) : absent,
-        currentCapability("iam.account.read", "collection") ? observeDirectory(() => repository.listAccounts(credential!), isolate) : absent,
-        currentCapability("iam.policy.list") ? observeDirectory(async () => {
+        directoryScope !== "account" && currentCapability("iam.account.read", "collection") ? observeDirectory(() => repository.listAccounts(credential!), isolate) : absent,
+        directoryScope !== "platform" && currentCapability("iam.policy.list") ? observeDirectory(async () => {
           const directory = await repository.listPolicies(credential!, false);
           if (directory.accountId !== tenantId || directory.scope !== "TENANT") throw new Error("INVALID_IAM_TENANT");
           return directory;
         }, isolate) : absent,
-        observeDirectory(async () => {
+        directoryScope ? absent : observeDirectory(async () => {
           const directory = await repository.listPolicies(credential!, true);
           if (directory.accountId !== tenantId || directory.scope !== "INSTALLATION") throw new Error("INVALID_IAM_TENANT");
           return directory;
@@ -1506,7 +1515,7 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
       mounted = false;
       if (reveal !== undefined) cancelAnimationFrame(reveal);
     };
-  }, [accessKeyOwner, active, credential, expireSession, markAccessKeyStorage, principalId, repository, revision, sessionRevision, tenantId, viewSession]);
+  }, [accessKeyOwner, active, credential, directoryScope, expireSession, markAccessKeyStorage, principalId, repository, revision, sessionRevision, takeInitialIdentity, tenantId, viewSession]);
 
   const loadUser = useCallback(async (userId: string): Promise<AccountUserScene> => {
     if (!active || !credential || !scene || !userId || userId === scene.accountOwner.id ||
@@ -3173,9 +3182,10 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
   // Route activation pauses reads, not the originating Session's frozen command.
   // Keep that command while another service is visible; expose actions only in IAM.
   const retainedUserCreation = useLiveUserCreation({
-    active: Boolean(!repository.workspace && scene?.isRoot && scene.canCreateUsers && scene.accountEnabled &&
+    active: Boolean(!repository.workspace && scene && (scene.isRoot || scene.creationBoundary) && scene.canCreateUsers && scene.accountEnabled &&
       scene.accountId === tenantId && verifiedIdentityOwner?.session === viewSession && verifiedIdentityOwner.repository === repository),
-    accountId: tenantId, credential: credential ?? undefined, rootUserId: scene?.currentUserId,
+    accountId: tenantId, credential: credential ?? undefined, rootUserId: scene?.rootUserId,
+    permissionBoundary: scene?.creationBoundary,
     sessionRevision, repository, onExpired: expireUserCreationOwner, onCreated: refreshCreatedUserDirectory
   });
   const userCreation = active ? retainedUserCreation : null;

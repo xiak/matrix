@@ -1565,6 +1565,16 @@ BEGIN
     END IF;
 END $function$;
 
+-- The application commits encoding/json's string bytes. PostgreSQL to_json
+-- handles quotes and backslashes, but emits these five runes literally.
+-- Keep receipt verification byte-exact without normalizing stored names.
+CREATE OR REPLACE FUNCTION iam.receipt_display_name_json(raw_name text)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog,pg_temp AS $function$
+    SELECT replace(replace(replace(replace(replace(to_json(raw_name)::text,
+        '&',E'\\u0026'),'<',E'\\u003c'),'>',E'\\u003e'),chr(8232),E'\\u2028'),chr(8233),E'\\u2029')
+$function$;
+REVOKE ALL ON FUNCTION iam.receipt_display_name_json(text) FROM PUBLIC,matrix_iam_api,matrix_iam_worker,matrix_iam_credential_recovery;
+
 CREATE OR REPLACE FUNCTION iam.assert_account_lifecycle_completion(tenant text,actor text,command_id text)
 RETURNS void LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $function$
 DECLARE receipt iam.account_lifecycle_completions%ROWTYPE; fact jsonb; expected_digest text;
@@ -1579,8 +1589,8 @@ BEGIN
         decision_mode:='COLLECTION'; decision_usage:='COLLECTION_CREATE';
         expected_digest:='sha256:'||encode(sha256(convert_to('matrix.iam.request.v1','UTF8')||decode('00','hex')||
           convert_to('account-create','UTF8')||decode('00','hex')||convert_to('{"ID":'||to_json(receipt.account_id)::text||
-          ',"DisplayName":'||to_json(receipt.display_name)::text||',"LoginName":'||to_json(receipt.root_login_name)::text||
-          ',"RootName":'||to_json(receipt.root_display_name)::text||',"RequestID":'||to_json(command_id)::text||'}','UTF8')),'hex');
+          ',"DisplayName":'||iam.receipt_display_name_json(receipt.display_name)||',"LoginName":'||to_json(receipt.root_login_name)::text||
+          ',"RootName":'||iam.receipt_display_name_json(receipt.root_display_name)||',"RequestID":'||to_json(command_id)::text||'}','UTF8')),'hex');
       WHEN 'ACCOUNT_SET_STATUS' THEN
         event_action:=CASE receipt.resulting_status WHEN 'ACTIVE' THEN 'iam.account.enabled' ELSE 'iam.account.disabled' END;
         decision_action:='iam.account.set-status'; decision_target:=receipt.account_id; decision_mode:='INSTANCE'; decision_usage:=NULL;
@@ -1855,7 +1865,7 @@ BEGIN
         event_action:='iam.user.updated'; decision_action:='iam.user.update';
         expected_digest:='sha256:'||encode(sha256(convert_to('matrix.iam.request.v1','UTF8')||decode('00','hex')||
           convert_to('user-profile-update','UTF8')||decode('00','hex')||convert_to('{"ID":'||to_json(receipt.user_id)::text||
-          ',"Request":{"displayName":'||to_json(receipt.display_name)::text||',"resourceVersion":'||receipt.expected_version::text||
+          ',"Request":{"displayName":'||iam.receipt_display_name_json(receipt.display_name)||',"resourceVersion":'||receipt.expected_version::text||
           ',"requestId":'||to_json(command_id)::text||'}}','UTF8')),'hex');
       WHEN 'USER_SET_STATUS' THEN
         event_action:='iam.user.status-set'; decision_action:='iam.user.set-status';

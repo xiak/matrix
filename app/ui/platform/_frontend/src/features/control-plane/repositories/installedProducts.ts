@@ -1,7 +1,7 @@
 import { HttpProblem, requestJSON } from "@/infrastructure/http/jsonRequest";
 
-type Service = { id: string; version: string; salesClosed: boolean; health?: "READY" | "DEGRADED" | "UNAVAILABLE" };
-export type ServiceListState = Service[] | "empty" | "denied" | "unavailable" | "expired";
+export type InstalledService = { id: string; version: string; salesClosed: boolean; health?: "READY" | "DEGRADED" | "UNAVAILABLE" };
+export type ServiceListState = InstalledService[] | "empty" | "denied" | "unavailable" | "expired";
 
 // Installation metadata cannot supply external routes or executable UI.
 export async function controlPlaneInventory(credential: string, signal: AbortSignal, source: "services" | "products" = "services"): Promise<ServiceListState> {
@@ -17,7 +17,7 @@ export async function controlPlaneInventory(credential: string, signal: AbortSig
         !("observedAt" in value) || typeof value.observedAt !== "string" || !Number.isFinite(Date.parse(value.observedAt)) ||
         !("products" in value) || !Array.isArray(value.products)) return "unavailable";
     if (source === "products") {
-      const declared: Service[] = [];
+      const declared: InstalledService[] = [];
       let prior = "";
       for (const item of value.products) {
         if (!item || typeof item !== "object" || Object.keys(item).some((key) =>
@@ -39,7 +39,7 @@ export async function controlPlaneInventory(credential: string, signal: AbortSig
     if (value.products.length !== 0) return "unavailable";
     if (!("services" in value)) return "empty";
     if (!Array.isArray(value.services) || value.services.length > 128) return "unavailable";
-    const services: Service[] = [];
+    const services: InstalledService[] = [];
     let previous = "";
     for (const entry of value.services) {
       if (!entry || typeof entry !== "object" || Object.keys(entry).length !== 3 ||

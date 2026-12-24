@@ -295,8 +295,18 @@ func buildPaths() object {
 			"get":    readOperation("getPolicyVersion", "Read one immutable customer policy version", "PolicyVersionDetail", nil, []any{openapi31.PathIDParameter("policyId"), openapi31.PathIDParameter("versionId")}),
 			"delete": mutationOperation("deletePolicyVersion", "Retire a nondefault version without erasing historical content", "DeletePolicyVersionRequest", "PolicyDetail", "200", nil, []any{openapi31.PathIDParameter("policyId"), openapi31.PathIDParameter("versionId")}),
 		},
-		"/v1/policies/{policyId}:set-default-version": object{"post": mutationOperation("setDefaultPolicyVersion", "Atomically select an existing default version using the current policy revision", "SetDefaultPolicyVersionRequest", "PolicyDetail", "200", nil, []any{openapi31.PathIDParameter("policyId")})},
-		"/v1/platform-policies":                       object{"get": readOperation("listPlatformPolicies", "Read the separately authorized sealed installation policy metadata directory", "PolicyList", nil, nil)},
+		"/v1/policies/{policyId}:set-default-version":      object{"post": mutationOperation("setDefaultPolicyVersion", "Atomically select an existing default version using the current policy revision", "SetDefaultPolicyVersionRequest", "PolicyDetail", "200", nil, []any{openapi31.PathIDParameter("policyId")})},
+		"/v1/platform-policies":                            object{"get": readOperation("listPlatformPolicies", "Read the separately authorized sealed installation policy metadata directory", "PolicyList", nil, nil)},
+		"/v1/enterprises":                                  object{"get": readOperation("listEnterprises", "List enterprises as a platform operator", "EnterpriseList", nil, nil), "post": mutationOperation("createEnterprise", "Open the enterprise, home account, root and directory administrator atomically", "CreateEnterpriseRequest", "EnterpriseDetail", "201", nil, nil)},
+		"/v1/enterprises/{enterpriseId}":                   object{"get": readOperation("getEnterprise", "Read one enterprise and its accounts", "EnterpriseDetail", nil, []any{openapi31.PathIDParameter("enterpriseId")})},
+		"/v1/enterprises/{enterpriseId}/accounts":          object{"get": readOperation("listEnterpriseAccounts", "List the accounts owned by an enterprise", "EnterpriseAccounts", nil, []any{openapi31.PathIDParameter("enterpriseId")}), "post": mutationOperation("addEnterpriseAccount", "Provision a new account within the enterprise quota", "AddEnterpriseAccountRequest", "EnterpriseDetail", "200", nil, []any{openapi31.PathIDParameter("enterpriseId")})},
+		"/v1/enterprises/{enterpriseId}/limit":             object{"post": mutationOperation("setEnterpriseLimit", "Change the enterprise account limit", "SetEnterpriseLimitRequest", "EnterpriseDetail", "200", nil, []any{openapi31.PathIDParameter("enterpriseId")})},
+		"/v1/accounts/{accountId}/enterprise":              object{"get": readOperation("getAccountEnterprise", "Look up ownership without changing unassigned accounts", "AccountEnterprise", nil, []any{openapi31.PathIDParameter("accountId")})},
+		"/v1/enterprise":                                   object{"get": readOperation("getEnterpriseDirectory", "Read the current home account directory", "EnterpriseDirectory", nil, nil)},
+		"/v1/enterprise/departments":                       object{"post": mutationOperation("createDepartment", "Create a local department", "CreateDepartmentRequest", "EnterpriseDirectory", "200", nil, nil)},
+		"/v1/enterprise/departments/{departmentId}":        object{"post": mutationOperation("updateDepartment", "Rename or move a local department", "UpdateDepartmentRequest", "EnterpriseDirectory", "200", nil, []any{openapi31.PathIDParameter("departmentId")})},
+		"/v1/enterprise/departments/{departmentId}/delete": object{"post": mutationOperation("deleteDepartment", "Delete an empty local department", "DeleteDepartmentRequest", "EnterpriseDirectory", "200", nil, []any{openapi31.PathIDParameter("departmentId")})},
+		"/v1/enterprise/members/{userId}":                  object{"post": mutationOperation("assignDepartment", "Set or clear a local member assignment without changing grants", "AssignDepartmentRequest", "EnterpriseDirectory", "200", nil, []any{openapi31.PathIDParameter("userId")})},
 		"/v1/accounts": object{
 			"get":  readOperation("listAccounts", "List accounts as a platform operator", "AccountList", nil, accountPageParameters()),
 			"post": mutationOperation("createAccount", "Create an account and its immutable root identity", "CreateAccountRequest", "Account", "201", nil, nil),
@@ -479,6 +489,9 @@ func mutationOperation(
 ) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "409", "413", "415", "422", "500", "503")
 	responses[status] = openapi31.JSONResponse("Command completed.", responseSchema)
+	if operationID == "addEnterpriseAccount" || operationID == "setEnterpriseLimit" {
+		responses["404"] = openapi31.ProblemResponses("404")["404"]
+	}
 	if operationID == "login" || operationID == "changePassword" || operationID == "startTOTPEnrollment" || operationID == "changeChallengePassword" || operationID == "verifyStepUp" {
 		responses["429"] = object{
 			"description": "This IAM instance's bounded password-work capacity is occupied; this discloses no user-specific attempt budget.",
@@ -544,6 +557,12 @@ func readOperation(
 	parameters []any,
 ) object {
 	responses := openapi31.ProblemResponses("401", "403", "500", "503")
+	switch operationID {
+	case "getEnterprise", "getAccountEnterprise", "listEnterpriseAccounts":
+		responses = openapi31.ProblemResponses("400", "401", "403", "404", "422", "500", "503")
+	case "listEnterprises", "getEnterpriseDirectory":
+		responses = openapi31.ProblemResponses("400", "401", "403", "500", "503")
+	}
 	if operationID == "getRoleSessionByRequest" {
 		responses["404"] = object{"$ref": "#/components/responses/ProblemResponse", "description": "No committed issuance found for this source user and request. This does not authorize a new intent."}
 	}
@@ -891,6 +910,23 @@ func structContracts() map[string]reflect.Type {
 		"GroupMembershipList":                           openapi31.StructType[iamv1.GroupMembershipList](),
 		"AccountAccess":                                 openapi31.StructType[iamv1.AccountAccess](),
 		"AccountList":                                   openapi31.StructType[iamv1.AccountList](),
+		"Enterprise":                                    openapi31.StructType[iamv1.Enterprise](),
+		"EnterpriseList":                                openapi31.StructType[iamv1.EnterpriseList](),
+		"AccountEnterprise":                             openapi31.StructType[iamv1.AccountEnterprise](),
+		"EnterpriseAccounts":                            openapi31.StructType[iamv1.EnterpriseAccounts](),
+		"EnterpriseDetail":                              openapi31.StructType[iamv1.EnterpriseDetail](),
+		"Department":                                    openapi31.StructType[iamv1.Department](),
+		"EnterpriseMember":                              openapi31.StructType[iamv1.EnterpriseMember](),
+		"EnterpriseDirectory":                           openapi31.StructType[iamv1.EnterpriseDirectory](),
+		"EnterpriseAccountOpening":                      openapi31.StructType[iamv1.EnterpriseAccountOpening](),
+		"EnterpriseAdministratorOpening":                openapi31.StructType[iamv1.EnterpriseAdministratorOpening](),
+		"CreateEnterpriseRequest":                       openapi31.StructType[iamv1.CreateEnterpriseRequest](),
+		"AddEnterpriseAccountRequest":                   openapi31.StructType[iamv1.AddEnterpriseAccountRequest](),
+		"SetEnterpriseLimitRequest":                     openapi31.StructType[iamv1.SetEnterpriseLimitRequest](),
+		"CreateDepartmentRequest":                       openapi31.StructType[iamv1.CreateDepartmentRequest](),
+		"UpdateDepartmentRequest":                       openapi31.StructType[iamv1.UpdateDepartmentRequest](),
+		"DeleteDepartmentRequest":                       openapi31.StructType[iamv1.DeleteDepartmentRequest](),
+		"AssignDepartmentRequest":                       openapi31.StructType[iamv1.AssignDepartmentRequest](),
 		"CreateAccountRequest":                          openapi31.StructType[iamv1.CreateAccountRequest](),
 		"SetAccountAliasRequest":                        openapi31.StructType[iamv1.SetAccountAliasRequest](),
 		"SetUserStatusRequest":                          openapi31.StructType[iamv1.SetUserStatusRequest](),
@@ -1395,6 +1431,15 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 	if jsonName == "alias" {
 		base = object{"type": "string", "pattern": `^[a-z][a-z0-9-]{1,61}[a-z0-9]$`, "minLength": 3, "maxLength": 63}
 	}
+	if jsonName == "accountLimit" || jsonName == "accountCount" {
+		base = object{"type": "integer", "minimum": 1, "maximum": 10000}
+	}
+	if jsonName == "departmentId" || jsonName == "parentId" {
+		base = object{"anyOf": []any{object{"type": "null"}, object{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"}}}
+	}
+	if owner == "AccountEnterprise" && jsonName == "enterprise" {
+		base = object{"anyOf": []any{object{"type": "null"}, openapi31.Ref("Enterprise")}}
+	}
 	if jsonName == "loginAlias" {
 		base = object{"anyOf": []any{object{"type": "null"}, object{"type": "string", "pattern": `^[a-z][a-z0-9-]{1,61}[a-z0-9]$`, "minLength": 3, "maxLength": 63}}}
 	}
@@ -1529,6 +1574,19 @@ func applySemanticOverlays(schemas object) {
 		"type": "string", "maxLength": 64,
 		"pattern":     `^[A-Z][A-Z0-9_-]{0,63}$`,
 		"description": "A product resource-kind name whose authority is defined only by an exact current AuthorizationProfile.",
+	}
+	// Explicit null represents a deliberate unassignment. Missing parent
+	// or department fields must not be treated as the same command.
+	for owner, field := range map[string]string{
+		"CreateDepartmentRequest": "parentId", "UpdateDepartmentRequest": "parentId",
+		"AssignDepartmentRequest": "departmentId", "Department": "parentId",
+		"EnterpriseMember": "departmentId", "AccountEnterprise": "enterprise",
+	} {
+		schema := schemas[owner].(object)
+		required, _ := schema["required"].([]string)
+		required = append(required, field)
+		slices.Sort(required)
+		schema["required"] = required
 	}
 	createUser := schemas["CreateUserRequest"].(object)
 	createUserRequired := append(createUser["required"].([]string), "permissionBoundary")

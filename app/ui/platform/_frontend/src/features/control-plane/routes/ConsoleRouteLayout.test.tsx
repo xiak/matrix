@@ -5,6 +5,8 @@ import { ConsoleRouteLayout } from "./ConsoleRouteLayout";
 
 const route = vi.hoisted(() => ({ pathname: "/console/" }));
 
+vi.mock("@/infrastructure/runtime/uxPreviewMode", () => ({ uxPreviewEnabled: true }));
+
 vi.mock("next/navigation", () => ({
   usePathname: () => route.pathname
 }));

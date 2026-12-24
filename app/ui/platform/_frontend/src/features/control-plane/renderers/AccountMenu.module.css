@@ -207,3 +207,10 @@
 @media (prefers-reduced-motion: reduce) {
   .avatar { transition: none; }
 }
+
+.trigger[data-identity] { display: flex; gap: var(--xiak-spacing-tight); width: auto; }
+.summary { display: grid; text-align: end; max-width: 15rem; font-size: var(--xiak-font-size-caption); line-height: 1.35; color: var(--xiak-color-text-subtle); }
+.summary strong { color: var(--xiak-color-header-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--xiak-font-weight-medium); }
+@container matrix-control-shell (max-width: 48rem) { .summary { display: none; } }
+
+.trigger[data-identity] .avatar { width: var(--xiak-header-control-height); flex: none; }

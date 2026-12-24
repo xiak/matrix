@@ -662,6 +662,19 @@ func systemPolicyVersion(id iamv1.PolicyID, profiles []iamv1.AuthorizationProfil
 	var actions []iamv1.Action
 	scope := iamv1.AuthorityScopeTenant
 	switch id {
+	case iamv1.SystemPolicyGroupReader:
+		actions = []iamv1.Action{iamv1.ActionIAMGroupList, iamv1.ActionIAMGroupRead}
+	case iamv1.SystemPolicyEnterpriseAdministrator:
+		actions = []iamv1.Action{
+			iamv1.ActionIAMEnterpriseDirectoryRead, iamv1.ActionIAMEnterpriseDirectoryManage,
+			iamv1.ActionIAMUserList, iamv1.ActionIAMUserRead, iamv1.ActionIAMUserCreate,
+			iamv1.ActionIAMUserUpdate, iamv1.ActionIAMUserSetStatus, iamv1.ActionIAMUserDelete,
+			iamv1.ActionIAMGroupList, iamv1.ActionIAMGroupRead, iamv1.ActionIAMGroupCreate,
+			iamv1.ActionIAMGroupUpdate, iamv1.ActionIAMGroupDelete, iamv1.ActionIAMGroupMembershipList,
+			iamv1.ActionIAMGroupMembershipCreate, iamv1.ActionIAMGroupMembershipRemove,
+			iamv1.ActionIAMGroupPolicyAttachmentCreate, iamv1.ActionIAMGroupPolicyAttachmentRevoke,
+			iamv1.ActionIAMPolicyList, iamv1.ActionIAMPolicyRead, iamv1.ActionIAMPolicyAttachmentChangeRead,
+		}
 	case iamv1.SystemPolicyAccountAdministrator:
 		actions = []iamv1.Action{
 			iamv1.ActionPlatformProductRead,

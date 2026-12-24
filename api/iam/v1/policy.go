@@ -531,6 +531,8 @@ const (
 	SystemPolicyInstallationVerifier             PolicyID = "system.installation-verifier"
 	SystemPolicyManagedServiceInstallationReader PolicyID = "system.managedservice-installation-reader"
 	SystemPolicyServiceRoleAdministrator         PolicyID = "system.service-role-administrator"
+	SystemPolicyGroupReader                      PolicyID = "system.group-reader"
+	SystemPolicyEnterpriseAdministrator          PolicyID = "system.enterprise-administrator"
 	SystemPolicyServiceActivationAdministrator   PolicyID = "system.service-activation-administrator"
 )
 

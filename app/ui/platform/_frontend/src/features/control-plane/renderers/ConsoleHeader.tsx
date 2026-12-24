@@ -1,10 +1,10 @@
 "use client";
 
-import { ConsoleLink as Link } from "../routes/ConsoleNavigation";
+import { ConsoleBrand, ConsoleHeaderBar } from "./ConsoleHeaderBar";
 import { memo, useMemo } from "react";
 import { useTranslations } from "next-intl";
 import { consoleRouteHref } from "../domain/selection";
-import { Brand, Layout, Progress } from "@ui/xiak";
+import { Progress } from "@ui/xiak";
 import type { ServiceDefinitionDirectory } from "../domain/serviceActivation";
 import type { ConsoleScene } from "../scenes/consoleScene";
 import { AccountMenu, type AccountIdentity } from "./AccountMenu";
@@ -32,15 +32,6 @@ export type ConsoleHeaderProps = Readonly<{
   roleAccessHref?: string;
   roleSessionActive?: boolean;
 }>;
-
-export function ConsoleBrand({ inactive = false }: { inactive?: boolean }) {
-  const t = useTranslations("Console");
-  return (
-    <Link aria-label={t("brandHome")} title={t("brandHome")} className={styles.brand} inert={inactive} href="/console/">
-      <Brand className={styles.brandSymbol} decorative variant="symbol" />
-    </Link>
-  );
-}
 
 function HeaderProgress({ directoryPending }: { directoryPending: boolean }) {
   const directory = useTranslations("ServiceDirectory");
@@ -84,20 +75,14 @@ export const ConsoleHeader = memo(function ConsoleHeader({ scene, readServiceDef
     onPanelChange(open ? panel : null);
   };
 
-  return (
-    <Layout.Header data-surface="shell" aria-label={t("globalNavigation")} className={styles.header}>
-      <HeaderNavigation onOpenChange={openPanel("products")} open={catalogOpen} preview={scene.preview} readServiceDefinitions={readServiceDefinitions} />
-
-      {scene.preview ? <GlobalSearch inactive={catalogOpen} onChoose={(id) => { const service = services.find((item) => `service-${item.id}` === id); if (service) visitService(service.id); }} onOpenChange={openPanel("search")} open={activePanel === "search"} results={searchResults} /> : null}
-
-      <div className={styles.utilities} inert={catalogOpen}>
-        {scene.preview && scene.scope ? <RegionSwitcher {...scope} onOpenChange={openPanel("region")} open={activePanel === "region"} scope={scene.scope} /> : null}
-        {scene.preview ? <span className={styles.previewChip} title={t("previewHint")}><span aria-hidden="true" />MOCK<span className={styles.previewLabel}>{t("preview")}</span></span> : null}
-        <div aria-label={t("globalTools")} className={styles.tools}>
+  return <ConsoleHeaderBar inactive={catalogOpen}
+    navigation={<HeaderNavigation onOpenChange={openPanel("products")} open={catalogOpen} preview={scene.preview} readServiceDefinitions={readServiceDefinitions} />}
+    utilities={<>{scene.preview && scene.scope ? <RegionSwitcher {...scope} onOpenChange={openPanel("region")} open={activePanel === "region"} scope={scene.scope} /> : null}
+        {scene.preview ? <span className={styles.previewChip} title={t("previewHint")}><span aria-hidden="true" />MOCK<span className={styles.previewLabel}>{t("preview")}</span></span> : null}</>}
+    tools={<>
           {scene.preview ? <NotificationCenter activeOperationCount={scene.activeOperationCount} messages={scene.messages} onOpenChange={openPanel("notifications")} open={activePanel === "notifications"} /> : null}
           <AccountMenu administration={administration.filter((item) => item.id !== "iam")} accessHref={roleSessionActive ? null : "/console/access/"} identity={identity} onLogout={onLogout} onOpenChange={openPanel("account")} open={activePanel === "account"} revoking={revoking} roleAccessHref={roleAccessHref} roleSessionActive={roleSessionActive} />
-        </div>
-      </div>
-    </Layout.Header>
-  );
+    </>}>
+    {scene.preview ? <GlobalSearch inactive={catalogOpen} onChoose={(id) => { const service = services.find((item) => `service-${item.id}` === id); if (service) visitService(service.id); }} onOpenChange={openPanel("search")} open={activePanel === "search"} results={searchResults} /> : null}
+  </ConsoleHeaderBar>;
 });
