@@ -70,14 +70,15 @@ func newClusterCommand(out io.Writer, format *string) *cobra.Command {
 }
 
 func newTimeHealthCommand(out io.Writer, format *string) *cobra.Command {
-	var dir, node, reference string
+	var dir, node string
+	var references []string
 	cmd := &cobra.Command{Use: "time-health", Short: "Check this node against an admitted private NTP reference", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		invalid := &invocationError{subject: SubjectPlatform, action: "CLUSTER_TIME_HEALTH", usage: true, err: processmtls.ErrDirectory}
 		d, err := (processmtls.Directory{}).Refresh(dir)
 		if err != nil {
 			return invalid
 		}
-		report, err := cluster.CheckTime(cmd.Context(), d, node, reference)
+		report, err := cluster.CheckTime(cmd.Context(), d, node, references...)
 		if err != nil {
 			if cmd.Context().Err() != nil {
 				return &invocationError{subject: SubjectPlatform, action: "CLUSTER_TIME_HEALTH", err: cmd.Context().Err()}
@@ -87,7 +88,20 @@ func newTimeHealthCommand(out io.Writer, format *string) *cobra.Command {
 		if outputFormat(*format) == formatJSON {
 			err = json.NewEncoder(out).Encode(report)
 		} else {
-			_, err = fmt.Fprintf(out, "%s against %s: %s (%s), kernel synchronized=%t\n", node, reference, report.Status, report.Reason, report.KernelSynchronized)
+			selected := report.Reference
+			if selected == "" {
+				selected = "none"
+			}
+			_, err = fmt.Fprintf(out, "%s against %s: %s (%s), kernel synchronized=%t\n", node, selected, report.Status, report.Reason, report.KernelSynchronized)
+			for _, src := range report.Sources {
+				if err != nil {
+					return err
+				}
+				_, err = fmt.Fprintf(out, "reference=%s domain=%s %s (%s)\n", src.Reference, src.Domain, src.Status, src.Reason)
+			}
+			if err == nil && report.ReferenceSpreadUS != nil {
+				_, err = fmt.Fprintf(out, "reference spread=%d us\n", *report.ReferenceSpreadUS)
+			}
 			if m := report.Measurement; err == nil && m != nil {
 				_, err = fmt.Fprintf(out, "offset=%d us worst=%d us spread=%d us max RTT=%d us stratum=%d\n", m.OffsetUS, m.WorstOffsetUS, m.SpreadUS, m.MaxRTTUS, m.Stratum)
 			}
@@ -102,7 +116,7 @@ func newTimeHealthCommand(out io.Writer, format *string) *cobra.Command {
 	}}
 	cmd.Flags().StringVar(&dir, "directory", "", "protected installation directory")
 	cmd.Flags().StringVar(&node, "node", "", "local member name")
-	cmd.Flags().StringVar(&reference, "reference", "", "registered NTP member name")
+	cmd.Flags().StringArrayVar(&references, "reference", nil, "registered NTP member, repeat in preference order (up to four)")
 	for _, name := range []string{"directory", "node", "reference"} {
 		_ = cmd.MarkFlagRequired(name)
 	}
