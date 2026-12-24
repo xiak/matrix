@@ -190,3 +190,111 @@ func TestVersionBoundLockEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicationRequiresAUniqueNameAndLiveBucketAdmission(t *testing.T) {
+	const version = "<Version><Key>entry</Key><VersionId>one</VersionId></Version>"
+	for _, tc := range []struct {
+		name, listing, want string
+	}{
+		{"vacant", "", "new"},
+		{"lost-reply", version, "one"},
+		{"multiple", version + version, ""},
+		{"mutable", "<Version><Key>entry</Key><VersionId>null</VersionId></Version>", ""},
+		{"tombstone", "<DeleteMarker><Key>entry</Key></DeleteMarker>", ""},
+		{"partial", "<IsTruncated>true</IsTruncated>", ""},
+		{"suspended", "", ""},
+		{"unlocked", "", ""},
+		{"refused-during-outage", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Release the read-only checks together. No mutation may race a
+			// delayed denial. Bound the rendezvous even on a broken transport.
+			ready := make(chan struct{})
+			seen := make(chan string, 4)
+			writes := make(chan bool, 2)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				if r.Method == "PUT" {
+					writes <- r.Header.Get("If-None-Match") == "*" && r.Header.Get("X-Amz-Object-Lock-Mode") == "COMPLIANCE" && r.Header.Get("X-Amz-Object-Lock-Legal-Hold") == "ON" && r.Header.Get("X-Amz-Checksum-Sha256") != ""
+					w.Header().Set("X-Amz-Version-Id", "new")
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				var op string
+				for _, k := range []string{"versioning", "object-lock", "versions"} {
+					if q.Has(k) {
+						op = k
+					}
+				}
+				seen <- op
+				select {
+				case <-r.Context().Done():
+					return
+				case <-ready:
+				}
+				switch op {
+				case "versions":
+					if tc.name == "refused-during-outage" {
+						w.WriteHeader(503)
+						return
+					}
+					_, _ = io.WriteString(w, "<ListVersionsResult>"+tc.listing+"</ListVersionsResult>")
+				case "versioning":
+					if tc.name == "suspended" {
+						_, _ = io.WriteString(w, "<VersioningConfiguration><Status>Suspended</Status></VersioningConfiguration>")
+						return
+					}
+					_, _ = io.WriteString(w, "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
+				case "object-lock":
+					if tc.name == "refused-during-outage" {
+						w.WriteHeader(403)
+						return
+					}
+					if tc.name == "unlocked" {
+						_, _ = io.WriteString(w, "<ObjectLockConfiguration/>")
+						return
+					}
+					_, _ = io.WriteString(w, "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>")
+				default:
+					w.WriteHeader(400)
+				}
+			}))
+			defer server.Close()
+			s, err := Open(Config{Endpoint: server.URL, Bucket: "sealed", Region: "local", Access: "test", Secret: "test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			done := make(chan struct{})
+			var id string
+			go func() {
+				defer close(done)
+				id, err = s.FindOrCreate(ctx, "entry", []byte("encrypted"), time.Now().Add(time.Hour))
+			}()
+			required := map[string]bool{"versioning": true, "object-lock": true, "versions": true}
+			for len(required) > 0 {
+				select {
+				case op := <-seen:
+					delete(required, op)
+				case <-ctx.Done():
+					t.Fatalf("bucket admission blocked: %v", required)
+				case <-writes:
+					t.Fatal("unadmitted write")
+				}
+			}
+			close(ready)
+			<-done
+			if id != tc.want || (err == nil) != (tc.want != "") || errors.Is(err, d.ErrOffline) {
+				t.Fatalf("version %q, error %v", id, err)
+			}
+			if tc.want == "new" {
+				if len(writes) != 1 || !<-writes {
+					t.Fatal("missing conditional locked create")
+				}
+			} else if len(writes) != 0 {
+				t.Fatal("unexpected mutation")
+			}
+		})
+	}
+}

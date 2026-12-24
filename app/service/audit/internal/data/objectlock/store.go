@@ -97,7 +97,42 @@ func (s *Store) Versions(ctx context.Context, key string) ([]string, error) {
 	return ids, nil
 }
 
-func (s *Store) Create(ctx context.Context, key string, data []byte, until time.Time) (string, error) {
+// FindOrCreate overlaps three independent reads on the same bucket. Never
+// cache an admission across keys, requests or credential changes. The caller
+// must still prove the exact version returned, including after a lost PUT.
+func (s *Store) FindOrCreate(ctx context.Context, key string, data []byte, until time.Time) (string, error) {
+	var id string
+	var lookup error
+	var group sync.WaitGroup
+	group.Go(func() {
+		var ids []string
+		ids, lookup = s.Versions(ctx, key)
+		if lookup == nil {
+			id, lookup = d.SoleVersion(ids)
+		}
+	})
+	admission := s.admit(ctx)
+	group.Wait()
+	if err := evidenceError(lookup, admission); err != nil {
+		return "", err
+	}
+	if id != "" {
+		return id, nil
+	}
+	sum := sha256.Sum256(data)
+	out, err := s.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: &s.bucket, Key: &key, Body: bytes.NewReader(data), IfNoneMatch: aws.String("*"),
+		ChecksumSHA256: aws.String(base64.StdEncoding.EncodeToString(sum[:])),
+		ObjectLockMode: types.ObjectLockModeCompliance, ObjectLockRetainUntilDate: &until,
+		ObjectLockLegalHoldStatus: types.ObjectLockLegalHoldStatusOn,
+	})
+	if err != nil {
+		return "", err
+	}
+	return aws.ToString(out.VersionId), nil
+}
+
+func (s *Store) admit(ctx context.Context) error {
 	// Refuse to write even ciphertext into an unadmitted bucket.
 	var versions *s3.GetBucketVersioningOutput
 	var versionErr error
@@ -113,20 +148,7 @@ func (s *Store) Create(ctx context.Context, key string, data []byte, until time.
 		err = d.ErrUnproven
 	}
 	group.Wait()
-	if err = evidenceError(err, versionErr); err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	out, err := s.client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: &s.bucket, Key: &key, Body: bytes.NewReader(data), IfNoneMatch: aws.String("*"),
-		ChecksumSHA256: aws.String(base64.StdEncoding.EncodeToString(sum[:])),
-		ObjectLockMode: types.ObjectLockModeCompliance, ObjectLockRetainUntilDate: &until,
-		ObjectLockLegalHoldStatus: types.ObjectLockLegalHoldStatusOn,
-	})
-	if err != nil {
-		return "", err
-	}
-	return aws.ToString(out.VersionId), nil
+	return evidenceError(err, versionErr)
 }
 
 func (s *Store) Read(ctx context.Context, v d.Version) ([]byte, d.Proof, error) {

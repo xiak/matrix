@@ -27,7 +27,9 @@ func permit(p d.WindowPlan, v d.Version) Publication {
 
 type Destination interface {
 	Store
-	Create(context.Context, string, []byte, time.Time) (string, error)
+	// FindOrCreate reconciles an immutable name before conditional creation.
+	// All callers must verify the returned candidate against their own proof.
+	FindOrCreate(context.Context, string, []byte, time.Time) (string, error)
 }
 
 type Publisher struct {
@@ -68,13 +70,7 @@ func (p Publisher) Publish(ctx context.Context, order string, pending Pending) e
 }
 
 func place(ctx context.Context, dst Destination, v d.Version, raw []byte, until time.Time) (string, error) {
-	id, err := candidate(ctx, dst, v.Key)
-	if err != nil {
-		return "", err
-	}
-	if id == "" {
-		id, err = dst.Create(ctx, v.Key, raw, until)
-	}
+	id, err := dst.FindOrCreate(ctx, v.Key, raw, until)
 	if err != nil {
 		return "", err
 	}
