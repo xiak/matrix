@@ -13,6 +13,7 @@ matrix_go_library(
         "//app/service/audit/internal/domain/archive",
         "//app/service/audit/internal/usecase/archive",
         "//app/service/internal/processconfig",
+        "//app/service/internal/processmtls",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],

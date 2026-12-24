@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	d "github.com/xiak/matrix/app/service/audit/internal/domain/archive"
+	"github.com/xiak/matrix/app/service/internal/processmtls"
 )
 
 // A health response can select only its pinned database. Losing authority
@@ -139,4 +142,42 @@ func TestArchiveClusterPinsAllThreeMembers(t *testing.T) {
 			t.Fatal("untrusted route", bad)
 		}
 	}
+}
+
+func TestPrivateAuthorityRequiresDistinctAdmittedDomainsAndMTLS(t *testing.T) {
+	c := ArchiveCluster{Scope: "lab", System: "91"}
+	lease := processmtls.Lease{Directory: processmtls.Directory{Installation: "lab"}, TLS: &tls.Config{RootCAs: x509.NewCertPool(), Certificates: []tls.Certificate{{}}, MinVersion: tls.VersionTLS12}}
+	for j, name := range []string{"west", "east", "south"} {
+		c.Members = append(c.Members, ArchiveMember{Name: name})
+		lease.Directory.Nodes = append(lease.Directory.Nodes, processmtls.Node{Name: name, Address: fmt.Sprintf("10.1.0.%d", j+1), State: "active", Domain: name, Services: map[string]uint16{"postgres": 5432, "patroni": 8008}})
+	}
+	verify := func() {
+		t.Helper()
+		if _, err := c.Bind(lease); !errors.Is(err, d.ErrDenied) {
+			t.Fatal("unsafe binding", err)
+		}
+	}
+	bound, e := c.Bind(lease)
+	if e != nil || bound.Members[1].Postgres != "10.1.0.2:5432" || bound.Members[2].Primary != "https://10.1.0.3:8008" {
+		t.Fatal("lost pinned address", e)
+	}
+	c.Scope = "other"
+	verify()
+	c.Scope = "lab"
+	lease.TLS.InsecureSkipVerify = true
+	verify()
+	lease.TLS.InsecureSkipVerify = false
+	c.Members[1].Primary = "https://10.1.0.2:8888"
+	verify()
+	c.Members[1].Primary = ""
+	lease.Directory.Nodes[2].Domain = "west"
+	verify()
+	lease.Directory.Nodes[2].Domain = "south"
+	lease.Directory.Nodes[0].State = "draining"
+	updated, e := c.Bind(lease)
+	if e != nil || !updated.suspended["west"] || updated.Members[0].Primary != "" || bound.suspended["west"] {
+		t.Fatal("drain not isolated", e)
+	}
+	delete(lease.Directory.Nodes[1].Services, "postgres")
+	verify()
 }

@@ -1,0 +1,64 @@
+# One project per private host. Operator provisions the credentials and
+# distinct writable state directories before admission. No Docker socket.
+x-authority: &authority
+  image: ${MATRIX_AUTHORITY_IMAGE:?required}
+  pull_policy: never
+  network_mode: host
+  user: "999:999"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 300
+  mem_limit: 900m
+  cpus: 1.5
+  restart: unless-stopped
+  tmpfs:
+    - /tmp:rw,nosuid,noexec,nodev,size=32m,uid=999,gid=999
+    - /var/run/postgresql:rw,nosuid,noexec,nodev,size=8m,uid=999,gid=999
+services:
+  vote:
+    <<: *authority
+    entrypoint: ["/usr/local/bin/etcd"]
+    command:
+      - --name=${MATRIX_MEMBER_NAME:?required}
+      - --initial-cluster-token=${MATRIX_INSTALLATION:?required}
+      - --initial-cluster=${MATRIX_VOTERS:?required}
+      - --data-dir=/state/vote
+      - --listen-client-urls=https://${MATRIX_PRIVATE_IP:?required}:${MATRIX_VOTE_PORT:?required}
+      - --advertise-client-urls=https://${MATRIX_PRIVATE_IP:?required}:${MATRIX_VOTE_PORT:?required}
+      - --listen-peer-urls=https://${MATRIX_PRIVATE_IP:?required}:${MATRIX_PEER_PORT:?required}
+      - --initial-advertise-peer-urls=https://${MATRIX_PRIVATE_IP:?required}:${MATRIX_PEER_PORT:?required}
+      - --client-cert-auth
+      - --trusted-ca-file=/infra/votes.crt
+      - --cert-file=/infra/voter.crt
+      - --key-file=/infra/voter.key
+      - --peer-client-cert-auth
+      - --peer-trusted-ca-file=/infra/votes.crt
+      - --peer-cert-file=/infra/voter.crt
+      - --peer-key-file=/infra/voter.key
+    volumes:
+      - type: bind
+        source: ${MATRIX_VOTE_CREDENTIALS:?required}
+        target: /infra
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${MATRIX_VOTE_STATE:?required}
+        target: /state
+        bind: {create_host_path: false}
+  pg:
+    <<: *authority
+    depends_on: [vote]
+    entrypoint: ["patroni", "/infra/patroni.json"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - type: bind
+        source: ${MATRIX_DB_CREDENTIALS:?required}
+        target: /infra
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${MATRIX_DATABASE_STATE:?required}
+        target: /state
+        bind: {create_host_path: false}

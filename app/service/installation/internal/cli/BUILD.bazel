@@ -4,6 +4,7 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "cli",
     srcs = [
+        "cluster.go",
         "command.go",
         "types.go",
     ],
@@ -12,7 +13,9 @@ matrix_go_library(
     deps = [
         "//api/devops/v1:devops",
         "//app/service/devops/sourcecredential",
+        "//app/service/installation/internal/cluster",
         "//app/service/installation/internal/lifecycle",
+        "//app/service/internal/processmtls",
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
     ],

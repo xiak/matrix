@@ -1,6 +1,8 @@
 package processmtls
 
 import (
+	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -13,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -249,4 +252,108 @@ func certificateAuthority(
 		t.Fatal(err)
 	}
 	return certificate, key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+func TestWorkloadRejectsWrongPrincipalAndRotatesWithoutOverlap(t *testing.T) {
+	const subject = "archive/red/follow"
+	const uri = "spiffe://lab/node/a/" + subject
+	now := time.Now().UTC().Truncate(time.Second)
+	first, key1, servers := clientMaterialFixture(t, now, uri, nil)
+	second, key2, _ := clientMaterialFixture(t, now.Add(5*time.Second), uri, nil)
+	root := func(raw []byte) []byte { _, rest := pem.Decode(raw); return rest }
+	w := Workload{Directory: t.TempDir(), Node: "a", Credentials: t.TempDir()}
+	save := func(dir, name string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(w.Directory, "servers.crt", servers)
+	save(w.Directory, "clients.crt", append(root(first), root(second)...))
+	save(w.Credentials, "client.crt", first)
+	save(w.Credentials, "client.key", key1)
+	revision := func(rev uint64, state string) {
+		raw := []byte(`{"Installation":"lab","Revision":1,"Nodes":[{"Name":"a","Domain":"west","Address":"10.4.1.1","Services":{"postgres":5432},"State":"active"}]}`)
+		raw = bytes.Replace(raw, []byte("active"), []byte(state), 1)
+		raw = bytes.Replace(raw, []byte(":1,"), []byte{':', byte('0' + rev), ','}, 1)
+		save(w.Directory, (Directory{Revision: rev}).Filename(), raw)
+	}
+	revision(1, "active")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	reject := func(install, service, cn string) {
+		t.Helper()
+		if e := w.Once(ctx, install, service, cn, func(context.Context, Lease) error { t.Fatal("entered foreign duty"); return nil }); e == nil {
+			t.Error("invalid workload accepted")
+		}
+	}
+	reject("other", subject, "process-client")
+	reject("lab", "archive/blue/follow", "process-client")
+	reject("lab", "archive/red/publish", "process-client")
+	reject("lab", subject, "wrong")
+	save(w.Directory, "clients.crt", servers)
+	reject("lab", subject, "process-client")
+	save(w.Directory, "clients.crt", append(root(first), root(second)...))
+	var live atomic.Int32
+	started := make(chan Lease, 4)
+	exited := make(chan bool, 4)
+	done := make(chan error, 1)
+	go func() {
+		done <- w.watch(ctx, "lab", subject, "process-client", 5*time.Millisecond, func(call context.Context, l Lease) error {
+			if live.Add(1) != 1 {
+				t.Error("two owners")
+			}
+			started <- l
+			<-call.Done()
+			live.Add(-1)
+			exited <- true
+			return call.Err()
+		})
+	}()
+	await := func() Lease {
+		t.Helper()
+		select {
+		case l := <-started:
+			return l
+		case e := <-done:
+			t.Fatal(e)
+		case <-ctx.Done():
+			t.Fatal("missing ownership")
+		}
+		return Lease{}
+	}
+	old := await()
+	save(w.Credentials, "next.crt", second)
+	select {
+	case <-exited:
+		t.Fatal("torn pair displaced valid credential")
+	case <-time.After(45 * time.Millisecond):
+	}
+	save(w.Credentials, "next.key", key2)
+	save(w.Credentials, "active", []byte("next"))
+	current := await()
+	if old.fingerprint == current.fingerprint || current.Directory.Revision != 1 {
+		t.Fatal("no rotation")
+	}
+	<-exited
+	revision(2, "draining")
+	select {
+	case <-exited:
+	case <-ctx.Done():
+		t.Fatal("did not drain")
+	}
+	revision(3, "active")
+	if l := await(); l.Directory.Revision != 3 || l.fingerprint != current.fingerprint {
+		t.Fatal("wrong resumed generation")
+	}
+	revision(4, "draining")
+	revision(5, "retired")
+	select {
+	case e := <-done:
+		if !errors.Is(e, ErrDirectory) || live.Load() != 0 {
+			t.Fatal(e)
+		}
+	case <-ctx.Done():
+		t.Fatal("owner survived retirement")
+	}
 }

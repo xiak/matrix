@@ -59,6 +59,7 @@ type State struct {
 // Commit records the checkpoint and advances coverage in the same transaction.
 type Journal interface {
 	Claim(context.Context, string, d.Binding) (State, error)
+	ObservedAt(context.Context) (time.Time, error)
 	Records(context.Context, uint64, int) ([]audit.AuditRecord, error)
 	Save(context.Context, *State, *Signed) error
 }
@@ -110,6 +111,14 @@ func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
 	}
 	if err = s.Request.Validate(s.Head); err != nil {
 		return empty, err
+	}
+	// If the new synchronous primary trails the last committed timestamp,
+	// wait within the existing skew budget. Never fabricate an event time.
+	if s.Pending == nil && s.Now.Before(s.Head.Closed) {
+		s.Now, err = w.observe(ctx, s.Head.Closed)
+		if err != nil {
+			return empty, err
+		}
 	}
 	if s.Pending == nil {
 		first := s.Head.High + 1
@@ -170,8 +179,14 @@ func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
 	if p.Restores != nil {
 		after.Hash = s.Head.Hash
 	}
-	r := Receipt{"matrix.audit.checkpoint.v1", pend.Batch, pend.Manifest, pend.Supplemental, after, time.Now().UTC()}
+	r := Receipt{"matrix.audit.checkpoint.v1", pend.Batch, pend.Manifest, pend.Supplemental, after, time.Time{}}
 	raw, err := w.read(ctx, r)
+	if err != nil {
+		return empty, err
+	}
+	// The signer and the database run on different clocks. Sealing and
+	// verification must both be timed by the fenced database session.
+	r.Verified, err = w.observe(ctx, p.SealedAt)
 	if err != nil {
 		return empty, err
 	}
@@ -185,6 +200,30 @@ func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
 		return empty, err
 	}
 	return result, nil
+}
+
+func (w Worker) observe(ctx context.Context, floor time.Time) (time.Time, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		at, err := w.Journal.ObservedAt(ctx)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if d.CheckClock(time.Now(), at) != nil {
+			return time.Time{}, d.ErrUnproven
+		}
+		if !at.Before(floor) {
+			return at.UTC(), nil
+		}
+		if attempt != 0 || d.CheckClock(at, floor) != nil {
+			return time.Time{}, d.ErrUnproven
+		}
+		select {
+		case <-ctx.Done():
+			return time.Time{}, ctx.Err()
+		case <-time.After(floor.Sub(at)):
+		}
+	}
+	return time.Time{}, d.ErrUnproven
 }
 
 func (p *Pending) prepare(k Custody, v *d.Version, body []byte, kind string) {

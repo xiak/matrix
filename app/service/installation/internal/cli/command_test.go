@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -275,7 +276,7 @@ func TestPlatformCommandNamesHaveNoCompatibilityAliases(t *testing.T) {
 		got = append(got, child.Name())
 	}
 	slices.Sort(got)
-	want := []string{"backup", "configure-nodes", "install", "recover", "recover-credentials", "rollback", "status", "support", "upgrade", "verify"}
+	want := []string{"backup", "cluster", "configure-nodes", "install", "recover", "recover-credentials", "rollback", "status", "support", "upgrade", "verify"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("platform command surface = %v, want %v", got, want)
 	}
@@ -978,5 +979,29 @@ func TestProductCLIRequiresObservedGenerationAndNoRawCredentials(t *testing.T) {
 	}
 	if !strings.Contains(invoke(ExitVerification, "uninstall", "--root", root, "--service-id", "redis", "--expected-generation", "7"), "PRODUCT_CHANGE_ROLLED_BACK") {
 		t.Fatal("lost failed change receipt")
+	}
+}
+
+func TestPlatformClusterDiscoversOnlyAdmittedEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(t.TempDir(), "proposal.json")
+	if err := os.WriteFile(file, []byte(`{"Installation":"lab","Revision":1,"Nodes":[{"Name":"alpha","Domain":"a","Address":"10.0.0.7","State":"active","Services":{"postgres":5432}},{"Name":"beta","Domain":"b","Address":"10.0.0.8","State":"joining","Services":{"postgres":5432}}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invoke := func(success bool, args ...string) string {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		all := append([]string{"--format", "json", "platform", "cluster"}, args...)
+		exit := Run(context.Background(), append(all, "--directory", dir), Streams{In: strings.NewReader(""), Out: &out, ErrOut: &stderr}, testBackends(noopPlatformBackend()))
+		if success != (exit == ExitSuccess) || success && !json.Valid(out.Bytes()) || strings.Contains(stderr.String(), dir) {
+			t.Fatal(exit, out.String(), stderr.String())
+		}
+		return out.String()
+	}
+	invoke(true, "apply", "--file", file)
+	invoke(false, "apply", "--file", file)
+	result := invoke(true, "discover", "--service", "postgres")
+	if !strings.Contains(result, "10.0.0.7:5432") || strings.Contains(result, "beta") {
+		t.Fatal(result)
 	}
 }

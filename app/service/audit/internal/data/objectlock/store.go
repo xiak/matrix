@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -24,6 +25,8 @@ import (
 )
 
 type Config struct {
+	ClientTLS                *tls.Config `json:"-"`
+	Withdrawn                bool        `json:"-"`
 	Endpoint, Region, Bucket string
 	Access, Secret           string
 }
@@ -41,6 +44,21 @@ func Open(c Config) (*Store, error) {
 		return nil, d.ErrDenied
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if c.ClientTLS != nil {
+		if u.Scheme != "https" || c.ClientTLS.MinVersion < tls.VersionTLS12 || c.ClientTLS.InsecureSkipVerify || len(c.ClientTLS.Certificates) != 1 || c.ClientTLS.RootCAs == nil || c.ClientTLS.ServerName != "" {
+			return nil, d.ErrDenied
+		}
+		transport.Proxy = nil
+		transport.TLSClientConfig = c.ClientTLS.Clone()
+	}
+	// Keep the original target fingerprint when a registered site drains.
+	// Do not allow the SDK to dial that site, even for a metadata request.
+	if c.Withdrawn {
+		if c.ClientTLS == nil {
+			return nil, d.ErrDenied
+		}
+		transport.DialContext = func(context.Context, string, string) (net.Conn, error) { return nil, d.ErrOffline }
+	}
 	transport.MaxIdleConnsPerHost = 16
 	cfg := aws.Config{Region: c.Region, RetryMaxAttempts: 1,
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,

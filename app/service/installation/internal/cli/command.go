@@ -149,6 +149,7 @@ func NewCommand(streams Streams, backends Backends) (*cobra.Command, error) {
 			return command.Help()
 		},
 	}
+	platform.AddCommand(newClusterCommand(streams.Out, &format))
 	root.AddCommand(platform)
 	for _, action := range []lifecycle.Action{
 		lifecycle.ActionInstall, lifecycle.ActionVerify, lifecycle.ActionStatus,

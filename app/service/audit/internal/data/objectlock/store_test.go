@@ -2,6 +2,8 @@ package objectlock
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net/http"
 	"testing"
@@ -69,5 +71,37 @@ func TestOnlyTransportLossAdmitsADegradedWrite(t *testing.T) {
 		if evidenceError(loss, d.ErrDenied) != d.ErrDenied || evidenceError(d.ErrDenied, loss) != d.ErrDenied {
 			t.Fatal("transport error hid denial")
 		}
+	}
+}
+
+func TestPrivateStoreBindsTLSWithoutChangingCustody(t *testing.T) {
+	c := Config{Endpoint: "https://127.0.0.1:443", Bucket: "sealed", Region: "local", Access: "reader", Secret: "test"}
+	a, e := Open(c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	c.ClientTLS = &tls.Config{RootCAs: x509.NewCertPool(), Certificates: []tls.Certificate{{}}, MinVersion: tls.VersionTLS12}
+	c.Withdrawn = true
+	b, e := Open(c)
+	if e != nil || a.Target() != b.Target() {
+		t.Fatal("custody changed", e)
+	}
+	if _, e = b.Versions(context.Background(), "fixture"); !errors.Is(e, d.ErrOffline) {
+		t.Fatal(e)
+	}
+	c.Withdrawn = false
+	for _, change := range []func(*tls.Config){
+		func(c *tls.Config) { c.RootCAs = nil }, func(c *tls.Config) { c.Certificates = nil }, func(c *tls.Config) { c.InsecureSkipVerify = true }, func(c *tls.Config) { c.ServerName = "another" },
+	} {
+		target := c
+		target.ClientTLS = c.ClientTLS.Clone()
+		change(target.ClientTLS)
+		if _, e := Open(target); !errors.Is(e, d.ErrDenied) {
+			t.Fatal("incomplete trust accepted")
+		}
+	}
+	c.Endpoint = "http://127.0.0.1:80"
+	if _, e := Open(c); !errors.Is(e, d.ErrDenied) {
+		t.Fatal("plaintext fallback")
 	}
 }
