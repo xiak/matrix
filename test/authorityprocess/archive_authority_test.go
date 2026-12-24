@@ -26,6 +26,7 @@ type archiveCluster struct {
 	scope, network, system, database, password string
 	members                                    []archiveMember
 	sites                                      []archiveSite
+	quorum                                     bool
 }
 type archiveMember struct{ Name, Postgres, Primary string }
 type guestAuthority struct{ overlay string }
@@ -43,6 +44,11 @@ func startArchiveCluster(t *testing.T, ctx context.Context, root string) *archiv
 	}
 	token := newManagedHexSuffix(t)
 	a := &archiveCluster{scope: "archive" + token, network: "mx-ha-" + token, database: "matrix_authority_process_events_" + token, password: newManagedHexSuffix(t) + newManagedHexSuffix(t)}
+	a.quorum = os.Getenv("MATRIX_ARCHIVE_QUORUM") == "1"
+	var mode any = true
+	if a.quorum {
+		mode = "quorum"
+	}
 	replica := newManagedHexSuffix(t) + newManagedHexSuffix(t)
 	var octets [2]byte
 	_, checkErr := fmt.Sscanf(token[:4], "%02x%02x", &octets[0], &octets[1])
@@ -76,7 +82,7 @@ func startArchiveCluster(t *testing.T, ctx context.Context, root string) *archiv
 			"restapi": object{"listen": "0.0.0.0:8008", "connect_address": addr + ":8008", "authentication": object{"username": "trial", "password": newManagedHexSuffix(t)}},
 			"etcd3":   object{"hosts": hosts},
 			"bootstrap": object{
-				"dcs": object{"ttl": 20, "loop_wait": 3, "retry_timeout": 5, "synchronous_mode": true, "synchronous_mode_strict": true, "synchronous_node_count": 1, "check_timeline": true,
+				"dcs": object{"ttl": 20, "loop_wait": 3, "retry_timeout": 5, "synchronous_mode": mode, "synchronous_mode_strict": true, "synchronous_node_count": 1, "check_timeline": true,
 					"postgresql": object{"use_pg_rewind": true, "parameters": object{"fsync": "on", "wal_log_hints": "on", "synchronous_commit": "remote_apply", "wal_keep_size": "128MB", "shared_buffers": "48MB", "max_connections": 180}}},
 				"initdb": []any{"data-checksums", object{"encoding": "UTF8"}, object{"auth-host": "scram-sha-256"}}},
 			"postgresql": object{"listen": "0.0.0.0:5432", "connect_address": addr + ":5432", "data_dir": "/state/pg", "bin_dir": "/usr/lib/postgresql/18/bin",
@@ -134,6 +140,10 @@ func (a *archiveCluster) dsn(i int, database string) string {
 
 func (a *archiveCluster) primary(t *testing.T, ctx context.Context, n int, database string) (int, *pgx.Conn) {
 	t.Helper()
+	syncState := "sync"
+	if a.quorum {
+		syncState = "quorum"
+	}
 	client := http.Client{Timeout: time.Second}
 	for end := time.Now().Add(95 * time.Second); time.Now().Before(end) && ctx.Err() == nil; {
 		for i, m := range a.members {
@@ -152,8 +162,8 @@ func (a *archiveCluster) primary(t *testing.T, ctx context.Context, n int, datab
 			var ok bool
 			e = c.QueryRow(ctx, `SELECT NOT pg_is_in_recovery() AND current_setting('synchronous_commit')='remote_apply' AND current_setting('fsync')='on'
     AND (SELECT count(*) FROM pg_stat_replication WHERE state='streaming') >= $1
-    AND EXISTS(SELECT FROM pg_stat_replication WHERE sync_state='sync' AND state='streaming')
-    AND ($2='' OR $2=(SELECT system_identifier::text FROM pg_control_system()))`, n-1, a.system).Scan(&ok)
+    AND EXISTS(SELECT FROM pg_stat_replication WHERE sync_state=$3 AND state='streaming')
+    AND ($2='' OR $2=(SELECT system_identifier::text FROM pg_control_system()))`, n-1, a.system, syncState).Scan(&ok)
 			if e == nil && ok {
 				return i, c
 			}
@@ -166,7 +176,7 @@ func (a *archiveCluster) primary(t *testing.T, ctx context.Context, n int, datab
 }
 
 func (a *archiveCluster) profile() map[string]any {
-	return map[string]any{"Scope": a.scope, "System": a.system, "Members": a.members}
+	return map[string]any{"Scope": a.scope, "System": a.system, "Members": a.members, "Quorum": a.quorum}
 }
 func runtimeDSNForArchive(t *testing.T, admin *pgx.Conn, user string) string {
 	t.Helper()

@@ -12,7 +12,7 @@ services:
     mem_limit: 768m
     cpus: 2
     entrypoint: ["/matrix-archive"]
-    command: ["-quiet", "-config", "/run/installation", "-mode", "${MATRIX_ARCHIVE_ROLE:?required}"]
+    command: ["-timings=${MATRIX_ARCHIVE_TIMINGS:-false}", "-quiet", "-config", "/run/installation", "-mode", "${MATRIX_ARCHIVE_ROLE:?required}"]
     volumes:
       - type: bind
         source: ${MATRIX_ARCHIVE_CONFIG:?required}

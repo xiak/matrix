@@ -13,6 +13,7 @@ import (
 )
 
 // Store cannot release a hold, delete objects, or read an unspecified version.
+// An immutable data version and its manifest may be read concurrently.
 type Store interface {
 	Target() string
 	Versions(context.Context, string) ([]string, error)
@@ -55,10 +56,12 @@ type State struct {
 	Now        time.Time
 }
 
-// Journal versions every state transition. Claim fences the previous worker.
+// Claim fences the previous worker and invokes the callback inside the
+// reservation. A new intent prepared there must commit with the generation.
+// Any publication wait happens only after commit. No store I/O in the callback.
 // Commit records the checkpoint and advances coverage in the same transaction.
 type Journal interface {
-	Claim(context.Context, string, d.Binding) (State, error)
+	Claim(context.Context, string, d.Binding, func(*State) error) (State, error)
 	ObservedAt(context.Context) (time.Time, error)
 	Records(context.Context, uint64, int) ([]audit.AuditRecord, error)
 	Save(context.Context, *State, *Signed) error
@@ -73,44 +76,100 @@ type Worker struct {
 	Journal Journal
 }
 
-func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
+// Limit the work under the reservation lock. Large batches and clock
+// catch-up use the separately fenced reservation before doing any packing.
+const (
+	inlineRecords = 16
+	inlineBytes   = 128 << 10
+)
+
+func (w Worker) reserve(ctx context.Context, operation string, s *State) error {
+	b := w.Binding
+	if s.Request.ID != operation || d.CheckClock(time.Now(), s.Now) != nil {
+		return d.ErrDenied
+	}
+	if s.Existing != nil {
+		var r Receipt
+		if !w.Keys.authentic(*s.Existing, &r) || r.Batch.Plan.Request.ID != operation || r.Batch.Plan.Binding != b {
+			return d.ErrConflict
+		}
+		return nil
+	}
+	if s.Head.Number > 0 || s.Previous != nil {
+		if s.Previous == nil {
+			return d.ErrConflict
+		}
+		last, _, err := w.signedReceipt(*s.Previous, false)
+		if err != nil || !b.Follows(last.Batch.Plan.Binding) {
+			return d.ErrConflict
+		}
+		previous := last.After
+		previous.Link = d.Digest(encode(s.Previous))
+		if !slices.Equal(encode(s.Head), encode(previous)) {
+			return d.ErrConflict
+		}
+	} else if s.Head.High != 0 || s.Head.Link != "" || len(s.Head.Gaps) != 0 {
+		return d.ErrConflict
+	}
+	if err := s.Request.Validate(s.Head); err != nil {
+		return err
+	}
+
+	if s.Pending != nil || s.Now.Before(s.Head.Closed) || s.Request.Limit > inlineRecords {
+		return nil
+	}
+	return w.prepare(ctx, s, true)
+}
+
+func (w Worker) prepare(ctx context.Context, s *State, inline bool) error {
+	b := w.Binding
+	first := s.Head.High + 1
+	if s.Request.Kind == "recovery" {
+		first = s.Request.Repair
+	}
+	done := Track(ctx, ReadRecords)
+	rows, err := w.Journal.Records(ctx, first, s.Request.Limit)
+	done()
+	if err != nil {
+		return err
+	}
+	defer Track(ctx, Pack)()
+	rows, err = d.Cut(rows)
+	if err != nil {
+		return err
+	}
+	p, body, err := d.Seal(w.Chain, b, s.Head, s.Request, s.Now, rows)
+	if err != nil {
+		return err
+	}
+	// Keep compression, encryption and the intent write for oversized
+	// payloads outside the reservation lock. The fenced read is repeated.
+	if inline && len(body) > inlineBytes {
+		return nil
+	}
+	packed, n, err := w.Keys.pack(p, body)
+	if err != nil {
+		return err
+	}
+	s.Pending = &Pending{Batch: Manifest{Format: "matrix.audit.jsonl.gzip.aes256gcm.v1", Plan: p, Compressed: n}, HighHash: rows[len(rows)-1].RecordHash}
+	s.Pending.prepare(w.Keys, &s.Pending.Batch.Data, packed, "jsonl.gz.enc")
+	return nil
+}
+
+func (w Worker) Run(ctx context.Context, operation string) (_ Signed, err error) {
+	ctx, complete := beginAttempt(ctx, "sign")
+	defer func() { complete(err == nil) }()
 	var empty Signed
 	b := w.Binding
 	if !b.Valid() || !w.Keys.Valid(b, true) || w.Objects.Target() != b.Target {
 		return empty, d.ErrDenied
 	}
-	s, err := w.Journal.Claim(ctx, operation, b)
+	s, err := w.Journal.Claim(ctx, operation, b, func(s *State) error { return w.reserve(ctx, operation, s) })
 	if err != nil {
 		return empty, err
 	}
-	if s.Request.ID != operation || d.CheckClock(time.Now(), s.Now) != nil {
-		return empty, d.ErrDenied
-	}
 	if s.Existing != nil {
-		var r Receipt
-		if !w.Keys.authentic(*s.Existing, &r) || r.Batch.Plan.Request.ID != operation || r.Batch.Plan.Binding != b {
-			return empty, d.ErrConflict
-		}
 		return *s.Existing, nil
-	}
-	if s.Head.Number > 0 || s.Previous != nil {
-		if s.Previous == nil {
-			return empty, d.ErrConflict
-		}
-		last, _, err := w.signedReceipt(*s.Previous, false)
-		if err != nil || !b.Follows(last.Batch.Plan.Binding) {
-			return empty, d.ErrConflict
-		}
-		previous := last.After
-		previous.Link = d.Digest(encode(s.Previous))
-		if !slices.Equal(encode(s.Head), encode(previous)) {
-			return empty, d.ErrConflict
-		}
-	} else if s.Head.High != 0 || s.Head.Link != "" || len(s.Head.Gaps) != 0 {
-		return empty, d.ErrConflict
-	}
-	if err = s.Request.Validate(s.Head); err != nil {
-		return empty, err
 	}
 	// If the new synchronous primary trails the last committed timestamp,
 	// wait within the existing skew budget. Never fabricate an event time.
@@ -121,28 +180,9 @@ func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
 		}
 	}
 	if s.Pending == nil {
-		first := s.Head.High + 1
-		if s.Request.Kind == "recovery" {
-			first = s.Request.Repair
-		}
-		rows, err := w.Journal.Records(ctx, first, s.Request.Limit)
-		if err != nil {
+		if err = w.prepare(ctx, &s, false); err != nil {
 			return empty, err
 		}
-		rows, err = d.Cut(rows)
-		if err != nil {
-			return empty, err
-		}
-		p, body, err := d.Seal(w.Chain, b, s.Head, s.Request, s.Now, rows)
-		if err != nil {
-			return empty, err
-		}
-		packed, n, err := w.Keys.pack(p, body)
-		if err != nil {
-			return empty, err
-		}
-		s.Pending = &Pending{Batch: Manifest{Format: "matrix.audit.jsonl.gzip.aes256gcm.v1", Plan: p, Compressed: n}, HighHash: rows[len(rows)-1].RecordHash}
-		s.Pending.prepare(w.Keys, &s.Pending.Batch.Data, packed, "jsonl.gz.enc")
 		if err = w.Journal.Save(ctx, &s, nil); err != nil {
 			return empty, err
 		}
@@ -155,9 +195,10 @@ func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
 	if err = w.resolveVersion(ctx, &s, &pend.Batch.Data); err != nil {
 		return empty, err
 	}
-	if pend.Manifest.Key == "" {
+	freshManifest := pend.Manifest.Key == ""
+	if freshManifest {
 		// Verify each prerequisite before signing the next authorization.
-		if _, err = w.readVersion(ctx, pend.Batch.Data, p.RetainUntil); err != nil {
+		if _, err = w.provePrerequisite(ctx, pend.Batch.Data, p.RetainUntil); err != nil {
 			return empty, err
 		}
 		pend.prepare(w.Keys, &pend.Manifest, encode(w.Keys.sign(pend.Batch)), "manifest")
@@ -170,7 +211,7 @@ func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
 	}
 	if p.Restores != nil {
 		if pend.Supplemental.Key == "" {
-			if _, err = w.readVersion(ctx, pend.Manifest, p.RetainUntil); err != nil {
+			if _, err = w.provePrerequisite(ctx, pend.Manifest, p.RetainUntil); err != nil {
 				return empty, err
 			}
 			pend.prepare(w.Keys, &pend.Supplemental, encode(w.Keys.sign(Repair{"matrix.audit.repair.v1", pend.Batch, pend.Manifest})), "repair")
@@ -190,7 +231,7 @@ func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
 	// Verify the terminal object once, together with every prerequisite.
 	// A durable ID, a publisher notification or an earlier data check alone
 	// cannot advance the head, even when resuming a partially sealed order.
-	raw, err := w.read(ctx, r)
+	raw, err := w.read(ctx, r, freshManifest)
 	if err != nil {
 		return empty, err
 	}
@@ -200,7 +241,10 @@ func (w Worker) Run(ctx context.Context, operation string) (Signed, error) {
 	if err != nil {
 		return empty, err
 	}
-	if err = w.verifyRecords(s.Head, r, raw); err != nil {
+	verified := Track(ctx, VerifyBatch)
+	err = w.verifyRecords(s.Head, r, raw)
+	verified()
+	if err != nil {
 		return empty, err
 	}
 	result := w.Keys.sign(r)
@@ -267,10 +311,12 @@ func (w Worker) resolveVersion(ctx context.Context, s *State, v *d.Version) erro
 			return err
 		}
 	}
+	stop := Track(ctx, DiscoverVersion)
 	ids, err := w.Objects.Versions(ctx, v.Key)
 	if err == nil && len(ids) == 0 {
 		ids, err = w.waitVersion(ctx, v.Key)
 	}
+	stop()
 	if err != nil {
 		return err
 	}
@@ -287,6 +333,11 @@ func (w Worker) resolveVersion(ctx context.Context, s *State, v *d.Version) erro
 	v.ID = ids[0]
 	p.Next, p.Permit = nil, nil
 	return nil
+}
+
+func (w Worker) provePrerequisite(ctx context.Context, v d.Version, until time.Time) ([]byte, error) {
+	defer Track(ctx, ProveVersion)()
+	return w.readVersion(ctx, v, until)
 }
 
 func (w Worker) readVersion(ctx context.Context, v d.Version, until time.Time) ([]byte, error) {

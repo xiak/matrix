@@ -2,7 +2,7 @@
 # installation-owned. Only this role's leaf directory is writable by step.
 services:
   archive:
-    command: ["-private", "-quiet", "-config", "/run/installation", "-mode", "${MATRIX_ARCHIVE_ROLE:?required}"]
+    command: ["-private", "-timings=${MATRIX_ARCHIVE_TIMINGS:-false}", "-quiet", "-config", "/run/installation", "-mode", "${MATRIX_ARCHIVE_ROLE:?required}"]
     restart: unless-stopped
     volumes:
       - &peers

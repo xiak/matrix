@@ -5,13 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"sync"
 
 	audit "github.com/xiak/matrix/api/audit/v1"
 	"github.com/xiak/matrix/app/service/audit/internal/authority"
 	d "github.com/xiak/matrix/app/service/audit/internal/domain/archive"
 )
 
-func (w Worker) read(ctx context.Context, r Receipt) ([]byte, error) {
+func (w Worker) read(ctx context.Context, r Receipt, freshManifest bool) ([]byte, error) {
+	defer Track(ctx, ProveVersion)()
 	p := r.Batch.Plan
 	if p.Binding != w.Binding || r.Format != "matrix.audit.checkpoint.v1" || r.Batch.Format != "matrix.audit.jsonl.gzip.aes256gcm.v1" {
 		return nil, d.ErrConflict
@@ -28,20 +30,33 @@ func (w Worker) read(ctx context.Context, r Receipt) ([]byte, error) {
 		}
 		return nil
 	}
-	if err := verify(r.Manifest, r.Batch); err != nil {
-		return nil, err
+	if (p.Request.Kind == "recovery") != (p.Restores != nil) || p.Restores == nil && r.Supplemental != (d.Version{}) {
+		return nil, d.ErrConflict
 	}
-	if p.Request.Kind == "recovery" {
-		if p.Restores == nil {
-			return nil, d.ErrConflict
-		}
+	// Only the signer that just proved these exact data bytes and authorized
+	// this manifest can overlap the two final reads. Resumes, supplements
+	// and detached restores must authenticate the documents first.
+	var packed []byte
+	var err error
+	readData := func() { packed, err = w.readVersion(ctx, r.Batch.Data, p.RetainUntil) }
+	var group sync.WaitGroup
+	parallel := freshManifest && p.Restores == nil
+	if parallel {
+		group.Go(readData)
+	}
+	manifestErr := verify(r.Manifest, r.Batch)
+	group.Wait()
+	if manifestErr != nil {
+		return nil, manifestErr
+	}
+	if p.Restores != nil {
 		if err := verify(r.Supplemental, Repair{"matrix.audit.repair.v1", r.Batch, r.Manifest}); err != nil {
 			return nil, err
 		}
-	} else if p.Restores != nil || r.Supplemental != (d.Version{}) {
-		return nil, d.ErrConflict
 	}
-	packed, err := w.readVersion(ctx, r.Batch.Data, p.RetainUntil)
+	if !parallel {
+		readData()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +152,7 @@ func (w Worker) Restore(ctx context.Context, records []Signed, anchor string, st
 			return d.Head{}, d.ErrConflict
 		}
 		prior = reader.Binding
-		b, err := reader.read(ctx, r)
+		b, err := reader.read(ctx, r, false)
 		if err != nil {
 			return d.Head{}, err
 		}
