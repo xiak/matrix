@@ -1,0 +1,20 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "cluster",
+    srcs = ["directory.go"],
+    importpath = "github.com/xiak/matrix/app/service/installation/internal/cluster",
+    visibility = ["//app/service/installation:__subpackages__"],
+    deps = [
+        "//app/service/internal/processconfig",
+        "//app/service/internal/processmtls",
+    ],
+)
+
+go_test(
+    name = "cluster_test",
+    srcs = ["directory_test.go"],
+    embed = [":cluster"],
+    deps = ["//app/service/internal/processmtls"],
+)

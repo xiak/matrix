@@ -95,6 +95,12 @@ func (a *Archive) Claim(ctx context.Context, id string, b d.Binding) (flow.State
 	return s, err
 }
 
+func (a *Archive) ObservedAt(ctx context.Context) (time.Time, error) {
+	var at time.Time
+	err := a.Conn.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&at)
+	return at, err
+}
+
 func (a *Archive) Records(ctx context.Context, first uint64, n int) ([]audit.AuditRecord, error) {
 	rows, err := a.Conn.Query(ctx, `SELECT chain_id,sequence,source,event_id,event_document,canonical_document,
  content_digest,previous_hash,record_hash,ingested_at,retention FROM archive.records($1,$2) ORDER BY sequence`, first, n)

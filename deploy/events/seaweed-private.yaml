@@ -1,0 +1,11 @@
+# Apply over seaweed.yaml. Only the identity-verifying gateway is published.
+services:
+  retention:
+    ports: !override ["${MATRIX_VAULT_ADDRESS:?required}:${MATRIX_VAULT_PORT:?required}:8443"]
+    volumes:
+      - ./retention-private.conf:/etc/matrix/retention/mtls.conf:ro
+      - type: bind
+        source: ${MATRIX_VAULT_IDENTITY:?required}
+        target: /etc/identity
+        read_only: true
+        bind: {create_host_path: false}

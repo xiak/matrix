@@ -16,15 +16,50 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	d "github.com/xiak/matrix/app/service/audit/internal/domain/archive"
+	"github.com/xiak/matrix/app/service/internal/processmtls"
 )
 
 // The installation admits the complete mapping, never an address returned by
 // a health endpoint. Patroni owns promotion and fencing, not an archive login.
 type ArchiveCluster struct {
+	clientTLS     *tls.Config
+	suspended     map[string]bool
 	Scope, System string
 	Members       []ArchiveMember
 }
 type ArchiveMember struct{ Name, Postgres, Primary string }
+
+// Bind accepts names from the protected installation only. The signed store
+// binding and database system identifier are checked separately by their owners.
+func (c ArchiveCluster) Bind(lease processmtls.Lease) (*ArchiveCluster, error) {
+	if c.Scope != lease.Directory.Installation || lease.TLS == nil || len(lease.TLS.Certificates) != 1 || lease.TLS.InsecureSkipVerify || lease.TLS.MinVersion < tls.VersionTLS12 || lease.TLS.RootCAs == nil || lease.TLS.ServerName != "" || len(c.Members) != 3 {
+		return nil, d.ErrDenied
+	}
+	r := ArchiveCluster{Scope: c.Scope, System: c.System, clientTLS: lease.TLS, suspended: map[string]bool{}}
+	domains := map[string]bool{}
+	for _, m := range c.Members {
+		n, ok := lease.Directory.Member(m.Name)
+		if !ok || n.Services["postgres"] == 0 || n.Services["patroni"] == 0 || domains[n.Domain] || m.Postgres != "" || m.Primary != "" {
+			return nil, d.ErrDenied
+		}
+		domains[n.Domain] = true
+		if n.State != "active" {
+			r.suspended[m.Name] = true
+		} else {
+			address, err := lease.Directory.Resolve(m.Name, "postgres")
+			if err != nil {
+				return nil, d.ErrDenied
+			}
+			api, err := lease.Directory.Resolve(m.Name, "patroni")
+			if err != nil {
+				return nil, d.ErrDenied
+			}
+			m.Postgres, m.Primary = address, "https://"+api
+		}
+		r.Members = append(r.Members, m)
+	}
+	return &r, nil
+}
 
 func (c ArchiveCluster) valid(base *pgx.ConnConfig) bool {
 	n, err := strconv.ParseUint(c.System, 10, 64)
@@ -34,6 +69,9 @@ func (c ArchiveCluster) valid(base *pgx.ConnConfig) bool {
 	secure := base.TLSConfig != nil && !base.TLSConfig.InsecureSkipVerify
 	seen := make(map[string]bool)
 	for _, m := range c.Members {
+		if c.suspended[m.Name] {
+			continue
+		}
 		host, port, e := net.SplitHostPort(m.Postgres)
 		p, pe := strconv.ParseUint(port, 10, 16)
 		u, ue := url.Parse(m.Primary)
@@ -188,15 +226,27 @@ func WithArchiveAuthority(ctx context.Context, dsn string, cluster *ArchiveClust
 	if err != nil || !cluster.valid(base) {
 		return d.ErrDenied
 	}
+	if cluster.clientTLS != nil {
+		if base.TLSConfig == nil || base.TLSConfig.InsecureSkipVerify {
+			return d.ErrDenied
+		}
+		base.TLSConfig = cluster.clientTLS.Clone()
+	}
 	tr := &http.Transport{MaxIdleConnsPerHost: 2, IdleConnTimeout: 10 * time.Second}
 	if base.TLSConfig != nil {
 		tr.TLSClientConfig = &tls.Config{RootCAs: base.TLSConfig.RootCAs, MinVersion: tls.VersionTLS12}
+		if cluster.clientTLS != nil {
+			tr.TLSClientConfig = cluster.clientTLS.Clone()
+		}
 	}
 	client := &http.Client{Timeout: time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
 	for {
 		err = noPrimary
 		for _, member := range cluster.Members {
+			if cluster.suspended[member.Name] {
+				continue
+			}
 			err = cluster.check(ctx, client, member)
 			if errors.Is(err, noPrimary) {
 				continue
@@ -225,6 +275,9 @@ func WithArchiveAuthority(ctx context.Context, dsn string, cluster *ArchiveClust
 			err = run(epoch, func(call context.Context) (*pgx.Conn, error) { return cluster.session(call, base, member) })
 			stop(context.Canceled)
 			<-done
+			if ctx.Err() != nil && (errors.Is(err, pgconn.ErrConnClosed) || transientAuthority(err)) {
+				return ctx.Err()
+			}
 			if cause := context.Cause(epoch); !errors.Is(cause, context.Canceled) && (err == nil || errors.Is(err, context.Canceled) || transientAuthority(err)) {
 				err = cause
 			}

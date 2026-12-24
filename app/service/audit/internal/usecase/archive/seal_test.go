@@ -17,6 +17,7 @@ import (
 )
 
 type memory struct {
+	observed        time.Time
 	state           State
 	publisher       Publisher
 	rows            []audit.AuditRecord
@@ -34,6 +35,12 @@ func (m *memory) Claim(_ context.Context, _ string, _ d.Binding) (State, error) 
 	var s State
 	err := json.Unmarshal(encode(m.state), &s)
 	return s, err
+}
+func (m *memory) ObservedAt(_ context.Context) (time.Time, error) {
+	if !m.observed.IsZero() {
+		return m.observed, nil
+	}
+	return time.Now(), nil
 }
 func (m *memory) Records(_ context.Context, first uint64, n int) ([]audit.AuditRecord, error) {
 	return m.rows[first-1 : first-1+uint64(n)], nil
@@ -513,5 +520,23 @@ func TestPairedPublicationProvesEachCopyAndReusesOnlyIdenticalVersions(t *testin
 	b.hold = true
 	if e := send(); e != nil || a.puts != 1 || b.puts != 1 {
 		t.Fatal("repeated publication", e)
+	}
+}
+
+func TestVerificationUsesSameClockAsSealAndFailsClosedOnSkew(t *testing.T) {
+	w, m := fixture(t)
+	m.state.Now = time.Now().Add(750 * time.Millisecond).UTC()
+	m.observed = m.state.Now.Add(70 * time.Millisecond)
+	s, err := w.Run(t.Context(), "initial")
+	var r Receipt
+	if err != nil || !w.Keys.authentic(s, &r) || !r.Verified.Equal(m.observed) {
+		t.Fatalf("failed on a fast authority %v", err)
+	}
+	for _, shift := range []time.Duration{-6 * time.Second, 6 * time.Second, -time.Millisecond} {
+		w, m = fixture(t)
+		m.observed = m.state.Now.Add(shift)
+		if _, err = w.Run(t.Context(), "initial"); !errors.Is(err, d.ErrUnproven) || m.commit {
+			t.Fatalf("accepted skew %v %v", shift, err)
+		}
 	}
 }

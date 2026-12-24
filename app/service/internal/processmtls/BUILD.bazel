@@ -3,7 +3,11 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "processmtls",
-    srcs = ["client.go"],
+    srcs = [
+        "client.go",
+        "directory.go",
+        "workload.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/internal/processmtls",
     visibility = ["//app/service:__subpackages__"],
     deps = ["//app/service/internal/processconfig"],

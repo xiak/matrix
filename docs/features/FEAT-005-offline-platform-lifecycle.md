@@ -50,6 +50,67 @@ mixed. The supported host preparation and command identity are owned by the
 verified
 [platform installation runbook](../runbooks/platform-installation.md).
 
+## Private membership and workload identity
+
+The optional distributed profile is an installation capability. Its first
+consumer is the [Audit archive](events/FEAT-016-hybrid.md#t07-数据库权威与物理故障域).
+It does not add a customer product, change existing single-engine installs
+or imply that all control-plane services can fail over.
+
+An installation administrator approves the same inventory on each host.
+[Admission](../../app/service/installation/internal/cluster/directory.go)
+publishes a contiguous, append-only revision using a local filesystem with
+atomic no-replace links. `mx platform cluster apply` takes an absolute
+`--directory` and an approved JSON `--file`. `mx platform cluster discover`
+reads that directory. With `--service` it returns only active endpoints.
+The directory is administrator-owned, mounted read-only and never writable
+by the workload or the issuer. Protect its parent path and backups as well.
+Readers reject holes and illegal transitions. A whole-disk rollback on a
+restarted host must be checked against the independently retained revision
+before that host rejoins. A local revision does not represent distributed
+consensus. Provisioning distributes revisions and verifies convergence
+before completing maintenance.
+
+```json
+{
+  "Installation": "site-a",
+  "Revision": 1,
+  "Nodes": [
+    {"Name": "db1", "Domain": "rack-a", "Address": "10.16.2.11", "State": "active",
+     "Services": {"postgres": 5432, "patroni": 8008, "vault": 8443}}
+  ]
+}
+```
+
+This is one inventory entry. The administrator verifies physical placement
+before assigning a domain. The [directory](../../app/service/internal/processmtls/directory.go)
+pins private IPv4 addresses, node names, services, ports and placement.
+Bootstrap can admit active nodes. Subsequent additions enter `joining`.
+Activate after provisioning, drain before removal, reactivate after maintenance
+or retire permanently. A cancelled join can retire immediately. Keep retired
+entries as tombstones. Replacing a database member, moving a protected store
+and transferring a workload identity each require their own authorization.
+An endpoint appearing in discovery grants none of those rights.
+
+[Workload sessions](../../app/service/internal/processmtls/workload.go)
+bind the installation, node, duty and principal to a client-only certificate
+with exactly one SPIFFE URI. Separate pinned bundles validate issuing CAs
+(`clients.crt`) and server identities (`servers.crt`). Use address SANs for
+the registered IPs. Mount a separate `client.crt` chain and mode 0600
+`client.key` per duty. Only that role's renewal process may update the pair.
+No signing authority key, bootstrap credential or host Docker socket belongs
+in these containers. A SPIFFE identifier here describes the certificate
+subject. It does not imply a SPIRE control plane.
+
+Long-lived duties check for a newer verified pair and membership every
+second. A partial write cannot extend the active lease. The old session must
+exit before re-election. Expiry bounds the duty even if the issuer is
+unavailable. Alert on renewal failures, remaining validity, membership lag
+and loss of the synchronous follower. Protect time synchronization, the
+issuing intermediate and its backups separately. Initial enrollment,
+revocation at each relying party, CA replacement and server certificate
+maintenance remain operator responsibilities.
+
 ## Local HTTPS proxy ingress
 
 The browser-session candidate additionally seals `MATRIX_BROWSER_ORIGIN` for

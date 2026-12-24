@@ -11,8 +11,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,8 +25,14 @@ import (
 	d "github.com/xiak/matrix/app/service/audit/internal/domain/archive"
 	flow "github.com/xiak/matrix/app/service/audit/internal/usecase/archive"
 	"github.com/xiak/matrix/app/service/internal/processconfig"
+	"github.com/xiak/matrix/app/service/internal/processmtls"
 )
 
+type privateDeployment struct {
+	Installation string
+	Workload     processmtls.Workload
+	Stores       [2]string
+}
 type installation struct {
 	ReplicaTarget      string
 	Binding            d.Binding
@@ -32,6 +40,7 @@ type installation struct {
 	Store              objectlock.Config
 	Standby            *objectlock.Config
 	Data, Public, Seed []byte
+	Private            *privateDeployment
 	Authority          *postgres.ArchiveCluster
 	Database           string
 	History            []flow.Generation
@@ -45,6 +54,7 @@ func main() {
 	mode := flag.String("mode", "sign", "sign, follow, publish, maintain, backup, import or replica")
 	source := flag.String("source", "", "portable archive file")
 	expected := flag.String("expected", "", "independently retained package or replica index digest")
+	requirePrivate := flag.Bool("private", false, "require an admitted private mTLS deployment")
 	quiet := flag.Bool("quiet", false, "omit signed checkpoints from supervised worker output")
 	flag.Parse()
 	if *quiet && *mode != "follow" && *mode != "publish" {
@@ -56,7 +66,7 @@ func main() {
 	if *mode == "publish" || *mode == "follow" {
 		ctx = context.Background()
 	}
-	if err := run(ctx, *path, *order, *anchor, *output, *mode, *source, *expected, *quiet); err != nil {
+	if err := run(ctx, *path, *order, *anchor, *output, *mode, *source, *expected, *quiet, *requirePrivate); err != nil {
 		// Never log a DSN, object name, SDK response body, event or key.
 		var db *pgconn.PgError
 		var remote interface{ ErrorCode() string }
@@ -77,7 +87,7 @@ func main() {
 		os.Exit(1)
 	}
 }
-func run(ctx context.Context, path, order, anchor, output, mode, source, expected string, quiet bool) error {
+func run(ctx context.Context, path, order, anchor, output, mode, source, expected string, quiet, requirePrivate bool) error {
 	raw, err := processconfig.ReadFile(path, 64<<10, true)
 	if err != nil {
 		return err
@@ -94,9 +104,68 @@ func run(ctx context.Context, path, order, anchor, output, mode, source, expecte
 	if c.Authority != nil && (c.Database == "" || mode != "publish" && mode != "follow" && mode != "maintain" && (mode != "sign" || order == "")) {
 		return d.ErrDenied
 	}
-	return postgres.WithArchiveAuthority(ctx, c.Database, c.Authority, mode == "publish" || mode == "follow", func(ctx context.Context, connect postgres.ArchiveConnect) error {
-		return execute(ctx, c, connect, order, anchor, output, mode, source, expected, quiet)
-	})
+	invoke := func(ctx context.Context, c installation) error {
+		return postgres.WithArchiveAuthority(ctx, c.Database, c.Authority, mode == "publish" || mode == "follow", func(ctx context.Context, connect postgres.ArchiveConnect) error {
+			return execute(ctx, c, connect, order, anchor, output, mode, source, expected, quiet)
+		})
+	}
+	if c.Private == nil {
+		if requirePrivate {
+			return d.ErrDenied
+		}
+		return invoke(ctx, c)
+	}
+	if c.Standby == nil || c.Store.Endpoint != "" || c.Standby.Endpoint != "" || c.Private.Stores[0] == c.Private.Stores[1] || !c.Binding.Valid() {
+		return d.ErrDenied
+	}
+	profile := c.Private
+	detached := c.Authority == nil && c.Database == "" && order == "" && mode == "sign" && anchor != ""
+	role, identity := "review", "read"
+	if !detached {
+		if c.Authority == nil || profile.Installation != c.Authority.Scope || mode != "publish" && mode != "follow" {
+			return d.ErrDenied
+		}
+		identity, role = mode, "writer"
+		if mode == "publish" {
+			role = "storage"
+		}
+		db, err := pgx.ParseConfig(c.Database)
+		if err != nil || db.User != c.Binding.Alias+role {
+			return d.ErrDenied
+		}
+	}
+	run := func(ctx context.Context, lease processmtls.Lease) error {
+		current := c
+		if !detached {
+			cluster, err := c.Authority.Bind(lease)
+			if err != nil {
+				return err
+			}
+			current.Authority = cluster
+		}
+		standby := *c.Standby
+		current.Standby = &standby
+		used := map[string]bool{}
+		for i, target := range []*objectlock.Config{&current.Store, current.Standby} {
+			n, ok := lease.Directory.Member(profile.Stores[i])
+			if !ok || used[n.Domain] || n.Services["vault"] == 0 || n.State == "joining" {
+				return d.ErrDenied
+			}
+			used[n.Domain] = true
+			target.Endpoint = "https://" + net.JoinHostPort(n.Address, strconv.Itoa(int(n.Services["vault"])))
+			target.Withdrawn = n.State != "active"
+			target.ClientTLS = lease.TLS
+		}
+		if current.Store.Withdrawn && standby.Withdrawn {
+			return d.ErrDenied
+		}
+		return invoke(ctx, current)
+	}
+	call := profile.Workload.Run
+	if detached {
+		call = profile.Workload.Once
+	}
+	return call(ctx, profile.Installation, "archive/"+c.Binding.Alias+"/"+identity, c.Binding.Alias+role, run)
 }
 
 func execute(ctx context.Context, c installation, connect postgres.ArchiveConnect, order, anchor, output, mode, source, expected string, quiet bool) error {

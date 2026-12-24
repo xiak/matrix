@@ -196,15 +196,51 @@ nginx_config:
 
 | 责任 | 授权和约束 |
 | --- | --- |
-| 安装与拓扑 | 保护配置中的 `Authority.Scope` 绑定 Patroni 集群名，`System` 为初始化时核验的 PostgreSQL 系统标识十进制字符串。`Members` 包含三个不重复的成员，每项固定 `Name`、`Postgres` 主机端口和 `Primary` 健康接口根地址。数据库身份、库名和信任根取自 `Database`。只使用本地登记地址，拒绝重定向和 DSN 隐式回退。远端使用验证服务端名称的 TLS 和 HTTPS。明文仅限试验回环端口，跨机段通过单独认证加密 |
+| 安装与拓扑 | 保护配置中的 `Authority.Scope` 绑定 Patroni 集群名，`System` 为初始化时核验的 PostgreSQL 系统标识十进制字符串。`Members` 包含三个不重复的成员。私网安装只登记 `Name`，从安装目录解析 `postgres`、`patroni` 并检查故障域互异。`Database` 提供受限凭据、库名和 `sslmode=verify-full`，连接目标只取登记的成员。拒绝健康响应重定向、隐式回退和代理。原有单机试验可显式指定 `Postgres` 与 `Primary`，明文只允许试验回环地址 |
 | 投票与持久性 | 三台独立宿主机分别运行一个数据库成员和一个 etcd 投票成员。两个归档站点分别位于前两个故障域。第三台也有完整数据库副本。不能把同一宿主机及其客体分配为两票。PostgreSQL 18 开启 fsync，Patroni 严格同步一个副本并检查时间线。归档会话强制 `remote_apply`，失去同步副本时不得降为异步。每个站点按分区和职责分开部署[候选进程](../../../deploy/events/archive.yaml)，签名和写入凭据不得合并 |
 | 选主 | 由 Patroni 与 etcd 管理租约和升主。每次尝试先验证 `/primary` 的状态、名称、集群标识、DCS 最近联系时间和流复制状态，再用 `/config` 验证严格同步。连接后独立核对数据库身份、主库可写状态、持久化参数。新主必须具备可用同步副本，才允许重新参与归档。仅有可用的 SQL 端口并不足以证明写权限 |
 | 会话失效 | 常驻模式每秒复核，领导权或同步条件消失时取消该会话下的签署、投递、续期及追平。恢复后重新选主并竞争职责锁，从台账加载在途订单。连接断开或响应丢失只表明结果未知。复用原密文和确切版本，已确认订单不得重签。权限、身份冲突与证据不完整不能自动绕过。单次命令向调用者返回失败，不自动再次提交 |
 | 故障上界 | 数据库升主、同步副本就绪、候选会话获锁和存储核验都会影响恢复时间。回读可见性不能替代同步提交结果，等待复制期间失联需核对新主的记录。应用健康检查无法替代数据库层隔离失去租约的旧主。生产部署仍须验证独立断电隔离或看门狗、私网分区、时钟漂移、少数派停写和长期备份恢复 |
 
-**容器装配。** `MATRIX_ARCHIVE_IMAGE` 指向安装方预加载、固定摘要的 Linux 镜像，入口为 `/matrix-archive`。跨机试验采用静态编译的[程序](../../../app/service/audit/cmd/matrix-archive/main.go)及只读根文件系统。`MATRIX_ARCHIVE_ROLE` 为 `follow` 或 `publish`。每个项目只允许 UID 65532 读取 `MATRIX_ARCHIVE_CONFIG` 指向的单个配置文件。签署角色持有签署密钥及对象只读权限，发布角色持有公钥及对象写权限。`-quiet` 让常驻进程仅输出受限故障诊断，签名回执仍在数据库保留。传输信任根与私网路由由安装方配置。试验镜像使用加密隧道的回环入口，不是生产镜像或默认安装项。
+**容器装配。** `MATRIX_ARCHIVE_IMAGE` 指向安装方预加载、固定摘要的 Linux 镜像，入口为 `/matrix-archive`。跨机试验采用静态编译的[程序](../../../app/service/audit/cmd/matrix-archive/main.go)及只读根文件系统。`MATRIX_ARCHIVE_ROLE` 为 `follow` 或 `publish`。每个项目只允许 UID 65532 读取 `MATRIX_ARCHIVE_CONFIG` 指向的单个配置文件。签署角色持有签署密钥及对象只读权限，发布角色持有公钥及对象写权限。`-quiet` 让常驻进程仅输出受限故障诊断，签名回执仍在数据库保留。私网试点按下节独立装配。交付包不会自动创建多机数据库或签发初始凭据。
 
 同步提交及故障边界见 [PostgreSQL WAL 参数](https://www.postgresql.org/docs/18/runtime-config-wal.html)、[Patroni 同步复制](https://patroni.readthedocs.io/en/latest/replication_modes.html)及[主库健康接口](https://patroni.readthedocs.io/en/latest/rest_api.html)。本项目实测以[归档验收](FEAT-016-delivery.md#10-t07-归档与异机恢复验收)为准。
+
+### 私网直连与身份轮换
+
+[安装上下文](../FEAT-005-offline-platform-lifecycle.md#private-membership-and-workload-identity)拥有节点登记、唯一命名和逐机分发的目录。归档上下文拥有分区、保留策略、签名授权、双站位置与接管条件。目录变更不得替代数据库选主、重签放置策略或把安装身份映射成用户登录。管理工作站只在预置和取证阶段参与。正常复制、签署、仲裁、换钥和恢复路径均只使用私网地址。
+
+**部署关系**
+
+| 部署单元 | 约束 |
+| --- | --- |
+| 每个投票节点 | [数据库与仲裁 Compose](../../../deploy/events/authority-private.yaml) 使用预加载的 Patroni、PostgreSQL 和 etcd 镜像。部署方提供独立的投票、数据库状态目录及对应只读凭据，状态目录由 UID 999 持有。`MATRIX_MEMBER_NAME`、`MATRIX_PRIVATE_IP`、`MATRIX_INSTALLATION` 和 `MATRIX_VOTERS` 由同一批批准的成员清单生成。投票监听和通告均为私网 HTTPS，客户端和对等链路均要求证书。投票 CA 与归档 CA 分开，禁止将投票私钥交给数据库或归档进程 |
+| 数据库服务 | 安装方提供的 `patroni.json` 指定 `/state/pg`，私网监听 `postgres` 和 `patroni`。etcd3 使用专用客户端凭据。Patroni REST 要求客户端证书，管理操作另需独立授权。PostgreSQL 对注册私网来源只放行 `hostssl`、SCRAM 和 `clientcert=verify-full`，复制与管理连接也要核对服务端 IP。应用登录不得拥有提权或提升节点的凭据 |
+| 两个归档站 | [存储覆盖](../../../deploy/events/seaweed-private.yaml) 与 [基础配置](../../../deploy/events/seaweed.yaml) 合并，仅在指定私网 IP 发布双向认证的 8443 容器端口。网关要求受信客户端并保留签名 Host、路径、版本与 WORM 写入限制。站内 S3 监听留在隔离网络，测试建桶入口仅临时绑定回环。客户端证书控制接入，分桶访问密钥与签名许可继续限制租户和写入 |
+| 每个租户的每个候选职责 | [私网覆盖](../../../deploy/events/archive-private.yaml) 与 [归档基础配置](../../../deploy/events/archive.yaml) 合并。`MATRIX_PEERS_DIR` 提供登记目录和两组根，`MATRIX_IDENTITY_DIR` 仅存该职责的证书和密钥。`MATRIX_RENEWAL_ENDPOINT` 指向私网签发服务。`-private` 禁止意外使用普通配置启动。签署者与发布者各有独立容器、续期进程和登录。单次恢复只读取本地证书及存储，不依赖选主接口 |
+
+**受保护配置的私网部分**　以下为签署候选的配置片段。另需原有 `Binding`、`Chain`、`Database`、`Store`、`Standby` 和对应职责的密钥。两个存储配置省去 `Endpoint`，按 `Stores` 的固定顺序用 `vault` 解析。原地址参与位置摘要，调整地址须重新批准放置策略。
+
+```json
+{
+  "Authority": {
+    "Scope": "site-a",
+    "System": "7234567890123456789",
+    "Members": [{"Name": "db1"}, {"Name": "db2"}, {"Name": "db3"}]
+  },
+  "Private": {
+    "Installation": "site-a",
+    "Workload": {"Node": "db1", "Directory": "/run/peers", "Credentials": "/run/identity"},
+    "Stores": ["db1", "db2"]
+  }
+}
+```
+
+工作负载证书只允许一个 `spiffe://<安装>/node/<节点>/archive/<分区别名>/<职责>` URI，职责 `follow`、`publish`、`read` 的 CN 分别为别名加 `writer`、`storage`、`review`。证书写入方只能更新本职责的材料。预置 `client.crt` 和 `client.key`，续期进程每 30 秒检查一次，默认达到有效期的 66% 时使用已有证书向签发服务申请新公钥证书，在备用位置写完后原子切换 `active`。签发失败时保留原证书，到期停工。应用核对新证书、私钥、颁发链、时间和身份，取消旧会话后重新验证主库、竞争职责锁并从已持久化意图继续。排空本节点释放职责，排空远端后停止向该站拨号，仍按已批准的位置核对幸存站。两个位置都不可用时不能确认订单。
+
+**时间与故障边界**　各机需要独立于管理终端的可信时间源。生产环境按 [RFC 8633](https://www.rfc-editor.org/rfc/rfc8633.html#section-3.2) 规划多个独立上游，避免所有节点只依赖一台宿主机。监测实际偏差、抖动、最后成功同步、虚拟时钟异常和剩余证书寿命。不能仅以系统的已同步标志放行。封包和提交前的核验时间来自同一权威库会话。故障后新主若略慢于已签时间，只允许在既有 5 秒偏差上限内等候并重新取时。持续倒退、偏差越界或丢失时间证据均拒绝签署。墙钟不能决定主权，检查点依赖数据库代次和前序签名。试点没有实现时间服务、签发服务的高可用或宿主机断电隔离。
+
+接口依据见 [PostgreSQL 客户端证书](https://www.postgresql.org/docs/18/ssl-tcp.html)、[Patroni 安全配置](https://patroni.readthedocs.io/en/latest/security.html)、[etcd 成员与客户端认证](https://etcd.io/docs/v3.5/op-guide/security/)、[Smallstep 证书检查](https://smallstep.com/docs/step-cli/reference/certificate/needs-renewal/)、[换钥](https://smallstep.com/docs/step-cli/reference/ca/rekey/)、[NGINX 客户端校验](https://nginx.org/en/docs/http/ngx_http_ssl_module.html#ssl_verify_client)和 [Compose 覆盖规则](https://docs.docker.com/reference/compose-file/merge/)。
 
 ### 归档批次与保留义务
 
