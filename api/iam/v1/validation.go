@@ -2014,6 +2014,10 @@ func ValidateCurrentIdentity(value CurrentIdentity) error {
 	if value.IdentityKind != expectedKind {
 		return errors.New("current identity kind is invalid")
 	}
+	if value.EnterpriseAdministrator && (expectedKind != IdentityUser || value.User.MustChangePassword ||
+		value.User.Status != PrincipalActive || value.Account.Status != AccountActive) {
+		return errors.New("enterprise directory discovery is invalid")
+	}
 	seen := map[PolicyAttachmentID]bool{}
 	var previous PolicyAttachmentID
 	for _, source := range value.PolicySources {

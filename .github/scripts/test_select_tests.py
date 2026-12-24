@@ -109,6 +109,19 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue(plan['node'] and plan['ha'] and plan['api'])
         self.assertEqual(plan['console'], 'full')
 
+    def test_archive_budget_follows_the_authority_and_both_vaults(self):
+        for path in ('app/service/audit/internal/data/postgres/archive.sql',
+                     'app/service/audit/internal/usecase/archive/publication.go',
+                     'deploy/events/authority-wal.yaml', 'deploy/cmd/matrix-authority/volume_linux.go',
+                     'deploy/events/seaweed.yaml', 'deploy/events/testdata/archive-performance.yaml',
+                     'test/authorityprocess/archive_performance_test.go',
+                     '.github/scripts/archive_performance.py', '.github/workflows/tests.yml'):
+            self.assertTrue(ci.scope({path})[0]['archive_performance'], path)
+        self.assertTrue(ci.scope(None)[0]['archive_performance'])
+        for path in ('docs/features/events/FEAT-016-delivery.md', 'app/service/iam/login.go',
+                     ci.UI + 'src/styles/tokens.css', 'test/authorityprocess/directory_performance.mjs'):
+            self.assertFalse(ci.scope({path})[0]['archive_performance'], path)
+
     def test_directory_budget_tracks_shared_controls_and_iam_without_build_id_fanout(self):
         export = ci.ASSETS + 'index.html'
         for change in (None, {export}, {ci.UI + 'src/ui/xiak/table/Table.tsx'},

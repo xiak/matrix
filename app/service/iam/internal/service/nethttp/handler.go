@@ -21,6 +21,7 @@ import (
 )
 
 type Workflow interface {
+	enterpriseWorkflow
 	CurrentSession(context.Context, iamv1.Secret) (identityaccess.CurrentSession, error)
 	ListAccessKeys(context.Context, iamv1.Secret, iamv1.PrincipalID, string) (iamv1.AccessKeyList, error)
 	GetAccessKey(context.Context, iamv1.Secret, iamv1.PrincipalID, iamv1.AccessKeyID, string) (iamv1.AccessKeyAccess, error)
@@ -240,6 +241,7 @@ func NewHandler(workflow Workflow, config Config) (http.Handler, error) {
 	routes.HandleFunc("/v1/internal/service-role-sessions/by-request/", value.serviceRoleSessionByRequest)
 	routes.HandleFunc("/v1/policies/", value.policy)
 	routes.HandleFunc("/v1/platform-policies", value.listPolicies)
+	value.registerEnterprise(routes)
 	routes.HandleFunc("/v1/accounts", value.accounts)
 	routes.HandleFunc("/v1/accounts/", value.account)
 	routes.HandleFunc("/v1/account:alias", value.setAccountAlias)
@@ -2336,6 +2338,8 @@ func (value *handler) writeError(response http.ResponseWriter, request *http.Req
 		writeProblem(response, requestID, http.StatusUnauthorized, "iam.authentication.failed", "IAM authentication failed")
 	case errors.Is(err, identityaccess.ErrForbidden):
 		writeProblem(response, requestID, http.StatusForbidden, "iam.authorization.denied", "IAM authorization denied")
+	case errors.Is(err, identityaccess.ErrEnterpriseNotFound):
+		writeProblem(response, requestID, http.StatusNotFound, "iam.enterprise.not-found", "Enterprise or account not found")
 	case errors.Is(err, identityaccess.ErrConflict):
 		writeProblem(response, requestID, http.StatusConflict, "iam.state.conflict", "IAM state conflict")
 	case errors.Is(err, identityaccess.ErrAuthenticatorRecoveryNotFound):

@@ -20,6 +20,14 @@
 
 本 FEAT 只定义 Matrix 的用户组、成员多对多和组策略继承契约，不复制供应商 API 名称、配额或内部实现推测。
 
+## 部门成员的显式组授权
+
+[企业开户](FEAT-IAM-003-account-identities.md#企业归属与本地目录)为指定管理员显式绑定租户策略 `system.enterprise-administrator`。权限包含本地目录读写、User 列表/详情/创建/资料/状态/删除、组管理、成员管理、组策略附加与撤销、策略查询和附件变更回执读取。没有平台开户、角色管理、用户直接附权、编辑策略、修改边界或重置他人密码的权力。指定关系单独保留，Root 可撤销管理员授权。首租户其他用户取得该策略也不能成为指定管理员。
+
+开户从已编译策略建立本租户 CUSTOMER 上限 `EnterpriseDirectoryBoundary`。非 Root 创建成员时使用本人当前 `permissionBoundary.policy.policyId`，从策略目录读取该策略的 `resourceVersion` 并提交为 `permissionBoundary.policyResourceVersion`。成员只获得上限，不自动取得管理员权限。委派仍按 IAM-GRP-09 验证目标组及所有成员。
+
+授权通过现有 GroupMembership 和 PolicyAttachment 分别提交，部门仅用于选择本地 USER。以 `system.group-reader` 为例，成员入组并绑定策略后可读用户组列表和详情。调岗保留该权限，撤销组附件或移除成员后，原会话下一次请求重新评估。操作能力以当前服务端投影为准，界面不得根据策略名放行。
+
 ## 对象与 API
 
 `Group` 包含 `accountId`、稳定 `id`、可变 `name`、可选 `description`、`resourceVersion` 和创建/更新时间。删除使用内部 tombstone；历史 Audit 始终引用 Group ID，名称可重复使用但不能改变旧事实含义。Group 没有 status、密码、会话、AccessKey、成员身份或资源所有权。

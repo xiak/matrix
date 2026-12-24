@@ -334,7 +334,8 @@ DECLARE
 BEGIN
     action_name := submitted_event->>'action';
     platform_only := action_name IN (
-        'iam.account.created', 'iam.account.disabled', 'iam.account.enabled', 'iam.account-root.credentials-recovered',
+        'iam.enterprise.created','iam.enterprise.account-added','iam.enterprise.limit-set',
+            'iam.account.created', 'iam.account.disabled', 'iam.account.enabled', 'iam.account-root.credentials-recovered',
         'iam.tenant.created', 'iam.tenant.disabled', 'iam.tenant.enabled', 'iam.tenant-administrator.recovered',
         'iam.installation-primary.credentials-recovered',
         'iam.authentication-recovery.closed', 'iam.authentication-recovery.reconciled', 'iam.authentication-recovery.reopened',
@@ -355,6 +356,13 @@ BEGIN
       -- target, result, decision, and operation requirements. Missing or
       -- unknown rows remain denied by the IS DISTINCT FROM true checks below.
       FROM (VALUES
+        ('iam.enterprise.created', 'IAM', 'ENTERPRISE', 'SUCCEEDED', true, true, false, false, false),
+        ('iam.enterprise.account-added', 'IAM', 'ENTERPRISE', 'SUCCEEDED', true, true, false, false, false),
+        ('iam.enterprise.limit-set', 'IAM', 'ENTERPRISE', 'SUCCEEDED', true, true, false, false, false),
+        ('iam.department.created', 'IAM', 'DEPARTMENT', 'SUCCEEDED', true, true, false, false, false),
+        ('iam.department.updated', 'IAM', 'DEPARTMENT', 'SUCCEEDED', true, true, false, false, false),
+        ('iam.department.deleted', 'IAM', 'DEPARTMENT', 'SUCCEEDED', true, true, false, false, false),
+        ('iam.department.member-assigned', 'IAM', 'USER', 'SUCCEEDED', true, true, false, false, false),
         ('iam.account.created', 'IAM', 'ACCOUNT', 'SUCCEEDED', true, true, false, false, false),
         ('iam.account.disabled', 'IAM', 'ACCOUNT', 'SUCCEEDED', true, true, false, false, false),
         ('iam.account.enabled', 'IAM', 'ACCOUNT', 'SUCCEEDED', true, true, false, false, false),
@@ -623,7 +631,8 @@ BEGIN
             'iam.authenticator.recovery-started','iam.authenticator.recovered','iam.recovery-codes.regenerated') AND (
             submitted_event#>>'{actor,type}' IS DISTINCT FROM 'USER'
             OR submitted_event#>>'{actor,id}' IS DISTINCT FROM submitted_event#>>'{target,id}'))
-        OR (action_name IN ('iam.account.alias-set','iam.security-settings.updated','iam.user.created','iam.user.updated','iam.user.deleted','iam.user.status-set',
+        OR (action_name IN ('iam.account.alias-set','iam.security-settings.updated','iam.department.created','iam.department.updated','iam.department.deleted','iam.department.member-assigned',
+            'iam.user.created','iam.user.updated','iam.user.deleted','iam.user.status-set',
             'iam.policy.created','iam.policy.updated','iam.policy.deleted','iam.policy-version.created','iam.policy-version.deleted','iam.policy.default-version-set','iam.group.created','iam.group.updated','iam.group.deleted','iam.group-membership.created','iam.group-membership.removed',
             'iam.role.created','iam.role.updated','iam.role.disabled','iam.role.enabled','iam.role.trust-set','iam.role.deleted',
             'iam.role.permission-boundary.set','iam.role.permission-boundary.removed',
@@ -1036,8 +1045,10 @@ BEGIN
        OR (submitted_from IS NOT NULL AND submitted_to IS NOT NULL
             AND submitted_to < submitted_from)
         OR (submitted_action IS NOT NULL AND submitted_action NOT IN (
+            'iam.enterprise.created','iam.enterprise.account-added','iam.enterprise.limit-set',
             'iam.account.created', 'iam.account.disabled', 'iam.account.enabled',
             'iam.account-root.credentials-recovered', 'iam.account.alias-set','iam.security-settings.updated',
+            'iam.department.created','iam.department.updated','iam.department.deleted','iam.department.member-assigned',
             'iam.user.created', 'iam.user.updated', 'iam.user.deleted',
             'iam.policy.created','iam.policy.updated','iam.policy.deleted','iam.policy-version.created','iam.policy-version.deleted','iam.policy.default-version-set','iam.group.created','iam.group.updated','iam.group.deleted',
             'iam.role.created','iam.role.updated','iam.role.disabled','iam.role.enabled','iam.role.trust-set','iam.role.deleted',

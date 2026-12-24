@@ -5229,6 +5229,7 @@ func TestAuthorizationProfileUserAuthenticationIsExplicitAndCommitted(t *testing
 	for _, source := range AllAuthorizationProfiles() {
 		for _, declared := range source.Actions {
 			loginSessionRequired := source.Product == ProductIAM && slices.Contains([]Action{
+				ActionIAMEnterpriseDirectoryRead, ActionIAMEnterpriseDirectoryManage,
 				ActionIAMSecuritySettingsRead, ActionIAMSecuritySettingsUpdate,
 				ActionIAMAccessKeySetNetworkRestrictions,
 				ActionIAMSecurityReportCreate, ActionIAMSecurityReportRead, ActionIAMSecurityReportDownload,
@@ -8403,14 +8404,15 @@ func TestCurrentIdentityUsesOnlyItsLivePolicyGrantSources(t *testing.T) {
 	}
 	assertCurrentCapabilitySchema(t, "CurrentIdentity", identity)
 	for name, mutate := range map[string]func(*CurrentIdentity){
-		"missing snapshot":        func(v *CurrentIdentity) { v.PolicySources = nil },
-		"missing boundary":        func(v *CurrentIdentity) { v.PermissionBoundary = UserPermissionBoundary{} },
-		"foreign boundary":        func(v *CurrentIdentity) { v.PermissionBoundary.AccountID = "account-b" },
-		"stale boundary revision": func(v *CurrentIdentity) { v.PermissionBoundary.ResourceVersion++ },
-		"another account":         func(v *CurrentIdentity) { v.PolicySources[0].Attachment.AccountID = "account-b" },
-		"another user":            func(v *CurrentIdentity) { v.PolicySources[0].Attachment.Target.ID = "user-b" },
-		"service carrier":         func(v *CurrentIdentity) { v.PolicySources[0].Attachment.Target.Kind = PolicyTargetService },
-		"duplicate attachment":    func(v *CurrentIdentity) { v.PolicySources = append(v.PolicySources, v.PolicySources[0]) },
+		"root directory discovery": func(v *CurrentIdentity) { v.EnterpriseAdministrator = true },
+		"missing snapshot":         func(v *CurrentIdentity) { v.PolicySources = nil },
+		"missing boundary":         func(v *CurrentIdentity) { v.PermissionBoundary = UserPermissionBoundary{} },
+		"foreign boundary":         func(v *CurrentIdentity) { v.PermissionBoundary.AccountID = "account-b" },
+		"stale boundary revision":  func(v *CurrentIdentity) { v.PermissionBoundary.ResourceVersion++ },
+		"another account":          func(v *CurrentIdentity) { v.PolicySources[0].Attachment.AccountID = "account-b" },
+		"another user":             func(v *CurrentIdentity) { v.PolicySources[0].Attachment.Target.ID = "user-b" },
+		"service carrier":          func(v *CurrentIdentity) { v.PolicySources[0].Attachment.Target.Kind = PolicyTargetService },
+		"duplicate attachment":     func(v *CurrentIdentity) { v.PolicySources = append(v.PolicySources, v.PolicySources[0]) },
 		"revoked attachment": func(v *CurrentIdentity) {
 			v.PolicySources[0].Attachment.RevokedAt = &now
 			v.PolicySources[0].Attachment.ResourceVersion = 2
@@ -9616,7 +9618,7 @@ func TestAccountSecurityReportV1RemainsReadableWithoutInventingCredentialState(t
 
 func TestSecurityReportActionsAreCurrentLoginSessionCapabilities(t *testing.T) {
 	profile, found := LookupAuthorizationProfile(ProductIAM)
-	if !found || profile.Revision != 14 {
+	if !found || profile.Revision != 15 {
 		t.Fatal("security report profile revision is not current")
 	}
 	wants := map[Action]struct {
@@ -9641,7 +9643,7 @@ func TestSecurityReportActionsAreCurrentLoginSessionCapabilities(t *testing.T) {
 
 func TestAccessAnalyzerActionsAreCurrentLoginSessionCapabilities(t *testing.T) {
 	profile, found := LookupAuthorizationProfile(ProductIAM)
-	if !found || profile.Revision != 14 {
+	if !found || profile.Revision != 15 {
 		t.Fatal("access analyzer profile revision is not current")
 	}
 	wants := map[Action]struct {
