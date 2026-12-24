@@ -79,6 +79,9 @@ func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
 	open := fields{"id": "acme", "displayName": "示例企业", "accountLimit": 2, "account": account("acme-main", "owner"),
 		"administrator": fields{"loginName": "director", "displayName": "Director", "initialPassword": managerSecret}, "requestId": "open-acme"}
 	var detail iamv1.EnterpriseDetail
+	const accountName = "R&D <研发> \"A\" \\u0026"
+	open["account"].(fields)["displayName"] = accountName
+	open["account"].(fields)["rootDisplayName"] = "Root <A&B>\u2028owner\u2029name"
 	call(platform, "enterprises", nil, 200, nil)
 	call(platform, "accounts/"+string(document.Organization.ID)+"/enterprise", nil, 200, nil)
 	legacy := account("legacy", "oldroot")
@@ -150,7 +153,7 @@ func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
 	if owner.Enterprise != nil {
 		t.Fatal("system account was adopted")
 	}
-	if len(detail.Accounts) != 1 || detail.Enterprise.AdministratorID == detail.Accounts[0].RootIdentity.PrincipalID || detail.Enterprise.ResourceVersion != 1 {
+	if len(detail.Accounts) != 1 || detail.Accounts[0].DisplayName != accountName || detail.Enterprise.AdministratorID == detail.Accounts[0].RootIdentity.PrincipalID || detail.Enterprise.ResourceVersion != 1 {
 		t.Fatal("opening identity/ownership mismatch")
 	}
 	call("", "auth/login", fields{"loginName": "owner@acme-main", "password": rootSecret, "requestId": "wrong-root"}, 401, nil)
@@ -198,6 +201,11 @@ func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
 	createUser["permissionBoundary"] = fields{"policyId": identity.PermissionBoundary.Policy.PolicyID, "policyResourceVersion": boundary}
 	var user iamv1.User
 	call(director, "users", createUser, 201, &user)
+	const memberName = "Alice <QA & R&D>"
+	call(director, "users/"+string(user.ID)+":update", fields{"displayName": memberName, "resourceVersion": user.ResourceVersion, "requestId": "alice-profile"}, 200, &user)
+	if user.DisplayName != memberName {
+		t.Fatal("profile name altered by receipt encoding")
+	}
 	alice := localRecoveryLogin(t, h, "alice@acme-main", memberSecret, true)
 	alice = localRecoveryChangePassword(t, h, alice, memberSecret, "Member.Replaced#Password-2026")
 	for _, token := range []string{platform, root, alice} {
