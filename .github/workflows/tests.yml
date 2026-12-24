@@ -27,6 +27,7 @@ jobs:
       ci: ${{ steps.select.outputs.ci }}
       console: ${{ steps.select.outputs.console }}
       console_jobs: ${{ steps.select.outputs.console_jobs }}
+      archive_performance: ${{ steps.select.outputs.archive_performance }}
       directory_performance: ${{ steps.select.outputs.directory_performance }}
       deps_key: ${{ steps.deps.outputs.cache-primary-key }}
       deps_hit: ${{ steps.deps.outputs.cache-hit }}
@@ -199,6 +200,24 @@ jobs:
         with:
           path: ~/.cache/matrix-development
           key: ${{ steps.development.outputs.cache-primary-key }}
+
+  archive-performance:
+    needs: changes
+    if: needs.changes.outputs.archive_performance == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: go.sum
+      - name: Check independent WAL admission and two-tenant archive latency
+        run: |
+          go test -count=1 ./deploy/cmd/matrix-authority ./test/authorityprocess -run 'Test(AuthorityWAL|ArchiveLatencyBudget)'
+          python3 .github/scripts/archive_performance.py
 
   directory-performance:
     needs: changes

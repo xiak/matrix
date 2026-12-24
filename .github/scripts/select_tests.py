@@ -112,6 +112,21 @@ def affected_packages(files):
     return selected
 
 
+def measures_archive(files):
+    if files is None:
+        return True
+    direct = {'.github/workflows/tests.yml', '.github/scripts/select_tests.py',
+              '.github/scripts/archive_performance.py', 'test/authorityprocess/process_e2e_test.go',
+              'deploy/events/retention.conf', 'deploy/events/seaweed.yaml'}
+    paths = ('api/audit/', 'app/service/audit/cmd/matrix-archive/',
+             'app/service/audit/internal/authority/', 'app/service/audit/internal/data/',
+             'app/service/audit/internal/domain/archive/', 'app/service/audit/internal/usecase/archive/',
+             'app/service/audit/migration/', 'app/service/internal/postgresmigration/',
+             'app/service/internal/processmtls/', 'test/authorityprocess/archive',
+             'deploy/cmd/matrix-authority/', 'deploy/events/authority', 'deploy/events/archive', 'deploy/events/testdata/archive')
+    return bool(direct.intersection(files)) or any(path.startswith(paths) for path in files)
+
+
 def measures_directory(files):
     if files is None:
         return True
@@ -186,6 +201,7 @@ def scope(files):
         'go': full or bool(go),
         'api': api,
         'console': console,
+        'archive_performance': full or measures_archive(files),
         'directory_performance': full or measures_directory(files),
         'export': export,
         'ci': full or ci,
