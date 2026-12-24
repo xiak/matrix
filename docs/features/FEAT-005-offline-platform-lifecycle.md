@@ -113,19 +113,23 @@ maintenance remain operator responsibilities.
 
 ### Node time health
 
-Clock diagnostics belong to the installation. A host administrator maintains
-the time service and the network path. For this optional Linux profile, admit
-a dedicated private time reference with `"Services": {"ntp": 123}`. Use the
+Clock diagnostics belong to the installation. The host administrator owns
+synchronization, failover and network policy. For this optional Linux profile,
+admit each private reference with `"Services": {"ntp": 123}` through the
 normal membership lifecycle. An existing node's service map is immutable.
-A check runs on the member being examined, including during join or drain.
+Use separate upstreams and failure domains. Directory labels alone cannot
+prove physical independence. A check runs on the member being examined,
+including during join or drain.
 
 `mx platform cluster time-health` accepts the protected `--directory`, local
-`--node` and a different active `--reference` by name. It binds the local
-member's address, reads kernel synchronization status and obtains three
-[NTPv4](https://www.rfc-editor.org/rfc/rfc5905.html) observations with a
-one-second timeout each and a one-second interval between replies. Use
-`--format json` for monitoring. The report identifies the revision and
-observation time. `OffsetUS` is the median local time minus reference time.
+`--node` and one to four `--reference` flags in preference order. All names
+must be distinct, active and different from the local member. The entire set
+is validated before any network I/O. The probe binds the local member's
+address, checks kernel sync at both ends and samples the references in
+parallel. Each path uses three [NTPv4](https://www.rfc-editor.org/rfc/rfc5905.html)
+observations with a one-second timeout each and a one-second interval
+between replies. Use `--format json` for monitoring. The report identifies
+the revision and observation time. `OffsetUS` is the median local time minus reference time.
 Positive means the node is ahead. `WorstOffsetUS` is the largest absolute
 offset. The range, maximum round-trip time and maximum root distance are
 also in microseconds. Root distance describes uncertainty upstream as well
@@ -141,7 +145,21 @@ accuracy.
 
 A missing or invalid reply, an upstream update older than one hour, a wall
 clock step over 5 ms relative to elapsed time, or an unsynchronized kernel
-also fails the check. Incomplete or stepped windows omit the measurement.
+fails that path. Incomplete or stepped windows omit the measurement.
+
+With multiple references, `Sources` preserves order, declared domain and
+individual observations. `ReferenceSpreadUS` gives the range of available
+median offsets when at least two can be measured. A spread of 10 ms or
+more, a warning on any path or just one usable domain triggers a warning.
+Losing a path with another still usable signals `redundancy_degraded`
+unless the spread already warrants a warning. A spread of 50 ms or more,
+an unsafe or malformed reply, an unsynchronized kernel, a clock step or
+loss of all paths fails the set and withholds the aggregate reference.
+There is no majority inference from two clocks. Otherwise `Reference`
+selects the first healthy measurement, then the first warning if needed.
+Confirm actual source changes and accepted updates separately with the
+host's active daemon. The probe never changes its configuration.
+
 Only `healthy` exits successfully. Warnings and unhealthy reports exit 5
 with `NODE_TIME_OUTSIDE_TARGET` on stderr. Invalid membership is an input
 error. Diagnose the host, upstream and bridge before admitting new duties.

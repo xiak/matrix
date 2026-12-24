@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -229,6 +230,28 @@ func TestRejectInvalidRowsAndMissingLockBeforeCommit(t *testing.T) {
 	m.hold = true
 	if _, err := w.Run(t.Context(), "initial"); err != nil || m.puts != 2 {
 		t.Fatal(err)
+	}
+}
+
+type unprotectedManifest struct{ Store }
+
+func (s unprotectedManifest) Read(ctx context.Context, v d.Version) ([]byte, d.Proof, error) {
+	body, proof, err := s.Store.Read(ctx, v)
+	if strings.HasSuffix(v.Key, ".manifest") {
+		proof.Hold = false
+	}
+	return body, proof, err
+}
+
+func TestTerminalVersionNeedsProofEvenAfterSuccessfulPublication(t *testing.T) {
+	w, m := fixture(t)
+	w.Objects = unprotectedManifest{m}
+	if _, err := w.Run(t.Context(), "initial"); !errors.Is(err, d.ErrUnproven) || m.commit || m.puts != 2 {
+		t.Fatalf("manifest without hold: err=%v committed=%v writes=%d", err, m.commit, m.puts)
+	}
+	w.Objects = m
+	if _, err := w.Run(t.Context(), "initial"); err != nil || !m.commit || m.puts != 2 {
+		t.Fatalf("retry must prove original versions: err=%v committed=%v writes=%d", err, m.commit, m.puts)
 	}
 }
 

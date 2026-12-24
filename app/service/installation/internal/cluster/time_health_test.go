@@ -70,19 +70,19 @@ func TestTimeHealthUsesApprovedPeersOnly(t *testing.T) {
 	checks := 0
 	read := func(local, remote string) (sample, string) {
 		if local != "10.0.0.2" || remote != "10.0.0.3:123" {
-			t.Fatal("unapproved path")
+			t.Error("unapproved path")
 		}
 		checks++
 		return sample{time.Duration([]int{1, -3, -2}[checks-1]) * time.Millisecond, 123 * time.Microsecond, 20 * time.Millisecond, 4}, ""
 	}
 	synced := func() bool { return true }
-	r, err := checkTime(t.Context(), d, "worker", "reference", read, synced, 0)
+	r, err := checkTime(t.Context(), d, "worker", []string{"reference"}, read, synced, 0)
 	if err != nil || r.Status != "healthy" || r.Revision != 8 || r.ObservedAt.IsZero() || r.Measurement == nil || *r.Measurement != (TimeMeasurement{3, 4, -2000, 3000, 4000, 123, 20000}) {
 		t.Fatalf("result %+v, %v", r, err)
 	}
 	deny := func(node, reference string) {
 		t.Helper()
-		if _, err := checkTime(t.Context(), d, node, reference, read, synced, 0); !errors.Is(err, processmtls.ErrDirectory) || checks != 3 {
+		if _, err := checkTime(t.Context(), d, node, []string{reference}, read, synced, 0); !errors.Is(err, processmtls.ErrDirectory) || checks != 3 {
 			t.Fatal("probed an unapproved peer")
 		}
 	}
@@ -108,7 +108,7 @@ func TestTimeHealthRequiresCompleteObservations(t *testing.T) {
 	d := clockDirectory()
 	good := func() bool { return true }
 	calls := 0
-	r, err := checkTime(t.Context(), d, "worker", "reference", func(string, string) (sample, string) {
+	r, err := checkTime(t.Context(), d, "worker", []string{"reference"}, func(string, string) (sample, string) {
 		calls++
 		if calls == 2 {
 			return sample{}, "reference_unavailable"
@@ -119,13 +119,13 @@ func TestTimeHealthRequiresCompleteObservations(t *testing.T) {
 		t.Fatal("missing measurement treated as zero")
 	}
 	polls := 0
-	r, err = checkTime(t.Context(), d, "worker", "reference", func(string, string) (sample, string) { return sample{}, "" }, func() bool { polls++; return polls == 1 }, 0)
+	r, err = checkTime(t.Context(), d, "worker", []string{"reference"}, func(string, string) (sample, string) { return sample{}, "" }, func() bool { polls++; return polls == 1 }, 0)
 	if err != nil || r.KernelSynchronized || r.Reason != "kernel_unsynchronized" {
 		t.Fatal("kernel sync lost mid-probe")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	_, err = checkTime(ctx, d, "worker", "reference", func(string, string) (sample, string) { cancel(); return sample{}, "" }, good, time.Hour)
+	_, err = checkTime(ctx, d, "worker", []string{"reference"}, func(string, string) (sample, string) { cancel(); return sample{}, "" }, good, time.Hour)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
@@ -184,9 +184,90 @@ func TestTimeReadNTP(t *testing.T) {
 				if reason != "" || s.stratum != 3 || s.offset < time.Second || s.offset > 3*time.Second {
 					t.Fatalf("sample=%+v reason=%s", s, reason)
 				}
-			} else if reason == "" {
+			} else if reason != "reference_invalid" {
 				t.Fatal("invalid response measured as healthy")
 			}
 		})
+	}
+}
+
+func TestRedundantReferences(t *testing.T) {
+	d := clockDirectory()
+	d.Nodes = append(d.Nodes, processmtls.Node{Name: "other", Domain: "three", State: "active", Address: "10.0.0.4", Services: map[string]uint16{"ntp": 123}})
+	for _, tc := range []struct {
+		name, first, other   string
+		a, b                 int
+		same, unsynced       bool
+		status, reason, pick string
+	}{
+		{"healthy", "", "", -1, 3, false, false, "healthy", "within_target", "reference"},
+		{"primary down", "reference_unavailable", "", 0, 2, false, false, "warning", "redundancy_degraded", "other"},
+		{"standby down", "", "reference_unavailable", 2, 0, false, false, "warning", "redundancy_degraded", "reference"},
+		{"lost both", "reference_unavailable", "reference_unavailable", 0, 0, false, false, "unhealthy", "no_reference", ""},
+		{"invalid", "reference_invalid", "", 0, 0, false, false, "unhealthy", "unsafe_reference", ""},
+		{"prefer healthy", "", "", 11, 4, false, false, "warning", "outside_target", "other"},
+		{"conflicting", "", "", 25, -25, false, false, "unhealthy", "references_disagree", ""},
+		{"different", "", "", 5, -5, false, false, "warning", "references_disagree", "reference"},
+		{"same domain", "", "", 0, 0, true, false, "warning", "shared_reference_domain", "reference"},
+		{"kernel lost", "", "", 0, 0, false, true, "unhealthy", "kernel_unsynchronized", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d.Nodes[2].Domain = "three"
+			if tc.same {
+				d.Nodes[2].Domain = d.Nodes[1].Domain
+			}
+			r, e := checkTime(t.Context(), d, "worker", []string{"reference", "other"}, func(local, peer string) (sample, string) {
+				if peer == "10.0.0.3:123" {
+					return sample{offset: time.Duration(tc.a) * time.Millisecond}, tc.first
+				}
+				return sample{offset: time.Duration(tc.b) * time.Millisecond}, tc.other
+			}, func() bool { return !tc.unsynced }, 0)
+			if e != nil || r.Status != tc.status || r.Reference != tc.pick || r.Reason != tc.reason || len(r.Sources) != 2 || (r.Measurement == nil) != (tc.pick == "") {
+				t.Fatalf("observation=%+v error=%v", r, e)
+			}
+			if tc.first == "" && tc.other == "" {
+				if r.ReferenceSpreadUS == nil || *r.ReferenceSpreadUS != (time.Duration(tc.a-tc.b)*time.Millisecond).Abs().Microseconds() {
+					t.Fatal("lost inter-source disagreement")
+				}
+			} else if r.ReferenceSpreadUS != nil {
+				t.Fatal("invented comparison")
+			}
+		})
+	}
+	for _, refs := range [][]string{nil, {"reference", "other", "reference"}, {"reference", "unknown"}, {"reference", "worker"}, {"a", "b", "c", "d", "e"}} {
+		_, err := checkTime(t.Context(), d, "worker", refs, func(string, string) (sample, string) {
+			t.Error("packet sent before validating all references")
+			return sample{}, ""
+		}, func() bool { return true }, 0)
+		if !errors.Is(err, processmtls.ErrDirectory) {
+			t.Errorf("accepted %v", refs)
+		}
+	}
+}
+
+func TestReferenceOutageDoesNotBlockHealthyWindow(t *testing.T) {
+	d := clockDirectory()
+	d.Nodes = append(d.Nodes, processmtls.Node{Name: "backup", Domain: "three", State: "active", Address: "10.0.0.4", Services: map[string]uint16{"ntp": 123}})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	sampled := make(chan struct{})
+	count := 0
+	read := func(_, peer string) (sample, string) {
+		if peer == "10.0.0.3:123" {
+			select {
+			case <-sampled:
+			case <-ctx.Done():
+			}
+			return sample{}, "reference_unavailable"
+		}
+		count++
+		if count == 3 {
+			close(sampled)
+		}
+		return sample{offset: time.Millisecond}, ""
+	}
+	r, err := checkTime(ctx, d, "worker", []string{"reference", "backup"}, read, func() bool { return true }, 0)
+	if err != nil || r.Reference != "backup" || r.Reason != "redundancy_degraded" || r.Measurement == nil || r.Measurement.Samples != 3 {
+		t.Fatalf("independent probe window: %+v, %v", r, err)
 	}
 }

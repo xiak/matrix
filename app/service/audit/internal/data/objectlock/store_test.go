@@ -5,7 +5,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -103,5 +105,88 @@ func TestPrivateStoreBindsTLSWithoutChangingCustody(t *testing.T) {
 	c.Endpoint = "http://127.0.0.1:80"
 	if _, e := Open(c); !errors.Is(e, d.ErrDenied) {
 		t.Fatal("plaintext fallback")
+	}
+}
+
+func TestVersionBoundLockEvidence(t *testing.T) {
+	until := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	stamp := until.Format(time.RFC3339)
+	for _, scenario := range []string{"complete", "omitted", "partial", "denied", "offline-denied", "offline", "conflict", "ambiguous", "wrong-version", "off", "expired", "governance", "short", "missing-hold"} {
+		t.Run(scenario, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				if r.Method != "GET" || r.URL.Path != "/sealed/entry" || q.Get("versionId") != "pinned" {
+					t.Errorf("escaped version %s", r.URL)
+					rw.WriteHeader(403)
+					return
+				}
+				if scenario == "offline" || scenario == "offline-denied" {
+					if scenario == "offline-denied" && q.Has("legal-hold") {
+						rw.WriteHeader(http.StatusForbidden)
+					} else {
+						rw.WriteHeader(http.StatusServiceUnavailable)
+					}
+					return
+				}
+				if q.Has("retention") || q.Has("legal-hold") {
+					if scenario != "omitted" && scenario != "partial" && scenario != "conflict" && scenario != "missing-hold" {
+						rw.WriteHeader(403)
+						return
+					}
+					if q.Has("retention") {
+						_, _ = io.WriteString(rw, "<Retention><Mode>COMPLIANCE</Mode><RetainUntilDate>"+stamp+"</RetainUntilDate></Retention>")
+						return
+					}
+					if scenario == "missing-hold" {
+						_, _ = io.WriteString(rw, "<LegalHold/>")
+						return
+					}
+					_, _ = io.WriteString(rw, "<LegalHold><Status>ON</Status></LegalHold>")
+					return
+				}
+				h := rw.Header()
+				h.Set("X-Amz-Version-Id", "pinned")
+				if scenario != "omitted" && scenario != "denied" && scenario != "missing-hold" {
+					h.Set("X-Amz-Object-Lock-Mode", "COMPLIANCE")
+					h.Set("X-Amz-Object-Lock-Retain-Until-Date", stamp)
+					h.Set("X-Amz-Object-Lock-Legal-Hold", "ON")
+				}
+				switch scenario {
+				case "partial", "conflict":
+					h.Del("X-Amz-Object-Lock-Legal-Hold")
+					if scenario == "conflict" {
+						h.Set("X-Amz-Object-Lock-Retain-Until-Date", until.Add(time.Hour).Format(time.RFC3339))
+					}
+				case "ambiguous":
+					h.Add("X-Amz-Object-Lock-Legal-Hold", "OFF")
+				case "wrong-version":
+					h.Set("X-Amz-Version-Id", "alien")
+				case "off":
+					h.Set("X-Amz-Object-Lock-Legal-Hold", "OFF")
+				case "expired":
+					h.Set("X-Amz-Object-Lock-Retain-Until-Date", until.Add(-2*time.Hour).Format(time.RFC3339))
+				case "governance":
+					h.Set("X-Amz-Object-Lock-Mode", "GOVERNANCE")
+				case "short":
+					_, _ = io.WriteString(rw, "x")
+					return
+				}
+				_, _ = io.WriteString(rw, "payload")
+			}))
+			defer server.Close()
+			s, e := Open(Config{Endpoint: server.URL, Bucket: "sealed", Region: "local", Access: "test", Secret: "test"})
+			if e != nil {
+				t.Fatal(e)
+			}
+			v := d.Version{Key: "entry", ID: "pinned", Size: 7, SHA256: d.Digest([]byte("payload"))}
+			body, proof, e := s.Read(t.Context(), v)
+			if e == nil {
+				e = v.Check(body, proof, until)
+			}
+			good := scenario == "complete" || scenario == "omitted" || scenario == "partial"
+			if (e == nil) != good || errors.Is(e, d.ErrOffline) != (scenario == "offline") {
+				t.Fatalf("proof=%+v err=%v", proof, e)
+			}
+		})
 	}
 }

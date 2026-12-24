@@ -134,33 +134,55 @@ func (s *Store) Read(ctx context.Context, v d.Version) ([]byte, d.Proof, error) 
 	if v.ID == "" || v.ID == "null" || v.Key == "" || v.Size < 1 || v.Size > d.MaxBytes+1<<20 {
 		return nil, proof, d.ErrUnproven
 	}
-	// Fetch all evidence for the same immutable version concurrently. A
-	// missing component invalidates the complete read, even on a fast path.
-	var b []byte
-	var payloadErr, proofErr error
-	var group sync.WaitGroup
-	group.Go(func() { b, payloadErr = s.content(ctx, v) })
-	proof, proofErr = s.Protection(ctx, v)
-	group.Wait()
-	if err := evidenceError(payloadErr, proofErr); err != nil {
-		return nil, d.Proof{}, err
-	}
-	return b, proof, nil
-}
-func (s *Store) content(ctx context.Context, v d.Version) ([]byte, error) {
+	// A versioned GET can carry both Object Lock attributes. Read bytes and
+	// proof from the same response. Never cache evidence across versions,
+	// sites, signers, or renewals.
 	res, err := s.client.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: &v.Key, VersionId: &v.ID})
 	if err != nil {
-		return nil, err
+		if errors.Is(err, d.ErrOffline) && ctx.Err() == nil {
+			// A transport loss must not conceal an explicit custody denial.
+			_, probeErr := s.Protection(ctx, v)
+			err = evidenceError(err, probeErr)
+		}
+		return nil, d.Proof{}, err
 	}
 	defer res.Body.Close()
 	if aws.ToString(res.VersionId) != v.ID || aws.ToInt64(res.ContentLength) != int64(v.Size) {
-		return nil, d.ErrUnproven
+		return nil, d.Proof{}, d.ErrUnproven
 	}
-	b, err := io.ReadAll(io.LimitReader(res.Body, int64(v.Size+1)))
+	proof, err = s.readProof(ctx, v, res)
 	if err != nil {
-		return nil, err
+		return nil, d.Proof{}, err
 	}
-	return b, nil
+	body, err := io.ReadAll(io.LimitReader(res.Body, int64(v.Size+1)))
+	if err != nil {
+		return nil, d.Proof{}, err
+	}
+	if len(body) != v.Size {
+		return nil, d.Proof{}, d.ErrUnproven
+	}
+	return body, proof, nil
+}
+
+func (s *Store) readProof(ctx context.Context, v d.Version, res *s3.GetObjectOutput) (d.Proof, error) {
+	mode, hold, until := res.ObjectLockMode, res.ObjectLockLegalHoldStatus, res.ObjectLockRetainUntilDate
+	if mode != "" && mode != types.ObjectLockModeCompliance ||
+		hold != "" && hold != types.ObjectLockLegalHoldStatusOn || until != nil && until.IsZero() {
+		return d.Proof{}, d.ErrUnproven
+	}
+	if mode != "" && hold != "" && until != nil {
+		return d.Proof{Mode: string(mode), Hold: true, Until: *until}, nil
+	}
+	// Some gateways omit headers. Fall back to both explicit operations
+	// on the very same version. A partial reply cannot contradict them.
+	p, err := s.Protection(ctx, v)
+	if err != nil {
+		return d.Proof{}, err
+	}
+	if !p.Protects(p.Until) || until != nil && !p.Until.Equal(*until) {
+		return d.Proof{}, d.ErrUnproven
+	}
+	return p, nil
 }
 
 func (s *Store) Protection(ctx context.Context, v d.Version) (d.Proof, error) {
@@ -214,6 +236,13 @@ func (c observedClock) RoundTrip(req *http.Request) (*http.Response, error) {
 	if res.StatusCode == http.StatusBadGateway || res.StatusCode == http.StatusServiceUnavailable || res.StatusCode == http.StatusGatewayTimeout {
 		res.Body.Close()
 		return nil, d.ErrOffline
+	}
+	// Reject ambiguous evidence before the SDK collapses repeated fields.
+	for _, key := range []string{"X-Amz-Version-Id", "X-Amz-Object-Lock-Mode", "X-Amz-Object-Lock-Retain-Until-Date", "X-Amz-Object-Lock-Legal-Hold"} {
+		if len(res.Header.Values(key)) > 1 {
+			res.Body.Close()
+			return nil, d.ErrUnproven
+		}
 	}
 	stamp, err := http.ParseTime(res.Header.Get("Date"))
 	if err != nil || d.CheckClock(time.Now(), stamp) != nil {
