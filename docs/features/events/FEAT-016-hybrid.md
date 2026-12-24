@@ -197,7 +197,8 @@ nginx_config:
 | 责任 | 授权和约束 |
 | --- | --- |
 | 安装与拓扑 | 保护配置中的 `Authority.Scope` 绑定 Patroni 集群名，`System` 为初始化时核验的 PostgreSQL 系统标识十进制字符串。`Members` 包含三个不重复的成员。私网安装只登记 `Name`，从安装目录解析 `postgres`、`patroni` 并检查故障域互异。`Database` 提供受限凭据、库名和 `sslmode=verify-full`，连接目标只取登记的成员。拒绝健康响应重定向、隐式回退和代理。原有单机试验可显式指定 `Postgres` 与 `Primary`，明文只允许试验回环地址 |
-| 投票与持久性 | 三台独立宿主机分别运行一个数据库成员和一个 etcd 投票成员。两个归档站点分别位于前两个故障域。第三台也有完整数据库副本。不能把同一宿主机及其客体分配为两票。PostgreSQL 18 开启 fsync，Patroni 严格同步一个副本并检查时间线。归档会话强制 `remote_apply`，失去同步副本时不得降为异步。每个站点按分区和职责分开部署[候选进程](../../../deploy/events/archive.yaml)，签名和写入凭据不得合并 |
+| 投票与持久性 | 三台独立宿主机分别运行一个数据库成员和一个 etcd 投票成员。两个归档站点分别位于前两个故障域。第三台也有完整数据库副本。不能把同一宿主机及其客体分配为两票。PostgreSQL 18 开启 `fsync` 和 `full_page_writes`，Patroni 严格同步至少一个副本并检查时间线。归档会话强制 `remote_apply`，失去同步副本时不得降为异步。每个站点按分区和职责分开部署[候选进程](../../../deploy/events/archive.yaml)，签名和写入凭据不得合并 |
+| 同步提交 | 默认使用 Patroni 的 `synchronous_mode=true`。选择[仲裁同步](https://patroni.readthedocs.io/en/latest/replication_modes.html)时，安装必须同时指定 `Authority.Quorum=true`、`synchronous_mode=quorum`、`synchronous_mode_strict=true` 和明确的 `synchronous_node_count`。三节点要求一个远端确认时，PostgreSQL 的 [ANY 1](https://www.postgresql.org/docs/18/runtime-config-replication.html#GUC-SYNCHRONOUS-STANDBY-NAMES) 允许任一合格副本完成回放。提交仍需本地持久化与远端回放。Patroni 管理投票集合及提升约束，应用不更改复制参数。检查配置、数据库会话及活动同步成员，出现未登记、重复、自身、已停用的候选或模式不匹配时拒绝进入，流复制数不足时等待。副本共享慢盘、主库刷盘停滞时仍可能同时变慢 |
 | 选主 | 由 Patroni 与 etcd 管理租约和升主。每次尝试先验证 `/primary` 的状态、名称、集群标识、DCS 最近联系时间和流复制状态，再用 `/config` 验证严格同步。连接后独立核对数据库身份、主库可写状态、持久化参数。新主必须具备可用同步副本，才允许重新参与归档。仅有可用的 SQL 端口并不足以证明写权限 |
 | 会话失效 | 常驻模式每秒复核，领导权或同步条件消失时取消该会话下的签署、投递、续期及追平。恢复后重新选主并竞争职责锁，从台账加载在途订单。连接断开或响应丢失只表明结果未知。复用原密文和确切版本，已确认订单不得重签。权限、身份冲突与证据不完整不能自动绕过。单次命令向调用者返回失败，不自动再次提交 |
 | 故障上界 | 数据库升主、同步副本就绪、候选会话获锁和存储核验都会影响恢复时间。回读可见性不能替代同步提交结果，等待复制期间失联需核对新主的记录。应用健康检查无法替代数据库层隔离失去租约的旧主。生产部署仍须验证独立断电隔离或看门狗、私网分区、时钟漂移、少数派停写和长期备份恢复 |
@@ -280,6 +281,20 @@ nginx_config:
 
 例如，原生 101 至 110 缺少 104 和 107，已保护的首包保留实收的八条及缺口说明。先找回 104 时新包仅含 104，107 仍缺。重复收到 104 不再封包。找回并核验 107 后另行完成该窗口的覆盖核对。按原发生日查询可得到十条唯一事实，按第一次封存时点查询仍只看到当时八条及两个缺口。查询两种视图都要通过当前授权。
 
-**归档回读。** [封存用例](../../../app/service/audit/internal/usecase/archive/seal.go)在签发下一份写入授权前核实前置版本。最后一份对象随同所有前置对象在签署检查点前一起核验，恢复中断的批次也须重新取证。[存储适配器](../../../app/service/audit/internal/data/objectlock/store.go)使用指定版本的 [GetObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html) 读取正文、版本、长度、合规锁模式、冻结与到期时间。锁字段不全时向同站同版本补查保留和冻结两项，证据冲突、重复或无法证明保护时停止推进。授权、站点、续期或回读之间不共享证明。
+**小批提交。** [签署用例](../../../app/service/audit/internal/usecase/archive/seal.go)核对审批、绑定、前序回执、链头与时钟。[PostgreSQL 台账](../../../app/service/audit/internal/data/postgres/archive.go)锁定分区进度，递增代次后以同一会话按审核范围取数。新单限额不超过 16 条、裁切后明文不超过 128 KiB、无需追时且无在途意图时，在同一事务保存第一份随机密文和签名写入授权。超出预算则先提交代次，在事务外重新取数封包。任一持久化均复核授权、代次、订单和时间。等待时钟、通知、对象写入与回读都在事务外。最终回执与链头推进仍同事务提交。
+
+发布者仅凭台账和有效授权写入。等意图提交返回后单独唤醒，避免写事务在等待同步复制时持有 [PostgreSQL 通知队列的共享资源](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/commands/async.c#L850-L869)。若提交后、唤醒前断线，发布端在启动与 2 秒超时后重新查台账。签署端收到匹配提示或等满 200 ms 均须独立核对确切版本。数据库会话中断时遵循上文的选主和重入规则。
+
+**归档回读。** [封存用例](../../../app/service/audit/internal/usecase/archive/seal.go)在签发下一份写入授权前核实前置版本。最后一份对象随同所有前置对象在签署检查点前一起核验，恢复中断的批次也须重新取证。仅当本次已核验数据并新签发普通清单，才并行回读数据与清单，等待两者全部核验通过再解密。已有清单、补录证明和独立恢复保持先验文档再读数据的顺序。[存储适配器](../../../app/service/audit/internal/data/objectlock/store.go)使用指定版本的 [GetObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html) 读取正文、版本、长度、合规锁模式、冻结与到期时间。锁字段不全时向同站同版本补查保留和冻结两项，证据冲突、重复或无法证明保护时停止推进。授权、站点、续期或回读之间不共享证明。
+
+**性能观测。** [归档进程](../../../app/service/audit/cmd/matrix-archive/main.go)的 `follow` 和 `publish` 可用 `-timings` 或 Compose 的 `MATRIX_ARCHIVE_TIMINGS=true` 开启[阶段耗时](../../../app/service/audit/internal/usecase/archive/timing.go)，默认关闭。用单调时钟累计每次尝试实际经过的微秒数。异步输出到标准错误，每行 JSON 含 `started`、`role`、`success`、`elapsed_us`、`stages_us` 及进程累计排队丢弃数 `dropped`。不记录租户、业务编号、地址、正文、SQL 或错误字符串。队列最多 64 条，满时丢弃诊断样本，诊断输出失败或进程退出可能缺尾。不能从日志推导成功订单数或恢复归档。
+
+| 观测 | 计量范围与判读 |
+| --- | --- |
+| `claim`、`records`、`pack`、`claim_commit` | 预留及前序读取、受限取数、封包、显式提交各自计时。提交含驱动与网络往返 |
+| `intent`、`checkpoint` | 同类写入累计。首份意图随预留提交时只计写语句，独立写入含隐式提交。检查点包括核准、条件更新、回执与隐式提交 |
+| `notify_publisher`、`publication_wait`、`discovery`、`proof`、`verification` | 发送提示、等候发布、独立查版、版本证明与解包、链核验。并行取证计至汇合 |
+| `place`、`notify` | 发布端的授权校验与双站安放、发送完成提示。与签署端等待时间重叠，不能相加 |
+| 外部对照 | 以客户端提单至看到检查点度量端到端耗时。用同窗 [pg_stat_activity 和 pg_stat_io](https://www.postgresql.org/docs/18/monitoring-stats.html) 对照主库 `WalSync`、`WALWrite`、`SyncRep`、备库 WAL 接收和刷盘。采样命中数与耗时分开报告，不从两机墙钟差反推单次提交时间 |
 
 **证明范围。** S3 Compliance 对象版本的接口承诺不能自动外推到自建部署的磁盘、节点管理员或密钥管理权限。摘要、签名和时间记录支持事后核验。外部时间可信度、保管链、适用合规要求和第三方认可需在具体环境单独评估。

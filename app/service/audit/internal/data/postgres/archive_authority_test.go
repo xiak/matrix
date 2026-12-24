@@ -65,7 +65,7 @@ func TestArchiveAuthorityRequiresFreshStrictSynchronousLeader(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"state": "running", "role": "primary", "database_system_identifier": system, "dcs_last_seen": now,
-				"patroni": map[string]string{"name": name, "scope": "audit"}, "replication": []map[string]string{{"state": "streaming", "sync_state": sync}}})
+				"patroni": map[string]string{"name": name, "scope": "audit"}, "replication": []map[string]string{{"state": "streaming", "application_name": fmt.Sprintf("member%d", (i+1)%3), "sync_state": sync}}})
 		}))
 		t.Cleanup(s.Close)
 		c.Members = append(c.Members, ArchiveMember{name, fmt.Sprintf("127.0.0.1:%d", 24000+i), s.URL})
@@ -107,6 +107,57 @@ func TestArchiveAuthorityRequiresFreshStrictSynchronousLeader(t *testing.T) {
 		if !transientAuthority(err) {
 			t.Fatal("process will exit during promotion", err)
 		}
+	}
+}
+
+func TestQuorumCommitRequiresPinnedModeAndAdmittedStandbys(t *testing.T) {
+	type peer = map[string]string
+	follower := func(name, mode string) peer {
+		return peer{"application_name": name, "state": "streaming", "sync_state": mode}
+	}
+	a, b := follower("a", "quorum"), follower("b", "quorum")
+	for _, tc := range []struct {
+		name     string
+		mode     any
+		strict   bool
+		required int
+		live     []peer
+		want     error
+	}{
+		{"both", "quorum", true, 1, []peer{a, b}, nil},
+		{"survivor", "quorum", true, 1, []peer{b}, nil},
+		{"only async", "quorum", true, 1, []peer{follower("a", "async")}, noPrimary},
+		{"too few", "quorum", true, 2, []peer{b}, noPrimary},
+		{"not strict", "quorum", false, 1, []peer{a, b}, d.ErrUnproven},
+		{"mode changed", true, true, 1, []peer{follower("a", "sync")}, d.ErrUnproven},
+		{"inconsistent status", "quorum", true, 1, []peer{a, follower("b", "sync")}, noPrimary},
+		{"zero", "quorum", true, 0, []peer{a}, d.ErrUnproven},
+		{"duplicate", "quorum", true, 1, []peer{a, a}, d.ErrDenied},
+		{"foreign", "quorum", true, 1, []peer{a, follower("foreign", "quorum")}, d.ErrDenied},
+		{"self", "quorum", true, 1, []peer{follower("primary", "quorum")}, d.ErrDenied},
+		{"drained", "quorum", true, 1, []peer{a, b}, d.ErrDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/config" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"synchronous_mode": tc.mode, "synchronous_mode_strict": tc.strict, "synchronous_node_count": tc.required, "ttl": 20})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"state": "running", "role": "primary", "database_system_identifier": "78", "dcs_last_seen": time.Now().Unix(), "patroni": map[string]string{"name": "primary", "scope": "audit"}, "replication": tc.live})
+			}))
+			defer server.Close()
+			m := ArchiveMember{Name: "primary", Primary: server.URL}
+			c := ArchiveCluster{Scope: "audit", System: "78", Members: []ArchiveMember{m, {Name: "a"}, {Name: "b"}}, Quorum: true, suspended: map[string]bool{"b": tc.name == "drained"}}
+			if err := c.check(t.Context(), server.Client(), m); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v want %v", err, tc.want)
+			}
+			if tc.want == nil {
+				c.Quorum = false
+				if err := c.check(t.Context(), server.Client(), m); !errors.Is(err, d.ErrUnproven) {
+					t.Fatal("unconfigured quorum", err)
+				}
+			}
+		})
 	}
 }
 

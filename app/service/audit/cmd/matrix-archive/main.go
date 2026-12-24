@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -46,6 +47,32 @@ type installation struct {
 	History            []flow.Generation
 }
 
+// A blocked diagnostic pipe must never stall a commit or a failover.
+// Report cumulative loss on the next accepted sample.
+func timingSink(out io.Writer) func(flow.Timing) {
+	type event struct {
+		flow.Timing
+		Dropped uint64 `json:"dropped"`
+	}
+	pending := make(chan event, 64)
+	go func() {
+		enc := json.NewEncoder(out)
+		for t := range pending {
+			if enc.Encode(t) != nil {
+				return
+			}
+		}
+	}()
+	var lost atomic.Uint64
+	return func(t flow.Timing) {
+		select {
+		case pending <- event{t, lost.Load()}:
+		default:
+			lost.Add(1)
+		}
+	}
+}
+
 func main() {
 	path := flag.String("config", "", "protected installation file")
 	order := flag.String("order", "", "approved operation")
@@ -56,8 +83,9 @@ func main() {
 	expected := flag.String("expected", "", "independently retained package or replica index digest")
 	requirePrivate := flag.Bool("private", false, "require an admitted private mTLS deployment")
 	quiet := flag.Bool("quiet", false, "omit signed checkpoints from supervised worker output")
+	timings := flag.Bool("timings", false, "emit best-effort stage timings on stderr for follow or publish")
 	flag.Parse()
-	if *quiet && *mode != "follow" && *mode != "publish" {
+	if (*quiet || *timings) && *mode != "follow" && *mode != "publish" {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -65,6 +93,9 @@ func main() {
 	defer cancel()
 	if *mode == "publish" || *mode == "follow" {
 		ctx = context.Background()
+	}
+	if *timings {
+		ctx = flow.WithTimings(ctx, timingSink(os.Stderr))
 	}
 	if err := run(ctx, *path, *order, *anchor, *output, *mode, *source, *expected, *quiet, *requirePrivate); err != nil {
 		// Never log a DSN, object name, SDK response body, event or key.
