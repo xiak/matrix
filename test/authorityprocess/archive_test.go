@@ -52,7 +52,7 @@ type archiveSite struct {
 	skew             *atomic.Int64
 }
 
-func openArchiveSite(t *testing.T, ctx context.Context, root, dir string) archiveSite {
+func openArchiveSite(t *testing.T, ctx context.Context, root, dir string, guest *guestAuthority) archiveSite {
 	t.Helper()
 	check := func(err error) {
 		t.Helper()
@@ -149,6 +149,9 @@ func openArchiveSite(t *testing.T, ctx context.Context, root, dir string) archiv
 		env = append(env, "MATRIX_TEST_KVM_GROUP="+strconv.Itoa(group))
 		cli = append(cli, "-f", filepath.Join(root, "deploy/events/testdata/archive-vm/compose.yaml"))
 	}
+	if guest != nil {
+		cli = append(cli, "-f", guest.overlay)
+	}
 	boot := func() string {
 		cmd := exec.CommandContext(ctx, "docker", append(slices.Clone(cli), "logs", "--no-log-prefix", "seaweed")...)
 		cmd.Env = env
@@ -243,7 +246,17 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 	t.Helper()
 	dir := t.TempDir()
 
-	site := openArchiveSite(t, ctx, root, dir)
+	var cluster *archiveCluster
+	if os.Getenv("MATRIX_ARCHIVE_AUTHORITY") == "patroni" {
+		cluster = startArchiveCluster(t, ctx, root)
+		admin = cluster.carryChains(t, ctx, admin, east, west)
+	}
+	var site archiveSite
+	if cluster != nil {
+		site = cluster.sites[0]
+	} else {
+		site = openArchiveSite(t, ctx, root, dir, nil)
+	}
 	binary, endpoint, buckets, clients, configs := site.binary, site.endpoint, site.buckets, site.clients, site.configs
 	check, denied, doc, digest, invoke := site.check, site.denied, site.doc, site.digest, site.invoke
 	start, compose, setup := site.start, site.compose, clients[0]
@@ -280,18 +293,15 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 	_, err = setup.DeleteObject(ctx, released)
 	denied(err)
 	t.Log("isolated archive storage ready")
-	dsn := func(user string) string {
-		u, err := url.Parse(runtimeDSN(t, admin.Config(), user, processDBPassword))
-		check(err)
-		q := u.Query()
-		q.Del("pool_max_conns")
-		u.RawQuery = q.Encode()
-		return u.String()
-	}
+	dsn := func(user string) string { return runtimeDSNForArchive(t, admin, user) }
 	var peer archiveSite
 	paired := os.Getenv("MATRIX_ARCHIVE_PAIR") == "kvm"
 	if paired {
-		peer = openArchiveSite(t, ctx, root, t.TempDir())
+		if cluster != nil {
+			peer = cluster.sites[1]
+		} else {
+			peer = openArchiveSite(t, ctx, root, t.TempDir(), nil)
+		}
 		if site.boot() == peer.boot() {
 			t.Fatal("sites share an OS boot")
 		}
@@ -330,12 +340,19 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 		if paired {
 			publish["Standby"] = peer.configs[1+i*2]
 		}
+		if cluster != nil {
+			publish["Authority"] = cluster.profile()
+		}
 		s.publisher = writeProtectedFile(t, dir, alias+"-store", doc(publish))
 		config := map[string]any{"Binding": binding, "Chain": s.chain, "Store": configs[2+i*2], "Database": dsn(alias + "writer"), "Public": pub, "Data": key, "Seed": priv.Seed()}
 		if paired {
 			config["Standby"] = peer.configs[2+i*2]
 		}
+		if cluster != nil {
+			config["Authority"] = cluster.profile()
+		}
 		s.writer = writeProtectedFile(t, dir, alias+"-worker", doc(config))
+		delete(config, "Authority")
 		delete(config, "Seed")
 		delete(config, "Database")
 		config["Store"] = configs[2+i*2]
@@ -344,7 +361,7 @@ func exerciseArchive(t *testing.T, ctx context.Context, root string, admin *pgx.
 	}
 	a, b := tenants[0], tenants[1]
 	if paired {
-		exerciseContinuity(t, ctx, admin, site, peer, a, b)
+		exerciseContinuity(t, ctx, admin, site, peer, a, b, cluster)
 		return
 	}
 	startPublisher := func(s archiveScope) func() {
@@ -769,7 +786,7 @@ func TestArchiveStandby(t *testing.T) {
 	defer cancel()
 	dir := t.TempDir()
 	started := time.Now()
-	site := openArchiveSite(t, ctx, repositoryRoot(t), dir)
+	site := openArchiveSite(t, ctx, repositoryRoot(t), dir, nil)
 	check, digest, doc, invoke := site.check, site.digest, site.doc, site.invoke
 	read := func(path string) []byte {
 		t.Helper()
@@ -863,7 +880,7 @@ func TestArchiveStandby(t *testing.T) {
 
 // Kill a guest before the caller receives a successful PUT response, then independently lose
 // the active publisher and signer. Neither tenant submits a replacement order.
-func exerciseContinuity(t *testing.T, ctx context.Context, admin *pgx.Conn, first, second archiveSite, a, b archiveScope) {
+func exerciseContinuity(t *testing.T, ctx context.Context, admin *pgx.Conn, first, second archiveSite, a, b archiveScope, cluster *archiveCluster) {
 	t.Helper()
 	check, doc := first.check, first.doc
 	leader := func(s archiveScope, mode string) func() {
@@ -963,6 +980,46 @@ func exerciseContinuity(t *testing.T, ctx context.Context, admin *pgx.Conn, firs
 	if waiting != 2 {
 		t.Fatal("standby election not proven", waiting)
 	}
+	// Pin the complete source before losing a primary. Comparing only
+	// against the post-failover database could conceal a truncated tail.
+	snapshot := func(s archiveScope) []string {
+		var hashes []string
+		check(admin.QueryRow(ctx, "SELECT array_agg(record_hash ORDER BY sequence) FROM audit.records WHERE chain_id=$1", s.chain).Scan(&hashes))
+		return hashes
+	}
+	original := map[string][]string{a.alias: snapshot(a), b.alias: snapshot(b)}
+	resync := func(lost int) {
+		if cluster == nil {
+			return
+		}
+		i, db := cluster.primary(t, ctx, 2, cluster.database)
+		if i == lost {
+			t.Fatal("lost guest still reported as writer")
+		}
+		admin = db
+		t.Cleanup(func() { db.Close(context.Background()) })
+		for _, s := range []*archiveScope{&a, &b} {
+			if !slices.Equal(snapshot(*s), original[s.alias]) {
+				t.Fatal("source changed after election")
+			}
+			// Only observation and operator clients are reconnected by the
+			// test. The installed followers and publishers must recover alone.
+			for conn, user := range map[**pgx.Conn]string{&s.maker: "maker", &s.reviewer: "review", &s.agent: "writer"} {
+				c, err := pgx.Connect(ctx, runtimeDSNForArchive(t, admin, s.alias+user))
+				check(err)
+				t.Cleanup(func() { c.Close(context.Background()) })
+				*conn = c
+			}
+			for j, pinned := range receipts[s.alias] {
+				var row []byte
+				check(s.agent.QueryRow(ctx, "SELECT receipt FROM archive.checkpoints WHERE sequence=$1", j+1).Scan(&row))
+				if !bytes.Equal(pinned, row) {
+					t.Fatal("checkpoint lost or rewritten during promotion")
+				}
+			}
+		}
+		t.Log("synchronous authority and pre-fault receipts verified on member", i)
+	}
 	initial := first.boot()
 	first.block.Store(true)
 	approve(a, "crash", 10)
@@ -976,6 +1033,7 @@ func exerciseContinuity(t *testing.T, ctx context.Context, admin *pgx.Conn, firs
 	pub()
 	sign()
 	first.release <- struct{}{}
+	resync(0)
 	wait(a, "crash")
 	if count(second) != 44 {
 		t.Fatal("survivor did not reconcile the interrupted write")
@@ -1023,7 +1081,24 @@ func exerciseContinuity(t *testing.T, ctx context.Context, admin *pgx.Conn, firs
 	if !bytes.Equal(during, restore(a)) {
 		t.Fatal("rejoin altered sealed bytes")
 	}
+	if cluster != nil {
+		_, db := cluster.primary(t, ctx, 3, cluster.database)
+		db.Close(context.Background())
+		old, e := pgx.Connect(ctx, cluster.dsn(0, cluster.database))
+		check(e)
+		var standby bool
+		check(old.QueryRow(ctx, `SELECT pg_is_in_recovery() AND current_setting('transaction_read_only')='on'`).Scan(&standby))
+		if !standby {
+			t.Fatal("returning writer was not fenced")
+		}
+		if _, e = old.Exec(ctx, "CREATE TABLE stale_writer_violation(id int)"); e == nil {
+			t.Fatal("old writer admitted mutations")
+		}
+		old.Close(context.Background())
+		t.Log("old primary rejoined read-only, three PostgreSQL guests converged", time.Since(start))
+	}
 	second.compose("kill", "seaweed")
+	resync(1)
 	t.Log("checking repaired host with peer powered off")
 	if !bytes.Equal(during, restore(a)) {
 		t.Fatal("repaired host cannot recover alone")

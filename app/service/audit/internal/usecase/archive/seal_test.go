@@ -484,3 +484,34 @@ func TestSurvivorIsProbedWhenBothSitesAreCoolingDown(t *testing.T) {
 		t.Fatal("healthy survivor excluded", err)
 	}
 }
+
+// A returning host must re-prove the previously written bytes. An existing
+// version cannot be treated as a successful delivery merely because it is unique.
+func TestPairedPublicationProvesEachCopyAndReusesOnlyIdenticalVersions(t *testing.T) {
+	w, _ := fixture(t)
+	a, b := site("a"), site("b")
+	pair := NewMirror(a, b)
+	w.Binding.Target = pair.Target()
+	p := Pending{Batch: Manifest{Plan: d.WindowPlan{Binding: w.Binding, Request: d.Request{ID: "batch"}, RetainUntil: time.Now().UTC().Truncate(time.Second).Add(time.Hour)}}}
+	raw := []byte("approved ciphertext")
+	p.prepare(w.Keys, &p.Batch.Data, raw, "jsonl.gz.enc")
+	pub := Publisher{Binding: w.Binding, Public: w.Keys.Public, Objects: pair}
+	send := func() error { return pub.Publish(t.Context(), "batch", p) }
+	if e := send(); e != nil {
+		t.Fatal(e)
+	}
+	key := p.Batch.Data.Key
+	b.objects[key] = bytes.Repeat([]byte("x"), len(raw))
+	if e := send(); !errors.Is(e, d.ErrUnproven) {
+		t.Fatal("adopted unrelated bytes", e)
+	}
+	b.objects[key] = raw
+	b.hold = false
+	if e := send(); !errors.Is(e, d.ErrUnproven) {
+		t.Fatal("unprotected delivery", e)
+	}
+	b.hold = true
+	if e := send(); e != nil || a.puts != 1 || b.puts != 1 {
+		t.Fatal("repeated publication", e)
+	}
+}

@@ -16,6 +16,23 @@ mount -t tmpfs -o size=32m tmpfs /tmp
 chown 1000:1000 /data /identities.json /tmp
 chmod 400 /identities.json
 echo "archive-boot $(cat /proc/sys/kernel/random/boot_id)"
+if test -f /config.json; then
+  mkdir /os /dev/shm
+  mount -t tmpfs -o size=96m tmpfs /dev/shm
+  mount -t ext4 -o ro /dev/vdb /os
+  mount -t ext4 /dev/vdc /os/state
+  mount -t tmpfs tmpfs /os/run
+  mkdir /os/run/postgresql
+  mount -t tmpfs tmpfs /os/cluster
+  for dir in dev proc sys tmp; do mount --bind /$dir /os/$dir; done
+  mount --bind /dev/shm /os/dev/shm
+  chmod 0400 /config.json
+  cp /config.json /site /start-authority /os/cluster/
+  chmod 0500 /os/cluster/start-authority
+  chown -R 999:999 /os/cluster /os/run/postgresql
+  chown 999:999 /os/state
+  chroot /os /usr/local/bin/gosu postgres /cluster/start-authority &
+fi
 export GOMEMLIMIT=416MiB
 exec su-exec 1000:1000 /weed server -dir=/data -master.telemetry=false \
   -ip=127.0.0.1 -ip.bind=127.0.0.1 -s3 -s3.ip.bind=0.0.0.0 \

@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/local/bin:/usr/lib/postgresql/18/bin:/usr/bin:/bin
+export HOME=/state LANG=C.UTF-8
+read -r name address initial first token </cluster/site
+etcd --name="$name" --data-dir=/state/directory --initial-cluster="$initial" \
+  --initial-cluster-token="$token" --listen-client-urls=http://0.0.0.0:2379 \
+  --advertise-client-urls=http://$address:2379 --listen-peer-urls=http://0.0.0.0:2380 \
+  --initial-advertise-peer-urls=http://$address:2380 --log-level=error &
+if [ "$address" != "$first" ] && [ ! -f /state/pg/PG_VERSION ]; then
+  until pg_isready -q -t 1 -h "$first" -U postgres; do sleep 1; done
+fi
+# etcd can serve HTTP before the first quorum has decided the protocol
+# version. Patroni must not bootstrap against a partially initialized DCS.
+python - <<'PY'
+import json, time, urllib.request
+for attempt in range(90):
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:2379/version", timeout=1) as reply:
+            if json.load(reply)["etcdcluster"] == "3.5.0":
+                break
+    except (OSError, KeyError, ValueError):
+        pass
+    time.sleep(1)
+else:
+    raise SystemExit("quorum protocol not ready")
+PY
+exec patroni /cluster/config.json

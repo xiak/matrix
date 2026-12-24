@@ -1,0 +1,25 @@
+# One project per installation, partition, role and candidate. Never mount
+# both credentials in a single process. Only approved worker images are used.
+services:
+  archive:
+    image: ${MATRIX_ARCHIVE_IMAGE:?required}
+    pull_policy: never
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 768m
+    cpus: 2
+    entrypoint: ["/matrix-archive"]
+    command: ["-quiet", "-config", "/run/installation", "-mode", "${MATRIX_ARCHIVE_ROLE:?required}"]
+    volumes:
+      - type: bind
+        source: ${MATRIX_ARCHIVE_CONFIG:?required}
+        target: /run/installation
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: local
+      options: {max-size: "1m", max-file: "2"}

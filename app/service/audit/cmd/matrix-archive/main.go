@@ -32,6 +32,7 @@ type installation struct {
 	Store              objectlock.Config
 	Standby            *objectlock.Config
 	Data, Public, Seed []byte
+	Authority          *postgres.ArchiveCluster
 	Database           string
 	History            []flow.Generation
 }
@@ -44,13 +45,18 @@ func main() {
 	mode := flag.String("mode", "sign", "sign, follow, publish, maintain, backup, import or replica")
 	source := flag.String("source", "", "portable archive file")
 	expected := flag.String("expected", "", "independently retained package or replica index digest")
+	quiet := flag.Bool("quiet", false, "omit signed checkpoints from supervised worker output")
 	flag.Parse()
+	if *quiet && *mode != "follow" && *mode != "publish" {
+		flag.Usage()
+		os.Exit(2)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	if *mode == "publish" || *mode == "follow" {
 		ctx = context.Background()
 	}
-	if err := run(ctx, *path, *order, *anchor, *output, *mode, *source, *expected); err != nil {
+	if err := run(ctx, *path, *order, *anchor, *output, *mode, *source, *expected, *quiet); err != nil {
 		// Never log a DSN, object name, SDK response body, event or key.
 		var db *pgconn.PgError
 		var remote interface{ ErrorCode() string }
@@ -71,7 +77,7 @@ func main() {
 		os.Exit(1)
 	}
 }
-func run(ctx context.Context, path, order, anchor, output, mode, source, expected string) error {
+func run(ctx context.Context, path, order, anchor, output, mode, source, expected string, quiet bool) error {
 	raw, err := processconfig.ReadFile(path, 64<<10, true)
 	if err != nil {
 		return err
@@ -85,6 +91,15 @@ func run(ctx context.Context, path, order, anchor, output, mode, source, expecte
 	}
 	defer clear(c.Seed)
 	defer clear(c.Data)
+	if c.Authority != nil && (c.Database == "" || mode != "publish" && mode != "follow" && mode != "maintain" && (mode != "sign" || order == "")) {
+		return d.ErrDenied
+	}
+	return postgres.WithArchiveAuthority(ctx, c.Database, c.Authority, mode == "publish" || mode == "follow", func(ctx context.Context, connect postgres.ArchiveConnect) error {
+		return execute(ctx, c, connect, order, anchor, output, mode, source, expected, quiet)
+	})
+}
+
+func execute(ctx context.Context, c installation, connect postgres.ArchiveConnect, order, anchor, output, mode, source, expected string, quiet bool) error {
 	primary, err := objectlock.Open(c.Store)
 	if err != nil {
 		return err
@@ -125,7 +140,7 @@ func run(ctx context.Context, path, order, anchor, output, mode, source, expecte
 		}
 		pub := flow.Publisher{Public: c.Public, Binding: c.Binding, Objects: store}
 		maintain := func(ctx context.Context) error {
-			conn, err := pgx.Connect(ctx, c.Database)
+			conn, err := connect(ctx)
 			if err != nil {
 				return err
 			}
@@ -142,7 +157,7 @@ func run(ctx context.Context, path, order, anchor, output, mode, source, expecte
 		if mode == "maintain" {
 			return maintain(ctx)
 		}
-		conn, err := pgx.Connect(ctx, c.Database)
+		conn, err := connect(ctx)
 		if err != nil {
 			return err
 		}
@@ -154,7 +169,7 @@ func run(ctx context.Context, path, order, anchor, output, mode, source, expecte
 		var replication func(context.Context) error
 		if c.Standby != nil {
 			replication = func(ctx context.Context) error {
-				reader, err := pgx.Connect(ctx, c.Database)
+				reader, err := connect(ctx)
 				if err != nil {
 					return err
 				}
@@ -176,7 +191,7 @@ func run(ctx context.Context, path, order, anchor, output, mode, source, expecte
 				return d.ErrDenied
 			}
 		}
-		conn, err := pgx.Connect(ctx, c.Database)
+		conn, err := connect(ctx)
 		if err != nil {
 			return err
 		}
@@ -187,7 +202,12 @@ func run(ctx context.Context, path, order, anchor, output, mode, source, expecte
 		}
 		w.Journal = queue
 		enc := json.NewEncoder(os.Stdout)
-		return w.Follow(ctx, queue, func(s flow.Signed) error { return enc.Encode(s) })
+		return w.Follow(ctx, queue, func(s flow.Signed) error {
+			if quiet {
+				return nil
+			}
+			return enc.Encode(s)
+		})
 	}
 	if mode != "sign" && mode != "import" && mode != "backup" && mode != "replica" || mode != "sign" && order != "" {
 		return d.ErrDenied
@@ -198,7 +218,7 @@ func run(ctx context.Context, path, order, anchor, output, mode, source, expecte
 				return d.ErrDenied
 			}
 		}
-		conn, err := pgx.Connect(ctx, c.Database)
+		conn, err := connect(ctx)
 		if err != nil {
 			return err
 		}

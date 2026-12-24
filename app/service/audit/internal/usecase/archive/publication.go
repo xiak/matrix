@@ -57,23 +57,32 @@ func (p Publisher) Publish(ctx context.Context, order string, pending Pending) e
 	if v != pending.Batch.Data && v != pending.Manifest && v != pending.Supplemental {
 		return d.ErrConflict
 	}
-	ids, err := p.Objects.Versions(ctx, v.Key)
-	if err != nil {
+	// Each site performs its own reconciliation and exact read-back. The
+	// signer still discovers versions and checks the evidence independently.
+	if pair, ok := p.Objects.(*Mirror); ok {
+		_, err := pair.place(ctx, v, pending.Next, allowed.Until)
 		return err
 	}
-	if len(ids) > 1 {
-		return d.ErrUnproven
-	}
-	if len(ids) == 1 {
-		v.ID = ids[0]
-	} else {
-		v.ID, err = p.Objects.Create(ctx, v.Key, pending.Next, allowed.Until)
-		if err != nil {
-			return err
-		}
-	}
-	_, err = (Worker{Objects: p.Objects}).readVersion(ctx, v, allowed.Until)
+	_, err := place(ctx, p.Objects, v, pending.Next, allowed.Until)
 	return err
+}
+
+func place(ctx context.Context, dst Destination, v d.Version, raw []byte, until time.Time) (string, error) {
+	id, err := candidate(ctx, dst, v.Key)
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		id, err = dst.Create(ctx, v.Key, raw, until)
+	}
+	if err != nil {
+		return "", err
+	}
+	v.ID = id
+	if _, err = (Worker{Objects: dst}).readVersion(ctx, v, until); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 // Previous public keys suffice for continuity checks by a new signer.

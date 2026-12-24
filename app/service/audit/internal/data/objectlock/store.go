@@ -81,19 +81,22 @@ func (s *Store) Versions(ctx context.Context, key string) ([]string, error) {
 
 func (s *Store) Create(ctx context.Context, key string, data []byte, until time.Time) (string, error) {
 	// Refuse to write even ciphertext into an unadmitted bucket.
-	versions, err := s.client.GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: &s.bucket})
-	if err != nil {
-		return "", err
-	}
-	if versions.Status != types.BucketVersioningStatusEnabled {
-		return "", d.ErrUnproven
-	}
+	var versions *s3.GetBucketVersioningOutput
+	var versionErr error
+	var group sync.WaitGroup
+	group.Go(func() {
+		versions, versionErr = s.client.GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: &s.bucket})
+		if versionErr == nil && versions.Status != types.BucketVersioningStatusEnabled {
+			versionErr = d.ErrUnproven
+		}
+	})
 	policy, err := s.client.GetObjectLockConfiguration(ctx, &s3.GetObjectLockConfigurationInput{Bucket: &s.bucket})
-	if err != nil {
-		return "", err
+	if err == nil && (policy.ObjectLockConfiguration == nil || policy.ObjectLockConfiguration.ObjectLockEnabled != types.ObjectLockEnabledEnabled) {
+		err = d.ErrUnproven
 	}
-	if policy.ObjectLockConfiguration == nil || policy.ObjectLockConfiguration.ObjectLockEnabled != types.ObjectLockEnabledEnabled {
-		return "", d.ErrUnproven
+	group.Wait()
+	if err = evidenceError(err, versionErr); err != nil {
+		return "", err
 	}
 	sum := sha256.Sum256(data)
 	out, err := s.client.PutObject(ctx, &s3.PutObjectInput{
