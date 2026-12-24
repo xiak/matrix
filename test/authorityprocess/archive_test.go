@@ -50,9 +50,17 @@ type archiveSite struct {
 	writing          chan struct{}
 	release          chan struct{}
 	skew             *atomic.Int64
+	listings         *atomic.Uint64
 }
 
 func openArchiveSite(t *testing.T, ctx context.Context, root, dir string, guest *guestAuthority) archiveSite {
+	t.Helper()
+	return launchArchiveSite(t, ctx, root, dir, guest)()
+}
+
+// Independent sites can bootstrap concurrently. Join each Compose command
+// on the test goroutine before provisioning its buckets or tearing it down.
+func launchArchiveSite(t *testing.T, ctx context.Context, root, dir string, guest *guestAuthority) func() archiveSite {
 	t.Helper()
 	check := func(err error) {
 		t.Helper()
@@ -90,7 +98,11 @@ func openArchiveSite(t *testing.T, ctx context.Context, root, dir string, guest 
 		}
 		return nil
 	}
+	listings := new(atomic.Uint64)
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Query().Has("versions") {
+			listings.Add(1)
+		}
 		began := time.Now()
 		proxy.ServeHTTP(w, r)
 		if elapsed := time.Since(began); elapsed > 300*time.Millisecond && os.Getenv("MATRIX_ARCHIVE_PAIR") == "kvm" {
@@ -168,8 +180,7 @@ func openArchiveSite(t *testing.T, ctx context.Context, root, dir string, guest 
 		}
 		return id
 	}
-	compose := func(args ...string) {
-		t.Helper()
+	command := func(args ...string) error {
 		callctx := ctx
 		if len(args) > 0 && args[0] == "down" {
 			var cancel context.CancelFunc
@@ -179,16 +190,20 @@ func openArchiveSite(t *testing.T, ctx context.Context, root, dir string, guest 
 		cmd := exec.CommandContext(callctx, "docker", append(slices.Clone(cli), args...)...)
 		cmd.Env = env
 		if b, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("compose %s %v %s", args[0], err, b)
+			return errors.New("compose " + args[0] + ": " + err.Error() + " " + string(b))
 		}
+		return nil
+	}
+	compose := func(args ...string) {
+		t.Helper()
+		check(command(args...))
 	}
 	setup := clients[0]
-	start := func() {
-		if vm {
-			compose("up", "-d", "--force-recreate", "--build")
-		} else {
-			compose("up", "-d", "--force-recreate")
-		}
+	up := []string{"up", "-d", "--force-recreate"}
+	if vm {
+		up = append(up, "--build")
+	}
+	ready := func() {
 		for deadline := time.Now().Add(65 * time.Second); time.Now().Before(deadline); {
 			if _, err := setup.ListBuckets(ctx, &s3.ListBucketsInput{}); err == nil {
 				return
@@ -197,12 +212,19 @@ func openArchiveSite(t *testing.T, ctx context.Context, root, dir string, guest 
 		}
 		t.Fatal("object store not ready")
 	}
-	t.Cleanup(func() { compose("down", "-v") })
-	start()
-	for _, b := range buckets {
-		_, err = setup.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: &b, ObjectLockEnabledForBucket: aws.Bool(true)})
-		check(err)
+	start := func() {
+		compose(up...)
+		ready()
 	}
+	launched := make(chan error, 1)
+	go func() {
+		launched <- command(up...)
+		close(launched)
+	}()
+	t.Cleanup(func() {
+		<-launched
+		compose("down", "-v")
+	})
 	denied := func(err error) {
 		t.Helper()
 		var resp interface{ HTTPStatusCode() int }
@@ -229,7 +251,16 @@ func openArchiveSite(t *testing.T, ctx context.Context, root, dir string, guest 
 		return bytes.TrimSpace(out)
 	}
 
-	return archiveSite{binary, endpoint, buckets, clients, configs, start, compose, check, denied, doc, digest, invoke, boot, block, writing, release, skew}
+	return func() archiveSite {
+		t.Helper()
+		check(<-launched)
+		ready()
+		for _, b := range buckets {
+			_, err := setup.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: &b, ObjectLockEnabledForBucket: aws.Bool(true)})
+			check(err)
+		}
+		return archiveSite{binary, endpoint, buckets, clients, configs, start, compose, check, denied, doc, digest, invoke, boot, block, writing, release, skew, listings}
+	}
 }
 
 type archiveScope struct {

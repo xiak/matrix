@@ -123,7 +123,7 @@ func archiveCounters(t *testing.T, ctx context.Context, c *pgx.Conn) archiveIO {
 // There is one private diagnostic pipe per signer. Exclude only its warm-up.
 func archiveSigningSamples(log *bytes.Buffer, count int) (map[string][]time.Duration, error) {
 	dec := json.NewDecoder(log)
-	samples := map[string][]time.Duration{"sign": nil, "claim_commit": nil, "intent": nil, "checkpoint": nil, "publication_wait": nil}
+	samples := map[string][]time.Duration{"sign": nil, "claim_commit": nil, "intent": nil, "checkpoint": nil, "publication_wait": nil, "discovery_and_proof": nil}
 	for {
 		var event struct {
 			Role    string
@@ -141,8 +141,16 @@ func archiveSigningSamples(log *bytes.Buffer, count int) (map[string][]time.Dura
 		}
 		for name := range samples {
 			us, present := event.Stages[name]
-			if name == "sign" {
+			switch name {
+			case "sign":
 				us, present = event.US, true
+			case "discovery_and_proof":
+				// The pipelined join is charged to proof. Include the
+				// non-overlapped discovery time for a comparable total.
+				find, listed := event.Stages["discovery"]
+				read, proved := event.Stages["proof"]
+				present = listed && proved && find >= 0 && read >= 0 && find <= event.US && read <= event.US
+				us = find + read
 			}
 			if !present || us < 0 || us > event.US {
 				return nil, fmt.Errorf("invalid signing stage %s", name)
@@ -160,15 +168,16 @@ func archiveSigningSamples(log *bytes.Buffer, count int) (map[string][]time.Dura
 }
 
 func TestArchiveSigningSamplesRequireCompleteSuccessfulAttempts(t *testing.T) {
-	const valid = `{"role":"sign","success":true,"dropped":0,"elapsed_us":%d,"stages_us":{"claim_commit":2,"intent":6,"checkpoint":7,"publication_wait":%d}}`
+	const valid = `{"role":"sign","success":true,"dropped":0,"elapsed_us":%d,"stages_us":{"claim_commit":2,"intent":6,"checkpoint":7,"publication_wait":%d,"discovery":3,"proof":8}}`
 	warm, good := fmt.Sprintf(valid, 987, 20), fmt.Sprintf(valid, 321, 54)
-	if got, e := archiveSigningSamples(bytes.NewBufferString(warm+good), 1); e != nil || !slices.Equal(got["sign"], []time.Duration{321 * time.Microsecond}) || !slices.Equal(got["publication_wait"], []time.Duration{54 * time.Microsecond}) {
+	if got, e := archiveSigningSamples(bytes.NewBufferString(warm+good), 1); e != nil || !slices.Equal(got["sign"], []time.Duration{321 * time.Microsecond}) || !slices.Equal(got["publication_wait"], []time.Duration{54 * time.Microsecond}) || !slices.Equal(got["discovery_and_proof"], []time.Duration{11 * time.Microsecond}) {
 		t.Fatal(got, e)
 	}
 	for _, bad := range []string{"", good + good, good + "{", fmt.Sprintf(valid, 0, 1), fmt.Sprintf(valid, 321, 322), fmt.Sprintf(valid, 321, -1),
 		strings.Replace(good, "sign", "publish", 1), strings.Replace(good, "true", "false", 1),
 		strings.Replace(good, `"dropped":0`, `"dropped":1`, 1), strings.Replace(good, `"dropped":0,`, "", 1),
 		strings.Replace(good, `"checkpoint":7,`, "", 1),
+		strings.Replace(good, `"discovery":3,`, "", 1), strings.Replace(good, `"proof":8`, `"proof":320`, 1),
 	} {
 		if _, e := archiveSigningSamples(bytes.NewBufferString(warm+bad), 1); e == nil {
 			t.Fatal("accepted incomplete trace", bad)
@@ -185,14 +194,24 @@ type archiveRun struct {
 func (r *archiveRun) order(ctx context.Context, id string, n int) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	s := r.scope
 	began := time.Now()
+	if err := r.approve(ctx, id, n); err != nil {
+		return err
+	}
+	return r.observe(ctx, id, began)
+}
+
+func (r *archiveRun) approve(ctx context.Context, id string, n int) error {
+	s := r.scope
 	if _, err := s.maker.Exec(ctx, "SELECT archive.propose($1,'normal','periodic',$2,'{}',0)", id, n); err != nil {
 		return err
 	}
-	if _, err := s.reviewer.Exec(ctx, "SELECT archive.approve($1)", id); err != nil {
-		return err
-	}
+	_, err := s.reviewer.Exec(ctx, "SELECT archive.approve($1)", id)
+	return err
+}
+
+func (r *archiveRun) observe(ctx context.Context, id string, began time.Time) error {
+	s := r.scope
 	for {
 		var raw []byte
 		var seq int
@@ -224,10 +243,16 @@ func (r *archiveRun) burst(ctx context.Context, index int) error {
 	return nil
 }
 
-// TestArchivePerformance times the public operator transaction through the
-// first committed checkpoint observed by a separate login, including both
-// storage sites. Database startup, compilation and restore are not samples.
-func TestArchivePerformance(t *testing.T) {
+type archiveTrial struct {
+	ctx           context.Context
+	admin         *pgx.Conn
+	first, second archiveSite
+	runs          [2]archiveRun
+	begin         time.Time
+}
+
+func openArchiveTrial(t *testing.T) archiveTrial {
+	t.Helper()
 	port := os.Getenv("MATRIX_ARCHIVE_TRIAL_PORT")
 	if port == "" {
 		t.Skip("requires the disposable archive performance pair")
@@ -237,7 +262,7 @@ func TestArchivePerformance(t *testing.T) {
 		t.Fatal("invalid trial port")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
-	defer cancel()
+	t.Cleanup(cancel)
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -249,7 +274,7 @@ func TestArchivePerformance(t *testing.T) {
 	cfg.Password = os.Getenv("MATRIX_ARCHIVE_TRIAL_PASSWORD")
 	admin, err := pgx.ConnectConfig(ctx, cfg)
 	check(err)
-	defer admin.Close(ctx)
+	t.Cleanup(func() { admin.Close(context.Background()) })
 	assertPostgres18(t, ctx, admin)
 	check(auditmigration.Verify(ctx, admin))
 	root, dir := repositoryRoot(t), t.TempDir()
@@ -257,19 +282,42 @@ func TestArchivePerformance(t *testing.T) {
 	check(err)
 	_, err = admin.Exec(ctx, string(schema))
 	check(err)
-	first := openArchiveSite(t, ctx, root, dir, nil)
-	second := openArchiveSite(t, ctx, root, t.TempDir(), nil)
+	begin := time.Now()
+	left := launchArchiveSite(t, ctx, root, dir, nil)
+	right := launchArchiveSite(t, ctx, root, t.TempDir(), nil)
+	first, second := left(), right()
+	t.Logf("archive paired provisioning elapsed=%v", time.Since(begin))
 	a, b := bindArchiveTenants(t, ctx, admin, dir, "east", "west", first, second, nil)
+	return archiveTrial{ctx, admin, first, second, [2]archiveRun{{scope: a}, {scope: b}}, begin}
+}
+
+// TestArchivePerformance times the public operator transaction through the
+// first committed checkpoint observed by a separate login, including both
+// storage sites. Database startup, compilation and restore are not samples.
+func TestArchivePerformance(t *testing.T) {
+	trial := openArchiveTrial(t)
+	ctx, admin, runs := trial.ctx, trial.admin, trial.runs
+	first, second, begin := trial.first, trial.second, trial.begin
+	check := first.check
 	signing := map[string]*bytes.Buffer{}
 	var stopSigners []func()
 	start := archiveCandidate(t, ctx, first, signing)
-	runs := [2]archiveRun{{scope: a}, {scope: b}}
+	listings := func() uint64 { return first.listings.Load() + second.listings.Load() }
 	for i := range runs {
 		start(runs[i].scope, "publish")
 		stopSigners = append(stopSigners, start(runs[i].scope, "follow"))
+		initial, cold := listings(), time.Now()
 		check(runs[i].order(ctx, "warm", 10))
+		elapsed, requests := time.Since(cold), listings()-initial
+		t.Logf("archive cold %s elapsed=%v listings=%d since_launch=%v", runs[i].scope.chain, elapsed, requests, time.Since(begin))
+		// A cold order must finish within the first site attempt. Do not
+		// let excluded warm-up hide a timeout or a version-listing storm.
+		if elapsed >= 8*time.Second || requests == 0 || requests > 64 {
+			t.Error("cold archive outside publication budget")
+		}
 	}
 	time.Sleep(1200 * time.Millisecond)
+	initial := listings()
 	before := archiveCounters(t, ctx, admin)
 	last := before
 	for k := range archiveBursts {
@@ -295,6 +343,13 @@ func TestArchivePerformance(t *testing.T) {
 	}
 	time.Sleep(1200 * time.Millisecond)
 	after := archiveCounters(t, ctx, admin)
+	queries := listings() - initial
+	t.Logf("archive steady listings=%d", queries)
+	// Two objects, two sites, independent publisher and signer. Allow
+	// one additional lookup per order on average for delayed visibility.
+	if queries == 0 || queries > uint64(9*len(runs)*archiveOrders) {
+		t.Error("unbounded or missing version discovery")
+	}
 	perOrder, within := before.cost(after, len(runs)*archiveOrders)
 	t.Logf("archive WAL client fsyncs=%d per order=%.3f", after.syncs-before.syncs, perOrder)
 	if !last.sameStream(after) || !within {
@@ -322,41 +377,158 @@ func TestArchivePerformance(t *testing.T) {
 			combined[name] = append(combined[name], values...)
 		}
 	}
-	for _, name := range []string{"sign", "claim_commit", "intent", "checkpoint", "publication_wait"} {
+	for _, name := range []string{"sign", "claim_commit", "intent", "checkpoint", "publication_wait", "discovery_and_proof"} {
 		report(name+" both", combined[name], 2*archiveOrders)
 	}
 	report("both", slices.Concat(runs[0].samples, runs[1].samples), 2*archiveOrders)
 	for i, r := range runs {
 		s := r.scope
 		report(s.chain, r.samples, archiveOrders)
-		var rows int
-		check(s.agent.QueryRow(ctx, "SELECT count(*) FROM archive.checkpoints WHERE scope<>$1", s.alias).Scan(&rows))
-		if rows != 0 {
-			t.Fatal("foreign checkpoint visible")
-		}
-		out := filepath.Join(dir, s.alias+".jsonl")
-		anchor := first.digest(r.proofs[len(r.proofs)-1])
-		first.invoke(false, runs[1-i].scope.reader, first.doc(r.proofs), "-anchor", anchor)
-		first.invoke(true, s.reader, first.doc(r.proofs), "-anchor", anchor, "-out", out)
-		data, err := os.ReadFile(out)
-		check(err)
-		if verifyArchiveRecords(t, ctx, admin, s, data) != 10+4*archiveOrders {
-			t.Fatal("short archive")
-		}
+		trial.verify(t, r, runs[1-i].scope)
 		for _, site := range []archiveSite{first, second} {
-			versions, err := site.clients[0].ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &site.buckets[i]})
-			check(err)
-			if aws.ToBool(versions.IsTruncated) || len(versions.DeleteMarkers) != 0 || len(versions.Versions) != 2*len(r.proofs) {
+			if len(archiveVersions(t, ctx, site, i)) != 2*len(r.proofs) {
 				t.Fatal("incomplete or unexpected object history")
 			}
-			seen := map[string]bool{}
-			for _, v := range versions.Versions {
-				key := aws.ToString(v.Key)
-				if key == "" || seen[key] {
-					t.Fatal("duplicate or unnamed version")
-				}
-				seen[key] = true
+		}
+	}
+}
+
+func (trial archiveTrial) verify(t *testing.T, r archiveRun, other archiveScope) {
+	t.Helper()
+	first, ctx, admin, s := trial.first, trial.ctx, trial.admin, r.scope
+	check := first.check
+	var rows int
+	check(s.agent.QueryRow(ctx, "SELECT count(*) FROM archive.checkpoints WHERE scope<>$1", s.alias).Scan(&rows))
+	if rows != 0 {
+		t.Fatal("foreign checkpoint visible")
+	}
+	check(s.agent.QueryRow(ctx, "SELECT count(*) FROM archive.checkpoints WHERE scope=$1", s.alias).Scan(&rows))
+	if rows != len(r.proofs) {
+		t.Fatal("lost or duplicate checkpoint")
+	}
+	out := filepath.Join(t.TempDir(), s.alias+".jsonl")
+	anchor := first.digest(r.proofs[len(r.proofs)-1])
+	first.invoke(false, other.reader, first.doc(r.proofs), "-anchor", anchor)
+	first.invoke(true, s.reader, first.doc(r.proofs), "-anchor", anchor, "-out", out)
+	data, err := os.ReadFile(out)
+	check(err)
+	if verifyArchiveRecords(t, ctx, admin, s, data) != 10+4*archiveOrders {
+		t.Fatal("short archive")
+	}
+
+}
+
+func archiveVersions(t *testing.T, ctx context.Context, site archiveSite, index int) map[string]string {
+	t.Helper()
+	versions, err := site.clients[0].ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &site.buckets[index]})
+	site.check(err)
+	if aws.ToBool(versions.IsTruncated) || len(versions.DeleteMarkers) != 0 {
+		t.Fatal("ambiguous archive history")
+	}
+	seen := map[string]string{}
+	for _, v := range versions.Versions {
+		key, id := aws.ToString(v.Key), aws.ToString(v.VersionId)
+		if key == "" || id == "" || id == "null" || seen[key] != "" {
+			t.Fatal("duplicate or unnamed version")
+		}
+		seen[key] = id
+	}
+	return seen
+}
+
+// Both S3 PUTs have succeeded but the publisher has not received either
+// reply. Resume from only the durable intent and a single surviving site.
+func TestArchivePublicationRecovery(t *testing.T) {
+	trial := openArchiveTrial(t)
+	ctx, first, second := trial.ctx, trial.first, trial.second
+	check := first.check
+	before := archiveCounters(t, ctx, trial.admin)
+	start := archiveCandidate(t, ctx, first, nil)
+	a, b := &trial.runs[0], &trial.runs[1]
+	publish, sign := start(a.scope, "publish"), start(a.scope, "follow")
+	check(a.order(ctx, "warm", 10))
+	publish()
+	const interrupted = "interrupted"
+	check(a.approve(ctx, interrupted, 4*archiveOrders))
+	// Stop the signer only after the exact random ciphertext is durable.
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		var pending bool
+		check(trial.admin.QueryRow(ctx, "SELECT job IS NOT DISTINCT FROM $2 AND pending IS NOT NULL FROM archive.progress WHERE scope=$1", a.scope.alias, interrupted).Scan(&pending))
+		if pending {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("missing interrupted intent")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	sign()
+	sites := [2]archiveSite{first, second}
+	for _, site := range sites {
+		site.block.Store(true)
+		t.Cleanup(func() { close(site.release) })
+	}
+	publish = start(a.scope, "publish")
+	for _, site := range sites {
+		select {
+		case <-site.writing:
+		case <-time.After(10 * time.Second):
+			t.Fatal("missed acknowledged PUT")
+		}
+	}
+	publish()
+	var existing [2]map[string]string
+	for i, site := range sites {
+		site.release <- struct{}{}
+		existing[i] = archiveVersions(t, ctx, site, 0)
+		if len(existing[i]) != 3 {
+			t.Fatal("expected exactly one unconfirmed data version per site")
+		}
+	}
+	second.compose("stop", "-t", "2", "retention", "seaweed")
+	began := time.Now()
+	start(a.scope, "publish")
+	start(a.scope, "follow")
+	wait, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	check(a.observe(wait, interrupted, began))
+	t.Logf("archive recovery interrupted to checkpoint=%v", time.Since(began))
+	start(b.scope, "publish")
+	start(b.scope, "follow")
+	check(b.order(ctx, "offline", 10+4*archiveOrders))
+	trial.verify(t, *a, b.scope)
+	trial.verify(t, *b, a.scope)
+
+	began = time.Now()
+	second.start()
+	ready := time.Since(began)
+	for len(archiveVersions(t, ctx, second, 0)) != 4 || len(archiveVersions(t, ctx, second, 1)) != 2 {
+		if time.Since(began) > 90*time.Second {
+			t.Fatal("repair did not converge")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	caught := time.Since(began)
+	if caught > 90*time.Second {
+		t.Fatal("recovery exceeded catch-up budget")
+	}
+	t.Logf("archive recovery restart=%v through_catchup=%v", ready, caught)
+	for i, site := range sites {
+		versions := archiveVersions(t, ctx, site, 0)
+		if len(versions) != 4 || len(archiveVersions(t, ctx, site, 1)) != 2 {
+			t.Fatal("lost or repeated publication")
+		}
+		for key, id := range existing[i] {
+			if versions[key] != id {
+				t.Fatal("rewrote a committed or interrupted version")
 			}
 		}
+	}
+	// A repaired copy must stand alone, including the newly sealed manifest.
+	first.compose("stop", "-t", "2", "retention", "seaweed")
+	trial.verify(t, *a, b.scope)
+	trial.verify(t, *b, a.scope)
+	if !before.sameStream(archiveCounters(t, ctx, trial.admin)) {
+		t.Fatal("lost synchronous stream during recovery")
 	}
 }

@@ -240,18 +240,29 @@ func (a *Archive) await(ctx context.Context, permit *flow.Signed) error {
 	defer flow.Track(ctx, flow.WaitPublication)()
 	// No transaction is held here. A wake-up is only a hint to perform
 	// independent version, bytes and lock checks. Timeout reconciles lost hints.
-	wake, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	_, err = a.WaitForPublication(ctx, permit, 200*time.Millisecond)
+	return err
+}
+
+// WaitForPublication reuses the signer's existing LISTEN session. A late
+// reply can wake discovery without writing another notification or intent.
+func (a *Archive) WaitForPublication(ctx context.Context, permit *flow.Signed, limit time.Duration) (bool, error) {
+	wake, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
+	channel, want := a.channel()+"_ready", ticket(permit)
 	for {
+		if wake.Err() != nil {
+			return false, ctx.Err()
+		}
 		msg, err := a.Conn.WaitForNotification(wake)
-		if errors.Is(err, context.DeadlineExceeded) {
-			return ctx.Err()
+		if errors.Is(err, context.DeadlineExceeded) && wake.Err() != nil {
+			return false, ctx.Err()
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
-		if msg.Channel == a.channel()+"_ready" && msg.Payload == ticket(permit) {
-			return nil
+		if msg.Channel == channel && msg.Payload == want {
+			return true, nil
 		}
 	}
 }

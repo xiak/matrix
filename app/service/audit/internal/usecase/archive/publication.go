@@ -75,7 +75,7 @@ func place(ctx context.Context, dst Destination, v d.Version, raw []byte, until 
 		return "", err
 	}
 	v.ID = id
-	if _, err = (Worker{Objects: dst}).readVersion(ctx, v, until); err != nil {
+	if _, err = readVersion(ctx, dst, v, until); err != nil {
 		return "", err
 	}
 	return id, nil
@@ -126,22 +126,43 @@ func (w Worker) signedReceipt(s Signed, decrypt bool) (Receipt, Worker, error) {
 	return r, w, nil
 }
 
-func (w Worker) waitVersion(ctx context.Context, key string) ([]string, error) {
-	timer := time.NewTimer(20 * time.Second)
-	defer timer.Stop()
-	ticker := time.NewTicker(15 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-timer.C:
-			return nil, d.ErrUnproven
-		case <-ticker.C:
-			ids, err := w.Objects.Versions(ctx, key)
-			if err != nil || len(ids) != 0 {
-				return ids, err
+// A journal can interrupt a discovery delay once for this specific permit.
+// The notification supplies neither version IDs nor evidence.
+type publicationSignal interface {
+	WaitForPublication(context.Context, *Signed, time.Duration) (bool, error)
+}
+
+func (w Worker) waitVersion(ctx context.Context, key string, permit *Signed) ([]string, error) {
+	// The journal already waited for the publisher's notification and the
+	// first independent lookup was empty. Count in-flight reads in the budget.
+	wait, cancel := context.WithTimeoutCause(ctx, 20*time.Second, d.ErrUnproven)
+	defer cancel()
+	signal, _ := w.Journal.(publicationSignal)
+	for delay := 15 * time.Millisecond; ; delay = min(2*delay, 500*time.Millisecond) {
+		if signal != nil && permit != nil {
+			seen, err := signal.WaitForPublication(wait, permit, delay)
+			if wait.Err() != nil {
+				return nil, context.Cause(wait)
 			}
+			if err != nil {
+				return nil, err
+			}
+			if seen {
+				signal = nil
+			} // duplicate hints cannot turn into a tight loop
+		} else {
+			select {
+			case <-wait.Done():
+				return nil, context.Cause(wait)
+			case <-time.After(delay):
+			}
+		}
+		ids, err := w.Objects.Versions(wait, key)
+		if wait.Err() != nil {
+			return nil, context.Cause(wait)
+		}
+		if err != nil || len(ids) != 0 {
+			return ids, err
 		}
 	}
 }
@@ -205,13 +226,13 @@ func (p Publisher) Maintain(ctx context.Context, store ExtensionStore, q Queue, 
 				return report, d.ErrUnproven
 			}
 			if until, due := d.Renewal(time.Now(), proof.Until, plan.Binding.RetainSeconds); due {
-				if _, err = w.readVersion(ctx, v, plan.RetainUntil); err != nil {
+				if _, err = readVersion(ctx, w.Objects, v, plan.RetainUntil); err != nil {
 					return report, err
 				}
 				if err = store.Extend(ctx, v, until); err != nil {
 					return report, err
 				}
-				if _, err = w.readVersion(ctx, v, until); err != nil {
+				if _, err = readVersion(ctx, w.Objects, v, until); err != nil {
 					return report, err
 				}
 				report.Extended++

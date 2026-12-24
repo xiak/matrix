@@ -192,34 +192,28 @@ func (w Worker) Run(ctx context.Context, operation string) (_ Signed, err error)
 	if p.Binding != b || p.Previous != s.Head.Link || p.Number != s.Head.Number+1 || !slices.Equal(encode(p.Request), encode(s.Request)) || !time.Now().Before(p.RetainUntil) {
 		return empty, d.ErrConflict
 	}
-	if err = w.resolveVersion(ctx, &s, &pend.Batch.Data); err != nil {
+	freshManifest := pend.Manifest.Key == ""
+	if err = w.resolveVersion(ctx, &s, &pend.Batch.Data, freshManifest); err != nil {
 		return empty, err
 	}
-	freshManifest := pend.Manifest.Key == ""
 	if freshManifest {
-		// Verify each prerequisite before signing the next authorization.
-		if _, err = w.provePrerequisite(ctx, pend.Batch.Data, p.RetainUntil); err != nil {
-			return empty, err
-		}
 		pend.prepare(w.Keys, &pend.Manifest, encode(w.Keys.sign(pend.Batch)), "manifest")
 		if err = w.Journal.Save(ctx, &s, nil); err != nil {
 			return empty, err
 		}
 	}
-	if err = w.resolveVersion(ctx, &s, &pend.Manifest); err != nil {
+	freshRepair := p.Restores != nil && pend.Supplemental.Key == ""
+	if err = w.resolveVersion(ctx, &s, &pend.Manifest, freshRepair); err != nil {
 		return empty, err
 	}
 	if p.Restores != nil {
-		if pend.Supplemental.Key == "" {
-			if _, err = w.provePrerequisite(ctx, pend.Manifest, p.RetainUntil); err != nil {
-				return empty, err
-			}
+		if freshRepair {
 			pend.prepare(w.Keys, &pend.Supplemental, encode(w.Keys.sign(Repair{"matrix.audit.repair.v1", pend.Batch, pend.Manifest})), "repair")
 			if err = w.Journal.Save(ctx, &s, nil); err != nil {
 				return empty, err
 			}
 		}
-		if err = w.resolveVersion(ctx, &s, &pend.Supplemental); err != nil {
+		if err = w.resolveVersion(ctx, &s, &pend.Supplemental, false); err != nil {
 			return empty, err
 		}
 	}
@@ -292,11 +286,21 @@ func (p *Pending) prepare(k Custody, v *d.Version, body []byte, kind string) {
 
 // The write intent (including the original random ciphertext) is durable
 // before any call. An ambiguous response is reconciled before another PUT.
-func (w Worker) resolveVersion(ctx context.Context, s *State, v *d.Version) error {
-	if v.ID != "" {
-		return nil
-	}
+// Before signing a successor permit the signer must independently prove
+// the prerequisite. This proof never replaces the final read at checkpoint.
+func (w Worker) resolveVersion(ctx context.Context, s *State, v *d.Version, prerequisite bool) error {
 	p := s.Pending
+	prove := func() error {
+		if !prerequisite {
+			return nil
+		}
+		defer Track(ctx, ProveVersion)()
+		_, err := readVersion(ctx, w.Objects, *v, p.Batch.Plan.RetainUntil)
+		return err
+	}
+	if v.ID != "" {
+		return prove()
+	}
 	if len(p.Next) != v.Size || d.Digest(p.Next) != v.SHA256 {
 		return d.ErrConflict
 	}
@@ -311,12 +315,34 @@ func (w Worker) resolveVersion(ctx context.Context, s *State, v *d.Version) erro
 			return err
 		}
 	}
-	stop := Track(ctx, DiscoverVersion)
-	ids, err := w.Objects.Versions(ctx, v.Key)
-	if err == nil && len(ids) == 0 {
-		ids, err = w.waitVersion(ctx, v.Key)
+	var ids []string
+	var err error
+	if pair, ok := w.Objects.(*Mirror); ok && prerequisite {
+		// Charge the parallel join once. A missing peer invalidates this
+		// attempt's proof, even if the other peer has already been read.
+		stop := Track(ctx, ProveVersion)
+		ids, err = pair.discover(ctx, v.Key, func(call context.Context, site Vault, id string) error {
+			local := *v
+			local.ID = id
+			_, e := readVersion(call, site, local, p.Batch.Plan.RetainUntil)
+			return e
+		})
+		stop()
+		if err == nil && len(ids) == 1 {
+			v.ID = ids[0]
+			p.Next, p.Permit = nil, nil
+			return nil
+		}
+	} else {
+		stop := Track(ctx, DiscoverVersion)
+		ids, err = w.Objects.Versions(ctx, v.Key)
+		stop()
 	}
-	stop()
+	if err == nil && len(ids) == 0 {
+		stop := Track(ctx, DiscoverVersion)
+		ids, err = w.waitVersion(ctx, v.Key, p.Permit)
+		stop()
+	}
 	if err != nil {
 		return err
 	}
@@ -332,19 +358,14 @@ func (w Worker) resolveVersion(ctx context.Context, s *State, v *d.Version) erro
 	}
 	v.ID = ids[0]
 	p.Next, p.Permit = nil, nil
-	return nil
+	return prove()
 }
 
-func (w Worker) provePrerequisite(ctx context.Context, v d.Version, until time.Time) ([]byte, error) {
-	defer Track(ctx, ProveVersion)()
-	return w.readVersion(ctx, v, until)
-}
-
-func (w Worker) readVersion(ctx context.Context, v d.Version, until time.Time) ([]byte, error) {
+func readVersion(ctx context.Context, store Store, v d.Version, until time.Time) ([]byte, error) {
 	if v.ID == "" || v.ID == "null" || v.Size <= 0 || v.Size > d.MaxBytes+(1<<20) {
 		return nil, d.ErrConflict
 	}
-	body, proof, err := w.Objects.Read(ctx, v)
+	body, proof, err := store.Read(ctx, v)
 	if err != nil {
 		return nil, err
 	}

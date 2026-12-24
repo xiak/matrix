@@ -176,14 +176,18 @@ func (s *Store) Read(ctx context.Context, v d.Version) ([]byte, d.Proof, error) 
 	if err != nil {
 		return nil, d.Proof{}, err
 	}
-	body, err := io.ReadAll(io.LimitReader(res.Body, int64(v.Size+1)))
+	// Allocate once from the bounded, independently signed size. Leave space
+	// for ReadFrom's EOF probe so an exact body never doubles the buffer.
+	// Still read through EOF for SDK checksum errors and reject surplus data.
+	body := bytes.NewBuffer(make([]byte, 0, v.Size+bytes.MinRead))
+	n, err := body.ReadFrom(io.LimitReader(res.Body, int64(v.Size+1)))
 	if err != nil {
 		return nil, d.Proof{}, err
 	}
-	if len(body) != v.Size {
+	if n != int64(v.Size) {
 		return nil, d.Proof{}, d.ErrUnproven
 	}
-	return body, proof, nil
+	return body.Bytes(), proof, nil
 }
 
 func (s *Store) readProof(ctx context.Context, v d.Version, res *s3.GetObjectOutput) (d.Proof, error) {

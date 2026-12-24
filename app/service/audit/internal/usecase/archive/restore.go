@@ -19,7 +19,7 @@ func (w Worker) read(ctx context.Context, r Receipt, freshManifest bool) ([]byte
 		return nil, d.ErrConflict
 	}
 	verify := func(v d.Version, want any) error {
-		b, err := w.readVersion(ctx, v, p.RetainUntil)
+		b, err := readVersion(ctx, w.Objects, v, p.RetainUntil)
 		if err != nil {
 			return err
 		}
@@ -38,7 +38,7 @@ func (w Worker) read(ctx context.Context, r Receipt, freshManifest bool) ([]byte
 	// and detached restores must authenticate the documents first.
 	var packed []byte
 	var err error
-	readData := func() { packed, err = w.readVersion(ctx, r.Batch.Data, p.RetainUntil) }
+	readData := func() { packed, err = readVersion(ctx, w.Objects, r.Batch.Data, p.RetainUntil) }
 	var group sync.WaitGroup
 	parallel := freshManifest && p.Restores == nil
 	if parallel {

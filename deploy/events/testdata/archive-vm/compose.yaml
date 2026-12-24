@@ -10,3 +10,10 @@ services:
     tmpfs: !override ["/tmp:rw,nosuid,nodev,noexec,size=180m,uid=1000,gid=1000"]
     mem_limit: 1440m
     cpus: 2
+    # QEMU has no weed CLI. The test probes S3 through the forwarded port.
+    healthcheck: !override
+      disable: true
+  retention:
+    depends_on:
+      seaweed:
+        condition: service_started

@@ -8,7 +8,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def run():
+def run(scenario):
     project = 'matrix-archive-' + secrets.token_hex(8)
     password = secrets.token_hex(24)
     env = dict(os.environ, MATRIX_ARCHIVE_TRIAL_PASSWORD=password)
@@ -25,7 +25,7 @@ def run():
             raise RuntimeError('unexpected database endpoint')
         env['MATRIX_ARCHIVE_TRIAL_PORT'] = port
         for package, case in [('app/service/audit/internal/data/postgres', 'TestArchiveTrialChains'),
-                              ('test/authorityprocess', 'TestArchivePerformance')]:
+                              ('test/authorityprocess', scenario)]:
             result = subprocess.run(['go', 'test', '-json', '-count=1', '-timeout', '6m',
                                      '-run', '^' + case + '$', './' + package], cwd=ROOT,
                                     env=env, stdout=subprocess.PIPE, text=True)
@@ -51,4 +51,5 @@ def run():
 
 
 if __name__ == '__main__':
-    run()
+    run('TestArchivePerformance')
+    run('TestArchivePublicationRecovery')
