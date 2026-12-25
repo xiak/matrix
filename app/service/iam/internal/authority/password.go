@@ -130,6 +130,20 @@ func DefaultPasswordSettings() iamv1.AccountPasswordSettings {
 	return iamv1.AccountPasswordSettings{ExpiryMode: iamv1.PasswordExpiryChange, MinimumLength: minimumPasswordCodePoints, HistoryCount: 1}
 }
 
+// PasswordInputRules makes the same code point and byte limits visible to a
+// password editor. A corrupt policy must not produce weaker hints.
+func PasswordInputRules(settings iamv1.AccountPasswordSettings) (iamv1.PasswordInputRequirements, error) {
+	if iamv1.ValidateAccountPasswordSettings(settings) != nil {
+		return iamv1.PasswordInputRequirements{}, ErrInvalidPasswordSettings
+	}
+	return iamv1.PasswordInputRequirements{
+		APIVersion: iamv1.APIVersion, Kind: "PasswordInputRequirements",
+		MinimumLength: settings.MinimumLength, MaximumLength: maximumPasswordCodePoints, MaximumUTF8Bytes: maximumPasswordBytes,
+		RequireLowercase: settings.RequireLowercase, RequireUppercase: settings.RequireUppercase,
+		RequireDigit: settings.RequireDigit, RequireSymbol: settings.RequireSymbol,
+	}, nil
+}
+
 func ValidatePasswordWithSettings(password iamv1.Secret, settings iamv1.AccountPasswordSettings) error {
 	if iamv1.ValidateAccountPasswordSettings(settings) != nil {
 		return ErrInvalidPasswordSettings

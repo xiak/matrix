@@ -1005,8 +1005,11 @@ func accountAccess(subject SessionCredential, target AccountManagementSnapshot, 
 }
 
 func (service *Authority) CreateAccount(ctx context.Context, credential iamv1.Secret, request iamv1.CreateAccountRequest) (iamv1.Account, error) {
-	if iamv1.ValidateCreateAccountRequest(request) != nil || authority.ValidatePassword(request.InitialPassword) != nil {
+	if iamv1.ValidateCreateAccountRequest(request) != nil {
 		return iamv1.Account{}, ErrInvalidArgument
+	}
+	if authority.ValidatePassword(request.InitialPassword) != nil {
+		return iamv1.Account{}, ErrPasswordRejected
 	}
 	return withAccountAuthorization(service, ctx, credential, iamv1.ActionIAMAccountCreate, iamv1.AuthorizationResourceCollection, iamv1.AuthorizationCollectionCreate,
 		iamv1.ResourceReference{Kind: iamv1.ResourceAccount, ID: "collection"}, request.RequestID,
@@ -1073,8 +1076,11 @@ func (service *Authority) SetAccountStatus(ctx context.Context, credential iamv1
 }
 
 func (service *Authority) RecoverRootCredentials(ctx context.Context, credential iamv1.Secret, id iamv1.AccountID, request iamv1.RecoverRootCredentialsRequest) (iamv1.Account, error) {
-	if iamv1.ValidateID("accountId", string(id)) != nil || iamv1.ValidateRecoverRootCredentialsRequest(request) != nil || authority.ValidatePassword(request.InitialPassword) != nil {
+	if iamv1.ValidateID("accountId", string(id)) != nil || iamv1.ValidateRecoverRootCredentialsRequest(request) != nil {
 		return iamv1.Account{}, ErrInvalidArgument
+	}
+	if authority.ValidatePassword(request.InitialPassword) != nil {
+		return iamv1.Account{}, ErrPasswordRejected
 	}
 	digest, err := digestSanitized("account-root-credentials-recover", struct {
 		AccountID       iamv1.AccountID
@@ -1296,8 +1302,11 @@ func (service *Authority) DeleteUser(ctx context.Context, credential iamv1.Secre
 }
 
 func (service *Authority) ResetUserPassword(ctx context.Context, credential iamv1.Secret, id iamv1.PrincipalID, request iamv1.ResetUserPasswordRequest) (iamv1.User, error) {
-	if iamv1.ValidateID("userId", string(id)) != nil || iamv1.ValidateResetUserPasswordRequest(request) != nil || authority.ValidatePassword(request.InitialPassword) != nil {
+	if iamv1.ValidateID("userId", string(id)) != nil || iamv1.ValidateResetUserPasswordRequest(request) != nil {
 		return iamv1.User{}, ErrInvalidArgument
+	}
+	if authority.ValidatePassword(request.InitialPassword) != nil {
+		return iamv1.User{}, ErrPasswordRejected
 	}
 	digest, err := digestSanitized("principal-password-reset", struct {
 		ID              iamv1.PrincipalID

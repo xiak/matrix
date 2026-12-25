@@ -705,6 +705,15 @@ func validateAccountPasswordSettings(value AccountPasswordSettings, historical b
 	return nil
 }
 
+func ValidatePasswordInputRequirements(value PasswordInputRequirements) error {
+	if value.APIVersion != APIVersion || value.Kind != "PasswordInputRequirements" ||
+		value.MinimumLength < 15 || value.MinimumLength > value.MaximumLength ||
+		value.MaximumLength != 128 || value.MaximumUTF8Bytes != 512 {
+		return errors.New("password input requirements are invalid")
+	}
+	return nil
+}
+
 func ValidatePasswordRequirements(value PasswordRequirements) error {
 	if value.APIVersion != APIVersion || value.Kind != "PasswordRequirements" ||
 		value.MaximumLength != 128 || value.MaximumUTF8Bytes != 512 ||

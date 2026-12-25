@@ -1129,7 +1129,24 @@ S3b正在实施，尚未完整验收。最小可验收结果是：管理员按�
 
 旧的未完成`SECURITY_SETTINGS_UPDATE`证明没有承诺密码段，因此即使Session与预期版本仍有效，也不得验证、消费或通过原requestId重建为新意图；运行时入口和锁内函数均检查完整承诺。保留其原存储状态、时间及已扣尝试预算，不伪造CONSUMED或提前到期的事实。只有原已完成记录及其CONSUMED证明可以按真实旧形状只读；缺段不能成为当前PENDING/PROVED响应或新写入。新的INSERT/更新函数不得产生缺段设置证明，旧无密码参数的写函数删除；普通Role/worker/通知/恢复身份不获得直接修补能力。首次初始化、同版本重放和损坏列集分别判定，重放不能重新填默认值来修复被删改的当前规则。唯一资格投影纳入新规则后自然改变；这不授予旧备份新的恢复资格，也不需要为迁移而撤销所有正常Session。
 
-本人有效要求与管理员配置读取分开。本候选实现`GET /v1/auth/password-requirements`，仅从当前LOGIN_SESSION推导本人，允许真实forced-change临时会话；拒绝query/body和额外`Matrix-Subject-Credential`，不接受accountId/userId或Role/Key/Service载体，不需要取得整账号`security-settings.read`。`POST /v1/auth/challenges/{challengeId}/password-requirements`只接受原`challengeCredential`，拒绝bearer或第二载体，仅当前有效LOGIN或ENROLLMENT的PASSWORD_CHANGE阶段可读，不能据此跨阶段或发行Session。`PasswordRequirements`的`password`复用完整`AccountPasswordSettings`，`maximumLength=128`以Unicode码点计、`maximumUTF8Bytes=512`，`settingsVersion`为当前Account配置版本，`source`封闭为`ACCOUNT|PROTECTED_IDENTITY`；后者必须准确返回固定默认规则。不含hash、历史条目、密码年龄、内部generation或其他用户状态。普通未认证login/realm查询不暴露规则，响应no-store。数据库的两个API专用只读入口分别在原Account→USER屏障后重检真实Session或复用`lock_password_challenge`；私有`user_password_requirements`是规则与来源的单一投影，原写入准备的`user_password_settings`只取其密码段，不另写一套保护身份判断。不读取密码hash来生成提示，不消费尝试、挑战、会话或成功事实。readiness/verify验证实际函数形状、拥有者及权限。requirements是填写提示，不是写许可或可缓存验证结论；最终写入仍以锁内当前规则为准。管理员创建/重置页面按原权限读取账号配置，不为此新增窥探他人密码历史的入口。该API须在精确固定源码独立CI通过后再交付LIVE消费者。
+##### 设置新密码时读取适用规则
+
+本人改密通过 `GET /v1/auth/password-requirements` 从当前登录会话确定身份，首次强制改密会话也可读取。该入口拒绝查询参数、请求体和额外的 `Matrix-Subject-Credential`。处于 LOGIN 或 ENROLLMENT 的 PASSWORD_CHANGE 阶段时，使用 `POST /v1/auth/challenges/{challengeId}/password-requirements`，请求体只含该挑战的 `challengeCredential`，拒绝同时携带会话。两种读取保持 `PasswordRequirements` 契约，`password` 为完整的 `AccountPasswordSettings`，另有 `maximumLength`、`maximumUTF8Bytes`、`settingsVersion` 和 `source`。`ACCOUNT` 采用当前租户配置，`PROTECTED_IDENTITY` 采用固定产品规则。读取不消耗挑战或尝试，不签发会话。登录前不能通过用户名、租户别名或挑战 ID 单独查询规则。
+
+管理表单使用当前登录会话，不需要额外授予读取整套安全设置的权限。下列 GET 不接受请求体、查询参数或第二身份载体。授权范围由当前会话和对应写操作决定。
+
+| 路径 | 使用场景与必要权限 | 规则来源 |
+|---|---|---|
+| `/v1/password-requirements/account-creation` | 独立开户、企业开户的主账号及企业管理员、增开租户。安装级 `iam.account.create` | 新租户产品默认 |
+| `/v1/password-requirements/user-creation` | 在当前租户创建用户。`iam.user.create` | 当前租户的有效配置 |
+| `/v1/password-requirements/user-reset/{userId}` | 对目标用户有 `iam.user.reset-password`，通过现有会话、受保护身份与委派权限边界检查 | 目标用户适用的租户配置 |
+| `/v1/password-requirements/root-recovery/{accountId}` | 对目标租户有 `iam.account.recover-root-credentials`，通过原主账号恢复限制 | 受保护身份固定规则 |
+
+管理响应为 `iam.matrix.xiak.com/v1` 的 `PasswordInputRequirements`。除 `apiVersion`、`kind` 外仅有七个必填字段。`minimumLength` 为 15 至 128，`maximumLength` 为 128，按 Unicode 码点计，`maximumUTF8Bytes` 为 512。`requireLowercase`、`requireUppercase`、`requireDigit`、`requireSymbol` 分别检查 Unicode Ll、Lu、Nd、P 或 S，均须显式返回。控制字符始终禁止，保留原始空格。读取时不传候选密码，不加载目标凭据或历史，不返回账号资料、历史窗口、黑名单或内部版本。响应禁止缓存，切换账户、目标或操作时重新读取。
+
+管理查询沿用 IAM 授权决定及审计。未认证返回 401，没有权限、目标不存在或不可管理统一返回 403。存储规则无效时返回 503。未升级的 IAM 缺少管理入口时，页面可提示无法获取规则，仍由原写入接口最终裁决。禁止用调用人自己的规则代替目标规则。最终写入重新检查授权、规则、版本和适用的历史。新密码被拒绝统一返回 422 `iam.password.rejected`，包括开户两份初始密码相同，不区分命中黑名单、当前密码或具体历史项。结构、认证、并发和过载错误沿用原语义。
+
+部署使用现有 IAM 迁移器执行 apply 和 verify，再切换 API。复用 `iam.lock_managed_user`、`iam.lock_recoverable_root` 和 `iam.user_password_settings`，专用读取函数仅向 IAM API 角色开放。`TestIAMEnterpriseDirectoryPostgres` 验证授权边界、保护身份、临时会话和拒绝原因。`TestIAMSecuritySettingsPostgres` 在真实安全设置变更后跨副本核对创建、重置、本人及挑战路径。隔离副本已用 PostgreSQL 18.4 验证，迁移前后十张身份和组织关系表的行数与内容一致。
 
 所有实际密码写入沿原owner一次替换，不保留固定旧规则旁路：
 

@@ -91,6 +91,15 @@ func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
 	open["account"].(fields)["displayName"] = accountName
 	open["account"].(fields)["rootDisplayName"] = "Root <A&B>\u2028owner\u2029name"
 	call(platform, "enterprises", nil, 200, nil)
+	const rulesPath = "password-requirements/"
+	var product iamv1.PasswordInputRequirements
+	call(platform, rulesPath+"account-creation", nil, 200, &product)
+	if product != (iamv1.PasswordInputRequirements{APIVersion: iamv1.APIVersion, Kind: "PasswordInputRequirements",
+		MinimumLength: 15, MaximumLength: 128, MaximumUTF8Bytes: 512}) {
+		t.Fatal("account provisioning did not display the protected product rules")
+	}
+	call(platform, rulesPath+"root-recovery/"+string(document.Organization.ID), nil, 403, nil)
+	call(platform, rulesPath+"root-recovery/absent", nil, 403, nil)
 	call(platform, "accounts/"+string(document.Organization.ID)+"/enterprise", nil, 200, nil)
 	legacy := account("legacy", "oldroot")
 	legacy["requestId"] = "legacy-open"
@@ -105,7 +114,11 @@ func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
 	call(platform, "enterprise", nil, 403, nil)
 	call(platform, "enterprises", fields{"id": "bad id", "requestId": "invalid"}, 422, nil)
 	open["administrator"].(fields)["initialPassword"] = rootSecret
-	call(platform, "enterprises", open, 422, nil)
+	var rejected iamv1.Problem
+	call(platform, "enterprises", open, 422, &rejected)
+	if rejected.Code != "iam.password.rejected" {
+		t.Fatal("shared initial password must produce the opaque password rejection")
+	}
 	open["administrator"].(fields)["initialPassword"] = managerSecret
 
 	// Inject a failure after account, USER, boundary, membership and outbox
@@ -167,10 +180,21 @@ func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
 	call("", "auth/login", fields{"loginName": "owner@acme-main", "password": rootSecret, "requestId": "wrong-root"}, 401, nil)
 	call("", "auth/login", fields{"loginName": "director", "password": managerSecret, "requestId": "wrong-user"}, 401, nil)
 	root := localRecoveryLogin(t, h, "owner", rootSecret, true)
+	var protected iamv1.PasswordInputRequirements
+	call(platform, rulesPath+"root-recovery/acme-main", nil, 200, &protected)
+	if protected != product {
+		t.Fatal("root recovery projected tenant rules")
+	}
+	call(root, rulesPath+"user-creation", nil, 403, nil)
 	root = localRecoveryChangePassword(t, h, root, rootSecret, "Owner!new-credential-2026")
+	call(root, rulesPath+"root-recovery/acme-main", nil, 403, nil)
+	call(root, rulesPath+"account-creation", nil, 403, nil)
+	call(root, rulesPath+"user-reset/"+string(detail.Accounts[0].RootIdentity.PrincipalID), nil, 403, nil)
 	call(root, "enterprise", nil, 403, nil)
 	call(root, "enterprises", nil, 403, nil)
 	director := localRecoveryLogin(t, h, "director@acme-main", managerSecret, true)
+	call(director, "auth/password-requirements", nil, 200, nil)
+	call(director, rulesPath+"user-creation", nil, 403, nil)
 	call(director, "enterprise", nil, 403, nil)
 	director = localRecoveryChangePassword(t, h, director, managerSecret, "New!independent.secret-2026")
 	var identity iamv1.CurrentIdentity
@@ -209,6 +233,20 @@ func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
 	createUser["permissionBoundary"] = fields{"policyId": identity.PermissionBoundary.Policy.PolicyID, "policyResourceVersion": boundary}
 	var user iamv1.User
 	call(director, "users", createUser, 201, &user)
+	var createdRules, resetRules iamv1.PasswordInputRequirements
+	call(director, rulesPath+"user-creation", nil, 200, &createdRules)
+	call(director, rulesPath+"user-reset/"+string(user.ID), nil, 403, nil)
+	call(root, rulesPath+"user-reset/"+string(user.ID), nil, 200, &resetRules)
+	if createdRules != product || createdRules != resetRules {
+		t.Fatal("initial account settings were not reflected in creation and reset")
+	}
+	call(root, rulesPath+"user-reset/absent", nil, 403, nil)
+	var reused iamv1.Problem
+	call(root, "users/"+string(user.ID)+":reset-password", fields{"requestId": "alice-reused", "resourceVersion": user.ResourceVersion,
+		"initialPassword": memberSecret}, 422, &reused)
+	if reused.Code != rejected.Code || reused.Title != rejected.Title || reused.Type != rejected.Type {
+		t.Fatal("reused password response did not preserve the opaque password rejection")
+	}
 	const memberName = "Alice <QA & R&D>"
 	call(director, "users/"+string(user.ID)+":update", fields{"displayName": memberName, "resourceVersion": user.ResourceVersion, "requestId": "alice-profile"}, 200, &user)
 	if user.DisplayName != memberName {
@@ -522,6 +560,7 @@ func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
 	}
 	otherRoot := localRecoveryLogin(t, h, second.RootIdentity.LoginName, rootSecret, true)
 	otherRoot = localRecoveryChangePassword(t, h, otherRoot, rootSecret, "Separate#AccountCredential-2026")
+	call(otherRoot, rulesPath+"user-reset/"+string(user.ID), nil, 403, nil)
 	call(otherRoot, "enterprise", nil, 403, nil)
 	call("", "auth/login", fields{"loginName": "director@" + string(second.ID), "password": "New!independent.secret-2026", "requestId": "cross-login"}, 401, nil)
 	call(platform, "enterprises", fields{"id": "other", "displayName": "Other", "accountLimit": 1, "account": account("other-main", "independent"),

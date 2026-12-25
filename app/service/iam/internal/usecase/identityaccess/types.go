@@ -3,6 +3,7 @@ package identityaccess
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	auditv1 "github.com/xiak/matrix/api/audit/v1"
@@ -12,6 +13,7 @@ import (
 
 var (
 	ErrInvalidArgument      = errors.New("IAM argument is invalid")
+	ErrPasswordRejected     = fmt.Errorf("%w: new password rejected", ErrInvalidArgument)
 	ErrUnauthenticated      = errors.New("IAM authentication failed")
 	ErrForbidden            = errors.New("IAM authorization denied")
 	ErrConflict             = errors.New("IAM state conflicts with the request")
@@ -132,6 +134,7 @@ type Transaction interface {
 	RevokeOtherSessions(context.Context, OtherSessionRevocationMutation) (iamv1.RevokeOtherSessionsResponse, error)
 	CreateUser(context.Context, UserMutation) (iamv1.User, error)
 	ReadUserCreationPasswordSettings(context.Context, AccountRead) (iamv1.AccountPasswordSettings, uint64, error)
+	ReadPasswordTargetSettings(context.Context, AccountRead, iamv1.Action, string) (iamv1.AccountPasswordSettings, error)
 	LookupPolicy(context.Context, iamv1.AccountID, iamv1.PolicyID) (iamv1.Policy, bool, error)
 	LookupPolicyAttachment(context.Context, iamv1.AccountID, iamv1.PolicyAttachmentID) (iamv1.PolicyAttachment, bool, error)
 	LookupPolicyAttachmentChangeReference(context.Context, PolicyAttachmentChangeLookup) (PolicyAttachmentChangeReference, bool, error)

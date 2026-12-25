@@ -403,7 +403,11 @@ func buildPaths() object {
 		"/v1/auth/password": object{"post": mutationOperation(
 			"changePassword", "Change the current user password", "ChangePasswordRequest", "ChangePasswordResponse", "200", nil, nil,
 		)},
-		"/v1/auth/password-requirements": object{"get": readOperation("passwordRequirements", "Observe the actual login session user's effective new-password rules, including forced-change sessions; no identity selector or write permit", "PasswordRequirements", nil, nil)},
+		"/v1/auth/password-requirements":                      object{"get": readOperation("passwordRequirements", "Observe the actual login session user's effective new-password rules, including forced-change sessions; no identity selector or write permit", "PasswordRequirements", nil, nil)},
+		"/v1/password-requirements/account-creation":          object{"get": readOperation("accountCreationPasswordRequirements", "Product rules for provisioning a new account, including enterprise opening and account addition. Requires iam.account.create.", "PasswordInputRequirements", nil, nil)},
+		"/v1/password-requirements/user-creation":             object{"get": readOperation("userCreationPasswordRequirements", "New USER rules in the authenticated account. Requires iam.user.create.", "PasswordInputRequirements", nil, nil)},
+		"/v1/password-requirements/user-reset/{userId}":       object{"get": readOperation("userResetPasswordRequirements", "Rules for this manageable USER. Requires iam.user.reset-password and the target management boundary.", "PasswordInputRequirements", nil, []any{openapi31.PathIDParameter("userId")})},
+		"/v1/password-requirements/root-recovery/{accountId}": object{"get": readOperation("rootRecoveryPasswordRequirements", "Protected identity rules for this recoverable account root. Requires iam.account.recover-root-credentials.", "PasswordInputRequirements", nil, []any{openapi31.PathIDParameter("accountId")})},
 		"/v1/users": object{"get": readOperation("listUsers", "List manageable users and their bounded direct policy attachments in the current account", "UserList", nil, accountPageParameters()), "post": mutationOperation(
 			"createUser", "Create an account user", "CreateUserRequest", "User", "201", nil, nil,
 		)},
@@ -567,6 +571,10 @@ func mutationOperation(
 ) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "409", "413", "415", "422", "500", "503")
 	responses[status] = openapi31.JSONResponse("Command completed.", responseSchema)
+	switch operationID {
+	case "createAccount", "createEnterprise", "addEnterpriseAccount", "createUser", "resetUserPassword", "recoverRootCredentials", "changePassword", "changeChallengePassword":
+		responses["422"] = object{"$ref": "#/components/responses/ProblemResponse", "description": "Invalid argument or iam.password.rejected for an inadmissible new password. No blocklist or history detail is disclosed."}
+	}
 	if operationID == "watchPersonalNotifications" {
 		responses["429"] = object{"description": "Inbox observer limit reached. Back off and retry.", "content": object{"application/problem+json": object{"schema": openapi31.Ref("Problem")}}}
 	}
@@ -638,6 +646,9 @@ func readOperation(
 	parameters []any,
 ) object {
 	responses := openapi31.ProblemResponses("401", "403", "500", "503")
+	if responseSchema == "PasswordInputRequirements" {
+		responses = openapi31.ProblemResponses("400", "401", "403", "422", "500", "503")
+	}
 	switch operationID {
 	case "getEnterprise", "getAccountEnterprise", "listEnterpriseAccounts", "listPersonalNotifications":
 		responses = openapi31.ProblemResponses("400", "401", "403", "404", "422", "500", "503")
@@ -884,6 +895,7 @@ func structContracts() map[string]reflect.Type {
 		"AccountSecuritySettings":                       openapi31.StructType[iamv1.AccountSecuritySettings](),
 		"AccountPasswordSettings":                       openapi31.StructType[iamv1.AccountPasswordSettings](),
 		"PasswordRequirements":                          openapi31.StructType[iamv1.PasswordRequirements](),
+		"PasswordInputRequirements":                     openapi31.StructType[iamv1.PasswordInputRequirements](),
 		"ChallengePasswordRequirementsRequest":          openapi31.StructType[iamv1.ChallengePasswordRequirementsRequest](),
 		"SecuritySettingsUpdateIntent":                  openapi31.StructType[iamv1.SecuritySettingsUpdateIntent](),
 		"UpdateAccountSecuritySettingsRequest":          openapi31.StructType[iamv1.UpdateAccountSecuritySettingsRequest](),
@@ -1163,12 +1175,12 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 	if owner == "UserManagementCompletion" && jsonName == "expectedResourceVersion" {
 		return object{"type": "integer", "minimum": 1, "maximum": uint64(9007199254740990)}
 	}
-	if owner == "PasswordRequirements" {
+	if owner == "PasswordRequirements" || owner == "PasswordInputRequirements" {
 		switch jsonName {
 		case "apiVersion":
 			return object{"type": "string", "const": iamv1.APIVersion}
 		case "kind":
-			return object{"type": "string", "const": "PasswordRequirements"}
+			return object{"type": "string", "const": owner}
 		case "maximumLength":
 			return object{"type": "integer", "const": 128}
 		case "maximumUTF8Bytes":
@@ -1179,7 +1191,7 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 			return object{"type": "string", "enum": []string{"ACCOUNT", "PROTECTED_IDENTITY"}}
 		}
 	}
-	if owner == "AccountPasswordSettings" {
+	if owner == "AccountPasswordSettings" || owner == "PasswordInputRequirements" {
 		switch jsonName {
 		case "minimumLength":
 			return object{"type": "integer", "minimum": 15, "maximum": 128}
@@ -1923,6 +1935,7 @@ func applySemanticOverlays(schemas object) {
 			"operation": object{"const": string(iamv1.AccountLifecycleRecoverRootCredentials)}, "expectedResourceVersion": object{"minimum": 1},
 		}},
 	}
+	schemas["PasswordInputRequirements"].(object)["description"] = "Public form hints for an authorized operation. Length counts Unicode code points, with a separate UTF-8 byte limit. No control characters. Letter classes Ll and Lu, digits Nd, symbols P or S. Writes recheck current rules and eligibility."
 	schemas["PasswordRequirements"].(object)["description"] = "Current self-only password rules, measured in Unicode code points and UTF-8 bytes. An observation, never a write permit; final replacement rechecks current qualification and settings."
 	schemas["PasswordRequirements"].(object)["oneOf"] = []any{
 		object{"properties": object{"source": object{"const": "ACCOUNT"}}},

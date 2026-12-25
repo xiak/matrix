@@ -1155,6 +1155,20 @@ func (value *transaction) ReadUserCreationPasswordSettings(ctx context.Context, 
 	return settings, version, nil
 }
 
+func (value *transaction) ReadPasswordTargetSettings(ctx context.Context, read identityaccess.AccountRead, action iamv1.Action, id string) (iamv1.AccountPasswordSettings, error) {
+	var encoded []byte
+	err := value.tx.QueryRow(ctx, "SELECT iam.read_password_target_settings($1,$2,$3,$4,$5,$6)",
+		read.AccountID, read.ActorPrincipalID, read.ActorSessionID, read.DecisionID, action, id).Scan(&encoded)
+	if err != nil {
+		return iamv1.AccountPasswordSettings{}, mapAuthorizationDatabaseError("read password target settings", err)
+	}
+	var settings iamv1.AccountPasswordSettings
+	if json.Unmarshal(encoded, &settings) != nil || iamv1.ValidateAccountPasswordSettings(settings) != nil {
+		return iamv1.AccountPasswordSettings{}, identityaccess.ErrUnavailable
+	}
+	return settings, nil
+}
+
 func (value *transaction) CreateUser(
 	ctx context.Context,
 	mutation identityaccess.UserMutation,

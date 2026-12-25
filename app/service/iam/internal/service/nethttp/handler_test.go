@@ -1107,6 +1107,68 @@ func TestIAMHTTPPolicyDirectoriesDeriveScopeOnlyFromRoute(t *testing.T) {
 	}
 }
 
+func TestPasswordInputRequirementsAreTargetBoundAndSecretFree(t *testing.T) {
+	const base = "/v1/password-requirements/"
+	valid := iamv1.PasswordInputRequirements{APIVersion: iamv1.APIVersion, Kind: "PasswordInputRequirements",
+		MinimumLength: 22, MaximumLength: 128, MaximumUTF8Bytes: 512, RequireDigit: true}
+	for _, test := range []struct {
+		path   string
+		action iamv1.Action
+		target string
+	}{
+		{"account-creation", iamv1.ActionIAMAccountCreate, ""},
+		{"user-creation", iamv1.ActionIAMUserCreate, ""},
+		{"user-reset/person-1", iamv1.ActionIAMUserPasswordReset, "person-1"},
+		{"root-recovery/team-2", iamv1.ActionIAMAccountRootCredentialsRecover, "team-2"},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			workflow := newHTTPWorkflow(t)
+			workflow.passwordInput = valid
+			handler := newTestHandler(t, workflow)
+			for _, invalid := range []struct {
+				method, query, body, auth, subject string
+				status                             int
+			}{
+				{"GET", "", "", "", "", 401},
+				{"POST", "", "{}", "Bearer test-only", "", 405},
+				{"GET", "?accountId=other", "", "Bearer test-only", "", 400},
+				{"GET", "", `{"password":"must-not-be-read"}`, "Bearer test-only", "", 400},
+				{"GET", "", "", "Bearer test-only", "second", 400},
+			} {
+				request := httptest.NewRequest(invalid.method, base+test.path+invalid.query, strings.NewReader(invalid.body))
+				if invalid.auth != "" {
+					request.Header.Set("Authorization", invalid.auth)
+				}
+				if invalid.subject != "" {
+					request.Header.Set("Matrix-Subject-Credential", invalid.subject)
+				}
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, request)
+				if w.Code != invalid.status || workflow.passwordRequirementsCalls != 0 ||
+					w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), "must-not-be-read") {
+					t.Fatalf("unexpected input handling: %d want %d", w.Code, invalid.status)
+				}
+			}
+			request := httptest.NewRequest(http.MethodGet, base+test.path, nil)
+			request.Header.Set("Authorization", "Bearer test-only")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, request)
+			var result iamv1.PasswordInputRequirements
+			if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &result) != nil ||
+				result != valid || workflow.passwordRequirementsCalls != 1 || workflow.passwordAction != test.action ||
+				workflow.passwordTarget != test.target || !workflow.passwordRequirementsBearer.Present() {
+				t.Fatal("wrong password rule projection or authority")
+			}
+			workflow.passwordInput.MaximumLength = 1024
+			w = httptest.NewRecorder()
+			handler.ServeHTTP(w, request)
+			if w.Code != 503 || strings.Contains(w.Body.String(), "minimumLength") {
+				t.Fatal("invalid authority response was exposed")
+			}
+		})
+	}
+}
+
 func TestIAMHTTPPasswordRequirementsKeepOneIdentityCarrier(t *testing.T) {
 	const own = "/v1/auth/password-requirements"
 	const challenge = "/v1/auth/challenges/challenge-one/password-requirements"
@@ -2789,6 +2851,9 @@ type httpWorkflow struct {
 	userManagementCommand           string
 	userManagementVersion           uint64
 	passwordRequirements            iamv1.PasswordRequirements
+	passwordInput                   iamv1.PasswordInputRequirements
+	passwordAction                  iamv1.Action
+	passwordTarget                  string
 	passwordRequirementsCalls       int
 	passwordRequirementsError       error
 	passwordRequirementsBearer      iamv1.Secret
@@ -3647,6 +3712,13 @@ func (workflow *httpWorkflow) RevokePolicyAttachment(
 		APIVersion: iamv1.APIVersion, Kind: "Revocation", ID: string(id),
 		ResourceVersion: 2, RevokedAt: workflow.login.Session.IssuedAt,
 	}, nil
+}
+
+func (workflow *httpWorkflow) PasswordInputRequirements(_ context.Context, credential iamv1.Secret, action iamv1.Action, id, _ string) (iamv1.PasswordInputRequirements, error) {
+	workflow.passwordRequirementsCalls++
+	workflow.passwordRequirementsBearer = credential
+	workflow.passwordAction, workflow.passwordTarget = action, id
+	return workflow.passwordInput, workflow.passwordRequirementsError
 }
 
 func (workflow *httpWorkflow) PasswordRequirements(_ context.Context, credential iamv1.Secret) (iamv1.PasswordRequirements, error) {

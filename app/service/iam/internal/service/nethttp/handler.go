@@ -151,6 +151,7 @@ type Workflow interface {
 	RevokeOtherSessions(context.Context, iamv1.Secret, iamv1.RevokeSessionRequest) (iamv1.RevokeOtherSessionsResponse, error)
 	ChangePassword(context.Context, iamv1.Secret, iamv1.ChangePasswordRequest) (iamv1.ChangePasswordResponse, error)
 	PasswordRequirements(context.Context, iamv1.Secret) (iamv1.PasswordRequirements, error)
+	PasswordInputRequirements(context.Context, iamv1.Secret, iamv1.Action, string, string) (iamv1.PasswordInputRequirements, error)
 	ChallengePasswordRequirements(context.Context, string, iamv1.ChallengePasswordRequirementsRequest) (iamv1.PasswordRequirements, error)
 	NotificationContact(context.Context, iamv1.Secret) (iamv1.NotificationContact, error)
 	NotificationVerification(context.Context, iamv1.Secret, string) (iamv1.NotificationContactVerification, error)
@@ -275,6 +276,10 @@ func NewHandler(workflow Workflow, config Config) (http.Handler, error) {
 	routes.HandleFunc("/v1/auth/sessions/", value.revokeOwnSession)
 	routes.HandleFunc("/v1/auth/password", value.changePassword)
 	routes.HandleFunc("/v1/auth/password-requirements", value.passwordRequirements)
+	routes.HandleFunc("/v1/password-requirements/account-creation", value.passwordInputRequirements)
+	routes.HandleFunc("/v1/password-requirements/user-creation", value.passwordInputRequirements)
+	routes.HandleFunc("/v1/password-requirements/user-reset/{userId}", value.passwordInputRequirements)
+	routes.HandleFunc("/v1/password-requirements/root-recovery/{accountId}", value.passwordInputRequirements)
 	routes.HandleFunc("/v1/auth/notification-contact", value.notificationContact)
 	routes.HandleFunc("/v1/auth/notification-contact/verifications", value.startNotificationVerification)
 	routes.HandleFunc("/v1/auth/notification-contact/replacements", value.startNotificationContactReplacement)
@@ -1022,6 +1027,42 @@ func (value *handler) passwordRequirements(response http.ResponseWriter, request
 		return
 	}
 	writeJSON(response, http.StatusOK, result)
+}
+
+func (value *handler) passwordInputRequirements(w http.ResponseWriter, r *http.Request) {
+	if !value.requireMethod(w, r, http.MethodGet) || !rejectQueryAndBody(w, r) {
+		return
+	}
+	if len(r.Header.Values("Matrix-Subject-Credential")) != 0 {
+		writeProblem(w, requestID(r), http.StatusBadRequest, "iam.header.unsupported", "IAM header unsupported")
+		return
+	}
+	credential, ok := bearerCredential(w, r)
+	if !ok {
+		return
+	}
+	var action iamv1.Action
+	var id string
+	switch r.Pattern {
+	case "/v1/password-requirements/account-creation":
+		action = iamv1.ActionIAMAccountCreate
+	case "/v1/password-requirements/user-creation":
+		action = iamv1.ActionIAMUserCreate
+	case "/v1/password-requirements/user-reset/{userId}":
+		action, id = iamv1.ActionIAMUserPasswordReset, r.PathValue("userId")
+	case "/v1/password-requirements/root-recovery/{accountId}":
+		action, id = iamv1.ActionIAMAccountRootCredentialsRecover, r.PathValue("accountId")
+	}
+	rules, err := value.workflow.PasswordInputRequirements(r.Context(), credential, action, id, requestID(r))
+	if err != nil {
+		value.writeError(w, r, err)
+		return
+	}
+	if iamv1.ValidatePasswordInputRequirements(rules) != nil {
+		value.writeError(w, r, identityaccess.ErrUnavailable)
+		return
+	}
+	writeJSON(w, http.StatusOK, rules)
 }
 
 func (value *handler) changePassword(response http.ResponseWriter, request *http.Request) {
@@ -2454,6 +2495,8 @@ func (value *handler) requireMethod(
 func (value *handler) writeError(response http.ResponseWriter, request *http.Request, err error) {
 	requestID := requestID(request)
 	switch {
+	case errors.Is(err, identityaccess.ErrPasswordRejected):
+		writeProblem(response, requestID, http.StatusUnprocessableEntity, "iam.password.rejected", "IAM new password rejected")
 	case errors.Is(err, identityaccess.ErrInvalidArgument):
 		writeProblem(response, requestID, http.StatusUnprocessableEntity, "iam.argument.invalid", "IAM argument invalid")
 	case errors.Is(err, identityaccess.ErrUnauthenticated):

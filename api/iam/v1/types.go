@@ -253,6 +253,20 @@ type AccountPasswordSettings struct {
 	ExpiryMode       PasswordExpiryMode `json:"expiryMode"`
 }
 
+// PasswordInputRequirements is the public admission projection for an
+// authorized management form. It never identifies a user or grants a write.
+type PasswordInputRequirements struct {
+	APIVersion       string `json:"apiVersion"`
+	Kind             string `json:"kind"`
+	MinimumLength    int    `json:"minimumLength"`
+	MaximumLength    int    `json:"maximumLength"`
+	MaximumUTF8Bytes int    `json:"maximumUTF8Bytes"`
+	RequireLowercase bool   `json:"requireLowercase"`
+	RequireUppercase bool   `json:"requireUppercase"`
+	RequireDigit     bool   `json:"requireDigit"`
+	RequireSymbol    bool   `json:"requireSymbol"`
+}
+
 // PasswordRequirements describes this authenticated USER's current rules.
 // It is an observation, not a permit or another user's security settings.
 type PasswordRequirements struct {

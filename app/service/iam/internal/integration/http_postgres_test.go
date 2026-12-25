@@ -11068,9 +11068,18 @@ func testIAMTOTPEnrollmentPostgres(t *testing.T, mode string) {
 						t.Fatal("other replica did not observe current effective password rules")
 					}
 					t.Run("configured-password-writers", func(t *testing.T) {
+						expectedRules := iamv1.PasswordInputRequirements{APIVersion: iamv1.APIVersion, Kind: "PasswordInputRequirements",
+							MinimumLength: update.Password.MinimumLength, MaximumLength: 128, MaximumUTF8Bytes: 512,
+							RequireUppercase: update.Password.RequireUppercase, RequireLowercase: update.Password.RequireLowercase,
+							RequireDigit: update.Password.RequireDigit, RequireSymbol: update.Password.RequireSymbol}
+						var creationRules, resetRules iamv1.PasswordInputRequirements
+						callMFA(secondHandler, http.MethodGet, "/v1/password-requirements/user-creation", qualified.Credential, nil, http.StatusOK, &creationRules)
+						if creationRules != expectedRules {
+							t.Fatal("user creation did not observe the authorized account's current rules")
+						}
 						create := iamv1.CreateUserRequest{LoginName: "password-rules-target", DisplayName: "Rules target", RequestID: "settings-password-create",
 							InitialPassword: iamHTTPSecret(t, "Short-Password-83!"), PermissionBoundary: delegatedBoundary}
-						if _, err := secondService.CreateUser(ctx, qualified.Credential, create); !errors.Is(err, identityaccess.ErrInvalidArgument) {
+						if _, err := secondService.CreateUser(ctx, qualified.Credential, create); !errors.Is(err, identityaccess.ErrPasswordRejected) {
 							t.Fatal("creation ignored current length requirement", err)
 						}
 						create.InitialPassword = iamHTTPSecret(t, "long lowercase password without required classes")
@@ -11084,7 +11093,11 @@ func testIAMTOTPEnrollmentPostgres(t *testing.T, mode string) {
 						}
 						reset := iamv1.ResetUserPasswordRequest{ResourceVersion: created.ResourceVersion, RequestID: "settings-password-reset",
 							InitialPassword: iamHTTPSecret(t, "Short-Password-94!")}
-						if _, err := service.ResetUserPassword(ctx, qualified.Credential, created.ID, reset); !errors.Is(err, identityaccess.ErrInvalidArgument) {
+						callMFA(firstHandler, http.MethodGet, "/v1/password-requirements/user-reset/"+string(created.ID), qualified.Credential, nil, http.StatusOK, &resetRules)
+						if resetRules != expectedRules {
+							t.Fatal("delegated reset used different rules than the target's current account")
+						}
+						if _, err := service.ResetUserPassword(ctx, qualified.Credential, created.ID, reset); !errors.Is(err, identityaccess.ErrPasswordRejected) {
 							t.Fatal("administrator reset bypassed Account rules", err)
 						}
 						reset.InitialPassword = iamHTTPSecret(t, "Settings-New-User-Reset-Password-945!")

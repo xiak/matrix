@@ -744,6 +744,79 @@ func TestPasswordChangeRejectsRecentHistoryAndAStalePreparedHead(t *testing.T) {
 	}
 }
 
+func TestPasswordInputRequirementsBindActionTargetAndLiveSettings(t *testing.T) {
+	ctx := t.Context()
+	tx := newCoreTransaction()
+	service, err := newCoreAuthority(&coreRepository{transaction: tx}, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	document := coreBootstrap(t)
+	if _, err := service.Bootstrap(ctx, document); err != nil {
+		t.Fatal(err)
+	}
+	login, err := service.Login(ctx, iamv1.LoginRequest{LoginName: "admin", Password: document.Administrator.Password, RequestID: "editor-login"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(action iamv1.Action, target string, want iamv1.PasswordInputRequirements, failure error) {
+		t.Helper()
+		actual, err := service.PasswordInputRequirements(ctx, login.Credential, action, target, "editor-read")
+		if !errors.Is(err, failure) || actual != want {
+			t.Fatalf("unexpected rules for %s, %q: %+v %v", action, target, actual, err)
+		}
+	}
+	var none iamv1.PasswordInputRequirements
+	check(iamv1.ActionIAMUserCreate, "", none, ErrForbidden)
+	if _, err := service.ChangePassword(ctx, login.Credential, iamv1.ChangePasswordRequest{
+		CurrentPassword: document.Administrator.Password, NewPassword: coreSecret(t, "User-Input-Requirements-93!"), RequestID: "editor-login-change",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check(iamv1.ActionIAMUserRead, "target", none, ErrInvalidArgument)
+	check(iamv1.ActionIAMAccountCreate, "another", none, ErrInvalidArgument)
+	check(iamv1.ActionIAMUserCreate, "another", none, ErrInvalidArgument)
+	check(iamv1.ActionIAMUserPasswordReset, "", none, ErrInvalidArgument)
+	check(iamv1.ActionIAMAccountRootCredentialsRecover, "bad/id", none, ErrInvalidArgument)
+	product := iamv1.PasswordInputRequirements{APIVersion: iamv1.APIVersion, Kind: "PasswordInputRequirements",
+		MinimumLength: 15, MaximumLength: 128, MaximumUTF8Bytes: 512}
+	check(iamv1.ActionIAMAccountCreate, "", product, nil)
+	config := iamv1.AccountPasswordSettings{MinimumLength: 28, RequireLowercase: true, RequireUppercase: true,
+		RequireDigit: true, RequireSymbol: true, HistoryCount: 24, MaxAgeDays: 90, ExpiryMode: iamv1.PasswordExpiryAdminReset}
+	expected := product
+	expected.MinimumLength = 28
+	expected.RequireLowercase, expected.RequireUppercase, expected.RequireDigit, expected.RequireSymbol = true, true, true, true
+	version := uint64(2)
+	tx.userCreationSettings = func(AccountRead) (iamv1.AccountPasswordSettings, uint64, error) {
+		return config, version, nil
+	}
+	check(iamv1.ActionIAMUserCreate, "", expected, nil)
+	version = 0
+	check(iamv1.ActionIAMUserCreate, "", none, ErrUnavailable)
+	tx.passwordTargetSettings = func(read AccountRead, action iamv1.Action, id string) (iamv1.AccountPasswordSettings, error) {
+		if read.AccountID != login.Session.AccountID || read.ActorSessionID != login.Session.ID ||
+			read.ActorPrincipalID != login.Session.PrincipalID || read.DecisionID == "" {
+			t.Fatal("management read omitted actor or authorization binding")
+		}
+		switch {
+		case action == iamv1.ActionIAMUserPasswordReset && id == "member":
+			return config, nil
+		case action == iamv1.ActionIAMAccountRootCredentialsRecover && id == "tenant":
+			return authority.DefaultPasswordSettings(), nil
+		case action == iamv1.ActionIAMAccountRootCredentialsRecover && id == "malformed":
+			return config, nil
+		default:
+			return config, ErrForbidden
+		}
+	}
+	check(iamv1.ActionIAMAccountRootCredentialsRecover, "tenant", product, nil)
+	check(iamv1.ActionIAMAccountRootCredentialsRecover, "malformed", none, ErrUnavailable)
+	check(iamv1.ActionIAMUserPasswordReset, "member", expected, nil)
+	check(iamv1.ActionIAMUserPasswordReset, "unknown", none, ErrForbidden)
+	config.MinimumLength = 14
+	check(iamv1.ActionIAMUserPasswordReset, "member", none, ErrUnavailable)
+}
+
 func TestUserCreationUsesAccountRulesOutsideTheTransaction(t *testing.T) {
 	tx := newCoreTransaction()
 	repository := &coreRepository{transaction: tx}
@@ -4387,6 +4460,7 @@ type coreTransaction struct {
 	userManagementCompletionRead     func(AccountRead, iamv1.PrincipalID, iamv1.UserManagementOperation, string, uint64) (iamv1.UserManagementCompletion, error)
 	accountLifecycleCompletionRead   func(AccountRead, iamv1.AccountID, iamv1.AccountLifecycleOperation, string, uint64) (iamv1.AccountLifecycleCompletion, error)
 	userCreationSettings             func(AccountRead) (iamv1.AccountPasswordSettings, uint64, error)
+	passwordTargetSettings           func(AccountRead, iamv1.Action, string) (iamv1.AccountPasswordSettings, error)
 	userCreationMutation             *UserMutation
 	userChange                       func(UserChange) (iamv1.User, error)
 	rootPasswordRead                 func(AccountRead, iamv1.AccountID, uint64) (iamv1.RootIdentity, PasswordReplacementMaterial, error)
@@ -4629,6 +4703,10 @@ func (transaction *coreTransaction) hasAuthorizationDecision(id iamv1.DecisionID
 		}
 	}
 	return false
+}
+
+func (transaction *coreTransaction) ReadPasswordTargetSettings(_ context.Context, read AccountRead, action iamv1.Action, id string) (iamv1.AccountPasswordSettings, error) {
+	return transaction.passwordTargetSettings(read, action, id)
 }
 
 func (transaction *coreTransaction) ReadUserCreationPasswordSettings(_ context.Context, read AccountRead) (iamv1.AccountPasswordSettings, uint64, error) {

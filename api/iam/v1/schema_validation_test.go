@@ -292,6 +292,42 @@ func assertCurrentCapabilitySchema(t *testing.T, name string, value any) {
 	}
 }
 
+func TestPasswordInputRequirementsExposeOnlyAdmissionFields(t *testing.T) {
+	schema := compileIAMOpenAPISchema(t, loadIAMOpenAPI(t), "PasswordInputRequirements")
+	valid := PasswordInputRequirements{APIVersion: APIVersion, Kind: "PasswordInputRequirements", MinimumLength: 15,
+		MaximumLength: 128, MaximumUTF8Bytes: 512, RequireLowercase: true, RequireDigit: true}
+	for _, test := range []struct {
+		field string
+		value any
+	}{
+		{"", nil}, {"minimumLength", 14}, {"minimumLength", 129}, {"maximumLength", 256},
+		{"kind", "PasswordRequirements"}, {"maximumUTF8Bytes", 1024}, {"requireSymbol", nil}, {"requireDigit", (*bool)(nil)},
+		{"historyCount", 3}, {"source", "ACCOUNT"}, {"userId", "someone"}, {"password", "never"},
+	} {
+		raw, err := json.Marshal(valid)
+		var object map[string]any
+		if err != nil || json.Unmarshal(raw, &object) != nil || len(object) != 9 {
+			t.Fatal("unexpected admission shape")
+		}
+		if test.value != nil {
+			object[test.field] = test.value
+		} else {
+			delete(object, test.field)
+		}
+		raw, err = json.Marshal(object)
+		var document any
+		if err != nil || json.Unmarshal(raw, &document) != nil {
+			t.Fatal("invalid schema fixture")
+		}
+		var got PasswordInputRequirements
+		accept := test.field == ""
+		if (json.Unmarshal(raw, &got) == nil) != accept || (schema.Validate(document) == nil) != accept ||
+			(accept && got != valid) {
+			t.Fatalf("OpenAPI and codec must enforce closed password rules: %s", test.field)
+		}
+	}
+}
+
 func TestPasswordRequirementsSchemasAndCodecExposeOnlyEffectiveRules(t *testing.T) {
 	api := loadIAMOpenAPI(t)
 	schema := compileIAMOpenAPISchema(t, api, "PasswordRequirements")

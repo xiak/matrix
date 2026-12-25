@@ -27,6 +27,8 @@
 
 ### 企业归属与本地目录
 
+开户、创建用户、重置密码和恢复主账号时的规则读取、拒绝原因及授权要求见 [IAM-009 设置新密码时读取适用规则](FEAT-IAM-009-security-governance.md#设置新密码时读取适用规则)。
+
 遵循 [ADR-0005 §2.7](../../architecture/ADR-0005-cloud-solutions.md#27-统一云账号与独立成本责任)。`Enterprise` 保存企业资料、首租户、指定管理员、Account 上限及并发版本。Account ID 仍标识唯一的资源和安全边界。企业归属、部门归属、成本责任和授权各自独立。读写均使用现有 IAM 会话。接口字段、请求和响应以 [IAM OpenAPI](../../../api/iam/v1/openapi.json) 为准。
 
 | 操作 | 权限和约束 |
