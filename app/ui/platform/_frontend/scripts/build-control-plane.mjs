@@ -25,20 +25,22 @@ const inputs = [
   "src/features/auth", "src/features/audit", "src/features/devops", "src/features/enterprise",
   ...[
     "domain", "scenes/serviceDirectory.ts", "scenes/consoleScene.ts",
-    "application/consoleUiStore.ts", "application/useConsoleAccess.ts",
+    "application/consoleUiStore.ts", "application/useConsoleAccess.ts", "application/PersonalNotifications.tsx",
+    "application/useNotificationSubscriptions.ts",
     "repositories/installedProducts.ts", "repositories/controlPlaneRepository.ts",
     "routes/ControlPlaneLayout.tsx", "routes/ConsoleNavigation.tsx", "routes/parseControlPlaneRoute.ts",
     "renderers/ConsoleFrame.tsx", "renderers/ConsoleShellRenderer.module.css",
     "renderers/ConsoleHeaderBar.tsx", "renderers/ConsoleHeader.module.css", "renderers/ScopeHeader.tsx",
     "renderers/ProductMenu.tsx", "renderers/ProductLauncher.module.css",
     "renderers/AccessContent.tsx", "renderers/InstalledServices.tsx",
-    ...["HeaderPopover", "AccountMenu", "ConsoleOverview"].flatMap((name) =>
+    "renderers/HeaderTool.module.css",
+    ...["HeaderPopover", "AccountMenu", "ConsoleOverview", "NotificationCenter", "PersonalInbox", "SubscriptionSettings"].flatMap((name) =>
       [`renderers/${name}.tsx`, `renderers/${name}.module.css`])
   ].map((file) => `src/features/control-plane/${file}`),
   "src/app/layout.tsx", "src/app/page.tsx", "src/app/providers.tsx", "src/app/error.tsx",
   "src/app/not-found.tsx", "src/app/not-found.module.css",
   "src/app/ApplicationLoadRecovery.tsx", "src/app/ApplicationLoadRecovery.module.css",
-  "src/app/console/page.tsx", "src/app/console/error.tsx", "src/app/console/access", "src/app/console/audit"
+  "src/app/console/page.tsx", "src/app/console/error.tsx", "src/app/console/access", "src/app/console/audit", "src/app/console/messages"
 ];
 for (const file of inputs) {
   await cp(resolve(project, file), resolve(output, file), {
@@ -57,7 +59,7 @@ for (const name of ["en", "zh-CN"]) {
   }
   messages.ManagedService = { installationPhases: messages.ManagedService.installationPhases };
   for (const key of ["RegionScope", "Dashboard", "ApplicationDeploymentManagement",
-    "LogService", "GlobalSearch", "Notifications", "ConsoleMetrics", "ConsoleValues",
+    "LogService", "GlobalSearch", "ConsoleMetrics", "ConsoleValues",
     "ServiceActivation", "ServiceWorkflow", "CloudExperience"]) {
     delete messages[key];
   }

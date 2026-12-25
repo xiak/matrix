@@ -157,9 +157,44 @@ The shell owns:
 - Matrix identity and private-cloud installation context;
 - sign-in/session-expiry handling and current organization;
 - installed-product switcher;
-- current product name, local navigation slot, user menu, readiness indicator,
+- current product name, local navigation slot, personal inbox, user menu, readiness indicator,
   and correlation-safe global error surface;
 - shared responsive tokens, accessibility behavior, and safe API client.
+
+The bell and the core service directory link to `/console/messages/`.
+
+The personal inbox belongs to the authenticated user, including when that
+user administers the platform. An assumed role cannot read the underlying
+user's messages or subscriptions. IAM supplies the recipient's notifications,
+subscription settings and read state. The shell localizes supported event
+types and renders an unfamiliar type as a generic notice without
+server-supplied markup or links. Opening the bell leaves messages unread.
+The bell always previews the latest messages for the recipient. The shell
+discards private data on session changes, pauses updates in hidden tabs
+and distinguishes service failure from a confirmed empty inbox.
+
+The inbox keeps the authorized project navigation. Within the content
+area a searchable category list becomes a picker at narrow widths.
+Resource alerts, deployment results and account access expand into
+individual events. Their unread counts cover the whole personal inbox.
+The shared table keeps its toolbar and column headings while rows load.
+IAM applies the category or event, read state, and title or identifier
+search before cursor pagination. The client matches localized titles to
+event types and keeps the search term out of the browser address. Pages
+default to ten receipts and support twenty or fifty. A filtered read
+action covers matching receipts across pages. Both the predicate and the
+snapshot boundary come from the displayed list. New arrivals and
+nonmatching messages keep their read state.
+
+The **Subscriptions** action at `/console/messages/?tab=subscriptions` loads
+the current user's settings on demand. Resource alerts and deployment
+results have independent rules. Each rule covers all currently and
+subsequently authorized resources or up to 50 selections from the IAM
+directory. The user sets the minimum severity and selects the inbox,
+email or both. Email requires an enabled service and the user's verified
+address. The console accepts no recipient address. Unsubscribing preserves
+prior messages. Security and group membership notifications remain
+independent of these choices.
 
 The product switcher lists only authorized installed products. Application
 PaaS opens its existing application, deployment, operation, capacity, and
@@ -378,6 +413,40 @@ tenant-authority, offline, upgrade/rollback/recovery, and
 `git diff --check` gates pass on the same committed worktree.
 
 ## Current implementation evidence
+
+The inbox feature was exercised in an isolated development environment
+before integration into the main shell.
+
+On the isolated IAM installation, separate Chromium sessions confirmed
+that resource alerts respect the selected service and severity threshold.
+They displayed warnings, critical alerts, recoveries, successful deployments
+and failed deployments without manual refresh. A repeated event did not add
+a receipt. After a stale edit returned HTTP 409, an explicit reload showed
+the accepted rule. A second user in the same tenant saw no resource events.
+With same-named resources in two tenants, four browser sessions saw only
+their own deliveries. Cross-tenant read acknowledgments returned HTTP 404.
+The isolated SMTP receiver and browser confirmed one email-only delivery,
+one dual-channel delivery and no delivery after unsubscribe. The inbox
+retained its history. Chinese and English settings were checked at narrow
+widths down to 320 pixels. Both embedded UI profiles passed authenticated
+deep linking, reload, inbox filtering and opening the rule editor in
+Chromium against the same IAM instance.
+
+A 53-receipt inbox was checked in two independent Chromium sessions
+against an isolated IAM service. The shared table navigated ten, twenty
+and fifty receipts per page. A filtered acknowledgement from the second
+page marked all 26 group removals read and preserved 27 unread additions.
+Both sessions synchronized the result, then a single read reduced the
+remaining count by one. On the separate eight-receipt inbox, all seven
+event filters, read states, title and identifier searches, the global
+bell and the return from subscriptions were verified without changing
+any read state. The responsive list retained one header down to 320 pixels.
+Both embedded profiles preserved the selected event category and unread
+state on reload. With one browser on all messages and another on resource
+alerts, real PaaS deployments and health changes added six receipts. The
+alert view showed one warning, one critical alert and two recoveries.
+The deployment filter showed one success and one failure. A separate
+recipient in the same tenant retained an empty inbox.
 
 The [standalone product matrix](https://github.com/xiak/matrix/actions/runs/49848482460) on
 [main `ec1c76977`](https://github.com/xiak/matrix/commit/ec1c769779c70783304369b5cc5d3f40963b2629)

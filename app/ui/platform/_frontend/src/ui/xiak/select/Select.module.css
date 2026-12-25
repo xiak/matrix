@@ -19,3 +19,5 @@
 }
 .native { position: absolute; width: 0.0625rem; height: 0.0625rem; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
+.popup > [role="option"][data-indented] { padding-inline-start: var(--xiak-spacing-roomy); }
+.popup:has(> [data-indented]) > [role="option"]:not([data-indented]) { font-weight: var(--xiak-font-weight-semibold); }

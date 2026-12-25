@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
+import type { NotificationSubscription, SubscriptionCenter } from "@/features/auth/domain/notifications";
 import type { AccountIdentity, ActionCapability, IamAction } from "@/features/auth/domain/accounts";
-import { httpAccountRepository } from "@/features/auth/repositories/httpIamRepository";
+import { httpAccountRepository, personalNotifications } from "@/features/auth/repositories/httpIamRepository";
 import * as enterprises from "@/features/enterprise/repositories/httpEnterprise";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { httpAuditRepository, queryPlatformAudit } from "@/features/audit/repositories/httpAuditRepository";
@@ -10,7 +11,7 @@ import { httpControlPlaneRepository } from "../repositories/httpControlPlaneRepo
 import { controlPlaneInventory } from "../repositories/installedProducts";
 import ControlPlaneLayout from "./ControlPlaneLayout";
 
-const route = vi.hoisted(() => ({ user: "admin", id: "one", exit: vi.fn(), expire: vi.fn() }));
+const route = vi.hoisted(() => ({ user: "admin", id: "one", restoringRole: false, exit: vi.fn(), expire: vi.fn() }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   usePathname: () => window.location.pathname,
@@ -20,11 +21,11 @@ vi.mock("@/features/auth/application/SessionProvider", () => ({
   useSessionCredential: () => route.id,
   useSession: () => ({
     current: { session: { id: route.id, organizationId: "company", principalId: route.user }, loginName: route.user },
-    phase: "authenticated", logout: route.exit
+    phase: "authenticated", sessionRevision: route.id, logout: route.exit
   })
 }));
 vi.mock("@/features/auth/application/RoleSessionProvider", () => ({
-  useRoleSession: () => ({ mode: "USER", supported: false }),
+  useRoleSession: () => ({ mode: route.restoringRole ? "BLOCKED" : "USER", supported: false }),
   useEffectiveCredential: () => route.id,
   useExpireEffectiveCredential: () => route.expire
 }));
@@ -52,6 +53,9 @@ function menu() { return within(document.getElementById("console-product-navigat
 beforeEach(() => {
   route.user = "admin";
   route.id = "one";
+  route.restoringRole = false;
+  vi.spyOn(personalNotifications, "watch").mockImplementation(() => new Promise(() => {}));
+  vi.spyOn(personalNotifications, "summary").mockResolvedValue({ unreadCount: 0, through: "current" });
   window.history.replaceState(null, "", "/console/");
   vi.mocked(controlPlaneInventory).mockResolvedValue("empty");
   vi.spyOn(enterprises, "listEnterprises").mockResolvedValue([]);
@@ -66,6 +70,403 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe("live console authority and navigation", () => {
+  const joined = { id: "first", type: "GROUP_JOINED" as const, groupId: "team-01", createdAt: "2026-12-25T02:03:04Z" };
+  const left = { ...joined, id: "second", type: "GROUP_LEFT" as const };
+  const counts = { RESOURCE_WARNING: 0, RESOURCE_CRITICAL: 0, RESOURCE_RECOVERED: 0, DEPLOYMENT_SUCCEEDED: 0,
+    DEPLOYMENT_FAILED: 0, GROUP_JOINED: 0, GROUP_LEFT: 0 };
+  const page = { unreadCount: 1, totalCount: 1, filteredUnreadCount: 1, unreadByType: { ...counts, GROUP_JOINED: 1 },
+    through: "initial", items: [joined] };
+
+  describe("personal subscriptions", () => {
+    const rule: NotificationSubscription = { topic: "RESOURCE_ALERT", enabled: false, resourceVersion: 0,
+      scope: "ALL", resourceIds: [], minimumLevel: "INFO", channels: [] };
+    const deployments: NotificationSubscription = { ...rule, topic: "DEPLOYMENT_RESULT" };
+    const center: SubscriptionCenter = { emailAvailable: false,
+      resources: [{ id: "svc-orders", displayName: "Orders" }, { id: "svc-store", displayName: "Store" }], items: [rule, deployments] };
+    const enabled: NotificationSubscription = { ...rule, enabled: true, scope: "SELECTED", resourceIds: ["svc-orders"],
+      minimumLevel: "CRITICAL", channels: ["INBOX"], resourceVersion: 1 };
+    const button = (name: string) => screen.getByRole("button", { name });
+    const open = async (name = "订阅资源告警") => fireEvent.click(await screen.findByRole("button", { name }));
+
+    beforeEach(() => {
+      window.history.replaceState(null, "", "/console/messages/?tab=subscriptions");
+      vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+      vi.spyOn(personalNotifications, "summary").mockResolvedValue({ unreadCount: 0, through: "current" });
+      vi.spyOn(personalNotifications, "subscriptions").mockResolvedValue(center);
+    });
+
+    it("withholds private settings and the bell until role restoration has finished", async () => {
+      route.restoringRole = true;
+      render(app());
+      await screen.findByRole("button", { name: "打开产品与服务" });
+      expect(screen.queryByRole("button", { name: /打开通知|打开消息中心/ })).toBeNull();
+      expect(personalNotifications.summary).not.toHaveBeenCalled();
+      expect(personalNotifications.subscriptions).not.toHaveBeenCalled();
+      expect(screen.queryByText("资源告警")).toBeNull();
+    });
+
+    it("keeps settings off the list route and renders only the localized type, severity and resource", async () => {
+      window.history.replaceState(null, "", "/console/messages/");
+      vi.spyOn(personalNotifications, "list").mockResolvedValue({ ...page, items: [{
+        id: "failure", type: "DEPLOYMENT_FAILED", level: "CRITICAL", resourceId: "svc-orders", createdAt: joined.createdAt
+      }] });
+      render(app());
+      await screen.findByRole("button", { name: /部署失败，严重 svc-orders/ });
+      expect(screen.getByText("严重")).toBeTruthy();
+      expect(personalNotifications.subscriptions).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "订阅设置" })).toBeTruthy();
+    });
+
+    it("expires only the credential that received 401", async () => {
+      vi.mocked(personalNotifications.subscriptions).mockRejectedValue(new HttpProblem(401, "iam.authentication.failed"));
+      render(app());
+      await waitFor(() => expect(route.expire).toHaveBeenCalledWith("one"));
+      expect(screen.queryByRole("button", { name: "订阅资源告警" })).toBeNull();
+    });
+
+    it("loads just settings and the bell, filters authorized resources and preserves receipts on unsubscribe", async () => {
+      const list = vi.spyOn(personalNotifications, "list");
+      const read = vi.spyOn(personalNotifications, "read");
+      const save = vi.spyOn(personalNotifications, "saveSubscription")
+        .mockResolvedValueOnce({ ...center, items: [enabled, deployments] }).mockResolvedValueOnce(center);
+      render(app());
+      await open();
+      expect(screen.getByRole("checkbox", { name: "邮件" })).toHaveProperty("disabled", true);
+      fireEvent.click(screen.getByRole("radio", { name: "指定资源" }));
+      expect(button("确认订阅")).toHaveProperty("disabled", true);
+      fireEvent.change(screen.getByLabelText("搜索资源名称或 ID"), { target: { value: "ORDERS" } });
+      expect(screen.queryByRole("checkbox", { name: /Store/ })).toBeNull();
+      fireEvent.click(screen.getByRole("checkbox", { name: /Orders/ }));
+      fireEvent.click(screen.getByRole("radio", { name: "严重" }));
+      expect(screen.getByText("仅接收严重告警。")).toBeTruthy();
+      fireEvent.click(screen.getByRole("checkbox", { name: "站内消息" }));
+      expect(button("确认订阅")).toHaveProperty("disabled", true);
+      fireEvent.click(screen.getByRole("checkbox", { name: "站内消息" }));
+      fireEvent.click(button("确认订阅"));
+      await screen.findByText("订阅设置已保存。");
+      expect(save.mock.calls[0]![1]).toEqual({ ...enabled, resourceVersion: 0 });
+      await open("退订资源告警");
+      expect(screen.getByText(/退订后将停止接收/)).toBeTruthy();
+      fireEvent.click(button("确认退订"));
+      await screen.findByText("已退订，历史消息已保留。");
+      expect(save.mock.calls[1]![1]).toEqual({ ...enabled, enabled: false, resourceIds: [], channels: [] });
+      expect(save.mock.calls[0]![2]).not.toBe(save.mock.calls[1]![2]);
+      expect(list).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it("supports an eligible email channel, keeps an unconfirmed intent immutable and retries with the same key", async () => {
+      const selected: NotificationSubscription = { ...deployments, enabled: true, channels: ["EMAIL"] };
+      vi.mocked(personalNotifications.subscriptions).mockResolvedValue({ ...center, emailAvailable: true });
+      const save = vi.spyOn(personalNotifications, "saveSubscription").mockRejectedValueOnce(new Error("connection dropped"))
+        .mockResolvedValueOnce({ ...center, emailAvailable: true, items: [rule, { ...selected, resourceVersion: 1 }] });
+      render(app());
+      await open("订阅部署结果");
+      fireEvent.click(screen.getByRole("checkbox", { name: "邮件" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "站内消息" }));
+      fireEvent.click(button("确认订阅"));
+      await screen.findByText(/未能确认保存结果/);
+      expect(screen.getByRole("checkbox", { name: "邮件" }).matches(":disabled")).toBe(true);
+      expect(screen.queryByText("订阅设置已保存。")).toBeNull();
+      fireEvent.click(button("重试原请求"));
+      await screen.findByText("订阅设置已保存。");
+      expect(save.mock.calls[0]![1]).toEqual(selected);
+      expect(save.mock.calls[1]!.slice(0, 3)).toEqual(save.mock.calls[0]!.slice(0, 3));
+    });
+
+    it.each([403, 409])("discards stale authorization or version on %s and requires an explicit reload", async status => {
+      vi.mocked(personalNotifications.subscriptions).mockResolvedValueOnce({ ...center, items: [enabled, deployments] })
+        .mockResolvedValueOnce({ ...center, resources: [], items: [{ ...enabled, resourceIds: [], resourceVersion: 2 }, deployments] });
+      const save = vi.spyOn(personalNotifications, "saveSubscription").mockRejectedValueOnce(new HttpProblem(status, "iam.denied"));
+      render(app());
+      await open("编辑资源告警订阅");
+      fireEvent.click(screen.getByRole("radio", { name: "警告" }));
+      fireEvent.click(button("保存"));
+      await screen.findByText(status === 409 ? /订阅已在其他页面更新/ : /资源或接收渠道不可用/);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByText("svc-orders")).toBeNull();
+      fireEvent.click(button("重新获取"));
+      await open("编辑资源告警订阅");
+      expect(screen.getByText("暂无可选资源")).toBeTruthy();
+      expect(button("保存")).toHaveProperty("disabled", true);
+      expect(save).toHaveBeenCalledTimes(1);
+    });
+
+    it("allows removing a selected resource at the 50 resource boundary", async () => {
+      const resources = Array.from({ length: 51 }, (_, i) => ({ id: "app-" + i, displayName: "App " + i }));
+      vi.mocked(personalNotifications.subscriptions).mockResolvedValue({ ...center, resources,
+        items: [{ ...enabled, resourceIds: resources.slice(0, 50).map(item => item.id) }, deployments] });
+      render(app());
+      await open("编辑资源告警订阅");
+      const extra = screen.getByRole("checkbox", { name: /app-50/ });
+      expect(extra).toHaveProperty("disabled", true);
+      fireEvent.click(screen.getByRole("checkbox", { name: /app-0/ }));
+      expect(extra).toHaveProperty("disabled", false);
+    });
+
+    it("does not invent unsubscribed rows when an older installation lacks the endpoint", async () => {
+      vi.mocked(personalNotifications.subscriptions).mockRejectedValue(new HttpProblem(404, "missing"));
+      render(app());
+      await screen.findByText(/当前版本暂不支持订阅设置/);
+      expect(screen.queryByText("未订阅")).toBeNull();
+    });
+
+    it("cancels the previous identity's request and ignores a late directory after switching user", async () => {
+      let deliver!: (value: SubscriptionCenter) => void;
+      const load = vi.mocked(personalNotifications.subscriptions).mockImplementationOnce(() => new Promise(done => { deliver = done; }))
+        .mockResolvedValueOnce({ ...center, resources: [] });
+      const view = render(app());
+      await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+      route.id = "two";
+      view.rerender(app());
+      await open();
+      expect(load.mock.calls[0]![1].aborted).toBe(true);
+      deliver(center);
+      fireEvent.click(screen.getByRole("radio", { name: "指定资源" }));
+      expect(await screen.findByText("暂无可选资源")).toBeTruthy();
+      expect(screen.queryByText("svc-orders")).toBeNull();
+    });
+  });
+
+  it("keeps a slow preview on the bell and discards it if dismissed before delivery", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    vi.spyOn(personalNotifications, "summary").mockResolvedValue({ through: "a", unreadCount: 1 });
+    let deliver!: (value: typeof page) => void;
+    const list = vi.spyOn(personalNotifications, "list").mockImplementationOnce(() => new Promise(done => { deliver = done; }))
+      .mockResolvedValue(page);
+    render(app());
+    const bell = await screen.findByRole("button", { name: "打开消息中心，1 条未读消息" });
+    fireEvent.click(bell);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    expect(bell.getAttribute("aria-busy")).toBe("true");
+    expect(bell.getAttribute("aria-expanded")).toBe("false");
+    expect(bell.hasAttribute("aria-controls")).toBe(false);
+    expect(screen.queryByRole("dialog", { name: "消息中心" })).toBeNull();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(list.mock.calls[0]![1].aborted).toBe(true);
+    deliver(page);
+    expect(document.activeElement).toBe(bell);
+    expect(bell.hasAttribute("aria-busy")).toBe(false);
+    expect(screen.queryByRole("dialog", { name: "消息中心" })).toBeNull();
+    fireEvent.click(bell);
+    expect(await screen.findByRole("dialog", { name: "消息中心" })).toBeTruthy();
+    expect(bell.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+  });
+
+  it("limits initial loading to the inbox list and keeps the controls mounted when data arrives", async () => {
+    window.history.replaceState(null, "", "/console/messages/");
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    let deliver!: (value: typeof page) => void;
+    vi.spyOn(personalNotifications, "list").mockImplementationOnce(() => new Promise(done => { deliver = done; }));
+    render(app());
+    const status = await screen.findByRole("status", { name: "正在加载消息" });
+    expect(status.getAttribute("aria-busy")).toBe("true");
+    const state = screen.getByRole("combobox", { name: "筛选阅读状态" });
+    const head = screen.getByRole("columnheader", { name: "消息标题" });
+    const categories = screen.getByRole("navigation", { name: "消息分类" });
+    expect(menu().queryByRole("button", { name: "资源告警" })).toBeNull();
+    const action = screen.getByRole("button", { name: "全部已读" });
+    expect(action).toHaveProperty("disabled", true);
+    expect(screen.queryByText("暂无消息")).toBeNull();
+    deliver(page);
+    await screen.findByText("已加入用户组");
+    expect(status.isConnected).toBe(false);
+    expect(state).toBe(screen.getByRole("combobox", { name: "筛选阅读状态" }));
+    expect(head).toBe(screen.getByRole("columnheader", { name: "消息标题" }));
+    expect(categories).toBe(screen.getByRole("navigation", { name: "消息分类" }));
+    expect(action).toBe(screen.getByRole("button", { name: "全部已读" }));
+    expect(action).toHaveProperty("disabled", false);
+  });
+
+  it("observes changes without a manual refresh and aborts the old watch on hide and sign-out", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    vi.spyOn(personalNotifications, "summary").mockResolvedValue({ through: "a", unreadCount: 0 });
+    let resolve!: (value: { through: string; unreadCount: number }) => void;
+    const watcher = vi.mocked(personalNotifications.watch).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    const view = render(app());
+    await waitFor(() => expect(watcher).toHaveBeenCalledTimes(1));
+    const signal = watcher.mock.calls[0]![2];
+    resolve({ through: "b", unreadCount: 1 });
+    expect(await screen.findByRole("button", { name: "打开消息中心，1 条未读消息" })).toBeTruthy();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(signal.aborted).toBe(true);
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(watcher).toHaveBeenCalledTimes(2));
+    view.unmount();
+    expect(watcher.mock.calls[1]![2].aborted).toBe(true);
+  });
+
+  it("clears the session inbox on a revoked watch without keeping stale personal data on screen", async () => {
+    window.history.replaceState(null, "", "/console/messages/");
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    vi.spyOn(personalNotifications, "list").mockResolvedValue(page);
+    vi.mocked(personalNotifications.watch).mockRejectedValueOnce(new HttpProblem(401, "iam.authentication.failed"));
+    render(app());
+    expect(await screen.findByText("暂时无法获取消息")).toBeTruthy();
+    expect(route.expire).toHaveBeenCalledExactlyOnceWith("one");
+    expect(screen.queryByText("已加入用户组")).toBeNull();
+    expect(screen.getByRole("button", { name: "打开通知" }).textContent).toBe("通知");
+  });
+
+  it("only reads the recipient summary until opened, then marks the displayed snapshot without consuming later mail", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    vi.spyOn(personalNotifications, "summary").mockResolvedValue({ through: "prior", unreadCount: 1 });
+    const list = vi.spyOn(personalNotifications, "list").mockResolvedValueOnce(page).mockResolvedValue({
+      ...page, unreadCount: 1, totalCount: 2, through: "later", items: [left, { ...joined, readAt: joined.createdAt }]
+    });
+    const read = vi.spyOn(personalNotifications, "read").mockResolvedValue({ through: "later", unreadCount: 1 });
+    render(app());
+    const bell = await screen.findByRole("button", { name: "打开消息中心，1 条未读消息" });
+    expect(list).not.toHaveBeenCalled();
+    fireEvent.click(bell);
+    const panel = within(await screen.findByRole("dialog", { name: "消息中心" }));
+    expect(await panel.findByText("已加入用户组")).toBeTruthy();
+    expect(read).not.toHaveBeenCalled();
+    expect(panel.getByRole("link", { name: "1 条未读" }).getAttribute("href")).toMatch(/^\/console\/messages\/?\?read=unread$/);
+    fireEvent.click(panel.getByRole("button", { name: "全部已读" }));
+    expect(await panel.findByText("已移出用户组")).toBeTruthy();
+    expect(read).toHaveBeenCalledExactlyOnceWith("one", { through: "initial" }, expect.anything());
+    expect(bell.textContent).toBe("通知·1");
+    expect(panel.getByRole("button", { name: /已加入用户组.*已读/ }).getAttribute("aria-disabled")).toBe("true");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+  });
+
+  it("offers the personal inbox in core services without replacing the project menu", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    render(app());
+    fireEvent.click(await screen.findByRole("button", { name: "打开产品与服务" }));
+    const link = await screen.findByRole("link", { name: "消息中心" });
+    expect(link.getAttribute("href")).toMatch(/^\/console\/messages\/?$/);
+    expect(menu().queryByText("消息中心")).toBeNull();
+  });
+
+  it("keeps the project menu, local tree search and global counters separate from the paginated result", async () => {
+    window.history.replaceState(null, "", "/console/messages/?category=ACCOUNT_ACCESS&read=unread");
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    const list = vi.spyOn(personalNotifications, "list").mockResolvedValue({
+      ...page, unreadCount: 28, totalCount: 24, filteredUnreadCount: 24, nextAfter: "more",
+      unreadByType: { ...counts, GROUP_JOINED: 21, GROUP_LEFT: 3, RESOURCE_WARNING: 4 }
+    });
+    const view = render(app());
+    const table = await screen.findByRole("table", { name: "消息列表" });
+    await within(table).findByText("已加入用户组");
+    const menuItem = menu().getByRole("link", { name: "我的工作台" });
+    const tree = within(screen.getByRole("navigation", { name: "消息分类" }));
+    expect(tree.getByRole("button", { name: "全部消息" }).textContent).toContain("28");
+    expect(tree.getByRole("button", { name: "账号与权限" }).textContent).toContain("24");
+    expect(tree.getByRole("button", { name: "资源告警" }).textContent).toContain("4");
+    expect(screen.getByRole("button", { name: "标为已读 (24)" })).toHaveProperty("disabled", false);
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith("one", expect.anything(),
+      { category: "ACCOUNT_ACCESS", status: "UNREAD" }, 10, "more"));
+    const search = tree.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "移出" } });
+    expect(tree.queryByRole("button", { name: "资源告警" })).toBeNull();
+    expect(list).toHaveBeenCalledTimes(2);
+    const category = tree.getByRole("button", { name: "移出用户组" });
+    category.focus();
+    fireEvent.click(category);
+    expect(window.location.search).toContain("category=GROUP_LEFT");
+    view.rerender(app());
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith("one", expect.anything(), { type: "GROUP_LEFT", status: "UNREAD" }, 10, undefined));
+    expect(screen.getByRole("button", { name: "上一页" })).toHaveProperty("disabled", true);
+    expect(menu().getByRole("link", { name: "我的工作台" })).toBe(menuItem);
+    expect(document.activeElement).toBe(category);
+    expect(screen.getByRole("table", { name: "消息列表" })).toBe(table);
+  });
+
+  it("matches translated titles and marks only the displayed query, including matching receipts off the page", async () => {
+    window.history.replaceState(null, "", "/console/messages/?category=ACCOUNT_ACCESS");
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    const list = vi.spyOn(personalNotifications, "list").mockResolvedValueOnce(page).mockResolvedValue({
+      ...page, through: "filtered", unreadCount: 13, totalCount: 11, filteredUnreadCount: 11, nextAfter: "more",
+      unreadByType: { ...counts, GROUP_JOINED: 11, GROUP_LEFT: 2 }
+    });
+    const read = vi.spyOn(personalNotifications, "read").mockResolvedValue({ through: "new", unreadCount: 2 });
+    render(app());
+    const field = await screen.findByRole("searchbox", { name: "搜索消息" });
+    const action = await screen.findByRole("button", { name: "标为已读 (1)" });
+    fireEvent.compositionStart(field);
+    fireEvent.change(field, { target: { value: " 加入 " } });
+    expect(action).toHaveProperty("disabled", true);
+    fireEvent.click(action);
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(field);
+    fireEvent.keyDown(field, { key: "Enter" });
+    const matching = await screen.findByRole("button", { name: "标为已读 (11)" });
+    const filter = { q: "加入", titleTypes: ["GROUP_JOINED"], category: "ACCOUNT_ACCESS" };
+    expect(list).toHaveBeenLastCalledWith("one", expect.anything(), filter, 10, undefined);
+    expect(window.location.search).not.toContain("q=");
+    fireEvent.click(matching);
+    expect(read).toHaveBeenCalledExactlyOnceWith("one", { through: "filtered", filter }, expect.anything());
+  });
+
+  it("uses a separate global preview and snapshot while the table is filtered, with only one active watch", async () => {
+    window.history.replaceState(null, "", "/console/messages/?category=GROUP_JOINED");
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    const list = vi.spyOn(personalNotifications, "list").mockImplementation(async (_credential, _signal, filter) =>
+      filter.type ? { ...page, through: "visible" } : { ...page, through: "global", items: [left] });
+    const read = vi.spyOn(personalNotifications, "read").mockResolvedValue({ through: "new", unreadCount: 0 });
+    render(app());
+    fireEvent.click(await screen.findByRole("button", { name: "打开消息中心，1 条未读消息" }));
+    const preview = within(await screen.findByRole("dialog", { name: "消息中心" }));
+    expect(await preview.findByText("已移出用户组")).toBeTruthy();
+    expect(within(screen.getByRole("table")).getByText("已加入用户组")).toBeTruthy();
+    expect(list).toHaveBeenLastCalledWith("one", expect.anything(), {}, 10);
+    await waitFor(() => expect(personalNotifications.watch).toHaveBeenCalledTimes(1));
+    fireEvent.click(preview.getByRole("button", { name: "全部已读" }));
+    expect(read).toHaveBeenCalledExactlyOnceWith("one", { through: "global" }, expect.anything());
+  });
+
+  it("paginates unread messages and updates both the list and the bell on an explicit single read", async () => {
+    window.history.replaceState(null, "", "/console/messages/?read=unread");
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    const list = vi.spyOn(personalNotifications, "list")
+      .mockResolvedValueOnce({ ...page, items: [left], unreadCount: 2, totalCount: 2, filteredUnreadCount: 2, nextAfter: "cursor1" })
+      .mockResolvedValueOnce(page)
+      .mockResolvedValue({ ...page, items: [], unreadByType: counts, totalCount: 0, filteredUnreadCount: 0, unreadCount: 0 });
+    const read = vi.spyOn(personalNotifications, "read").mockResolvedValue({ through: "later", unreadCount: 0 });
+    render(app());
+    expect(await screen.findByText("已移出用户组")).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "筛选阅读状态" }).textContent).toBe("未读");
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    const message = await screen.findByRole("button", { name: /已加入用户组.*标为已读/ });
+    expect(list).toHaveBeenCalledWith("one", expect.anything(), { status: "UNREAD" }, 10, "cursor1");
+    fireEvent.click(message);
+    expect(await screen.findByText("暂无未读消息")).toBeTruthy();
+    expect(read).toHaveBeenCalledExactlyOnceWith("one", { id: joined.id }, expect.anything());
+    expect(screen.getByRole("button", { name: "打开消息中心，0 条未读消息" }).hasAttribute("data-unread")).toBe(false);
+    expect(screen.queryByText("第 2 页")).toBeNull();
+  });
+
+  it("drops an in-flight response on identity change, retries failed reads and rechecks on focus", async () => {
+    window.history.replaceState(null, "", "/console/messages/");
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockImplementation(async () => identity("USER", []));
+    let complete!: (value: typeof page) => void;
+    const pending = new Promise<typeof page>(resolve => { complete = resolve; });
+    const list = vi.spyOn(personalNotifications, "list").mockReturnValueOnce(pending)
+      .mockRejectedValueOnce(new HttpProblem(403, "iam.authorization.denied"))
+      .mockResolvedValueOnce({ ...page, items: [], unreadByType: counts, totalCount: 0, filteredUnreadCount: 0, unreadCount: 0 })
+      .mockResolvedValue({ ...page, items: [left] });
+    const view = render(app());
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    route.user = "another";
+    route.id = "two";
+    view.rerender(app());
+    expect(await screen.findByText("暂时无法获取消息")).toBeTruthy();
+    complete(page);
+    expect(screen.getByRole("button", { name: "打开通知" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("暂无消息")).toBeTruthy();
+    fireEvent.focus(window);
+    expect(await screen.findByText("已移出用户组")).toBeTruthy();
+    expect(screen.queryByText("已加入用户组")).toBeNull();
+    expect(list).toHaveBeenLastCalledWith("two", expect.anything(), {}, 10, undefined);
+  });
+
   it("shares only the initial IAM check and discovers managed services when the product menu opens", async () => {
     const who = vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(
       identity("ROOT_IDENTITY", [ability("iam.user.list")]));

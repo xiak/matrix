@@ -5,7 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import {
   Activity, Boxes, Building2, ClipboardList, Database, FileText, Gauge, GitBranch, Group, KeyRound,
-  LayoutDashboard, MapPin, Monitor, PackageCheck, RefreshCcw, ShieldCheck, Users, Network, Layers3, Workflow, type LucideIcon
+  LayoutDashboard, Mail, MapPin, Monitor, PackageCheck, RefreshCcw, ShieldCheck, Users, Network, Layers3, Workflow, type LucideIcon
 } from "lucide-react";
 import { Alert, Button, EmptyState, PageSkeleton, useLeaveConfirmation } from "@ui/xiak";
 import { AuditWorkspace } from "@/features/audit/renderers/AuditWorkspace";
@@ -21,6 +21,7 @@ import { LoginRenderer } from "@/features/auth/renderers/LoginRenderer";
 import { companiesHref, Enterprises } from "@/features/enterprise/renderers/Enterprises";
 import { OrganizationWorkspace } from "@/features/enterprise/renderers/OrganizationWorkspace";
 import { requestJSON } from "@/infrastructure/http/jsonRequest";
+import { PersonalNotificationsProvider } from "../application/PersonalNotifications";
 import { useConsoleAccess, useConsoleRead } from "../application/useConsoleAccess";
 import type { ConsoleAccess } from "../domain/consoleAccess";
 import { managedServiceProducts } from "../domain/managedServiceProduct";
@@ -30,6 +31,7 @@ import { AccessContent } from "../renderers/AccessContent";
 import { ConsoleFrame, ShellFrame, type FrameLink, type RenderConsolePage } from "../renderers/ConsoleFrame";
 import { ConsoleOverview, type ConsoleProduct } from "../renderers/ConsoleOverview";
 import { InstalledServices, useInstalledServices } from "../renderers/InstalledServices";
+import { PersonalInbox } from "../renderers/PersonalInbox";
 import { ScopeHeader } from "../renderers/ScopeHeader";
 import { ConsoleLink, ConsoleNavigationProvider, DirectoryQueryProvider, useConsoleNavigation } from "./ConsoleNavigation";
 import { parseControlPlanePathname } from "./parseControlPlaneRoute";
@@ -76,6 +78,7 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
   const enterpriseText = useTranslations("Enterprise");
   const navigationText = useTranslations("ServiceNavigation");
   const directory = useTranslations("ServiceDirectory");
+  const notifications = useTranslations("Notifications");
   const leave = useLeaveConfirmation();
   const role = useRoleSession();
   const session = useSession();
@@ -197,9 +200,12 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
   const rail = platform ? basics.filter(item => item.id !== "status") : [...productNavigation, ...basics.filter(item => item.id !== "sessions")];
   const accountName = account?.displayName ?? tenant ?? "";
   const roleLabel = roleMode ? t("role") : t(platform ? "admin" : director ? "director" : owner ? "owner" : "member");
+  const directoryLinks: FrameLink[] = roleMode ? basics : [...basics, {
+    id: "messages", label: notifications("title"), icon: Mail, href: "/console/messages/"
+  }];
   const header = <ScopeHeader platform={platform}
     onBrowse={(menu) => menu === "products" ? setBrowsed(true) : setAccountOpened(true)}
-    home={home} manageAccount={manageAccount} auditHref={auditHref} links={basics} products={productNavigation} empty={inventoryMessage}
+    home={home} manageAccount={manageAccount} auditHref={auditHref} links={directoryLinks} products={productNavigation} empty={inventoryMessage}
     identity={{ loginName: role.identity?.role.name ?? session.current?.loginName ?? "", accountType: roleLabel,
       principalId: role.identity?.role.id ?? identity?.user.id ?? "", tenant: platform ? { name: t("platform") } : { name: accountName, id: tenant } }} />;
   const allowedView = platform ? iamView === "tenants" : Boolean(access?.views.has(iamView) &&
@@ -220,12 +226,13 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
     return first?.credential === expected ? first.identity : undefined;
   }, []);
   const selected = items.find((entry) => entry.selected);
-  const pageTitle = platform && requested === "enterprises" && access?.provision && query.get("action") === "create" ? enterpriseText("open") :
+  const pageTitle = section === "messages" ? notifications("title") :
+    platform && requested === "enterprises" && access?.provision && query.get("action") === "create" ? enterpriseText("open") :
     platform && requested === "enterprises" && access?.provision && query.get("action") === "add" ? enterpriseText("addTenant") :
     personal ? (iamView === "sessions" ? p("sessions") : t("personal")) : detail ? detail.label : !platform && requestedService === "devops" ? p("products.devops") : selected?.label ??
     (section === "audit" ? auditItem.label : page === "products" ? productList.label : title);
   const retry = () => { inventory.reload(); definitions.retry(); };
-  const productPage = !["overview", "access", "audit"].includes(section);
+  const productPage = !["overview", "access", "audit", "messages"].includes(section);
   const admitted = platform ? section === "regions" && Boolean(regions.value?.length)
     : product ? productNavigation.some(item => item.id === product && item.offeringId)
     : section === "applications" ? productNavigation.some(item => item.id === "application-paas")
@@ -253,6 +260,7 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
   if (focus && identity && access)
     return <OrganizationWorkspace accountId={identity.account.id} actorId={identity.user.id} views={access.views} frame={frame} />;
   return frame(role.mode === "BLOCKED" ? <LiveRoleSelfService /> :
+      section === "messages" ? roleMode ? blocked : <PersonalInbox subscriptions={query.get("tab") === "subscriptions"} /> :
       productPage ? loading ? waiting : blocked :
       section === "audit" ? audit.loading ? waiting : auditHref ? <AuditWorkspace platform={platform} tenantId={tenant} /> : blocked :
       personal ? iamView === "sessions" ? <OwnSessionsPage /> : <LivePersonalSecuritySettings /> :
@@ -279,6 +287,8 @@ function VerifiedConsole({ combined }: { combined?: CombinedProducts }) {
   const t = useTranslations("ConsoleScope");
   const p = useTranslations("Platform");
   const authority = useConsoleAccess(role.mode === "USER");
+  const query = useSearchParams();
+  const inbox = useConsoleNavigation().selection.section === "messages";
   const { identity, access } = authority.value ?? {};
   const platform = Boolean(access?.platform);
   if (authority.loading) return <ShellFrame><PageSkeleton label={t("loading")} layout="access" /></ShellFrame>;
@@ -286,19 +296,28 @@ function VerifiedConsole({ combined }: { combined?: CombinedProducts }) {
     <Button variant="secondary" onClick={authority.retry}>{p("retry")}</Button>
     <Button variant="ghost" onClick={async () => { if (await session.logout()) router.replace("/"); }}>{p("logout")}</Button>
   </>} /></ShellFrame>;
-  return <Workspace key={platform ? "platform" : "account"} platform={platform} combined={combined} identity={identity} access={access} refresh={authority.retry} />;
+  return <PersonalNotificationsProvider active={role.mode === "USER" && session.phase === "authenticated"}
+    category={inbox ? query.get("category") : null}
+    page={!inbox ? undefined : query.get("tab") === "subscriptions" ? "subscriptions" :
+      query.get("read") === "unread" ? "unread" : query.get("read") === "read" ? "read" : "all"}>
+    <Workspace key={platform ? "platform" : "account"} platform={platform} combined={combined} identity={identity} access={access} refresh={authority.retry} />
+  </PersonalNotificationsProvider>;
 }
 
 function PlatformRoute({ combined }: { combined?: CombinedProducts }) {
   const session = useSession();
   const role = useRoleSession();
   const pathname = usePathname();
-  const query = useSearchParams().toString();
-  const href = pathname + (query ? "?" + query : "");
+  const query = useSearchParams();
+  const href = pathname + (query.size ? "?" + query.toString() : "");
   if (!session.current || (session.phase !== "authenticated" && session.phase !== "revoking")) return <LoginRenderer returnTo={href} />;
   const selection = parseControlPlanePathname(pathname);
   const actor = role.mode === "ROLE" ? role.identity?.session.id : session.current.session.id;
-  return <ConsoleNavigationProvider currentHref={href} selection={selection} parsePathname={parseControlPlanePathname}>
+  // Changing inbox filters only replaces rows. Keep focus on the control
+  // that changed the query, including after the read filter is cleared.
+  const workspace = selection.section === "messages"
+    ? pathname + (query.get("tab") === "subscriptions" ? "?tab=subscriptions" : "") : href;
+  return <ConsoleNavigationProvider currentHref={workspace} selection={selection} parsePathname={parseControlPlanePathname}>
     <VerifiedConsole key={JSON.stringify([role.mode, actor, session.sessionRevision])} combined={combined} />
   </ConsoleNavigationProvider>;
 }

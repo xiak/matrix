@@ -20,7 +20,7 @@ export { Skeleton } from "./skeleton/Skeleton";
 export { CardGridSkeleton, LoadingFeedback, LoadingNotice, PageSkeleton, TableSkeleton, type PageSkeletonLayout } from "./skeleton/PageSkeleton";
 export { Typography } from "./typography/Typography";
 export { Table, TableSelectionCell } from "./table/Table";
-export { TablePagination, type TablePaginationProps } from "./table/TablePagination";
+export { TablePagination, defaultTablePageSize, type TablePaginationProps } from "./table/TablePagination";
 export { TableActions } from "./table/TableActions";
 export { TableToolbar, type TableFilter, type TableToolbarLabels } from "./table/TableToolbar";
 export { EmptyState } from "./empty-state/EmptyState";
@@ -30,7 +30,7 @@ export { ReadBoundary, type ReadBoundaryLabels, type ReadDiagnostic, type ReadSt
 export { Radio, RadioGroup, Checkbox } from "./choice/Choice";
 export { Dialog } from "./dialog/Dialog";
 export { Statistic } from "./statistic/Statistic";
-export { Progress, Spinner } from "./progress/Progress";
+export { Progress, Spinner, DelayedSpinner, RegionSpinner } from "./progress/Progress";
 export { Steps } from "./steps/Steps";
 export { Wizard } from "./wizard/Wizard";
 export { Transfer, type TransferOption } from "./transfer/Transfer";

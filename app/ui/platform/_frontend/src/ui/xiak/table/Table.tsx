@@ -1,5 +1,5 @@
 import { Slot } from "@radix-ui/react-slot";
-import { forwardRef, type ComponentPropsWithoutRef, type ReactNode, type Ref, type TableHTMLAttributes } from "react";
+import { forwardRef, memo, type ComponentPropsWithoutRef, type ReactNode, type Ref, type TableHTMLAttributes } from "react";
 import { classNames } from "../utils";
 import styles from "./Table.module.css";
 import { Checkbox } from "../choice/Choice";
@@ -41,6 +41,16 @@ function Identifier({ value }: { value: string }) {
   </details>;
 }
 
+function sameValues<T>(left?: readonly T[], right?: readonly T[]) {
+  return left === right || (left?.length === right?.length && !!left && left.every((value, i) => value === right?.[i]));
+}
+
+// Static labels survive live reads, filters and pagination. Custom headers
+// (sorting and selection controls) still use native thead children.
+const Head = memo(function Head({ labels }: { labels: readonly string[] }) {
+  return <thead><tr>{labels.map((label, i) => <th scope="col" key={i}>{label}</th>)}</tr></thead>;
+}, (a, b) => sameValues(a.labels, b.labels));
+
 function LoadingRows({ columns, rows = 4 }: { columns: number; rows?: number }) {
   return <>{Array.from({ length: rows }, (_, row) => <tr aria-hidden="true" className={styles.loadingRow} key={row}>
     {Array.from({ length: columns }, (_, column) => <td key={column}>
@@ -50,7 +60,7 @@ function LoadingRows({ columns, rows = 4 }: { columns: number; rows?: number }) 
   </tr>)}</>;
 }
 
-export const Table = Object.assign(TableRoot, { Footer, Identifier, LoadingRows, PrimaryAction });
+export const Table = Object.assign(TableRoot, { Footer, Head, Identifier, LoadingRows, PrimaryAction });
 
 export function TableSelectionCell({ header, id, label, checked, disabled, onChange, "aria-describedby": describedBy }: { header?: boolean; id?: string; label: string; checked: boolean | "mixed"; disabled?: boolean; "aria-describedby"?: string; onChange(checked: boolean): void }) {
   const Cell = header ? "th" : "td";

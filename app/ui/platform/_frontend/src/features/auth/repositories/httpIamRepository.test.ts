@@ -1,10 +1,131 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
-import { httpAccountRepository, httpIamRepository } from "./httpIamRepository";
+import { httpAccountRepository, httpIamRepository, personalNotifications } from "./httpIamRepository";
 import type { AccountLifecycleIntent, AccountPolicyDetail, UserManagementIntent } from "../domain/accounts";
 
 const apiVersion = "iam.matrix.xiak.com/v1";
 const timestamp = "2026-09-11T08:00:00Z";
+
+describe("Personal notification transport", () => {
+  const path = "/api/iam/v1/auth/notifications";
+  const signal = new AbortController().signal;
+  const summary = { apiVersion, kind: "PersonalNotificationSummary", unreadCount: 2, through: "cursor+1=" };
+  const item = { id: "message:1", type: "GROUP_JOINED", groupId: "group-a", createdAt: timestamp };
+  const unreadByType = { RESOURCE_WARNING: 0, RESOURCE_CRITICAL: 0, RESOURCE_RECOVERED: 0,
+    DEPLOYMENT_SUCCEEDED: 0, DEPLOYMENT_FAILED: 0, GROUP_JOINED: 2, GROUP_LEFT: 0 };
+  const list = { ...summary, kind: "PersonalNotificationList", items: [item], nextAfter: "cursor+2=",
+    unreadByType, totalCount: 2, filteredUnreadCount: 2 };
+  it("uses the active browser session only, preserving the opaque page and read boundaries", async () => {
+    const credential = "mxb1.s." + "a".repeat(64);
+    const transport = vi.fn(async (url: string, init: RequestInit) => Response.json(
+      url.includes("?") && !init.body ? list : summary
+    ));
+    vi.stubGlobal("fetch", transport);
+    expect(await personalNotifications.summary(credential, signal)).toEqual({ unreadCount: 2, through: summary.through });
+    const page = await personalNotifications.list(credential, signal, { status: "UNREAD" }, 10, "a+b/c=");
+    expect(page.items).toEqual([item]);
+    await personalNotifications.watch(credential, page, signal);
+    await personalNotifications.read(credential, { id: item.id }, signal);
+    await personalNotifications.read(credential, { through: page.through }, signal);
+    expect(transport.mock.calls.map(([url, init]) => [url, init.method ?? "GET", init.body])).toEqual([
+      [path + "/unread-count", "GET", undefined], [path + "?pageSize=10&after=a%2Bb%2Fc%3D&status=UNREAD", "GET", undefined],
+      [path + ":watch", "POST", JSON.stringify({ through: summary.through, unreadCount: 2 })],
+      [path + "/message%3A1:read", "POST", "{}"], [path + ":readAll", "POST", JSON.stringify({ through: summary.through })]
+    ]);
+    for (const [, init] of transport.mock.calls) {
+      expect(init).toMatchObject({ cache: "no-store", credentials: "same-origin", headers: {
+        Authorization: "MatrixSession " + credential, "Matrix-Browser-Transport": "cookie"
+      } });
+    }
+  });
+  it("sends the exact list predicate for a scoped acknowledgement without forwarding pagination or identity", async () => {
+    const filter = { category: "ACCOUNT_ACCESS", status: "UNREAD", q: "用户 组+1", titleTypes: ["GROUP_JOINED", "GROUP_LEFT"],
+      pageSize: 50, actor: "other", after: "ignored", through: "not-the-boundary" } as const;
+    const predicate = { ...filter, titleTypes: [...filter.titleTypes] };
+    const transport = vi.fn(async (url: string, init: RequestInit) => Response.json(init.body ? summary : list));
+    vi.stubGlobal("fetch", transport);
+    const result = await personalNotifications.list("current", signal, predicate, 20, "offset/1");
+    const query = new URL(transport.mock.calls[0]![0], "http://localhost").searchParams;
+    expect(Object.fromEntries(query)).toEqual({ pageSize: "20", after: "offset/1", status: "UNREAD", category: "ACCOUNT_ACCESS",
+      q: "用户 组+1", titleTypes: "GROUP_JOINED,GROUP_LEFT" });
+    expect(result).toMatchObject({ unreadByType, totalCount: 2, filteredUnreadCount: 2 });
+    await personalNotifications.read("current", { through: result.through, filter: predicate }, signal);
+    const [url, init] = transport.mock.calls[1]!;
+    expect(url).toBe(path + ":readAll");
+    expect(JSON.parse(String(init.body))).toEqual({ through: list.through, status: "UNREAD", category: "ACCOUNT_ACCESS",
+      q: "用户 组+1", titleTypes: ["GROUP_JOINED", "GROUP_LEFT"] });
+  });
+
+  it("refuses a mismatched category, read state or event before presenting a scoped action", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(list)));
+    for (const filter of [{ status: "READ" }, { type: "GROUP_LEFT" }, { category: "RESOURCE_ALERT" }] as const)
+      await expect(personalNotifications.list("current", signal, filter, 10)).rejects.toThrow("INVALID_IAM_RESPONSE");
+  });
+
+  it("projects only the receipt for unfamiliar services without displaying supplied text or links", async () => {
+    const unknown = { ...item, type: "NEW_EVENT", href: "https://example.invalid/", body: "<h1>Injected</h1>" };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...list, items: [unknown] })));
+    expect((await personalNotifications.list("current", signal, {}, 10)).items).toEqual([
+      { id: item.id, type: "PLATFORM", createdAt: item.createdAt }
+    ]);
+  });
+  it("projects a fixed severity and resource ID for each supported resource and deployment event", async () => {
+    const items = [
+      ["RESOURCE_WARNING", "WARNING"], ["RESOURCE_CRITICAL", "CRITICAL"], ["RESOURCE_RECOVERED", "INFO"],
+      ["DEPLOYMENT_SUCCEEDED", "INFO"], ["DEPLOYMENT_FAILED", "CRITICAL"]
+    ].map(([type, level], index) => ({ id: "receipt-" + index, type, level, resourceId: "service:orders", createdAt: timestamp }));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...list, unreadCount: items.length, items,
+      totalCount: items.length, filteredUnreadCount: items.length,
+      unreadByType: { ...unreadByType, GROUP_JOINED: 0, ...Object.fromEntries(items.map(item => [item.type, 1])) } })));
+    expect((await personalNotifications.list("current", signal, { status: "UNREAD" }, 10)).items).toEqual(items);
+  });
+  it.each([{ level: "INFO" }, { resourceId: "../private" }, { groupId: "other" }, { href: "https://example.invalid/" }])(
+    "rejects a contradictory or expanded service event %#", async fields => {
+      const event = { id: "item", type: "DEPLOYMENT_FAILED", level: "CRITICAL", resourceId: "service", createdAt: timestamp, ...fields };
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...list, items: [event] })));
+      await expect(personalNotifications.list("current", signal, { status: "UNREAD" }, 10)).rejects.toThrow("INVALID_IAM_RESPONSE");
+    });
+  const rule = { topic: "RESOURCE_ALERT", enabled: true, scope: "SELECTED", resourceIds: ["app:orders"],
+    minimumLevel: "WARNING", channels: ["INBOX"], resourceVersion: 2 };
+  const deployment = { ...rule, topic: "DEPLOYMENT_RESULT", enabled: false, channels: [], scope: "ALL", resourceIds: [], resourceVersion: 0 };
+  const center = { apiVersion, kind: "NotificationSubscriptionCenter", emailAvailable: false,
+    resources: [{ id: "app:orders", displayName: "Orders" }], items: [rule, deployment] };
+  it("sends only the authenticated user's rule, original version and intent key", async () => {
+    const transport = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => Response.json(center));
+    vi.stubGlobal("fetch", transport);
+    const url = "/api/iam/v1/auth/notification-subscriptions";
+    const credential = "mxb1.s." + "b".repeat(64);
+    const settings = await personalNotifications.subscriptions(credential, signal);
+    expect(settings.items).toEqual(center.items);
+    const expanded = { ...settings.items[0]!, account: "other", email: "untrusted@example.invalid" };
+    await personalNotifications.saveSubscription(credential, expanded, "intent-1", signal);
+    const [get, post] = transport.mock.calls;
+    expect(get![0]).toBe(url);
+    expect(get![1].body).toBeUndefined();
+    expect(post![0]).toBe(url + "/RESOURCE_ALERT");
+    expect(post![1]).toMatchObject({ method: "POST", cache: "no-store", credentials: "same-origin",
+      headers: { Authorization: "MatrixSession " + credential, "Content-Type": "application/json" } });
+    expect(JSON.parse(String(post![1].body))).toEqual({ enabled: true, scope: "SELECTED", resourceIds: ["app:orders"],
+      minimumLevel: "WARNING", channels: ["INBOX"], resourceVersion: 2, requestId: "intent-1" });
+  });
+  it.each([{ resources: [] }, { resources: [...center.resources, ...center.resources] }, { items: [rule, rule] },
+    { items: [rule] }, { items: [{ ...rule, channels: [] }, deployment] }, { items: [{ ...rule, resourceVersion: -1 }, deployment] },
+    { items: [{ ...rule, channels: ["TEXT"] }, deployment] }, { items: [{ ...rule, scope: "ALL" }, deployment] },
+    { items: [{ ...rule, minimumLevel: "CUSTOM" }, deployment] }, { emailAvailable: "true" }])(
+    "refuses incomplete rules, invalid recipients or resources outside the directory %#", async fields => {
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...center, ...fields })));
+      await expect(personalNotifications.subscriptions("current", signal)).rejects.toThrow("INVALID_IAM_RESPONSE");
+    });
+  it.each([{ kind: "PersonalNotificationSummary" }, { through: "" }, { unreadCount: -1 }, { unreadCount: 0 },
+    { filteredUnreadCount: -1 }, { filteredUnreadCount: 3 }, { totalCount: 1 }, { unreadByType: {} },
+    { unreadByType: { ...unreadByType, GROUP_JOINED: 3 } }, { unreadByType: { ...unreadByType, GROUP_JOINED: 0.1 } },
+    { items: [item, item] }, { items: [{ ...item, type: "" }] }, { items: [{ ...item, createdAt: "bad" }] },
+    { items: [{ ...item, readAt: timestamp }] }, { items: [{ ...item, id: "../auth" }] }, { nextAfter: "same" }])(
+    "rejects inconsistent, malformed or misdirected unread pages %#", async changes => {
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...list, ...changes })));
+      await expect(personalNotifications.list("current", signal, { status: "UNREAD" }, 10, "same")).rejects.toThrow("INVALID_IAM_RESPONSE");
+    });
+});
 
 describe("User management original-result contract", () => {
   const scope = { accountId: "account-one", actorPrincipalId: "actor-one", userId: "team:user-one" };
