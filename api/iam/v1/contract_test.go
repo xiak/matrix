@@ -3914,8 +3914,14 @@ func TestInstanceListBatchContractIsExplicitBoundedAndResponseBound(t *testing.T
 		"reordered resources": func(value *AuthorizationBatchRequest) {
 			value.Requests[0], value.Requests[1] = value.Requests[1], value.Requests[0]
 		},
-		"duplicate resource":    func(value *AuthorizationBatchRequest) { value.Requests[1].Resource = value.Requests[0].Resource },
-		"duplicate request":     func(value *AuthorizationBatchRequest) { value.Requests[1].RequestID = value.Requests[0].RequestID },
+		"duplicate resource": func(value *AuthorizationBatchRequest) { value.Requests[1].Resource = value.Requests[0].Resource },
+		"duplicate request":  func(value *AuthorizationBatchRequest) { value.Requests[1].RequestID = value.Requests[0].RequestID },
+		"second item changes declaration": func(value *AuthorizationBatchRequest) {
+			value.Requests[1].Profile.ContentDigest = "sha256:" + strings.Repeat("a", 64)
+		},
+		"second item invalid target": func(value *AuthorizationBatchRequest) {
+			value.Requests[1].Resource.ID = "offering-z!"
+		},
 		"different correlation": func(value *AuthorizationBatchRequest) { value.Requests[1].CorrelationID = "other-correlation" },
 		"collection item": func(value *AuthorizationBatchRequest) {
 			value.Requests[1] = requestFor("collection", "batch-request-b")
@@ -3967,6 +3973,31 @@ func TestInstanceListBatchContractIsExplicitBoundedAndResponseBound(t *testing.T
 	}
 	if ValidateAuthorizationBatchDecision(response) != nil || CheckAuthorizationBatchDecisionForRequest(response, request) != nil {
 		t.Fatal("valid mixed batch response rejected")
+	}
+	for name, mutate := range map[string]func(*AuthorizationDecision){
+		"missing profile": func(item *AuthorizationDecision) { item.Profile = nil },
+		"wrong profile": func(item *AuthorizationDecision) {
+			other := *item.Profile
+			other.ContentDigest = "sha256:" + strings.Repeat("a", 64)
+			item.Profile = &other
+		},
+		"invalid denial": func(item *AuthorizationDecision) { item.Reason = DecisionAllowed },
+		"invalid target": func(item *AuthorizationDecision) { item.Resource.ID = "offering-z!" },
+	} {
+		t.Run("second decision "+name, func(t *testing.T) {
+			candidate := response
+			candidate.Decisions = slices.Clone(response.Decisions)
+			mutate(&candidate.Decisions[1])
+			if ValidateAuthorizationBatchDecision(candidate) == nil || CheckAuthorizationBatchDecisionForRequest(candidate, request) == nil {
+				t.Fatal("invalid second decision accepted")
+			}
+		})
+	}
+	unbound := response
+	unbound.Decisions = slices.Clone(response.Decisions)
+	unbound.Decisions[1].RequestID = "different-request"
+	if ValidateAuthorizationBatchDecision(unbound) != nil || CheckAuthorizationBatchDecisionForRequest(unbound, request) == nil {
+		t.Fatal("valid denied evidence must still match its own request")
 	}
 	changed := response
 	changed.Decisions = append([]AuthorizationDecision(nil), response.Decisions...)

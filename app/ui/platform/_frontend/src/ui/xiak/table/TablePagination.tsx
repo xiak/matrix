@@ -10,6 +10,7 @@ type PagePagination = {
   mode?: "pages";
   page: number; pages: number; pageSize: number; disabled?: boolean;
   onPageChange(page: number): void; onPageSizeChange(size: number): void;
+  onPageSizeFocus?(largestSize: number): void;
   labels: { summary: string; pageSize: string; previous: string; next: string };
   trailing?: ReactNode;
 };
@@ -43,6 +44,7 @@ export function TablePagination(props: TablePaginationProps) {
     <span className={styles.pageSummary} role="status">{summary}</span>
     <div className={styles.paginationControls}>
       {sizing ? <Select className={styles.pageSize} controlSize="small" aria-label={sizing.label} disabled={disabled} value={String(sizing.pageSize)}
+        onFocus={cursor ? undefined : () => props.onPageSizeFocus?.(Number(pageSizes.at(-1)!.value))}
         onValueChange={(value) => sizing.onPageSizeChange(Number(value))}
         options={pageSizes} /> : null}
       <Button variant="ghost" size="small" iconOnly disabled={disabled || previous.disabled} aria-label={previous.label} onClick={previous.onClick}><ChevronLeft aria-hidden="true" /></Button>
