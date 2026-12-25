@@ -3842,6 +3842,22 @@ func TestManagedServiceRoleProfileOnlyAllowsDeclaredRoleActions(t *testing.T) {
 	}
 }
 
+func TestIAMIDAlphabetAndLengthBoundEveryByte(t *testing.T) {
+	const initial = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	for n := 0; n <= 255; n++ {
+		b := byte(n)
+		token := string([]byte{b})
+		if (ValidateID("id", token) == nil) != strings.Contains(initial, token) ||
+			(ValidateID("id", "a"+token) == nil) != strings.Contains(initial+"._:-", token) {
+			t.Fatalf("invalid identifier boundary at byte %02x", b)
+		}
+	}
+	if ValidateID("id", "") == nil || ValidateID("id", strings.Repeat("Z", 128)) != nil ||
+		ValidateID("id", strings.Repeat("1", 129)) == nil || ValidateID("id", "a用户") == nil {
+		t.Fatal("IAM identifier length or ASCII requirement changed")
+	}
+}
+
 func TestInstanceListBatchContractIsExplicitBoundedAndResponseBound(t *testing.T) {
 	profile, found := LookupAuthorizationProfile(ProductManagedService)
 	if !found {

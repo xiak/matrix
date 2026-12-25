@@ -103,9 +103,12 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   const [deleting, setDeleting] = useState<DirectoryUser | null>(null);
   const [deleted, setDeleted] = useState<DirectoryUser | null>(null);
   const deletionNavigationStarted = useRef(false);
-  // A bounded first page can update in the input commit. Keep large pages
-  // interruptible and prevent batch commands while their results catch up.
-  const deferSearch = !scene.directoryComplete || pageSize > 10;
+  // Clearing an unfiltered, complete directory reattaches the existing page.
+  // It needs no scan or second scheduled render. Keep actual large searches
+  // interruptible and prevent batch commands while results catch up.
+  const restoreFirstPage = !query && state === "all" && role === "all" && cursorPage === 1 &&
+    page === 1 && scene.canListUsers && !directoryFailed && !entityId;
+  const deferSearch = !scene.directoryComplete || pageSize > defaultTablePageSize && !restoreFirstPage;
   const pendingQuery = useDeferredValue(deferSearch ? query : "");
   const deferredQuery = deferSearch ? pendingQuery : query;
   const filtering = deferredQuery !== query;

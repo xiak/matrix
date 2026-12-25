@@ -15,7 +15,6 @@ import (
 )
 
 var (
-	idPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 	loginPattern  = regexp.MustCompile(`^[a-z][a-z0-9._-]{2,63}$`)
 	aliasPattern  = regexp.MustCompile(`^[a-z][a-z0-9-]{1,61}[a-z0-9]$`)
 	digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -23,8 +22,19 @@ var (
 )
 
 func ValidateID(name, value string) error {
-	if !idPattern.MatchString(value) {
+	// This wire grammar is ASCII-only. A bounded byte scan avoids running
+	// the regexp engine for every request, target and evidence ID in a list.
+	if len(value) == 0 || len(value) > 128 {
 		return fmt.Errorf("%s is invalid", name)
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+			continue
+		}
+		if i == 0 || c != '.' && c != '_' && c != ':' && c != '-' {
+			return fmt.Errorf("%s is invalid", name)
+		}
 	}
 	return nil
 }
