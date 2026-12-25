@@ -360,6 +360,55 @@ percentile exceeding its budget fail the check.
   must progress within the database wait deadline and the entire journey
   remains bounded by the process timeout. This measures an association. It does not enable role assumption or assert effective access.
 
+#### Hosted runner variance and paired directory checks
+
+On the same tree and runner image, expansion and first Application page
+p50s were [14.3 and 542.1 ms](https://github.com/xiak/matrix/actions/runs/51817969082/attempts/1)
+on the first attempt and [7.0 and 278.5 ms](https://github.com/xiak/matrix/actions/runs/51817969082/attempts/2)
+on retry.
+The [first paired run](https://github.com/xiak/matrix/actions/runs/51822465771)
+tested page preparation and declaration validation. Across the six machines
+the baseline Application p50 varied from 334.7 to 544.8 ms.
+The slowest pair crossed the 520 ms limit on both builds (544.8 and 530.9 ms).
+The distributions show host sensitivity without attributing a specific
+failure to hardware alone.
+
+[Six independent Ubuntu 24.04 pairs](https://github.com/xiak/matrix/actions/runs/51826676882)
+compared `f1fa9ca59` with `14feda560` including session projection.
+Each host ran both builds with fresh PostgreSQL 18 databases. Three ran the
+baseline first. Each side contributes 120 measured samples per row after
+warm-up. The table pools samples by nearest rank. Passes use each original
+20-sample gate, including failed runs. Rows without a budget are diagnostic.
+
+| Journey in ms (p50 / p95) | Baseline | Candidate | Passes out of 6 | Faster p50 |
+|---|---:|---:|---:|
+| Expand from 10 to 50 | 8.9 / 11.6 | 2.6 / 3.5 | 6 → 6 | 6 / 6 |
+| Open page size selector | 7.1 / 10.2 | 6.9 / 8.5 | 6 → 6 | 4 / 6 |
+| Open selector to 50 rows | 37.2 / 45.2 | 34.0 / 44.0 | — | 6 / 6 |
+| Expand plus two frames | 28.7 / 32.4 | 25.1 / 30.1 | 6 → 6 | 6 / 6 |
+| First 10 users | 274.7 / 312.9 | 239.2 / 297.9 | 6 → 6 | 6 / 6 |
+| First 50 applications | 406.5 / 766.6 | 365.7 / 582.9 | 3 → 5 | 6 / 6 |
+| Before Application request | 170.8 / 404.1 | 154.8 / 286.4 | — | 6 / 6 |
+| Application HTTP | 207.8 / 408.0 | 198.7 / 329.2 | 6 → 6 | 5 / 6 |
+| Response to visible rows | 7.2 / 8.4 | 7.3 / 9.3 | 6 → 6 | 1 / 6 |
+
+The complete gate passed 3/6 times before and 5/6 after. The median paired
+p50 reduction was 6.6 ms for expansion and 27.4 ms for the first Application
+page. In [pair 3](https://github.com/xiak/matrix/actions/runs/51826676882/job/160225765462),
+both builds exceeded the 720 ms first-page p95 limit. The candidate took
+737.9 ms, including 470.0 ms before the Application request (296.6 ms for
+session restoration), 260.8 ms for the request and 7.1 ms to show the rows.
+[Pair 5](https://github.com/xiak/matrix/actions/runs/51826676882/job/160225765186)
+also saw a higher first-page p95, from 493.2 to 679.8 ms. Neither the pooled
+percentiles nor the faster p50s guarantee a pass on the next runner.
+
+Every measured Application journey kept one restoration,
+one installed-products check and four authorized page reads. The extra
+current-identity HTTP call fell from one to zero. In a separate Chromium run the
+session-only response still
+required one current-identity call. A mismatched account, mismatched user
+or invalid identity started zero inventory or application requests.
+
 #### Paired measurements
 
 Compare `8498dd6ab` and the updated UI in signed-in Chromium contexts at
