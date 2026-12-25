@@ -32,6 +32,7 @@ type Config struct {
 }
 
 type Repository interface {
+	WaitForInbox(context.Context, InboxObservation) error
 	WithinTransaction(
 		context.Context,
 		func(context.Context, Transaction) error,
@@ -43,6 +44,9 @@ type Repository interface {
 }
 
 type Transaction interface {
+	PersonalInbox(context.Context, iamv1.AccountID, iamv1.PrincipalID, iamv1.SessionID, InboxRequest) (iamv1.PersonalNotificationList, error)
+	NotificationSubscriptions(context.Context, iamv1.AccountID, iamv1.PrincipalID, iamv1.SessionID, string, *iamv1.SetNotificationSubscriptionRequest) (iamv1.NotificationSubscriptionCenter, error)
+	ReceiveNotificationEvent(context.Context, [32]byte, authority.SubscriptionFact) error
 	IsEnterpriseAdministrator(context.Context, iamv1.AccountID, iamv1.PrincipalID) (bool, error)
 	ReadEnterprise(context.Context, AccountRead, EnterpriseQuery) (EnterpriseView, error)
 	ApplyEnterpriseChange(context.Context, EnterpriseMutation) error

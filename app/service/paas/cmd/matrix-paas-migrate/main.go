@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	managedserviceadapterv1 "github.com/xiak/matrix/api/adapter/managedservice/v1"
-	"github.com/xiak/matrix/app/service/internal/processconfig"
 	"os"
 	"os/signal"
 	"syscall"
 
+	managedserviceadapterv1 "github.com/xiak/matrix/api/adapter/managedservice/v1"
 	"github.com/xiak/matrix/app/service/internal/migrationprocess"
+	"github.com/xiak/matrix/app/service/internal/processconfig"
 	paasmigration "github.com/xiak/matrix/app/service/paas/migration"
 )
 
@@ -47,6 +47,13 @@ func run(ctx context.Context, arguments []string) error {
 			}
 			return paasmigration.VerifyRetirement(ctx, dsn, arguments[1])
 		}
+	}
+	if !managed && len(arguments) == 4 && arguments[0] == "configure-notification-source" {
+		dsn, err := processconfig.ReadText(os.Getenv(dsnFileEnvironments[0]), 16*1024, true)
+		if err != nil {
+			return err
+		}
+		return paasmigration.ConfigureNotificationSource(ctx, dsn, arguments[1], arguments[2], arguments[3])
 	}
 	if !managed && len(arguments) == 1 && arguments[0] == "verify-retirement" {
 		dsn, err := processconfig.ReadText(os.Getenv(dsnFileEnvironments[0]), 16*1024, true)

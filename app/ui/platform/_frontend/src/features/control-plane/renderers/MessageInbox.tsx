@@ -2,14 +2,41 @@
 
 import { useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Bell, CheckCheck, ChevronDown, Megaphone, Workflow } from "lucide-react";
+import { Bell, CheckCheck, ChevronDown, ChevronRight, Megaphone, Workflow } from "lucide-react";
 import { Button, Checkbox, EmptyState, RadioGroup, TableToolbar, Tabs } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { useConsoleUiStore } from "../application/consoleUiStore";
 import { ConsoleLink as Link, replaceDirectoryQuery, useDirectoryQuery } from "../routes/ConsoleNavigation";
 import type { ConsoleMessageScene } from "../scenes/consoleScene";
 import { useConsoleFormat } from "./useConsoleFormat";
+import { HeaderPopoverHeader } from "./HeaderPopover";
+import { NotificationCenter } from "./NotificationCenter";
+import notificationStyles from "./NotificationCenter.module.css";
 import styles from "./MessageInbox.module.css";
+
+// The preview alone owns sample messages, local read markers and the full inbox route.
+export function PreviewNotificationCenter({ messages, activeOperationCount, open, onOpenChange }: {
+  messages: ConsoleMessageScene[];
+  activeOperationCount: number;
+  open: boolean;
+  onOpenChange(open: boolean): void;
+}) {
+  const t = useTranslations("Notifications");
+  const readIds = useConsoleUiStore((state) => state.readMessageIds);
+  const count = messages.filter((message) => !readIds.includes(message.id)).length;
+  const close = () => onOpenChange(false);
+  return <NotificationCenter open={open} onOpenChange={onOpenChange} count={count}>
+    <HeaderPopoverHeader
+      action={<Link href="/console/messages/" onAccepted={close}>{t("viewAll")}</Link>}
+      description={<Link href="/console/messages/?read=unread" onAccepted={close}>{t("count", { count })}</Link>}
+      title={t("title")}
+    />
+    {activeOperationCount > 0 && <Link className={notificationStyles.activeTasks} href="/console/operations/?state=RUNNING" onAccepted={close}>
+      <Workflow aria-hidden="true" /><span><strong>{t("runningTasks", { count: activeOperationCount })}</strong><small>{t("taskProgressHint")}</small></span><ChevronRight aria-hidden="true" />
+    </Link>}
+    <MessageInbox compact messages={messages} onNavigate={close} />
+  </NotificationCenter>;
+}
 
 const categories = ["all", "alert", "operation", "platform"] as const;
 type MessageCategory = typeof categories[number];

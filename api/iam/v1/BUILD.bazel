@@ -16,6 +16,8 @@ matrix_go_library(
         "enterprise.go",
         "enums.go",
         "local_recovery.go",
+        "notification_subscriptions.go",
+        "personal_notifications.go",
         "policy.go",
         "product_authorization_release.go",
         "role.go",

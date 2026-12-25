@@ -4894,7 +4894,7 @@ func TestIAMNotificationContactPostgres(t *testing.T) {
 		}
 		var verification iamv1.NotificationContactVerification
 		wireCall(http.MethodPost, path+"/verifications", requestBytes, 200, &verification)
-		startDelivery := iamNotificationProcess(t, ctx, database, dsn, channel, mail)
+		startDelivery := iamNotificationProcess(t, ctx, database, dsn, channel, mail, true)
 		stopDelivery := startDelivery()
 		awaitSubmission := func(id string) {
 			t.Helper()
@@ -4951,6 +4951,54 @@ func TestIAMNotificationContactPostgres(t *testing.T) {
 		}
 		clear(body)
 		awaitSubmission(notificationID)
+		t.Run("subscribed_deployment_replay", func(t *testing.T) {
+			resource := fmt.Sprintf("orders-%x", time.Now().UnixNano())
+			group, err := first.CreateGroup(ctx, login.Credential, iamv1.CreateGroupRequest{Name: "PostfixSubscribers", RequestID: "mail-test-group"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := first.CreateGroupMembership(ctx, login.Credential, group.ID, iamv1.CreateGroupMembershipRequest{UserID: user.ID, RequestID: "mail-test-member"}); err != nil {
+				t.Fatal(err)
+			}
+			pin := sha256.Sum256([]byte("dedicated notification test producer"))
+			if _, err := database.Exec(ctx, `INSERT INTO iam.notification_resources(tenant_id,resource_id,display_name,group_id)
+    VALUES ($1,$2,'Orders',$3);
+    INSERT INTO iam.notification_publishers VALUES ($1,'paas',$4);
+    INSERT INTO iam.notification_routes(tenant_id,service_id,resource_id,topic) VALUES ($1,'paas',$2,'DEPLOYMENT_RESULT')`, string(user.AccountID), resource, string(group.ID), pin[:]); err != nil {
+				t.Fatal(err)
+			}
+			const prefs = "/v1/auth/notification-subscriptions"
+			var center iamv1.NotificationSubscriptionCenter
+			wireCall(http.MethodGet, prefs, nil, 200, &center)
+			if !center.EmailAvailable {
+				t.Fatal("Postfix worker health unavailable")
+			}
+			wireCall(http.MethodPost, prefs+"/DEPLOYMENT_RESULT", []byte(`{"enabled":true,"scope":"ALL","resourceIds":[],"minimumLevel":"INFO","channels":["INBOX","EMAIL"],"resourceVersion":0,"requestId":"mail-delivery-subscribe"}`), 200, &center)
+			event, err := iamv1.NewNotificationEvent(user.AccountID, "paas", resource, "real-delivery", iamv1.DeploymentFailed, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := first.AcceptNotificationEvent(ctx, pin, event); err != nil {
+					t.Fatal(err)
+				}
+			}
+			data, id := receive("Resource: "+resource, previousAddress)
+			defer clear(data)
+			if id == verificationMessageID || !bytes.Contains(data, []byte("Subject: MATRIX DEPLOYMENT_FAILED [CRITICAL]")) || bytes.Contains(data, []byte("Verification code:")) ||
+				bytes.Contains(data, []byte("worker-offline-secret")) {
+				t.Fatal("invalid subscription template")
+			}
+			var page iamv1.PersonalNotificationList
+			wireCall(http.MethodGet, "/v1/auth/notifications?category=DEPLOYMENT_RESULT", nil, 200, &page)
+			if len(page.Items) != 1 || page.Items[0].ResourceID != resource || page.FilteredUnreadCount != 1 {
+				t.Fatal("inbox replay")
+			}
+			var once bool
+			if err := database.QueryRow(ctx, `SELECT count(*)=1 AND bool_and(state='ACCEPTED' AND attempts=1) FROM iam.subscription_mail WHERE tenant_id=$1 AND user_id=$2`, user.AccountID, user.ID).Scan(&once); err != nil || !once {
+				t.Fatal("subscription delivery replay", err)
+			}
+		})
 		stopDelivery()
 
 		enrollment, err := first.StartTOTPEnrollment(ctx, userLogin.Credential, iamv1.StartTOTPEnrollmentRequest{
@@ -5451,7 +5499,11 @@ func iamNotificationPostfixForRecipients(t *testing.T, scope iamv1.SecurityMailI
 		}
 		maildir := "/home/" + mailbox + "/Maildir"
 		mailPath := regexp.MustCompile(`^` + regexp.QuoteMeta(maildir) + `/(new|cur)/[a-zA-Z0-9_.,:=+-]+$`)
-		referenceLine := regexp.MustCompile(`(?m)^Notification reference: ` + regexp.QuoteMeta(reference) + `\r?$`)
+		marker := "Notification reference: " + reference
+		if strings.HasPrefix(reference, "Resource: ") {
+			marker = reference
+		}
+		referenceLine := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(marker) + `\r?$`)
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {
 			files := strings.Fields(string(localDocker("exec", container, "find", maildir+"/new", maildir+"/cur", "-maxdepth", "1", "-type", "f", "-print")))
@@ -5469,7 +5521,7 @@ func iamNotificationPostfixForRecipients(t *testing.T, scope iamv1.SecurityMailI
 			var matching []byte
 			if len(files) > 0 {
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-				arguments := append([]string{"--context", dockerContext, "exec", container, "grep", "-l", "-F", "--", "Notification reference: " + reference}, files...)
+				arguments := append([]string{"--context", dockerContext, "exec", container, "grep", "-l", "-F", "--", marker}, files...)
 				var err error
 				matching, err = exec.CommandContext(ctx, "docker", arguments...).Output()
 				cancel()
@@ -5625,7 +5677,7 @@ func iamAccessAnalysisProcess(t *testing.T, ctx context.Context, database *pgx.C
 // Exercise the production executable and protected FILE consumers, not a
 // second dispatcher implementation. Only this child and its temp files are
 // stopped/removed. The parent IAM handlers and PostgreSQL remain separate.
-func iamNotificationProcess(t *testing.T, ctx context.Context, database *pgx.Conn, adminDSN string, channel iamv1.SecurityMailSMTPChannel, keyring iamv1.EmailVerificationKeyring) func() func() {
+func iamNotificationProcess(t *testing.T, ctx context.Context, database *pgx.Conn, adminDSN string, channel iamv1.SecurityMailSMTPChannel, keyring iamv1.EmailVerificationKeyring, subscriptions bool) func() func() {
 	t.Helper()
 	root, err := filepath.Abs(filepath.Join("..", "..", "..", "..", ".."))
 	if err != nil {
@@ -5633,14 +5685,22 @@ func iamNotificationProcess(t *testing.T, ctx context.Context, database *pgx.Con
 	}
 	directory := t.TempDir()
 	binary := filepath.Join(directory, "notification-dispatcher")
-	if runtime.GOOS == "windows" {
-		binary += ".exe"
-	}
-	build := exec.CommandContext(ctx, "go", "build", "-p", "2", "-trimpath", "-o", binary, "./app/service/iam/cmd/matrix-iam-notification-dispatcher")
-	build.Dir = root
-	build.Env = append(os.Environ(), "GOMAXPROCS=2", "GOMEMLIMIT=512MiB")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build notification executable: %v %s", err, output)
+	if executable := os.Getenv("MATRIX_IAM_SMTP_POSTFIX_DISPATCHER_BINARY"); executable != "" {
+		info, err := os.Lstat(executable)
+		if err != nil || !filepath.IsAbs(executable) || !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 || info.Mode().Perm()&0o100 == 0 {
+			t.Fatal("unprotected prebuilt notification dispatcher")
+		}
+		binary = executable
+	} else {
+		if runtime.GOOS == "windows" {
+			binary += ".exe"
+		}
+		build := exec.CommandContext(ctx, "go", "build", "-p", "2", "-trimpath", "-o", binary, "./app/service/iam/cmd/matrix-iam-notification-dispatcher")
+		build.Dir = root
+		build.Env = append(os.Environ(), "GOMAXPROCS=2", "GOMEMLIMIT=512MiB")
+		if output, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build notification executable: %v %s", err, output)
+		}
 	}
 	write := func(name string, encoded []byte) string {
 		t.Helper()
@@ -5693,6 +5753,9 @@ func iamNotificationProcess(t *testing.T, ctx context.Context, database *pgx.Con
 		child.Env = append(child.Env, "GOMAXPROCS=2", "GOMEMLIMIT=512MiB", "MATRIX_IAM_NOTIFICATION_DATABASE_DSN_FILE="+dsnPath,
 			"MATRIX_IAM_SECURITY_MAIL_SMTP_CHANNEL_FILE="+channelPath, "MATRIX_IAM_EMAIL_VERIFICATION_KEYRING_FILE="+keyPath,
 			"MATRIX_IAM_NOTIFICATION_WORKER_ID=mail-real-process", "MATRIX_IAM_NOTIFICATION_LISTEN_ADDRESS="+address)
+		if subscriptions {
+			child.Env = append(child.Env, "MATRIX_IAM_SUBSCRIPTION_EMAIL=enabled")
+		}
 		var stdout, stderr bytes.Buffer
 		child.Stdout, child.Stderr = &stdout, &stderr
 		if err := child.Start(); err != nil {
@@ -5738,8 +5801,12 @@ func iamNotificationProcess(t *testing.T, ctx context.Context, database *pgx.Con
 			t.Fatal("notification executable never became ready")
 		}
 		var restricted bool
-		if err := database.QueryRow(ctx, `SELECT count(*) BETWEEN 1 AND 2 AND bool_and(usename='matrix_iam_notification_worker_login')
-			FROM pg_stat_activity WHERE application_name='matrix-iam-notification-process-gate' AND datname=current_database()`).Scan(&restricted); err != nil || !restricted {
+		maximum := 2
+		if subscriptions {
+			maximum++
+		} // independent subscription slot
+		if err := database.QueryRow(ctx, `SELECT count(*) BETWEEN 1 AND $1 AND bool_and(usename='matrix_iam_notification_worker_login')
+			FROM pg_stat_activity WHERE application_name='matrix-iam-notification-process-gate' AND datname=current_database()`, maximum).Scan(&restricted); err != nil || !restricted {
 			t.Fatal("actual notification process used an unproven database login", err)
 		}
 		return stop
@@ -7025,7 +7092,7 @@ func testIAMTOTPEnrollmentPostgres(t *testing.T, mode string) {
 			GRANT matrix_iam_notification_worker TO matrix_iam_notification_worker_login;`); err != nil {
 			t.Fatal(err)
 		}
-		startDelivery = iamNotificationProcess(t, ctx, admin, dsn, channel, mail)
+		startDelivery = iamNotificationProcess(t, ctx, admin, dsn, channel, mail, false)
 		stopDelivery := startDelivery()
 		var notificationID string
 		if err := admin.QueryRow(ctx, "SELECT notification_id FROM iam.notification_contact_verifications WHERE tenant_id=$1 AND id=$2", pending.AccountID, pending.ID).Scan(&notificationID); err != nil {

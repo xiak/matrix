@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -149,7 +151,24 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return processhttp.Serve(ctx, config.listenAddress, handler)
+	address := os.Getenv("MATRIX_IAM_NOTIFICATION_EVENTS_ADDRESS")
+	certPath, keyPath, caPath := os.Getenv("MATRIX_IAM_NOTIFICATION_EVENTS_CERT_FILE"), os.Getenv("MATRIX_IAM_NOTIFICATION_EVENTS_KEY_FILE"), os.Getenv("MATRIX_IAM_NOTIFICATION_EVENTS_CA_FILE")
+	if address == "" && certPath == "" && keyPath == "" && caPath == "" {
+		return processhttp.Serve(ctx, config.listenAddress, handler)
+	}
+	cert, certErr := processconfig.ReadFile(certPath, 64*1024, false)
+	key, keyErr := readPrivateMaterial(keyPath, 16*1024)
+	defer clear(key)
+	ca, caErr := processconfig.ReadFile(caPath, 64*1024, false)
+	pair, pairErr := tls.X509KeyPair(cert, key)
+	roots := x509.NewCertPool()
+	if address == "" || certErr != nil || keyErr != nil || caErr != nil || pairErr != nil || !roots.AppendCertsFromPEM(ca) {
+		return errors.New("invalid notification event listener configuration")
+	}
+	security := &tls.Config{Certificates: []tls.Certificate{pair}, ClientCAs: roots, ClientAuth: tls.RequireAndVerifyClientCert, MinVersion: tls.VersionTLS13}
+	return processhttp.ServeTLSWithBackground(ctx, address, iamhttp.NotificationEvents(workflow), security, func(ctx context.Context) error {
+		return processhttp.Serve(ctx, config.listenAddress, handler)
+	})
 }
 
 func loadConfiguration() (configuration, error) {

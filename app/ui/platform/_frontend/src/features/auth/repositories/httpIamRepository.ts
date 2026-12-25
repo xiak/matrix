@@ -80,6 +80,11 @@ import type {
   SessionActivity,
   SessionSummary
 } from "../domain/session";
+import {
+  notificationChannels, notificationLevels, resourceMessageLevels, subscriptionSelectionLimit, subscriptionTopics,
+  messageCategory, notificationEvents, notificationGroups, type NotificationFilter,
+  type NotificationSubscription, type PersonalNotification, type PersonalNotificationList, type SubscriptionCenter
+} from "../domain/notifications";
 import type { AccessKeyAccess, AccessKeyCreation, AccessKeyDeletion, AccessKeyDirectory, AccessKeyNetworkChange, AccessKeyStatus, AccessKeyStatusChange, ManagedAccessKey } from "../domain/accessKeys";
 import type { AuthenticatorRemoval, AuthenticatorState, EnrollmentChallengeState, NotificationContact, NotificationContactReplacementIntent, NotificationContactReplacementVerification, NotificationContactVerification, NotificationDeliveryObservation, RecoveryCodeRegeneration, RecoveryCodeRegenerationResponse, SecurityStepUp, TOTPEnrollment, TOTPEnrollmentConfirmation, TOTPEnrollmentStart, TOTPRemovalResponse } from "../domain/personalSecurity";
 import type { ChangePasswordCommand, AccountRepository, IamRepository, LoginCommand } from "./iamRepository";
@@ -1711,6 +1716,170 @@ function pageCursor(value: unknown): string {
 function pageQuery(after?: string): string {
   return after === undefined ? "" : `?after=${encodeURIComponent(pageCursor(after))}`;
 }
+
+const subscriptionsPath = "/api/iam/v1/auth/notification-subscriptions";
+
+function notificationOption<T extends string>(value: unknown, options: readonly T[]): T {
+  const option = options.find(item => item === value);
+  if (!option) throw new Error("INVALID_IAM_RESPONSE");
+  return option;
+}
+
+function subscriptionCenter(value: unknown): SubscriptionCenter {
+  const wire = accountRecord(value);
+  requireAccountKind(wire, "NotificationSubscriptionCenter");
+  exactKeys(wire, ["apiVersion", "kind", "resources", "emailAvailable", "items"]);
+  if (typeof wire.emailAvailable !== "boolean" || !Array.isArray(wire.resources) ||
+      !Array.isArray(wire.items) || wire.items.length !== subscriptionTopics.length) throw new Error("INVALID_IAM_RESPONSE");
+  const resources = wire.resources.map(value => {
+    const resource = accountRecord(value);
+    exactKeys(resource, ["id", "displayName"]);
+    return { id: accountIdentifier(resource.id), displayName: groupText(resource.displayName, 1, 128) };
+  });
+  if (new Set(resources.map(resource => resource.id)).size !== resources.length) throw new Error("INVALID_IAM_RESPONSE");
+  const items = wire.items.map((value): NotificationSubscription => {
+    const rule = accountRecord(value);
+    exactKeys(rule, ["topic", "enabled", "scope", "resourceIds", "minimumLevel", "channels", "resourceVersion"]);
+    const { enabled, resourceVersion } = rule;
+    const scope = notificationOption(rule.scope, ["ALL", "SELECTED"]);
+    if (typeof enabled !== "boolean" || typeof resourceVersion !== "number" || !Number.isSafeInteger(resourceVersion) ||
+        resourceVersion < 0 || !Array.isArray(rule.resourceIds) || rule.resourceIds.length > subscriptionSelectionLimit ||
+        scope === "ALL" && rule.resourceIds.length || !Array.isArray(rule.channels) || rule.channels.length > notificationChannels.length) {
+      throw new Error("INVALID_IAM_RESPONSE");
+    }
+    const resourceIds = rule.resourceIds.map(accountIdentifier);
+    const channels = rule.channels.map(channel => notificationOption(channel, notificationChannels));
+    if (new Set(resourceIds).size !== resourceIds.length || new Set(channels).size !== channels.length) throw new Error("INVALID_IAM_RESPONSE");
+    return { topic: notificationOption(rule.topic, subscriptionTopics), enabled, scope, resourceIds,
+      minimumLevel: notificationOption(rule.minimumLevel, notificationLevels), channels, resourceVersion };
+  });
+  if (new Set(items.map(item => item.topic)).size !== items.length) throw new Error("INVALID_IAM_RESPONSE");
+  const allowed = new Set(resources.map(resource => resource.id));
+  if (items.some(rule => rule.resourceIds.some(id => !allowed.has(id)) || rule.enabled && !rule.channels.length)) {
+    throw new Error("INVALID_IAM_RESPONSE");
+  }
+  return { resources, emailAvailable: wire.emailAvailable, items };
+}
+
+const notificationPath = "/api/iam/v1/auth/notifications";
+
+function notificationCount(value: unknown) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new Error("INVALID_IAM_RESPONSE");
+  return value;
+}
+
+// Serialize a closed set of fields even if a caller passes an object
+// containing a cursor, identity or stale read boundary.
+function notificationScope(filter: NotificationFilter) {
+  const { category, type, status, q, titleTypes } = filter;
+  if (q !== undefined && (!q.trim() || q !== q.trim() || [...q].length > 128 || /\p{Cc}/u.test(q)) ||
+    titleTypes && (!q || titleTypes.length !== new Set(titleTypes).size)) throw new Error("INVALID_IAM_REQUEST");
+  return {
+    ...(category && { category: notificationOption(category, notificationGroups) }),
+    ...(type && { type: notificationOption(type, notificationEvents) }),
+    ...(status && { status: notificationOption(status, ["UNREAD", "READ"]) }),
+    ...(q && { q }), ...(titleTypes?.length && { titleTypes: titleTypes.map(key => notificationOption(key, notificationEvents)) })
+  };
+}
+
+function notificationSummary(wire: Record<string, unknown>, list = false) {
+  requireAccountKind(wire, list ? "PersonalNotificationList" : "PersonalNotificationSummary");
+  const keys = ["apiVersion", "kind", "unreadCount", "through"];
+  if (list) exactKeys(wire, [...keys, "items", "totalCount", "filteredUnreadCount", "unreadByType"], ["nextAfter"]);
+  else exactKeys(wire, keys);
+  const unreadCount = notificationCount(wire.unreadCount);
+  return { unreadCount, through: accountText(wire.through) };
+}
+
+function notificationTime(value: unknown) {
+  const text = accountText(value);
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(text) ||
+    !Number.isFinite(Date.parse(text))) throw new Error("INVALID_IAM_RESPONSE");
+  return text;
+}
+
+// Only the authenticated recipient is addressable. Both cursors and the
+// read-all boundary are opaque values issued by IAM.
+export const personalNotifications = {
+  async subscriptions(credential: string, signal: AbortSignal) {
+    return subscriptionCenter(await requestJSON(subscriptionsPath, { headers: accountHeaders(credential), signal }));
+  },
+  async saveSubscription(credential: string, rule: NotificationSubscription, requestId: string, signal: AbortSignal) {
+    const topic = notificationOption(rule.topic, subscriptionTopics);
+    const { enabled, scope, resourceIds, minimumLevel, channels, resourceVersion } = rule;
+    return subscriptionCenter(await requestJSON(subscriptionsPath + "/" + topic, {
+      method: "POST", headers: { ...accountHeaders(credential), "Content-Type": "application/json" }, signal,
+      body: JSON.stringify({ enabled, scope, resourceIds, minimumLevel, channels, resourceVersion, requestId: accountIdentifier(requestId) })
+    }));
+  },
+  async watch(credential: string, snapshot: Pick<PersonalNotificationList, "through" | "unreadCount">, signal: AbortSignal) {
+    return notificationSummary(accountRecord(await requestJSON(notificationPath + ":watch", {
+      method: "POST", headers: { ...accountHeaders(credential), "Content-Type": "application/json" },
+      body: JSON.stringify({ through: snapshot.through, unreadCount: snapshot.unreadCount }), signal
+    })));
+  },
+  async summary(credential: string, signal: AbortSignal) {
+    return notificationSummary(accountRecord(await requestJSON(notificationPath + "/unread-count", {
+      headers: accountHeaders(credential), signal
+    })));
+  },
+  async list(credential: string, signal: AbortSignal, filter: NotificationFilter, pageSize: number, after?: string): Promise<PersonalNotificationList> {
+    if (![10, 20, 50].includes(pageSize)) throw new Error("INVALID_IAM_REQUEST");
+    const query = new URLSearchParams({ pageSize: String(pageSize) });
+    if (after) query.set("after", after);
+    for (const [key, value] of Object.entries(notificationScope(filter))) {
+      query.set(key, Array.isArray(value) ? value.join(",") : value);
+    }
+    const wire = accountRecord(await requestJSON(notificationPath + "?" + query, {
+      headers: accountHeaders(credential), signal
+    }));
+    const summary = notificationSummary(wire, true);
+    const totalCount = notificationCount(wire.totalCount);
+    const filteredUnreadCount = notificationCount(wire.filteredUnreadCount);
+    const counts = accountRecord(wire.unreadByType);
+    const unreadByType = {} as PersonalNotificationList["unreadByType"];
+    for (const key of notificationEvents) unreadByType[key] = notificationCount(counts[key]);
+    if (Object.values(unreadByType).reduce((sum, value) => sum + value, 0) > summary.unreadCount ||
+      filteredUnreadCount > Math.min(totalCount, summary.unreadCount) ||
+      filter.status === "READ" && filteredUnreadCount !== 0 ||
+      filter.status === "UNREAD" && filteredUnreadCount !== totalCount ||
+      !Array.isArray(wire.items) || wire.items.length > Math.min(pageSize, totalCount)) throw new Error("INVALID_IAM_RESPONSE");
+    const items = wire.items.map((value): PersonalNotification => {
+      const item = accountRecord(value);
+      if (!/^[A-Z][A-Z0-9_]{0,95}$/.test(accountText(item.type)) ||
+        filter.status === "UNREAD" && "readAt" in item || filter.status === "READ" && !("readAt" in item)) throw new Error("INVALID_IAM_RESPONSE");
+      const receipt = {
+        id: accountIdentifier(item.id), createdAt: notificationTime(item.createdAt),
+        readAt: "readAt" in item ? notificationTime(item.readAt) : undefined
+      };
+      const type = accountText(item.type);
+      if (Object.hasOwn(resourceMessageLevels, type)) {
+        exactKeys(item, ["id", "type", "resourceId", "level", "createdAt"], ["readAt"]);
+        const event = type as keyof typeof resourceMessageLevels;
+        const level = resourceMessageLevels[event];
+        if (item.level !== level) throw new Error("INVALID_IAM_RESPONSE");
+        return { ...receipt, type: event, resourceId: accountIdentifier(item.resourceId), level };
+      }
+      // An unfamiliar event may be displayed and acknowledged, but never
+      // forward its body, URL or service-specific fields to the renderer.
+      if (item.type !== "GROUP_JOINED" && item.type !== "GROUP_LEFT") return { ...receipt, type: "PLATFORM" };
+      exactKeys(item, ["id", "type", "groupId", "createdAt"], ["readAt"]);
+      return { ...receipt, type: item.type, groupId: accountIdentifier(item.groupId) };
+    });
+    const nextAfter = "nextAfter" in wire ? accountText(wire.nextAfter) : undefined;
+    if (new Set(items.map(item => item.id)).size !== items.length || nextAfter && (!items.length || nextAfter === after) ||
+      items.some(item => filter.type && filter.type !== item.type || filter.category && filter.category !== messageCategory(item.type)) ||
+      items.filter(item => !item.readAt).length > filteredUnreadCount) throw new Error("INVALID_IAM_RESPONSE");
+    return { ...summary, unreadByType, filteredUnreadCount, totalCount, items, nextAfter };
+  },
+  async read(credential: string, target: { id: string } | { through: string; filter?: NotificationFilter }, signal: AbortSignal) {
+    const suffix = "id" in target ? "/" + encodeURIComponent(accountIdentifier(target.id)) + ":read" : ":readAll";
+    return notificationSummary(accountRecord(await requestJSON(notificationPath + suffix, {
+      method: "POST", headers: { ...accountHeaders(credential), "Content-Type": "application/json" },
+      body: JSON.stringify("through" in target ? { through: accountText(target.through), ...notificationScope(target.filter ?? {}) } : {}), signal
+    })));
+  }
+};
 
 function parseOwnSession(value: unknown): SessionSummary {
   const wire = accountRecord(value);

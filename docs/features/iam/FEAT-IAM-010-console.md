@@ -43,6 +43,89 @@
 
 编辑保留输入但在版本冲突时明确刷新，不静默选另一个账号、角色或资源。敏感创建流程说明一次性材料，普通提示和错误不持久存储秘密。角色会话的 Account/有效身份/原始身份显示分开。
 
+### 平台个人消息中心
+
+**范围与职责。** 当前登录人可以从顶栏和消息中心查看自己的站内信，筛选未读，标记单条或本次快照内全部消息为已读。同一身份的多个会话共享收件箱。可以单独订阅资源告警和部署结果。强制通知来源为[用户组实际成员关系](FEAT-IAM-004-groups-and-delegation.md#部门成员的显式组授权)。入组和移组只说明成员关系发生变化，权限仍由资源接口实时判定。控制面无需购买或启动[消息通知 SaaS](../cloud-solutions/FEAT-014-design.md)。不转发审计正文、来源凭据、邀请令牌、用户邮箱、任意链接或 HTML。
+
+**事件与规则。** 依照[事件边界](../../architecture/ADR-0008-event-boundaries.md#4-整体架构)和[事件交换设计](../events/FEAT-016-design.md)，控制面内使用 PostgreSQL 直达。成员关系发生变更时，由受信适配器根据实际记录确定租户和目标成员，按[领域规则](../../../app/service/iam/internal/authority/personal_notifications.go)选择通知类型，并在同一事务写入个人收件箱。组删除引起的成员移除遵循同一路径。未提交操作、只有策略变化而成员关系不变的操作、审计回放和升级时已有的历史成员不会触发本路径。
+
+| 来源事实 | 契约版本 | 接收关系 | 通知类型 |
+| --- | --- | --- | --- |
+| `iam.group-membership.created` | 1 | 受影响成员 | `GROUP_JOINED` |
+| `iam.group-membership.removed` | 1 | 受影响成员 | `GROUP_LEFT` |
+
+组通知按租户、收件人、来源事实和成员关系 ID 去重。相同事实重试保持首次内容和已读时间，同键异义拒绝。各收件箱用独立的事务内序号定序，不依赖各主机的时钟。收件人与模板由服务端推导，组通知只返回消息 ID、类型、组 ID、投递时间和可选已读时间。当前提供组标识，不对撤权后的用户开放查询组名称的额外权限。
+
+**可订阅来源。** [统一消息规则与订阅中心](#统一消息规则与订阅中心)定义跨域接入、个人配置和渠道授权。组事件只走原事务内路径，用户调整服务订阅不影响这项能力。
+
+**身份与数据边界。** 使用 IAM 普通登录会话。服务端从会话得出 Account 和 Principal，不接受指定租户或用户。强制改密、失效、已撤销和不符合当前 MFA 条件的会话不能读取。等待请求在返回时重新鉴权，不延长空闲会话。PostgreSQL 为收件箱和消息强制执行行级安全，接口和投递进程没有表读写权，运行身份不能直接调用内部个人收件箱写入函数。访问其他收件人的对象与对象不存在同样返回 404。响应禁止缓存。前端退出、切换身份时取消等待并清理旧视图，服务不可用时不展示虚构的未读数量。
+
+**接口与并发语义。** [OpenAPI](../../../api/iam/v1/openapi.json) 使用同源网关前缀 `/api/iam` 和当前会话 Bearer。收件箱操作均以 `/v1/auth/notifications` 为基础路径。
+
+| 方法和后缀 | 约束与结果 |
+| --- | --- |
+| GET 基础路径 | 按投递位置倒序，`pageSize` 可选 10、20、50，默认 20。上一页的 `nextAfter` 作为 `after`，可叠加筛选。打开列表不改变已读状态。 |
+| GET `/unread-count` | 返回全部未读数和最新投递边界 `through`，空箱边界为 `empty`。 |
+| POST `/{notificationId}:read` | 请求体为 `{}`，只确认本人的一条消息。重试保留第一次阅读时间。 |
+| POST `:readAll` | 传回全局 `through` 和当前筛选。只确认边界内符合筛选的消息，覆盖该筛选的所有页。无筛选才确认整个邮箱。重试不覆盖后续到达的消息。 |
+| POST `:watch` | 发送当前 `through` 和 `unreadCount`。状态变化立即结束等待，否则约 12 秒返回摘要。客户端断开后用最近一次观察重新订阅。 |
+
+`category` 支持 `ACCOUNT_ACCESS`、`RESOURCE_ALERT`、`DEPLOYMENT_RESULT`。`type` 为该分类下的单个模板代码。`status` 可选 `READ` 或 `UNREAD`，与已有的查询参数 `unread` 互斥。省略条件表示不限。关键词 `q` 为 1 至 128 个可打印字符，去除首尾空白后按标识做大小写不敏感的字面子串匹配。控制台可把本地化标题命中的模板作为 `titleTypes` 传入，GET 用逗号分隔，确认命令使用数组。标题和标识满足任一即匹配关键词，不能越过分类、类型、状态和收件人边界。空值、重复字段、非法组合均被拒绝。
+
+列表的 `through`、`unreadCount` 和七种模板的 `unreadByType` 始终覆盖本人的整个收件箱。`totalCount` 和 `filteredUnreadCount` 覆盖当前筛选的所有页。列表和批量已读共用筛选规则。已读筛选的确认命令不改动任何记录。
+
+[等待适配器](../../../app/service/iam/internal/data/postgres/inbox_watch.go)在有等待者时每 400 毫秒批量核对一次收件箱变化，不为每个浏览器保留数据库连接或事务。每个 IAM 实例最多 512 个等待请求，同一租户下每个收件人最多 8 个，超出返回 429 和重试间隔。批量核对只返回变化标记。消息正文和已读状态始终以重新鉴权后的读取为准。该设计依赖共用同一 PostgreSQL 权威库，尚未覆盖跨地域复制。
+
+**升级与验收。** [增量迁移](../../../app/service/iam/internal/data/postgres/migrations/000026_personal_notifications/up.sql)与[权限校验](../../../app/service/iam/internal/data/postgres/migrations/000026_personal_notifications/verify.sql)进入现有 IAM 原子升级。先执行迁移与校验，再更新 IAM 和 UI。新状态独立保存，切回旧界面时不删除收件箱。188 独立 PostgreSQL 18 副本连续两次升级，含 18 个账户和 24 条既有成员关系，14 张原表的有序内容指纹一致，新增历史通知为零。[真实回归](../../../app/service/iam/internal/integration/enterprise_postgres_test.go)覆盖跨页未读数、会话注销、未登记来源、版本和受众不匹配、重复与冲突投递、跨租户拒绝及再次迁移。
+
+| 隔离试验 | 观察结果 |
+| --- | --- |
+| 五个 Chromium 上下文，组织管理员、同成员的两个会话、同租户另一成员和异租户成员 | 绑定 `system.group-reader` 后两次入组与移组。受保护组查询在 403 和 200 间按预期变化。管理员及两个非收件人对单读、全读和翻页的九次越权请求均为 404。 |
+| 桌面与 390 像素窗口，无手动刷新或切换焦点 | 最终轮四次成员变更从收到写入成功响应到两个窗口都显示变化分别为 192、202、444、374 毫秒。单条和全部已读在另一端分别为 439、139 毫秒。重载后历史及已读状态保留。 |
+| 两个 IAM 进程，共用隔离数据库 | 一次中断后重订阅在 62 毫秒取得新摘要。持续等待 19 次，从写入成功响应到另一实例的等待响应中位数 99 毫秒，最大 409 毫秒。四个并发全读保留快照之后四条通知。第九个等待返回 429，等待期间注销返回 401。 |
+
+上述时间来自开发副本，包含本地代理和 SSH 路径，测量起点为客户端收到写入确认。样本仅验证功能和时效，不承诺生产延迟或吞吐。
+
+#### 统一消息规则与订阅中心
+
+**职责。** 业务域认定已发生的状态变化并保存可重试的来源事实。安装方决定哪个服务能为哪个租户、资源和主题发布，指定一个已有 IAM 用户组作为这项资源的通知受众。平台规则把事实映射到固定等级和展示模板。当前登录人只能进一步缩小范围，不能通过订阅取得资源访问权限或为他人配置投递。组成员关系通知和 IAM 强制安全邮件独立，个人退订不影响它们。规则随代码评审发布，首批不开放自定义脚本、任意正文、链接或收件地址。
+
+| 主题 | 业务事实 | data.result | 站内信类型 | 等级 |
+| --- | --- | --- | --- | --- |
+| RESOURCE_ALERT | resource.warning | FAILED | RESOURCE_WARNING | WARNING |
+| RESOURCE_ALERT | resource.critical | FAILED | RESOURCE_CRITICAL | CRITICAL |
+| RESOURCE_ALERT | resource.recovered | SUCCEEDED | RESOURCE_RECOVERED | INFO |
+| DEPLOYMENT_RESULT | deployment.succeeded | SUCCEEDED | DEPLOYMENT_SUCCEEDED | INFO |
+| DEPLOYMENT_RESULT | deployment.failed | FAILED | DEPLOYMENT_FAILED | CRITICAL |
+
+**服务接入。** 复用 [FEAT-016 的事件交换边界](../events/FEAT-016-design.md)和 [CloudEvents 1.0 信封](../../../api/audit/v1/types.go)。跨域只选择受信服务直达这一条路径。无需购买事件总线或消息通知产品。新增业务服务可复用[构造函数](../../../api/iam/v1/notification_subscriptions.go) `NewNotificationEvent`。服务端应把稳定的原生事件 ID 和首次发生时间随本域事务持久化，超时或临时不可用时重发原始信封。新增事实种类需同时更新来源契约、[规则表](../../../app/service/iam/internal/authority/personal_notifications.go)、公开 API、界面翻译及正反向用例。告警仅由监测服务认定，部署以发布服务确认的终态为准。原始探针、审计回放和用户操作请求都不能直接发消息。
+
+1. [运维边界](../../../app/service/iam/migration/migration.go)通过 `matrix-iam-migrate configure-notification-route` 处理受保护的 `MATRIX_MIGRATION_NOTIFICATION_ROUTE_FILE`。沿用当前安装的迁移身份、安装 ID 和平台凭据。严格 JSON 的 `apiVersion` 为 `iam.matrix.xiak.com/v1`，`kind` 为 `NotificationRoute`。其余必填字段为 `installationId`、`accountId`、`serviceId`、`certificateDigest`、`resourceId`、`displayName`、`groupId`、`topic`、`requestId`、`operation`。证书指纹为客户端叶证书 DER 的 `sha256:` 加小写十六进制。登记用 `ENROLL`，撤销用 `WITHDRAW` 并提供原绑定和新请求键。每个资源主题只有一个有效发布者。证书与租户内的服务身份绑定，不能以同一身份覆盖已有绑定。更换证书需先撤销原路由，再以新服务标识登记。登记回执永久区分旧意图和新授权，重放已经撤销的登记不会复活路由。
+2. IAM 默认不开启外部事件监听。同时配置 `MATRIX_IAM_NOTIFICATION_EVENTS_ADDRESS`、`MATRIX_IAM_NOTIFICATION_EVENTS_CA_FILE`、`MATRIX_IAM_NOTIFICATION_EVENTS_CERT_FILE` 和 `MATRIX_IAM_NOTIFICATION_EVENTS_KEY_FILE` 后，在专用内网入口使用 TLS 1.3 双向认证。私钥仅属主可读写。该入口不经过控制台代理，拒绝浏览器来源、Cookie、Bearer 和代传身份。证书链、叶证书指纹、租户、发布者、主题与资源必须同时相符。
+3. `POST /internal/v1/notification-events` 使用 `application/cloudevents+json`，上限 4096 字节。来源为 `urn:matrix:notification:<accountId>/<serviceId>`，主题对象为 `resources/<resourceId>`，类型为 `com.xiak.matrix.<业务事实>.v1`，模式为 `urn:matrix:schema:<业务事实>:1.0.0`，`datacontenttype` 为 `application/json`。数据只含表中的结果码。发生时间使用 UTC 微秒精度，生产者需对时。首次接收限定在有效登记之后、服务端当前时间之前的 24 小时内。迟到的事实不补投给后来加入的成员或修改后的订阅。
+4. 原生来源与事件 ID 唯一。匹配人数为零也写入回执。相同事件返回 204，同键不同内容返回 409，越权返回 403，格式错误及规则不匹配分别返回 400 和 422。提交回执、站内信和邮件发件箱在同一事务完成，响应不泄露命中人数。204 仅表示服务端持久接纳。未收到确定响应时按相同事件 ID 重试，禁止用新 ID 重放历史。
+
+**个人设置。** 复用当前登录会话、同源 `/api/iam` 和现有收件箱等待协议。GET `/v1/auth/notification-subscriptions` 返回本人当前获准资源、是否可用邮件和两项独立订阅。新安装默认版本 0、关闭、空渠道。POST `/v1/auth/notification-subscriptions/{topic}` 以 `resourceVersion` 条件更新一项，返回完整快照。相同请求键与意图幂等，返回当前状态。同键异义和过期版本返回 409。请求不能携带用户、租户、邮件地址或发件正文。
+
+- `ALL` 随当前和未来的授权变化，`resourceIds` 为空。启用 `SELECTED` 需 1 至 50 个不同的已授权资源。失权后从列表和选中项隐去，绝不回落到全部资源。退订可以清空资源和渠道。保存、接收和发信前分别检查当前资格。
+- `minimumLevel` 包含本级及以上等级。启用至少一种渠道，可选 `INBOX` 和 `EMAIL`。服务端只向已验证的本人邮箱发送。站内信仅含消息 ID、类型、资源 ID、等级、时间和可选已读时间。已投递记录在退订后仍保留。
+- 邮件须由安装方在 IAM 邮件工作进程显式启用 `MATRIX_IAM_SUBSCRIPTION_EMAIL=enabled`。复用现有安装绑定和 TLS SMTP 适配器，独立领取队列和发送容量。可用信号是已验证联系方式与 90 秒内的工作进程租约，不保证下游邮箱在线。队列保存订阅版本、成员关系和联系方式版本，不保存地址。对应关系已变化、路由已撤销或超过一天的待发邮件取消。仅确认尚未提交的暂时不可用允许有限重试，最多尝试 5 次。已提交给 SMTP 的邮件无法撤回，结果不确定时记录 UNKNOWN 并停止自动重发。
+
+**部署和回归。** [增量迁移](../../../app/service/iam/internal/data/postgres/migrations/000027_notification_subscriptions/up.sql)及[权限校验](../../../app/service/iam/internal/data/postgres/migrations/000027_notification_subscriptions/verify.sql)随 IAM 原子升级。先迁移及验证，再升级 IAM、邮件工作进程和控制台，最后启用专用监听并按资源登记。对既有数据不回填消息、不默认订阅。暂停新投递可撤销对应路由，保留已读状态、设置和回执。接入端和邮件端分开启用，邮件不可用不阻断站内消息。
+
+| 188 隔离副本验证 | 结果 |
+| --- | --- |
+| 同租户成员、同一成员两端、另一个订阅了同名资源的租户 | 互相读取消息返回 404，无权限的成员看不到目录。同一身份两个会话同时更新同版本得到一次 200 和一次 409。 |
+| [应用托管的部署和资源变化](../FEAT-004-compose-application-execution.md#deployment-notifications) | 订单服务部署成功、暂停、恢复、停止、重启，库存服务因缺少密钥版本而部署失败。双端站内由 53 条、26 条未读变为 59 条、32 条未读。告警 4 条、部署结果 2 条。同租户无权用户保持零条。 |
+| 专用双向 TLS 入口 | 未登记证书、错误发布者、错误租户、错误主题和越权资源均拒绝。同一成功发布事件 12 路同时提交，均返回 204，只有 1 份回执和 1 条站内信。指定收件人、任意正文、回放字段、未知版本与同键异义均无新增投递。撤销路由后重放旧登记无效，重新登记后恢复。 |
+| 两个独立 Chromium 会话持续在前台，无手动聚焦或刷新 | 从 188 PaaS 发件箱的 `occurred_at` 到两端列表均出现同一消息，按事件顺序为 199、252、647、312、322、431 毫秒，中位 317 毫秒。四个上下文共 19 次有效等待响应，无页面异常。时间来自服务器和浏览器墙钟，含本地代理与 SSH 路径，存在时钟误差，不含检测和部署启动时间。 |
+| 专用 Postfix 3.10.13 | STARTTLS、SASL 及邮箱验证实际通过。UI 成员 6 封邮件和 6 条站内信逐项一致。三个独立邮箱共收到 24 封业务邮件，24 个不同的 Message-ID，队列清空。断开 Postfix 时，两封邮件首次未提交，恢复后均在第二次尝试接收。独立进程回归重放同一部署事件，只产生一封邮件和一条站内信。 |
+| 退订与权限 | 邮件进程暂停时产生一条部署失败消息。浏览器退订两个主题后恢复进程，待发邮件取消，发送尝试为零。重新产生 6 个事实，收件箱总数保持 3，邮箱未新增。异租户的消息 ID、游标和确认边界均返回 404。使用 A 租户的合法客户端证书向 B 租户发布事件被拒，未写入收件箱或邮件。 |
+| 分类与已读 | 真实入组、移组生成 53 条历史，10、20、50 条分页及标题搜索通过。从第二页按条件确认 26 条移组消息，其他 27 条入组消息保留未读。另一端在 232 毫秒内同步。 |
+| PostgreSQL 18 | 已有规则的体验副本和独立验收副本连续两次迁移并验证，分别比对 24 张身份、权限、收件箱及订阅相关表，数据指纹均一致。原体验副本保留 77 条消息。 |
+
+验收使用隔离的应用托管、IAM、审计服务和 Postfix。本地测试域以外禁止中继，未向外部收件人发信，原安装未变更。以上观测用于功能验收，未覆盖公网邮箱到达率、吞吐或生产延迟承诺。
+
 ### 企业开通与组织架构
 
 同一套控制台按当前身份和服务端能力组织导航。拥有账号集合读取权限的平台管理员进入平台门户，分别从企业目录与租户目录处理企业和账号生命周期。开通还须具备账号集合创建能力。租户主账号管理本租户，普通 IAM 用户只见已授权的入口。只有当前身份响应明确指定的企业管理员可以进入组织架构。角色会话和主账号都不继承这个入口。

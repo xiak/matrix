@@ -56,7 +56,14 @@ func run(ctx context.Context) error {
 	if err != nil || poolConfig.ConnConfig.User != "matrix_iam_notification_worker_login" {
 		return errors.New("notification database identity invalid")
 	}
+	subscriptions := os.Getenv("MATRIX_IAM_SUBSCRIPTION_EMAIL")
+	if subscriptions != "" && subscriptions != "enabled" {
+		return errors.New("notification channel configuration invalid")
+	}
 	poolConfig.MaxConns = 2
+	if subscriptions == "enabled" {
+		poolConfig.MaxConns++
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		return errors.New("notification database unavailable")
@@ -73,8 +80,16 @@ func run(ctx context.Context) error {
 			return errors.New("notification trust unavailable")
 		}
 	}
-	client, err := iamsmtp.NewClient(iamsmtp.Config{InstallationID: channel.Scope.InstallationID, Host: channel.Host, Port: channel.Port, TLSMode: iamsmtp.TLSMode(channel.TLSMode),
-		RootCAs: roots, Username: channel.Username, Password: channel.Password, From: channel.From})
+	config := iamsmtp.Config{InstallationID: channel.Scope.InstallationID, Host: channel.Host, Port: channel.Port, TLSMode: iamsmtp.TLSMode(channel.TLSMode),
+		RootCAs: roots, Username: channel.Username, Password: channel.Password, From: channel.From}
+	var mail notificationdispatch.SubscriptionSubmitter
+	if subscriptions == "enabled" {
+		mail, err = iamsmtp.NewClient(config)
+		if err != nil {
+			return errors.New("subscription transport unavailable")
+		}
+	}
+	client, err := iamsmtp.NewClient(config)
 	if err != nil {
 		return errors.New("notification transport unavailable")
 	}
@@ -91,7 +106,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return processhttp.ServeWithBackground(ctx, listenAddress, handler, func(ctx context.Context) error { return runDispatchLoops(ctx, dispatcher) })
+	return processhttp.ServeWithBackground(ctx, listenAddress, handler, func(ctx context.Context) error { return runDispatchLoops(ctx, dispatcher, mail) })
 }
 
 func readMaterial(channelPath, keyringPath string) (iamv1.SecurityMailSMTPChannel, iamv1.EmailVerificationKeyring, error) {
@@ -117,16 +132,22 @@ func readMaterial(channelPath, keyringPath string) (iamv1.SecurityMailSMTPChanne
 	return channel, keyring, nil
 }
 
-// Exactly two bounded loops, no in-memory send queue. A transient transaction
+// Two security mail loops and one optional subscription loop. A transient transaction
 // failure ends this cycle, not its committed intent. Unknown completion leaves
 // the original lease for durable reconciliation; never retry Submit in place.
-func runDispatchLoops(ctx context.Context, dispatcher *notificationdispatch.Dispatcher) error {
+func runDispatchLoops(ctx context.Context, dispatcher *notificationdispatch.Dispatcher, mail notificationdispatch.SubscriptionSubmitter) error {
 	var workers sync.WaitGroup
-	for range 2 {
+	loops := []func(context.Context) (notificationdispatch.Result, error){dispatcher.DispatchOnce, dispatcher.DispatchOnce}
+	if mail != nil {
+		loops = append(loops, func(ctx context.Context) (notificationdispatch.Result, error) {
+			return dispatcher.DispatchSubscriptionOnce(ctx, mail)
+		})
+	}
+	for _, dispatch := range loops {
 		workers.Go(func() {
 			for ctx.Err() == nil {
 				cycle, cancel := context.WithTimeout(ctx, 35*time.Second)
-				result, err := dispatcher.DispatchOnce(cycle)
+				result, err := dispatch(cycle)
 				cancel()
 				if ctx.Err() != nil {
 					return

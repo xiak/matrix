@@ -12,6 +12,7 @@ import { ConsoleLink } from "../routes/ConsoleNavigation";
 import { AccountMenu, type AccountIdentity } from "./AccountMenu";
 import { ConsoleBrand, ConsoleHeaderBar } from "./ConsoleHeaderBar";
 import type { FrameLink } from "./ConsoleFrame";
+import { PersonalNotificationCenter } from "./NotificationCenter";
 import { ProductMenu } from "./ProductMenu";
 import styles from "./ConsoleHeader.module.css";
 
@@ -78,11 +79,13 @@ export function ScopeHeader({ identity, home, platform, manageAccount, auditHref
         <div className={styles.organization}><Building2 aria-hidden="true" /><strong title={identity.tenant.name}>{identity.tenant.name}</strong></div>}
     </div>
   </div>;
-  return <ConsoleHeaderBar navigation={left} inactive={open} tools={
+  return <ConsoleHeaderBar navigation={left} inactive={open} tools={<>
+    {role.mode === "USER" && <PersonalNotificationCenter open={active === "notifications"}
+      onOpenChange={show => setActive(show ? "notifications" : null)} />}
     <AccountMenu identity={identity} platform={platform} showIdentity open={active === "account"} onOpenChange={(show) => toggle("account", show)}
       accessHref={role.mode === "USER" && !platform && manageAccount ? "/console/access/" : null}
       roleAccessHref={role.supported && !platform ? "/console/access/role-access/" : undefined}
       administration={auditHref && !platform ? [{ id: "audit", href: auditHref }] : []}
       roleSessionActive={role.mode !== "USER"} onLogout={logout} revoking={session.phase === "revoking" || role.busy === "exit" || role.mode === "BLOCKED"} />
-  } />;
+  </>} />;
 }

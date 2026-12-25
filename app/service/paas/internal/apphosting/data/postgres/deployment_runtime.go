@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
+	"github.com/xiak/matrix/app/service/paas/internal/apphosting/domain"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/refreshdeploymentruntime"
 )
 
@@ -108,10 +109,10 @@ func (repository *DeploymentRuntimeRepository) Store(
 	var stored bool
 	err = repository.pool.QueryRow(
 		ctx,
-		`SELECT paas.store_deployment_telemetry_snapshot(
+		`SELECT paas.record_pressure(paas.store_deployment_telemetry_snapshot(
 		    $1, $2, $3, $4, $5, $6,
 		    $7, $8, $9, $10, $11, $12
-		)`,
+		),$1,$2,$3,$10,$13)`,
 		string(tenantID),
 		string(snapshot.Runtime.DeploymentID),
 		snapshot.Runtime.Generation,
@@ -124,6 +125,7 @@ func (repository *DeploymentRuntimeRepository) Store(
 		snapshot.Resources.ObservedAt,
 		snapshot.ResourcesValidUntil,
 		resourceDocument,
+		domain.DeploymentPressure(snapshot.Runtime, snapshot.Resources),
 	).Scan(&stored)
 	if err != nil {
 		var postgresError *pgconn.PgError

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,9 @@ import (
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/applicationlifecycle"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/createplacement"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/operationqueue"
+	"github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/publishnotification"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/reconciledeployment"
+	paasmigration "github.com/xiak/matrix/app/service/paas/migration"
 )
 
 func assertInPlaceReplacementWorkflow(
@@ -316,6 +319,14 @@ func assertDeploymentWorkerWorkflow(
 	assertConsumingClaims(t, ctx, admin, fixture.targetID, 0)
 
 	failureID := paasv1.ResourceID(prefix + "-worker-failure")
+	tenant := string(fixture.tenantA)
+	source := func(action string) {
+		t.Helper()
+		if err := paasmigration.ConfigureNotificationSource(ctx, os.Getenv(postgresIntegrationDSN), tenant, string(failureID), action); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source("enable")
 	failure := submitWorkerDeployment(
 		t,
 		ctx,
@@ -338,6 +349,49 @@ func assertDeploymentWorkerWorkflow(
 		t, ctx, admin, fixture.tenantA, failureID, failure.Operation.ID,
 	)
 	assertWorkerOutcome(t, failed, operation, 1, 0, paasv1.DeploymentFailed, paasv1.OperationFailed)
+	outbox := NotificationOutbox{Pool: workerPool}
+	if _, found, err := outbox.Claim(ctx, string(fixture.tenantB)); err != nil || found {
+		t.Fatal("tenant boundary", err)
+	}
+	first, found, err := outbox.Claim(ctx, tenant)
+	if !found || err != nil || first.Fact != "deployment.failed" || first.Deployment != string(failureID) {
+		t.Fatal("missing deployment event", err)
+	}
+	if _, found, err := outbox.Claim(ctx, tenant); found || err != nil {
+		t.Fatal("duplicate claim", err)
+	}
+	if err := outbox.Finish(ctx, string(fixture.tenantB), first, publishnotification.Delivered); err == nil {
+		t.Fatal("cross-tenant completion")
+	}
+	if err := outbox.Finish(ctx, tenant, first, publishnotification.Retry); err != nil {
+		t.Fatal(err)
+	}
+	source("enable")
+	var second publishnotification.Event
+	for attempt := 0; attempt < 25; attempt++ {
+		second, found, err = outbox.Claim(ctx, tenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !found || first.ID != second.ID || first.Lease == second.Lease || !first.Occurred.Equal(second.Occurred) {
+		t.Fatal("retry lost its original identity or lease fencing")
+	}
+	if err := outbox.Finish(ctx, tenant, first, publishnotification.Delivered); err == nil {
+		t.Fatal("stale lease")
+	}
+	source("disable")
+	if err := outbox.Finish(ctx, tenant, second, publishnotification.Delivered); err == nil {
+		t.Fatal("withdrawn source completed pending work")
+	}
+	source("enable")
+	if _, found, err := outbox.Claim(ctx, tenant); found || err != nil {
+		t.Fatal("withdrawal replay", err)
+	}
 	failurePlacement := operationPlacementID(t, ctx, admin, fixture.tenantA, failure.Operation.ID)
 	assertReservationState(t, ctx, admin, fixture.tenantA, failurePlacement, "RELEASED")
 	assertOperationReceiptState(t, ctx, admin, fixture.tenantA, failure.Operation.ID, "FAILED")

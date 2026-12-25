@@ -3,14 +3,20 @@ package integration
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 	iamhttp "github.com/xiak/matrix/app/service/iam/internal/service/nethttp"
 )
@@ -207,6 +213,8 @@ func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
 		t.Fatal("profile name altered by receipt encoding")
 	}
 	alice := localRecoveryLogin(t, h, "alice@acme-main", memberSecret, true)
+	const inbox = "auth/notifications"
+	call(alice, inbox, nil, 403, nil)
 	alice = localRecoveryChangePassword(t, h, alice, memberSecret, "Member.Replaced#Password-2026")
 	for _, token := range []string{platform, root, alice} {
 		var me fields
@@ -252,7 +260,87 @@ func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
 	var membership iamv1.GroupMembership
 	members := "groups/" + string(group.ID) + "/memberships"
 	call(director, members, fields{"userId": document.Administrator.ID, "requestId": "foreign-group"}, 403, nil)
+	call("", inbox, nil, 401, nil)
+	call(alice, inbox+"?userId=director", nil, 400, nil)
+	call(alice, inbox+"?unread=true&unread=false", nil, 400, nil)
+	call(alice, inbox+":readAll", fields{}, 422, nil)
+	call(alice, inbox+":readAll", fields{"through": "empty", "accountId": "acme-main"}, 400, nil)
+	call(alice, inbox+":watch", fields{"through": "empty"}, 422, nil)
+	var empty iamv1.PersonalNotificationList
+	call(alice, inbox, nil, 200, &empty)
+	if empty.Items == nil || len(empty.Items) != 0 || empty.Through != "empty" || empty.UnreadCount != 0 {
+		t.Fatal("new mailbox must start empty")
+	}
+	device := localRecoveryLogin(t, h, "alice@acme-main", "Member.Replaced#Password-2026", false)
+	// Even if the request arrives after the commit, an old observation must
+	// return immediately. The second session is a real, independent login.
+	ch := make(chan int, 1)
+	go func() {
+		response := performIAMRequest(h, http.MethodPost, "/v1/"+inbox+":watch", device, []byte(`{"through":"empty","unreadCount":0}`))
+		var summary iamv1.PersonalNotificationSummary
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &summary) != nil || summary.UnreadCount != 1 {
+			ch <- 0
+			return
+		}
+		ch <- 1
+	}()
 	call(director, members, fields{"userId": user.ID, "requestId": "reviewer-alice"}, 200, &membership)
+	select {
+	case ok := <-ch:
+		if ok != 1 {
+			t.Fatal("watch did not observe delivery")
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("watch did not wake on delivery")
+	}
+	var joined iamv1.PersonalNotificationList
+	call(alice, inbox+"?unread=true", nil, 200, &joined)
+	if len(joined.Items) != 1 || joined.UnreadCount != 1 || joined.Through != joined.Items[0].ID || joined.Items[0].ReadAt != nil || joined.Items[0].Type != "GROUP_JOINED" || joined.Items[0].GroupID != group.ID {
+		t.Fatal("wrong membership notification")
+	}
+	// The private rule port rejects invented service events, version drift,
+	// forged audiences and attempts to deliver the same fact with new content.
+	var rulesClosed bool
+	if err := db.QueryRow(ctx, `SELECT iam.personal_notification_template('iam.group-membership.created',1,'AFFECTED_MEMBER')='GROUP_JOINED'
+		AND iam.personal_notification_template('iam.group-membership.created',1,'ADMIN') IS NULL
+		AND iam.personal_notification_template('iam.group-membership.created',2,'AFFECTED_MEMBER') IS NULL
+		AND iam.personal_notification_template('service.unregistered',1,'AFFECTED_MEMBER') IS NULL`).Scan(&rulesClosed); err != nil || !rulesClosed {
+		t.Fatal("personal notification rule boundary", err)
+	}
+	if _, err := db.Exec(ctx, `DO $repeat$
+	DECLARE n iam.personal_notifications%ROWTYPE;
+	BEGIN
+		SELECT * INTO STRICT n FROM iam.personal_notifications WHERE source_event='iam.group-membership.created';
+		PERFORM set_config('matrix.iam_tenant_id',n.tenant_id,true);
+		PERFORM iam.deliver_personal_event(n.tenant_id,n.user_id,n.source_event,n.source_version,n.recipient_kind,n.event_key,n.resource_id,n.created_at);
+		BEGIN
+			PERFORM iam.deliver_personal_event(n.tenant_id,n.user_id,n.source_event,n.source_version,n.recipient_kind,n.event_key,'other-group',n.created_at);
+			RAISE EXCEPTION 'conflicting notification was accepted';
+		EXCEPTION WHEN unique_violation THEN NULL; END;
+	END $repeat$`); err != nil {
+		t.Fatal("duplicate or conflicting delivery", err)
+	}
+	readPath := inbox + "/" + joined.Through + ":read"
+	for _, unauthorized := range []string{platform, director, root} {
+		call(unauthorized, readPath, fields{}, 404, nil)
+		call(unauthorized, inbox+"?after="+joined.Through, nil, 404, nil)
+		call(unauthorized, inbox+":readAll", fields{"through": joined.Through}, 404, nil)
+	}
+	call(alice, readPath, fields{"userId": user.ID}, 400, nil)
+	var summary iamv1.PersonalNotificationSummary
+	call(alice, inbox+":readAll", fields{"through": empty.Through}, 200, &summary)
+	if summary.UnreadCount != 1 {
+		t.Fatal("stale empty snapshot swallowed a new message")
+	}
+	call(device, readPath, fields{}, 200, &summary)
+	if summary.UnreadCount != 0 {
+		t.Fatal("read did not acknowledge")
+	}
+	call(alice, readPath, fields{}, 200, nil)
+	call(alice, inbox+"/unread-count", nil, 200, &summary)
+	if summary.UnreadCount != 0 || summary.Kind != "PersonalNotificationSummary" {
+		t.Fatal("duplicate read or device mismatch")
+	}
 	var grant iamv1.PolicyAttachment
 	call(director, "policy-attachments", fields{"target": fields{"kind": "GROUP", "id": group.ID}, "policyId": iamv1.SystemPolicyGroupReader, "policyResourceVersion": reader, "requestId": "allow-review"}, 200, &grant)
 	call(alice, "groups", nil, 200, nil)
@@ -262,6 +350,23 @@ func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
 	call(director, "policy-attachments/"+string(grant.ID)+":revoke", fields{"resourceVersion": grant.ResourceVersion, "requestId": "revoke-review"}, 200, nil)
 	call(alice, "groups", nil, 403, nil)
 	call(director, members+"/"+string(membership.ID)+":remove", fields{"resourceVersion": membership.ResourceVersion, "requestId": "remove-reviewer"}, 200, nil)
+	call(device, inbox+":readAll", fields{"through": joined.Through}, 200, &summary)
+	if summary.UnreadCount != 1 {
+		t.Fatal("snapshot swallowed a new removal")
+	}
+	var left iamv1.PersonalNotificationList
+	call(device, inbox, nil, 200, &left)
+	if len(left.Items) != 2 || left.Items[0].Type != "GROUP_LEFT" || left.Items[0].ReadAt != nil || left.Items[1].ReadAt == nil || left.Items[1].ID != joined.Through {
+		t.Fatal("membership order/read state")
+	}
+	call(device, inbox+":readAll", fields{"through": left.Through}, 200, &summary)
+	if summary.UnreadCount != 0 {
+		t.Fatal("read all missed a notification")
+	}
+	call(alice, inbox+":readAll", fields{"through": left.Through}, 200, &summary)
+	if summary.UnreadCount != 0 {
+		t.Fatal("read all replay changed the count")
+	}
 	// Even an explicit grant of the same policy cannot transfer the
 	// enterprise's designated principal relation.
 	var samePolicy iamv1.PolicyAttachment
@@ -373,9 +478,39 @@ func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
 	if len(enterprises.Items) != 2 {
 		t.Fatal("enterprise index mismatch")
 	}
+	call(other, readPath, fields{}, 404, nil)
+	call(other, inbox+"?after="+left.Through, nil, 404, nil)
+	call(other, inbox+":readAll", fields{"through": left.Through}, 404, nil)
+	// Cross a page boundary with actual membership transitions. The unread
+	// count covers the whole mailbox, not just the latest page.
+	for j := 0; j < 11; j++ {
+		var link iamv1.GroupMembership
+		call(director, members, fields{"userId": user.ID, "requestId": fmt.Sprintf("attach-%d", j)}, 200, &link)
+		call(director, members+"/"+string(link.ID)+":remove", fields{"resourceVersion": link.ResourceVersion, "requestId": fmt.Sprintf("detach-%d", j)}, 200, nil)
+	}
+	var firstPage, secondPage iamv1.PersonalNotificationList
+	call(alice, inbox+"?unread=true", nil, 200, &firstPage)
+	if len(firstPage.Items) != 20 || firstPage.NextAfter == "" || firstPage.UnreadCount != 22 {
+		t.Fatal("first page or total incorrect")
+	}
+	call(device, inbox+"?unread=true&after="+firstPage.NextAfter, nil, 200, &secondPage)
+	if len(secondPage.Items) != 2 || secondPage.Items[0].ID == firstPage.NextAfter || secondPage.NextAfter != "" || secondPage.UnreadCount != 22 {
+		t.Fatal("invalid continuation")
+	}
+	call(device, inbox+":readAll", fields{"through": firstPage.Through}, 200, &summary)
+	if summary.UnreadCount != 0 {
+		t.Fatal("read all only covered the first page")
+	}
+	call(device, "auth/logout", fields{"requestId": "logout-second-device"}, 200, nil)
+	call(device, inbox, nil, 401, nil)
+	call(device, inbox+":watch", fields{"through": summary.Through, "unreadCount": 0}, 401, nil)
 	// Installation verification and repeated migration must preserve live data.
 	applyIAMSchema(t, ctx, db)
 	call(director, "enterprise", nil, 200, &dir)
+	call(alice, inbox+"/unread-count", nil, 200, &summary)
+	if summary.Through != firstPage.Through || summary.UnreadCount != 0 {
+		t.Fatal("mailbox changed on upgrade")
+	}
 	if dir.Enterprise.ResourceVersion != 17 || len(dir.Departments) != 1 || dir.Departments[0].ID != "ops" || len(dir.Members) != 2 {
 		t.Fatal("directory changed on upgrade")
 	}
@@ -394,6 +529,164 @@ func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
      OR event_document::text LIKE '%'||$2::text||'%' OR event_document::text LIKE '%argon2id%')`, rootSecret, managerSecret).Scan(&invalid); err != nil || invalid {
 		t.Fatal("invalid retention, audit cardinality or disclosure")
 	}
+	t.Run("resource subscriptions", func(t *testing.T) {
+		const prefs = "auth/notification-subscriptions"
+		const alert = prefs + "/RESOURCE_ALERT"
+		const deploy = prefs + "/DEPLOYMENT_RESULT"
+		var got iamv1.NotificationSubscriptionCenter
+		call(device, prefs, nil, 401, nil)
+		call(alice, prefs+"?userId=other", nil, 400, nil)
+		call(alice, prefs, nil, 200, &got)
+		if len(got.Items) != 2 || len(got.Resources) != 0 || got.EmailAvailable || got.Items[0].ResourceVersion != 0 {
+			t.Fatal("unsafe defaults")
+		}
+		raw := []byte("test client certificate")
+		pin := sha256.Sum256(raw)
+		_, err := db.Exec(ctx, `
+        INSERT INTO iam.notification_resources(tenant_id,resource_id,display_name,group_id)
+        VALUES ('acme-main','orders','Orders',$1),('acme-main','inventory','Inventory',$1);
+        INSERT INTO iam.notification_publishers VALUES ('acme-main','monitor',$2);
+        INSERT INTO iam.notification_routes(tenant_id,service_id,resource_id,topic)
+        VALUES ('acme-main','monitor','orders','RESOURCE_ALERT'),('acme-main','monitor','inventory','RESOURCE_ALERT');`, string(group.ID), pin[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		intent := fields{"requestId": "subscribe", "enabled": true, "scope": "SELECTED", "resourceIds": []string{"orders"},
+			"minimumLevel": "WARNING", "channels": []string{"INBOX"}, "resourceVersion": 0}
+		call(alice, alert, intent, 403, nil)
+		call(other, alert, intent, 403, nil)
+		var link iamv1.GroupMembership
+		call(director, members, fields{"userId": user.ID, "requestId": "subscribe-group"}, 200, &link)
+		call(alice, prefs, nil, 200, &got)
+		if len(got.Resources) != 2 {
+			t.Fatal("missing grant")
+		}
+		call(director, prefs, nil, 200, &got)
+		if len(got.Resources) != 0 {
+			t.Fatal("implicit administrator grant")
+		}
+		intent["channels"] = []string{"EMAIL"}
+		call(alice, alert, intent, 403, nil)
+		intent["channels"] = []string{"INBOX"}
+		intent["email"] = "someone@example.invalid"
+		call(alice, alert, intent, 400, nil)
+		delete(intent, "email")
+		delete(intent, "enabled")
+		call(alice, alert, intent, 422, nil)
+		intent["enabled"] = true
+		receiver := iamhttp.NotificationEvents(workflow)
+		send := func(f fields, cert []byte, want int) {
+			t.Helper()
+			b, err := json.Marshal(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest(http.MethodPost, "https://events/internal/v1/notification-events", bytes.NewReader(b))
+			r.Header.Set("Content-Type", "application/cloudevents+json")
+			if cert != nil {
+				r.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{Raw: cert, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Minute)}}}}
+			}
+			w := httptest.NewRecorder()
+			receiver.ServeHTTP(w, r)
+			if w.Code != want || w.Body.Len() != 0 {
+				t.Fatalf("event response %d want %d", w.Code, want)
+			}
+		}
+		fact := func(id, resource, kind, result string) fields {
+			var now time.Time
+			if err := db.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+				t.Fatal(err)
+			}
+			return fields{"id": id, "time": now.UTC(), "subject": "resources/" + resource, "specversion": "1.0", "datacontenttype": "application/json",
+				"source": "urn:matrix:notification:acme-main/monitor", "type": "com.xiak.matrix." + kind + ".v1",
+				"dataschema": "urn:matrix:schema:" + kind + ":1.0.0", "data": fields{"result": result}}
+		}
+		historical := fact("history", "orders", "resource.warning", "FAILED")
+		send(historical, nil, 403)
+		send(historical, []byte("different certificate"), 403)
+		send(historical, raw, 204)
+		call(alice, alert, intent, 200, &got)
+		call(alice, alert, intent, 200, &got)
+		if !got.Items[0].Enabled || got.Items[0].ResourceVersion != 1 {
+			t.Fatal("idempotent preference")
+		}
+		call(alice, deploy, intent, 409, nil)
+		intent["requestId"] = "stale"
+		call(alice, alert, intent, 409, nil)
+		send(historical, raw, 204)
+		send(fact("inventory", "inventory", "resource.critical", "FAILED"), raw, 204)
+		send(fact("below", "orders", "resource.recovered", "SUCCEEDED"), raw, 204)
+		send(fact("denied", "orders", "deployment.failed", "FAILED"), raw, 403)
+		bad := fact("unsafe", "orders", "resource.warning", "FAILED")
+		bad["data"] = fields{"result": "FAILED", "link": "https://example.invalid"}
+		send(bad, raw, 400)
+		one := fact("warning", "orders", "resource.warning", "FAILED")
+		send(one, raw, 204)
+		send(one, raw, 204)
+		one["subject"] = "resources/inventory"
+		send(one, raw, 409)
+		var page iamv1.PersonalNotificationList
+		call(alice, inbox+"?unread=true", nil, 200, &page)
+		if page.UnreadCount != 2 || len(page.Items) != 2 || page.Items[0].ResourceID != "orders" ||
+			page.Items[0].GroupID != "" || page.Items[0].Type != "RESOURCE_WARNING" || page.Items[0].Level != "WARNING" ||
+			page.Items[1].Type != "GROUP_JOINED" {
+			t.Fatal("recipient, scope, deduplication or threshold mismatch")
+		}
+		call(other, inbox+"/"+page.Through+":read", fields{}, 404, nil)
+		call(director, members+"/"+string(link.ID)+":remove", fields{"resourceVersion": link.ResourceVersion, "requestId": "withdraw"}, 200, nil)
+		call(alice, prefs, nil, 200, &got)
+		if len(got.Resources) != 0 || len(got.Items[0].ResourceIDs) != 0 {
+			t.Fatal("revoked grant disclosed")
+		}
+		send(fact("revoked", "orders", "resource.critical", "FAILED"), raw, 204)
+		call(director, members, fields{"userId": user.ID, "requestId": "restore-group"}, 200, &link)
+		disable := fields{"requestId": "unsubscribe", "enabled": false, "scope": "SELECTED", "resourceVersion": 1,
+			"channels": []string{}, "resourceIds": []string{}, "minimumLevel": "WARNING"}
+		call(alice, alert, disable, 200, &got)
+		intent["requestId"] = "subscribe"
+		call(alice, alert, intent, 200, &got)
+		if got.Items[0].Enabled || got.Items[0].ResourceVersion != 2 {
+			t.Fatal("stale retry undid unsubscribe")
+		}
+		send(fact("disabled", "orders", "resource.critical", "FAILED"), raw, 204)
+		applyIAMSchema(t, ctx, db)
+		call(alice, prefs, nil, 200, &got)
+		call(alice, inbox+"?unread=true", nil, 200, &page)
+		if page.UnreadCount != 4 || got.Items[0].Enabled || got.Items[0].ResourceVersion != 2 ||
+			len(page.Items) != 4 || page.Items[2].Type != "RESOURCE_WARNING" {
+			t.Fatal("upgrade, unsubscribe or membership leak")
+		}
+		snapshot := page.Through
+		for _, query := range []string{"status=READ&unread=true", "pageSize=1", "q=%00", "type=x", "q=a&titleTypes=GROUP_LEFT,GROUP_LEFT", "category=ACCOUNT_ACCESS&type=RESOURCE_WARNING"} {
+			call(alice, inbox+"?"+query, nil, 400, nil)
+		}
+		for _, value := range []any{"", nil, "unrecognized"} {
+			call(alice, inbox+":readAll", fields{"through": snapshot, "category": value}, 400, nil)
+		}
+		call(alice, inbox+"?q=OrDeRs&category=RESOURCE_ALERT&status=UNREAD&pageSize=10", nil, 200, &page)
+		if page.TotalCount != 1 || page.FilteredUnreadCount != 1 || page.Through != snapshot || page.UnreadByType.ResourceWarning != 1 || page.UnreadByType.GroupJoined != 2 || len(page.Items) != 1 {
+			t.Fatal("global and scoped counts", page)
+		}
+		call(alice, inbox+":readAll", fields{"through": snapshot, "q": "%", "category": "RESOURCE_ALERT"}, 200, &summary)
+		if summary.UnreadCount != 4 {
+			t.Fatal("wildcard keyword escaped scope")
+		}
+		call(alice, inbox+":readAll", fields{"through": snapshot, "q": "告警", "titleTypes": []string{"RESOURCE_WARNING", "GROUP_JOINED"}, "category": "RESOURCE_ALERT"}, 200, &summary)
+		if summary.UnreadCount != 3 {
+			t.Fatal("wrong filtered acknowledgement")
+		}
+		call(alice, inbox+"?type=RESOURCE_WARNING&status=READ", nil, 200, &page)
+		if page.TotalCount != 1 || page.FilteredUnreadCount != 0 || page.UnreadByType.ResourceWarning != 0 || len(page.Items) != 1 || page.Items[0].ReadAt == nil {
+			t.Fatal("read status")
+		}
+		var isolated bool
+		if err := db.QueryRow(ctx, `SELECT NOT has_table_privilege('matrix_iam_api','iam.notification_publishers','INSERT')
+            AND NOT has_table_privilege('matrix_iam_api','iam.notification_subscriptions','SELECT')
+            AND NOT has_function_privilege('matrix_iam_api','iam.claim_subscription_mail()','EXECUTE')
+            AND NOT has_function_privilege('matrix_iam_notification_worker','iam.receive_notification_event(text,text,bytea,text,text,text,timestamptz)','EXECUTE')`).Scan(&isolated); err != nil || !isolated {
+			t.Fatal("service grant separation failed")
+		}
+	})
 	if len(identity.PolicySources) != 1 {
 		t.Fatal("unexpected initial rights")
 	}

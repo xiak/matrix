@@ -18,7 +18,8 @@ var (
 )
 
 type Repository struct {
-	pool *pgxpool.Pool
+	pool      *pgxpool.Pool
+	observers inboxObservers
 }
 
 func NewRepository(pool *pgxpool.Pool) (*Repository, error) {

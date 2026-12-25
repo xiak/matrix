@@ -7352,4 +7352,119 @@ GRANT SELECT ON paas.placement_decisions TO matrix_paas_worker;
 GRANT SELECT ON paas.capacity_claims TO matrix_paas_worker;
 GRANT SELECT ON paas.capacity_reservations TO matrix_paas_worker;
 
+-- Source enrollment belongs to the installation operator. A subscription
+-- never permits a user or an application to manufacture a transition.
+CREATE TABLE IF NOT EXISTS paas.notification_sources (
+    tenant_id text COLLATE "C" NOT NULL,
+    deployment_id text COLLATE "C" NOT NULL,
+    enabled boolean NOT NULL DEFAULT true,
+    pressure text NOT NULL DEFAULT 'NORMAL' CHECK (pressure IN ('NORMAL','WARNING','CRITICAL')),
+    last_sample timestamptz,
+    PRIMARY KEY (tenant_id,deployment_id),
+    CHECK (tenant_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' AND deployment_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$')
+);
+
+CREATE TABLE IF NOT EXISTS paas.notification_outbox (
+    position bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    event_id uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE,
+    tenant_id text COLLATE "C" NOT NULL,
+    deployment_id text COLLATE "C" NOT NULL,
+    fact text NOT NULL CHECK (fact IN ('deployment.succeeded','deployment.failed',
+        'resource.warning','resource.critical','resource.recovered')),
+    occurred_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    status text NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','DELIVERED','REJECTED','CANCELLED')),
+    attempts bigint NOT NULL DEFAULT 0,
+    available_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    lease uuid,
+    FOREIGN KEY (tenant_id,deployment_id) REFERENCES paas.notification_sources
+);
+CREATE INDEX IF NOT EXISTS notification_due ON paas.notification_outbox(tenant_id,deployment_id,position)
+    WHERE status='PENDING';
+ALTER TABLE paas.notification_sources ENABLE ROW LEVEL SECURITY;
+ALTER TABLE paas.notification_sources FORCE ROW LEVEL SECURITY;
+ALTER TABLE paas.notification_outbox ENABLE ROW LEVEL SECURITY;
+ALTER TABLE paas.notification_outbox FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS source_scope ON paas.notification_sources;
+CREATE POLICY source_scope ON paas.notification_sources USING (tenant_id=paas.current_tenant_id());
+DROP POLICY IF EXISTS event_scope ON paas.notification_outbox;
+CREATE POLICY event_scope ON paas.notification_outbox USING (tenant_id=paas.current_tenant_id());
+REVOKE ALL ON paas.notification_sources,paas.notification_outbox FROM PUBLIC,matrix_paas_worker,matrix_paas_api;
+
+CREATE OR REPLACE FUNCTION paas.notify_deployment_result() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $function$
+BEGIN
+    IF EXISTS(SELECT 1 FROM paas.notification_sources
+        WHERE (tenant_id,deployment_id)=(NEW.tenant_id,NEW.target_id) AND enabled FOR SHARE) THEN
+        INSERT INTO paas.notification_outbox(tenant_id,deployment_id,fact)
+        VALUES (NEW.tenant_id,NEW.target_id,CASE NEW.state WHEN 'SUCCEEDED' THEN 'deployment.succeeded' ELSE 'deployment.failed' END);
+    END IF;
+    RETURN NULL;
+END $function$;
+DROP TRIGGER IF EXISTS notify_deployment_result ON paas.operations;
+CREATE TRIGGER notify_deployment_result AFTER UPDATE OF state ON paas.operations
+    FOR EACH ROW WHEN (NEW.tenant_id IS NOT NULL AND NEW.target_kind='Deployment'
+        AND NEW.action IN ('DEPLOY','UPDATE','ROLLBACK') AND OLD.state IS DISTINCT FROM NEW.state
+        AND NEW.state IN ('SUCCEEDED','FAILED')) EXECUTE FUNCTION paas.notify_deployment_result();
+
+-- Called in the same statement as the fenced pair of telemetry observations.
+-- Never release a recovery for missing, stale or superseded evidence.
+CREATE OR REPLACE FUNCTION paas.record_pressure(stored boolean, tenant text, deployment text,
+    revision bigint, observed timestamptz, reading text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $function$
+DECLARE previous text;
+BEGIN
+    IF stored IS NOT TRUE OR reading NOT IN ('NORMAL','WARNING','CRITICAL') THEN RETURN stored; END IF;
+    SELECT pressure INTO previous FROM paas.notification_sources WHERE (tenant_id,deployment_id)=(tenant,deployment)
+      AND enabled AND (last_sample IS NULL OR last_sample<observed) FOR UPDATE;
+    IF NOT FOUND THEN RETURN stored; END IF;
+    IF NOT EXISTS (SELECT 1 FROM paas.deployment_resource_snapshots r
+      JOIN paas.deployment_runtime_snapshots s USING(tenant_id,deployment_id,deployment_generation)
+      WHERE (r.tenant_id,r.deployment_id,r.deployment_generation,r.observed_at)=(tenant,deployment,revision,observed)
+        AND least(r.valid_until,s.valid_until)>clock_timestamp()) THEN RETURN stored; END IF;
+    UPDATE paas.notification_sources SET last_sample=observed,pressure=reading
+      WHERE (tenant_id,deployment_id)=(tenant,deployment);
+    IF previous<>reading THEN
+        INSERT INTO paas.notification_outbox(tenant_id,deployment_id,fact) VALUES
+          (tenant,deployment,CASE reading WHEN 'NORMAL' THEN 'resource.recovered'
+            WHEN 'WARNING' THEN 'resource.warning' ELSE 'resource.critical' END);
+    END IF;
+    RETURN stored;
+END $function$;
+
+-- A retry keeps its event identity and timestamp. Later transitions of
+-- the same resource must not overtake it, even with parallel workers.
+CREATE OR REPLACE FUNCTION paas.claim_notification(tenant text)
+RETURNS TABLE(event_id uuid,deployment_id text,fact text,occurred_at timestamptz,lease uuid)
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $function$
+    WITH head AS (
+        SELECT e.position FROM paas.notification_outbox e
+        JOIN paas.notification_sources s USING(tenant_id,deployment_id)
+        WHERE e.tenant_id=tenant AND e.status='PENDING' AND s.enabled AND e.available_at<=clock_timestamp()
+          AND NOT EXISTS(SELECT 1 FROM paas.notification_outbox older
+            WHERE older.status='PENDING' AND older.tenant_id=e.tenant_id AND older.deployment_id=e.deployment_id
+              AND older.position<e.position)
+        ORDER BY e.position LIMIT 1 FOR UPDATE OF e SKIP LOCKED
+    )
+    UPDATE paas.notification_outbox o SET lease=gen_random_uuid(),attempts=attempts+1,
+        available_at=clock_timestamp()+interval '30 seconds'
+      FROM head WHERE o.position=head.position
+      RETURNING o.event_id,o.deployment_id,o.fact,o.occurred_at,o.lease
+$function$;
+CREATE OR REPLACE FUNCTION paas.finish_notification(tenant text, id uuid, token uuid, outcome text)
+RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $function$
+    WITH done AS (
+        UPDATE paas.notification_outbox SET lease=NULL,
+          available_at=clock_timestamp()+make_interval(secs=>least(60,power(2,least(attempts-1,6)))),
+          status=CASE WHEN outcome='PENDING' AND occurred_at<clock_timestamp()-interval '24 hours'
+              THEN 'REJECTED' ELSE outcome END
+        WHERE tenant_id=tenant AND event_id=id AND lease=token AND status='PENDING'
+          AND available_at>clock_timestamp() AND outcome IN ('PENDING','REJECTED','DELIVERED') RETURNING 1
+    ) SELECT EXISTS(SELECT FROM done)
+$function$;
+
+REVOKE ALL ON FUNCTION paas.notify_deployment_result(),paas.record_pressure(boolean,text,text,bigint,timestamptz,text),
+    paas.claim_notification(text),paas.finish_notification(text,uuid,uuid,text) FROM PUBLIC,matrix_paas_api;
+GRANT EXECUTE ON FUNCTION paas.record_pressure(boolean,text,text,bigint,timestamptz,text),
+    paas.claim_notification(text),paas.finish_notification(text,uuid,uuid,text) TO matrix_paas_worker;
+
 COMMIT;

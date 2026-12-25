@@ -1,6 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { evaluate, journeyRounds, samplesPerMode } from "./directory_performance.mjs";
+import { evaluate, isInboxRenewal, journeyRounds, samplesPerMode } from "./directory_performance.mjs";
+
+test("local search permits only a serial renewal of the unchanged inbox observation", () => {
+  const origin = "http://127.0.0.1:3000";
+  const watch = "/api/iam/v1/auth/notifications:watch";
+  const snapshot = { through: "cursor", unreadCount: 0 };
+  const allowed = ({ path = watch, method = "POST", completed = true, body = snapshot } = {}) =>
+    isInboxRenewal({ url: () => origin + path, method: () => method, postDataJSON: () => body }, origin, completed, snapshot);
+  assert.equal(allowed(), true);
+  for (const attempt of [
+    { completed: false }, { method: "GET" }, { path: "/api/iam/v1/users" },
+    { path: "/api/iam/v1/auth/notifications/unread-count" }, { path: watch + "?q=name" },
+    { body: null }, { body: { ...snapshot, q: "name" } }, { body: { ...snapshot, through: "other" } },
+    { body: { ...snapshot, unreadCount: 1 } },
+  ]) assert.equal(allowed(attempt), false);
+});
 
 const healthy = () => Array.from({ length: samplesPerMode }, () => ({
   filter: 7, filterInput: 4, clear: 10, clearInput: 5, clearFrames: 40,

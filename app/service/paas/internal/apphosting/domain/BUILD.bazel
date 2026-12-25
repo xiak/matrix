@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "command_identity.go",
         "lifecycle.go",
+        "pressure.go",
         "release.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/paas/internal/apphosting/domain",

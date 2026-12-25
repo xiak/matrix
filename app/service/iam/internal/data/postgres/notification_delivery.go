@@ -82,6 +82,22 @@ func (value *notificationTransaction) Complete(ctx context.Context, claim notifi
 	return mapNotificationDeliveryError(err)
 }
 
+func (value *notificationTransaction) ClaimSubscription(ctx context.Context) (notificationdispatch.SubscriptionClaim, bool, error) {
+	var c notificationdispatch.SubscriptionClaim
+	m := &c.Message
+	err := value.tx.QueryRow(ctx, "SELECT account_id,delivery_id::text,attempt,address,resource,template,level_name,occurred FROM iam.claim_subscription_mail()").Scan(
+		&c.Account, &m.ID, &c.Attempt, &m.Recipient, &m.Resource, &m.Template, &m.Level, &m.Occurred)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return c, false, nil
+	}
+	return c, err == nil, mapNotificationDeliveryError(err)
+}
+
+func (value *notificationTransaction) CompleteSubscription(ctx context.Context, c notificationdispatch.SubscriptionClaim, state authority.MailSubmissionState) error {
+	_, err := value.tx.Exec(ctx, "SELECT iam.complete_subscription_mail($1,$2::text::uuid,$3,$4)", c.Account, c.Message.ID, c.Attempt, state)
+	return mapNotificationDeliveryError(err)
+}
+
 func mapNotificationDeliveryError(err error) error {
 	if err == nil {
 		return nil

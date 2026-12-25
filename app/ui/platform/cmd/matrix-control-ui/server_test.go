@@ -12,7 +12,11 @@ import (
 
 func TestControlPlaneRoutes(t *testing.T) {
 	handler := web.NewHandler(content)
-	for _, path := range []string{"/", "/console/", "/console/access/", "/console/access/users/", "/console/audit/"} {
+	for _, path := range []string{
+		"/", "/console/", "/console/access/", "/console/access/users/", "/console/audit/",
+		"/console/messages/", "/console/messages/?category=ACCOUNT_ACCESS&read=unread",
+		"/console/messages/?tab=subscriptions",
+	} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Matrix Control Plane") ||

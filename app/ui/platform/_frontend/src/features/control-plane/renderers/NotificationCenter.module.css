@@ -1,4 +1,125 @@
+@layer base, xiak, features;
+
 .root { position: relative; }
+.root .trigger {
+  width: auto;
+  min-width: var(--xiak-header-control-height);
+  padding-inline: var(--xiak-spacing-tight);
+  font-size: var(--xiak-font-size-header);
+  font-weight: var(--xiak-font-weight-medium);
+  line-height: var(--xiak-line-height-header);
+  white-space: nowrap;
+}
+.symbol { display: grid; place-items: center; }
+.symbol svg { width: var(--xiak-header-trigger-icon-size); height: var(--xiak-header-trigger-icon-size); }
+.symbol .bell { fill: currentColor; stroke-width: 1.6; }
+.trigger[aria-busy] { background: var(--xiak-color-header-hover); }
+.trigger .caption { margin-inline-start: var(--xiak-spacing-compact); text-align: start; }
+.trigger .count { display: inline-block; width: 2.5ch; font-variant-numeric: tabular-nums; }
+.trigger[data-unread] { color: var(--xiak-color-header-text); }
+.trigger[data-unread]::after {
+  content: "";
+  position: absolute;
+  top: var(--xiak-spacing-narrow);
+  right: var(--xiak-spacing-micro);
+  width: 0.35rem;
+  aspect-ratio: 1;
+  border-radius: var(--xiak-radius-pill);
+  background: var(--xiak-color-header-danger);
+}
+@container matrix-control-shell (max-width: 48rem) {
+  .root .trigger { width: var(--xiak-header-control-height); padding-inline: 0; }
+  .trigger .caption { display: none; }
+}
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--xiak-spacing-tight);
+  padding: var(--xiak-spacing-tight) var(--xiak-spacing-default) var(--xiak-spacing-tight) var(--xiak-spacing-comfortable);
+  border-bottom: var(--xiak-border-subtle);
+  font-size: var(--xiak-font-size-control);
+}
+.header a {
+  color: var(--xiak-color-text-muted);
+  font-size: var(--xiak-font-size-small);
+}
+.header > button { margin-inline-start: auto; }
+.preview { color: var(--xiak-color-text-base); font-size: var(--xiak-font-size-control); }
+.all {
+  display: flex;
+  align-items: center;
+  gap: var(--xiak-spacing-tight);
+  justify-content: center;
+  border-block-start: var(--xiak-border-subtle);
+  padding: var(--xiak-spacing-default);
+  color: var(--xiak-color-accent-text);
+  font-size: var(--xiak-font-size-small);
+  font-weight: var(--xiak-font-weight-medium);
+}
+.all svg { width: 1em; height: 1em; }
+.messages { list-style: none; margin: 0; padding: 0; }
+.messages > li + li { border-block-start: var(--xiak-border-subtle); }
+.message {
+  display: grid;
+  width: 100%;
+  border: 0;
+  align-items: center;
+  row-gap: var(--xiak-spacing-narrow);
+  text-align: start;
+  color: inherit;
+  background: transparent;
+  font-size: var(--xiak-font-size-control);
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "icon title time dot" "icon group group group";
+  padding: var(--xiak-spacing-default) var(--xiak-spacing-comfortable);
+  column-gap: var(--xiak-spacing-tight);
+}
+.message:not([aria-disabled="true"]) { cursor: pointer; }
+.message:not([aria-disabled="true"]):hover, .all:hover { background: var(--xiak-color-bg-panel-hover); }
+.message:focus-visible, .preview a:focus-visible { outline: 0.125rem solid var(--xiak-color-border-focus); outline-offset: -0.125rem; }
+.message strong { grid-area: title; display: flex; gap: var(--xiak-spacing-tight); align-items: center; flex-wrap: wrap; color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-semibold); }
+.message time, .group { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
+.message time { grid-area: time; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.group { grid-area: group; overflow-wrap: anywhere; }
+.group bdi { margin-inline-start: var(--xiak-spacing-narrow); }
+.indicator { grid-area: dot; width: 0.4rem; aspect-ratio: 1; border-radius: var(--xiak-radius-pill); }
+[data-read="false"] .indicator { background: var(--xiak-color-accent-primary); }
+.icon {
+  grid-area: icon;
+  display: grid;
+  place-items: center;
+  width: 1.9rem;
+  aspect-ratio: 1;
+  background: var(--xiak-color-accent-haze);
+  color: var(--xiak-color-accent-text);
+  border-radius: var(--xiak-radius-pill);
+}
+.icon svg { width: 1rem; height: 1rem; }
+[data-level="WARNING"] .icon { background: var(--xiak-color-status-warning-bg); color: var(--xiak-color-status-warning); }
+[data-level="CRITICAL"] .icon { background: var(--xiak-color-status-danger-bg); color: var(--xiak-color-status-danger); }
+[data-level="INFO"] .icon { background: var(--xiak-color-status-success-bg); color: var(--xiak-color-status-success); }
+[data-read="true"] .icon { background: var(--xiak-color-bg-control); color: var(--xiak-color-text-muted); }
+[data-read="true"] .message strong { color: var(--xiak-color-text-muted); font-weight: var(--xiak-font-weight-medium); }
+.error { padding: var(--xiak-spacing-tight) var(--xiak-spacing-default); color: var(--xiak-color-status-danger); font-size: var(--xiak-font-size-small); }
+.empty, .unavailable {
+  display: grid;
+  justify-items: center;
+  gap: var(--xiak-spacing-tight);
+  padding: var(--xiak-spacing-generous) var(--xiak-spacing-default);
+  color: var(--xiak-color-text-muted);
+  font-size: var(--xiak-font-size-small);
+}
+.empty svg, .unavailable svg { width: 1.4rem; height: 1.4rem; stroke-width: 1.5; }
+@container matrix-control-shell (max-width: 31rem) {
+  .preview .message {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "icon title dot" "icon group group" "icon time time";
+    column-gap: var(--xiak-spacing-tight);
+  }
+  .preview .header { flex-wrap: wrap; padding-inline: var(--xiak-spacing-default); }
+  .header > button svg { display: none; }
+}
 .activeTasks { display: flex; align-items: center; gap: var(--xiak-spacing-default); min-height: 4rem; padding: var(--xiak-spacing-default) var(--xiak-spacing-comfortable); border-bottom: var(--xiak-border-subtle); background: var(--xiak-color-accent-haze); color: var(--xiak-color-accent-text); }
 .activeTasks:hover { background: var(--xiak-color-accent-haze-hover); }
 .activeTasks:focus-visible { outline: 0.125rem solid var(--xiak-color-border-focus); outline-offset: -0.125rem; }

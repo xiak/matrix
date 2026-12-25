@@ -6,6 +6,48 @@ import (
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
 )
 
+func TestDeploymentPressureNeedsPositiveRecoveryEvidence(t *testing.T) {
+	instance := paasv1.DeploymentRuntimeInstance{ID: "web", State: paasv1.DeploymentInstanceRunning, Health: paasv1.DeploymentInstanceHealthHealthy}
+	cpu := &paasv1.DeploymentInstanceCPUUsageValue{LimitCPUMillis: 500}
+	mem := &paasv1.DeploymentInstanceMemoryUsageValue{LimitBytes: 1000}
+	metric := paasv1.DeploymentResourceInstance{ID: "web",
+		CPU:    paasv1.DeploymentInstanceCPUUsage{State: paasv1.MeasurementAvailable, Value: cpu},
+		Memory: paasv1.DeploymentInstanceMemoryUsage{State: paasv1.MeasurementAvailable, Value: mem}}
+	expect := func(want string) {
+		t.Helper()
+		got := DeploymentPressure(paasv1.DeploymentRuntimeObservation{Instances: []paasv1.DeploymentRuntimeInstance{instance}}, paasv1.DeploymentResourceObservation{Instances: []paasv1.DeploymentResourceInstance{metric}})
+		if got != want {
+			t.Fatalf("pressure = %q, want %q", got, want)
+		}
+	}
+	for _, s := range []struct {
+		usage int64
+		state string
+	}{{700, "NORMAL"}, {701, ""}, {799, ""}, {800, "WARNING"}, {899, "WARNING"}, {900, "CRITICAL"}} {
+		mem.UsedBytes = s.usage
+		expect(s.state)
+	}
+	mem.UsedBytes = 0
+	cpu.UsedCores = .4
+	expect("WARNING")
+	cpu.UsedCores = .45
+	expect("CRITICAL")
+	cpu.UsedCores = 0
+	metric.CPU.Value = nil
+	expect("")
+	instance.State = paasv1.DeploymentInstancePaused
+	expect("WARNING")
+	instance.Health = paasv1.DeploymentInstanceHealthUnhealthy
+	expect("CRITICAL")
+	instance.State = paasv1.DeploymentInstanceRunning
+	instance.Health = paasv1.DeploymentInstanceHealthStarting
+	metric.CPU.Value = cpu
+	expect("")
+	instance.Health = paasv1.DeploymentInstanceHealthNone
+	metric.ID = "other"
+	expect("")
+}
+
 func TestOperationTransitionsAreExact(t *testing.T) {
 	allowed := map[paasv1.OperationState][]paasv1.OperationState{
 		paasv1.OperationAccepted: {

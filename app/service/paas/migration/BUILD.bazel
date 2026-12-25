@@ -6,8 +6,10 @@ matrix_go_library(
     importpath = "github.com/xiak/matrix/app/service/paas/migration",
     visibility = ["//visibility:public"],
     deps = [
+        "//api/paas/v1:paas",
         "//app/service/internal/postgresmigration",
         "//app/service/paas/internal/apphosting/data/postgres/migrations",
         "//app/service/paas/internal/managedservice/data/postgres/migrations",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
