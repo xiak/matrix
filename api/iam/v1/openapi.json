@@ -34302,6 +34302,83 @@
         ],
         "type": "object"
       },
+      "MarkAllNotificationsReadRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "enum": [
+              "ACCOUNT_ACCESS",
+              "RESOURCE_ALERT",
+              "DEPLOYMENT_RESULT"
+            ],
+            "type": "string"
+          },
+          "q": {
+            "description": "Literal case-insensitive resource or group ID substring, or a matching title type.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "READ",
+              "UNREAD"
+            ],
+            "type": "string"
+          },
+          "through": {
+            "oneOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "const": "empty"
+              }
+            ]
+          },
+          "titleTypes": {
+            "description": "Optional localized title matches. Requires q.",
+            "items": {
+              "enum": [
+                "GROUP_JOINED",
+                "GROUP_LEFT",
+                "RESOURCE_WARNING",
+                "RESOURCE_CRITICAL",
+                "RESOURCE_RECOVERED",
+                "DEPLOYMENT_FAILED",
+                "DEPLOYMENT_SUCCEEDED"
+              ],
+              "type": "string"
+            },
+            "maxItems": 7,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "type": {
+            "enum": [
+              "GROUP_JOINED",
+              "GROUP_LEFT",
+              "RESOURCE_WARNING",
+              "RESOURCE_CRITICAL",
+              "RESOURCE_RECOVERED",
+              "DEPLOYMENT_FAILED",
+              "DEPLOYMENT_SUCCEEDED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "through"
+        ],
+        "type": "object"
+      },
+      "MarkNotificationReadRequest": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
       "NotificationContact": {
         "additionalProperties": false,
         "oneOf": [
@@ -34901,6 +34978,175 @@
         ],
         "type": "object"
       },
+      "NotificationResource": {
+        "additionalProperties": false,
+        "properties": {
+          "displayName": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ID"
+          }
+        },
+        "required": [
+          "displayName",
+          "id"
+        ],
+        "type": "object"
+      },
+      "NotificationSubscription": {
+        "additionalProperties": false,
+        "properties": {
+          "channels": {
+            "items": {
+              "enum": [
+                "INBOX",
+                "EMAIL"
+              ],
+              "type": "string"
+            },
+            "maxItems": 2,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "minimumLevel": {
+            "enum": [
+              "INFO",
+              "WARNING",
+              "CRITICAL"
+            ],
+            "type": "string"
+          },
+          "resourceIds": {
+            "items": {
+              "$ref": "#/components/schemas/ID"
+            },
+            "maxItems": 50,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "resourceVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "ALL",
+              "SELECTED"
+            ],
+            "type": "string"
+          },
+          "topic": {
+            "enum": [
+              "RESOURCE_ALERT",
+              "DEPLOYMENT_RESULT"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "channels",
+          "enabled",
+          "minimumLevel",
+          "resourceIds",
+          "resourceVersion",
+          "scope",
+          "topic"
+        ],
+        "type": "object"
+      },
+      "NotificationSubscriptionCenter": {
+        "additionalProperties": false,
+        "properties": {
+          "apiVersion": {
+            "const": "iam.matrix.xiak.com/v1"
+          },
+          "emailAvailable": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationSubscription"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "kind": {
+            "const": "NotificationSubscriptionCenter"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationResource"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "apiVersion",
+          "emailAvailable",
+          "items",
+          "kind",
+          "resources"
+        ],
+        "type": "object"
+      },
+      "NotificationUnreadCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "DEPLOYMENT_FAILED": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "DEPLOYMENT_SUCCEEDED": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "GROUP_JOINED": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "GROUP_LEFT": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "RESOURCE_CRITICAL": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "RESOURCE_RECOVERED": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "RESOURCE_WARNING": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "DEPLOYMENT_FAILED",
+          "DEPLOYMENT_SUCCEEDED",
+          "GROUP_JOINED",
+          "GROUP_LEFT",
+          "RESOURCE_CRITICAL",
+          "RESOURCE_RECOVERED",
+          "RESOURCE_WARNING"
+        ],
+        "type": "object"
+      },
       "PasswordExpiryMode": {
         "enum": [
           "CHANGE_PASSWORD",
@@ -35005,6 +35251,184 @@
           "AGE_UNKNOWN"
         ],
         "type": "string"
+      },
+      "PersonalNotification": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "level": false,
+              "resourceId": false,
+              "type": {
+                "enum": [
+                  "GROUP_JOINED",
+                  "GROUP_LEFT"
+                ]
+              }
+            },
+            "required": [
+              "groupId"
+            ]
+          },
+          {
+            "properties": {
+              "groupId": false,
+              "type": {
+                "enum": [
+                  "RESOURCE_WARNING",
+                  "RESOURCE_CRITICAL",
+                  "RESOURCE_RECOVERED",
+                  "DEPLOYMENT_FAILED",
+                  "DEPLOYMENT_SUCCEEDED"
+                ]
+              }
+            },
+            "required": [
+              "resourceId",
+              "level"
+            ]
+          }
+        ],
+        "properties": {
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "groupId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              "INFO",
+              "WARNING",
+              "CRITICAL"
+            ],
+            "type": "string"
+          },
+          "readAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "resourceId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "type": {
+            "enum": [
+              "GROUP_JOINED",
+              "GROUP_LEFT",
+              "RESOURCE_WARNING",
+              "RESOURCE_CRITICAL",
+              "RESOURCE_RECOVERED",
+              "DEPLOYMENT_FAILED",
+              "DEPLOYMENT_SUCCEEDED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "createdAt",
+          "id",
+          "type"
+        ],
+        "type": "object"
+      },
+      "PersonalNotificationList": {
+        "additionalProperties": false,
+        "properties": {
+          "apiVersion": {
+            "const": "iam.matrix.xiak.com/v1"
+          },
+          "filteredUnreadCount": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PersonalNotification"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "kind": {
+            "const": "PersonalNotificationList"
+          },
+          "nextAfter": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "through": {
+            "oneOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "const": "empty"
+              }
+            ]
+          },
+          "totalCount": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unreadByType": {
+            "$ref": "#/components/schemas/NotificationUnreadCounts"
+          },
+          "unreadCount": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "apiVersion",
+          "filteredUnreadCount",
+          "items",
+          "kind",
+          "through",
+          "totalCount",
+          "unreadByType",
+          "unreadCount"
+        ],
+        "type": "object"
+      },
+      "PersonalNotificationSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "apiVersion": {
+            "const": "iam.matrix.xiak.com/v1"
+          },
+          "kind": {
+            "const": "PersonalNotificationSummary"
+          },
+          "through": {
+            "oneOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "const": "empty"
+              }
+            ]
+          },
+          "unreadCount": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "apiVersion",
+          "kind",
+          "through",
+          "unreadCount"
+        ],
+        "type": "object"
       },
       "Policy": {
         "additionalProperties": false,
@@ -47258,6 +47682,120 @@
         ],
         "type": "object"
       },
+      "SetNotificationSubscriptionRequest": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "scope": {
+                  "const": "ALL"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resourceIds": {
+                  "maxItems": 0
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "enabled": {
+                  "const": true
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "channels": {
+                  "minItems": 1
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "enabled": {
+                  "const": true
+                },
+                "scope": {
+                  "const": "SELECTED"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resourceIds": {
+                  "minItems": 1
+                }
+              }
+            }
+          }
+        ],
+        "properties": {
+          "channels": {
+            "items": {
+              "enum": [
+                "INBOX",
+                "EMAIL"
+              ],
+              "type": "string"
+            },
+            "maxItems": 2,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "minimumLevel": {
+            "enum": [
+              "INFO",
+              "WARNING",
+              "CRITICAL"
+            ],
+            "type": "string"
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "resourceIds": {
+            "items": {
+              "$ref": "#/components/schemas/ID"
+            },
+            "maxItems": 50,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "resourceVersion": {
+            "maximum": 9007199254740990,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "ALL",
+              "SELECTED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "requestId",
+          "enabled",
+          "resourceVersion",
+          "scope",
+          "resourceIds",
+          "minimumLevel",
+          "channels"
+        ],
+        "type": "object"
+      },
       "SetRolePermissionBoundaryRequest": {
         "additionalProperties": false,
         "properties": {
@@ -48988,6 +49526,32 @@
           "code",
           "password",
           "requestId"
+        ],
+        "type": "object"
+      },
+      "WatchPersonalNotificationsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "through": {
+            "oneOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "const": "empty"
+              }
+            ]
+          },
+          "unreadCount": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "through",
+          "unreadCount"
         ],
         "type": "object"
       },
@@ -52016,6 +52580,477 @@
           }
         },
         "summary": "Consume the original address-possession code once; a repeated confirmation conflicts; query lost completions with GET"
+      }
+    },
+    "/v1/auth/notification-subscriptions": {
+      "get": {
+        "operationId": "getNotificationSubscriptions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationSubscriptionCenter"
+                }
+              }
+            },
+            "description": "Current authority state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Return both personal preferences and currently authorized resources. The verified email address is never returned."
+      }
+    },
+    "/v1/auth/notification-subscriptions/{topic}": {
+      "post": {
+        "operationId": "setNotificationSubscription",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "topic",
+            "required": true,
+            "schema": {
+              "enum": [
+                "RESOURCE_ALERT",
+                "DEPLOYMENT_RESULT"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetNotificationSubscriptionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationSubscriptionCenter"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Replace one personal preference at the observed version. Repeat the same requestId and intent after uncertainty. Disabling preserves history."
+      }
+    },
+    "/v1/auth/notifications": {
+      "get": {
+        "operationId": "listPersonalNotifications",
+        "parameters": [
+          {
+            "description": "Pass nextAfter from this mailbox.",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "unread",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "schema": {
+              "default": 20,
+              "enum": [
+                10,
+                20,
+                50
+              ],
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "schema": {
+              "enum": [
+                "ACCOUNT_ACCESS",
+                "RESOURCE_ALERT",
+                "DEPLOYMENT_RESULT"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "enum": [
+                "READ",
+                "UNREAD"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "type",
+            "schema": {
+              "enum": [
+                "GROUP_JOINED",
+                "GROUP_LEFT",
+                "RESOURCE_WARNING",
+                "RESOURCE_CRITICAL",
+                "RESOURCE_RECOVERED",
+                "DEPLOYMENT_FAILED",
+                "DEPLOYMENT_SUCCEEDED"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Literal case-insensitive resource or group ID substring, or a matching title type.",
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "titleTypes",
+            "schema": {
+              "description": "Optional localized title matches. Requires q.",
+              "items": {
+                "enum": [
+                  "GROUP_JOINED",
+                  "GROUP_LEFT",
+                  "RESOURCE_WARNING",
+                  "RESOURCE_CRITICAL",
+                  "RESOURCE_RECOVERED",
+                  "DEPLOYMENT_FAILED",
+                  "DEPLOYMENT_SUCCEEDED"
+                ],
+                "type": "string"
+              },
+              "maxItems": 7,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalNotificationList"
+                }
+              }
+            },
+            "description": "Current authority state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Newest first. Global unread counts and through do not depend on filters. Filtered counts precede pagination. Do not combine status and unread. Opening the list never acknowledges messages."
+      }
+    },
+    "/v1/auth/notifications/unread-count": {
+      "get": {
+        "operationId": "countPersonalNotifications",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalNotificationSummary"
+                }
+              }
+            },
+            "description": "Current authority state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Count all unread personal notifications and return the latest delivery boundary."
+      }
+    },
+    "/v1/auth/notifications/{notificationId}:read": {
+      "post": {
+        "operationId": "readPersonalNotification",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "notificationId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkNotificationReadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalNotificationSummary"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Acknowledge only this user's notification, preserving the first read time."
+      }
+    },
+    "/v1/auth/notifications:readAll": {
+      "post": {
+        "operationId": "readPersonalNotificationsThrough",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkAllNotificationsReadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalNotificationSummary"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Acknowledge all notifications through the observed delivery, never later deliveries."
+      }
+    },
+    "/v1/auth/notifications:watch": {
+      "post": {
+        "operationId": "watchPersonalNotifications",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WatchPersonalNotificationsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalNotificationSummary"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Inbox observer limit reached. Back off and retry."
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read the authenticated summary after a change or a 12 second wait. Does not extend the session."
       }
     },
     "/v1/auth/password": {

@@ -197,6 +197,64 @@ but cannot rewrite immutable resources or generations. Structural verification
 checks current schema invariants and privileges, not migration text or removed
 pre-v1 names.
 
+## Deployment notifications
+
+The operator opts in one tenant and Deployment at a time. The application
+owns the facts. [The IAM subscription center](iam/FEAT-IAM-010-console.md#统一消息规则与订阅中心)
+owns audience checks, user preferences, acknowledgement and mail. Both
+authorities keep their own tables and credentials.
+
+- A transition to `SUCCEEDED` or `FAILED` for DEPLOY, UPDATE or ROLLBACK
+  writes a result in the same transaction as the Operation. STOP, a pending
+  retry and an unknown execution outcome produce no result.
+- The [pressure rule](../../app/service/paas/internal/apphosting/domain/pressure.go)
+  evaluates accepted paired telemetry against each instance's CPU and memory
+  limits. At least 80% or a paused or restarting instance means warning.
+  At least 90%, an unhealthy check or an exited or dead instance means
+  critical. A recovery requires every instance running, healthy or without
+  a configured health check, and both readings at or below 70%. Missing
+  measurements cannot clear an incident. An unchanged state emits nothing.
+  The observation fence, pressure update and event commit atomically.
+- The outbox contains only tenant, Deployment, fixed fact, original time,
+  event identity and delivery state. A 30-second lease fences completions.
+  One resource keeps its original order across workers. A transport failure,
+  HTTP 408, 429 or server error retries with the same identity after 1 to
+  60 seconds of backoff within the 24-hour delivery window. Only HTTP 204
+  completes delivery. Rejections remain inspectable. Pending events prevent
+  application product retirement.
+
+Deploy the additive PaaS and IAM migrations before enabling the feature.
+Register the IAM publisher `paas` with its tenant certificate, exact
+Deployment ID, audience and both topics. The application migration
+executable accepts `configure-notification-source <tenant> <deployment> enable`
+using its protected migration DSN. The corresponding `disable` cancels
+pending work, including abandoned leases. Withdraw the IAM route to revoke
+receiver authority. Existing installations start with no sources and no
+historical backfill.
+
+Run `matrix-paas-worker dispatch-notifications` for the enrolled tenant with
+the restricted worker DSN file. Under the `MATRIX_PAAS_NOTIFICATION_` prefix
+configure `TENANT`, HTTPS `ORIGIN`, `CA_FILE`, `CERT_FILE` and the protected
+`KEY_FILE`. The process uses mutual TLS 1.3, refuses redirects, and needs
+no Docker socket, end-user token, subscription database or SMTP credentials.
+
+The [Compose gate](../../app/service/paas/internal/apphosting/data/postgres/compose_execution_integration_test.go)
+uses a dedicated `matrix_paas_notification_` PostgreSQL 18 database supplied
+in `MATRIX_PAAS_NOTIFICATION_POSTGRES_TEST_DSN` with `MATRIX_COMPOSE_E2E=1`.
+Its pressure scenario manipulates only the verified Compose project.
+Set `MATRIX_PAAS_NOTIFICATION_TEST_SCENARIO` to `failure` to request an unavailable
+secret version or `cpu` to exercise the private readiness endpoint with three
+clients for at most ten seconds. On the isolated 188 host, the 100 millicore
+fixture reached 99.9% of quota and returned to 0.0% in the recovery sample.
+Both transitions reached the inbox and Postfix. Only three successful release
+results were emitted across deployment, an update with uncertain execution,
+rollback and stop. Five ordered transitions survived two connection failures and a
+publisher restart. Repeated observation during pause emitted one warning.
+Two migrations and repeated enrollment on a populated clone preserved
+fingerprints across ten application, telemetry and outbox tables. Disabling
+the source preserved all five delivered facts. The linked IAM feature owns
+browser timings, tenant isolation and Postfix evidence.
+
 ## Incremental acceptance
 
 ### Gate A: deterministic execution input

@@ -6,6 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +24,8 @@ import (
 	composeadapter "github.com/xiak/matrix/app/adapter/apphosting/compose"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/applicationlifecycle"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/createplacement"
+	"github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/refreshdeploymentruntime"
+	paasmigration "github.com/xiak/matrix/app/service/paas/migration"
 	"github.com/xiak/matrix/test/composefixture"
 )
 
@@ -35,7 +40,328 @@ func assertRealComposeWorkerWorkflow(
 	prefix string,
 ) {
 	t.Helper()
-	fixtureImage, err := composefixture.Import(ctx)
+	env := newComposeWorker(t, ctx, admin, apiPool, workerPool, placementUsecase, fixture, prefix)
+	fixtureImage, workerFixture, runtime, secretDigest, secretPlaintext := env.image, env.workflow, env.runtime, env.digest, env.plaintext
+	stateRoot, secretSource := env.state, env.source
+	spec := applicationIntegrationSpec(fixture, fixture.configurationRevisionIDs[0])
+	requestedBy := paasv1.SubjectRef{Type: paasv1.SubjectUser, ID: "real-compose-user"}
+	deploymentID := paasv1.ResourceID(prefix + "-real-compose-deployment")
+	source := func(action string) {
+		t.Helper()
+		if err := paasmigration.ConfigureNotificationSource(ctx, os.Getenv(postgresIntegrationDSN), string(fixture.tenantA), string(deploymentID), action); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source("enable")
+	checkResults := func(expected int) {
+		t.Helper()
+		var total, success int
+		if err := admin.QueryRow(ctx, `SELECT count(*),count(*) FILTER (WHERE fact='deployment.succeeded')
+   FROM paas.notification_outbox WHERE tenant_id=$1 AND deployment_id=$2`, fixture.tenantA, deploymentID).Scan(&total, &success); err != nil || total != expected || success != expected {
+			t.Fatalf("terminal facts %d successes out of %d, expected %d: %v", success, total, expected, err)
+		}
+	}
+	created := submitWorkerDeployment(
+		t,
+		ctx,
+		workerFixture.application,
+		applicationlifecycle.SubmitCommand{
+			Authorization: integrationAuthorization(fixture.tenantA, requestedBy, "real-compose-deploy"),
+			DeploymentID:  deploymentID, Name: "real-compose-deployment", Spec: spec,
+			IdempotencyKey: "real-compose-deploy",
+		},
+		paasv1.OperationDeploy,
+	)
+	processWorkerOperation(t, ctx, workerFixture.worker)
+	ready, operation := loadWorkerOutcome(t, ctx, admin, fixture.tenantA, deploymentID, created.Operation.ID)
+	assertWorkerOutcome(t, ready, operation, 1, 1, paasv1.DeploymentReady, paasv1.OperationSucceeded)
+	assertConsumingClaims(t, ctx, admin, fixture.targetID, 1)
+	project, found := runtime.lastProject()
+	if !found {
+		t.Fatal("real Compose runtime did not record its deterministic project")
+	}
+	_, networkID := assertWorkerComposeProject(t, project.Name)
+	probeWorkerFixture(t, fixtureImage.ID, networkID, "one", secretDigest, "1")
+
+	updated := submitWorkerDeployment(
+		t,
+		ctx,
+		workerFixture.application,
+		applicationlifecycle.SubmitCommand{
+			Authorization:           integrationAuthorization(fixture.tenantA, requestedBy, "real-compose-update"),
+			DeploymentID:            deploymentID,
+			Spec:                    applicationIntegrationSpec(fixture, fixture.configurationRevisionIDs[1]),
+			ExpectedResourceVersion: ready.Metadata.ResourceVersion,
+			IdempotencyKey:          "real-compose-update",
+		},
+		paasv1.OperationUpdate,
+	)
+	runtime.injectUnknown()
+	processWorkerOperation(t, ctx, workerFixture.worker)
+	applying, operation := loadWorkerOutcome(t, ctx, admin, fixture.tenantA, deploymentID, updated.Operation.ID)
+	if operation.State != paasv1.OperationReconciling || applying.Status.Phase != paasv1.DeploymentApplying {
+		t.Fatalf("real unknown effect state = %#v / %#v", applying.Status, operation)
+	}
+	assertConsumingClaims(t, ctx, admin, fixture.targetID, 2)
+	assertWorkerComposeProject(t, project.Name)
+	checkResults(1) // A reconciliation in progress has no terminal result.
+	processDueWorkerOperation(t, ctx, workerFixture.worker)
+	ready, operation = loadWorkerOutcome(t, ctx, admin, fixture.tenantA, deploymentID, updated.Operation.ID)
+	assertWorkerOutcome(t, ready, operation, 2, 2, paasv1.DeploymentReady, paasv1.OperationSucceeded)
+	if runtime.applyCount() != 2 {
+		t.Fatalf("real worker replayed an effect before observe: %d applies", runtime.applyCount())
+	}
+	assertConsumingClaims(t, ctx, admin, fixture.targetID, 1)
+	_, networkID = assertWorkerComposeProject(t, project.Name)
+	probeWorkerFixture(t, fixtureImage.ID, networkID, "two", secretDigest, "2")
+
+	rolledBack, err := workerFixture.application.Rollback(ctx, applicationlifecycle.RollbackCommand{
+		Authorization: integrationAuthorization(fixture.tenantA, requestedBy, "real-compose-rollback"),
+		DeploymentID:  deploymentID, SourceGeneration: 1,
+		ExpectedResourceVersion: ready.Metadata.ResourceVersion,
+		IdempotencyKey:          "real-compose-rollback",
+	})
+	if err != nil {
+		t.Fatalf("submit real Compose rollback: %v", err)
+	}
+	processWorkerOperation(t, ctx, workerFixture.worker)
+	ready, operation = loadWorkerOutcome(t, ctx, admin, fixture.tenantA, deploymentID, rolledBack.Operation.ID)
+	assertWorkerOutcome(t, ready, operation, 3, 3, paasv1.DeploymentReady, paasv1.OperationSucceeded)
+	assertConsumingClaims(t, ctx, admin, fixture.targetID, 1)
+	_, networkID = assertWorkerComposeProject(t, project.Name)
+	probeWorkerFixture(t, fixtureImage.ID, networkID, "one", secretDigest, "1")
+
+	stopSpec := ready.Spec
+	stopSpec.DesiredState = paasv1.DeploymentDesiredStopped
+	stopping := submitWorkerDeployment(
+		t,
+		ctx,
+		workerFixture.application,
+		applicationlifecycle.SubmitCommand{
+			Authorization: integrationAuthorization(fixture.tenantA, requestedBy, "real-compose-stop"),
+			DeploymentID:  deploymentID, Spec: stopSpec,
+			ExpectedResourceVersion: ready.Metadata.ResourceVersion,
+			IdempotencyKey:          "real-compose-stop",
+		},
+		paasv1.OperationStop,
+	)
+	activePlacement := ready.Status.PlacementDecisionID
+	processWorkerOperation(t, ctx, workerFixture.worker)
+	stopped, operation := loadWorkerOutcome(t, ctx, admin, fixture.tenantA, deploymentID, stopping.Operation.ID)
+	assertWorkerOutcome(t, stopped, operation, 4, 4, paasv1.DeploymentStopped, paasv1.OperationSucceeded)
+	assertReservationState(t, ctx, admin, fixture.tenantA, activePlacement, "RELEASED")
+	assertConsumingClaims(t, ctx, admin, fixture.targetID, 0)
+	assertWorkerComposeProjectAbsent(t, project.Name)
+	checkResults(3) // DEPLOY, reconciled UPDATE and ROLLBACK. STOP is not a release.
+	source("disable")
+	assertWorkerTreeExcludes(t, stateRoot, string(secretPlaintext))
+	assertWorkerTreeExcludes(t, stateRoot, secretSource)
+	assertExecutionPersistenceExcludes(
+		t, ctx, admin, fixture.tenantA, deploymentID, string(secretPlaintext),
+	)
+}
+
+// TestDeploymentNotificationSources runs only against the disposable PaaS
+// fixture. An external dispatcher may consume its committed facts using a
+// real tenant certificate. No inbox inserts or fabricated telemetry.
+func TestDeploymentNotificationSources(t *testing.T) {
+	if os.Getenv("MATRIX_COMPOSE_E2E") != "1" {
+		t.Skip("requires local Docker and Compose")
+	}
+	// Application and notification acceptance each consume an entire audit
+	// stream and therefore need separate disposable databases.
+	const sourceDSN = "MATRIX_PAAS_NOTIFICATION_POSTGRES_TEST_DSN"
+	if dsn := os.Getenv(sourceDSN); dsn != "" {
+		cfg, err := pgx.ParseConfig(dsn)
+		if err != nil || !strings.HasPrefix(cfg.Database, "matrix_paas_notification_") {
+			t.Fatal("a dedicated matrix_paas_notification_ database is required")
+		}
+		if other := os.Getenv(postgresIntegrationDSN); other != "" {
+			c, err := pgx.ParseConfig(other)
+			if err != nil || c.Database == cfg.Database {
+				t.Fatal("notification and application acceptance require separate databases")
+			}
+		}
+	}
+	ctx, admin, apiPool, workerPool := openIntegrationDatabase(t, sourceDSN)
+	prefix := os.Getenv("MATRIX_PAAS_NOTIFICATION_TEST_PREFIX")
+	if prefix == "" {
+		prefix = fmt.Sprintf("events-%x", time.Now().UnixNano())
+	}
+	fixture := seedIntegrationFixture(t, ctx, admin, prefix)
+	tenant := string(fixture.tenantA)
+	_, _, placement := newIntegrationPlacement(t, workerPool)
+	environment := newComposeWorker(t, ctx, admin, apiPool, workerPool, placement, fixture, prefix)
+	scenario := os.Getenv("MATRIX_PAAS_NOTIFICATION_TEST_SCENARIO")
+	if scenario == "" {
+		scenario = "pressure"
+	}
+	deployment := paasv1.ResourceID("orders-api")
+	spec := applicationIntegrationSpec(fixture, fixture.configurationRevisionIDs[0])
+	switch scenario {
+	case "failure":
+		deployment = "inventory-api"
+		spec.Components[0].Bindings[1].SecretVersion.Version = "version-unavailable"
+	case "pressure", "success", "cpu":
+	default:
+		t.Fatal("unknown notification fixture")
+	}
+	if err := paasmigration.ConfigureNotificationSource(ctx, os.Getenv(sourceDSN), tenant, string(deployment), "enable"); err != nil {
+		t.Fatal(err)
+	}
+	requester := paasv1.SubjectRef{Type: paasv1.SubjectUser, ID: "deployment-operator"}
+	created := submitWorkerDeployment(t, ctx, environment.workflow.application, applicationlifecycle.SubmitCommand{
+		Authorization: integrationAuthorization(fixture.tenantA, requester, "notification-test"),
+		DeploymentID:  deployment, Name: string(deployment), Spec: spec, IdempotencyKey: "notification-test",
+	}, paasv1.OperationDeploy)
+	processWorkerOperation(t, ctx, environment.workflow.worker)
+	ready, op := loadWorkerOutcome(t, ctx, admin, fixture.tenantA, deployment, created.Operation.ID)
+	facts := func(expected string) {
+		t.Helper()
+		var got string
+		if err := admin.QueryRow(ctx, `SELECT coalesce(string_agg(fact,',' ORDER BY position),'') FROM paas.notification_outbox
+     WHERE tenant_id=$1 AND deployment_id=$2`, tenant, deployment).Scan(&got); err != nil || got != expected {
+			t.Fatalf("deployment facts %q, want %q: %v", got, expected, err)
+		}
+		t.Log("facts", got)
+	}
+	if scenario == "failure" {
+		assertWorkerOutcome(t, ready, op, 1, 0, paasv1.DeploymentFailed, paasv1.OperationFailed)
+		facts("deployment.failed")
+		return
+	}
+	assertWorkerOutcome(t, ready, op, 1, 1, paasv1.DeploymentReady, paasv1.OperationSucceeded)
+	facts("deployment.succeeded")
+	project, ok := environment.runtime.lastProject()
+	if !ok {
+		t.Fatal("missing compose project")
+	}
+	container, network := assertWorkerComposeProject(t, project.Name)
+	probeWorkerFixture(t, environment.image.ID, network, "one", environment.digest, "1")
+	if scenario == "success" {
+		return
+	}
+	repo, err := NewDeploymentRuntimeRepository(workerPool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observe, err := refreshdeploymentruntime.New(repo, []refreshdeploymentruntime.Route{{ExecutionTargetID: fixture.targetID, Observer: environment.executor}}, refreshdeploymentruntime.Config{
+		ObservationInterval: time.Millisecond, FailureBackoff: time.Millisecond, ObservationTimeout: 8 * time.Second, MaximumObservationAge: 10 * time.Second, MaximumPastClockSkew: time.Second, ValidityDuration: 20 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample := func(state string) {
+		t.Helper()
+		for n := 0; n < 8; n++ {
+			time.Sleep(150 * time.Millisecond)
+			if _, err := observe.ProcessNext(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var current string
+			if err := admin.QueryRow(ctx, `SELECT pressure FROM paas.notification_sources WHERE tenant_id=$1 AND deployment_id=$2`, tenant, deployment).Scan(&current); err != nil {
+				t.Fatal(err)
+			}
+			if current == state {
+				return
+			}
+		}
+		t.Fatalf("no %s pressure transition", state)
+	}
+	if scenario == "cpu" {
+		// Only the image and private network verified by the fixture probe
+		// above are eligible. Never follow a redirect or use a host proxy.
+		address := strings.TrimSpace(workerDockerOutput(t, "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", container))
+		ip := net.ParseIP(address)
+		if !ip.IsPrivate() || ip.To4() == nil {
+			t.Fatal("expected a private Compose fixture address")
+		}
+		load, stop := context.WithTimeout(ctx, 10*time.Second)
+		defer stop()
+		var requests sync.WaitGroup
+		transport := &http.Transport{MaxConnsPerHost: 3}
+		defer transport.CloseIdleConnections()
+		client := http.Client{Transport: transport, Timeout: time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		for range 3 {
+			requests.Add(1)
+			go func() {
+				defer requests.Done()
+				for n := 0; n < 12000 && load.Err() == nil; n++ {
+					request, err := http.NewRequestWithContext(load, "GET", "http://"+ip.String()+":8080/ready", nil)
+					if err != nil {
+						return
+					}
+					resp, err := client.Do(request)
+					if err != nil {
+						return
+					}
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+					resp.Body.Close()
+					if resp.StatusCode != http.StatusOK {
+						return
+					}
+				}
+			}()
+		}
+		time.Sleep(1200 * time.Millisecond)
+		usage := func() float64 {
+			var ratio float64
+			if err := admin.QueryRow(ctx, `SELECT (document#>>'{instances,0,cpu,value,usedCores}')::double precision * 1000 /
+      (document#>>'{instances,0,cpu,value,limitCpuMillis}')::double precision FROM paas.deployment_resource_snapshots
+      WHERE tenant_id=$1 AND deployment_id=$2`, tenant, deployment).Scan(&ratio); err != nil {
+				t.Fatal(err)
+			}
+			return ratio
+		}
+		sample("CRITICAL")
+		high := usage()
+		stop()
+		requests.Wait()
+		sample("NORMAL")
+		low := usage()
+		if high < 0.90 || low > 0.70 {
+			t.Fatalf("expected CPU pressure and recovery, measured %.3f / %.3f", high, low)
+		}
+		t.Logf("CPU quota high %.1f%%, recovered %.1f%%", 100*high, 100*low)
+		return
+	}
+	workerDockerOutput(t, "pause", container)
+	defer func() {
+		if t.Failed() {
+			_ = exec.Command("docker", "unpause", container).Run()
+		}
+	}()
+	sample("WARNING")
+	sample("WARNING")
+	facts("deployment.succeeded,resource.warning")
+	workerDockerOutput(t, "unpause", container)
+	sample("NORMAL")
+	facts("deployment.succeeded,resource.warning,resource.recovered")
+	workerDockerOutput(t, "stop", "-t", "2", container)
+	sample("CRITICAL")
+	workerDockerOutput(t, "start", container)
+	sample("NORMAL")
+	facts("deployment.succeeded,resource.warning,resource.recovered,resource.critical,resource.recovered")
+	probeWorkerFixture(t, environment.image.ID, network, "one", environment.digest, "1")
+}
+
+type composeWorkerEnvironment struct {
+	image                 *composefixture.Image
+	workflow              deploymentWorkerFixture
+	runtime               *workerComposeRuntime
+	executor              *composeadapter.Executor
+	digest, state, source string
+	plaintext             []byte
+}
+
+func newComposeWorker(t *testing.T, ctx context.Context, admin *pgx.Conn, apiPool, workerPool *pgxpool.Pool, placementUsecase *createplacement.Usecase, fixture integrationFixture, prefix string) composeWorkerEnvironment {
+	t.Helper()
+	var fixtureImage *composefixture.Image
+	var err error
+	if file := os.Getenv("MATRIX_COMPOSE_TEST_BINARY"); file != "" {
+		fixtureImage, err = composefixture.ImportBinaries(ctx, file, os.Getenv("MATRIX_COMPOSE_TEST_SHELL"))
+	} else {
+		fixtureImage, err = composefixture.Import(ctx)
+	}
 	if err != nil {
 		t.Fatalf("import worker Compose fixture: %v", err)
 	}
@@ -100,103 +426,12 @@ func assertRealComposeWorkerWorkflow(
 		t, apiPool, workerPool, placementUsecase, executor,
 		fixture.targetID, "compose-real-postgres", 20*time.Second,
 	)
-	requestedBy := paasv1.SubjectRef{Type: paasv1.SubjectUser, ID: "real-compose-user"}
-	deploymentID := paasv1.ResourceID(prefix + "-real-compose-deployment")
-	created := submitWorkerDeployment(
-		t,
-		ctx,
-		workerFixture.application,
-		applicationlifecycle.SubmitCommand{
-			Authorization: integrationAuthorization(fixture.tenantA, requestedBy, "real-compose-deploy"),
-			DeploymentID:  deploymentID, Name: "real-compose-deployment", Spec: spec,
-			IdempotencyKey: "real-compose-deploy",
-		},
-		paasv1.OperationDeploy,
-	)
-	processWorkerOperation(t, ctx, workerFixture.worker)
-	ready, operation := loadWorkerOutcome(t, ctx, admin, fixture.tenantA, deploymentID, created.Operation.ID)
-	assertWorkerOutcome(t, ready, operation, 1, 1, paasv1.DeploymentReady, paasv1.OperationSucceeded)
-	assertConsumingClaims(t, ctx, admin, fixture.targetID, 1)
-	project, found := runtime.lastProject()
-	if !found {
-		t.Fatal("real Compose runtime did not record its deterministic project")
-	}
-	_, networkID := assertWorkerComposeProject(t, project.Name)
-	probeWorkerFixture(t, fixtureImage.ID, networkID, "one", secretDigest, "1")
 
-	updated := submitWorkerDeployment(
-		t,
-		ctx,
-		workerFixture.application,
-		applicationlifecycle.SubmitCommand{
-			Authorization:           integrationAuthorization(fixture.tenantA, requestedBy, "real-compose-update"),
-			DeploymentID:            deploymentID,
-			Spec:                    applicationIntegrationSpec(fixture, fixture.configurationRevisionIDs[1]),
-			ExpectedResourceVersion: ready.Metadata.ResourceVersion,
-			IdempotencyKey:          "real-compose-update",
-		},
-		paasv1.OperationUpdate,
-	)
-	runtime.injectUnknown()
-	processWorkerOperation(t, ctx, workerFixture.worker)
-	applying, operation := loadWorkerOutcome(t, ctx, admin, fixture.tenantA, deploymentID, updated.Operation.ID)
-	if operation.State != paasv1.OperationReconciling || applying.Status.Phase != paasv1.DeploymentApplying {
-		t.Fatalf("real unknown effect state = %#v / %#v", applying.Status, operation)
-	}
-	assertConsumingClaims(t, ctx, admin, fixture.targetID, 2)
-	assertWorkerComposeProject(t, project.Name)
-	processDueWorkerOperation(t, ctx, workerFixture.worker)
-	ready, operation = loadWorkerOutcome(t, ctx, admin, fixture.tenantA, deploymentID, updated.Operation.ID)
-	assertWorkerOutcome(t, ready, operation, 2, 2, paasv1.DeploymentReady, paasv1.OperationSucceeded)
-	if runtime.applyCount() != 2 {
-		t.Fatalf("real worker replayed an effect before observe: %d applies", runtime.applyCount())
-	}
-	assertConsumingClaims(t, ctx, admin, fixture.targetID, 1)
-	_, networkID = assertWorkerComposeProject(t, project.Name)
-	probeWorkerFixture(t, fixtureImage.ID, networkID, "two", secretDigest, "2")
+	return composeWorkerEnvironment{image: fixtureImage, workflow: workerFixture, runtime: runtime, executor: executor, digest: secretDigest, plaintext: secretPlaintext, state: stateRoot, source: secretSource}
+}
 
-	rolledBack, err := workerFixture.application.Rollback(ctx, applicationlifecycle.RollbackCommand{
-		Authorization: integrationAuthorization(fixture.tenantA, requestedBy, "real-compose-rollback"),
-		DeploymentID:  deploymentID, SourceGeneration: 1,
-		ExpectedResourceVersion: ready.Metadata.ResourceVersion,
-		IdempotencyKey:          "real-compose-rollback",
-	})
-	if err != nil {
-		t.Fatalf("submit real Compose rollback: %v", err)
-	}
-	processWorkerOperation(t, ctx, workerFixture.worker)
-	ready, operation = loadWorkerOutcome(t, ctx, admin, fixture.tenantA, deploymentID, rolledBack.Operation.ID)
-	assertWorkerOutcome(t, ready, operation, 3, 3, paasv1.DeploymentReady, paasv1.OperationSucceeded)
-	assertConsumingClaims(t, ctx, admin, fixture.targetID, 1)
-	_, networkID = assertWorkerComposeProject(t, project.Name)
-	probeWorkerFixture(t, fixtureImage.ID, networkID, "one", secretDigest, "1")
-
-	stopSpec := ready.Spec
-	stopSpec.DesiredState = paasv1.DeploymentDesiredStopped
-	stopping := submitWorkerDeployment(
-		t,
-		ctx,
-		workerFixture.application,
-		applicationlifecycle.SubmitCommand{
-			Authorization: integrationAuthorization(fixture.tenantA, requestedBy, "real-compose-stop"),
-			DeploymentID:  deploymentID, Spec: stopSpec,
-			ExpectedResourceVersion: ready.Metadata.ResourceVersion,
-			IdempotencyKey:          "real-compose-stop",
-		},
-		paasv1.OperationStop,
-	)
-	activePlacement := ready.Status.PlacementDecisionID
-	processWorkerOperation(t, ctx, workerFixture.worker)
-	stopped, operation := loadWorkerOutcome(t, ctx, admin, fixture.tenantA, deploymentID, stopping.Operation.ID)
-	assertWorkerOutcome(t, stopped, operation, 4, 4, paasv1.DeploymentStopped, paasv1.OperationSucceeded)
-	assertReservationState(t, ctx, admin, fixture.tenantA, activePlacement, "RELEASED")
-	assertConsumingClaims(t, ctx, admin, fixture.targetID, 0)
-	assertWorkerComposeProjectAbsent(t, project.Name)
-	assertWorkerTreeExcludes(t, stateRoot, string(secretPlaintext))
-	assertWorkerTreeExcludes(t, stateRoot, secretSource)
-	assertExecutionPersistenceExcludes(
-		t, ctx, admin, fixture.tenantA, deploymentID, string(secretPlaintext),
-	)
+func (r *workerComposeRuntime) ObserveResources(ctx context.Context, project composeadapter.RuntimeProject, containers []composeadapter.RuntimeContainer) (map[string]composeadapter.RuntimeContainerResources, error) {
+	return r.delegate.(composeadapter.RuntimeResourceObserver).ObserveResources(ctx, project, containers)
 }
 
 type workerArtifactResolver struct {

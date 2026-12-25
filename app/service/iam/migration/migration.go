@@ -4,9 +4,11 @@
 package migration
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -246,6 +248,50 @@ func EnrollManagedRuntime(ctx context.Context, adminDSN, installationID string, 
 // EnrollDevOpsRuntime is bounded to the existing DevOps service principal.
 func EnrollDevOpsRuntime(ctx context.Context, adminDSN, installationID string, platform, runtime iamv1.Secret) error {
 	return enrollProductRuntime(ctx, adminDSN, installationID, platform, runtime, iamv1.ServiceDevOps)
+}
+
+// ConfigureNotificationRoute applies one immutable resource binding or
+// withdraws that exact route. A deployer needs installation custody as well
+// as migration credentials. No interactive user or producer can enroll.
+func ConfigureNotificationRoute(ctx context.Context, adminDSN, installationID string, platform iamv1.Secret, document []byte) error {
+	args, err := serviceArguments(installationID, []ReleaseServiceBinding{{Purpose: iamv1.ServicePlatform, Credential: platform}}, []iamv1.ServicePurpose{iamv1.ServicePlatform})
+	if err != nil {
+		return err
+	}
+	var route struct {
+		APIVersion     string `json:"apiVersion"`
+		Kind           string `json:"kind"`
+		InstallationID string `json:"installationId"`
+		RequestID      string `json:"requestId"`
+		Operation      string `json:"operation"`
+		Account        string `json:"accountId"`
+		Service        string `json:"serviceId"`
+		Certificate    string `json:"certificateDigest"`
+		Resource       string `json:"resourceId"`
+		DisplayName    string `json:"displayName"`
+		Group          string `json:"groupId"`
+		Topic          string `json:"topic"`
+	}
+	if len(document) > 8192 || iamv1.DecodeRequest(bytes.NewReader(document), &route) != nil ||
+		route.APIVersion != iamv1.APIVersion || route.Kind != "NotificationRoute" || route.InstallationID != installationID ||
+		(route.Operation != "ENROLL" && route.Operation != "WITHDRAW") ||
+		iamv1.ValidateID("requestId", route.RequestID) != nil || iamv1.ValidateID("accountId", route.Account) != nil ||
+		iamv1.ValidateID("serviceId", route.Service) != nil || iamv1.ValidateID("resourceId", route.Resource) != nil ||
+		iamv1.ValidateID("groupId", route.Group) != nil || iamv1.ValidateDigest("certificateDigest", route.Certificate) != nil ||
+		strings.TrimSpace(route.DisplayName) == "" || len([]rune(route.DisplayName)) > 128 ||
+		(route.Topic != iamv1.TopicResourceAlert && route.Topic != iamv1.TopicDeploymentResult) {
+		return errors.New("invalid notification route")
+	}
+	normalized, err := json.Marshal(route)
+	if err != nil {
+		return errors.New("invalid notification route")
+	}
+	result, err := executeReleaseServiceFunction(ctx, adminDSN, "SELECT iam.configure_notification_route($1,$2,$3::jsonb)",
+		args[0].lookupDigest, args[0].verificationDigest, string(normalized))
+	if err != nil || (result != "APPLIED" && result != "EQUAL_REPLAY") {
+		return errors.New("notification route registration rejected")
+	}
+	return nil
 }
 
 func enrollProductRuntime(ctx context.Context, adminDSN, installationID string, platform, runtime iamv1.Secret, purpose iamv1.ServicePurpose) error {

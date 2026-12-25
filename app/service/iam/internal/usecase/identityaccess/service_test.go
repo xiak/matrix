@@ -1742,6 +1742,63 @@ func TestPasswordRequirementsUseOnlyTheAuthenticatedSelfOrPasswordChallenge(t *t
 	}
 }
 
+func TestPersonalInboxRevalidatesAfterWaitingWithoutTouchingSession(t *testing.T) {
+	tx := newCoreTransaction()
+	repository := &coreRepository{transaction: tx}
+	service, err := newCoreAuthority(repository, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrap := coreBootstrap(t)
+	if _, err := service.Bootstrap(t.Context(), bootstrap); err != nil {
+		t.Fatal(err)
+	}
+	login, err := service.Login(t.Context(), iamv1.LoginRequest{LoginName: "admin", Password: bootstrap.Administrator.Password, RequestID: "inbox-login"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := int64(0)
+	watch := InboxRequest{Action: WatchNotifications, Reference: iamv1.EmptyInbox, UnreadCount: &count}
+	invalid := []InboxRequest{
+		{Action: ReadNotification, Reference: iamv1.EmptyInbox},
+		{Action: ReadNotificationsThrough},
+		{Action: WatchNotifications, Reference: iamv1.EmptyInbox},
+		{Action: CountNotifications, UnreadOnly: true},
+		{Action: ListNotifications, Reference: "other/account"},
+		{Action: "send"},
+	}
+	for _, q := range invalid {
+		if _, err := service.PersonalInbox(t.Context(), login.Credential, q); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("accepted %s: %v", q.Action, err)
+		}
+	}
+	if _, err := service.PersonalInbox(t.Context(), login.Credential, watch); !errors.Is(err, ErrForbidden) {
+		t.Fatal("forced change reached inbox", err)
+	}
+	caller := login.Session
+	user := tx.users[caller.PrincipalID]
+	user.MustChangePassword = false
+	tx.users[user.ID] = user
+	reads := 0
+	tx.inbox = func(a iamv1.AccountID, p iamv1.PrincipalID, s iamv1.SessionID, q InboxRequest) iamv1.PersonalNotificationList {
+		if a != caller.AccountID || p != caller.PrincipalID || s != caller.ID || q.Action != CountNotifications || !repository.inTransaction {
+			t.Fatal("unscoped observation")
+		}
+		reads++
+		return iamv1.PersonalNotificationList{Through: iamv1.EmptyInbox, Items: []iamv1.PersonalNotification{}}
+	}
+	repository.waitInbox = func(observed InboxObservation) error {
+		if repository.inTransaction || observed.Session != caller.ID || observed.Account != caller.AccountID || observed.User != caller.PrincipalID {
+			t.Fatal("watch kept a transaction or another identity")
+		}
+		clear(tx.sessions)
+		return nil
+	}
+	if got, err := service.PersonalInbox(t.Context(), login.Credential, watch); !errors.Is(err, ErrUnauthenticated) || got.Through != "" || reads != 1 || len(tx.sessionTouches) != 0 {
+		t.Fatal("revoked watch returned old data or extended the session", err)
+	}
+}
+
 func TestOwnLoginSessionWorkflowBindsTheActualCallerAndRejectsBadStorage(t *testing.T) {
 	tx := newCoreTransaction()
 	service, err := newCoreAuthority(&coreRepository{transaction: tx}, Config{CursorKey: bytes.Repeat([]byte{0x31}, 32)})
@@ -4073,7 +4130,16 @@ func TestIAMLegacyBootstrapCanOnlyReplayAnExactReadyReceipt(t *testing.T) {
 	}
 }
 
+func (repository *coreRepository) WaitForInbox(_ context.Context, observed InboxObservation) error {
+	return repository.waitInbox(observed)
+}
+
+func (tx *coreTransaction) PersonalInbox(_ context.Context, a iamv1.AccountID, p iamv1.PrincipalID, s iamv1.SessionID, q InboxRequest) (iamv1.PersonalNotificationList, error) {
+	return tx.inbox(a, p, s, q), nil
+}
+
 type coreRepository struct {
+	waitInbox        func(InboxObservation) error
 	transaction      *coreTransaction
 	inTransaction    bool
 	afterTransaction func(error) error
@@ -4164,6 +4230,7 @@ func TestRecoveryCodeMatchUsesCompleteOriginalBatchAndScope(t *testing.T) {
 }
 
 type coreTransaction struct {
+	inbox func(iamv1.AccountID, iamv1.PrincipalID, iamv1.SessionID, InboxRequest) iamv1.PersonalNotificationList
 	Transaction
 	passwordRequirements          iamv1.PasswordRequirements
 	passwordRequirementsError     error
@@ -5672,5 +5739,73 @@ func TestAuthorizationRequestDigestCommitsEveryBindingAndDomain(t *testing.T) {
 	probe, _ := digestSanitized("installation-verification", request)
 	if ordinary == probe {
 		t.Fatal("probe and ordinary authorization share a digest domain")
+	}
+}
+
+func TestServiceEventsAndInboxUseTheSameClosedCatalog(t *testing.T) {
+	now := time.Now()
+	for _, item := range []struct {
+		fact            iamv1.NotificationFact
+		template, level string
+		thresholds      []string
+	}{
+		{iamv1.ResourceWarning, "RESOURCE_WARNING", "WARNING", []string{"INFO", "WARNING"}},
+		{iamv1.ResourceCritical, "RESOURCE_CRITICAL", "CRITICAL", []string{"INFO", "WARNING", "CRITICAL"}},
+		{iamv1.ResourceRecovered, "RESOURCE_RECOVERED", "INFO", []string{"INFO"}},
+		{iamv1.DeploymentSucceeded, "DEPLOYMENT_SUCCEEDED", "INFO", []string{"INFO"}},
+		{iamv1.DeploymentFailed, "DEPLOYMENT_FAILED", "CRITICAL", []string{"INFO", "WARNING", "CRITICAL"}},
+	} {
+		event, err := iamv1.NewNotificationEvent("tenant", "service", "orders", "id", item.fact, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, ok := subscriptionEvent(event)
+		if !ok || f.Account != "tenant" || f.Service != "service" || f.Resource != "orders" || f.ID != "id" ||
+			!f.Occurred.Equal(now.Truncate(time.Microsecond)) {
+			t.Fatal("wrong event binding")
+		}
+		found := 0
+		for _, r := range authority.PersonalNotificationRules() {
+			if r.Fact == event.Type {
+				found++
+				if r.Level != item.level || r.Template != item.template || !slices.Equal(r.Thresholds, item.thresholds) {
+					t.Fatal("wrong level or template")
+				}
+			}
+		}
+		if found != 1 {
+			t.Fatal("ambiguous source")
+		}
+		id := "c369cbed-eaa2-42c0-a9c6-26a2e039971e"
+		p := iamv1.PersonalNotificationList{UnreadCount: 1, Through: id, Items: []iamv1.PersonalNotification{{ID: id, Type: item.template, Level: item.level, ResourceID: f.Resource, CreatedAt: f.Occurred}}}
+		if !authority.ValidPersonalInbox(p, true) {
+			t.Fatal("valid service item rejected")
+		}
+		p.Items[0].GroupID = "extra"
+		if authority.ValidPersonalInbox(p, true) {
+			t.Fatal("mixed resource and membership references")
+		}
+		for _, change := range []func(*auditv1.ExchangeEvent){
+			func(e *auditv1.ExchangeEvent) { e.Source = "urn:matrix:notification:tenant/other/service" },
+			func(e *auditv1.ExchangeEvent) { e.Subject = "resources/../orders" },
+			func(e *auditv1.ExchangeEvent) { e.DataSchema = "unregistered" },
+			func(e *auditv1.ExchangeEvent) { e.Data.OperationRef = "secret" },
+			func(e *auditv1.ExchangeEvent) { e.Data.Result = auditv1.ResultCompleted },
+			func(e *auditv1.ExchangeEvent) { e.Time = e.Time.Add(time.Nanosecond) },
+			func(e *auditv1.ExchangeEvent) { e.Type = "iam.group-membership.created" },
+		} {
+			invalid := event
+			change(&invalid)
+			if _, ok := subscriptionEvent(invalid); ok {
+				t.Fatal("extra data or alternate source accepted")
+			}
+		}
+	}
+	if _, err := iamv1.NewNotificationEvent("tenant", "service", "orders", "id", "unregistered", now); err == nil {
+		t.Fatal("unknown fact")
+	}
+	mail := authority.SubscriptionMail{Recipient: "private@matrix.test"}
+	if _, err := json.Marshal(mail); err == nil || strings.Contains(fmt.Sprintf("%+v %#v", mail, mail), mail.Recipient) {
+		t.Fatal("contact disclosure")
 	}
 }

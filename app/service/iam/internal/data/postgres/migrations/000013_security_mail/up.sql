@@ -675,6 +675,7 @@ BEGIN
             AND has_table_privilege(session_user,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
         OR EXISTS(SELECT 1 FROM pg_catalog.pg_proc p WHERE p.pronamespace='iam'::regnamespace
             AND p.oid NOT IN (to_regprocedure('iam.read_email_verification_keyset()'),to_regprocedure('iam.claim_security_notification(text)'),
+                to_regprocedure('iam.claim_subscription_mail()'),to_regprocedure('iam.complete_subscription_mail(text,uuid,integer,text)'),
                 to_regprocedure('iam.complete_security_notification(text,text,text,bigint,text,integer)'))
             AND has_function_privilege(session_user,p.oid,'EXECUTE')) THEN
         RAISE EXCEPTION USING ERRCODE='42501',MESSAGE='notification worker context is forbidden';
@@ -1172,6 +1173,7 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $funct
             AND has_table_privilege('matrix_iam_notification_worker',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
         AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_proc p WHERE p.pronamespace='iam'::regnamespace
             AND p.oid NOT IN (to_regprocedure('iam.read_email_verification_keyset()'),to_regprocedure('iam.claim_security_notification(text)'),
+                to_regprocedure('iam.claim_subscription_mail()'),to_regprocedure('iam.complete_subscription_mail(text,uuid,integer,text)'),
                 to_regprocedure('iam.complete_security_notification(text,text,text,bigint,text,integer)'))
             AND has_function_privilege('matrix_iam_notification_worker',p.oid,'EXECUTE'))
         AND (SELECT count(*)=11 FROM pg_catalog.pg_proc p WHERE p.oid IN (

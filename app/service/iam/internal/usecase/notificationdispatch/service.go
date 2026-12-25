@@ -39,6 +39,8 @@ func (Claim) MarshalJSON() ([]byte, error) { return nil, ErrUnavailable }
 type Transaction interface {
 	ReadKeyset(context.Context) (*authority.EmailVerificationKeyset, error)
 	Claim(context.Context, string) (Claim, bool, error)
+	ClaimSubscription(context.Context) (SubscriptionClaim, bool, error)
+	CompleteSubscription(context.Context, SubscriptionClaim, authority.MailSubmissionState) error
 	Complete(context.Context, Claim, string, authority.MailSubmission) error
 }
 

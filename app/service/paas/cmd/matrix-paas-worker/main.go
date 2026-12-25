@@ -172,6 +172,9 @@ func run(ctx context.Context) (result error) {
 			result = failWorker(stage)
 		}
 	}()
+	if len(os.Args) == 2 && os.Args[1] == "dispatch-notifications" {
+		return serveNotificationWorker(ctx)
+	}
 	config, err := loadConfiguration()
 	if err != nil {
 		return err

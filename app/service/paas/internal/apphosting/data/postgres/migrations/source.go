@@ -40,6 +40,8 @@ func VerifyRetirement(ctx context.Context, adminDSN string) error {
  AND NOT row_security_active('paas.node_enrollments')
  AND NOT row_security_active('paas.terminal_sessions')
  AND NOT row_security_active('paas.audit_outbox')
+ AND NOT row_security_active('paas.notification_outbox')
+ AND NOT EXISTS (SELECT 1 FROM paas.notification_outbox WHERE status='PENDING')
  AND NOT EXISTS (SELECT 1 FROM paas.deployments WHERE document#>>'{spec,desiredState}' IS DISTINCT FROM 'STOPPED' OR document#>>'{status,phase}' IS DISTINCT FROM 'STOPPED')
  AND NOT EXISTS (SELECT 1 FROM paas.operations WHERE state NOT IN ('SUCCEEDED','CANCELLED','FAILED') OR lease_owner IS NOT NULL)
  AND NOT EXISTS (SELECT 1 FROM paas.capacity_claims WHERE state <> 'RELEASED')

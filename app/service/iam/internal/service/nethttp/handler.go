@@ -22,6 +22,8 @@ import (
 
 type Workflow interface {
 	enterpriseWorkflow
+	PersonalInbox(context.Context, iamv1.Secret, identityaccess.InboxRequest) (iamv1.PersonalNotificationList, error)
+	NotificationSubscriptions(context.Context, iamv1.Secret, string, *iamv1.SetNotificationSubscriptionRequest) (iamv1.NotificationSubscriptionCenter, error)
 	CurrentSession(context.Context, iamv1.Secret) (identityaccess.CurrentSession, error)
 	ListAccessKeys(context.Context, iamv1.Secret, iamv1.PrincipalID, string) (iamv1.AccessKeyList, error)
 	GetAccessKey(context.Context, iamv1.Secret, iamv1.PrincipalID, iamv1.AccessKeyID, string) (iamv1.AccessKeyAccess, error)
@@ -242,6 +244,13 @@ func NewHandler(workflow Workflow, config Config) (http.Handler, error) {
 	routes.HandleFunc("/v1/policies/", value.policy)
 	routes.HandleFunc("/v1/platform-policies", value.listPolicies)
 	value.registerEnterprise(routes)
+	routes.HandleFunc(subscriptionsPath, value.notificationSubscriptions)
+	routes.HandleFunc(subscriptionsPath+"/{topic}", value.notificationSubscriptions)
+	routes.HandleFunc(personalInboxPath, value.personalInbox)
+	routes.HandleFunc(personalInboxPath+"/unread-count", value.personalInbox)
+	routes.HandleFunc(personalInboxPath+":readAll", value.personalInbox)
+	routes.HandleFunc(personalInboxPath+":watch", value.personalInbox)
+	routes.HandleFunc(personalInboxPath+"/{command}", value.personalInbox)
 	routes.HandleFunc("/v1/accounts", value.accounts)
 	routes.HandleFunc("/v1/accounts/", value.account)
 	routes.HandleFunc("/v1/account:alias", value.setAccountAlias)
@@ -2338,6 +2347,8 @@ func (value *handler) writeError(response http.ResponseWriter, request *http.Req
 		writeProblem(response, requestID, http.StatusUnauthorized, "iam.authentication.failed", "IAM authentication failed")
 	case errors.Is(err, identityaccess.ErrForbidden):
 		writeProblem(response, requestID, http.StatusForbidden, "iam.authorization.denied", "IAM authorization denied")
+	case errors.Is(err, identityaccess.ErrNotificationNotFound):
+		writeProblem(response, requestID, http.StatusNotFound, "iam.notification.not-found", "Personal notification not found")
 	case errors.Is(err, identityaccess.ErrEnterpriseNotFound):
 		writeProblem(response, requestID, http.StatusNotFound, "iam.enterprise.not-found", "Enterprise or account not found")
 	case errors.Is(err, identityaccess.ErrConflict):
@@ -2368,6 +2379,9 @@ func (value *handler) writeError(response http.ResponseWriter, request *http.Req
 		writeProblem(response, requestID, http.StatusNotFound, "iam.account-lifecycle-completion.not-found", "Account lifecycle completion not found")
 	case errors.Is(err, identityaccess.ErrVerificationRejected):
 		writeProblem(response, requestID, http.StatusUnprocessableEntity, "iam.verification.rejected", "IAM verification rejected")
+	case errors.Is(err, identityaccess.ErrInboxBusy):
+		response.Header().Set("Retry-After", "2")
+		writeProblem(response, requestID, http.StatusTooManyRequests, "iam.notifications.busy", "Personal inbox watch busy")
 	case errors.Is(err, identityaccess.ErrOverloaded):
 		response.Header().Set("Retry-After", "1")
 		writeProblem(response, requestID, http.StatusTooManyRequests, "iam.authentication.busy", "IAM authentication busy")

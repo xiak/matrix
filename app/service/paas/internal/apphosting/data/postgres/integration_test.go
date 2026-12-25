@@ -50,13 +50,14 @@ const (
 	workerTestPassword     = "matrix-test-only"
 )
 
-func TestPostgresIntegration(t *testing.T) {
-	dsn := os.Getenv(postgresIntegrationDSN)
+func openIntegrationDatabase(t *testing.T, variable string) (context.Context, *pgx.Conn, *pgxpool.Pool, *pgxpool.Pool) {
+	t.Helper()
+	dsn := os.Getenv(variable)
 	if dsn == "" {
-		t.Skipf("set %s to a disposable PostgreSQL 18 database", postgresIntegrationDSN)
+		t.Skipf("set %s to a disposable PostgreSQL 18 database", variable)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
+	t.Cleanup(cancel)
 
 	adminConfig, err := pgx.ParseConfig(dsn)
 	if err != nil {
@@ -73,16 +74,21 @@ func TestPostgresIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect PostgreSQL integration database: %v", err)
 	}
-	defer func() { _ = admin.Close(context.Background()) }()
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
 
 	applyMigrationTwiceAndVerify(t, ctx, admin)
 	ensureAPITestRole(t, ctx, admin)
 	ensureWorkerTestRole(t, ctx, admin)
 	apiPool := openAPIPool(t, ctx, adminConfig)
-	defer apiPool.Close()
+	t.Cleanup(apiPool.Close)
 	workerPool := openWorkerPool(t, ctx, adminConfig)
-	defer workerPool.Close()
+	t.Cleanup(workerPool.Close)
 
+	return ctx, admin, apiPool, workerPool
+}
+
+func TestPostgresIntegration(t *testing.T) {
+	ctx, admin, apiPool, workerPool := openIntegrationDatabase(t, postgresIntegrationDSN)
 	prefix := fmt.Sprintf("integration-%x", time.Now().UnixNano())
 	assertExecutionProfileRefresh(t, ctx, admin, apiPool, workerPool, prefix)
 	fixture := seedIntegrationFixture(t, ctx, admin, prefix)
@@ -92,26 +98,7 @@ func TestPostgresIntegration(t *testing.T) {
 	assertApplicationLabelLifecycle(t, ctx, admin, apiPool, fixture, prefix)
 	assertApplicationDirectory(t, ctx, admin, apiPool, fixture, prefix)
 	assertOperationQueue(t, ctx, admin, workerPool, applicationResult)
-	planner, err := placement.NewV1Planner(5 * time.Minute)
-	if err != nil {
-		t.Fatalf("create placement planner: %v", err)
-	}
-	placementRepository, err := NewPlacementRepository(workerPool)
-	if err != nil {
-		t.Fatalf("create placement repository: %v", err)
-	}
-	placementUsecase, err := createplacement.NewUsecase(
-		planner,
-		placementRepository,
-		createplacement.Config{
-			PendingReservationTTL:  10 * time.Minute,
-			MaxTransactionAttempts: 5,
-		},
-	)
-	if err != nil {
-		t.Fatalf("create placement use case: %v", err)
-	}
-
+	planner, placementRepository, placementUsecase := newIntegrationPlacement(t, workerPool)
 	commands := []createplacement.Command{
 		fixture.placementCommand(fixture.deploymentIDs[0], prefix+"-operation-a", prefix+"-decision-a", "request-a"),
 		fixture.placementCommand(fixture.deploymentIDs[1], prefix+"-operation-b", prefix+"-decision-b", "request-b"),
@@ -478,6 +465,31 @@ func integrationAuthorization(
 		RequestID:  "request-" + requestSeed,
 		AuditID:    "audit-" + requestSeed,
 	}
+}
+
+func newIntegrationPlacement(t *testing.T, workerPool *pgxpool.Pool) (*placement.Planner, *PlacementRepository, *createplacement.Usecase) {
+	t.Helper()
+	planner, err := placement.NewV1Planner(5 * time.Minute)
+	if err != nil {
+		t.Fatalf("create placement planner: %v", err)
+	}
+	placementRepository, err := NewPlacementRepository(workerPool)
+	if err != nil {
+		t.Fatalf("create placement repository: %v", err)
+	}
+	placementUsecase, err := createplacement.NewUsecase(
+		planner,
+		placementRepository,
+		createplacement.Config{
+			PendingReservationTTL:  10 * time.Minute,
+			MaxTransactionAttempts: 5,
+		},
+	)
+	if err != nil {
+		t.Fatalf("create placement use case: %v", err)
+	}
+
+	return planner, placementRepository, placementUsecase
 }
 
 func applyMigrationTwiceAndVerify(t *testing.T, ctx context.Context, admin *pgx.Conn) {

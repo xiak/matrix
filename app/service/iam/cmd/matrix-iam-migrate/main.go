@@ -44,6 +44,21 @@ func main() {
 }
 
 func run(ctx context.Context, arguments []string) error {
+	if len(arguments) == 1 && arguments[0] == "configure-notification-route" {
+		platform, err := loadReleaseServiceCredential(platformCredentialFileEnvironment)
+		if err != nil {
+			return err
+		}
+		dsn, err := processconfig.ReadText(os.Getenv("MATRIX_MIGRATION_DATABASE_DSN_FILE"), maximumReleaseCredentialBytes, true)
+		if err != nil {
+			return errors.New("invalid migration database configuration")
+		}
+		raw, err := processconfig.ReadFile(os.Getenv("MATRIX_MIGRATION_NOTIFICATION_ROUTE_FILE"), 8192, true)
+		if err != nil {
+			return errors.New("invalid notification route file")
+		}
+		return iammigration.ConfigureNotificationRoute(ctx, dsn, os.Getenv(installationIDEnvironment), platform, raw)
+	}
 	if len(arguments) == 1 && (arguments[0] == "enroll-managed-runtime" || arguments[0] == "enroll-devops-runtime") {
 		installationID := os.Getenv(installationIDEnvironment)
 		platform, err := loadReleaseServiceCredential(platformCredentialFileEnvironment)

@@ -16,6 +16,8 @@ matrix_go_library(
         "local_recovery.go",
         "management.go",
         "notification_contact.go",
+        "notification_subscriptions.go",
+        "personal_notifications.go",
         "readiness.go",
         "roles.go",
         "security_reports.go",

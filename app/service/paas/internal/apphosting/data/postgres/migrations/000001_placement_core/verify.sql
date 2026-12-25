@@ -2,6 +2,21 @@ DO $matrix_verify$
 DECLARE
     missing text;
 BEGIN
+    IF NOT EXISTS(SELECT FROM pg_trigger WHERE tgrelid='paas.operations'::regclass
+        AND tgname='notify_deployment_result' AND tgfoid='paas.notify_deployment_result()'::regprocedure AND tgenabled='O')
+      OR (SELECT count(*) FROM pg_class WHERE oid IN ('paas.notification_sources'::regclass,'paas.notification_outbox'::regclass)
+        AND relrowsecurity AND relforcerowsecurity)<>2
+      OR has_table_privilege('matrix_paas_api','paas.notification_outbox','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('matrix_paas_worker','paas.notification_sources','INSERT,UPDATE,DELETE')
+      OR has_table_privilege('matrix_paas_worker','paas.notification_outbox','INSERT,UPDATE,DELETE')
+      OR EXISTS (SELECT FROM pg_proc WHERE oid IN ('paas.claim_notification(text)'::regprocedure,
+        'paas.finish_notification(text,uuid,uuid,text)'::regprocedure,
+        'paas.record_pressure(boolean,text,text,bigint,timestamptz,text)'::regprocedure)
+        AND (NOT prosecdef OR NOT has_function_privilege('matrix_paas_worker',oid,'EXECUTE')
+            OR has_function_privilege('matrix_paas_api',oid,'EXECUTE')
+            OR has_function_privilege('public',oid,'EXECUTE'))) THEN
+        RAISE EXCEPTION 'Deployment notification boundary is invalid';
+    END IF;
     IF NOT paas.role_subject_contract_ready() THEN
         RAISE EXCEPTION 'PaaS role subject storage contract is invalid';
     END IF;

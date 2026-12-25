@@ -244,9 +244,25 @@ func buildPaths() object {
 		"/v1/auth/recovery-codes/regenerations/by-request/{requestId}": object{"get": readOperation("getRecoveryCodeRegenerationByRequest", "Read original same-USER completion using a current normal Session; never replay recovery codes", "RecoveryCodeRegeneration", nil, []any{openapi31.PathIDParameter("requestId")})},
 		"/v1/auth/totp:remove":                                         object{"post": mutationOperation("removeTOTP", "Consume the exact same-Session TOTP_REMOVE proof; APPLIED terminates old login Sessions, EQUAL_REPLAY only observes the original completion", "RemoveTOTPRequest", "RemoveTOTPResponse", "200", nil, nil)},
 		"/v1/auth/totp/removals/by-request/{requestId}":                object{"get": readOperation("getAuthenticatorRemovalByRequest", "Read the original same-USER removal using a current valid login Session; never repeat removal effects", "AuthenticatorRemoval", nil, []any{openapi31.PathIDParameter("requestId")})},
-		"/v1/auth/me":                object{"get": readOperation("getCurrentIdentity", "Get the current account and identity", "CurrentIdentity", nil, nil)},
-		"/v1/authorization-profiles": object{"get": readOperation("listAuthorizationProfiles", "Read complete current product declarations under current account policy-list permission; metadata is not a permit or registration capability. Maximum complete response 64 KiB.", "AuthorizationProfileList", nil, nil)},
-		"/v1/service-role-templates": object{"get": readOperation("listServiceRoleTemplates", "Read release-owned immutable service-role templates under current account permission. ACTIVE is not account consent and the response contains no service credential.", "ServiceRoleTemplateList", nil, nil)},
+		"/v1/auth/me":                                 object{"get": readOperation("getCurrentIdentity", "Get the current account and identity", "CurrentIdentity", nil, nil)},
+		"/v1/auth/notification-subscriptions":         object{"get": readOperation("getNotificationSubscriptions", "Return both personal preferences and currently authorized resources. The verified email address is never returned.", "NotificationSubscriptionCenter", nil, nil)},
+		"/v1/auth/notification-subscriptions/{topic}": object{"post": mutationOperation("setNotificationSubscription", "Replace one personal preference at the observed version. Repeat the same requestId and intent after uncertainty. Disabling preserves history.", "SetNotificationSubscriptionRequest", "NotificationSubscriptionCenter", "200", nil, []any{object{"name": "topic", "in": "path", "required": true, "schema": subscriptionTopicSchema()}})},
+		"/v1/auth/notifications": object{"get": readOperation("listPersonalNotifications", "Newest first. Global unread counts and through do not depend on filters. Filtered counts precede pagination. Do not combine status and unread. Opening the list never acknowledges messages.", "PersonalNotificationList", nil, []any{
+			object{"name": "after", "in": "query", "schema": personalNotificationID(), "description": "Pass nextAfter from this mailbox."},
+			object{"name": "unread", "in": "query", "schema": object{"type": "boolean"}},
+			object{"name": "pageSize", "in": "query", "schema": object{"type": "integer", "enum": []int{10, 20, 50}, "default": 20}},
+			object{"name": "category", "in": "query", "schema": inboxFilterField("category")},
+			object{"name": "status", "in": "query", "schema": inboxFilterField("status")},
+			object{"name": "type", "in": "query", "schema": inboxFilterField("type")},
+			object{"name": "q", "in": "query", "schema": inboxFilterField("q")},
+			object{"name": "titleTypes", "in": "query", "style": "form", "explode": false, "schema": inboxFilterField("titleTypes")},
+		})},
+		"/v1/auth/notifications/unread-count":          object{"get": readOperation("countPersonalNotifications", "Count all unread personal notifications and return the latest delivery boundary.", "PersonalNotificationSummary", nil, nil)},
+		"/v1/auth/notifications/{notificationId}:read": object{"post": mutationOperation("readPersonalNotification", "Acknowledge only this user's notification, preserving the first read time.", "MarkNotificationReadRequest", "PersonalNotificationSummary", "200", nil, []any{object{"name": "notificationId", "in": "path", "required": true, "schema": personalNotificationID()}})},
+		"/v1/auth/notifications:readAll":               object{"post": mutationOperation("readPersonalNotificationsThrough", "Acknowledge all notifications through the observed delivery, never later deliveries.", "MarkAllNotificationsReadRequest", "PersonalNotificationSummary", "200", nil, nil)},
+		"/v1/auth/notifications:watch":                 object{"post": mutationOperation("watchPersonalNotifications", "Read the authenticated summary after a change or a 12 second wait. Does not extend the session.", "WatchPersonalNotificationsRequest", "PersonalNotificationSummary", "200", nil, nil)},
+		"/v1/authorization-profiles":                   object{"get": readOperation("listAuthorizationProfiles", "Read complete current product declarations under current account policy-list permission; metadata is not a permit or registration capability. Maximum complete response 64 KiB.", "AuthorizationProfileList", nil, nil)},
+		"/v1/service-role-templates":                   object{"get": readOperation("listServiceRoleTemplates", "Read release-owned immutable service-role templates under current account permission. ACTIVE is not account consent and the response contains no service credential.", "ServiceRoleTemplateList", nil, nil)},
 		"/v1/service-linked-roles": object{"get": readOperation(
 			"listServiceLinkedRoles", "List current-Account service-linked Role consent summaries. Template publication is not consent; counts distinguish durable history from active workload bindings.",
 			"ServiceLinkedRoleList", nil, accountPageParameters())},
@@ -468,6 +484,30 @@ func accessFindingStatusParameter() any {
 			string(iamv1.AccessFindingArchived), string(iamv1.AccessFindingResolved)}, "default": string(iamv1.AccessFindingStatusAll)}}
 }
 
+func subscriptionTopicSchema() object {
+	return object{"type": "string", "enum": []string{iamv1.TopicResourceAlert, iamv1.TopicDeploymentResult}}
+}
+
+func inboxFilterField(key string) object {
+	switch key {
+	case "type":
+		return object{"type": "string", "enum": []string{iamv1.NotificationGroupJoined, iamv1.NotificationGroupLeft, iamv1.NotificationResourceWarning, iamv1.NotificationResourceCritical, iamv1.NotificationResourceRecovered, iamv1.NotificationDeploymentFailed, iamv1.NotificationDeploymentSucceeded}}
+	case "category":
+		return object{"type": "string", "enum": []string{"ACCOUNT_ACCESS", "RESOURCE_ALERT", "DEPLOYMENT_RESULT"}}
+	case "status":
+		return object{"type": "string", "enum": []string{"READ", "UNREAD"}}
+	case "q":
+		return object{"type": "string", "minLength": 1, "maxLength": 128, "description": "Literal case-insensitive resource or group ID substring, or a matching title type."}
+	case "titleTypes":
+		return object{"type": "array", "items": inboxFilterField("type"), "minItems": 1, "maxItems": 7, "uniqueItems": true, "description": "Optional localized title matches. Requires q."}
+	}
+	panic("unknown personal notification filter")
+}
+
+func personalNotificationID() object {
+	return object{"type": "string", "pattern": iamv1.NotificationIDPattern}
+}
+
 func pageCursorSchema() object {
 	return object{"type": "string", "pattern": `^ic1\.[A-Za-z0-9_-]+$`, "not": object{"pattern": `[^A-Za-z0-9._-]`}, "minLength": 5, "maxLength": iamv1.MaxPageCursorBytes}
 }
@@ -489,7 +529,10 @@ func mutationOperation(
 ) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "409", "413", "415", "422", "500", "503")
 	responses[status] = openapi31.JSONResponse("Command completed.", responseSchema)
-	if operationID == "addEnterpriseAccount" || operationID == "setEnterpriseLimit" {
+	if operationID == "watchPersonalNotifications" {
+		responses["429"] = object{"description": "Inbox observer limit reached. Back off and retry.", "content": object{"application/problem+json": object{"schema": openapi31.Ref("Problem")}}}
+	}
+	if operationID == "addEnterpriseAccount" || operationID == "setEnterpriseLimit" || operationID == "readPersonalNotification" || operationID == "readPersonalNotificationsThrough" {
 		responses["404"] = openapi31.ProblemResponses("404")["404"]
 	}
 	if operationID == "login" || operationID == "changePassword" || operationID == "startTOTPEnrollment" || operationID == "changeChallengePassword" || operationID == "verifyStepUp" {
@@ -558,9 +601,9 @@ func readOperation(
 ) object {
 	responses := openapi31.ProblemResponses("401", "403", "500", "503")
 	switch operationID {
-	case "getEnterprise", "getAccountEnterprise", "listEnterpriseAccounts":
+	case "getEnterprise", "getAccountEnterprise", "listEnterpriseAccounts", "listPersonalNotifications":
 		responses = openapi31.ProblemResponses("400", "401", "403", "404", "422", "500", "503")
-	case "listEnterprises", "getEnterpriseDirectory":
+	case "listEnterprises", "getEnterpriseDirectory", "countPersonalNotifications", "getNotificationSubscriptions":
 		responses = openapi31.ProblemResponses("400", "401", "403", "500", "503")
 	}
 	if operationID == "getRoleSessionByRequest" {
@@ -703,6 +746,17 @@ func enumSchemas() map[string][]string {
 func structContracts() map[string]reflect.Type {
 	return map[string]reflect.Type{
 		"Subject":                                       openapi31.StructType[iamv1.Subject](),
+		"NotificationUnreadCounts":                      openapi31.StructType[iamv1.NotificationUnreadCounts](),
+		"PersonalNotification":                          openapi31.StructType[iamv1.PersonalNotification](),
+		"NotificationResource":                          openapi31.StructType[iamv1.NotificationResource](),
+		"NotificationSubscription":                      openapi31.StructType[iamv1.NotificationSubscription](),
+		"NotificationSubscriptionCenter":                openapi31.StructType[iamv1.NotificationSubscriptionCenter](),
+		"SetNotificationSubscriptionRequest":            openapi31.StructType[iamv1.SetNotificationSubscriptionRequest](),
+		"PersonalNotificationList":                      openapi31.StructType[iamv1.PersonalNotificationList](),
+		"PersonalNotificationSummary":                   openapi31.StructType[iamv1.PersonalNotificationSummary](),
+		"MarkNotificationReadRequest":                   openapi31.StructType[iamv1.MarkNotificationReadRequest](),
+		"MarkAllNotificationsReadRequest":               openapi31.StructType[iamv1.MarkAllNotificationsReadRequest](),
+		"WatchPersonalNotificationsRequest":             openapi31.StructType[iamv1.WatchPersonalNotificationsRequest](),
 		"RoleSessionReference":                          openapi31.StructType[iamv1.RoleSessionReference](),
 		"ResourceReference":                             openapi31.StructType[iamv1.ResourceReference](),
 		"AuthorizationProfileReference":                 openapi31.StructType[iamv1.AuthorizationProfileReference](),
@@ -971,6 +1025,55 @@ func structContracts() map[string]reflect.Type {
 }
 
 func fieldOverlay(owner string, field reflect.StructField, jsonName string, base object) object {
+	if owner == "PersonalNotification" && jsonName == "type" || owner == "MarkAllNotificationsReadRequest" && jsonName != "through" {
+		return inboxFilterField(jsonName)
+	}
+	if owner == "NotificationUnreadCounts" || owner == "PersonalNotificationList" && (jsonName == "totalCount" || jsonName == "filteredUnreadCount") {
+		base["minimum"] = 0
+	}
+	if owner == "PersonalNotification" && jsonName == "level" || (owner == "NotificationSubscription" || owner == "SetNotificationSubscriptionRequest") && jsonName == "minimumLevel" {
+		return object{"type": "string", "enum": []string{iamv1.LevelInfo, iamv1.LevelWarning, iamv1.LevelCritical}}
+	}
+	if owner == "NotificationResource" && jsonName == "displayName" {
+		return object{"type": "string", "minLength": 1, "maxLength": 128}
+	}
+	if owner == "NotificationSubscriptionCenter" && jsonName == "items" {
+		base["minItems"], base["maxItems"] = 2, 2
+	}
+	if owner == "NotificationSubscription" || owner == "SetNotificationSubscriptionRequest" {
+		switch jsonName {
+		case "topic":
+			return subscriptionTopicSchema()
+		case "channels":
+			return object{"type": "array", "items": object{"type": "string", "enum": []string{iamv1.ChannelInbox, iamv1.ChannelEmail}}, "maxItems": 2, "uniqueItems": true}
+		case "resourceIds":
+			return object{"type": "array", "items": openapi31.Ref("ID"), "maxItems": iamv1.MaxSubscribedResources, "uniqueItems": true}
+		case "scope":
+			return object{"type": "string", "enum": []string{iamv1.ScopeAllResources, iamv1.ScopeSelectedResources}}
+		case "resourceVersion":
+			limit := int64(9007199254740991)
+			if owner == "SetNotificationSubscriptionRequest" {
+				limit--
+			}
+			return object{"type": "integer", "minimum": 0, "maximum": limit}
+		case "enabled":
+			return object{"type": "boolean"}
+		}
+	}
+	if owner == "PersonalNotification" && jsonName == "id" || owner == "PersonalNotificationList" && jsonName == "nextAfter" {
+		return personalNotificationID()
+	}
+	if owner == "PersonalNotificationList" && jsonName == "items" {
+		base["maxItems"] = 50
+	}
+	if owner == "PersonalNotificationSummary" || owner == "PersonalNotificationList" || owner == "MarkAllNotificationsReadRequest" || owner == "WatchPersonalNotificationsRequest" {
+		switch jsonName {
+		case "through":
+			return object{"oneOf": []any{personalNotificationID(), object{"const": iamv1.EmptyInbox}}}
+		case "unreadCount":
+			return object{"type": "integer", "minimum": 0, "maximum": int64(9007199254740991)}
+		}
+	}
 	if owner == "AccountLifecycleCompletion" {
 		switch jsonName {
 		case "expectedResourceVersion":
@@ -1548,6 +1651,18 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 }
 
 func applySemanticOverlays(schemas object) {
+	change := schemas["SetNotificationSubscriptionRequest"].(object)
+	change["required"] = []string{"requestId", "enabled", "resourceVersion", "scope", "resourceIds", "minimumLevel", "channels"}
+	change["allOf"] = []any{
+		object{"if": object{"properties": object{"scope": object{"const": iamv1.ScopeAllResources}}}, "then": object{"properties": object{"resourceIds": object{"maxItems": 0}}}},
+		object{"if": object{"properties": object{"enabled": object{"const": true}}}, "then": object{"properties": object{"channels": object{"minItems": 1}}}},
+		object{"if": object{"properties": object{"enabled": object{"const": true}, "scope": object{"const": iamv1.ScopeSelectedResources}}}, "then": object{"properties": object{"resourceIds": object{"minItems": 1}}}},
+	}
+	schemas["PersonalNotification"].(object)["oneOf"] = []any{
+		object{"required": []string{"groupId"}, "properties": object{"type": object{"enum": []string{iamv1.NotificationGroupJoined, iamv1.NotificationGroupLeft}}, "resourceId": false, "level": false}},
+		object{"required": []string{"resourceId", "level"}, "properties": object{"type": object{"enum": []string{iamv1.NotificationResourceWarning, iamv1.NotificationResourceCritical, iamv1.NotificationResourceRecovered, iamv1.NotificationDeploymentFailed, iamv1.NotificationDeploymentSucceeded}}, "groupId": false}},
+	}
+	schemas["WatchPersonalNotificationsRequest"].(object)["required"] = []string{"through", "unreadCount"}
 	activeSession := object{"allOf": []any{openapi31.Ref("Session"), object{"properties": object{"status": object{"const": "ACTIVE"}, "revokedAt": false}}}}
 	userReference := object{"type": "string", "pattern": `^mxb1\.s\.[0-9a-f]{64}$`, "description": "Public cookie binding, never a bearer credential."}
 	schemas["BrowserAuthenticatedResponse"] = object{"type": "object", "additionalProperties": false,
@@ -2140,7 +2255,9 @@ func applySemanticOverlays(schemas object) {
 		object{"required": []string{"installationId"}, "properties": object{"tenantId": false}},
 	}
 	kinds := map[string]string{
-		"AccountSecuritySettings": "AccountSecuritySettings", "AccountSecuritySettingsChange": "AccountSecuritySettingsChange",
+		"PersonalNotificationList": "PersonalNotificationList", "PersonalNotificationSummary": "PersonalNotificationSummary",
+		"NotificationSubscriptionCenter": "NotificationSubscriptionCenter",
+		"AccountSecuritySettings":        "AccountSecuritySettings", "AccountSecuritySettingsChange": "AccountSecuritySettingsChange",
 		"SessionActivity":             "SessionActivity",
 		"UserPasswordResetCompletion": "UserPasswordResetCompletion",
 		"UserManagementCompletion":    "UserManagementCompletion",

@@ -1,0 +1,8 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "publishnotification",
+    srcs = ["service.go"],
+    importpath = "github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/publishnotification",
+    visibility = ["//app/service/paas:__subpackages__"],
+)

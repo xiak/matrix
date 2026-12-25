@@ -33,6 +33,38 @@ import (
 	"github.com/xiak/matrix/app/service/iam/internal/authority"
 )
 
+func TestSubscriptionMailUsesOnlyVerifiedContactAndClosedTemplates(t *testing.T) {
+	cert, roots := smtpCertificate(t, "127.0.0.1")
+	config, observations := smtpPeer(t, cert, roots, ImplicitTLS, "accepted")
+	client, err := NewClient(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := authority.SubscriptionMail{ID: "c369cbed-eaa2-42c0-a9c6-26a2e039971e", Recipient: smtpMessage().Recipient, Resource: "orders", Template: "DEPLOYMENT_FAILED", Level: "CRITICAL", Occurred: time.Now()}
+	for _, mutate := range []func(*authority.SubscriptionMail){
+		func(m *authority.SubscriptionMail) { m.Level = "INFO" },
+		func(m *authority.SubscriptionMail) { m.Resource = "orders\r\nBcc: wrong@example.test" },
+		func(m *authority.SubscriptionMail) { m.Recipient += ";other@matrix.test" },
+		func(m *authority.SubscriptionMail) { m.Template = "GROUP_JOINED" },
+	} {
+		invalid := message
+		mutate(&invalid)
+		if _, err := client.SubmitSubscription(t.Context(), invalid); err == nil {
+			t.Fatal("unsafe envelope reached SMTP")
+		}
+	}
+	receipt, err := client.SubmitSubscription(t.Context(), message)
+	if err != nil || receipt.State != authority.MailAccepted {
+		t.Fatal("SMTP receipt unavailable")
+	}
+	observed := awaitSMTP(t, observations)
+	if observed.cleartextAuth || !observed.authenticated || observed.recipient != message.Recipient ||
+		!bytes.Contains(observed.body, []byte("Resource: orders")) || !bytes.Contains(observed.body, []byte("DEPLOYMENT_FAILED [CRITICAL]")) ||
+		bytes.Contains(observed.body, []byte("Verification code")) || bytes.Contains(observed.body, []byte("http")) {
+		t.Fatal("unsafe subscription content")
+	}
+}
+
 func TestSecurityMailSMTPOutcomes(t *testing.T) {
 	certificate, roots := smtpCertificate(t, "127.0.0.1")
 	for _, test := range []struct {

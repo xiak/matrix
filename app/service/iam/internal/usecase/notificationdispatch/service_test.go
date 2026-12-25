@@ -20,6 +20,8 @@ import (
 type dispatchTestRepository struct {
 	mu            sync.Mutex
 	active        atomic.Bool
+	subscription  *SubscriptionClaim
+	outcomes      []authority.MailSubmissionState
 	registration  *authority.EmailVerificationKeyset
 	claims        []Claim
 	observations  []authority.MailSubmission
@@ -28,6 +30,8 @@ type dispatchTestRepository struct {
 }
 
 type dispatchTestTransaction struct {
+	subscription  *SubscriptionClaim
+	outcomes      []authority.MailSubmissionState
 	registration  *authority.EmailVerificationKeyset
 	claims        []Claim
 	observations  []authority.MailSubmission
@@ -39,7 +43,7 @@ func (repository *dispatchTestRepository) WithinTransaction(ctx context.Context,
 	defer repository.mu.Unlock()
 	repository.active.Store(true)
 	defer repository.active.Store(false)
-	tx := &dispatchTestTransaction{registration: repository.registration, claims: repository.claims, completeError: repository.completeError}
+	tx := &dispatchTestTransaction{registration: repository.registration, claims: repository.claims, completeError: repository.completeError, subscription: repository.subscription}
 	if err := callback(ctx, tx); err != nil {
 		return err
 	}
@@ -47,8 +51,27 @@ func (repository *dispatchTestRepository) WithinTransaction(ctx context.Context,
 		return repository.commitError
 	}
 	repository.claims = tx.claims
+	repository.subscription = tx.subscription
+	repository.outcomes = append(repository.outcomes, tx.outcomes...)
 	repository.observations = append(repository.observations, tx.observations...)
 	return nil
+}
+
+func (tx *dispatchTestTransaction) ClaimSubscription(context.Context) (SubscriptionClaim, bool, error) {
+	if tx.subscription == nil {
+		return SubscriptionClaim{}, false, nil
+	}
+	item := *tx.subscription
+	tx.subscription = nil
+	return item, true, nil
+}
+
+func (tx *dispatchTestTransaction) CompleteSubscription(_ context.Context, claim SubscriptionClaim, outcome authority.MailSubmissionState) error {
+	if claim.Attempt != 1 || !claim.Message.Valid() {
+		return ErrUnavailable
+	}
+	tx.outcomes = append(tx.outcomes, outcome)
+	return tx.completeError
 }
 
 func (tx *dispatchTestTransaction) ReadKeyset(context.Context) (*authority.EmailVerificationKeyset, error) {
@@ -112,6 +135,65 @@ func dispatchFixture(t *testing.T) (Config, *dispatchTestRepository, Claim) {
 		Kind: authority.MailAddressVerification, Recipient: binding.Recipient, CreatedAt: now, Fence: 1, LeaseExpiresAt: now.Add(45 * time.Second), Binding: binding, Sealed: sealed}
 	registration := protector.Registration()
 	return Config{WorkerID: "mail-worker", ChannelScope: scope, Keyring: keyring}, &dispatchTestRepository{registration: &registration, claims: []Claim{claim}}, claim
+}
+
+type subscriptionProbe func(context.Context, authority.SubscriptionMail) (authority.MailSubmission, error)
+
+func (s subscriptionProbe) SubmitSubscription(ctx context.Context, m authority.SubscriptionMail) (authority.MailSubmission, error) {
+	return s(ctx, m)
+}
+
+func TestSubscriptionDispatchPreservesCommittedAttempt(t *testing.T) {
+	for _, scenario := range []string{"safe", "commit failure", "unverified custody", "invalid template", "unknown", "adapter failure", "receipt failure"} {
+		t.Run(scenario, func(t *testing.T) {
+			cfg, repo, original := dispatchFixture(t)
+			claim := &SubscriptionClaim{Account: string(original.AccountID), Attempt: 1, Message: authority.SubscriptionMail{
+				ID: "c369cbed-eaa2-42c0-a9c6-26a2e039971e", Recipient: original.Recipient, Resource: "orders", Level: "CRITICAL", Template: "DEPLOYMENT_FAILED", Occurred: time.Now()}}
+			repo.subscription = claim
+			switch scenario {
+			case "commit failure":
+				repo.commitError = ErrUnavailable
+			case "unverified custody":
+				repo.registration = nil
+			case "invalid template":
+				claim.Message.Template = "GROUP_JOINED"
+			case "receipt failure":
+				repo.completeError = ErrUnavailable
+			}
+			dispatcher, err := NewDispatcher(repo, dispatchTestSubmitter(func(context.Context, authority.SecurityMail) (authority.MailSubmission, error) {
+				t.Fatal("subscription used security mail")
+				return authority.MailSubmission{}, ErrUnavailable
+			}), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent := 0
+			send := subscriptionProbe(func(ctx context.Context, m authority.SubscriptionMail) (authority.MailSubmission, error) {
+				if _, ok := ctx.Deadline(); !ok || repo.active.Load() || repo.subscription != nil || m != claim.Message {
+					t.Fatal("uncommitted or unbounded submission")
+				}
+				sent++
+				if scenario == "adapter failure" {
+					return authority.MailSubmission{}, ErrUnavailable
+				}
+				if scenario == "unknown" {
+					return authority.MailSubmission{State: authority.MailUnknown}, nil
+				}
+				return authority.MailSubmission{State: authority.MailAccepted, SMTPCode: 250}, nil
+			})
+			_, err = dispatcher.DispatchSubscriptionOnce(t.Context(), send)
+			if scenario == "safe" || scenario == "unknown" {
+				if err != nil || sent != 1 || len(repo.outcomes) != 1 || (scenario == "unknown") != (repo.outcomes[0] == authority.MailUnknown) {
+					t.Fatal("lost observation")
+				}
+			} else if err == nil || len(repo.outcomes) > 0 || (sent == 1) != (scenario == "adapter failure" || scenario == "receipt failure") {
+				t.Fatal("false receipt or early submission")
+			}
+			if len(repo.claims) != 1 {
+				t.Fatal("security queue was consumed")
+			}
+		})
+	}
 }
 
 func TestDispatchSendsOnlyAfterCommitAndPreservesObservation(t *testing.T) {

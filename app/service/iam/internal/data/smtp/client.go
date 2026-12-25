@@ -95,6 +95,27 @@ func (client *Client) Submit(ctx context.Context, message authority.SecurityMail
 	if client == nil || client.slots == nil {
 		return authority.MailSubmission{State: authority.MailUnavailable}, nil
 	}
+	return client.submit(ctx, message.Recipient, client.encode(message))
+}
+
+func (client *Client) SubmitSubscription(ctx context.Context, message authority.SubscriptionMail) (authority.MailSubmission, error) {
+	if ctx == nil || !message.Valid() {
+		return authority.MailSubmission{}, authority.ErrSecurityMail
+	}
+	if client == nil || client.slots == nil {
+		return authority.MailSubmission{State: authority.MailUnavailable}, nil
+	}
+	id := sha256.Sum256([]byte("matrix.iam.subscription.v1\x00" + client.config.InstallationID + "\x00" + message.ID))
+	var body bytes.Buffer
+	fmt.Fprintf(&body, "From: %s\r\nTo: %s\r\nDate: %s\r\nMessage-ID: <%x@notifications.matrix.invalid>\r\n",
+		client.config.From, message.Recipient, message.Occurred.UTC().Format(time.RFC1123Z), id)
+	fmt.Fprintf(&body, "Subject: MATRIX %s [%s]\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nResource: %s\r\nEvent: %s\r\nManage subscriptions in the MATRIX message center.\r\n",
+		message.Template, message.Level, message.Resource, message.Template)
+	return client.submit(ctx, message.Recipient, body.Bytes())
+}
+
+func (client *Client) submit(ctx context.Context, recipient string, body []byte) (authority.MailSubmission, error) {
+	defer clear(body)
 	select {
 	case client.slots <- struct{}{}:
 		defer func() { <-client.slots }()
@@ -103,8 +124,6 @@ func (client *Client) Submit(ctx context.Context, message authority.SecurityMail
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	body := client.encode(message)
-	defer clear(body)
 	if len(body) > maxMessageBytes {
 		return authority.MailSubmission{}, authority.ErrSecurityMail
 	}
@@ -169,7 +188,7 @@ func (client *Client) Submit(ctx context.Context, message authority.SecurityMail
 	if err := channel.Mail(client.config.From); err != nil {
 		return beforeData(err), nil
 	}
-	if err := channel.Rcpt(message.Recipient); err != nil {
+	if err := channel.Rcpt(recipient); err != nil {
 		return beforeData(err), nil
 	}
 	// Keep the DATA terminator write error separate from its final reply. The
