@@ -103,12 +103,8 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   const [deleting, setDeleting] = useState<DirectoryUser | null>(null);
   const [deleted, setDeleted] = useState<DirectoryUser | null>(null);
   const deletionNavigationStarted = useRef(false);
-  // Clearing an unfiltered, complete directory reattaches the existing page.
-  // It needs no scan or second scheduled render. Keep actual large searches
-  // interruptible and prevent batch commands while results catch up.
-  const restoreFirstPage = !query && state === "all" && role === "all" && cursorPage === 1 &&
-    page === 1 && scene.canListUsers && !directoryFailed && !entityId;
-  const deferSearch = !scene.directoryComplete || pageSize > defaultTablePageSize && !restoreFirstPage;
+  // Keep input paint ahead of large table layout, including on clear.
+  const deferSearch = !scene.directoryComplete || pageSize > defaultTablePageSize;
   const pendingQuery = useDeferredValue(deferSearch ? query : "");
   const deferredQuery = deferSearch ? pendingQuery : query;
   const filtering = deferredQuery !== query;
@@ -225,17 +221,23 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   const checkedUsers = checkedIds.size ? filtered.filter((user) => checkedIds.has(user.id)) : [];
   const visibleCheckedUsers = checkedIds.size ? visible.filter((user) => checkedIds.has(user.id)) : [];
   const allChecked = visible.length > 0 && visibleCheckedUsers.length === visible.length;
-  const blocked = access.busy || access.loading || filtering || !access.supportsUserBatch;
+  // Block visible stale rows. A detached page cannot be selected and need
+  // not toggle every checkbox. Loading and permissions still apply to both.
+  const rowsDisabled = access.busy || access.loading || !access.supportsUserBatch;
+  const blocked = rowsDisabled || filtering;
   const atLimit = checkedUsers.length >= userBatchLimit;
-  const renderUser = useCallback((user: DirectoryUser) => <AccountUserRow key={user.id} cells={cells}
+  const firstDisabled = rowsDisabled || (filtering && activeBody === firstBody);
+  const userRow = useCallback((user: DirectoryUser, disabled: boolean) => <AccountUserRow key={user.id} cells={cells}
     user={user} principalId={scene.currentUserId} workspace={workspace} grants={associations.get(user.id)}
-    checked={checkedIds.has(user.id)} disabled={blocked || !checkedIds.has(user.id) && atLimit}
+    checked={checkedIds.has(user.id)} disabled={disabled || !checkedIds.has(user.id) && atLimit}
     onSelect={selectUser} onOpen={onOpen} />,
-  [associations, atLimit, blocked, cells, checkedIds, onOpen, scene.currentUserId, selectUser, workspace]);
+  [associations, atLimit, cells, checkedIds, onOpen, scene.currentUserId, selectUser, workspace]);
+  const renderUser = (user: DirectoryUser) => userRow(user, blocked);
+  const renderFirstUser = useCallback((user: DirectoryUser) => userRow(user, firstDisabled), [firstDisabled, userRow]);
   const firstPageRows = useMemo(() => firstBody && pageSource &&
-    createPortal(pageSource.users.slice(0, defaultTablePageSize).map(renderUser), firstBody), [firstBody, pageSource, renderUser]);
+    createPortal(pageSource.users.slice(0, defaultTablePageSize).map(renderFirstUser), firstBody), [firstBody, pageSource, renderFirstUser]);
   const extraRows = useMemo(() => extraBody && pageSource && extraEnd > defaultTablePageSize &&
-    createPortal(pageSource.users.slice(defaultTablePageSize, extraEnd).map(renderUser), extraBody), [extraBody, extraEnd, pageSource, renderUser]);
+    createPortal(pageSource.users.slice(defaultTablePageSize, extraEnd).map(renderFirstUser), extraBody), [extraBody, extraEnd, pageSource, renderFirstUser]);
   const batchContext = { canListUsers: scene.canListUsers, supported: access.supportsUserBatch, rootId: scene.accountOwner.id, actorId: scene.currentUserId, targets: checkedUsers.map((user) => ({ id: user.id, enabled: user.enabled, canSetStatus: user.canSetStatus, canAttachPolicy: user.canAttachTenantPolicy, canDelete: user.canDelete, protected: user.protected })) };
   if (deleted && deleted.id === entityId) {
     const finishDeletion = () => {

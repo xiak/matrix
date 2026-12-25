@@ -318,9 +318,10 @@ button can become disabled and force layout. Only the visible result enters
 the document, keyboard order and accessibility tree. Leaving a page closes
 its details. Selection resets on page size, page and filter changes. A new
 scene, scope, cursor or failed read cannot reuse the retained body. Search
-on the ten-row page remains synchronous. Clearing search on a complete,
-otherwise unfiltered first page can restore the retained rows immediately.
-Larger searches keep the interruptible result update and block stale batch actions.
+on the ten-row page remains synchronous. Larger searches and clears keep
+the interruptible result update. Selection and batch actions are disabled
+on visible stale results. Detached rows retain their permission state without
+toggling every checkbox during the pending input.
 
 #### Directory performance budget
 

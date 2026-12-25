@@ -428,8 +428,9 @@ describe("selection-driven user directory", () => {
     filter("no-match");
     await screen.findByText("没有匹配的用户");
     filter("");
-    expect(rows()).toHaveLength(50);
+    await waitFor(() => expect(rows()).toHaveLength(50));
     expect(screen.getByRole("table", { name: "租户用户列表" }).getAttribute("aria-busy")).not.toBe("true");
+    expect(child().disabled).toBe(false);
     expect(rows()[0]!.querySelector("details[open]")).toBeNull();
     expect(screen.queryByText("operator-154")).toBeNull();
     await user.click(screen.getByRole("button", { name: "下一页" }));
