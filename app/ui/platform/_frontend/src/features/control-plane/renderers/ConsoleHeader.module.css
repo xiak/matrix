@@ -99,7 +99,9 @@
   .brand { transition: none; }
 }
 
+.navigation:has(> .scope) { flex-shrink: 1; }
 .scope {
+  min-width: 0;
   border-inline-start: var(--xiak-border-subtle);
   padding-inline-start: var(--xiak-spacing-default);
 }
@@ -140,4 +142,9 @@
 @container matrix-control-shell (max-width: 38.75rem) {
   .scope { padding-inline-start: 0; border: 0; }
   .organization strong { max-width: 40vw; }
+}
+@media (pointer: coarse) {
+  @container matrix-control-shell (max-width: 18rem) {
+    .organization svg { display: none; }
+  }
 }
