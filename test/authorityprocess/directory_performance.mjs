@@ -411,6 +411,22 @@ async function verifyGrant(page, origin, principals) {
   return modes;
 }
 
+const watchPath = "/api/iam/v1/auth/notifications:watch";
+
+// An idle inbox renews its outstanding wait even when the user never searches.
+// Only a completed wait can authorize one identical successor. No directory
+// traffic, summary refresh, query or change to the observed mailbox is allowed.
+export function isInboxRenewal(request, origin, previousCompleted, snapshot) {
+  if (!previousCompleted || request.method() !== "POST" || request.url() !== origin + watchPath) return false;
+  try {
+    const body = request.postDataJSON();
+    return Object.keys(body).length === 2 && typeof body.through === "string" &&
+      Number.isSafeInteger(body.unreadCount) && body.through === snapshot.through && body.unreadCount === snapshot.unreadCount;
+  } catch {
+    return false;
+  }
+}
+
 async function run() {
   const { chromium } = await import(pathToFileURL(process.env.MATRIX_DIRECTORY_PLAYWRIGHT).href);
   const browser = await chromium.launch({ headless: true });
@@ -420,9 +436,15 @@ async function run() {
     page.on("pageerror", () => errors++);
     await page.addInitScript(observeLoad);
     const [origin, login, account] = process.argv.slice(2);
-    const [firstRead, sample] = await Promise.all([
+    const completed = new WeakSet();
+    const finished = response => {
+      if (response.status() === 200 && response.url() === origin + watchPath) completed.add(response.request());
+    };
+    page.on("response", finished);
+    const [firstRead, sample, firstWatch] = await Promise.all([
       page.waitForResponse(r => new URL(r.url()).pathname === "/api/iam/v1/users"),
       prepare(page, origin, login, process.env.MATRIX_DIRECTORY_TEST_PASSWORD),
+      page.waitForRequest(r => r.method() === "POST" && r.url() === origin + watchPath),
     ]);
     assert.equal(firstRead.status(), 200);
     const { items } = await firstRead.json();
@@ -431,8 +453,15 @@ async function run() {
     const principals = trusted.map(name => items.find(item => item.user.loginName === name).user.id);
     assert.equal(names.length, 80);
     let requests = 0;
+    let renewals = 0;
+    let previous = firstWatch;
+    const snapshot = firstWatch.postDataJSON();
     const record = request => {
-      if (new URL(request.url()).pathname.startsWith("/api/iam/")) requests++;
+      if (!new URL(request.url()).pathname.startsWith("/api/iam/")) return;
+      if (isInboxRenewal(request, origin, completed.has(previous), snapshot)) {
+        previous = request;
+        renewals++;
+      } else requests++;
     };
     page.on("request", record);
     const modes = { direct: [], keyboard: [] };
@@ -453,6 +482,8 @@ async function run() {
     await page.locator("main tbody tr").nth(49).waitFor({ state: "attached" });
     assert.equal(await page.locator("main tbody tr").count(), 50);
     page.off("request", record);
+    page.off("response", finished);
+    console.log("Local search · IAM requests %d · serial inbox watch renewals %d", requests, renewals);
     assert.equal(requests, 0, "local search issued IAM requests");
     Object.assign(modes, await verifyDirectories(page, origin, names));
     Object.assign(modes, await verifyGrant(page, origin, principals));
