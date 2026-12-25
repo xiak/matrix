@@ -405,6 +405,12 @@ describe("selection-driven user directory", () => {
     const rows = () => screen.getByRole("table", { name: "租户用户列表" }).querySelectorAll("tbody tr");
     const child = () => screen.getByRole("checkbox", { name: "选择用户 operator-100" }) as HTMLInputElement;
     expect(rows()).toHaveLength(10);
+    const sizePicker = screen.getByRole("combobox", { name: "每页条数" });
+    await user.click(sizePicker);
+    await user.keyboard("{Escape}");
+    expect(rows()).toHaveLength(10);
+    expect(screen.queryByText("operator-110")).toBeNull();
+    expect(document.activeElement).toBe(sizePicker);
     await user.click(child());
     expect(child().checked).toBe(true);
     await select(user, "每页条数", "50");
@@ -423,6 +429,8 @@ describe("selection-driven user directory", () => {
     await screen.findByText("没有匹配的用户");
     filter("");
     await waitFor(() => expect(rows()).toHaveLength(50));
+    expect(screen.getByRole("table", { name: "租户用户列表" }).getAttribute("aria-busy")).not.toBe("true");
+    expect(child().disabled).toBe(false);
     expect(rows()[0]!.querySelector("details[open]")).toBeNull();
     expect(screen.queryByText("operator-154")).toBeNull();
     await user.click(screen.getByRole("button", { name: "下一页" }));
@@ -435,7 +443,13 @@ describe("selection-driven user directory", () => {
     await select(user, "每页条数", "10");
     expect(rows()).toHaveLength(10);
     expect(screen.queryByText("operator-110")).toBeNull();
+    await select(user, "每页条数", "20");
+    expect(rows()).toHaveLength(20);
+    expect(screen.queryByText("operator-120")).toBeNull();
+    await user.click(screen.getByRole("checkbox", { name: "选择用户 operator-119" }));
+    expect(screen.getByText("已选 1 位用户")).toBeTruthy();
     await select(user, "每页条数", "50");
+    expect(screen.queryByText("已选 1 位用户")).toBeNull();
     await user.click(screen.getByRole("button", { name: "下一页" }));
     filter("operator-100");
     await waitFor(() => expect(rows()).toHaveLength(1));

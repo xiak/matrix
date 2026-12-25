@@ -15,17 +15,19 @@ import (
 
 type browserWorkflow struct {
 	Workflow
-	login        iamv1.LoginResponse
-	current      identityaccess.CurrentSession
-	currentError error
-	currentCalls int
+	login           iamv1.LoginResponse
+	current         identityaccess.CurrentSession
+	currentError    error
+	currentCalls    int
+	includeIdentity bool
 }
 
 func (v *browserWorkflow) Login(context.Context, iamv1.LoginRequest) (iamv1.LoginResponse, error) {
 	return v.login, nil
 }
-func (v *browserWorkflow) CurrentSession(_ context.Context, credential iamv1.Secret) (identityaccess.CurrentSession, error) {
+func (v *browserWorkflow) CurrentSession(_ context.Context, credential iamv1.Secret, includeIdentity bool) (identityaccess.CurrentSession, error) {
 	v.currentCalls++
+	v.includeIdentity = includeIdentity
 	if !credential.Present() {
 		return identityaccess.CurrentSession{}, identityaccess.ErrUnauthenticated
 	}
@@ -94,5 +96,36 @@ func TestBrowserLoginAndRestorationNeverExposeReusableCredential(t *testing.T) {
 	}
 	if workflow.currentCalls != 3 {
 		t.Fatal("restoration skipped current authority")
+	}
+	if workflow.includeIdentity {
+		t.Fatal("plain restoration requested an identity")
+	}
+	workflow.currentError = nil
+	for _, check := range []struct {
+		headers    []string
+		restricted bool
+		status     int
+	}{
+		{[]string{"current"}, true, 200},
+		{[]string{"current"}, false, 503}, // missing projection must fail closed
+		{[]string{"other"}, false, 422},
+		{[]string{"current", "current"}, false, 422},
+	} {
+		workflow.current.MustChangePassword = check.restricted
+		r := httptest.NewRequest("GET", "/v1/auth/browser-session", nil)
+		r.Header.Set(processhttp.BrowserTransportHeader, "cookie")
+		for _, header := range check.headers {
+			r.Header.Add("Matrix-Browser-Identity", header)
+		}
+		r.AddCookie(cookies[0])
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != check.status || !workflow.includeIdentity || strings.Contains(w.Body.String(), `"identity"`) ||
+			strings.Contains(w.Body.String(), secretText) || w.Header().Get("Set-Cookie") != "" {
+			t.Fatalf("browser projection status %d want %d", w.Code, check.status)
+		}
+	}
+	if workflow.currentCalls != 5 {
+		t.Fatal("invalid projection reached the workflow")
 	}
 }

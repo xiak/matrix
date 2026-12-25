@@ -24,7 +24,7 @@ type Workflow interface {
 	enterpriseWorkflow
 	PersonalInbox(context.Context, iamv1.Secret, identityaccess.InboxRequest) (iamv1.PersonalNotificationList, error)
 	NotificationSubscriptions(context.Context, iamv1.Secret, string, *iamv1.SetNotificationSubscriptionRequest) (iamv1.NotificationSubscriptionCenter, error)
-	CurrentSession(context.Context, iamv1.Secret) (identityaccess.CurrentSession, error)
+	CurrentSession(context.Context, iamv1.Secret, bool) (identityaccess.CurrentSession, error)
 	ListAccessKeys(context.Context, iamv1.Secret, iamv1.PrincipalID, string) (iamv1.AccessKeyList, error)
 	GetAccessKey(context.Context, iamv1.Secret, iamv1.PrincipalID, iamv1.AccessKeyID, string) (iamv1.AccessKeyAccess, error)
 	CreateAccessKey(context.Context, iamv1.Secret, iamv1.PrincipalID, iamv1.CreateAccessKeyRequest) (iamv1.CreateAccessKeyResponse, error)

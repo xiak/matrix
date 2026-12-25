@@ -4165,14 +4165,20 @@ function parseLogin(value: unknown): LoginResult {
 }
 
 export const httpIamRepository: IamRepository = {
-  async restoreSession() {
+  async restoreSession(includeIdentity = false) {
     try {
       const wire = accountRecord(await requestJSON<unknown>("/api/iam/v1/auth/browser-session", {
-        headers: { "Matrix-Browser-Transport": "cookie" }
+        headers: { "Matrix-Browser-Transport": "cookie", ...(includeIdentity ? { "Matrix-Browser-Identity": "current" } : {}) }
       }));
-      exactKeys(wire, ["session", "loginName", "mustChangePassword", "browserCredential"]);
+      exactKeys(wire, ["session", "loginName", "mustChangePassword", "browserCredential"], includeIdentity ? ["identity"] : []);
       if (typeof wire.mustChangePassword !== "boolean") throw new Error("INVALID_IAM_RESPONSE");
-      return { session: parseActiveSession(wire.session), loginName: accountText(wire.loginName),
+      const session = parseActiveSession(wire.session);
+      const identity = "identity" in wire ? parseAccountIdentity(wire.identity) : undefined;
+      if (identity && (wire.mustChangePassword || identity.user.mustChangePassword || identity.account.id !== session.organizationId ||
+        identity.user.id !== session.principalId || identity.account.status !== "ACTIVE" || identity.user.status !== "ACTIVE")) {
+        throw new Error("INVALID_IAM_RESPONSE");
+      }
+      return { session, identity, loginName: accountText(wire.loginName),
         mustChangePassword: wire.mustChangePassword, credential: browserCredential(wire.browserCredential, "s") };
     } catch (error) {
       if (error instanceof HttpProblem && error.status === 401) return null;

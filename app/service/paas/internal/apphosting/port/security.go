@@ -209,12 +209,13 @@ func ValidateAccessKeyAuthorizationRequest(value AccessKeyAuthorizationRequest) 
 // without inventing a bearer credential. The SignedRequest remains a distinct
 // authentication proof in IAM's AccessKey request.
 func NewIAMAccessKeyAuthorizationRequest(value AccessKeyAuthorizationRequest) (iamv1.AuthorizationRequest, error) {
-	request, err := newIAMAuthorizationRequest(value.Action, value.Resource, value.ResourceMode,
+	profile := authorizationProfile()
+	request, err := newIAMAuthorizationRequest(profile, value.Action, value.Resource, value.ResourceMode,
 		value.CollectionUsage, value.SourceIP, value.RequestLabels, value.ResourceLabels, value.RequestID, value.CorrelationID)
 	if err != nil || iamv1.ValidateAccessKeySignedRequest(value.SignedRequest) != nil ||
 		request.Profile.Product != value.SignedRequest.Parameters.Audience ||
 		iamv1.CheckAuthorizationProfileUserAuthentication(
-			authorizationProfile(), request.Profile, value.Action, iamv1.UserAuthenticationAccessKey,
+			profile, request.Profile, value.Action, iamv1.UserAuthenticationAccessKey,
 		) != nil {
 		return iamv1.AuthorizationRequest{}, errors.New("access-key authorization request is invalid")
 	}
@@ -245,11 +246,16 @@ func authorizationProfile() iamv1.AuthorizationProfile {
 // conditions and caller purpose; this function only translates PaaS resource
 // names and binds the network fact observed by the PEP.
 func NewIAMAuthorizationRequest(value AuthorizationRequest) (iamv1.AuthorizationRequest, error) {
-	return newIAMAuthorizationRequest(value.Action, value.Resource, value.ResourceMode,
+	return mapIAMAuthorizationRequest(authorizationProfile(), value)
+}
+
+func mapIAMAuthorizationRequest(profile iamv1.AuthorizationProfile, value AuthorizationRequest) (iamv1.AuthorizationRequest, error) {
+	return newIAMAuthorizationRequest(profile, value.Action, value.Resource, value.ResourceMode,
 		value.CollectionUsage, value.SourceIP, value.RequestLabels, value.ResourceLabels, value.RequestID, value.CorrelationID)
 }
 
 func newIAMAuthorizationRequest(
+	profile iamv1.AuthorizationProfile,
 	action iamv1.Action,
 	resource paasv1.ResourceRef,
 	resourceMode iamv1.AuthorizationResourceMode,
@@ -286,8 +292,7 @@ func newIAMAuthorizationRequest(
 	}
 	request, err := iamv1.NewAuthorizationRequest(action, iamResource,
 		resourceMode, collectionUsage, requestID, correlationID)
-	profile, known := iamv1.LookupAuthorizationProfile(iamv1.ProductPaaS)
-	if err != nil || !known || iamv1.CheckAuthorizationProfileReference(profile, request.Profile) != nil ||
+	if err != nil || profile.Product != iamv1.ProductPaaS || iamv1.CheckAuthorizationProfileReference(profile, request.Profile) != nil ||
 		profile.CallingService != iamv1.ServicePaaS {
 		return iamv1.AuthorizationRequest{}, errors.New("authorization request is outside the PaaS profile")
 	}
@@ -333,17 +338,20 @@ func NewIAMAuthorizationBatchRequest(value AuthorizationBatchRequest) (iamv1.Aut
 		return iamv1.AuthorizationBatchRequest{}, errors.New("authorization batch is invalid")
 	}
 	batch := iamv1.AuthorizationBatchRequest{Requests: make([]iamv1.AuthorizationRequest, len(value.Requests))}
+	// One private declaration copy per mapping. Credentials, tags, source IP
+	// and exact action/target bindings are still verified per candidate.
+	profile := authorizationProfile()
 	for index, request := range value.Requests {
 		if request.Credential != value.Credential {
 			return iamv1.AuthorizationBatchRequest{}, errors.New("authorization batch credential differs")
 		}
-		mapped, err := NewIAMAuthorizationRequest(request)
+		mapped, err := mapIAMAuthorizationRequest(profile, request)
 		if err != nil {
 			return iamv1.AuthorizationBatchRequest{}, errors.New("authorization batch item is invalid")
 		}
 		batch.Requests[index] = mapped
 	}
-	if iamv1.ValidateAuthorizationBatchRequest(batch) != nil {
+	if iamv1.ValidateAuthorizationBatchRequestForProfile(batch, profile) != nil {
 		return iamv1.AuthorizationBatchRequest{}, errors.New("authorization batch is outside the PaaS profile")
 	}
 	return batch, nil

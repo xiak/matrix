@@ -11,7 +11,7 @@ import { httpControlPlaneRepository } from "../repositories/httpControlPlaneRepo
 import { controlPlaneInventory } from "../repositories/installedProducts";
 import ControlPlaneLayout from "./ControlPlaneLayout";
 
-const route = vi.hoisted(() => ({ user: "admin", id: "one", restoringRole: false, exit: vi.fn(), expire: vi.fn() }));
+const route = vi.hoisted(() => ({ user: "admin", id: "one", restoringRole: false, exit: vi.fn(), expire: vi.fn(), take: vi.fn() }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   usePathname: () => window.location.pathname,
@@ -21,7 +21,7 @@ vi.mock("@/features/auth/application/SessionProvider", () => ({
   useSessionCredential: () => route.id,
   useSession: () => ({
     current: { session: { id: route.id, organizationId: "company", principalId: route.user }, loginName: route.user },
-    phase: "authenticated", sessionRevision: route.id, logout: route.exit
+    phase: "authenticated", sessionRevision: route.id, logout: route.exit, takeRestoredIdentity: route.take
   })
 }));
 vi.mock("@/features/auth/application/RoleSessionProvider", () => ({
@@ -51,6 +51,7 @@ function app() { return <LocaleProvider><ControlPlaneLayout>{null}</ControlPlane
 function menu() { return within(document.getElementById("console-product-navigation")!); }
 
 beforeEach(() => {
+  route.take.mockReset();
   route.user = "admin";
   route.id = "one";
   route.restoringRole = false;
@@ -488,6 +489,23 @@ describe("live console authority and navigation", () => {
     window.history.replaceState(null, "", "/console/access/users/");
     page.rerender(shell());
     await waitFor(() => expect(who).toHaveBeenCalledTimes(2));
+  });
+
+  it("uses the initial identity once, then rechecks after a new session and rejects a different principal", async () => {
+    const initial = identity("ROOT_IDENTITY", []);
+    const who = vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(initial);
+    route.take.mockReturnValueOnce(initial);
+    const page = render(app());
+    await waitFor(() => expect(controlPlaneInventory).toHaveBeenCalledWith("one", expect.any(AbortSignal), "services"));
+    expect(who).not.toHaveBeenCalled();
+    route.id = "two";
+    page.rerender(app());
+    await waitFor(() => expect(who).toHaveBeenCalledWith("two"));
+    route.id = "three";
+    route.take.mockReturnValueOnce({ ...initial, user: { ...initial.user, id: "foreign" } });
+    page.rerender(app());
+    await screen.findByText("暂时无法确认当前身份");
+    expect(controlPlaneInventory).not.toHaveBeenCalledWith("three", expect.anything(), expect.anything());
   });
 
   it("checks PaaS installation on direct entry without probing audit or managed services", async () => {

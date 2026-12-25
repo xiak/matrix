@@ -41,14 +41,14 @@ export function useConsoleRead<T>(read: (credential: string) => Promise<T>, acti
 }
 
 export function useConsoleAccess(active: boolean) {
-  const { current } = useSession();
+  const { current, takeRestoredIdentity } = useSession();
   const tenant = current?.session.organizationId;
   const actor = current?.session.principalId;
   const read = useCallback(async (credential: string) => {
-    const identity = await httpAccountRepository.currentIdentity(credential);
+    const identity = takeRestoredIdentity?.(credential) ?? await httpAccountRepository.currentIdentity(credential);
     if (identity.account.id !== tenant || identity.user.id !== actor || identity.user.accountId !== tenant ||
         identity.account.status !== "ACTIVE" || identity.user.status !== "ACTIVE") throw new Error("INVALID_IAM_IDENTITY");
     return { identity, access: consoleAccess(identity) };
-  }, [tenant, actor]);
+  }, [tenant, actor, takeRestoredIdentity]);
   return useConsoleRead(read, active);
 }

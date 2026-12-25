@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useRef, useState, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import {
@@ -287,6 +287,10 @@ function VerifiedConsole({ combined }: { combined?: CombinedProducts }) {
   const t = useTranslations("ConsoleScope");
   const p = useTranslations("Platform");
   const authority = useConsoleAccess(role.mode === "USER");
+  const { takeRestoredIdentity } = session;
+  useEffect(() => {
+    if (role.mode === "ROLE") takeRestoredIdentity?.(null);
+  }, [role.mode, takeRestoredIdentity]);
   const query = useSearchParams();
   const inbox = useConsoleNavigation().selection.section === "messages";
   const { identity, access } = authority.value ?? {};

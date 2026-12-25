@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { LoginResult } from "../domain/session";
@@ -116,6 +116,37 @@ afterEach(() => {
 });
 
 describe("SessionProvider", () => {
+  it.each(["current", "wrong credential", "navigation", "role", "delayed"])("hands off a restored console identity only once (%s)", async (scenario) => {
+    const original = window.location.href;
+    const repo = repository();
+    const result = await repo.login({ loginName: "owner", password: "synthetic" });
+    if (result.outcome !== "AUTHENTICATED") throw new Error("fixture");
+    const { principalId: id, organizationId: accountId } = result.session;
+    const identity = {
+      identityKind: "ROOT_IDENTITY" as const, capabilities: [], policySources: [],
+      account: { id: accountId, displayName: "Acme", status: "ACTIVE" as const, resourceVersion: 1,
+        loginAlias: null, rootIdentity: { loginName: "owner", principalId: id } },
+      user: { id, accountId, loginName: "owner", displayName: "Owner", status: "ACTIVE" as const, resourceVersion: 1, mustChangePassword: false },
+      permissionBoundary: { accountId, userId: id, resourceVersion: 1, policy: null }
+    };
+    repo.restoreSession = vi.fn(async () => ({ ...result, loginName: "owner", identity }));
+    window.history.replaceState(null, "", "/console/applications/");
+    try {
+      const view = renderHook(useSession, { wrapper: ({ children }) => <SessionProvider repository={repo}>{children}</SessionProvider> });
+      await waitFor(() => expect(view.result.current.phase).toBe("authenticated"));
+      expect(repo.restoreSession).toHaveBeenCalledWith(true);
+      const take = view.result.current.takeRestoredIdentity;
+      if (scenario === "navigation") window.history.replaceState(null, "", "/console/");
+      if (scenario === "delayed") vi.spyOn(performance, "now").mockReturnValueOnce(performance.now() + 2000);
+      const expected = scenario === "wrong credential" ? "other" : scenario === "role" ? null : result.credential;
+      expect(take(expected)).toBe(scenario === "current" ? identity : undefined);
+      expect(take(result.credential)).toBeUndefined();
+    } finally {
+      vi.restoreAllMocks();
+      window.history.replaceState(null, "", original);
+    }
+  });
+
   it("synchronizes logout across tabs without letting an old signal discard a different session", async () => {
     const reference = `mxb1.s.${"a".repeat(64)}`;
     const channels: { onmessage: ((event: MessageEvent<unknown>) => void) | null }[] = [];

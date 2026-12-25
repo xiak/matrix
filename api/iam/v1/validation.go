@@ -15,7 +15,6 @@ import (
 )
 
 var (
-	idPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 	loginPattern  = regexp.MustCompile(`^[a-z][a-z0-9._-]{2,63}$`)
 	aliasPattern  = regexp.MustCompile(`^[a-z][a-z0-9-]{1,61}[a-z0-9]$`)
 	digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -23,8 +22,19 @@ var (
 )
 
 func ValidateID(name, value string) error {
-	if !idPattern.MatchString(value) {
+	// This wire grammar is ASCII-only. A bounded byte scan avoids running
+	// the regexp engine for every request, target and evidence ID in a list.
+	if len(value) == 0 || len(value) > 128 {
 		return fmt.Errorf("%s is invalid", name)
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+			continue
+		}
+		if i == 0 || c != '.' && c != '_' && c != ':' && c != '-' {
+			return fmt.Errorf("%s is invalid", name)
+		}
 	}
 	return nil
 }
@@ -1044,10 +1054,10 @@ func ValidateAuthorizationRequest(value AuthorizationRequest) error {
 	// The immutable source declaration stays private. Do not clone its entire
 	// action tree for every source IP and tag binding on a directory page.
 	source, known := sourceProfileCommitments[value.Profile.Product]
-	if !known {
+	if !known || source.reference != value.Profile {
 		return errors.New("authorization action is invalid")
 	}
-	return ValidateAuthorizationRequestForProfile(value, source.profile)
+	return validateBoundAuthorizationRequest(value, source.profile)
 }
 
 // ValidateAuthorizationRequestForProfile validates one request against exact
@@ -1055,8 +1065,17 @@ func ValidateAuthorizationRequest(value AuthorizationRequest) error {
 // Supplying a syntactically valid Profile does not register it or authenticate
 // its publisher, service, subject, or authority scope.
 func ValidateAuthorizationRequestForProfile(value AuthorizationRequest, profile AuthorizationProfile) error {
+	if CheckAuthorizationProfileReference(profile, value.Profile) != nil {
+		return errors.New("authorization action is invalid")
+	}
+	return validateBoundAuthorizationRequest(value, profile)
+}
+
+// Callers have matched this item's exact profile reference to the declaration
+// in this call. All target, network, tag and request checks remain per item.
+func validateBoundAuthorizationRequest(value AuthorizationRequest, profile AuthorizationProfile) error {
 	var problems []error
-	if CheckAuthorizationProfileTarget(profile, value.Profile, value.Action, value.Resource, value.ResourceMode, value.CollectionUsage) != nil {
+	if checkValidatedProfileTarget(profile, value.Action, value.Resource, value.ResourceMode, value.CollectionUsage) != nil {
 		problems = append(problems, errors.New("authorization action is invalid"))
 	}
 	problems = append(problems,
@@ -1110,7 +1129,16 @@ func ValidateAuthorizationDecision(value AuthorizationDecision) error {
 // This validates immutable evidence against explicit declaration bytes; it does
 // not establish that a producer or caller is entitled to select that profile.
 func ValidateAuthorizationDecisionForProfile(value AuthorizationDecision, profile AuthorizationProfile) error {
-	if value.Profile == nil || CheckAuthorizationProfileTarget(profile, *value.Profile, value.Action, value.Resource, value.ResourceMode, value.CollectionUsage) != nil ||
+	if value.Profile == nil || CheckAuthorizationProfileReference(profile, *value.Profile) != nil {
+		return errors.New("authorization decision product binding is invalid")
+	}
+	return validateBoundAuthorizationDecision(value, profile)
+}
+
+// Like validateBoundAuthorizationRequest, this requires an exact reference
+// match in the enclosing validation. A denial also needs valid evidence.
+func validateBoundAuthorizationDecision(value AuthorizationDecision, profile AuthorizationProfile) error {
+	if checkValidatedProfileTarget(profile, value.Action, value.Resource, value.ResourceMode, value.CollectionUsage) != nil ||
 		ValidateID("correlationId", value.CorrelationID) != nil {
 		return errors.New("authorization decision product binding is invalid")
 	}

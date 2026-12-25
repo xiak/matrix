@@ -87,7 +87,7 @@ export type InspectAuthenticatorRecoveryCommand = {
 };
 
 export interface IamRepository {
-  restoreSession?(): Promise<RestoredSession | null>;
+  restoreSession?(includeIdentity?: boolean): Promise<RestoredSession | null>;
   login(command: LoginCommand): Promise<LoginResult>;
   authenticationChallenges?: {
     verify(command: VerifyAuthenticationChallengeCommand): Promise<LoginResult>;

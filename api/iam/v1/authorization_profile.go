@@ -713,7 +713,7 @@ func NewAuthorizationRequest(action Action, resource ResourceReference, mode Aut
 	if !known {
 		return AuthorizationRequest{}, ErrInvalidAuthorizationProfile
 	}
-	return NewAuthorizationRequestForProfile(source.profile, action, resource, mode, usage, requestID, correlationID)
+	return newBoundAuthorizationRequest(source.profile, source.reference, action, resource, mode, usage, requestID, correlationID)
 }
 
 // NewAuthorizationRequestForProfile is the product-owner constructor for an
@@ -727,10 +727,18 @@ func NewAuthorizationRequestForProfile(profile AuthorizationProfile, action Acti
 	if err != nil {
 		return AuthorizationRequest{}, ErrInvalidAuthorizationProfile
 	}
-	request := AuthorizationRequest{Action: action, Resource: resource,
-		Profile:      AuthorizationProfileReference{Product: profile.Product, Revision: profile.Revision, ContentDigest: digest},
+	reference := AuthorizationProfileReference{Product: profile.Product, Revision: profile.Revision, ContentDigest: digest}
+	return newBoundAuthorizationRequest(profile, reference, action, resource, mode, usage, requestID, correlationID)
+}
+
+// The reference must be the commitment of this exact private or freshly
+// canonicalized declaration. No request-supplied declaration is trusted here.
+func newBoundAuthorizationRequest(profile AuthorizationProfile, reference AuthorizationProfileReference, action Action, resource ResourceReference,
+	mode AuthorizationResourceMode, usage AuthorizationCollectionUsage, requestID, correlationID string,
+) (AuthorizationRequest, error) {
+	request := AuthorizationRequest{Action: action, Resource: resource, Profile: reference,
 		ResourceMode: mode, CollectionUsage: usage, RequestID: requestID, CorrelationID: correlationID}
-	if err := ValidateAuthorizationRequestForProfile(request, profile); err != nil {
+	if err := validateBoundAuthorizationRequest(request, profile); err != nil {
 		return AuthorizationRequest{}, err
 	}
 	return request, nil
@@ -959,8 +967,17 @@ func CheckAuthorizationDecisionForRequest(decision AuthorizationDecision, reques
 // contract for a declaration resolved from a trusted registry. It neither
 // registers the Profile nor turns the response into a reusable permit.
 func CheckAuthorizationDecisionForProfileAndRequest(decision AuthorizationDecision, request AuthorizationRequest, profile AuthorizationProfile) error {
-	if ValidateAuthorizationRequestForProfile(request, profile) != nil || ValidateAuthorizationDecisionForProfile(decision, profile) != nil || decision.Profile == nil ||
-		*decision.Profile != request.Profile || decision.Action != request.Action || decision.Resource != request.Resource ||
+	if ValidateAuthorizationRequestForProfile(request, profile) != nil || decision.Profile == nil || *decision.Profile != request.Profile ||
+		validateBoundAuthorizationDecision(decision, profile) != nil {
+		return ErrInvalidAuthorizationProfile
+	}
+	return matchAuthorizationDecision(decision, request)
+}
+
+// Both items have already passed their complete validation against the same
+// declaration. Bind the individual decision to the corresponding request.
+func matchAuthorizationDecision(decision AuthorizationDecision, request AuthorizationRequest) error {
+	if decision.Action != request.Action || decision.Resource != request.Resource ||
 		decision.ResourceMode != request.ResourceMode || decision.CollectionUsage != request.CollectionUsage ||
 		!authorizationNetworkContextsEqual(decision.NetworkContext, request.NetworkContext) ||
 		!slices.Equal(decision.RequestTags, request.RequestTags) ||
@@ -990,14 +1007,13 @@ func ValidateAuthorizationBatchRequestForProfile(value AuthorizationBatchRequest
 		return ErrInvalidAuthorizationProfile
 	}
 	first := value.Requests[0]
-	if ValidateAuthorizationRequestForProfile(first, profile) != nil || first.ResourceMode != AuthorizationResourceInstance ||
-		first.CollectionUsage != "" || CheckAuthorizationProfileInstanceListBatch(profile, first.Profile, first.Action, first.Resource.Kind) != nil {
+	if CheckAuthorizationProfileInstanceListBatch(profile, first.Profile, first.Action, first.Resource.Kind) != nil {
 		return ErrInvalidAuthorizationProfile
 	}
 	seenRequests := make(map[string]bool, len(value.Requests))
 	previousResource := ""
 	for _, request := range value.Requests {
-		if ValidateAuthorizationRequestForProfile(request, profile) != nil || request.Profile != first.Profile || request.Action != first.Action ||
+		if request.Profile != first.Profile || validateBoundAuthorizationRequest(request, profile) != nil || request.Action != first.Action ||
 			request.Resource.Kind != first.Resource.Kind || request.ResourceMode != AuthorizationResourceInstance ||
 			request.CollectionUsage != "" || request.CorrelationID != first.CorrelationID ||
 			!authorizationNetworkContextsEqual(request.NetworkContext, first.NetworkContext) ||
@@ -1032,7 +1048,7 @@ func ValidateAuthorizationBatchDecisionForProfile(value AuthorizationBatchDecisi
 	previousResource := ""
 	seenRequests := make(map[string]bool, len(value.Decisions))
 	for _, decision := range value.Decisions {
-		if ValidateAuthorizationDecisionForProfile(decision, profile) != nil || decision.Profile == nil || *decision.Profile != value.Profile ||
+		if decision.Profile == nil || *decision.Profile != value.Profile || validateBoundAuthorizationDecision(decision, profile) != nil ||
 			decision.Action != value.Action || decision.Resource.Kind != value.ResourceKind ||
 			decision.ResourceMode != AuthorizationResourceInstance || decision.CollectionUsage != "" ||
 			decision.CorrelationID != value.CorrelationID || !decision.DecidedAt.Equal(value.DecidedAt) ||
@@ -1073,7 +1089,7 @@ func CheckAuthorizationBatchDecisionForProfileAndRequest(value AuthorizationBatc
 		return ErrInvalidAuthorizationProfile
 	}
 	for index := range request.Requests {
-		if CheckAuthorizationDecisionForProfileAndRequest(value.Decisions[index], request.Requests[index], profile) != nil {
+		if matchAuthorizationDecision(value.Decisions[index], request.Requests[index]) != nil {
 			return ErrInvalidAuthorizationProfile
 		}
 	}

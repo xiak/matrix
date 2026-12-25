@@ -32,7 +32,7 @@
   .table tbody tr:hover { background: var(--xiak-color-bg-panel-hover); }
 }
 .table tbody tr:focus-within { background: var(--xiak-color-bg-panel-hover); }
-.table tbody tr:last-child td { border-bottom: 0; }
+.table tbody:where(:last-of-type) tr:last-child td { border-bottom: 0; }
 .table td strong { display: block; color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-semibold); }
 .table td small { display: block; margin-top: var(--xiak-spacing-micro); color: var(--xiak-color-text-subtle); font-size: var(--xiak-font-size-caption); line-height: var(--xiak-line-height-caption); }
 .table td code { white-space: nowrap; }
@@ -184,7 +184,7 @@
     border-bottom: var(--xiak-border-subtle);
   }
 
-  .table:is([data-mobile-layout="stack"], [data-mobile-layout="grid"]) tbody tr:last-child {
+  .table:is([data-mobile-layout="stack"], [data-mobile-layout="grid"]) tbody:where(:last-of-type) tr:last-child {
     border-bottom: 0;
   }
 

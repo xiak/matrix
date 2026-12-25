@@ -48,7 +48,13 @@ func (value *handler) currentBrowserSession(w http.ResponseWriter, r *http.Reque
 		writeAuthenticationProblem(w, r)
 		return
 	}
-	current, err := value.workflow.CurrentSession(r.Context(), credential)
+	projection := r.Header.Values("Matrix-Browser-Identity")
+	if len(projection) > 1 || len(projection) == 1 && projection[0] != "current" {
+		value.writeError(w, r, identityaccess.ErrInvalidArgument)
+		return
+	}
+	includeIdentity := len(projection) == 1
+	current, err := value.workflow.CurrentSession(r.Context(), credential, includeIdentity)
 	if err != nil {
 		// Never clear a cookie on a failed old request: another tab may already
 		// have established a different session. Revocation is authoritative in IAM.
@@ -59,6 +65,16 @@ func (value *handler) currentBrowserSession(w http.ResponseWriter, r *http.Reque
 		value.writeError(w, r, identityaccess.ErrUnavailable)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"session": current.Session, "loginName": current.LoginName,
-		"mustChangePassword": current.MustChangePassword, "browserCredential": processhttp.BrowserCredentialReference(secret, false)})
+	result := map[string]any{"session": current.Session, "loginName": current.LoginName,
+		"mustChangePassword": current.MustChangePassword, "browserCredential": processhttp.BrowserCredentialReference(secret, false)}
+	if includeIdentity && !current.MustChangePassword {
+		identity := current.Identity
+		if identity == nil || identity.Account.ID != current.Session.AccountID || identity.User.ID != current.Session.PrincipalID ||
+			identity.User.MustChangePassword || iamv1.ValidateCurrentIdentity(*identity) != nil {
+			value.writeError(w, r, identityaccess.ErrUnavailable)
+			return
+		}
+		result["identity"] = identity
+	}
+	writeJSON(w, http.StatusOK, result)
 }
