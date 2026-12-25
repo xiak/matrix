@@ -48,48 +48,56 @@ func (service *Authority) CurrentIdentity(ctx context.Context, credential iamv1.
 		if err != nil {
 			return err
 		}
-		sources := make([]iamv1.PolicyGrantSource, 0, len(subject.Policies))
-		for _, row := range subject.Policies {
-			source := iamv1.PolicyGrantSource{Kind: iamv1.PolicyGrantDirect, Attachment: row.Attachment}
-			if row.Membership != nil {
-				source.Kind, source.Membership = iamv1.PolicyGrantGroup, row.Membership
-			}
-			sources = append(sources, source)
-		}
-		user, err := userFromPrincipal(subject.Principal)
-		if err != nil {
-			return err
-		}
-		identityKind := iamv1.IdentityUser
-		if account.RootIdentity.PrincipalID == user.ID {
-			identityKind = iamv1.IdentityRoot
-		}
-		capabilities, err := currentIdentityCapabilities(binding, identityKind == iamv1.IdentityRoot, now)
-		if err != nil {
-			return err
-		}
-		result = iamv1.CurrentIdentity{APIVersion: iamv1.APIVersion, Kind: "CurrentIdentity", Account: account,
-			User: user, IdentityKind: identityKind, PolicySources: sources, Capabilities: capabilities}
-		if identityKind == iamv1.IdentityUser && !user.MustChangePassword {
-			read, err := projectCapability(binding, iamv1.ActionIAMEnterpriseDirectoryRead, iamv1.ResourceReference{Kind: iamv1.ResourceAccount, ID: string(account.ID)}, iamv1.AuthorizationResourceInstance, "", now)
-			if err != nil {
-				return err
-			}
-			if read.Available {
-				result.EnterpriseAdministrator, err = tx.IsEnterpriseAdministrator(ctx, account.ID, user.ID)
-				if err != nil {
-					return err
-				}
-			}
-		}
-		result.PermissionBoundary = iamv1.UserPermissionBoundary{APIVersion: iamv1.APIVersion, Kind: "UserPermissionBoundary", AccountID: account.ID, UserID: user.ID, ResourceVersion: user.ResourceVersion}
-		if subject.Boundary.Version != nil {
-			result.PermissionBoundary.Policy = &iamv1.PolicyVersionReference{PolicyID: subject.Boundary.Version.PolicyID, VersionID: subject.Boundary.Version.ID, ContentDigest: subject.Boundary.Version.ContentDigest}
-		}
-		return nil
+		result, err = projectCurrentIdentity(ctx, tx, binding, account, now)
+		return err
 	})
 	if err != nil {
 		return iamv1.CurrentIdentity{}, err
+	}
+	return result, nil
+}
+
+// Session restoration and an explicit identity read project the same subject,
+// account and capabilities from one authenticated transaction snapshot.
+func projectCurrentIdentity(ctx context.Context, tx Transaction, binding SessionCredential, account iamv1.Account, now time.Time) (iamv1.CurrentIdentity, error) {
+	subject := binding.Subject
+	sources := make([]iamv1.PolicyGrantSource, 0, len(subject.Policies))
+	for _, row := range subject.Policies {
+		source := iamv1.PolicyGrantSource{Kind: iamv1.PolicyGrantDirect, Attachment: row.Attachment}
+		if row.Membership != nil {
+			source.Kind, source.Membership = iamv1.PolicyGrantGroup, row.Membership
+		}
+		sources = append(sources, source)
+	}
+	user, err := userFromPrincipal(subject.Principal)
+	if err != nil {
+		return iamv1.CurrentIdentity{}, err
+	}
+	identityKind := iamv1.IdentityUser
+	if account.RootIdentity.PrincipalID == user.ID {
+		identityKind = iamv1.IdentityRoot
+	}
+	capabilities, err := currentIdentityCapabilities(binding, identityKind == iamv1.IdentityRoot, now)
+	if err != nil {
+		return iamv1.CurrentIdentity{}, err
+	}
+	result := iamv1.CurrentIdentity{APIVersion: iamv1.APIVersion, Kind: "CurrentIdentity", Account: account,
+		User: user, IdentityKind: identityKind, PolicySources: sources, Capabilities: capabilities}
+	if identityKind == iamv1.IdentityUser && !user.MustChangePassword {
+		read, err := projectCapability(binding, iamv1.ActionIAMEnterpriseDirectoryRead, iamv1.ResourceReference{Kind: iamv1.ResourceAccount, ID: string(account.ID)}, iamv1.AuthorizationResourceInstance, "", now)
+		if err != nil {
+			return iamv1.CurrentIdentity{}, err
+		}
+		if read.Available {
+			result.EnterpriseAdministrator, err = tx.IsEnterpriseAdministrator(ctx, account.ID, user.ID)
+			if err != nil {
+				return iamv1.CurrentIdentity{}, err
+			}
+		}
+	}
+	result.PermissionBoundary = iamv1.UserPermissionBoundary{APIVersion: iamv1.APIVersion, Kind: "UserPermissionBoundary", AccountID: account.ID, UserID: user.ID, ResourceVersion: user.ResourceVersion}
+	if subject.Boundary.Version != nil {
+		result.PermissionBoundary.Policy = &iamv1.PolicyVersionReference{PolicyID: subject.Boundary.Version.PolicyID, VersionID: subject.Boundary.Version.ID, ContentDigest: subject.Boundary.Version.ContentDigest}
 	}
 	if iamv1.ValidateCurrentIdentity(result) != nil {
 		return iamv1.CurrentIdentity{}, ErrUnavailable

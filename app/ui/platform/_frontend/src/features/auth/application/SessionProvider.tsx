@@ -12,6 +12,7 @@ import {
   type ReactNode
 } from "react";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
+import type { AccountIdentity } from "../domain/accounts";
 import type {
   AuthenticatorRecovery,
   AuthenticatedSession,
@@ -43,6 +44,7 @@ type SessionContextValue = {
   phase: SessionPhase;
   current: AuthenticatedSession | null;
   sessionRevision: number;
+  takeRestoredIdentity(credential: string | null): AccountIdentity | undefined;
   challenge: PendingAuthenticationChallenge | null;
   authenticatorRecovery: PendingAuthenticatorRecovery | null;
   enrollmentRecovery: EnrollmentRecoveryMaterial | null;
@@ -154,6 +156,15 @@ export function SessionProvider({
   const challengeRef = useRef<PendingAuthenticationChallenge | null>(null);
   const authenticatorRecoveryRef = useRef<PendingAuthenticatorRecovery | null>(null);
   const authenticationRevisionRef = useRef(0);
+  const restoredIdentity = useRef<{ revision: number; href: string; identity: AccountIdentity; received: number } | null>(null);
+  // Single handoff to the initial console mount. A slow role restoration,
+  // navigation, logout or different effective credential requires a fresh read.
+  const takeRestoredIdentity = useCallback((expected: string | null) => {
+    const entry = restoredIdentity.current;
+    restoredIdentity.current = null;
+    if (entry && expected && expected === credentialRef.current && entry.revision === authenticationRevisionRef.current &&
+        entry.href === window.location.href && performance.now() - entry.received < 1000) return entry.identity;
+  }, []);
   const firstEnrollmentOperationRef = useRef<number | null>(null);
   const [error, setError] = useState<SessionErrorCode | null>(null);
   const clearError = useCallback(() => { setError(null); }, []);
@@ -179,6 +190,7 @@ export function SessionProvider({
 
   const forget = useCallback((notice: SessionSignInNotice | null = null) => {
     authenticationRevisionRef.current += 1;
+    restoredIdentity.current = null;
     firstEnrollmentOperationRef.current = null;
     credentialRef.current = null;
     passwordAttemptRef.current = null;
@@ -221,9 +233,13 @@ export function SessionProvider({
     const revision = authenticationRevisionRef.current;
     setPhase("restoring");
     try {
-      const restored = await repository.restoreSession();
+      const href = window.location.href;
+      const restored = await repository.restoreSession(window.location.pathname.startsWith("/console/"));
       if (authenticationRevisionRef.current !== revision) return;
       if (!restored) { setPhase("anonymous"); return; }
+      if (restored.identity && !restored.mustChangePassword) {
+        restoredIdentity.current = { revision, href, identity: restored.identity, received: performance.now() };
+      }
       credentialRef.current = restored.credential;
       setCredential(restored.credential);
       setCurrent({ loginName: restored.loginName, session: restored.session });
@@ -949,6 +965,7 @@ export function SessionProvider({
     phase,
     current,
     sessionRevision,
+    takeRestoredIdentity,
     challenge,
     authenticatorRecovery,
     enrollmentRecovery,
@@ -979,7 +996,7 @@ export function SessionProvider({
     logout,
     isCurrentSession,
     expire
-  }), [acknowledgeEnrollmentRecovery, acknowledgeReauthentication, authenticatorRecovery, cancelAuthenticationChallenge, challenge, changeChallengePassword, changePassword, clearError, restoreSession, confirmAuthenticatorRecovery, confirmFirstEnrollmentContact, confirmFirstEnrollmentFactor, current, enrollmentRecovery, firstEnrollment, reauthenticationReason, signInNotice, enterAuthenticatorRecovery, error, expire, inspectAuthenticatorRecovery, isCurrentSession, leaveAuthenticatorRecovery, login, logout, passwordChange, phase, sessionRevision, restartAuthenticatorRecovery, startAuthenticatorRecovery, startFirstEnrollmentContact, startFirstEnrollmentFactor, verifyAuthenticationChallenge]);
+  }), [acknowledgeEnrollmentRecovery, acknowledgeReauthentication, authenticatorRecovery, cancelAuthenticationChallenge, challenge, changeChallengePassword, changePassword, clearError, restoreSession, takeRestoredIdentity, confirmAuthenticatorRecovery, confirmFirstEnrollmentContact, confirmFirstEnrollmentFactor, current, enrollmentRecovery, firstEnrollment, reauthenticationReason, signInNotice, enterAuthenticatorRecovery, error, expire, inspectAuthenticatorRecovery, isCurrentSession, leaveAuthenticatorRecovery, login, logout, passwordChange, phase, sessionRevision, restartAuthenticatorRecovery, startAuthenticatorRecovery, startFirstEnrollmentContact, startFirstEnrollmentFactor, verifyAuthenticationChallenge]);
   const credentialValue = useMemo(() => ({ credential }), [credential]);
 
   return (

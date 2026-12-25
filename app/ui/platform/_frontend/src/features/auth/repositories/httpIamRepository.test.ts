@@ -2188,6 +2188,20 @@ describe("IAM HTTP account boundary", () => {
     await expect(httpIamRepository.restoreSession!()).resolves.toMatchObject({ loginName: "alex", credential: restored.browserCredential });
     expect(firstRequest(fetcher)[0]).toBe("/api/iam/v1/auth/browser-session");
     expect(firstRequest(fetcher)[1]).toMatchObject({ credentials: "same-origin", cache: "no-store", headers: { "Matrix-Browser-Transport": "cookie" } });
+    const identity = { apiVersion, kind: "CurrentIdentity", account, user, identityKind: "USER", policySources: [], permissionBoundary, capabilities: currentCapabilities() };
+    const projected = { ...restored, session: { ...restored.session, principalId: user.id }, identity };
+    const consoleFetch = reply(projected);
+    await expect(httpIamRepository.restoreSession!(true)).resolves.toMatchObject({ identity: { user: { id: user.id } } });
+    expect(firstRequest(consoleFetch)[1]).toMatchObject({ headers: { "Matrix-Browser-Identity": "current" } });
+    reply(restored);
+    await expect(httpIamRepository.restoreSession!(true)).resolves.toMatchObject({ credential: restored.browserCredential });
+    reply(projected);
+    await expect(httpIamRepository.restoreSession!()).rejects.toThrow("INVALID_IAM_RESPONSE");
+    for (const invalid of [{ ...restored, identity }, { ...projected, mustChangePassword: true },
+      { ...projected, session: { ...projected.session, organizationId: "other-account" } }, { ...projected, identity: null }]) {
+      reply(invalid);
+      await expect(httpIamRepository.restoreSession!(true)).rejects.toThrow("INVALID_IAM_RESPONSE");
+    }
     for (const invalid of [{ ...restored, credential: "must-not-leak" }, { ...restored, browserCredential: `mxb1.r.${"a".repeat(64)}` }, { ...restored, mustChangePassword: "false" }]) {
       reply(invalid); await expect(httpIamRepository.restoreSession!()).rejects.toThrow("INVALID_IAM_RESPONSE");
     }

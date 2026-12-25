@@ -1818,11 +1818,30 @@ func TestOwnLoginSessionWorkflowBindsTheActualCallerAndRejectsBadStorage(t *test
 		return result
 	}
 	a, b := login(), login()
-	restored, err := service.CurrentSession(t.Context(), a.Credential)
-	if err != nil || restored.Session != a.Session || restored.LoginName != "admin" || !restored.MustChangePassword ||
+	restored, err := service.CurrentSession(t.Context(), a.Credential, true)
+	if err != nil || restored.Identity != nil || restored.Session != a.Session || restored.LoginName != "admin" || !restored.MustChangePassword ||
 		len(tx.sessions) != 2 || len(tx.sessionTouches) != 0 || len(tx.authorizations) != 0 {
 		t.Fatal("browser restoration changed session authority or lost mandatory password change", err)
 	}
+	t.Run("optional current identity uses exactly the authenticated session", func(t *testing.T) {
+		owner := tx.users[a.Session.PrincipalID]
+		defer func() { tx.users[a.Session.PrincipalID] = owner }()
+		unrestricted := owner
+		unrestricted.MustChangePassword = false
+		tx.users[a.Session.PrincipalID] = unrestricted
+		plain, err := service.CurrentSession(t.Context(), a.Credential, false)
+		if err != nil || plain.Identity != nil || plain.MustChangePassword {
+			t.Fatal("session-only restoration exposed an identity", err)
+		}
+		projected, err := service.CurrentSession(t.Context(), a.Credential, true)
+		if err != nil || projected.Identity == nil || projected.Session != a.Session {
+			t.Fatal("missing initial console identity", err)
+		}
+		current, err := service.CurrentIdentity(t.Context(), a.Credential)
+		if err != nil || !reflect.DeepEqual(*projected.Identity, current) || len(tx.sessionTouches) != 0 || len(tx.authorizations) != 0 {
+			t.Fatal("restoration changed identity or extended the session", err)
+		}
+	})
 	// Neither ordinary grants nor clearing forced-change is necessary for this
 	// possession-bound reduction. SQL concurrency/history is proved in PG18.
 	tx.attachments = map[iamv1.PolicyAttachmentID]iamv1.PolicyAttachment{}
@@ -1849,7 +1868,7 @@ func TestOwnLoginSessionWorkflowBindsTheActualCallerAndRejectsBadStorage(t *test
 		if _, err := service.ListOwnSessions(t.Context(), wrong.Credential, ""); !errors.Is(err, ErrUnauthenticated) {
 			t.Fatal("non-login directory", err)
 		}
-		if _, err := service.CurrentSession(t.Context(), wrong.Credential); !errors.Is(err, ErrUnauthenticated) {
+		if _, err := service.CurrentSession(t.Context(), wrong.Credential, true); !errors.Is(err, ErrUnauthenticated) {
 			t.Fatal("restored a non-login credential", err)
 		}
 		if _, err := service.RevokeOwnSession(t.Context(), wrong.Credential, b.Session.ID, iamv1.RevokeSessionRequest{RequestID: "own-wrong"}); !errors.Is(err, ErrUnauthenticated) || tx.sessionRevocation != nil {
@@ -5383,6 +5402,10 @@ func (transaction *coreTransaction) attachedPolicies(principalID iamv1.Principal
 		}
 		result = append(result, authority.AttachedPolicy{Attachment: attachment, Policy: policy, Version: version, Profiles: iamv1.AllAuthorizationProfiles()})
 	}
+	// The real lookup returns a stable policy source order for CurrentIdentity.
+	slices.SortFunc(result, func(a, b authority.AttachedPolicy) int {
+		return strings.Compare(string(a.Attachment.ID), string(b.Attachment.ID))
+	})
 	return result
 }
 

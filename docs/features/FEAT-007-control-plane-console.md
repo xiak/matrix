@@ -289,16 +289,30 @@ applications and a tenant read policy for each application through the service
 APIs. This reaches the customer policy limit. The application directory also
 contains the installation verifier's application. No customer data is used.
 
-The initial browser restore starts during hydration, subject to the same
-session revision guard. A blocked role session shows a loading notice while
-the saved role is checked. Only a confirmed user visiting role self-service
-discovers assumable roles. This removes one IAM read on a fresh directory
-visit. Identity and capabilities still precede the parallel directory reads.
+The console requests the current IAM identity during cookie restoration
+with `Matrix-Browser-Identity: current`. IAM projects the same identity as
+`GET /v1/auth/me` in the session read transaction. It never extends the
+session or returns the identity during mandatory password change. Without
+the header the response stays session-only. A server without the projection
+still requires a separate identity read. An invalid or mismatched projection
+blocks entry.
+
+Only the initial user view at the same URL may consume the result, once,
+within one second of receipt and under the same credential and session
+revision. A role discards the user projection. A delayed or repeated read
+returns to IAM. A blocked role session shows a loading notice while the saved
+role is checked. Only a confirmed user visiting role self-service discovers
+assumable roles. Identity and capabilities precede the parallel directory
+reads. The application directory still requires an installed product and
+independent authorization of every window.
 An unreported access method keeps its explanation without rendering unused
 switches. Explicit and partial profiles retain their individual states.
 
-A complete, authorized directory keeps just its first page and the current
-result. Growing the page from 10 to 20 or 50 extends the existing first body.
+A complete, authorized directory keeps its first page and the current result.
+Focusing the page-size selector on the default page lets React prepare up
+to 40 more rows at interruptible priority in a detached table body. The
+confirmed size alone determines which rows enter the table. Immediate
+confirmation works even if preparation has not finished.
 React renders later pages into a detached body before the focused pagination
 button can become disabled and force layout. Only the visible result enters
 the document, keyboard order and accessibility tree. Leaving a page closes

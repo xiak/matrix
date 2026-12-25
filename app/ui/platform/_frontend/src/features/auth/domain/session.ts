@@ -1,3 +1,5 @@
+import type { AccountIdentity } from "./accounts";
+
 export type SessionSummary = {
   id: string;
   organizationId: string;
@@ -135,6 +137,7 @@ export type LoginOutcome = "authenticated" | "password-change-required" | "chall
 export type RestoredSession = AuthenticatedSession & {
   credential: string;
   mustChangePassword: boolean;
+  identity?: AccountIdentity;
 };
 
 export type SessionPhase =

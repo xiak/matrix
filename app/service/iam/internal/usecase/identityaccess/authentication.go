@@ -22,12 +22,13 @@ type loginDigestInput struct {
 // CurrentSession is a read of the existing authority, never a new issuance or
 // activity touch. Reloading a page cannot extend the idle or absolute deadline.
 type CurrentSession struct {
-	Session            iamv1.Session `json:"session"`
-	LoginName          string        `json:"loginName"`
-	MustChangePassword bool          `json:"mustChangePassword"`
+	Identity           *iamv1.CurrentIdentity `json:"-"`
+	Session            iamv1.Session          `json:"session"`
+	LoginName          string                 `json:"loginName"`
+	MustChangePassword bool                   `json:"mustChangePassword"`
 }
 
-func (service *Authority) CurrentSession(ctx context.Context, credential iamv1.Secret) (CurrentSession, error) {
+func (service *Authority) CurrentSession(ctx context.Context, credential iamv1.Secret, includeIdentity bool) (CurrentSession, error) {
 	var result CurrentSession
 	err := service.withinTransaction(ctx, func(ctx context.Context, tx Transaction) error {
 		now, err := transactionTime(ctx, tx)
@@ -41,6 +42,12 @@ func (service *Authority) CurrentSession(ctx context.Context, credential iamv1.S
 		subject := binding.Subject
 		if subject.Organization.Status != iamv1.AccountActive || subject.Principal.Status != iamv1.PrincipalActive {
 			return ErrUnauthenticated
+		}
+		projectIdentity := includeIdentity && !subject.Principal.MustChangePassword
+		if projectIdentity {
+			if err := tx.CheckCurrentAuthorizationProfiles(ctx); err != nil {
+				return err
+			}
 		}
 		account, err := tx.ReadAccount(ctx, subject.Organization.ID, subject.Principal.ID)
 		if err != nil {
@@ -60,6 +67,13 @@ func (service *Authority) CurrentSession(ctx context.Context, credential iamv1.S
 		}
 		result = CurrentSession{Session: subject.Session, LoginName: loginName,
 			MustChangePassword: subject.Principal.MustChangePassword}
+		if projectIdentity {
+			identity, err := projectCurrentIdentity(ctx, tx, binding, account, now)
+			if err != nil {
+				return err
+			}
+			result.Identity = &identity
+		}
 		return nil
 	})
 	if err != nil {
