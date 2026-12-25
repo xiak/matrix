@@ -19,7 +19,7 @@
 }
 .directory:lang(en) { --categories: 9.8rem; }
 .directory :is(input, [role="combobox"]) { font-size: var(--xiak-font-size-small); }
-.directory [role="combobox"] { gap: var(--xiak-spacing-compact); }
+.directory [role="combobox"] { gap: var(--xiak-spacing-narrow); }
 .categories {
   grid-row: 1 / span 2;
   min-width: 0;
@@ -112,7 +112,8 @@
 .toolbar {
   display: grid;
   align-items: center;
-  grid-template-columns: 5.2rem minmax(0, 11.75rem) 1fr;
+  --status-width: 5.6rem;
+  grid-template-columns: var(--status-width) minmax(0, 11.75rem) 1fr;
   gap: var(--xiak-spacing-tight);
   margin-bottom: var(--xiak-spacing-default);
 }
@@ -194,15 +195,16 @@
 .feedback svg { width: 1.4rem; height: 1.4rem; }
 .error { color: var(--xiak-color-status-danger); padding-block-end: var(--xiak-spacing-tight); }
 
-.toolbar:lang(en) { grid-template-columns: 6rem minmax(0, 11.75rem) 1fr; }
+.toolbar:lang(en) { --status-width: 6rem; }
 @container matrix-inbox-list (max-width: 32rem) {
   .table th:last-child { width: 6rem; }
   .table th:nth-child(2) { width: 5.3rem; }
   .table th:nth-child(3) { width: 3.6rem; }
+  .table:lang(en) th:nth-child(3) { width: 4.25rem; }
   .table time span { display: block; }
   .table :is(th, td):last-child { padding-inline-end: var(--xiak-spacing-compact); }
   .subject bdi { flex-basis: 100%; }
-  .toolbar { grid-template-columns: 5.2rem minmax(0, 1fr) auto; gap: var(--xiak-spacing-tight); }
+  .toolbar { grid-template-columns: var(--status-width) minmax(0, 1fr) auto; }
 }
 @container matrix-inbox-list (max-width: 23rem) {
   .table :is(th, td):nth-child(2) { display: none; }
@@ -221,12 +223,13 @@
 @container matrix-inbox (max-width: 33rem) {
   .categories, .directory::before { display: none; }
   .directory { display: block; }
-  .toolbar { grid-template-columns: minmax(0, 1fr) minmax(5.2rem, 35%); }
-  .toolbar:lang(en) { grid-template-columns: minmax(0, 1fr) max(6rem, 33%); }
+  .toolbar { grid-template-columns: minmax(0, 1fr) max(var(--status-width), 35%); }
   .toolbar > :has(> .compactCategory) { display: block; }
   .toolbar .mark { padding-inline: var(--xiak-spacing-narrow); white-space: nowrap; }
 }
 @container matrix-inbox-list (max-width: 21rem) {
+  .toolbar .compactCategory { padding-block: 0; padding-inline: var(--xiak-spacing-compact); }
+  .toolbar .compactCategory > span { line-height: var(--xiak-line-height-caption); white-space: normal; text-wrap: balance; overflow-wrap: anywhere; }
   .mark svg { display: none; }
 }
 @container matrix-inbox-list (max-width: 17rem) {

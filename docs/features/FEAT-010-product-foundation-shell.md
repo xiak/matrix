@@ -427,10 +427,13 @@ With same-named resources in two tenants, four browser sessions saw only
 their own deliveries. Cross-tenant read acknowledgments returned HTTP 404.
 The isolated SMTP receiver and browser confirmed one email-only delivery,
 one dual-channel delivery and no delivery after unsubscribe. The inbox
-retained its history. Chinese and English settings were checked at narrow
-widths down to 320 pixels. Both embedded UI profiles passed authenticated
-deep linking, reload, inbox filtering and opening the rule editor in
-Chromium against the same IAM instance.
+retained its history. Chromium checked the Chinese and English inbox and
+subscription table at 19 widths from 320 to 1366 pixels with both mouse
+and touch input. Long tenant names truncated before the bell and avatar.
+The status filter remained legible and subscription actions stayed on
+one line for enabled and disabled topics. On both embedded UI profiles,
+Chromium verified authenticated deep links, reloads, inbox filtering
+and opening the rule editor against the same IAM instance.
 
 A 53-receipt inbox was checked in two independent Chromium sessions
 against an isolated IAM service. The shared table navigated ten, twenty

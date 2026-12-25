@@ -66,4 +66,8 @@
   .actions { align-items: flex-end; }
   .actions button { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
 }
+@container xiak-table (max-width: 20rem) {
+  .table { --xiak-table-cell-padding-inline: var(--xiak-spacing-narrow); }
+  .actions button { min-width: var(--xiak-control-height-small); padding-inline: var(--xiak-spacing-compact); }
+}
 }
