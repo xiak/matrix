@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ConsoleMessageScene } from "../scenes/consoleScene";
 import { useConsoleUiStore } from "../application/consoleUiStore";
 import { NotificationCenter } from "./NotificationCenter";
+import { PreviewNotificationCenter } from "./MessageInbox";
 import { MessageCenterRenderer } from "./MessageCenterRenderer";
 import { DirectoryQueryProvider } from "../routes/ConsoleNavigation";
 
@@ -17,12 +18,28 @@ const messages: ConsoleMessageScene[] = [
 
 function NotificationCenterHarness() {
   const [open, setOpen] = useState(false);
-  return <NotificationCenter activeOperationCount={1} messages={messages} onOpenChange={setOpen} open={open} />;
+  return <PreviewNotificationCenter activeOperationCount={1} messages={messages} onOpenChange={setOpen} open={open} />;
 }
 
 afterEach(() => { cleanup(); localStorage.clear(); useConsoleUiStore.getState().resetSessionUi(); });
 
 describe("Message center", () => {
+  it("keeps unavailable, empty and unread states distinct and caps only the visual count", () => {
+    const button = (count?: number) => <LocaleProvider><NotificationCenter count={count} open={false} onOpenChange={() => {}} /></LocaleProvider>;
+    const view = render(button());
+    const trigger = screen.getByRole("button", { name: "打开通知" });
+    expect(trigger.textContent).toBe("通知");
+    expect(trigger.hasAttribute("data-unread")).toBe(false);
+    view.rerender(button(0));
+    expect(screen.getByRole("button", { name: "打开消息中心，0 条未读消息" }).textContent).toBe("通知");
+    expect(trigger.hasAttribute("data-unread")).toBe(false);
+    view.rerender(button(1));
+    expect(trigger.textContent).toBe("通知·1");
+    expect(trigger.hasAttribute("data-unread")).toBe(true);
+    view.rerender(button(123));
+    expect(screen.getByRole("button", { name: "打开消息中心，123 条未读消息" }).textContent).toBe("通知·99+");
+  });
+
   it("lands on the unread messages counted by the badge without opening or marking any message", () => {
     useConsoleUiStore.getState().markMessagesRead(["alert-payment"]);
     render(<LocaleProvider><DirectoryQueryProvider pendingHref="/console/messages/?read=unread">
@@ -36,7 +53,7 @@ describe("Message center", () => {
   });
   it("provides a translated empty state and a full inbox destination, not an alert-only destination", () => {
     localStorage.setItem("matrix.locale", "en");
-    render(<LocaleProvider><NotificationCenter activeOperationCount={0} messages={[]} onOpenChange={() => {}} open /></LocaleProvider>);
+    render(<LocaleProvider><PreviewNotificationCenter activeOperationCount={0} messages={[]} onOpenChange={() => {}} open /></LocaleProvider>);
     expect(screen.getByRole("dialog", { name: "Message center" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "No matching messages" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Close message center, 0 unread messages" })).toBeTruthy();

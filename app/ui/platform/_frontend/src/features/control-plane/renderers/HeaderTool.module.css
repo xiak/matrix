@@ -29,29 +29,4 @@
 .iconButton:active:not(:disabled) { background: var(--xiak-color-header-pressed); }
 .iconButton:disabled { color: var(--xiak-color-text-disabled); cursor: not-allowed; }
 
-.iconButton > svg {
-  width: var(--xiak-header-trigger-icon-size);
-  height: var(--xiak-header-trigger-icon-size);
-}
-
-.iconButton > span {
-  position: absolute;
-  top: 0.0625rem;
-  right: 0;
-  display: grid;
-  min-width: 1rem;
-  height: 1rem;
-  place-items: center;
-  border: 0.125rem var(--xiak-border-style) var(--xiak-color-header-bg);
-  border-radius: var(--xiak-radius-pill);
-  background: var(--xiak-color-header-danger);
-  color: var(--xiak-color-header-bg);
-  font-family: var(--xiak-font-numeric);
-  font-size: 0.625rem;
-  font-variant-numeric: tabular-nums;
-  font-weight: var(--xiak-font-weight-bold);
-  line-height: 0.75rem;
-}
-
-.iconButton[data-tone="info"] > span { background: var(--xiak-color-header-accent); }
 @media (prefers-reduced-motion: reduce) { .iconButton { transition: none; } }

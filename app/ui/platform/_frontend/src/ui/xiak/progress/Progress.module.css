@@ -19,3 +19,14 @@
 }
 @keyframes spin { to { transform: rotate(1turn); } }
 }
+.waiting {
+  display: grid;
+  place-items: center;
+  min-height: clamp(6rem, 30dvh, 16rem);
+  color: var(--xiak-color-accent-text);
+}
+.slot, .slot > span { display: grid; place-items: center; }
+.slot > span { grid-area: 1 / 1; }
+.delayed { animation: reveal 0s var(--xiak-motion-fast) backwards; }
+.fallback { opacity: 0; animation: reveal 0s var(--xiak-motion-fast) reverse backwards; }
+@keyframes reveal { from { opacity: 0; } to { opacity: 1; } }

@@ -16,7 +16,7 @@ export const NativeSelect = forwardRef<HTMLSelectElement, SelectHTMLAttributes<H
   }
 );
 
-export type SelectOption = { value: string; label: string; disabled?: boolean };
+export type SelectOption = { value: string; label: string; disabled?: boolean; indented?: boolean };
 export type SelectProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "defaultValue" | "onChange" | "value" | "type"> & {
   options: readonly SelectOption[];
   value?: string;
@@ -182,7 +182,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
           data-surface={popup.shell ? "shell" : undefined} data-state="open"
           onKeyDown={navigate} ref={list} role="listbox" sideOffset={7.5} tabIndex={-1}>
           {options.map((option) => <div aria-selected={option.value === selectedValue} aria-disabled={option.disabled}
-            className={menu.item} data-disabled={option.disabled || undefined} data-value={option.value} key={option.value}
+            className={menu.item} data-disabled={option.disabled || undefined} data-indented={option.indented || undefined} data-value={option.value} key={option.value}
             onPointerDown={(event) => { if (option.disabled) event.preventDefault(); }}
             onPointerMove={(event) => {
               if (!option.disabled && event.pointerType === "mouse") event.currentTarget.focus({ preventScroll: true });

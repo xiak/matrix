@@ -166,6 +166,8 @@ func TestHandlerServesBoundedClientViewQueriesWithoutSelectingContent(t *testing
 		"/console/observability/alerts/?scope=firing",
 		"/console/logs/search/?topic=system&region=shanghai-b",
 		"/console/messages/?read=unread&category=alert&q=disk%20full",
+		"/console/messages/?category=DEPLOYMENT_RESULT&read=read",
+		"/console/messages/?tab=subscriptions",
 		"/console/applications/?resource=application-member",
 		"/console/applications/__next.console.applications.__PAGE__.txt?resource=application-member&_rsc=probe",
 		"/console/access/?check=state.review",

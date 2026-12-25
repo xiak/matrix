@@ -9,7 +9,7 @@ import type { ServiceDefinitionDirectory } from "../domain/serviceActivation";
 import type { ConsoleScene } from "../scenes/consoleScene";
 import { AccountMenu, type AccountIdentity } from "./AccountMenu";
 import { GlobalSearch } from "./GlobalSearch";
-import { NotificationCenter } from "./NotificationCenter";
+import { PreviewNotificationCenter } from "./MessageInbox";
 import { administration } from "../scenes/serviceDirectory";
 import { ProductLauncher } from "./ProductLauncher";
 import { RegionSwitcher } from "./ScopeSwitcher";
@@ -80,7 +80,7 @@ export const ConsoleHeader = memo(function ConsoleHeader({ scene, readServiceDef
     utilities={<>{scene.preview && scene.scope ? <RegionSwitcher {...scope} onOpenChange={openPanel("region")} open={activePanel === "region"} scope={scene.scope} /> : null}
         {scene.preview ? <span className={styles.previewChip} title={t("previewHint")}><span aria-hidden="true" />MOCK<span className={styles.previewLabel}>{t("preview")}</span></span> : null}</>}
     tools={<>
-          {scene.preview ? <NotificationCenter activeOperationCount={scene.activeOperationCount} messages={scene.messages} onOpenChange={openPanel("notifications")} open={activePanel === "notifications"} /> : null}
+          {scene.preview ? <PreviewNotificationCenter activeOperationCount={scene.activeOperationCount} messages={scene.messages} onOpenChange={openPanel("notifications")} open={activePanel === "notifications"} /> : null}
           <AccountMenu administration={administration.filter((item) => item.id !== "iam")} accessHref={roleSessionActive ? null : "/console/access/"} identity={identity} onLogout={onLogout} onOpenChange={openPanel("account")} open={activePanel === "account"} revoking={revoking} roleAccessHref={roleAccessHref} roleSessionActive={roleSessionActive} />
     </>}>
     {scene.preview ? <GlobalSearch inactive={catalogOpen} onChoose={(id) => { const service = services.find((item) => `service-${item.id}` === id); if (service) visitService(service.id); }} onOpenChange={openPanel("search")} open={activePanel === "search"} results={searchResults} /> : null}
