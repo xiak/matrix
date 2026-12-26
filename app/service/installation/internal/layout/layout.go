@@ -59,6 +59,7 @@ const (
 	DevOpsSourceObserver      = "secrets/database/devops-source-observer-dsn"
 
 	IAMBootstrap                        = "secrets/authority/iam-bootstrap.json"
+	IAMFederationDirectory              = "secrets/federation"
 	IAMAccessKeyWrappingKeyring         = "secrets/authority/iam-access-key-wrapping-keyring.json"
 	IAMTOTPKeyring                      = "secrets/authority/iam-totp-keyring.json"
 	IAMEmailVerificationKeyring         = "secrets/authority/iam-email-verification-keyring.json"

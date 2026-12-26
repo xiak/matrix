@@ -81,7 +81,7 @@ type attempt struct {
 
 func New(origin string, raw []byte) (*Registry, error) {
 	r := &Registry{providers: map[key]*provider{}, attempts: map[string]attempt{}}
-	if raw == nil {
+	if raw == nil || bytes.Equal(bytes.TrimSpace(raw), []byte("[]")) {
 		return r, nil
 	}
 	u, err := url.Parse(origin)

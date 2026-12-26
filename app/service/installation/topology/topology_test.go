@@ -219,7 +219,7 @@ func TestCompileProducesClosedOfflinePlatformTopology(t *testing.T) {
 			"MATRIX_BROWSER_ORIGIN",
 			"MATRIX_IAM_ACCESS_KEY_WRAPPING_KEYRING_FILE", "MATRIX_IAM_BOOTSTRAP_FILE",
 			"MATRIX_IAM_CURSOR_KEY_FILE", "MATRIX_IAM_DATABASE_DSN_FILE",
-			"MATRIX_IAM_EMAIL_VERIFICATION_KEYRING_FILE", "MATRIX_IAM_LISTEN_ADDRESS", "MATRIX_IAM_TOTP_KEYRING_FILE",
+			"MATRIX_IAM_EMAIL_VERIFICATION_KEYRING_FILE", "MATRIX_IAM_FEDERATION_FILE", "MATRIX_IAM_LISTEN_ADDRESS", "MATRIX_IAM_TOTP_KEYRING_FILE",
 		},
 		"devops-api": {
 			"MATRIX_BROWSER_ORIGIN",
@@ -906,6 +906,21 @@ func TestControlPlaneStartsWithoutTenantRuntimes(t *testing.T) {
 	var doc composeDocument
 	if err := json.Unmarshal(result.ComposeJSON, &doc); err != nil {
 		t.Fatal(err)
+	}
+	for role, process := range doc.Services {
+		conf := process.Environment["MATRIX_IAM_FEDERATION_FILE"]
+		present := false
+		for _, v := range process.Volumes {
+			if v.Source == "/srv/matrix/secrets/federation" {
+				if role != "iam" || !v.ReadOnly || v.Target+"/providers.json" != conf {
+					t.Fatalf("unsafe federation access for %s", role)
+				}
+				present = true
+			}
+		}
+		if (role == "iam") != present || (conf != "") != present {
+			t.Fatalf("wrong registration owner %s", role)
+		}
 	}
 	if doc.Services["platform-api"].Environment["MATRIX_PLATFORM_SERVICE_DIRECTORY"] == "" {
 		t.Fatal("missing read-only discovery channel")

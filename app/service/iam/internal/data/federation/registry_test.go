@@ -48,6 +48,11 @@ func registered(t *testing.T, c registration) *Registry {
 }
 
 func TestRegistrationIsInstallationOwned(t *testing.T) {
+	empty, err := New("http://localhost:8080", []byte("[]\n"))
+	if err != nil || len(empty.Sources()) != 0 {
+		t.Fatal("an unconfigured installation must keep local login", err)
+	}
+
 	c := registrationFor("OIDC")
 	c.ClientSecret = randomID()
 	raw, _ := json.Marshal([]registration{c})
