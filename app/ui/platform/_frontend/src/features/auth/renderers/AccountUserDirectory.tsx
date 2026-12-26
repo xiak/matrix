@@ -44,7 +44,7 @@ const AccountUserRow = memo(function AccountUserRow({ cells, user, principalId, 
   </tr>;
 });
 
-function AccountOwnerSummary({ scene, onOpen }: { scene: AccountAccessScene; onOpen(): void }) {
+const AccountOwnerSummary = memo(function AccountOwnerSummary({ scene, onOpen }: { scene: AccountAccessScene; onOpen(): void }) {
   const t = useTranslations("AccountAccess");
   const owner = scene.accountOwner;
   return <section className={styles.accountOwner} aria-label={t("resourceOwner")}>
@@ -62,7 +62,7 @@ function AccountOwnerSummary({ scene, onOpen }: { scene: AccountAccessScene; onO
       <span>{t("ownerGrantSummary")}</span>
     </div>
   </section>;
-}
+});
 
 function PreviewUserDeletionReceipt({ user }: { user: DirectoryUser }) {
   const t = useTranslations("AccountAccess");
@@ -83,6 +83,7 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   const toolbarLabels = useTableToolbarLabels();
   const access = useAccountAccess();
   const workspace = access.workspace;
+  const openOwner = useCallback(() => onOpen("users", scene.accountOwner.id), [onOpen, scene.accountOwner.id]);
   const directoryFailed = Boolean(scene.directoryFailures?.users);
   const { userDirectoryView } = access;
   const params = useDirectoryQuery();
@@ -235,19 +236,19 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   const checkedUsers = checkedIds.size ? filtered.filter((user) => checkedIds.has(user.id)) : [];
   const visibleCheckedUsers = checkedIds.size ? visible.filter((user) => checkedIds.has(user.id)) : [];
   const allChecked = visible.length > 0 && visibleCheckedUsers.length === visible.length;
-  // Block visible stale rows. A detached page cannot be selected and need
-  // not toggle every checkbox. Loading and permissions still apply to both.
+  // The fieldset blocks the prepared page as one native group during a
+  // search. Do not re-render and then re-enable every detached row. All
+  // permissions and individual selection limits still apply to each row.
   const rowsDisabled = access.busy || access.loading || !access.supportsUserBatch;
   const blocked = rowsDisabled || filtering;
   const atLimit = checkedUsers.length >= userBatchLimit;
-  const firstDisabled = rowsDisabled || (filtering && activeBody === firstBody);
   const userRow = useCallback((user: DirectoryUser, disabled: boolean) => <AccountUserRow key={user.id} cells={cells}
     user={user} principalId={scene.currentUserId} workspace={workspace} grants={associations.get(user.id)}
     checked={checkedIds.has(user.id)} disabled={disabled || !checkedIds.has(user.id) && atLimit}
     onSelect={selectUser} onOpen={onOpen} />,
   [associations, atLimit, cells, checkedIds, onOpen, scene.currentUserId, selectUser, workspace]);
   const renderUser = (user: DirectoryUser) => userRow(user, blocked);
-  const renderFirstUser = useCallback((user: DirectoryUser) => userRow(user, firstDisabled), [firstDisabled, userRow]);
+  const renderFirstUser = useCallback((user: DirectoryUser) => userRow(user, rowsDisabled), [rowsDisabled, userRow]);
   const firstPageRows = useMemo(() => firstBody && pageSource &&
     createPortal(pageSource.users.slice(0, defaultTablePageSize).map(renderFirstUser), firstBody), [firstBody, pageSource, renderFirstUser]);
   const extraRows = useMemo(() => extraBody && pageSource && extraEnd > defaultTablePageSize &&
@@ -289,7 +290,7 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
           actions: userBatchActions.map((action) => { const reason = userBatchDisabledReason(action, batchContext); return { id: action, label: batch(`actions.${action}`), danger: action === "delete", disabledReason: reason ? batch(`reasons.${reason}`) : undefined, onSelect: () => setBatchOperation({ action, users: checkedUsers }) }; }) }}
         primary={scene.canCreateUsers ? { id: "create", label: t("createUser"), icon: <Plus aria-hidden="true" />, disabled: access.busy || access.loading, onSelect: onCreate } : undefined}
       />} />
-      <AccountOwnerSummary scene={scene} onOpen={() => onOpen("users", scene.accountOwner.id)} />
+      <AccountOwnerSummary scene={scene} onOpen={openOwner} />
       <TableToolbar labels={toolbarLabels} search={{ label: t("searchUsers"), placeholder: t("searchUsersPlaceholder"), value: query, onChange: changeSearch }}
         status={directoryFailed ? undefined : [t("userResults", { shown: filtered.length, loaded: scene.users.length }), ...(checkedUsers.length ? [batch("selected", { count: checkedUsers.length })] : [])].join(" · ")} filters={[
           { id: "state", label: t("filterUserState"), value: state, onChange: (value) => changeFilter(() => setState(value), { state: value }), options: [{ value: "all", label: t("allStates") }, { value: "enabled", label: t("enabledUserFilter") }, ...(["active", "passwordChangeRequired", "disabled"] as const).map((value) => ({ value, label: t(`states.${value}`) }))] },
@@ -303,10 +304,12 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
       {firstPageRows}
       {extraRows}
       {otherBody && createPortal(visible.map(renderUser), otherBody)}
-      {directoryFailed ? <AccountDirectoryReadFailure kind="users" onRetry={() => { clearSelection(); setCursorPage(1); setPage(1); }} /> : filtered.length ? <Table aria-label={t("userTable")} aria-busy={filtering || undefined} className={styles.userTable} mobileLayout="stack">
+      {directoryFailed ? <AccountDirectoryReadFailure kind="users" onRetry={() => { clearSelection(); setCursorPage(1); setPage(1); }} /> : filtered.length ? <fieldset className={styles.userResults} disabled={filtering && activeBody === firstBody} role="presentation">
+        <Table aria-label={t("userTable")} aria-busy={filtering || undefined} className={styles.userTable} mobileLayout="stack">
           <thead ref={attachBody}><tr><TableSelectionCell header label={batch("selectPage")} checked={allChecked ? true : visibleCheckedUsers.length ? "mixed" : false} disabled={blocked || visible.length > userBatchLimit} onChange={(checked) => setSelection({ scene, ids: checked ? visible.map((user) => user.id) : [] })} /><th scope="col">{t("user")}</th><th scope="col">{t("userType")}</th><th scope="col">{t("accessMethods")}</th><th scope="col">{workspace ? w("policyAssociations") : t("directPolicyAttachments")}</th><th scope="col">{t("status")}</th></tr></thead>
           {!activeBody && <tbody>{visible.map(renderUser)}</tbody>}
-        </Table> : <EmptyState title={t(hasFilters ? "noMatchingUsers" : "noUsers")} description={t(hasFilters ? "noMatchingUsersHint" : "noUsersHint")} action={hasFilters ? <Button onClick={clearFilters} variant="secondary">{toolbarLabels.resetQuery}</Button> : undefined} />}
+        </Table>
+      </fieldset> : <EmptyState title={t(hasFilters ? "noMatchingUsers" : "noUsers")} description={t(hasFilters ? "noMatchingUsersHint" : "noUsersHint")} action={hasFilters ? <Button onClick={clearFilters} variant="secondary">{toolbarLabels.resetQuery}</Button> : undefined} />}
       <Table.Footer note={t("userPageHint")}>
         {directoryFailed ? null : cursorMode ? <TablePagination mode="cursor" disabled={access.busy || access.loading} summary={w("cursorPage", { page: cursorPage })}
           previous={{ label: t("firstPage"), disabled: cursorPage <= 1, onClick: () => { clearSelection(); setCursorPage(1); setPage(1); access.usersPage(""); } }}

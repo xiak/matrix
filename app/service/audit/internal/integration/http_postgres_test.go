@@ -155,7 +155,37 @@ func TestAuditHTTPPostgresVerticalSlice(t *testing.T) {
 		"session-a",
 		iam.now.Add(-2*time.Minute),
 	)
-	accepted = ingestAuditEvent(t, handler, producerCredentialA, second, http.StatusCreated)
+	batch := func(status int, credential string, events ...auditv1.Event) []auditv1.IngestionResult {
+		t.Helper()
+		input := auditv1.IngestBatchRequest{Events: events}
+		response := performAuditRequest(handler, http.MethodPost, "/v1/events:ingestBatch", credential, mustJSON(t, input))
+		if response.Code != status {
+			t.Fatalf("IAM batch status=%d want=%d", response.Code, status)
+		}
+		if status != http.StatusOK {
+			return nil
+		}
+		var result auditv1.IngestBatchResult
+		if json.Unmarshal(response.Body.Bytes(), &result) != nil || auditv1.ValidateIngestBatchResult(result, input) != nil {
+			t.Fatal("invalid committed batch receipt")
+		}
+		return result.Results
+	}
+	batch(http.StatusUnauthorized, "wrong-producer-credential", first, second)
+	batch(http.StatusUnprocessableEntity, producerCredentialA, first, wrongTenant)
+	batch(http.StatusUnprocessableEntity, producerCredentialA, first, first)
+	batch(http.StatusConflict, producerCredentialA, second, changed)
+	receipts := batch(http.StatusOK, producerCredentialA, first, second)
+	if receipts[0].Outcome != auditv1.IngestionDuplicate || receipts[0].Record != duplicate.Record ||
+		receipts[1].Outcome != auditv1.IngestionAccepted {
+		t.Fatal("failed batch did not roll back, or replay order changed")
+	}
+	again := batch(http.StatusOK, producerCredentialA, second, first)
+	if again[0].Outcome != auditv1.IngestionDuplicate || again[0].Record != receipts[1].Record ||
+		again[1].Outcome != auditv1.IngestionDuplicate || again[1].Record != receipts[0].Record {
+		t.Fatal("lost-response replay changed committed records")
+	}
+	accepted = ingestAuditEvent(t, handler, producerCredentialA, second, http.StatusOK)
 	if accepted.Record.Sequence != 2 {
 		t.Fatalf("second tenant A sequence=%d want=2", accepted.Record.Sequence)
 	}
@@ -473,6 +503,25 @@ func TestAuditHTTPPostgresVerticalSlice(t *testing.T) {
 		}
 		for _, unreadable := range sequences[1:4] {
 			verifyAuditChain(t, handler, readerCredentialA, auditv1.VerifyChainRequest{FromSequence: unreadable, MaximumRecords: 1}, http.StatusServiceUnavailable)
+		}
+	})
+	t.Run("full batch appends a continuous chain and replays after missing acknowledgement", func(t *testing.T) {
+		group := make([]auditv1.Event, auditv1.MaxIngestBatch)
+		for k := range group {
+			group[k] = tenantB
+			group[k].EventID = auditv1.EventID(fmt.Sprintf("event-contiguous-%d", len(group)-k))
+		}
+		batch(http.StatusUnprocessableEntity, producerCredentialB, append(group, tenantB)...)
+		stored := batch(http.StatusOK, producerCredentialB, group...)
+		replayed := batch(http.StatusOK, producerCredentialB, group...)
+		for k, item := range stored {
+			if item.Outcome != auditv1.IngestionAccepted || replayed[k].Outcome != auditv1.IngestionDuplicate ||
+				replayed[k].Record != item.Record {
+				t.Fatalf("individual receipt %d changed", k)
+			}
+			if k > 0 && (item.Record.Sequence != stored[k-1].Record.Sequence+1 || item.Record.PreviousHash != stored[k-1].Record.RecordHash) {
+				t.Fatalf("chain break at %d", k)
+			}
 		}
 	})
 	iam.failure = errors.New("native IAM failure contains " + readerCredentialA + " and native-provider-path")

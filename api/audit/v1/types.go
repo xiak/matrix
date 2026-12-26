@@ -94,6 +94,18 @@ type IngestionResult struct {
 	Record     AuditRecord      `json:"record"`
 }
 
+// IngestBatchRequest contains ready IAM events for one audit chain.
+type IngestBatchRequest struct {
+	Events []Event `json:"events"`
+}
+
+// IngestBatchResult returns a committed receipt in each input position.
+type IngestBatchResult struct {
+	APIVersion string            `json:"apiVersion"`
+	Kind       string            `json:"kind"`
+	Results    []IngestionResult `json:"results"`
+}
+
 type QueryRecordsRequest struct {
 	PageSize int             `json:"pageSize"`
 	Cursor   Cursor          `json:"cursor,omitempty"`

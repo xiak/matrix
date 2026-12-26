@@ -32,75 +32,82 @@ func (repository *AuditOutboxRepository) CompleteAndClaim(
 	ctx context.Context,
 	workerID string,
 	leaseDuration time.Duration,
-	previous *auditdispatch.Completion,
-) (auditdispatch.Claim, bool, error) {
+	previous []auditdispatch.Completion, limit int,
+) ([]auditdispatch.Claim, error) {
 	if repository == nil || repository.pool == nil {
-		return auditdispatch.Claim{}, false, errors.New("IAM Audit outbox repository is nil")
+		return nil, errors.New("IAM Audit outbox repository is nil")
 	}
 	if ctx == nil || auditv1.ValidateID("workerId", workerID) != nil ||
-		leaseDuration < time.Second || leaseDuration > 5*time.Minute ||
-		leaseDuration%time.Second != 0 {
-		return auditdispatch.Claim{}, false, errors.New("IAM Audit claim input is invalid")
+		leaseDuration < time.Second || leaseDuration > 5*time.Minute || leaseDuration%time.Second != 0 ||
+		limit < 1 || limit > auditv1.MaxIngestBatch || len(previous) > auditv1.MaxIngestBatch {
+		return nil, errors.New("IAM Audit claim input is invalid")
 	}
-	var claim auditdispatch.Claim
-	var document []byte
-	var fencingToken int64
-	// SendBatch executes both statements in one implicit transaction.
-	// Close observes the commit, including when the queue just emptied.
+	// Each statement sees the preceding leases in this implicit transaction.
+	// Existing worker privileges, SKIP LOCKED and per-event fences still apply.
 	var batch pgx.Batch
-	if previous != nil {
-		if previous.WorkerID != workerID || validateAuditCompletion(*previous) != nil {
-			return auditdispatch.Claim{}, false, errors.New("IAM Audit completion input is invalid")
+	for _, completion := range previous {
+		if completion.WorkerID != workerID || validateAuditCompletion(completion) != nil {
+			return nil, errors.New("IAM Audit completion input is invalid")
 		}
-		queueAuditCompletion(&batch, *previous)
+		queueAuditCompletion(&batch, completion)
 	}
-	batch.Queue(
-		`SELECT tenant_id, event_id, event_document, attempts,
-		        fencing_token, lease_expires_at, installation_id
-		   FROM iam.claim_audit_event($1, $2)`,
-		workerID, int(leaseDuration/time.Second),
-	)
+	for range limit {
+		batch.Queue(`SELECT tenant_id, event_id, event_document, attempts,
+            fencing_token, lease_expires_at, installation_id
+            FROM iam.claim_audit_event($1,$2)`, workerID, int(leaseDuration/time.Second))
+	}
 	results := repository.pool.SendBatch(ctx, &batch)
-	if previous != nil {
+	for range previous {
 		if _, err := results.Exec(); err != nil {
 			_ = results.Close()
-			return auditdispatch.Claim{}, false, auditCompletionError(err)
+			return nil, auditCompletionError(err)
 		}
 	}
-	err := results.QueryRow().Scan(
-		&claim.AccountID,
-		&claim.EventID,
-		&document,
-		&claim.Attempts,
-		&fencingToken,
-		&claim.LeaseExpiresAt,
-		&claim.InstallationID,
-	)
-	defer clear(document)
-	if closeErr := results.Close(); closeErr != nil {
-		return auditdispatch.Claim{}, false, fmt.Errorf("commit IAM Audit outbox: %w", closeErr)
+	claims := make([]auditdispatch.Claim, 0, limit)
+	var corrupt []auditdispatch.Completion
+	for range limit {
+		var claim auditdispatch.Claim
+		var document []byte
+		var token int64
+		err := results.QueryRow().Scan(&claim.AccountID, &claim.EventID, &document, &claim.Attempts, &token,
+			&claim.LeaseExpiresAt, &claim.InstallationID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil || token < 1 || token > 9007199254740991 {
+			clear(document)
+			_ = results.Close()
+			if err != nil {
+				return nil, fmt.Errorf("claim IAM Audit outbox event: %w", err)
+			}
+			return nil, errors.New("IAM Audit outbox fencing token is invalid")
+		}
+		claim.LeaseExpiresAt = claim.LeaseExpiresAt.UTC()
+		claim.FencingToken = uint64(token)
+		err = auditv1.DecodeRequest(bytes.NewReader(document), &claim.Event)
+		clear(document)
+		if err != nil || auditdispatch.ValidateClaim(claim) != nil {
+			corrupt = append(corrupt, auditdispatch.Completion{
+				EventID: claim.EventID, WorkerID: workerID, FencingToken: claim.FencingToken,
+				Outcome: auditdispatch.OutcomeDeadLetter, ErrorCode: "audit.event.corrupt",
+			})
+			continue
+		}
+		claims = append(claims, claim)
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return auditdispatch.Claim{}, false, nil
+	// A deferred constraint can still abort every lease and receipt here.
+	if err := results.Close(); err != nil {
+		return nil, fmt.Errorf("commit IAM Audit outbox: %w", err)
 	}
-	if err != nil {
-		return auditdispatch.Claim{}, false, fmt.Errorf("claim IAM Audit outbox event: %w", err)
+	for _, completion := range corrupt {
+		if err := repository.Complete(ctx, completion); err != nil {
+			return nil, err
+		}
 	}
-	claim.LeaseExpiresAt = claim.LeaseExpiresAt.UTC()
-	if fencingToken < 1 || fencingToken > 9007199254740991 {
-		return auditdispatch.Claim{}, false, errors.New("IAM Audit outbox fencing token is invalid")
+	if len(corrupt) > 0 && len(claims) == 0 {
+		return nil, errors.New("claimed IAM Audit event is corrupt")
 	}
-	claim.FencingToken = uint64(fencingToken)
-	if auditv1.DecodeRequest(bytes.NewReader(document), &claim.Event) != nil ||
-		auditdispatch.ValidateClaim(claim) != nil {
-		completionErr := repository.Complete(ctx, auditdispatch.Completion{
-			EventID: claim.EventID, WorkerID: workerID, FencingToken: claim.FencingToken,
-			Outcome: auditdispatch.OutcomeDeadLetter, ErrorCode: "audit.event.corrupt",
-		})
-		return auditdispatch.Claim{}, false,
-			errors.Join(errors.New("claimed IAM Audit event is corrupt"), completionErr)
-	}
-	return claim, true, nil
+	return claims, nil
 }
 
 func (repository *AuditOutboxRepository) Complete(

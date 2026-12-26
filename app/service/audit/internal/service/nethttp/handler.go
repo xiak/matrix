@@ -28,6 +28,7 @@ import (
 type Workflow interface {
 	Readiness(context.Context) (auditv1.Readiness, error)
 	Ingest(context.Context, iamv1.Secret, auditv1.Event) (auditv1.IngestionResult, error)
+	IngestBatch(context.Context, iamv1.Secret, auditv1.IngestBatchRequest) (auditv1.IngestBatchResult, error)
 	QueryTimeline(context.Context, iamv1.Secret, string, auditv1.TimelineRequest) (auditv1.TimelinePage, error)
 	QueryRecords(
 		context.Context,
@@ -94,6 +95,7 @@ func NewHandler(workflow Workflow, config Config) (http.Handler, error) {
 	routes := http.NewServeMux()
 	routes.HandleFunc("/ready", value.ready)
 	routes.HandleFunc("/v1/events", value.ingest)
+	routes.HandleFunc("/v1/events:ingestBatch", value.ingestBatch)
 	if config.Sites != nil {
 		routes.HandleFunc("/v1/sites:execute", value.site)
 	}
@@ -236,6 +238,30 @@ func (value *handler) ingest(response http.ResponseWriter, request *http.Request
 		return
 	}
 	writeJSON(response, status, result)
+}
+
+func (value *handler) ingestBatch(response http.ResponseWriter, request *http.Request) {
+	if !value.requireMethod(response, request, http.MethodPost) || !rejectQuery(response, request) {
+		return
+	}
+	credential, ok := bearerCredential(response, request)
+	if !ok {
+		return
+	}
+	batch, ok := decodeJSON[auditv1.IngestBatchRequest](response, request)
+	if !ok {
+		return
+	}
+	result, err := value.workflow.IngestBatch(request.Context(), credential, batch)
+	if err != nil {
+		value.writeError(response, request, err)
+		return
+	}
+	if auditv1.ValidateIngestBatchResult(result, batch) != nil {
+		value.writeError(response, request, auditlog.ErrUnavailable)
+		return
+	}
+	writeJSON(response, http.StatusOK, result)
 }
 
 func (value *handler) queryRecords(response http.ResponseWriter, request *http.Request) {

@@ -9,6 +9,7 @@ const (
 	MediaType  = "application/vnd.xiak.matrix.audit.v1+json"
 
 	MaxRequestBytes  int64 = 128 * 1024
+	MaxIngestBatch         = 8
 	MaxPageSize            = 200
 	MaxVerifyRecords       = 10_000
 )

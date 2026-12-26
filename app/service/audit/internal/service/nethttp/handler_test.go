@@ -466,6 +466,12 @@ func (workflow *httpWorkflow) Ingest(
 	return workflow.ingestion, nil
 }
 
+func (workflow *httpWorkflow) IngestBatch(_ context.Context, credential iamv1.Secret, _ auditv1.IngestBatchRequest) (auditv1.IngestBatchResult, error) {
+	workflow.ingestCalls++
+	workflow.ingestCredentialPresent = credential.Present()
+	return auditv1.IngestBatchResult{APIVersion: auditv1.APIVersion, Kind: "IngestBatchResult", Results: []auditv1.IngestionResult{workflow.ingestion}}, nil
+}
+
 func (workflow *httpWorkflow) QueryRecords(
 	_ context.Context,
 	credential iamv1.Secret,

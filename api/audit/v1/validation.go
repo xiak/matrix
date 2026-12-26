@@ -254,6 +254,39 @@ func ValidateAuditRecord(value AuditRecord) error {
 	return errors.Join(problems...)
 }
 
+// ValidateIngestBatchRequest also rejects a mix of tenant and installation scopes.
+func ValidateIngestBatchRequest(value IngestBatchRequest) error {
+	if len(value.Events) < 1 || len(value.Events) > MaxIngestBatch {
+		return errors.New("IAM Audit batch size is invalid")
+	}
+	first := value.Events[0]
+	ids := make(map[EventID]bool, len(value.Events))
+	for _, e := range value.Events {
+		if e.TenantID != first.TenantID || e.InstallationID != first.InstallationID ||
+			ids[e.EventID] || ValidateEventForSource(SourceIAM, e) != nil {
+			return errors.New("IAM Audit batch membership is invalid")
+		}
+		ids[e.EventID] = true
+	}
+	return nil
+}
+
+// ValidateIngestBatchResult binds every receipt to the submitted source,
+// position and full event. A partial response cannot acknowledge any lease.
+func ValidateIngestBatchResult(value IngestBatchResult, request IngestBatchRequest) error {
+	if value.APIVersion != APIVersion || value.Kind != "IngestBatchResult" ||
+		len(value.Results) != len(request.Events) || ValidateIngestBatchRequest(request) != nil {
+		return errors.New("IAM Audit batch receipt is invalid")
+	}
+	for i, result := range value.Results {
+		if ValidateIngestionResult(result) != nil || result.Record.Source != SourceIAM ||
+			!result.Record.Event.Equal(request.Events[i]) {
+			return errors.New("IAM Audit receipt differs from request")
+		}
+	}
+	return nil
+}
+
 func ValidateIngestionResult(value IngestionResult) error {
 	var problems []error
 	if value.APIVersion != APIVersion || value.Kind != "IngestionResult" {

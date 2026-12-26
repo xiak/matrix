@@ -137,6 +137,52 @@ func TestClientClassifiesAuditFailuresWithoutLeakingResponsesOrRedirecting(t *te
 	}
 }
 
+func TestBatchRequiresEveryCommittedReceiptInOrder(t *testing.T) {
+	first, record := auditFixture(t)
+	second := first
+	second.EventID = "other-event"
+	next := record
+	next.Event = second
+	next.Sequence++
+	next.PreviousHash = record.RecordHash
+	next.RecordHash = "sha256:" + strings.Repeat("5", 64)
+	a := auditv1.IngestionResult{APIVersion: auditv1.APIVersion, Kind: "IngestionResult", Record: record, Outcome: auditv1.IngestionDuplicate}
+	b := auditv1.IngestionResult{APIVersion: auditv1.APIVersion, Kind: "IngestionResult", Record: next, Outcome: auditv1.IngestionAccepted}
+	input := auditv1.IngestBatchRequest{Events: []auditv1.Event{first, second}}
+	for _, test := range []struct {
+		name     string
+		receipts []auditv1.IngestionResult
+		ok       bool
+	}{
+		{"complete", []auditv1.IngestionResult{a, b}, true},
+		{"partial", []auditv1.IngestionResult{a}, false},
+		{"reordered", []auditv1.IngestionResult{b, a}, false},
+		{"wrong event", []auditv1.IngestionResult{a, a}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request auditv1.IngestBatchRequest
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/events:ingestBatch" || r.Header.Get("Authorization") != "Bearer iam-producer-credential" ||
+					auditv1.DecodeRequest(r.Body, &request) != nil || len(request.Events) != 2 || !request.Events[0].Equal(first) || !request.Events[1].Equal(second) {
+					t.Error("unauthenticated or incorrect batch request")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(auditv1.IngestBatchResult{APIVersion: auditv1.APIVersion, Kind: "IngestBatchResult", Results: test.receipts})
+			}))
+			defer server.Close()
+			client, err := NewClient(Config{Endpoint: server.URL, Credential: auditClientSecret(t, "iam-producer-credential"), HTTPClient: server.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := client.IngestBatch(context.Background(), input); (err == nil) != test.ok {
+				t.Fatalf("batch error=%v", err)
+			}
+		})
+	}
+}
+
 func auditFixture(t *testing.T) (auditv1.Event, auditv1.AuditRecord) {
 	t.Helper()
 	now := time.Date(2026, 8, 26, 19, 20, 21, 123000, time.UTC)

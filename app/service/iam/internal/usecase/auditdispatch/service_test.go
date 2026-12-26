@@ -3,6 +3,7 @@ package auditdispatch
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,6 +74,56 @@ func TestDispatchFencesEveryOutcomeIncludingLast(t *testing.T) {
 		got[0].EventID != first.EventID || got[0].FencingToken != first.FencingToken || got[0].Outcome != OutcomeRetry ||
 		got[1].EventID != second.EventID || got[1].FencingToken != second.FencingToken || got[1].ErrorCode != "audit.delivery.exhausted" {
 		t.Fatalf("outcomes not bound to their leases: %#v", got)
+	}
+}
+
+func TestDispatchBatchesOnlyFreshNeighborsAndIsolatesRejections(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		rejected         auditv1.EventID
+		mixed, retry     bool
+		batches, singles int
+	}{
+		{name: "committed together", batches: 1},
+		{name: "one conflict", batches: 1, singles: 2, rejected: "event-second"},
+		{name: "separate tenant", mixed: true, singles: 2},
+		{name: "retry independently", retry: true, singles: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			first, second := dispatchClaim(1), dispatchClaim(1)
+			second.EventID, second.Event.EventID, second.FencingToken = "event-second", "event-second", 7
+			if test.mixed {
+				second.AccountID, second.Event.TenantID = "other", "other"
+			}
+			if test.retry {
+				second.Attempts++
+			}
+			repository := &dispatchRepository{claim: first, next: []Claim{second}}
+			ingestor := &dispatchIngestor{rejected: test.rejected}
+			dispatcher, err := NewUsecase(repository, ingestor, Config{
+				WorkerID: "iam-audit-worker", LeaseDuration: 15 * time.Second, DeliveryTimeout: 5 * time.Second,
+				InitialBackoff: time.Second, MaxBackoff: 4 * time.Second, MaxAttempts: 3,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := dispatcher.DispatchAvailable(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			got := repository.completions
+			if ingestor.batches != test.batches || ingestor.events != test.singles || len(got) != 2 {
+				t.Fatalf("batches=%d singles=%d completions=%v", ingestor.batches, ingestor.events, got)
+			}
+			for k, c := range []Claim{first, second} {
+				want := OutcomeDelivered
+				if c.EventID == test.rejected {
+					want = OutcomeDeadLetter
+				}
+				if got[k].EventID != c.EventID || got[k].FencingToken != c.FencingToken || got[k].Outcome != want {
+					t.Fatalf("wrong individual completion %v", got[k])
+				}
+			}
+		})
 	}
 }
 
@@ -157,21 +208,18 @@ type dispatchRepository struct {
 }
 
 func (repository *dispatchRepository) CompleteAndClaim(
-	_ context.Context, _ string, _ time.Duration, previous *Completion,
-) (Claim, bool, error) {
-	if previous == nil {
-		return repository.claim, true, nil
+	_ context.Context, _ string, _ time.Duration, previous []Completion, limit int,
+) ([]Claim, error) {
+	if len(previous) == 0 {
+		repository.next = append([]Claim{repository.claim}, repository.next...)
+	} else if repository.completeErr != nil {
+		return nil, repository.completeErr
 	}
-	if repository.completeErr != nil {
-		return Claim{}, false, repository.completeErr
-	}
-	repository.completions = append(repository.completions, *previous)
-	if len(repository.next) == 0 {
-		return Claim{}, false, nil
-	}
-	claim := repository.next[0]
-	repository.next = repository.next[1:]
-	return claim, true, nil
+	repository.completions = append(repository.completions, previous...)
+	n := min(limit, len(repository.next))
+	result := repository.next[:n]
+	repository.next = repository.next[n:]
+	return result, nil
 }
 
 func (repository *dispatchRepository) Snapshot(context.Context) (Snapshot, error) {
@@ -179,12 +227,28 @@ func (repository *dispatchRepository) Snapshot(context.Context) (Snapshot, error
 }
 
 type dispatchIngestor struct {
-	err    error
-	events int
+	mu       sync.Mutex
+	batches  int
+	rejected auditv1.EventID
+	err      error
+	events   int
 }
 
-func (ingestor *dispatchIngestor) Ingest(context.Context, auditv1.Event) error {
+func (ingestor *dispatchIngestor) IngestBatch(_ context.Context, req auditv1.IngestBatchRequest) error {
+	ingestor.batches++
+	if ingestor.rejected != "" {
+		return ErrIngestConflict
+	}
+	return auditv1.ValidateIngestBatchRequest(req)
+}
+
+func (ingestor *dispatchIngestor) Ingest(_ context.Context, event auditv1.Event) error {
+	ingestor.mu.Lock()
+	defer ingestor.mu.Unlock()
 	ingestor.events++
+	if event.EventID == ingestor.rejected {
+		return ErrIngestConflict
+	}
 	return ingestor.err
 }
 

@@ -72,22 +72,9 @@ func (client *Client) Ingest(ctx context.Context, event auditv1.Event) error {
 	if ctx == nil || auditv1.ValidateEventForSource(auditv1.SourceIAM, event) != nil {
 		return auditdispatch.ErrIngestInvalid
 	}
-	body, err := json.Marshal(event)
+	response, err := client.post(ctx, "/v1/events", event)
 	if err != nil {
-		return auditdispatch.ErrIngestInvalid
-	}
-	defer clear(body)
-	response, err := client.http.Do(
-		ctx,
-		http.MethodPost,
-		"/v1/events",
-		bytes.NewReader(body),
-		"application/json",
-		client.credential,
-		iamv1.Secret{},
-	)
-	if err != nil {
-		return fmt.Errorf("call Audit authority: %w", auditdispatch.ErrIngestUnavailable)
+		return err
 	}
 	defer response.Body.Close()
 	expectedOutcome := auditv1.IngestionOutcome("")
@@ -106,6 +93,51 @@ func (client *Client) Ingest(ctx context.Context, event auditv1.Event) error {
 		return auditdispatch.ErrIngestUnavailable
 	}
 	return nil
+}
+
+func (client *Client) IngestBatch(ctx context.Context, batch auditv1.IngestBatchRequest) error {
+	if client == nil || client.http == nil {
+		return auditdispatch.ErrIngestUnavailable
+	}
+	if ctx == nil || auditv1.ValidateIngestBatchRequest(batch) != nil {
+		return auditdispatch.ErrIngestInvalid
+	}
+	response, err := client.post(ctx, "/v1/events:ingestBatch", batch)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return statusError(response.StatusCode)
+	}
+	var result auditv1.IngestBatchResult
+	if !authorityhttp.ResponseIsJSON(response) || auditv1.DecodeRequest(response.Body, &result) != nil ||
+		auditv1.ValidateIngestBatchResult(result, batch) != nil {
+		return auditdispatch.ErrIngestUnavailable
+	}
+	return nil
+}
+
+func (client *Client) post(ctx context.Context, path string, value any) (*http.Response, error) {
+	body, err := json.Marshal(value)
+	if err != nil {
+		return nil, auditdispatch.ErrIngestInvalid
+	}
+	defer clear(body)
+	response, err := client.http.Do(
+		ctx,
+		http.MethodPost,
+		path,
+		bytes.NewReader(body),
+		"application/json",
+		client.credential,
+		iamv1.Secret{},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("call Audit authority: %w", auditdispatch.ErrIngestUnavailable)
+	}
+	return response, nil
+
 }
 
 func statusError(status int) error {
