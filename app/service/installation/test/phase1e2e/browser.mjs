@@ -16,6 +16,56 @@ const controlPlane = dynamicService || mode === "control-plane" || mode === "con
 const redisOnly = ["redis-first-use", "redis-closed", "redis-restored"].includes(mode);
 const firstUse = mode === "first-use" || mode === "control-first-use" || mode === "redis-first-use";
 const signedIn = (target) => target.getByRole("button", { name: "打开账号菜单，当前用户 admin", exact: true });
+
+// The console must prove the original operation and the later compensation
+// separately, even when a newer MR check is at the top of the list.
+async function inspectDelivery(region, response, expected) {
+  assert.equal(response.status(), 200);
+  assert.equal(new URL(response.url()).search, "?view=workbench");
+  const timeline = await response.json();
+  const item = timeline.deliveries[0];
+  assert.equal(item.phase, expected);
+  const id = item.candidate.runId;
+  assert.match(id, /^pipeline-run-[a-f0-9]{48}$/);
+  const matches = timeline.flows.filter((flow) => flow.runId === id);
+  assert.equal(matches.length, 1);
+  const [flow] = matches;
+  assert.equal(flow.checkState, "SUCCEEDED");
+  assert.equal(flow.headCommit, item.candidate.headCommit);
+  assert.equal(flow.revisionDigest, item.candidate.revisionDigest);
+  assert.equal(flow.history.length, item.version);
+  assert.equal(flow.history.at(-1).phase, expected);
+  const selected = region.locator(`button[data-run-id="${id}"]`);
+  await selected.click();
+  await region.locator(`button[data-run-id="${id}"][aria-pressed="true"]`).waitFor();
+  const detail = region.locator(`section[data-flow-id="${id}"]`);
+  assert.deepEqual(await detail.locator("button[data-stage]").evaluateAll((buttons) =>
+    buttons.map((button) => [button.dataset.stage, button.dataset.state])),
+  ["CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"].map((stage) =>
+    [stage, stage === "ROLLBACK" && expected === "DEPLOYED" ? "SKIPPED" : "SUCCEEDED"]));
+  assert.deepEqual(await detail.locator("li[data-version]").evaluateAll((rows) =>
+    rows.map((row) => [Number(row.dataset.version), row.dataset.phase])),
+  flow.history.map((event, index) => [index + 1, event.phase]));
+  const inspect = async (key, value) => {
+    await detail.locator(`button[data-stage="${key}"]`).click();
+    await detail.locator(`[data-step="${key}"]`).getByText(value, { exact: true }).waitFor();
+  };
+  await inspect("MERGE", item.candidate.mergeCommit);
+  await inspect("PUBLISH", item.artifact.manifestDigest);
+  const deployed = flow.history.find((event) => event.phase === "DEPLOYED").handoff;
+  assert.equal(deployed.generation, 2);
+  assert.notEqual(deployed.applicationRevisionId, deployed.previousRevisionId);
+  await inspect("DEPLOY", deployed.applicationRevisionId);
+  if (expected === "ROLLED_BACK") {
+    const restored = flow.history.at(-1).handoff;
+    assert.equal(restored.generation, 3);
+    assert.equal(restored.applicationRevisionId, deployed.previousRevisionId);
+    assert.notEqual(restored.operationId, deployed.operationId);
+    await inspect("ROLLBACK", restored.applicationRevisionId);
+  }
+  return timeline;
+}
+
 async function openInstalledProducts() {
   await page.locator('a[href="/console/?view=products"]:visible').first().click();
   await page.waitForURL(origin + "/console/?view=products");
@@ -822,7 +872,11 @@ try {
             const prepare = async (p) => {
               const region = p.getByRole("region",{name:title});
               await region.locator('select[name="pipeline"]').selectOption("phase1-pipeline");
-              await region.locator('button[type="submit"]').click();
+              const [response] = await Promise.all([
+                p.waitForResponse((reply) => new URL(reply.url()).pathname.endsWith("/phase1-pipeline/delivery")),
+                region.locator('button[type="submit"]').click()
+              ]);
+              await inspectDelivery(region, response, "DEPLOYED");
               const open = region.getByRole("button",{name:/^回滚部署$|^Roll back deployment$/});
               await open.click();
               const confirm = region.getByRole("group",{name:/确认回滚|Confirm rollback/});
@@ -887,8 +941,7 @@ try {
           page.waitForResponse((response) => new URL(response.url()).pathname === "/api/platform/devops/v1/pipelines/phase1-pipeline/delivery"),
           workspace.locator('button[type="submit"]').click()
         ]);
-        assert.equal(loaded.status(), 200);
-        const timeline = await loaded.json();
+        const timeline = await inspectDelivery(workspace, loaded, "ROLLED_BACK");
         report.execution.receipts = timeline.deliveries.length;
         report.execution.versions = timeline.artifacts.length;
         assert.equal(timeline.artifacts.length, 1);
