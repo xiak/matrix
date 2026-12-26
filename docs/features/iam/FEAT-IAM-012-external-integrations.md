@@ -1,27 +1,53 @@
 # FEAT-IAM-012：外部身份、通知与组织治理
 
-- 状态：最小安全邮件通知S1已获用户授权；S1a封闭模板/SMTP传输及S1b私有配置/验证码材料已有固定提交独立CI。S1b首条邮箱验证、持久投递/重试及受限worker已固定推送`07aa50627318708ed4d3ac9ce481b1e5829669d6`，通过下述本地真实门禁；2026-09-20由GitHub API核实[Verification35504960145](https://github.com/xiak/matrix/actions/runs/35504960145)精确SHA，go、node-process、authority-storage、authority-runtime、authority-process五项全部completed/success。installation已接入私有通道输入、安装归属材料、受限通知进程、独立邮件出口及签名镜像；首条联系人验证、SMTP/Maildir实收、MFA安全通知和同profile生命周期累计进入`64/34/3+r11`签名组合，并由`ed2835db`完整独立CI确认。该首地址/渠道切片已验收；S1c地址替换的独立命令、目的限定StepUp、原子切换和双向告警已在`65/35/3+r12`完成生产实现，并通过contract/race、PG18空白安装、准确前序保留数据、独立多进程、双地址真实Postfix、真实浏览器以及签名同profile安装/升级/回滚/恢复与引擎重启门禁，因此S1c已验收。其余外部身份、完整通知/订阅、短信与组织治理保持Deferred。
-- Owner：IAM负责S1的地址验证、目的限定通知意图/投递和重试；installation负责受保护SMTP及必要私有材料配置，UX/UI负责本人交互。其他外部来源与计费保持各自业务边界。
+- 状态：最小安全邮件通知S1已获用户授权；S1a封闭模板/SMTP传输及S1b私有配置/验证码材料已有固定提交独立CI。S1b首条邮箱验证、持久投递/重试及受限worker已固定推送`07aa50627318708ed4d3ac9ce481b1e5829669d6`，通过下述本地真实门禁；2026-09-20由GitHub API核实[Verification35504960145](https://github.com/xiak/matrix/actions/runs/35504960145)精确SHA，go、node-process、authority-storage、authority-runtime、authority-process五项全部completed/success。installation已接入私有通道输入、安装归属材料、受限通知进程、独立邮件出口及签名镜像；首条联系人验证、SMTP/Maildir实收、MFA安全通知和同profile生命周期累计进入`64/34/3+r11`签名组合，并由`ed2835db`完整独立CI确认。该首地址/渠道切片已验收；S1c地址替换的独立命令、目的限定StepUp、原子切换和双向告警已在`65/35/3+r12`完成生产实现，并通过contract/race、PG18空白安装、准确前序保留数据、独立多进程、双地址真实Postfix、真实浏览器以及签名同profile安装/升级/回滚/恢复与引擎重启门禁，因此S1c已验收。用户 OIDC 与 SAML 已通过隔离 Keycloak 联调，生产域名和身份源由安装方另行登记。其余外部身份、短信与组织治理按下表管理。
+- Owner：IAM 负责身份源信任、映射与本地会话，以及 S1 的地址验证、目的限定通知意图/投递和重试；installation负责受保护SMTP及必要私有材料配置，UX/UI负责本人交互。其他外部来源与计费保持各自业务边界。
 - S1a不等于完整S1或其他外部能力已实现；缺少前置时不提供假入口或伪成功。
 
 ## 需求、前置与验收
 
 | ID | 完整需求 | 当前前置缺口 | 启用条件与真实验收 |
 | --- | --- | --- | --- |
-| IAM-EXT-01 | 用户 SAML SSO，既有 User 映射、metadata/cert 轮换、签名/assertion/replay/logout | 无获准运行的企业 IdP/正式域名 | 有隔离 Keycloak/ADFS/Okta 之一与受信 TLS；双账号错误 issuer/audience/recipient/时窗/重放均拒绝 |
-| IAM-EXT-02 | 用户 OIDC SSO，authorization code+PKCE、state/nonce、账号映射 | 无获准 IdP/client registration | 正式 issuer/JWKS/redirect 注册和轮换，CSRF/mix-up/坏 JWT/失效账户测试 |
+| IAM-EXT-01 | 用户 SAML SSO、既有用户映射、签名校验与退出 | 已验证 Keycloak 持久 NameID，正式证书需安装方登记 | 见下方用户身份联合。自动元数据轮换待验收 |
+| IAM-EXT-02 | 用户 OIDC SSO、授权码与 PKCE、来源和账号映射 | 已验证 Keycloak 机密客户端，正式站点需独立注册 | 见下方用户身份联合。密钥轮换覆盖协议测试 |
 | IAM-EXT-03 | 角色 SAML/OIDC SSO，外部声明→Role trust→STS，无长期本地密码 | EXT-01/02 与 Role/STS | 真实企业用户断言、多角色选择和短期会话，原始身份审计，错 claim 不得任意选角色 |
 | IAM-EXT-04 | 微信/企业微信关联导入、范围、解除、登录保护 | 第三方企业主体、审核凭据、回调/消息通道 | 获准沙箱/企业账号；真实导入/撤销/断联、账号绑定证明与隐私最小化 |
 | IAM-EXT-05 | Passkey/WebAuthn 登录与管理 | 正式可信 origin/RP ID 与真实设备 | 注册/认证/跨 origin 拒绝/删除、设备丢失恢复及浏览器硬件门禁；不以纯 mock 通过 |
 | IAM-EXT-06 | 跨账号协作者和角色承担，外部主体确认与信任双边撤销 | 本轮先关闭跨账号信任 | 两个真实账号、受邀同意、错主体/外部 ID、任一侧撤销、原始身份和资源归属完整 |
 | IAM-EXT-07 | NotificationContact、消息订阅、手机号/邮件验证与短信 MFA | S1 的首条邮箱验证、持久投递/重试、受保护安装通道、真实 SMTP/Maildir、MFA 安全通知及地址替换已经按本文件证据验收；通用消息订阅、手机号验证与短信 MFA 仍延期 | S1按下述真实门禁；未验证地址不绑定，联系人不能认证/授权，邮件不替代MFA因子 |
 | IAM-EXT-08 | 跨账号组织树、SCP 类上限继承 | [企业归属和首租户本地目录](FEAT-IAM-003-account-identities.md#企业归属与本地目录)不产生跨账号继承权威 | 真实组织层次、上限交集/显式 Deny、成员移动与并发撤销、root 与服务例外封闭定义 |
-| IAM-EXT-09 | LDAP 目录连接和 SCIM 用户、组同步 | 尚无受信外部目录、映射及离职回收约定 | 隔离目录验证来源绑定、同名冲突、重放、禁用和撤权。与 SSO 一并延后，当前本地操作没有外部同步副作用 |
+| IAM-EXT-09 | LDAP 目录连接和 SCIM 用户、组同步 | 尚无受信外部目录、映射及离职回收约定 | 隔离目录验证来源绑定、同名冲突、重放、禁用和撤权。目录同步仍延期，联合登录不导入用户和组 |
 | IAM-EXT-09 | 跨账号资源策略/ACL、匿名访问 | 没有声明支持的业务资源 owner | 至少一个真实产品声明协议，两侧许可、ACL 组合、匿名限制和列举隔离完整 |
 | IAM-EXT-10 | 支付/账单/实名/账号关闭/销毁审批 | 本产品无商业计费和销毁编排 | 独立业务权威、可审计批准/延迟删除、资源保留和法律要求确认 |
 | IAM-EXT-11 | 多地域策略分发、缓存水位与撤销 SLA | 无多故障域部署/复制机制 | 真实断网/延迟/分区/旧缓存攻击，撤销承诺和失败关闭；不能用本机缓存模拟宣称公有云规模 |
 | IAM-EXT-12 | 自定义外部 MFA、风险地理/异常登录引擎 | 缺可信因子/风险数据来源 | 因子专用认证、重放/时效/失联策略、真实数据与申诉机制 |
 | IAM-EXT-13 | 特殊 Agent/企业中心身份类型 | 产品语义和凭据生命周期未公开/未定义 | 独立确认主体来源、权限/凭据/删除语义，不能按外部 API 枚举臆造 |
+
+## 用户身份联合
+
+### 目标与权责
+
+企业可让已开户的成员使用 Keycloak 单点登录，随时通过原有 IAM 用户组收回权限。租户主账号保留本地登录和恢复通道。平台安装账号、租户 Root、角色和服务身份不能映射为联合用户。托管服务的开通、隔离、保留和销毁由 [FEAT-010](../FEAT-010-product-foundation-shell.md) 负责。产品开通不会建立 IAM 信任，退订产品也不会级联删除 IAM 用户、组或历史记录。
+
+- 安装方登记允许使用的身份源和回调地址。IAM 协议适配器校验外部证明，身份用例负责来源版本、绑定、会话签发和撤销事务。授权始终使用当前 Account 内的用户、组和策略。拒绝按邮箱、显示名、外部组或角色自动开户或赋权。
+- 本租户使用本地凭据登录的 Root 才能读取配置并替换绑定。每个来源至多 100 对，启用至少一对。主体为 1～255 个非空格可打印 ASCII 字符，区分大小写。主体与用户在同一来源内均须唯一。只接纳本租户现有、启用、无需强制改密的普通用户。停用时可保留原有失效映射，便于清理。
+- 会话签发时重新检查租户、用户、凭据、密码到期和本地 MFA 状态。需要本地 MFA 或已绑定 TOTP 的成员继续使用本地认证。外部断言不能替代该步骤。联合会话遵守本地闲置及绝对期限。设置变更以来源为单位失效，重新启用不会复活旧会话。
+
+### 接入约定
+
+1. 先备份并在副本验证 IAM 增量迁移。`000028_federation` 新增强制租户行隔离的来源、变更回执和登录关联表，扩展会话认证方式与资格校验。保留原账号、凭据和会话。回执保存操作者、意图摘要、版本、启用状态、数量和时间。会话签发和撤销复用 IAM 审计事务。
+2. `MATRIX_BROWSER_ORIGIN` 指定精确的 HTTPS 站点。`MATRIX_IAM_FEDERATION_FILE` 可省略，此时没有可用来源。启用时由安装方提供私有普通文件，Linux 权限 `0600`，最大 2 MiB。JSON 数组含 1～128 项，公共字段为 `accountId`、`providerId`、`displayName`、`protocol`、`issuer`、`clientId`。`providerId` 符合 `^[a-z][a-z0-9-]{0,62}$` 且保留 `start` 和 `logout`。`issuer` 固定为 `https://<host[:port]>/realms/<realm>`，同一 issuer 下客户端标识不可复用。安装账号不能登记。变更文件后须重启 IAM，协议、站点、issuer 或客户端变化时重新确认绑定。
+3. 在 Keycloak 精确登记 `/api/iam/v1/auth/federation/{accountId}/{providerId}/callback` 和同级 `signed-out`，使用上述站点与租户专属客户端。`OIDC` 提供 `clientSecret`，私有 CA 可用 `tlsRoot` PEM。`SAML` 提供 `idpCertificate` 的 Base64 DER、`signingCertificate` 和 `signingKey` 的 PEM。管理员从受信的身份源取得稳定主体，OIDC 使用 `sub`，SAML 使用持久 NameID。私钥、客户端密钥和上游令牌不进入配置 API 或浏览器身份。
+4. `GET /v1/auth/federation` 返回自身租户的来源，`POST /v1/auth/federation/{providerId}` 要求 `requestId`、`expectedVersion`、`enabled` 和完整 `bindings`，每项包含 `subject` 和 `userId`。同意图重放不重复变更，过期版本或复用请求号改变意图均拒绝。来源读锁延续至签发事务结束，停用或重绑后拒绝旧版本的回调和会话。
+5. 浏览器同源 POST 到 `/v1/auth/federation/start` 或 `/v1/auth/federation/logout`，使用原有受保护的 Cookie 传输。IAM 按固定注册信息生成跳转。单次挑战绑定用途、浏览器、租户、来源和版本，5 分钟有效，单进程最多 4096 个待完成挑战。仅精确的跨站 SAML POST 回调可进入专用校验路径，不带授权头或会话传输标志。重放、错配、超时或丢失挑战均不能签发会话。
+6. OIDC 使用授权码、PKCE S256、state、nonce 和固定 JWKS 地址，核对签名、issuer、唯一 audience、azp 及时间。SAML 签名请求，校验响应签名、issuer、Destination、Recipient、Audience、InResponseTo、有效期和持久主体。联合会话的 `/v1/auth/me` 返回 `federation`，携带当前身份的 `/v1/auth/browser-session` 返回 `identity.federation`，均只包含协议与来源标识。退出先撤销本地会话，再到 Keycloak 做 OIDC 退出确认或 SAML 单点登出。外部退出未确认时提示用户。
+7. 正常下线顺序为先用本地 Root 停用来源并确认会话失效，再移除客户端与登记，最后依托管产品保留策略退订。单独断开 IdP 网络不能替代撤权。当前支持由 MATRIX 发起登录和退出，未覆盖 IdP 主动推送退出、跨节点共享挑战、SAML 元数据自动换证、角色 SSO、LDAP 或 SCIM。回调应落到发起进程，重启后进行中的登录须重来。
+
+### 隔离验收
+
+- 在 188 的独立 PostgreSQL 18.4 实例使用 `ad5b35e2d` 的 IAM 和迁移器经真实接口建立两家企业和两个租户。升级并重复验证后，账号 3、主体 12、Root 3、凭据 9、组 2、成员关系 0、会话 13，七表内容摘要与前序一致。联合配置生效后再次对照十表，含 81 个会话、29 条联合登录关联、4 个来源和 20 条变更回执，内容摘要相同。生产安装和已有开发库未参与写入。
+- `TestIAMEnterpriseDirectoryPostgres` 通过真实 PostgreSQL 的开户、绑定、重放、版本冲突、授权和撤销检查。真实 APISIX TLS 测试覆盖回调入口和常规浏览器请求边界。协议测试覆盖错误签名、错误来源、受众、时间、回调关联、OIDC 换钥及同一挑战并发消费。
+- 在两套控制台和真实 Keycloak 上，以两个租户分别验收。未绑定主体、错租户、映射 Root、非 Root 配置、旧版本回调均被拒绝。两种协议都完成首次登录、免重复输入、浏览器会话恢复和双端登出。同一会话的受保护查询随加组与撤组返回 `403 → 200 → 403`，未出现其他租户记录。停用来源后两个已有登录失效，重新启用后仍失效，本地密码会话继续有效。退出后再次访问需在 Keycloak 输入凭据。界面和窄屏证据归 FEAT-010。
 
 ## S1：最小安全邮件通知
 

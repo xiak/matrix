@@ -10,6 +10,7 @@
 
 | Donor | Commit | Worktree policy |
 | --- | --- | --- |
+| MATRIX user federation | `ad5b35e2ddddd0262b8aa6924ba41cedf9095f32` | `REUSE` IAM authority, account boundaries, local groups and policy evaluation. `ADAPT` the session mutation in `totp_authentication.go`, PostgreSQL `session_mfa_eligible` and the browser session projection for verified external sign-in. `REJECT` a synthetic password attempt, email matching, upstream grants and implicit platform trust. |
 | MATRIX user directory | `7a26d6559989770a1595ba990d6745a40302bcac` | `REUSE` IAM decision and policy evaluators. `ADAPT` compilation checks for a single sequential list request. `REJECT` digest-only hits, cached decisions and cross-request reuse. |
 | Legacy PaaS | `69336e51f94fa98f6aa278fa4c62382e224dbeaf` | Read only through Git object commands; exclude its worktree. |
 | IAM/Audit foundation donor | `f51d5ed19fd60e8c4e43500af5e669d67ae4ef7d` | Read only through Git object commands; exclude its worktree. |

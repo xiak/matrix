@@ -318,6 +318,24 @@ implicitly converts an existing installation.
 The execution adapter supports reviewed providers only. A new engine
 family needs a provider implementation and its own admission tests.
 
+Keycloak is an opt-in managed service. Only an explicit `keycloak` binding
+admits `keycloak-26.8` in `local-primary`. Its `keycloak-small` quota covers
+2,000 millicores, 3,072 MiB of memory and 20 GiB of storage. The worker
+resolves three distinct images from signed inventories. The product package
+owns Keycloak 26.8.4. The host supplies the product endpoint and PostgreSQL
+image. Each instance creates its own private database, application role,
+credentials, data directory and network. No platform data or database login
+is shared. This dependency does not put PostgreSQL on sale.
+
+The local provider advertises a loopback HTTPS issuer and keeps the database
+and health endpoint private. The operator must protect the bootstrap
+credential and retire `matrix_bootstrap` after creating a durable administrator.
+The realm administrator owns clients, external users and signing keys.
+[FEAT-IAM-012](iam/FEAT-IAM-012-external-integrations.md) owns the independent
+trust registration and revocation process. Disable IAM bindings before
+retiring a realm. Existing installations retain their selected products
+and local sign-in path without adding a Keycloak instance.
+
 The native operator supplies a product ID, an expected generation and
 independent trust roots. Installation verifies the bytes, product identity
 and dependency closure before staging. A successor must name the exact
@@ -437,6 +455,23 @@ tenant-authority, offline, upgrade/rollback/recovery, and
 `git diff --check` gates pass on the same committed worktree.
 
 ## Current implementation evidence
+
+On isolated host 188, `TestKeycloakRuntime` completed in 180.46 seconds.
+Two tenants provisioned instances with the same installation ID. Each
+reconciled a lost apply response. HTTPS discovery and SAML metadata resolved
+to the correct issuer and the realm signing keys differed. A bootstrap
+credential from the first instance returned `invalid_grant` and no token
+on the second. Stopping the first writer, taking a cold copy, deleting the
+instance and restoring it preserved its endpoint, realm signing key and
+administrator login. Terminating it left the second realm intact. Both
+terminations removed the respective data and credential directories.
+
+The release builder at `ef2aac6e2` assembled and verified test-signed
+Keycloak packages `v1.3.0` and `v1.3.1` with an exact predecessor link.
+Verification rejected both a different trust key and the Redis product ID.
+Both packages contained the same engine version. The runtime exercise
+covered the managed provider directly. An engine upgrade, a complete
+offline host deployment and a production release remain outside this evidence.
 
 In an isolated Chromium run, the local tenant root used the console to
 configure OIDC and SAML against managed Keycloak. A mismatched SAML subject
