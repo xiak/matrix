@@ -18,14 +18,17 @@ import styles from "./AccountAccessRenderer.module.css";
 import { AccountDirectoryReadFailure } from "./AccountReadBoundary";
 import { RelationshipLink, WorkspaceDelete, WorkspaceDetail } from "./AccessWorkspaceUi";
 
-const AccountUserRow = memo(function AccountUserRow({ cells, user, principalId, workspace, grants, checked, disabled, onSelect, onOpen }: {
+type DirectoryCellsProps = {
   cells: ReturnType<typeof useDirectoryCells>; user: DirectoryUser; principalId: string; workspace: AccessWorkspace | null;
-  grants?: { direct: number; inherited: number }; checked: boolean; disabled: boolean;
-  onSelect(id: string, checked: boolean): void; onOpen(view: AccountAccessView, id?: string): void;
-}) {
-  const { t, w, batch } = cells;
-  return <tr data-selected={checked || undefined}>
-    <TableSelectionCell label={batch("selectUser", { name: user.loginName })} checked={checked} disabled={disabled} onChange={(next) => onSelect(user.id, next)} />
+  grants?: { direct: number; inherited: number };
+  onOpen(view: AccountAccessView, id?: string): void;
+};
+
+// A pending query changes selection eligibility immediately. Keep the
+// identity, access and grant cells stable while only that checkbox changes.
+const DirectoryCells = memo(function DirectoryCells({ cells, user, principalId, workspace, grants, onOpen }: DirectoryCellsProps) {
+  const { t, w } = cells;
+  return <>
     <td><div className={styles.userIdentity}>
       {user.canRead ? <Table.PrimaryAction aria-label={t("viewUser", { name: user.loginName })} onClick={() => onOpen("users", user.id)}>{user.loginName}</Table.PrimaryAction> : <strong>{user.loginName}</strong>}
       {user.name && user.name !== user.loginName ? <span className={styles.userDisplayName}>{user.name}</span> : null}
@@ -41,10 +44,21 @@ const AccountUserRow = memo(function AccountUserRow({ cells, user, principalId, 
       {user.attachments.length > 2 ? <RelationshipLink view="users" id={user.id} tab="policies" enabled={user.canRead}>{t("morePolicyAttachments", { count: user.attachments.length - 2 })}</RelationshipLink> : null}
     </> : cells.none}</div>}</td>
     <td>{user.state ? cells.states[user.state] : t("unknown")}</td>
+  </>;
+});
+
+const AccountUserRow = memo(function AccountUserRow({ checked, disabled, onSelect, ...row }: DirectoryCellsProps & {
+  checked: boolean; disabled: boolean;
+  onSelect(id: string, checked: boolean): void;
+}) {
+  const { user, cells: { batch } } = row;
+  return <tr data-selected={checked || undefined}>
+    <TableSelectionCell label={batch("selectUser", { name: user.loginName })} checked={checked} disabled={disabled} onChange={(next) => onSelect(user.id, next)} />
+    <DirectoryCells {...row} />
   </tr>;
 });
 
-function AccountOwnerSummary({ scene, onOpen }: { scene: AccountAccessScene; onOpen(): void }) {
+const AccountOwnerSummary = memo(function AccountOwnerSummary({ scene, onOpen }: { scene: AccountAccessScene; onOpen(): void }) {
   const t = useTranslations("AccountAccess");
   const owner = scene.accountOwner;
   return <section className={styles.accountOwner} aria-label={t("resourceOwner")}>
@@ -62,7 +76,7 @@ function AccountOwnerSummary({ scene, onOpen }: { scene: AccountAccessScene; onO
       <span>{t("ownerGrantSummary")}</span>
     </div>
   </section>;
-}
+});
 
 function PreviewUserDeletionReceipt({ user }: { user: DirectoryUser }) {
   const t = useTranslations("AccountAccess");
@@ -83,6 +97,7 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   const toolbarLabels = useTableToolbarLabels();
   const access = useAccountAccess();
   const workspace = access.workspace;
+  const openOwner = useCallback(() => onOpen("users", scene.accountOwner.id), [onOpen, scene.accountOwner.id]);
   const directoryFailed = Boolean(scene.directoryFailures?.users);
   const { userDirectoryView } = access;
   const params = useDirectoryQuery();
@@ -106,20 +121,19 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   const cursorMode = cursorPage > 1 || !scene.directoryComplete;
   const pageSource = !cursorMode && state === "all" && role === "all"
     && scene.canListUsers && !directoryFailed && !entityId ? scene : null;
-  // Finish the native input edit before attaching a large table. Reusing
-  // rows saves React work but attaching them during the edit forces layout.
-  // Coalesce clears at the next paint. Commit the prepared rows in that
-  // frame instead of racing a separate scheduler task against the paint.
-  const [restoreFrom, setRestoreFrom] = useState("");
+  // Keep the text control live. A complete local page can apply the latest
+  // edit once before paint, without racing a separate render against layout.
+  // null means no pending edit. An empty string is a real previous query.
+  const frameSearch = Boolean(pageSource) && pageSize > defaultTablePageSize;
+  const [heldQuery, setHeldQuery] = useState<string | null>(null);
   useLayoutEffect(() => {
-    if (!restoreFrom) return;
-    const frame = requestAnimationFrame(() => flushSync(() => setRestoreFrom("")));
+    if (heldQuery === null) return;
+    const frame = requestAnimationFrame(() => flushSync(() => setHeldQuery(null)));
     return () => cancelAnimationFrame(frame);
-  }, [restoreFrom]);
-  const largePage = pageSize > defaultTablePageSize;
-  const deferSearch = !scene.directoryComplete || largePage;
-  const pendingQuery = useDeferredValue(deferSearch ? restoreFrom || query : "");
-  const deferredQuery = pageSource && !query ? restoreFrom : deferSearch ? pendingQuery : query;
+  }, [heldQuery]);
+  const deferSearch = !frameSearch && (!scene.directoryComplete || pageSize > defaultTablePageSize);
+  const pendingQuery = useDeferredValue(deferSearch ? query : "");
+  const deferredQuery = frameSearch ? heldQuery ?? query : deferSearch ? pendingQuery : query;
   const filtering = deferredQuery !== query;
   useEffect(() => { if (!entityId) userDirectoryView.remember({ query, state, role }); }, [userDirectoryView, query, state, role, entityId]);
   const createRef = useRef<HTMLButtonElement>(null);
@@ -160,7 +174,7 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
     if (linked) replaceDirectoryQuery(changes);
   };
   const changeSearch = (value: string) => changeFilter(() => {
-    setRestoreFrom(!value && pageSource && largePage ? deferredQuery : "");
+    setHeldQuery(frameSearch && value !== deferredQuery ? deferredQuery : null);
     setQuery(value);
   }, { q: value || null });
   const detail = entityId ? scene.users.find((user) => user.id === entityId) ?? (deleting?.id === entityId ? deleting : undefined) : undefined;
@@ -289,7 +303,7 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
           actions: userBatchActions.map((action) => { const reason = userBatchDisabledReason(action, batchContext); return { id: action, label: batch(`actions.${action}`), danger: action === "delete", disabledReason: reason ? batch(`reasons.${reason}`) : undefined, onSelect: () => setBatchOperation({ action, users: checkedUsers }) }; }) }}
         primary={scene.canCreateUsers ? { id: "create", label: t("createUser"), icon: <Plus aria-hidden="true" />, disabled: access.busy || access.loading, onSelect: onCreate } : undefined}
       />} />
-      <AccountOwnerSummary scene={scene} onOpen={() => onOpen("users", scene.accountOwner.id)} />
+      <AccountOwnerSummary scene={scene} onOpen={openOwner} />
       <TableToolbar labels={toolbarLabels} search={{ label: t("searchUsers"), placeholder: t("searchUsersPlaceholder"), value: query, onChange: changeSearch }}
         status={directoryFailed ? undefined : [t("userResults", { shown: filtered.length, loaded: scene.users.length }), ...(checkedUsers.length ? [batch("selected", { count: checkedUsers.length })] : [])].join(" · ")} filters={[
           { id: "state", label: t("filterUserState"), value: state, onChange: (value) => changeFilter(() => setState(value), { state: value }), options: [{ value: "all", label: t("allStates") }, { value: "enabled", label: t("enabledUserFilter") }, ...(["active", "passwordChangeRequired", "disabled"] as const).map((value) => ({ value, label: t(`states.${value}`) }))] },

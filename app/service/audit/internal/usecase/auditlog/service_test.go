@@ -323,6 +323,18 @@ func TestAuditUsecasesFailClosedBeforeMutation(t *testing.T) {
 	if _, err := service.Ingest(context.Background(), producerCredential, event); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("substituted event digest was accepted: %v", err)
 	}
+	// A proof for the first item cannot stand in for later events.
+	second := event
+	second.EventID = "event-other"
+	_, iam.proofDigest, err = auditv1.CanonicalizeEvent(auditv1.SourceIAM, event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := auditv1.IngestBatchRequest{Events: []auditv1.Event{event, second}}
+	rejected, err := service.IngestBatch(context.Background(), producerCredential, request)
+	if !errors.Is(err, ErrUnavailable) || len(rejected.Results) != 0 || len(transaction.records[authority.TenantChain(event.TenantID)]) != 0 {
+		t.Fatalf("batch admitted a substituted second proof or mutated the chain: %v", err)
+	}
 	iam.proofDigest = ""
 	if _, err := service.Ingest(context.Background(), producerCredential, event); err != nil {
 		t.Fatalf("seed Audit record: %v", err)

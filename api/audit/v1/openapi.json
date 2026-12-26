@@ -11927,6 +11927,48 @@
         "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
         "type": "string"
       },
+      "IngestBatchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "type": "object"
+      },
+      "IngestBatchResult": {
+        "additionalProperties": false,
+        "properties": {
+          "apiVersion": {
+            "const": "audit.matrix.xiak.com/v1"
+          },
+          "kind": {
+            "const": "IngestBatchResult"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/IngestionResult"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "apiVersion",
+          "kind",
+          "results"
+        ],
+        "type": "object"
+      },
       "IngestionOutcome": {
         "enum": [
           "ACCEPTED",
@@ -12949,6 +12991,66 @@
           }
         ],
         "summary": "Ingest a sanitized event from its authenticated source"
+      }
+    },
+    "/v1/events:ingestBatch": {
+      "post": {
+        "operationId": "ingestAuditBatch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IngestBatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestBatchResult"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "security": [
+          {
+            "ServiceCredential": []
+          }
+        ],
+        "summary": "Commit distinct IAM events for one chain atomically in request order"
       }
     },
     "/v1/exchange:execute": {

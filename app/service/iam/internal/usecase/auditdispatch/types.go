@@ -56,14 +56,15 @@ type Snapshot struct {
 }
 
 type Repository interface {
-	// CompleteAndClaim commits the previous outcome and at most one new
-	// lease together. A nil outcome starts a drain. Empty still commits.
-	CompleteAndClaim(context.Context, string, time.Duration, *Completion) (Claim, bool, error)
+	// CompleteAndClaim commits every fenced outcome together with up to
+	// limit new leases. Empty results still commit the final receipts.
+	CompleteAndClaim(context.Context, string, time.Duration, []Completion, int) ([]Claim, error)
 	Snapshot(context.Context) (Snapshot, error)
 }
 
 type AuditIngestor interface {
 	Ingest(context.Context, auditv1.Event) error
+	IngestBatch(context.Context, auditv1.IngestBatchRequest) error
 }
 
 type Config struct {

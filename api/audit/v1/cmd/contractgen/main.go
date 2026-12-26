@@ -71,6 +71,10 @@ func buildPaths() object {
 			"getAuditReadiness", "Get Audit readiness", "Readiness", []any{},
 		)},
 		"/v1/events": object{"post": ingestOperation()},
+		"/v1/events:ingestBatch": object{"post": mutationOperation(
+			"ingestAuditBatch", "Commit distinct IAM events for one chain atomically in request order",
+			"IngestBatchRequest", "IngestBatchResult", "200", []any{object{"ServiceCredential": []string{}}},
+		)},
 		"/v1/sites:execute": object{"post": mutationOperation(
 			"executeSiteControl", "Review, approve, revoke or verify a bound Linux file source",
 			"SiteRequest", "SiteStatus", "200", []any{object{"UserSession": []string{}}},
@@ -215,6 +219,8 @@ func structContracts() map[string]reflect.Type {
 		"Event":                     openapi31.StructType[auditv1.Event](),
 		"AuditRecord":               openapi31.StructType[auditv1.AuditRecord](),
 		"IngestionResult":           openapi31.StructType[auditv1.IngestionResult](),
+		"IngestBatchRequest":        openapi31.StructType[auditv1.IngestBatchRequest](),
+		"IngestBatchResult":         openapi31.StructType[auditv1.IngestBatchResult](),
 		"SiteRequest":               openapi31.StructType[auditv1.SiteRequest](),
 		"SiteStatus":                openapi31.StructType[auditv1.SiteStatus](),
 		"SiteObservation":           openapi31.StructType[auditv1.SiteObservation](),
@@ -285,7 +291,8 @@ func applySemanticOverlays(schemas object) {
 	kinds := map[string]string{
 		"TimelinePage": "AuditTimelinePage",
 		"Event":        "AuditEvent", "AuditRecord": "AuditRecord",
-		"IngestionResult": "IngestionResult", "RecordPage": "AuditRecordPage",
+		"IngestBatchResult": "IngestBatchResult",
+		"IngestionResult":   "IngestionResult", "RecordPage": "AuditRecordPage",
 		"ChainVerification": "ChainVerification", "Readiness": "Readiness",
 		"InstallationVerification": "InstallationVerification",
 	}
@@ -297,6 +304,10 @@ func applySemanticOverlays(schemas object) {
 		properties["kind"] = object{"const": kind}
 	}
 
+	for owner, name := range map[string]string{"IngestBatchRequest": "events", "IngestBatchResult": "results"} {
+		items := schemas[owner].(object)["properties"].(object)[name].(object)
+		items["minItems"], items["maxItems"] = 1, auditv1.MaxIngestBatch
+	}
 	schemas["TimelinePage"].(object)["properties"].(object)["entries"].(object)["maxItems"] = auditv1.MaxPageSize
 	entry := schemas["TimelineEntry"].(object)
 	entry["properties"].(object)["resourceId"] = openapi31.Ref("ID")

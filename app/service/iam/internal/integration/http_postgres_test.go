@@ -35400,6 +35400,45 @@ func proveIAMOutboxClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, co
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The entire advance must fail if even the last lease is stale.
+	const batchOwner = "iam-batch-owner"
+	claims, err := repository.CompleteAndClaim(ctx, batchOwner, time.Minute, nil, auditv1.MaxIngestBatch)
+	if err != nil || len(claims) != auditv1.MaxIngestBatch {
+		t.Fatal("expected a full group of independent leases", len(claims), err)
+	}
+	acks := make([]auditdispatch.Completion, len(claims))
+	for k, c := range claims {
+		acks[k] = auditdispatch.Completion{EventID: c.EventID, WorkerID: batchOwner, FencingToken: c.FencingToken, Outcome: auditdispatch.OutcomeDelivered}
+	}
+	acks[len(acks)-1].FencingToken++
+	if next, err := repository.CompleteAndClaim(ctx, batchOwner, time.Minute, acks, 2); !errors.Is(err, auditdispatch.ErrStaleLease) || len(next) != 0 {
+		t.Fatal("partial stale batch accepted", err)
+	}
+	// Every original lease must still be completable. Put these fixtures back
+	// on the ready queue before testing the independent single-slot handoff.
+	for _, c := range claims {
+		if err := repository.Complete(ctx, auditdispatch.Completion{EventID: c.EventID, WorkerID: batchOwner,
+			FencingToken: c.FencingToken, Outcome: auditdispatch.OutcomeRetry, RetryDelay: time.Hour}); err != nil {
+			t.Fatal("partial acknowledgement after stale fence", err)
+		}
+		if result, err := admin.Exec(ctx, "UPDATE iam.audit_outbox SET next_attempt_at=now() WHERE event_id=$1 AND status='RETRY'", c.EventID); err != nil || result.RowsAffected() != 1 {
+			t.Fatal("requeue failed", err)
+		}
+	}
+	one := func(worker string, duration time.Duration, previous *auditdispatch.Completion) (auditdispatch.Claim, bool, error) {
+		var receipts []auditdispatch.Completion
+		if previous != nil {
+			receipts = append(receipts, *previous)
+		}
+		got, err := repository.CompleteAndClaim(ctx, worker, duration, receipts, 1)
+		if len(got) == 0 {
+			return auditdispatch.Claim{}, false, err
+		}
+		if len(got) > 1 {
+			t.Fatal("single slot received excess work")
+		}
+		return got[0], true, err
+	}
 	var tenantClaim, platformClaim auditdispatch.Claim
 	var previous *auditdispatch.Completion
 	var previousOwner iamv1.AccountID
@@ -35409,7 +35448,7 @@ func proveIAMOutboxClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, co
 		if count >= 2048 {
 			t.Fatal("IAM claim fixture exceeded its bounded event budget")
 		}
-		claim, found, err := repository.CompleteAndClaim(ctx, "iam-http-scope-worker", 10*time.Second, previous)
+		claim, found, err := one("iam-http-scope-worker", 10*time.Second, previous)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -35434,23 +35473,23 @@ func proveIAMOutboxClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, co
 			if _, err := admin.Exec(ctx, "UPDATE iam.audit_outbox SET next_attempt_at=now() WHERE event_id=$1 AND status='RETRY'", claim.EventID); err != nil {
 				t.Fatal(err)
 			}
-			retry, found, err := repository.CompleteAndClaim(ctx, "iam-lost-worker", time.Minute, nil)
+			retry, found, err := one("iam-lost-worker", time.Minute, nil)
 			if err != nil || !found || retry.EventID != claim.EventID || retry.FencingToken <= claim.FencingToken {
 				t.Fatal("oldest due retry unavailable", err)
 			}
 			if _, err := admin.Exec(ctx, "UPDATE iam.audit_outbox SET lease_expires_at=now() WHERE event_id=$1 AND status='IN_FLIGHT'", claim.EventID); err != nil {
 				t.Fatal(err)
 			}
-			claim, found, err = repository.CompleteAndClaim(ctx, owner, time.Minute, nil)
+			claim, found, err = one(owner, time.Minute, nil)
 			if err != nil || !found || claim.EventID != retry.EventID || claim.FencingToken <= retry.FencingToken {
 				t.Fatal("expired claim could not be recovered", err)
 			}
 			lost := &auditdispatch.Completion{EventID: retry.EventID,
 				WorkerID: "iam-lost-worker", FencingToken: retry.FencingToken, Outcome: auditdispatch.OutcomeDelivered}
-			if _, found, err := repository.CompleteAndClaim(ctx, lost.WorkerID, time.Minute, lost); !errors.Is(err, auditdispatch.ErrStaleLease) || found {
+			if _, found, err := one(lost.WorkerID, time.Minute, lost); !errors.Is(err, auditdispatch.ErrStaleLease) || found {
 				t.Fatal("stale worker advanced the queue", err)
 			}
-			if _, found, err := repository.CompleteAndClaim(ctx, owner, time.Minute, lost); err == nil || found {
+			if _, found, err := one(owner, time.Minute, lost); err == nil || found {
 				t.Fatal("worker submitted another owner's completion")
 			}
 			// Reject the next lease at commit, after both statements have run.
@@ -35463,7 +35502,7 @@ func proveIAMOutboxClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, co
 				t.Fatal(err)
 			}
 			ack := &auditdispatch.Completion{EventID: claim.EventID, WorkerID: owner, FencingToken: claim.FencingToken, Outcome: auditdispatch.OutcomeDelivered}
-			if _, found, err := repository.CompleteAndClaim(ctx, owner, time.Minute, ack); err == nil || found || !strings.Contains(err.Error(), "injected lease commit failure") {
+			if _, found, err := one(owner, time.Minute, ack); err == nil || found || !strings.Contains(err.Error(), "injected lease commit failure") {
 				t.Fatal("uncommitted claim escaped", err)
 			}
 			if _, err := admin.Exec(ctx, `DROP TRIGGER reject_test_lease ON iam.audit_outbox; DROP FUNCTION iam.reject_test_lease()`); err != nil {
@@ -35514,7 +35553,7 @@ func proveIAMOutboxClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, co
 			claim.AccountID, event.EventID, string(encoded)); err != nil {
 			t.Fatal(err)
 		}
-		if _, found, err := repository.CompleteAndClaim(ctx, "iam-http-scope-worker", 10*time.Second, nil); err == nil || found {
+		if _, found, err := one("iam-http-scope-worker", 10*time.Second, nil); err == nil || found {
 			t.Fatal("forged chain scope escaped the claimed-event boundary")
 		}
 		var rejected bool

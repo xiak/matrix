@@ -47,11 +47,13 @@ describe("shared themed controls", () => {
     search.focus();
     fireEvent.keyDown(search, { key: "Escape", isComposing: true });
     expect(search.value).toBe("redis");
+    expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
     escape.mockClear();
     await user.keyboard("{Escape}");
     expect(search.value).toBe("");
     expect(document.activeElement).toBe(search);
     expect(escape).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
     await user.keyboard("{Escape}");
     expect(escape).toHaveBeenCalledOnce();
   });

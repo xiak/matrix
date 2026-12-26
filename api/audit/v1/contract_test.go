@@ -662,7 +662,7 @@ func TestServiceRoleSessionIssuanceRequiresExactServiceActor(t *testing.T) {
 
 func TestAuditWireTypesHaveNoArbitraryPayloadEscapeHatch(t *testing.T) {
 	roots := []reflect.Type{
-		reflect.TypeOf(Event{}), reflect.TypeOf(AuditRecord{}), reflect.TypeOf(IngestionResult{}),
+		reflect.TypeOf(Event{}), reflect.TypeOf(AuditRecord{}), reflect.TypeOf(IngestionResult{}), reflect.TypeOf(IngestBatchRequest{}), reflect.TypeOf(IngestBatchResult{}),
 		reflect.TypeOf(QueryRecordsRequest{}), reflect.TypeOf(RecordPage{}),
 		reflect.TypeOf(VerifyChainRequest{}), reflect.TypeOf(ChainVerification{}),
 		reflect.TypeOf(VerifyInstallationRequest{}), reflect.TypeOf(InstallationVerification{}),
@@ -677,6 +677,7 @@ func TestAuditOpenAPISecurityDerivesSourceAndTenantFromCredentials(t *testing.T)
 	document := loadAuditOpenAPI(t)
 	paths := mustAuditObject(t, document["paths"], "paths")
 	assertAuditSecurity(t, paths, "/v1/events", "ServiceCredential")
+	assertAuditSecurity(t, paths, "/v1/events:ingestBatch", "ServiceCredential")
 	assertAuditSecurity(t, paths, "/v1/records:query", "UserSession")
 	assertAuditSecurity(t, paths, "/v1/integrity:verify", "UserSession")
 	assertAuditSecurity(t, paths, "/v1/platform/records:query", "UserSession")
