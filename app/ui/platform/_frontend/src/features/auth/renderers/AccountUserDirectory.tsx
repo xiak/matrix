@@ -103,8 +103,13 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   const [deleting, setDeleting] = useState<DirectoryUser | null>(null);
   const [deleted, setDeleted] = useState<DirectoryUser | null>(null);
   const deletionNavigationStarted = useRef(false);
-  // Keep input paint ahead of large table layout, including on clear.
-  const deferSearch = !scene.directoryComplete || pageSize > defaultTablePageSize;
+  const cursorMode = cursorPage > 1 || !scene.directoryComplete;
+  const pageSource = !cursorMode && state === "all" && role === "all"
+    && scene.canListUsers && !directoryFailed && !entityId ? scene : null;
+  // Clearing into the prepared first page only reattaches its rows. Keep
+  // large searches and cursor or filtered results interruptible.
+  const restoreFirstPage = pageSource !== null && query === "";
+  const deferSearch = !restoreFirstPage && (!scene.directoryComplete || pageSize > defaultTablePageSize);
   const pendingQuery = useDeferredValue(deferSearch ? query : "");
   const deferredQuery = deferSearch ? pendingQuery : query;
   const filtering = deferredQuery !== query;
@@ -184,15 +189,12 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   }, [associations, role, scene.users, searchText, state, words, workspace]);
   const hasFilters = Boolean(query || state !== "all" || role !== "all");
   const clearFilters = () => changeFilter(() => { setQuery(""); setState("all"); setRole("all"); }, { state: "all", association: null, q: null });
-  const cursorMode = cursorPage > 1 || !scene.directoryComplete;
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pages);
   const visible = cursorMode ? filtered : filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   // Only a complete, authorized snapshot can reuse rows. Prepare additional
   // rows off-document at interruptible priority on page-size intent. A quick
   // confirmation works even when preparation has not started or finished.
-  const pageSource = !cursorMode && state === "all" && role === "all"
-    && scene.canListUsers && !directoryFailed && !entityId ? scene : null;
   const firstBody = useMemo(() => pageSource && typeof document !== "undefined" ? document.createElement("tbody") : null, [pageSource]);
   const firstPage = useMemo(() => pageSource?.users.slice(0, pageSize), [pageSource, pageSize]);
   const extraBody = useMemo(() => firstBody && pageSource && pageSource.users.length > defaultTablePageSize

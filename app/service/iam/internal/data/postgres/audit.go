@@ -28,10 +28,11 @@ func NewAuditOutboxRepository(pool *pgxpool.Pool) (*AuditOutboxRepository, error
 	return &AuditOutboxRepository{pool: pool}, nil
 }
 
-func (repository *AuditOutboxRepository) Claim(
+func (repository *AuditOutboxRepository) CompleteAndClaim(
 	ctx context.Context,
 	workerID string,
 	leaseDuration time.Duration,
+	previous *auditdispatch.Completion,
 ) (auditdispatch.Claim, bool, error) {
 	if repository == nil || repository.pool == nil {
 		return auditdispatch.Claim{}, false, errors.New("IAM Audit outbox repository is nil")
@@ -44,14 +45,29 @@ func (repository *AuditOutboxRepository) Claim(
 	var claim auditdispatch.Claim
 	var document []byte
 	var fencingToken int64
-	err := repository.pool.QueryRow(
-		ctx,
+	// SendBatch executes both statements in one implicit transaction.
+	// Close observes the commit, including when the queue just emptied.
+	var batch pgx.Batch
+	if previous != nil {
+		if previous.WorkerID != workerID || validateAuditCompletion(*previous) != nil {
+			return auditdispatch.Claim{}, false, errors.New("IAM Audit completion input is invalid")
+		}
+		queueAuditCompletion(&batch, *previous)
+	}
+	batch.Queue(
 		`SELECT tenant_id, event_id, event_document, attempts,
 		        fencing_token, lease_expires_at, installation_id
 		   FROM iam.claim_audit_event($1, $2)`,
-		workerID,
-		int(leaseDuration/time.Second),
-	).Scan(
+		workerID, int(leaseDuration/time.Second),
+	)
+	results := repository.pool.SendBatch(ctx, &batch)
+	if previous != nil {
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
+			return auditdispatch.Claim{}, false, auditCompletionError(err)
+		}
+	}
+	err := results.QueryRow().Scan(
 		&claim.AccountID,
 		&claim.EventID,
 		&document,
@@ -60,6 +76,10 @@ func (repository *AuditOutboxRepository) Claim(
 		&claim.LeaseExpiresAt,
 		&claim.InstallationID,
 	)
+	defer clear(document)
+	if closeErr := results.Close(); closeErr != nil {
+		return auditdispatch.Claim{}, false, fmt.Errorf("commit IAM Audit outbox: %w", closeErr)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auditdispatch.Claim{}, false, nil
 	}
@@ -73,7 +93,6 @@ func (repository *AuditOutboxRepository) Claim(
 	claim.FencingToken = uint64(fencingToken)
 	if auditv1.DecodeRequest(bytes.NewReader(document), &claim.Event) != nil ||
 		auditdispatch.ValidateClaim(claim) != nil {
-		clear(document)
 		completionErr := repository.Complete(ctx, auditdispatch.Completion{
 			EventID: claim.EventID, WorkerID: workerID, FencingToken: claim.FencingToken,
 			Outcome: auditdispatch.OutcomeDeadLetter, ErrorCode: "audit.event.corrupt",
@@ -81,7 +100,6 @@ func (repository *AuditOutboxRepository) Claim(
 		return auditdispatch.Claim{}, false,
 			errors.Join(errors.New("claimed IAM Audit event is corrupt"), completionErr)
 	}
-	clear(document)
 	return claim, true, nil
 }
 
@@ -95,6 +113,12 @@ func (repository *AuditOutboxRepository) Complete(
 	if ctx == nil || validateAuditCompletion(completion) != nil {
 		return errors.New("IAM Audit completion input is invalid")
 	}
+	var batch pgx.Batch
+	queueAuditCompletion(&batch, completion)
+	return auditCompletionError(repository.pool.SendBatch(ctx, &batch).Close())
+}
+
+func queueAuditCompletion(batch *pgx.Batch, completion auditdispatch.Completion) {
 	retrySeconds := 0
 	var errorCode any
 	if completion.Outcome == auditdispatch.OutcomeRetry {
@@ -103,8 +127,7 @@ func (repository *AuditOutboxRepository) Complete(
 	if completion.Outcome == auditdispatch.OutcomeDeadLetter {
 		errorCode = completion.ErrorCode
 	}
-	_, err := repository.pool.Exec(
-		ctx,
+	batch.Queue(
 		"SELECT iam.complete_audit_event($1, $2, $3, $4, $5, $6)",
 		string(completion.EventID),
 		completion.WorkerID,
@@ -113,6 +136,9 @@ func (repository *AuditOutboxRepository) Complete(
 		retrySeconds,
 		errorCode,
 	)
+}
+
+func auditCompletionError(err error) error {
 	if err != nil {
 		var postgresError *pgconn.PgError
 		if errors.As(err, &postgresError) && postgresError.Code == "40001" {

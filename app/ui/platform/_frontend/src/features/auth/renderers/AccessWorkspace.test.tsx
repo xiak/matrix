@@ -463,6 +463,25 @@ describe("selection-driven user directory", () => {
     expect(screen.queryByRole("button", { name: "查看用户 operator-100" })).toBeNull();
   });
 
+  it("restores a large directory by keyboard without carrying a filtered selection", async () => {
+    const directory = Array.from({ length: 55 }, (_, index) => userAccess("operator-" + (100 + index)));
+    const { user } = await open("users", { users: directory, repository: { executeUserBatch: vi.fn() } });
+    await select(user, "每页条数", "50");
+    const search = screen.getByRole("searchbox", { name: "搜索用户" });
+    fireEvent.change(search, { target: { value: "operator-154" } });
+    await user.click(await screen.findByRole("checkbox", { name: "选择用户 operator-154" }));
+    expect(screen.getByText("已选 1 位用户")).toBeTruthy();
+    await user.click(search);
+    await user.keyboard("{Control>}a{/Control}{Backspace}");
+    const table = screen.getByRole("table", { name: "租户用户列表" });
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(50);
+    expect(table.getAttribute("aria-busy")).not.toBe("true");
+    expect(document.activeElement).toBe(search);
+    expect(screen.queryByText("已选 1 位用户")).toBeNull();
+    expect(screen.queryByText("operator-154")).toBeNull();
+    expect(screen.getByText("operator-100")).toBeTruthy();
+  });
+
   it("reviews additive user memberships and retains existing associations", async () => {
     const { user, repository } = await openBatch();
     await user.click(screen.getByRole("checkbox", { name: "选择当前筛选页的全部用户" }));

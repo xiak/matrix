@@ -56,8 +56,9 @@ type Snapshot struct {
 }
 
 type Repository interface {
-	Claim(context.Context, string, time.Duration) (Claim, bool, error)
-	Complete(context.Context, Completion) error
+	// CompleteAndClaim commits the previous outcome and at most one new
+	// lease together. A nil outcome starts a drain. Empty still commits.
+	CompleteAndClaim(context.Context, string, time.Duration, *Completion) (Claim, bool, error)
 	Snapshot(context.Context) (Snapshot, error)
 }
 
@@ -72,13 +73,6 @@ type Config struct {
 	InitialBackoff  time.Duration
 	MaxBackoff      time.Duration
 	MaxAttempts     int
-}
-
-type Result struct {
-	Claimed    bool
-	Delivered  bool
-	Retried    bool
-	DeadLetter bool
 }
 
 type Usecase struct {

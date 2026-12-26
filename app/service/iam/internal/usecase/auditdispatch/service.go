@@ -43,28 +43,38 @@ func NewUsecase(
 	return &Usecase{repository: repository, ingestor: ingestor, config: config}, nil
 }
 
-func (usecase *Usecase) DispatchOnce(ctx context.Context) (Result, error) {
+// DispatchAvailable drains ready events serially. A successful handoff
+// fences the last outcome before the next event can reach Audit. There is
+// never a transaction open during delivery or a queue of prefetched leases.
+func (usecase *Usecase) DispatchAvailable(ctx context.Context) error {
 	if usecase == nil || usecase.repository == nil || usecase.ingestor == nil {
-		return Result{}, errors.New("IAM Audit dispatch use case is nil")
+		return errors.New("IAM Audit dispatch use case is nil")
 	}
 	if ctx == nil {
-		return Result{}, errors.New("IAM Audit dispatch context is nil")
+		return errors.New("IAM Audit dispatch context is nil")
 	}
-	claim, found, err := usecase.repository.Claim(
-		ctx,
-		usecase.config.WorkerID,
-		usecase.config.LeaseDuration,
-	)
-	if err != nil {
-		return Result{}, fmt.Errorf("claim IAM Audit event: %w", err)
+	var previous *Completion
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		claim, found, err := usecase.repository.CompleteAndClaim(
+			ctx, usecase.config.WorkerID, usecase.config.LeaseDuration, previous,
+		)
+		if err != nil {
+			return fmt.Errorf("advance IAM Audit outbox: %w", err)
+		}
+		if !found {
+			return nil
+		}
+		if err := ValidateClaim(claim); err != nil {
+			return fmt.Errorf("validate claimed IAM Audit event: %w", err)
+		}
+		previous = usecase.deliver(ctx, claim)
 	}
-	if !found {
-		return Result{}, nil
-	}
-	if err := ValidateClaim(claim); err != nil {
-		return Result{}, fmt.Errorf("validate claimed IAM Audit event: %w", err)
-	}
-	result := Result{Claimed: true}
+}
+
+func (usecase *Usecase) deliver(ctx context.Context, claim Claim) *Completion {
 	deliveryContext, cancel := context.WithTimeout(ctx, usecase.config.DeliveryTimeout)
 	deliveryErr := usecase.ingestor.Ingest(deliveryContext, claim.Event)
 	cancel()
@@ -75,24 +85,17 @@ func (usecase *Usecase) DispatchOnce(ctx context.Context) (Result, error) {
 	switch {
 	case deliveryErr == nil:
 		completion.Outcome = OutcomeDelivered
-		result.Delivered = true
 	case terminalDeliveryError(deliveryErr):
 		completion.Outcome = OutcomeDeadLetter
 		completion.ErrorCode = "audit.delivery.rejected"
-		result.DeadLetter = true
 	case claim.Attempts >= usecase.config.MaxAttempts:
 		completion.Outcome = OutcomeDeadLetter
 		completion.ErrorCode = "audit.delivery.exhausted"
-		result.DeadLetter = true
 	default:
 		completion.Outcome = OutcomeRetry
 		completion.RetryDelay = backoff(usecase.config, claim.Attempts)
-		result.Retried = true
 	}
-	if err := usecase.repository.Complete(ctx, completion); err != nil {
-		return Result{}, fmt.Errorf("complete IAM Audit event: %w", err)
-	}
-	return result, nil
+	return &completion
 }
 
 func (usecase *Usecase) Snapshot(ctx context.Context) (Snapshot, error) {
