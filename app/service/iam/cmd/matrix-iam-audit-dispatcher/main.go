@@ -125,15 +125,11 @@ func run(ctx context.Context) error {
 
 func runDispatchLoop(ctx context.Context, dispatcher *auditdispatch.Usecase) error {
 	for {
-		result, err := dispatcher.DispatchOnce(ctx)
-		if err != nil {
+		if err := dispatcher.DispatchAvailable(ctx); err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
 			return errors.New("IAM Audit dispatch cycle failed")
-		}
-		if result.Claimed {
-			continue
 		}
 		timer := time.NewTimer(pollInterval)
 		select {

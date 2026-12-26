@@ -360,6 +360,75 @@ percentile exceeding its budget fail the check.
   must progress within the database wait deadline and the entire journey
   remains bounded by the process timeout. This measures an association. It does not enable role assumption or assert effective access.
 
+#### Directory search and audit contention
+
+The first page can be reattached only for a complete, authorized snapshot
+with no remaining account-state or policy filter. During a large clear,
+the input changes immediately. The current results stay busy and cannot
+be selected. The next animation frame commits the prepared rows before
+paint. A replacement search cancels the pending restoration. The
+[authorization contract](iam/FEAT-IAM-002-policy-authority.md#应用目录的逐资源授权)
+owns the audit handoff.
+
+[Required checks](https://github.com/xiak/matrix/actions/runs/51931349881)
+used the original harness. Hosted cohorts [1](https://github.com/xiak/matrix/actions/runs/51931362370), [2](https://github.com/xiak/matrix/actions/runs/51931757483), [3](https://github.com/xiak/matrix/actions/runs/51932071469), [4](https://github.com/xiak/matrix/actions/runs/51932549796)
+compared `1b89d2a93` with `b6ab1bca5` on 24 Ubuntu runners. The fixed host
+ran 4 pairs. Order alternated within each cohort. Each side used a fresh
+PostgreSQL 18.4 database with one CPU, 768 MiB, fsync, synchronous commit
+and full page writes enabled. The same temporary probes ran on both sides.
+Full passes include all 38 budgets and the end-to-end assertions.
+Hosted passes were 23/24 → 23/24. Fixed passes were
+4/4 → 4/4.
+
+Pooled nearest-rank **p50 / p95 / p99 / maximum** in ms. Each run kept
+40 clears per input path and 20 first pages after warm-up. Four-page
+commit data covers the final three hosted cohorts and all fixed pairs
+(1440 and 320 transactions per build). It matches SQL and commit
+on the same database connection within each transaction and checks
+the first page against its independent trace.
+
+| Host | Duration | Before | After |
+|---|---|---:|---:|
+| Hosted | Four-page batch commit | 3.22 / 39.31 / 145.35 / 356.62 | 3.22 / 22.07 / 129.74 / 385.27 |
+| Hosted | First-page batch commit | 3.37 / 22.80 / 101.65 / 145.35 | 3.35 / 39.02 / 124.38 / 350.57 |
+| Hosted | Direct clear to rows | 9.40 / 21.80 / 22.70 / 25.10 | 7.90 / 9.90 / 10.60 / 17.70 |
+| Hosted | Keyboard clear to rows | 13.30 / 21.10 / 23.00 / 28.20 | 5.00 / 15.40 / 16.40 / 18.20 |
+| Hosted | Direct clear to input frame | 6.10 / 8.80 / 13.10 / 15.10 | 6.30 / 8.60 / 9.30 / 15.00 |
+| Hosted | Keyboard clear to input frame | 3.60 / 13.40 / 14.40 / 15.00 | 3.50 / 13.60 / 14.50 / 15.40 |
+| Hosted | First application page | 275.20 / 389.20 / 533.70 / 854.30 | 276.50 / 382.70 / 475.00 / 716.50 |
+| Fixed CPU | Four-page batch commit | 5.39 / 9.36 / 12.54 / 19.81 | 5.28 / 7.71 / 8.42 / 17.38 |
+| Fixed CPU | First-page batch commit | 5.52 / 9.01 / 13.43 / 13.43 | 5.89 / 7.71 / 8.32 / 8.32 |
+| Fixed CPU | Direct clear to rows | 19.20 / 21.80 / 24.40 / 25.20 | 4.90 / 15.50 / 16.60 / 16.60 |
+| Fixed CPU | Keyboard clear to rows | 12.50 / 21.80 / 24.40 / 25.00 | 10.40 / 14.30 / 16.00 / 18.60 |
+| Fixed CPU | Direct clear to input frame | 2.90 / 13.60 / 14.30 / 14.50 | 2.80 / 13.20 / 14.20 / 14.60 |
+| Fixed CPU | Keyboard clear to input frame | 7.90 / 11.60 / 12.30 / 13.40 | 8.00 / 12.10 / 13.40 / 14.10 |
+| Fixed CPU | First application page | 271.20 / 318.70 / 353.00 / 353.00 | 267.80 / 298.20 / 330.80 / 330.80 |
+
+The 5 ms sampler observed `LWLock/WALWrite` in 115 → 89 hosted
+and 56 → 47 fixed commits across the four pages. Client WAL fsyncs
+during the browser interval were 264051 → 186428 and 41417 → 33425
+respectively. These are cluster counters including background delivery.
+Short waits can escape sampling. A wait observed during another
+connection's sync is evidence of overlap, without identifying a lock holder.
+
+The hosted batch commit p95 and p99 improved across all four pages.
+First-page commits alone did not follow that trend. In
+[one 716.5 ms navigation](https://github.com/xiak/matrix/actions/runs/51932071469/job/160563122512)
+the 50-item SQL took 21.9 ms and commit took 350.6 ms. On the batch
+connection 29 writer-lock samples coincided with the IAM worker's WAL
+I/O. Another 24 samples showed direct WAL sync. The longest candidate
+commit across all pages took
+[385.3 ms](https://github.com/xiak/matrix/actions/runs/51932549796/job/160564637392)
+and included 62 direct sync and 15 writer-lock observations.
+The queue remains sensitive to the storage device.
+
+All 24 hosted pairs improved direct clear-to-rows p95 and 23 improved
+keyboard clear-to-rows p95. The separate keyboard input-frame median
+exceeded 12 ms once per build, at 12.3 ms on the
+[baseline](https://github.com/xiak/matrix/actions/runs/51932071469/job/160563122486)
+and [candidate](https://github.com/xiak/matrix/actions/runs/51932549796/job/160564637622).
+Both failures count toward the full result.
+
 #### First application page and session tail latency
 
 [Batch A](https://github.com/xiak/matrix/actions/runs/51922361034),
@@ -405,7 +474,8 @@ B6 is counted as a failure using the Go verdict. The temporary wrapper
 reported the exit status of tee until pipefail was enabled for C and D.
 The fixed host saw candidate direct-clear medians of 20.1, 20.1 and
 20.2 ms against a 20 ms limit. Neither build made additional IAM calls
-during local search. The failures remain unexplained.
+during local search. The [current paired results](#directory-search-and-audit-contention)
+separate row readiness from the input-frame budget.
 
 - **Scope.** Hosted first-page p50 and p95 each fell in 19 of 24 pairs.
   Omitting each pair in turn left first-page p95 reductions of 20.2–27.6 ms

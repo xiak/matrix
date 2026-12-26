@@ -35401,15 +35401,24 @@ func proveIAMOutboxClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, co
 		t.Fatal(err)
 	}
 	var tenantClaim, platformClaim auditdispatch.Claim
+	var previous *auditdispatch.Completion
+	var previousOwner iamv1.AccountID
 	// This gate tests claim/completion persistence only. The separate five-process
 	// gate proves actual HTTP delivery of these events, without a fake ingestor.
 	for count := 0; ; count++ {
 		if count >= 2048 {
 			t.Fatal("IAM claim fixture exceeded its bounded event budget")
 		}
-		claim, found, err := repository.Claim(ctx, "iam-http-scope-worker", 10*time.Second)
+		claim, found, err := repository.CompleteAndClaim(ctx, "iam-http-scope-worker", 10*time.Second, previous)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if previous != nil {
+			var completed bool
+			if err := admin.QueryRow(ctx, "SELECT status='DELIVERED' FROM iam.audit_outbox WHERE tenant_id=$1 AND event_id=$2",
+				previousOwner, previous.EventID).Scan(&completed); err != nil || !completed {
+				t.Fatal("claim completion used event scope instead of the physical owner")
+			}
 		}
 		if !found {
 			break
@@ -35425,20 +35434,43 @@ func proveIAMOutboxClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, co
 			if _, err := admin.Exec(ctx, "UPDATE iam.audit_outbox SET next_attempt_at=now() WHERE event_id=$1 AND status='RETRY'", claim.EventID); err != nil {
 				t.Fatal(err)
 			}
-			retry, found, err := repository.Claim(ctx, "iam-lost-worker", time.Minute)
+			retry, found, err := repository.CompleteAndClaim(ctx, "iam-lost-worker", time.Minute, nil)
 			if err != nil || !found || retry.EventID != claim.EventID || retry.FencingToken <= claim.FencingToken {
 				t.Fatal("oldest due retry unavailable", err)
 			}
 			if _, err := admin.Exec(ctx, "UPDATE iam.audit_outbox SET lease_expires_at=now() WHERE event_id=$1 AND status='IN_FLIGHT'", claim.EventID); err != nil {
 				t.Fatal(err)
 			}
-			claim, found, err = repository.Claim(ctx, owner, time.Minute)
+			claim, found, err = repository.CompleteAndClaim(ctx, owner, time.Minute, nil)
 			if err != nil || !found || claim.EventID != retry.EventID || claim.FencingToken <= retry.FencingToken {
 				t.Fatal("expired claim could not be recovered", err)
 			}
-			if err := repository.Complete(ctx, auditdispatch.Completion{EventID: retry.EventID,
-				WorkerID: "iam-lost-worker", FencingToken: retry.FencingToken, Outcome: auditdispatch.OutcomeDelivered}); err == nil {
-				t.Fatal("previous worker completed a reclaimed event")
+			lost := &auditdispatch.Completion{EventID: retry.EventID,
+				WorkerID: "iam-lost-worker", FencingToken: retry.FencingToken, Outcome: auditdispatch.OutcomeDelivered}
+			if _, found, err := repository.CompleteAndClaim(ctx, lost.WorkerID, time.Minute, lost); !errors.Is(err, auditdispatch.ErrStaleLease) || found {
+				t.Fatal("stale worker advanced the queue", err)
+			}
+			if _, found, err := repository.CompleteAndClaim(ctx, owner, time.Minute, lost); err == nil || found {
+				t.Fatal("worker submitted another owner's completion")
+			}
+			// Reject the next lease at commit, after both statements have run.
+			// The old delivery must still be fenced and no new lease may escape.
+			if _, err := admin.Exec(ctx, `CREATE FUNCTION iam.reject_test_lease() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN RAISE EXCEPTION 'injected lease commit failure'; END $$;
+				CREATE CONSTRAINT TRIGGER reject_test_lease AFTER UPDATE ON iam.audit_outbox
+				DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.status='IN_FLIGHT')
+				EXECUTE FUNCTION iam.reject_test_lease()`); err != nil {
+				t.Fatal(err)
+			}
+			ack := &auditdispatch.Completion{EventID: claim.EventID, WorkerID: owner, FencingToken: claim.FencingToken, Outcome: auditdispatch.OutcomeDelivered}
+			if _, found, err := repository.CompleteAndClaim(ctx, owner, time.Minute, ack); err == nil || found || !strings.Contains(err.Error(), "injected lease commit failure") {
+				t.Fatal("uncommitted claim escaped", err)
+			}
+			if _, err := admin.Exec(ctx, `DROP TRIGGER reject_test_lease ON iam.audit_outbox; DROP FUNCTION iam.reject_test_lease()`); err != nil {
+				t.Fatal(err)
+			}
+			if snapshot, err := repository.Snapshot(ctx); err != nil || snapshot.Leased != 1 {
+				t.Fatal("handoff did not roll back both changes", err)
 			}
 		}
 		if claim.Event.InstallationID != "" {
@@ -35456,15 +35488,9 @@ func proveIAMOutboxClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, co
 				tenantClaim = claim
 			}
 		}
-		if err := repository.Complete(ctx, auditdispatch.Completion{EventID: claim.EventID,
-			WorkerID: "iam-http-scope-worker", FencingToken: claim.FencingToken, Outcome: auditdispatch.OutcomeDelivered}); err != nil {
-			t.Fatal(err)
-		}
-		var completed bool
-		if err := admin.QueryRow(ctx, "SELECT status='DELIVERED' FROM iam.audit_outbox WHERE tenant_id=$1 AND event_id=$2",
-			claim.AccountID, claim.EventID).Scan(&completed); err != nil || !completed {
-			t.Fatal("claim completion used event scope instead of the physical owner")
-		}
+		previousOwner = claim.AccountID
+		previous = &auditdispatch.Completion{EventID: claim.EventID,
+			WorkerID: "iam-http-scope-worker", FencingToken: claim.FencingToken, Outcome: auditdispatch.OutcomeDelivered}
 	}
 	if tenantClaim.EventID == "" || platformClaim.EventID == "" {
 		t.Fatal("claim gate did not exercise both tenant and installation facts")
@@ -35488,7 +35514,7 @@ func proveIAMOutboxClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, co
 			claim.AccountID, event.EventID, string(encoded)); err != nil {
 			t.Fatal(err)
 		}
-		if _, found, err := repository.Claim(ctx, "iam-http-scope-worker", 10*time.Second); err == nil || found {
+		if _, found, err := repository.CompleteAndClaim(ctx, "iam-http-scope-worker", 10*time.Second, nil); err == nil || found {
 			t.Fatal("forged chain scope escaped the claimed-event boundary")
 		}
 		var rejected bool

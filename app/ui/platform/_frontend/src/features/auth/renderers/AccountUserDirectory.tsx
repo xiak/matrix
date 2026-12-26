@@ -1,7 +1,7 @@
 "use client";
 
-import { memo, startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { memo, startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal, flushSync } from "react-dom";
 import { useTranslations } from "next-intl";
 import { Plus } from "lucide-react";
 import { Alert, HelpDisclosure, Table, TableSelectionCell, TableToolbar, TablePagination, defaultTablePageSize, ContentPage, EmptyState, Badge, Button, Card, type PageCommandsHandle } from "@ui/xiak";
@@ -103,10 +103,23 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   const [deleting, setDeleting] = useState<DirectoryUser | null>(null);
   const [deleted, setDeleted] = useState<DirectoryUser | null>(null);
   const deletionNavigationStarted = useRef(false);
-  // Keep input paint ahead of large table layout, including on clear.
-  const deferSearch = !scene.directoryComplete || pageSize > defaultTablePageSize;
-  const pendingQuery = useDeferredValue(deferSearch ? query : "");
-  const deferredQuery = deferSearch ? pendingQuery : query;
+  const cursorMode = cursorPage > 1 || !scene.directoryComplete;
+  const pageSource = !cursorMode && state === "all" && role === "all"
+    && scene.canListUsers && !directoryFailed && !entityId ? scene : null;
+  // Finish the native input edit before attaching a large table. Reusing
+  // rows saves React work but attaching them during the edit forces layout.
+  // Coalesce clears at the next paint. Commit the prepared rows in that
+  // frame instead of racing a separate scheduler task against the paint.
+  const [restoreFrom, setRestoreFrom] = useState("");
+  useLayoutEffect(() => {
+    if (!restoreFrom) return;
+    const frame = requestAnimationFrame(() => flushSync(() => setRestoreFrom("")));
+    return () => cancelAnimationFrame(frame);
+  }, [restoreFrom]);
+  const largePage = pageSize > defaultTablePageSize;
+  const deferSearch = !scene.directoryComplete || largePage;
+  const pendingQuery = useDeferredValue(deferSearch ? restoreFrom || query : "");
+  const deferredQuery = pageSource && !query ? restoreFrom : deferSearch ? pendingQuery : query;
   const filtering = deferredQuery !== query;
   useEffect(() => { if (!entityId) userDirectoryView.remember({ query, state, role }); }, [userDirectoryView, query, state, role, entityId]);
   const createRef = useRef<HTMLButtonElement>(null);
@@ -146,6 +159,10 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
     clearSelection(); setPage(1); change();
     if (linked) replaceDirectoryQuery(changes);
   };
+  const changeSearch = (value: string) => changeFilter(() => {
+    setRestoreFrom(!value && pageSource && largePage ? deferredQuery : "");
+    setQuery(value);
+  }, { q: value || null });
   const detail = entityId ? scene.users.find((user) => user.id === entityId) ?? (deleting?.id === entityId ? deleting : undefined) : undefined;
   const words = useMemo(() => deferredQuery.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean), [deferredQuery]);
   const associations = useMemo(() => {
@@ -184,15 +201,12 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   }, [associations, role, scene.users, searchText, state, words, workspace]);
   const hasFilters = Boolean(query || state !== "all" || role !== "all");
   const clearFilters = () => changeFilter(() => { setQuery(""); setState("all"); setRole("all"); }, { state: "all", association: null, q: null });
-  const cursorMode = cursorPage > 1 || !scene.directoryComplete;
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pages);
   const visible = cursorMode ? filtered : filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   // Only a complete, authorized snapshot can reuse rows. Prepare additional
   // rows off-document at interruptible priority on page-size intent. A quick
   // confirmation works even when preparation has not started or finished.
-  const pageSource = !cursorMode && state === "all" && role === "all"
-    && scene.canListUsers && !directoryFailed && !entityId ? scene : null;
   const firstBody = useMemo(() => pageSource && typeof document !== "undefined" ? document.createElement("tbody") : null, [pageSource]);
   const firstPage = useMemo(() => pageSource?.users.slice(0, pageSize), [pageSource, pageSize]);
   const extraBody = useMemo(() => firstBody && pageSource && pageSource.users.length > defaultTablePageSize
@@ -276,7 +290,7 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
         primary={scene.canCreateUsers ? { id: "create", label: t("createUser"), icon: <Plus aria-hidden="true" />, disabled: access.busy || access.loading, onSelect: onCreate } : undefined}
       />} />
       <AccountOwnerSummary scene={scene} onOpen={() => onOpen("users", scene.accountOwner.id)} />
-      <TableToolbar labels={toolbarLabels} search={{ label: t("searchUsers"), placeholder: t("searchUsersPlaceholder"), value: query, onChange: (value) => changeFilter(() => setQuery(value), { q: value || null }) }}
+      <TableToolbar labels={toolbarLabels} search={{ label: t("searchUsers"), placeholder: t("searchUsersPlaceholder"), value: query, onChange: changeSearch }}
         status={directoryFailed ? undefined : [t("userResults", { shown: filtered.length, loaded: scene.users.length }), ...(checkedUsers.length ? [batch("selected", { count: checkedUsers.length })] : [])].join(" · ")} filters={[
           { id: "state", label: t("filterUserState"), value: state, onChange: (value) => changeFilter(() => setState(value), { state: value }), options: [{ value: "all", label: t("allStates") }, { value: "enabled", label: t("enabledUserFilter") }, ...(["active", "passwordChangeRequired", "disabled"] as const).map((value) => ({ value, label: t(`states.${value}`) }))] },
           { id: "role", label: w("filterPolicySource"), value: role, onChange: (value) => changeFilter(() => setRole(value), { association: value }), options: workspace ? [{ value: "all", label: w("allPolicySources") }, { value: "ungranted", label: w("noPolicyGrants") }, { value: "direct", label: w("directPolicies") }, { value: "inherited", label: w("groupPolicyGrants") }] : [{ value: "all", label: w("allPolicySources") }, { value: "no-direct", label: t("noDirectPolicyAttachments") }, { value: "direct", label: w("directPolicies") }, { value: "platform", label: t("platformPolicyAttachments") }] }

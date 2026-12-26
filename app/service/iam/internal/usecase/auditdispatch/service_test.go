@@ -40,9 +40,9 @@ func TestDispatchClassifiesDeliveryWithoutLosingTheClaim(t *testing.T) {
 			if err != nil {
 				t.Fatalf("create IAM Audit dispatcher: %v", err)
 			}
-			result, err := usecase.DispatchOnce(context.Background())
-			if err != nil || !result.Claimed || len(repository.completions) != 1 {
-				t.Fatalf("dispatch IAM Audit result=%#v completions=%#v err=%v", result, repository.completions, err)
+			err = usecase.DispatchAvailable(context.Background())
+			if err != nil || len(repository.completions) != 1 {
+				t.Fatalf("dispatch IAM Audit completions=%#v err=%v", repository.completions, err)
 			}
 			completion := repository.completions[0]
 			if completion.Outcome != test.outcome || completion.ErrorCode != test.errorCode ||
@@ -50,6 +50,29 @@ func TestDispatchClassifiesDeliveryWithoutLosingTheClaim(t *testing.T) {
 				t.Fatalf("IAM Audit completion=%#v deliveries=%d", completion, ingestor.events)
 			}
 		})
+	}
+}
+
+func TestDispatchFencesEveryOutcomeIncludingLast(t *testing.T) {
+	first, second := dispatchClaim(1), dispatchClaim(3)
+	second.EventID, second.Event.EventID, second.FencingToken = "event-second", "event-second", first.FencingToken+1
+	repository := &dispatchRepository{claim: first, next: []Claim{second}}
+	ingestor := &dispatchIngestor{err: ErrIngestUnavailable}
+	usecase, err := NewUsecase(repository, ingestor, Config{
+		WorkerID: "iam-audit-worker", LeaseDuration: 10 * time.Second,
+		DeliveryTimeout: 5 * time.Second, InitialBackoff: time.Second, MaxBackoff: 4 * time.Second, MaxAttempts: 3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := usecase.DispatchAvailable(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := repository.completions
+	if ingestor.events != 2 || len(got) != 2 ||
+		got[0].EventID != first.EventID || got[0].FencingToken != first.FencingToken || got[0].Outcome != OutcomeRetry ||
+		got[1].EventID != second.EventID || got[1].FencingToken != second.FencingToken || got[1].ErrorCode != "audit.delivery.exhausted" {
+		t.Fatalf("outcomes not bound to their leases: %#v", got)
 	}
 }
 
@@ -69,7 +92,7 @@ func TestDispatchLeavesFencingFailuresVisible(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create IAM Audit dispatcher: %v", err)
 	}
-	if _, err := usecase.DispatchOnce(context.Background()); !errors.Is(err, ErrStaleLease) {
+	if err := usecase.DispatchAvailable(context.Background()); !errors.Is(err, ErrStaleLease) {
 		t.Fatalf("stale IAM Audit completion error=%v", err)
 	}
 }
@@ -114,13 +137,13 @@ func TestDispatchBindsTenantAndInstallationChainsToTheStoredOwner(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := usecase.DispatchOnce(context.Background())
+			err = usecase.DispatchAvailable(context.Background())
 			if test.valid {
-				if err != nil || !result.Delivered || ingestor.events != 1 || len(repository.completions) != 1 {
-					t.Fatalf("valid scoped claim: result=%#v error=%v deliveries=%d", result, err, ingestor.events)
+				if err != nil || ingestor.events != 1 || len(repository.completions) != 1 {
+					t.Fatalf("valid scoped claim: error=%v deliveries=%d", err, ingestor.events)
 				}
 			} else if err == nil || ingestor.events != 0 || len(repository.completions) != 0 {
-				t.Fatalf("invalid scope reached delivery: result=%#v error=%v deliveries=%d", result, err, ingestor.events)
+				t.Fatalf("invalid scope reached delivery: error=%v deliveries=%d", err, ingestor.events)
 			}
 		})
 	}
@@ -128,24 +151,27 @@ func TestDispatchBindsTenantAndInstallationChainsToTheStoredOwner(t *testing.T) 
 
 type dispatchRepository struct {
 	claim       Claim
+	next        []Claim
 	completeErr error
 	completions []Completion
 }
 
-func (repository *dispatchRepository) Claim(
-	context.Context,
-	string,
-	time.Duration,
+func (repository *dispatchRepository) CompleteAndClaim(
+	_ context.Context, _ string, _ time.Duration, previous *Completion,
 ) (Claim, bool, error) {
-	return repository.claim, true, nil
-}
-
-func (repository *dispatchRepository) Complete(
-	_ context.Context,
-	completion Completion,
-) error {
-	repository.completions = append(repository.completions, completion)
-	return repository.completeErr
+	if previous == nil {
+		return repository.claim, true, nil
+	}
+	if repository.completeErr != nil {
+		return Claim{}, false, repository.completeErr
+	}
+	repository.completions = append(repository.completions, *previous)
+	if len(repository.next) == 0 {
+		return Claim{}, false, nil
+	}
+	claim := repository.next[0]
+	repository.next = repository.next[1:]
+	return claim, true, nil
 }
 
 func (repository *dispatchRepository) Snapshot(context.Context) (Snapshot, error) {
