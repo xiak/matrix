@@ -42,7 +42,7 @@ func (repository *AuditOutboxRepository) CompleteAndClaim(
 		limit < 1 || limit > auditv1.MaxIngestBatch || len(previous) > auditv1.MaxIngestBatch {
 		return nil, errors.New("IAM Audit claim input is invalid")
 	}
-	// Each statement sees the preceding leases in this implicit transaction.
+	// The claim sees all preceding receipts in this implicit transaction.
 	// Existing worker privileges, SKIP LOCKED and per-event fences still apply.
 	var batch pgx.Batch
 	for _, completion := range previous {
@@ -51,11 +51,9 @@ func (repository *AuditOutboxRepository) CompleteAndClaim(
 		}
 		queueAuditCompletion(&batch, completion)
 	}
-	for range limit {
-		batch.Queue(`SELECT tenant_id, event_id, event_document, attempts,
+	batch.Queue(`SELECT tenant_id, event_id, event_document, attempts,
             fencing_token, lease_expires_at, installation_id
-            FROM iam.claim_audit_event($1,$2)`, workerID, int(leaseDuration/time.Second))
-	}
+            FROM iam.claim_audit_event($1,$2,$3)`, workerID, int(leaseDuration/time.Second), limit)
 	results := repository.pool.SendBatch(ctx, &batch)
 	for range previous {
 		if _, err := results.Exec(); err != nil {
@@ -65,17 +63,20 @@ func (repository *AuditOutboxRepository) CompleteAndClaim(
 	}
 	claims := make([]auditdispatch.Claim, 0, limit)
 	var corrupt []auditdispatch.Completion
-	for range limit {
+	rows, err := results.Query()
+	if err != nil {
+		_ = results.Close()
+		return nil, fmt.Errorf("claim IAM Audit outbox events: %w", err)
+	}
+	for rows.Next() {
 		var claim auditdispatch.Claim
 		var document []byte
 		var token int64
-		err := results.QueryRow().Scan(&claim.AccountID, &claim.EventID, &document, &claim.Attempts, &token,
+		err := rows.Scan(&claim.AccountID, &claim.EventID, &document, &claim.Attempts, &token,
 			&claim.LeaseExpiresAt, &claim.InstallationID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			continue
-		}
 		if err != nil || token < 1 || token > 9007199254740991 {
 			clear(document)
+			rows.Close()
 			_ = results.Close()
 			if err != nil {
 				return nil, fmt.Errorf("claim IAM Audit outbox event: %w", err)
@@ -94,6 +95,10 @@ func (repository *AuditOutboxRepository) CompleteAndClaim(
 			continue
 		}
 		claims = append(claims, claim)
+	}
+	if err := rows.Err(); err != nil {
+		_ = results.Close()
+		return nil, fmt.Errorf("read IAM Audit outbox events: %w", err)
 	}
 	// A deferred constraint can still abort every lease and receipt here.
 	if err := results.Close(); err != nil {

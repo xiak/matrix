@@ -58,6 +58,11 @@ CREATE TABLE IF NOT EXISTS archive.checkpoints(
  receipt bytea NOT NULL, verified_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  PRIMARY KEY(scope,id), UNIQUE(scope,sequence), FOREIGN KEY(scope,id) REFERENCES archive.orders
 );
+-- Short publication intents change twice before the checkpoint. Keep
+-- compressed bytes inline when they fit. Oversize orders still use TOAST.
+-- These settings leave existing intents and signed receipts untouched.
+ALTER TABLE archive.progress ALTER COLUMN pending SET STORAGE MAIN;
+ALTER TABLE archive.checkpoints ALTER COLUMN receipt SET STORAGE MAIN;
 -- A freeze extends custody for this whole partition, including the keys.
 -- The indefinite source policy never authorizes physical deletion or an
 -- object-lock downgrade, even after the final case has been released.

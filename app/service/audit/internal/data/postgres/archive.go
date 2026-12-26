@@ -46,9 +46,9 @@ func (a *Archive) Claim(ctx context.Context, id string, b d.Binding, reserve fun
 			if !dispatch {
 				return d.ErrConflict
 			}
-			// tx and the record reader are on this one dedicated connection.
-			// The publisher cannot see the intent or notification until commit.
-			if err = a.persist(ctx, tx, &s, nil); err != nil {
+			// The reservation still holds the approved order, binding and
+			// progress locks. Do not re-lock them to store the initial intent.
+			if err = a.saveReserved(ctx, tx, &s); err != nil {
 				return err
 			}
 		}
@@ -157,8 +157,27 @@ func (a *Archive) Records(ctx context.Context, first uint64, n int) ([]audit.Aud
 func publishable(s *flow.State, receipt *flow.Signed) bool {
 	return receipt == nil && s.Pending != nil && len(s.Pending.Next) > 0 && len(s.Pending.Candidates) == 0
 }
+
+// saveReserved is exclusive to the claim transaction. The worker has no
+// permission to publish until that transaction returns from synchronous commit.
+func (a *Archive) saveReserved(ctx context.Context, tx pgx.Tx, s *flow.State) error {
+	defer flow.Track(ctx, flow.SaveIntent)()
+	next, err := json.Marshal(s.Pending)
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE archive.progress SET pending=$1
+		WHERE scope=$2 AND generation=$3 AND job=$4 AND pending IS NULL
+		AND clock_timestamp() BETWEEN $5::timestamptz-interval '5 seconds' AND $5::timestamptz+interval '5 seconds'`,
+		next, a.Binding.Alias, s.Generation, s.Request.ID, time.Now())
+	if err == nil && tag.RowsAffected() != 1 {
+		return d.ErrConflict
+	}
+	return err
+}
+
 func (a *Archive) Save(ctx context.Context, s *flow.State, receipt *flow.Signed) error {
-	if err := a.persist(ctx, a.Conn, s, receipt); err != nil {
+	if err := a.persist(ctx, s, receipt); err != nil {
 		return err
 	}
 	if !publishable(s, receipt) {
@@ -167,9 +186,7 @@ func (a *Archive) Save(ctx context.Context, s *flow.State, receipt *flow.Signed)
 	return a.await(ctx, s.Pending.Permit)
 }
 
-func (a *Archive) persist(ctx context.Context, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, s *flow.State, receipt *flow.Signed) error {
+func (a *Archive) persist(ctx context.Context, s *flow.State, receipt *flow.Signed) error {
 	phase := flow.SaveIntent
 	if receipt != nil {
 		phase = flow.SaveCheckpoint
@@ -206,7 +223,7 @@ func (a *Archive) persist(ctx context.Context, q interface {
 	// and persists either the next intent or the checkpoint. No S3 wait occurs
 	// under a database lock. A wake-up is sent only after commit returns.
 	var changed int
-	err = q.QueryRow(ctx, `WITH authorized AS MATERIALIZED (
+	err = a.Conn.QueryRow(ctx, `WITH authorized AS MATERIALIZED (
  SELECT archive.authorized($1,$2,$3::jsonb,$4) AS request
  ), saved AS (
  UPDATE archive.progress SET pending=$6,head=coalesce($7,head),

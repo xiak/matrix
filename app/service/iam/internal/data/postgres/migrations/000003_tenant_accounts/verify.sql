@@ -11,13 +11,14 @@ BEGIN
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_proc AS claim
-         WHERE claim.oid=to_regprocedure('iam.claim_audit_event(text,integer)')
-           AND claim.proallargtypes=ARRAY['text'::regtype::oid,'integer'::regtype::oid,
+         WHERE claim.oid=to_regprocedure('iam.claim_audit_event(text,integer,integer)')
+           AND claim.pronargdefaults=1
+           AND claim.proallargtypes=ARRAY['text'::regtype::oid,'integer'::regtype::oid,'integer'::regtype::oid,
                'text'::regtype::oid,'text'::regtype::oid,'jsonb'::regtype::oid,
                'integer'::regtype::oid,'bigint'::regtype::oid,'timestamptz'::regtype::oid,'text'::regtype::oid]
-           AND claim.proargnames[3:9]=ARRAY['tenant_id','event_id','event_document','attempts',
+           AND claim.proargnames[4:10]=ARRAY['tenant_id','event_id','event_document','attempts',
                'fencing_token','lease_expires_at','installation_id']
-           AND claim.proargmodes[3:9]=ARRAY['t','t','t','t','t','t','t']::"char"[]
+           AND claim.proargmodes[4:10]=ARRAY['t','t','t','t','t','t','t']::"char"[]
     ) THEN
         RAISE EXCEPTION 'IAM Audit claim owner/installation contract is incompatible';
     END IF;

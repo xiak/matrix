@@ -2737,13 +2737,14 @@ BEGIN
            )
            AND EXISTS (
                SELECT 1 FROM pg_catalog.pg_proc AS claim
-                WHERE claim.oid = to_regprocedure('iam.claim_audit_event(text,integer)')
-                  AND claim.proallargtypes = ARRAY['text'::regtype::oid, 'integer'::regtype::oid,
+                WHERE claim.oid = to_regprocedure('iam.claim_audit_event(text,integer,integer)')
+                  AND claim.pronargdefaults=1
+                  AND claim.proallargtypes = ARRAY['text'::regtype::oid, 'integer'::regtype::oid, 'integer'::regtype::oid,
                       'text'::regtype::oid, 'text'::regtype::oid, 'jsonb'::regtype::oid,
                       'integer'::regtype::oid, 'bigint'::regtype::oid, 'timestamptz'::regtype::oid, 'text'::regtype::oid]
-                  AND claim.proargnames[3:9] = ARRAY['tenant_id','event_id','event_document','attempts',
+                  AND claim.proargnames[4:10] = ARRAY['tenant_id','event_id','event_document','attempts',
                       'fencing_token','lease_expires_at','installation_id']
-                  AND claim.proargmodes[3:9] = ARRAY['t','t','t','t','t','t','t']::"char"[]
+                  AND claim.proargmodes[4:10] = ARRAY['t','t','t','t','t','t','t']::"char"[]
            )
            AND NOT EXISTS (
                SELECT 1 FROM iam.audit_outbox AS outbox
@@ -3441,13 +3442,13 @@ DECLARE
     actor_type text;
     declared_action jsonb;
     decision_allowed boolean;
+    credential_checked boolean := false;
     expected_result text;
     platform_action boolean;
     evidence jsonb;
     previous_attachment text COLLATE "C" := '';
     submitted_request jsonb;
     submitted_decision jsonb;
-    binding_key text;
     expected_subject jsonb;
 BEGIN
     IF input_contract_version IS DISTINCT FROM 7 OR submitted_role_evidence IS NULL OR submitted_key_evidence IS NULL
@@ -3478,17 +3479,20 @@ BEGIN
             OR (submitted_request-ARRAY['action','resource','requestId','correlationId','profile','resourceMode','collectionUsage','networkContext','requestTags','resourceTags'])<>'{}'::jsonb THEN
             RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization request is invalid';
         END IF;
-        FOREACH binding_key IN ARRAY ARRAY['action','resource','requestId','correlationId','profile','resourceMode','collectionUsage','networkContext','requestTags','resourceTags'] LOOP
-            IF (submitted_request ? binding_key)<>(submitted_decision ? binding_key)
-                OR submitted_request->binding_key IS DISTINCT FROM submitted_decision->binding_key THEN
-                RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization request binding differs';
-            END IF;
-        END LOOP;
-        FOREACH binding_key IN ARRAY ARRAY['action','requestId','correlationId','resourceMode'] LOOP
-            IF jsonb_typeof(submitted_request->binding_key) IS DISTINCT FROM 'string' THEN
-                RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization request binding is invalid';
-            END IF;
-        END LOOP;
+        -- The request has a closed vocabulary. Strip only decision-owned
+        -- fields and compare the full remainder, preserving absent vs null,
+        -- exact tag arrays and the entire resource and network bindings.
+        IF submitted_request IS DISTINCT FROM (submitted_decision - ARRAY[
+            'apiVersion','kind','id','allowed','reason','tenantId','subject','installationId','decidedAt'
+        ]) THEN
+            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization request binding differs';
+        END IF;
+        IF jsonb_typeof(submitted_request->'action') IS DISTINCT FROM 'string'
+           OR jsonb_typeof(submitted_request->'requestId') IS DISTINCT FROM 'string'
+           OR jsonb_typeof(submitted_request->'correlationId') IS DISTINCT FROM 'string'
+           OR jsonb_typeof(submitted_request->'resourceMode') IS DISTINCT FROM 'string' THEN
+            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization request binding is invalid';
+        END IF;
         IF jsonb_typeof(submitted_request->'profile') IS DISTINCT FROM 'object'
             OR NOT iam.valid_authority_id(submitted_request->>'correlationId') THEN
             RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization request profile is invalid';
@@ -3530,10 +3534,6 @@ BEGIN
                 'apiVersion', 'kind', 'id', 'allowed', 'reason', 'action',
                 'resource', 'requestId', 'decidedAt', 'profile', 'resourceMode', 'correlationId'
            ])
-           OR (submitted_decision - ARRAY[
-                'apiVersion', 'kind', 'id', 'allowed', 'reason', 'tenantId',
-                 'subject', 'installationId', 'action', 'resource', 'requestId', 'decidedAt', 'profile', 'resourceMode', 'collectionUsage', 'networkContext', 'requestTags', 'resourceTags', 'correlationId'
-           ]) <> '{}'::jsonb
            OR NOT ((submitted_decision->'resource') ?& ARRAY['kind', 'id'])
            OR ((submitted_decision->'resource') - ARRAY['kind', 'id']) <> '{}'::jsonb
            OR submitted_decision->>'apiVersion' IS DISTINCT FROM
@@ -3554,7 +3554,9 @@ BEGIN
                 MESSAGE = 'authorization decision is invalid';
         END IF;
 
-        IF submitted_request ? 'networkContext' THEN
+        -- Every subsequent decision is already bound to this identical
+        -- JSON value, including the distinction between absent and null.
+        IF cardinality(decisions)=0 AND submitted_request ? 'networkContext' THEN
             IF jsonb_typeof(submitted_request->'networkContext') IS DISTINCT FROM 'object'
                OR ((submitted_request->'networkContext')-ARRAY['sourceIp'])<>'{}'::jsonb
                OR jsonb_typeof(submitted_request#>'{networkContext,sourceIp}') IS DISTINCT FROM 'string' THEN
@@ -3619,9 +3621,15 @@ BEGIN
                 RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='authorization window requires a user';
             END IF;
         END IF;
-        IF decision_allowed AND actor_type='USER' AND EXISTS(SELECT 1 FROM iam.principals AS principal
-            WHERE principal.tenant_id=submitted_tenant_id AND principal.id=submitted_subject_id AND principal.must_change_password) THEN
-            RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='authorization subject requires credential replacement';
+        -- Check the common principal at the first allow, even after a
+        -- denied prefix. The whole window has one tenant and one snapshot.
+        IF decision_allowed AND actor_type='USER' AND NOT credential_checked THEN
+            IF EXISTS(SELECT 1 FROM iam.principals AS principal
+                WHERE principal.tenant_id=submitted_tenant_id AND principal.id=submitted_subject_id AND principal.must_change_password) THEN
+                RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='authorization subject requires credential replacement';
+            END IF;
+            credential_checked := jsonb_array_length(submitted_items)>1
+                AND current_setting('transaction_isolation') IN ('serializable','repeatable read');
         END IF;
         IF jsonb_typeof(submitted_policy_evidence) IS DISTINCT FROM 'array'
             OR jsonb_array_length(submitted_policy_evidence)>256
@@ -4924,9 +4932,12 @@ BEGIN
 END $function$;
 
 DROP FUNCTION IF EXISTS iam.claim_audit_event(text, integer);
-CREATE FUNCTION iam.claim_audit_event(
+-- Two-argument calls from an installed worker still acquire exactly one
+-- lease. A new worker may request one bounded, oldest-first window.
+CREATE OR REPLACE FUNCTION iam.claim_audit_event(
     submitted_worker_id text,
-    submitted_lease_seconds integer
+    submitted_lease_seconds integer,
+    submitted_limit integer DEFAULT 1
 )
 RETURNS TABLE (
     tenant_id text,
@@ -4945,7 +4956,8 @@ BEGIN
     IF COALESCE(submitted_worker_id, '') COLLATE "C"
             !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
        OR submitted_lease_seconds IS NULL
-       OR submitted_lease_seconds NOT BETWEEN 1 AND 300 THEN
+       OR submitted_lease_seconds NOT BETWEEN 1 AND 300
+       OR submitted_limit IS NULL OR submitted_limit NOT BETWEEN 1 AND 4 THEN
         RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Audit claim input is invalid';
     END IF;
     PERFORM set_config('matrix.iam_dispatcher', 'trusted', true);
@@ -4969,7 +4981,7 @@ BEGIN
            )
          ORDER BY outbox.created_at, outbox.event_id
          FOR UPDATE SKIP LOCKED
-         LIMIT 1
+         LIMIT submitted_limit
     ), claimed AS (
         UPDATE iam.audit_outbox AS outbox
            SET status = 'IN_FLIGHT',
@@ -4990,7 +5002,8 @@ BEGIN
            COALESCE(receipt.installation_id, '')
       FROM claimed
       LEFT JOIN iam.bootstrap_receipts AS receipt
-        ON receipt.organization_id = claimed.tenant_id;
+        ON receipt.organization_id = claimed.tenant_id
+     ORDER BY claimed.created_at, claimed.event_id;
 END
 $function$;
 
@@ -5134,7 +5147,7 @@ GRANT EXECUTE ON FUNCTION iam.lookup_policy_attachment(text, text) TO matrix_iam
 GRANT EXECUTE ON FUNCTION iam.revoke_policy_attachment(
     text, text, bigint, text, text, jsonb, text
 ) TO matrix_iam_api;
-GRANT EXECUTE ON FUNCTION iam.claim_audit_event(text, integer) TO matrix_iam_worker;
+GRANT EXECUTE ON FUNCTION iam.claim_audit_event(text, integer, integer) TO matrix_iam_worker;
 GRANT EXECUTE ON FUNCTION iam.complete_audit_event(
     text, text, bigint, text, integer, text
 ) TO matrix_iam_worker;

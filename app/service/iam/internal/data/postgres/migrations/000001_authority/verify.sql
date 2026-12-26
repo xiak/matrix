@@ -185,7 +185,7 @@ BEGIN
             'matrix_iam_api', 'iam.revoke_policy_attachment(text,text,bigint,text,text,jsonb,text)', 'EXECUTE'
        )
        OR NOT has_function_privilege(
-            'matrix_iam_worker', 'iam.claim_audit_event(text,integer)', 'EXECUTE'
+            'matrix_iam_worker', 'iam.claim_audit_event(text,integer,integer)', 'EXECUTE'
        )
        OR NOT has_function_privilege(
             'matrix_iam_worker',
@@ -196,7 +196,7 @@ BEGIN
             'matrix_iam_worker', 'iam.audit_outbox_snapshot()', 'EXECUTE'
        )
        OR has_function_privilege(
-            'matrix_iam_api', 'iam.claim_audit_event(text,integer)', 'EXECUTE'
+            'matrix_iam_api', 'iam.claim_audit_event(text,integer,integer)', 'EXECUTE'
        )
        OR has_function_privilege(
             'matrix_iam_worker', 'iam.lookup_login(text)', 'EXECUTE'

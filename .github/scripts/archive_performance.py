@@ -8,6 +8,30 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def wal_snapshot(compose, service, port, backend):
+    # Each scenario owns a new cluster. These lifetime counters include
+    # provisioning and restore, unlike the steady-state fsync budget.
+    query = f"""
+        SELECT json_build_object(
+            'syncs', sum(fsyncs), 'sync_ms', round(sum(fsync_time)::numeric, 3),
+            'writes', sum(writes), 'write_ms', round(sum(write_time)::numeric, 3),
+            'fsync', current_setting('fsync'),
+            'full_page_writes', current_setting('full_page_writes'),
+            'synchronous_commit', current_setting('synchronous_commit'),
+            'timing', current_setting('track_wal_io_timing'),
+            'sync_method', current_setting('wal_sync_method'),
+            'commit_delay_us', current_setting('commit_delay'),
+            'commit_siblings', current_setting('commit_siblings'))
+        FROM pg_stat_io WHERE object='wal' AND backend_type='{backend}'
+    """
+    data = compose('exec', '-T', '-u', 'postgres', service, 'psql', '-XAt',
+                   '-v', 'ON_ERROR_STOP=1', '-p', port, '-c', query)
+    snapshot = json.loads(data)
+    if any(snapshot[k] != 'on' for k in ('fsync', 'full_page_writes', 'timing')):
+        raise RuntimeError(f'invalid archive durability or timing on {service}')
+    return f'archive WAL lifetime {service} {backend} {data}'
+
+
 def run(scenario):
     project = 'matrix-archive-' + secrets.token_hex(8)
     password = secrets.token_hex(24)
@@ -39,6 +63,13 @@ def run(scenario):
                     passed |= event['Action'] == 'pass'
                     if ': archive ' in message:
                         metrics.append(message.split(': ', 1)[1].strip())
+            if case == scenario:
+                # Take both snapshots after the measured process exits, also
+                # when any percentile is over budget. Never retry a sample.
+                for site in [('primary', '5432', 'client backend'), ('peer', '55432', 'walreceiver')]:
+                    snapshot = wal_snapshot(compose, *site)
+                    print(snapshot)
+                    metrics.append(snapshot)
             if metrics and os.environ.get('GITHUB_STEP_SUMMARY'):
                 with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
                     print('### Archive performance (remote_apply, two sites)', '```',
@@ -51,5 +82,9 @@ def run(scenario):
 
 
 if __name__ == '__main__':
-    run('TestArchivePerformance')
-    run('TestArchivePublicationRecovery')
+    # Independent clusters. Exercise recovery even on a latency violation.
+    # The original failure propagates when recovery succeeds.
+    try:
+        run('TestArchivePerformance')
+    finally:
+        run('TestArchivePublicationRecovery')

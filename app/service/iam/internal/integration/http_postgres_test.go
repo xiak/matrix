@@ -3091,6 +3091,8 @@ func proveProfileBoundRecorder(t *testing.T, ctx context.Context, admin *pgx.Con
 	if err != nil {
 		t.Fatal(err)
 	}
+	var denied iamv1.AuthorizationDecision
+	var denialFact auditv1.Event
 	for _, allowed := range []bool{false, true} {
 		credential := auditCredential
 		if allowed {
@@ -3133,11 +3135,14 @@ func proveProfileBoundRecorder(t *testing.T, ctx context.Context, admin *pgx.Con
 		if !allowed && (decision.TenantID != "" || decision.InstallationID != "" || decision.Subject != nil) {
 			t.Fatal("USER deny exposed private authority identity")
 		}
-		t.Run(fmt.Sprintf("authorization window allowed=%t", allowed), func(t *testing.T) {
+		if !allowed {
+			denied, denialFact = decision, fact
+		}
+		checkWindow := func(t *testing.T, isolation pgx.TxIsoLevel) {
 			// Exercise the restricted database entry with the actual evidence
 			// from this decision. Corrupt the last pair, then verify that
 			// neither table retained a successful prefix.
-			tx, err := admin.Begin(ctx)
+			tx, err := admin.BeginTx(ctx, pgx.TxOptions{IsoLevel: isolation})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -3163,10 +3168,44 @@ func proveProfileBoundRecorder(t *testing.T, ctx context.Context, admin *pgx.Con
 			const write = `SELECT iam.record_authorization_batch($1,$2,%s,$4::jsonb,$5::jsonb,7,'null','null')`
 			const count = `SELECT (SELECT count(*) FROM iam.authorization_decisions WHERE id IN ('win-left','win-right')),
 				(SELECT count(*) FROM iam.audit_outbox WHERE event_id IN ('win-event-a','win-event-b'))`
+			if allowed {
+				// A denial is valid even when a password change is required.
+				// The first allow must still check the credential and roll back
+				// the entire window, including its denial and outbox fact.
+				denied.ID, denied.DecidedAt = left.ID, left.DecidedAt
+				denialFact.EventID, denialFact.IAMDecisionID, denialFact.Target.ID, denialFact.OccurredAt = a.EventID, a.IAMDecisionID, a.Target.ID, a.OccurredAt
+				mixed := mustIAMJSON(t, []any{
+					map[string]any{"authorization": map[string]any{"request": request, "decision": denied}, "audit": denialFact},
+					map[string]any{"authorization": map[string]any{"request": more, "decision": right}, "audit": b},
+				})
+				for _, mustChange := range []bool{false, true} {
+					if _, err := tx.Exec(ctx, "SAVEPOINT credentials"); err != nil {
+						t.Fatal(err)
+					}
+					if mustChange {
+						tag, err := tx.Exec(ctx, "UPDATE iam.principals SET must_change_password=true WHERE tenant_id=$1 AND id=$2", tenant, principal)
+						if err != nil || tag.RowsAffected() != 1 {
+							t.Fatalf("set credential flag: %v", err)
+						}
+					}
+					if _, err := tx.Exec(ctx, "SET LOCAL ROLE "+pgx.Identifier{iamHTTPTestRole}.Sanitize()); err != nil {
+						t.Fatal(err)
+					}
+					_, err := tx.Exec(ctx, fmt.Sprintf(write, "$3::jsonb"), tenant, principal, string(mixed), string(policyBytes), string(boundaryBytes))
+					var failure *pgconn.PgError
+					if mustChange && (!errors.As(err, &failure) || failure.Code != "42501") || !mustChange && err != nil {
+						t.Fatalf("allow following denial, must change password=%t: %v", mustChange, err)
+					}
+					if _, err := tx.Exec(ctx, "ROLLBACK TO credentials"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			for _, tc := range []struct{ name, items, code string }{
 				{"empty", `($3::jsonb - 1) - 0`, "22023"},
 				{"over limit", `(SELECT jsonb_agg($3::jsonb->0) FROM generate_series(1,51))`, "22023"},
 				{"out of order", `jsonb_build_array($3::jsonb->1,$3::jsonb->0)`, "22023"},
+				{"null network on second decision", `jsonb_set(jsonb_set($3::jsonb,'{1,authorization,request,networkContext}','null'),'{1,authorization,decision,networkContext}','null')`, "22023"},
 				{"different network", `jsonb_set(jsonb_set($3::jsonb,'{1,authorization,request,networkContext,sourceIp}','"192.0.2.11"'),'{1,authorization,decision,networkContext,sourceIp}','"192.0.2.11"')`, "22023"},
 				{"reused request", `jsonb_set(jsonb_set(jsonb_set($3::jsonb,'{1,authorization,request,requestId}','"wire-proof"'),'{1,authorization,decision,requestId}','"wire-proof"'),'{1,audit,requestId}','"wire-proof"')`, "22023"},
 				{"substituted target", `jsonb_set($3::jsonb,'{1,authorization,decision,resource,id}','"other"')`, "22023"},
@@ -3198,7 +3237,12 @@ func proveProfileBoundRecorder(t *testing.T, ctx context.Context, admin *pgx.Con
 					t.Fatalf("%s: decisions=%d events=%d error=%v", tc.name, decisions, events, err)
 				}
 			}
-		})
+		}
+		for _, level := range []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.Serializable} {
+			t.Run(fmt.Sprintf("authorization window allowed=%t %s", allowed, level), func(t *testing.T) {
+				checkWindow(t, level)
+			})
+		}
 		for name, mutate := range map[string]func(map[string]any){
 			"valid":            func(map[string]any) {},
 			"missing request":  func(e map[string]any) { delete(e, "request") },
@@ -35400,6 +35444,53 @@ func proveIAMOutboxClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, co
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("bounded workers skip a locked legacy lease", func(t *testing.T) {
+		for _, size := range []any{nil, 0, auditv1.MaxIngestBatch + 1} {
+			_, err := pool.Exec(ctx, "SELECT * FROM iam.claim_audit_event('invalid-worker',60,$1)", size)
+			var failure *pgconn.PgError
+			if !errors.As(err, &failure) || failure.Code != "22023" {
+				t.Fatalf("invalid claim size %v: %v", size, err)
+			}
+		}
+		// Both workers roll back. The following full claim must see the
+		// original queue, in the same order, with no consumed attempts.
+		begin := func() pgx.Tx {
+			t.Helper()
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback(ctx) })
+			return tx
+		}
+		legacy, current := begin(), begin()
+		claim := func(tx pgx.Tx, query string) []string {
+			t.Helper()
+			rows, err := tx.Query(ctx, query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ids
+		}
+		one := claim(legacy, "SELECT event_id FROM iam.claim_audit_event('installed-worker',60)")
+		two := claim(current, "SELECT event_id FROM iam.claim_audit_event('current-worker',60,2)")
+		if len(one) != 1 || len(two) != 2 || one[0] == two[0] || one[0] == two[1] || two[0] == two[1] {
+			t.Fatal("overlapping or incorrectly bounded IAM Audit leases")
+		}
+		for _, tx := range []pgx.Tx{current, legacy} {
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		all := claim(begin(), "SELECT event_id FROM iam.claim_audit_event('replacement-worker',60,3)")
+		if len(all) != 3 || all[0] != one[0] || all[1] != two[0] || all[2] != two[1] {
+			t.Fatal("rollback changed the oldest-first IAM Audit window")
+		}
+	})
 	// The entire advance must fail if even the last lease is stale.
 	const batchOwner = "iam-batch-owner"
 	claims, err := repository.CompleteAndClaim(ctx, batchOwner, time.Minute, nil, auditv1.MaxIngestBatch)
