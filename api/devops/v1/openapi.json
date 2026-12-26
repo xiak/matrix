@@ -288,6 +288,10 @@
       "DeliveryDestination": {
         "additionalProperties": false,
         "properties": {
+          "package": {
+            "pattern": "^\\./cmd/[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$",
+            "type": "string"
+          },
           "pipelineId": {
             "$ref": "#/components/schemas/ResourceID"
           },
@@ -337,6 +341,312 @@
         "required": [
           "destination",
           "publicKey"
+        ],
+        "type": "object"
+      },
+      "DeliveryExecutor": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "$ref": "#/components/schemas/DeliveryExecutorCommand"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "lastSeen": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "command",
+          "id",
+          "lastSeen",
+          "online",
+          "ready",
+          "version"
+        ],
+        "type": "object"
+      },
+      "DeliveryExecutorCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "deploy": {
+            "type": "boolean"
+          },
+          "executorId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "package": {
+            "oneOf": [
+              {
+                "pattern": "^\\./cmd/[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$",
+                "type": "string"
+              },
+              {
+                "const": ""
+              }
+            ]
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "profileDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deploy",
+          "executorId",
+          "expectedVersion",
+          "package",
+          "paused",
+          "profileDigest",
+          "revisionDigest"
+        ],
+        "type": "object"
+      },
+      "DeliveryFlow": {
+        "additionalProperties": false,
+        "properties": {
+          "changeNumber": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "checkState": {
+            "$ref": "#/components/schemas/PipelineRunState"
+          },
+          "completedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "headCommit": {
+            "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$",
+            "type": "string"
+          },
+          "history": {
+            "description": "Verified consecutive transitions starting at version one. Empty before the first signed transition.",
+            "items": {
+              "$ref": "#/components/schemas/DeliveryFlowStep"
+            },
+            "maxItems": 13,
+            "type": "array"
+          },
+          "reason": {
+            "enum": [
+              "CHECK_FAILED",
+              "CHECK_CANCELLED",
+              "MANUAL_INTERVENTION",
+              "REPLAY_ONLY",
+              "REVISION_CHANGED",
+              "NOT_ENROLLED",
+              "AWAITING_MERGE",
+              "EXECUTOR_PAUSED",
+              "EXECUTOR_OFFLINE",
+              "EXECUTOR_NOT_READY",
+              "BUILD_FAILED",
+              "PUBLISH_FAILED",
+              "SUPERSEDED",
+              "DEPLOY_FAILED",
+              "ROLLBACK_REQUESTED",
+              "ROLLBACK_FAILED"
+            ],
+            "type": "string"
+          },
+          "replayOfRunId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "stages": {
+            "description": "Check, merge, build, publish, deploy and rollback, in order.",
+            "items": {
+              "$ref": "#/components/schemas/DeliveryFlowStage"
+            },
+            "maxItems": 6,
+            "minItems": 6,
+            "type": "array"
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "changeNumber",
+          "checkState",
+          "headCommit",
+          "history",
+          "revisionDigest",
+          "runId",
+          "stages",
+          "startedAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "DeliveryFlowStage": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "enum": [
+              "CHECK",
+              "MERGE",
+              "BUILD",
+              "PUBLISH",
+              "DEPLOY",
+              "ROLLBACK"
+            ],
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "WAITING",
+              "RUNNING",
+              "SUCCEEDED",
+              "FAILED",
+              "CANCELLED",
+              "BLOCKED",
+              "SKIPPED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "state"
+        ],
+        "type": "object"
+      },
+      "DeliveryFlowStep": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "maximum": 3,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "handoff": {
+            "$ref": "#/components/schemas/ApplicationHandoff"
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "phase": {
+            "allOf": [
+              {
+                "enum": [
+                  "PENDING",
+                  "BUILDING",
+                  "PUBLISHING",
+                  "PUBLISHED",
+                  "BUILD_FAILED",
+                  "PUBLISH_FAILED",
+                  "SUPERSEDED",
+                  "DEPLOYING",
+                  "DEPLOYED",
+                  "DEPLOY_FAILED",
+                  "ROLLING_BACK",
+                  "ROLLED_BACK",
+                  "ROLLBACK_FAILED"
+                ],
+                "type": "string"
+              },
+              {
+                "not": {
+                  "const": "PENDING"
+                }
+              }
+            ]
+          },
+          "version": {
+            "maximum": 13,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attempt",
+          "observedAt",
+          "phase",
+          "version"
+        ],
+        "type": "object"
+      },
+      "DeliveryRead": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/DeliveryTimeline"
+          },
+          {
+            "$ref": "#/components/schemas/DeliveryWorkbench"
+          }
+        ]
+      },
+      "DeliveryRollbackRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "artifactId": {
+            "pattern": "^artifact-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "deploymentId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "generation": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "previousRevisionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "artifactId",
+          "deploymentId",
+          "generation",
+          "previousRevisionId",
+          "runId",
+          "version"
         ],
         "type": "object"
       },
@@ -399,6 +709,9 @@
           "enrollment": {
             "$ref": "#/components/schemas/DeliveryEnrollment"
           },
+          "executor": {
+            "$ref": "#/components/schemas/DeliveryExecutor"
+          },
           "pipelineId": {
             "$ref": "#/components/schemas/ResourceID"
           },
@@ -415,6 +728,9 @@
                 "const": ""
               }
             ]
+          },
+          "rollbackRequest": {
+            "$ref": "#/components/schemas/DeliveryRollbackRequest"
           }
         },
         "required": [
@@ -473,6 +789,76 @@
           "mergeCommit",
           "phase",
           "runId"
+        ],
+        "type": "object"
+      },
+      "DeliveryWorkbench": {
+        "additionalProperties": false,
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactVersion"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryCheck"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/MainlineDelivery"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
+          "enrollment": {
+            "$ref": "#/components/schemas/DeliveryEnrollment"
+          },
+          "executor": {
+            "$ref": "#/components/schemas/DeliveryExecutor"
+          },
+          "flows": {
+            "description": "Union of recent checks and mainline candidates by run ID, newest update first, then ascending run ID.",
+            "items": {
+              "$ref": "#/components/schemas/DeliveryFlow"
+            },
+            "maxItems": 48,
+            "type": "array"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "revisionDigest": {
+            "oneOf": [
+              {
+                "pattern": "^sha256:[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "const": ""
+              }
+            ]
+          },
+          "rollbackRequest": {
+            "$ref": "#/components/schemas/DeliveryRollbackRequest"
+          }
+        },
+        "required": [
+          "artifacts",
+          "checks",
+          "deliveries",
+          "flows",
+          "pipelineId",
+          "projectId",
+          "revisionDigest"
         ],
         "type": "object"
       },
@@ -2951,6 +3337,15 @@
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
               "type": "string"
             }
+          },
+          {
+            "description": "Omit for DeliveryTimeline. Use workbench for DeliveryWorkbench, including verified change history.",
+            "in": "query",
+            "name": "view",
+            "schema": {
+              "const": "workbench",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2958,7 +3353,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DeliveryTimeline"
+                  "$ref": "#/components/schemas/DeliveryRead"
                 }
               }
             },

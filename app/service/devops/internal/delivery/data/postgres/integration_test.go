@@ -732,6 +732,19 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		})
 	})
 	read := auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, pipelineID)
+	t.Run("workbench binds the run to the exact tenant and pipeline", func(t *testing.T) {
+		work, err := ledger.Workbench(ctx, read, pipelineID)
+		if err != nil || len(work.Flows) != 1 || len(work.Checks) != 1 || work.Flows[0].RunID != work.Checks[0].RunID || work.Flows[0].CheckState != devopsv1.PipelineRunQueued || len(work.Flows[0].History) != 0 {
+			t.Fatalf("workbench does not match admitted MR: %v (%d flows)", err, len(work.Flows))
+		}
+		cross := authForTenant("tenant-invisible", read.Action, read.Resource.Kind, pipelineID)
+		if page, e := ledger.Workbench(ctx, cross, pipelineID); !errors.Is(e, domain.ErrPublicationDenied) || len(page.Flows) != 0 {
+			t.Fatal("foreign tenant received workflow", e)
+		}
+		if page, e := ledger.Workbench(ctx, read, secondaryPipelineID); !errors.Is(e, domain.ErrPublicationDenied) || len(page.Flows) != 0 {
+			t.Fatal("used wrong resource decision", e)
+		}
+	})
 	activate := auth(iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, pipelineID)
 	state, err := ledger.Read(ctx, read, pipelineID)
 	if err != nil || len(state.Checks) != 1 || len(state.Deliveries) != 0 || state.Enrollment != nil {

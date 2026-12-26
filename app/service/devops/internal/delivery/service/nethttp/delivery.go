@@ -14,7 +14,11 @@ import (
 )
 
 func (v *handler) delivery(w http.ResponseWriter, r *http.Request) {
-	if !v.acceptEnvelope(w, r, http.MethodGet, false) {
+	if !v.acceptQueryEnvelope(w, r, http.MethodGet) {
+		return
+	}
+	if r.URL.RawQuery != "" && r.URL.RawQuery != "view=workbench" {
+		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid argument", "unknown delivery view", false)
 		return
 	}
 	id, ok := pathID(w, r, "pipelineId")
@@ -27,6 +31,11 @@ func (v *handler) delivery(w http.ResponseWriter, r *http.Request) {
 	}
 	if v.config.Mainline == nil {
 		writeDelivery(w, r, nil, mainline.ErrStale)
+		return
+	}
+	if r.URL.RawQuery == "view=workbench" {
+		state, err := v.config.Mainline.Workbench(r.Context(), a, id)
+		writeDelivery(w, r, state, err)
 		return
 	}
 	state, err := v.config.Mainline.Read(r.Context(), a, id)

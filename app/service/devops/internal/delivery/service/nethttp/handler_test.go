@@ -905,3 +905,50 @@ func TestWorkspaceSeparatesCollectionAndInstanceGrants(t *testing.T) {
 		a.err = nil
 	}
 }
+
+// No runs are visible in this pipeline. An empty workbench still has an
+// explicit flows array, while the existing worker must not receive one.
+func (workspaceRows) Snapshot(context.Context) (mainline.Timeline, error) {
+	return mainline.Timeline{PipelineID: "orders", ProjectID: "shop", Checks: []mainline.Check{}, Deliveries: []domain.Delivery{}, Artifacts: []domain.ArtifactVersion{}}, nil
+}
+
+func TestWorkbenchViewRequiresSinglePipelineDecision(t *testing.T) {
+	a := &fakeAuthorizer{}
+	h, err := NewHandler(a, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: workspaceRows{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(query string, scope bool, want int) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/pipelines/orders/delivery"+query, nil)
+		req.Header.Set("Authorization", "Bearer console")
+		if scope {
+			req.Header.Set("Matrix-Tenant-ID", "tenant-requested")
+		}
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, req)
+		if response.Code != want || response.Header().Get("Cache-Control") != "no-store" || strings.Contains(response.Body.String(), `"flows":[]`) != (want == 200 && query != "") {
+			t.Fatalf("%s: %d %s", query, response.Code, response.Body.String())
+		}
+	}
+	for _, q := range []string{"?view=", "?view=other", "?view=workbench&view=workbench", "?view=workbench&tenantId=a", "?View=workbench", "?view=%77orkbench"} {
+		get(q, false, 400)
+	}
+	const view = "?view=workbench"
+	get(view, true, 400)
+	if a.calls != 0 {
+		t.Fatal("ambiguous workbench reached IAM")
+	}
+	get("", false, 200)
+	get(view, false, 200)
+	if a.calls != 2 || a.request.List || a.request.Action != iamv1.ActionDevOpsPipelineRead || a.request.Resource != (iamv1.ResourceReference{Kind: iamv1.ResourcePipeline, ID: "orders"}) {
+		t.Fatal("incorrect authority")
+	}
+	a.driftRequestID = true
+	get(view, false, 503)
+	a.err = port.ErrPermissionDenied
+	get(view, false, 403)
+}
