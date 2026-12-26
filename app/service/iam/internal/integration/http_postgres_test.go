@@ -35446,8 +35446,8 @@ func proveIAMOutboxClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, co
 	}
 	// The entire advance must fail if even the last lease is stale.
 	const batchOwner = "iam-batch-owner"
-	claims, err := repository.CompleteAndClaim(ctx, batchOwner, time.Minute, nil, auditdispatch.MaxClaimWindow)
-	if err != nil || len(claims) != auditdispatch.MaxClaimWindow {
+	claims, err := repository.CompleteAndClaim(ctx, batchOwner, time.Minute, nil, auditv1.MaxIngestBatch)
+	if err != nil || len(claims) != auditv1.MaxIngestBatch {
 		t.Fatal("expected a full group of independent leases", len(claims), err)
 	}
 	acks := make([]auditdispatch.Completion, len(claims))

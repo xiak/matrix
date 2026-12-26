@@ -44,11 +44,6 @@ func NewUsecase(
 	return &Usecase{repository: repository, ingestor: ingestor, config: config}, nil
 }
 
-// MaxClaimWindow bounds one durable lease transaction. Each half has its
-// own Audit request, deadline and per-event fallback; no over-sized request
-// crosses the IAM boundary.
-const MaxClaimWindow = 2 * auditv1.MaxIngestBatch
-
 // DispatchAvailable drains work that is already due. No timer waits for a
 // batch to fill. Reserve time for an isolated delivery when a batch is rejected.
 func (usecase *Usecase) DispatchAvailable(ctx context.Context) error {
@@ -58,7 +53,7 @@ func (usecase *Usecase) DispatchAvailable(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("IAM Audit dispatch context is nil")
 	}
-	limit := MaxClaimWindow
+	limit := auditv1.MaxIngestBatch
 	if usecase.config.LeaseDuration <= 2*usecase.config.DeliveryTimeout {
 		limit = 1
 	}
@@ -82,18 +77,7 @@ func (usecase *Usecase) DispatchAvailable(ctx context.Context) error {
 				return fmt.Errorf("validate claimed IAM Audit event: %w", err)
 			}
 		}
-		if len(claims) <= auditv1.MaxIngestBatch {
-			previous = usecase.deliver(ctx, claims)
-			continue
-		}
-		// Run the windows concurrently so a retry cannot spend the other
-		// window's lease. Bind each result to its original claim position.
-		var first []Completion
-		var group sync.WaitGroup
-		group.Go(func() { first = usecase.deliver(ctx, claims[:auditv1.MaxIngestBatch]) })
-		second := usecase.deliver(ctx, claims[auditv1.MaxIngestBatch:])
-		group.Wait()
-		previous = append(first, second...)
+		previous = usecase.deliver(ctx, claims)
 	}
 }
 
