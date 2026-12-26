@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
-import { installedRoutes } from "../repositories/delivery";
+import { deliveryClient, installedRoutes } from "../repositories/delivery";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import PipelineConsole from "./PipelineConsole";
 
@@ -18,17 +18,31 @@ const observedAt = "2026-12-20T01:02:03Z";
 const destination = { scope: { tenantId: "tenant" }, projectId: "sales", pipelineId: "orders", repository: "team/orders", revisionDigest: digest };
 const candidate = { runId, headCommit: "e".repeat(40), mergeCommit: commit, changeNumber: 23, revisionDigest: digest };
 const artifact = { id: "artifact-" + "e".repeat(64), input: { runId, destination, mergeCommit: commit }, manifestDigest: digest };
+const receipt = (phase: string, version: number, handoff?: object) => ({ phase, version, attempt: 1, observedAt, handoff });
+const published = [receipt("BUILDING", 1), receipt("PUBLISHING", 2), receipt("PUBLISHED", 3)];
+const deploying = { sourceGeneration: 1, generation: 2, expectedResourceVersion: 3, previousRevisionId: "revision-1" };
+const deployed = { ...deploying, observedResourceVersion: 5, operationId: "deploy-23", applicationRevisionId: "revision-2" };
+const deployingHistory = [...published, receipt("DEPLOYING", 4, deploying), receipt("DEPLOYED", 5, deployed)];
+const rolling = { ...deploying, generation: 3, expectedResourceVersion: 5 };
+const stages = (...statuses: string[]) => ["CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"]
+  .map((key, i) => ({ key, state: statuses[i] ?? "SKIPPED" }));
+const flow = {
+  runId, changeNumber: 23, headCommit: candidate.headCommit, revisionDigest: digest, checkState: "SUCCEEDED",
+  startedAt: observedAt, updatedAt: observedAt, completedAt: observedAt,
+  stages: stages("SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "SUCCEEDED"), history: published
+};
 const state = {
+  flows: [flow],
   pipelineId: "orders", projectId: "sales", revisionDigest: digest, enrollment: { destination },
   checks: [{ runId, state: "SUCCEEDED", headCommit: candidate.headCommit, changeNumber: 23, updatedAt: observedAt }],
-  deliveries: [{ candidate, phase: "PUBLISHED", attempt: 2, observedAt, artifact }], artifacts: [artifact]
+  deliveries: [{ candidate, phase: "PUBLISHED", attempt: 1, version: 3, observedAt, artifact }], artifacts: [artifact]
 };
 const view = (id = "tenant") => <LocaleProvider><PipelineConsole routes={installedRoutes} tenant={id} credential="browser" directory={{
   projects: [{ id: "sales", name: "Sales" }], connections: [{ id: "source", name: "commerce" }],
   pipelines: ["orders", "dispatch", "another-pipeline"].map((key) => ({ id: key, projectId: "sales", name: key }))
 }} project="sales" hosting canProvision canCreate onCreated={() => {}} /></LocaleProvider>;
 function load(id = "orders") {
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: id } });
+  fireEvent.change(screen.getByRole("combobox", { name: /^流水线$|^Pipeline$/ }), { target: { value: id } });
   fireEvent.click(screen.getByRole("button", { name: /查看|刷新|View|Refresh/ }));
 }
 
@@ -41,9 +55,11 @@ it("correlates the MR with the immutable artifact and renders log output as text
   const page = render(view());
   expect(fetcher).not.toHaveBeenCalled();
   load();
-  await screen.findByText(artifact.id);
-  expect(fetcher.mock.calls[0]?.[0]).toBe("/api/platform/devops/v1/pipelines/orders/delivery");
-  expect(screen.getAllByText("MR #23")).toHaveLength(2);
+  await screen.findByRole("region", { name: /运行详情|Run details/ });
+  expect(fetcher.mock.calls[0]?.[0]).toBe("/api/platform/devops/v1/pipelines/orders/delivery?view=workbench");
+  const detail = within(screen.getByRole("region", { name: /运行详情|Run details/ }));
+  expect(detail.getByText("MR #23")).toBeTruthy();
+  expect(detail.getByText(digest, { selector: "[data-step] code" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /日志|Logs/ }));
   await screen.findByText("<b>private output</b>");
   expect(fetcher.mock.calls[1]?.[0]).toContain(runId + "/logs?afterSequence=0");
@@ -61,7 +77,7 @@ it("blocks paths, foreign receipts and expired sessions without retaining the pr
   load("../secrets");
   expect(fetcher).not.toHaveBeenCalled();
   load();
-  await screen.findByText(artifact.id);
+  await screen.findByText("team/orders", { selector: "strong" });
   load();
   await screen.findByText(/无法确认交付|could not be verified/);
   expect(screen.queryByText(artifact.id)).toBeNull();
@@ -72,16 +88,26 @@ it("blocks paths, foreign receipts and expired sessions without retaining the pr
 
 it("shows the observed rollback and removes it if the revision no longer matches", async () => {
   const target = { applicationId: "quotes", deploymentId: "store", component: "web", generation: 1, resourceVersion: 2 };
-  const reply = (revision: string) => Response.json({ ...state, enrollment: { destination, target }, deliveries: [{
-    ...state.deliveries[0], phase: "ROLLED_BACK", handoff: { generation: 3, sourceGeneration: 1, expectedResourceVersion: 4,
-      observedResourceVersion: 6, operationId: "restore-23", previousRevisionId: "revision-1", applicationRevisionId: revision }
-  }] });
+  const reply = (revision: string) => {
+    const handoff = { ...rolling, observedResourceVersion: 6, operationId: "restore-23", applicationRevisionId: revision };
+    return Response.json({ ...state, enrollment: { destination, target },
+      deliveries: [{ ...state.deliveries[0], phase: "ROLLED_BACK", version: 7, handoff }],
+      flows: [{ ...flow, stages: stages(...Array(6).fill("SUCCEEDED")),
+        history: [...deployingHistory, receipt("ROLLING_BACK", 6, rolling), receipt("ROLLED_BACK", 7, handoff)] }]
+    });
+  };
   vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(reply("revision-1")).mockResolvedValueOnce(reply("revision-2")));
   render(view());
   load();
   await screen.findByText("restore-23");
   expect(screen.getByText("quotes / store / web")).toBeTruthy();
   expect(screen.getByText("revision-1")).toBeTruthy();
+  expect(screen.getByText("2 → 3")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /^部署 成功$|^Deploy Success$/ }));
+  expect(screen.getByText("deploy-23")).toBeTruthy();
+  expect(screen.getByText("revision-2")).toBeTruthy();
+  expect(screen.getByText("1 → 2")).toBeTruthy();
+  expect(screen.queryByText("restore-23")).toBeNull();
   load();
   await screen.findByText(/无法确认交付|could not be verified/);
   expect(screen.queryByText("restore-23")).toBeNull();
@@ -91,15 +117,15 @@ it("ignores a delayed reply after switching the pipeline", async () => {
   let finish!: (value: Response) => void;
   const pending = new Promise<Response>((resolve) => { finish = resolve; });
   vi.stubGlobal("fetch", vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce(Response.json({
-    projectId: "shipping", pipelineId: "dispatch", revisionDigest: "", checks: [], deliveries: [], artifacts: []
+    projectId: "sales", pipelineId: "dispatch", revisionDigest: "", flows: [], checks: [], deliveries: [], artifacts: []
   })));
   render(view());
   load();
   load("dispatch");
-  await screen.findByText("shipping / dispatch");
+  await screen.findByText("sales / dispatch");
   finish(Response.json(state));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(screen.getByText("shipping / dispatch")).toBeTruthy();
+  expect(screen.getByText("sales / dispatch")).toBeTruthy();
   expect(screen.queryByText(artifact.id)).toBeNull();
 });
 
@@ -116,9 +142,141 @@ const slot = {
 const command = { executorId: "node-one", profileDigest: digest, revisionDigest: digest, package: "./cmd/orders", paused: false, deploy: true, expectedVersion: 0 };
 const assigned = { id: "node-one", ready: true, version: 1, command, online: true, lastSeen: observedAt };
 const configured = {
-  ...state, checks: [], deliveries: [], artifacts: [], executor: assigned,
+  ...state, checks: [], deliveries: [], artifacts: [], flows: [], executor: assigned,
   enrollment: { destination: { ...destination, package: command.package }, target: slot.profile.target }
 };
+
+const replayId = "pipeline-run-" + "a".repeat(48);
+const replay = {
+  ...flow, runId: replayId, replayOfRunId: runId, reason: "REPLAY_ONLY", history: [],
+  stages: stages("SUCCEEDED", "BLOCKED", "BLOCKED", "BLOCKED", "BLOCKED")
+};
+// An older delivery can outlive the 24-check window. A replay can share both MR and commit.
+const paired = {
+  ...configured,
+  checks: [{ ...state.checks[0], runId: replayId }],
+  deliveries: [{ ...state.deliveries[0], phase: "DEPLOYED", version: 5, handoff: deployed }],
+  artifacts: [artifact],
+  flows: [replay, { ...flow, stages: stages(...Array(5).fill("SUCCEEDED")), history: deployingHistory }]
+};
+
+it("keeps the selected immutable run and filters across refresh and isolates a replay of the same commit", async () => {
+  const requests = vi.fn().mockResolvedValueOnce(Response.json(paired)).mockResolvedValueOnce(Response.json(paired));
+  vi.stubGlobal("fetch", requests);
+  render(view());
+  load();
+  const list = within(await screen.findByRole("list", { name: /代码变更|Changes/ }));
+  const inspect = () => within(screen.getByRole("region", { name: /运行详情|Run details/ }));
+  const rollback = () => screen.queryByRole("button", { name: /回滚部署|Roll back deployment/ });
+  expect(rollback()).toBeNull();
+  expect(inspect().queryByText(artifact.id)).toBeNull();
+  expect(inspect().queryByText("deploy-23")).toBeNull();
+  const [first, second] = list.getAllByRole("button");
+  first!.focus();
+  fireEvent.keyDown(first!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(second);
+  expect(inspect().getByText("deploy-23")).toBeTruthy();
+  expect(rollback()).toBeTruthy();
+  fireEvent.click(rollback()!);
+  fireEvent.click(first!);
+  expect(screen.queryByRole("group", { name: /确认回滚|Confirm rollback/ })).toBeNull();
+  fireEvent.click(second!);
+  const search = screen.getByRole("searchbox");
+  const filter = screen.getByRole("combobox", { name: /运行状态|Run status/ });
+  fireEvent.change(search, { target: { value: "MR #23" } });
+  fireEvent.change(filter, { target: { value: "DEPLOYED" } });
+  expect(list.getAllByRole("button")).toHaveLength(1);
+  const stages = inspect().getByRole("list", { name: /交付阶段|Delivery stages/ });
+  const nodes = within(stages).getAllByRole("button");
+  expect(nodes).toHaveLength(6);
+  fireEvent.keyDown(nodes[4]!, { key: "ArrowLeft" });
+  expect(inspect().getByText("team/orders")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /^刷新$|^Refresh$/ }));
+  await waitFor(() => expect(rollback()).toBeTruthy());
+  expect((search as HTMLInputElement).value).toBe("MR #23");
+  expect((filter as HTMLSelectElement).value).toBe("DEPLOYED");
+  fireEvent.change(filter, { target: { value: "" } });
+  expect(inspect().getByText("team/orders")).toBeTruthy();
+  fireEvent.change(search, { target: { value: "no match" } });
+  expect(screen.getByText(/没有匹配的运行|No matching runs/)).toBeTruthy();
+  expect(rollback()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /清除筛选|Clear filters/ }));
+  expect(inspect().getByText("deploy-23")).toBeTruthy();
+  expect(requests).toHaveBeenCalledTimes(2);
+});
+
+it("aborts a run's pending log read when the selection changes and never mixes log pages", async () => {
+  let finish!: (response: Response) => void;
+  const requests = vi.fn().mockResolvedValueOnce(Response.json(paired))
+    .mockResolvedValueOnce(Response.json({ runId: replayId, afterSequence: 0, nextSequence: 1, hasMore: true,
+      chunks: [{ content: "page one", sequence: 1 }], truncated: true }))
+    .mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; }));
+  vi.stubGlobal("fetch", requests);
+  render(view());
+  load();
+  fireEvent.click(await screen.findByRole("button", { name: /日志|Logs/ }));
+  await screen.findByText("page one");
+  fireEvent.click(screen.getByRole("button", { name: /下一页|Next page/ }));
+  expect(requests.mock.calls[2]?.[0]).toContain(replayId + "/logs?afterSequence=1");
+  fireEvent.click(screen.getByRole("button", { name: /MR #23.*(已部署|Deployed)/ }));
+  expect(requests.mock.calls[2]?.[1].signal.aborted).toBe(true);
+  finish(Response.json({ runId: replayId, afterSequence: 1, nextSequence: 2, hasMore: false,
+    chunks: [{ content: "late page", sequence: 2 }], truncated: false }));
+  await screen.findByText("deploy-23");
+  expect(screen.queryByText(/page one|late page/)).toBeNull();
+});
+
+it("keeps rollback on the newest delivery only and clears the workbench when refresh loses authorization", async () => {
+  const oldId = "pipeline-run-" + "c".repeat(48);
+  const prior = { ...deployed, operationId: "previous-deployment" };
+  const oldArtifact = { ...artifact, id: "artifact-" + "d".repeat(64), input: { ...artifact.input, runId: oldId } };
+  const old = { ...paired.deliveries[0], candidate: { ...candidate, runId: oldId }, handoff: prior, artifact: oldArtifact };
+  const f = vi.fn().mockResolvedValueOnce(Response.json({ ...paired, checks: [], deliveries: [...paired.deliveries, old],
+    flows: [paired.flows[1], { ...paired.flows[1], runId: oldId, history: [...deployingHistory.slice(0, 4), receipt("DEPLOYED", 5, prior)] }] }))
+    .mockResolvedValueOnce(Response.json({ code: "DENIED" }, { status: 403 }));
+  vi.stubGlobal("fetch", f);
+  render(view());
+  load();
+  const action = /回滚部署|Roll back deployment/;
+  await screen.findByRole("button", { name: action });
+  const runs = within(screen.getByRole("list", { name: /代码变更|Changes/ })).getAllByRole("button");
+  fireEvent.click(runs[1]!);
+  expect(screen.getByText("previous-deployment")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: action })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /^刷新$|^Refresh$/ }));
+  await screen.findByText(/当前身份无权|cannot read/);
+  expect(screen.queryByText("previous-deployment")).toBeNull();
+  expect(screen.queryByText(artifact.id)).toBeNull();
+  expect(f).toHaveBeenCalledTimes(2);
+});
+
+it("requires a bounded, complete workbench response on the combined gateway without a machine fallback", async () => {
+  const bad = [
+    { projectId: "other" }, { flows: undefined }, { flows: [] }, { flows: [flow, flow] },
+    { flows: Array(49).fill(flow) }, { checks: [...state.checks, ...state.checks] },
+    ...[{ changeNumber: 24 }, { reason: "DIAGNOSTIC" }, { revisionDigest: "sha256:" + "9".repeat(64) },
+      { checkState: "QUEUED" }, { completedAt: "unknown" }, { history: [] },
+      { history: [...published].reverse() }, { stages: [...flow.stages].reverse() }, { stages: stages("UNKNOWN") },
+      { history: [receipt("PENDING", 1), ...published.slice(1)] },
+      { history: [receipt("BUILDING", 1, deploying), ...published.slice(1)] }
+    ].map((patch) => ({ flows: [{ ...flow, ...patch }] }))
+  ];
+  const f = vi.fn();
+  for (const patch of bad) f.mockResolvedValueOnce(Response.json({ ...state, ...patch }));
+  f.mockResolvedValueOnce(Response.json({ ...paired, deliveries: [{ ...paired.deliveries[0],
+    handoff: { ...deployed, operationId: "unrelated" } }] }));
+  f.mockResolvedValueOnce(Response.json(paired));
+  vi.stubGlobal("fetch", f);
+  const api = deliveryClient("tenant", "browser", { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" });
+  const read = () => api.timeline("orders", "sales", new AbortController().signal);
+  for (let i = 0; i <= bad.length; i++) await expect(read()).rejects.toThrow("INVALID_DELIVERY_TIMELINE");
+  expect((await read()).flows).toEqual(paired.flows);
+  expect(f).toHaveBeenCalledTimes(bad.length + 2);
+  for (const [path, request] of f.mock.calls) {
+    expect(path).toBe("/api/devops/v1/pipelines/orders/delivery?view=workbench");
+    expect(request.headers.Authorization).toBe("Bearer browser");
+  }
+});
 
 async function enterSetup() {
   render(view());
@@ -206,17 +364,13 @@ it("needs explicit repository consent and refuses a stale hosting generation bef
 });
 
 it("requires a separate rollback confirmation and discards that confirmation on a query change", async () => {
-  const delivery = { ...state.deliveries[0], phase: "DEPLOYED", version: 8, handoff: {
-    sourceGeneration: 1, generation: 2, expectedResourceVersion: 3, observedResourceVersion: 5,
-    previousRevisionId: "orders-r1", operationId: "deploy-one", applicationRevisionId: "orders-r2"
-  } };
-  const f = vi.fn().mockResolvedValueOnce(Response.json({ ...configured, deliveries: [delivery], artifacts: [artifact] }));
+  const f = vi.fn().mockResolvedValueOnce(Response.json({ ...paired, flows: [paired.flows[1], replay] }));
   vi.stubGlobal("fetch", f);
   render(view());
   load();
   fireEvent.click(await screen.findByRole("button", { name: /回滚部署|Roll back deployment/ }));
   await screen.findByRole("button", { name: /确认回滚|Confirm rollback/ });
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: "another-pipeline" } });
+  fireEvent.change(screen.getByRole("combobox", { name: /^流水线$|^Pipeline$/ }), { target: { value: "another-pipeline" } });
   expect(screen.queryByRole("button", { name: /确认回滚|Confirm rollback/ })).toBeNull();
   expect(f).toHaveBeenCalledTimes(1);
 });
@@ -382,11 +536,11 @@ it("opens a listed pipeline and switches to live hosting targets without retaini
   /></LocaleProvider>;
   const screenView = render(section("pipelines"));
   fireEvent.click(screen.getByRole("button", { name: /^查看$|^View$/ }));
-  await screen.findByText(artifact.id);
+  await screen.findByText("team/orders", { selector: "strong" });
   screenView.rerender(section("environments"));
   await screen.findByText("live / web");
   expect(screen.queryByText(/sleeping/)).toBeNull();
   expect(screen.queryByText(artifact.id)).toBeNull();
-  expect(f.mock.calls.map(([url]) => url)).toEqual(["/api/platform/devops/v1/pipelines/orders/delivery",
+  expect(f.mock.calls.map(([url]) => url)).toEqual(["/api/platform/devops/v1/pipelines/orders/delivery?view=workbench",
     "/api/platform/paas/v1/deployments", "/api/platform/paas/v1/application-revisions/app-v2"]);
 });

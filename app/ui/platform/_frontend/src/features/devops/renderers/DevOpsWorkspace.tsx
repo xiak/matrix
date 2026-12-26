@@ -101,20 +101,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const connected = Boolean(directory?.connections.length);
   const linked = routes.devops !== installedRoutes.devops;
   const products = [[GitBranch, "Gitea", git, linked], [Boxes, "Zot", zot, linked], [Server, t("hosting"), hosting, false]] as const;
-  return <div className={styles.workspace}>
-    <div className={styles.header}>
-      <div className={styles.line}><Layers3 aria-hidden /><Typography.Title as="h2" level={2}>DevOps</Typography.Title>
-        <Badge status="neutral">{version}</Badge></div>
-      {changeView && active && <nav className={styles.tabs} aria-label={t("workspaceNav")}>
-        {(["overview", "pipelines", "environments"] as const).map((tab) => <Button type="button"
-          key={tab} variant="ghost" aria-current={view === tab ? "page" : undefined}
-          onClick={() => changeView(tab)}>{t(`views.${tab}`)}</Button>)}
-      </nav>}
-      <Button variant="ghost" disabled={opening || (!directory && !problem)} onClick={refresh}>
-        <RefreshCw aria-hidden />{t("reloadResources")}
-      </Button>
-    </div>
-    {(!active || view !== "pipelines") && <div className={styles.resources}>
+  const resources = <div className={styles.resources}>
       {products.map(([Icon, name, present, connection]) => {
         const available = connection ? connected : present;
         return <div key={name} className={styles.line}>
@@ -122,20 +109,35 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
             {t(connection ? connected ? "connected" : "notConnected" : present ? "installed" : "notInstalled")}</Badge>
         </div>;
       })}
-    </div>}
+    </div>;
+  return <div className={styles.workspace}>
+    <div className={styles.masthead}>
+      <div className={styles.line}><Layers3 aria-hidden /><Typography.Title as="h2" level={2}>DevOps</Typography.Title>
+        <Badge status="neutral">{version}</Badge></div>
+      {changeView && active && <nav className={styles.tabs} aria-label={t("workspaceNav")}>
+        {(["overview", "pipelines", "environments"] as const).map((tab) => <Button type="button"
+          key={tab} variant="ghost" aria-current={view === tab ? "page" : undefined}
+          onClick={() => changeView(tab)}>{t(`views.${tab}`)}</Button>)}
+      </nav>}
+      <Button variant="ghost" disabled={opening || (!directory && !problem)} onClick={refresh} aria-label={t("reloadResources")} title={t("reloadResources")}>
+        <RefreshCw aria-hidden /><span>{t("reloadResources")}</span>
+      </Button>
+    </div>
+    {!active && resources}
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
     {problem && <Alert status="warning">{t(problem)}</Alert>}
     {!problem && !directory && <p role="status">{t("loadingWorkspace")}</p>}
     {directory && <>
-      {active && view !== "environments" && <div className={styles.header}>
+      {active && view !== "environments" && <div className={styles.project}>
         <FormField label={t("project")}><NativeSelect className={styles.select} name="project" value={project}
           disabled={opening} onChange={(event) => setProject(event.currentTarget.value)}>
           {directory.projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
         </NativeSelect></FormField>
         <div className={styles.line}>
           <Typography.Text tone="muted">{t("pipelineCount", { count: directory.pipelines.filter((item) => item.projectId === project).length })}</Typography.Text>
-          {!salesClosed && <Button variant="ghost" disabled={opening} onClick={() => setAdding(!adding)}>
-            <Plus aria-hidden />{t("addProject")}</Button>}
+          {!salesClosed && <Button variant="ghost" disabled={opening} aria-expanded={adding} aria-label={t("addProject")}
+            title={t("addProject")} onClick={() => setAdding(!adding)}>
+            <Plus aria-hidden /><span>{t("addProject")}</span></Button>}
         </div>
       </div>}
       {(!active || (adding && view !== "environments")) && !salesClosed && <form className={styles.activation} onSubmit={(e) => { e.preventDefault(); void open(); }}>
@@ -157,5 +159,6 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
             pipelines: [...directory.pipelines, { name: item.pipelineId, id: item.pipelineId, projectId: item.projectId }] });
         }} />}
     </>}
+    {active && view !== "pipelines" && resources}
   </div>;
 }
