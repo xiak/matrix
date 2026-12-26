@@ -474,7 +474,7 @@ describe("selection-driven user directory", () => {
     await user.click(search);
     await user.keyboard("{Control>}a{/Control}{Backspace}");
     const table = screen.getByRole("table", { name: "租户用户列表" });
-    expect(table.querySelectorAll("tbody tr")).toHaveLength(50);
+    await waitFor(() => expect(table.querySelectorAll("tbody tr")).toHaveLength(50));
     expect(table.getAttribute("aria-busy")).not.toBe("true");
     expect(document.activeElement).toBe(search);
     expect(screen.queryByText("已选 1 位用户")).toBeNull();
