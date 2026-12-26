@@ -1176,17 +1176,22 @@ ALTER TABLE iam.authorization_decisions
 -- Historical decisions retain NULL provenance; it is never guessed from
 -- current permissions. Every new record must use the evidence-bound function.
 ALTER TABLE iam.authorization_decisions ADD COLUMN IF NOT EXISTS policy_evidence jsonb;
--- Keep a typical compressed policy and its decision on one heap page,
--- avoiding a second write to TOAST and its index. Large evidence still
--- spills normally. This affects future tuples only.
+-- Compress the decision as well as the policy on wide rows. Prefer inline
+-- values after compression, retaining TOAST overflow for large evidence.
+-- A storage change applies only to future tuples, including on replay.
 DO $decision_compression$
 BEGIN
     IF current_setting('block_size')::integer >= 8192 THEN
-        ALTER TABLE iam.authorization_decisions SET (toast_tuple_target=3900);
+        ALTER TABLE iam.authorization_decisions SET (toast_tuple_target=2500);
+        ALTER TABLE iam.authorization_decisions
+            ALTER COLUMN document SET STORAGE MAIN,
+            ALTER COLUMN policy_evidence SET STORAGE MAIN;
     END IF;
     IF EXISTS (SELECT FROM pg_catalog.pg_settings
         WHERE name='default_toast_compression' AND 'lz4'=ANY(enumvals)) THEN
-        ALTER TABLE iam.authorization_decisions ALTER COLUMN policy_evidence SET COMPRESSION lz4;
+        ALTER TABLE iam.authorization_decisions
+            ALTER COLUMN policy_evidence SET COMPRESSION lz4,
+            ALTER COLUMN document SET COMPRESSION lz4;
     END IF;
 END
 $decision_compression$;
@@ -3441,6 +3446,7 @@ DECLARE
     actor_type text;
     declared_action jsonb;
     decision_allowed boolean;
+    credential_checked boolean := false;
     expected_result text;
     platform_action boolean;
     evidence jsonb;
@@ -3554,7 +3560,9 @@ BEGIN
                 MESSAGE = 'authorization decision is invalid';
         END IF;
 
-        IF submitted_request ? 'networkContext' THEN
+        -- Every subsequent decision is already bound to this identical
+        -- JSON value, including the distinction between absent and null.
+        IF cardinality(decisions)=0 AND submitted_request ? 'networkContext' THEN
             IF jsonb_typeof(submitted_request->'networkContext') IS DISTINCT FROM 'object'
                OR ((submitted_request->'networkContext')-ARRAY['sourceIp'])<>'{}'::jsonb
                OR jsonb_typeof(submitted_request#>'{networkContext,sourceIp}') IS DISTINCT FROM 'string' THEN
@@ -3619,9 +3627,15 @@ BEGIN
                 RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='authorization window requires a user';
             END IF;
         END IF;
-        IF decision_allowed AND actor_type='USER' AND EXISTS(SELECT 1 FROM iam.principals AS principal
-            WHERE principal.tenant_id=submitted_tenant_id AND principal.id=submitted_subject_id AND principal.must_change_password) THEN
-            RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='authorization subject requires credential replacement';
+        -- Check the common principal at the first allow, even after a
+        -- denied prefix. The whole window has one tenant and one snapshot.
+        IF decision_allowed AND actor_type='USER' AND NOT credential_checked THEN
+            IF EXISTS(SELECT 1 FROM iam.principals AS principal
+                WHERE principal.tenant_id=submitted_tenant_id AND principal.id=submitted_subject_id AND principal.must_change_password) THEN
+                RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='authorization subject requires credential replacement';
+            END IF;
+            credential_checked := jsonb_array_length(submitted_items)>1
+                AND current_setting('transaction_isolation') IN ('serializable','repeatable read');
         END IF;
         IF jsonb_typeof(submitted_policy_evidence) IS DISTINCT FROM 'array'
             OR jsonb_array_length(submitted_policy_evidence)>256
