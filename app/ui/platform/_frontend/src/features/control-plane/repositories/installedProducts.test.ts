@@ -53,6 +53,24 @@ describe("control-plane service discovery", () => {
     }
   });
 
+  it("keeps paused admissions separate, including the first install, and rejects partial runtime changes", async () => {
+    const devops = { id: "devops", version: "v1.3.0", salesClosed: false };
+    const keycloak = { ...devops, id: "keycloak" };
+    const redis = { ...devops, id: "redis" };
+    const list = () => controlPlaneInventory("token", new AbortController().signal);
+    reply({ ...empty, pausedServices: [] });
+    expect(await list()).toEqual({ active: [], paused: [] });
+    reply({ ...empty, services: [devops], pausedServices: [keycloak, redis] });
+    expect(await list()).toEqual({ active: [devops], paused: [keycloak, redis] });
+    for (const pausedServices of [null, [redis, keycloak], [devops, keycloak], [keycloak, keycloak],
+      [{ ...keycloak, route: "https://invalid.test/" }]]) {
+      reply({ ...empty, pausedServices });
+      expect(await list()).toBe("unavailable");
+    }
+    reply({ ...empty, services: [keycloak], pausedServices: [redis] });
+    expect(await list()).toBe("unavailable");
+  });
+
   it.each([
     { products: null }, { products: undefined }, { products: [{ id: "IAM" }] },
     { products: [{ id: "APPLICATION_PAAS" }] }, { observedAt: "stale" }, { kind: "Other" }

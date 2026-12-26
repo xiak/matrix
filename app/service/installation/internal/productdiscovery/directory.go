@@ -10,16 +10,20 @@ import (
 )
 
 // Directory is the minimum public projection of a committed installation.
-// It carries neither provider files nor tenant authority. A fenced directory
-// rejects traffic while the operator reconciles a change.
+// It carries neither provider files nor tenant authority. The two collections
+// are authenticated and replaced together, so discovery and forwarding use
+// the same decision even across process restarts.
 type Directory struct {
-	Generation uint64                            `json:"generation"`
-	Fenced     bool                              `json:"fenced"`
-	Services   []installationv1.InstalledService `json:"services"`
+	Generation     uint64                            `json:"generation"`
+	Fenced         bool                              `json:"fenced"`
+	Services       []installationv1.InstalledService `json:"services"`
+	PausedServices []installationv1.InstalledService `json:"pausedServices,omitzero"`
 }
 
 func (snapshot Directory) Seal(installation string, key []byte) ([]byte, error) {
-	if installation == "" || len(key) < 32 || snapshot.Services == nil || installationv1.ValidateInstalledServices(snapshot.Services) != nil {
+	if installation == "" || len(key) < 32 || snapshot.Services == nil ||
+		installationv1.ValidateServiceDirectory(snapshot.Services, snapshot.PausedServices) != nil ||
+		snapshot.PausedServices != nil && snapshot.Fenced != (len(snapshot.Services) == 0) {
 		return nil, ErrInvalidArgument
 	}
 	body, err := json.Marshal(snapshot)

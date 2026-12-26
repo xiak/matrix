@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import type { NotificationSubscription, SubscriptionCenter } from "@/features/auth/domain/notifications";
@@ -613,6 +613,41 @@ describe("live console authority and navigation", () => {
     page.rerender(app());
     await screen.findByText("暂时无法确认当前身份");
     expect(controlPlaneInventory).not.toHaveBeenCalledWith("three", expect.anything(), expect.anything());
+  });
+
+  it("keeps the committed product on screen until the directory publishes its successor", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [ability("iam.account.read", "collection")]));
+    const service = { id: "keycloak", version: "v1.3.0", salesClosed: false };
+    vi.mocked(controlPlaneInventory).mockResolvedValueOnce({ active: [], paused: [service] })
+      .mockResolvedValue([{ ...service, version: "v1.3.1" }]);
+    window.history.replaceState(null, "", "/console/?view=products&item=keycloak");
+    vi.useFakeTimers();
+    try {
+      await act(async () => { render(app()); });
+      expect(screen.getByText("切换中")).toBeTruthy();
+      expect(screen.getByText("v1.3.0")).toBeTruthy();
+      expect(screen.queryByText("尚未安装业务产品")).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+      expect(screen.queryByText("切换中")).toBeNull();
+      expect(screen.getByText("v1.3.1")).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+      expect(controlPlaneInventory).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("drops read-only inventory and pending refreshes when tenant authority changes", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", []));
+    const paused = { id: "devops", version: "v1.3.0", salesClosed: false };
+    vi.mocked(controlPlaneInventory).mockResolvedValueOnce({ active: [], paused: [paused] }).mockResolvedValue("denied");
+    window.history.replaceState(null, "", "/console/?service=devops");
+    const page = render(app());
+    await screen.findByText(/产品切换中/);
+    const signal = vi.mocked(controlPlaneInventory).mock.calls[0]?.[1];
+    route.id = "two";
+    page.rerender(app());
+    await waitFor(() => expect(signal?.aborted).toBe(true));
+    await screen.findByText("当前身份无法访问此页面");
+    expect(screen.queryByText(/产品切换中/)).toBeNull();
   });
 
   it("checks PaaS installation on direct entry without probing audit or managed services", async () => {

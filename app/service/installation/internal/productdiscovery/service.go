@@ -44,13 +44,13 @@ type ProductObserver interface {
 }
 
 type Config struct {
-	Directory      func() ([]installationv1.InstalledService, error)
+	Directory      func() (Directory, error)
 	InstallationID string
 	Now            func() time.Time
 }
 
 type Service struct {
-	directory      func() ([]installationv1.InstalledService, error)
+	directory      func() (Directory, error)
 	installationID string
 	releaseID      string
 	releaseVersion string
@@ -151,11 +151,12 @@ func (service *Service) List(
 		ObservedAt:     observedAt,
 	}
 	if service.directory != nil {
-		entries, err := service.directory()
+		snapshot, err := service.directory()
 		if err != nil {
 			return installationv1.InstalledProductList{}, ErrUnavailable
 		}
-		result.Services = entries
+		result.Services = snapshot.Services
+		result.PausedServices = snapshot.PausedServices
 	}
 	if installationv1.ValidateInstalledProductList(result) != nil {
 		return installationv1.InstalledProductList{}, ErrUnavailable

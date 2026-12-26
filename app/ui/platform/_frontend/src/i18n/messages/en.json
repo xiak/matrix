@@ -648,6 +648,7 @@
     "version": "Version",
     "DEGRADED": "Degraded",
     "UNAVAILABLE": "Unavailable",
+    "CHANGING": "Changing",
     "CLOSED": "Sales closed",
     "visible": "Available",
     "all": "View all",
@@ -747,6 +748,7 @@
     "delivery": "Continuous delivery",
     "backProducts": "Back to products",
     "notInstalled": "DevOps is not installed in this environment.",
+    "changing": "A product change is in progress. Affected services are temporarily read-only.",
     "products": {
       "gitea": "Git hosting · Gitea",
       "zot": "Artifacts · Zot",

@@ -863,11 +863,14 @@ func TestProductBoundaryRejectsDriftAndOrphaning(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		directory := ProductInventory{Bindings: reserved.Inventory().PublishedBindings()}
+		active, paused := reserved.Inventory().PublishedBindings()
+		directory := ProductInventory{Bindings: active}
+		suspended := ProductInventory{Bindings: paused}
 		for _, b := range j.Inventory().Bindings {
 			_, published := directory.Binding(b.ID)
 			unaffected := b.ID != id && (OwnsRuntime(b.ID) || OwnsRuntime(id))
-			if published != unaffected {
+			previous, held := suspended.Binding(b.ID)
+			if published != unaffected || held == unaffected || held && previous != b {
 				t.Fatalf("%s visibility during %s handoff: %v", b.ID, id, published)
 			}
 		}
