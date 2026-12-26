@@ -39,7 +39,7 @@ export function TableToolbar({ search, filters = [], labels, actions, status, to
       {actions ? <div className={styles.actions}>{actions}</div> : null}
       <SearchInput className={styles.search} aria-label={search.label} placeholder={search.placeholder ?? search.label}
         value={search.value} onChange={(event) => search.onChange(event.target.value)}
-        clearAction={search.value ? { label: labels.clearSearch, onClear: () => search.onChange("") } : undefined} />
+        clearAction={{ label: labels.clearSearch, onClear: () => search.onChange("") }} />
       {filters.length ? <Button ref={toggle} variant="ghost" className={styles.filterTrigger} aria-controls={panelId} aria-expanded={expanded}
         onClick={() => setExpanded((current) => !current)}><Filter aria-hidden="true" /><span>{labels.filters}</span>{active.length ? <> <span className={styles.count}>{active.length}</span></> : null}</Button> : null}
       {status ? <span className={styles.status} role="status">{status}</span> : null}

@@ -525,7 +525,6 @@ details.statementRule > summary { padding-block: var(--xiak-spacing-tight); }
 .userTable .directoryStatus { gap: var(--xiak-spacing-narrow); padding-inline: var(--xiak-spacing-narrow); font-size: var(--xiak-font-size-caption); white-space: nowrap; }
 .directoryStatus[data-status]::before { content: none; }
 .directoryStatus > svg { width: var(--xiak-font-size-small); height: var(--xiak-font-size-small); }
-.userResults { display: contents; }
 .userTable { table-layout: fixed; }
 .userTable th:nth-child(2) { width: 30%; }
 .userTable th:last-child { width: 7.5rem; }

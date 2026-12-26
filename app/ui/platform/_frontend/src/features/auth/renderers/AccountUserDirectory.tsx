@@ -18,14 +18,17 @@ import styles from "./AccountAccessRenderer.module.css";
 import { AccountDirectoryReadFailure } from "./AccountReadBoundary";
 import { RelationshipLink, WorkspaceDelete, WorkspaceDetail } from "./AccessWorkspaceUi";
 
-const AccountUserRow = memo(function AccountUserRow({ cells, user, principalId, workspace, grants, checked, disabled, onSelect, onOpen }: {
+type DirectoryCellsProps = {
   cells: ReturnType<typeof useDirectoryCells>; user: DirectoryUser; principalId: string; workspace: AccessWorkspace | null;
-  grants?: { direct: number; inherited: number }; checked: boolean; disabled: boolean;
-  onSelect(id: string, checked: boolean): void; onOpen(view: AccountAccessView, id?: string): void;
-}) {
-  const { t, w, batch } = cells;
-  return <tr data-selected={checked || undefined}>
-    <TableSelectionCell label={batch("selectUser", { name: user.loginName })} checked={checked} disabled={disabled} onChange={(next) => onSelect(user.id, next)} />
+  grants?: { direct: number; inherited: number };
+  onOpen(view: AccountAccessView, id?: string): void;
+};
+
+// A pending query changes selection eligibility immediately. Keep the
+// identity, access and grant cells stable while only that checkbox changes.
+const DirectoryCells = memo(function DirectoryCells({ cells, user, principalId, workspace, grants, onOpen }: DirectoryCellsProps) {
+  const { t, w } = cells;
+  return <>
     <td><div className={styles.userIdentity}>
       {user.canRead ? <Table.PrimaryAction aria-label={t("viewUser", { name: user.loginName })} onClick={() => onOpen("users", user.id)}>{user.loginName}</Table.PrimaryAction> : <strong>{user.loginName}</strong>}
       {user.name && user.name !== user.loginName ? <span className={styles.userDisplayName}>{user.name}</span> : null}
@@ -41,6 +44,17 @@ const AccountUserRow = memo(function AccountUserRow({ cells, user, principalId, 
       {user.attachments.length > 2 ? <RelationshipLink view="users" id={user.id} tab="policies" enabled={user.canRead}>{t("morePolicyAttachments", { count: user.attachments.length - 2 })}</RelationshipLink> : null}
     </> : cells.none}</div>}</td>
     <td>{user.state ? cells.states[user.state] : t("unknown")}</td>
+  </>;
+});
+
+const AccountUserRow = memo(function AccountUserRow({ checked, disabled, onSelect, ...row }: DirectoryCellsProps & {
+  checked: boolean; disabled: boolean;
+  onSelect(id: string, checked: boolean): void;
+}) {
+  const { user, cells: { batch } } = row;
+  return <tr data-selected={checked || undefined}>
+    <TableSelectionCell label={batch("selectUser", { name: user.loginName })} checked={checked} disabled={disabled} onChange={(next) => onSelect(user.id, next)} />
+    <DirectoryCells {...row} />
   </tr>;
 });
 
@@ -236,19 +250,19 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   const checkedUsers = checkedIds.size ? filtered.filter((user) => checkedIds.has(user.id)) : [];
   const visibleCheckedUsers = checkedIds.size ? visible.filter((user) => checkedIds.has(user.id)) : [];
   const allChecked = visible.length > 0 && visibleCheckedUsers.length === visible.length;
-  // The fieldset blocks the prepared page as one native group during a
-  // search. Do not re-render and then re-enable every detached row. All
-  // permissions and individual selection limits still apply to each row.
+  // Block visible stale rows. A detached page cannot be selected and need
+  // not toggle every checkbox. Loading and permissions still apply to both.
   const rowsDisabled = access.busy || access.loading || !access.supportsUserBatch;
   const blocked = rowsDisabled || filtering;
   const atLimit = checkedUsers.length >= userBatchLimit;
+  const firstDisabled = rowsDisabled || (filtering && activeBody === firstBody);
   const userRow = useCallback((user: DirectoryUser, disabled: boolean) => <AccountUserRow key={user.id} cells={cells}
     user={user} principalId={scene.currentUserId} workspace={workspace} grants={associations.get(user.id)}
     checked={checkedIds.has(user.id)} disabled={disabled || !checkedIds.has(user.id) && atLimit}
     onSelect={selectUser} onOpen={onOpen} />,
   [associations, atLimit, cells, checkedIds, onOpen, scene.currentUserId, selectUser, workspace]);
   const renderUser = (user: DirectoryUser) => userRow(user, blocked);
-  const renderFirstUser = useCallback((user: DirectoryUser) => userRow(user, rowsDisabled), [rowsDisabled, userRow]);
+  const renderFirstUser = useCallback((user: DirectoryUser) => userRow(user, firstDisabled), [firstDisabled, userRow]);
   const firstPageRows = useMemo(() => firstBody && pageSource &&
     createPortal(pageSource.users.slice(0, defaultTablePageSize).map(renderFirstUser), firstBody), [firstBody, pageSource, renderFirstUser]);
   const extraRows = useMemo(() => extraBody && pageSource && extraEnd > defaultTablePageSize &&
@@ -304,12 +318,10 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
       {firstPageRows}
       {extraRows}
       {otherBody && createPortal(visible.map(renderUser), otherBody)}
-      {directoryFailed ? <AccountDirectoryReadFailure kind="users" onRetry={() => { clearSelection(); setCursorPage(1); setPage(1); }} /> : filtered.length ? <fieldset className={styles.userResults} disabled={filtering && activeBody === firstBody} role="presentation">
-        <Table aria-label={t("userTable")} aria-busy={filtering || undefined} className={styles.userTable} mobileLayout="stack">
+      {directoryFailed ? <AccountDirectoryReadFailure kind="users" onRetry={() => { clearSelection(); setCursorPage(1); setPage(1); }} /> : filtered.length ? <Table aria-label={t("userTable")} aria-busy={filtering || undefined} className={styles.userTable} mobileLayout="stack">
           <thead ref={attachBody}><tr><TableSelectionCell header label={batch("selectPage")} checked={allChecked ? true : visibleCheckedUsers.length ? "mixed" : false} disabled={blocked || visible.length > userBatchLimit} onChange={(checked) => setSelection({ scene, ids: checked ? visible.map((user) => user.id) : [] })} /><th scope="col">{t("user")}</th><th scope="col">{t("userType")}</th><th scope="col">{t("accessMethods")}</th><th scope="col">{workspace ? w("policyAssociations") : t("directPolicyAttachments")}</th><th scope="col">{t("status")}</th></tr></thead>
           {!activeBody && <tbody>{visible.map(renderUser)}</tbody>}
-        </Table>
-      </fieldset> : <EmptyState title={t(hasFilters ? "noMatchingUsers" : "noUsers")} description={t(hasFilters ? "noMatchingUsersHint" : "noUsersHint")} action={hasFilters ? <Button onClick={clearFilters} variant="secondary">{toolbarLabels.resetQuery}</Button> : undefined} />}
+        </Table> : <EmptyState title={t(hasFilters ? "noMatchingUsers" : "noUsers")} description={t(hasFilters ? "noMatchingUsersHint" : "noUsersHint")} action={hasFilters ? <Button onClick={clearFilters} variant="secondary">{toolbarLabels.resetQuery}</Button> : undefined} />}
       <Table.Footer note={t("userPageHint")}>
         {directoryFailed ? null : cursorMode ? <TablePagination mode="cursor" disabled={access.busy || access.loading} summary={w("cursorPage", { page: cursorPage })}
           previous={{ label: t("firstPage"), disabled: cursorPage <= 1, onClick: () => { clearSelection(); setCursorPage(1); setPage(1); access.usersPage(""); } }}

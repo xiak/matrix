@@ -1,10 +1,10 @@
 :HL["/_next/static/chunks/3w21ndpr3t5aq.css","style"]
 :HL["/_next/static/chunks/3mubxf3pmruv_.css","style"]
-:HL["/_next/static/chunks/2ipxkxwn4r5i5.css","style"]
+:HL["/_next/static/chunks/2zdyc-d8xcxok.css","style"]
 :HL["/_next/static/chunks/0olm070nss_w_.css","style"]
 :HL["/_next/static/chunks/29pkpmmbtkv9f.css","style"]
 4:[["children",{"s":"__PAGE__","h":160}]]
 3:[["children",{"s":{"n":"product","t":"d","k":"redis","s":[]},"h":65632,"c":"$Q4"}]]
 2:[["children",{"s":"products","h":131168,"c":"$Q3"}]]
 1:[["children",{"s":"console","h":131168,"c":"$Q2"}]]
-0:{"b":"matrix-c2665987d1bcae07706d","t":{"t":{"s":"","h":131152,"c":"$Q1"}}}
+0:{"b":"matrix-78937b315c16905dffe6","t":{"t":{"s":"","h":131152,"c":"$Q1"}}}
