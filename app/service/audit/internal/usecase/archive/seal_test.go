@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -515,16 +516,16 @@ func TestMirrorAdoptsLostRepairWithoutRewritingOriginal(t *testing.T) {
 		t.Fatal("unconfirmed location", err)
 	}
 	v := d.Version{Key: "sealed", Size: len(payload), ID: id, SHA256: d.Digest(payload)}
-	if err = m.repair(ctx, v, until, false); !errors.Is(err, d.ErrOffline) {
+	if err = m.repair(ctx, until, false, v); !errors.Is(err, d.ErrOffline) {
 		t.Fatal("advanced over outage", err)
 	}
 	a.unavailable = nil
 	a.lost = true
-	if err = m.repair(ctx, v, until, true); !errors.Is(err, stopped) {
+	if err = m.repair(ctx, until, true, v); !errors.Is(err, stopped) {
 		t.Fatal("missing interrupt", err)
 	}
 	a.lost = false
-	if err = m.repair(ctx, v, until, true); err != nil || a.puts != 1 || b.puts != 1 {
+	if err = m.repair(ctx, until, true, v); err != nil || a.puts != 1 || b.puts != 1 {
 		t.Fatal("duplicate repair", err)
 	}
 	b.unavailable = d.ErrOffline
@@ -813,7 +814,7 @@ func TestConcurrentDiscoveryRequiresEachReachablePrerequisite(t *testing.T) {
 			v := d.Version{Key: "data", Size: len(data), SHA256: d.Digest(data)}
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			err := w.resolveVersion(ctx, &State{Pending: p}, &v, true)
+			err := w.resolveVersion(ctx, &State{Pending: p}, &v, true, nil)
 			if !errors.Is(err, tc.want) {
 				t.Fatal(err)
 			}
@@ -838,15 +839,15 @@ func TestRepairNeverCreatesFromExpiredProof(t *testing.T) {
 	expired := time.Now().Add(-time.Minute)
 	m := NewMirror(proofSite{testVault: a, until: expired}, b)
 	v := d.Version{Key: "k", Size: len(body), SHA256: d.Digest(body), ID: d.Locations{"verified-version", ""}.ID()}
-	if err := m.repair(t.Context(), v, expired, false); !errors.Is(err, d.ErrUnproven) || b.puts != 0 {
+	if err := m.repair(t.Context(), expired, false, v); !errors.Is(err, d.ErrUnproven) || b.puts != 0 {
 		t.Fatal("created an unprotected copy", err)
 	}
 	b.objects["k"] = body
-	if err := m.repair(t.Context(), v, expired, false); err != nil || b.puts != 0 {
+	if err := m.repair(t.Context(), expired, false, v); err != nil || b.puts != 0 {
 		t.Fatal("did not adopt an existing protected copy", err)
 	}
 	b.ambiguous = true
-	if err := m.repair(t.Context(), v, expired, false); !errors.Is(err, d.ErrUnproven) {
+	if err := m.repair(t.Context(), expired, false, v); !errors.Is(err, d.ErrUnproven) {
 		t.Fatal("adopted ambiguous evidence", err)
 	}
 }
@@ -857,7 +858,7 @@ func TestOfflineRepairProbesBeforeReadingTheSurvivorAgain(t *testing.T) {
 	read := make(chan struct{})
 	m := NewMirror(proofSite{testVault: a, read: read}, b)
 	v := d.Version{Key: "k", Size: 1024, ID: d.Locations{"verified-version", ""}.ID()}
-	if err := m.repair(t.Context(), v, time.Now().Add(time.Hour), true); !errors.Is(err, d.ErrOffline) {
+	if err := m.repair(t.Context(), time.Now().Add(time.Hour), true, v); !errors.Is(err, d.ErrOffline) {
 		t.Fatal(err)
 	}
 	select {
@@ -916,4 +917,136 @@ func TestLatePublicationInterruptsOnceAndStillRequiresIndependentDiscovery(t *te
 			}
 		}
 	})
+}
+
+// Protect the test writer's map and inject independent errors by object.
+type repairTarget struct {
+	*testVault
+	mu       sync.Mutex
+	failures map[string]error
+}
+
+func (s *repairTarget) FindOrCreate(ctx context.Context, key string, data []byte, until time.Time) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failures[key]; err != nil {
+		return "", err
+	}
+	return s.testVault.FindOrCreate(ctx, key, data, until)
+}
+func (s *repairTarget) Read(ctx context.Context, v d.Version) ([]byte, d.Proof, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.testVault.Read(ctx, v)
+}
+
+func TestRepairRequiresAllSourcesAndReconcilesPartialDestination(t *testing.T) {
+	a, b := site("a"), &repairTarget{testVault: site("b")}
+	m := NewMirror(a, b)
+	until := time.Now().Add(time.Hour)
+	var versions []d.Version
+	for _, key := range []string{"data", "manifest", "repair"} {
+		body := []byte(key)
+		a.objects[key] = body
+		versions = append(versions, d.Version{Key: key, ID: d.Locations{"verified-version", ""}.ID(), SHA256: d.Digest(body), Size: len(body)})
+	}
+	try := func(retry bool) error { return m.repair(t.Context(), until, retry, versions...) }
+	a.objects["repair"] = []byte("wrong!")
+	if err := try(false); !errors.Is(err, d.ErrUnproven) || b.puts != 0 {
+		t.Fatal("started a repair with damaged source", err)
+	}
+	a.objects["repair"] = []byte("repair")
+	b.failures = map[string]error{"data": d.ErrOffline, "manifest": d.ErrDenied, "repair": d.ErrOffline}
+	if err := try(false); !errors.Is(err, d.ErrDenied) || b.puts != 0 {
+		t.Fatal("transport failure hid a denial", err)
+	}
+	b.failures = map[string]error{"manifest": d.ErrOffline}
+	if err := try(false); !errors.Is(err, d.ErrOffline) || b.puts != 2 {
+		t.Fatal("partial publication advanced the receipt", err)
+	}
+	b.failures = nil
+	if err := try(true); err != nil || b.puts != 3 {
+		t.Fatal("did not reconcile a partial receipt", err)
+	}
+	b.objects["manifest"] = []byte("tampered")
+	if err := try(true); !errors.Is(err, d.ErrUnproven) || b.puts != 3 {
+		t.Fatal("adopted unproven repair", err)
+	}
+}
+
+type terminalSite struct {
+	*testVault
+	started, wait        chan struct{}
+	dataErr, manifestErr error
+}
+
+func (s terminalSite) Versions(ctx context.Context, key string) ([]string, error) {
+	if s.wait != nil {
+		select {
+		case <-s.wait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return s.testVault.Versions(ctx, key)
+}
+
+func (s terminalSite) Read(ctx context.Context, v d.Version) ([]byte, d.Proof, error) {
+	if v.Key == "data" {
+		if s.started != nil {
+			close(s.started)
+		}
+		if s.dataErr != nil {
+			return nil, d.Proof{}, s.dataErr
+		}
+	} else if s.manifestErr != nil {
+		return nil, d.Proof{}, s.manifestErr
+	}
+	return s.testVault.Read(ctx, v)
+}
+
+func TestTerminalProofJoinsOnlyTheCurrentCompletePair(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*terminalSite)
+		want   error
+	}{
+		{"complete", func(*terminalSite) {}, nil},
+		{"pending", func(s *terminalSite) { delete(s.objects, "manifest") }, nil},
+		{"offline", func(s *terminalSite) { s.dataErr = d.ErrOffline }, nil},
+		{"withdrawn hold", func(s *terminalSite) { s.hold = false }, d.ErrUnproven},
+		{"wrong data", func(s *terminalSite) { s.objects["data"] = []byte("altered") }, d.ErrUnproven},
+		{"wrong manifest", func(s *terminalSite) { s.objects["manifest"] = []byte("bad") }, d.ErrUnproven},
+		{"unrelated deadline", func(s *terminalSite) { s.dataErr = d.ErrOffline; s.manifestErr = context.DeadlineExceeded }, context.DeadlineExceeded},
+		{"data denied", func(s *terminalSite) { s.dataErr = d.ErrDenied; s.manifestErr = d.ErrOffline }, d.ErrDenied},
+		{"manifest denied", func(s *terminalSite) { s.dataErr = d.ErrOffline; s.manifestErr = d.ErrDenied }, d.ErrDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, _ := fixture(t)
+			ready := make(chan struct{})
+			a, b := terminalSite{testVault: site("a"), started: ready}, terminalSite{testVault: site("b"), wait: ready}
+			body := []byte("payload")
+			batch := Manifest{Data: d.Version{Key: "data", ID: d.Locations{"verified-version", "verified-version"}.ID(), SHA256: d.Digest(body), Size: len(body)}}
+			batch.Plan.RetainUntil = time.Now().UTC().Add(time.Hour)
+			doc := encode(w.Keys.sign(batch))
+			manifest := d.Version{Key: "manifest", SHA256: d.Digest(doc), Size: len(doc)}
+			for _, s := range []*testVault{a.testVault, b.testVault} {
+				s.objects["data"], s.objects["manifest"] = body, doc
+			}
+			tc.change(&b)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			proof := freshManifestProof{packed: body}
+			ids, err := proof.discover(ctx, NewMirror(a, b), w.Keys, batch, manifest)
+			if !errors.Is(err, tc.want) || tc.name == "complete" && !bytes.Equal(proof.packed, body) || tc.name != "complete" && proof.packed != nil {
+				t.Fatal("wrong terminal evidence", ids, err)
+			}
+			if tc.name == "pending" && len(ids) != 0 {
+				t.Fatal("absent listing counted as a successful publication")
+			}
+			if tc.name == "offline" && (len(ids) != 1 || ids[0] != (d.Locations{"verified-version", ""}).ID()) {
+				t.Fatal("unproven position survived a lost read", ids)
+			}
+		})
+	}
 }

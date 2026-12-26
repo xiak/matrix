@@ -51,6 +51,7 @@ type archiveSite struct {
 	release          chan struct{}
 	skew             *atomic.Int64
 	listings         *atomic.Uint64
+	firstPut         *atomic.Pointer[time.Time]
 }
 
 func openArchiveSite(t *testing.T, ctx context.Context, root, dir string, guest *guestAuthority) archiveSite {
@@ -80,10 +81,15 @@ func launchArchiveSite(t *testing.T, ctx context.Context, root, dir string, gues
 	skew := new(atomic.Int64)
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
 	block := new(atomic.Bool)
+	firstPut := new(atomic.Pointer[time.Time])
 	writing, release := make(chan struct{}, 1), make(chan struct{}, 1)
 	proxy.ModifyResponse = func(r *http.Response) error {
 		if r.StatusCode >= 500 && os.Getenv("MATRIX_ARCHIVE_PAIR") == "kvm" {
 			t.Logf("storage gateway %s response %d", r.Request.Method, r.StatusCode)
+		}
+		if r.Request.Method == http.MethodPut && r.StatusCode == http.StatusOK && r.Request.Header.Get("If-None-Match") == "*" && firstPut.Load() == nil {
+			now := time.Now()
+			firstPut.CompareAndSwap(nil, &now)
 		}
 		if r.Request.Method == http.MethodPut && r.StatusCode == http.StatusOK && block.CompareAndSwap(true, false) {
 			writing <- struct{}{}
@@ -259,7 +265,7 @@ func launchArchiveSite(t *testing.T, ctx context.Context, root, dir string, gues
 			_, err := setup.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: &b, ObjectLockEnabledForBucket: aws.Bool(true)})
 			check(err)
 		}
-		return archiveSite{binary, endpoint, buckets, clients, configs, start, compose, check, denied, doc, digest, invoke, boot, block, writing, release, skew, listings}
+		return archiveSite{binary, endpoint, buckets, clients, configs, start, compose, check, denied, doc, digest, invoke, boot, block, writing, release, skew, listings, firstPut}
 	}
 }
 

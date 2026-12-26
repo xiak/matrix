@@ -4,58 +4,108 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"sync"
+	"time"
 
 	audit "github.com/xiak/matrix/api/audit/v1"
 	"github.com/xiak/matrix/app/service/audit/internal/authority"
 	d "github.com/xiak/matrix/app/service/audit/internal/domain/archive"
 )
 
-func (w Worker) read(ctx context.Context, r Receipt, freshManifest bool) ([]byte, error) {
+func (k Custody) verifyDocument(ctx context.Context, store Store, v d.Version, until time.Time, want any) error {
+	b, err := readVersion(ctx, store, v, until)
+	if err != nil {
+		return err
+	}
+	var s Signed
+	var got json.RawMessage
+	if json.Unmarshal(b, &s) != nil || !bytes.Equal(encode(s), b) || !k.authentic(s, &got) || !bytes.Equal(got, encode(want)) {
+		return d.ErrConflict
+	}
+	return nil
+}
+
+// Only a signer that just verified the data and authorized an ordinary
+// manifest may overlap their final reads. Keep the original, signed pair
+// of version IDs in the document even when the reads use local IDs.
+type freshManifestProof struct{ packed []byte }
+
+func (k Custody) readFresh(ctx context.Context, store Store, batch Manifest, data, manifest d.Version) ([]byte, error) {
+	var group sync.WaitGroup
+	var packed []byte
+	var dataErr error
+	group.Go(func() { packed, dataErr = readVersion(ctx, store, data, batch.Plan.RetainUntil) })
+	docErr := k.verifyDocument(ctx, store, manifest, batch.Plan.RetainUntil, batch)
+	group.Wait()
+	// Never downgrade a proof failure because its sibling timed out.
+	siteTimeout := ctx.Err() != nil && errors.Is(docErr, context.DeadlineExceeded)
+	if docErr != nil && !errors.Is(docErr, d.ErrOffline) && !siteTimeout {
+		return nil, docErr
+	}
+	if dataErr != nil {
+		return nil, dataErr
+	}
+	if docErr != nil {
+		return nil, docErr
+	}
+	return packed, nil
+}
+
+func (p *freshManifestProof) discover(ctx context.Context, pair *Mirror, keys Custody, batch Manifest, manifest d.Version) ([]string, error) {
+	p.packed = nil
+	loc, err := d.ParseLocations(batch.Data.ID)
+	if err != nil {
+		return nil, err
+	}
+	if loc[0] == "" || loc[1] == "" {
+		return pair.Versions(ctx, manifest.Key)
+	}
+	var sealed [2][]byte
+	ids, err := pair.discover(ctx, manifest.Key, func(ctx context.Context, i int, site Vault, id string) error {
+		data, doc := batch.Data, manifest
+		data.ID, doc.ID = loc[i], id
+		var err error
+		sealed[i], err = keys.readFresh(ctx, site, batch, data, doc)
+		return err
+	})
+	// No provisional bytes survive an absent listing or degraded join.
+	// A subsequent resolution must prove the selected versions anew.
+	if err == nil && len(ids) == 1 && sealed[0] != nil && sealed[1] != nil {
+		p.packed = sealed[0]
+	}
+	return ids, err
+}
+
+func (w Worker) read(ctx context.Context, r Receipt, fresh *freshManifestProof) ([]byte, error) {
 	defer Track(ctx, ProveVersion)()
 	p := r.Batch.Plan
 	if p.Binding != w.Binding || r.Format != "matrix.audit.checkpoint.v1" || r.Batch.Format != "matrix.audit.jsonl.gzip.aes256gcm.v1" {
 		return nil, d.ErrConflict
 	}
-	verify := func(v d.Version, want any) error {
-		b, err := readVersion(ctx, w.Objects, v, p.RetainUntil)
-		if err != nil {
-			return err
-		}
-		var s Signed
-		var got json.RawMessage
-		if json.Unmarshal(b, &s) != nil || !bytes.Equal(encode(s), b) || !w.Keys.authentic(s, &got) || !bytes.Equal(got, encode(want)) {
-			return d.ErrConflict
-		}
-		return nil
-	}
 	if (p.Request.Kind == "recovery") != (p.Restores != nil) || p.Restores == nil && r.Supplemental != (d.Version{}) {
 		return nil, d.ErrConflict
 	}
-	// Only the signer that just proved these exact data bytes and authorized
-	// this manifest can overlap the two final reads. Resumes, supplements
-	// and detached restores must authenticate the documents first.
 	var packed []byte
 	var err error
-	readData := func() { packed, err = readVersion(ctx, w.Objects, r.Batch.Data, p.RetainUntil) }
-	var group sync.WaitGroup
-	parallel := freshManifest && p.Restores == nil
-	if parallel {
-		group.Go(readData)
-	}
-	manifestErr := verify(r.Manifest, r.Batch)
-	group.Wait()
-	if manifestErr != nil {
-		return nil, manifestErr
-	}
-	if p.Restores != nil {
-		if err := verify(r.Supplemental, Repair{"matrix.audit.repair.v1", r.Batch, r.Manifest}); err != nil {
+	if fresh != nil && p.Restores == nil {
+		packed = fresh.packed
+		if packed == nil {
+			packed, err = w.Keys.readFresh(ctx, w.Objects, r.Batch, r.Batch.Data, r.Manifest)
+		}
+	} else {
+		// Resumes, supplements and detached restores authenticate every
+		// signed document before reading data.
+		if err = w.Keys.verifyDocument(ctx, w.Objects, r.Manifest, p.RetainUntil, r.Batch); err != nil {
 			return nil, err
 		}
-	}
-	if !parallel {
-		readData()
+		if p.Restores != nil {
+			if err = w.Keys.verifyDocument(ctx, w.Objects, r.Supplemental, p.RetainUntil, Repair{"matrix.audit.repair.v1", r.Batch, r.Manifest}); err != nil {
+				return nil, err
+			}
+		}
+		packed, err = readVersion(ctx, w.Objects, r.Batch.Data, p.RetainUntil)
 	}
 	if err != nil {
 		return nil, err
@@ -152,7 +202,7 @@ func (w Worker) Restore(ctx context.Context, records []Signed, anchor string, st
 			return d.Head{}, d.ErrConflict
 		}
 		prior = reader.Binding
-		b, err := reader.read(ctx, r, false)
+		b, err := reader.read(ctx, r, nil)
 		if err != nil {
 			return d.Head{}, err
 		}

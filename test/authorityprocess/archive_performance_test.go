@@ -251,6 +251,19 @@ type archiveTrial struct {
 	begin         time.Time
 }
 
+func archivePairBurst(ctx context.Context, runs *[2]archiveRun, index int) error {
+	ready := make(chan struct{})
+	done := make(chan error, len(runs))
+	for i := range runs {
+		go func() {
+			<-ready
+			done <- runs[i].burst(ctx, index)
+		}()
+	}
+	close(ready)
+	return errors.Join(<-done, <-done)
+}
+
 func openArchiveTrial(t *testing.T) archiveTrial {
 	t.Helper()
 	port := os.Getenv("MATRIX_ARCHIVE_TRIAL_PORT")
@@ -324,17 +337,7 @@ func TestArchivePerformance(t *testing.T) {
 		if k > 0 {
 			time.Sleep(time.Second)
 		}
-		ready := make(chan struct{})
-		done := make(chan error, len(runs))
-		for i := range runs {
-			go func() {
-				<-ready
-				done <- runs[i].burst(ctx, k)
-			}()
-		}
-		close(ready)
-		one, two := <-done, <-done
-		check(errors.Join(one, two))
+		check(archivePairBurst(ctx, &runs, k))
 		current := archiveCounters(t, ctx, admin)
 		if !last.sameStream(current) {
 			t.Fatal("lost synchronous stream or reset WAL counters during burst", k)
@@ -530,5 +533,76 @@ func TestArchivePublicationRecovery(t *testing.T) {
 	trial.verify(t, *b, a.scope)
 	if !before.sameStream(archiveCounters(t, ctx, trial.admin)) {
 		t.Fatal("lost synchronous stream during recovery")
+	}
+}
+
+// A complete prefix must remain unchanged while only the missing suffix
+// is copied. Time the first real conditional creation separately from
+// Compose readiness and full visibility, then restore without the source.
+func TestArchiveIncrementalCatchUp(t *testing.T) {
+	trial := openArchiveTrial(t)
+	ctx, first, second := trial.ctx, trial.first, trial.second
+	check := first.check
+	before := archiveCounters(t, ctx, trial.admin)
+	start := archiveCandidate(t, ctx, first, nil)
+	for i := range trial.runs {
+		r := &trial.runs[i]
+		start(r.scope, "publish")
+		start(r.scope, "follow")
+		check(r.order(ctx, "warm", 10))
+	}
+	check(archivePairBurst(ctx, &trial.runs, 0))
+	var original [2][2]map[string]string
+	for i := range trial.runs {
+		original[1][i] = archiveVersions(t, ctx, second, i)
+		if len(original[1][i]) != 2*(1+archiveBurstSize) {
+			t.Fatal("incomplete initial prefix")
+		}
+	}
+	second.compose("stop", "-t", "2", "retention", "seaweed")
+	for k := 1; k < archiveBursts; k++ {
+		check(archivePairBurst(ctx, &trial.runs, k))
+	}
+	const total = 2 * (1 + archiveOrders)
+	for i := range trial.runs {
+		original[0][i] = archiveVersions(t, ctx, first, i)
+		if len(original[0][i]) != total {
+			t.Fatal("incomplete survivor")
+		}
+	}
+	second.firstPut.Store(nil)
+	began := time.Now()
+	second.start()
+	ready := time.Since(began)
+	for len(archiveVersions(t, ctx, second, 0)) != total || len(archiveVersions(t, ctx, second, 1)) != total {
+		if time.Since(began) >= 90*time.Second {
+			t.Fatal("incremental catch-up exceeded recovery budget")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	elapsed, put := time.Since(began), second.firstPut.Load()
+	if put == nil || put.Before(began) || elapsed > 90*time.Second {
+		t.Fatal("missing successful repair PUT or late recovery")
+	}
+	t.Logf("archive incremental versions=%d ready=%v first_put=%v drain=%v through_catchup=%v", 4*(archiveOrders-archiveBurstSize), ready, put.Sub(began), elapsed-put.Sub(began), elapsed)
+	for j, site := range []archiveSite{first, second} {
+		for i := range trial.runs {
+			got := archiveVersions(t, ctx, site, i)
+			if len(got) != total {
+				t.Fatal("unexpected repaired object history")
+			}
+			for key, id := range original[j][i] {
+				if got[key] != id {
+					t.Fatal("rewrote an existing version")
+				}
+			}
+		}
+	}
+	first.compose("stop", "-t", "2", "retention", "seaweed")
+	for i, r := range trial.runs {
+		trial.verify(t, r, trial.runs[1-i].scope)
+	}
+	if !before.sameStream(archiveCounters(t, ctx, trial.admin)) {
+		t.Fatal("lost synchronous stream during incremental catch-up")
 	}
 }

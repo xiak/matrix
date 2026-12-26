@@ -111,14 +111,14 @@ func (m *Mirror) Versions(ctx context.Context, key string) ([]string, error) {
 
 // Each site can start its own exact read as soon as its listing is unique.
 // No proof crosses sites or survives this discovery attempt.
-func (m *Mirror) discover(ctx context.Context, key string, prove func(context.Context, Vault, string) error) ([]string, error) {
+func (m *Mirror) discover(ctx context.Context, key string, prove func(context.Context, int, Vault, string) error) ([]string, error) {
 	var ids d.Locations
 	var absent [2]bool
 	err := m.visit(ctx, func(ctx context.Context, i int, site Vault) error {
 		id, err := candidate(ctx, site, key)
 		absent[i] = err == nil && id == ""
 		if err == nil && id != "" && prove != nil {
-			err = prove(ctx, site, id)
+			err = prove(ctx, i, site, id)
 		}
 		// A listing alone cannot occupy a position after a lost read.
 		ids[i] = ""
@@ -253,46 +253,98 @@ func (m *Mirror) Extend(ctx context.Context, v d.Version, until time.Time) error
 	})
 }
 
-// Fill a single vacant position using the surviving exact version. A retry
-// after a lost PUT response reconciles the candidate instead of rewriting it.
-func (m *Mirror) repair(ctx context.Context, v d.Version, until time.Time, retry bool) error {
-	ids, err := d.ParseLocations(v.ID)
-	if err != nil {
-		return err
-	}
-	if ids[0] != "" && ids[1] != "" {
-		return nil
-	}
-	dst := 0
-	if ids[0] != "" {
-		dst = 1
-	}
-	// A failed destination must not force a large source GET every second.
-	// After a transport loss probe the gap before reading the survivor.
-	// An empty probe never authorizes a PUT.
-	v.ID = ""
-	if retry {
-		v.ID, err = candidate(ctx, m.sites[dst], v.Key)
+// A receipt is the unit of progress. Only vacant positions in that single
+// signed receipt can be repaired together. Never start the next sequence
+// or make a destination write before all missing members have a proven source.
+type missingCopy struct {
+	source, target Vault
+	version        d.Version
+	existing       string
+	body           []byte
+	lock           d.Proof
+}
+
+func (m *Mirror) repair(ctx context.Context, until time.Time, retry bool, versions ...d.Version) error {
+	var gaps [3]missingCopy // data, manifest, optional repair statement
+	n := 0
+	for _, v := range versions {
+		ids, err := d.ParseLocations(v.ID)
 		if err != nil {
 			return err
 		}
+		if ids[0] != "" && ids[1] != "" {
+			continue
+		}
+		src := 0
+		if ids[0] == "" {
+			src = 1
+		}
+		if n == len(gaps) {
+			return d.ErrConflict
+		}
+		v.ID = ids[src]
+		gaps[n] = missingCopy{source: m.sites[src], target: m.sites[1-src], version: v}
+		n++
 	}
-	src := v
-	src.ID = ids[1-dst]
-	raw, proof, err := m.sites[1-dst].Read(ctx, src)
-	if err != nil {
+	if n == 0 {
+		return nil
+	}
+	// During an outage stop at the first unreachable target. Probing an
+	// empty name cannot authorize creation or replace the conditional PUT.
+	if retry {
+		for i := range gaps[:n] {
+			g := &gaps[i]
+			id, err := candidate(ctx, g.target, g.version.Key)
+			if err != nil {
+				return err
+			}
+			g.existing = id
+		}
+	}
+	join := func(fn func(*missingCopy) error) error {
+		var errorsByMember [3]error
+		var group sync.WaitGroup
+		for i := range gaps[:n] {
+			group.Go(func() { errorsByMember[i] = fn(&gaps[i]) })
+		}
+		group.Wait()
+		var offline error
+		for _, err := range errorsByMember[:n] {
+			if errors.Is(err, d.ErrOffline) {
+				offline = err
+			} else if err != nil {
+				return err
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return offline
+	}
+	if err := join(func(g *missingCopy) error {
+		body, proof, err := g.source.Read(ctx, g.version)
+		if err != nil {
+			return err
+		}
+		g.body, g.lock = body, proof
+		return g.version.Check(body, proof, until)
+	}); err != nil {
 		return err
 	}
-	if err = src.Check(raw, proof, until); err != nil {
-		return err
-	}
+	return join(func(g *missingCopy) error { return g.fill(ctx, until, retry) })
+}
+
+func (g *missingCopy) fill(ctx context.Context, until time.Time, retry bool) error {
+	v := g.version
+	v.ID = g.existing
+	var err error
 	// FindOrCreate already reconciles a unique version before a conditional
 	// PUT. After expiry only an already protected copy can be adopted.
 	if v.ID == "" {
-		if time.Now().Before(proof.Until) {
-			v.ID, err = m.sites[dst].FindOrCreate(ctx, v.Key, raw, proof.Until)
+		if time.Now().Before(g.lock.Until) {
+			v.ID, err = g.target.FindOrCreate(ctx, v.Key, g.body, g.lock.Until)
 		} else if !retry {
-			v.ID, err = candidate(ctx, m.sites[dst], v.Key)
+			v.ID, err = candidate(ctx, g.target, v.Key)
 		}
 	}
 	if err != nil {
@@ -301,24 +353,24 @@ func (m *Mirror) repair(ctx context.Context, v d.Version, until time.Time, retry
 	if v.ID == "" || v.ID == "null" {
 		return d.ErrUnproven
 	}
-	copied, lock, err := m.sites[dst].Read(ctx, v)
+	copied, lock, err := g.target.Read(ctx, v)
 	if err != nil {
 		return err
 	}
 	if err = v.Check(copied, lock, until); err != nil {
 		return err
 	}
-	if !lock.Until.Before(proof.Until) {
+	if !lock.Until.Before(g.lock.Until) {
 		return nil
 	}
-	if err = m.sites[dst].Extend(ctx, v, proof.Until); err != nil {
+	if err = g.target.Extend(ctx, v, g.lock.Until); err != nil {
 		return err
 	}
-	copied, lock, err = m.sites[dst].Read(ctx, v)
+	copied, lock, err = g.target.Read(ctx, v)
 	if err != nil {
 		return err
 	}
-	return v.Check(copied, lock, proof.Until)
+	return v.Check(copied, lock, g.lock.Until)
 }
 
 // Replicate follows committed receipts independently of renewal. Only the
@@ -337,11 +389,7 @@ func (p Publisher) Replicate(ctx context.Context, q Queue, history []Generation,
 			return err
 		}
 		if r != nil {
-			for _, v := range r.Versions() {
-				if err = sites.repair(ctx, v, r.Batch.Plan.RetainUntil, retry); err != nil {
-					break
-				}
-			}
+			err = sites.repair(ctx, r.Batch.Plan.RetainUntil, retry, r.Versions()...)
 			retry = errors.Is(err, d.ErrOffline)
 			if err == nil {
 				cursor = next

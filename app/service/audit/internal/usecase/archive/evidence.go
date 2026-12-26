@@ -54,9 +54,14 @@ func (k Custody) aead() (cipher.AEAD, error) {
 	}
 	return cipher.NewGCMWithRandomNonce(block)
 }
-func (k Custody) pack(p d.WindowPlan, body []byte) ([]byte, int, error) {
+func (k Custody) pack(p d.WindowPlan, body []byte, z *gzip.Writer) ([]byte, int, error) {
 	var compressed bytes.Buffer
-	z := gzip.NewWriter(&compressed)
+	if z == nil {
+		z = gzip.NewWriter(&compressed)
+	} else {
+		z.Reset(&compressed)
+		defer z.Reset(io.Discard)
+	}
 	if _, err := z.Write(body); err != nil {
 		return nil, 0, err
 	}
