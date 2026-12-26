@@ -16,8 +16,9 @@
 .lookup { align-items: end; }
 .lookup > :first-child { flex: 1; min-width: 11rem; }
 .context { margin-top: .75rem; gap: .5rem; }
-.properties .properties {
+.properties {
   display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
   padding: 1rem;
   background: var(--xiak-color-bg-control);
   border-radius: var(--xiak-radius-small);
@@ -32,7 +33,6 @@
 .binding time { margin-inline-start: auto; }
 .panel summary { cursor: pointer; }
 .panel summary:focus-visible { box-shadow: var(--xiak-shadow-focus); }
-.properties { grid-template-columns: max-content minmax(0, 1fr); }
 .properties dd { margin: 0; font-family: monospace; }
 @container (max-width: 46rem) {
   .binding time { margin-inline-start: 0; }
