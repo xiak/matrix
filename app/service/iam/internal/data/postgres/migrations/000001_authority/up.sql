@@ -14,6 +14,16 @@ BEGIN
     END IF;
 END $account_table_cutover$;
 
+-- IAM identifiers contain only ASCII bytes. Check the byte budget separately
+-- so long identifiers do not require a counted regular expression per field
+-- on every decision, evidence check and audit event. Missing values fail closed.
+CREATE OR REPLACE FUNCTION iam.valid_authority_id(candidate text)
+RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE
+SET search_path = pg_catalog, pg_temp AS $function$
+    SELECT COALESCE(octet_length(candidate) BETWEEN 1 AND 128
+        AND candidate COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]*$', false)
+$function$;
+
 CREATE OR REPLACE FUNCTION iam.current_tenant_id()
 RETURNS text
 LANGUAGE sql
@@ -22,8 +32,7 @@ PARALLEL SAFE
 SET search_path = pg_catalog, pg_temp
 AS $function$
     SELECT CASE
-        WHEN current_setting('matrix.iam_tenant_id', true)
-            COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+        WHEN iam.valid_authority_id(current_setting('matrix.iam_tenant_id', true))
         THEN current_setting('matrix.iam_tenant_id', true)
         ELSE NULL
     END
@@ -1110,11 +1119,14 @@ CREATE TABLE IF NOT EXISTS iam.authorization_decisions (
     document jsonb NOT NULL,
     PRIMARY KEY (tenant_id, id),
     CONSTRAINT authorization_decisions_principal_fk FOREIGN KEY (tenant_id, principal_id)
-        REFERENCES iam.principals (tenant_id, id),
-    CONSTRAINT authorization_decisions_values_valid CHECK (
-        id COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-        AND target_id COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-        AND request_id COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+        REFERENCES iam.principals (tenant_id, id)
+);
+ALTER TABLE iam.authorization_decisions
+    DROP CONSTRAINT IF EXISTS authorization_decisions_values_valid,
+    ADD CONSTRAINT authorization_decisions_values_valid CHECK (
+        iam.valid_authority_id(id)
+        AND iam.valid_authority_id(target_id)
+        AND iam.valid_authority_id(request_id)
         AND document->>'apiVersion' = 'iam.matrix.xiak.com/v1'
         AND document->>'kind' = 'AuthorizationDecision'
         AND document->>'id' = id
@@ -1122,8 +1134,7 @@ CREATE TABLE IF NOT EXISTS iam.authorization_decisions (
         AND document#>>'{resource,kind}' = target_kind
         AND document#>>'{resource,id}' = target_id
         AND document->>'requestId' = request_id
-    )
-);
+    );
 
 -- Historical decisions retain NULL provenance; it is never guessed from
 -- current permissions. Every new record must use the evidence-bound function.
@@ -1168,13 +1179,13 @@ ALTER TABLE iam.authorization_decisions DROP CONSTRAINT IF EXISTS authorization_
 ALTER TABLE iam.authorization_decisions ADD CONSTRAINT authorization_decision_contract_valid CHECK (COALESCE(
     contract_version IN (1,2,3,4,5,6,7)
     AND (access_key_id IS NULL OR (contract_version IN (4,5,6,7) AND subject_type='USER'
-      AND access_key_id COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'))
+      AND iam.valid_authority_id(access_key_id)))
     AND (CASE WHEN contract_version IN (1,2) THEN principal_id IS NOT NULL AND subject_type IS NULL AND role_id IS NULL
         AND source_principal_id IS NULL AND source_service_account_id IS NULL AND source_service_principal_id IS NULL AND role_evidence IS NULL
       ELSE subject_type IS NOT NULL AND policy_evidence IS NOT NULL AND boundary_evidence IS NOT NULL AND
         CASE WHEN subject_type='ROLE' THEN principal_id IS NULL AND role_id IS NOT NULL
           AND jsonb_typeof(role_evidence)='object' AND role_evidence->>'roleId'=role_id
-          AND jsonb_typeof(role_evidence->'sessionId')='string' AND role_evidence->>'sessionId' COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+          AND jsonb_typeof(role_evidence->'sessionId')='string' AND iam.valid_authority_id(role_evidence->>'sessionId')
           AND ((source_principal_id IS NOT NULL AND source_service_account_id IS NULL AND source_service_principal_id IS NULL
               AND role_evidence->>'sourceUserId'=source_principal_id AND NOT role_evidence ? 'sourceServicePrincipalId')
             OR (source_principal_id IS NULL AND source_service_account_id IS NOT NULL AND source_service_principal_id IS NOT NULL
@@ -1221,7 +1232,7 @@ ALTER TABLE iam.authorization_decisions ADD CONSTRAINT authorization_decision_co
         AND jsonb_typeof(document#>'{subject,type}')='string'
         AND ((document ? 'tenantId' AND NOT document ? 'installationId' AND jsonb_typeof(document->'tenantId')='string' AND document->>'tenantId'=tenant_id)
           OR (document ? 'installationId' AND NOT document ? 'tenantId'
-            AND jsonb_typeof(document->'installationId')='string' AND document->>'installationId' COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'))
+            AND jsonb_typeof(document->'installationId')='string' AND iam.valid_authority_id(document->>'installationId')))
       ELSE NOT document ?| ARRAY['tenantId','installationId','subject'] END)
     AND (CASE WHEN contract_version=1 THEN
         profile_product IS NULL AND profile_revision IS NULL AND profile_content_digest IS NULL AND resource_mode IS NULL AND collection_usage IS NULL
@@ -1232,7 +1243,7 @@ ALTER TABLE iam.authorization_decisions ADD CONSTRAINT authorization_decision_co
         AND document->'profile'=jsonb_build_object('product',profile_product,'revision',profile_revision,'contentDigest',profile_content_digest)
         AND document->>'resourceMode'=resource_mode
         AND jsonb_typeof(document->'correlationId')='string'
-        AND document->>'correlationId' COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+        AND iam.valid_authority_id(document->>'correlationId')
         AND (CASE WHEN resource_mode='INSTANCE' THEN collection_usage IS NULL AND NOT document ? 'collectionUsage'
              WHEN resource_mode='COLLECTION' THEN collection_usage IS NOT NULL AND document->>'collectionUsage'=collection_usage
               ELSE false END)
@@ -1706,26 +1717,26 @@ BEGIN
                 AND ((submitted_event#>'{actor,roleSession}')-ARRAY['sessionId','sourceUserId'])='{}'::jsonb
                 AND jsonb_typeof(submitted_event#>'{actor,roleSession,sessionId}')='string'
                 AND jsonb_typeof(submitted_event#>'{actor,roleSession,sourceUserId}')='string'
-                AND submitted_event#>>'{actor,roleSession,sessionId}' COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-                AND submitted_event#>>'{actor,roleSession,sourceUserId}' COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$')
+                AND iam.valid_authority_id(submitted_event#>>'{actor,roleSession,sessionId}')
+                AND iam.valid_authority_id(submitted_event#>>'{actor,roleSession,sourceUserId}'))
               OR (expected_action IN ('iam.authorization.decided','iam.role-session.exited')
                 AND (submitted_event#>'{actor,roleSession}') ?& ARRAY['sessionId','sourceServicePrincipalId']
                 AND ((submitted_event#>'{actor,roleSession}')-ARRAY['sessionId','sourceServicePrincipalId'])='{}'::jsonb
                 AND jsonb_typeof(submitted_event#>'{actor,roleSession,sessionId}')='string'
                 AND jsonb_typeof(submitted_event#>'{actor,roleSession,sourceServicePrincipalId}')='string'
-                AND submitted_event#>>'{actor,roleSession,sessionId}' COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-                AND submitted_event#>>'{actor,roleSession,sourceServicePrincipalId}' COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'),
+                AND iam.valid_authority_id(submitted_event#>>'{actor,roleSession,sessionId}')
+                AND iam.valid_authority_id(submitted_event#>>'{actor,roleSession,sourceServicePrincipalId}')),
               false)
           WHEN submitted_event->'actor' ? 'accessKeyId' THEN
             expected_action<>'iam.authorization.decided' OR submitted_event#>>'{actor,type}'<>'USER'
             OR ((submitted_event->'actor')-ARRAY['type','id','accessKeyId'])<>'{}'::jsonb
             OR jsonb_typeof(submitted_event#>'{actor,accessKeyId}') IS DISTINCT FROM 'string'
-            OR COALESCE(submitted_event#>>'{actor,accessKeyId}','') COLLATE "C" !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+            OR NOT iam.valid_authority_id(submitted_event#>>'{actor,accessKeyId}')
           ELSE ((submitted_event->'actor') - ARRAY['type','id']) <> '{}'::jsonb END)
        OR ((submitted_event->'target') - ARRAY['kind', 'id', 'tenantId']) <> '{}'::jsonb
        OR (expected_action IN ('iam.account-root.credentials-recovered','iam.tenant-administrator.recovered','iam.installation-primary.credentials-recovered') AND (
             jsonb_typeof(submitted_event#>'{target,tenantId}') IS DISTINCT FROM 'string'
-            OR COALESCE(submitted_event#>>'{target,tenantId}','') COLLATE "C" !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+            OR NOT iam.valid_authority_id(submitted_event#>>'{target,tenantId}')
           ))
        OR (expected_action NOT IN ('iam.account-root.credentials-recovered','iam.tenant-administrator.recovered','iam.installation-primary.credentials-recovered') AND (submitted_event->'target') ? 'tenantId')
        OR jsonb_typeof(submitted_event#>'{actor,type}') <> 'string'
@@ -1759,26 +1770,20 @@ BEGIN
        OR submitted_event#>>'{target,kind}' IS DISTINCT FROM expected_target_kind
        OR submitted_event#>>'{target,id}' IS DISTINCT FROM expected_target_id
        OR submitted_event->>'result' IS DISTINCT FROM expected_result
-       OR COALESCE(submitted_event->>'eventId', '') COLLATE "C"
-            !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-       OR COALESCE(submitted_event#>>'{actor,id}', '') COLLATE "C"
-            !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR NOT iam.valid_authority_id(submitted_event->>'eventId')
+       OR NOT iam.valid_authority_id(submitted_event#>>'{actor,id}')
        OR submitted_event#>>'{actor,type}' NOT IN ('USER', 'SERVICE_ACCOUNT', 'SYSTEM', 'ROLE')
-       OR COALESCE(submitted_event#>>'{target,id}', '') COLLATE "C"
-            !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR NOT iam.valid_authority_id(submitted_event#>>'{target,id}')
        OR COALESCE(submitted_event->>'requestDigest', '') COLLATE "C"
             !~ '^sha256:[0-9a-f]{64}$'
        OR (authority_evidence AND COALESCE(
              submitted_event->>'authorityEvidenceDigest','') COLLATE "C"
              !~ '^sha256:[0-9a-f]{64}$')
        OR (NOT authority_evidence AND submitted_event ? 'authorityEvidenceDigest')
-       OR COALESCE(submitted_event->>'requestId', '') COLLATE "C"
-            !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-       OR COALESCE(submitted_event->>'correlationId', '') COLLATE "C"
-            !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR NOT iam.valid_authority_id(submitted_event->>'requestId')
+       OR NOT iam.valid_authority_id(submitted_event->>'correlationId')
        OR (submitted_event ? 'iamDecisionId' AND
-            COALESCE(submitted_event->>'iamDecisionId', '') COLLATE "C"
-                !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$')
+            NOT iam.valid_authority_id(submitted_event->>'iamDecisionId'))
        OR submitted_event ? 'operationId'
        OR (submitted_event ? 'traceparent' AND (
             COALESCE(submitted_event->>'traceparent', '') COLLATE "C"
@@ -2673,29 +2678,39 @@ $function$;
 -- Current projections come from the registered source declaration, never a
 -- second CASE catalog. Callers hold current_authorization_profiles() locks for
 -- the transaction; historical proof uses exact archive references separately.
+-- Kind and scope must come from the same selected declaration. Scalar
+-- selection also rejects duplicate action declarations. The recorder
+-- additionally binds the exact reference while holding the head locks.
+CREATE OR REPLACE FUNCTION iam.current_authorization_action(submitted_action text, expected_profile jsonb)
+RETURNS jsonb LANGUAGE plpgsql STABLE PARALLEL UNSAFE
+SET search_path = pg_catalog, pg_temp SET plan_cache_mode = force_generic_plan AS $function$
+BEGIN
+    RETURN (SELECT action
+        FROM iam.authorization_profile_heads head
+        JOIN iam.authorization_profiles archive ON archive.product=head.product AND archive.revision=head.revision
+        CROSS JOIN LATERAL jsonb_array_elements(archive.declared_actions) action
+        WHERE head.product=split_part(submitted_action,'.',1)
+          AND action->>'action'=submitted_action
+          AND (expected_profile IS NULL OR expected_profile=jsonb_build_object(
+              'product',archive.product,'revision',archive.revision,'contentDigest',archive.content_digest)));
+END
+$function$;
+
 CREATE OR REPLACE FUNCTION iam.resource_kind_for_action(submitted_action text)
 RETURNS text LANGUAGE plpgsql STABLE PARALLEL UNSAFE
 SET search_path = pg_catalog, pg_temp AS $function$
 BEGIN
-    RETURN (SELECT action->>'resourceKind'
-      FROM iam.authorization_profile_heads head
-      JOIN iam.authorization_profiles archive ON archive.product=head.product AND archive.revision=head.revision
-      CROSS JOIN LATERAL jsonb_array_elements(archive.declared_actions) action
-     WHERE head.product=split_part(submitted_action,'.',1) AND action->>'action'=submitted_action);
+    RETURN iam.current_authorization_action(submitted_action,NULL)->>'resourceKind';
 END
 $function$;
 
 CREATE OR REPLACE FUNCTION iam.is_platform_action(submitted_action text)
 RETURNS boolean LANGUAGE plpgsql STABLE PARALLEL UNSAFE
 SET search_path = pg_catalog, pg_temp AS $function$
+DECLARE scope_name text := iam.current_authorization_action(submitted_action,NULL)->>'scope';
 BEGIN
-    RETURN (SELECT CASE WHEN action->>'scope' IN ('TENANT','INSTALLATION','INSTALLATION_PROBE')
-                        THEN action->>'scope'='INSTALLATION' END
-        FROM iam.authorization_profile_heads head
-        JOIN iam.authorization_profiles archive ON archive.product=head.product AND archive.revision=head.revision
-        CROSS JOIN LATERAL jsonb_array_elements(archive.declared_actions) action
-        WHERE head.product=split_part(submitted_action,'.',1)
-          AND action->>'action'=submitted_action);
+    RETURN CASE WHEN scope_name IN ('TENANT','INSTALLATION','INSTALLATION_PROBE')
+                THEN scope_name='INSTALLATION' END;
 END
 $function$;
 
@@ -3338,7 +3353,7 @@ AS $function$
 DECLARE
     effective_now timestamptz(6) := transaction_timestamp();
     actor_type text;
-    expected_kind text;
+    declared_action jsonb;
     decision_allowed boolean;
     expected_result text;
     platform_action boolean;
@@ -3378,23 +3393,18 @@ BEGIN
         END IF;
     END LOOP;
     IF jsonb_typeof(submitted_request->'profile') IS DISTINCT FROM 'object'
-        OR COALESCE(submitted_request->>'correlationId','') COLLATE "C" !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' THEN
+        OR NOT iam.valid_authority_id(submitted_request->>'correlationId') THEN
         RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization request profile is invalid';
     END IF;
     -- Lock current selection for the complete transaction, not merely lookup.
     PERFORM head.product FROM iam.authorization_profile_heads head ORDER BY head.product FOR SHARE OF head;
-    IF NOT EXISTS(SELECT 1 FROM iam.authorization_profile_heads head
-        JOIN iam.authorization_profiles archive ON archive.product=head.product AND archive.revision=head.revision
-        WHERE head.product=submitted_request#>>'{profile,product}'
-          AND archive.content_digest=submitted_request#>>'{profile,contentDigest}'
-          AND submitted_request->'profile'=jsonb_build_object('product',archive.product,'revision',archive.revision,'contentDigest',archive.content_digest))
+    declared_action := iam.current_authorization_action(submitted_request->>'action',submitted_request->'profile');
+    IF declared_action IS NULL
         OR NOT iam.authorization_decision_profile_matches(submitted_decision) THEN
         RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization profile or target is not current';
     END IF;
-    IF submitted_tenant_id COLLATE "C"
-            !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-       OR submitted_subject_id COLLATE "C"
-            !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+    IF NOT iam.valid_authority_id(submitted_tenant_id)
+       OR NOT iam.valid_authority_id(submitted_subject_id)
        OR jsonb_typeof(submitted_decision) <> 'object'
        OR jsonb_typeof(submitted_decision->'resource') <> 'object'
        OR jsonb_typeof(submitted_decision->'allowed') <> 'boolean'
@@ -3411,12 +3421,9 @@ BEGIN
        OR submitted_decision->>'apiVersion' IS DISTINCT FROM
             'iam.matrix.xiak.com/v1'
        OR submitted_decision->>'kind' IS DISTINCT FROM 'AuthorizationDecision'
-       OR COALESCE(submitted_decision->>'id', '') COLLATE "C"
-            !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-       OR COALESCE(submitted_decision#>>'{resource,id}', '') COLLATE "C"
-            !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-       OR COALESCE(submitted_decision->>'requestId', '') COLLATE "C"
-            !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR NOT iam.valid_authority_id(submitted_decision->>'id')
+       OR NOT iam.valid_authority_id(submitted_decision#>>'{resource,id}')
+       OR NOT iam.valid_authority_id(submitted_decision->>'requestId')
        OR COALESCE(submitted_decision->>'decidedAt', '') COLLATE "C"
             !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$'
        OR NOT pg_input_is_valid(
@@ -3447,15 +3454,15 @@ BEGIN
         END IF;
     END IF;
 
-    expected_kind := iam.resource_kind_for_action(submitted_decision->>'action');
-    platform_action := iam.is_platform_action(submitted_decision->>'action');
-    IF expected_kind IS NULL OR platform_action IS NULL
-       OR submitted_decision#>>'{resource,kind}' IS DISTINCT FROM expected_kind THEN
+    IF declared_action->>'resourceKind' IS NULL
+       OR COALESCE(declared_action->>'scope','') NOT IN ('TENANT','INSTALLATION','INSTALLATION_PROBE')
+       OR submitted_decision#>>'{resource,kind}' IS DISTINCT FROM declared_action->>'resourceKind' THEN
         RAISE EXCEPTION USING
             ERRCODE = '22023',
             MESSAGE = 'authorization action and resource are invalid';
     END IF;
 
+    platform_action := declared_action->>'scope'='INSTALLATION';
     decision_allowed := (submitted_decision->>'allowed')::boolean;
     PERFORM set_config('matrix.iam_tenant_id', submitted_tenant_id, true);
     IF submitted_key_evidence <> 'null'::jsonb THEN
@@ -3503,7 +3510,7 @@ BEGIN
         IF jsonb_typeof(evidence) IS DISTINCT FROM 'object'
             OR NOT evidence ?& ARRAY['attachmentId','resourceVersion','version','contractVersion']
             OR (evidence-ARRAY['attachmentId','resourceVersion','version','membershipId','membershipResourceVersion','contractVersion','compilation']) <> '{}'::jsonb
-            OR COALESCE(evidence->>'attachmentId','') COLLATE "C" !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+            OR NOT iam.valid_authority_id(evidence->>'attachmentId')
             OR evidence->>'attachmentId' COLLATE "C" <= previous_attachment
             OR jsonb_typeof(evidence->'resourceVersion') IS DISTINCT FROM 'number'
             OR COALESCE(evidence->>'resourceVersion','') !~ '^[1-9][0-9]{0,15}$'
@@ -3513,7 +3520,7 @@ BEGIN
             OR (evidence ? 'membershipId')<>(evidence ? 'membershipResourceVersion')
             OR (evidence ? 'membershipId' AND (
                 jsonb_typeof(evidence->'membershipId') IS DISTINCT FROM 'string'
-                OR COALESCE(evidence->>'membershipId','') COLLATE "C" !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+                OR NOT iam.valid_authority_id(evidence->>'membershipId')
                 OR jsonb_typeof(evidence->'membershipResourceVersion') IS DISTINCT FROM 'number'
                 OR COALESCE(evidence->>'membershipResourceVersion','') !~ '^[1-9][0-9]{0,15}$')) THEN
             RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization policy evidence shape is invalid';

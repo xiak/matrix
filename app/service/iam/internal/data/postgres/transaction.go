@@ -29,24 +29,21 @@ type transaction struct {
 
 const maxCurrentAuthorizationProfileBytes = 4 * 1024 * 1024
 
-// This cache is confined to one transaction, which retains share locks on the
-// current heads. It must never become an across-request catalog/permission cache.
+// Only consumers of the full directory need a mutable copy of every profile.
+func (value *transaction) CurrentAuthorizationProfiles(ctx context.Context) ([]iamv1.AuthorizationProfile, error) {
+	if err := value.CheckCurrentAuthorizationProfiles(ctx); err != nil {
+		return nil, err
+	}
+	return cloneAuthorizationProfiles(value.currentProfiles), nil
+}
+
+// CheckCurrentAuthorizationProfiles validates the complete installation
+// registry and retains share locks on the selected heads for this transaction.
+// Executable declarations must match exactly. Never reuse a database head
+// or an authorization across transactions.
 func (value *transaction) CheckCurrentAuthorizationProfiles(ctx context.Context) error {
 	if value.currentProfiles != nil {
 		return nil
-	}
-	_, err := value.CurrentAuthorizationProfiles(ctx)
-	return err
-}
-
-// CurrentAuthorizationProfiles reads the complete installation registry while
-// retaining share locks on every selected head for this transaction. Matrix's
-// executable-owned declarations remain mandatory exact baselines; additional
-// release-owned products may be present without teaching the evaluator their
-// names. No registry or permission state is cached across transactions.
-func (value *transaction) CurrentAuthorizationProfiles(ctx context.Context) ([]iamv1.AuthorizationProfile, error) {
-	if value.currentProfiles != nil {
-		return cloneAuthorizationProfiles(value.currentProfiles), nil
 	}
 	source := iamv1.AllAuthorizationProfiles()
 	required := make(map[iamv1.ProductID]iamv1.AuthorizationProfile, len(source))
@@ -55,7 +52,7 @@ func (value *transaction) CurrentAuthorizationProfiles(ctx context.Context) ([]i
 	}
 	rows, err := value.tx.Query(ctx, "SELECT * FROM iam.current_authorization_profiles()")
 	if err != nil {
-		return nil, mapDatabaseError("read IAM current product registrations", err)
+		return mapDatabaseError("read IAM current product registrations", err)
 	}
 	defer rows.Close()
 	profiles := make([]iamv1.AuthorizationProfile, 0, len(source))
@@ -66,45 +63,43 @@ func (value *transaction) CurrentAuthorizationProfiles(ctx context.Context) ([]i
 		var reference iamv1.AuthorizationProfileReference
 		var canonical string
 		if rows.Scan(&reference.Product, &reference.Revision, &canonical, &reference.ContentDigest) != nil {
-			return nil, identityaccess.ErrUnavailable
+			return identityaccess.ErrUnavailable
 		}
 		if len(profiles) == iamv1.MaxAuthorizationProfileRegistryItems || reference.Product <= previous {
-			return nil, identityaccess.ErrUnavailable
+			return identityaccess.ErrUnavailable
 		}
 		totalBytes += len(canonical)
 		if totalBytes > maxCurrentAuthorizationProfileBytes {
-			return nil, identityaccess.ErrUnavailable
+			return identityaccess.ErrUnavailable
 		}
-		profile, decodeErr := iamv1.DecodeAuthorizationProfile(strings.NewReader(canonical))
-		declared, digest, canonicalErr := iamv1.CanonicalizeAuthorizationProfile(profile)
-		if decodeErr != nil || canonicalErr != nil || profile.Product != reference.Product || profile.Revision != reference.Revision ||
-			digest != reference.ContentDigest || canonical != declared {
-			return nil, identityaccess.ErrUnavailable
+		profile, err := iamv1.DecodeCanonicalAuthorizationProfile(canonical, reference)
+		if err != nil {
+			return identityaccess.ErrUnavailable
 		}
 		if baseline, found := required[profile.Product]; found {
 			baselineCanonical, baselineDigest, baselineErr := iamv1.CanonicalizeAuthorizationProfile(baseline)
-			if baselineErr != nil || baselineCanonical != canonical || baselineDigest != digest || baseline.Revision != profile.Revision {
-				return nil, identityaccess.ErrUnavailable
+			if baselineErr != nil || baselineCanonical != canonical || baselineDigest != reference.ContentDigest || baseline.Revision != profile.Revision {
+				return identityaccess.ErrUnavailable
 			}
 			delete(required, profile.Product)
 		} else if iamv1.CheckTenantProductAuthorizationProfile(profile) != nil {
 			// A malformed owner write must not turn a future or corrupt
 			// installation/probe declaration into runtime platform authority.
-			return nil, identityaccess.ErrUnavailable
+			return identityaccess.ErrUnavailable
 		}
 		profiles = append(profiles, profile)
 		byProduct[profile.Product] = profile
 		previous = profile.Product
 	}
 	if err := rows.Err(); err != nil {
-		return nil, mapDatabaseError("read IAM current product registrations", err)
+		return mapDatabaseError("read IAM current product registrations", err)
 	}
 	if len(profiles) == 0 || len(required) != 0 {
-		return nil, identityaccess.ErrUnavailable
+		return identityaccess.ErrUnavailable
 	}
 	value.currentProfiles = profiles
 	value.currentProfilesByProduct = byProduct
-	return cloneAuthorizationProfiles(profiles), nil
+	return nil
 }
 
 func (value *transaction) LookupCurrentAuthorizationProfile(ctx context.Context, reference iamv1.AuthorizationProfileReference) (iamv1.AuthorizationProfile, bool, error) {
@@ -133,8 +128,14 @@ func (value *transaction) LookupAuthorizationProfile(ctx context.Context, refere
 		iamv1.ValidateDigest("contentDigest", reference.ContentDigest) != nil {
 		return iamv1.AuthorizationProfile{}, false, identityaccess.ErrInvalidArgument
 	}
+	// An exact locked head also proves this immutable version. A historical
+	// lookup never loads the current registry or changes the requested version.
+	if profile, found := value.currentProfilesByProduct[reference.Product]; found &&
+		iamv1.CheckAuthorizationProfileReference(profile, reference) == nil {
+		return iamv1.CloneAuthorizationProfile(profile), true, nil
+	}
 	if profile, found := value.archivedProfiles[reference]; found {
-		return profile, true, nil
+		return iamv1.CloneAuthorizationProfile(profile), true, nil
 	}
 	var actual iamv1.AuthorizationProfileReference
 	var canonical string
@@ -149,18 +150,14 @@ func (value *transaction) LookupAuthorizationProfile(ctx context.Context, refere
 	if actual != reference || int64(len(canonical)) > iamv1.MaxAuthorizationProfileBytes {
 		return iamv1.AuthorizationProfile{}, false, identityaccess.ErrUnavailable
 	}
-	profile, err := iamv1.DecodeAuthorizationProfile(strings.NewReader(canonical))
-	if err != nil || iamv1.CheckAuthorizationProfileReference(profile, reference) != nil {
-		return iamv1.AuthorizationProfile{}, false, identityaccess.ErrUnavailable
-	}
-	normalized, _, err := iamv1.CanonicalizeAuthorizationProfile(profile)
-	if err != nil || normalized != canonical {
+	profile, err := iamv1.DecodeCanonicalAuthorizationProfile(canonical, reference)
+	if err != nil {
 		return iamv1.AuthorizationProfile{}, false, identityaccess.ErrUnavailable
 	}
 	if value.archivedProfiles == nil {
 		value.archivedProfiles = make(map[iamv1.AuthorizationProfileReference]iamv1.AuthorizationProfile)
 	}
-	value.archivedProfiles[reference] = profile
+	value.archivedProfiles[reference] = iamv1.CloneAuthorizationProfile(profile)
 	return profile, true, nil
 }
 
@@ -852,11 +849,13 @@ func (value *transaction) writeAuthorizationGroup(ctx context.Context, mutations
 	// the final entry. A failure in any group rolls back the whole batch.
 	const groupBytes = 1 << 20
 	size := 0
+	if err := value.CheckCurrentAuthorizationProfiles(ctx); err != nil {
+		return 0, err
+	}
 	for _, mutation := range mutations {
-		profile, known, err := value.LookupCurrentAuthorizationProfile(ctx, mutation.Request.Profile)
-		if err != nil {
-			return 0, err
-		}
+		// The checker validates each reference and every request/decision
+		// binding. It only reads the transaction's private declaration.
+		profile, known := value.currentProfilesByProduct[mutation.Request.Profile.Product]
 		if !known || iamv1.CheckAuthorizationDecisionForProfileAndRequest(mutation.Decision, mutation.Request, profile) != nil ||
 			iamv1.ValidateSubject(mutation.Subject) != nil ||
 			(mutation.Subject.Type == iamv1.SubjectRole) != (mutation.RoleEvidence != nil) ||

@@ -444,14 +444,16 @@ END $function$;
 
 CREATE OR REPLACE FUNCTION iam.assert_current_user_boundary_evidence(tenant text,actor text,action_name text,evidence jsonb)
 RETURNS void LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $function$
-DECLARE actor_type text; expected jsonb;
+DECLARE actor_type text; expected jsonb; declared_action jsonb;
 BEGIN
     SELECT principal_type INTO actor_type FROM iam.principals WHERE tenant_id=tenant AND id=actor;
     IF actor_type IS NULL THEN RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='boundary actor is unavailable'; END IF;
-    IF iam.resource_kind_for_action(action_name) IS NULL OR iam.is_platform_action(action_name) IS NULL THEN
+    declared_action := iam.current_authorization_action(action_name,NULL);
+    IF declared_action->>'resourceKind' IS NULL
+        OR COALESCE(declared_action->>'scope','') NOT IN ('TENANT','INSTALLATION','INSTALLATION_PROBE') THEN
         RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='boundary action is not registered';
     END IF;
-    IF actor_type<>'USER' OR iam.is_platform_action(action_name) OR action_name='installation.verify' THEN
+    IF actor_type<>'USER' OR declared_action->>'scope'='INSTALLATION' OR action_name='installation.verify' THEN
         expected:=jsonb_build_object('state','NOT_APPLICABLE');
     ELSE
         expected:=iam.current_user_boundary_evidence(tenant,actor);

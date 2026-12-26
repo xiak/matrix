@@ -1660,6 +1660,27 @@ func TestIAMPolicyAuthorityStoragePostgres(t *testing.T) {
 	}
 	applyIAMSchema(t, ctx, admin)
 	applyIAMSchema(t, ctx, admin)
+	t.Run("authority identifiers match the IAM wire contract", func(t *testing.T) {
+		candidates := []string{"", "a", "1.A_b:c-d", "甲", "aé", "a\n", strings.Repeat("x", 127),
+			strings.Repeat("9", 128), "a" + strings.Repeat(":", 127), strings.Repeat("a", 129)}
+		// PostgreSQL text excludes NUL. Check every other ASCII byte in
+		// both positions, including separators, spaces and control bytes.
+		for c := rune(1); c <= 127; c++ {
+			candidates = append(candidates, string(c)+"a", "a"+string(c))
+		}
+		var valid []bool
+		var missing bool
+		err := admin.QueryRow(ctx, `SELECT array_agg(iam.valid_authority_id(candidate) ORDER BY position),
+			iam.valid_authority_id(NULL) FROM unnest($1::text[]) WITH ORDINALITY AS ids(candidate,position)`, candidates).Scan(&valid, &missing)
+		if err != nil || missing || len(valid) != len(candidates) {
+			t.Fatalf("authority identifier validation failed: %v", err)
+		}
+		for i, id := range candidates {
+			if valid[i] != (iamv1.ValidateID("identifier", id) == nil) {
+				t.Fatalf("SQL and IAM disagree on identifier %q", id)
+			}
+		}
+	})
 	createIAMHTTPRole(t, ctx, admin)
 	policyFailures := &iamTransactionFailureTrace{}
 	workflow := localRecoveryWorkflow(t, ctx, dsn, iamHTTPTestRole, policyFailures)

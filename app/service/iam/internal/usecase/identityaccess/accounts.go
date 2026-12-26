@@ -77,6 +77,9 @@ func projectCurrentIdentity(ctx context.Context, tx Transaction, binding Session
 	if account.RootIdentity.PrincipalID == user.ID {
 		identityKind = iamv1.IdentityRoot
 	}
+	// Session restoration and /auth/me each project a single authenticated
+	// snapshot. Reuse compilation checks only during this sequential read.
+	binding.Subject = subject.ForCapabilityProjection()
 	capabilities, err := currentIdentityCapabilities(binding, identityKind == iamv1.IdentityRoot, now)
 	if err != nil {
 		return iamv1.CurrentIdentity{}, err
