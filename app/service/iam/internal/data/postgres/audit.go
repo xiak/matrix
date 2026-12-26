@@ -39,7 +39,7 @@ func (repository *AuditOutboxRepository) CompleteAndClaim(
 	}
 	if ctx == nil || auditv1.ValidateID("workerId", workerID) != nil ||
 		leaseDuration < time.Second || leaseDuration > 5*time.Minute || leaseDuration%time.Second != 0 ||
-		limit < 1 || limit > auditv1.MaxIngestBatch || len(previous) > auditv1.MaxIngestBatch {
+		limit < 1 || limit > auditdispatch.MaxClaimWindow || len(previous) > auditdispatch.MaxClaimWindow {
 		return nil, errors.New("IAM Audit claim input is invalid")
 	}
 	// Each statement sees the preceding leases in this implicit transaction.

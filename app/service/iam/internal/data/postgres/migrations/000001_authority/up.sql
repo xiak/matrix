@@ -1176,22 +1176,18 @@ ALTER TABLE iam.authorization_decisions
 -- Historical decisions retain NULL provenance; it is never guessed from
 -- current permissions. Every new record must use the evidence-bound function.
 ALTER TABLE iam.authorization_decisions ADD COLUMN IF NOT EXISTS policy_evidence jsonb;
--- Compress the decision as well as the policy on wide rows. Prefer inline
--- values after compression, retaining TOAST overflow for large evidence.
--- A storage change applies only to future tuples, including on replay.
+-- Compress large, repeated policy documents first. Typical decisions and
+-- their evidence still fit inline after compression. Never force a small
+-- reference out of line in preference to a large document.
 DO $decision_compression$
 BEGIN
     IF current_setting('block_size')::integer >= 8192 THEN
-        ALTER TABLE iam.authorization_decisions SET (toast_tuple_target=2500);
-        ALTER TABLE iam.authorization_decisions
-            ALTER COLUMN document SET STORAGE MAIN,
-            ALTER COLUMN policy_evidence SET STORAGE MAIN;
+        ALTER TABLE iam.authorization_decisions SET (toast_tuple_target=3300);
     END IF;
+    ALTER TABLE iam.authorization_decisions ALTER COLUMN policy_evidence SET COMPRESSION pglz;
     IF EXISTS (SELECT FROM pg_catalog.pg_settings
         WHERE name='default_toast_compression' AND 'lz4'=ANY(enumvals)) THEN
-        ALTER TABLE iam.authorization_decisions
-            ALTER COLUMN policy_evidence SET COMPRESSION lz4,
-            ALTER COLUMN document SET COMPRESSION lz4;
+        ALTER TABLE iam.authorization_decisions ALTER COLUMN document SET COMPRESSION lz4;
     END IF;
 END
 $decision_compression$;
