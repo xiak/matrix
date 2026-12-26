@@ -138,6 +138,9 @@ func replaceReleaseConfiguration(
 			return errors.Join(platformcommand.ErrEffectVerification, errors.New("release configuration ownership changed"))
 		}
 	}
+	if err := ensureFederationRegistry(plan.Root, after); err != nil {
+		return errors.Join(platformcommand.ErrEffectConflict, err)
+	}
 	for index, file := range next {
 		if err := replaceManagedExpected(
 			plan.Root, filepath.FromSlash(file.path),
@@ -198,12 +201,25 @@ func generatedConfiguration(manifest release.Manifest, compiled topology.Result,
 	), nil
 }
 
+// The operator owns the contents. Installation only creates the empty
+// registry and validates protected paths on re-entry. Rolling back leaves
+// the directory intact and excludes it from the predecessor's mounts.
+func ensureFederationRegistry(root string, m release.Manifest) error {
+	if !topology.SupportsCandidateContract(m) {
+		return nil
+	}
+	return ensureManagedMutableFile(root, filepath.Join(layout.IAMFederationDirectory, "providers.json"), []byte("[]\n"))
+}
+
 func publishInstallationConfiguration(
 	plan platformcommand.InstallPlan,
 	manifest release.Manifest,
 	compiled topology.Result,
 ) error {
 	root := plan.Root
+	if err := ensureFederationRegistry(root, manifest); err != nil {
+		return errors.Join(platformcommand.ErrEffectConflict, err)
+	}
 	if topology.SupportsManagedServices(manifest) {
 		if _, err := ensureManagedDirectory(root, filepath.FromSlash(layout.ServiceDirectory)); err != nil {
 			return err
@@ -731,7 +747,7 @@ func apisixStandaloneConfig(manifest release.Manifest, northboundOrigin string) 
         "matrix-ui:8080": 1
 `)
 	if strings.HasPrefix(northboundOrigin, "https://") {
-		content.WriteString(httpsProxyRules(northboundOrigin))
+		content.WriteString(httpsProxyRules(northboundOrigin, topology.SupportsCandidateContract(manifest)))
 	}
 	content.WriteString("#END\n")
 	return []byte(content.String())
@@ -741,7 +757,7 @@ func apisixStandaloneConfig(manifest release.Manifest, northboundOrigin string) 
 // configuration, never a forwarding header, owns the external origin. Retain
 // the observed TCP peer for SourceIP conditions; CF-Connecting-IP is not an
 // authenticated visitor identity at this boundary.
-func httpsProxyRules(origin string) string {
+func httpsProxyRules(origin string, federation bool) string {
 	parsed, err := url.Parse(origin)
 	if err != nil {
 		panic("validated HTTPS origin cannot be parsed")
@@ -749,6 +765,20 @@ func httpsProxyRules(origin string) string {
 	host := parsed.Host
 	if parsed.Port() == "443" {
 		host = strings.TrimSuffix(host, ":443")
+	}
+	guard := `                if origin ~= nil and origin ~= %q and origin ~= %q then return 403 end`
+	if federation {
+		guard = `                if origin ~= nil and origin ~= %q and origin ~= %q then
+                  -- A signed IdP POST has a foreign Origin. Only the exact
+                  -- protocol endpoint accepts it, never a browser API write.
+                  local headers = ngx.req.get_headers()
+                  local uri = ngx.var.request_uri
+                  local route = "^/api/iam/v1/auth/federation/[a-zA-Z0-9._:-]+/[a-z][a-z0-9-]*/"
+                  if ngx.req.get_method() ~= "POST" or headers["authorization"] or headers["matrix-browser-transport"]
+                    or headers["content-type"] ~= "application/x-www-form-urlencoded"
+                    or not (string.match(uri, route .. "callback$") or string.match(uri, route .. "signed-out$"))
+                    then return 403 end
+                end`
 	}
 	return fmt.Sprintf(`global_rules:
   - id: matrix-local-https-proxy
@@ -763,7 +793,7 @@ func httpsProxyRules(origin string) string {
                 local host = string.lower(ngx.var.http_host or "")
                 if host ~= %q and host ~= %q then return 421 end
                 local origin = ngx.req.get_headers()["origin"]
-                if origin ~= nil and origin ~= %q and origin ~= %q then return 403 end
+%s
               end
               for _, header in ipairs({
                 "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port",
@@ -784,5 +814,5 @@ func httpsProxyRules(origin string) string {
                 ngx.header["Pragma"] = "no-cache"
               end
             end
-`, host, parsed.Host, "https://"+host, origin)
+`, host, parsed.Host, fmt.Sprintf(guard, "https://"+host, origin))
 }

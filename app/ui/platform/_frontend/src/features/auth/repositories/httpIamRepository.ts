@@ -1,4 +1,5 @@
 import { HttpProblem, requestJSON, requestJSONResponse, requestPlatform, requestToken } from "@/infrastructure/http/jsonRequest";
+import { validFederationBindings, validProviderId, type FederationBinding, type FederationProvider, type FederationSource } from "../domain/accounts";
 import { policyDisplayNameValid, policyMetadataResultMatches, policyVersionLimit, userManagementCompletionMatches, userManagementResultMatches } from "../domain/accounts";
 import type {
   Account,
@@ -2642,10 +2643,82 @@ function parseUserPermissionBoundary(value: unknown, accountId: string, userId: 
   } };
 }
 
+function parseFederationSource(wire: Record<string, unknown>): FederationSource {
+  const providerId = accountText(wire.providerId);
+  if (!validProviderId(providerId) || (wire.protocol !== "OIDC" && wire.protocol !== "SAML")) throw new Error("INVALID_IAM_RESPONSE");
+  return { providerId, protocol: wire.protocol };
+}
+
+function parseFederationDirectory(value: unknown): FederationProvider[] {
+  const wire = accountRecord(value);
+  exactKeys(wire, ["providers"]);
+  if (!Array.isArray(wire.providers)) throw new Error("INVALID_IAM_RESPONSE");
+  const providers = wire.providers.map(item => {
+    const provider = accountRecord(item);
+    exactKeys(provider, ["providerId", "displayName", "protocol", "issuer", "enabled", "version", "bindings"]);
+    if (typeof provider.enabled !== "boolean" || typeof provider.version !== "number" ||
+        !Number.isSafeInteger(provider.version) || provider.version < 0 || !Array.isArray(provider.bindings) ||
+        provider.bindings.length > 100) throw new Error("INVALID_IAM_RESPONSE");
+    const bindings = provider.bindings.map(entry => {
+      const binding = accountRecord(entry);
+      exactKeys(binding, ["userId", "subject"]);
+      return { subject: accountText(binding.subject), userId: accountIdentifier(binding.userId) };
+    });
+    if (!validFederationBindings(bindings)) throw new Error("INVALID_IAM_RESPONSE");
+    return { ...parseFederationSource(provider), displayName: groupText(provider.displayName, 1, 128),
+      issuer: groupText(provider.issuer, 1, 2048), enabled: provider.enabled, version: provider.version, bindings };
+  });
+  if (new Set(providers.map(p => p.providerId)).size !== providers.length) throw new Error("INVALID_IAM_RESPONSE");
+  return providers;
+}
+
+const federationPath = "/api/iam/v1/auth/federation";
+export const httpFederationRepository = {
+  async list(credential: string, signal: AbortSignal) {
+    return parseFederationDirectory(await requestJSON<unknown>(federationPath, {
+      headers: accountHeaders(credential), redirect: "error", signal
+    }));
+  },
+  async replace(credential: string, providerId: string, command: {
+    requestId: string; expectedVersion: number; enabled: boolean; bindings: FederationBinding[];
+  }) {
+    if (!validProviderId(providerId) || !validFederationBindings(command.bindings) || (command.enabled && !command.bindings.length)) {
+      throw new Error("INVALID_FEDERATION_CHANGE");
+    }
+    const providers = parseFederationDirectory(await requestJSON<unknown>(federationPath + "/" + encodeURIComponent(providerId), {
+      method: "POST", headers: { ...accountHeaders(credential), "Content-Type": "application/json" }, redirect: "error",
+      body: JSON.stringify({ requestId: command.requestId, expectedVersion: command.expectedVersion, enabled: command.enabled,
+        bindings: command.bindings.map(({ subject, userId }) => ({ subject, userId })) })
+    }));
+    const updated = providers.find(p => p.providerId === providerId);
+    if (!updated || updated.version <= command.expectedVersion || updated.enabled !== command.enabled ||
+        updated.bindings.length !== command.bindings.length || !command.bindings.every(({ subject, userId }) =>
+          updated.bindings.some(binding => binding.subject === subject && binding.userId === userId))) throw new Error("INVALID_IAM_RESPONSE");
+    return providers;
+  }
+};
+
+// Only the same-origin IAM response can delegate navigation. No callback
+// parameter, issuer label or locally supplied return URL can select the IdP.
+function federationDestination(value: unknown) {
+  const wire = accountRecord(value);
+  exactKeys(wire, ["redirectUrl"]);
+  const redirect = accountText(wire.redirectUrl);
+  if (!/^https:\/\/[^/]/i.test(redirect) || /[\s\\]/u.test(redirect) || /\p{Cc}/u.test(redirect)) throw new Error("INVALID_IAM_RESPONSE");
+  const url = new URL(redirect);
+  if (url.protocol !== "https:" || url.username || url.password || url.hash) throw new Error("INVALID_IAM_RESPONSE");
+  return url.href;
+}
+
 function parseAccountIdentity(value: unknown): AccountIdentity {
   const wire = accountRecord(value);
-  exactKeys(wire, ["apiVersion", "kind", "account", "user", "identityKind", "policySources", "permissionBoundary", "capabilities"], ["enterpriseAdministrator"]);
+  exactKeys(wire, ["apiVersion", "kind", "account", "user", "identityKind", "policySources", "permissionBoundary", "capabilities"], ["enterpriseAdministrator", "federation"]);
   requireAccountKind(wire, "CurrentIdentity");
+  const source = "federation" in wire ? accountRecord(wire.federation) : undefined;
+  if (source) {
+    exactKeys(source, ["providerId", "protocol"]);
+    if (wire.identityKind !== "USER") throw new Error("INVALID_IAM_RESPONSE");
+  }
   if (wire.enterpriseAdministrator !== undefined && (typeof wire.enterpriseAdministrator !== "boolean" ||
       wire.enterpriseAdministrator && wire.identityKind !== "USER")) throw new Error("INVALID_IAM_RESPONSE");
   if (!Array.isArray(wire.policySources) || wire.policySources.length > 256 ||
@@ -2688,6 +2761,7 @@ function parseAccountIdentity(value: unknown): AccountIdentity {
     policySources.some((source, index) => index > 0 && policySources[index - 1]!.attachment.id >= source.attachment.id)
   ) throw new Error("INVALID_IAM_RESPONSE");
   return { account, user, identityKind: wire.identityKind, policySources, permissionBoundary, capabilities,
+    ...(source && { federation: parseFederationSource(source) }),
     ...(wire.enterpriseAdministrator === true ? { enterpriseAdministrator: true } : {}) };
 }
 
@@ -4165,6 +4239,23 @@ function parseLogin(value: unknown): LoginResult {
 }
 
 export const httpIamRepository: IamRepository = {
+  federation: {
+    async start(accountId, providerId) {
+      if (!validProviderId(providerId)) throw new Error("INVALID_PROVIDER");
+      return federationDestination(await requestJSON<unknown>(federationPath + "/start", {
+        method: "POST", headers: { "Matrix-Browser-Transport": "cookie", "Content-Type": "application/json" },
+        body: JSON.stringify({ accountId: accountIdentifier(accountId), providerId }), redirect: "error"
+      }));
+    },
+    async logout(credential) {
+      const response = await requestJSON<unknown>(federationPath + "/logout", {
+        method: "POST", headers: { ...accountHeaders(credential), "Content-Type": "application/json" },
+        body: JSON.stringify({ requestId: requestToken("ui-logout-") }), redirect: "error"
+      });
+      // The local session is already closed, even when no safe front-channel destination remains.
+      try { return federationDestination(response); } catch { return null; }
+    }
+  },
   async restoreSession(includeIdentity = false) {
     try {
       const wire = accountRecord(await requestJSON<unknown>("/api/iam/v1/auth/browser-session", {

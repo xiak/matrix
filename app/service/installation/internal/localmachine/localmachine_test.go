@@ -949,6 +949,64 @@ func TestStageSecurityMailRejectsOrphanedChannel(t *testing.T) {
 	}
 }
 
+func TestFederationRegistrationSurvivesDirectoryHostRollback(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("platform filesystem permissions require Linux")
+	}
+	plan := newControlPlaneInstallPlan(t)
+	plan.Listener = "127.0.0.1"
+	plan.NorthboundOrigin = "https://matrix.example.test:443"
+	current := plan.Bundle.Manifest
+	previous := current
+	// Accepted standalone host produced by ad5b35e2d before IAM federation.
+	previous.TopologyDigest = "sha256:270fe8f90936c68983abfe2d70bc8bc68a42fd38e1d808219cf39dcf68c1a337"
+	opt := topology.Options{Root: plan.Root, InstallationID: plan.InstallationID, Listener: plan.Listener, Port: plan.Port, NorthboundOrigin: plan.NorthboundOrigin}
+	old, err := topology.CompileInstalled(previous, opt)
+	if err != nil || topology.SupportsCandidateContract(previous) || !topology.SupportsApplicationGateway(previous) {
+		t.Fatalf("cannot preserve directory predecessor: %v", err)
+	}
+	if err := publishInstallationConfiguration(plan, previous, old); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(plan.Root, layout.IAMFederationDirectory, "providers.json")
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatal("registration added before upgrade")
+	}
+	if err := replaceReleaseConfiguration(plan, previous, current); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(file); err != nil || string(bytes.TrimSpace(b)) != "[]" {
+		t.Fatal("missing empty private registration", err)
+	}
+	// This is an opaque, operator-owned document. It must never be regenerated
+	// or copied into the public control-plane configuration.
+	data := []byte("private-operator-configuration")
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceReleaseConfiguration(plan, current, previous); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{layout.APISIXRoutes, layout.Compose} {
+		actual, err := os.ReadFile(filepath.Join(plan.Root, f))
+		if err != nil || bytes.Contains(actual, data) {
+			t.Fatal("public configuration leaked a private registration", err)
+		}
+	}
+	if err := replaceReleaseConfiguration(plan, previous, current); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, data) {
+		t.Fatal("lost private registration on rollback", err)
+	}
+	if err := os.Chmod(file, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureFederationRegistry(plan.Root, current); err == nil {
+		t.Fatal("broadly readable registration accepted")
+	}
+}
+
 func TestUpgradeConfigurationReplacesOnlyReleaseDerivedFilesAndReplaysBothWays(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("local-machine upgrade configuration targets Linux")

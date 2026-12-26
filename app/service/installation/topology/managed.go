@@ -106,6 +106,9 @@ func CompileManaged(host release.Manifest, options Options, adapter release.Veri
 			return Result{}, errors.New("unrecognized service binding")
 		}
 		bindings = append(bindings, managed.Binding{ID: id, SalesClosed: product.SalesClosed})
+		if provider.PrivatePostgres {
+			worker.Environment[managed.StoreImageEnvironment] = strings.Join(postgres.RuntimeImageIDs(), ",")
+		}
 		worker.Environment[provider.ImageEnvironment()] = strings.Join(m.Images[0].RuntimeImageIDs(), ",")
 		if key := provider.EndpointEnvironment(); key != "" {
 			worker.Environment[key] = strings.Join(runtime.RuntimeImageIDs(), ",")

@@ -8,6 +8,7 @@ matrix_go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//api/iam/v1:iam",
+        "//app/service/iam/internal/data/federation",
         "//app/service/iam/internal/data/postgres",
         "//app/service/iam/internal/service/nethttp",
         "//app/service/iam/internal/usecase/identityaccess",

@@ -209,7 +209,7 @@ func authenticatedInstallationConfiguration(
 	if err != nil {
 		return verifiedInstallation{}, err
 	}
-	if plan.Bundle.Manifest.IncludesProduct(release.ProductApplicationPaaS) && topology.SupportsCandidateContract(plan.Bundle.Manifest) {
+	if plan.Bundle.Manifest.IncludesProduct(release.ProductApplicationPaaS) && topology.SupportsApplicationGateway(plan.Bundle.Manifest) {
 		if err := ensureEnrollmentIngress(plan.Root, plan.InstallationID, nil); err != nil {
 			return verifiedInstallation{}, errors.New("node enrollment ingress authority is unsafe")
 		}

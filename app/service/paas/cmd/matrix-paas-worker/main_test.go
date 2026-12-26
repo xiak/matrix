@@ -575,6 +575,41 @@ func TestRunClassifiesIncompleteConfiguration(t *testing.T) {
 	}
 }
 
+func TestKeycloakRequiresPrivateStoreWithoutGrantingPostgreSQL(t *testing.T) {
+	catalog, err := managedcatalog.FromRelease(`[{"id":"keycloak"}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := "sha256:" + strings.Repeat("1", 64)
+	endpoint := "sha256:" + strings.Repeat("2", 64)
+	store := "sha256:" + strings.Repeat("3", 64)
+	t.Setenv("MATRIX_PAAS_WORKER_MANAGED_KEYCLOAK_IMAGE_IDS", engine)
+	t.Setenv("MATRIX_PAAS_WORKER_MANAGED_PRODUCT_ENDPOINT_IMAGE_IDS", endpoint)
+	t.Setenv("MATRIX_PAAS_WORKER_MANAGED_POSTGRES_IMAGE_IDS", "customer-postgres")
+	resolve := func(_ context.Context, ids []string) (string, error) {
+		if len(ids) != 1 || ids[0] == "" || ids[0] == "customer-postgres" {
+			return "", errors.New("no eligible image")
+		}
+		return ids[0], nil
+	}
+	for _, candidate := range []string{"", engine, endpoint, store} {
+		t.Setenv("MATRIX_PAAS_WORKER_MANAGED_PRIVATE_POSTGRES_IMAGE_IDS", candidate)
+		registry, err := localProviders(context.Background(), t.TempDir(), catalog, composeadapter.NewLocalRuntime(), resolve)
+		if candidate != store {
+			if err == nil {
+				t.Fatal("admitted Keycloak without a distinct private store")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(registry.access.Images) != 1 || registry.access.Images[managedservicev1.KeycloakOfferingID] != engine {
+			t.Fatal("the private dependency changed the consumer's product grants")
+		}
+	}
+}
+
 func TestProviderSelectionCannotBeExpandedByHostImages(t *testing.T) {
 	for _, raw := range []string{"", "null", `[{"id":"postgres"}]`, `[{"id":"kibana"}]`, `[{"id":"redis","provider":"untrusted"}]`, `[{"id":"redis"},{"id":"redis"}]`, `[{"id":"iam","id":"redis"}]`} {
 		if _, err := managedcatalog.FromRelease(raw); err == nil {

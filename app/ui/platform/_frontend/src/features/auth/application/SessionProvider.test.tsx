@@ -116,6 +116,33 @@ afterEach(() => {
 });
 
 describe("SessionProvider", () => {
+  it("restores a federated user and never falls back to password logout when federation is unavailable", async () => {
+    const repo = repository();
+    const result = await repo.login({ loginName: "member", password: "synthetic" });
+    if (result.outcome !== "AUTHENTICATED") throw new Error("fixture");
+    const { principalId: id, organizationId: accountId } = result.session;
+    const federation = { protocol: "SAML" as const, providerId: "enterprise" };
+    repo.restoreSession = vi.fn(async () => ({ ...result, loginName: "member", identity: {
+      federation, identityKind: "USER" as const, capabilities: [], policySources: [],
+      account: { id: accountId, displayName: "Company", status: "ACTIVE" as const, resourceVersion: 1,
+        loginAlias: null, rootIdentity: { loginName: "owner", principalId: "owner" } },
+      user: { id, accountId, loginName: "member", displayName: "Member", status: "ACTIVE" as const, resourceVersion: 1, mustChangePassword: false },
+      permissionBoundary: { accountId, userId: id, resourceVersion: 1, policy: null }
+    } }));
+    repo.logout = vi.fn();
+    repo.federation = { start: vi.fn(), logout: vi.fn().mockRejectedValueOnce(new HttpProblem(503, "iam.unavailable"))
+      .mockRejectedValueOnce(new HttpProblem(401, "iam.authentication.failed")) };
+    const view = renderHook(useSession, { wrapper: ({ children }) => <SessionProvider repository={repo}>{children}</SessionProvider> });
+    await waitFor(() => expect(view.result.current.current?.federation).toEqual(federation));
+    expect(repo.restoreSession).toHaveBeenCalledWith(true);
+    await act(async () => { await view.result.current.logout(); });
+    expect(view.result.current.error).toBe("logoutUnavailable");
+    expect(view.result.current.phase).toBe("authenticated");
+    await act(async () => { await view.result.current.logout(); });
+    expect(view.result.current.current).toBeNull();
+    expect(repo.federation.logout).toHaveBeenCalledWith(secretCredential);
+    expect(repo.logout).not.toHaveBeenCalled();
+  });
   it.each(["current", "wrong credential", "navigation", "role", "delayed"])("hands off a restored console identity only once (%s)", async (scenario) => {
     const original = window.location.href;
     const repo = repository();

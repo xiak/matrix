@@ -873,6 +873,17 @@ func bootstrapIAMWithTOTP(t *testing.T, ctx context.Context, workflow *identitya
 
 func localRecoveryWorkflow(t *testing.T, ctx context.Context, dsn, user string, trace pgx.QueryTracer, keyring ...iamv1.AccessKeyWrappingKeyring) *identityaccess.Authority {
 	t.Helper()
+	options := identityaccess.Config{CursorKey: bytes.Repeat([]byte{0x39}, 32)}
+	if len(keyring) > 1 {
+		t.Fatal("multiple test wrapping documents")
+	}
+	if len(keyring) == 1 {
+		options.AccessKeyWrapping = &keyring[0]
+	}
+	return configuredIAMWorkflow(t, ctx, dsn, user, trace, options)
+}
+func configuredIAMWorkflow(t *testing.T, ctx context.Context, dsn, user string, trace pgx.QueryTracer, options identityaccess.Config) *identityaccess.Authority {
+	t.Helper()
 	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -891,13 +902,6 @@ func localRecoveryWorkflow(t *testing.T, ctx context.Context, dsn, user string, 
 	repository, err := iampostgres.NewRepository(pool)
 	if err != nil {
 		t.Fatal(err)
-	}
-	options := identityaccess.Config{CursorKey: bytes.Repeat([]byte{0x39}, 32)}
-	if len(keyring) > 1 {
-		t.Fatal("multiple test wrapping documents")
-	}
-	if len(keyring) == 1 {
-		options.AccessKeyWrapping = &keyring[0]
 	}
 	workflow, err := newIAMAuthorityWithTOTP(t, repository, options)
 	if err != nil {

@@ -10,6 +10,10 @@ export function consoleAccess(identity: AccountIdentity) {
   const directory = !platform && identity.identityKind === "USER" && identity.enterpriseAdministrator === true;
   const provision = platform && may("iam.account.create", "collection");
   const views = new Set<AccountAccessView>(["overview", "sessions", "settings", "role-access"]);
+  if (owner && !identity.federation) {
+    views.add("providers");
+    views.add("user-sso");
+  }
   if (may("iam.user.list")) {
     views.add("users");
     if (may("iam.user.create")) views.add("create-user");

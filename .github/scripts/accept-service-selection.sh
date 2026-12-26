@@ -58,7 +58,7 @@ assert_selection() {
   if [[ "$MATRIX_ACCEPTANCE_PROFILE" == redis ]]; then
     docker container ls -aq | xargs -r docker inspect | jq -se '
       add | length > 0 and all(.[]; .HostConfig.Privileged == false and
-      (.Config.Image | test("devops|rabbitmq|mysql|elasticsearch|logstash|kibana") | not)) and
+      (.Config.Image | test("devops|rabbitmq|mysql|elasticsearch|logstash|kibana|keycloak") | not)) and
       ([.[] | select(.Config.Labels["com.docker.compose.service"] == "paas-worker") |
         .Config.Env[] | select(startswith("MATRIX_PAAS_WORKER_MANAGED_")) | split("=")[0]] | sort)
         == ["MATRIX_PAAS_WORKER_MANAGED_PRODUCT_ENDPOINT_IMAGE_IDS","MATRIX_PAAS_WORKER_MANAGED_REDIS_IMAGE_IDS"]' >/dev/null
@@ -69,7 +69,7 @@ assert_selection() {
   docker container ls -aq | xargs -r docker inspect | jq -se '
     add | length > 0 and all(.[]; .HostConfig.Privileged == false and
     all(.Mounts[]; (.Source | endswith("docker.sock") | not)) and
-    (.Config.Image | test("paas|devops|rabbitmq|redis|mysql|elasticsearch|logstash|kibana") | not))' >/dev/null
+    (.Config.Image | test("paas|devops|rabbitmq|redis|mysql|elasticsearch|logstash|kibana|keycloak") | not))' >/dev/null
 }
 
 selection_browser() {
@@ -136,7 +136,7 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
   case "$service" in
     APPLICATION_PAAS) native=true; api=paas-api; database=paas-db; project=mx-paas; schema=paas; product_root=hosting ;;
     DEVOPS) native=true; api=devops-api; database=devops-db; project=mx-devops; schema=delivery; product_root=devops ;;
-    mysql|postgresql|rabbitmq|redis|elasticsearch|logstash|kibana|gitea|zot) ;;
+    mysql|postgresql|rabbitmq|redis|elasticsearch|logstash|kibana|gitea|keycloak|zot) ;;
     *) exit 2 ;;
   esac
   offset=0

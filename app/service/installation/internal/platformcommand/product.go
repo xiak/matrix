@@ -117,7 +117,7 @@ func acceptsProductAuthority(state lifecycle.Journal, target release.Manifest) b
 	if !topology.SupportsManagedServices(target) {
 		return false
 	}
-	if topology.SupportsCandidateContract(target) {
+	if topology.SupportsApplicationGateway(target) {
 		return true
 	}
 	for _, b := range inventory.Bindings {
@@ -156,7 +156,7 @@ func (backend *Backend) RunProduct(ctx context.Context, req cli.ProductRequest) 
 	}
 	plan, err := effects.ProductHost(installedPlan(session.Root(), state))
 	if err != nil || !topology.SupportsManagedServices(plan.Bundle.Manifest) ||
-		(lifecycle.OwnsRuntime(req.ProductID) && !topology.SupportsCandidateContract(plan.Bundle.Manifest)) {
+		(lifecycle.OwnsRuntime(req.ProductID) && !topology.SupportsApplicationGateway(plan.Bundle.Manifest)) {
 		return result, fault(cli.FaultPrecondition, "PRODUCT_HOST_UNSUPPORTED")
 	}
 	defer clear(plan.TrustBytes)

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import type { NotificationSubscription, SubscriptionCenter } from "@/features/auth/domain/notifications";
 import type { AccountIdentity, ActionCapability, IamAction } from "@/features/auth/domain/accounts";
-import { httpAccountRepository, personalNotifications } from "@/features/auth/repositories/httpIamRepository";
+import { httpAccountRepository, httpFederationRepository, personalNotifications } from "@/features/auth/repositories/httpIamRepository";
 import * as enterprises from "@/features/enterprise/repositories/httpEnterprise";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { httpAuditRepository, queryPlatformAudit } from "@/features/audit/repositories/httpAuditRepository";
@@ -21,7 +21,8 @@ vi.mock("@/features/auth/application/SessionProvider", () => ({
   useSessionCredential: () => route.id,
   useSession: () => ({
     current: { session: { id: route.id, organizationId: "company", principalId: route.user }, loginName: route.user },
-    phase: "authenticated", sessionRevision: route.id, logout: route.exit, takeRestoredIdentity: route.take
+    phase: "authenticated", sessionRevision: route.id, logout: route.exit, takeRestoredIdentity: route.take,
+    expire: route.expire, isCurrentSession: (id: string, revision: string) => route.id === id && route.id === revision
   })
 }));
 vi.mock("@/features/auth/application/RoleSessionProvider", () => ({
@@ -71,6 +72,112 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe("live console authority and navigation", () => {
+  const provider = { providerId: "oidc", displayName: "Enterprise IdP", issuer: "https://id.example.test", protocol: "OIDC" as const,
+    enabled: false, bindings: [], version: 0 };
+  it.each(["member", "director", "platform"])("never sends a provider request for a %s opening SSO administration directly", async actor => {
+    const entry = actor === "platform" ? identity("ROOT_IDENTITY", [ability("iam.account.read", "collection")]) :
+      { ...identity("USER", [ability("iam.user.list")]), enterpriseAdministrator: actor === "director" };
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(entry);
+    const read = vi.spyOn(httpFederationRepository, "list").mockResolvedValue([provider]);
+    window.history.replaceState(null, "", "/console/access/user-sso/");
+    render(app());
+    await screen.findByText("当前身份无法访问此页面");
+    expect(read).not.toHaveBeenCalled();
+    expect(screen.queryByRole("link", { name: "身份提供商" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "用户单点登录" })).toBeNull();
+  });
+
+  it("opens the tenant provider directory and keeps the role journey read-only", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", []));
+    vi.spyOn(httpFederationRepository, "list").mockResolvedValue([provider]);
+    const save = vi.spyOn(httpFederationRepository, "replace");
+    window.history.replaceState(null, "", "/console/access/providers/");
+    render(app());
+    await screen.findByText("Enterprise IdP");
+    expect(httpAccountRepository.listUsers).not.toHaveBeenCalled();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "角色 SSO 预览" }), { button: 0 });
+    await screen.findByRole("tab", { name: "角色 SSO 预览", selected: true });
+    expect(within(screen.getByRole("tabpanel")).queryByRole("button")).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("never substitutes the first provider when a provider from the incoming link is unavailable", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [ability("iam.user.list")]));
+    vi.spyOn(httpFederationRepository, "list").mockResolvedValue([provider]);
+    window.history.replaceState(null, "", "/console/access/user-sso/?provider=another");
+    render(app());
+    await screen.findByText("此身份提供商在当前租户不可用");
+    expect(screen.queryByRole("button", { name: "保存更改" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "查看可用来源" }));
+    expect(screen.getByRole("option", { name: /Enterprise IdP/ })).toBeTruthy();
+  });
+
+  it("drops the entire user selector if a page includes a user from a different account", async () => {
+    const root = identity("ROOT_IDENTITY", [ability("iam.user.list")]);
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(root);
+    vi.spyOn(httpFederationRepository, "list").mockResolvedValue([provider]);
+    vi.mocked(httpAccountRepository.listUsers).mockResolvedValue({ nextAfter: null, items: [
+      { user: { ...root.user, accountId: "other-account", loginName: "unrelated", id: "unrelated" }, capabilities: [], policyAttachments: [] }
+    ] });
+    window.history.replaceState(null, "", "/console/access/user-sso/");
+    render(app());
+    await screen.findByText("暂时无法读取身份提供商");
+    expect(screen.queryByText(/unrelated/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "添加绑定" })).toBeNull();
+  });
+
+  it("selects eligible local users across pages, confirms one scoped change, and rejects stale writes", async () => {
+    const root = identity("ROOT_IDENTITY", [ability("iam.user.list")]);
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(root);
+    const saml = { ...provider, protocol: "SAML" as const, providerId: "saml", version: 5 };
+    vi.spyOn(httpFederationRepository, "list").mockResolvedValue([provider, saml]);
+    const save = vi.spyOn(httpFederationRepository, "replace").mockRejectedValue(new HttpProblem(409, "conflict"));
+    const row = (id: string, disabled = false) => ({ user: { ...root.user, id, loginName: id,
+      status: disabled ? "DISABLED" as const : "ACTIVE" as const }, capabilities: [], policyAttachments: [] });
+    vi.mocked(httpAccountRepository.listUsers).mockResolvedValueOnce({ items: [row(root.user.id), row("disabled", true),
+      { ...row("first"), user: { ...row("first").user, mustChangePassword: true } }], nextAfter: "first" })
+      .mockResolvedValueOnce({ items: [row("member")], nextAfter: null });
+    window.history.replaceState(null, "", "/console/access/user-sso/?provider=saml");
+    render(app());
+    fireEvent.click(await screen.findByRole("button", { name: "添加绑定" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getAllByRole("option")).toHaveLength(2);
+    expect(dialog.getByText(/NameID/)).toBeTruthy();
+    fireEvent.change(dialog.getByLabelText("IAM 用户"), { target: { value: "member" } });
+    const subject = dialog.getByLabelText("外部用户标识");
+    fireEvent.change(subject, { target: { value: "invalid value" } });
+    expect(dialog.getByRole("button", { name: "加入列表" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.change(subject, { target: { value: "Subject-01" } });
+    fireEvent.click(dialog.getByRole("button", { name: "加入列表" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "启用用户单点登录" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存更改" }));
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "确认保存" }));
+    await screen.findByText(/配置已由他人更新/);
+    expect(save).toHaveBeenCalledExactlyOnceWith("one", "saml", { expectedVersion: 5, requestId: expect.stringMatching(/^ui-sso-/),
+      enabled: true, bindings: [{ subject: "Subject-01", userId: "member" }] });
+    expect(screen.queryByText("Subject-01")).toBeNull();
+  });
+
+  it("allows disabling a source with stale bindings without dropping or re-enabling those subjects", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [ability("iam.user.list")]));
+    const source = { ...provider, version: 2, enabled: true, bindings: [{ subject: "External-1", userId: "former-user" }] };
+    vi.spyOn(httpFederationRepository, "list").mockResolvedValue([source]);
+    const save = vi.spyOn(httpFederationRepository, "replace").mockResolvedValue([{ ...source, enabled: false, version: 3 }]);
+    window.history.replaceState(null, "", "/console/access/user-sso/");
+    render(app());
+    await screen.findByText("用户不可用");
+    fireEvent.click(screen.getByRole("checkbox", { name: "启用用户单点登录" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存更改" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认保存" }));
+    await screen.findByText("已保存单点登录配置。");
+    expect(save).toHaveBeenCalledWith("one", "oidc", expect.objectContaining({ enabled: false, bindings: source.bindings }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "启用用户单点登录" }));
+    expect(screen.getByRole("button", { name: "保存更改" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "移除 former-user 的绑定" }));
+    expect(screen.queryByText("External-1")).toBeNull();
+    expect(screen.getByText(/至少绑定一位/)).toBeTruthy();
+  });
   const joined = { id: "first", type: "GROUP_JOINED" as const, groupId: "team-01", createdAt: "2026-12-25T02:03:04Z" };
   const left = { ...joined, id: "second", type: "GROUP_LEFT" as const };
   const counts = { RESOURCE_WARNING: 0, RESOURCE_CRITICAL: 0, RESOURCE_RECOVERED: 0, DEPLOYMENT_SUCCEEDED: 0,

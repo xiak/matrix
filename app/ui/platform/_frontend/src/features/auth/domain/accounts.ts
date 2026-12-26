@@ -463,7 +463,26 @@ export type AuthorizationProfileDirectory = {
   items: AuthorizationProfileEntry[];
 };
 
+export type FederationSource = { providerId: string; protocol: "OIDC" | "SAML" };
+export type FederationBinding = { subject: string; userId: string };
+export type FederationProvider = FederationSource & {
+  displayName: string;
+  issuer: string;
+  enabled: boolean;
+  version: number;
+  bindings: FederationBinding[];
+};
+export const validProviderId = (id: string) => id !== "start" && id !== "logout" && /^[a-z][a-z0-9-]{0,62}$/.test(id);
+export const validFederationSubject = (subject: string) => /^[!-~]{1,255}$/.test(subject);
+export function validFederationBindings(bindings: FederationBinding[]) {
+  return bindings.length <= 100 && bindings.every(({ subject, userId }) =>
+    validFederationSubject(subject) && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(userId)) &&
+    new Set(bindings.map(binding => binding.subject)).size === bindings.length &&
+    new Set(bindings.map(binding => binding.userId)).size === bindings.length;
+}
+
 export type AccountIdentity = {
+  federation?: FederationSource;
   enterpriseAdministrator?: boolean;
   account: Account;
   user: User;

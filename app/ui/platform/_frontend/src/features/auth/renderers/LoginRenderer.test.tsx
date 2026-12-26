@@ -26,6 +26,29 @@ function open(iam = repository(), returnTo: string | undefined = "/console/resou
   render(<LocaleProvider><SessionProvider repository={iam}><LoginRenderer returnTo={returnTo} /></SessionProvider></LocaleProvider>);
   return { user, iam };
 }
+it("keeps company sign-in separate from passwords and reports only a generic callback error", async () => {
+  const iam = repository();
+  const start = vi.fn().mockRejectedValue(new Error("private provider failure"));
+  iam.federation = { start, logout: vi.fn() };
+  const { user } = open(iam, "/console/?sso=failed");
+  expect(screen.getByRole("tab", { name: "企业 SSO", selected: true })).toBeTruthy();
+  expect(screen.queryByLabelText("密码")).toBeNull();
+  const submit = screen.getByRole("button", { name: "前往企业登录" });
+  await user.type(screen.getByLabelText("账号 ID"), "tenant-a");
+  const provider = screen.getByLabelText("身份提供商代号");
+  await user.type(provider, "../test");
+  expect(submit.hasAttribute("disabled")).toBe(true);
+  await user.clear(provider);
+  await user.type(provider, "saml");
+  await user.click(submit);
+  expect(start).toHaveBeenCalledWith("tenant-a", "saml");
+  expect(iam.login).not.toHaveBeenCalled();
+  expect(screen.getByText(/企业登录未完成/)).toBeTruthy();
+  expect(screen.queryByText("private provider failure")).toBeNull();
+  await user.click(screen.getByRole("tab", { name: "主账号" }));
+  expect(screen.queryByText(/企业登录未完成/)).toBeNull();
+});
+
 function SecuritySettingsSignOutHarness() {
   const active = useSession();
   if (!active.current) return <><button type="button" onClick={() => void active.login("admin", "password")}>Establish test Session</button><LoginRenderer /></>;

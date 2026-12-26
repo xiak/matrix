@@ -2042,6 +2042,9 @@ func ValidateCurrentIdentity(value CurrentIdentity) error {
 	if value.IdentityKind != expectedKind {
 		return errors.New("current identity kind is invalid")
 	}
+	if f := value.Federation; f != nil && (expectedKind != IdentityUser || value.User.MustChangePassword || value.User.Status != PrincipalActive || value.Account.Status != AccountActive || !ValidProviderID(f.ProviderID) || (f.Protocol != "SAML" && f.Protocol != "OIDC")) {
+		return errors.New("federated identity is invalid")
+	}
 	if value.EnterpriseAdministrator && (expectedKind != IdentityUser || value.User.MustChangePassword ||
 		value.User.Status != PrincipalActive || value.Account.Status != AccountActive) {
 		return errors.New("enterprise directory discovery is invalid")

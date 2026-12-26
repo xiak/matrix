@@ -15,6 +15,7 @@ matrix_go_library(
         "encoding.go",
         "enterprise.go",
         "enums.go",
+        "federation.go",
         "local_recovery.go",
         "notification_subscriptions.go",
         "personal_notifications.go",

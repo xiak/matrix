@@ -11,6 +11,7 @@ matrix_go_library(
         "authentication_recovery.go",
         "backup_custody.go",
         "enterprise.go",
+        "federation.go",
         "groups.go",
         "inbox_watch.go",
         "local_recovery.go",

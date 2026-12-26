@@ -114,8 +114,17 @@ const (
 	workerEnrollmentControllerTrustEnvironment       = "MATRIX_PAAS_WORKER_ENROLLMENT_CONTROLLER_TRUST_FILE"
 )
 
+// Only IAM can read the operator's registrations. A directory mount
+// supports atomic file replacement followed by an IAM restart.
+func mountFederation(services map[string]serviceConfig, root string) {
+	iam := services["iam"]
+	iam.Environment["MATRIX_IAM_FEDERATION_FILE"] = "/run/matrix/federation/providers.json"
+	iam.Volumes = append(iam.Volumes, bind(path.Join(root, layout.IAMFederationDirectory), "/run/matrix/federation", true))
+	services["iam"] = iam
+}
+
 func ContractDigest() string {
-	return contractDescriptionDigest(contractDescription())
+	return ContractFor(release.Manifest{Kind: release.ManifestKind})
 }
 
 // The standalone topology shipped before live directory admission. Rebuild
@@ -129,7 +138,7 @@ func managedControl(m release.Manifest) bool {
 // SupportsManagedServices also admits the verified, installed first gateway
 // for ongoing operations on its existing product class.
 func SupportsManagedServices(m release.Manifest) bool {
-	return managedControl(m) || m.Kind == release.ControlPlaneManifestKind && SupportsCandidateContract(m)
+	return managedControl(m) || m.Kind == release.ControlPlaneManifestKind && SupportsApplicationGateway(m)
 }
 
 const staticControlDigest = "sha256:13269e528c6cd9768c8f9db528d27215916b790c30e17a6d4fb77a12d569babe"
@@ -140,18 +149,32 @@ func staticControl(m release.Manifest) bool {
 
 // ControlPlaneContractDigest is independent of tenant images and runtime inputs.
 func ControlPlaneContractDigest() string {
-	return contractDescriptionDigest(describeContract(release.ControlPlaneManifestKind))
+	return ContractFor(release.Manifest{Kind: release.ControlPlaneManifestKind})
 }
 
-// ContractFor binds both process roles to one declared provider inventory.
+// Before user federation the signed host already supported the live product
+// gateway. Its authenticated topology remains an upgrade and rollback source.
+func directoryContract(m release.Manifest) contract {
+	if m.HasServiceBindings() {
+		return describeProducts(m.Kind, m.Products)
+	}
+	return describeContract(m.Kind)
+}
+
+func installedDirectoryHost(m release.Manifest) bool {
+	return (m.Kind == release.ControlPlaneManifestKind || m.Kind == release.ManifestKind) &&
+		m.TopologyDigest == contractDescriptionDigest(directoryContract(m))
+}
+
+func SupportsApplicationGateway(m release.Manifest) bool {
+	return SupportsCandidateContract(m) || installedDirectoryHost(m)
+}
+
+// ContractFor binds the IAM-only registration channel to each new host.
 func ContractFor(manifest release.Manifest) string {
-	if manifest.HasServiceBindings() {
-		return contractDescriptionDigest(describeProducts(manifest.Kind, manifest.Products))
-	}
-	if manifest.Kind == release.ControlPlaneManifestKind {
-		return ControlPlaneContractDigest()
-	}
-	return ContractDigest()
+	c := directoryContract(manifest)
+	mountFederation(c.Compose.Services, "/matrix-installation-root")
+	return contractDescriptionDigest(c)
 }
 
 // SupportsCandidateContract checks the topology of an authenticated new
@@ -294,7 +317,9 @@ func compileProductTopology(manifest release.Manifest, options Options, isolated
 	if !isolatedMySQL {
 		delete(document.Services["paas-worker"].Environment, mysqlEndpointImagesEnvironment)
 	}
-	if manifest.TopologyDigest != ContractFor(manifest) && !staticControl(manifest) && !managedControl(manifest) {
+	if SupportsCandidateContract(manifest) {
+		mountFederation(document.Services, options.Root)
+	} else if !installedDirectoryHost(manifest) && !staticControl(manifest) && !managedControl(manifest) {
 		for _, name := range []string{"iam", "audit", "paas-api", "devops-api"} {
 			delete(document.Services[name].Environment, "MATRIX_BROWSER_ORIGIN")
 		}
@@ -314,7 +339,7 @@ func ValidateInstalledContract(manifest release.Manifest) error {
 	if err := release.ValidateInstalledManifest(manifest); err != nil {
 		return errors.New("installed release manifest contract is unsupported")
 	}
-	if staticControl(manifest) || managedControl(manifest) {
+	if staticControl(manifest) || managedControl(manifest) || installedDirectoryHost(manifest) {
 		return nil
 	}
 	if manifest.Kind == release.ControlPlaneManifestKind || manifest.HasServiceBindings() {
@@ -382,7 +407,7 @@ func CompileInstalled(manifest release.Manifest, options Options) (Result, error
 		return Result{}, err
 	}
 	if !release.IsLegacyProductlessManifest(manifest) {
-		if staticControl(manifest) || managedControl(manifest) || manifest.TopologyDigest == bearerOnlyContractDigest || release.IsFiveManagedProductsManifest(manifest) || release.IsSixManagedProductsManifest(manifest) {
+		if staticControl(manifest) || managedControl(manifest) || installedDirectoryHost(manifest) || manifest.TopologyDigest == bearerOnlyContractDigest || release.IsFiveManagedProductsManifest(manifest) || release.IsSixManagedProductsManifest(manifest) {
 			return compileProductTopology(manifest, options, true)
 		}
 		if release.IsFourManagedProductsManifest(manifest) {
@@ -895,6 +920,9 @@ func compileServices(
 				provider, ok := managedserviceadapterv1.Provider(string(product.ID))
 				if !ok {
 					continue
+				}
+				if provider.PrivatePostgres {
+					paasWorker.Environment[managedserviceadapterv1.StoreImageEnvironment] = ids["postgres"]
 				}
 				paasWorker.Environment[provider.ImageEnvironment()] = ids[product.RequiredComponents[0]]
 				if key := provider.EndpointEnvironment(); key != "" {

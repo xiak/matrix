@@ -48,6 +48,22 @@ func DecodeRequest(reader io.Reader, destination any) error {
 	return contractjson.DecodeObject(reader, MaxRequestBytes, destination)
 }
 
+// A missing switch or revision must never decode as a request to disable a
+// provider or create revision one. Explicit false and zero are valid inputs.
+func (value *SetFederationRequest) UnmarshalJSON(source []byte) error {
+	var wire struct {
+		RequestID       string              `json:"requestId"`
+		ExpectedVersion *uint64             `json:"expectedVersion"`
+		Enabled         *bool               `json:"enabled"`
+		Bindings        []FederationBinding `json:"bindings"`
+	}
+	if value == nil || contractjson.DecodeObjectBytes(source, MaxRequestBytes, &wire) != nil || wire.Enabled == nil || wire.ExpectedVersion == nil || wire.Bindings == nil || ValidateID("requestId", wire.RequestID) != nil {
+		return contractjson.ErrInvalidDocument
+	}
+	*value = SetFederationRequest{RequestID: wire.RequestID, ExpectedVersion: *wire.ExpectedVersion, Enabled: *wire.Enabled, Bindings: wire.Bindings}
+	return nil
+}
+
 func (value *AccountLifecycleCompletion) UnmarshalJSON(source []byte) error {
 	type wire AccountLifecycleCompletion
 	var decoded wire

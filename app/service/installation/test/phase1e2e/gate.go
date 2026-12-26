@@ -1648,9 +1648,10 @@ func verifyIndependentProduct(ctx context.Context, root, id, phase string) error
 	value := &gate{config: options{root: filepath.Join(root, filepath.FromSlash(layout.ProductRoot))}, retainedIAM: &iamRetention{Tenants: []tenantRetention{{Account: iamv1.Account{ID: receipt.Tenant}}}}}
 	for index, service := range services {
 		products := signedManagedProducts()
-		// Explicitly selected repository services do not belong to the
+		// Explicitly selected services do not belong to the
 		// signed combined predecessor used by the other acceptance profiles.
 		products = append(products, signedManagedProduct{name: "Gitea", component: "gitea", serviceID: managedservicev1.GiteaServiceID, offeringID: managedservicev1.GiteaOfferingID, quotaShapeID: "gitea-small", engineVersion: "1.27.3", runtimeDirectory: "managed-gitea", credentialFile: "gitea-password", credentialMode: 0o640})
+		products = append(products, signedManagedProduct{name: "Keycloak", component: "keycloak", serviceID: managedservicev1.KeycloakServiceID, offeringID: managedservicev1.KeycloakOfferingID, quotaShapeID: "keycloak-small", engineVersion: "26.8.4", runtimeDirectory: "managed-keycloak", credentialFile: "bootstrap-password", credentialMode: 0o640})
 		products = append(products, signedManagedProduct{name: "Zot", component: "zot", serviceID: managedservicev1.ZotServiceID, offeringID: managedservicev1.ZotOfferingID, quotaShapeID: "zot-small", engineVersion: "2.1.24", runtimeDirectory: "managed-zot", credentialFile: "zot-password", credentialMode: 0o640})
 		i := slices.IndexFunc(products, func(p signedManagedProduct) bool { return p.serviceID == service })
 		if i < 0 {
@@ -1693,6 +1694,8 @@ func verifyIndependentProduct(ctx context.Context, root, id, phase string) error
 				project = name
 				cert := filepath.Join(value.config.root, filepath.FromSlash(layout.ExecutorRoot), product.runtimeDirectory, project, "server.crt")
 				switch product.serviceID {
+				case managedservicev1.KeycloakServiceID:
+					err = probeSignedKeycloak(ctx, *instance.Endpoint, cert, password, phase != "initial")
 				case managedservicev1.GiteaServiceID:
 					err = probeSignedGitea(ctx, *instance.Endpoint, cert, password, phase != "initial")
 				case managedservicev1.ZotServiceID:
@@ -1924,6 +1927,63 @@ func privateRepositoryClient(path string) (*http.Client, error) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 }
 
+func probeSignedKeycloak(ctx context.Context, endpoint, cert string, password []byte, retained bool) error {
+	if !strings.HasPrefix(endpoint, "https://127.0.0.1:") {
+		return errors.New("invalid identity origin")
+	}
+	client, err := privateRepositoryClient(cert)
+	if err != nil {
+		return err
+	}
+	defer client.CloseIdleConnections()
+	const realm = "/realms/matrix-acceptance"
+	if !retained {
+		form := url.Values{"client_id": {"admin-cli"}, "grant_type": {"password"}, "username": {"matrix_bootstrap"}, "password": {string(password)}}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/realms/master/protocol/openid-connect/token", strings.NewReader(form.Encode()))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		res, err := client.Do(req)
+		if err != nil {
+			return errors.New("private identity connection failed")
+		}
+		defer res.Body.Close()
+		var auth struct {
+			Access string `json:"access_token"`
+		}
+		if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, maximumHTTPBody)).Decode(&auth) != nil || auth.Access == "" {
+			return errors.New("identity bootstrap failed")
+		}
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/admin/realms", strings.NewReader(`{"realm":"matrix-acceptance","enabled":true}`))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+auth.Access)
+		req.Header.Set("Content-Type", "application/json")
+		created, err := client.Do(req)
+		if err != nil {
+			return errors.New("private realm unavailable")
+		}
+		defer created.Body.Close()
+		if created.StatusCode != http.StatusCreated {
+			return errors.New("could not create realm")
+		}
+	}
+	doc, err := requestProduct(ctx, client, endpoint, "GET", realm+"/.well-known/openid-configuration", "", nil, nil, 200)
+	var discovery struct {
+		Issuer string
+		Jwks   string `json:"jwks_uri"`
+	}
+	if err != nil || json.Unmarshal(doc, &discovery) != nil || discovery.Issuer != endpoint+realm || discovery.Jwks != endpoint+realm+"/protocol/openid-connect/certs" {
+		return errors.New("OIDC realm not retained")
+	}
+	metadata, err := requestProduct(ctx, client, endpoint, "GET", realm+"/protocol/saml/descriptor", "", nil, nil, 200)
+	if err != nil || !bytes.Contains(metadata, []byte(endpoint+realm+"/protocol/saml")) {
+		return errors.New("SAML realm not retained")
+	}
+	return nil
+}
 func probeSignedGitea(ctx context.Context, endpoint, cert string, password []byte, retained bool) error {
 	if !strings.HasPrefix(endpoint, "https://127.0.0.1:") {
 		return errors.New("invalid repository origin")

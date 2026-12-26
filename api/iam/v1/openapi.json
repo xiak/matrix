@@ -33115,6 +33115,9 @@
           "enterpriseAdministrator": {
             "type": "boolean"
           },
+          "federation": {
+            "$ref": "#/components/schemas/Federation"
+          },
           "identityKind": {
             "$ref": "#/components/schemas/IdentityKind"
           },
@@ -33713,6 +33716,135 @@
       },
       "Event": {
         "$ref": "../../audit/v1/openapi.json#/components/schemas/Event"
+      },
+      "Federation": {
+        "additionalProperties": false,
+        "properties": {
+          "protocol": {
+            "enum": [
+              "OIDC",
+              "SAML"
+            ],
+            "type": "string"
+          },
+          "providerId": {
+            "not": {
+              "enum": [
+                "start",
+                "logout"
+              ]
+            },
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "protocol",
+          "providerId"
+        ],
+        "type": "object"
+      },
+      "FederationBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "subject": {
+            "pattern": "^[!-~]{1,255}$",
+            "type": "string"
+          },
+          "userId": {
+            "$ref": "#/components/schemas/ID"
+          }
+        },
+        "required": [
+          "subject",
+          "userId"
+        ],
+        "type": "object"
+      },
+      "FederationProvider": {
+        "additionalProperties": false,
+        "properties": {
+          "bindings": {
+            "description": "Distinct external subjects and distinct active local members. Enabled providers require at least one binding.",
+            "items": {
+              "$ref": "#/components/schemas/FederationBinding"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "issuer": {
+            "format": "uri",
+            "pattern": "^https://",
+            "type": "string"
+          },
+          "protocol": {
+            "enum": [
+              "OIDC",
+              "SAML"
+            ],
+            "type": "string"
+          },
+          "providerId": {
+            "not": {
+              "enum": [
+                "start",
+                "logout"
+              ]
+            },
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bindings",
+          "displayName",
+          "enabled",
+          "issuer",
+          "protocol",
+          "providerId",
+          "version"
+        ],
+        "type": "object"
+      },
+      "FederationRedirect": {
+        "additionalProperties": false,
+        "properties": {
+          "redirectUrl": {
+            "format": "uri",
+            "pattern": "^https://",
+            "type": "string"
+          }
+        },
+        "required": [
+          "redirectUrl"
+        ],
+        "type": "object"
+      },
+      "FederationSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/FederationProvider"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "providers"
+        ],
+        "type": "object"
       },
       "Group": {
         "additionalProperties": false,
@@ -47682,6 +47814,37 @@
         ],
         "type": "object"
       },
+      "SetFederationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "bindings": {
+            "description": "Distinct external subjects and distinct active local members. Enabled providers require at least one binding.",
+            "items": {
+              "$ref": "#/components/schemas/FederationBinding"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/ID"
+          }
+        },
+        "required": [
+          "bindings",
+          "enabled",
+          "expectedVersion",
+          "requestId"
+        ],
+        "type": "object"
+      },
       "SetNotificationSubscriptionRequest": {
         "additionalProperties": false,
         "allOf": [
@@ -48028,6 +48191,29 @@
         "required": [
           "challengeCredential",
           "requestId"
+        ],
+        "type": "object"
+      },
+      "StartFederationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "accountId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "providerId": {
+            "not": {
+              "enum": [
+                "start",
+                "logout"
+              ]
+            },
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "accountId",
+          "providerId"
         ],
         "type": "object"
       },
@@ -49745,6 +49931,12 @@
         "description": "Must be cookie. Same-origin browser transport requires the sealed public Origin for writes and rejects cross-site requests. Cookies alone never authorize business requests.",
         "in": "header",
         "name": "Matrix-Browser-Transport",
+        "type": "apiKey"
+      },
+      "FederationChallenge": {
+        "description": "Bound to one initiating browser, tenant and protocol for at most five minutes.",
+        "in": "cookie",
+        "name": "__Host-matrix-federation",
         "type": "apiKey"
       },
       "ServiceCredential": {
@@ -52140,6 +52332,434 @@
         },
         "security": [],
         "summary": "Consume the current login challenge and a fresh TOTP; explicit browser transport issues an HttpOnly cookie on final success"
+      }
+    },
+    "/v1/auth/federation": {
+      "get": {
+        "operationId": "getFederation",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationSettings"
+                }
+              }
+            },
+            "description": "Current authority state."
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List this local Root's registered identity sources and exact bindings."
+      }
+    },
+    "/v1/auth/federation/logout": {
+      "post": {
+        "operationId": "logoutFederation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogoutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationRedirect"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "security": [
+          {
+            "BrowserReference": [],
+            "BrowserSessionCookie": [],
+            "BrowserTransport": []
+          }
+        ],
+        "summary": "Revoke the local session before navigating to the identity provider."
+      }
+    },
+    "/v1/auth/federation/start": {
+      "post": {
+        "operationId": "startFederation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartFederationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationRedirect"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "security": [
+          {
+            "BrowserTransport": []
+          }
+        ],
+        "summary": "Begin a same-origin browser sign-in. A single-use HttpOnly cookie binds the callback."
+      }
+    },
+    "/v1/auth/federation/{account}/{provider}/callback": {
+      "get": {
+        "operationId": "finishOIDC",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "not": {
+                "enum": [
+                  "start",
+                  "logout"
+                ]
+              },
+              "pattern": "^[a-z][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "account",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Fixed console redirect. No bearer credential or identity in the URL."
+          }
+        },
+        "security": [
+          {
+            "FederationChallenge": []
+          }
+        ],
+        "summary": "Verify one browser-bound protocol response and redirect to the configured console."
+      },
+      "post": {
+        "operationId": "finishSAML",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "not": {
+                "enum": [
+                  "start",
+                  "logout"
+                ]
+              },
+              "pattern": "^[a-z][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "account",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "properties": {
+                  "RelayState": {
+                    "type": "string"
+                  },
+                  "SAMLResponse": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "SAMLResponse",
+                  "RelayState"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "303": {
+            "description": "Fixed console redirect. No bearer credential or identity in the URL."
+          }
+        },
+        "security": [
+          {
+            "FederationChallenge": []
+          }
+        ],
+        "summary": "Verify one browser-bound protocol response and redirect to the configured console."
+      }
+    },
+    "/v1/auth/federation/{account}/{provider}/signed-out": {
+      "get": {
+        "operationId": "confirmFederationLogout",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "not": {
+                "enum": [
+                  "start",
+                  "logout"
+                ]
+              },
+              "pattern": "^[a-z][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "account",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Fixed console redirect. No bearer credential or identity in the URL."
+          }
+        },
+        "security": [
+          {
+            "FederationChallenge": []
+          }
+        ],
+        "summary": "Verify one browser-bound protocol response and redirect to the configured console."
+      },
+      "post": {
+        "operationId": "confirmSAMLLogout",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "not": {
+                "enum": [
+                  "start",
+                  "logout"
+                ]
+              },
+              "pattern": "^[a-z][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "account",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "properties": {
+                  "RelayState": {
+                    "type": "string"
+                  },
+                  "SAMLResponse": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "SAMLResponse",
+                  "RelayState"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "303": {
+            "description": "Fixed console redirect. No bearer credential or identity in the URL."
+          }
+        },
+        "security": [
+          {
+            "FederationChallenge": []
+          }
+        ],
+        "summary": "Verify one browser-bound protocol response and redirect to the configured console."
+      }
+    },
+    "/v1/auth/federation/{provider}": {
+      "post": {
+        "operationId": "setFederation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "not": {
+                "enum": [
+                  "start",
+                  "logout"
+                ]
+              },
+              "pattern": "^[a-z][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetFederationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationSettings"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Replace this provider's tenant bindings at the observed version. All previous federation sessions for this source become ineligible."
       }
     },
     "/v1/auth/login": {

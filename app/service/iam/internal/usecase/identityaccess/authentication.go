@@ -3,6 +3,7 @@ package identityaccess
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
@@ -413,6 +414,21 @@ func (service *Authority) authenticateSession(
 			return SessionCredential{}, ErrUnauthenticated
 		}
 		return SessionCredential{}, ErrUnavailable
+	}
+	if strings.HasPrefix(string(binding.Subject.Session.ID), "sso-") {
+		store, ok := transaction.(federationTransaction)
+		if !ok {
+			return SessionCredential{}, ErrUnavailable
+		}
+		login, err := store.FederationLogin(ctx, binding.Subject)
+		if err != nil {
+			return SessionCredential{}, err
+		}
+		source, found := service.federationSource(binding.Subject.Organization.ID, login.ProviderID)
+		if !found || source.Trust != login.Trust || source.Protocol != login.Protocol {
+			return SessionCredential{}, ErrUnauthenticated
+		}
+		binding.Federation = &login
 	}
 	if err := service.resolveSubjectInstallation(ctx, transaction, &binding.Subject); err != nil {
 		return SessionCredential{}, err

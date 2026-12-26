@@ -12,6 +12,7 @@ matrix_go_library(
         "authorization.go",
         "bootstrap.go",
         "enterprise.go",
+        "federation.go",
         "groups.go",
         "local_recovery.go",
         "management.go",

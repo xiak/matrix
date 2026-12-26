@@ -29,7 +29,7 @@ import { OwnSessionsProvider } from "./OwnSessionsProvider";
 import { PersonalSecurityProvider } from "./PersonalSecurityProvider";
 import { RoleSessionProvider } from "./RoleSessionProvider";
 
-export type SessionErrorCode = "invalidCredentials" | "invalidLoginFormat" | "tooManyAttempts" | "loginUnavailable"
+export type SessionErrorCode = "invalidCredentials" | "invalidLoginFormat" | "tooManyAttempts" | "loginUnavailable" | "federationFailed"
   | "invalidVerificationCode" | "challengeExpired" | "challengeUnavailable"
   | "invalidRecoveryCode" | "recoveryExpired" | "recoveryUnavailable" | "recoveryOutcomeUnknown" | "recoveryNotFound"
   | "invalidCurrentPassword" | "passwordPolicy" | "passwordConflict" | "passwordUnavailable" | "logoutUnavailable"
@@ -54,6 +54,7 @@ type SessionContextValue = {
   error: SessionErrorCode | null;
   clearError(): void;
   restoreSession(): Promise<void>;
+  startFederation?: (accountId: string, providerId: string) => Promise<void>;
   login(loginName: string, password: string): Promise<LoginOutcome | null>;
   verifyAuthenticationChallenge(code: string): Promise<LoginOutcome | null>;
   enterAuthenticatorRecovery(): boolean;
@@ -234,7 +235,7 @@ export function SessionProvider({
     setPhase("restoring");
     try {
       const href = window.location.href;
-      const restored = await repository.restoreSession(window.location.pathname.startsWith("/console/"));
+      const restored = await repository.restoreSession(Boolean(repository.federation) || window.location.pathname.startsWith("/console/"));
       if (authenticationRevisionRef.current !== revision) return;
       if (!restored) { setPhase("anonymous"); return; }
       if (restored.identity && !restored.mustChangePassword) {
@@ -242,14 +243,16 @@ export function SessionProvider({
       }
       credentialRef.current = restored.credential;
       setCredential(restored.credential);
-      setCurrent({ loginName: restored.loginName, session: restored.session });
+      if (restored.identity?.federation) announceBrowserSession("signed-in", restored.credential);
+      setCurrent({ loginName: restored.loginName, session: restored.session,
+        ...(restored.identity?.federation && { federation: restored.identity.federation }) });
       setSessionRevision(revision);
       setPhase(restored.mustChangePassword ? "password-change-required" : "authenticated");
     } catch {
       if (authenticationRevisionRef.current !== revision) return;
       setPhase("restoration-failed");
     }
-  }, [forget, repository]);
+  }, [announceBrowserSession, forget, repository]);
 
   // Start the existing restoration microtask during hydration, before the
   // initial paint of the login boundary. The revision fence still owns it.
@@ -332,6 +335,29 @@ export function SessionProvider({
     const timer = window.setTimeout(forget, delay);
     return () => window.clearTimeout(timer);
   }, [current, forget]);
+
+  const startFederation = useCallback(async (accountId: string, providerId: string) => {
+    if (!repository.federation || phase !== "anonymous" || credentialRef.current) return;
+    const revision = ++authenticationRevisionRef.current;
+    setPhase("authenticating");
+    try {
+      const redirect = await repository.federation.start(accountId, providerId);
+      if (authenticationRevisionRef.current === revision) window.location.assign(redirect);
+    } catch {
+      if (authenticationRevisionRef.current !== revision) return;
+      setError("federationFailed");
+      setPhase("anonymous");
+    }
+  }, [repository, phase]);
+
+  useEffect(() => {
+    function recheck(event: PageTransitionEvent) {
+      if (event.persisted) void restoreSession();
+    }
+    if (!repository.federation) return;
+    window.addEventListener("pageshow", recheck);
+    return () => window.removeEventListener("pageshow", recheck);
+  }, [repository, restoreSession]);
 
   const login = useCallback(async (loginName: string, password: string) => {
     const authenticationRevision = ++authenticationRevisionRef.current;
@@ -939,6 +965,15 @@ export function SessionProvider({
     setPhase("revoking");
     setError(null);
     try {
+      if (current?.federation) {
+        if (!repository.federation) throw new Error("FEDERATION_UNAVAILABLE");
+        const destination = await repository.federation.logout(credential);
+        if (!owns()) return false;
+        announceBrowserSession("signed-out", credential);
+        forget();
+        window.location.replace(destination ?? "/console/?sso=local-logout");
+        return false;
+      }
       await repository.logout(credential);
       if (!owns()) return false;
       announceBrowserSession("signed-out", credential);
@@ -959,7 +994,7 @@ export function SessionProvider({
       );
       return false;
     }
-  }, [announceBrowserSession, credential, forget, isCurrentSession, phase, repository]);
+  }, [announceBrowserSession, credential, current, forget, isCurrentSession, phase, repository]);
 
   const sessionValue = useMemo<SessionContextValue>(() => ({
     phase,
@@ -975,6 +1010,7 @@ export function SessionProvider({
     error,
     clearError,
     restoreSession,
+    startFederation: repository.federation ? startFederation : undefined,
     login,
     verifyAuthenticationChallenge,
     enterAuthenticatorRecovery,
@@ -996,7 +1032,7 @@ export function SessionProvider({
     logout,
     isCurrentSession,
     expire
-  }), [acknowledgeEnrollmentRecovery, acknowledgeReauthentication, authenticatorRecovery, cancelAuthenticationChallenge, challenge, changeChallengePassword, changePassword, clearError, restoreSession, takeRestoredIdentity, confirmAuthenticatorRecovery, confirmFirstEnrollmentContact, confirmFirstEnrollmentFactor, current, enrollmentRecovery, firstEnrollment, reauthenticationReason, signInNotice, enterAuthenticatorRecovery, error, expire, inspectAuthenticatorRecovery, isCurrentSession, leaveAuthenticatorRecovery, login, logout, passwordChange, phase, sessionRevision, restartAuthenticatorRecovery, startAuthenticatorRecovery, startFirstEnrollmentContact, startFirstEnrollmentFactor, verifyAuthenticationChallenge]);
+  }), [acknowledgeEnrollmentRecovery, acknowledgeReauthentication, authenticatorRecovery, cancelAuthenticationChallenge, challenge, changeChallengePassword, changePassword, clearError, restoreSession, repository, startFederation, takeRestoredIdentity, confirmAuthenticatorRecovery, confirmFirstEnrollmentContact, confirmFirstEnrollmentFactor, current, enrollmentRecovery, firstEnrollment, reauthenticationReason, signInNotice, enterAuthenticatorRecovery, error, expire, inspectAuthenticatorRecovery, isCurrentSession, leaveAuthenticatorRecovery, login, logout, passwordChange, phase, sessionRevision, restartAuthenticatorRecovery, startAuthenticatorRecovery, startFirstEnrollmentContact, startFirstEnrollmentFactor, verifyAuthenticationChallenge]);
   const credentialValue = useMemo(() => ({ credential }), [credential]);
 
   return (

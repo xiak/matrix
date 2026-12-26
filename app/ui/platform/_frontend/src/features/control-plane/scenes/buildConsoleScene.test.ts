@@ -222,6 +222,28 @@ describe("buildConsoleScene", () => {
     });
   });
 
+  it("offers only the available Keycloak shape and quota on its dedicated product pages", () => {
+    const offering = {
+      ...snapshot.offerings[0]!, id: "keycloak-26.8", displayName: "Keycloak",
+      service: { ...snapshot.offerings[0]!.service, id: "keycloak" }, engineFamily: "keycloak", engineVersion: "26.8.4",
+      quotaShapes: [{ id: "keycloak-small", displayName: "标准型", cpuMillicores: 2000, memoryMiB: 3072, storageGiB: 20 }]
+    };
+    const catalog = { ...snapshot, offerings: [...snapshot.offerings, offering],
+      entitlements: [...snapshot.entitlements, { ...snapshot.entitlements[0]!, id: "quota-keycloak",
+        offeringId: offering.id, quotaShapeId: "keycloak-small", consumedCount: 0 }]
+    };
+    expect(buildConsoleScene("quotas", catalog, undefined, undefined, "keycloak").workspace).toMatchObject({
+      kind: "quota-order", options: [{ offeringId: "keycloak-26.8", shapes: [{
+        id: "keycloak-small", resources: { cpuMillicores: 2000, memoryMiB: 3072, storageGiB: 20 }
+      }] }]
+    });
+    const scene = buildConsoleScene("installations", catalog, undefined, undefined, "keycloak");
+    expect(scene.content).toMatchObject({ kind: "installations", installations: [] });
+    expect(scene.workspace).toMatchObject({ kind: "installation-order", entitlementOptions: [
+      { entitlementId: "quota-keycloak", offeringId: "keycloak-26.8", engineVersion: "26.8.4", available: 2 }
+    ] });
+  });
+
   it("keeps current-account Elasticsearch choices available on the Kibana-only product page", () => {
     const dependency = { ...snapshot.installations[0]!, id: "es-ready", name: "Search", offeringId: "elasticsearch-8.19", engineVersion: "8.19.23" };
     const kibanaSnapshot = { ...snapshot,

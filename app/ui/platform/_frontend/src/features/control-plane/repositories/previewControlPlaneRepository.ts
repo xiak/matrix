@@ -90,6 +90,15 @@ let snapshot: ControlPlaneSnapshot = {
       { id: "redis-small", displayName: "开发型", cpuMillicores: 500, memoryMiB: 512, storageGiB: 10 },
       { id: "redis-medium", displayName: "标准型", cpuMillicores: 1000, memoryMiB: 1024, storageGiB: 20 }
     ]
+  }, {
+    id: "keycloak-26.8",
+    service: { id: "keycloak", revision: 1, contentDigest: "sha256:" + "8".repeat(64) },
+    displayName: "Keycloak 26.8",
+    description: "托管企业身份提供商，支持 OIDC 和 SAML。",
+    engineFamily: "keycloak", engineVersion: "26.8.4", state: "AVAILABLE",
+    quotaShapes: [
+      { id: "keycloak-small", displayName: "标准型", cpuMillicores: 2000, memoryMiB: 3072, storageGiB: 20 }
+    ]
   }],
   regions: [
     {
@@ -173,6 +182,7 @@ function currentTime(): string {
 
 function previewEndpoint(installation: ServiceInstallation): string {
   const serviceId = snapshot.offerings.find((offering) => offering.id === installation.offeringId)?.service.id;
+  if (serviceId === "keycloak") return `https://${installation.id}.service.local:8443`;
   const port = serviceId === "mysql" ? 3306 : serviceId === "elasticsearch" ? 9200 : serviceId === "rabbitmq" ? 5672 : serviceId === "logstash" ? 8080 : serviceId === "kibana" ? 5601 : serviceId === "redis" ? 6379 : 5432;
   return `${installation.id}.service.local:${port}`;
 }

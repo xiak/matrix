@@ -3,7 +3,7 @@
 import { ConsoleLink as Link } from "../routes/ConsoleNavigation";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowUpRight, Boxes, ChartNoAxesCombined, Clock3, Database, Grid2X2, Layers3, MessagesSquare, PackageSearch, ScrollText, Search, Settings2, Star, Workflow, X } from "lucide-react";
+import { ArrowUpRight, Boxes, ChartNoAxesCombined, Clock3, Database, Grid2X2, Layers3, MessagesSquare, PackageSearch, ScrollText, Search, Settings2, ShieldCheck, Star, Workflow, X } from "lucide-react";
 import { Alert, Button, EmptyState, SearchInput } from "@ui/xiak";
 import { useConsoleUiStore } from "../application/consoleUiStore";
 import type { LiveServiceDirectory } from "../application/liveServiceActivation";
@@ -11,7 +11,7 @@ import { managedServiceProducts, type ManagedServiceProductId } from "../domain/
 import { administration, matchesService, serviceCategories, serviceDirectory, type ServiceCategory, type ServiceDirectoryItem } from "../scenes/serviceDirectory";
 import styles from "./ServiceDirectory.module.css";
 
-const productGlyphs = { database: Database, search: Search, messages: MessagesSquare, logs: ScrollText };
+const productGlyphs = { identity: ShieldCheck, database: Database, search: Search, messages: MessagesSquare, logs: ScrollText };
 
 export const managedProductIcons = Object.fromEntries(
   managedServiceProducts.map(({ id, glyph }) => [id, productGlyphs[glyph]])
@@ -23,6 +23,7 @@ const categoryIcons = {
   analytics: ChartNoAxesCombined,
   middleware: Boxes,
   delivery: Workflow,
+  security: ShieldCheck,
   management: Settings2
 };
 type DirectoryView = "all" | "favorites" | "recent" | ServiceCategory;

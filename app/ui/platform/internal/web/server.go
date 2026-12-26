@@ -33,6 +33,7 @@ const APIVersion = "ui.matrix.xiak.com/v1"
 var transportProblemContent embed.FS
 
 var inlineScript = regexp.MustCompile(`(?is)<script(?:\s[^>]*)?>(.*?)</script>`)
+var directoryKey = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
 var clientViewQueryKeys = map[string]struct{}{
 	"association": {}, "category": {}, "check": {}, "environment": {},
@@ -129,6 +130,12 @@ func validStaticQuery(request *http.Request, assetName string) bool {
 		return false
 	}
 	consoleRoute := route == "console" || strings.HasPrefix(route, "console/")
+	// The static handler serves the same bytes for these links as for the
+	// plain document. IAM resolves providers and permissions after sign-in.
+	viewKeys := len(values)
+	if values.Has("_rsc") {
+		viewKeys--
+	}
 	for key, entries := range values {
 		if len(entries) != 1 || !validStaticQueryValue(key, entries[0]) {
 			return false
@@ -142,8 +149,30 @@ func validStaticQuery(request *http.Request, assetName string) bool {
 		if !consoleRoute {
 			return false
 		}
-		if _, accepted := clientViewQueryKeys[key]; !accepted {
-			return false
+		switch key {
+		case "sso":
+			if route != "console" || viewKeys != 1 || (entries[0] != "failed" && entries[0] != "logout" && entries[0] != "local-logout") {
+				return false
+			}
+		case "provider":
+			if route != "console/access/user-sso" || viewKeys != 1 || !directoryKey.MatchString(entries[0]) {
+				return false
+			}
+		case "view", "item":
+			if route != "console" || values.Get("view") != "products" {
+				return false
+			}
+			if values.Has("item") {
+				if viewKeys != 2 || !directoryKey.MatchString(values.Get("item")) {
+					return false
+				}
+			} else if viewKeys != 1 {
+				return false
+			}
+		default:
+			if _, accepted := clientViewQueryKeys[key]; !accepted {
+				return false
+			}
 		}
 	}
 	return true

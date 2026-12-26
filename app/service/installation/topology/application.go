@@ -37,7 +37,7 @@ func (p ApplicationProject) Clients() []string {
 
 func CompileApplication(host release.Manifest, options Options, bundle release.VerifiedBundle, closed bool) (Result, error) {
 	m := bundle.Manifest
-	if host.Kind != release.ControlPlaneManifestKind || !SupportsCandidateContract(host) || validateOptions(options) != nil ||
+	if host.Kind != release.ControlPlaneManifestKind || !SupportsApplicationGateway(host) || validateOptions(options) != nil ||
 		release.ValidateServiceManifest(m) != nil {
 		return Result{}, errors.New("invalid application or host")
 	}

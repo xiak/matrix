@@ -233,6 +233,30 @@ another portal. Moving from administration to an enterprise requires a
 separate sign-in. This presentation rule leaves IAM grants and server-side
 authorization unchanged.
 
+The optional Keycloak managed product uses the installed service directory,
+quota and instance workflow. Installing an instance alone never establishes
+IAM trust. An installation administrator registers allowed OIDC or SAML
+issuers and their private protocol settings outside the console. A local
+tenant root can inspect its own providers at `/console/access/providers/`
+and configure user sign-in at `/console/access/user-sso/`. Platform operators,
+ordinary IAM users, enterprise administrators and assumed roles cannot use
+these tenant configuration routes. Role SSO remains a read-only preview.
+
+An administrator explicitly binds each provider's stable subject to an
+existing eligible IAM user in that account. The UI reads the complete user
+directory before editing, preserves stale bindings for inspection and
+removal, and confirms the complete replacement against the observed version.
+An unavailable provider or conflicting write requires a fresh selection or
+read. A browser cannot supply an issuer, endpoint, key or permission grant.
+
+Enterprise sign-in asks for an account ID and provider ID without enumerating
+tenants. IAM owns protocol processing and delivers a browser session to the
+existing console. The UI follows only HTTPS destinations from same-origin
+IAM responses. It shows the verified sign-in source in the account menu and
+uses federated logout for that session. A local-only logout reports that the
+external session may remain active. Password, challenge and role-session
+flows keep their existing authorities.
+
 The standalone overview reads discovery through the current IAM browser
 session. A cookie is insufficient without the matching page reference and
 the sealed origin checks. An empty list is a valid result. A missing list,
@@ -261,7 +285,7 @@ explicitly admitted tenant service can expose a PostgreSQL offering.
 
 | Execution boundary | Admitted service IDs | Owner of runtime behavior |
 | --- | --- | --- |
-| Managed services | `mysql`, `postgresql`, `rabbitmq`, `redis`, `elasticsearch`, `logstash`, `kibana` | A trusted adapter executes only selected providers. Each supplier signs its own image package. |
+| Managed services | `mysql`, `postgresql`, `rabbitmq`, `redis`, `elasticsearch`, `logstash`, `kibana`, `keycloak` | A trusted adapter executes only selected providers. Each supplier signs its own image package. |
 | Application hosting | `APPLICATION_PAAS` | [Application execution](FEAT-004-compose-application-execution.md) owns deployments, placement, capacity and workload secrets. |
 | DevOps | `DEVOPS` | [Repository delivery](FEAT-009-repository-delivery.md) owns source access, pipeline runs, runner identity and receipts. |
 
@@ -293,6 +317,24 @@ and retained products prevent a return to an incompatible host. No command
 implicitly converts an existing installation.
 The execution adapter supports reviewed providers only. A new engine
 family needs a provider implementation and its own admission tests.
+
+Keycloak is an opt-in managed service. Only an explicit `keycloak` binding
+admits `keycloak-26.8` in `local-primary`. Its `keycloak-small` quota covers
+2,000 millicores, 3,072 MiB of memory and 20 GiB of storage. The worker
+resolves three distinct images from signed inventories. The product package
+owns Keycloak 26.8.4. The host supplies the product endpoint and PostgreSQL
+image. Each instance creates its own private database, application role,
+credentials, data directory and network. No platform data or database login
+is shared. This dependency does not put PostgreSQL on sale.
+
+The local provider advertises a loopback HTTPS issuer and keeps the database
+and health endpoint private. The operator must protect the bootstrap
+credential and retire `matrix_bootstrap` after creating a durable administrator.
+The realm administrator owns clients, external users and signing keys.
+[FEAT-IAM-012](iam/FEAT-IAM-012-external-integrations.md) owns the independent
+trust registration and revocation process. Disable IAM bindings before
+retiring a realm. Existing installations retain their selected products
+and local sign-in path without adding a Keycloak instance.
 
 The native operator supplies a product ID, an expected generation and
 independent trust roots. Installation verifies the bytes, product identity
@@ -413,6 +455,40 @@ tenant-authority, offline, upgrade/rollback/recovery, and
 `git diff --check` gates pass on the same committed worktree.
 
 ## Current implementation evidence
+
+On isolated host 188, `TestKeycloakRuntime` completed in 180.46 seconds.
+Two tenants provisioned instances with the same installation ID. Each
+reconciled a lost apply response. HTTPS discovery and SAML metadata resolved
+to the correct issuer and the realm signing keys differed. A bootstrap
+credential from the first instance returned `invalid_grant` and no token
+on the second. Stopping the first writer, taking a cold copy, deleting the
+instance and restoring it preserved its endpoint, realm signing key and
+administrator login. Terminating it left the second realm intact. Both
+terminations removed the respective data and credential directories.
+
+The release builder at `ef2aac6e2` assembled and verified test-signed
+Keycloak packages `v1.3.0` and `v1.3.1` with an exact predecessor link.
+Verification rejected both a different trust key and the Redis product ID.
+Both packages contained the same engine version. The runtime exercise
+covered the managed provider directly. An engine upgrade, a complete
+offline host deployment and a production release remain outside this evidence.
+
+In an isolated Chromium run, the local tenant root used the console to
+configure OIDC and SAML against managed Keycloak. A mismatched SAML subject
+returned a generic failure and the session check returned HTTP 401. After
+the root replaced the binding with the persistent NameID, both protocols
+returned the expected tenant, member and provider. For each protocol,
+reopening the group directory in a single session showed denial, access
+after group assignment, and denial after removal. Enterprise administrators
+and regular members could not open trust settings and sent no provider
+directory requests. Both logout flows ended the Matrix session and the
+next sign-in required credentials at Keycloak. A second tab also signed out
+when the OIDC session ended.
+
+Chromium exercised sign-in and logout on both UI profiles. On each profile,
+the provider list, role preview, user binding editor, add dialog and
+provider selector fit the viewport with touch input at widths of 320, 360
+and 390 CSS pixels. The 320-pixel checks covered both Chinese and English.
 
 The inbox feature was exercised in an isolated development environment
 before integration into the main shell.

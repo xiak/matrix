@@ -190,6 +190,7 @@ type Workflow interface {
 }
 
 type Config struct {
+	Federation    FederationProtocol
 	NewRequestID  func() (string, error)
 	BrowserOrigin string
 }
@@ -244,6 +245,7 @@ func NewHandler(workflow Workflow, config Config) (http.Handler, error) {
 	routes.HandleFunc("/v1/policies/", value.policy)
 	routes.HandleFunc("/v1/platform-policies", value.listPolicies)
 	value.registerEnterprise(routes)
+	value.registerFederation(routes)
 	routes.HandleFunc(subscriptionsPath, value.notificationSubscriptions)
 	routes.HandleFunc(subscriptionsPath+"/{topic}", value.notificationSubscriptions)
 	routes.HandleFunc(personalInboxPath, value.personalInbox)

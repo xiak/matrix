@@ -110,6 +110,27 @@ func SetBrowserSession(w http.ResponseWriter, r *http.Request, origin, credentia
 	if !IsBrowserSessionRequest(r) || !validBrowserSecret(credential) {
 		return "", errors.New("browser session issuance is invalid")
 	}
+	return issueBrowserSession(w, r, origin, credential, expires, role)
+}
+
+// SetFederatedBrowserSession is reserved for an IAM callback authenticated by
+// a one-use browser challenge and a verified IdP response. It never accepts
+// a role or reads a credential from the cross-origin request.
+func SetFederatedBrowserSession(w http.ResponseWriter, origin, credential string, expires time.Time) error {
+	if !strings.HasPrefix(origin, "https://") || !validBrowserSecret(credential) {
+		return errors.New("invalid federation session")
+	}
+	_, err := issueBrowserSession(w, nil, origin, credential, expires, false)
+	return err
+}
+
+func ClearBrowserSessions(w http.ResponseWriter, origin string) {
+	for _, role := range []bool{false, true} {
+		http.SetCookie(w, &http.Cookie{Name: browserCookieName(origin, role), Path: "/", MaxAge: -1, HttpOnly: true, Secure: strings.HasPrefix(origin, "https://"), SameSite: http.SameSiteLaxMode})
+	}
+}
+
+func issueBrowserSession(w http.ResponseWriter, r *http.Request, origin, credential string, expires time.Time, role bool) (string, error) {
 	value := credential
 	if role {
 		source, ok := browserCookie(r, origin, false)

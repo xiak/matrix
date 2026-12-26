@@ -19,6 +19,7 @@ import (
 
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 	iamhttp "github.com/xiak/matrix/app/service/iam/internal/service/nethttp"
+	"github.com/xiak/matrix/app/service/iam/internal/usecase/identityaccess"
 )
 
 func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
@@ -42,7 +43,8 @@ func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
 	assertCleanIAMSchema(t, ctx, db)
 	applyIAMSchema(t, ctx, db)
 	createIAMHTTPRole(t, ctx, db)
-	workflow := localRecoveryWorkflow(t, ctx, dsn, iamHTTPTestRole, nil)
+	source := identityaccess.FederationSource{Federation: iamv1.Federation{ProviderID: "oidc", Protocol: "OIDC"}, AccountID: "acme-main", Trust: strings.Repeat("a", 64), DisplayName: "Identity", Issuer: "https://idp.example/realms/acme"}
+	workflow := configuredIAMWorkflow(t, ctx, dsn, iamHTTPTestRole, nil, identityaccess.Config{CursorKey: bytes.Repeat([]byte{0x39}, 32), FederationSources: []identityaccess.FederationSource{source}})
 	document := iamHTTPBootstrap(t)
 	if result, err := bootstrapIAMWithTOTP(t, ctx, workflow, document); err != nil || result.State != iamv1.BootstrapReady {
 		t.Fatal("bootstrap enterprise fixture")
@@ -215,7 +217,52 @@ func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
 	alice := localRecoveryLogin(t, h, "alice@acme-main", memberSecret, true)
 	const inbox = "auth/notifications"
 	call(alice, inbox, nil, 403, nil)
+	rootCredential := iamHTTPSecret(t, root)
+	cmd := iamv1.SetFederationRequest{RequestID: "enable", Enabled: true, Bindings: []iamv1.FederationBinding{{Subject: "opaque-id", UserID: user.ID}}}
+	if _, err := workflow.FederationSettings(ctx, rootCredential, "oidc", &cmd); err == nil {
+		t.Fatal("binding bypassed mandatory password change")
+	}
 	alice = localRecoveryChangePassword(t, h, alice, memberSecret, "Member.Replaced#Password-2026")
+	if _, err := workflow.FederationSettings(ctx, iamHTTPSecret(t, director), "", nil); err == nil {
+		t.Fatal("directory membership granted identity source access")
+	}
+	for _, foreign := range []iamv1.PrincipalID{document.Administrator.ID, identity.Account.RootIdentity.PrincipalID} {
+		denied := cmd
+		denied.Bindings = []iamv1.FederationBinding{{Subject: "opaque-id", UserID: foreign}}
+		if _, err := workflow.FederationSettings(ctx, rootCredential, "oidc", &denied); err == nil {
+			t.Fatal("foreign principal or Root accepted")
+		}
+	}
+	for range 2 {
+		settings, err := workflow.FederationSettings(ctx, rootCredential, "oidc", &cmd)
+		if err != nil || len(settings.Providers) != 1 || settings.Providers[0].Version != 1 {
+			t.Fatalf("provider enable or replay: %v", err)
+		}
+	}
+	proof := identityaccess.FederationProof{FederationLogin: identityaccess.FederationLogin{Federation: source.Federation, AccountID: source.AccountID, Trust: source.Trust, Subject: "opaque-id"}, Version: 1}
+	for _, mutate := range []func(*identityaccess.FederationProof){
+		func(v *identityaccess.FederationProof) { v.Subject = "OPAQUE-ID" },
+		func(v *identityaccess.FederationProof) { v.Trust = strings.Repeat("b", 64) },
+		func(v *identityaccess.FederationProof) { v.AccountID = "legacy" },
+		func(v *identityaccess.FederationProof) { v.Version++ },
+	} {
+		incorrect := proof
+		mutate(&incorrect)
+		if _, _, err := workflow.CompleteFederation(ctx, incorrect); err == nil {
+			t.Fatal("unmatched identity received a session")
+		}
+	}
+	_, issued, err := workflow.CompleteFederation(ctx, proof)
+	if err != nil {
+		t.Fatalf("federated session: %v", err)
+	}
+	federated := string(issued.CopyBytes())
+	var who iamv1.CurrentIdentity
+	call(federated, "auth/me", nil, 200, &who)
+	if who.Federation == nil || *who.Federation != source.Federation || who.User.ID != user.ID {
+		t.Fatal("wrong session projection")
+	}
+	call(federated, "groups", nil, 403, nil)
 	for _, token := range []string{platform, root, alice} {
 		var me fields
 		call(token, "auth/me", nil, 200, &me)
@@ -345,10 +392,26 @@ func TestIAMEnterpriseDirectoryPostgres(t *testing.T) {
 	call(director, "policy-attachments", fields{"target": fields{"kind": "GROUP", "id": group.ID}, "policyId": iamv1.SystemPolicyGroupReader, "policyResourceVersion": reader, "requestId": "allow-review"}, 200, &grant)
 	call(alice, "groups", nil, 200, nil)
 	call(alice, "enterprise", nil, 403, nil)
+	call(federated, "groups", nil, 200, nil)
 	assign(user.ID, "eng", 4, "move", 200)
 	call(alice, "groups", nil, 200, nil)
 	call(director, "policy-attachments/"+string(grant.ID)+":revoke", fields{"resourceVersion": grant.ResourceVersion, "requestId": "revoke-review"}, 200, nil)
 	call(alice, "groups", nil, 403, nil)
+	call(federated, "groups", nil, 403, nil)
+	cmd.RequestID = "disable"
+	cmd.Enabled = false
+	if _, err := workflow.FederationSettings(ctx, rootCredential, "oidc", &cmd); err == nil {
+		t.Fatal("stale provider change succeeded")
+	}
+	cmd.ExpectedVersion = 1
+	if _, err := workflow.FederationSettings(ctx, rootCredential, "oidc", &cmd); err != nil {
+		t.Fatal(err)
+	}
+	call(federated, "auth/me", nil, 401, nil)
+	call(alice, "auth/me", nil, 200, nil)
+	if _, _, err := workflow.CompleteFederation(ctx, proof); err == nil {
+		t.Fatal("disabled identity source still active")
+	}
 	call(director, members+"/"+string(membership.ID)+":remove", fields{"resourceVersion": membership.ResourceVersion, "requestId": "remove-reviewer"}, 200, nil)
 	call(device, inbox+":readAll", fields{"through": joined.Through}, 200, &summary)
 	if summary.UnreadCount != 1 {

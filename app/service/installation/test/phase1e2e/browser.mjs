@@ -15,9 +15,11 @@ const dynamicService = ["dynamic-order", "dynamic-upgrade", "dynamic-retained", 
 const controlPlane = dynamicService || mode === "control-plane" || mode === "control-first-use";
 const redisOnly = ["redis-first-use", "redis-closed", "redis-restored"].includes(mode);
 const firstUse = mode === "first-use" || mode === "control-first-use" || mode === "redis-first-use";
-const signedIn = (target) => controlPlane
-  ? target.getByRole("button", { name: "退出登录", exact: true })
-  : target.getByRole("button", { name: "打开账号菜单，当前用户 admin", exact: true });
+const signedIn = (target) => target.getByRole("button", { name: "打开账号菜单，当前用户 admin", exact: true });
+async function openInstalledProducts() {
+  await page.locator('a[href="/console/?view=products"]:visible').first().click();
+  await page.waitForURL(origin + "/console/?view=products");
+}
 const origin = process.env.MATRIX_PHASE1_EDGE || "http://127.0.0.1:8080";
 const products = (redisOnly ? [{ id: "redis", name: "Redis 接入示例" }] : firstUse || controlPlane ? [] : [
   { id: "elasticsearch", name: "Elasticsearch 接入示例" },
@@ -241,7 +243,7 @@ try {
     });
     await step("administrator-ui-logout", async () => {
       await signedIn(page).click();
-      if (!controlPlane) await page.getByRole("menuitem", { name: "注销并撤销 IAM 会话", exact: true }).click();
+      await page.getByRole("menuitem", { name: "注销并撤销 IAM 会话", exact: true }).click();
       await page.locator("#login-form").waitFor();
       await page.reload();
       await page.locator("#login-form").waitFor();
@@ -289,8 +291,9 @@ try {
       const closed = ["dynamic-closed", "dynamic-terminate", "dynamic-maintained", "dynamic-reattached"].includes(mode);
       const version = mode === "dynamic-upgrade" ? "v1.3.1" : "v1.3.0";
       const product = process.env.MATRIX_DYNAMIC_SERVICE.toLowerCase().replaceAll("_", "-");
-      assert.ok(["application-paas", "devops", "mysql", "postgresql", "rabbitmq", "elasticsearch", "logstash", "kibana", "redis", "gitea", "zot"].includes(product));
-      await page.getByText(product, { exact: true }).first().waitFor();
+      assert.ok(["application-paas", "devops", "mysql", "postgresql", "rabbitmq", "elasticsearch", "logstash", "kibana", "redis", "gitea", "keycloak", "zot"].includes(product));
+      await openInstalledProducts();
+      await page.locator("main").getByText(product, { exact: true }).first().waitFor();
       const replaySource = process.env.MATRIX_REPLAY_SOURCE;
       if (replaySource) {
         assert.equal(product, "devops");
@@ -911,7 +914,8 @@ try {
   }
   if (controlPlane && !dynamicService) {
     await step("empty-authorized-service-list", async () => {
-      await page.getByText("当前账号暂无可用服务。", { exact: false }).waitFor();
+      await openInstalledProducts();
+      await page.locator("main").getByText("尚未安装业务产品", { exact: true }).waitFor();
       assert.equal(await page.locator('a[href^="/console/products/"],a[href^="/console/devops/"],a[href^="/console/catalog/"]').count(), 0);
       assert.equal(await page.evaluate(async () => (await fetch("/api/platform/v1/installed-products")).status), 401);
       assert.equal(await page.evaluate(async () => {
@@ -925,14 +929,18 @@ try {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
       await page.setViewportSize({ width: 1440, height: 900 });
     });
-    for (const [label, route] of [["访问控制", "access"], ["审计日志", "audit"]]) {
-      await step(`control-plane-${route}`, async () => {
-        await page.getByRole("navigation", { name: "控制面导航" }).getByRole("link", { name: label, exact: true }).click();
-        await page.waitForURL(`${origin}/console/${route}/`);
-        await page.getByRole("heading", { name: label, level: 1, exact: true }).first().waitFor();
-        assert.equal(report.tenantRequests, 0);
-      });
-    }
+    await step("control-plane-access", async () => {
+      // The installation administrator owns the platform. Tenant IAM is
+      // available only after authenticating in the tenant.
+      await page.goto(origin + "/console/access/");
+      await page.getByText("当前身份无法访问此页面", { exact: true }).waitFor();
+      assert.equal(report.tenantRequests, 0);
+    });
+    await step("control-plane-audit", async () => {
+      await page.goto(origin + "/console/audit/");
+      await page.getByRole("heading", { name: "平台操作记录", level: 1, exact: true }).waitFor();
+      assert.equal(report.tenantRequests, 0);
+    });
     await step("uninstalled-routes-not-found", async () => {
       // The independent Node request client has no browser SPKI pin. Probe
       // through Chromium using the same pinned origin on a separate page.
