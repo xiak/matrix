@@ -10,7 +10,11 @@ services:
     ports: ["127.0.0.1::5432"]
     environment:
       POSTGRES_PASSWORD: ${MATRIX_ARCHIVE_TRIAL_PASSWORD:?required}
-    command: ["postgres", "-c", "synchronous_commit=remote_apply", "-c", "synchronous_standby_names=peer"]
+    # Coalesce overlapping commits only. The primary still issues explicit
+    # flushes and waits for the synchronous replica to replay each commit.
+    command: ["postgres", "-c", "track_wal_io_timing=on",
+              "-c", "commit_delay=600", "-c", "commit_siblings=1",
+              "-c", "synchronous_commit=remote_apply", "-c", "synchronous_standby_names=peer"]
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
       interval: 2s
@@ -26,7 +30,8 @@ services:
     command:
       - |
         pg_basebackup -d 'host=127.0.0.1 user=postgres application_name=peer' -D "$$PGDATA" -R
-        exec postgres -D "$$PGDATA" -p 55432 -c listen_addresses=127.0.0.1
+        # On this Linux standby charge durable WAL writes to write_time.
+        exec postgres -D "$$PGDATA" -p 55432 -c track_wal_io_timing=on -c wal_sync_method=open_datasync -c listen_addresses=127.0.0.1
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "55432", "-U", "postgres"]
       interval: 2s
