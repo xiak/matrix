@@ -1,7 +1,7 @@
 "use client";
 
-import { memo, startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { memo, startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal, flushSync } from "react-dom";
 import { useTranslations } from "next-intl";
 import { Plus } from "lucide-react";
 import { Alert, HelpDisclosure, Table, TableSelectionCell, TableToolbar, TablePagination, defaultTablePageSize, ContentPage, EmptyState, Badge, Button, Card, type PageCommandsHandle } from "@ui/xiak";
@@ -108,16 +108,17 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
     && scene.canListUsers && !directoryFailed && !entityId ? scene : null;
   // Finish the native input edit before attaching a large table. Reusing
   // rows saves React work but attaching them during the edit forces layout.
-  // Keep the current result blocked until the browser returns to the queue.
+  // Coalesce clears at the next paint. Commit the prepared rows in that
+  // frame instead of racing a separate scheduler task against the paint.
   const [restoreFrom, setRestoreFrom] = useState("");
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!restoreFrom) return;
-    const task = window.setTimeout(() => setRestoreFrom(""), 0);
-    return () => window.clearTimeout(task);
+    const frame = requestAnimationFrame(() => flushSync(() => setRestoreFrom("")));
+    return () => cancelAnimationFrame(frame);
   }, [restoreFrom]);
   const largePage = pageSize > defaultTablePageSize;
   const deferSearch = !scene.directoryComplete || largePage;
-  const pendingQuery = useDeferredValue(deferSearch ? query : "");
+  const pendingQuery = useDeferredValue(deferSearch ? restoreFrom || query : "");
   const deferredQuery = pageSource && !query ? restoreFrom : deferSearch ? pendingQuery : query;
   const filtering = deferredQuery !== query;
   useEffect(() => { if (!entityId) userDirectoryView.remember({ query, state, role }); }, [userDirectoryView, query, state, role, entityId]);

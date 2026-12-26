@@ -482,6 +482,26 @@ describe("selection-driven user directory", () => {
     expect(screen.getByText("operator-100")).toBeTruthy();
   });
 
+  it("keeps a replacement search when a prepared page is waiting for paint", async () => {
+    const directory = Array.from({ length: 55 }, (_, index) => userAccess("operator-" + (100 + index)));
+    const { user } = await open("users", { users: directory, repository: { executeUserBatch: vi.fn() } });
+    await select(user, "每页条数", "50");
+    const search = screen.getByRole("searchbox", { name: "搜索用户" });
+    const change = (value: string) => fireEvent.change(search, { target: { value } });
+    change("operator-154");
+    await screen.findByText("operator-154");
+    change("");
+    const table = screen.getByRole("table", { name: "租户用户列表" });
+    expect(table.getAttribute("aria-busy")).toBe("true");
+    expect((within(table).getByRole("checkbox", { name: "选择用户 operator-154" }) as HTMLInputElement).disabled).toBe(true);
+    change("operator-153");
+    await screen.findByText("operator-153");
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(table.textContent).toContain("operator-153");
+    expect(table.getAttribute("aria-busy")).not.toBe("true");
+  });
+
   it("reviews additive user memberships and retains existing associations", async () => {
     const { user, repository } = await openBatch();
     await user.click(screen.getByRole("checkbox", { name: "选择当前筛选页的全部用户" }));
