@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	auditv1 "github.com/xiak/matrix/api/audit/v1"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
@@ -92,9 +93,50 @@ func (service *Service) commitEvents(ctx context.Context, source auditv1.Source,
 				return err
 			}
 		}
+		// PostgreSQL holds the head lock through commit and validates each
+		// successor against the stored head. The timestamp belongs to this
+		// transaction. A retry starts with a fresh head and timestamp.
+		var head authority.Checkpoint
+		var ingestedAt time.Time
 		for i, event := range events {
-			if err := appendAuthorized(txContext, tx, source, event, &results[i]); err != nil {
+			existing, found, err := tx.LookupRecord(txContext, source, event.EventID)
+			if err != nil {
 				return err
+			}
+			if found {
+				outcome, _, err := authority.ClassifyReplay(&existing.Replay, source, event)
+				if errors.Is(err, authority.ErrReplayConflict) {
+					return ErrConflict
+				}
+				if err != nil || outcome != authority.ReplayEqual {
+					return ErrUnavailable
+				}
+				results[i] = auditv1.IngestionResult{
+					APIVersion: auditv1.APIVersion, Kind: "IngestionResult",
+					Outcome: auditv1.IngestionDuplicate, Record: existing.Record,
+				}
+			} else {
+				if head.ChainID == "" {
+					head, ingestedAt, err = tx.LockChainHead(txContext, chain)
+					if err != nil {
+						return err
+					}
+				}
+				record, fact, err := authority.AppendRecord(head, head.Sequence+1, source, event, ingestedAt)
+				if err != nil {
+					return ErrUnavailable
+				}
+				outcome, err := tx.AppendRecord(txContext, AppendMutation{Record: record, Fact: fact})
+				if err != nil {
+					return err
+				}
+				if outcome != auditv1.IngestionAccepted {
+					return ErrUnavailable
+				}
+				head.Sequence, head.RecordHash = record.Sequence, record.RecordHash
+				results[i] = auditv1.IngestionResult{
+					APIVersion: auditv1.APIVersion, Kind: "IngestionResult", Outcome: outcome, Record: record,
+				}
 			}
 			if auditv1.ValidateIngestionResult(results[i]) != nil {
 				return ErrUnavailable
@@ -106,59 +148,4 @@ func (service *Service) commitEvents(ctx context.Context, source auditv1.Source,
 		return nil, err
 	}
 	return results, nil
-}
-
-func appendAuthorized(transactionContext context.Context, transaction Transaction, source auditv1.Source, event auditv1.Event, result *auditv1.IngestionResult) error {
-
-	existing, found, err := transaction.LookupRecord(transactionContext, source, event.EventID)
-	if err != nil {
-		return err
-	}
-	if found {
-		outcome, _, err := authority.ClassifyReplay(&existing.Replay, source, event)
-		if errors.Is(err, authority.ErrReplayConflict) {
-			return ErrConflict
-		}
-		if err != nil || outcome != authority.ReplayEqual ||
-			auditv1.ValidateAuditRecord(existing.Record) != nil {
-			return ErrUnavailable
-		}
-		*result = auditv1.IngestionResult{
-			APIVersion: auditv1.APIVersion,
-			Kind:       "IngestionResult",
-			Outcome:    auditv1.IngestionDuplicate,
-			Record:     existing.Record,
-		}
-		return nil
-	}
-	head, ingestedAt, err := transaction.LockChainHead(
-		transactionContext, authority.ChainFor(event.TenantID, event.InstallationID),
-	)
-	if err != nil {
-		return err
-	}
-	record, fact, err := authority.AppendRecord(
-		head,
-		head.Sequence+1,
-		source,
-		event,
-		ingestedAt,
-	)
-	if err != nil {
-		return ErrUnavailable
-	}
-	outcome, err := transaction.AppendRecord(transactionContext, AppendMutation{Record: record, Fact: fact})
-	if err != nil {
-		return err
-	}
-	if outcome != auditv1.IngestionAccepted {
-		return ErrUnavailable
-	}
-	*result = auditv1.IngestionResult{
-		APIVersion: auditv1.APIVersion,
-		Kind:       "IngestionResult",
-		Outcome:    outcome,
-		Record:     record,
-	}
-	return nil
 }

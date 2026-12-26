@@ -450,28 +450,35 @@ payload leakage.
 
 ### IAM dispatch under directory load
 
-**Proposed experiments.** The current worker claims one eligible event with
-`FOR UPDATE SKIP LOCKED`, commits the lease, calls Audit outside the claim
-transaction and completes with the worker identity and fencing token. First
-compare the actual claim plan with an index restricted to active states below
-the attempt limit and ordered by creation time and event ID. Keep time-dependent
-eligibility in the query. Measure delayed retries and expired leases among both
-old and new rows, including a large delivered history. Count pages touched,
-lock and pool waits, write amplification, oldest due age and drain time.
+The [IAM outbox](iam/FEAT-IAM-002-policy-authority.md#应用目录的逐资源授权)
+claims only ready work. A worker sends up to four first attempts owned by
+the same account and chain to `POST /v1/events:ingestBatch`. It never waits
+to fill a batch. The 15-second lease covers two 5-second delivery windows
+and leaves time for acknowledgement. A shorter lease that cannot cover
+both windows with headroom restricts claims to one.
 
-Only test bounded multi-claim if single claims still dominate. Size the claim
-to free worker slots and remaining lease time. Keep per-event validation, lease,
-fence, retry limit and completion. A late worker cannot acknowledge a reclaimed
-event. A poison event must not block the other tenant or an installation chain.
-A broker acknowledgement is insufficient to complete an Audit delivery.
+Audit accepts only IAM events with distinct IDs from one chain. Before
+opening its transaction it verifies the producer credential and the stored
+proof for **each** event. The writer locks event identities in sorted order,
+then replays or appends in input order. It reads the locked head once for
+new entries. PostgreSQL checks the sequence and previous hash on every
+append. Any retry reacquires the head. A conflict rolls back the entire
+transaction. A successful response returns one committed record per
+position. IAM checks the exact count, source, event and outcome before
+acknowledging the corresponding leases.
 
-Freeze a set of committed event identities at the producer. Interrupt delivery
-before sending and after Audit commits but before acknowledgement, then reclaim
-and drain. Match each identity, scope, content and outcome to exactly one chain
-record. Require changed replays and stale completions to fail. Account separately
-for in-flight and dead-letter events until repaired. Verify each resulting chain
-and reconcile the verification access fact separately, outside the frozen set.
-Never verify recursively to wait for an empty system.
+Mixed groups, retries and uncertain or rejected batches use individual
+`POST /v1/events` calls within one bounded window. Only individual outcomes
+can cause a rejection or exhaust retries. The event identity survives a
+lost response. Roll out Audit before the worker. The single-event endpoint
+also serves workers and receivers during a rolling upgrade.
+
+The PostgreSQL HTTP tests exercise a conflict after an earlier append,
+duplicate IDs, foreign scopes, credential rejection, four consecutive
+records and replay of the full group. Dispatcher tests cover an isolated
+rejection and reordered, partial or mismatched receipts.
+[Directory measurements](FEAT-007-control-plane-console.md#directory-search-and-audit-contention)
+cover database contention and browser budgets.
 
 ## Audit authority
 

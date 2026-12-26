@@ -121,20 +121,19 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
   const cursorMode = cursorPage > 1 || !scene.directoryComplete;
   const pageSource = !cursorMode && state === "all" && role === "all"
     && scene.canListUsers && !directoryFailed && !entityId ? scene : null;
-  // Finish the native input edit before attaching a large table. Reusing
-  // rows saves React work but attaching them during the edit forces layout.
-  // Coalesce clears at the next paint. Commit the prepared rows in that
-  // frame instead of racing a separate scheduler task against the paint.
-  const [restoreFrom, setRestoreFrom] = useState("");
+  // Keep the text control live. A complete local page can apply the latest
+  // edit once before paint, without racing a separate render against layout.
+  // null means no pending edit. An empty string is a real previous query.
+  const frameSearch = Boolean(pageSource) && pageSize > defaultTablePageSize;
+  const [heldQuery, setHeldQuery] = useState<string | null>(null);
   useLayoutEffect(() => {
-    if (!restoreFrom) return;
-    const frame = requestAnimationFrame(() => flushSync(() => setRestoreFrom("")));
+    if (heldQuery === null) return;
+    const frame = requestAnimationFrame(() => flushSync(() => setHeldQuery(null)));
     return () => cancelAnimationFrame(frame);
-  }, [restoreFrom]);
-  const largePage = pageSize > defaultTablePageSize;
-  const deferSearch = !scene.directoryComplete || largePage;
-  const pendingQuery = useDeferredValue(deferSearch ? restoreFrom || query : "");
-  const deferredQuery = pageSource && !query ? restoreFrom : deferSearch ? pendingQuery : query;
+  }, [heldQuery]);
+  const deferSearch = !frameSearch && (!scene.directoryComplete || pageSize > defaultTablePageSize);
+  const pendingQuery = useDeferredValue(deferSearch ? query : "");
+  const deferredQuery = frameSearch ? heldQuery ?? query : deferSearch ? pendingQuery : query;
   const filtering = deferredQuery !== query;
   useEffect(() => { if (!entityId) userDirectoryView.remember({ query, state, role }); }, [userDirectoryView, query, state, role, entityId]);
   const createRef = useRef<HTMLButtonElement>(null);
@@ -175,7 +174,7 @@ export function AccountUserDirectory({ scene, entityId, initialDetailTab, onChan
     if (linked) replaceDirectoryQuery(changes);
   };
   const changeSearch = (value: string) => changeFilter(() => {
-    setRestoreFrom(!value && pageSource && largePage ? deferredQuery : "");
+    setHeldQuery(frameSearch && value !== deferredQuery ? deferredQuery : null);
     setQuery(value);
   }, { q: value || null });
   const detail = entityId ? scene.users.find((user) => user.id === entityId) ?? (deleting?.id === entityId ? deleting : undefined) : undefined;

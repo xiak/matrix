@@ -11934,7 +11934,7 @@
             "items": {
               "$ref": "#/components/schemas/Event"
             },
-            "maxItems": 8,
+            "maxItems": 4,
             "minItems": 1,
             "type": "array"
           }
@@ -11957,7 +11957,7 @@
             "items": {
               "$ref": "#/components/schemas/IngestionResult"
             },
-            "maxItems": 8,
+            "maxItems": 4,
             "minItems": 1,
             "type": "array"
           }
