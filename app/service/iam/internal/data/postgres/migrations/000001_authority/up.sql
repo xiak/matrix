@@ -434,6 +434,11 @@ DECLARE
     seed jsonb;
 BEGIN
     LOCK TABLE iam.authorization_profile_heads IN SHARE ROW EXCLUSIVE MODE;
+    -- Old readers left row-lock markers on this bounded metadata set.
+    -- Compact only marked heads, before publication and its FK checks.
+    IF EXISTS (SELECT FROM iam.authorization_profile_heads WHERE xmax<>'0'::xid) THEN
+        CLUSTER iam.authorization_profile_heads USING authorization_profile_heads_pkey;
+    END IF;
     FOR seed IN SELECT value FROM jsonb_array_elements(seeds->'archive')
         ORDER BY value->>'product',(value->>'revision')::bigint LOOP
         INSERT INTO iam.authorization_profiles(product,revision,canonical_document,content_digest)
@@ -453,6 +458,10 @@ BEGIN
                 WHERE head.product=seed->>'product' AND head.revision>(seed->>'revision')::bigint) THEN
             RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='IAM current product selection conflicts';
         END IF;
+        IF EXISTS (SELECT 1 FROM iam.authorization_profile_heads h
+            WHERE h.product=seed->>'product' AND h.revision=(seed->>'revision')::bigint) THEN
+            CONTINUE;
+        END IF;
         INSERT INTO iam.authorization_profile_heads(product,revision)
         VALUES(seed->>'product',(seed->>'revision')::bigint)
         ON CONFLICT(product) DO UPDATE SET revision=EXCLUDED.revision,adopted_at=transaction_timestamp()
@@ -466,15 +475,29 @@ BEGIN
 END
 $profile_registration$;
 
+-- A relation share lock blocks writes without dirtying each current head.
+-- The serializable snapshot can predate lock acquisition. Keep PostgreSQL's
+-- locking recheck for any tuple with an update or a previous locker. Never
+-- interpret a nonzero xmax as proof that a particular change committed.
+CREATE OR REPLACE FUNCTION iam.lock_authorization_heads()
+RETURNS void LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $function$
+BEGIN
+    LOCK TABLE iam.authorization_profile_heads IN SHARE MODE;
+    PERFORM head.product FROM iam.authorization_profile_heads head
+        WHERE head.xmax <> '0'::xid ORDER BY head.product FOR SHARE OF head;
+END
+$function$;
+REVOKE ALL ON FUNCTION iam.lock_authorization_heads() FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION iam.current_authorization_profiles()
 RETURNS TABLE(product text,revision bigint,canonical_document text,content_digest text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $function$
 BEGIN
-    -- Hold the selected heads until this authorization transaction completes.
+    PERFORM iam.lock_authorization_heads();
     RETURN QUERY SELECT archive.product,archive.revision,archive.canonical_document,archive.content_digest
     FROM iam.authorization_profile_heads head JOIN iam.authorization_profiles archive
       ON archive.product=head.product AND archive.revision=head.revision
-    ORDER BY head.product FOR SHARE OF head;
+    ORDER BY head.product;
 END
 $function$;
 CREATE OR REPLACE FUNCTION iam.lookup_authorization_profile(expected_product text,expected_revision bigint,expected_digest text)
@@ -1153,6 +1176,20 @@ ALTER TABLE iam.authorization_decisions
 -- Historical decisions retain NULL provenance; it is never guessed from
 -- current permissions. Every new record must use the evidence-bound function.
 ALTER TABLE iam.authorization_decisions ADD COLUMN IF NOT EXISTS policy_evidence jsonb;
+-- Keep a typical compressed policy and its decision on one heap page,
+-- avoiding a second write to TOAST and its index. Large evidence still
+-- spills normally. This affects future tuples only.
+DO $decision_compression$
+BEGIN
+    IF current_setting('block_size')::integer >= 8192 THEN
+        ALTER TABLE iam.authorization_decisions SET (toast_tuple_target=3900);
+    END IF;
+    IF EXISTS (SELECT FROM pg_catalog.pg_settings
+        WHERE name='default_toast_compression' AND 'lz4'=ANY(enumvals)) THEN
+        ALTER TABLE iam.authorization_decisions ALTER COLUMN policy_evidence SET COMPRESSION lz4;
+    END IF;
+END
+$decision_compression$;
 ALTER TABLE iam.authorization_decisions ADD COLUMN IF NOT EXISTS boundary_evidence jsonb;
 ALTER TABLE iam.authorization_decisions ALTER COLUMN principal_id DROP NOT NULL;
 ALTER TABLE iam.authorization_decisions ADD COLUMN IF NOT EXISTS subject_type text COLLATE "C";
@@ -1289,14 +1326,32 @@ ALTER TABLE iam.authorization_decisions ADD CONSTRAINT authorization_decisions_p
 CREATE OR REPLACE FUNCTION iam.guard_authorization_decision_profile()
 RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $function$
 BEGIN
-    IF NEW.contract_version IN (2,3,4,5,6,7) AND NOT iam.authorization_decision_profile_matches(NEW.document) THEN
+    -- Reopen the immutable archive independently of the recorder. Look up
+    -- the action once for identical references, then check every target.
+    IF EXISTS (
+        WITH declarations AS MATERIALIZED (
+            SELECT DISTINCT d.document->'profile' AS ref,d.document->'action' AS verb
+            FROM inserted_decisions d WHERE d.contract_version IN (2,3,4,5,6,7)
+        ), actions AS MATERIALIZED (
+            SELECT r.ref,r.verb,action
+            FROM declarations r JOIN iam.authorization_profiles archive
+              ON archive.product=r.ref->>'product' AND archive.content_digest=r.ref->>'contentDigest'
+            CROSS JOIN LATERAL jsonb_array_elements(archive.declared_actions) action
+            WHERE r.ref=jsonb_build_object('product',archive.product,'revision',archive.revision,'contentDigest',archive.content_digest)
+              AND action->'action'=r.verb
+        )
+        SELECT FROM inserted_decisions d WHERE d.contract_version IN (2,3,4,5,6,7)
+          AND NOT EXISTS (SELECT FROM actions a WHERE a.ref=d.document->'profile' AND a.verb=d.document->'action'
+                            AND iam.authorization_decision_action_matches(d.document,a.action))
+    ) THEN
         RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='authorization decision archived profile conflicts';
     END IF;
-    RETURN NEW;
+    RETURN NULL;
 END $function$;
 DROP TRIGGER IF EXISTS authorization_decision_profile_is_bound ON iam.authorization_decisions;
-CREATE TRIGGER authorization_decision_profile_is_bound BEFORE INSERT ON iam.authorization_decisions
-    FOR EACH ROW EXECUTE FUNCTION iam.guard_authorization_decision_profile();
+CREATE TRIGGER authorization_decision_profile_is_bound AFTER INSERT ON iam.authorization_decisions
+    REFERENCING NEW TABLE AS inserted_decisions
+    FOR EACH STATEMENT EXECUTE FUNCTION iam.guard_authorization_decision_profile();
 ALTER TABLE iam.authorization_decisions ENABLE ALWAYS TRIGGER authorization_decision_profile_is_bound;
 ALTER TABLE iam.authorization_decisions DROP CONSTRAINT IF EXISTS authorization_boundary_evidence_valid;
 ALTER TABLE iam.authorization_decisions ADD CONSTRAINT authorization_boundary_evidence_valid CHECK (
@@ -2427,7 +2482,8 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $funct
                 AND ARRAY(SELECT a.attname::text FROM unnest(c.confkey) WITH ORDINALITY k(number,position)
                   JOIN pg_catalog.pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.number ORDER BY k.position)=ARRAY['product','revision'])
            AND EXISTS(SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgrelid='iam.authorization_decisions'::regclass
-                AND t.tgname='authorization_decision_profile_is_bound' AND t.tgtype=7 AND t.tgenabled='A' AND NOT t.tgisinternal
+                AND t.tgname='authorization_decision_profile_is_bound' AND t.tgtype=4 AND t.tgenabled='A' AND NOT t.tgisinternal
+                AND t.tgnewtable='inserted_decisions' AND t.tgqual IS NULL AND t.tgnargs=0
                 AND t.tgfoid=to_regprocedure('iam.guard_authorization_decision_profile()'))
            AND EXISTS(SELECT 1 FROM pg_catalog.pg_proc p WHERE p.oid=to_regprocedure('iam.guard_authorization_decision_profile()')
                 AND p.proowner='matrix_iam_owner'::regrole AND NOT p.prosecdef AND p.pronargs=0
@@ -3401,7 +3457,7 @@ BEGIN
     IF jsonb_typeof(submitted_items) IS DISTINCT FROM 'array' OR jsonb_array_length(submitted_items) NOT BETWEEN 1 AND 50 THEN
         RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization write count is invalid';
     END IF;
-    PERFORM head.product FROM iam.authorization_profile_heads head ORDER BY head.product FOR SHARE OF head;
+    PERFORM iam.lock_authorization_heads();
     FOR item IN SELECT value FROM jsonb_array_elements(submitted_items) LOOP
         IF jsonb_typeof(item) IS DISTINCT FROM 'object' OR (item-ARRAY['authorization','audit'])<>'{}'::jsonb
            OR jsonb_typeof(item->'audit') IS DISTINCT FROM 'object' THEN
@@ -3693,7 +3749,7 @@ BEGIN
         events := array_append(events,submitted_audit_event);
     END LOOP;
 
-    -- Both INSERTs keep the per-row constraints, foreign keys and trigger.
+    -- Both INSERTs retain per-row constraints, foreign keys and archive validation.
     -- A single failed row aborts all groups of the enclosing transaction.
     INSERT INTO iam.authorization_decisions (
         tenant_id, id, principal_id, allowed, action_name, target_kind,

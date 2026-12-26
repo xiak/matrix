@@ -77,6 +77,16 @@ CREATE TABLE IF NOT EXISTS iam.authentication_recovery_state (
     updated_at timestamptz(6) NOT NULL,
     CHECK((state='OPEN' AND active_command_id IS NULL) OR (state='CLOSED' AND active_command_id IS NOT NULL))
 );
+-- Clear old row-lock markers on the singleton during an offline upgrade.
+-- No recovery history or decision rows are rewritten.
+DO $compact_recovery$
+BEGIN
+    PERFORM set_config('matrix.iam_authentication_recovery','trusted',true);
+    IF EXISTS (SELECT FROM iam.authentication_recovery_state WHERE xmax<>'0'::xid) THEN
+        CLUSTER iam.authentication_recovery_state USING authentication_recovery_state_pkey;
+    END IF;
+END
+$compact_recovery$;
 INSERT INTO iam.authentication_recovery_state(singleton,epoch,state,active_command_id,updated_at)
 VALUES(true,0,'OPEN',NULL,transaction_timestamp()) ON CONFLICT(singleton) DO NOTHING;
 
@@ -207,31 +217,41 @@ CREATE TRIGGER authentication_recovery_state_cannot_truncate BEFORE TRUNCATE ON 
 FOR EACH STATEMENT EXECUTE FUNCTION iam.reject_authentication_recovery_history_change();
 ALTER TABLE iam.authentication_recovery_state ENABLE ALWAYS TRIGGER authentication_recovery_state_cannot_truncate;
 
--- Every product API transaction takes a shared lock. close/reconcile take the
--- exclusive row lock, so the CLOSED receipt cannot overtake an in-flight
--- authority decision. Direct use of the API or credential-recovery login is
--- fenced by current_tenant_id as well as the Go transaction boundary.
+-- Hold the recovery barrier until commit. A serializable snapshot taken
+-- before an overlapping update needs PostgreSQL's locking recheck. Do
+-- not infer transaction status from a nonzero xmax (including MultiXacts).
+CREATE OR REPLACE FUNCTION iam.lock_authentication_state()
+RETURNS iam.authentication_recovery_state LANGUAGE plpgsql VOLATILE
+SET search_path=pg_catalog,pg_temp AS $function$
+DECLARE current_state iam.authentication_recovery_state%ROWTYPE;
+BEGIN
+    LOCK TABLE iam.authentication_recovery_state IN SHARE MODE;
+    SELECT * INTO current_state FROM iam.authentication_recovery_state
+        WHERE singleton AND xmax='0'::xid;
+    IF NOT FOUND THEN
+        SELECT * INTO current_state FROM iam.authentication_recovery_state WHERE singleton FOR SHARE;
+    END IF;
+    RETURN current_state;
+END $function$;
+REVOKE ALL ON FUNCTION iam.lock_authentication_state() FROM PUBLIC;
+
+-- Both the Go transaction boundary and direct API/recovery logins rely
+-- on the same check. Close, reconcile and reopen hold the exclusive lock.
 CREATE OR REPLACE FUNCTION iam.assert_authentication_open()
 RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $function$
-DECLARE recovery_state text;
 BEGIN
     PERFORM set_config('matrix.iam_authentication_recovery','trusted',true);
-    SELECT state INTO recovery_state FROM iam.authentication_recovery_state WHERE singleton FOR SHARE;
-    IF NOT FOUND OR recovery_state<>'OPEN' THEN
+    IF (iam.lock_authentication_state()).state IS DISTINCT FROM 'OPEN' THEN
         RAISE EXCEPTION USING ERRCODE='42501',MESSAGE='IAM authentication authority is closed';
     END IF;
 END $function$;
 
 CREATE OR REPLACE FUNCTION iam.current_tenant_id()
 RETURNS text LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $function$
-DECLARE recovery_state text; tenant text;
+DECLARE tenant text;
 BEGIN
     IF session_user IN ('matrix_iam_api_login','matrix_iam_credential_recovery_login') THEN
-        PERFORM set_config('matrix.iam_authentication_recovery','trusted',true);
-        SELECT state INTO recovery_state FROM iam.authentication_recovery_state WHERE singleton FOR SHARE;
-        IF NOT FOUND OR recovery_state<>'OPEN' THEN
-            RAISE EXCEPTION USING ERRCODE='42501',MESSAGE='IAM authentication authority is closed';
-        END IF;
+        PERFORM iam.assert_authentication_open();
     END IF;
     tenant:=current_setting('matrix.iam_tenant_id',true);
     IF iam.valid_authority_id(tenant) THEN RETURN tenant; END IF;
@@ -525,6 +545,7 @@ BEGIN
         END IF;
         RETURN stored.security_snapshot_document;
     END IF;
+    LOCK TABLE iam.authentication_recovery_state IN EXCLUSIVE MODE;
     SELECT * INTO current_state FROM iam.authentication_recovery_state WHERE singleton FOR UPDATE;
     IF NOT FOUND OR current_state.state<>'OPEN' OR numeric_epoch<>current_state.epoch+1
       OR EXISTS(SELECT 1 FROM iam.authentication_recovery_closures c WHERE c.epoch=numeric_epoch) THEN
@@ -676,6 +697,7 @@ BEGIN
         END IF;
         RETURN stored.closure_document;
     END IF;
+    LOCK TABLE iam.authentication_recovery_state IN EXCLUSIVE MODE;
     SELECT * INTO current_state FROM iam.authentication_recovery_state WHERE singleton FOR UPDATE;
     IF NOT FOUND OR current_state.state<>'OPEN' OR numeric_epoch<>current_state.epoch+1
       OR EXISTS(SELECT 1 FROM iam.authentication_recovery_closures c WHERE c.epoch=numeric_epoch) THEN
@@ -732,6 +754,7 @@ BEGIN
         END IF;
         RETURN completed.completion_document;
     END IF;
+    LOCK TABLE iam.authentication_recovery_state IN EXCLUSIVE MODE;
     SELECT * INTO current_state FROM iam.authentication_recovery_state WHERE singleton FOR UPDATE;
     SELECT * INTO receipt FROM iam.bootstrap_receipts WHERE singleton AND installation_id=closure->>'installationId' FOR SHARE;
     SELECT * INTO stored FROM iam.authentication_recovery_closures c WHERE c.command_id=closure->>'commandId';

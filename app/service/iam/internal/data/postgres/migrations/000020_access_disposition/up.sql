@@ -604,9 +604,9 @@ BEGIN
     -- Account credential or AccessKey. Take that barrier first as well, so an
     -- automatic disposition cannot hold a USER/Key row while waiting for a
     -- recovery transaction that will later fence the same rows.
-    PERFORM 1 FROM iam.authentication_recovery_state recovery
-      WHERE recovery.singleton AND recovery.state='OPEN' FOR SHARE;
-    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='40001',MESSAGE='access disposition recovery state changed'; END IF;
+    IF (iam.lock_authentication_state()).state IS DISTINCT FROM 'OPEN' THEN
+      RAISE EXCEPTION USING ERRCODE='40001',MESSAGE='access disposition recovery state changed';
+    END IF;
     PERFORM 1 FROM iam.accounts account WHERE account.id=tenant AND account.status='ACTIVE' FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='40001',MESSAGE='access disposition account changed'; END IF;
     SELECT * INTO analyzer FROM iam.access_analyzers a WHERE (a.tenant_id,a.analyzer_id)=(tenant,original.analyzer_id) FOR UPDATE;

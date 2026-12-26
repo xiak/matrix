@@ -1659,7 +1659,27 @@ func TestIAMPolicyAuthorityStoragePostgres(t *testing.T) {
 		t.Fatal("same-revision conflict exposed partial IAM state")
 	}
 	applyIAMSchema(t, ctx, admin)
+	// Model a used installation where earlier readers took row locks.
+	if _, err := admin.Exec(ctx, `SELECT singleton FROM iam.authentication_recovery_state FOR SHARE;
+		SELECT product FROM iam.authorization_profile_heads FOR SHARE`); err != nil {
+		t.Fatal(err)
+	}
 	applyIAMSchema(t, ctx, admin)
+	t.Run("checking upgraded authority metadata needs no writing transaction", func(t *testing.T) {
+		read, err := admin.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Rollback(ctx)
+		if _, err := read.Exec(ctx, "SELECT iam.assert_authentication_open()"); err != nil {
+			t.Fatal(err)
+		}
+		var clean bool
+		if err := read.QueryRow(ctx, `SELECT count(*)>0 AND pg_current_xact_id_if_assigned() IS NULL
+			FROM iam.current_authorization_profiles()`).Scan(&clean); err != nil || !clean {
+			t.Fatal("clean authority metadata read took a transaction ID or lost declarations", err)
+		}
+	})
 	t.Run("authority identifiers match the IAM wire contract", func(t *testing.T) {
 		candidates := []string{"", "a", "1.A_b:c-d", "甲", "aé", "a\n", strings.Repeat("x", 127),
 			strings.Repeat("9", 128), "a" + strings.Repeat(":", 127), strings.Repeat("a", 129)}
@@ -3670,7 +3690,30 @@ func proveAuthorizationProfileRegistry(t *testing.T, ctx context.Context, dsn st
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// A serializable snapshot can precede publication even when checking
+	// the current set for the first time after the new revision committed.
+	staleReader, err := pgx.ConnectConfig(ctx, admin.Config().Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer staleReader.Close(context.Background())
+	stale, err := staleReader.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stale.Rollback(ctx)
+	if _, err := stale.Exec(ctx, "SELECT count(*) FROM iam.authorization_profile_heads"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := admin.Exec(ctx, `UPDATE iam.authorization_profile_heads SET revision=$2,adopted_at=transaction_timestamp() WHERE product=$1`, future.Product, future.Revision); err != nil {
+		t.Fatal(err)
+	}
+	_, staleErr := stale.Exec(ctx, "SELECT * FROM iam.current_authorization_profiles()")
+	var staleFailure *pgconn.PgError
+	if !errors.As(staleErr, &staleFailure) || staleFailure.Code != "40001" {
+		t.Fatal("old snapshot accepted obsolete authority heads", staleErr)
+	}
+	if err := stale.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if !errors.Is(checkCurrent(), identityaccess.ErrUnavailable) {
