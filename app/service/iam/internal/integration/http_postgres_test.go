@@ -3641,6 +3641,7 @@ func proveAuthorizationProfileRegistry(t *testing.T, ctx context.Context, dsn st
 		"ALTER TABLE iam.authorization_decisions ALTER COLUMN contract_version SET DEFAULT 1",
 		"ALTER TABLE iam.authorization_decisions ALTER COLUMN contract_version DROP NOT NULL",
 		"ALTER TABLE iam.authorization_decisions DROP CONSTRAINT authorization_decision_contract_valid",
+		"ALTER TABLE iam.authorization_decisions DISABLE TRIGGER authorization_decision_profile_is_bound",
 		"ALTER TABLE iam.authorization_decisions DISABLE TRIGGER authorization_decisions_are_immutable",
 		"ALTER TABLE iam.authorization_decisions DISABLE TRIGGER authorization_decisions_cannot_be_truncated",
 	} {
@@ -3666,6 +3667,42 @@ func proveAuthorizationProfileRegistry(t *testing.T, ctx context.Context, dsn st
 	if err := iammigration.Verify(ctx, admin); err != nil {
 		t.Fatal("registry boundary drift fixture changed the installed authority")
 	}
+	t.Run("archived action rejects a mismatched last target in a statement", func(t *testing.T) {
+		// Exercise the storage guard independently of record_authorization_batch.
+		// Valid clones and the invalid last item have internally consistent
+		// columns and documents. Only the archive knows the declared kind.
+		for _, badPosition := range []int{0, 50} {
+			tx, err := admin.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tag, err := tx.Exec(ctx, `WITH source AS (
+				SELECT * FROM iam.authorization_decisions
+				WHERE contract_version=iam.authorization_decision_contract_version() AND allowed AND resource_mode='INSTANCE'
+				ORDER BY id LIMIT 1
+			), candidates AS (
+				SELECT d.*,n,'archive-test-'||n AS new_id,
+					CASE WHEN n=$1 THEN 'UNDECLARED' ELSE target_kind END AS new_kind
+				FROM source d CROSS JOIN generate_series(1,50) n
+			)
+			INSERT INTO iam.authorization_decisions
+			SELECT (jsonb_populate_record(NULL::iam.authorization_decisions, to_jsonb(c) || jsonb_build_object(
+				'id',new_id,'target_kind',new_kind,'document',
+				jsonb_set(jsonb_set(document,'{id}',to_jsonb(new_id)),'{resource,kind}',to_jsonb(new_kind))))).*
+			FROM candidates c ORDER BY n`, badPosition)
+			_ = tx.Rollback(ctx)
+			if badPosition == 0 {
+				if err != nil || tag.RowsAffected() != 50 {
+					t.Fatal("valid archive control did not insert 50 decisions", err)
+				}
+				continue
+			}
+			var failure *pgconn.PgError
+			if !errors.As(err, &failure) || failure.Code != "23514" {
+				t.Fatal("archive guard missed the last target", err)
+			}
+		}
+	})
 	// A checked authorization transaction holds the selected head until commit.
 	// Prove the competing publisher actually reaches PostgreSQL and is blocked,
 	// rather than relying on goroutine scheduling or an incidental sleep.
