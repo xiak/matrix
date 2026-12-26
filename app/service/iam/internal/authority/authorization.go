@@ -75,12 +75,14 @@ type SubjectContext struct {
 	// authority even when an attachment has been supplied.
 	InstallationID string
 	checks         *iamv1.PolicyCompilationChecks
+	sourceProfiles map[iamv1.ProductID]iamv1.AuthorizationProfile
 }
 
 // ForCapabilityProjection confines compilation reuse to a local copy of
 // the authenticated snapshot. Never store this copy or share it across workers.
 func (context SubjectContext) ForCapabilityProjection() SubjectContext {
 	context.checks = &iamv1.PolicyCompilationChecks{}
+	context.sourceProfiles = make(map[iamv1.ProductID]iamv1.AuthorizationProfile)
 	return context
 }
 
@@ -409,9 +411,17 @@ func Decide(
 	decisionID iamv1.DecisionID,
 	databaseTime time.Time,
 ) (AuthorizationEvaluation, error) {
-	profile, known := iamv1.LookupAuthorizationProfile(request.Profile.Product)
+	// The source catalog returns a deep copy. A sequential projection can
+	// own one such copy per product. Caller-supplied profiles never enter it.
+	profile, known := context.sourceProfiles[request.Profile.Product]
 	if !known {
-		return AuthorizationEvaluation{}, ErrInvalidAuthorizationRequest
+		profile, known = iamv1.LookupAuthorizationProfile(request.Profile.Product)
+		if !known {
+			return AuthorizationEvaluation{}, ErrInvalidAuthorizationRequest
+		}
+		if context.sourceProfiles != nil {
+			context.sourceProfiles[request.Profile.Product] = profile
+		}
 	}
 	return DecideWithProfile(context, callingService, request, profile, decisionID, databaseTime)
 }

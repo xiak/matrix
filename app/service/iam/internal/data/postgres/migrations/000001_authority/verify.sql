@@ -366,6 +366,7 @@ BEGIN
         'iam.authorization_decision_contract_version()'::regprocedure,
 		'iam.authorization_tags_valid(jsonb)'::regprocedure,
         'iam.policy_attachment_contract_ready()'::regprocedure,
+        'iam.authorization_decision_action_matches(jsonb,jsonb)'::regprocedure,
         'iam.authorization_decision_profile_matches(jsonb)'::regprocedure,
         'iam.valid_authority_id(text)'::regprocedure,
         'iam.current_authorization_action(text,jsonb)'::regprocedure,

@@ -3150,6 +3150,8 @@ func proveProfileBoundRecorder(t *testing.T, ctx context.Context, admin *pgx.Con
 				{"different network", `jsonb_set(jsonb_set($3::jsonb,'{1,authorization,request,networkContext,sourceIp}','"192.0.2.11"'),'{1,authorization,decision,networkContext,sourceIp}','"192.0.2.11"')`, "22023"},
 				{"reused request", `jsonb_set(jsonb_set(jsonb_set($3::jsonb,'{1,authorization,request,requestId}','"wire-proof"'),'{1,authorization,decision,requestId}','"wire-proof"'),'{1,audit,requestId}','"wire-proof"')`, "22023"},
 				{"substituted target", `jsonb_set($3::jsonb,'{1,authorization,decision,resource,id}','"other"')`, "22023"},
+				{"undeclared second resource tag", `jsonb_set(jsonb_set($3::jsonb,'{1,authorization,request,resourceTags}','[{"key":"undeclared","value":"prod"}]'),'{1,authorization,decision,resourceTags}','[{"key":"undeclared","value":"prod"}]')`, "22023"},
+				{"substituted second profile", `jsonb_set(jsonb_set($3::jsonb,'{1,authorization,request,profile,revision}','999999'),'{1,authorization,decision,profile,revision}','999999')`, "22023"},
 				{"wrong audit binding", `jsonb_set($3::jsonb,'{1,audit,iamDecisionId}','"win-left"')`, "22023"},
 				{"last event conflicts", `jsonb_set($3::jsonb,'{1,audit,eventId}','"win-event-a"')`, "23505"},
 				{"complete", "$3::jsonb", ""},
