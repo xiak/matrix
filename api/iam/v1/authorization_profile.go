@@ -213,6 +213,28 @@ func DecodeAuthorizationProfile(reader io.Reader) (AuthorizationProfile, error) 
 	return value, nil
 }
 
+// DecodeCanonicalAuthorizationProfile checks persisted bytes against the
+// complete reference. A known declaration already has a validated canonical
+// representation. Only byte equality allows copying it without buffering the
+// input again. Older releases and installed products use the strict decoder.
+func DecodeCanonicalAuthorizationProfile(canonical string, reference AuthorizationProfileReference) (AuthorizationProfile, error) {
+	if source, known := sourceProfileCommitments[reference.Product]; known && canonical == source.canonical {
+		if source.reference != reference {
+			return AuthorizationProfile{}, ErrInvalidAuthorizationProfile
+		}
+		return cloneAuthorizationProfile(source.normalized), nil
+	}
+	profile, err := DecodeAuthorizationProfile(strings.NewReader(canonical))
+	if err != nil || profile.Product != reference.Product || profile.Revision != reference.Revision {
+		return AuthorizationProfile{}, ErrInvalidAuthorizationProfile
+	}
+	declared, digest, err := CanonicalizeAuthorizationProfile(profile)
+	if err != nil || declared != canonical || digest != reference.ContentDigest {
+		return AuthorizationProfile{}, ErrInvalidAuthorizationProfile
+	}
+	return profile, nil
+}
+
 func ValidateAuthorizationProfile(value AuthorizationProfile) error {
 	_, _, err := CanonicalizeAuthorizationProfile(value)
 	return err

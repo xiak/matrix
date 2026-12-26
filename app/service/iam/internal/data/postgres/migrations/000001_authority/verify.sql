@@ -367,6 +367,8 @@ BEGIN
 		'iam.authorization_tags_valid(jsonb)'::regprocedure,
         'iam.policy_attachment_contract_ready()'::regprocedure,
         'iam.authorization_decision_profile_matches(jsonb)'::regprocedure,
+        'iam.valid_authority_id(text)'::regprocedure,
+        'iam.current_authorization_action(text,jsonb)'::regprocedure,
         'iam.resource_kind_for_action(text)'::regprocedure,'iam.is_platform_action(text)'::regprocedure,
         'iam.assert_allowed_decision(text,text,text,text,text,text,text,text)'::regprocedure] LOOP
         IF has_function_privilege('matrix_iam_api',entry,'EXECUTE') OR has_function_privilege('matrix_iam_worker',entry,'EXECUTE')

@@ -5036,6 +5036,44 @@ func TestProductProjectionIsIndependentOfProductName(t *testing.T) {
 	}
 }
 
+func TestCanonicalProfileStorageBindsBytesAndReference(t *testing.T) {
+	for _, source := range AllAuthorizationProfiles() {
+		// A persisted historical or independently installed revision must
+		// work without assuming that its bytes equal the compiled head.
+		for _, revision := range []uint64{source.Revision, source.Revision + 1} {
+			source.Revision = revision
+			canonical, digest, err := canonicalizeAuthorizationProfile(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ref := AuthorizationProfileReference{Product: source.Product, Revision: revision, ContentDigest: digest}
+			first, err := DecodeCanonicalAuthorizationProfile(canonical, ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first.Actions[0].ResourceKind = "CHANGED_COPY"
+			again, err := DecodeCanonicalAuthorizationProfile(canonical, ref)
+			if err != nil || CheckAuthorizationProfileReference(again, ref) != nil {
+				t.Fatal("a reader mutated a persisted declaration")
+			}
+			badProduct, badRevision, badDigest := ref, ref, ref
+			badProduct.Product = "different"
+			badRevision.Revision++
+			badDigest.ContentDigest = "sha256:" + strings.Repeat("0", 64)
+			for _, invalid := range []AuthorizationProfileReference{badProduct, badRevision, badDigest} {
+				if _, err := DecodeCanonicalAuthorizationProfile(canonical, invalid); !errors.Is(err, ErrInvalidAuthorizationProfile) {
+					t.Fatal("accepted a different reference for the same declaration")
+				}
+			}
+			for _, invalid := range []string{canonical + " ", canonical + "{}", canonical[:len(canonical)-1]} {
+				if _, err := DecodeCanonicalAuthorizationProfile(invalid, ref); !errors.Is(err, ErrInvalidAuthorizationProfile) {
+					t.Fatal("accepted non-canonical or truncated stored bytes")
+				}
+			}
+		}
+	}
+}
+
 func TestCurrentProfileCommitmentsDoNotTrustMutableCopies(t *testing.T) {
 	for _, source := range AllAuthorizationProfiles() {
 		canonical, digest, err := canonicalizeAuthorizationProfile(source)

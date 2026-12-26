@@ -183,13 +183,11 @@ func (value *transaction) LookupRoleSession(ctx context.Context, digest string) 
 		}
 		restriction = &authority.ResolvedSessionPolicy{Document: content.Document, Compilation: iamv1.PolicyCompilation{CompilationVersion: content.CompilationVersion,
 			Profiles: content.Profiles, ResolvedStatements: content.ResolvedStatements}, ContentDigest: *stored.SessionPolicyDigest}
-		for _, reference := range content.Profiles {
-			profile, found, err := value.LookupAuthorizationProfile(ctx, reference)
-			if err != nil || !found {
-				return identityaccess.RoleSessionCredential{}, false, identityaccess.ErrUnavailable
-			}
-			restriction.Profiles = append(restriction.Profiles, profile)
+		profiles, found, err := value.lookupPolicyProfiles(ctx, content.Profiles)
+		if err != nil || !found {
+			return identityaccess.RoleSessionCredential{}, false, identityaccess.ErrUnavailable
 		}
+		restriction.Profiles = profiles
 		canonical, digest, err := iamv1.CanonicalizePolicyCompilation(restriction.Document, restriction.Compilation, restriction.Profiles)
 		if err != nil || canonical != *stored.SessionPolicyCanonical || digest != restriction.ContentDigest || authority.ValidateSessionPolicy(restriction) != nil {
 			return identityaccess.RoleSessionCredential{}, false, identityaccess.ErrUnavailable

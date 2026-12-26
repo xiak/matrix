@@ -360,6 +360,43 @@ percentile exceeding its budget fail the check.
   must progress within the database wait deadline and the entire journey
   remains bounded by the process timeout. This measures an association. It does not enable role assumption or assert effective access.
 
+#### IAM persistence and first application page
+
+[Run A](https://github.com/xiak/matrix/actions/runs/51895497686)
+and [run B](https://github.com/xiak/matrix/actions/runs/51896244386)
+compared `4e44c1cdb` and `b8811db87` on 12 hosted Ubuntu runners.
+Each runner ran both builds in alternating order across pairs, with a fresh
+PostgreSQL 18.4 database per build. Both used the same UI, browser test and
+budgets. The table pools 240 samples per build by nearest rank. Each
+20-sample run retains its own verdict. The last column counts pairs in which
+the candidate was faster at each percentile. Rows without a budget are
+diagnostic.
+
+| Journey in ms (p50 / p95) | Baseline | Candidate | Passes | Faster p50 / faster p95 (pairs) |
+|---|---:|---:|---:|---:|
+| First 50 applications | 439.0 / 556.5 | 292.1 / 409.8 | 12/12 → 12/12 | 12 / 12 |
+| First application HTTP | 252.8 / 319.3 | 110.7 / 176.9 | 12/12 → 12/12 | 12 / 12 |
+| Session restoration | 34.7 / 51.9 | 23.9 / 38.5 | — | 12 / 10 |
+| Before application request | 179.0 / 232.7 | 167.2 / 212.1 | — | 11 / 7 |
+| Response to rows | 8.5 / 11.9 | 8.2 / 11.1 | 12/12 → 12/12 | 8 / 7 |
+| Expand users from 10 to 50 | 2.9 / 9.7 | 2.9 / 9.0 | 12/12 → 12/12 | 6 / 4 |
+
+Both builds passed all 12 complete checks. Every measured application
+journey made one session restoration, one installed-products read and four
+authorized application reads, with no separate current-identity request.
+Restoration is part of the time before the first application request.
+The median paired reduction in first-page p50 was 144.5 ms. The largest
+change was in the application request. See the
+[IAM write and replay measurements](iam/FEAT-IAM-002-policy-authority.md#应用目录的逐资源授权)
+and the [separate fixed-CPU comparison](https://github.com/xiak/matrix/pull/156).
+
+Individual observations above 720 ms dropped from two to one. In
+[run A, pair 4](https://github.com/xiak/matrix/actions/runs/51895497686/job/160446582949)
+the slowest candidate sample took 954.1 ms. The first request started
+504.4 ms after navigation, including 387.5 ms for restoration. The request
+took 441.5 ms and rendering took 8.2 ms. The runner's first-page p95 fell
+from 691.0 to 563.0 ms. A passing p95 still permits an isolated slow sample.
+
 #### Hosted runner variance and paired directory checks
 
 On the same tree and runner image, expansion and first Application page
