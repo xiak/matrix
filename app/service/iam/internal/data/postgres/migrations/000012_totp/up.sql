@@ -1121,13 +1121,17 @@ BEGIN
     SELECT COALESCE((SELECT s.security_settings_version=a.security_settings_version
         AND s.last_activity_at IS NOT NULL AND s.idle_timeout_seconds BETWEEN 300 AND 3600
         AND s.idle_timeout_seconds%60=0
+        AND CASE WHEN s.authentication_method IN ('OIDC','SAML') THEN EXISTS(
+            SELECT 1 FROM iam.federation_logins fl JOIN iam.federation_providers fp USING(tenant_id,provider_id,revision)
+            WHERE (fl.tenant_id,fl.session_id)=(tenant,s.id) AND fp.enabled AND fp.protocol=s.authentication_method)
+            ELSE true END
         AND s.last_activity_at+make_interval(secs=>s.idle_timeout_seconds)>transaction_timestamp() AND (
         (m.enrollment_state='NEVER_BOUND' AND m.revision=1 AND NOT iam.requires_initial_enrollment(tenant,subject_id)
             AND NOT EXISTS(SELECT 1 FROM iam.totp_authenticators f WHERE f.tenant_id=m.tenant_id AND f.user_id=m.user_id
                 AND (f.state='ACTIVE' OR f.enrollment_outcome='CONFIRMED' OR (f.enrollment_session_id IS NULL AND f.recovery_id IS NULL AND f.enrollment_challenge_id IS NULL)))
-            AND s.authentication_method='PASSWORD' AND s.mfa_revision=m.revision)
+            AND s.authentication_method IN ('PASSWORD','OIDC','SAML') AND s.mfa_revision=m.revision)
         OR (m.enrollment_state='REMOVED' AND m.revision>2 AND m.factor_id IS NULL AND m.removal_id IS NOT NULL
-            AND NOT a.mfa_required_for_users AND s.authentication_method='PASSWORD' AND s.mfa_revision=m.revision)
+            AND NOT a.mfa_required_for_users AND s.authentication_method IN ('PASSWORD','OIDC','SAML') AND s.mfa_revision=m.revision)
         OR (m.enrollment_state='BOUND' AND s.authentication_method='PASSWORD_TOTP' AND s.mfa_revision=m.revision
             AND EXISTS(SELECT 1 FROM iam.totp_authenticators f WHERE f.tenant_id=m.tenant_id AND f.user_id=m.user_id
                 AND f.id=m.factor_id AND f.state='ACTIVE' AND f.bound_revision=m.revision)))

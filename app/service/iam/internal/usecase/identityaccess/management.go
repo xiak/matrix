@@ -65,6 +65,12 @@ func (service *Authority) Logout(
 	credential iamv1.Secret,
 	request iamv1.LogoutRequest,
 ) (iamv1.LogoutResponse, error) {
+	return service.logout(ctx, credential, request, nil)
+}
+
+// The caller can request the external logout context only as part of the
+// same authenticated transaction that irrevocably revokes this session.
+func (service *Authority) logout(ctx context.Context, credential iamv1.Secret, request iamv1.LogoutRequest, federated *FederationLogin) (iamv1.LogoutResponse, error) {
 	if iamv1.ValidateLogoutRequest(request) != nil {
 		return iamv1.LogoutResponse{}, ErrInvalidArgument
 	}
@@ -81,6 +87,12 @@ func (service *Authority) Logout(
 		subject, err := service.authenticateSession(transactionContext, transaction, credential, now)
 		if err != nil {
 			return err
+		}
+		if federated != nil {
+			if subject.Federation == nil {
+				return ErrForbidden
+			}
+			*federated = *subject.Federation
 		}
 		event, err := service.newManagementEvent(
 			subject,

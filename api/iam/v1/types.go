@@ -824,6 +824,7 @@ type ActionCapability struct {
 // Missing capabilities are an invalid response, not implicit denial. Entry
 // capabilities never stand in for a different owner or concrete-resource read.
 type CurrentIdentity struct {
+	Federation              *Federation            `json:"federation,omitempty"`
 	EnterpriseAdministrator bool                   `json:"enterpriseAdministrator,omitempty"`
 	APIVersion              string                 `json:"apiVersion"`
 	Kind                    string                 `json:"kind"`

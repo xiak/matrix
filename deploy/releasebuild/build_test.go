@@ -110,6 +110,8 @@ func (fake *fakeEffects) InspectImage(_ context.Context, reference string) (Imag
 		return fake.baseImage("redis", RedisManifestDigest), nil
 	case RabbitMQPinnedReference:
 		return fake.baseImage("rabbitmq", RabbitMQManifestDigest), nil
+	case KeycloakPinnedReference:
+		return fake.baseImage("quay.io/keycloak/keycloak", KeycloakManifestDigest), nil
 	case GiteaPinnedReference:
 		return fake.baseImage("docker.gitea.com/gitea", GiteaManifestDigest), nil
 	case ZotPinnedReference:
@@ -374,7 +376,7 @@ func TestOfflineAcceptancePullsOnlyTheSelectedImageSet(t *testing.T) {
 	}
 	combined := AcceptanceImages("combined")
 	for _, spec := range baseImageSpecifications {
-		if spec.reference == GiteaPinnedReference || spec.reference == ZotPinnedReference {
+		if spec.reference == KeycloakPinnedReference || spec.reference == GiteaPinnedReference || spec.reference == ZotPinnedReference {
 			if slices.Contains(combined, spec.reference) {
 				t.Fatal("default release enabled an opt-in product")
 			}
@@ -387,6 +389,7 @@ func TestOfflineAcceptancePullsOnlyTheSelectedImageSet(t *testing.T) {
 	for id, expected := range map[string][]string{
 		"redis": {RedisPinnedReference}, "postgresql": {PostgresPinnedReference},
 		"gitea":            {GiteaPinnedReference},
+		"keycloak":         {KeycloakPinnedReference},
 		"zot":              {ZotPinnedReference},
 		"APPLICATION_PAAS": {DockerBasePinnedReference}, "DEVOPS": {AlpineBasePinnedReference, RunnerToolchainReference},
 	} {
@@ -397,7 +400,7 @@ func TestOfflineAcceptancePullsOnlyTheSelectedImageSet(t *testing.T) {
 			t.Fatalf("wrong isolated inputs for %s: %v", id, images)
 		}
 	}
-	for _, id := range []string{"mysql", "postgresql", "rabbitmq", "redis", "elasticsearch", "logstash", "kibana", "gitea", "zot"} {
+	for _, id := range []string{"mysql", "postgresql", "rabbitmq", "redis", "elasticsearch", "logstash", "kibana", "gitea", "keycloak", "zot"} {
 		pins := append(slices.Clone(want), DockerBasePinnedReference)
 		pins = append(pins, AcceptanceImages("service/"+id)...)
 		if id == "kibana" {
@@ -851,6 +854,7 @@ func TestTenantReleaseBindsOnlySelectedServices(t *testing.T) {
 		{"hosting", []string{}, nil, true}, {"tenant-postgresql", []string{"postgresql"}, nil, true},
 		{"mysql", []string{"mysql"}, nil, true}, {"rabbitmq", []string{"rabbitmq"}, nil, true},
 		{"gitea", []string{"gitea"}, nil, true},
+		{"keycloak", []string{"keycloak"}, nil, true},
 		{"zot", []string{"zot"}, nil, true},
 		{"two-endpoints", []string{"redis", "mysql"}, []string{"redis"}, true},
 		{"dependent", []string{"kibana", "elasticsearch"}, nil, true},

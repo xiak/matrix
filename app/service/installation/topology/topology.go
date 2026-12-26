@@ -896,6 +896,9 @@ func compileServices(
 				if !ok {
 					continue
 				}
+				if provider.PrivatePostgres {
+					paasWorker.Environment[managedserviceadapterv1.StoreImageEnvironment] = ids["postgres"]
+				}
 				paasWorker.Environment[provider.ImageEnvironment()] = ids[product.RequiredComponents[0]]
 				if key := provider.EndpointEnvironment(); key != "" {
 					paasWorker.Environment[key] = ids["paas"]

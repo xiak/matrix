@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
+	"github.com/xiak/matrix/app/service/iam/internal/data/federation"
 	iampostgres "github.com/xiak/matrix/app/service/iam/internal/data/postgres"
 	iamhttp "github.com/xiak/matrix/app/service/iam/internal/service/nethttp"
 	"github.com/xiak/matrix/app/service/iam/internal/usecase/identityaccess"
@@ -116,7 +117,29 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	workflow, err := identityaccess.NewAuthority(repository, identityaccess.Config{CursorKey: cursorKey, AccessKeyWrapping: &keyring, TOTPKeyring: &totpKeyring, EmailVerificationKeyring: emailKeyring})
+	origin := os.Getenv("MATRIX_BROWSER_ORIGIN")
+	var raw []byte
+	if path := os.Getenv("MATRIX_IAM_FEDERATION_FILE"); path != "" {
+		raw, err = processconfig.ReadFile(path, 2<<20, true)
+		if err != nil {
+			return errors.New("IAM federation configuration unavailable")
+		}
+	}
+	providers, err := federation.New(origin, raw)
+	clear(raw)
+	if err != nil {
+		return errors.New("invalid IAM federation configuration")
+	}
+	sources := providers.Sources()
+	for _, source := range sources {
+		if source.AccountID == document.Organization.ID {
+			return errors.New("installation identities cannot be federated")
+		}
+	}
+	workflow, err := identityaccess.NewAuthority(repository, identityaccess.Config{
+		FederationSources: sources, CursorKey: cursorKey, AccessKeyWrapping: &keyring,
+		TOTPKeyring: &totpKeyring, EmailVerificationKeyring: emailKeyring,
+	})
 	clear(cursorKey)
 	keyring = iamv1.AccessKeyWrappingKeyring{}
 	totpKeyring = iamv1.TOTPKeyring{}
@@ -147,7 +170,7 @@ func run(ctx context.Context) error {
 	if err != nil || ready.State != iamv1.ReadinessReady {
 		return errors.New("IAM authority is not ready")
 	}
-	handler, err := iamhttp.NewHandler(workflow, iamhttp.Config{BrowserOrigin: os.Getenv("MATRIX_BROWSER_ORIGIN")})
+	handler, err := iamhttp.NewHandler(workflow, iamhttp.Config{BrowserOrigin: origin, Federation: providers})
 	if err != nil {
 		return err
 	}

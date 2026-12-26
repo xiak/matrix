@@ -763,7 +763,17 @@ func httpsProxyRules(origin string) string {
                 local host = string.lower(ngx.var.http_host or "")
                 if host ~= %q and host ~= %q then return 421 end
                 local origin = ngx.req.get_headers()["origin"]
-                if origin ~= nil and origin ~= %q and origin ~= %q then return 403 end
+                if origin ~= nil and origin ~= %q and origin ~= %q then
+                  -- A signed IdP POST has a foreign Origin. Only the exact
+                  -- protocol endpoint accepts it, never a browser API write.
+                  local headers = ngx.req.get_headers()
+                  local uri = ngx.var.request_uri
+                  local route = "^/api/iam/v1/auth/federation/[a-zA-Z0-9._:-]+/[a-z][a-z0-9-]*/"
+                  if ngx.req.get_method() ~= "POST" or headers["authorization"] or headers["matrix-browser-transport"]
+                    or headers["content-type"] ~= "application/x-www-form-urlencoded"
+                    or not (string.match(uri, route .. "callback$") or string.match(uri, route .. "signed-out$"))
+                    then return 403 end
+                end
               end
               for _, header in ipairs({
                 "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port",

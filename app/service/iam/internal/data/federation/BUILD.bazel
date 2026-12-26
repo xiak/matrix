@@ -1,0 +1,36 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "federation",
+    srcs = [
+        "oidc.go",
+        "registry.go",
+        "saml.go",
+    ],
+    importpath = "github.com/xiak/matrix/app/service/iam/internal/data/federation",
+    visibility = ["//app/service/iam:__subpackages__"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//app/service/iam/internal/authority",
+        "//app/service/iam/internal/usecase/identityaccess",
+        "@com_github_coreos_go_oidc_v3//oidc",
+        "@com_github_crewjam_saml//:saml",
+        "@com_github_russellhaering_goxmldsig//:goxmldsig",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+go_test(
+    name = "federation_test",
+    srcs = ["registry_test.go"],
+    embed = [":federation"],
+    deps = [
+        "//api/iam/v1:iam",
+        "@com_github_beevik_etree//:etree",
+        "@com_github_crewjam_saml//:saml",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_russellhaering_goxmldsig//:goxmldsig",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)

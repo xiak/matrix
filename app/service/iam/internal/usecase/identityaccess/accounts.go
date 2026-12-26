@@ -86,6 +86,9 @@ func projectCurrentIdentity(ctx context.Context, tx Transaction, binding Session
 	}
 	result := iamv1.CurrentIdentity{APIVersion: iamv1.APIVersion, Kind: "CurrentIdentity", Account: account,
 		User: user, IdentityKind: identityKind, PolicySources: sources, Capabilities: capabilities}
+	if binding.Federation != nil {
+		result.Federation = &binding.Federation.Federation
+	}
 	if identityKind == iamv1.IdentityUser && !user.MustChangePassword {
 		read, err := projectCapability(binding, iamv1.ActionIAMEnterpriseDirectoryRead, iamv1.ResourceReference{Kind: iamv1.ResourceAccount, ID: string(account.ID)}, iamv1.AuthorizationResourceInstance, "", now)
 		if err != nil {

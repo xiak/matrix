@@ -456,7 +456,10 @@ func (service *Authority) requirePasswordReset(ctx context.Context, tx Transacti
 }
 
 func (service *Authority) newSessionMutation(ctx context.Context, tx Transaction, account iamv1.AccountID, user iamv1.PrincipalID, requestID, requestDigest string) (SessionMutation, iamv1.Secret, error) {
-	id, err := service.config.NewID("session")
+	return service.issueSessionMutation(ctx, tx, account, user, requestID, requestDigest, "session")
+}
+func (service *Authority) issueSessionMutation(ctx context.Context, tx Transaction, account iamv1.AccountID, user iamv1.PrincipalID, requestID, requestDigest, prefix string) (SessionMutation, iamv1.Secret, error) {
+	id, err := service.config.NewID(prefix)
 	if err != nil {
 		return SessionMutation{}, iamv1.Secret{}, ErrUnavailable
 	}

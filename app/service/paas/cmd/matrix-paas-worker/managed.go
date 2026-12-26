@@ -13,6 +13,7 @@ import (
 	localcontaineradapter "github.com/xiak/matrix/app/adapter/managedservice/localcontainer"
 	localelasticsearchadapter "github.com/xiak/matrix/app/adapter/managedservice/localelasticsearch"
 	"github.com/xiak/matrix/app/adapter/managedservice/localgitea"
+	"github.com/xiak/matrix/app/adapter/managedservice/localkeycloak"
 	localkibanaadapter "github.com/xiak/matrix/app/adapter/managedservice/localkibana"
 	locallogstashadapter "github.com/xiak/matrix/app/adapter/managedservice/locallogstash"
 	localmysqladapter "github.com/xiak/matrix/app/adapter/managedservice/localmysql"
@@ -65,6 +66,12 @@ func localProviders(ctx context.Context, root string, catalog domain.Catalog, ru
 		switch offering.ID {
 		case domain.ZotOfferingID:
 			provider, err = localzot.New(localzot.Config{Root: dir, ImageID: image, EndpointImageID: endpoint, Runtime: runtime})
+		case domain.KeycloakOfferingID:
+			store, storeErr := resolve(ctx, strings.Split(os.Getenv(managedserviceadapterv1.StoreImageEnvironment), ","))
+			if storeErr != nil {
+				return nil, storeErr
+			}
+			provider, err = localkeycloak.New(localkeycloak.Config{Root: dir, ImageID: image, EndpointImageID: endpoint, StoreImageID: store, Runtime: runtime})
 		case domain.GiteaOfferingID:
 			provider, err = localgitea.New(localgitea.Config{Root: dir, ImageID: image, EndpointImageID: endpoint, Runtime: runtime})
 		case domain.PostgreSQLOfferingID:

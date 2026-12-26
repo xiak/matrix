@@ -22,6 +22,7 @@ var (
 )
 
 type Config struct {
+	FederationSources        []FederationSource
 	SessionLifetime          time.Duration
 	MaxTransactionAttempts   int
 	NewID                    func(prefix string) (string, error)
@@ -906,6 +907,7 @@ type SessionMutation struct {
 }
 
 type SessionCredential struct {
+	Federation           *FederationLogin
 	Subject              authority.SubjectContext
 	VerificationDigest   string
 	CredentialGeneration uint64

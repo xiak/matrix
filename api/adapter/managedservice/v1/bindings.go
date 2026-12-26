@@ -25,6 +25,10 @@ func ManagedProcess(value string) (bool, error) {
 	}
 }
 
+// StoreImageEnvironment supplies a signed engine binary for instance-private
+// storage. It never grants the PostgreSQL offering or access to platform data.
+const StoreImageEnvironment = "MATRIX_PAAS_WORKER_MANAGED_PRIVATE_POSTGRES_IMAGE_IDS"
+
 // BindingsEnvironment is supplied by the verified release topology to both
 // consumers. An explicit [] selects no providers. Missing input is an error.
 const BindingsEnvironment = "MATRIX_MANAGED_SERVICE_BINDINGS"
@@ -37,10 +41,11 @@ type Binding struct {
 // ProviderProfile names a fixed adapter. Component is an artifact role, never
 // an entitlement. Two roles can deliberately share immutable image content.
 type ProviderProfile struct {
-	ID         string
-	Component  string
-	Dependency string
-	Endpoint   string
+	ID              string
+	Component       string
+	Dependency      string
+	Endpoint        string
+	PrivatePostgres bool
 	// ExplicitOnly keeps a newly introduced product out of existing default bundles.
 	ExplicitOnly bool
 }
@@ -60,6 +65,7 @@ func ProviderProfiles() []ProviderProfile {
 	return []ProviderProfile{
 		{ID: managedservicev1.ElasticsearchServiceID, Component: "elasticsearch", Endpoint: "product"},
 		{ID: managedservicev1.GiteaServiceID, Component: "gitea", Endpoint: "product", ExplicitOnly: true},
+		{ID: managedservicev1.KeycloakServiceID, Component: "keycloak", Endpoint: "product", PrivatePostgres: true, ExplicitOnly: true},
 		{ID: managedservicev1.KibanaServiceID, Component: "kibana", Dependency: managedservicev1.ElasticsearchServiceID, Endpoint: "product"},
 		{ID: managedservicev1.LogstashServiceID, Component: "logstash", Endpoint: "product"},
 		{ID: managedservicev1.MySQLServiceID, Component: "mysql", Endpoint: "mysql"},

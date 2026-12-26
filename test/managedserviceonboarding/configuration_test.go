@@ -14,6 +14,7 @@ import (
 	managedv1 "github.com/xiak/matrix/api/managedservice/v1"
 	compose "github.com/xiak/matrix/app/adapter/apphosting/compose"
 	"github.com/xiak/matrix/app/adapter/managedservice/localgitea"
+	"github.com/xiak/matrix/app/adapter/managedservice/localkeycloak"
 	locallogstash "github.com/xiak/matrix/app/adapter/managedservice/locallogstash"
 	localredis "github.com/xiak/matrix/app/adapter/managedservice/localredis"
 	"github.com/xiak/matrix/app/adapter/managedservice/localzot"
@@ -41,6 +42,11 @@ func requestFor(service string) adapterv1.ProvisionRequest {
 	if service == "kibana" {
 		request.Elasticsearch = &adapterv1.ElasticsearchDependency{InstallationID: "dependency-es", ResourceVersion: 3, EngineVersion: ElasticVersion, RegionID: "local-primary"}
 	}
+	if service == "keycloak" {
+		request.OfferingID = managedv1.KeycloakOfferingID
+		request.EngineVersion = localkeycloak.Version
+		request.QuotaShape = managedv1.QuotaShape{ID: "keycloak-small", DisplayName: "标准型", CPUMillicores: 2000, MemoryMiB: 3072, StorageGiB: 20}
+	}
 	if service == "gitea" {
 		request.OfferingID = managedv1.GiteaOfferingID
 		request.EngineVersion = localgitea.Version
@@ -65,7 +71,7 @@ func deletionFor(request adapterv1.ProvisionRequest) adapterv1.DeprovisionReques
 }
 
 func TestIndependentProductContractIdentityReplayAndSecrets(t *testing.T) {
-	for _, service := range []string{"logstash", "redis", "gitea", "zot"} {
+	for _, service := range []string{"logstash", "redis", "gitea", "keycloak", "zot"} {
 		t.Run(service, func(t *testing.T) {
 			runtime := &recordingRuntime{containers: make(map[string][]compose.RuntimeContainer)}
 			config := InstallationConfig{Root: filepath.Join(t.TempDir(), "provider"),
@@ -79,6 +85,9 @@ func TestIndependentProductContractIdentityReplayAndSecrets(t *testing.T) {
 				}
 				if service == "redis" {
 					return localredis.New(localredis.Config{Root: value.Root, ImageID: value.ImageID, EndpointImageID: value.EndpointImageID, Runtime: value.Runtime})
+				}
+				if service == "keycloak" {
+					return localkeycloak.New(localkeycloak.Config{Root: value.Root, ImageID: value.ImageID, EndpointImageID: value.EndpointImageID, StoreImageID: "sha256:" + strings.Repeat("d", 64), Runtime: value.Runtime})
 				}
 				return newLogstash(value)
 			}
@@ -143,6 +152,16 @@ func TestIndependentProductContractIdentityReplayAndSecrets(t *testing.T) {
 				t.Fatal(err)
 			}
 			secretName := service + "-secret"
+			if service == "keycloak" {
+				secretName = "bootstrap-password"
+				for _, file := range []string{"database-password", "store-password", "server.key"} {
+					secret, err := os.ReadFile(filepath.Join(runtime.project.Directory, file))
+					if err != nil || bytes.Contains(content, secret) {
+						t.Fatal("unprotected identity installation material")
+					}
+					clear(secret)
+				}
+			}
 			if service == "zot" {
 				secretName = "zot-password"
 			}

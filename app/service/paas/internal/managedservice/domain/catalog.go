@@ -15,6 +15,7 @@ const RabbitMQOfferingID = managedservicev1.RabbitMQOfferingID
 const LogstashOfferingID = managedservicev1.LogstashOfferingID
 const KibanaOfferingID = managedservicev1.KibanaOfferingID
 const RedisOfferingID = managedservicev1.RedisOfferingID
+const KeycloakOfferingID = managedservicev1.KeycloakOfferingID
 const GiteaOfferingID = managedservicev1.GiteaOfferingID
 const ZotOfferingID = managedservicev1.ZotOfferingID
 
@@ -44,6 +45,7 @@ func SupportedCatalog() Catalog {
 		newDefinition(managedservicev1.LogstashServiceID, "Logstash", "由 Matrix 管理的日志接收与处理服务。"),
 		newDefinition(managedservicev1.KibanaServiceID, "Kibana", "连接本账号 Elasticsearch 的可视化分析服务。"),
 		newDefinition(managedservicev1.RedisServiceID, "Redis", "由 Matrix 管理、带密码认证与持久化的缓存服务。"),
+		newDefinition(managedservicev1.KeycloakServiceID, "身份与单点登录", "独立的 Keycloak 身份域、客户端和用户目录，支持 OIDC 和 SAML。"),
 		newDefinition(managedservicev1.GiteaServiceID, "代码托管", "独立的 Gitea 私有代码空间，支持 HTTPS Git 和合并请求。"),
 		newDefinition(managedservicev1.ZotServiceID, "OCI 制品仓库", "独立的 Zot 镜像仓库，分离发布与只读访问。"),
 	}
@@ -115,6 +117,11 @@ func SupportedCatalog() Catalog {
 			},
 		},
 		{
+			ID: KeycloakOfferingID, Service: references[managedservicev1.KeycloakServiceID],
+			DisplayName: "Keycloak 26.8", Description: "私有 HTTPS 身份服务，独立持久化存储。",
+			EngineFamily: "keycloak", EngineVersion: "26.8.4", State: managedservicev1.OfferingAvailable,
+			QuotaShapes: []managedservicev1.QuotaShape{{ID: "keycloak-small", DisplayName: "标准型", CPUMillicores: 2000, MemoryMiB: 3072, StorageGiB: 20}},
+		}, {
 			ID: GiteaOfferingID, Service: references[managedservicev1.GiteaServiceID],
 			DisplayName: "Gitea 1.27", Description: "独立代码仓库、权限和评审记录，内置 CI 关闭。",
 			EngineFamily: "gitea", EngineVersion: "1.27.3", State: managedservicev1.OfferingAvailable,

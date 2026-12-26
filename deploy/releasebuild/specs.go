@@ -36,6 +36,9 @@ const (
 	RedisReference                 = "redis:8.2.11-bookworm"
 	RedisManifestDigest            = "sha256:8faf1ffc0fa573b9b0f5a8f886e45e27b498cdd5e9c7ee3c611856d30d0d4401"
 	RedisPinnedReference           = RedisReference + "@" + RedisManifestDigest
+	KeycloakReference              = "quay.io/keycloak/keycloak:26.8.4"
+	KeycloakManifestDigest         = "sha256:0e7db0ed311b10b5e379c6a6315a6c107b05e58e4b2eeb3ee551a9d2c8400f4f"
+	KeycloakPinnedReference        = KeycloakReference + "@" + KeycloakManifestDigest
 	GiteaReference                 = "docker.gitea.com/gitea:1.27.3-rootless"
 	GiteaManifestDigest            = "sha256:95b0ae18fb99b4a579b3dd383ea5ad8d8f77534c030c1fe554e6378ac8a5c496"
 	GiteaPinnedReference           = GiteaReference + "@" + GiteaManifestDigest
@@ -70,6 +73,7 @@ var baseImageSpecifications = []baseImageSpecification{
 	{LogstashPinnedReference, "docker.elastic.co/logstash/logstash", LogstashManifestDigest},
 	{KibanaPinnedReference, "docker.elastic.co/kibana/kibana", KibanaManifestDigest},
 	{RedisPinnedReference, "redis", RedisManifestDigest},
+	{KeycloakPinnedReference, "quay.io/keycloak/keycloak", KeycloakManifestDigest},
 	{GiteaPinnedReference, "docker.gitea.com/gitea", GiteaManifestDigest},
 	{ZotPinnedReference, "ghcr.io/project-zot/zot", ZotManifestDigest},
 	{RunnerToolchainReference, "golang", RunnerToolchainSourceID},
@@ -132,6 +136,7 @@ var prebuiltImages = map[string]string{
 	"kibana":        KibanaPinnedReference,
 	"redis":         RedisPinnedReference,
 	"gitea":         GiteaPinnedReference,
+	"keycloak":      KeycloakPinnedReference,
 	"zot":           ZotPinnedReference,
 }
 

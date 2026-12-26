@@ -25,6 +25,7 @@ import (
 	"github.com/xiak/matrix/app/adapter/apphosting/compose"
 	"github.com/xiak/matrix/app/adapter/managedservice/localcontainer"
 	"github.com/xiak/matrix/app/adapter/managedservice/localgitea"
+	"github.com/xiak/matrix/app/adapter/managedservice/localkeycloak"
 	"github.com/xiak/matrix/app/adapter/managedservice/localzot"
 )
 
@@ -139,6 +140,86 @@ func startHosted(t *testing.T, ctx context.Context, c InstallationConfig, p adap
 	h.client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}}}
 	t.Cleanup(h.client.CloseIdleConnections)
 	return h
+}
+
+func TestKeycloakRuntime(t *testing.T) {
+	image := os.Getenv("MATRIX_KEYCLOAK_IMAGE_ID")
+	if image == "" {
+		t.Skip("requires pinned Keycloak, private PostgreSQL and product endpoint images")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Minute)
+	defer cancel()
+	root := filepath.Join(t.TempDir(), "managed-keycloak")
+	install := func() *hostedInstance {
+		c := InstallationConfig{Root: root, ImageID: image, EndpointImageID: os.Getenv("MATRIX_PRODUCT_ENDPOINT_IMAGE_ID"), Runtime: &lostResponseRuntime{LocalRuntime: compose.NewLocalRuntime(), loseNextApply: true}, Request: requestFor("keycloak")}
+		c.Request.TenantID = fmt.Sprintf("identity-%d", time.Now().UnixNano())
+		p, err := localkeycloak.New(localkeycloak.Config{Root: root, ImageID: image, EndpointImageID: c.EndpointImageID, StoreImageID: os.Getenv("MATRIX_KEYCLOAK_STORE_IMAGE_ID"), Runtime: c.Runtime})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return startHosted(t, ctx, c, p)
+	}
+	a, b := install(), install()
+	inspect := func(h *hostedInstance) string {
+		raw := h.request(t, ctx, "", "", "GET", "/realms/master/.well-known/openid-configuration", "", nil, 200)
+		var d struct {
+			Issuer string
+			JWKS   string `json:"jwks_uri"`
+		}
+		if json.Unmarshal(raw, &d) != nil || d.Issuer != h.result.Endpoint+"/realms/master" || d.JWKS != d.Issuer+"/protocol/openid-connect/certs" {
+			t.Fatal("incorrect issuer or key location")
+		}
+		metadata := h.request(t, ctx, "", "", "GET", "/realms/master/protocol/saml/descriptor", "", nil, 200)
+		if !bytes.Contains(metadata, []byte(d.Issuer+"/protocol/saml")) {
+			t.Fatal("missing SAML endpoint")
+		}
+		var keys struct {
+			Keys []struct {
+				Kid string
+				Alg string
+			}
+		}
+		raw = h.request(t, ctx, "", "", "GET", "/realms/master/protocol/openid-connect/certs", "", nil, 200)
+		if json.Unmarshal(raw, &keys) != nil {
+			t.Fatal("invalid signing key inventory")
+		}
+		for _, k := range keys.Keys {
+			if k.Alg == "RS256" && k.Kid != "" {
+				return k.Kid
+			}
+		}
+		t.Fatal("missing realm signing key")
+		return ""
+	}
+	authenticate := func(h *hostedInstance, password string, want int) {
+		form := url.Values{"client_id": {"admin-cli"}, "grant_type": {"password"}, "username": {"matrix_bootstrap"}, "password": {password}}
+		response := h.request(t, ctx, "", "", "POST", "/realms/master/protocol/openid-connect/token", "application/x-www-form-urlencoded", []byte(form.Encode()), want)
+		defer clear(response)
+		var token struct {
+			Error       string `json:"error"`
+			AccessToken string `json:"access_token"`
+		}
+		if json.Unmarshal(response, &token) != nil || (want == 200) != (token.AccessToken != "") || (want != 200 && token.Error != "invalid_grant") {
+			t.Fatal("unexpected bootstrap login result")
+		}
+	}
+	first, second := inspect(a), inspect(b)
+	if first == second || a.result.Endpoint == b.result.Endpoint {
+		t.Fatal("different tenants share a realm")
+	}
+	password := a.password(t, "bootstrap-password")
+	authenticate(a, password, 200)
+	authenticate(b, password, http.StatusBadRequest)
+	a.recover(t, ctx)
+	if inspect(a) != first {
+		t.Fatal("restored realm lost its signing keys")
+	}
+	authenticate(a, password, 200)
+	a.delete(t, ctx)
+	if inspect(b) != second {
+		t.Fatal("independent deletion changed the other tenant")
+	}
+	b.delete(t, ctx)
 }
 
 func TestGiteaRuntime(t *testing.T) {

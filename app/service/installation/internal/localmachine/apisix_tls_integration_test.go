@@ -459,6 +459,40 @@ func assertAPISIXHTTPSProxyBoundary(t *testing.T, endpoint string) {
 	server := httptest.NewTLSServer(proxy)
 	defer server.Close()
 	defer proxy.Transport.(*http.Transport).CloseIdleConnections()
+	// The gateway only transports a foreign IdP form to the protocol verifier.
+	// Cookie-based IAM operations still require the console Origin.
+	const callback = "/api/iam/v1/auth/federation/acme/saml/callback"
+	for _, probe := range []struct {
+		path, media, header string
+		want                int
+	}{
+		{callback, "application/x-www-form-urlencoded", "", 204},
+		{callback + "?other=1", "application/x-www-form-urlencoded", "", 403},
+		{callback, "application/json", "", 403},
+		{callback, "application/x-www-form-urlencoded", "Authorization", 403},
+		{callback, "application/x-www-form-urlencoded", "Matrix-Browser-Transport", 403},
+		{"/api/iam/v1/auth/federation/start", "application/x-www-form-urlencoded", "", 403},
+		{"/api/iam/v1/auth/password", "application/x-www-form-urlencoded", "", 403},
+	} {
+		r, err := http.NewRequest(http.MethodPost, server.URL+probe.path, strings.NewReader("RelayState=state&SAMLResponse=untrusted"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Host = "matrix.example.test"
+		r.Header.Set("Content-Type", probe.media)
+		r.Header.Set("Origin", "https://idp.example.test")
+		if probe.header != "" {
+			r.Header.Set(probe.header, "cookie")
+		}
+		res, err := server.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != probe.want {
+			t.Fatalf("foreign form %q %s: %d, expected %d", probe.path, probe.header, res.StatusCode, probe.want)
+		}
+	}
 	for _, scenario := range []struct {
 		name, host, origin, path string
 		status                   int

@@ -41,6 +41,7 @@ func buildDocument() object {
 			object{"BrowserSessionCookie": []string{}, "BrowserRoleCookie": []string{}, "BrowserReference": []string{}, "BrowserTransport": []string{}}},
 		Paths: buildPaths(),
 		SecuritySchemes: object{
+			"FederationChallenge":  object{"type": "apiKey", "in": "cookie", "name": "__Host-matrix-federation", "description": "Bound to one initiating browser, tenant and protocol for at most five minutes."},
 			"BrowserSessionCookie": object{"type": "apiKey", "in": "cookie", "name": "__Host-matrix-session", "description": "HttpOnly, Secure, host-only login cookie on HTTPS. Native HTTP loopback uses matrix-session. The server checks the existing Session on every request."},
 			"BrowserRoleCookie":    object{"type": "apiKey", "in": "cookie", "name": "__Host-matrix-role-session", "description": "HttpOnly role cookie bound to the source login cookie. Native HTTP loopback uses matrix-role-session."},
 			"BrowserReference":     object{"type": "http", "scheme": "MatrixSession", "description": "Non-secret mxb1.s/r reference returned to this page. It must match the selected HttpOnly cookie; it has no bearer authority."},
@@ -244,9 +245,15 @@ func buildPaths() object {
 		"/v1/auth/recovery-codes/regenerations/by-request/{requestId}": object{"get": readOperation("getRecoveryCodeRegenerationByRequest", "Read original same-USER completion using a current normal Session; never replay recovery codes", "RecoveryCodeRegeneration", nil, []any{openapi31.PathIDParameter("requestId")})},
 		"/v1/auth/totp:remove":                                         object{"post": mutationOperation("removeTOTP", "Consume the exact same-Session TOTP_REMOVE proof; APPLIED terminates old login Sessions, EQUAL_REPLAY only observes the original completion", "RemoveTOTPRequest", "RemoveTOTPResponse", "200", nil, nil)},
 		"/v1/auth/totp/removals/by-request/{requestId}":                object{"get": readOperation("getAuthenticatorRemovalByRequest", "Read the original same-USER removal using a current valid login Session; never repeat removal effects", "AuthenticatorRemoval", nil, []any{openapi31.PathIDParameter("requestId")})},
-		"/v1/auth/me":                                 object{"get": readOperation("getCurrentIdentity", "Get the current account and identity", "CurrentIdentity", nil, nil)},
-		"/v1/auth/notification-subscriptions":         object{"get": readOperation("getNotificationSubscriptions", "Return both personal preferences and currently authorized resources. The verified email address is never returned.", "NotificationSubscriptionCenter", nil, nil)},
-		"/v1/auth/notification-subscriptions/{topic}": object{"post": mutationOperation("setNotificationSubscription", "Replace one personal preference at the observed version. Repeat the same requestId and intent after uncertainty. Disabling preserves history.", "SetNotificationSubscriptionRequest", "NotificationSubscriptionCenter", "200", nil, []any{object{"name": "topic", "in": "path", "required": true, "schema": subscriptionTopicSchema()}})},
+		"/v1/auth/me":                                         object{"get": readOperation("getCurrentIdentity", "Get the current account and identity", "CurrentIdentity", nil, nil)},
+		"/v1/auth/federation":                                 object{"get": readOperation("getFederation", "List this local Root's registered identity sources and exact bindings.", "FederationSettings", nil, nil)},
+		"/v1/auth/federation/{provider}":                      object{"post": mutationOperation("setFederation", "Replace this provider's tenant bindings at the observed version. All previous federation sessions for this source become ineligible.", "SetFederationRequest", "FederationSettings", "200", nil, []any{providerParameter()})},
+		"/v1/auth/federation/start":                           object{"post": mutationOperation("startFederation", "Begin a same-origin browser sign-in. A single-use HttpOnly cookie binds the callback.", "StartFederationRequest", "FederationRedirect", "200", []any{object{"BrowserTransport": []string{}}}, nil)},
+		"/v1/auth/federation/logout":                          object{"post": mutationOperation("logoutFederation", "Revoke the local session before navigating to the identity provider.", "LogoutRequest", "FederationRedirect", "200", []any{object{"BrowserSessionCookie": []string{}, "BrowserReference": []string{}, "BrowserTransport": []string{}}}, nil)},
+		"/v1/auth/federation/{account}/{provider}/callback":   object{"get": federationReturn("finishOIDC", false), "post": federationReturn("finishSAML", true)},
+		"/v1/auth/federation/{account}/{provider}/signed-out": object{"get": federationReturn("confirmFederationLogout", false), "post": federationReturn("confirmSAMLLogout", true)},
+		"/v1/auth/notification-subscriptions":                 object{"get": readOperation("getNotificationSubscriptions", "Return both personal preferences and currently authorized resources. The verified email address is never returned.", "NotificationSubscriptionCenter", nil, nil)},
+		"/v1/auth/notification-subscriptions/{topic}":         object{"post": mutationOperation("setNotificationSubscription", "Replace one personal preference at the observed version. Repeat the same requestId and intent after uncertainty. Disabling preserves history.", "SetNotificationSubscriptionRequest", "NotificationSubscriptionCenter", "200", nil, []any{object{"name": "topic", "in": "path", "required": true, "schema": subscriptionTopicSchema()}})},
 		"/v1/auth/notifications": object{"get": readOperation("listPersonalNotifications", "Newest first. Global unread counts and through do not depend on filters. Filtered counts precede pagination. Do not combine status and unread. Opening the list never acknowledges messages.", "PersonalNotificationList", nil, []any{
 			object{"name": "after", "in": "query", "schema": personalNotificationID(), "description": "Pass nextAfter from this mailbox."},
 			object{"name": "unread", "in": "query", "schema": object{"type": "boolean"}},
@@ -482,6 +489,20 @@ func accessFindingStatusParameter() any {
 		"description": "Closed lifecycle filter. Omission is equivalent to ALL and the normalized value is bound into nextAfter.",
 		"schema": object{"type": "string", "enum": []string{string(iamv1.AccessFindingStatusAll), string(iamv1.AccessFindingActive),
 			string(iamv1.AccessFindingArchived), string(iamv1.AccessFindingResolved)}, "default": string(iamv1.AccessFindingStatusAll)}}
+}
+
+func providerParameter() object {
+	return object{"name": "provider", "in": "path", "required": true, "schema": providerIDSchema()}
+}
+func providerIDSchema() object {
+	return object{"type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$", "not": object{"enum": []string{"start", "logout"}}}
+}
+func federationReturn(id string, post bool) object {
+	operation := object{"operationId": id, "summary": "Verify one browser-bound protocol response and redirect to the configured console.", "parameters": []any{providerParameter(), object{"name": "account", "in": "path", "required": true, "schema": object{"type": "string"}}}, "security": []any{object{"FederationChallenge": []string{}}}, "responses": object{"303": object{"description": "Fixed console redirect. No bearer credential or identity in the URL."}}}
+	if post {
+		operation["requestBody"] = object{"required": true, "content": object{"application/x-www-form-urlencoded": object{"schema": object{"type": "object", "required": []string{"SAMLResponse", "RelayState"}, "properties": object{"SAMLResponse": object{"type": "string"}, "RelayState": object{"type": "string"}}}}}}
+	}
+	return operation
 }
 
 func subscriptionTopicSchema() object {
@@ -750,6 +771,13 @@ func structContracts() map[string]reflect.Type {
 		"PersonalNotification":                          openapi31.StructType[iamv1.PersonalNotification](),
 		"NotificationResource":                          openapi31.StructType[iamv1.NotificationResource](),
 		"NotificationSubscription":                      openapi31.StructType[iamv1.NotificationSubscription](),
+		"Federation":                                    openapi31.StructType[iamv1.Federation](),
+		"FederationProvider":                            openapi31.StructType[iamv1.FederationProvider](),
+		"FederationBinding":                             openapi31.StructType[iamv1.FederationBinding](),
+		"FederationSettings":                            openapi31.StructType[iamv1.FederationSettings](),
+		"SetFederationRequest":                          openapi31.StructType[iamv1.SetFederationRequest](),
+		"StartFederationRequest":                        openapi31.StructType[iamv1.StartFederationRequest](),
+		"FederationRedirect":                            openapi31.StructType[iamv1.FederationRedirect](),
 		"NotificationSubscriptionCenter":                openapi31.StructType[iamv1.NotificationSubscriptionCenter](),
 		"SetNotificationSubscriptionRequest":            openapi31.StructType[iamv1.SetNotificationSubscriptionRequest](),
 		"PersonalNotificationList":                      openapi31.StructType[iamv1.PersonalNotificationList](),
@@ -1025,6 +1053,24 @@ func structContracts() map[string]reflect.Type {
 }
 
 func fieldOverlay(owner string, field reflect.StructField, jsonName string, base object) object {
+	if strings.Contains(owner, "Federation") {
+		switch jsonName {
+		case "providerId":
+			return providerIDSchema()
+		case "protocol":
+			return object{"type": "string", "enum": []string{"OIDC", "SAML"}}
+		case "bindings":
+			base["maxItems"] = 100
+			base["description"] = "Distinct external subjects and distinct active local members. Enabled providers require at least one binding."
+			return base
+		case "subject":
+			return object{"type": "string", "pattern": "^[!-~]{1,255}$"}
+		case "issuer", "redirectUrl":
+			return object{"type": "string", "format": "uri", "pattern": "^https://"}
+		case "version", "expectedVersion":
+			return object{"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+		}
+	}
 	if owner == "PersonalNotification" && jsonName == "type" || owner == "MarkAllNotificationsReadRequest" && jsonName != "through" {
 		return inboxFilterField(jsonName)
 	}

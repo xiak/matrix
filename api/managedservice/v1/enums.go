@@ -15,6 +15,8 @@ type ErrorCode string
 const MaxCommandResultItems = 100
 
 const (
+	KeycloakServiceID       = "keycloak"
+	KeycloakOfferingID      = "keycloak-26.8"
 	GiteaServiceID          = "gitea"
 	GiteaOfferingID         = "gitea-1.27"
 	PostgreSQLServiceID     = "postgresql"

@@ -22,6 +22,7 @@ matrix_go_library(
         "//app/adapter/managedservice/localcontainer",
         "//app/adapter/managedservice/localelasticsearch",
         "//app/adapter/managedservice/localgitea",
+        "//app/adapter/managedservice/localkeycloak",
         "//app/adapter/managedservice/localkibana",
         "//app/adapter/managedservice/locallogstash",
         "//app/adapter/managedservice/localmysql",
