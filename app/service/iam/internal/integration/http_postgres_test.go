@@ -3113,6 +3113,70 @@ func proveProfileBoundRecorder(t *testing.T, ctx context.Context, admin *pgx.Con
 		if !allowed && (decision.TenantID != "" || decision.InstallationID != "" || decision.Subject != nil) {
 			t.Fatal("USER deny exposed private authority identity")
 		}
+		t.Run(fmt.Sprintf("authorization window allowed=%t", allowed), func(t *testing.T) {
+			// Exercise the restricted database entry with the actual evidence
+			// from this decision. Corrupt the last pair, then verify that
+			// neither table retained a successful prefix.
+			tx, err := admin.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			var now time.Time
+			if err := tx.QueryRow(ctx, "SELECT transaction_timestamp()").Scan(&now); err != nil {
+				t.Fatal(err)
+			}
+			left, right := decision, decision
+			left.ID, left.DecidedAt = "win-left", now.UTC()
+			right.ID, right.DecidedAt = "win-right", now.UTC()
+			more := request
+			more.Resource.ID, right.Resource.ID = "second", "second"
+			more.RequestID, right.RequestID = "win-other", "win-other"
+			a, b := fact, fact
+			a.EventID, a.IAMDecisionID, a.Target.ID, a.OccurredAt = "win-event-a", "win-left", "win-left", now.UTC()
+			b.EventID, b.IAMDecisionID, b.Target.ID, b.OccurredAt = "win-event-b", "win-right", "win-right", now.UTC()
+			b.RequestID = "win-other"
+			payload := string(mustIAMJSON(t, []any{
+				map[string]any{"authorization": map[string]any{"request": request, "decision": left}, "audit": a},
+				map[string]any{"authorization": map[string]any{"request": more, "decision": right}, "audit": b},
+			}))
+			const write = `SELECT iam.record_authorization_batch($1,$2,%s,$4::jsonb,$5::jsonb,7,'null','null')`
+			const count = `SELECT (SELECT count(*) FROM iam.authorization_decisions WHERE id IN ('win-left','win-right')),
+				(SELECT count(*) FROM iam.audit_outbox WHERE event_id IN ('win-event-a','win-event-b'))`
+			for _, tc := range []struct{ name, items, code string }{
+				{"empty", `($3::jsonb - 1) - 0`, "22023"},
+				{"over limit", `(SELECT jsonb_agg($3::jsonb->0) FROM generate_series(1,51))`, "22023"},
+				{"out of order", `jsonb_build_array($3::jsonb->1,$3::jsonb->0)`, "22023"},
+				{"different network", `jsonb_set(jsonb_set($3::jsonb,'{1,authorization,request,networkContext,sourceIp}','"192.0.2.11"'),'{1,authorization,decision,networkContext,sourceIp}','"192.0.2.11"')`, "22023"},
+				{"reused request", `jsonb_set(jsonb_set(jsonb_set($3::jsonb,'{1,authorization,request,requestId}','"wire-proof"'),'{1,authorization,decision,requestId}','"wire-proof"'),'{1,audit,requestId}','"wire-proof"')`, "22023"},
+				{"substituted target", `jsonb_set($3::jsonb,'{1,authorization,decision,resource,id}','"other"')`, "22023"},
+				{"wrong audit binding", `jsonb_set($3::jsonb,'{1,audit,iamDecisionId}','"win-left"')`, "22023"},
+				{"last event conflicts", `jsonb_set($3::jsonb,'{1,audit,eventId}','"win-event-a"')`, "23505"},
+				{"complete", "$3::jsonb", ""},
+			} {
+				if _, err := tx.Exec(ctx, "SAVEPOINT evidence; SET LOCAL ROLE "+pgx.Identifier{iamHTTPTestRole}.Sanitize()); err != nil {
+					t.Fatal(err)
+				}
+				_, err := tx.Exec(ctx, fmt.Sprintf(write, tc.items), tenant, principal, payload, string(policyBytes), string(boundaryBytes))
+				recoverSQL, want := "RESET ROLE", 2
+				if tc.code != "" {
+					var failure *pgconn.PgError
+					if !errors.As(err, &failure) || failure.Code != tc.code {
+						t.Fatalf("%s: got %v, want %s", tc.name, err, tc.code)
+					}
+					recoverSQL, want = "ROLLBACK TO evidence", 0
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.Exec(ctx, recoverSQL); err != nil {
+					t.Fatal(err)
+				}
+				var decisions, events int
+				if err := tx.QueryRow(ctx, count).Scan(&decisions, &events); err != nil || decisions != want || events != want {
+					t.Fatalf("%s: decisions=%d events=%d error=%v", tc.name, decisions, events, err)
+				}
+			}
+		})
 		for name, mutate := range map[string]func(map[string]any){
 			"valid":            func(map[string]any) {},
 			"missing request":  func(e map[string]any) { delete(e, "request") },

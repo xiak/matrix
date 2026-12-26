@@ -2370,6 +2370,15 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $funct
                   AND NOT EXISTS(SELECT 1 FROM aclexplode(COALESCE(tags.proacl,acldefault('f',tags.proowner))) permission
                     WHERE permission.grantee<>tags.proowner))
 	       AND to_regprocedure('iam.authorization_request_tags_valid(jsonb)') IS NULL
+           AND EXISTS(SELECT 1 FROM pg_catalog.pg_proc writer
+                WHERE writer.oid=to_regprocedure('iam.record_authorization_batch(text,text,jsonb,jsonb,jsonb,integer,jsonb,jsonb)')
+                  AND writer.proowner='matrix_iam_owner'::regrole AND writer.prosecdef
+                  AND writer.provolatile='v' AND writer.proparallel='u' AND NOT writer.proisstrict
+                  AND writer.prorettype='void'::regtype AND NOT writer.proretset
+                  AND writer.proconfig=ARRAY['search_path=pg_catalog, pg_temp','plan_cache_mode=force_generic_plan']
+                  AND has_function_privilege('matrix_iam_api',writer.oid,'EXECUTE')
+                  AND NOT EXISTS(SELECT 1 FROM aclexplode(COALESCE(writer.proacl,acldefault('f',writer.proowner))) permission
+                      WHERE permission.grantee NOT IN (writer.proowner,'matrix_iam_api'::regrole)))
            AND EXISTS(SELECT 1 FROM pg_catalog.pg_proc AS recorder
                 WHERE recorder.oid=to_regprocedure('iam.record_authorization(text,text,jsonb,jsonb,jsonb,jsonb,integer,jsonb,jsonb)')
                   AND recorder.prosecdef AND recorder.proowner='matrix_iam_owner'::regrole
@@ -3331,8 +3340,392 @@ DROP FUNCTION IF EXISTS iam.record_authorization(text,text,jsonb,jsonb,jsonb);
 DROP FUNCTION IF EXISTS iam.record_authorization(text,text,jsonb,jsonb,jsonb,jsonb);
 DROP FUNCTION IF EXISTS iam.record_authorization(text,text,jsonb,jsonb,jsonb,jsonb,integer);
 DROP FUNCTION IF EXISTS iam.record_authorization(text,text,jsonb,jsonb,jsonb,jsonb,integer,jsonb);
--- Cache the parameterized plans only for this routine. Every invocation
--- still checks the locked heads and its own attachment and boundary proofs.
+-- A bounded window can share the same policy and boundary evidence.
+-- Each entry retains its own validated decision and audit event.
+CREATE OR REPLACE FUNCTION iam.record_authorization_batch(
+    submitted_tenant_id text,
+    submitted_subject_id text,
+    submitted_items jsonb,
+    submitted_policy_evidence jsonb,
+    submitted_boundary_evidence jsonb,
+    input_contract_version integer,
+    submitted_role_evidence jsonb,
+    submitted_key_evidence jsonb
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+SET plan_cache_mode = force_generic_plan
+AS $function$
+DECLARE
+    effective_now timestamptz(6) := transaction_timestamp();
+    item jsonb;
+    first_request jsonb;
+    input_authorization jsonb;
+    submitted_audit_event jsonb;
+    decisions jsonb[] := '{}';
+    events jsonb[] := '{}';
+    previous_resource text COLLATE "C" := '';
+    request_ids text[] := '{}';
+    actor_type text;
+    declared_action jsonb;
+    decision_allowed boolean;
+    expected_result text;
+    platform_action boolean;
+    evidence jsonb;
+    previous_attachment text COLLATE "C" := '';
+    submitted_request jsonb;
+    submitted_decision jsonb;
+    binding_key text;
+    expected_subject jsonb;
+BEGIN
+    IF input_contract_version IS DISTINCT FROM 7 OR submitted_role_evidence IS NULL OR submitted_key_evidence IS NULL
+       OR (submitted_role_evidence<>'null'::jsonb AND submitted_key_evidence<>'null'::jsonb) THEN
+        RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization contract version is invalid';
+    END IF;
+    IF jsonb_typeof(submitted_items) IS DISTINCT FROM 'array' OR jsonb_array_length(submitted_items) NOT BETWEEN 1 AND 50 THEN
+        RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization write count is invalid';
+    END IF;
+    PERFORM head.product FROM iam.authorization_profile_heads head ORDER BY head.product FOR SHARE OF head;
+    FOR item IN SELECT value FROM jsonb_array_elements(submitted_items) LOOP
+        IF jsonb_typeof(item) IS DISTINCT FROM 'object' OR (item-ARRAY['authorization','audit'])<>'{}'::jsonb
+           OR jsonb_typeof(item->'audit') IS DISTINCT FROM 'object' THEN
+            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization evidence pair is invalid';
+        END IF;
+        input_authorization := item->'authorization';
+        submitted_audit_event := item->'audit';
+        IF jsonb_typeof(input_authorization) IS DISTINCT FROM 'object'
+            OR NOT input_authorization ?& ARRAY['request','decision']
+            OR (input_authorization-ARRAY['request','decision'])<>'{}'::jsonb
+            OR jsonb_typeof(input_authorization->'request') IS DISTINCT FROM 'object'
+            OR jsonb_typeof(input_authorization->'decision') IS DISTINCT FROM 'object' THEN
+            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization command is invalid';
+        END IF;
+        submitted_request := input_authorization->'request';
+        submitted_decision := input_authorization->'decision';
+        IF NOT submitted_request ?& ARRAY['action','resource','requestId','correlationId','profile','resourceMode']
+            OR (submitted_request-ARRAY['action','resource','requestId','correlationId','profile','resourceMode','collectionUsage','networkContext','requestTags','resourceTags'])<>'{}'::jsonb THEN
+            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization request is invalid';
+        END IF;
+        FOREACH binding_key IN ARRAY ARRAY['action','resource','requestId','correlationId','profile','resourceMode','collectionUsage','networkContext','requestTags','resourceTags'] LOOP
+            IF (submitted_request ? binding_key)<>(submitted_decision ? binding_key)
+                OR submitted_request->binding_key IS DISTINCT FROM submitted_decision->binding_key THEN
+                RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization request binding differs';
+            END IF;
+        END LOOP;
+        FOREACH binding_key IN ARRAY ARRAY['action','requestId','correlationId','resourceMode'] LOOP
+            IF jsonb_typeof(submitted_request->binding_key) IS DISTINCT FROM 'string' THEN
+                RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization request binding is invalid';
+            END IF;
+        END LOOP;
+        IF jsonb_typeof(submitted_request->'profile') IS DISTINCT FROM 'object'
+            OR NOT iam.valid_authority_id(submitted_request->>'correlationId') THEN
+            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization request profile is invalid';
+        END IF;
+        IF first_request IS NULL THEN
+            first_request := submitted_request;
+            declared_action := iam.current_authorization_action(submitted_request->>'action',submitted_request->'profile');
+        END IF;
+        IF jsonb_array_length(submitted_items)>1 THEN
+            -- Only an ordered login-session instance window can share evidence.
+            -- Each request still has its own tags, target, decision and audit.
+            IF submitted_role_evidence<>'null'::jsonb OR submitted_key_evidence<>'null'::jsonb
+               OR declared_action->'instanceListBatch' IS DISTINCT FROM 'true'::jsonb
+               OR submitted_request->>'resourceMode' IS DISTINCT FROM 'INSTANCE' OR submitted_request ? 'collectionUsage'
+               OR submitted_request->'action' IS DISTINCT FROM first_request->'action'
+               OR submitted_request->'profile' IS DISTINCT FROM first_request->'profile'
+               OR submitted_request->'correlationId' IS DISTINCT FROM first_request->'correlationId'
+               OR submitted_request->'networkContext' IS DISTINCT FROM first_request->'networkContext'
+               OR submitted_request#>>'{resource,id}' COLLATE "C" <= previous_resource
+               OR submitted_request->>'requestId' = ANY(request_ids) THEN
+                RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization window binding differs';
+            END IF;
+            previous_resource := submitted_request#>>'{resource,id}';
+            request_ids := array_append(request_ids,submitted_request->>'requestId');
+        END IF;
+        IF declared_action IS NULL
+            OR NOT iam.authorization_decision_profile_matches(submitted_decision) THEN
+            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization profile or target is not current';
+        END IF;
+        IF NOT iam.valid_authority_id(submitted_tenant_id)
+           OR NOT iam.valid_authority_id(submitted_subject_id)
+           OR jsonb_typeof(submitted_decision) <> 'object'
+           OR jsonb_typeof(submitted_decision->'resource') <> 'object'
+           OR jsonb_typeof(submitted_decision->'allowed') <> 'boolean'
+           OR NOT (submitted_decision ?& ARRAY[
+                'apiVersion', 'kind', 'id', 'allowed', 'reason', 'action',
+                'resource', 'requestId', 'decidedAt', 'profile', 'resourceMode', 'correlationId'
+           ])
+           OR (submitted_decision - ARRAY[
+                'apiVersion', 'kind', 'id', 'allowed', 'reason', 'tenantId',
+                 'subject', 'installationId', 'action', 'resource', 'requestId', 'decidedAt', 'profile', 'resourceMode', 'collectionUsage', 'networkContext', 'requestTags', 'resourceTags', 'correlationId'
+           ]) <> '{}'::jsonb
+           OR NOT ((submitted_decision->'resource') ?& ARRAY['kind', 'id'])
+           OR ((submitted_decision->'resource') - ARRAY['kind', 'id']) <> '{}'::jsonb
+           OR submitted_decision->>'apiVersion' IS DISTINCT FROM
+                'iam.matrix.xiak.com/v1'
+           OR submitted_decision->>'kind' IS DISTINCT FROM 'AuthorizationDecision'
+           OR NOT iam.valid_authority_id(submitted_decision->>'id')
+           OR NOT iam.valid_authority_id(submitted_decision#>>'{resource,id}')
+           OR NOT iam.valid_authority_id(submitted_decision->>'requestId')
+           OR COALESCE(submitted_decision->>'decidedAt', '') COLLATE "C"
+                !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$'
+           OR NOT pg_input_is_valid(
+                COALESCE(submitted_decision->>'decidedAt', ''), 'timestamptz'
+           )
+           OR (submitted_decision->>'decidedAt')::timestamptz IS DISTINCT FROM
+                effective_now THEN
+            RAISE EXCEPTION USING
+                ERRCODE = '22023',
+                MESSAGE = 'authorization decision is invalid';
+        END IF;
+
+        IF submitted_request ? 'networkContext' THEN
+            IF jsonb_typeof(submitted_request->'networkContext') IS DISTINCT FROM 'object'
+               OR ((submitted_request->'networkContext')-ARRAY['sourceIp'])<>'{}'::jsonb
+               OR jsonb_typeof(submitted_request#>'{networkContext,sourceIp}') IS DISTINCT FROM 'string' THEN
+                RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization network context is invalid';
+            END IF;
+            IF NOT pg_input_is_valid(submitted_request#>>'{networkContext,sourceIp}','inet') THEN
+                RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization network context is invalid';
+            END IF;
+            IF submitted_request#>>'{networkContext,sourceIp}'<>host((submitted_request#>>'{networkContext,sourceIp}')::inet)
+               OR (submitted_request#>>'{networkContext,sourceIp}')::inet IN ('0.0.0.0'::inet,'::'::inet)
+               OR (submitted_request#>>'{networkContext,sourceIp}')::inet << '224.0.0.0/4'::inet
+               OR (submitted_request#>>'{networkContext,sourceIp}')::inet << 'ff00::/8'::inet
+               OR (submitted_request#>>'{networkContext,sourceIp}')::inet <<= '::ffff:0.0.0.0/96'::inet THEN
+                RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization network context is invalid';
+            END IF;
+        END IF;
+
+        IF declared_action->>'resourceKind' IS NULL
+           OR COALESCE(declared_action->>'scope','') NOT IN ('TENANT','INSTALLATION','INSTALLATION_PROBE')
+           OR submitted_decision#>>'{resource,kind}' IS DISTINCT FROM declared_action->>'resourceKind' THEN
+            RAISE EXCEPTION USING
+                ERRCODE = '22023',
+                MESSAGE = 'authorization action and resource are invalid';
+        END IF;
+
+        platform_action := declared_action->>'scope'='INSTALLATION';
+        decision_allowed := (submitted_decision->>'allowed')::boolean;
+        -- These facts are arguments of the entire write and are checked under
+        -- the same authority locks and snapshot as every individual decision.
+        IF cardinality(decisions)=0 THEN
+            PERFORM set_config('matrix.iam_tenant_id', submitted_tenant_id, true);
+            IF submitted_key_evidence <> 'null'::jsonb THEN
+                actor_type:='USER';
+                PERFORM iam.assert_current_access_key_authorization(submitted_tenant_id,submitted_subject_id,submitted_decision,submitted_key_evidence);
+                expected_subject:=jsonb_build_object('type','USER','id',submitted_subject_id,'accessKeyId',submitted_key_evidence->>'accessKeyId');
+            ELSIF submitted_role_evidence <> 'null'::jsonb THEN
+                actor_type:='ROLE';
+                PERFORM iam.assert_current_role_authorization(submitted_tenant_id,submitted_subject_id,submitted_role_evidence);
+                expected_subject:=jsonb_build_object('type','ROLE','id',submitted_subject_id)||CASE WHEN submitted_role_evidence->'authorityContractVersion'='3'::jsonb
+                    THEN jsonb_build_object('roleSession',jsonb_build_object('sessionId',submitted_role_evidence->>'sessionId',
+                      'sourceServicePrincipalId',submitted_role_evidence->>'sourceServicePrincipalId'))
+                    ELSE jsonb_build_object('roleSession',jsonb_build_object('sessionId',submitted_role_evidence->>'sessionId',
+                      'sourceUserId',submitted_role_evidence->>'sourceUserId')) END;
+            ELSE
+              SELECT principal.principal_type INTO actor_type
+              FROM iam.accounts AS organization
+              JOIN iam.principals AS principal
+                ON principal.tenant_id = organization.id
+             WHERE organization.id = submitted_tenant_id
+               AND organization.status = 'ACTIVE'
+               AND principal.id = submitted_subject_id
+               AND principal.status = 'ACTIVE';
+            IF NOT FOUND THEN
+                RAISE EXCEPTION USING
+                    ERRCODE = '42501',
+                    MESSAGE = 'authorization subject is unavailable';
+            END IF;
+              expected_subject:=jsonb_build_object('type',actor_type,'id',submitted_subject_id);
+            END IF;
+
+            IF jsonb_array_length(submitted_items)>1 AND actor_type IS DISTINCT FROM 'USER' THEN
+                RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='authorization window requires a user';
+            END IF;
+        END IF;
+        IF decision_allowed AND actor_type='USER' AND EXISTS(SELECT 1 FROM iam.principals AS principal
+            WHERE principal.tenant_id=submitted_tenant_id AND principal.id=submitted_subject_id AND principal.must_change_password) THEN
+            RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='authorization subject requires credential replacement';
+        END IF;
+        IF jsonb_typeof(submitted_policy_evidence) IS DISTINCT FROM 'array'
+            OR jsonb_array_length(submitted_policy_evidence)>256
+            OR (actor_type='ROLE' AND submitted_role_evidence->'authorityContractVersion'='3'::jsonb
+                AND jsonb_array_length(submitted_policy_evidence)<>0)
+            OR (decision_allowed AND jsonb_array_length(submitted_policy_evidence)=0
+                AND NOT (actor_type='ROLE' AND submitted_role_evidence->'authorityContractVersion'='3'::jsonb)) THEN
+            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization policy evidence is invalid';
+        END IF;
+        IF cardinality(decisions)=0 THEN
+            FOR evidence IN SELECT value FROM jsonb_array_elements(submitted_policy_evidence) LOOP
+                IF jsonb_typeof(evidence) IS DISTINCT FROM 'object'
+                    OR NOT evidence ?& ARRAY['attachmentId','resourceVersion','version','contractVersion']
+                    OR (evidence-ARRAY['attachmentId','resourceVersion','version','membershipId','membershipResourceVersion','contractVersion','compilation']) <> '{}'::jsonb
+                    OR NOT iam.valid_authority_id(evidence->>'attachmentId')
+                    OR evidence->>'attachmentId' COLLATE "C" <= previous_attachment
+                    OR jsonb_typeof(evidence->'resourceVersion') IS DISTINCT FROM 'number'
+                    OR COALESCE(evidence->>'resourceVersion','') !~ '^[1-9][0-9]{0,15}$'
+                    OR jsonb_typeof(evidence->'version') IS DISTINCT FROM 'object'
+                    OR NOT (evidence->'version') ?& ARRAY['policyId','versionId','contentDigest']
+                    OR ((evidence->'version')-ARRAY['policyId','versionId','contentDigest']) <> '{}'::jsonb
+                    OR (evidence ? 'membershipId')<>(evidence ? 'membershipResourceVersion')
+                    OR (evidence ? 'membershipId' AND (
+                        jsonb_typeof(evidence->'membershipId') IS DISTINCT FROM 'string'
+                        OR NOT iam.valid_authority_id(evidence->>'membershipId')
+                        OR jsonb_typeof(evidence->'membershipResourceVersion') IS DISTINCT FROM 'number'
+                        OR COALESCE(evidence->>'membershipResourceVersion','') !~ '^[1-9][0-9]{0,15}$')) THEN
+                    RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization policy evidence shape is invalid';
+                END IF;
+                IF NOT EXISTS(SELECT 1 FROM iam.policy_attachments AS attachment
+                    JOIN iam.policies AS policy ON policy.id=attachment.policy_id
+                    JOIN iam.policy_versions AS version ON version.policy_id=policy.id AND version.id=policy.default_version_id AND version.retired_at IS NULL
+                    WHERE attachment.tenant_id=submitted_tenant_id AND attachment.id=evidence->>'attachmentId'
+                      AND ((NOT evidence ? 'membershipId' AND attachment.target_id=submitted_subject_id AND attachment.target_kind=actor_type)
+                        OR (actor_type='USER' AND attachment.target_kind='GROUP' AND attachment.authority_scope='TENANT'
+                            AND evidence ? 'membershipId' AND EXISTS(
+                                SELECT 1 FROM iam.group_memberships AS membership
+                                JOIN iam.groups AS g ON g.tenant_id=membership.tenant_id AND g.id=membership.group_id AND g.deleted_at IS NULL
+                                WHERE membership.tenant_id=submitted_tenant_id AND membership.id=evidence->>'membershipId'
+                                  AND membership.group_id=attachment.target_id AND membership.user_id=submitted_subject_id
+                                  AND membership.resource_version=(evidence->>'membershipResourceVersion')::bigint
+                                  AND membership.removed_at IS NULL)))
+                      AND attachment.resource_version=(evidence->>'resourceVersion')::bigint
+                      AND attachment.revoked_at IS NULL AND policy.status='ACTIVE'
+                      AND (policy.owner_tenant_id IS NULL OR policy.owner_tenant_id=submitted_tenant_id)
+                      AND policy.id=evidence#>>'{version,policyId}' AND version.id=evidence#>>'{version,versionId}'
+                      AND version.content_digest=evidence#>>'{version,contentDigest}'
+                      AND evidence->'contractVersion'=to_jsonb(version.contract_version)
+                      AND ((version.contract_version=1 AND NOT evidence ? 'compilation')
+                          OR (version.contract_version=2 AND evidence->'compilation'=version.compilation))
+                      AND attachment.authority_scope=CASE WHEN platform_action THEN 'INSTALLATION'
+                          WHEN submitted_decision->>'action'='installation.verify' THEN 'INSTALLATION_PROBE' ELSE 'TENANT' END) THEN
+                    RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='authorization policy evidence is not current for its subject';
+                END IF;
+                previous_attachment := evidence->>'attachmentId';
+            END LOOP;
+            IF actor_type='ROLE' THEN
+              IF submitted_boundary_evidence IS DISTINCT FROM '{"state":"NOT_APPLICABLE"}'::jsonb THEN
+                RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='role cannot submit a user boundary'; END IF;
+            ELSE
+              PERFORM iam.assert_current_user_boundary_evidence(submitted_tenant_id,submitted_subject_id,
+                submitted_decision->>'action',submitted_boundary_evidence);
+            END IF;
+        END IF;
+        expected_result := CASE WHEN decision_allowed THEN 'ALLOWED' ELSE 'DENIED' END;
+        IF submitted_decision->>'reason' IS DISTINCT FROM expected_result
+           OR (decision_allowed AND (
+                NOT (submitted_decision ? 'subject')
+                OR jsonb_typeof(submitted_decision->'subject') <> 'object'
+                OR submitted_decision->'subject' IS DISTINCT FROM expected_subject
+                OR (NOT platform_action AND (
+                    submitted_decision ? 'installationId'
+                    OR submitted_decision->>'tenantId' IS DISTINCT FROM submitted_tenant_id
+                ))
+                OR (platform_action AND (
+                    submitted_decision ? 'tenantId'
+                    OR jsonb_typeof(submitted_decision->'installationId') IS DISTINCT FROM 'string'
+                    OR actor_type <> 'USER'
+                    OR NOT EXISTS (
+                        SELECT 1 FROM iam.bootstrap_receipts AS receipt
+                         WHERE receipt.organization_id = submitted_tenant_id
+                           AND receipt.installation_id = submitted_decision->>'installationId'
+                    )
+                    OR NOT EXISTS (
+                        SELECT 1 FROM iam.policy_attachments AS binding
+                        JOIN iam.principals AS principal
+                          ON principal.tenant_id = binding.tenant_id AND principal.id = binding.target_id
+                         WHERE binding.tenant_id = submitted_tenant_id
+                           AND binding.target_id = submitted_subject_id
+                           AND binding.authority_scope = 'INSTALLATION'
+                           AND binding.revoked_at IS NULL
+                           AND NOT principal.must_change_password
+                    )
+                ))
+            ))
+            OR (NOT decision_allowed AND (
+                submitted_decision ? 'tenantId' OR submitted_decision ? 'installationId' OR submitted_decision ? 'subject'
+           )) THEN
+            RAISE EXCEPTION USING
+                ERRCODE = '22023',
+                MESSAGE = 'authorization decision authority is invalid';
+        END IF;
+
+        PERFORM iam.assert_audit_event(
+            submitted_audit_event,
+            submitted_tenant_id,
+            'iam.authorization.decided',
+            'AUTHORIZATION_DECISION',
+            submitted_decision->>'id',
+            expected_result
+        );
+        IF submitted_audit_event->>'iamDecisionId' IS DISTINCT FROM
+                submitted_decision->>'id'
+           OR submitted_audit_event->>'requestId' IS DISTINCT FROM
+                submitted_decision->>'requestId'
+           OR submitted_audit_event->>'correlationId' IS DISTINCT FROM
+                submitted_decision->>'correlationId'
+           OR submitted_audit_event->'actor' IS DISTINCT FROM expected_subject THEN
+            RAISE EXCEPTION USING
+                ERRCODE = '22023',
+                MESSAGE = 'authorization Audit event authority is invalid';
+        END IF;
+
+        decisions := array_append(decisions,submitted_decision);
+        events := array_append(events,submitted_audit_event);
+    END LOOP;
+
+    -- Both INSERTs keep the per-row constraints, foreign keys and trigger.
+    -- A single failed row aborts all groups of the enclosing transaction.
+    INSERT INTO iam.authorization_decisions (
+        tenant_id, id, principal_id, allowed, action_name, target_kind,
+        target_id, request_id, decided_at, document, policy_evidence, boundary_evidence,
+        contract_version, profile_product, profile_revision, profile_content_digest, resource_mode, collection_usage,
+        subject_type, role_id, source_principal_id, source_service_account_id, source_service_principal_id,
+        role_evidence, access_key_id
+    ) SELECT
+        submitted_tenant_id,
+        entry->>'id',
+        CASE WHEN actor_type='ROLE' THEN NULL ELSE submitted_subject_id END,
+        (entry->>'allowed')::boolean,
+        entry->>'action',
+        entry#>>'{resource,kind}',
+        entry#>>'{resource,id}',
+        entry->>'requestId',
+        effective_now,
+        entry,
+        submitted_policy_evidence,
+        submitted_boundary_evidence,
+        7,
+        entry#>>'{profile,product}',
+        (entry#>>'{profile,revision}')::bigint,
+        entry#>>'{profile,contentDigest}',
+        entry->>'resourceMode',
+        entry->>'collectionUsage',
+        actor_type, CASE WHEN actor_type='ROLE' THEN submitted_subject_id ELSE NULL END,
+        CASE WHEN actor_type='ROLE' AND submitted_role_evidence->'authorityContractVersion'<>'3'::jsonb
+          THEN submitted_role_evidence->>'sourceUserId' ELSE NULL END,
+        CASE WHEN actor_type='ROLE' AND submitted_role_evidence->'authorityContractVersion'='3'::jsonb
+          THEN submitted_role_evidence#>>'{service,identity,organizationId}' ELSE NULL END,
+        CASE WHEN actor_type='ROLE' AND submitted_role_evidence->'authorityContractVersion'='3'::jsonb
+          THEN submitted_role_evidence->>'sourceServicePrincipalId' ELSE NULL END,
+        nullif(submitted_role_evidence,'null'::jsonb),
+        submitted_key_evidence->>'accessKeyId'
+    FROM unnest(decisions) AS entry;
+    IF submitted_key_evidence<>'null'::jsonb THEN
+        PERFORM iam.record_access_key_evidence(submitted_tenant_id,submitted_subject_id,decisions[1]->>'id',submitted_key_evidence);
+    END IF;
+    INSERT INTO iam.audit_outbox (
+        tenant_id, event_id, event_document, next_attempt_at,
+        created_at, updated_at
+    ) SELECT submitted_tenant_id, event->>'eventId', event, effective_now, effective_now, effective_now
+        FROM unnest(events) AS event;
+END
+$function$;
+
+-- Keep the installed scalar SQL contract for single commands, service
+-- identities, roles and access keys. All paths enforce one set of checks.
 CREATE OR REPLACE FUNCTION iam.record_authorization(
     submitted_tenant_id text,
     submitted_subject_id text,
@@ -3350,323 +3743,10 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 SET plan_cache_mode = force_generic_plan
 AS $function$
-DECLARE
-    effective_now timestamptz(6) := transaction_timestamp();
-    actor_type text;
-    declared_action jsonb;
-    decision_allowed boolean;
-    expected_result text;
-    platform_action boolean;
-    evidence jsonb;
-    previous_attachment text COLLATE "C" := '';
-    submitted_request jsonb;
-    submitted_decision jsonb;
-    binding_key text;
-    expected_subject jsonb;
 BEGIN
-    IF input_contract_version IS DISTINCT FROM 7 OR submitted_role_evidence IS NULL OR submitted_key_evidence IS NULL
-       OR (submitted_role_evidence<>'null'::jsonb AND submitted_key_evidence<>'null'::jsonb) THEN
-        RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization contract version is invalid';
-    END IF;
-    IF jsonb_typeof(input_authorization) IS DISTINCT FROM 'object'
-        OR NOT input_authorization ?& ARRAY['request','decision']
-        OR (input_authorization-ARRAY['request','decision'])<>'{}'::jsonb
-        OR jsonb_typeof(input_authorization->'request') IS DISTINCT FROM 'object'
-        OR jsonb_typeof(input_authorization->'decision') IS DISTINCT FROM 'object' THEN
-        RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization command is invalid';
-    END IF;
-    submitted_request := input_authorization->'request';
-    submitted_decision := input_authorization->'decision';
-    IF NOT submitted_request ?& ARRAY['action','resource','requestId','correlationId','profile','resourceMode']
-        OR (submitted_request-ARRAY['action','resource','requestId','correlationId','profile','resourceMode','collectionUsage','networkContext','requestTags','resourceTags'])<>'{}'::jsonb THEN
-        RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization request is invalid';
-    END IF;
-    FOREACH binding_key IN ARRAY ARRAY['action','resource','requestId','correlationId','profile','resourceMode','collectionUsage','networkContext','requestTags','resourceTags'] LOOP
-        IF (submitted_request ? binding_key)<>(submitted_decision ? binding_key)
-            OR submitted_request->binding_key IS DISTINCT FROM submitted_decision->binding_key THEN
-            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization request binding differs';
-        END IF;
-    END LOOP;
-    FOREACH binding_key IN ARRAY ARRAY['action','requestId','correlationId','resourceMode'] LOOP
-        IF jsonb_typeof(submitted_request->binding_key) IS DISTINCT FROM 'string' THEN
-            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization request binding is invalid';
-        END IF;
-    END LOOP;
-    IF jsonb_typeof(submitted_request->'profile') IS DISTINCT FROM 'object'
-        OR NOT iam.valid_authority_id(submitted_request->>'correlationId') THEN
-        RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization request profile is invalid';
-    END IF;
-    -- Lock current selection for the complete transaction, not merely lookup.
-    PERFORM head.product FROM iam.authorization_profile_heads head ORDER BY head.product FOR SHARE OF head;
-    declared_action := iam.current_authorization_action(submitted_request->>'action',submitted_request->'profile');
-    IF declared_action IS NULL
-        OR NOT iam.authorization_decision_profile_matches(submitted_decision) THEN
-        RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization profile or target is not current';
-    END IF;
-    IF NOT iam.valid_authority_id(submitted_tenant_id)
-       OR NOT iam.valid_authority_id(submitted_subject_id)
-       OR jsonb_typeof(submitted_decision) <> 'object'
-       OR jsonb_typeof(submitted_decision->'resource') <> 'object'
-       OR jsonb_typeof(submitted_decision->'allowed') <> 'boolean'
-       OR NOT (submitted_decision ?& ARRAY[
-            'apiVersion', 'kind', 'id', 'allowed', 'reason', 'action',
-            'resource', 'requestId', 'decidedAt', 'profile', 'resourceMode', 'correlationId'
-       ])
-       OR (submitted_decision - ARRAY[
-            'apiVersion', 'kind', 'id', 'allowed', 'reason', 'tenantId',
-             'subject', 'installationId', 'action', 'resource', 'requestId', 'decidedAt', 'profile', 'resourceMode', 'collectionUsage', 'networkContext', 'requestTags', 'resourceTags', 'correlationId'
-       ]) <> '{}'::jsonb
-       OR NOT ((submitted_decision->'resource') ?& ARRAY['kind', 'id'])
-       OR ((submitted_decision->'resource') - ARRAY['kind', 'id']) <> '{}'::jsonb
-       OR submitted_decision->>'apiVersion' IS DISTINCT FROM
-            'iam.matrix.xiak.com/v1'
-       OR submitted_decision->>'kind' IS DISTINCT FROM 'AuthorizationDecision'
-       OR NOT iam.valid_authority_id(submitted_decision->>'id')
-       OR NOT iam.valid_authority_id(submitted_decision#>>'{resource,id}')
-       OR NOT iam.valid_authority_id(submitted_decision->>'requestId')
-       OR COALESCE(submitted_decision->>'decidedAt', '') COLLATE "C"
-            !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$'
-       OR NOT pg_input_is_valid(
-            COALESCE(submitted_decision->>'decidedAt', ''), 'timestamptz'
-       )
-       OR (submitted_decision->>'decidedAt')::timestamptz IS DISTINCT FROM
-            effective_now THEN
-        RAISE EXCEPTION USING
-            ERRCODE = '22023',
-            MESSAGE = 'authorization decision is invalid';
-    END IF;
-
-    IF submitted_request ? 'networkContext' THEN
-        IF jsonb_typeof(submitted_request->'networkContext') IS DISTINCT FROM 'object'
-           OR ((submitted_request->'networkContext')-ARRAY['sourceIp'])<>'{}'::jsonb
-           OR jsonb_typeof(submitted_request#>'{networkContext,sourceIp}') IS DISTINCT FROM 'string' THEN
-            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization network context is invalid';
-        END IF;
-        IF NOT pg_input_is_valid(submitted_request#>>'{networkContext,sourceIp}','inet') THEN
-            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization network context is invalid';
-        END IF;
-        IF submitted_request#>>'{networkContext,sourceIp}'<>host((submitted_request#>>'{networkContext,sourceIp}')::inet)
-           OR (submitted_request#>>'{networkContext,sourceIp}')::inet IN ('0.0.0.0'::inet,'::'::inet)
-           OR (submitted_request#>>'{networkContext,sourceIp}')::inet << '224.0.0.0/4'::inet
-           OR (submitted_request#>>'{networkContext,sourceIp}')::inet << 'ff00::/8'::inet
-           OR (submitted_request#>>'{networkContext,sourceIp}')::inet <<= '::ffff:0.0.0.0/96'::inet THEN
-            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization network context is invalid';
-        END IF;
-    END IF;
-
-    IF declared_action->>'resourceKind' IS NULL
-       OR COALESCE(declared_action->>'scope','') NOT IN ('TENANT','INSTALLATION','INSTALLATION_PROBE')
-       OR submitted_decision#>>'{resource,kind}' IS DISTINCT FROM declared_action->>'resourceKind' THEN
-        RAISE EXCEPTION USING
-            ERRCODE = '22023',
-            MESSAGE = 'authorization action and resource are invalid';
-    END IF;
-
-    platform_action := declared_action->>'scope'='INSTALLATION';
-    decision_allowed := (submitted_decision->>'allowed')::boolean;
-    PERFORM set_config('matrix.iam_tenant_id', submitted_tenant_id, true);
-    IF submitted_key_evidence <> 'null'::jsonb THEN
-        actor_type:='USER';
-        PERFORM iam.assert_current_access_key_authorization(submitted_tenant_id,submitted_subject_id,submitted_decision,submitted_key_evidence);
-        expected_subject:=jsonb_build_object('type','USER','id',submitted_subject_id,'accessKeyId',submitted_key_evidence->>'accessKeyId');
-    ELSIF submitted_role_evidence <> 'null'::jsonb THEN
-        actor_type:='ROLE';
-        PERFORM iam.assert_current_role_authorization(submitted_tenant_id,submitted_subject_id,submitted_role_evidence);
-        expected_subject:=jsonb_build_object('type','ROLE','id',submitted_subject_id)||CASE WHEN submitted_role_evidence->'authorityContractVersion'='3'::jsonb
-            THEN jsonb_build_object('roleSession',jsonb_build_object('sessionId',submitted_role_evidence->>'sessionId',
-              'sourceServicePrincipalId',submitted_role_evidence->>'sourceServicePrincipalId'))
-            ELSE jsonb_build_object('roleSession',jsonb_build_object('sessionId',submitted_role_evidence->>'sessionId',
-              'sourceUserId',submitted_role_evidence->>'sourceUserId')) END;
-    ELSE
-      SELECT principal.principal_type INTO actor_type
-      FROM iam.accounts AS organization
-      JOIN iam.principals AS principal
-        ON principal.tenant_id = organization.id
-     WHERE organization.id = submitted_tenant_id
-       AND organization.status = 'ACTIVE'
-       AND principal.id = submitted_subject_id
-       AND principal.status = 'ACTIVE';
-    IF NOT FOUND THEN
-        RAISE EXCEPTION USING
-            ERRCODE = '42501',
-            MESSAGE = 'authorization subject is unavailable';
-    END IF;
-      expected_subject:=jsonb_build_object('type',actor_type,'id',submitted_subject_id);
-    END IF;
-
-    IF decision_allowed AND actor_type='USER' AND EXISTS(SELECT 1 FROM iam.principals AS principal
-        WHERE principal.tenant_id=submitted_tenant_id AND principal.id=submitted_subject_id AND principal.must_change_password) THEN
-        RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='authorization subject requires credential replacement';
-    END IF;
-    IF jsonb_typeof(submitted_policy_evidence) IS DISTINCT FROM 'array'
-        OR jsonb_array_length(submitted_policy_evidence)>256
-        OR (actor_type='ROLE' AND submitted_role_evidence->'authorityContractVersion'='3'::jsonb
-            AND jsonb_array_length(submitted_policy_evidence)<>0)
-        OR (decision_allowed AND jsonb_array_length(submitted_policy_evidence)=0
-            AND NOT (actor_type='ROLE' AND submitted_role_evidence->'authorityContractVersion'='3'::jsonb)) THEN
-        RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization policy evidence is invalid';
-    END IF;
-    FOR evidence IN SELECT value FROM jsonb_array_elements(submitted_policy_evidence) LOOP
-        IF jsonb_typeof(evidence) IS DISTINCT FROM 'object'
-            OR NOT evidence ?& ARRAY['attachmentId','resourceVersion','version','contractVersion']
-            OR (evidence-ARRAY['attachmentId','resourceVersion','version','membershipId','membershipResourceVersion','contractVersion','compilation']) <> '{}'::jsonb
-            OR NOT iam.valid_authority_id(evidence->>'attachmentId')
-            OR evidence->>'attachmentId' COLLATE "C" <= previous_attachment
-            OR jsonb_typeof(evidence->'resourceVersion') IS DISTINCT FROM 'number'
-            OR COALESCE(evidence->>'resourceVersion','') !~ '^[1-9][0-9]{0,15}$'
-            OR jsonb_typeof(evidence->'version') IS DISTINCT FROM 'object'
-            OR NOT (evidence->'version') ?& ARRAY['policyId','versionId','contentDigest']
-            OR ((evidence->'version')-ARRAY['policyId','versionId','contentDigest']) <> '{}'::jsonb
-            OR (evidence ? 'membershipId')<>(evidence ? 'membershipResourceVersion')
-            OR (evidence ? 'membershipId' AND (
-                jsonb_typeof(evidence->'membershipId') IS DISTINCT FROM 'string'
-                OR NOT iam.valid_authority_id(evidence->>'membershipId')
-                OR jsonb_typeof(evidence->'membershipResourceVersion') IS DISTINCT FROM 'number'
-                OR COALESCE(evidence->>'membershipResourceVersion','') !~ '^[1-9][0-9]{0,15}$')) THEN
-            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization policy evidence shape is invalid';
-        END IF;
-        IF NOT EXISTS(SELECT 1 FROM iam.policy_attachments AS attachment
-            JOIN iam.policies AS policy ON policy.id=attachment.policy_id
-            JOIN iam.policy_versions AS version ON version.policy_id=policy.id AND version.id=policy.default_version_id AND version.retired_at IS NULL
-            WHERE attachment.tenant_id=submitted_tenant_id AND attachment.id=evidence->>'attachmentId'
-              AND ((NOT evidence ? 'membershipId' AND attachment.target_id=submitted_subject_id AND attachment.target_kind=actor_type)
-                OR (actor_type='USER' AND attachment.target_kind='GROUP' AND attachment.authority_scope='TENANT'
-                    AND evidence ? 'membershipId' AND EXISTS(
-                        SELECT 1 FROM iam.group_memberships AS membership
-                        JOIN iam.groups AS g ON g.tenant_id=membership.tenant_id AND g.id=membership.group_id AND g.deleted_at IS NULL
-                        WHERE membership.tenant_id=submitted_tenant_id AND membership.id=evidence->>'membershipId'
-                          AND membership.group_id=attachment.target_id AND membership.user_id=submitted_subject_id
-                          AND membership.resource_version=(evidence->>'membershipResourceVersion')::bigint
-                          AND membership.removed_at IS NULL)))
-              AND attachment.resource_version=(evidence->>'resourceVersion')::bigint
-              AND attachment.revoked_at IS NULL AND policy.status='ACTIVE'
-              AND (policy.owner_tenant_id IS NULL OR policy.owner_tenant_id=submitted_tenant_id)
-              AND policy.id=evidence#>>'{version,policyId}' AND version.id=evidence#>>'{version,versionId}'
-              AND version.content_digest=evidence#>>'{version,contentDigest}'
-              AND evidence->'contractVersion'=to_jsonb(version.contract_version)
-              AND ((version.contract_version=1 AND NOT evidence ? 'compilation')
-                  OR (version.contract_version=2 AND evidence->'compilation'=version.compilation))
-              AND attachment.authority_scope=CASE WHEN platform_action THEN 'INSTALLATION'
-                  WHEN submitted_decision->>'action'='installation.verify' THEN 'INSTALLATION_PROBE' ELSE 'TENANT' END) THEN
-            RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='authorization policy evidence is not current for its subject';
-        END IF;
-        previous_attachment := evidence->>'attachmentId';
-    END LOOP;
-    IF actor_type='ROLE' THEN
-      IF submitted_boundary_evidence IS DISTINCT FROM '{"state":"NOT_APPLICABLE"}'::jsonb THEN
-        RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='role cannot submit a user boundary'; END IF;
-    ELSE
-      PERFORM iam.assert_current_user_boundary_evidence(submitted_tenant_id,submitted_subject_id,
-        submitted_decision->>'action',submitted_boundary_evidence);
-    END IF;
-    expected_result := CASE WHEN decision_allowed THEN 'ALLOWED' ELSE 'DENIED' END;
-    IF submitted_decision->>'reason' IS DISTINCT FROM expected_result
-       OR (decision_allowed AND (
-            NOT (submitted_decision ? 'subject')
-            OR jsonb_typeof(submitted_decision->'subject') <> 'object'
-            OR submitted_decision->'subject' IS DISTINCT FROM expected_subject
-            OR (NOT platform_action AND (
-                submitted_decision ? 'installationId'
-                OR submitted_decision->>'tenantId' IS DISTINCT FROM submitted_tenant_id
-            ))
-            OR (platform_action AND (
-                submitted_decision ? 'tenantId'
-                OR jsonb_typeof(submitted_decision->'installationId') IS DISTINCT FROM 'string'
-                OR actor_type <> 'USER'
-                OR NOT EXISTS (
-                    SELECT 1 FROM iam.bootstrap_receipts AS receipt
-                     WHERE receipt.organization_id = submitted_tenant_id
-                       AND receipt.installation_id = submitted_decision->>'installationId'
-                )
-                OR NOT EXISTS (
-                    SELECT 1 FROM iam.policy_attachments AS binding
-                    JOIN iam.principals AS principal
-                      ON principal.tenant_id = binding.tenant_id AND principal.id = binding.target_id
-                     WHERE binding.tenant_id = submitted_tenant_id
-                       AND binding.target_id = submitted_subject_id
-                       AND binding.authority_scope = 'INSTALLATION'
-                       AND binding.revoked_at IS NULL
-                       AND NOT principal.must_change_password
-                )
-            ))
-        ))
-        OR (NOT decision_allowed AND (
-            submitted_decision ? 'tenantId' OR submitted_decision ? 'installationId' OR submitted_decision ? 'subject'
-       )) THEN
-        RAISE EXCEPTION USING
-            ERRCODE = '22023',
-            MESSAGE = 'authorization decision authority is invalid';
-    END IF;
-
-    PERFORM iam.assert_audit_event(
-        submitted_audit_event,
-        submitted_tenant_id,
-        'iam.authorization.decided',
-        'AUTHORIZATION_DECISION',
-        submitted_decision->>'id',
-        expected_result
-    );
-    IF submitted_audit_event->>'iamDecisionId' IS DISTINCT FROM
-            submitted_decision->>'id'
-       OR submitted_audit_event->>'requestId' IS DISTINCT FROM
-            submitted_decision->>'requestId'
-       OR submitted_audit_event->>'correlationId' IS DISTINCT FROM
-            submitted_decision->>'correlationId'
-       OR submitted_audit_event->'actor' IS DISTINCT FROM expected_subject THEN
-        RAISE EXCEPTION USING
-            ERRCODE = '22023',
-            MESSAGE = 'authorization Audit event authority is invalid';
-    END IF;
-
-    INSERT INTO iam.authorization_decisions (
-        tenant_id, id, principal_id, allowed, action_name, target_kind,
-        target_id, request_id, decided_at, document, policy_evidence, boundary_evidence,
-        contract_version, profile_product, profile_revision, profile_content_digest, resource_mode, collection_usage,
-        subject_type, role_id, source_principal_id, source_service_account_id, source_service_principal_id,
-        role_evidence, access_key_id
-    ) VALUES (
-        submitted_tenant_id,
-        submitted_decision->>'id',
-        CASE WHEN actor_type='ROLE' THEN NULL ELSE submitted_subject_id END,
-        decision_allowed,
-        submitted_decision->>'action',
-        submitted_decision#>>'{resource,kind}',
-        submitted_decision#>>'{resource,id}',
-        submitted_decision->>'requestId',
-        effective_now,
-        submitted_decision,
-        submitted_policy_evidence,
-        submitted_boundary_evidence,
-        7,
-        submitted_decision#>>'{profile,product}',
-        (submitted_decision#>>'{profile,revision}')::bigint,
-        submitted_decision#>>'{profile,contentDigest}',
-        submitted_decision->>'resourceMode',
-        submitted_decision->>'collectionUsage',
-        actor_type, CASE WHEN actor_type='ROLE' THEN submitted_subject_id ELSE NULL END,
-        CASE WHEN actor_type='ROLE' AND submitted_role_evidence->'authorityContractVersion'<>'3'::jsonb
-          THEN submitted_role_evidence->>'sourceUserId' ELSE NULL END,
-        CASE WHEN actor_type='ROLE' AND submitted_role_evidence->'authorityContractVersion'='3'::jsonb
-          THEN submitted_role_evidence#>>'{service,identity,organizationId}' ELSE NULL END,
-        CASE WHEN actor_type='ROLE' AND submitted_role_evidence->'authorityContractVersion'='3'::jsonb
-          THEN submitted_role_evidence->>'sourceServicePrincipalId' ELSE NULL END,
-        nullif(submitted_role_evidence,'null'::jsonb),
-        submitted_key_evidence->>'accessKeyId'
-    );
-    IF submitted_key_evidence<>'null'::jsonb THEN
-        PERFORM iam.record_access_key_evidence(submitted_tenant_id,submitted_subject_id,submitted_decision->>'id',submitted_key_evidence);
-    END IF;
-    INSERT INTO iam.audit_outbox (
-        tenant_id, event_id, event_document, next_attempt_at,
-        created_at, updated_at
-    ) VALUES (
-        submitted_tenant_id,
-        submitted_audit_event->>'eventId',
-        submitted_audit_event,
-        effective_now,
-        effective_now,
-        effective_now
-    );
+    PERFORM iam.record_authorization_batch(submitted_tenant_id,submitted_subject_id,
+        jsonb_build_array(jsonb_build_object('authorization',input_authorization,'audit',submitted_audit_event)),
+        submitted_policy_evidence,submitted_boundary_evidence,input_contract_version,submitted_role_evidence,submitted_key_evidence);
 END
 $function$;
 
@@ -4957,6 +5037,9 @@ GRANT EXECUTE ON FUNCTION iam.touch_session(text,text,text) TO matrix_iam_api;
 GRANT EXECUTE ON FUNCTION iam.revoke_other_sessions(text,text,text,jsonb) TO matrix_iam_api;
 GRANT EXECUTE ON FUNCTION iam.lookup_service(text) TO matrix_iam_api;
 GRANT EXECUTE ON FUNCTION iam.lookup_service_policies(text, text) TO matrix_iam_api;
+GRANT EXECUTE ON FUNCTION iam.record_authorization_batch(
+    text, text, jsonb, jsonb, jsonb, integer, jsonb, jsonb
+) TO matrix_iam_api;
 GRANT EXECUTE ON FUNCTION iam.record_authorization(
     text, text, jsonb, jsonb, jsonb, jsonb, integer, jsonb, jsonb
 ) TO matrix_iam_api;

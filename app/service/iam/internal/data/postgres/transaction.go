@@ -124,41 +124,71 @@ func cloneAuthorizationProfiles(values []iamv1.AuthorizationProfile) []iamv1.Aut
 // Historical resolution does not read or validate the current head. A changed
 // release cannot make committed evidence disappear or choose a newer meaning.
 func (value *transaction) LookupAuthorizationProfile(ctx context.Context, reference iamv1.AuthorizationProfileReference) (iamv1.AuthorizationProfile, bool, error) {
-	if iamv1.ValidateID("product", string(reference.Product)) != nil || reference.Revision == 0 || reference.Revision > 9007199254740991 ||
-		iamv1.ValidateDigest("contentDigest", reference.ContentDigest) != nil {
-		return iamv1.AuthorizationProfile{}, false, identityaccess.ErrInvalidArgument
+	profiles, found, err := value.lookupPolicyProfiles(ctx, []iamv1.AuthorizationProfileReference{reference})
+	if err != nil || !found {
+		return iamv1.AuthorizationProfile{}, false, err
 	}
-	// An exact locked head also proves this immutable version. A historical
-	// lookup never loads the current registry or changes the requested version.
-	if profile, found := value.currentProfilesByProduct[reference.Product]; found &&
-		iamv1.CheckAuthorizationProfileReference(profile, reference) == nil {
-		return iamv1.CloneAuthorizationProfile(profile), true, nil
+	return profiles[0], true, nil
+}
+
+// A policy may name several immutable product revisions. Pipeline the missing
+// lookups in declaration order, retaining each full tuple and its independent
+// byte check. This does not select a newer revision or load unrelated heads.
+func (value *transaction) lookupPolicyProfiles(ctx context.Context, references []iamv1.AuthorizationProfileReference) ([]iamv1.AuthorizationProfile, bool, error) {
+	if len(references) > iamv1.MaxPolicyCompilationProfiles {
+		return nil, false, identityaccess.ErrUnavailable
 	}
-	if profile, found := value.archivedProfiles[reference]; found {
-		return iamv1.CloneAuthorizationProfile(profile), true, nil
+	profiles := make([]iamv1.AuthorizationProfile, len(references))
+	var pending []int
+	var batch pgx.Batch
+	for i, ref := range references {
+		if iamv1.ValidateID("product", string(ref.Product)) != nil || ref.Revision == 0 || ref.Revision > 9007199254740991 ||
+			iamv1.ValidateDigest("contentDigest", ref.ContentDigest) != nil {
+			return nil, false, identityaccess.ErrInvalidArgument
+		}
+		// The current head is useful only when already locked and identical.
+		if profile, ok := value.currentProfilesByProduct[ref.Product]; ok && iamv1.CheckAuthorizationProfileReference(profile, ref) == nil {
+			profiles[i] = iamv1.CloneAuthorizationProfile(profile)
+		} else if profile, ok := value.archivedProfiles[ref]; ok {
+			profiles[i] = iamv1.CloneAuthorizationProfile(profile)
+		} else {
+			pending = append(pending, i)
+			batch.Queue("SELECT * FROM iam.lookup_authorization_profile($1,$2,$3)", ref.Product, ref.Revision, ref.ContentDigest)
+		}
 	}
-	var actual iamv1.AuthorizationProfileReference
-	var canonical string
-	err := value.tx.QueryRow(ctx, "SELECT * FROM iam.lookup_authorization_profile($1,$2,$3)", reference.Product, reference.Revision, reference.ContentDigest).
-		Scan(&actual.Product, &actual.Revision, &canonical, &actual.ContentDigest)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return iamv1.AuthorizationProfile{}, false, nil
+	if len(pending) == 0 {
+		return profiles, true, nil
 	}
-	if err != nil {
-		return iamv1.AuthorizationProfile{}, false, mapDatabaseError("read IAM immutable product registration", err)
+	results := value.tx.SendBatch(ctx, &batch)
+	defer results.Close()
+	for _, i := range pending {
+		var actual iamv1.AuthorizationProfileReference
+		var canonical string
+		err := results.QueryRow().Scan(&actual.Product, &actual.Revision, &canonical, &actual.ContentDigest)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, mapDatabaseError("read IAM immutable product registration", err)
+		}
+		if actual != references[i] {
+			return nil, false, identityaccess.ErrUnavailable
+		}
+		profiles[i], err = iamv1.DecodeCanonicalAuthorizationProfile(canonical, actual)
+		if err != nil {
+			return nil, false, identityaccess.ErrUnavailable
+		}
 	}
-	if actual != reference || int64(len(canonical)) > iamv1.MaxAuthorizationProfileBytes {
-		return iamv1.AuthorizationProfile{}, false, identityaccess.ErrUnavailable
-	}
-	profile, err := iamv1.DecodeCanonicalAuthorizationProfile(canonical, reference)
-	if err != nil {
-		return iamv1.AuthorizationProfile{}, false, identityaccess.ErrUnavailable
+	if err := results.Close(); err != nil {
+		return nil, false, mapDatabaseError("finish IAM immutable product registration read", err)
 	}
 	if value.archivedProfiles == nil {
 		value.archivedProfiles = make(map[iamv1.AuthorizationProfileReference]iamv1.AuthorizationProfile)
 	}
-	value.archivedProfiles[reference] = iamv1.CloneAuthorizationProfile(profile)
-	return profile, true, nil
+	for _, i := range pending {
+		value.archivedProfiles[references[i]] = iamv1.CloneAuthorizationProfile(profiles[i])
+	}
+	return profiles, true, nil
 }
 
 // This is only the private storage projection of the existing version. Raw
@@ -187,13 +217,9 @@ func (value *transaction) resolvePolicyVersion(ctx context.Context, stored store
 	} else {
 		references = version.Compilation.Profiles
 	}
-	profiles := make([]iamv1.AuthorizationProfile, 0, len(references))
-	for _, reference := range references {
-		profile, found, err := value.LookupAuthorizationProfile(ctx, reference)
-		if err != nil || !found {
-			return iamv1.PolicyVersion{}, nil, identityaccess.ErrUnavailable
-		}
-		profiles = append(profiles, profile)
+	profiles, found, err := value.lookupPolicyProfiles(ctx, references)
+	if err != nil || !found {
+		return iamv1.PolicyVersion{}, nil, identityaccess.ErrUnavailable
 	}
 	if version.ContractVersion == iamv1.PolicyVersionLegacyContract {
 		return version, profiles, nil
@@ -825,9 +851,8 @@ func (value *transaction) decodeAttachedPolicies(ctx context.Context, encoded []
 	return policies, nil
 }
 
-// RecordAuthorizations keeps each decision and its audit event in the
-// existing serializable transaction. Pipeline the individual checked writes,
-// never their results. Closing a batch drains every result before commit.
+// RecordAuthorizations writes decisions and audit events in the caller's
+// serializable transaction. A failure in any group rolls back the whole call.
 func (value *transaction) RecordAuthorizations(ctx context.Context, mutations ...identityaccess.AuthorizationMutation) error {
 	if len(mutations) == 0 || len(mutations) > iamv1.MaxAuthorizationBatchItems {
 		return identityaccess.ErrInvalidArgument
@@ -844,7 +869,16 @@ func (value *transaction) RecordAuthorizations(ctx context.Context, mutations ..
 
 func (value *transaction) writeAuthorizationGroup(ctx context.Context, mutations []identityaccess.AuthorizationMutation) (int, error) {
 	const record = "SELECT iam.record_authorization($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6::jsonb, $7::integer, $8::jsonb, $9::jsonb)"
+	const recordWindow = "SELECT iam.record_authorization_batch($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6::integer, $7::jsonb, $8::jsonb)"
+	type decisionPair struct {
+		Authorization json.RawMessage `json:"authorization"`
+		Audit         json.RawMessage `json:"audit"`
+	}
 	var batch pgx.Batch
+	first := mutations[0]
+	shared := len(mutations) > 1 && first.Subject.Type == iamv1.SubjectUser && first.Subject.AccessKeyID == ""
+	var pairs []decisionPair
+	var policy, boundary []byte
 	// Bound retained JSON for large policy evidence to one group plus
 	// the final entry. A failure in any group rolls back the whole batch.
 	const groupBytes = 1 << 20
@@ -887,6 +921,16 @@ func (value *transaction) writeAuthorizationGroup(ctx context.Context, mutations
 			encoded[index] = data
 			size += len(data)
 		}
+		// Equality includes attachment order, memberships, policy versions
+		// and the complete boundary. Mixed evidence retains individual checks.
+		if shared {
+			if policy == nil {
+				policy, boundary = encoded[2], encoded[3]
+			}
+			shared = mutation.AccountID == first.AccountID && mutation.Subject == first.Subject &&
+				bytes.Equal(policy, encoded[2]) && bytes.Equal(boundary, encoded[3])
+			pairs = append(pairs, decisionPair{Authorization: encoded[0], Audit: encoded[1]})
+		}
 		batch.Queue(record, string(mutation.AccountID), mutation.Subject.ID, encoded[0], encoded[1],
 			encoded[2], encoded[3], authorizationDecisionContractVersion, encoded[4], encoded[5])
 		if size >= groupBytes {
@@ -894,9 +938,18 @@ func (value *transaction) writeAuthorizationGroup(ctx context.Context, mutations
 		}
 	}
 	var err error
-	if batch.Len() == 1 {
+	switch {
+	case batch.Len() == 1:
 		_, err = value.tx.Exec(ctx, record, batch.QueuedQueries[0].Arguments...)
-	} else {
+	case shared:
+		items, encodeErr := json.Marshal(pairs)
+		if encodeErr != nil {
+			return 0, identityaccess.ErrUnavailable
+		}
+		defer clear(items)
+		_, err = value.tx.Exec(ctx, recordWindow, string(first.AccountID), first.Subject.ID,
+			items, policy, boundary, authorizationDecisionContractVersion, []byte("null"), []byte("null"))
+	default:
 		err = value.tx.SendBatch(ctx, &batch).Close()
 	}
 	return batch.Len(), mapSubjectDatabaseError("record IAM authorization", err)
