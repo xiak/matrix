@@ -87,6 +87,10 @@ export type InspectAuthenticatorRecoveryCommand = {
 };
 
 export interface IamRepository {
+  federation?: {
+    start(accountId: string, providerId: string): Promise<string>;
+    logout(credential: string): Promise<string | null>;
+  };
   restoreSession?(includeIdentity?: boolean): Promise<RestoredSession | null>;
   login(command: LoginCommand): Promise<LoginResult>;
   authenticationChallenges?: {

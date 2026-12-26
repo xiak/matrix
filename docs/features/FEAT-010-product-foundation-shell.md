@@ -233,6 +233,30 @@ another portal. Moving from administration to an enterprise requires a
 separate sign-in. This presentation rule leaves IAM grants and server-side
 authorization unchanged.
 
+The optional Keycloak managed product uses the installed service directory,
+quota and instance workflow. Installing an instance alone never establishes
+IAM trust. An installation administrator registers allowed OIDC or SAML
+issuers and their private protocol settings outside the console. A local
+tenant root can inspect its own providers at `/console/access/providers/`
+and configure user sign-in at `/console/access/user-sso/`. Platform operators,
+ordinary IAM users, enterprise administrators and assumed roles cannot use
+these tenant configuration routes. Role SSO remains a read-only preview.
+
+An administrator explicitly binds each provider's stable subject to an
+existing eligible IAM user in that account. The UI reads the complete user
+directory before editing, preserves stale bindings for inspection and
+removal, and confirms the complete replacement against the observed version.
+An unavailable provider or conflicting write requires a fresh selection or
+read. A browser cannot supply an issuer, endpoint, key or permission grant.
+
+Enterprise sign-in asks for an account ID and provider ID without enumerating
+tenants. IAM owns protocol processing and delivers a browser session to the
+existing console. The UI follows only HTTPS destinations from same-origin
+IAM responses. It shows the verified sign-in source in the account menu and
+uses federated logout for that session. A local-only logout reports that the
+external session may remain active. Password, challenge and role-session
+flows keep their existing authorities.
+
 The standalone overview reads discovery through the current IAM browser
 session. A cookie is insufficient without the matching page reference and
 the sealed origin checks. An empty list is a valid result. A missing list,
@@ -261,7 +285,7 @@ explicitly admitted tenant service can expose a PostgreSQL offering.
 
 | Execution boundary | Admitted service IDs | Owner of runtime behavior |
 | --- | --- | --- |
-| Managed services | `mysql`, `postgresql`, `rabbitmq`, `redis`, `elasticsearch`, `logstash`, `kibana` | A trusted adapter executes only selected providers. Each supplier signs its own image package. |
+| Managed services | `mysql`, `postgresql`, `rabbitmq`, `redis`, `elasticsearch`, `logstash`, `kibana`, `keycloak` | A trusted adapter executes only selected providers. Each supplier signs its own image package. |
 | Application hosting | `APPLICATION_PAAS` | [Application execution](FEAT-004-compose-application-execution.md) owns deployments, placement, capacity and workload secrets. |
 | DevOps | `DEVOPS` | [Repository delivery](FEAT-009-repository-delivery.md) owns source access, pipeline runs, runner identity and receipts. |
 
@@ -413,6 +437,23 @@ tenant-authority, offline, upgrade/rollback/recovery, and
 `git diff --check` gates pass on the same committed worktree.
 
 ## Current implementation evidence
+
+In an isolated Chromium run, the local tenant root used the console to
+configure OIDC and SAML against managed Keycloak. A mismatched SAML subject
+returned a generic failure and the session check returned HTTP 401. After
+the root replaced the binding with the persistent NameID, both protocols
+returned the expected tenant, member and provider. For each protocol,
+reopening the group directory in a single session showed denial, access
+after group assignment, and denial after removal. Enterprise administrators
+and regular members could not open trust settings and sent no provider
+directory requests. Both logout flows ended the Matrix session and the
+next sign-in required credentials at Keycloak. A second tab also signed out
+when the OIDC session ended.
+
+Chromium exercised sign-in and logout on both UI profiles. On each profile,
+the provider list, role preview, user binding editor, add dialog and
+provider selector fit the viewport with touch input at widths of 320, 360
+and 390 CSS pixels. The 320-pixel checks covered both Chinese and English.
 
 The inbox feature was exercised in an isolated development environment
 before integration into the main shell.

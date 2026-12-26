@@ -17,6 +17,7 @@ import { accountAccessViews, type AccountAccessView, type AccountIdentity } from
 import { LivePersonalSecuritySettings } from "@/features/auth/renderers/LivePersonalSecuritySettings";
 import { OwnSessionsPage } from "@/features/auth/renderers/OwnSessionsPage";
 import { LiveRoleSelfService } from "@/features/auth/renderers/LiveRoleSelfService";
+import { TenantFederation } from "@/features/auth/renderers/AccessIdentity";
 import { LoginRenderer } from "@/features/auth/renderers/LoginRenderer";
 import { companiesHref, Enterprises } from "@/features/enterprise/renderers/Enterprises";
 import { OrganizationWorkspace } from "@/features/enterprise/renderers/OrganizationWorkspace";
@@ -52,6 +53,7 @@ const creationView: Partial<Record<AccountAccessView, AccountAccessView>> = {
 const accessHref = (view: AccountAccessView) => view === "overview" ? "/console/access/" : "/console/access/" + view + "/";
 const menuIcons = {
   users: Users, groups: Group, roles: ShieldCheck, policies: FileText, "service-authorizations": Workflow,
+  providers: Building2, "user-sso": KeyRound,
   keys: KeyRound, "access-analysis": Activity, "security-reports": ClipboardList, sessions: Monitor,
   settings: ShieldCheck, "role-access": KeyRound
 } satisfies Partial<Record<AccountAccessView, LucideIcon>>;
@@ -207,6 +209,7 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
     onBrowse={(menu) => menu === "products" ? setBrowsed(true) : setAccountOpened(true)}
     home={home} manageAccount={manageAccount} auditHref={auditHref} links={directoryLinks} products={productNavigation} empty={inventoryMessage}
     identity={{ loginName: role.identity?.role.name ?? session.current?.loginName ?? "", accountType: roleLabel,
+      federation: roleMode ? undefined : identity?.federation,
       principalId: role.identity?.role.id ?? identity?.user.id ?? "", tenant: platform ? { name: t("platform") } : { name: accountName, id: tenant } }} />;
   const allowedView = platform ? iamView === "tenants" : Boolean(access?.views.has(iamView) &&
     (iamView !== "overview" || manageAccount) && (iamView !== "role-access" || role.supported) && (iamView !== "settings" ||
@@ -264,6 +267,12 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
       productPage ? loading ? waiting : blocked :
       section === "audit" ? audit.loading ? waiting : auditHref ? <AuditWorkspace platform={platform} tenantId={tenant} /> : blocked :
       personal ? iamView === "sessions" ? <OwnSessionsPage /> : <LivePersonalSecuritySettings /> :
+      section === "access" && (iamView === "providers" || iamView === "user-sso") ?
+        allowedView && !roleMode && owner && identity && !identity.federation ?
+          <TenantFederation key={JSON.stringify([iamView, query.get("provider")])} view={iamView} identity={identity}
+            initialProvider={iamView === "user-sso" ? query.get("provider") : null}
+            onConfigure={id => navigation.navigate(accessHref("user-sso") + "?provider=" + encodeURIComponent(id))} />
+          : blocked :
       section === "access" ? allowedView ? <AccountAccessProvider key={platform && query.get("action") === "create" ? "create" : "directory"}
         directoryScope={platform ? "platform" : "account"}
         active={directoryActive} takeInitialIdentity={takeInitialIdentity} usersFirst={iamView === "users"}>

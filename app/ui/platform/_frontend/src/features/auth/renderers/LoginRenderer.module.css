@@ -124,6 +124,8 @@
   .footer { justify-content: center; padding: 1rem 1.25rem; text-align: center; }
 }
 @media (max-width: 37.5em) {
+  .signInMethods { gap: var(--xiak-spacing-narrow); }
+  .signInMethods [role="tab"] { flex: 1 0 auto; padding-inline: var(--xiak-spacing-narrow); }
   .header { padding-inline: 1rem; }
   .mobileBrand { width: 8.25rem; min-width: 0; flex-shrink: 1; }
   .main { padding: 1.25rem 1rem; }
@@ -134,6 +136,15 @@
   .recoverySecret button { width: 100%; }
   .previewCodeList { grid-template-columns: 1fr; }
   .footer { flex-direction: column; }
+}
+@media (max-width: 23em) {
+  .signInMethods { gap: var(--xiak-spacing-micro); }
+  .signInMethods [role="tab"] {
+    padding-inline: var(--xiak-spacing-micro);
+    min-inline-size: 2.25rem;
+    font-size: var(--xiak-font-size-small);
+  }
+  .loginCard { padding-inline: 1rem; }
 }
 @media (max-width: 21em) {
   .formatHelp > button > span { display: none; }

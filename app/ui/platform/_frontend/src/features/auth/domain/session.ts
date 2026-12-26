@@ -49,6 +49,7 @@ export type OtherSessionsRevocation = {
 export type AuthenticatedSession = {
   loginName: string;
   session: SessionSummary;
+  federation?: AccountIdentity["federation"];
 };
 
 export type LoginAuthenticationChallenge = {

@@ -4,7 +4,7 @@ import type { ConsoleNavigationItemScene, ExperienceIconKind, NavigationIconKind
 
 // Categories help discovery; only services with an owned workspace are entries.
 // Features such as pipelines, alerts and log topics stay inside their service.
-export const serviceCategories = ["applications", "databases", "analytics", "middleware", "delivery", "management"] as const;
+export const serviceCategories = ["applications", "databases", "analytics", "middleware", "delivery", "security", "management"] as const;
 export type ServiceCategory = typeof serviceCategories[number];
 
 export const serviceDirectory = [

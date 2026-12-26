@@ -16,6 +16,7 @@ import styles from "./AccountMenu.module.css";
 
 export type AccountIdentity = Readonly<{
   accountType: string;
+  federation?: { protocol: "OIDC" | "SAML"; providerId: string };
   loginName: string;
   principalId: string;
   tenant: Readonly<{
@@ -153,6 +154,10 @@ export function AccountMenu({ identity, showIdentity, platform, administration =
                   </dd>
                 </div>
                 <div><dt>{t("type")}</dt><dd>{identity.accountType}</dd></div>
+                {identity.federation && <div><dt>{t("signInMethod")}</dt><dd>
+                  <strong>SSO · {identity.federation.protocol}</strong>
+                  <span title={identity.federation.providerId}>{identity.federation.providerId}</span>
+                </dd></div>}
               </dl>
             </PanelSections.Section>
 
@@ -184,7 +189,7 @@ export function AccountMenu({ identity, showIdentity, platform, administration =
                   ref={(node) => { items.current[logoutIndex] = node; }}
                   role="menuitem"
                   tabIndex={activeItem === logoutIndex ? 0 : -1}
-                  title={t(roleSessionActive ? "exitRoleHint" : "logoutHint")}
+                  title={t(roleSessionActive ? "exitRoleHint" : identity.federation ? "ssoLogoutHint" : "logoutHint")}
                   type="button"
                 >
                   <LogOut aria-hidden="true" className={styles.menuIcon} />

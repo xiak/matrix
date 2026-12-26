@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl";
 import { ArrowRight, CircleHelp } from "lucide-react";
 import { Button, FormField, Alert, Input, PasswordInput, Tabs } from "@ui/xiak";
 import { useSession } from "../application/SessionProvider";
+import { validProviderId } from "../domain/accounts";
 import { uxPreviewEnabled } from "@/infrastructure/runtime/uxPreviewMode";
 import { preparePreviewPersonalMfaDemo } from "../repositories/previewIamRepository";
 import styles from "./LoginRenderer.module.css";
@@ -60,15 +61,30 @@ export function AccountLoginForm({ returnTo, onPreviewEnrollment }: { returnTo: 
   const router = useRouter();
   const session = useSession();
   const t = useTranslations("Auth");
-  const [mode, setMode] = useState<"primary" | "subaccount">("primary");
-  const [loginName, setLoginName] = useState("admin");
+  const [callback, setCallback] = useState(() => {
+    if (!session.startFederation) return null;
+    if (returnTo === "/console/?sso=failed") return "failed";
+    if (returnTo === "/console/?sso=local-logout") return "localLogout";
+    return returnTo === "/console/?sso=logout" ? "logout" : null;
+  });
+  const [mode, setMode] = useState<"primary" | "subaccount" | "federated">(callback ? "federated" : "primary");
+  const [loginName, setLoginName] = useState(callback ? "" : "admin");
+  const [accountId, setAccountId] = useState("");
+  const [providerId, setProviderId] = useState("");
+  const validAccount = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(accountId);
+  const validProvider = validProviderId(providerId);
+  useEffect(() => {
+    if (callback && window.location.pathname === "/console/" && window.location.search === returnTo.slice("/console/".length)) {
+      window.history.replaceState(window.history.state, "", "/console/");
+    }
+  }, [callback, returnTo]);
   const [password, setPassword] = useState("");
   const [formError, setFormError] = useState<"primaryIdentifier" | "childIdentifier" | null>(null);
   const [submission, setSubmission] = useState<"login" | "preview" | "mfa" | null>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const passwordInput = useRef<HTMLInputElement>(null);
   const busy = session.phase === "authenticating";
-  const error = formError ?? session.error;
+  const error = formError ?? session.error ?? (callback === "failed" ? "federationFailed" : null);
   const invalidCredentials = error === "invalidCredentials";
   const wrongMode = (mode === "subaccount") !== loginName.includes("@");
   const invalidName = (Boolean(formError) && wrongMode) || error === "invalidLoginFormat";
@@ -81,7 +97,8 @@ export function AccountLoginForm({ returnTo, onPreviewEnrollment }: { returnTo: 
   }, [busy, invalidName, invalidCredentials]);
 
   function changeMode(next: string) {
-    if ((next !== "primary" && next !== "subaccount") || busy) return;
+    if ((next !== "primary" && next !== "subaccount" && next !== "federated") || busy) return;
+    setCallback(null);
     setMode(next);
     setLoginName("");
     setPassword("");
@@ -129,16 +146,39 @@ export function AccountLoginForm({ returnTo, onPreviewEnrollment }: { returnTo: 
   return <>
     <div className={`${styles.cardHeading} ${styles.loginHeading}`}>
       <h1>{t("welcome")}</h1>
-      <p aria-hidden={error ? true : undefined}>{t("welcomeHint")}</p>
+      <p aria-hidden={error ? true : undefined} role={callback && !error ? "status" : undefined}>
+        {callback === "logout" || callback === "localLogout" ? t(`sso.${callback}`) :
+          mode === "federated" ? t("sso.hint") : t("welcomeHint")}
+      </p>
       {error ? <Alert className={styles.loginError} id="login-error" status="danger">{t(`errors.${error}`)}</Alert> : null}
     </div>
     <Tabs.Root value={mode} onValueChange={changeMode}>
-      <Tabs.List aria-label={t("mode")}>
+      <Tabs.List aria-label={t("mode")} className={session.startFederation ? styles.signInMethods : undefined}>
         <Tabs.Trigger disabled={busy} value="primary">{t("primary")}</Tabs.Trigger>
         <Tabs.Trigger disabled={busy} value="subaccount">{t("subaccount")}</Tabs.Trigger>
+        {session.startFederation && <Tabs.Trigger disabled={busy} value="federated">{t("sso.label")}</Tabs.Trigger>}
       </Tabs.List>
       <Tabs.Content value={mode}>
-        <form aria-busy={busy} aria-describedby={error ? "login-error" : undefined} className={styles.form} id="login-form" onSubmit={submitLogin}>
+        {mode === "federated" ? <form aria-busy={busy} aria-describedby={error ? "login-error" : undefined}
+          className={styles.form} id="sso-form" onSubmit={event => {
+            event.preventDefault();
+            if (busy || !validProvider || !validAccount) return;
+            void session.startFederation?.(accountId, providerId);
+          }}>
+          <FormField id="sso-account" label={t("sso.account")}>
+            <Input autoCapitalize="none" autoComplete="off" id="sso-account" controlSize="large"
+              disabled={busy} maxLength={128} required spellCheck={false} invalid={!!accountId && !validAccount}
+              placeholder={t("sso.accountExample")} name="accountId" value={accountId} onChange={e => setAccountId(e.target.value)} />
+          </FormField>
+          <FormField id="sso-provider" label={t("sso.provider")}>
+            <Input autoCapitalize="none" autoComplete="off" id="sso-provider" controlSize="large"
+              disabled={busy} maxLength={63} required spellCheck={false} invalid={!!providerId && !validProvider}
+              placeholder={t("sso.providerExample")} name="providerId" value={providerId} onChange={e => setProviderId(e.target.value)} />
+          </FormField>
+          <Button block disabled={busy || !validAccount || !validProvider} loading={busy} size="large" type="submit">
+            {t(busy ? "sso.redirecting" : "sso.continue")}{!busy && <ArrowRight aria-hidden />}
+          </Button>
+        </form> : <form aria-busy={busy} aria-describedby={error ? "login-error" : undefined} className={styles.form} id="login-form" onSubmit={submitLogin}>
           <FormField id="login-name" label={t(mode === "primary" ? "loginName" : "childLoginName")}
             labelAction={mode === "subaccount" ? <LoginNameHelp /> : null}>
             <Input ref={nameInput} controlSize="large" aria-describedby={nameDescription} invalid={invalidName}
@@ -160,7 +200,7 @@ export function AccountLoginForm({ returnTo, onPreviewEnrollment }: { returnTo: 
           <Button block disabled={busy || !loginName.trim() || !password} size="large" type="submit" loading={busy && submission === "login"}>
             {t(busy && submission === "login" ? "signingIn" : "signIn")}{!busy ? <ArrowRight aria-hidden="true" /> : null}
           </Button>
-        </form>
+        </form>}
       </Tabs.Content>
     </Tabs.Root>
     {uxPreviewEnabled ? <div className={styles.previewEntry}>

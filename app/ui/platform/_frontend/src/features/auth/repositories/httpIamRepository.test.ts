@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
-import { httpAccountRepository, httpIamRepository, personalNotifications } from "./httpIamRepository";
+import { httpAccountRepository, httpFederationRepository, httpIamRepository, personalNotifications } from "./httpIamRepository";
 import type { AccountLifecycleIntent, AccountPolicyDetail, UserManagementIntent } from "../domain/accounts";
 
 const apiVersion = "iam.matrix.xiak.com/v1";
@@ -475,6 +475,57 @@ function firstRequest(fetcher: ReturnType<typeof reply>) {
 }
 
 afterEach(() => { vi.unstubAllGlobals(); });
+
+describe("user federation transport", () => {
+  const path = "/api/iam/v1/auth/federation";
+  const credential = "mxb1.s." + "c".repeat(64);
+  const redirectUrl = "https://login.example.test/realms/tenant/authorize?state=opaque";
+  const provider = { protocol: "OIDC", providerId: "work", issuer: "https://login.example.test/realms/tenant",
+    displayName: "Work", version: 1, enabled: true, bindings: [{ subject: "case.Key", userId: "alex" }] };
+
+  it("starts anonymously and uses the browser reference only at logout", async () => {
+    const start = reply({ redirectUrl });
+    await expect(httpIamRepository.federation!.start("company", "work")).resolves.toBe(redirectUrl);
+    expect(firstRequest(start)).toMatchObject([path + "/start", { method: "POST", credentials: "same-origin", redirect: "error",
+      headers: { "Matrix-Browser-Transport": "cookie", "Content-Type": "application/json" } }]);
+    expect(firstRequest(start)[1].headers.Authorization).toBeUndefined();
+    expect(requestBody(start)).toEqual({ accountId: "company", providerId: "work" });
+    const end = reply({ redirectUrl });
+    await expect(httpIamRepository.federation!.logout(credential)).resolves.toBe(redirectUrl);
+    expect(firstRequest(end)).toMatchObject([path + "/logout", { method: "POST", credentials: "same-origin", redirect: "error",
+      headers: { "Matrix-Browser-Transport": "cookie", Authorization: "MatrixSession " + credential } }]);
+    expect(requestBody(end)).toEqual({ requestId: expect.stringMatching(/^ui-logout-/) });
+  });
+  it.each(["http://idp.example", "https://user@idp.example", "//idp.example", "javascript:void(0)", "https://idp.example/#access_token=test"])(
+    "ignores untrusted destinations such as %s", async redirectUrl => {
+      reply({ redirectUrl });
+      await expect(httpIamRepository.federation!.start("company", "saml")).rejects.toThrow();
+      reply({ redirectUrl });
+      await expect(httpIamRepository.federation!.logout(credential)).resolves.toBeNull();
+    });
+
+  it("bounds provider and binding lists and submits only a versioned subject-to-user replacement", async () => {
+    const signal = new AbortController().signal;
+    for (const providers of [[provider, provider], [{ ...provider, secret: "private" }], [{ ...provider, protocol: "OTHER" }],
+      [{ ...provider, bindings: [...provider.bindings, { subject: "other", userId: "alex" }] }],
+      [{ ...provider, bindings: [{ subject: "space here", userId: "alex" }] }]]) {
+      reply({ providers });
+      await expect(httpFederationRepository.list(credential, signal)).rejects.toThrow();
+    }
+    const command = { requestId: "ui-confirm", enabled: true, expectedVersion: 0, bindings: provider.bindings };
+    const save = reply({ providers: [provider] });
+    await expect(httpFederationRepository.replace(credential, "../other", command)).rejects.toThrow();
+    await expect(httpFederationRepository.replace(credential, "logout", command)).rejects.toThrow();
+    await expect(httpFederationRepository.replace(credential, "start", command)).rejects.toThrow();
+    await expect(httpFederationRepository.replace(credential, "work", { ...command, bindings: [] })).rejects.toThrow();
+    expect(save).not.toHaveBeenCalled();
+    await expect(httpFederationRepository.replace(credential, "work", command)).resolves.toEqual([provider]);
+    expect(firstRequest(save)[0]).toBe(path + "/work");
+    expect(requestBody(save)).toEqual(command);
+    reply({ providers: [{ ...provider, version: 0 }] });
+    await expect(httpFederationRepository.replace(credential, "work", command)).rejects.toThrow();
+  });
+});
 
 const group = { apiVersion, kind: "Group", id: "group-build", accountId: account.id, name: "Build operators", resourceVersion: 1, createdAt: timestamp, updatedAt: timestamp };
 const groupAttachment = { ...tenantAttachment, id: "attachment-group", target: { kind: "GROUP", id: group.id } };
@@ -2190,6 +2241,18 @@ describe("IAM HTTP account boundary", () => {
     expect(firstRequest(fetcher)[1]).toMatchObject({ credentials: "same-origin", cache: "no-store", headers: { "Matrix-Browser-Transport": "cookie" } });
     const identity = { apiVersion, kind: "CurrentIdentity", account, user, identityKind: "USER", policySources: [], permissionBoundary, capabilities: currentCapabilities() };
     const projected = { ...restored, session: { ...restored.session, principalId: user.id }, identity };
+    for (const protocol of ["OIDC", "SAML"]) {
+      const federation = { providerId: "work", protocol };
+      reply({ ...projected, identity: { ...identity, federation } });
+      await expect(httpIamRepository.restoreSession!(true)).resolves.toMatchObject({ identity: { federation } });
+      reply({ ...identity, federation });
+      await expect(httpAccountRepository.currentIdentity(restored.browserCredential)).resolves.toMatchObject({ federation });
+    }
+    for (const federation of [null, { providerId: "bad/id", protocol: "SAML" }, { providerId: "work", protocol: "OTHER" },
+      { providerId: "work", protocol: "SAML", subject: "private" }]) {
+      reply({ ...projected, identity: { ...identity, federation } });
+      await expect(httpIamRepository.restoreSession!(true)).rejects.toThrow();
+    }
     const consoleFetch = reply(projected);
     await expect(httpIamRepository.restoreSession!(true)).resolves.toMatchObject({ identity: { user: { id: user.id } } });
     expect(firstRequest(consoleFetch)[1]).toMatchObject({ headers: { "Matrix-Browser-Identity": "current" } });
