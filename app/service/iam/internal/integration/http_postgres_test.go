@@ -1659,7 +1659,27 @@ func TestIAMPolicyAuthorityStoragePostgres(t *testing.T) {
 		t.Fatal("same-revision conflict exposed partial IAM state")
 	}
 	applyIAMSchema(t, ctx, admin)
+	// Model a used installation where earlier readers took row locks.
+	if _, err := admin.Exec(ctx, `SELECT singleton FROM iam.authentication_recovery_state FOR SHARE;
+		SELECT product FROM iam.authorization_profile_heads FOR SHARE`); err != nil {
+		t.Fatal(err)
+	}
 	applyIAMSchema(t, ctx, admin)
+	t.Run("checking upgraded authority metadata needs no writing transaction", func(t *testing.T) {
+		read, err := admin.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Rollback(ctx)
+		if _, err := read.Exec(ctx, "SELECT iam.assert_authentication_open()"); err != nil {
+			t.Fatal(err)
+		}
+		var clean bool
+		if err := read.QueryRow(ctx, `SELECT count(*)>0 AND pg_current_xact_id_if_assigned() IS NULL
+			FROM iam.current_authorization_profiles()`).Scan(&clean); err != nil || !clean {
+			t.Fatal("clean authority metadata read took a transaction ID or lost declarations", err)
+		}
+	})
 	t.Run("authority identifiers match the IAM wire contract", func(t *testing.T) {
 		candidates := []string{"", "a", "1.A_b:c-d", "甲", "aé", "a\n", strings.Repeat("x", 127),
 			strings.Repeat("9", 128), "a" + strings.Repeat(":", 127), strings.Repeat("a", 129)}
@@ -3621,6 +3641,7 @@ func proveAuthorizationProfileRegistry(t *testing.T, ctx context.Context, dsn st
 		"ALTER TABLE iam.authorization_decisions ALTER COLUMN contract_version SET DEFAULT 1",
 		"ALTER TABLE iam.authorization_decisions ALTER COLUMN contract_version DROP NOT NULL",
 		"ALTER TABLE iam.authorization_decisions DROP CONSTRAINT authorization_decision_contract_valid",
+		"ALTER TABLE iam.authorization_decisions DISABLE TRIGGER authorization_decision_profile_is_bound",
 		"ALTER TABLE iam.authorization_decisions DISABLE TRIGGER authorization_decisions_are_immutable",
 		"ALTER TABLE iam.authorization_decisions DISABLE TRIGGER authorization_decisions_cannot_be_truncated",
 	} {
@@ -3646,6 +3667,42 @@ func proveAuthorizationProfileRegistry(t *testing.T, ctx context.Context, dsn st
 	if err := iammigration.Verify(ctx, admin); err != nil {
 		t.Fatal("registry boundary drift fixture changed the installed authority")
 	}
+	t.Run("archived action rejects a mismatched last target in a statement", func(t *testing.T) {
+		// Exercise the storage guard independently of record_authorization_batch.
+		// Valid clones and the invalid last item have internally consistent
+		// columns and documents. Only the archive knows the declared kind.
+		for _, badPosition := range []int{0, 50} {
+			tx, err := admin.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tag, err := tx.Exec(ctx, `WITH source AS (
+				SELECT * FROM iam.authorization_decisions
+				WHERE contract_version=iam.authorization_decision_contract_version() AND allowed AND resource_mode='INSTANCE'
+				ORDER BY id LIMIT 1
+			), candidates AS (
+				SELECT d.*,n,'archive-test-'||n AS new_id,
+					CASE WHEN n=$1 THEN 'UNDECLARED' ELSE target_kind END AS new_kind
+				FROM source d CROSS JOIN generate_series(1,50) n
+			)
+			INSERT INTO iam.authorization_decisions
+			SELECT (jsonb_populate_record(NULL::iam.authorization_decisions, to_jsonb(c) || jsonb_build_object(
+				'id',new_id,'target_kind',new_kind,'document',
+				jsonb_set(jsonb_set(document,'{id}',to_jsonb(new_id)),'{resource,kind}',to_jsonb(new_kind))))).*
+			FROM candidates c ORDER BY n`, badPosition)
+			_ = tx.Rollback(ctx)
+			if badPosition == 0 {
+				if err != nil || tag.RowsAffected() != 50 {
+					t.Fatal("valid archive control did not insert 50 decisions", err)
+				}
+				continue
+			}
+			var failure *pgconn.PgError
+			if !errors.As(err, &failure) || failure.Code != "23514" {
+				t.Fatal("archive guard missed the last target", err)
+			}
+		}
+	})
 	// A checked authorization transaction holds the selected head until commit.
 	// Prove the competing publisher actually reaches PostgreSQL and is blocked,
 	// rather than relying on goroutine scheduling or an incidental sleep.
@@ -3670,7 +3727,30 @@ func proveAuthorizationProfileRegistry(t *testing.T, ctx context.Context, dsn st
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// A serializable snapshot can precede publication even when checking
+	// the current set for the first time after the new revision committed.
+	staleReader, err := pgx.ConnectConfig(ctx, admin.Config().Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer staleReader.Close(context.Background())
+	stale, err := staleReader.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stale.Rollback(ctx)
+	if _, err := stale.Exec(ctx, "SELECT count(*) FROM iam.authorization_profile_heads"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := admin.Exec(ctx, `UPDATE iam.authorization_profile_heads SET revision=$2,adopted_at=transaction_timestamp() WHERE product=$1`, future.Product, future.Revision); err != nil {
+		t.Fatal(err)
+	}
+	_, staleErr := stale.Exec(ctx, "SELECT * FROM iam.current_authorization_profiles()")
+	var staleFailure *pgconn.PgError
+	if !errors.As(staleErr, &staleFailure) || staleFailure.Code != "40001" {
+		t.Fatal("old snapshot accepted obsolete authority heads", staleErr)
+	}
+	if err := stale.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if !errors.Is(checkCurrent(), identityaccess.ErrUnavailable) {

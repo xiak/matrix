@@ -326,7 +326,7 @@ BEGIN
     IF NOT FOUND OR scan.worker_id IS DISTINCT FROM worker OR scan.fence IS DISTINCT FROM lease_fence
       OR scan.lease_expires_at IS DISTINCT FROM original.lease_expires_at OR scan.lease_expires_at<=effective_now THEN
       RAISE EXCEPTION USING ERRCODE='P0002',MESSAGE='access analysis lease is stale'; END IF;
-    PERFORM 1 FROM iam.authentication_recovery_state s WHERE s.singleton FOR SHARE;
+    PERFORM iam.lock_authentication_state();
     current_snapshot:=iam.access_analysis_snapshot(tenant,original.analyzer_id,
       (original.snapshot_document->>'observedAt')::timestamptz,original.after_type,original.after_target_id);
     IF current_snapshot IS DISTINCT FROM original.snapshot_document
@@ -545,8 +545,8 @@ BEGIN
         FOR UPDATE OF a SKIP LOCKED
     LOOP
       PERFORM set_config('matrix.iam_tenant_id',candidate.tenant_id,true);
-      SELECT s.epoch INTO current_epoch FROM iam.authentication_recovery_state s WHERE s.singleton FOR SHARE;
-      IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='55000',MESSAGE='authentication recovery state is unavailable'; END IF;
+      current_epoch:=(iam.lock_authentication_state()).epoch;
+      IF current_epoch IS NULL THEN RAISE EXCEPTION USING ERRCODE='55000',MESSAGE='authentication recovery state is unavailable'; END IF;
       SELECT * INTO scan FROM iam.access_analysis_scan_state s
         WHERE (s.tenant_id,s.analyzer_id)=(candidate.tenant_id,candidate.analyzer_id) FOR UPDATE;
       IF NOT FOUND THEN

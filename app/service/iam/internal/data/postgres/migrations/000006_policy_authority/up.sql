@@ -697,11 +697,7 @@ BEGIN
     IF jsonb_array_length(envelope->'profiles') NOT BETWEEN 1 AND 16 THEN
         RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='policy compilation references are invalid';
     END IF;
-    -- Lock all selected current heads in a stable namespace order, retained to
-    -- transaction end. Resolving archive content does not select a head.
-    PERFORM 1 FROM iam.authorization_profile_heads head
-        WHERE EXISTS(SELECT 1 FROM jsonb_array_elements(envelope->'profiles') item WHERE item->>'product'=head.product)
-        ORDER BY head.product COLLATE "C" FOR SHARE;
+    PERFORM iam.lock_authorization_heads();
     FOR reference IN SELECT value FROM jsonb_array_elements(envelope->'profiles') LOOP
         IF jsonb_typeof(reference) IS DISTINCT FROM 'object' OR NOT(reference ?& ARRAY['product','revision','contentDigest'])
            OR reference-ARRAY['product','revision','contentDigest']<>'{}'::jsonb

@@ -362,64 +362,93 @@ percentile exceeding its budget fail the check.
 
 #### First application page and session tail latency
 
-[Run A](https://github.com/xiak/matrix/actions/runs/51901510000) and
-[run B](https://github.com/xiak/matrix/actions/runs/51901999693) compared
-`47bd5c14d` with `b9cc93aea` on 12 hosted runners. A separate shared
-Linux host ran six pairs with fixed CPU affinity. Each pair ran both
-builds in alternating order on fresh PostgreSQL 18.4 databases with the
-same CPU and memory limits. Both builds used the same temporary timing
-probes. Each journey retained one warm-up and 20 measured first pages.
-Every sample performed one restoration, one installed-products read,
-four authorized application reads and zero additional identity reads.
+[Batch A](https://github.com/xiak/matrix/actions/runs/51922361034),
+[B](https://github.com/xiak/matrix/actions/runs/51922928441),
+[C](https://github.com/xiak/matrix/actions/runs/51923747274) and
+[D](https://github.com/xiak/matrix/actions/runs/51924559010) compared
+`e10e83153` with `d1a8c257f` on 24 Ubuntu 24.04 runners. A shared
+Linux host ran eight pairs with fixed CPU affinity. Each pair ran both
+versions on one machine, with order alternating across pairs and a fresh
+PostgreSQL 18.4 database per run (one CPU, 768 MiB). Both sides kept
+fsync, full page writes and synchronous commit enabled. They used identical
+temporary timing probes. The required workflow ran the original test.
 
-Times are pooled nearest-rank **p50 / p95 / p99 / maximum** in ms.
-The existing p50 and p95 checks apply separately to each run.
-A single 20-sample run has the same nearest-rank p99 and maximum.
-A pass requires all 38 directory metrics and the functional assertions.
+Every run retained one warm-up and 20 first pages. Each sample included
+one restoration, one installed-products read, four authorized application
+reads and no additional identity read. Entries are pooled nearest-rank
+**p50 / p95 / p99 / maximum** in ms, with 480 samples per version on
+hosted runners and 160 on the fixed host. The original p50 and p95 budgets
+apply separately to each run. A full pass requires all 38 metrics and the
+functional assertions. Session timings are diagnostic.
 
 | Environment | Stage | Before | After | Full checks |
 |---|---|---:|---:|---:|
-| Hosted | First page | 307.7 / 400.6 / 532.7 / 641.2 | 297.3 / 370.5 / 422.1 / 454.2 | 12/12 → 12/12 |
-| Hosted | Session restoration | 25.8 / 38.5 / 52.4 / 54.2 | 21.7 / 31.6 / 47.5 / 93.5 | — |
-| Hosted | First application request | 118.1 / 175.6 / 273.6 / 452.1 | 109.0 / 150.5 / 205.4 / 264.1 | — |
-| Hosted | User expansion | 3.1 / 10.6 / 16.0 / 16.6 | 3.0 / 10.4 / 14.3 / 17.5 | — |
-| Fixed CPU | First page | 390.3 / 435.1 / 466.8 / 480.1 | 372.1 / 416.8 / 433.3 / 452.9 | 6/6 → 6/6 |
-| Fixed CPU | Session restoration | 25.9 / 35.0 / 37.4 / 38.4 | 24.2 / 31.3 / 35.8 / 36.1 | — |
-| Fixed CPU | First application request | 189.8 / 219.6 / 282.4 / 288.4 | 175.0 / 201.7 / 214.7 / 223.2 | — |
-| Fixed CPU | User expansion | 4.2 / 10.8 / 13.1 / 15.3 | 4.1 / 10.5 / 11.7 / 14.3 | — |
+| Hosted | First page | 286.4 / 403.2 / 480.4 / 605.7 | 275.0 / 375.9 / 427.4 / 447.7 | 24/24 → 22/24 |
+| Hosted | Session restoration | 22.1 / 43.0 / 134.9 / 207.5 | 21.8 / 31.8 / 37.0 / 48.1 | — |
+| Hosted | First application request | 102.1 / 171.7 / 216.7 / 363.8 | 97.2 / 157.9 / 217.7 / 243.3 | — |
+| Hosted | Restoration commit | 0.6 / 10.8 / 117.6 / 181.5 | 0.3 / 1.8 / 2.7 / 4.2 | — |
+| Hosted | 50-item SQL | 32.0 / 65.7 / 81.9 / 136.4 | 26.5 / 45.4 / 75.2 / 125.2 | — |
+| Hosted | 50-item commit | 3.3 / 26.6 / 92.1 / 279.7 | 3.4 / 23.2 / 92.6 / 158.7 | — |
+| Fixed CPU | First page | 400.0 / 456.3 / 470.4 / 471.3 | 360.1 / 419.9 / 454.0 / 476.5 | 8/8 → 5/8 |
+| Fixed CPU | Session restoration | 25.3 / 33.6 / 37.8 / 38.5 | 23.6 / 30.6 / 37.5 / 41.0 | — |
+| Fixed CPU | First application request | 193.5 / 226.8 / 250.9 / 252.9 | 163.7 / 210.2 / 240.1 / 274.8 | — |
+| Fixed CPU | Restoration commit | 1.2 / 3.7 / 5.0 / 5.9 | 0.6 / 2.7 / 6.3 / 6.3 | — |
+| Fixed CPU | 50-item SQL | 92.5 / 116.8 / 136.5 / 141.7 | 70.2 / 96.5 / 116.5 / 151.8 | — |
+| Fixed CPU | 50-item commit | 8.4 / 13.3 / 18.1 / 18.2 | 8.0 / 13.7 / 20.1 / 20.9 | — |
 
-First-page p50 fell in all 18 pairs. P95 fell in 9 of 12 hosted pairs
-and 5 of 6 fixed-CPU pairs. Omitting each
-hosted runner in turn leaves p95 reductions of 20.3–39.7 ms and p99 reductions
-of 61.8–113.6 ms. Leaving out any one fixed-CPU pair gives p95
-reductions of 7.2–31.0 ms and p99 reductions of 14.5–42.1 ms.
-The historical [954.1 ms navigation](https://github.com/xiak/matrix/actions/runs/51895497686/job/160446582949)
-had browser timings only. Neither build reproduced it here.
+All 64 runs met the first-page p50 and p95 budgets. Full checks also
+include local search. On hosted runners the candidate exceeded the
+12 ms keyboard clear-to-frame median twice, both at 12.1 ms
+([B6](https://github.com/xiak/matrix/actions/runs/51922928441/job/160534247320),
+[C2](https://github.com/xiak/matrix/actions/runs/51923747274/job/160536869206)).
+B6 is counted as a failure using the Go verdict. The temporary wrapper
+reported the exit status of tee until pipefail was enabled for C and D.
+The fixed host saw candidate direct-clear medians of 20.1, 20.1 and
+20.2 ms against a 20 ms limit. Neither build made additional IAM calls
+during local search. The failures remain unexplained.
 
-- **Code and database work.** Capability projection and the batch SQL call
-  each had lower p50 and p95 on all 12 runners. Their pooled p95 fell from
-  7.16 to 5.12 ms and 63.55 to 50.14 ms respectively. See the
-  [IAM contract and database replay](iam/FEAT-IAM-002-policy-authority.md#应用目录的逐资源授权).
-  The median response-to-render interval remained 8.6 ms.
-- **Commit latency.** In [A4, baseline sample 19](https://github.com/xiak/matrix/actions/runs/51901510000/job/160465821775)
-  the 641.2 ms page included a 452.1 ms first request. Batch SQL took
-  28.0 ms. The remaining work after batch persistence, including commit,
-  took 369.5 ms. In [B2, candidate sample 11](https://github.com/xiak/matrix/actions/runs/51901999693/job/160467390798)
-  a 93.5 ms restoration included a 76.8 ms commit and a 2.6 ms session
-  lookup. PostgreSQL showed synchronous write activity during 30 of 37
-  and 6 of 8 respective observations. Commit durability stays enabled.
-- **Runner variation.** In [B5, candidate sample 14](https://github.com/xiak/matrix/actions/runs/51901999693/job/160467390500)
-  the 454.2 ms page included 205.4 ms for the first request, 90.0 ms
-  of batch SQL and 4.0 ms after the write. The observer woke up to
-  16.0 ms late and the database container recorded CPU throttling.
-  Database activity samples every 12 ms and cgroup counters include other
-  work such as audit delivery. They are concurrent signals. Stage
-  percentiles and container CPU times cannot be summed into page latency.
-- **Fixed CPU.** The 480.1 ms baseline maximum included 167.3 ms of batch
-  SQL. Fourteen samples saw the batch writer running. The observer saw no
-  lock or writer waits and no database CPU throttling in this request.
-  For the 452.9 ms candidate maximum the first application request started
-  at 257.8 ms and took 184.3 ms. The session restoration took 22.2 ms.
+- **Scope.** Hosted first-page p50 and p95 each fell in 19 of 24 pairs.
+  Omitting each pair in turn left first-page p95 reductions of 20.2–27.6 ms
+  and p99 reductions of 43.2–59.9 ms. The first request's p99 increased by
+  1.0 ms. The authorization SQL median fell in every pair. The entire
+  authorization window's p99 rose from 151.0 to 162.2 ms.
+- **WAL.** Every sampled hosted baseline restoration acquired a transaction
+  ID. No candidate restoration showed one. Across all journeys, client
+  backend WAL fsync counts fell from 346,569 to 275,565. In
+  [D4](https://github.com/xiak/matrix/actions/runs/51924559010/job/160539446818),
+  baseline restorations 9 and 10 took 90.1 and 117.6 ms in commit.
+  Probe counts on the two backends were 19 in direct WAL sync and 23
+  waiting for the WAL writer lock respectively. In sample 15 the 605.7 ms
+  first page included 24.9 ms of batch SQL and 279.7 ms in commit, with
+  56 WAL lock observations. [D2](https://github.com/xiak/matrix/actions/runs/51924559010/job/160539446856)
+  still showed 32 such waits in a candidate transaction with a 158.7 ms
+  commit. Batch commit p99 stayed near 92 ms.
+- **Scheduling.** In [C2](https://github.com/xiak/matrix/actions/runs/51923747274/job/160536869206)
+  the candidate's slowest batch SQL took 125.2 ms. Commit took 7.5 ms.
+  The database container reported 147.9 ms of cumulative throttling and
+  the observer woke up to 24.1 ms late. No WAL or heavyweight lock wait
+  was sampled on that transaction.
+- **Fixed CPU.** First-page p50 fell in 8 of 8 pairs
+  and p95 in 8. The median for 50-item SQL fell in 8 pairs.
+  Client WAL fsync counts changed from 103,745 to 86,020. Session and page maxima rose
+  by 2.5 and 5.2 ms. The longest candidate page included 151.8 ms of
+  batch SQL, 16.3 ms in commit and no sampled WAL writer lock or
+  heavyweight lock wait on the batch connection. In the last two pairs,
+  seven of 40 baseline restorations showed direct sync and two showed
+  WAL lock waits. No candidate restoration showed either.
+
+The 5 ms sampler matched the restoration and batch transactions by
+database backend and time window. Commit timings include deferred checks
+and communication. Short waits can fall between probes. Early probes
+grouped all direct I/O together. Only hosted batch D and the last two
+fixed pairs separated `IO/WalSync` and `IO/WalWrite` after verifying the
+PostgreSQL 18 event names. All runs distinguished `LWLock/WALWrite`
+from heavyweight `Lock` waits. Container CPU and I/O counters include
+concurrent audit delivery. The
+[historical 954.1 ms navigation](https://github.com/xiak/matrix/actions/runs/51895497686/job/160446582949)
+had no backend trace and cannot be attributed retrospectively.
+[Policy authority](iam/FEAT-IAM-002-policy-authority.md#应用目录的逐资源授权)
+owns the transaction protocol, upgrade and isolated database measurements.
 
 #### IAM persistence and first application page
 
