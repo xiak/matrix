@@ -360,6 +360,67 @@ percentile exceeding its budget fail the check.
   must progress within the database wait deadline and the entire journey
   remains bounded by the process timeout. This measures an association. It does not enable role assumption or assert effective access.
 
+#### First application page and session tail latency
+
+[Run A](https://github.com/xiak/matrix/actions/runs/51901510000) and
+[run B](https://github.com/xiak/matrix/actions/runs/51901999693) compared
+`47bd5c14d` with `b9cc93aea` on 12 hosted runners. A separate shared
+Linux host ran six pairs with fixed CPU affinity. Each pair ran both
+builds in alternating order on fresh PostgreSQL 18.4 databases with the
+same CPU and memory limits. Both builds used the same temporary timing
+probes. Each journey retained one warm-up and 20 measured first pages.
+Every sample performed one restoration, one installed-products read,
+four authorized application reads and zero additional identity reads.
+
+Times are pooled nearest-rank **p50 / p95 / p99 / maximum** in ms.
+The existing p50 and p95 checks apply separately to each run.
+A single 20-sample run has the same nearest-rank p99 and maximum.
+A pass requires all 38 directory metrics and the functional assertions.
+
+| Environment | Stage | Before | After | Full checks |
+|---|---|---:|---:|---:|
+| Hosted | First page | 307.7 / 400.6 / 532.7 / 641.2 | 297.3 / 370.5 / 422.1 / 454.2 | 12/12 → 12/12 |
+| Hosted | Session restoration | 25.8 / 38.5 / 52.4 / 54.2 | 21.7 / 31.6 / 47.5 / 93.5 | — |
+| Hosted | First application request | 118.1 / 175.6 / 273.6 / 452.1 | 109.0 / 150.5 / 205.4 / 264.1 | — |
+| Hosted | User expansion | 3.1 / 10.6 / 16.0 / 16.6 | 3.0 / 10.4 / 14.3 / 17.5 | — |
+| Fixed CPU | First page | 390.3 / 435.1 / 466.8 / 480.1 | 372.1 / 416.8 / 433.3 / 452.9 | 6/6 → 6/6 |
+| Fixed CPU | Session restoration | 25.9 / 35.0 / 37.4 / 38.4 | 24.2 / 31.3 / 35.8 / 36.1 | — |
+| Fixed CPU | First application request | 189.8 / 219.6 / 282.4 / 288.4 | 175.0 / 201.7 / 214.7 / 223.2 | — |
+| Fixed CPU | User expansion | 4.2 / 10.8 / 13.1 / 15.3 | 4.1 / 10.5 / 11.7 / 14.3 | — |
+
+First-page p50 fell in all 18 pairs. P95 fell in 9 of 12 hosted pairs
+and 5 of 6 fixed-CPU pairs. Omitting each
+hosted runner in turn leaves p95 reductions of 20.3–39.7 ms and p99 reductions
+of 61.8–113.6 ms. Leaving out any one fixed-CPU pair gives p95
+reductions of 7.2–31.0 ms and p99 reductions of 14.5–42.1 ms.
+The historical [954.1 ms navigation](https://github.com/xiak/matrix/actions/runs/51895497686/job/160446582949)
+had browser timings only. Neither build reproduced it here.
+
+- **Code and database work.** Capability projection and the batch SQL call
+  each had lower p50 and p95 on all 12 runners. Their pooled p95 fell from
+  7.16 to 5.12 ms and 63.55 to 50.14 ms respectively. See the
+  [IAM contract and database replay](iam/FEAT-IAM-002-policy-authority.md#应用目录的逐资源授权).
+  The median response-to-render interval remained 8.6 ms.
+- **Commit latency.** In [A4, baseline sample 19](https://github.com/xiak/matrix/actions/runs/51901510000/job/160465821775)
+  the 641.2 ms page included a 452.1 ms first request. Batch SQL took
+  28.0 ms. The remaining work after batch persistence, including commit,
+  took 369.5 ms. In [B2, candidate sample 11](https://github.com/xiak/matrix/actions/runs/51901999693/job/160467390798)
+  a 93.5 ms restoration included a 76.8 ms commit and a 2.6 ms session
+  lookup. PostgreSQL showed synchronous write activity during 30 of 37
+  and 6 of 8 respective observations. Commit durability stays enabled.
+- **Runner variation.** In [B5, candidate sample 14](https://github.com/xiak/matrix/actions/runs/51901999693/job/160467390500)
+  the 454.2 ms page included 205.4 ms for the first request, 90.0 ms
+  of batch SQL and 4.0 ms after the write. The observer woke up to
+  16.0 ms late and the database container recorded CPU throttling.
+  Database activity samples every 12 ms and cgroup counters include other
+  work such as audit delivery. They are concurrent signals. Stage
+  percentiles and container CPU times cannot be summed into page latency.
+- **Fixed CPU.** The 480.1 ms baseline maximum included 167.3 ms of batch
+  SQL. Fourteen samples saw the batch writer running. The observer saw no
+  lock or writer waits and no database CPU throttling in this request.
+  For the 452.9 ms candidate maximum the first application request started
+  at 257.8 ms and took 184.3 ms. The session restoration took 22.2 ms.
+
 #### IAM persistence and first application page
 
 [Run A](https://github.com/xiak/matrix/actions/runs/51895497686)
