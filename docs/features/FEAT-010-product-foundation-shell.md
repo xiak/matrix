@@ -470,6 +470,11 @@ sanitized Audit facts without recursively logging every component probe.
    reads of committed versions only, protected operations throughout the
    affected runtime, continued access to unrelated services, and automatic
    console recovery. Denial and a bad MAC must still prevent disclosure.
+   The dynamic offline gate starts an authenticated Chromium reader before
+   each fault, upgrade and rollback command. Require at least one successful
+   observation before, during and after each change. Check the whole inventory
+   and sales policy on every sample, including unaffected runtimes. Export
+   only the sample counts alongside the existing browser health report.
 
 Common generation-drift, schema, architecture, unit, vet, race, repeated,
 cross-platform build, Markdown-link, accessibility, security-header,
