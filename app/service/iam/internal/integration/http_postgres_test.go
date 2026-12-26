@@ -35444,6 +35444,53 @@ func proveIAMOutboxClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, co
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("bounded workers skip a locked legacy lease", func(t *testing.T) {
+		for _, size := range []any{nil, 0, auditv1.MaxIngestBatch + 1} {
+			_, err := pool.Exec(ctx, "SELECT * FROM iam.claim_audit_event('invalid-worker',60,$1)", size)
+			var failure *pgconn.PgError
+			if !errors.As(err, &failure) || failure.Code != "22023" {
+				t.Fatalf("invalid claim size %v: %v", size, err)
+			}
+		}
+		// Both workers roll back. The following full claim must see the
+		// original queue, in the same order, with no consumed attempts.
+		begin := func() pgx.Tx {
+			t.Helper()
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback(ctx) })
+			return tx
+		}
+		legacy, current := begin(), begin()
+		claim := func(tx pgx.Tx, query string) []string {
+			t.Helper()
+			rows, err := tx.Query(ctx, query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ids
+		}
+		one := claim(legacy, "SELECT event_id FROM iam.claim_audit_event('installed-worker',60)")
+		two := claim(current, "SELECT event_id FROM iam.claim_audit_event('current-worker',60,2)")
+		if len(one) != 1 || len(two) != 2 || one[0] == two[0] || one[0] == two[1] || two[0] == two[1] {
+			t.Fatal("overlapping or incorrectly bounded IAM Audit leases")
+		}
+		for _, tx := range []pgx.Tx{current, legacy} {
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		all := claim(begin(), "SELECT event_id FROM iam.claim_audit_event('replacement-worker',60,3)")
+		if len(all) != 3 || all[0] != one[0] || all[1] != two[0] || all[2] != two[1] {
+			t.Fatal("rollback changed the oldest-first IAM Audit window")
+		}
+	})
 	// The entire advance must fail if even the last lease is stale.
 	const batchOwner = "iam-batch-owner"
 	claims, err := repository.CompleteAndClaim(ctx, batchOwner, time.Minute, nil, auditv1.MaxIngestBatch)
