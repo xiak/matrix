@@ -151,6 +151,15 @@ func TestDocumentCSPRemainsScopedAndFitsTheReleaseGateway(t *testing.T) {
 func TestHandlerServesBoundedClientViewQueriesWithoutSelectingContent(t *testing.T) {
 	handler := web.NewHandler(content)
 	for _, target := range []string{
+		"/console/?sso=failed",
+		"/console/?sso=logout",
+		"/console/?sso=local-logout",
+		"/console/?view=products",
+		"/console/?view=products&item=keycloak",
+		"/console/access/user-sso/?provider=oidc",
+		"/console/access/user-sso/?provider=saml",
+		"/console/access/user-sso/?provider=enterprise-saml",
+		"/console/access/user-sso/index.txt?provider=saml&_rsc=probe",
 		"/console/regions/?scope=ready",
 		"/console/regions/__next.console.regions.__PAGE__.txt?scope=ready&_rsc=probe",
 		"/console/catalog/?scope=available",
@@ -222,6 +231,18 @@ func TestHandlerServesBoundedClientViewQueriesWithoutSelectingContent(t *testing
 func TestHandlerRejectsAuthoritySelectorsAndAmbiguousWorkspaceQueries(t *testing.T) {
 	handler := web.NewHandler(content)
 	for _, target := range []string{
+		"/console/?sso=unknown",
+		"/console/?sso=logout&sso=failed",
+		"/console/?sso=failed&redirect=https%3A%2F%2Fexample.org",
+		"/console/?sso=failed&view=products",
+		"/console/?item=keycloak",
+		"/console/?view=products&item=keycloak&item=another",
+		"/console/?view=products&item=keycloak%2Fother",
+		"/console/access/users/?sso=failed",
+		"/console/access/users/?provider=oidc",
+		"/console/access/user-sso/?provider=saml&accountId=other",
+		"/console/access/user-sso/?provider=https%3A%2F%2Fexample.org",
+		"/console/access/user-sso/?provider=saml&provider=oidc",
 		"/console/regions/?scope=ready&scope=ready",
 		"/console/messages/?read=unread&q=line%0Abreak",
 		"/console/devops/pipelines/?environment=bad%0Avalue",

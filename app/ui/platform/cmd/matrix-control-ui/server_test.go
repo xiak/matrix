@@ -16,6 +16,13 @@ func TestControlPlaneRoutes(t *testing.T) {
 		"/", "/console/", "/console/access/", "/console/access/users/", "/console/audit/",
 		"/console/messages/", "/console/messages/?category=ACCOUNT_ACCESS&read=unread",
 		"/console/messages/?tab=subscriptions",
+		"/console/?sso=failed",
+		"/console/?sso=logout",
+		"/console/?sso=local-logout",
+		"/console/?view=products",
+		"/console/?view=products&item=keycloak",
+		"/console/access/user-sso/?provider=oidc",
+		"/console/access/user-sso/?provider=saml",
 	} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
