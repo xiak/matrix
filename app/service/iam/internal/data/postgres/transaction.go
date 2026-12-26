@@ -22,12 +22,28 @@ const authorizationDecisionContractVersion = 7
 
 type transaction struct {
 	tx                       pgx.Tx
+	startedAt                time.Time
 	currentProfiles          []iamv1.AuthorizationProfile
 	currentProfilesByProduct map[iamv1.ProductID]iamv1.AuthorizationProfile
 	archivedProfiles         map[iamv1.AuthorizationProfileReference]iamv1.AuthorizationProfile
 }
 
 const maxCurrentAuthorizationProfileBytes = 4 * 1024 * 1024
+
+// Only the executable's declarations are fixed. Each transaction still
+// locks and verifies every database head, including installed products.
+var sourceDeclarations = func() map[iamv1.ProductID]string {
+	profiles := iamv1.AllAuthorizationProfiles()
+	result := make(map[iamv1.ProductID]string, len(profiles))
+	for _, profile := range profiles {
+		canonical, _, err := iamv1.CanonicalizeAuthorizationProfile(profile)
+		if err != nil {
+			panic("invalid built-in IAM authorization profile")
+		}
+		result[profile.Product] = canonical
+	}
+	return result
+}()
 
 // Only consumers of the full directory need a mutable copy of every profile.
 func (value *transaction) CurrentAuthorizationProfiles(ctx context.Context) ([]iamv1.AuthorizationProfile, error) {
@@ -45,18 +61,14 @@ func (value *transaction) CheckCurrentAuthorizationProfiles(ctx context.Context)
 	if value.currentProfiles != nil {
 		return nil
 	}
-	source := iamv1.AllAuthorizationProfiles()
-	required := make(map[iamv1.ProductID]iamv1.AuthorizationProfile, len(source))
-	for _, profile := range source {
-		required[profile.Product] = profile
-	}
+	required := len(sourceDeclarations)
 	rows, err := value.tx.Query(ctx, "SELECT * FROM iam.current_authorization_profiles()")
 	if err != nil {
 		return mapDatabaseError("read IAM current product registrations", err)
 	}
 	defer rows.Close()
-	profiles := make([]iamv1.AuthorizationProfile, 0, len(source))
-	byProduct := make(map[iamv1.ProductID]iamv1.AuthorizationProfile)
+	profiles := make([]iamv1.AuthorizationProfile, 0, required)
+	byProduct := make(map[iamv1.ProductID]iamv1.AuthorizationProfile, required)
 	var previous iamv1.ProductID
 	totalBytes := 0
 	for rows.Next() {
@@ -76,12 +88,13 @@ func (value *transaction) CheckCurrentAuthorizationProfiles(ctx context.Context)
 		if err != nil {
 			return identityaccess.ErrUnavailable
 		}
-		if baseline, found := required[profile.Product]; found {
-			baselineCanonical, baselineDigest, baselineErr := iamv1.CanonicalizeAuthorizationProfile(baseline)
-			if baselineErr != nil || baselineCanonical != canonical || baselineDigest != reference.ContentDigest || baseline.Revision != profile.Revision {
+		if baseline, found := sourceDeclarations[profile.Product]; found {
+			// The decoder checked the full reference. Strict product order
+			// above prevents a duplicate from satisfying a missing baseline.
+			if baseline != canonical {
 				return identityaccess.ErrUnavailable
 			}
-			delete(required, profile.Product)
+			required--
 		} else if iamv1.CheckTenantProductAuthorizationProfile(profile) != nil {
 			// A malformed owner write must not turn a future or corrupt
 			// installation/probe declaration into runtime platform authority.
@@ -94,7 +107,7 @@ func (value *transaction) CheckCurrentAuthorizationProfiles(ctx context.Context)
 	if err := rows.Err(); err != nil {
 		return mapDatabaseError("read IAM current product registrations", err)
 	}
-	if len(profiles) == 0 || len(required) != 0 {
+	if len(profiles) == 0 || required != 0 {
 		return identityaccess.ErrUnavailable
 	}
 	value.currentProfiles = profiles
@@ -234,6 +247,12 @@ func (value *transaction) resolvePolicyVersion(ctx context.Context, stored store
 func (value *transaction) TransactionTime(ctx context.Context) (time.Time, error) {
 	if value == nil || value.tx == nil {
 		return time.Time{}, identityaccess.ErrUnavailable
+	}
+	if !value.startedAt.IsZero() {
+		if err := ctx.Err(); err != nil {
+			return time.Time{}, err
+		}
+		return value.startedAt.UTC(), nil
 	}
 	var databaseTime time.Time
 	if err := value.tx.QueryRow(ctx, "SELECT transaction_timestamp()").Scan(&databaseTime); err != nil {

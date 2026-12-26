@@ -234,7 +234,7 @@ BEGIN
         END IF;
     END IF;
     tenant:=current_setting('matrix.iam_tenant_id',true);
-    IF tenant COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' THEN RETURN tenant; END IF;
+    IF iam.valid_authority_id(tenant) THEN RETURN tenant; END IF;
     RETURN NULL;
 END $function$;
 

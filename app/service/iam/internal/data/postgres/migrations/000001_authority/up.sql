@@ -1051,19 +1051,16 @@ $function$;
 
 -- Reuse the statement plan across decisions. Product and digest narrow
 -- the candidate set only. Still require exact JSON, action and shape.
-CREATE OR REPLACE FUNCTION iam.authorization_decision_profile_matches(decision jsonb)
+-- Only the archive guard and the locked current-head recorder select
+-- declarations. Both apply the same target, subject and condition checks.
+CREATE OR REPLACE FUNCTION iam.authorization_decision_action_matches(decision jsonb, action jsonb)
 RETURNS boolean LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp
 SET plan_cache_mode = force_generic_plan
 AS $function$
 BEGIN
     RETURN COALESCE(EXISTS(
-        SELECT 1 FROM iam.authorization_profiles archive
-        CROSS JOIN LATERAL jsonb_array_elements(archive.declared_actions) action
-        CROSS JOIN LATERAL jsonb_array_elements(action->'resourceShapes') shape
-        WHERE archive.product=decision#>>'{profile,product}'
-          AND archive.content_digest=decision#>>'{profile,contentDigest}'
-          AND decision->'profile'=jsonb_build_object('product',archive.product,'revision',archive.revision,'contentDigest',archive.content_digest)
-          AND action->'action'=decision->'action'
+        SELECT 1 FROM jsonb_array_elements(action->'resourceShapes') shape
+        WHERE action->'action'=decision->'action'
           AND action->'resourceKind'=decision#>'{resource,kind}'
           AND (decision->'allowed'='false'::jsonb OR CASE WHEN action ? 'subjectTypes'
             THEN action->'subjectTypes' ? (decision#>>'{subject,type}')
@@ -1102,6 +1099,23 @@ BEGIN
                  AND decision->'collectionUsage'=shape->'collectionUsage'
                  AND decision->>'collectionUsage' IN ('COLLECTION_LIST','COLLECTION_CREATE')
                ELSE false END)
+    ),false);
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION iam.authorization_decision_profile_matches(decision jsonb)
+RETURNS boolean LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp
+SET plan_cache_mode = force_generic_plan
+AS $function$
+BEGIN
+    RETURN COALESCE(EXISTS(
+        SELECT 1 FROM iam.authorization_profiles archive
+        CROSS JOIN LATERAL jsonb_array_elements(archive.declared_actions) action
+        WHERE archive.product=decision#>>'{profile,product}'
+          AND archive.content_digest=decision#>>'{profile,contentDigest}'
+          AND decision->'profile'=jsonb_build_object('product',archive.product,'revision',archive.revision,'contentDigest',archive.content_digest)
+          AND action->'action'=decision->'action'
+          AND iam.authorization_decision_action_matches(decision,action)
     ),false);
 END
 $function$;
@@ -3444,8 +3458,11 @@ BEGIN
             previous_resource := submitted_request#>>'{resource,id}';
             request_ids := array_append(request_ids,submitted_request->>'requestId');
         END IF;
+        -- The recorder already matched the entire request/decision profile,
+        -- action and current head. Reuse that declaration for this window.
+        -- The INSERT trigger independently checks the immutable archive.
         IF declared_action IS NULL
-            OR NOT iam.authorization_decision_profile_matches(submitted_decision) THEN
+            OR NOT iam.authorization_decision_action_matches(submitted_decision,declared_action) THEN
             RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='authorization profile or target is not current';
         END IF;
         IF NOT iam.valid_authority_id(submitted_tenant_id)

@@ -62,15 +62,21 @@ func (repository *Repository) withinIdentityTransaction(
 		return mapDatabaseError("begin IAM transaction", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, "SET LOCAL TIME ZONE 'UTC'"); err != nil {
-		return mapDatabaseError("set IAM transaction timezone", err)
-	}
+	state := &transaction{tx: tx}
+	// Keep the recovery fence ahead of every callback. PostgreSQL fixes
+	// transaction_timestamp() at BEGIN, so read it with the fence rather
+	// than making each authenticated command wait for a separate query.
+	var setup pgx.Batch
+	setup.Queue("SET LOCAL TIME ZONE 'UTC'")
 	if assertAuthenticationOpen {
-		if _, err := tx.Exec(ctx, "SELECT iam.assert_authentication_open()"); err != nil {
-			return mapSubjectDatabaseError("check IAM authentication authority", err)
-		}
+		setup.Queue("SELECT transaction_timestamp() FROM iam.assert_authentication_open()").QueryRow(func(row pgx.Row) error {
+			return row.Scan(&state.startedAt)
+		})
 	}
-	if err := callback(ctx, &transaction{tx: tx}); err != nil {
+	if err := tx.SendBatch(ctx, &setup).Close(); err != nil {
+		return mapSubjectDatabaseError("initialize IAM transaction", err)
+	}
+	if err := callback(ctx, state); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

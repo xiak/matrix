@@ -1451,6 +1451,22 @@ func TestDirectoryProjectionEvaluatesEachTargetAndCurrentAuthority(t *testing.T)
 	}
 	check(iamv1.ActionIAMUserRead, "user-one", true, nil)
 	check(iamv1.ActionIAMUserRead, "user-blocked", false, nil)
+	// Having a projection for this product must not admit another revision
+	// or allow a caller to mutate subsequent projections through a result.
+	req := boundAuthorizationRequest(t, iamv1.AuthorizationRequest{
+		Action: iamv1.ActionIAMUserRead, Resource: iamv1.ResourceReference{Kind: iamv1.ResourceUser, ID: "user-one"},
+		RequestID: "another-read", CorrelationID: "directory-projection",
+	}, iamv1.AuthorizationResourceInstance, "")
+	valid, err := Decide(subject, iamv1.ServiceIAM, req, "another-capability", now)
+	if err != nil || !valid.Allowed || valid.Profile == nil {
+		t.Fatal("missing projected decision")
+	}
+	valid.Profile.Revision++
+	req.Profile.Revision++
+	if result, err := Decide(subject, iamv1.ServiceIAM, req, "stale-profile", now); !errors.Is(err, ErrInvalidAuthorizationRequest) || result.Allowed {
+		t.Fatalf("accepted substituted profile: %v", err)
+	}
+	check(iamv1.ActionIAMUserRead, "user-one", true, nil)
 	// A caller holding the original slice cannot erase a Deny while retaining
 	// its old compilation and digest.
 	values := version.Document.Statements[1].Conditions[0].Values
