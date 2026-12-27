@@ -18,6 +18,15 @@ const redisOnly = ["redis-first-use", "redis-closed", "redis-restored"].includes
 const firstUse = mode === "first-use" || mode === "control-first-use" || mode === "redis-first-use";
 const signedIn = (target) => target.getByRole("button", { name: "打开账号菜单，当前用户 admin", exact: true });
 
+// The status filter also contains the translated label in a hidden option.
+// Assert the visible receipt and status on the exact run we rolled back.
+async function inspectRestored(region, runId) {
+  assert.match(runId, /^pipeline-run-[a-f0-9]{48}$/);
+  const detail = region.locator(`section[data-flow-id="${runId}"]`);
+  await detail.locator('li[data-phase="ROLLED_BACK"]').getByText(/^已回滚$|^Rolled back$/).waitFor({ timeout: 135000 });
+  await detail.locator('button[data-stage="ROLLBACK"][data-state="SUCCEEDED"]').waitFor();
+}
+
 // The console must prove the original operation and the later compensation
 // separately, even when a newer MR check is at the top of the list.
 async function inspectDelivery(region, response, expected) {
@@ -1159,7 +1168,7 @@ try {
             };
             const ack=await confirm(page,first);
             phase("observe-restored-generation");
-            await workspace.getByText(/已回滚|Rolled back/,{exact:true}).first().waitFor({timeout:135000});
+            await inspectRestored(workspace, ack.runId);
             phase("replay-confirmation");
             assert.deepEqual(await confirm(second,retry),ack);
             report.execution.rollbackRequests=2;
@@ -1214,7 +1223,7 @@ try {
         report.execution.ledgerStage = "verify-digest";
         await entry.getByText(digest, { exact: true }).waitFor();
         report.execution.ledgerStage = "verify-status";
-        await workspace.getByText(/已回滚|Rolled back/, { exact: true }).first().waitFor();
+        await inspectRestored(workspace, timeline.deliveries[0].candidate.runId);
         await page.setViewportSize({ width: 360, height: 800 });
         assert.ok(await workspace.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
         report.execution.ledgerStage = "passed";
