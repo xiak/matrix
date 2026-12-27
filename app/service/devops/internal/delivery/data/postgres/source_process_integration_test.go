@@ -925,6 +925,25 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 	stale.TemplateDigest = domain.ContentDigest([]byte("other-template"))
 	call(http.MethodPost, delegation, operator, stale, 409)
 	call(http.MethodPost, delegation, foreign, bind, 409)
+	// The caller may see an aggregate but never the selected IDs, challenge
+	// or signed evidence. An installation without a probe keeps its contract.
+	checkNodeVisibility := func(raw []byte, o *mainline.PoolObservation) {
+		t.Helper()
+		if bytes.Contains(raw, []byte(devopsv1.PoolRunnerPrefix(pool.Tenant))) || bytes.Contains(raw, []byte(`"nodeIds"`)) ||
+			bytes.Contains(raw, []byte(`"nonce"`)) || bytes.Contains(raw, []byte(`"signature"`)) {
+			t.Fatal("private observation data exposed")
+		}
+		if live == nil {
+			if o.Nodes != nil || bytes.Contains(raw, []byte(`"nodes"`)) {
+				t.Fatal("unconfigured probe exposed a node result")
+			}
+			return
+		}
+		n := o.Nodes
+		if n == nil || n.Status != "VERIFIED" || n.Selected != 2 || n.Connected == nil || *n.Connected > 1 || n.ObservedAt.IsZero() {
+			t.Fatal("missing connection evidence")
+		}
+	}
 	var receipt mainline.PoolDelegationReceipt
 	for attempt := range 2 {
 		raw := call(http.MethodPost, delegation, operator, bind, 200)
@@ -934,6 +953,7 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 			attempt > 0 && receipt.Binding != result.Binding || bytes.Contains(raw, []byte("credential")) || bytes.Contains(raw, []byte(source.Spec.RepositoryPath)) {
 			t.Fatalf("observation failed or returned private data: %s", result.Verification)
 		}
+		checkNodeVisibility(raw, result.Observation)
 		receipt = result
 	}
 	var saved mainline.PoolDelegationPlan
@@ -944,9 +964,11 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 	}
 	probe := mainline.PoolDelegationCommand{Action: "CHECK", Workload: id, Binding: saved.Binding}
 	var checked mainline.PoolDelegationReceipt
-	if json.Unmarshal(call(http.MethodPost, delegation, operator, probe, 200), &checked) != nil || checked.Verification != "VERIFIED" || checked.Binding != saved.Binding || checked.Observation == nil || checked.Observation.Pool != saved.Pool {
+	checkedRaw := call(http.MethodPost, delegation, operator, probe, 200)
+	if json.Unmarshal(checkedRaw, &checked) != nil || checked.Verification != "VERIFIED" || checked.Binding != saved.Binding || checked.Observation == nil || checked.Observation.Pool != saved.Pool {
 		t.Fatal("wrong verification")
 	}
+	checkNodeVisibility(checkedRaw, checked.Observation)
 	staleProbe := probe
 	staleProbe.Binding = "wrb-" + iamv1.WorkloadRoleBindingID(strings.Repeat("a", 64))
 	call(http.MethodPost, delegation, operator, staleProbe, 409)
