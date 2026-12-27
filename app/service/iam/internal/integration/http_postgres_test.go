@@ -1022,6 +1022,13 @@ func TestIAMRegisteredProductProfilePostgresHTTP(t *testing.T) {
 		Profiles: []iamv1.AuthorizationProfile{profile}, ProfileHistory: []iamv1.AuthorizationProfile{},
 		ServiceRolePolicies:  []iamv1.ProductServiceRolePolicy{serviceRolePolicy},
 		ServiceRoleTemplates: []iamv1.ServiceRoleTemplate{serviceRoleTemplate}}
+	// Exercise full release capacity through registration, API listing and
+	// restart. Retained built-in versions must not displace product entries.
+	for index := 1; index < iamv1.MaxProductServiceRoleTemplates; index++ {
+		extra := serviceRoleTemplate
+		extra.ID = iamv1.ServiceRoleTemplateID(fmt.Sprintf("catalog.item-reader-%02d", index))
+		releaseCatalog.ServiceRoleTemplates = append(releaseCatalog.ServiceRoleTemplates, extra)
+	}
 	for attempt := 1; attempt <= 2; attempt++ {
 		if err := iammigration.BootstrapRelease(ctx, admin, releaseCatalog); err != nil {
 			t.Fatalf("bootstrap registered product attempt %d: %v", attempt, err)
@@ -1097,7 +1104,7 @@ func TestIAMRegisteredProductProfilePostgresHTTP(t *testing.T) {
 	templateResponse := performIAMRequest(handler, http.MethodGet, "/v1/service-role-templates", primary, nil)
 	var templateDirectory iamv1.ServiceRoleTemplateList
 	if templateResponse.Code != http.StatusOK || json.Unmarshal(templateResponse.Body.Bytes(), &templateDirectory) != nil ||
-		iamv1.ValidateServiceRoleTemplateList(templateDirectory) != nil ||
+		iamv1.ValidateServiceRoleTemplateList(templateDirectory) != nil || len(templateDirectory.Items) != iamv1.MaxServiceRoleTemplateListItems ||
 		!slices.ContainsFunc(templateDirectory.Items, func(item iamv1.ServiceRoleTemplate) bool {
 			return item.Reference() == serviceRoleTemplate.Reference()
 		}) {
@@ -1393,7 +1400,7 @@ func TestIAMRegisteredProductProfilePostgresHTTP(t *testing.T) {
 	restartedTemplates := performIAMRequest(restartedHandler, http.MethodGet, "/v1/service-role-templates", primary, nil)
 	var restartedTemplateDirectory iamv1.ServiceRoleTemplateList
 	if restartedTemplates.Code != http.StatusOK || json.Unmarshal(restartedTemplates.Body.Bytes(), &restartedTemplateDirectory) != nil ||
-		iamv1.ValidateServiceRoleTemplateList(restartedTemplateDirectory) != nil ||
+		iamv1.ValidateServiceRoleTemplateList(restartedTemplateDirectory) != nil || len(restartedTemplateDirectory.Items) != iamv1.MaxServiceRoleTemplateListItems ||
 		!slices.ContainsFunc(restartedTemplateDirectory.Items, func(item iamv1.ServiceRoleTemplate) bool {
 			return item.Reference() == serviceRoleTemplate.Reference()
 		}) {
@@ -29777,7 +29784,7 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 			template = item
 		}
 	}
-	if template.Version != 3 || renewal.Version != 2 || claim.Version != 1 || receipt.Version != 1 || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
+	if template.Version != 4 || renewal.Version != 3 || claim.Version != 2 || receipt.Version != 2 || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
 		t.Fatal("missing scoped DevOps template")
 	}
 	attach(template.Spec.PolicyVersion.PolicyID, 1, "pool-ceiling-direct", http.StatusForbidden)

@@ -96,16 +96,16 @@ func BuiltInServiceRoleTemplateArchive() ([]iamv1.ServiceRoleTemplate, error) {
 	}{
 		{devOpsPoolObserverTemplateID, iamv1.SystemPolicyDevOpsPoolObserver,
 			"DevOpsPoolObserver", "Reads capacity and status of one explicitly delegated DevOps executor pool.",
-			iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind, []uint64{3, 4, 5}},
+			iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind, []uint64{3, 4, 5, 6}},
 		{devOpsPoolHeartbeatTemplateID, iamv1.SystemPolicyDevOpsPoolHeartbeat,
 			"DevOpsPoolHeartbeat", "Renews signed capacity for one explicitly delegated DevOps executor pool.",
-			iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind, []uint64{4, 5}},
+			iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind, []uint64{4, 5, 6}},
 		{devOpsPoolClaimTemplateID, iamv1.SystemPolicyDevOpsPoolClaim,
 			"DevOpsPoolClaim", "Claims MR verification work in one explicitly delegated DevOps executor pool.",
-			iamv1.ActionDevOpsExecutorPoolClaimBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind, []uint64{5}},
+			iamv1.ActionDevOpsExecutorPoolClaimBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind, []uint64{5, 6}},
 		{devOpsPoolReceiptTemplateID, iamv1.SystemPolicyDevOpsPoolReceipt,
 			"DevOpsPoolReceipt", "Submits signed MR verification receipts in one explicitly delegated DevOps executor pool.",
-			iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind, []uint64{5}},
+			iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind, []uint64{5, 6}},
 	} {
 		for index, revision := range family.revisions {
 			item, err := devOpsPoolRole(family.id, family.policy, uint64(index+1), revision, family.name, family.description, family.bind, family.unbind)

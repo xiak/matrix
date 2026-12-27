@@ -345,6 +345,10 @@ const (
 	ActionDevOpsExecutorPoolDiscover        Action = "devops.executor-pool.discover"
 	ActionDevOpsExecutorPoolRoleBind        Action = "devops.executor-pool.service-role.bind"
 	ActionDevOpsExecutorPoolRoleUnbind      Action = "devops.executor-pool.service-role.unbind"
+	ActionDevOpsRequirementRead             Action = "devops.requirement.read"
+	ActionDevOpsRequirementEdit             Action = "devops.requirement.edit"
+	ActionDevOpsRequirementReview           Action = "devops.requirement.review"
+	ActionDevOpsRequirementAccept           Action = "devops.requirement.accept"
 	ActionDevOpsReleaseEdit                 Action = "devops.release.edit"
 	ActionDevOpsReleaseActivate             Action = "devops.release.activate"
 	ActionDevOpsReleaseStart                Action = "devops.release.start"
@@ -560,7 +564,7 @@ func BootstrapServicePurposes() []ServicePurpose {
 var authorizationProfiles = authorizationProfilesForBuild([]AuthorizationProfile{
 	iamEnterpriseDirectoryProfile(),
 	paasProfileRevisionFifteen,
-	devOpsProfileRevisionFive,
+	devOpsProfileRevisionSix,
 	managedServiceProfileRevisionEight,
 	auditProfileRevisionFour,
 	declaredProductProfile(ProductPlatform, ServicePlatform, 1,
@@ -617,7 +621,7 @@ var iamProfileRevisionOne = declaredProductProfile(ProductIAM, ServiceIAM, 1,
 )
 
 func HistoricalAuthorizationProfiles() []AuthorizationProfile {
-	return []AuthorizationProfile{cloneAuthorizationProfile(iamProfileRevisionOne), iamRoleManagementProfile(), iamRoleSessionProfile(), iamRoleSessionManagementProfile(), iamAccessKeyManagementProfile(), iamSecuritySettingsReadProfile(), iamSecuritySettingsProfile(), iamServiceRoleProfile(), iamSecurityReportProfile(), iamAccessAnalyzerProfile(), iamAccessFindingProfile(), iamAccessDispositionProfile(), iamPolicyAttachmentChangeProfile(), cloneAuthorizationProfile(paasProfileRevisionOne), cloneAuthorizationProfile(paasProfileRevisionTwo), cloneAuthorizationProfile(paasProfileRevisionThree), cloneAuthorizationProfile(paasProfileRevisionFour), cloneAuthorizationProfile(paasProfileRevisionFive), cloneAuthorizationProfile(paasProfileRevisionSix), cloneAuthorizationProfile(paasProfileRevisionSeven), cloneAuthorizationProfile(paasProfileRevisionEight), cloneAuthorizationProfile(paasProfileRevisionNine), cloneAuthorizationProfile(paasProfileRevisionTen), cloneAuthorizationProfile(paasProfileRevisionEleven), cloneAuthorizationProfile(paasProfileRevisionTwelve), cloneAuthorizationProfile(paasProfileRevisionThirteen), cloneAuthorizationProfile(managedServiceProfileRevisionOne), cloneAuthorizationProfile(managedServiceProfileRevisionTwo), cloneAuthorizationProfile(managedServiceProfileRevisionThree), cloneAuthorizationProfile(managedServiceProfileRevisionFour), cloneAuthorizationProfile(managedServiceProfileRevisionFive), cloneAuthorizationProfile(managedServiceProfileRevisionSix), cloneAuthorizationProfile(managedServiceProfileRevisionSeven), cloneAuthorizationProfile(auditProfileRevisionOne), cloneAuthorizationProfile(auditProfileRevisionTwo), cloneAuthorizationProfile(auditProfileRevisionThree), cloneAuthorizationProfile(devOpsProfileRevisionTwo), cloneAuthorizationProfile(devOpsProfileRevisionThree), cloneAuthorizationProfile(devOpsProfileRevisionFour)}
+	return []AuthorizationProfile{cloneAuthorizationProfile(iamProfileRevisionOne), iamRoleManagementProfile(), iamRoleSessionProfile(), iamRoleSessionManagementProfile(), iamAccessKeyManagementProfile(), iamSecuritySettingsReadProfile(), iamSecuritySettingsProfile(), iamServiceRoleProfile(), iamSecurityReportProfile(), iamAccessAnalyzerProfile(), iamAccessFindingProfile(), iamAccessDispositionProfile(), iamPolicyAttachmentChangeProfile(), cloneAuthorizationProfile(paasProfileRevisionOne), cloneAuthorizationProfile(paasProfileRevisionTwo), cloneAuthorizationProfile(paasProfileRevisionThree), cloneAuthorizationProfile(paasProfileRevisionFour), cloneAuthorizationProfile(paasProfileRevisionFive), cloneAuthorizationProfile(paasProfileRevisionSix), cloneAuthorizationProfile(paasProfileRevisionSeven), cloneAuthorizationProfile(paasProfileRevisionEight), cloneAuthorizationProfile(paasProfileRevisionNine), cloneAuthorizationProfile(paasProfileRevisionTen), cloneAuthorizationProfile(paasProfileRevisionEleven), cloneAuthorizationProfile(paasProfileRevisionTwelve), cloneAuthorizationProfile(paasProfileRevisionThirteen), cloneAuthorizationProfile(managedServiceProfileRevisionOne), cloneAuthorizationProfile(managedServiceProfileRevisionTwo), cloneAuthorizationProfile(managedServiceProfileRevisionThree), cloneAuthorizationProfile(managedServiceProfileRevisionFour), cloneAuthorizationProfile(managedServiceProfileRevisionFive), cloneAuthorizationProfile(managedServiceProfileRevisionSix), cloneAuthorizationProfile(managedServiceProfileRevisionSeven), cloneAuthorizationProfile(auditProfileRevisionOne), cloneAuthorizationProfile(auditProfileRevisionTwo), cloneAuthorizationProfile(auditProfileRevisionThree), cloneAuthorizationProfile(devOpsProfileRevisionTwo), cloneAuthorizationProfile(devOpsProfileRevisionThree), cloneAuthorizationProfile(devOpsProfileRevisionFour), cloneAuthorizationProfile(devOpsProfileRevisionFive)}
 }
 
 // Revision one remains archived because compiled policy content and decisions
@@ -728,6 +732,19 @@ var devOpsProfileRevisionOne = declaredProductProfile(ProductDevOps, ServiceDevO
 var paasProfileRevisionFifteen = workspaceReadProfile(paasProfileRevisionFourteen, ActionPaaSDeploymentRead)
 var devOpsProfileRevisionTwo = workspaceReadProfile(devOpsProfileRevisionOne,
 	ActionDevOpsProjectRead, ActionDevOpsSourceConnectionRead, ActionDevOpsPipelineRead)
+
+// The project requirement lifecycle is for individual users. No pool
+// credential, pipeline role or release decision confers planning access.
+var devOpsProfileRevisionSix = func() AuthorizationProfile {
+	profile := cloneAuthorizationProfile(devOpsProfileRevisionFive)
+	profile.Revision++
+	for _, action := range []Action{ActionDevOpsRequirementRead, ActionDevOpsRequirementEdit, ActionDevOpsRequirementReview, ActionDevOpsRequirementAccept} {
+		d := declaredProfileAction(action, ResourceDevOpsProject, AuthorityScopeTenant, "", []AuthorizationResourceShape{{Mode: AuthorizationResourceInstance}})
+		d.SubjectTypes = []SubjectType{SubjectUser}
+		profile.Actions = append(profile.Actions, d)
+	}
+	return profile
+}()
 
 // Verification consent grants no capacity, merge or delivery authority.
 // Only the service role may use a delegated pool for the indicated effect.

@@ -82,9 +82,13 @@ func PoolRole(action iamv1.Action) (PoolRoleSpec, bool) {
 func (s PoolRoleSpec) priorDigests() []string {
 	switch s.Policy {
 	case iamv1.SystemPolicyDevOpsPoolObserver:
-		return []string{"sha256:2f74549b5539f6cd48c5f188b5a788a0a09fde30f75989a90a423febabcc9a69", "sha256:2e683ed58eb2d4bd53219cd6fc62d15817168e50ad7a7eb5eee23c4aada66a26"}
+		return []string{"sha256:2f74549b5539f6cd48c5f188b5a788a0a09fde30f75989a90a423febabcc9a69", "sha256:2e683ed58eb2d4bd53219cd6fc62d15817168e50ad7a7eb5eee23c4aada66a26", "sha256:a5d2c357c63ba0c4f76253fcbcc34256df4605ee17f459c85b3006e52bd32c3a"}
 	case iamv1.SystemPolicyDevOpsPoolHeartbeat:
-		return []string{"sha256:b8ae7fcbd288acdd9c048f6c2de6b79ace2a6a17131455fbaf87aed700f83611"}
+		return []string{"sha256:b8ae7fcbd288acdd9c048f6c2de6b79ace2a6a17131455fbaf87aed700f83611", "sha256:10c58dcf95ba84e768d3e544bdb97cc44c79af65857022d4bb6ea49897f150b8"}
+	case iamv1.SystemPolicyDevOpsPoolClaim:
+		return []string{"sha256:555c68a39a5876936321df2fdf87f3e20c2e4a17876739e27307b54ce4167dc7"}
+	case iamv1.SystemPolicyDevOpsPoolReceipt:
+		return []string{"sha256:6f7953f220016e8316a1287d506c6715192eee339fd869788ba0b78a246008a8"}
 	}
 	return nil
 }

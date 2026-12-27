@@ -109,7 +109,7 @@ func TestSourceWithProductAuthorizationFillsOneBoundedTemplateDirectory(t *testi
 	catalog.ServiceRolePolicies = []iamv1.ProductServiceRolePolicy{policy}
 	catalog.ServiceRoleTemplates = templates
 	if source := SourceWithProductAuthorization(catalog); source.UpSQL == "" || source.VerifySQL == "" {
-		t.Fatal("ninety-nine product templates plus both built-in templates did not fill the bounded directory")
+		t.Fatal("product templates and current built-in templates must fit alongside retained history")
 	}
 	catalog.ServiceRoleTemplates = append(catalog.ServiceRoleTemplates, template)
 	if source := SourceWithProductAuthorization(catalog); source.UpSQL != "" || source.VerifySQL != "" {

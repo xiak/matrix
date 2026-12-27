@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
@@ -17,9 +18,6 @@ import (
 // source. Keep explicit headroom below the shared 4 MiB SQL executor budget;
 // a release with a larger catalog needs a non-embedded installation protocol.
 const maxAuthorizationProfileSeedBytes = iamv1.MaxProductAuthorizationReleaseCatalogBytes
-
-// Retain two managed service, two observer and one heartbeat template versions.
-const maxServiceRoleTemplateSeedItems = iamv1.MaxServiceRoleTemplateListItems + 5
 
 var (
 	//go:embed 000001_authority/bootstrap.sql
@@ -157,13 +155,16 @@ func SourceWithProductAuthorization(catalog iamv1.ProductAuthorizationReleaseCat
 	}
 	profileLiteral := "'" + strings.ReplaceAll(profileSeeds, "'", "''") + "'::jsonb"
 	authoritySQL := strings.Replace(authorityUpSQL, profilePlaceholder, profileLiteral, 1)
-	templateSeeds, err := serviceRoleTemplateSeeds(catalog.ServiceRoleTemplates)
+	templateSeeds, seedCount, err := serviceRoleTemplateSeeds(catalog.ServiceRoleTemplates)
 	const templatePlaceholder = "__SERVICE_ROLE_TEMPLATE_SEEDS__"
-	if err != nil || strings.Count(serviceRolesUpSQL, templatePlaceholder) != 1 || strings.Count(serviceRolesVerifySQL, templatePlaceholder) != 1 {
+	const countPlaceholder = "__SERVICE_ROLE_TEMPLATE_SEED_COUNT__"
+	if err != nil || strings.Count(serviceRolesUpSQL, countPlaceholder) != 1 ||
+		strings.Count(serviceRolesUpSQL, templatePlaceholder) != 1 || strings.Count(serviceRolesVerifySQL, templatePlaceholder) != 1 {
 		return postgresmigration.Source{Context: "iam"}
 	}
 	templateLiteral := "'" + strings.ReplaceAll(templateSeeds, "'", "''") + "'::jsonb"
-	serviceRolesSQL := strings.Replace(serviceRolesUpSQL, templatePlaceholder, templateLiteral, 1)
+	serviceRolesSQL := strings.Replace(serviceRolesUpSQL, countPlaceholder, strconv.Itoa(seedCount), 1)
+	serviceRolesSQL = strings.Replace(serviceRolesSQL, templatePlaceholder, templateLiteral, 1)
 	serviceRolesVerification := strings.Replace(serviceRolesVerifySQL, templatePlaceholder, templateLiteral, 1)
 	const rulePlaceholder = "__PERSONAL_INBOX_RULES__"
 	rules, err := json.Marshal(authority.PersonalNotificationRules())
@@ -251,7 +252,7 @@ func supportedAdditionalAuthorizationProfile(profile iamv1.AuthorizationProfile)
 	return iamv1.CheckTenantProductAuthorizationProfile(profile) == nil
 }
 
-func serviceRoleTemplateSeeds(additional []iamv1.ServiceRoleTemplate) (string, error) {
+func serviceRoleTemplateSeeds(additional []iamv1.ServiceRoleTemplate) (string, int, error) {
 	type seed struct {
 		ID            iamv1.ServiceRoleTemplateID     `json:"id"`
 		Version       uint64                          `json:"version"`
@@ -262,7 +263,7 @@ func serviceRoleTemplateSeeds(additional []iamv1.ServiceRoleTemplate) (string, e
 	}
 	templates, err := authority.BuiltInServiceRoleTemplateArchive()
 	if err != nil {
-		return "", errors.New("invalid service role template registration set")
+		return "", 0, errors.New("invalid service role template registration set")
 	}
 	type templateKey struct {
 		id      iamv1.ServiceRoleTemplateID
@@ -270,7 +271,7 @@ func serviceRoleTemplateSeeds(additional []iamv1.ServiceRoleTemplate) (string, e
 	}
 	heads, err := authority.BuiltInServiceRoleTemplates()
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	retained := make(map[templateKey]bool, len(templates))
 	for _, template := range templates {
@@ -281,12 +282,15 @@ func serviceRoleTemplateSeeds(additional []iamv1.ServiceRoleTemplate) (string, e
 	}
 	for _, template := range additional {
 		if iamv1.ValidateServiceRoleTemplate(template) != nil {
-			return "", errors.New("invalid additional service role template registration")
+			return "", 0, errors.New("invalid additional service role template registration")
 		}
 		templates = append(templates, template)
 	}
-	if len(templates) > maxServiceRoleTemplateSeedItems {
-		return "", errors.New("invalid service role template registration set")
+	// Historical built-in assertions never occupy a directory slot. Only
+	// trusted built-in history may exceed the public directory bound.
+	if len(additional) > iamv1.MaxProductServiceRoleTemplates ||
+		len(templates)-len(retained) > iamv1.MaxServiceRoleTemplateListItems {
+		return "", 0, errors.New("invalid service role template registration set")
 	}
 	slices.SortFunc(templates, func(left, right iamv1.ServiceRoleTemplate) int {
 		if order := cmp.Compare(left.ID, right.ID); order != 0 {
@@ -299,17 +303,17 @@ func serviceRoleTemplateSeeds(additional []iamv1.ServiceRoleTemplate) (string, e
 	for index, template := range templates {
 		key := templateKey{template.ID, template.Version}
 		if index > 0 && key == previous {
-			return "", errors.New("duplicate service role template registration")
+			return "", 0, errors.New("duplicate service role template registration")
 		}
 		canonical, digest, err := iamv1.CanonicalizeServiceRoleTemplateSpec(template.Spec)
 		if err != nil || digest != template.ContentDigest {
-			return "", errors.New("invalid service role template registration")
+			return "", 0, errors.New("invalid service role template registration")
 		}
 		seeds = append(seeds, seed{template.ID, template.Version, canonical, digest, template.Status, retained[key]})
 		previous = key
 	}
 	encoded, err := json.Marshal(seeds)
-	return string(encoded), err
+	return string(encoded), len(seeds), err
 }
 
 // Archive insertion and current selection are distinct release decisions.
