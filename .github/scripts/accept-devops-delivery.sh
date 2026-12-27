@@ -477,7 +477,10 @@ prepare_console() {
     tls=(--cacert "$SSL_CERT_FILE")
     install -m 600 "$SSL_CERT_FILE" "$node/gateway.crt"
   fi
-  jq -c '{loginName:"admin",password:(.AdministratorPassword | @base64d),requestId:"mainline-admission"}' "$work/private/retained.json" |
+  # Capacity belongs to a single IAM principal. Establish that tenant
+  # principal before advertising the pool or issuing either scoped session.
+  MATRIX_CONSOLE_ACTION=enroll selection_browser delivery-identity dynamic-order
+  jq -c '{loginName,password,requestId:"mainline-admission"}' "$work/private/delivery-user.json" |
     curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H 'Content-Type: application/json' --data-binary @- \
       "$MATRIX_PHASE1_EDGE/api/iam/v1/auth/login" | jq -jer '.credential | select(length>32)' > "$node/gateway-token"
   { printf 'Authorization: Bearer '; cat "$node/gateway-token"; printf '\n'; } > "$delivery/api-auth"
@@ -502,7 +505,7 @@ prepare_console() {
   for resource in applications/phase1-application deployments/phase1-deployment; do
     [[ "$(curl -sS "${tls[@]}" --max-time 20 -H "@$delivery/api-auth" --output /dev/null --write-out '%{http_code}' "$MATRIX_PHASE1_EDGE/api/platform/paas/v1/$resource")" == 404 ]]
   done
-  jq -c '{loginName:"admin",password:(.AdministratorPassword | @base64d),requestId:"hosting-admission"}' "$work/private/retained.json" |
+  jq -c '{loginName,password,requestId:"hosting-admission"}' "$work/private/delivery-user.json" |
     curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H 'Content-Type: application/json' --data-binary @- \
       "$MATRIX_PHASE1_EDGE/api/iam/v1/auth/login" | jq -jer '.credential | select(length>32)' > "$node/hosting-token"
   chmod 600 "$node/hosting-token"

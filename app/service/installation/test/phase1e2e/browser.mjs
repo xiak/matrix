@@ -73,7 +73,7 @@ async function inspectDelivery(region, response, expected) {
 async function enterDelivery(phase) {
   phase("tenant-identity");
   const file = path.join(path.dirname(retentionPath), "delivery-user.json");
-  if (process.env.MATRIX_CONSOLE_ACTION === "create") {
+  if (process.env.MATRIX_CONSOLE_ACTION === "enroll") {
     const identity = await page.evaluate(async () => {
       const transport = { "Matrix-Browser-Transport": "cookie" };
       const session = await (await fetch("/api/iam/v1/auth/browser-session", { headers: transport })).json();
@@ -763,6 +763,12 @@ try {
         report.execution.consoleRequests = calls;
         page.on("response", observe);
         await enterDelivery(phase);
+        if (process.env.MATRIX_CONSOLE_ACTION === "enroll") {
+          phase("tenant-enrolled");
+          await page.locator('input[name="project-name"]').waitFor();
+          page.off("response", observe);
+          return;
+        }
         phase("open");
         if (process.env.MATRIX_CONSOLE_ACTION === "create") {
           phase("enable-product");
@@ -830,8 +836,11 @@ try {
           return receipt;
         };
         if (process.env.MATRIX_CONSOLE_ACTION === "create") {
+          phase("authorized-capacity");
+          const create = button(/^创建流水线$|^Create pipeline$/);
+          assert.equal(await create.isEnabled(), true);
+          await create.click();
           phase("discover");
-          await button(/^创建流水线$|^Create pipeline$/).click();
           await select("connection","phase1-source");
           await button(/查找仓库|Find repositories/).click();
           await workspace.getByText("matrix_owner/service",{exact:true}).waitFor();
