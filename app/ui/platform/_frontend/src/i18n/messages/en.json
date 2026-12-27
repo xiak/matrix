@@ -275,8 +275,8 @@
     "readingTarget": "Reading the deployment snapshot…",
     "retryTarget": "The deployment changed. Check again.",
     "unknown": "Running artifact unconfirmed",
-    "matched": "Component digest matches",
-    "different": "Component digest differs",
+    "matched": "Running artifact digest matches",
+    "different": "Running artifact digest differs",
     "single": "This target only",
     "desired": "Target artifact digest"
   },

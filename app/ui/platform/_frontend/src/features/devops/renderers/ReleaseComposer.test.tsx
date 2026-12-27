@@ -1040,6 +1040,8 @@ const deployed = { ...live, generation: 5, resourceVersion: 11, revisionId: "rel
 const reverted = { ...handoff, generation: 6, expectedResourceVersion: 11, observedResourceVersion: 15, applicationRevisionId: "base" };
 it.each([
   ["DEPLOYED", handoff, deployed, "deployed", "HEALTHY"],
+  ["DEPLOYED", handoff, { ...deployed, runtimeVerified: true, health: "UNKNOWN" }, "deployed", "UNKNOWN"],
+  ["DEPLOYED", handoff, { ...deployed, runtimeVerified: false }, "deployed", "UNKNOWN"],
   ["DEPLOYED", handoff, { ...deployed, components: live.components }, "different", "HEALTHY"],
   ["DEPLOYED", handoff, { ...deployed, resourceVersion: 12 }, "different", "HEALTHY"],
   ["DEPLOYED", handoff, { ...deployed, observedGeneration: 0 }, "deployed", "UNKNOWN"],

@@ -168,13 +168,13 @@ function Observation({ routes, credential, target, evidence, manifest, onExpired
   if (result.error) return <p role="alert" data-supply-deployment={result.error === "denied" ? "denied" : "unavailable"}>
     {result.error === "changed" ? t("retryTarget") : impact(result.error)}
   </p>;
-  const { target: snapshot, component, observed, health } = result.data;
-  const state = !component || !observed || health === "UNKNOWN" || !["READY", "DEGRADED"].includes(snapshot.phase) ? "unknown" :
+  const { target: snapshot, component, canCompareArtifact, health } = result.data;
+  const state = !component || !canCompareArtifact ? "unknown" :
     component.artifactDigest === manifest ? "matched" : "different";
   return <div className={styles.observation} data-supply-deployment={state} role="status">
     <div className={styles.line}>
       <strong>{t(state)}</strong>
-      <span>{phase(snapshot.phase)} · {impact(health)}</span>
+      <span data-supply-health={health}>{phase(snapshot.phase)} · {impact(health)}</span>
     </div>
     <p>{t("single")} · <time dateTime={snapshot.observedAt}>{snapshot.observedAt.slice(0, 19).replace("T", " ")} UTC</time></p>
     {component && <div>{t("desired")} <Table.Identifier value={component.artifactDigest} /></div>}

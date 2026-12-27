@@ -1417,21 +1417,43 @@ it("checks only the selected deployment on request and never presents a stale ob
     resourceVersion: 5, phase: "READY", desiredState: "RUNNING", observedAt, health: "HEALTHY",
     observedRevisionId: "revision-2", observedGeneration: 2, placementPolicyId: "local", digest,
     components: [{ name: "web", replicas: 1, configurationRevisionIds: [], artifactDigest: digest }] };
-  const reads = [Response.json(snapshot), Response.json({ ...snapshot, observedGeneration: 1 }),
-    Response.json({ ...snapshot, health: "UNKNOWN" }),
-    Response.json({ ...snapshot, components: [{ ...snapshot.components[0], artifactDigest: sourceDigest }] }),
-    Response.json({ ...snapshot, tenantId: "elsewhere" }), Response.json({}, { status: 403 })];
+  const changed = [{ ...snapshot.components[0], artifactDigest: sourceDigest }];
+  const running = { runtimeVerified: true, health: "UNKNOWN" };
+  const cases = [
+    [{}, "matched", "HEALTHY"],
+    [{ observedGeneration: 1 }, "unknown", "UNKNOWN"],
+    [{ health: "UNKNOWN" }, "unknown", "UNKNOWN"],
+    [{ components: changed }, "different", "HEALTHY"],
+    [running, "matched", "UNKNOWN"],
+    [{ ...running, components: changed, phase: "DEGRADED" }, "different", "UNKNOWN"],
+    [{ runtimeVerified: false, health: "UNHEALTHY" }, "unknown", "UNHEALTHY"],
+    [{ runtimeVerified: false }, "unknown", "UNKNOWN"],
+    [{ ...running, observedGeneration: 1 }, "unknown", "UNKNOWN"],
+    [{ ...running, observedRevisionId: "prior" }, "unknown", "UNKNOWN"],
+    [{ ...running, desiredState: "STOPPED" }, "unknown", "UNKNOWN"],
+    [{ ...running, phase: "APPLYING" }, "unknown", "UNKNOWN"],
+    [{ ...running, components: [{ ...snapshot.components[0], name: "other" }] }, "unknown", "UNKNOWN"],
+    [{ runtimeVerified: "true" }, "unavailable"],
+    [{ runtimeVerified: null }, "unavailable"],
+    [{ runtimeVerified: 1 }, "unavailable"],
+    [{ tenantId: "elsewhere" }, "unavailable"],
+    [undefined, "denied"]
+  ] as const;
+  const reads = cases.map(([fields]) =>
+    fields ? Response.json({ ...snapshot, ...fields }) : Response.json({}, { status: 403 }));
   const calls = await openChain(path => path === supplyPath ? Response.json(publication) :
     path === "/api/platform/paas/v1/deployments/prod/release-impact" ? reads.shift()! : missing());
   expect(calls.mock.calls.some(([url]) => url.includes("release-impact"))).toBe(false);
   const check = chainButton("check-deployment")!;
-  for (const expected of ["matched", "unknown", "unknown", "different", "unavailable", "denied"]) {
+  for (const [, expected, health] of cases) {
     fireEvent.click(check);
     expect(document.querySelector('[data-supply-deployment="loading"]')).toBeTruthy();
     await waitFor(() => expect(document.querySelector('[data-supply-deployment="' + expected + '"]')).toBeTruthy());
-    if (expected === "unknown") expect(screen.queryByText(/· 健康$|· Healthy$/)).toBeNull();
+    const badge = document.querySelector("[data-supply-health]");
+    expect(badge?.getAttribute("data-supply-health")).toBe(health);
+    if (health === "UNKNOWN") expect(badge?.textContent).toMatch(/健康状态未知|Health unknown/);
   }
-  expect(calls.mock.calls.filter(([url]) => url.includes("release-impact"))).toHaveLength(6);
+  expect(calls.mock.calls.filter(([url]) => url.includes("release-impact"))).toHaveLength(cases.length);
   expect(chainButton("download-sbom")).toBeTruthy();
 });
 

@@ -8,6 +8,7 @@ type DeploymentImpact = {
   tenantId: string; applicationId: string; deploymentId: string; resourceVersion: number; generation: number;
   revisionId: string; placementPolicyId: string; phase: typeof phases[number]; desiredState: "RUNNING" | "STOPPED";
   health: "HEALTHY" | "UNHEALTHY" | "UNKNOWN"; observedAt: string; observedGeneration: number; observedRevisionId?: string;
+  runtimeVerified?: boolean;
   components: { name: string; replicas: number; artifactDigest: string; configurationRevisionIds: string[] }[];
   digest: string;
 };
@@ -27,6 +28,7 @@ function validate(d: DeploymentImpact, tenant: string, candidate: DeploymentRefe
       !positive(d.resourceVersion) || !positive(d.generation) || !id(d.revisionId) || !id(d.placementPolicyId) ||
       !phases.includes(d.phase) || !["RUNNING", "STOPPED"].includes(d.desiredState) ||
       !["HEALTHY", "UNHEALTHY", "UNKNOWN"].includes(d.health) || !isUTCInstant(d.observedAt) ||
+      (d.runtimeVerified !== undefined && typeof d.runtimeVerified !== "boolean") ||
       !Number.isSafeInteger(d.observedGeneration) || d.observedGeneration < 0 ||
       (d.observedRevisionId !== undefined && !id(d.observedRevisionId)) || !digest(d.digest) ||
       !Array.isArray(d.components) || !d.components.length || new Set(d.components.map(c => c.name)).size !== d.components.length ||
@@ -89,6 +91,9 @@ export async function deploymentImpact(routes: DeliveryRoutes, tenant: string, c
   const component = body.components.find(item => item.name === c.component);
   const observed = body.desiredState === "RUNNING" && body.observedGeneration === body.generation &&
     body.observedRevisionId === body.revisionId;
-  const health = body.health === "HEALTHY" && (body.phase !== "READY" || !observed) ? "UNKNOWN" : body.health;
-  return { target: body, component, health, observed } as const;
+  // Older hosting releases supplied only probe health. An explicit negative observation takes precedence.
+  const canCompareArtifact = observed && (body.phase === "READY" || body.phase === "DEGRADED") &&
+    (body.runtimeVerified ?? (body.health !== "UNKNOWN"));
+  const health = body.health === "HEALTHY" && (body.phase !== "READY" || !canCompareArtifact) ? "UNKNOWN" : body.health;
+  return { target: body, component, health, canCompareArtifact } as const;
 }
