@@ -712,8 +712,7 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 		call(http.MethodPost, iamAPI+"/v1/auth/password", first, map[string]string{"currentPassword": initial, "newPassword": password, "requestId": request + "-change"}, http.StatusOK)
 		return login(name, password, request+"-active")
 	}
-	rootPassword := "Test-7!" + rand.Text()
-	root := activate("source.admin", sourceProcessAdminPassword, "proof-primary", rootPassword)
+	root := activate("source.admin", sourceProcessAdminPassword, "proof-primary", "Test-7!"+rand.Text())
 	initial := "Reader-7!" + rand.Text()
 	var user iamv1.User
 	if json.Unmarshal(call(http.MethodPost, iamAPI+"/v1/users", root, map[string]any{
@@ -722,7 +721,8 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 	}, http.StatusCreated), &user) != nil || string(user.AccountID) != string(run.Scope.TenantID) {
 		t.Fatal("reader provisioning")
 	}
-	credential := activate(user.LoginName+"@"+string(user.AccountID), initial, "proof-reader", "Test-7!"+rand.Text())
+	readerName, readerPassword := user.LoginName+"@"+string(user.AccountID), "Test-7!"+rand.Text()
+	credential := activate(readerName, initial, "proof-reader", readerPassword)
 	grant := func(label string, statements ...iamv1.PolicyStatement) iamv1.PolicyAttachment {
 		t.Helper()
 		var policy iamv1.PolicyDetail
@@ -834,19 +834,28 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 	call(http.MethodPost, iamAPI+"/v1/auth/logout", credential, map[string]string{"requestId": "logout-reader"}, http.StatusOK)
 	call(http.MethodGet, permissionsURL, credential, nil, http.StatusUnauthorized)
 	call(http.MethodGet, detail, credential, nil, http.StatusUnauthorized)
-	verifySourceProcessPool(t, ctx, iamAPI, api, root, other, repository, call, func() string { return login("source.admin", rootPassword, "proof-login-for-unbind") })
+	// The tenant operator manages this single connection. The bootstrap user
+	// only provisions IAM policies and never acts as the executor owner.
+	grant("proof-pool-operator",
+		iamv1.PolicyStatement{SID: "connection", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsSourceConnectionRead, iamv1.ActionDevOpsSourceConnectionUpdate},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceSourceConnection, Match: iamv1.PolicyResourceExact, ID: string(sourceProcessConnectionID)}}},
+		iamv1.PolicyStatement{SID: "repository", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRepositoryBindingRead},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceRepositoryBinding, Match: iamv1.PolicyResourceExact, ID: string(sourceProcessBindingID)}}},
+	)
+	operator := login(readerName, readerPassword, "proof-operator")
+	verifySourceProcessPool(t, ctx, iamAPI, api, operator, other, user, repository, call, grant, func() string { return login(readerName, readerPassword, "proof-login-for-unbind") })
 	t.Logf("real Gitea MR #%d head %.10s state %s -> list %s; detail %s (includes IAM)", view.Flow.Number, view.Flow.Head, view.Flow.CheckState, listDuration, detailDuration)
 }
 
-func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, root, foreign string, repo *devopspostgres.ControlPlaneRepository,
-	call func(string, string, string, any, int) []byte, loginAgain func() string) {
+func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, operator, foreign string, user iamv1.User, repo *devopspostgres.ControlPlaneRepository,
+	call func(string, string, string, any, int) []byte, grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment, loginAgain func() string) {
 	t.Helper()
 	path := api + "/v1/source-connections/" + string(sourceProcessConnectionID)
 	delegation := path + "/pool-delegation"
 	var connection devopsv1.SourceConnection
 	var source devopsv1.RepositoryBinding
-	if json.Unmarshal(call(http.MethodGet, path, root, nil, 200), &connection) != nil ||
-		json.Unmarshal(call(http.MethodGet, api+"/v1/repository-bindings/"+string(sourceProcessBindingID), root, nil, 200), &source) != nil {
+	if json.Unmarshal(call(http.MethodGet, path, operator, nil, 200), &connection) != nil ||
+		json.Unmarshal(call(http.MethodGet, api+"/v1/repository-bindings/"+string(sourceProcessBindingID), operator, nil, 200), &source) != nil {
 		t.Fatal("load real Gitea binding")
 	}
 	public, key, err := ed25519.GenerateKey(rand.Reader)
@@ -859,21 +868,23 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, roo
 	if err := observation.Verify(time.Now()); err != nil {
 		t.Fatal("invalid pool capacity", err)
 	}
-	call(http.MethodPost, path+"/capacity", root, observation, 200)
+	call(http.MethodPost, path+"/capacity", operator, observation, 200)
 	policy := domain.PoolPolicy{ID: "checkout-build", Parallelism: 2, Version: 1}
-	call(http.MethodPost, path+"/pool", root, policy, 200)
-	call(http.MethodGet, delegation, root, nil, 403)
-	owner := sourceProcessBootstrap(t).Administrator.ID
-	attach := func(id iamv1.PolicyID, version uint64, key string) {
-		t.Helper()
-		call(http.MethodPost, iamAPI+"/v1/policy-attachments", root, iamv1.CreatePolicyAttachmentRequest{Target: iamv1.PolicyAttachmentTarget{
-			Kind: iamv1.PolicyTargetUser, ID: string(owner)}, PolicyID: id, PolicyResourceVersion: version, RequestID: key}, 200)
-	}
-	attach(iamv1.SystemPolicyServiceRoleAdministrator, 1, "allow-pool-consent")
+	call(http.MethodPost, path+"/pool", operator, policy, 200)
+	call(http.MethodGet, delegation, operator, nil, 403)
+	owner := user.ID
+	grant("proof-pool-role",
+		iamv1.PolicyStatement{SID: "template", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMServiceRoleTemplateList, iamv1.ActionIAMServiceLinkedRoleCreate},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceAccount, Match: iamv1.PolicyResourceExact, ID: string(user.AccountID)}}},
+		iamv1.PolicyStatement{SID: "role", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMServiceLinkedRoleRead, iamv1.ActionIAMRolePass},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceRole, Match: iamv1.PolicyResourceAnyInAuthority}}},
+		iamv1.PolicyStatement{SID: "revoke", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMWorkloadRoleBindingRevoke},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceWorkloadRoleBinding, Match: iamv1.PolicyResourceAnyInAuthority}}},
+	)
 	var plan mainline.PoolDelegationPlan
 	pool := domain.PoolWorkload{Tenant: sourceProcessTenantID, Connection: sourceProcessConnectionID, Owner: devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: string(owner)}, Pool: policy.ID, Signer: observation.Capacity.PublicKey}
 	id, err := pool.ID()
-	if err != nil || json.Unmarshal(call(http.MethodGet, delegation, root, nil, 200), &plan) != nil || plan.Pool != pool.Pool || plan.Workload != id ||
+	if err != nil || json.Unmarshal(call(http.MethodGet, delegation, operator, nil, 200), &plan) != nil || plan.Pool != pool.Pool || plan.Workload != id ||
 		plan.Status != "UNBOUND" || plan.Binding != "" || plan.Seconds != 60 || plan.Permission != iamv1.ActionDevOpsExecutorPoolDiscover {
 		t.Fatal("mismatched consent plan", err)
 	}
@@ -885,25 +896,20 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, roo
 		{"action": "REVOKE", "workloadId": id, "bindingId": "wrb-short"},
 		{"action": "REVOKE", "workloadId": id, "templateDigest": bind.TemplateDigest},
 	} {
-		call(http.MethodPost, delegation, root, invalid, 400)
+		call(http.MethodPost, delegation, operator, invalid, 400)
 	}
-	call(http.MethodPost, delegation, root, bind, 403)
-	var consent iamv1.PolicyDetail
-	raw := call(http.MethodPost, iamAPI+"/v1/policies", root, iamv1.CreatePolicyRequest{DisplayName: "Freight observer", RequestID: "allow-specific-pool",
-		Document: iamv1.PolicyDocument{LanguageVersion: iamv1.PolicyLanguageVersion, Scope: iamv1.AuthorityScopeTenant, Statements: []iamv1.PolicyStatement{{
-			SID: "consent", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind},
-			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsExecutorPool, Match: iamv1.PolicyResourceExact, ID: id}}}}}}, 201)
-	if json.Unmarshal(raw, &consent) != nil {
-		t.Fatal("decode exact pool policy")
-	}
-	attach(consent.Policy.ID, consent.Policy.ResourceVersion, "grant-specific-pool")
+	call(http.MethodPost, delegation, operator, bind, 403)
+	grant("grant-specific-pool", iamv1.PolicyStatement{
+		SID: "consent", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind},
+		Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsExecutorPool, Match: iamv1.PolicyResourceExact, ID: id}},
+	})
 	stale := bind
 	stale.TemplateDigest = domain.ContentDigest([]byte("other-template"))
-	call(http.MethodPost, delegation, root, stale, 409)
+	call(http.MethodPost, delegation, operator, stale, 409)
 	call(http.MethodPost, delegation, foreign, bind, 409)
 	var receipt mainline.PoolDelegationReceipt
 	for attempt := range 2 {
-		raw = call(http.MethodPost, delegation, root, bind, 200)
+		raw := call(http.MethodPost, delegation, operator, bind, 200)
 		var result mainline.PoolDelegationReceipt
 		if json.Unmarshal(raw, &result) != nil || result.Verification != "VERIFIED" || result.Status != iamv1.WorkloadRoleBindingActive ||
 			result.Workload != id || result.Observation == nil || result.Observation.Pool != pool.Pool || result.Observation.Parallelism != 2 ||
@@ -913,33 +919,36 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, roo
 		receipt = result
 	}
 	var saved mainline.PoolDelegationPlan
-	rawPlan := call(http.MethodGet, delegation, root, nil, 200)
+	rawPlan := call(http.MethodGet, delegation, operator, nil, 200)
 	if json.Unmarshal(rawPlan, &saved) != nil || saved.Status != "ACTIVE" || saved.Binding != receipt.Binding || saved.Workload != id || saved.Template != plan.Template ||
 		bytes.Contains(rawPlan, []byte("credential")) || bytes.Contains(rawPlan, []byte("accountId")) || bytes.Contains(rawPlan, []byte("roleId")) {
 		t.Fatal("lost binding could not be recovered narrowly")
 	}
 	probe := mainline.PoolDelegationCommand{Action: "CHECK", Workload: id, Binding: saved.Binding}
 	var checked mainline.PoolDelegationReceipt
-	if json.Unmarshal(call(http.MethodPost, delegation, root, probe, 200), &checked) != nil || checked.Verification != "VERIFIED" || checked.Binding != saved.Binding || checked.Observation == nil || checked.Observation.Pool != saved.Pool {
+	if json.Unmarshal(call(http.MethodPost, delegation, operator, probe, 200), &checked) != nil || checked.Verification != "VERIFIED" || checked.Binding != saved.Binding || checked.Observation == nil || checked.Observation.Pool != saved.Pool {
 		t.Fatal("wrong verification")
 	}
 	staleProbe := probe
 	staleProbe.Binding = "wrb-" + iamv1.WorkloadRoleBindingID(strings.Repeat("a", 64))
-	call(http.MethodPost, delegation, root, staleProbe, 409)
+	call(http.MethodPost, delegation, operator, staleProbe, 409)
 	call(http.MethodPost, delegation, foreign, probe, 409)
-	// Recover the non-secret handle from IAM, even if the bind response was lost.
-	var roles iamv1.ServiceLinkedRoleList
-	if json.Unmarshal(call(http.MethodGet, iamAPI+"/v1/service-linked-roles", root, nil, 200), &roles) != nil || len(roles.Items) != 1 || roles.Items[0].ActiveBindingCount != 1 {
-		t.Fatal("binding drift")
+	// Even after binding, the operator cannot enumerate service roles.
+	// A fresh service client can only recover the exact matching grant.
+	call(http.MethodGet, iamAPI+"/v1/service-linked-roles", operator, nil, http.StatusForbidden)
+	resolver, err := iamhttp.NewClient(iamhttp.Config{Endpoint: iamAPI, ServiceCredential: sourceProcessSecret(t, sourceProcessServiceSecret)})
+	if err != nil {
+		t.Fatal(err)
 	}
-	var access iamv1.ServiceLinkedRoleAccess
-	if json.Unmarshal(call(http.MethodGet, iamAPI+"/v1/service-linked-roles/"+string(roles.Items[0].Relation.Role.ID), root, nil, 200), &access) != nil ||
-		len(access.Bindings) != 1 || access.Bindings[0].ID != receipt.Binding {
-		t.Fatal("binding unavailable")
+	resolution, err := resolver.ResolveObserver(ctx, "Bearer "+operator, iamv1.ResolveWorkloadRoleBindingRequest{
+		Template: plan.Template, Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsExecutorPool, ID: id},
+	})
+	if err != nil || resolution.Binding == nil || resolution.Binding.ID != receipt.Binding || resolution.AccountID != user.AccountID {
+		t.Fatal("binding unavailable without directory access", err)
 	}
-	binding := access.Bindings[0]
-	call(http.MethodPost, iamAPI+"/v1/auth/logout", root, map[string]string{"requestId": "logout-pool-owner"}, 200)
-	call(http.MethodGet, delegation, root, nil, 401)
+	binding := *resolution.Binding
+	call(http.MethodPost, iamAPI+"/v1/auth/logout", operator, map[string]string{"requestId": "logout-pool-owner"}, 200)
+	call(http.MethodGet, delegation, operator, nil, 401)
 	// Interrupt only this observer's authorization after IAM issues a session.
 	// The next observation must fetch fresh authority rather than cached capacity.
 	target, err := url.Parse(iamAPI)
@@ -1032,18 +1041,18 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, roo
 			t.Fatal("discovery crossed pool boundary", err)
 		}
 	}
-	root = loginAgain()
+	operator = loginAgain()
 	unbind := mainline.PoolDelegationCommand{Action: "REVOKE", Workload: id, Binding: receipt.Binding}
 	for range 2 {
 		var revoked mainline.PoolDelegationReceipt
-		if json.Unmarshal(call(http.MethodPost, delegation, root, unbind, 200), &revoked) != nil || revoked.Status != iamv1.WorkloadRoleBindingRevoked ||
+		if json.Unmarshal(call(http.MethodPost, delegation, operator, unbind, 200), &revoked) != nil || revoked.Status != iamv1.WorkloadRoleBindingRevoked ||
 			revoked.Observation != nil || revoked.Binding != receipt.Binding {
 			t.Fatal("revoke was not terminal")
 		}
 	}
-	call(http.MethodPost, delegation, root, probe, 409)
+	call(http.MethodPost, delegation, operator, probe, 409)
 	var cleared mainline.PoolDelegationPlan
-	if json.Unmarshal(call(http.MethodGet, delegation, root, nil, 200), &cleared) != nil || cleared.Status != "UNBOUND" || cleared.Binding != "" || cleared.Workload != id {
+	if json.Unmarshal(call(http.MethodGet, delegation, operator, nil, 200), &cleared) != nil || cleared.Status != "UNBOUND" || cleared.Binding != "" || cleared.Workload != id {
 		t.Fatal("revoked binding visible as active")
 	}
 	if _, err := ledger.DiscoverPool(ctx, pool, binding); !errors.Is(err, port.ErrPermissionDenied) {
