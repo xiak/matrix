@@ -332,6 +332,45 @@ describe("AccountServiceAuthorizations", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("distinguishes the DevOps pool observer from managed service consent and filters its template locally", async () => {
+    const observer = {
+      id: "devops.executor-pool-observer", version: 1, contentDigest: digest("d"), status: "ACTIVE" as const,
+      spec: {
+        product: "devops", servicePurpose: "DEVOPS" as const, roleName: "DevOpsPoolObserver", maxSessionDurationSeconds: 60,
+        roleDescription: "Reads one delegated executor pool.",
+        policyVersion: { policyId: "system.devops-pool-observer", versionId: "version-observer-v1", contentDigest: digest("e") },
+        workloads: [{ resourceKind: "DEVOPS_EXECUTOR_POOL", bindAction: "devops.executor-pool.service-role.bind",
+          unbindAction: "devops.executor-pool.service-role.unbind" }]
+      }
+    };
+    const listing = { ...relation, template: { id: observer.id, version: 1, contentDigest: observer.contentDigest },
+      role: { ...relation.role, id: "role-observer", name: observer.spec.roleName, maxSessionDurationSeconds: 60 },
+      servicePrincipal: { ...relation.servicePrincipal, purpose: "DEVOPS", principalId: "service-devops" },
+      permissionCeiling: observer.spec.policyVersion };
+    const relations: ServiceLinkedRoleClient = { accountId: directory.accountId, sessionRevision: 1, read: vi.fn(),
+      list: vi.fn().mockResolvedValue({ status: "ready", directory: { ...directory,
+        items: [{ relation: listing, bindingCount: 1, activeBindingCount: 1 }] } }) };
+    const load = vi.fn().mockResolvedValue({ status: "ready", directory: { items: [observer, ...templates.items] } });
+    const user = userEvent.setup();
+    render(<LocaleProvider><AccountServiceAuthorizations relations={relations} templates={{ sessionRevision: 1, load }} /></LocaleProvider>);
+    const roles = await screen.findByRole("table", { name: "当前账号服务授权关系" });
+    expect(within(roles).getByText("DevOps 服务")).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: "平台模板" }));
+    const table = await screen.findByRole("table", { name: "服务授权模板目录" });
+    expect(within(table).getByText("ManagedServiceInstallationReader")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "筛选" }));
+    await user.click(screen.getByRole("combobox", { name: "服务用途" }));
+    await user.click(screen.getByRole("option", { name: "DevOps 服务" }));
+    await user.keyboard("{Escape}");
+    expect(within(table).queryByText("ManagedServiceInstallationReader")).toBeNull();
+    await user.click(within(table).getByRole("button", { name: observer.id }));
+    expect(screen.getByText("1 min")).toBeTruthy();
+    expect(screen.getByText(observer.spec.workloads[0]!.bindAction)).toBeTruthy();
+    expect(screen.getByText(observer.spec.workloads[0]!.unbindAction)).toBeTruthy();
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(relations.read).not.toHaveBeenCalled();
+  });
+
   it("filters retired templates independently of account consent and restores the snapshot when cleared", async () => {
     const templateClient: ServiceRoleTemplateClient = { sessionRevision: 1, load: vi.fn().mockResolvedValue({ status: "ready", directory: templatesWithRetired }) };
     const user = userEvent.setup();

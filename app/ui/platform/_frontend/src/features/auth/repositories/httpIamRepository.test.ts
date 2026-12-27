@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
+import { reviewServiceTemplateProfile } from "../domain/serviceAuthorization";
 import { httpAccountRepository, httpFederationRepository, httpIamRepository, personalNotifications } from "./httpIamRepository";
 import type { AccountLifecycleIntent, AccountPolicyDetail, UserManagementIntent } from "../domain/accounts";
 
@@ -3005,6 +3006,96 @@ describe("IAM HTTP account boundary", () => {
       id: template.id, version: template.version, spec: template.spec,
       contentDigest: template.contentDigest, status: template.status
     }] });
+  });
+
+  const observer = {
+    ...serviceRoleTemplate("devops.executor-pool-observer"),
+    spec: {
+      product: "devops", servicePurpose: "DEVOPS", roleName: "DevOpsPoolObserver", maxSessionDurationSeconds: 60,
+      roleDescription: "Reads capacity and status of one explicitly delegated DevOps executor pool.",
+      policyVersion: { policyId: "system.devops-pool-observer", versionId: "version-observer-v1", contentDigest: `sha256:${"b".repeat(64)}` },
+      workloads: [{ resourceKind: "DEVOPS_EXECUTOR_POOL", bindAction: "devops.executor-pool.service-role.bind",
+        unbindAction: "devops.executor-pool.service-role.unbind" }]
+    }
+  };
+
+  it("admits two built-ins plus 99 templates without raising the byte or account page bounds", async () => {
+    const items = [observer, serviceRoleTemplate(), ...Array.from({ length: 99 }, (_, i) => serviceRoleTemplate("product." + String(i).padStart(2, "0")))];
+    const list = { apiVersion, kind: "ServiceRoleTemplateList", items };
+    reply(list);
+    expect((await httpAccountRepository.listServiceRoleTemplates!("bearer")).items).toHaveLength(101);
+    reply({ ...list, items: [...items, serviceRoleTemplate("product.99")] });
+    await expect(httpAccountRepository.listServiceRoleTemplates!("bearer")).rejects.toThrow("INVALID_IAM_RESPONSE");
+    const workloads = ["ACCOUNT", "USER", "POLICY", "ROLE", "SESSION", "APPLICATION", "DEPLOYMENT"].map((resourceKind) =>
+      ({ ...serviceRoleTemplate().spec.workloads[0]!, resourceKind }));
+    const large = { ...list, items: items.map(({ id }) => ({ ...serviceRoleTemplate(id),
+      spec: { ...serviceRoleTemplate().spec, roleDescription: "服".repeat(512), workloads } })) };
+    expect(new TextEncoder().encode(JSON.stringify(large)).byteLength).toBeGreaterThan(256 * 1024);
+    reply(large);
+    await expect(httpAccountRepository.listServiceRoleTemplates!("bearer")).rejects.toThrow("INVALID_IAM_RESPONSE");
+    const sessions = Array.from({ length: 101 }, (_, i) => {
+      const id = "rs1.service-" + String(i).padStart(3, "0");
+      return { ...serviceRoleSessionListing(), session: { ...serviceRoleSession, id },
+        revokeCapability: capability("iam.role-session.revoke", "ROLE_SESSION", id) };
+    });
+    const read = () => httpAccountRepository.roles!.listSessions("bearer", account.id, role.id,
+      { exactKind: "session", exactId: "", sourceType: "ALL", lifecycle: "ALL" });
+    reply(roleSessionDirectory(sessions.slice(0, 100)));
+    expect((await read()).items).toHaveLength(100);
+    reply(roleSessionDirectory(sessions));
+    await expect(read()).rejects.toThrow("INVALID_IAM_RESPONSE");
+  });
+
+  it("preserves the DevOps v3 instance subjects and the frozen service policy without deriving grants", async () => {
+    const pool = observer.spec.workloads[0]!;
+    const instance = (action: string, resourceKind: string, subject = "USER") => ({
+      action, resourceKind, scope: "TENANT", resourceShapes: [{ mode: "INSTANCE", prefixAllowed: false }], subjectTypes: [subject]
+    });
+    const discover = "devops.executor-pool.discover";
+    const actions = [instance(pool.bindAction, pool.resourceKind), instance(pool.unbindAction, pool.resourceKind),
+      instance(discover, pool.resourceKind, "ROLE"),
+      ...["edit", "activate", "start", "review", "execute", "cancel", "reset", "rollback"]
+        .map((key) => instance("devops.release." + key, "DEVOPS_PROJECT"))];
+    const entry = profileEntry("devops");
+    const profile = { ...entry.profile, revision: 3, callingService: "DEVOPS", actions };
+    reply({ apiVersion, kind: "AuthorizationProfileList", accountId: account.id, items: [{ ...entry, profile }] });
+    const parsed = (await httpAccountRepository.listAuthorizationProfiles("bearer")).items[0]!;
+    expect(parsed.profile.actions).toEqual(actions);
+    reply({ apiVersion, kind: "ServiceRoleTemplateList", items: [observer] });
+    const template = (await httpAccountRepository.listServiceRoleTemplates!("bearer")).items[0]!;
+    expect(reviewServiceTemplateProfile(template, parsed).compatible).toBe(true);
+    const { policyId, versionId, contentDigest } = template.spec.policyVersion;
+    const policy = { ...tenantPolicy, id: policyId, displayName: template.spec.roleName, defaultVersionId: versionId };
+    const statement = { sid: "observe", effect: "ALLOW", actions: [discover], resources: [{ kind: pool.resourceKind, match: "ANY_IN_AUTHORITY" }] };
+    const compilation = { compilationVersion: "1", profiles: [{ product: "devops", revision: 3, contentDigest: entry.contentDigest }],
+      resolvedStatements: [{ sid: statement.sid, actions: statement.actions }] };
+    const version = { policyId, versionId, contentDigest, contractVersion: 2, compilation,
+      document: { languageVersion: "1", scope: "TENANT", statements: [statement] } };
+    reply(policyAccess({ apiVersion, kind: "PolicyDetail", policy, version }, policyId));
+    const result = await httpAccountRepository.readPolicy!("bearer", account.id, policyId);
+    expect(result.detail.version).toMatchObject(version);
+  });
+
+  it("reads a DevOps service role, exact pool binding and 60-second service session without a user source", async () => {
+    const service = { installationId: "installation-devops", principalId: "service-devops", purpose: "DEVOPS" };
+    const linked = { ...role, management: "SERVICE_LINKED", name: observer.spec.roleName, maxSessionDurationSeconds: 60 };
+    const template = { id: observer.id, version: observer.version, contentDigest: observer.contentDigest };
+    const relation = { apiVersion, kind: "ServiceLinkedRole", role: linked, template, servicePrincipal: service,
+      permissionCeiling: observer.spec.policyVersion };
+    const workload = { kind: "DEVOPS_EXECUTOR_POOL", id: "commerce" };
+    const binding = { apiVersion, kind: "WorkloadRoleBinding", id: "binding-commerce", accountId: account.id, roleId: linked.id,
+      template, workload, status: "ACTIVE", resourceVersion: 1, createdAt: timestamp, updatedAt: timestamp };
+    reply({ apiVersion, kind: "ServiceLinkedRoleAccess", relation, bindings: [binding] });
+    const result = await httpAccountRepository.getServiceLinkedRole!("bearer", account.id, linked.id);
+    expect(result.relation.servicePrincipal).toEqual(service);
+    expect(result.bindings[0]?.workload).toEqual(workload);
+    const session = { ...serviceRoleSession, issuedAt: roleSessionObservedAt, expiresAt: "2026-09-11T08:31:00Z",
+      sourceServicePrincipalId: service.principalId };
+    const source = { type: "SERVICE_ACCOUNT", servicePrincipal: service };
+    reply(roleSessionDirectory([{ ...serviceRoleSessionListing(), session, source }]));
+    const sessions = await httpAccountRepository.roles!.listSessions("bearer", account.id, linked.id,
+      { exactKind: "sourceServicePrincipal", exactId: service.principalId, sourceType: "SERVICE_ACCOUNT", lifecycle: "ALL" });
+    expect(sessions.items[0]?.source).toEqual(source);
   });
 
   it("fails closed on malformed, ambiguous, or unordered service-role template directories", async () => {

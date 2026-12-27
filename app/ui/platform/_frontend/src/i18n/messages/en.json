@@ -4162,7 +4162,7 @@
     },
     "states": { "ACTIVE": "Active", "DISABLED": "Disabled" },
     "bindingStates": { "ACTIVE": "Active", "REVOKED": "Revoked" },
-    "purposes": { "IAM": "Identity and access", "PAAS": "PaaS service", "AUDIT": "Audit service", "INSTALLATION_VERIFIER": "Installation verifier" },
+    "purposes": { "IAM": "Identity and access", "PAAS": "PaaS service", "AUDIT": "Audit service", "INSTALLATION_VERIFIER": "Installation verifier", "DEVOPS": "DevOps service" },
     "detail": {
       "loading": "Loading service authorization detail",
       "boundary": "A service-linked role is managed by the service-authorization flow and is outside the customer-role editing boundary.",
@@ -4254,7 +4254,7 @@
       "templateState": "Template state"
     },
     "states": { "ACTIVE": "Available for future consent", "RETIRED": "Closed to new authorization" },
-    "purposes": { "IAM": "Identity and access", "PAAS": "PaaS service", "AUDIT": "Audit service", "INSTALLATION_VERIFIER": "Installation verifier" },
+    "purposes": { "IAM": "Identity and access", "PAAS": "PaaS service", "AUDIT": "Audit service", "INSTALLATION_VERIFIER": "Installation verifier", "DEVOPS": "DevOps service" },
     "errors": {
       "forbidden": { "title": "Service authorization templates are restricted", "description": "This identity cannot read the service-role template directory. The console will not fall back to MOCK data or infer its contents." },
       "routeUnavailable": { "title": "The service authorization template route is not connected", "description": "This environment has not published the read-only template directory. The isolated MOCK remains independently available in preview mode." },

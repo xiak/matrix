@@ -4162,7 +4162,7 @@
     },
     "states": { "ACTIVE": "有效", "DISABLED": "已停用" },
     "bindingStates": { "ACTIVE": "有效", "REVOKED": "已撤销" },
-    "purposes": { "IAM": "访问管理", "PAAS": "PaaS 服务", "AUDIT": "审计服务", "INSTALLATION_VERIFIER": "安装验证服务" },
+    "purposes": { "IAM": "访问管理", "PAAS": "PaaS 服务", "AUDIT": "审计服务", "INSTALLATION_VERIFIER": "安装验证服务", "DEVOPS": "DevOps 服务" },
     "detail": {
       "loading": "正在读取服务授权详情",
       "boundary": "服务关联角色由服务授权流程管理，不属于普通客户角色编辑边界。",
@@ -4254,7 +4254,7 @@
       "templateState": "模板状态"
     },
     "states": { "ACTIVE": "可用于未来同意", "RETIRED": "已停止新授权" },
-    "purposes": { "IAM": "访问管理", "PAAS": "PaaS 服务", "AUDIT": "审计服务", "INSTALLATION_VERIFIER": "安装验证服务" },
+    "purposes": { "IAM": "访问管理", "PAAS": "PaaS 服务", "AUDIT": "审计服务", "INSTALLATION_VERIFIER": "安装验证服务", "DEVOPS": "DevOps 服务" },
     "errors": {
       "forbidden": { "title": "无权查看服务授权模板", "description": "当前身份缺少服务角色模板目录读取权限；不会回退到 MOCK 或推断目录内容。" },
       "routeUnavailable": { "title": "服务授权模板接口尚未接入", "description": "当前环境尚未发布只读模板目录。隔离 MOCK 仍可在体验环境中独立查看。" },

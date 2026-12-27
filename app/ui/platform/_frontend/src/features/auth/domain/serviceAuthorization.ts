@@ -8,7 +8,8 @@ import {
 } from "./accounts";
 
 export type ServiceRoleTemplateStatus = "ACTIVE" | "RETIRED";
-export type ServiceRoleTemplatePurpose = "IAM" | "PAAS" | "AUDIT" | "INSTALLATION_VERIFIER";
+export const serviceRoleTemplatePurposes = ["IAM", "PAAS", "AUDIT", "INSTALLATION_VERIFIER", "DEVOPS"] as const;
+export type ServiceRoleTemplatePurpose = typeof serviceRoleTemplatePurposes[number];
 export type WorkloadRoleBindingStatus = "ACTIVE" | "REVOKED";
 
 export type ServiceRoleTemplateReference = {

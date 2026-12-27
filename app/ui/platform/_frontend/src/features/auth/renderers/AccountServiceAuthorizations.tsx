@@ -11,6 +11,7 @@ import type {
   ServiceRoleTemplateClient,
   ServiceRoleTemplateLoad
 } from "../application/AccountAccessProvider";
+import { serviceRoleTemplatePurposes } from "../domain/serviceAuthorization";
 import type { ServiceLinkedRoleAccess, ServiceLinkedRoleDirectory, ServiceLinkedRoleListing, ServiceLinkedRoleRelation, ServiceRoleTemplate } from "../domain/serviceAuthorization";
 import { WorkspaceDetail, WorkspaceTime } from "./AccessWorkspaceUi";
 import { AccountReadBoundary } from "./AccountReadBoundary";
@@ -259,7 +260,7 @@ function TemplateDirectory({ client, onOpen }: { client: ServiceRoleTemplateClie
     <TableToolbar labels={toolbarLabels}
       search={{ label: t("search"), value: query, onChange: (value) => { setQuery(value); setPage(1); } }}
       filters={[
-        { id: "purpose", label: t("purposeFilter"), value: purpose, defaultValue: "all", onChange: (value) => { setPurpose(value as typeof purpose); setPage(1); }, options: [{ value: "all", label: t("allPurposes") }, ...(["IAM", "PAAS", "AUDIT", "INSTALLATION_VERIFIER"] as const).map((value) => ({ value, label: t(`purposes.${value}`) }))] },
+        { id: "purpose", label: t("purposeFilter"), value: purpose, defaultValue: "all", onChange: (value) => { setPurpose(value as typeof purpose); setPage(1); }, options: [{ value: "all", label: t("allPurposes") }, ...serviceRoleTemplatePurposes.map((value) => ({ value, label: t(`purposes.${value}`) }))] },
         { id: "status", label: t("stateFilter"), value: status, defaultValue: "all", onChange: (value) => { setStatus(value as typeof status); setPage(1); }, options: [{ value: "all", label: t("allStates") }, ...(["ACTIVE", "RETIRED"] as const).map((value) => ({ value, label: t(`states.${value}`) }))] }
       ]}
       status={state.status === "ready" ? query !== deferredQuery ? t("filtering") : t("resultCount", { count: filtered.length, total: state.directory.items.length }) : undefined} />

@@ -57,6 +57,7 @@ import type {
   RolePolicyAttachment,
   UserPermissionBoundary
 } from "../domain/accounts";
+import { serviceRoleTemplatePurposes } from "../domain/serviceAuthorization";
 import type {
   ServiceLinkedRoleAccess,
   ServiceLinkedRoleDirectory,
@@ -2173,13 +2174,13 @@ function parseAuthorizationProfileDirectory(value: unknown): AuthorizationProfil
   return { accountId: accountIdentifier(wire.accountId), items };
 }
 
-const serviceRolePurposes = new Set<ServiceRoleTemplatePurpose>(["IAM", "PAAS", "AUDIT", "INSTALLATION_VERIFIER"]);
+const serviceRolePurposes = new Set<ServiceRoleTemplatePurpose>(serviceRoleTemplatePurposes);
 const serviceAuthorizationResourceKinds = new Set([
   "ACCOUNT", "USER", "ACCESS_KEY", "POLICY", "ROLE", "ROLE_SESSION", "ORGANIZATION", "PRINCIPAL", "GROUP",
   "GROUP_MEMBERSHIP", "ROLE_BINDING", "WORKLOAD_ROLE_BINDING", "POLICY_ATTACHMENT", "SESSION", "APPLICATION",
   "CONFIGURATION", "CONFIGURATION_REVISION", "APPLICATION_REVISION", "DEPLOYMENT", "OPERATION", "SERVICE_OFFERING",
   "REGION", "QUOTA_ENTITLEMENT", "SERVICE_INSTALLATION", "AUDIT_RECORD", "AUDIT_CHAIN", "INSTALLATION",
-  "EXECUTION_POOL", "EXECUTION_TARGET", "NODE_ENROLLMENT"
+  "EXECUTION_POOL", "EXECUTION_TARGET", "NODE_ENROLLMENT", "DEVOPS_EXECUTOR_POOL"
 ]);
 
 function contentDigest(value: unknown): string {
@@ -2255,7 +2256,8 @@ function parseServiceRoleTemplateDirectory(value: unknown): ServiceRoleTemplateD
   const wire = accountRecord(value);
   exactKeys(wire, ["apiVersion", "kind", "items"]);
   requireAccountKind(wire, "ServiceRoleTemplateList");
-  if (!Array.isArray(wire.items) || wire.items.length > 100 ||
+  // Two built-in templates plus the 99 product slots. Account directories retain their own page limits.
+  if (!Array.isArray(wire.items) || wire.items.length > 101 ||
       new TextEncoder().encode(JSON.stringify(value)).byteLength > 256 * 1024) throw new Error("INVALID_IAM_RESPONSE");
   const items = wire.items.map(parseServiceRoleTemplate);
   if (items.some((item, index) => index > 0 && items[index - 1]!.id >= item.id)) throw new Error("INVALID_IAM_RESPONSE");
