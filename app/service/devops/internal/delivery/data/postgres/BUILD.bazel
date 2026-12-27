@@ -9,6 +9,7 @@ matrix_go_library(
         "admission_write.go",
         "audit.go",
         "build_execution.go",
+        "changes.go",
         "check_reporting.go",
         "executor.go",
         "ingress_read.go",

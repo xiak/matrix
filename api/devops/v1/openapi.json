@@ -2282,6 +2282,132 @@
         ],
         "type": "object"
       },
+      "ProjectChange": {
+        "additionalProperties": false,
+        "properties": {
+          "changeNumber": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "checkState": {
+            "$ref": "#/components/schemas/PipelineRunState"
+          },
+          "headCommit": {
+            "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$",
+            "type": "string"
+          },
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "replayOfRunId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "changeNumber",
+          "checkState",
+          "headCommit",
+          "inputDigest",
+          "pipelineId",
+          "repositoryBindingId",
+          "revisionDigest",
+          "runId",
+          "startedAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "ProjectChangeDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "delivery": {
+            "$ref": "#/components/schemas/MainlineDelivery"
+          },
+          "flow": {
+            "$ref": "#/components/schemas/DeliveryFlow"
+          },
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DeliveryTarget"
+          }
+        },
+        "required": [
+          "flow",
+          "inputDigest",
+          "pipelineId",
+          "projectId",
+          "repositoryBindingId",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "ProjectChangePage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectChange"
+            },
+            "maxItems": 20,
+            "minItems": 0,
+            "type": "array"
+          },
+          "nextAfter": {
+            "pattern": "^pipeline-run-[0-9a-f]{48}[.][0-9a-f]{64}$",
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "items",
+          "projectId",
+          "scope"
+        ],
+        "type": "object"
+      },
       "Readiness": {
         "additionalProperties": false,
         "properties": {
@@ -4247,6 +4373,162 @@
           }
         },
         "summary": "Get a DevOps project"
+      }
+    },
+    "/v1/projects/{projectId}/changes": {
+      "get": {
+        "operationId": "listProjectChanges",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pipelineId",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceID"
+            }
+          },
+          {
+            "description": "Use nextAfter from the same authorized search. Restart on 409.",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "pattern": "^pipeline-run-[0-9a-f]{48}[.][0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter the check, independently of deployment.",
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "$ref": "#/components/schemas/PipelineRunState"
+            }
+          },
+          {
+            "description": "Literal case-insensitive match on MR number, head commit, run, pipeline or binding ID.",
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "maxLength": 96,
+              "pattern": "^[!-~]([ -~]*[!-~])?$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectChangePage"
+                }
+              }
+            },
+            "description": "Authorized project changes."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List project checks in descending creation time and run ID order"
+      }
+    },
+    "/v1/projects/{projectId}/changes/{runId}": {
+      "get": {
+        "operationId": "getProjectChange",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceID"
+            }
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "pattern": "^pipeline-run-[0-9a-f]{48}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectChangeDetail"
+                }
+              }
+            },
+            "description": "Authorized project changes."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read the exact authorized run and its verified delivery receipts"
       }
     },
     "/v1/projects/{projectId}/release-flow": {

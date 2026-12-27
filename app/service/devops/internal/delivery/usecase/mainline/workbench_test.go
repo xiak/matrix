@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,6 +113,37 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 		t.Fatal(f)
 	}
 
+	t.Run("historical project detail uses the original signed deployment and rollback", func(t *testing.T) {
+		now := Timeline{PipelineID: r.PipelineID, ProjectID: r.ProjectID, Revision: domain.ContentDigest([]byte("replacement"))}
+		repo := &changeArchive{now: now, evidence: evidence, enrollment: enrollment}
+		ledger := Ledger{Store: repo}
+		decision := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) port.Authorization {
+			return port.Authorization{TenantID: r.Scope.TenantID, Subject: devops.SubjectRef{Kind: devops.SubjectUser, ID: "reviewer"}, DecisionID: "read", Action: action,
+				Resource: iam.ResourceReference{Kind: kind, ID: string(id)}, RequestID: "request", CorrelationID: "correlation"}
+		}
+		load := func() (ChangeDetail, error) {
+			return ledger.Change(t.Context(), r.ProjectID, r.PipelineID, r.ID,
+				decision(iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, r.ProjectID),
+				decision(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, r.PipelineID),
+				decision(iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, r.ID))
+		}
+		detail, err := load()
+		if err != nil || detail.Target == nil || *detail.Target != enrollment.Target || detail.Delivery == nil || detail.Delivery.Phase != domain.RolledBack ||
+			detail.Flow.Revision != r.Input.PipelineRevisionDigest || len(detail.Flow.History) != 10 ||
+			detail.Flow.History[7].Handoff.Operation != "deploy" || detail.Flow.History[9].Handoff.Operation != "rollback" {
+			t.Fatalf("historical chain: %+v %v", detail, err)
+		}
+		repo.enrollment.Target.Generation++
+		if got, e := load(); !errors.Is(e, errEvidence) || got.Delivery != nil || got.Target != nil {
+			t.Fatal("accepted target substituted after delivery", e)
+		}
+		repo.enrollment = enrollment
+		repo.evidence.Records = slices.Clone(evidence.Records)
+		repo.evidence.Records[0].Receipt.Signature = strings.Repeat("0", 128)
+		if got, e := load(); !errors.Is(e, errEvidence) || got.Flow.RunID != "" {
+			t.Fatal("exposed partial chain with invalid signature", e)
+		}
+	})
 	replay, err := domain.ReplayPipelineRun(r, devops.ResourceID("operation-"+strings.Repeat("9", 64)), devops.SubjectRef{Kind: devops.SubjectUser, ID: "approver"}, d.ObservedAt.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
@@ -186,6 +218,26 @@ func TestWorkbenchNeedsBothEventsAndCurrentRevision(t *testing.T) {
 
 // A stale runner can still have a valid signing key and an old snapshot.
 // The server checks authority again at the commit of the first hosting intent.
+type changeArchive struct {
+	Transaction
+	now        Timeline
+	evidence   RunEvidence
+	enrollment domain.Enrollment
+}
+
+func (r *changeArchive) WithinMainline(_ context.Context, _ port.Authorization, fn func(Transaction, time.Time) error) error {
+	return fn(r, time.Now().UTC())
+}
+func (r *changeArchive) ChangeSnapshot(context.Context, devops.ResourceID) (Timeline, error) {
+	return r.now, nil
+}
+func (r *changeArchive) FlowEvidence(context.Context, []devops.ResourceID, []devops.ResourceID) ([]RunEvidence, error) {
+	return []RunEvidence{r.evidence}, nil
+}
+func (r *changeArchive) HistoricalEnrollment(context.Context, devops.PipelineRun, domain.Candidate) (domain.Enrollment, error) {
+	return r.enrollment, nil
+}
+
 type releaseFence struct {
 	Transaction
 	state  Timeline

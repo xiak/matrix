@@ -92,7 +92,7 @@ func (t mainlineTx) ReleaseSource(ctx context.Context, project devops.ResourceID
 	}
 	src.SourceID = domain.ContentDigest([]byte(origin + "\x00" + external))
 	t.auth = read
-	src.Timeline, err = t.snapshot(ctx, true)
+	src.Timeline, err = t.snapshot(ctx, true, "")
 	if err != nil || len(src.Timeline.Deliveries) == 0 {
 		return src, err
 	}

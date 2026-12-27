@@ -157,6 +157,8 @@ func buildDocument() object {
 
 func buildPaths() object {
 	return object{
+		"/v1/projects/{projectId}/changes":                object{"get": projectChangesOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}":        object{"get": projectChangesOperation(true)},
 		"/v1/projects/{projectId}/release-flow":           object{"get": deliveryOperation("getReleaseFlow", "Inspect a project release and its verified multi-repository candidates", "", "ReleaseView"), "post": deliveryOperation("executeReleaseCommand", "Edit or advance a versioned project release", "ReleaseCommand", "ReleaseView")},
 		"/v1/pipelines/{pipelineId}/delivery":             object{"get": deliveryOperation("getDeliveryTimeline", "Read recent verification, publication and artifact history", "", "DeliveryRead")},
 		"/v1/pipelines/{pipelineId}/delivery/activate":    object{"post": deliveryOperation("activateDelivery", "Bind a destination and receipt signing key to the current revision", "DeliveryEnrollment", "DeliveryEnrollment")},
@@ -623,6 +625,27 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 	return base
 }
 
+func projectChangesOperation(detail bool) object {
+	id, summary, schema := "listProjectChanges", "List project checks in descending creation time and run ID order", "ProjectChangePage"
+	params := []any{openapi31.PathIDParameter("projectId"), object{"name": "pipelineId", "in": "query", "required": detail, "schema": openapi31.Ref("ResourceID")}}
+	if detail {
+		id, summary, schema = "getProjectChange", "Read the exact authorized run and its verified delivery receipts", "ProjectChangeDetail"
+		params = append(params, pipelineRunIDParameter())
+	} else {
+		params = append(params,
+			object{"name": "after", "in": "query", "schema": projectCursor(), "description": "Use nextAfter from the same authorized search. Restart on 409."},
+			object{"name": "status", "in": "query", "schema": openapi31.Ref("PipelineRunState"), "description": "Filter the check, independently of deployment."},
+			object{"name": "q", "in": "query", "schema": object{"type": "string", "maxLength": 96, "pattern": "^[!-~]([ -~]*[!-~])?$"}, "description": "Literal case-insensitive match on MR number, head commit, run, pipeline or binding ID."})
+	}
+	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "500", "503")
+	responses["200"] = response("Authorized project changes.", schema, nil)
+	return object{"operationId": id, "summary": summary, "parameters": params, "responses": responses}
+}
+
+func projectCursor() object {
+	return object{"type": "string", "pattern": "^pipeline-run-[0-9a-f]{48}[.][0-9a-f]{64}$"}
+}
+
 func deliveryOperation(name, summary, input, output string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "413", "415", "500", "503")
 	responses["200"] = response("Authorized delivery state.", output, nil)
@@ -702,6 +725,12 @@ func deliverySchemas(s object) {
 	closed("ReleaseStep", object{"nodeId": nodeID, "state": enum("WAITING", "SUCCEEDED", "SKIPPED", "BLOCKED", "REJECTED", "RUNNING", "FAILED")})
 	closed("ReleaseActor", object{"id": id, "username": object{"type": "string", "pattern": "^[a-z][a-z0-9._-]{2,63}$"}})
 	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "actors": list("ReleaseActor", 1, 4), "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 16), "steps": list("ReleaseStep", 0, 16)}, "graph", "author", "activatedBy", "startedBy", "approvedBy", "actors", "reason", "digest", "expiresAt")
+	closed("ProjectChange", object{
+		"pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "runId": run, "changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger},
+		"headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "revisionDigest": digest, "checkState": ref("PipelineRunState"), "startedAt": stamp, "updatedAt": stamp, "replayOfRunId": run,
+	}, "replayOfRunId")
+	closed("ProjectChangePage", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("ProjectChange", 0, 20), "nextAfter": projectCursor()}, "nextAfter")
+	closed("ProjectChangeDetail", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "flow": ref("DeliveryFlow"), "delivery": ref("MainlineDelivery"), "target": ref("DeliveryTarget")}, "delivery", "target")
 	closed("DeliveryFlowStage", object{"key": enum("CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"), "state": enum("WAITING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED", "SKIPPED")})
 	closed("DeliveryFlowStep", object{"version": object{"type": "integer", "minimum": 1, "maximum": 13}, "phase": object{"allOf": []any{phase, object{"not": object{"const": "PENDING"}}}}, "attempt": object{"type": "integer", "minimum": 1, "maximum": 3}, "observedAt": stamp, "handoff": ref("ApplicationHandoff")}, "handoff")
 	closed("DeliveryFlow", object{

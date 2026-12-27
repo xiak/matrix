@@ -298,8 +298,15 @@ func (l Ledger) ReleaseActors(ctx context.Context, credential string, a port.Aut
 
 func timelineWithGate(ctx context.Context, tx Transaction, now time.Time) (Timeline, error) {
 	t, err := tx.Snapshot(ctx)
-	if err != nil || t.Enrollment == nil || t.Enrollment.Target == (domain.DeliveryTarget{}) || len(t.Deliveries) == 0 || t.Deliveries[0].Phase != domain.Published {
-		return t, err
+	if err != nil {
+		return Timeline{}, err
+	}
+	return applyDeploymentGate(ctx, tx, now, t)
+}
+
+func applyDeploymentGate(ctx context.Context, tx Transaction, now time.Time, t Timeline) (Timeline, error) {
+	if t.Enrollment == nil || t.Enrollment.Target == (domain.DeliveryTarget{}) || len(t.Deliveries) == 0 || t.Deliveries[0].Phase != domain.Published {
+		return t, nil
 	}
 	f, _, err := tx.ReleaseFlow(ctx, t.ProjectID, "")
 	if err != nil {

@@ -383,3 +383,14 @@ MR 和主干均通过 32 个 Bazel 测试目标、1,118 个前端用例与两套
 两个独立 PostgreSQL 18 测试库分别执行 `TestIAMSessionIdlePostgres`（70.33 秒）和 `TestIAMOwnSessionExpiryPostgres`（62.33 秒）。两项均通过。前者验证只有显式的前台活动才刷新空闲时间，后者验证自然到期的会话不再获准。两项覆盖用户会话行为，不能替代服务委托及续期验收。
 
 同一基线在另一个 PostgreSQL 18 实例通过 `TestIAMRegisteredProductProfilePostgresHTTP`（5.51 秒）。现有动态产品用例验证了角色模板、绑定、会话签发、操作鉴权、进程间读取与撤销，未知产品、错误摘要和错误资源均被拒绝。该场景使用测试产品和 PaaS 调用身份，证明可以复用发行机制，没有验证 DevOps 服务身份和实际执行器接管。
+
+### 6.9 D31 项目变更的验收边界
+
+| 验收层 | 已核对结果 |
+| --- | --- |
+| [用例与签名](../../../app/service/devops/internal/delivery/usecase/mainline/workbench_test.go) | 旧修订的十步历史中，部署、回滚的操作和修订可分别追溯。替换目标代次或破坏签名后拒绝详情 |
+| [PostgreSQL 18](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go) | 两条流水线共 32 个运行，分页 20 和 12。两页累计四次实例权限回调，不含项目和集合授权。撤销锚点权限后旧游标失效，隐藏一条流水线后仅剩 16 个运行。一次两页读取消耗 22.3 毫秒，不含 IAM 网络 |
+| [进程联调](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go) | 隔离的 Docker Compose 使用 Gitea 1.27.3 与 PostgreSQL 18。真实仓库提交订单运费满 5000 分免收的改动及边界用例。按真实 MR 生成签名通知，错误签名与不同内容的重放被拒绝，重复通知不增加运行。抓取进程在写完源归档后中断，租约过期后由新进程恢复至同一运行的 `VERIFYING`。独立场景 `TestProjectChangesRecoverWithGiteaAndIAM` 用时 17.73 秒 |
+| 身份与隔离 | 实际 IAM 签发的普通用户会话只有列表权限时无法读详情。精确授权该运行后可以读取，撤权后详情返回 403，列表仍可读。第二租户查相同项目没有记录，按已知运行直查返回 403，退出原用户再查返回 401。此次列表 29.9 毫秒、详情 36.3 毫秒，含 IAM 通信，不含渲染 |
+
+耗时均为单次验收观测。进程场景由测试端根据真实 MR 投递签名通知，未验证 Gitea 自主外发。独立读路径在检查开始时结束。完整进程验收仍要求构建沙箱、检查回报及审计投递，安装场景还需核对正式目录、网关、制品与部署回滚。以上结果不能替代 A05、A18 或性能门禁。

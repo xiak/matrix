@@ -890,6 +890,71 @@ func (a *workspaceIAM) Authorize(ctx context.Context, r port.AuthorizationReques
 	}
 	return d, err
 }
+func (workspaceRows) ChangeRows(_ context.Context, q mainline.ChangeFilter, anchor devopsv1.ResourceID, _ mainline.ProjectChange, _ int) ([]mainline.ProjectChange, error) {
+	if anchor != "" {
+		return nil, nil
+	}
+	now := time.Unix(1000, 0).UTC()
+	rows := []mainline.ProjectChange{}
+	for index, pipeline := range []devopsv1.ResourceID{"visible", "hidden", "visible"} {
+		if q.Pipeline != "" && q.Pipeline != pipeline {
+			continue
+		}
+		rows = append(rows, mainline.ProjectChange{PipelineID: pipeline, BindingID: "source", InputDigest: domain.ContentDigest([]byte{byte(index)}),
+			RunID: devopsv1.ResourceID("pipeline-run-" + strings.Repeat(string(rune('a'+index)), 48)), Number: 42, Head: strings.Repeat("1", 40), Revision: domain.ContentDigest([]byte("pipeline")),
+			StartedAt: now.Add(-time.Duration(index) * time.Second), UpdatedAt: now, CheckState: devopsv1.PipelineRunSucceeded})
+	}
+	return rows, nil
+}
+
+func (workspaceRows) FlowEvidence(context.Context, []devopsv1.ResourceID, []devopsv1.ResourceID) ([]mainline.RunEvidence, error) {
+	return nil, nil
+}
+
+func TestProjectChangeHTTPBindsFiltersAndRuntimeAuthority(t *testing.T) {
+	a := &workspaceIAM{}
+	h, err := NewHandler(a, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: workspaceRows{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(query string, status int) []byte {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/projects/shop/changes"+query, nil)
+		req.Header.Set("Authorization", "Bearer browser")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), "hidden") || strings.Contains(w.Body.String(), "first-proof") {
+			t.Fatalf("status %d: %s", w.Code, w.Body)
+		}
+		return w.Body.Bytes()
+	}
+	run := "/pipeline-run-" + strings.Repeat("a", 48)
+	for _, query := range []string{"?tenantId=a", "?q=", "?q=x&q=y", "?q=x&&status=QUEUED", "?status=DEPLOYED", "?q=%00", "?q=%20x", "?pipelineId=", "?after=other", "?q=" + strings.Repeat("s", 97), run, run + "?pipelineId=a&status=FAILED", "/other?pipelineId=a"} {
+		get(query, 400)
+	}
+	if a.calls != 0 {
+		t.Fatal("invalid filters reached IAM")
+	}
+	var page mainline.ChangePage
+	if err := json.Unmarshal(get("?q=MR+%2342&status=SUCCEEDED", 200), &page); err != nil || page.ProjectID != "shop" || page.Scope.TenantID != "tenant-authorized" || len(page.Items) != 2 || a.calls != 4 {
+		t.Fatalf("unexpected change page or duplicate IAM call: %v (%d) %+v", err, a.calls, page)
+	}
+	get("?after="+run[1:]+"."+strings.Repeat("0", 64), 409)
+	get(run+"?pipelineId=visible", 403)
+	if a.request.Action != iamv1.ActionDevOpsRunRead || a.request.Resource.ID != run[1:] || a.request.List {
+		t.Fatal("detail did not request exact run authority")
+	}
+	get(run+"?pipelineId=hidden", 403)
+	if a.request.Action != iamv1.ActionDevOpsPipelineRead {
+		t.Fatal("continued past pipeline refusal")
+	}
+	a.mismatch = true
+	get("", 403)
+}
+
 func TestWorkspaceSeparatesCollectionAndInstanceGrants(t *testing.T) {
 	a := &workspaceIAM{}
 	h, err := NewHandler(a, newFakeWorkflow(t), Config{

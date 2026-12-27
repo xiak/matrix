@@ -33,6 +33,9 @@ type Timeline struct {
 }
 
 type Transaction interface {
+	ChangeRows(context.Context, ChangeFilter, devops.ResourceID, ProjectChange, int) ([]ProjectChange, error)
+	ChangeSnapshot(context.Context, devops.ResourceID) (Timeline, error)
+	HistoricalEnrollment(context.Context, devops.PipelineRun, domain.Candidate) (domain.Enrollment, error)
 	ReleaseActorDecisions(context.Context, ReleaseView) (map[string]string, error)
 	ReleaseFlow(context.Context, devops.ResourceID, string) (domain.ReleaseFlow, string, error)
 	ReleaseSource(context.Context, devops.ResourceID, port.Authorization, devops.ResourceID) (ReleaseSource, error)

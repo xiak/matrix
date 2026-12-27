@@ -1,0 +1,93 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	devops "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
+)
+
+// Only the immutable creation key determines position. Applying OFFSET to
+// changing runs would skip or repeat neighbors when a check completes.
+func (t mainlineTx) ChangeRows(ctx context.Context, q mainline.ChangeFilter, anchor devops.ResourceID, after mainline.ProjectChange, limit int) ([]mainline.ProjectChange, error) {
+	sql := `SELECT r.id,r.pipeline_id,r.created_at,r.state,r.document
+	FROM delivery.pipeline_runs r WHERE r.tenant_id=$1 AND r.project_id=$2
+	AND ($3='' OR r.pipeline_id=$3) AND ($4='' OR r.state=$4)
+	AND ($5='' OR strpos(lower(r.pipeline_id),$5)>0 OR strpos(lower(r.repository_binding_id),$5)>0
+		OR strpos(r.id,$5)>0 OR strpos(r.document#>>'{input,change,headCommit}',$5)>0
+		OR strpos('mr #'||(r.document#>>'{input,change,number}'),$5)>0)`
+	args := []any{t.auth.TenantID, t.auth.Resource.ID, q.Pipeline, q.Status, strings.ToLower(q.Query), limit}
+	if anchor != "" {
+		sql += " AND r.id=$7"
+		args = append(args, anchor)
+	} else if after.RunID != "" {
+		sql += " AND (r.created_at,r.id)<($7,$8)"
+		args = append(args, after.StartedAt, after.RunID)
+	}
+	rows, err := t.tx.Query(ctx, sql+" ORDER BY r.created_at DESC,r.id DESC LIMIT $6", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []mainline.ProjectChange
+	for rows.Next() {
+		var raw []byte
+		var row mainline.ProjectChange
+		if err := rows.Scan(&row.RunID, &row.PipelineID, &row.StartedAt, &row.CheckState, &raw); err != nil {
+			return nil, err
+		}
+		var r devops.PipelineRun
+		if decodeDocument("PipelineRun", raw, &r) != nil || devops.ValidatePipelineRun(r) != nil ||
+			r.Scope.TenantID != t.auth.TenantID || string(r.ProjectID) != t.auth.Resource.ID || r.ID != row.RunID ||
+			r.PipelineID != row.PipelineID || r.Status.State != row.CheckState || !r.CreatedAt.Equal(row.StartedAt) {
+			return nil, domain.ErrPublicationDenied
+		}
+		row.StartedAt, row.UpdatedAt = r.CreatedAt.UTC(), r.UpdatedAt.UTC()
+		row.BindingID, row.InputDigest = r.Input.RepositoryBindingID, r.InputDigest
+		row.Number, row.Head, row.Revision = r.Input.Change.Number, r.Input.Change.HeadCommit, r.Input.PipelineRevisionDigest
+		if r.Replay != nil {
+			row.ReplayOf = r.Replay.SourceRunID
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// Reattach historical evidence to the original binding, never to the
+// current draft or branch. The two independent provider events must match
+// the signed merge and must have followed both enrollment and the check.
+func (t mainlineTx) HistoricalEnrollment(ctx context.Context, run devops.PipelineRun, c domain.Candidate) (domain.Enrollment, error) {
+	var raw []byte
+	err := t.tx.QueryRow(ctx, `SELECT a.document
+	FROM delivery.pipeline_runs r
+	JOIN delivery.mainline_enrollments a ON a.tenant_id=r.tenant_id AND a.pipeline_id=r.pipeline_id
+	 AND a.revision_digest=r.pipeline_revision_digest
+	JOIN delivery.repository_binding_revisions b ON b.tenant_id=r.tenant_id AND b.binding_id=r.repository_binding_id
+	 AND b.content_digest=r.repository_binding_digest AND b.project_id=r.project_id
+	JOIN delivery.mainline_events push ON push.tenant_id=b.tenant_id AND push.connection_id=b.source_connection_id
+	 AND push.repository_id=b.external_repository_id AND push.branch=b.document#>>'{spec,trustedDefaultBranch}'
+	 AND push.is_push AND push.delivery_id=$5 AND push.commit_id=$6 AND push.prior_commit=$7
+	JOIN delivery.mainline_events merged ON merged.tenant_id=push.tenant_id AND merged.connection_id=push.connection_id
+	 AND merged.repository_id=push.repository_id AND merged.branch=push.branch AND merged.commit_id=push.commit_id
+	 AND NOT merged.is_push AND merged.delivery_id=$8 AND merged.prior_commit=$9 AND merged.change_number=$10
+	WHERE r.tenant_id=$1 AND r.pipeline_id=$2 AND r.project_id=$3 AND r.id=$4 AND r.state='SUCCEEDED'
+	 AND r.replay_of_run_id IS NULL AND r.completed_at<=least(push.received_at,merged.received_at)
+	 AND a.enrolled_at<=least(push.received_at,merged.received_at)`, t.auth.TenantID, t.auth.Resource.ID, run.ProjectID, run.ID,
+		c.PushID, c.Commit, c.Base, c.MergeID, c.Head, c.Number).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Enrollment{}, domain.ErrPublicationDenied
+	}
+	if err != nil {
+		return domain.Enrollment{}, err
+	}
+	var e domain.Enrollment
+	if decodeDocument("Enrollment", raw, &e) != nil || e.Validate() != nil || e.Destination.ProjectID != run.ProjectID ||
+		string(e.Destination.PipelineID) != t.auth.Resource.ID || e.Destination.Scope.TenantID != t.auth.TenantID || e.Destination.RevisionDigest != run.Input.PipelineRevisionDigest {
+		return domain.Enrollment{}, domain.ErrPublicationDenied
+	}
+	return e, nil
+}

@@ -610,6 +610,8 @@ CREATE TABLE IF NOT EXISTS delivery.pipeline_runs (
 
 CREATE INDEX IF NOT EXISTS pipeline_runs_tenant_queue_idx
     ON delivery.pipeline_runs (tenant_id, state, created_at, id);
+CREATE INDEX IF NOT EXISTS pipeline_runs_project_changes_idx
+    ON delivery.pipeline_runs (tenant_id, project_id, created_at DESC, id DESC);
 
 DROP POLICY IF EXISTS owner_schema_upgrade ON delivery.pipeline_runs;
 CREATE POLICY owner_schema_upgrade ON delivery.pipeline_runs

@@ -263,15 +263,27 @@ func (v *handler) workspace(w http.ResponseWriter, r *http.Request, action iam.A
 		return
 	}
 	page, err := v.config.Mainline.Workspace(r.Context(), a, devops.ResourceID(after), func(id devops.ResourceID) (bool, error) {
-		check := port.AuthorizationRequest{Credential: r.Header.Get("Authorization"), Action: action, Resource: iam.ResourceReference{Kind: kind, ID: string(id)}, RequestID: a.RequestID, CorrelationID: a.CorrelationID, TraceParent: a.TraceParent}
-		instance, err := v.authorizer.Authorize(r.Context(), check)
+		_, err := v.authorizeMember(r, a, id)
 		if errors.Is(err, port.ErrPermissionDenied) {
 			return false, nil
 		}
-		if err != nil || port.ValidateDecision(instance, check) != nil || instance.TenantID != a.TenantID || instance.Subject != a.Subject {
+		if err != nil {
 			return false, port.ErrAuthorizationUnavailable
 		}
 		return true, nil
 	})
 	writeDelivery(w, r, page, err)
+}
+
+func (v *handler) authorizeMember(r *http.Request, a port.Authorization, id devops.ResourceID) (port.Authorization, error) {
+	check := port.AuthorizationRequest{Credential: r.Header.Get("Authorization"), Action: a.Action,
+		Resource: iam.ResourceReference{Kind: a.Resource.Kind, ID: string(id)}, RequestID: a.RequestID, CorrelationID: a.CorrelationID, TraceParent: a.TraceParent}
+	instance, err := v.authorizer.Authorize(r.Context(), check)
+	if err != nil {
+		return port.Authorization{}, err
+	}
+	if port.ValidateDecision(instance, check) != nil || instance.TenantID != a.TenantID || instance.Subject != a.Subject {
+		return port.Authorization{}, port.ErrAuthorizationUnavailable
+	}
+	return instance, nil
 }

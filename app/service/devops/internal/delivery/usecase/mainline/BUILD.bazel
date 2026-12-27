@@ -4,6 +4,7 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "mainline",
     srcs = [
+        "changes.go",
         "executor.go",
         "fleet.go",
         "ledger.go",

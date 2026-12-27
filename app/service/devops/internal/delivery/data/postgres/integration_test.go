@@ -908,6 +908,117 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		)
 	}
 
+	t.Run("project change search applies grants before pagination", func(t *testing.T) {
+		project := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
+		collection := auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, "collection")
+		collection.List = true
+		checks := 0
+		var hide devopsv1.ResourceID
+		permit := func(id devopsv1.ResourceID) (port.Authorization, error) {
+			checks++
+			if id == hide {
+				return port.Authorization{}, port.ErrPermissionDenied
+			}
+			return auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, id), nil
+		}
+		lookup := func(filter mainline.ChangeFilter) (mainline.ChangePage, error) {
+			return ledger.Changes(ctx, projectID, project, collection, filter, permit)
+		}
+		started := time.Now()
+		first, err := lookup(mainline.ChangeFilter{})
+		if err != nil || len(first.Items) != 20 || first.NextAfter == "" || checks != 2 || first.ProjectID != projectID || first.Scope.TenantID != project.TenantID {
+			t.Fatalf("first page rows=%d IAM checks=%d: %v", len(first.Items), checks, err)
+		}
+		next := mainline.ChangeFilter{After: first.NextAfter}
+		second, err := lookup(next)
+		if err != nil || len(second.Items) != 12 || second.NextAfter != "" || checks != 4 {
+			t.Fatalf("second page rows=%d checks=%d: %v", len(second.Items), checks, err)
+		}
+		t.Logf("project change pages: %d+%d runs, %d distinct per-page pipeline decisions, %s excluding IAM transport", len(first.Items), len(second.Items), checks, time.Since(started))
+		seen := map[devopsv1.ResourceID]bool{}
+		var previous mainline.ProjectChange
+		for _, row := range append(first.Items, second.Items...) {
+			if seen[row.RunID] || previous.RunID != "" && (row.StartedAt.After(previous.StartedAt) ||
+				row.StartedAt.Equal(previous.StartedAt) && row.RunID >= previous.RunID) {
+				t.Fatal("duplicated or unordered run", row.RunID)
+			}
+			seen[row.RunID] = true
+			previous = row
+		}
+		hide = first.Items[19].PipelineID
+		if page, e := lookup(next); !errors.Is(e, mainline.ErrStale) || len(page.Items) > 0 {
+			t.Fatalf("cursor survived revoked pipeline: %v", e)
+		}
+		visible, e := lookup(mainline.ChangeFilter{})
+		if e != nil || len(visible.Items) != 16 || visible.NextAfter != "" {
+			t.Fatalf("pipeline isolation: %v %d", e, len(visible.Items))
+		}
+		for _, row := range visible.Items {
+			if row.PipelineID == hide {
+				t.Fatal("unauthorized run disclosed")
+			}
+		}
+		hide = ""
+		next.Query = "MR #42"
+		if _, e := lookup(next); !errors.Is(e, mainline.ErrStale) {
+			t.Fatalf("cross-filter cursor: %v", e)
+		}
+		specific, e := lookup(mainline.ChangeFilter{Pipeline: pipelineID, Query: "MR #42", Status: devopsv1.PipelineRunQueued})
+		if e != nil || len(specific.Items) < 15 || len(specific.Items) > 16 {
+			t.Fatalf("MR search results %d: %v", len(specific.Items), e)
+		}
+		for _, q := range []string{"%", "_no_match", "MR #99999999"} {
+			if page, e := lookup(mainline.ChangeFilter{Query: q}); e != nil || len(page.Items) > 0 {
+				t.Fatalf("literal search %q matched %d: %v", q, len(page.Items), e)
+			}
+		}
+		r := firstAdmission.Admission.Runs[0]
+		match, e := lookup(mainline.ChangeFilter{Query: string(r.ID)})
+		if e != nil || len(match.Items) != 1 || match.Items[0].RunID != r.ID {
+			t.Fatalf("run lookup %d: %v", len(match.Items), e)
+		}
+		run := auth(iamv1.ActionDevOpsRunRead, iamv1.ResourcePipelineRun, r.ID)
+		if e := repository.WithinMainline(ctx, read, func(tx mainline.Transaction, _ time.Time) error {
+			scoped, err := tx.ChangeSnapshot(ctx, r.ID)
+			if err != nil {
+				return err
+			}
+			if scoped.PipelineID != pipelineID || scoped.ProjectID != projectID || len(scoped.Checks) != 0 || len(scoped.Artifacts) != 0 || len(scoped.Deliveries) != 0 {
+				return errors.New("queued change inherited unrelated deliveries")
+			}
+			_, err = tx.HistoricalEnrollment(ctx, r, domain.Candidate{Number: r.Input.Change.Number})
+			if !errors.Is(err, domain.ErrPublicationDenied) {
+				if err == nil {
+					return errors.New("queued check acquired historical approval")
+				}
+				return err
+			}
+			return nil
+		}); e != nil {
+			t.Fatalf("isolated change snapshot: %v", e)
+		}
+		detail, e := ledger.Change(ctx, projectID, pipelineID, r.ID, project, read, run)
+		if e != nil || detail.Flow.RunID != r.ID || detail.InputDigest != r.InputDigest || detail.BindingID != r.Input.RepositoryBindingID ||
+			detail.Delivery != nil || detail.Target != nil || detail.Flow.CheckState != r.Status.State {
+			t.Fatalf("queued check detail: %v", e)
+		}
+		wrong := auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, secondaryPipelineID)
+		if _, e := ledger.Change(ctx, projectID, secondaryPipelineID, r.ID, project, wrong, run); !errors.Is(e, domain.ErrPublicationDenied) {
+			t.Fatalf("sibling pipeline: %v", e)
+		}
+		run.Subject.ID = "different-user"
+		if _, e := ledger.Change(ctx, projectID, pipelineID, r.ID, project, read, run); !errors.Is(e, domain.ErrPublicationDenied) {
+			t.Fatalf("mixed principals: %v", e)
+		}
+		project.TenantID = "tenant-invisible"
+		if _, e := lookup(mainline.ChangeFilter{}); !errors.Is(e, domain.ErrPublicationDenied) {
+			t.Fatalf("mixed tenancy %v", e)
+		}
+		collection.TenantID = project.TenantID
+		if page, e := lookup(mainline.ChangeFilter{}); e != nil || len(page.Items) != 0 {
+			t.Fatalf("cross-tenant search returned %d: %v", len(page.Items), e)
+		}
+	})
 	draftUpdate := devopsv1.UpdatePipelineDraftRequest{Draft: draft(bindingTwo.ID)}
 	draftResult, err := usecase.UpdatePipelineDraft(ctx, pipelineconfiguration.UpdatePipelineDraftCommand{
 		Authorization: auth(iamv1.ActionDevOpsPipelineUpdate, iamv1.ResourcePipeline, pipelineID),

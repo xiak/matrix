@@ -8,6 +8,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -41,6 +42,7 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcearchivefile"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/sourcearchive"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/checkreporting"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/pipelineconfiguration"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runcontrol"
 	devopsmigration "github.com/xiak/matrix/app/service/devops/migration"
@@ -51,6 +53,7 @@ import (
 
 const (
 	sourceProcessDSNEnvironment             = "MATRIX_DEVOPS_SOURCE_PROCESS_TEST_DSN"
+	changesProcessDSNEnvironment            = "MATRIX_DEVOPS_CHANGES_PROCESS_TEST_DSN"
 	sourceProcessGiteaUpstreamEnvironment   = "MATRIX_DEVOPS_SOURCE_PROCESS_TEST_GITEA_UPSTREAM"
 	sourceProcessGiteaEndpointEnvironment   = "MATRIX_DEVOPS_SOURCE_PROCESS_TEST_GITEA_ENDPOINT"
 	sourceProcessAPIEnvironment             = "MATRIX_DEVOPS_SOURCE_PROCESS_API_BINARY"
@@ -92,9 +95,20 @@ const (
 // dispatcher dies; a replacement replays it idempotently and drains the exact
 // immutable facts without another external outcome.
 func TestSignedGiteaChangeRecoversThroughSourceFetcherProcess(t *testing.T) {
-	adminDSN := os.Getenv(sourceProcessDSNEnvironment)
+	exerciseSourceProcess(t, sourceProcessDSNEnvironment)
+}
+
+// The read path can be exercised without a build sandbox. The independent
+// execution gate still requires every worker, the sandbox and audit delivery.
+func TestProjectChangesRecoverWithGiteaAndIAM(t *testing.T) {
+	exerciseSourceProcess(t, changesProcessDSNEnvironment)
+}
+
+func exerciseSourceProcess(t *testing.T, environment string) {
+	t.Helper()
+	adminDSN := os.Getenv(environment)
 	if adminDSN == "" {
-		t.Skipf("set %s to a clean disposable PostgreSQL 18 database", sourceProcessDSNEnvironment)
+		t.Skipf("set %s to a clean disposable PostgreSQL 18 database", environment)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -102,20 +116,9 @@ func TestSignedGiteaChangeRecoversThroughSourceFetcherProcess(t *testing.T) {
 	apiBinary := requiredExecutionProcessBinary(t, sourceProcessAPIEnvironment)
 	iamBinary := requiredExecutionProcessBinary(t, sourceProcessIAMEnvironment)
 	auditAPIBinary := requiredExecutionProcessBinary(t, sourceProcessAuditAPIEnvironment)
-	auditDispatcherBinary := requiredExecutionProcessBinary(
-		t, sourceProcessAuditDispatcherEnvironment,
-	)
 	reporterBinary := requiredExecutionProcessBinary(t, sourceProcessReporterEnvironment)
 	observerBinary := requiredExecutionProcessBinary(t, sourceProcessObserverEnvironment)
 	fetcherBinary := requiredExecutionProcessBinary(t, sourceProcessFetcherEnvironment)
-	dockerSocket := requiredExecutionProcessSocket(t)
-	executionBinaries := executionProcessBinaries{
-		gateway: requiredExecutionProcessBinary(t, executionProcessGatewayEnvironment),
-		buildWorker: requiredExecutionProcessBinary(
-			t, executionProcessBuildWorkerEnvironment,
-		),
-		runner: requiredExecutionProcessBinary(t, executionProcessRunnerEnvironment),
-	}
 	upstream := requireSourceProcessUpstream(t, os.Getenv(sourceProcessGiteaUpstreamEnvironment))
 	providerEndpoint := requireSourceProcessEndpoint(
 		t, os.Getenv(sourceProcessGiteaEndpointEnvironment),
@@ -345,9 +348,46 @@ func TestSignedGiteaChangeRecoversThroughSourceFetcherProcess(t *testing.T) {
 		children = append(children, child)
 		return child
 	}
+	// Keep installation-only authority material out of every worker.
+	digest, err := iamv1.BootstrapDigest(sourceProcessBootstrap(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := func() []byte {
+		material := make([]byte, 32)
+		if _, err := rand.Read(material); err != nil {
+			t.Fatal(err)
+		}
+		return material
+	}
+	material := func() iamv1.Secret { return sourceProcessSecret(t, base64.RawURLEncoding.EncodeToString(key())) }
+	access, err := iamv1.EncodeAccessKeyWrappingKeyring(iamv1.AccessKeyWrappingKeyring{
+		APIVersion: iamv1.APIVersion, Kind: "AccessKeyWrappingKeyring", Purpose: iamv1.AccessKeyWrappingPurpose,
+		Scope:               iamv1.AccessKeyWrappingScope{InstallationID: sourceProcessInstallationID, BootstrapDigest: digest},
+		ActiveWrappingKeyID: "access-key-wrapping-v1", Keys: []iamv1.AccessKeyWrappingKey{{WrappingKeyID: "access-key-wrapping-v1", FormatVersion: 1, KeyMaterial: material()}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	totp, err := iamv1.EncodeTOTPKeyring(iamv1.TOTPKeyring{
+		APIVersion: iamv1.APIVersion, Kind: "TOTPKeyring", Purpose: iamv1.TOTPWrappingPurpose,
+		Scope:          iamv1.TOTPWrappingScope{InstallationID: sourceProcessInstallationID, BootstrapDigest: digest},
+		KeysetRevision: 1, ActiveKeyID: "totp-wrapping-v1", Keys: []iamv1.TOTPWrappingKey{{KeyID: "totp-wrapping-v1", FormatVersion: 1, KeyMaterial: material()}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accessPath := writeExecutionProcessFile(t, temporary, "source-iam-wrapping", access, 0600)
+	totpPath := writeExecutionProcessFile(t, temporary, "source-iam-totp", totp, 0600)
+	clear(access)
+	clear(totp)
+	iamCursor := writeExecutionProcessFile(t, temporary, "source-iam-cursor", []byte(hex.EncodeToString(key())), 0600)
 	iamProcess := start(iamBinary, []string{
 		"MATRIX_IAM_DATABASE_DSN_FILE=" + iamDSNPath,
 		"MATRIX_IAM_BOOTSTRAP_FILE=" + bootstrapPath,
+		"MATRIX_IAM_CURSOR_KEY_FILE=" + iamCursor,
+		"MATRIX_IAM_ACCESS_KEY_WRAPPING_KEYRING_FILE=" + accessPath,
+		"MATRIX_IAM_TOTP_KEYRING_FILE=" + totpPath,
 		"MATRIX_IAM_LISTEN_ADDRESS=" + iamAddress,
 	})
 	waitExecutionProcessHTTPStatus(t, ctx, iamProcess, iamEndpoint+"/ready", http.StatusOK)
@@ -480,6 +520,21 @@ func TestSignedGiteaChangeRecoversThroughSourceFetcherProcess(t *testing.T) {
 	secondFetcher.stop()
 	observer.stop()
 	bootstrapReporter.stop()
+	if environment == changesProcessDSNEnvironment {
+		verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, completed)
+		return
+	}
+	auditDispatcherBinary := requiredExecutionProcessBinary(
+		t, sourceProcessAuditDispatcherEnvironment,
+	)
+	dockerSocket := requiredExecutionProcessSocket(t)
+	executionBinaries := executionProcessBinaries{
+		gateway: requiredExecutionProcessBinary(t, executionProcessGatewayEnvironment),
+		buildWorker: requiredExecutionProcessBinary(
+			t, executionProcessBuildWorkerEnvironment,
+		),
+		runner: requiredExecutionProcessBinary(t, executionProcessRunnerEnvironment),
+	}
 	reporting := recoverExecutionProcessRun(
 		t, ctx, admin, executionBinaries, dockerSocket, workerDSN, archiveRoot,
 		temporary, runController, completed,
@@ -597,6 +652,137 @@ func TestSignedGiteaChangeRecoversThroughSourceFetcherProcess(t *testing.T) {
 			sourceProcessAdminPassword,
 		},
 	)
+	verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, terminal)
+}
+
+func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api string, run devopsv1.PipelineRun) {
+	t.Helper()
+	call := func(method, path, credential string, data any, want int) []byte {
+		t.Helper()
+		var raw []byte
+		if data != nil {
+			var err error
+			raw, err = json.Marshal(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, method, path, bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if credential != "" {
+			req.Header.Set("Authorization", "Bearer "+credential)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+		if err != nil || res.StatusCode != want {
+			var problem struct{ Code, Title string }
+			_ = json.Unmarshal(b, &problem)
+			t.Fatalf("HTTP %s %s = %d want %d (%s %s)", method, path, res.StatusCode, want, problem.Code, problem.Title)
+		}
+		return b
+	}
+	login := func(name, password, request string) string {
+		t.Helper()
+		r := call(http.MethodPost, iamAPI+"/v1/auth/login", "", map[string]string{"loginName": name, "password": password, "requestId": request}, http.StatusOK)
+		var auth iamv1.LoginResponse
+		if json.Unmarshal(r, &auth) != nil || iamv1.ValidateLoginResponse(auth) != nil {
+			t.Fatal("login response")
+		}
+		return string(auth.Credential.CopyBytes())
+	}
+	activate := func(name, initial, request string) string {
+		t.Helper()
+		first := login(name, initial, request+"-initial")
+		password := "Test-7!" + rand.Text()
+		call(http.MethodPost, iamAPI+"/v1/auth/password", first, map[string]string{"currentPassword": initial, "newPassword": password, "requestId": request + "-change"}, http.StatusOK)
+		return login(name, password, request+"-active")
+	}
+	root := activate("source.admin", sourceProcessAdminPassword, "proof-primary")
+	initial := "Reader-7!" + rand.Text()
+	var user iamv1.User
+	if json.Unmarshal(call(http.MethodPost, iamAPI+"/v1/users", root, map[string]any{
+		"loginName": "freight.reader", "displayName": "Freight reader", "initialPassword": initial,
+		"permissionBoundary": nil, "requestId": "proof-create-user",
+	}, http.StatusCreated), &user) != nil || string(user.AccountID) != string(run.Scope.TenantID) {
+		t.Fatal("reader provisioning")
+	}
+	credential := activate(user.LoginName+"@"+string(user.AccountID), initial, "proof-reader")
+	grant := func(label string, statements ...iamv1.PolicyStatement) iamv1.PolicyAttachment {
+		t.Helper()
+		var policy iamv1.PolicyDetail
+		policyResponse := call(http.MethodPost, iamAPI+"/v1/policies", root, iamv1.CreatePolicyRequest{
+			DisplayName: label, RequestID: label + "-create", Document: iamv1.PolicyDocument{
+				LanguageVersion: iamv1.PolicyLanguageVersion, Scope: iamv1.AuthorityScopeTenant, Statements: statements,
+			},
+		}, http.StatusCreated)
+		if json.Unmarshal(policyResponse, &policy) != nil {
+			t.Fatal("reader policy")
+		}
+		var result iamv1.PolicyAttachment
+		attachment := call(http.MethodPost, iamAPI+"/v1/policy-attachments", root, iamv1.CreatePolicyAttachmentRequest{
+			Target:   iamv1.PolicyAttachmentTarget{Kind: iamv1.PolicyTargetUser, ID: string(user.ID)},
+			PolicyID: policy.Policy.ID, PolicyResourceVersion: policy.Policy.ResourceVersion, RequestID: label + "-grant",
+		}, http.StatusOK)
+		if json.Unmarshal(attachment, &result) != nil || result.Target.ID != string(user.ID) {
+			t.Fatal("reader grant")
+		}
+		return result
+	}
+	grant("proof-list",
+		iamv1.PolicyStatement{SID: "project", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsProjectRead},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsProject, Match: iamv1.PolicyResourceExact, ID: string(run.ProjectID)}}},
+		iamv1.PolicyStatement{SID: "pipelines", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsPipelineRead},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipeline, Match: iamv1.PolicyResourceAnyInAuthority}}},
+	)
+	url := api + "/v1/projects/" + string(run.ProjectID) + "/changes"
+	detail := url + "/" + string(run.ID) + "?pipelineId=" + string(run.PipelineID)
+	call(http.MethodGet, url, "", nil, http.StatusUnauthorized)
+	call(http.MethodGet, url+"?tenantId=other", credential, nil, http.StatusBadRequest)
+	call(http.MethodGet, detail, credential, nil, http.StatusForbidden)
+	start := time.Now()
+	page := call(http.MethodGet, url+"?q=MR+%23"+strconv.FormatUint(run.Input.Change.Number, 10), credential, nil, http.StatusOK)
+	listDuration := time.Since(start)
+	permission := grant("proof-detail", iamv1.PolicyStatement{SID: "inspect", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRunRead},
+		Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipelineRun, Match: iamv1.PolicyResourceExact, ID: string(run.ID)}}})
+	start = time.Now()
+	item := call(http.MethodGet, detail, credential, nil, http.StatusOK)
+	detailDuration := time.Since(start)
+	var view mainline.ChangeDetail
+	var result mainline.ChangePage
+	if json.Unmarshal(page, &result) != nil || len(result.Items) != 1 || result.Items[0].RunID != run.ID || result.Items[0].Head != run.Input.Change.HeadCommit || result.Items[0].InputDigest != run.InputDigest ||
+		json.Unmarshal(item, &view) != nil || view.Flow.RunID != run.ID || view.Flow.Head != run.Input.Change.HeadCommit || view.InputDigest != run.InputDigest || view.ProjectID != run.ProjectID || view.PipelineID != run.PipelineID || view.Flow.CheckState != run.Status.State || view.Flow.Stages[0].Key != "CHECK" || view.Flow.Stages[1].Key != "MERGE" || view.Delivery != nil || view.Target != nil {
+		t.Fatal("change page and verified detail do not match the real MR")
+	}
+	call(http.MethodGet, detail+"-other", credential, nil, http.StatusForbidden)
+	otherPassword := "Test-8!" + rand.Text()
+	call(http.MethodPost, iamAPI+"/v1/accounts", root, map[string]string{
+		"id": "tenant-proof-other", "displayName": "Other tenant", "rootLoginName": "proof.other", "rootDisplayName": "Other owner",
+		"initialPassword": otherPassword, "requestId": "proof-tenant-other",
+	}, http.StatusCreated)
+	other := activate("proof.other", otherPassword, "proof-secondary")
+	empty := call(http.MethodGet, url, other, nil, http.StatusOK)
+	var isolated mainline.ChangePage
+	if json.Unmarshal(empty, &isolated) != nil || isolated.Scope.TenantID != "tenant-proof-other" || len(isolated.Items) != 0 || isolated.NextAfter != "" {
+		t.Fatal("project list crossed tenant scope")
+	}
+	call(http.MethodGet, detail, other, nil, http.StatusForbidden)
+	call(http.MethodPost, iamAPI+"/v1/policy-attachments/"+string(permission.ID)+":revoke", root, iamv1.RevokePolicyAttachmentRequest{
+		ResourceVersion: permission.ResourceVersion, RequestID: "proof-revoke-detail",
+	}, http.StatusOK)
+	call(http.MethodGet, detail, credential, nil, http.StatusForbidden)
+	call(http.MethodGet, url, credential, nil, http.StatusOK)
+	call(http.MethodPost, iamAPI+"/v1/auth/logout", credential, map[string]string{"requestId": "logout-reader"}, http.StatusOK)
+	call(http.MethodGet, detail, credential, nil, http.StatusUnauthorized)
+	t.Logf("real Gitea MR #%d head %.10s state %s -> list %s; detail %s (includes IAM)", view.Flow.Number, view.Flow.Head, view.Flow.CheckState, listDuration, detailDuration)
 }
 
 type sourceProcessRepository struct {
@@ -1093,6 +1279,29 @@ func provisionSourceProcessRepository(
 	return repository
 }
 
+const sourceProcessFreight = `package processgate
+
+func QuoteFreight(subtotalCents int) int {
+	if subtotalCents >= 5000 {
+		return 0
+	}
+	return 650
+}
+`
+
+const sourceProcessFreightTest = `package processgate
+
+import "testing"
+
+func TestCheckoutFreight(t *testing.T) {
+	for _, c := range []struct{ subtotal, fee int }{{4999, 650}, {5000, 0}, {5001, 0}} {
+		if got := QuoteFreight(c.subtotal); got != c.fee {
+			t.Fatalf("subtotal %d: fee %d, want %d", c.subtotal, got, c.fee)
+		}
+	}
+}
+`
+
 func provisionSourceProcessChange(
 	t *testing.T,
 	upstream *url.URL,
@@ -1158,13 +1367,21 @@ go 1.26.0
 		t.Fatal("source process base commit is invalid")
 	}
 	sourceProcessFixtureRequest(
-		t, upstream, http.MethodPost, prefix+"/contents/source.txt",
+		t, upstream, http.MethodPost, prefix+"/contents/freight.go",
 		map[string]any{
 			"branch": "main", "new_branch": "feature/source-process",
-			"content": base64.StdEncoding.EncodeToString([]byte("source process recovery\n")),
-			"message": "add source process fixture",
+			"content": base64.StdEncoding.EncodeToString([]byte(sourceProcessFreight)),
+			"message": "waive checkout freight at 5000 cents",
 		},
 		http.StatusCreated, nil,
+	)
+	sourceProcessFixtureRequest(
+		t, upstream, http.MethodPost, prefix+"/contents/freight_test.go",
+		map[string]any{
+			"branch":  "feature/source-process",
+			"content": base64.StdEncoding.EncodeToString([]byte(sourceProcessFreightTest)),
+			"message": "check both sides of the free shipping threshold",
+		}, http.StatusCreated, nil,
 	)
 	var pull struct {
 		Number int64 `json:"number"`
@@ -1178,7 +1395,7 @@ go 1.26.0
 	sourceProcessFixtureRequest(
 		t, upstream, http.MethodPost, prefix+"/pulls",
 		map[string]any{
-			"base": "main", "head": "feature/source-process", "title": "source process fixture",
+			"base": "main", "head": "feature/source-process", "title": "Waive freight for orders of at least 5000 cents",
 		},
 		http.StatusCreated, &pull,
 	)
@@ -2191,9 +2408,9 @@ func assertSourceProcessEvidence(
 	}
 	defer clear(archive)
 	files := readSourceProcessArchive(t, archive)
-	if string(files["source.txt"]) != "source process recovery\n" ||
+	if string(files["freight.go"]) != sourceProcessFreight || string(files["freight_test.go"]) != sourceProcessFreightTest ||
 		string(files["go.mod"]) != "module example.invalid/matrixprocessgate\n\ngo 1.26.0\n" ||
-		len(files) != 5 {
+		len(files) != 6 {
 		t.Fatalf("source process archive paths=%v", sourceProcessMapKeys(files))
 	}
 	for name := range files {
