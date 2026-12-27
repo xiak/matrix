@@ -297,7 +297,7 @@ async function inspectPublishedInventories(target, projectId, candidates) {
   const project = target.locator(`[data-project-changes="${projectId}"]`);
   const path = "/api/platform/devops/v1/projects/" + projectId + "/changes";
   const inventories = new Set();
-  for (const { pipelineId, runId, manifestDigest, mergeCommit, deploymentId } of candidates) {
+  for (const { pipelineId, runId, manifestDigest, mergeCommit, deploymentId, component } of candidates) {
     const [result] = await Promise.all([
       target.waitForResponse(r => {
         const u = new URL(r.url());
@@ -349,7 +349,14 @@ async function inspectPublishedInventories(target, projectId, candidates) {
       panel.locator('button[data-action="check-deployment"]').click()
     ]);
     assert.equal(impact.status(), 200);
+    const current = await impact.json();
+    assert.equal(current.runtimeVerified, true);
+    assert.equal(current.observedGeneration, current.generation);
+    assert.equal(current.observedRevisionId, current.revisionId);
+    assert.equal(current.deploymentId, deploymentId);
+    assert.equal(current.components.find(c => c.name === component)?.artifactDigest, manifestDigest);
     await panel.locator('[data-supply-deployment="matched"]').waitFor();
+    await panel.locator('[data-supply-health="' + current.health + '"]').waitFor();
     await target.keyboard.press("Escape");
     await panel.waitFor({ state: "detached" });
   }
