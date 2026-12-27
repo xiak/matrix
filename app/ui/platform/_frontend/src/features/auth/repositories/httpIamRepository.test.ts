@@ -3019,7 +3019,7 @@ describe("IAM HTTP account boundary", () => {
     }
   };
 
-  it("admits three built-ins plus 99 templates without raising the byte or account page bounds", async () => {
+  it("admits five built-ins plus 99 templates without raising the byte or account page bounds", async () => {
     const heartbeat = {
       ...serviceRoleTemplate("devops.executor-pool-heartbeat"),
       spec: {
@@ -3030,12 +3030,23 @@ describe("IAM HTTP account boundary", () => {
           unbindAction: "devops.executor-pool.heartbeat.unbind" }]
       }
     };
-    const items = [heartbeat, observer, serviceRoleTemplate(), ...Array.from({ length: 99 }, (_, i) => serviceRoleTemplate("product." + String(i).padStart(2, "0")))];
+    const verification = (purpose: "claim" | "receipt") => ({
+      ...serviceRoleTemplate("devops.executor-pool-" + purpose),
+      spec: {
+        ...heartbeat.spec, roleName: purpose === "claim" ? "DevOpsPoolClaim" : "DevOpsPoolReceipt",
+        roleDescription: "Delegates one MR verification action for a single pool.",
+        policyVersion: { ...heartbeat.spec.policyVersion, policyId: "system.devops-pool-" + purpose, versionId: "version-" + purpose + "-v1" },
+        workloads: [{ resourceKind: "DEVOPS_EXECUTOR_POOL", bindAction: `devops.executor-pool.${purpose}.bind`,
+          unbindAction: `devops.executor-pool.${purpose}.unbind` }]
+      }
+    });
+    const builtIns = [verification("claim"), heartbeat, observer, verification("receipt"), serviceRoleTemplate()];
+    const items = [...builtIns, ...Array.from({ length: 99 }, (_, i) => serviceRoleTemplate("product." + String(i).padStart(2, "0")))];
     const list = { apiVersion, kind: "ServiceRoleTemplateList", items };
     reply(list);
     const templates = await httpAccountRepository.listServiceRoleTemplates!("bearer");
-    expect(templates.items).toHaveLength(102);
-    expect(templates.items[0]?.spec.workloads).toEqual(heartbeat.spec.workloads);
+    expect(templates.items).toHaveLength(104);
+    expect(templates.items.slice(0, 5).map((t) => t.spec.workloads)).toEqual(builtIns.map((t) => t.spec.workloads));
     reply({ ...list, items: [...items, serviceRoleTemplate("product.99")] });
     await expect(httpAccountRepository.listServiceRoleTemplates!("bearer")).rejects.toThrow("INVALID_IAM_RESPONSE");
     const workloads = ["ACCOUNT", "USER", "POLICY", "ROLE", "SESSION", "APPLICATION", "DEPLOYMENT"].map((resourceKind) =>

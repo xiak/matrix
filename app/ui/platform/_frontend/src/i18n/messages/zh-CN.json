@@ -433,6 +433,28 @@
     "read": "正在读取项目变更…"
   },
   "PipelineConsole": {
+    "poolVerification": {
+      "title": "MR 验证授权",
+      "close": "关闭 MR 验证授权",
+      "scope": "两项 IAM 委托相互独立，角色会话有效期为 {seconds} 秒。执行任务仍需校验，授权范围不含发布和部署。",
+      "claim": {
+        "title": "领取验证任务",
+        "description": "允许 DevOps 领取本池的 MR 任务。"
+      },
+      "receipt": {
+        "title": "提交验证回执",
+        "description": "允许 DevOps 提交已签名的回执。"
+      },
+      "refresh": "刷新「{name}」授权状态",
+      "mismatch": "两项授权的池标识或绑定信息不一致，请重新查询。",
+      "BIND": "授权",
+      "REVOKE": "撤销",
+      "confirm": { "BIND": "确认授权", "REVOKE": "确认撤销" },
+      "impact": {
+        "BIND": "授予 DevOps「{name}」权限？另一项授权不受影响。",
+        "REVOKE": "撤销「{name}」权限？另一项授权不受影响。"
+      }
+    },
     "poolHeartbeat": {
       "title": "容量续报",
       "close": "关闭容量续报",

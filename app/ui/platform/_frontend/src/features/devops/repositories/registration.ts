@@ -7,26 +7,35 @@ type Starter = {
   setting: string; configurationDigest: string;
 };
 export type PoolPolicy = { id: string; parallelism: number; paused: boolean; version: number; nodeIds?: string; minNodes?: number; recycleSeconds?: number };
-export type PoolDelegationPlan = {
-  poolId: string; workloadId: string; sessionSeconds: 60; permission: "devops.executor-pool.discover";
-  template: { id: "devops.executor-pool-observer"; version: 1 | 2; contentDigest: string };
+export type VerificationPurpose = "claim" | "receipt";
+export type PoolPurpose = "observer" | "heartbeat" | VerificationPurpose;
+type DelegationPlan = {
+  poolId: string; workloadId: string; sessionSeconds: 60;
 } & ({ status: "UNBOUND"; bindingId?: never } | { status: "ACTIVE"; bindingId: string });
-export type PoolDelegationAction = "BIND" | "REVOKE" | "CHECK";
+type PoolDelegationPlan = DelegationPlan & {
+  permission: "devops.executor-pool.discover";
+  template: { id: "devops.executor-pool-observer"; version: 1 | 2 | 3; contentDigest: string };
+};
+type VerificationPlan = DelegationPlan & {
+  permission: `devops.executor-pool.${VerificationPurpose}`;
+  template: { id: `devops.executor-pool-${VerificationPurpose}`; version: 1; contentDigest: string };
+};
 export type PoolHeartbeatPlan = {
   poolId: string; workloadId: string; sessionSeconds: 60; permission: "devops.executor-pool.heartbeat";
-  template: { id: "devops.executor-pool-heartbeat"; version: 1; contentDigest: string };
+  template: { id: "devops.executor-pool-heartbeat"; version: 1 | 2; contentDigest: string };
 } & (
   | { status: "UNBOUND"; state: "UNCONFIGURED" | "INACTIVE"; bindingId?: never; observedAt?: never }
   | { status: "ACTIVE"; state: "PENDING" | "PAUSED" | "BLOCKED" | "UNCONFIGURED"; bindingId: string; observedAt?: never }
   | { status: "ACTIVE"; state: "CURRENT" | "STALE"; bindingId: string; observedAt: string }
 );
-export type PoolHeartbeatAction = "BIND" | "REVOKE" | "RESUME";
-type PoolHeartbeatReceipt = { workloadId: string; bindingId: string; status: "ACTIVE" | "REVOKED" };
-export function allowsPoolAction(plan: PoolDelegationPlan | PoolHeartbeatPlan, action: PoolDelegationAction | PoolHeartbeatAction) {
+export type PoolGrantPlan = PoolDelegationPlan | PoolHeartbeatPlan | VerificationPlan;
+export type PoolGrantAction = "BIND" | "REVOKE" | "CHECK" | "RESUME";
+type PoolGrantReceipt = { workloadId: string; bindingId: string; status: "ACTIVE" | "REVOKED"; verification?: never };
+export function allowsPoolAction(plan: PoolGrantPlan, action: PoolGrantAction) {
   switch (action) {
     case "BIND": return plan.status === "UNBOUND" && (!("state" in plan) || plan.state === "INACTIVE");
     case "REVOKE": return plan.status === "ACTIVE";
-    case "CHECK": return plan.status === "ACTIVE" && !("state" in plan);
+    case "CHECK": return plan.status === "ACTIVE" && plan.permission === "devops.executor-pool.discover";
     case "RESUME": return plan.status === "ACTIVE" && "state" in plan && plan.state === "BLOCKED";
   }
 }
@@ -82,27 +91,24 @@ export function samePoolSettings(a: PoolPolicy, b: PoolPolicy) {
 function conflict(): never { throw new HttpProblem(409, "SETUP_CHANGED"); }
 
 const bindingID = /^wrb-[a-f0-9]{64}$/;
-function checkGrant(plan: PoolDelegationPlan | PoolHeartbeatPlan, poolId: string) {
+function checkGrant(plan: PoolGrantPlan, poolId: string, purpose: PoolPurpose) {
   if (!plan || plan.poolId !== poolId || typeof plan.workloadId !== "string" || !/^pool-[a-f0-9]{64}$/.test(plan.workloadId) ||
       plan.sessionSeconds !== 60 || !plan.template ||
       typeof plan.template.contentDigest !== "string" || !digest.test(plan.template.contentDigest) ||
       Object.keys(plan.template).length !== 3 || (plan.status === "ACTIVE"
         ? typeof plan.bindingId !== "string" || !bindingID.test(plan.bindingId)
         : plan.status !== "UNBOUND")) throw new Error("INVALID_POOL_DELEGATION");
-}
-
-function checkPlan(plan: PoolDelegationPlan, poolId: string) {
-  checkGrant(plan, poolId);
-  if (plan.permission !== "devops.executor-pool.discover" || plan.template.id !== "devops.executor-pool-observer" ||
-      (plan.template.version !== 1 && plan.template.version !== 2) ||
-      Object.keys(plan).length !== (plan.status === "ACTIVE" ? 7 : 6)) throw new Error("INVALID_POOL_DELEGATION");
-}
-
-function checkHeartbeat(plan: PoolHeartbeatPlan, poolId: string) {
-  checkGrant(plan, poolId);
+  if (plan.template.id !== `devops.executor-pool-${purpose}` ||
+      plan.permission !== (purpose === "observer" ? "devops.executor-pool.discover" : `devops.executor-pool.${purpose}`)) {
+    throw new Error("INVALID_POOL_DELEGATION");
+  }
+  if (plan.permission !== "devops.executor-pool.heartbeat") {
+    if (!(purpose === "observer" ? [1, 2, 3] : [1]).includes(plan.template.version) ||
+        Object.keys(plan).length !== (plan.status === "ACTIVE" ? 7 : 6)) throw new Error("INVALID_POOL_DELEGATION");
+    return;
+  }
   const timed = plan.state === "CURRENT" || plan.state === "STALE";
-  if (plan.permission !== "devops.executor-pool.heartbeat" || plan.template.id !== "devops.executor-pool-heartbeat" ||
-      plan.template.version !== 1 ||
+  if (![1, 2].includes(plan.template.version) ||
       (plan.status === "UNBOUND" ? !["UNCONFIGURED", "INACTIVE"].includes(plan.state) :
         !["UNCONFIGURED", "PENDING", "CURRENT", "STALE", "PAUSED", "BLOCKED"].includes(plan.state)) ||
       (timed && !validObservationTime(plan.observedAt)) ||
@@ -123,7 +129,7 @@ function validNodes(nodes: NonNullable<PoolObservation["nodes"]>) {
     Number.isSafeInteger(nodes.connected) && nodes.connected >= 0 && nodes.connected <= nodes.selected && validObservationTime(nodes.observedAt);
 }
 
-function checkReceipt(receipt: PoolDelegationReceipt, plan: PoolDelegationPlan, action: PoolDelegationAction) {
+function checkReceipt(receipt: PoolDelegationReceipt, plan: PoolDelegationPlan, action: PoolGrantAction) {
   if (!receipt || receipt.workloadId !== plan.workloadId || typeof receipt.bindingId !== "string" ||
       !bindingID.test(receipt.bindingId) || (action !== "BIND" && receipt.bindingId !== plan.bindingId) ||
       Object.keys(receipt).length !== (receipt.verification === "VERIFIED" ? 5 : 4) ||
@@ -165,9 +171,9 @@ export function registrationClient(tenant: string, credential: string, signal: A
     if (!tenant || !pipelineID.test(source)) conflict();
     return devops + "source-connections/" + source + "/";
   };
-  const grantPath = (catalog: Catalog, endpoint: "pool-delegation" | "pool-heartbeat") => {
+  const grantPath = (catalog: Catalog, purpose: PoolPurpose) => {
     if (!credential || catalog.capacity.scope.tenantId !== tenant || !validPolicy(catalog.policy, catalog.capacity.nodes)) conflict();
-    return route(catalog.capacity.sourceConnectionId) + endpoint;
+    return route(catalog.capacity.sourceConnectionId) + (purpose === "observer" ? "pool-delegation" : "pool-" + purpose);
   };
 
   // PaaS authorizes every command under the interactive user. A retry uses
@@ -287,34 +293,26 @@ export function registrationClient(tenant: string, credential: string, signal: A
             !/^[\w.-]+\/[\w.-]+$/.test(r.repositoryPath) || !r.trustedDefaultBranch)) conflict();
       return result;
     },
-    async delegation(data: Catalog) {
-      const plan = await read<PoolDelegationPlan>(grantPath(data, "pool-delegation"));
-      checkPlan(plan, data.policy.id);
+    async poolGrant(data: Catalog, purpose: PoolPurpose) {
+      const plan = await read<PoolGrantPlan>(grantPath(data, purpose));
+      checkGrant(plan, data.policy.id, purpose);
       return plan;
     },
-    async delegate(data: Catalog, plan: PoolDelegationPlan, action: PoolDelegationAction, key: string) {
-      checkPlan(plan, data.policy.id);
+    async updateGrant(data: Catalog, purpose: PoolPurpose, plan: PoolGrantPlan, action: PoolGrantAction, key: string) {
+      checkGrant(plan, data.policy.id, purpose);
       if (!key || !allowsPoolAction(plan, action)) conflict();
       const body = action === "BIND" ? { action, workloadId: plan.workloadId, templateDigest: plan.template.contentDigest }
         : { action, workloadId: plan.workloadId, bindingId: plan.bindingId };
-      const receipt = await post<PoolDelegationReceipt>(grantPath(data, "pool-delegation"), body, key);
-      checkReceipt(receipt, plan, action);
-      return receipt;
-    },
-    async heartbeat(data: Catalog) {
-      const plan = await read<PoolHeartbeatPlan>(grantPath(data, "pool-heartbeat"));
-      checkHeartbeat(plan, data.policy.id);
-      return plan;
-    },
-    async updateHeartbeat(data: Catalog, plan: PoolHeartbeatPlan, action: PoolHeartbeatAction, key: string) {
-      checkHeartbeat(plan, data.policy.id);
-      if (!key || !allowsPoolAction(plan, action)) conflict();
-      const body = action === "BIND" ? { action, workloadId: plan.workloadId, templateDigest: plan.template.contentDigest }
-        : { action, workloadId: plan.workloadId, bindingId: plan.bindingId };
-      const receipt = await post<PoolHeartbeatReceipt>(grantPath(data, "pool-heartbeat"), body, key);
+      const path = grantPath(data, purpose);
+      if (plan.permission === "devops.executor-pool.discover") {
+        const receipt = await post<PoolDelegationReceipt>(path, body, key);
+        checkReceipt(receipt, plan, action);
+        return receipt;
+      }
+      const receipt = await post<PoolGrantReceipt>(path, body, key);
       if (receipt?.workloadId !== plan.workloadId || typeof receipt.bindingId !== "string" || !bindingID.test(receipt.bindingId) ||
           (action !== "BIND" && receipt.bindingId !== plan.bindingId) || Object.keys(receipt).length !== 3 ||
-          receipt.status !== (action === "REVOKE" ? "REVOKED" : "ACTIVE")) throw new Error("INVALID_POOL_HEARTBEAT_RECEIPT");
+          receipt.status !== (action === "REVOKE" ? "REVOKED" : "ACTIVE")) throw new Error("INVALID_POOL_GRANT_RECEIPT");
       return receipt;
     },
     async configure(data: Catalog, policy: PoolPolicy) {

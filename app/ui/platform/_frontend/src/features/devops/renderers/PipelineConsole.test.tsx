@@ -473,9 +473,9 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     expect(screen.getByRole("button", { name: /2 个名额|2 concurrent/ }).getAttribute("aria-pressed")).toBe("true");
   });
 
-it("binds the current v2 observer with its exact template digest and recognizes the saved grant", async () => {
+it.each([2, 3])("binds observer v%i with its exact template digest and recognizes the saved grant", async (version) => {
   render(view());
-  const template = { ...unbound.template, version: 2, contentDigest: "sha256:" + "7".repeat(64) };
+  const template = { ...unbound.template, version, contentDigest: "sha256:" + "7".repeat(64) };
   const f = await managePool(shared, { ...unbound, template }, verified, { ...bound, template });
   openDelegation();
   await waitPool("UNBOUND");
@@ -494,11 +494,217 @@ it("offers no delegation on a new pool and keeps the release workflow separate",
   const f = await managePool({ ...shared, policy: { version: 0 } }, { ...shared.policy, version: 1 });
   expect(document.querySelector("[data-action=pool-delegation]")).toBeNull();
   expect(document.querySelector("[data-action=pool-heartbeat]")).toBeNull();
+  expect(document.querySelector("[data-action=pool-verification]")).toBeNull();
   fireEvent.change(document.querySelector('[name="poolId"]')!, { target: { value: shared.policy.id } });
   fireEvent.click(screen.getByRole("button", { name: /保存执行器池|Save pool/ }));
   await waitFor(() => expect(document.querySelector("[data-action=pool-delegation]")).toBeTruthy());
   expect(document.querySelector("[data-action=pool-heartbeat]")).toBeTruthy();
+  expect(document.querySelector("[data-action=pool-verification]")).toBeTruthy();
   expect(f).toHaveBeenCalledTimes(3);
+});
+
+type Purpose = "claim" | "receipt";
+const claimPlan = { ...unbound, permission: "devops.executor-pool.claim",
+  template: { ...unbound.template, id: "devops.executor-pool-claim" } };
+const receiptPlan = { ...unbound, permission: "devops.executor-pool.receipt",
+  template: { id: "devops.executor-pool-receipt", version: 1, contentDigest: "sha256:" + "c".repeat(64) } };
+const claimGrant = { status: "ACTIVE", workloadId, bindingId };
+const receiptGrant = { ...claimGrant, bindingId: "wrb-" + "8".repeat(64) };
+const activeClaim = { ...claimPlan, ...claimGrant };
+const activeReceipt = { ...receiptPlan, ...receiptGrant };
+const openVerification = () => fireEvent.click(document.querySelector("[data-action=pool-verification]")!);
+const mrRow = (purpose: Purpose) => document.querySelector<HTMLElement>(`[data-pool-purpose=${purpose}]`)!;
+const mrButton = (purpose: Purpose, action: string, kind = "action") =>
+  mrRow(purpose).querySelector<HTMLButtonElement>(`button[data-pool-${kind}=${action}]`)!;
+const waitGrant = (purpose: Purpose, status: string) =>
+  waitFor(() => expect(mrRow(purpose).querySelector("[data-pool-status]")?.getAttribute("data-pool-status")).toBe(status));
+function confirmGrant(purpose: Purpose, action: "BIND" | "REVOKE") {
+  fireEvent.click(mrButton(purpose, action));
+  fireEvent.click(mrButton(purpose, action, "confirm"));
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "independently confirms and re-reads MR claims and receipts through $devops", async (routes) => {
+    render(view("tenant", false, routes));
+    const f = await managePool(shared, claimPlan, receiptPlan, claimGrant, activeClaim, receiptGrant, activeReceipt,
+      { ...claimGrant, status: "REVOKED" }, claimPlan, { ...receiptGrant, status: "REVOKED" }, receiptPlan);
+    openVerification();
+    await waitGrant("claim", "UNBOUND");
+    await waitGrant("receipt", "UNBOUND");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("不含发布和部署");
+    expect(poolButton("CHECK")).toBeNull();
+    fireEvent.click(mrButton("claim", "BIND"));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "取消" }));
+    expect(mrButton("receipt", "BIND").disabled).toBe(true);
+    expect(fireEvent.keyDown(document.activeElement!, { key: "Escape" })).toBe(false);
+    expect(document.activeElement).toBe(mrButton("claim", "BIND"));
+    expect(f).toHaveBeenCalledTimes(4);
+    confirmGrant("claim", "BIND");
+    await waitGrant("claim", "ACTIVE");
+    await waitGrant("receipt", "UNBOUND");
+    confirmGrant("receipt", "BIND");
+    await waitGrant("receipt", "ACTIVE");
+    expect(mrRow("receipt").textContent).not.toContain(bindingId);
+    expect(mrRow("claim").textContent).not.toContain(receiptGrant.bindingId);
+    confirmGrant("claim", "REVOKE");
+    await waitGrant("claim", "UNBOUND");
+    expect(dialog.textContent).not.toContain(bindingId);
+    await waitGrant("receipt", "ACTIVE");
+    confirmGrant("receipt", "REVOKE");
+    await waitGrant("receipt", "UNBOUND");
+    const calls = f.mock.calls.slice(2);
+    expect(calls.map(([path, init]) => [path, init.method ?? "GET"])).toEqual([
+      ["claim", "GET"], ["receipt", "GET"], ["claim", "POST"], ["claim", "GET"], ["receipt", "POST"], ["receipt", "GET"],
+      ["claim", "POST"], ["claim", "GET"], ["receipt", "POST"], ["receipt", "GET"]
+    ].map(([purpose, method]) => [routes.devops + "source-connections/source/pool-" + purpose, method]));
+    const keys = new Set<string>();
+    for (const [, init] of calls) {
+      expect(init.headers.Authorization).toBe("Bearer browser");
+      const key = init.headers["Idempotency-Key"];
+      if (init.method === "POST") {
+        expect(key).toBeTruthy();
+        keys.add(key);
+      } else {
+        expect(key).toBeUndefined();
+        expect(init.body).toBeUndefined();
+      }
+    }
+    expect(keys.size).toBe(4);
+    expect(calls.filter(([, init]) => init.method === "POST").map(([, init]) => JSON.parse(init.body))).toEqual([
+      { action: "BIND", workloadId, templateDigest: digest },
+      { action: "BIND", workloadId, templateDigest: receiptPlan.template.contentDigest },
+      { action: "REVOKE", workloadId, bindingId }, { action: "REVOKE", workloadId, bindingId: receiptGrant.bindingId }
+    ]);
+  });
+
+it("permits MR revocation but never a new grant after sales close", async () => {
+  render(view("tenant", true));
+  const f = await managePool(shared, activeClaim, receiptPlan, { ...claimGrant, status: "REVOKED" }, claimPlan);
+  openVerification();
+  await waitGrant("receipt", "UNBOUND");
+  expect(mrButton("receipt", "BIND").disabled).toBe(true);
+  confirmGrant("claim", "REVOKE");
+  await waitGrant("claim", "UNBOUND");
+  expect(mrButton("claim", "BIND").disabled).toBe(true);
+  expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+it("keeps a lost claim intent independent of a receipt grant, across dismissal and re-query", async () => {
+  render(view());
+  const f = await managePool(shared, claimPlan, receiptPlan, 503, receiptGrant, activeReceipt, claimPlan, activeReceipt,
+    claimGrant, activeClaim, { ...claimGrant, status: "REVOKED" }, claimPlan, claimGrant, activeClaim);
+  openVerification();
+  await waitGrant("claim", "UNBOUND");
+  confirmGrant("claim", "BIND");
+  await within(mrRow("claim")).findByRole("alert");
+  expect(mrButton("claim", "BIND")).toBeNull();
+  confirmGrant("receipt", "BIND");
+  await waitGrant("receipt", "ACTIVE");
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  openVerification();
+  await waitGrant("claim", "UNBOUND");
+  expect(mrRow("claim").textContent).toContain("沿用原请求编号");
+  confirmGrant("claim", "BIND");
+  await waitGrant("claim", "ACTIVE");
+  confirmGrant("claim", "REVOKE");
+  await waitGrant("claim", "UNBOUND");
+  confirmGrant("claim", "BIND");
+  await waitGrant("claim", "ACTIVE");
+  const keys = f.mock.calls.filter(([, init]) => init.method === "POST").map(([, init]) => init.headers["Idempotency-Key"]);
+  expect(keys).toHaveLength(5);
+  expect(keys[0]).toBe(keys[2]);
+  expect(new Set(keys).size).toBe(4);
+});
+
+it("rejects a different purpose, template, workload or binding and discards authorization after conflicts or denial", async () => {
+  render(view());
+  const invalid = [receiptPlan, { ...claimPlan, template: receiptPlan.template }, { ...activeClaim, state: "CURRENT" },
+    { ...claimPlan, template: { ...claimPlan.template, version: 2 } }, { ...claimPlan, sessionSeconds: 90 },
+    { ...claimPlan, observedAt }, { ...claimPlan, poolId: "elsewhere" }, { ...claimPlan, bindingId }];
+  const f = await managePool(shared, invalid[0]!, activeReceipt, ...invalid.slice(1), claimPlan,
+    claimGrant, { ...activeClaim, bindingId: "wrb-" + "f".repeat(64) }, activeClaim, 409, activeClaim, 403, 401);
+  openVerification();
+  for (const i of invalid.keys()) {
+    if (i) fireEvent.click(mrButton("claim", "REFRESH"));
+    await within(mrRow("claim")).findByRole("alert");
+    expect(mrButton("claim", "BIND")).toBeNull();
+    expect(mrRow("claim").querySelector("[data-pool-status]")).toBeNull();
+    await waitGrant("receipt", "ACTIVE");
+  }
+  fireEvent.click(mrButton("claim", "REFRESH"));
+  await waitGrant("claim", "UNBOUND");
+  confirmGrant("claim", "BIND");
+  await within(mrRow("claim")).findByRole("alert");
+  for (const operation of ["REVOKE", "REFRESH"]) {
+    fireEvent.click(mrButton("claim", "REFRESH"));
+    await waitGrant("claim", "ACTIVE");
+    if (operation === "REVOKE") confirmGrant("claim", "REVOKE");
+    else fireEvent.click(mrButton("claim", "REFRESH"));
+    await within(mrRow("claim")).findByRole("alert");
+    expect(mrButton("claim", "REVOKE")).toBeNull();
+    expect(mrRow("claim").textContent).not.toContain(bindingId);
+    expect(mrRow("claim").textContent).not.toContain("private detail");
+    await waitGrant("receipt", "ACTIVE");
+  }
+  fireEvent.click(mrButton("receipt", "REFRESH"));
+  await waitFor(() => expect(expire).toHaveBeenCalledWith("browser"));
+  expect(mrRow("receipt").textContent).not.toContain(receiptGrant.bindingId);
+  expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(2);
+});
+
+it("requires the same workload and separate MR bindings, including after a refresh", async () => {
+  render(view());
+  const f = await managePool(shared, activeClaim, { ...activeReceipt, workloadId: "pool-" + "a".repeat(64) },
+    activeClaim, activeReceipt, { ...activeReceipt, bindingId });
+  openVerification();
+  const dialog = screen.getByRole("dialog");
+  await within(dialog).findByRole("alert");
+  expect(dialog.querySelector("[data-pool-status]")).toBeNull();
+  fireEvent.click(poolButton("REFRESH"));
+  await waitGrant("receipt", "ACTIVE");
+  fireEvent.click(mrButton("receipt", "REFRESH"));
+  await within(dialog).findByRole("alert");
+  expect(dialog.querySelector("[data-pool-status]")).toBeNull();
+  expect(poolButton("REVOKE")).toBeNull();
+  expect(f.mock.calls.some(([, init]) => init.method === "POST")).toBe(false);
+});
+
+it("never treats an observer receipt or an unsupported receipt template as a verified MR grant", async () => {
+  render(view());
+  const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 2 } },
+    receiptPlan, { ...verified, bindingId: receiptGrant.bindingId }, activeReceipt, 503);
+  openVerification();
+  await within(mrRow("receipt")).findByRole("alert");
+  expect(mrButton("receipt", "BIND")).toBeNull();
+  fireEvent.click(mrButton("receipt", "REFRESH"));
+  await waitGrant("receipt", "UNBOUND");
+  confirmGrant("receipt", "BIND");
+  await within(mrRow("receipt")).findByRole("alert");
+  expect(mrRow("receipt").querySelector("[data-pool-status]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(6);
+  fireEvent.click(mrButton("receipt", "REFRESH"));
+  await waitGrant("receipt", "ACTIVE");
+  fireEvent.click(mrButton("receipt", "REFRESH"));
+  await within(mrRow("receipt")).findByRole("alert");
+  expect(mrRow("receipt").textContent).not.toContain(receiptGrant.bindingId);
+  await waitGrant("claim", "ACTIVE");
+});
+
+it("clears the visible MR grant and cancels outstanding reads on tenant change", async () => {
+  const app = render(view());
+  const f = await managePool(shared, activeClaim);
+  let finish!: (response: Response) => void;
+  f.mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; }));
+  openVerification();
+  await waitGrant("claim", "ACTIVE");
+  const signal = f.mock.calls[3]![1].signal;
+  app.rerender(view("other"));
+  expect(signal.aborted).toBe(true);
+  await act(async () => { finish(Response.json(activeReceipt)); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.body.textContent).not.toContain(bindingId);
+  expect(document.body.textContent).not.toContain(receiptGrant.bindingId);
 });
 
 const heartbeatDigest = "sha256:" + "e".repeat(64);
@@ -521,7 +727,7 @@ function changeHeartbeat(action: "BIND" | "RESUME" | "REVOKE") {
 it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
   "keeps renewal separate through $devops, confirms mutations and re-reads the actual state", async (routes) => {
     render(view("tenant", false, routes));
-    const f = await managePool(shared, inactive, heartbeatGrant, pending, recent, { ...recent, state: "STALE" },
+    const f = await managePool(shared, { ...inactive, template: { ...inactive.template, version: 2 } }, heartbeatGrant, pending, recent, { ...recent, state: "STALE" },
       { ...pending, state: "PAUSED" }, blocked, heartbeatGrant, pending, heartbeatRevoked, inactive, bound);
     openHeartbeat();
     await waitHeartbeat("INACTIVE");
@@ -647,7 +853,7 @@ it("does not attribute a concurrent replacement grant's fresh report to the conf
 it("rejects cross-purpose grants, invalid renewal state combinations, timestamps and mismatched receipts", async () => {
   render(view());
   const invalid = [bound, { ...pending, template: bound.template }, { ...inactive, permission: bound.permission },
-    { ...inactive, template: { ...inactive.template, version: 2 } },
+    { ...inactive, template: { ...inactive.template, version: 3 } },
     { ...inactive, state: "BLOCKED" }, { ...inactive, bindingId }, { ...pending, bindingId: undefined },
     { ...pending, state: "INACTIVE" }, { ...recent, state: "PAUSED" }, { ...pending, state: "OTHER" },
     { ...recent, observedAt: undefined }, { ...recent, observedAt: "2026-02-30T00:00:00Z" },
@@ -819,7 +1025,7 @@ it.each([[401, "denied"], [403, "denied"], [409, "changed"], [503, "unavailable"
 it("rejects unexpected templates, binding identities and observations, and prevents new consent while sales are closed", async () => {
   render(view("tenant", true));
   const invalid = [{ ...bound, poolId: "wrong" }, { ...bound, permission: "devops.release.execute" },
-    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 3 } },
+    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 4 } },
     { ...bound, template: { ...bound.template, version: "2" } },
     { ...bound, template: { ...bound.template, version: 2, contentDigest: "invalid" } },
     { ...bound, bindingId: undefined }, { ...unbound, bindingId }, { ...bound, token: "sensitive" }];
@@ -955,6 +1161,7 @@ it("opens a second authorization without reusing the first pipeline's consent or
   fireEvent.click(await screen.findByRole("button", { name: /向池中添加流水线|Add pipeline to pool/ }));
   expect(document.querySelector("[data-action=pool-delegation]")).toBeNull();
   expect(document.querySelector("[data-action=pool-heartbeat]")).toBeNull();
+  expect(document.querySelector("[data-action=pool-verification]")).toBeNull();
   expect((await screen.findByRole("checkbox") as HTMLInputElement).checked).toBe(false);
   expect((document.querySelector('input[name="repository"]') as HTMLInputElement).value).toBe("");
   expect((screen.getByRole("button", { name: /授权并注册|Authorize and register/ }) as HTMLButtonElement).disabled).toBe(true);

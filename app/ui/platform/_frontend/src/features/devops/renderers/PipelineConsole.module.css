@@ -148,6 +148,14 @@
 .delegationDetails summary { color: var(--xiak-color-text-muted); cursor: pointer; padding-block: .4rem; }
 .delegationDetails summary:hover { color: var(--xiak-color-accent-text); }
 .delegationDetails code { user-select: all; font-size: var(--xiak-font-size-small); }
+.verificationHeading, .verificationButtons { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; }
+.delegationScope[data-pool-purpose] > [role="status"].delegationNotice { min-height: 2.25rem; align-items: center; }
+.verificationButtons { justify-content: flex-end; }
+.verificationActions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+.verificationActions details { grid-area: 1 / 1 / 2 / -1; border: 0; padding: 0; }
+.verificationActions summary { width: fit-content; max-width: 60%; }
+.verificationActions > button { grid-area: 1 / 2; }
+.verificationActions button, .verificationButtons button { min-height: 2.25rem; }
 @media (max-width: 32rem) {
   .delegation > button { justify-content: flex-start; padding-inline: 0; gap: .2rem; }
   .delegation > button > svg { width: 1rem; height: 1rem; }
