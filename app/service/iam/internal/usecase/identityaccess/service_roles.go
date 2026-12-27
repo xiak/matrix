@@ -658,19 +658,108 @@ func (service *Authority) ListWorkloadRoleCommandResults(
 	return result, nil
 }
 
-func serviceRoleConsentIdentities(subject SessionCredential, caller ServiceCredential,
-	request iamv1.CreateWorkloadRoleBindingRequest) (iamv1.RoleID, iamv1.RoleTrustVersionID, iamv1.WorkloadRoleBindingID, error) {
+func serviceRoleIdentity(subject SessionCredential, caller ServiceCredential, template iamv1.ServiceRoleTemplateReference) (iamv1.RoleID, error) {
 	roleDigest, err := digestSanitized("service-linked-role-identity", struct {
 		AccountID        iamv1.AccountID                    `json:"accountId"`
 		Template         iamv1.ServiceRoleTemplateReference `json:"template"`
 		ServicePrincipal iamv1.ServicePrincipalReference    `json:"servicePrincipal"`
-	}{subject.Subject.Organization.ID, request.Template, iamv1.ServicePrincipalReference{
+	}{subject.Subject.Organization.ID, template, iamv1.ServicePrincipalReference{
 		InstallationID: caller.Identity.InstallationID, PrincipalID: caller.Identity.PrincipalID, Purpose: caller.Identity.Purpose,
 	}})
 	if err != nil {
+		return "", err
+	}
+	return iamv1.RoleID("slr-" + roleDigest[len("sha256:"):]), nil
+}
+
+// ResolveWorkloadRoleBinding uses the same role derivation and management
+// decision as consent and role detail. It cannot enumerate sibling workloads.
+func (service *Authority) ResolveWorkloadRoleBinding(ctx context.Context, serviceCredential, credential iamv1.Secret, q iamv1.ResolveWorkloadRoleBindingRequest, requestID string) (iamv1.WorkloadRoleBindingResolution, error) {
+	var result, empty iamv1.WorkloadRoleBindingResolution
+	if iamv1.ValidateID("requestId", requestID) != nil || iamv1.ValidateResolveWorkloadRoleBindingRequest(q) != nil {
+		return empty, ErrInvalidArgument
+	}
+	denied := false
+	err := service.withinTransaction(ctx, func(ctx context.Context, tx Transaction) error {
+		result = empty
+		denied = false
+		now, err := transactionTime(ctx, tx)
+		if err != nil {
+			return err
+		}
+		caller, err := service.authenticateService(ctx, tx, serviceCredential)
+		if err != nil {
+			return err
+		}
+		subject, err := service.authenticateSession(ctx, tx, credential, now)
+		if err != nil {
+			return err
+		}
+		template, found, err := tx.ReadServiceRoleTemplate(ctx, q.Template)
+		if err != nil {
+			return err
+		}
+		if !found || template.Reference() != q.Template || template.Spec.ServicePurpose != caller.Identity.Purpose {
+			return ErrForbidden
+		}
+		profiles, err := tx.CurrentAuthorizationProfiles(ctx)
+		if err != nil || iamv1.CheckServiceRoleTemplate(template, profiles) != nil {
+			return ErrUnavailable
+		}
+		registered := false
+		for _, spec := range template.Spec.Workloads {
+			if spec.ResourceKind == q.Workload.Kind {
+				registered = true
+				break
+			}
+		}
+		if !registered {
+			return ErrInvalidArgument
+		}
+		roleID, err := serviceRoleIdentity(subject, caller, q.Template)
+		if err != nil {
+			return err
+		}
+		decision, err := service.managementDecision(ctx, tx, subject, iamv1.ActionIAMServiceLinkedRoleRead, iamv1.ResourceReference{Kind: iamv1.ResourceRole, ID: string(roleID)}, iamv1.AuthorizationResourceInstance, "", requestID, now)
+		if err != nil {
+			return err
+		}
+		if !decision.Allowed {
+			denied = true
+			return nil
+		}
+		read := ServiceLinkedRoleRead{AccountRead: AccountRead{AccountID: subject.Subject.Organization.ID, ActorPrincipalID: subject.Subject.Principal.ID, DecisionID: decision.ID}, RoleID: roleID}
+		b, err := tx.ActiveWorkloadRoleBinding(ctx, read, q)
+		if err != nil {
+			return err
+		}
+		result = iamv1.WorkloadRoleBindingResolution{AccountID: read.AccountID, Template: q.Template, Workload: q.Workload, Status: "UNBOUND", Binding: b}
+		if b != nil {
+			if b.RoleID != roleID {
+				return ErrUnavailable
+			}
+			result.Status = "ACTIVE"
+		}
+		if iamv1.ValidateWorkloadRoleBindingResolution(result) != nil {
+			return ErrUnavailable
+		}
+		return nil
+	})
+	if err != nil {
+		return empty, err
+	}
+	if denied {
+		return empty, ErrForbidden
+	}
+	return result, nil
+}
+
+func serviceRoleConsentIdentities(subject SessionCredential, caller ServiceCredential,
+	request iamv1.CreateWorkloadRoleBindingRequest) (iamv1.RoleID, iamv1.RoleTrustVersionID, iamv1.WorkloadRoleBindingID, error) {
+	roleID, err := serviceRoleIdentity(subject, caller, request.Template)
+	if err != nil {
 		return "", "", "", err
 	}
-	roleID := iamv1.RoleID("slr-" + roleDigest[len("sha256:"):])
 	trustDigest, err := digestSanitized("service-linked-role-trust-identity", struct {
 		RoleID   iamv1.RoleID                       `json:"roleId"`
 		Template iamv1.ServiceRoleTemplateReference `json:"template"`

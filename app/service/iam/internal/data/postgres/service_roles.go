@@ -563,6 +563,22 @@ func decodeServiceLinkedRoleAccess(encoded []byte) (iamv1.ServiceLinkedRoleAcces
 	return result, nil
 }
 
+func (value *transaction) ActiveWorkloadRoleBinding(ctx context.Context, read identityaccess.ServiceLinkedRoleRead, q iamv1.ResolveWorkloadRoleBindingRequest) (*iamv1.WorkloadRoleBinding, error) {
+	var encoded []byte
+	if err := value.tx.QueryRow(ctx, `SELECT iam.active_workload_role_binding($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		read.AccountID, read.ActorPrincipalID, read.DecisionID, read.RoleID, q.Template.ID, q.Template.Version, q.Template.ContentDigest, q.Workload.Kind, q.Workload.ID).Scan(&encoded); err != nil {
+		return nil, mapAuthorizationDatabaseError("resolve IAM workload consent", err)
+	}
+	if encoded == nil {
+		return nil, nil
+	}
+	b, err := decodeWorkloadRoleBinding(encoded)
+	if err != nil || iamv1.ValidateWorkloadRoleBinding(b) != nil || b.RoleID != read.RoleID || b.AccountID != read.AccountID || b.Status != iamv1.WorkloadRoleBindingActive || b.Template != q.Template || b.Workload != q.Workload {
+		return nil, identityaccess.ErrUnavailable
+	}
+	return &b, nil
+}
+
 func decodeWorkloadRoleBinding(encoded []byte) (iamv1.WorkloadRoleBinding, error) {
 	type workloadRoleBindingWire iamv1.WorkloadRoleBinding
 	var wire workloadRoleBindingWire

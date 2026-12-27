@@ -4547,6 +4547,20 @@ func (transaction *coreTransaction) ListServiceLinkedRoles(_ context.Context, re
 		Items: []iamv1.ServiceLinkedRoleListing{{Relation: access.Relation, BindingCount: uint64(len(access.Bindings)), ActiveBindingCount: active}}}, nil
 }
 
+func (transaction *coreTransaction) ActiveWorkloadRoleBinding(_ context.Context, read ServiceLinkedRoleRead, q iamv1.ResolveWorkloadRoleBindingRequest) (*iamv1.WorkloadRoleBinding, error) {
+	if read.AccountID != transaction.organization.ID || read.ActorPrincipalID != transaction.principal.ID || !transaction.hasAuthorizationDecision(read.DecisionID, iamv1.ActionIAMServiceLinkedRoleRead, iamv1.ResourceReference{Kind: iamv1.ResourceRole, ID: string(read.RoleID)}) {
+		return nil, ErrForbidden
+	}
+	if transaction.serviceLinkedRoleAccess != nil {
+		for _, b := range transaction.serviceLinkedRoleAccess.Bindings {
+			if b.RoleID == read.RoleID && b.AccountID == read.AccountID && b.Workload == q.Workload && b.Template == q.Template && b.Status == iamv1.WorkloadRoleBindingActive {
+				return &b, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
 func (transaction *coreTransaction) ReadServiceLinkedRole(_ context.Context, read ServiceLinkedRoleRead) (iamv1.ServiceLinkedRoleAccess, error) {
 	transaction.serviceLinkedRoleRead = &read
 	if transaction.serviceLinkedRoleAccess == nil || read.AccountID != transaction.organization.ID ||

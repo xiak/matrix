@@ -276,6 +276,11 @@ func buildPaths() object {
 		"/v1/service-linked-roles/{roleId}": object{"get": readOperation(
 			"getServiceLinkedRole", "Read one current-Account service-linked Role relation and a signed page of exact workload binding history.",
 			"ServiceLinkedRoleAccess", nil, append([]any{openapi31.PathIDParameter("roleId")}, accountPageParameters()...))},
+		"/v1/internal/workload-role-bindings:resolve": object{"post": mutationOperation(
+			"resolveWorkloadRoleBinding", "Read current consent for one workload under an authenticated product and user. The authority derives the account and role and checks role read access.",
+			"ResolveWorkloadRoleBindingRequest", "WorkloadRoleBindingResolution", "200",
+			[]any{object{"ServiceCredential": []string{}, "SubjectCredential": []string{}}}, nil,
+		)},
 		"/v1/internal/workload-role-bindings": object{"post": mutationOperation(
 			"createWorkloadRoleBinding", "Atomically record current-Account consent for one product-verified workload and exact release template; no Account, Role or service selector is accepted.",
 			"CreateWorkloadRoleBindingRequest", "ServiceLinkedRoleAccess", "200",
@@ -820,6 +825,8 @@ func structContracts() map[string]reflect.Type {
 		"ServiceLinkedRoleAccess":                       openapi31.StructType[iamv1.ServiceLinkedRoleAccess](),
 		"ServiceLinkedRoleListing":                      openapi31.StructType[iamv1.ServiceLinkedRoleListing](),
 		"ServiceLinkedRoleList":                         openapi31.StructType[iamv1.ServiceLinkedRoleList](),
+		"ResolveWorkloadRoleBindingRequest":             openapi31.StructType[iamv1.ResolveWorkloadRoleBindingRequest](),
+		"WorkloadRoleBindingResolution":                 openapi31.StructType[iamv1.WorkloadRoleBindingResolution](),
 		"CreateWorkloadRoleBindingRequest":              openapi31.StructType[iamv1.CreateWorkloadRoleBindingRequest](),
 		"RevokeWorkloadRoleBindingRequest":              openapi31.StructType[iamv1.RevokeWorkloadRoleBindingRequest](),
 		"WorkloadRoleCommandResult":                     openapi31.StructType[iamv1.WorkloadRoleCommandResult](),
@@ -1871,6 +1878,10 @@ func applySemanticOverlays(schemas object) {
 	schemas["WorkloadRoleBinding"].(object)["oneOf"] = []any{
 		object{"properties": object{"status": object{"const": string(iamv1.WorkloadRoleBindingActive)}, "resourceVersion": object{"const": 1}, "revokedAt": false}},
 		object{"required": []string{"revokedAt"}, "properties": object{"status": object{"const": string(iamv1.WorkloadRoleBindingRevoked)}, "resourceVersion": object{"const": 2}, "revokedAt": object{"type": "string", "format": "date-time"}}},
+	}
+	schemas["WorkloadRoleBindingResolution"].(object)["oneOf"] = []any{
+		object{"properties": object{"status": object{"const": "UNBOUND"}, "binding": false}},
+		object{"required": []string{"binding"}, "properties": object{"status": object{"const": "ACTIVE"}, "binding": object{"type": "object", "properties": object{"status": object{"const": "ACTIVE"}}}}},
 	}
 	schemas["RevokeWorkloadRoleBindingRequest"].(object)["properties"].(object)["resourceVersion"] = object{"const": 1}
 	schemas["WorkloadRoleCommandResult"].(object)["description"] = "Sanitized completion for one current-USER workload consent command under the authenticated service relation. It is not authorization and contains no credential or Account selector."

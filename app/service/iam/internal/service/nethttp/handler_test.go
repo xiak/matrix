@@ -3063,6 +3063,11 @@ func (value *httpWorkflow) GetServiceLinkedRole(_ context.Context, credential ia
 	return result, nil
 }
 
+func (value *httpWorkflow) ResolveWorkloadRoleBinding(_ context.Context, serviceCredential, subjectCredential iamv1.Secret, q iamv1.ResolveWorkloadRoleBindingRequest, _ string) (iamv1.WorkloadRoleBindingResolution, error) {
+	value.workloadServiceCredential, value.workloadSubjectCredential = serviceCredential, subjectCredential
+	return iamv1.WorkloadRoleBindingResolution{AccountID: "account-one", Template: q.Template, Workload: q.Workload, Status: "UNBOUND"}, nil
+}
+
 func (value *httpWorkflow) CreateWorkloadRoleBinding(_ context.Context, serviceCredential, subjectCredential iamv1.Secret,
 	request iamv1.CreateWorkloadRoleBindingRequest) (iamv1.ServiceLinkedRoleAccess, error) {
 	value.workloadBindingCalls++

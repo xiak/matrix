@@ -29783,6 +29783,37 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 		}
 		return access
 	}
+	resolve := func(caller, user string, q any, want int, expected iamv1.WorkloadRoleBindingID) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/v1/internal/workload-role-bindings:resolve", bytes.NewReader(mustIAMJSON(t, q)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+caller)
+		req.Header.Set("Matrix-Subject-Credential", user)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != want {
+			t.Fatalf("exact workload lookup status=%d want %d", res.Code, want)
+		}
+		if want != 200 {
+			if bytes.Contains(res.Body.Bytes(), []byte("wrb-")) {
+				t.Fatal("leaked consent")
+			}
+			return
+		}
+		var result iamv1.WorkloadRoleBindingResolution
+		input := q.(iamv1.ResolveWorkloadRoleBindingRequest)
+		if json.Unmarshal(res.Body.Bytes(), &result) != nil || iamv1.ValidateWorkloadRoleBindingResolution(result) != nil || result.Template != input.Template ||
+			result.Workload != input.Workload || result.AccountID != document.Organization.ID || (expected == "") != (result.Binding == nil) || expected != "" && result.Binding.ID != expected {
+			t.Fatal("invalid workload lookup")
+		}
+	}
+	query := iamv1.ResolveWorkloadRoleBindingRequest{Template: cmd.Template, Workload: cmd.Authorization.Resource}
+	resolve(service, root, query, 200, "")
+	resolve(paasCredential, root, query, 403, "")
+	resolve(service, root, map[string]any{"template": query.Template, "workload": query.Workload, "accountId": "foreign"}, 400, "")
+	bad := query
+	bad.Workload.Kind = iamv1.ResourcePipeline
+	resolve(service, root, bad, http.StatusUnprocessableEntity, "")
 	bind(service, cmd, http.StatusForbidden)
 	var detail iamv1.PolicyDetail
 	post("/v1/policies", iamv1.CreatePolicyRequest{DisplayName: "Delegate checkout pool", RequestID: "delegate-checkout-pool",
@@ -29794,10 +29825,15 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 	bind(service, serviceRoleBindingRequest(t, template, "another-pool", "foreign-consent"), http.StatusForbidden)
 	access := bind(service, cmd, http.StatusOK)
 	binding := access.Bindings[0]
+	resolve(service, root, query, 200, binding.ID)
+	other := query
+	other.Workload.ID = "different-pool"
+	resolve(service, root, other, 200, "")
 	if replay := bind(service, cmd, http.StatusOK); !reflect.DeepEqual(replay, access) {
 		t.Fatal("consent replay drift")
 	}
 	post("/v1/auth/logout", map[string]string{"requestId": "pool-operator-logout"}, nil, http.StatusOK)
+	resolve(service, root, query, 401, "")
 	if r := performIAMWorkloadRoleBinding(t, handler, service, root, cmd); r.Code != http.StatusUnauthorized {
 		t.Fatal("logged-out credential retained consent", r.Code)
 	}
@@ -29864,6 +29900,7 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 	foreign := localRecoveryLogin(t, handler, "pool.root", password, true)
 	foreign = localRecoveryChangePassword(t, handler, foreign, password, "Other-Company-Pool-83!")
 	check(foreign, iamv1.ActionDevOpsReleaseReview, iamv1.ResourceDevOpsProject, "checkout", "same-name-foreign", false, http.StatusOK)
+	resolve(service, foreign, query, 403, "")
 	if r := performIAMWorkloadRoleRevocation(t, handler, service, foreign, binding.ID, revoke); r.Code != http.StatusForbidden {
 		t.Fatal("other tenant unbound a pool", r.Code)
 	}
@@ -29872,6 +29909,7 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 	if response.Code != http.StatusOK {
 		t.Fatal("revoke delegated pool", response.Code)
 	}
+	resolve(service, root, query, 200, "")
 	check(observer.Credential, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ResourceDevOpsExecutorPool, pool, "observe-revoked", false, http.StatusUnauthorized)
 	if after := assume(service, "checkout-pool-after-unbind"); after.Code != http.StatusForbidden {
 		t.Fatal("assume after revocation", after.Code)

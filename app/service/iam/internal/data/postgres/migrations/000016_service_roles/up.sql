@@ -1236,6 +1236,26 @@ BEGIN
     RETURN result;
 END $function$;
 
+-- Exact active membership. A missing binding is not a failed lookup and must
+-- not require paging through the Account's revoked binding history.
+CREATE OR REPLACE FUNCTION iam.active_workload_role_binding(
+    tenant text,actor text,decision text,expected_role text,expected_template text,
+    expected_version bigint,expected_digest text,expected_kind text,expected_id text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $function$
+BEGIN
+    PERFORM iam.read_account(tenant,actor);
+    PERFORM iam.assert_allowed_decision(tenant,actor,decision,
+      'iam.service-linked-role.read','ROLE',expected_role,'INSTANCE',NULL);
+    RETURN (
+        SELECT iam.workload_role_binding_snapshot(tenant,b.id)
+        FROM iam.workload_role_bindings b
+        WHERE b.tenant_id=tenant AND b.role_id=expected_role
+          AND b.template_id=expected_template AND b.template_version=expected_version
+          AND b.template_digest=expected_digest AND b.workload_kind=expected_kind
+          AND b.workload_id=expected_id AND b.revoked_at IS NULL
+    );
+END $function$;
+
 CREATE OR REPLACE FUNCTION iam.read_service_linked_role(
     tenant text,actor text,decision text,role_id text,after_id text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $function$
@@ -1766,6 +1786,7 @@ REVOKE ALL ON FUNCTION iam.prepare_workload_role_binding_revocation(text,text,te
   FROM PUBLIC,matrix_iam_api,matrix_iam_worker,matrix_iam_credential_recovery,matrix_iam_backup_custody,
     matrix_iam_notification_worker,matrix_iam_authentication_recovery;
 REVOKE ALL ON FUNCTION iam.list_service_linked_roles(text,text,text,text),
+  iam.active_workload_role_binding(text,text,text,text,text,bigint,text,text,text),
   iam.read_service_linked_role(text,text,text,text,text)
   FROM PUBLIC,matrix_iam_api,matrix_iam_worker,matrix_iam_credential_recovery,matrix_iam_backup_custody,
     matrix_iam_notification_worker,matrix_iam_authentication_recovery;
@@ -1785,6 +1806,7 @@ GRANT EXECUTE ON FUNCTION iam.create_workload_role_binding(text,text,text,text,t
 GRANT EXECUTE ON FUNCTION iam.prepare_workload_role_binding_revocation(text,text,text,text),
   iam.revoke_workload_role_binding(text,text,text,text,text,text,text,text,text,text,text,text,text,jsonb) TO matrix_iam_api;
 GRANT EXECUTE ON FUNCTION iam.list_service_linked_roles(text,text,text,text),
+  iam.active_workload_role_binding(text,text,text,text,text,bigint,text,text,text),
   iam.read_service_linked_role(text,text,text,text,text) TO matrix_iam_api;
 GRANT EXECUTE ON FUNCTION iam.list_workload_role_command_results(text,text,text,text,text,bigint,integer)
   TO matrix_iam_api;
@@ -2194,6 +2216,18 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $funct
         AND function_value.proowner='matrix_iam_owner'::regrole AND function_value.prosecdef
         AND function_value.prorettype='jsonb'::regtype AND NOT function_value.proretset
         AND function_value.proargnames=ARRAY['tenant','actor','decision','after_id']
+        AND function_value.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+        AND has_function_privilege('matrix_iam_api',function_value.oid,'EXECUTE')
+        AND NOT has_function_privilege('matrix_iam_worker',function_value.oid,'EXECUTE')
+        AND NOT has_function_privilege('matrix_iam_credential_recovery',function_value.oid,'EXECUTE')
+        AND NOT has_function_privilege('matrix_iam_backup_custody',function_value.oid,'EXECUTE')
+        AND NOT has_function_privilege('matrix_iam_notification_worker',function_value.oid,'EXECUTE')
+        AND NOT has_function_privilege('matrix_iam_authentication_recovery',function_value.oid,'EXECUTE'))
+      AND EXISTS(SELECT 1 FROM pg_proc function_value WHERE function_value.oid=to_regprocedure(
+        'iam.active_workload_role_binding(text,text,text,text,text,bigint,text,text,text)')
+        AND function_value.proowner='matrix_iam_owner'::regrole AND function_value.prosecdef
+        AND function_value.prorettype='jsonb'::regtype AND NOT function_value.proretset
+        AND function_value.proargnames=ARRAY['tenant','actor','decision','expected_role','expected_template','expected_version','expected_digest','expected_kind','expected_id']
         AND function_value.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
         AND has_function_privilege('matrix_iam_api',function_value.oid,'EXECUTE')
         AND NOT has_function_privilege('matrix_iam_worker',function_value.oid,'EXECUTE')

@@ -166,6 +166,7 @@ type Transaction interface {
 	ReadServiceRoleTemplate(context.Context, iamv1.ServiceRoleTemplateReference) (iamv1.ServiceRoleTemplate, bool, error)
 	ReadRoleDelegationEligibility(context.Context, RoleDelegationRead) (map[iamv1.RoleID]bool, error)
 	ListServiceLinkedRoles(context.Context, AccountRead) (iamv1.ServiceLinkedRoleList, error)
+	ActiveWorkloadRoleBinding(context.Context, ServiceLinkedRoleRead, iamv1.ResolveWorkloadRoleBindingRequest) (*iamv1.WorkloadRoleBinding, error)
 	ReadServiceLinkedRole(context.Context, ServiceLinkedRoleRead) (iamv1.ServiceLinkedRoleAccess, error)
 	ReadRoleDiscoveryRevision(context.Context, RoleDiscoveryRead) (authority.RoleDiscoveryRevision, error)
 	ReadRoleCandidates(context.Context, RoleDiscoveryRead) (RoleCandidates, error)

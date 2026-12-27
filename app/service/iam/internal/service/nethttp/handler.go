@@ -86,6 +86,7 @@ type Workflow interface {
 	ListServiceRoleTemplates(context.Context, iamv1.Secret, string) (iamv1.ServiceRoleTemplateList, error)
 	ListServiceLinkedRoles(context.Context, iamv1.Secret, string, string) (iamv1.ServiceLinkedRoleList, error)
 	GetServiceLinkedRole(context.Context, iamv1.Secret, iamv1.RoleID, string, string) (iamv1.ServiceLinkedRoleAccess, error)
+	ResolveWorkloadRoleBinding(context.Context, iamv1.Secret, iamv1.Secret, iamv1.ResolveWorkloadRoleBindingRequest, string) (iamv1.WorkloadRoleBindingResolution, error)
 	CreateWorkloadRoleBinding(context.Context, iamv1.Secret, iamv1.Secret, iamv1.CreateWorkloadRoleBindingRequest) (iamv1.ServiceLinkedRoleAccess, error)
 	RevokeWorkloadRoleBinding(context.Context, iamv1.Secret, iamv1.Secret, iamv1.WorkloadRoleBindingID, iamv1.RevokeWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBinding, error)
 	ListWorkloadRoleCommandResults(context.Context, iamv1.Secret, iamv1.Secret, iamv1.WorkloadRoleCommandType) (iamv1.WorkloadRoleCommandResultList, error)
@@ -238,6 +239,7 @@ func NewHandler(workflow Workflow, config Config) (http.Handler, error) {
 	routes.HandleFunc("/v1/service-role-templates", value.serviceRoleTemplates)
 	routes.HandleFunc("/v1/service-linked-roles", value.serviceLinkedRoles)
 	routes.HandleFunc("/v1/service-linked-roles/", value.serviceLinkedRole)
+	routes.HandleFunc("/v1/internal/workload-role-bindings:resolve", value.resolveWorkloadRoleBinding)
 	routes.HandleFunc("/v1/internal/workload-role-bindings", value.createWorkloadRoleBinding)
 	routes.HandleFunc("/v1/internal/workload-role-bindings/", value.revokeWorkloadRoleBinding)
 	routes.HandleFunc("/v1/internal/workload-role-command-results/", value.workloadRoleCommandResults)
@@ -578,6 +580,34 @@ func (value *handler) serviceLinkedRole(response http.ResponseWriter, request *h
 	}
 	if err != nil {
 		value.writeError(response, request, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, result)
+}
+
+func (value *handler) resolveWorkloadRoleBinding(response http.ResponseWriter, request *http.Request) {
+	if !value.requireMethod(response, request, http.MethodPost) || !rejectQuery(response, request) {
+		return
+	}
+	serviceCredential, ok := bearerCredential(response, request)
+	if !ok {
+		return
+	}
+	subjectCredential, ok := subjectBearer(response, request)
+	if !ok {
+		return
+	}
+	body, ok := decodeJSON[iamv1.ResolveWorkloadRoleBindingRequest](value, response, request)
+	if !ok {
+		return
+	}
+	result, err := value.workflow.ResolveWorkloadRoleBinding(request.Context(), serviceCredential, subjectCredential, body, requestID(request))
+	if err != nil {
+		value.writeError(response, request, err)
+		return
+	}
+	if iamv1.ValidateWorkloadRoleBindingResolution(result) != nil || result.Template != body.Template || result.Workload != body.Workload {
+		value.writeError(response, request, identityaccess.ErrUnavailable)
 		return
 	}
 	writeJSON(response, http.StatusOK, result)

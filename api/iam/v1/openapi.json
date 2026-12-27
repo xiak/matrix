@@ -48083,6 +48083,22 @@
         ],
         "type": "object"
       },
+      "ResolveWorkloadRoleBindingRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "template": {
+            "$ref": "#/components/schemas/ServiceRoleTemplateReference"
+          },
+          "workload": {
+            "$ref": "#/components/schemas/ResourceReference"
+          }
+        },
+        "required": [
+          "template",
+          "workload"
+        ],
+        "type": "object"
+      },
       "ResourceKind": {
         "enum": [
           "ACCOUNT",
@@ -52196,6 +52212,61 @@
           "status",
           "template",
           "updatedAt",
+          "workload"
+        ],
+        "type": "object"
+      },
+      "WorkloadRoleBindingResolution": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "binding": false,
+              "status": {
+                "const": "UNBOUND"
+              }
+            }
+          },
+          {
+            "properties": {
+              "binding": {
+                "properties": {
+                  "status": {
+                    "const": "ACTIVE"
+                  }
+                },
+                "type": "object"
+              },
+              "status": {
+                "const": "ACTIVE"
+              }
+            },
+            "required": [
+              "binding"
+            ]
+          }
+        ],
+        "properties": {
+          "accountId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "binding": {
+            "$ref": "#/components/schemas/WorkloadRoleBinding"
+          },
+          "status": {
+            "type": "string"
+          },
+          "template": {
+            "$ref": "#/components/schemas/ServiceRoleTemplateReference"
+          },
+          "workload": {
+            "$ref": "#/components/schemas/ResourceReference"
+          }
+        },
+        "required": [
+          "accountId",
+          "status",
+          "template",
           "workload"
         ],
         "type": "object"
@@ -59270,6 +59341,67 @@
           }
         ],
         "summary": "Atomically revoke one recorded workload binding after re-evaluating the actual product resource, binding authority and PassRole; no Account, Role, template or service selector is accepted."
+      }
+    },
+    "/v1/internal/workload-role-bindings:resolve": {
+      "post": {
+        "operationId": "resolveWorkloadRoleBinding",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveWorkloadRoleBindingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkloadRoleBindingResolution"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "security": [
+          {
+            "ServiceCredential": [],
+            "SubjectCredential": []
+          }
+        ],
+        "summary": "Read current consent for one workload under an authenticated product and user. The authority derives the account and role and checks role read access."
       }
     },
     "/v1/internal/workload-role-command-results/{commandType}": {
