@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ArrowLeft, GitPullRequest, ListRestart, RefreshCw } from "lucide-react";
 import { Alert, Button, EmptyState, NativeSelect, SearchInput, Spinner, TablePagination } from "@ui/xiak";
+import { SupplyChainDialog } from "./SupplyChain";
 import { useProjectRead } from "./useProjectRead";
 import {
   deliveryClient, states, validSearch, type ChangeEvidence, type ChangeFilters, type ChangePage,
@@ -147,24 +148,35 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
                 onClick: () => { if (page.nextAfter) browse([...cursors, page.nextAfter]); } }} />
           </div>
           {selected ? <Evidence key={selected.runId} row={selected} location={location} visit={visit}
-            onExpired={onExpired} client={client} onRelated={onRelated} /> :
+            onExpired={onExpired} client={client} onRelated={onRelated} routes={routes} credential={credential} /> :
             <EmptyState compact title={t("unselected")} description={t("choose")} />}
         </div>}
     </div>
   </section>;
 }
 
-function Evidence({ row, location, visit, client, onExpired, onRelated }: Pick<Props, "location" | "visit" | "onExpired" | "onRelated"> &
+function Evidence({ row, location, visit, client, onExpired, onRelated, routes, credential }:
+  Pick<Props, "location" | "visit" | "onExpired" | "onRelated" | "routes" | "credential"> &
   { row: ProjectChange; client: Client }) {
   const t = useTranslations("PipelineConsole");
   const changes = useTranslations("ProjectChanges");
+  const chain = useTranslations("SupplyChain");
+  const [open, setOpen] = useState(false);
+  const [invalid, invalidate] = useState<"denied" | "changed" | "missing">();
   const { project, selection } = location;
   const request = useMemo(() => (signal: AbortSignal) => client.change(project, row, signal), [client, project, row]);
   const result = useProjectRead<ChangeEvidence>(request, onExpired);
   if (!result) return <div className={styles.wait} role="status"><Spinner />{t("loading")}</div>;
   if (!result.data) return <Alert status="warning">{result.error === "changed" ? changes("changed") : t(result.error)}</Alert>;
-  return <RunDetails pending={false} readLog={client.log} onExpired={onExpired}
-    review={{ evidence: result.data, stage: selection?.stage, related: () => onRelated(row),
-      choose: (stage) => visit({ ...location, selection: { pipelineId: row.pipelineId, runId: row.runId, stage } }),
-      openPipeline: () => visit({ ...location, mode: "pipeline" }, true) }} />;
+  return <>
+    {invalid ? <Alert status="warning">{chain(invalid)}</Alert> :
+      <RunDetails pending={false} readLog={client.log} onExpired={onExpired}
+        review={{ evidence: result.data, stage: selection?.stage, related: () => onRelated(row),
+          supplyChain: result.data.delivery?.artifact && <Button data-action="supply-chain" size="small"
+            variant="secondary" aria-haspopup="dialog" onClick={() => setOpen(true)}>{chain("title")}</Button>,
+          choose: (stage) => visit({ ...location, selection: { pipelineId: row.pipelineId, runId: row.runId, stage } }),
+          openPipeline: () => visit({ ...location, mode: "pipeline" }, true) }} />}
+    {open && <SupplyChainDialog routes={routes} credential={credential} evidence={result.data}
+      onExpired={onExpired} close={() => setOpen(false)} invalidate={invalidate} />}
+  </>;
 }

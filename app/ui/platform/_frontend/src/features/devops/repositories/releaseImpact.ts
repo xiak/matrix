@@ -15,16 +15,18 @@ type DeploymentImpact = {
 const id = (s: unknown) => typeof s === "string" && pipelineID.test(s);
 const digest = (s: unknown) => typeof s === "string" && /^sha256:[a-f0-9]{64}$/.test(s);
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
-function utc(value: string) {
+export function isUTCInstant(value: string) {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(value) &&
     Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 19) === value.slice(0, 19);
 }
 
-function validate(d: DeploymentImpact, tenant: string, candidate: Candidate) {
+type DeploymentReference = { applicationId: string; deploymentId: string; component: string };
+
+function validate(d: DeploymentImpact, tenant: string, candidate: DeploymentReference) {
   if (d.tenantId !== tenant || d.applicationId !== candidate.applicationId || d.deploymentId !== candidate.deploymentId ||
       !positive(d.resourceVersion) || !positive(d.generation) || !id(d.revisionId) || !id(d.placementPolicyId) ||
       !phases.includes(d.phase) || !["RUNNING", "STOPPED"].includes(d.desiredState) ||
-      !["HEALTHY", "UNHEALTHY", "UNKNOWN"].includes(d.health) || !utc(d.observedAt) ||
+      !["HEALTHY", "UNHEALTHY", "UNKNOWN"].includes(d.health) || !isUTCInstant(d.observedAt) ||
       !Number.isSafeInteger(d.observedGeneration) || d.observedGeneration < 0 ||
       (d.observedRevisionId !== undefined && !id(d.observedRevisionId)) || !digest(d.digest) ||
       !Array.isArray(d.components) || !d.components.length || new Set(d.components.map(c => c.name)).size !== d.components.length ||
@@ -70,6 +72,14 @@ export async function releaseImpact(routes: DeliveryRoutes, tenant: string, cred
   if (!tenant || !sameBatch(flow, current) || !c?.deploymentId || !c.applicationId || !c.component ||
       !c.generation || !c.resourceVersion) throw new HttpProblem(409, "RELEASE_TARGET_CHANGED");
 
+  const result = await deploymentImpact(routes, tenant, credential,
+    { applicationId: c.applicationId, deploymentId: c.deploymentId, component: c.component }, signal);
+  return { ...result, comparison: compare(c, result.target, result.component?.artifactDigest) } as const;
+}
+
+export async function deploymentImpact(routes: DeliveryRoutes, tenant: string, credential: string,
+  c: DeploymentReference, signal: AbortSignal) {
+  if (!tenant || ![c.applicationId, c.deploymentId, c.component].every(id)) throw new Error("INVALID_DEPLOYMENT_TARGET");
   const { body, status } = await requestJSONResponse<DeploymentImpact>(
     routes.hosting + "deployments/" + c.deploymentId + "/release-impact",
     { method: "GET", signal, headers: { Authorization: "Bearer " + credential } }
@@ -77,7 +87,8 @@ export async function releaseImpact(routes: DeliveryRoutes, tenant: string, cred
   if (status !== 200) throw new Error("INVALID_DEPLOYMENT_IMPACT");
   validate(body, tenant, c);
   const component = body.components.find(item => item.name === c.component);
-  const health = body.health === "HEALTHY" && (body.phase !== "READY" || body.desiredState !== "RUNNING" ||
-    body.observedGeneration !== body.generation || body.observedRevisionId !== body.revisionId) ? "UNKNOWN" : body.health;
-  return { target: body, component, health, comparison: compare(c, body, component?.artifactDigest) } as const;
+  const observed = body.desiredState === "RUNNING" && body.observedGeneration === body.generation &&
+    body.observedRevisionId === body.revisionId;
+  const health = body.health === "HEALTHY" && (body.phase !== "READY" || !observed) ? "UNKNOWN" : body.health;
+  return { target: body, component, health, observed } as const;
 }

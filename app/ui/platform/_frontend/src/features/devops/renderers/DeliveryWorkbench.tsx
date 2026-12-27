@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import {
   CheckCircle2, CircleDashed, CircleX, Clock3, Files, GitCommitHorizontal, GitPullRequest, History, LockKeyhole,
@@ -149,6 +149,7 @@ type ProjectReview = {
   choose?: (stage: Stage["key"]) => void;
   openPipeline?: () => void;
   related?: () => void;
+  supplyChain?: ReactNode;
 };
 type DetailProps = Pick<Props, "readLog" | "onExpired" | "pending"> & (
   | (Pick<Props, "timeline" | "entry" | "onRollback"> & { flow: ChangeFlow; item?: Delivery; review?: never })
@@ -256,13 +257,18 @@ export function RunDetails(props: DetailProps) {
   return <section ref={detail} className={styles.detail} data-flow-id={flow.runId} aria-label={t("runDetails")}
     data-review={review ? compact ? "compact" : "wide" : undefined}>
     <div className={styles.heading}>
-      <strong>MR #{flow.changeNumber}</strong>
-      {review && !item && status === flow.checkState && <span>{changes("check")}</span>}
-      <Outcome value={status} />
-      <code title={flow.headCommit}><GitCommitHorizontal aria-hidden />{flow.headCommit.slice(0, 12)}</code>
-      <time dateTime={flow.updatedAt}>{t("updated")} {date(flow.updatedAt)}</time>
-      {review?.related && <Button data-action="related-requirements" size="small" variant="secondary"
-        onClick={review.related}>{changes("related")}</Button>}
+      <div className={review?.supplyChain ? styles.summary : styles.inline}>
+        <strong>MR #{flow.changeNumber}</strong>
+        {review && !item && status === flow.checkState && <span>{changes("check")}</span>}
+        <Outcome value={status} />
+        <code title={flow.headCommit}><GitCommitHorizontal aria-hidden />{flow.headCommit.slice(0, 12)}</code>
+        <time dateTime={flow.updatedAt}>{t("updated")} {date(flow.updatedAt)}</time>
+      </div>
+      {(review?.related || review?.supplyChain) && <div className={styles.changeActions}>
+        {review.related && <Button data-action="related-requirements" size="small" variant="secondary"
+          onClick={review.related}>{changes("related")}</Button>}
+        {review.supplyChain}
+      </div>}
     </div>
     {flow.reason && <p className={styles.reason} role="status">{t(`reasons.${flow.reason}`)}</p>}
     {review && !item && flow.checkState === "SUCCEEDED" && !flow.reason &&

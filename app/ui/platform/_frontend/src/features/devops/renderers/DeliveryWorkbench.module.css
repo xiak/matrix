@@ -72,6 +72,15 @@
 .heading { width: 100%; gap: .5rem .75rem; }
 .heading strong { font-size: 1rem; }
 .heading time { margin-inline-start: auto; }
+.heading .inline { display: contents; }
+.summary, .changeActions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; min-width: 0; }
+.summary { flex: 1 1 16rem; }
+.summary time { flex-basis: 100%; }
+.changeActions { max-width: 100%; }
+@container run (max-width: 26rem) {
+  .changeActions { width: 100%; }
+  .changeActions button { flex: 1 1 auto; min-height: 2.25rem; }
+}
 .heading code { color: var(--xiak-color-text-muted); gap: .25rem; }
 .board .stages {
   isolation: isolate;

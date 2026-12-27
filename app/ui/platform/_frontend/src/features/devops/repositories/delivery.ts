@@ -8,7 +8,9 @@ const digest = /^sha256:[a-f0-9]{64}$/;
 type Destination = { scope: { tenantId: string }; projectId: string; pipelineId: string; repository: string; package?: string; revisionDigest: string };
 type Candidate = { inputDigest?: string; runId: string; changeNumber: number; headCommit: string; mergeCommit: string; revisionDigest: string };
 export type Artifact = {
-  id: string; manifestDigest: string; input: { inputDigest?: string; runId: string; mergeCommit: string; destination: Destination };
+  id: string; manifestDigest: string; input: {
+    inputDigest?: string; runId: string; mergeCommit: string; destination: Destination; sourceDigest?: string; toolchain?: string;
+  };
 };
 export type BuildCommand = {
   executorId: string; profileDigest: string; revisionDigest: string; package: string;

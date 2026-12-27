@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { deliveryClient, installedRoutes } from "../repositories/delivery";
+import { supplyChain, verifiedSBOM } from "../repositories/supplyChain";
 import { registrationClient } from "../repositories/registration";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import PipelineConsole from "./PipelineConsole";
@@ -1356,6 +1357,181 @@ const selectedRun = () => document.querySelector("section[data-flow-id]")?.getAt
 const selectStage = (key: string) => fireEvent.click(document.querySelector('button[data-stage="' + key + '"]')!);
 const reloadChanges = () => fireEvent.click(document.querySelector('[data-action="refresh-changes"]')!);
 
+const sourceDigest = "sha256:" + "c".repeat(64);
+const toolchain = "sha256:" + "d".repeat(64);
+const signedChange = { ...archive, delivery: { ...archive.delivery,
+  artifact: { ...artifact, input: { ...archive.delivery.artifact.input, sourceDigest, toolchain } } } };
+const publication = {
+  scope: archive.scope, projectId: archive.projectId, pipelineId: archive.pipelineId, runId, inputDigest: digest,
+  artifactId: artifact.id, manifestDigest: artifact.manifestDigest, mergeCommit: commit, sourceDigest, toolchain,
+  revisionDigest: digest, signerDigest: "sha256:" + "4".repeat(64), recordedAt: observedAt,
+  checkState: "SUCCEEDED", inventoryStatus: "VERIFIED", sbomDigest: digest,
+  inventory: { binaryDigest: digest, goVersion: "go1.26.3", module: "example.test/orders", modules: [
+    { path: "example.test/money", version: "v1.0.0", local: true },
+    { path: "example.test/pack", version: "v2.0.0", replacement: { path: "example.test/box", version: "v2.1.0" } }
+  ] }
+};
+const changePath = "projects/sales/changes/" + runId;
+const supplyPath = changePath + "/supply-chain?pipelineId=orders";
+const sbomPath = changePath + "/sbom?pipelineId=orders";
+const chainButton = (name: string) => document.querySelector<HTMLButtonElement>('button[data-action="' + name + '"]');
+async function openChain(read: (path: string) => Response | Promise<Response>) {
+  const calls = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    path === changePath + "?pipelineId=orders" ? Response.json(signedChange) : read(path));
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(chainButton("supply-chain")).toBeTruthy());
+  expect(calls.mock.calls.some(([url]) => url.includes("/supply-chain") || url.includes("/sbom") || url.includes("release-impact"))).toBe(false);
+  fireEvent.click(chainButton("supply-chain")!);
+  await waitFor(() => expect(document.querySelector('[data-supply-chain="ready"]')).toBeTruthy());
+  return calls;
+}
+
+it("separates legacy publications from empty module lists and drops the selected evidence on permission loss", async () => {
+  let response = Response.json({ ...publication, inventoryStatus: "MISSING", inventory: undefined, sbomDigest: undefined });
+  const calls = await openChain(path => path === supplyPath ? response : missing());
+  expect(screen.getByText(/未采集清单|No inventory was collected/)).toBeTruthy();
+  expect(chainButton("download-sbom")).toBeNull();
+  const refresh = chainButton("refresh-supply-chain")!;
+  response = Response.json({ ...publication, inventory: { ...publication.inventory, modules: [] } });
+  fireEvent.click(refresh);
+  await screen.findByText(/没有链接的外部模块|No linked external modules/);
+  expect(chainButton("download-sbom")).toBeTruthy();
+  expect(screen.getAllByText(/未接入|Not connected/)).toHaveLength(2);
+  response = Response.json(publication);
+  fireEvent.click(refresh);
+  await screen.findByText("example.test/box");
+  expect(screen.getByText(/本地替换|Local replacement/)).toBeTruthy();
+  response = Response.json({}, { status: 403 });
+  fireEvent.click(refresh);
+  expect(document.querySelector('[data-supply-chain="loading"]')).toBeTruthy();
+  expect(chainButton("download-sbom")).toBeNull();
+  await waitFor(() => expect(document.querySelector('[data-supply-chain="denied"]')).toBeTruthy());
+  expect(screen.queryByText("example.test/box")).toBeNull();
+  expect(selectedRun()).toBeUndefined();
+  expect(calls.mock.calls.filter(([url]) => url.includes("/sbom") || url.includes("release-impact"))).toHaveLength(0);
+});
+
+it("checks only the selected deployment on request and never presents a stale observation as a live match", async () => {
+  const snapshot = { ...archive.target, tenantId: "tenant", revisionId: "revision-2", generation: 2,
+    resourceVersion: 5, phase: "READY", desiredState: "RUNNING", observedAt, health: "HEALTHY",
+    observedRevisionId: "revision-2", observedGeneration: 2, placementPolicyId: "local", digest,
+    components: [{ name: "web", replicas: 1, configurationRevisionIds: [], artifactDigest: digest }] };
+  const reads = [Response.json(snapshot), Response.json({ ...snapshot, observedGeneration: 1 }),
+    Response.json({ ...snapshot, health: "UNKNOWN" }),
+    Response.json({ ...snapshot, components: [{ ...snapshot.components[0], artifactDigest: sourceDigest }] }),
+    Response.json({ ...snapshot, tenantId: "elsewhere" }), Response.json({}, { status: 403 })];
+  const calls = await openChain(path => path === supplyPath ? Response.json(publication) :
+    path === "/api/platform/paas/v1/deployments/prod/release-impact" ? reads.shift()! : missing());
+  expect(calls.mock.calls.some(([url]) => url.includes("release-impact"))).toBe(false);
+  const check = chainButton("check-deployment")!;
+  for (const expected of ["matched", "unknown", "unknown", "different", "unavailable", "denied"]) {
+    fireEvent.click(check);
+    expect(document.querySelector('[data-supply-deployment="loading"]')).toBeTruthy();
+    await waitFor(() => expect(document.querySelector('[data-supply-deployment="' + expected + '"]')).toBeTruthy());
+    if (expected === "unknown") expect(screen.queryByText(/· 健康$|· Healthy$/)).toBeNull();
+  }
+  expect(calls.mock.calls.filter(([url]) => url.includes("release-impact"))).toHaveLength(6);
+  expect(chainButton("download-sbom")).toBeTruthy();
+});
+
+it("rejects a different publication, malformed inventory or unrecognized inventory status", async () => {
+  const f = vi.fn().mockResolvedValueOnce(Response.json(signedChange));
+  vi.stubGlobal("fetch", f);
+  const routes = { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const;
+  const signal = new AbortController().signal;
+  const detail = await deliveryClient("tenant", "browser", routes).change("sales", archiveRow, signal);
+  const inventory = publication.inventory;
+  for (const delta of [
+    { scope: { tenantId: "other" } }, { projectId: "other" }, { pipelineId: "other" }, { runId: replayId },
+    { inputDigest: sourceDigest }, { artifactId: "artifact-" + "d".repeat(64) }, { manifestDigest: sourceDigest },
+    { mergeCommit: "a".repeat(40) }, { sourceDigest: digest }, { toolchain: digest }, { revisionDigest: sourceDigest },
+    { signerDigest: "bad" }, { recordedAt: "2026-02-31T10:20:00Z" }, { checkState: "FAILED" },
+    { inventoryStatus: "MISSING" }, { inventoryStatus: "SKIPPED" }, { sbomDigest: undefined },
+    { inventory: { ...inventory, modules: null } }, { inventory: { ...inventory, goVersion: "go1.25.1" } },
+    { inventory: { ...inventory, modules: Array(257).fill(inventory.modules[0]) } },
+    { inventory: { ...inventory, modules: [{ ...inventory.modules[1], local: true }] } },
+    { inventory: { ...inventory, modules: [{ path: "../private", version: "test" }] } },
+    { inventory: { ...inventory, modules: [{ path: "x".repeat(257), version: "v1" }] } },
+    { inventory: { ...inventory, modules: [{ path: "x", version: "v".repeat(97) }] } }
+  ]) {
+    f.mockResolvedValueOnce(Response.json({ ...publication, ...delta }));
+    await expect(supplyChain(routes, "browser", detail, signal)).rejects.toThrow();
+  }
+  f.mockResolvedValueOnce(Response.json(publication));
+  await expect(supplyChain(routes, "browser", detail, signal)).resolves.toEqual(publication);
+  expect(f.mock.calls.at(-1)?.[0]).toBe("/api/devops/v1/" + supplyPath);
+});
+
+const cdx = { bomFormat: "CycloneDX", specVersion: "1.6", version: 1,
+  metadata: { component: { type: "container", name: artifact.id, version: digest } } };
+const cdxBytes = JSON.stringify(cdx, null, 2) + "\n";
+const cdxHeaders = { "Content-Type": "application/vnd.cyclonedx+json; charset=utf-8" };
+async function sha256(text: string) {
+  const sha = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return "sha256:" + Array.from(new Uint8Array(sha), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+it("uses exact bytes, content type, bounded length and the CycloneDX container identity for downloads", async () => {
+  const f = vi.fn().mockResolvedValueOnce(Response.json(signedChange))
+    .mockResolvedValueOnce(Response.json({ ...publication, sbomDigest: await sha256(cdxBytes) }));
+  vi.stubGlobal("fetch", f);
+  const credential = "mxb1.s." + "b".repeat(64);
+  const signal = new AbortController().signal;
+  const detail = await deliveryClient("tenant", credential, installedRoutes).change("sales", archiveRow, signal);
+  const record = await supplyChain(installedRoutes, credential, detail, signal);
+  if (record.inventoryStatus !== "VERIFIED") throw new Error("Expected a verified record");
+  const fetchFile = (sbomDigest = record.sbomDigest) =>
+    verifiedSBOM(installedRoutes, credential, detail, { ...record, sbomDigest }, signal);
+  f.mockResolvedValueOnce(new Response(cdxBytes, { headers: cdxHeaders }));
+  const file = await fetchFile();
+  expect(file.type).toBe("application/vnd.cyclonedx+json");
+  expect(file.size).toBe(cdxBytes.length);
+  expect(f.mock.calls.at(-1)?.[0]).toBe("/api/platform/devops/v1/" + sbomPath);
+  expect(f.mock.calls.at(-1)?.[1]).toMatchObject({ method: "GET", credentials: "same-origin", cache: "no-store",
+    headers: { Authorization: "MatrixSession " + credential, Accept: "application/vnd.cyclonedx+json" } });
+  f.mockResolvedValueOnce(new Response(cdxBytes));
+  await expect(fetchFile()).rejects.toThrow();
+  f.mockResolvedValueOnce(new Response(cdxBytes.trim(), { headers: cdxHeaders }));
+  await expect(fetchFile()).rejects.toMatchObject({ status: 409 });
+  for (const invalid of [{ ...cdx, bomFormat: "other" }, { ...cdx, specVersion: "1.5" },
+    { ...cdx, metadata: { component: { ...cdx.metadata.component, version: sourceDigest } } },
+    { ...cdx, metadata: { component: { ...cdx.metadata.component, name: "other" } } }]) {
+    const text = JSON.stringify(invalid);
+    f.mockResolvedValueOnce(new Response(text, { headers: cdxHeaders }));
+    await expect(fetchFile(await sha256(text))).rejects.toMatchObject({ status: 409 });
+  }
+  const max = cdxBytes.padEnd(512 * 1024);
+  f.mockResolvedValueOnce(new Response(max, { headers: cdxHeaders }));
+  expect((await fetchFile(await sha256(max))).size).toBe(512 * 1024);
+  f.mockResolvedValueOnce(new Response(max + " ", { headers: cdxHeaders }));
+  await expect(fetchFile(await sha256(max + " "))).rejects.toThrow();
+});
+
+it("cancels a late SBOM on close and removes untrusted details when download bytes change", async () => {
+  const createObjectURL = vi.fn();
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = createObjectURL; });
+  const record = { ...publication, sbomDigest: await sha256(cdxBytes) };
+  let resolve!: (response: Response) => void;
+  const pending = new Promise<Response>(accept => { resolve = accept; });
+  const files = [pending, new Response(cdxBytes.trim(), { headers: cdxHeaders })];
+  const calls = await openChain(path => path === supplyPath ? Response.json(record) :
+    path === sbomPath ? files.shift()! : missing());
+  fireEvent.click(chainButton("download-sbom")!);
+  await waitFor(() => expect(calls.mock.calls.at(-1)?.[0]).toContain(sbomPath));
+  const first = calls.mock.calls.at(-1)?.[1].signal;
+  fireEvent.click(screen.getByRole("button", { name: /关闭质量与供应链|Close quality/ }));
+  expect(first?.aborted).toBe(true);
+  resolve(new Response(cdxBytes, { headers: cdxHeaders }));
+  fireEvent.click(chainButton("supply-chain")!);
+  await waitFor(() => expect(chainButton("download-sbom")).toBeTruthy());
+  fireEvent.click(chainButton("download-sbom")!);
+  await waitFor(() => expect(document.querySelector('[data-supply-chain="changed"]')).toBeTruthy());
+  expect(createObjectURL).not.toHaveBeenCalled();
+  expect(chainButton("download-sbom")).toBeNull();
+  expect(screen.queryByText("example.test/box")).toBeNull();
+});
+
 it("reads one exact historical run, preserves selection and rechecks the latest pipeline before any rollback", async () => {
   const calls = changesAPI((path) => {
     if (path === "projects/sales/changes") return listPage([retryRow, archiveRow]);
@@ -1368,6 +1544,7 @@ it("reads one exact historical run, preserves selection and rechecks the latest 
   fireEvent.click(await changesButton());
   await waitFor(() => expect(selectedRun()).toBe(replayId));
   expect(calls.mock.calls.filter(([url]) => url.includes("/changes/"))).toHaveLength(1);
+  expect(document.querySelector('[data-action="supply-chain"]')).toBeNull();
   const list = within(screen.getByRole("list", { name: /代码变更|Changes/ }));
   const [first, second] = list.getAllByRole("button");
   first!.focus();
