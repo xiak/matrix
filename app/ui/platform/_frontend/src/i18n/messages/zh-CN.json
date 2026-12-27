@@ -5404,6 +5404,22 @@
     }
   },
   "ApplicationCenter": {
+    "impact": {
+      "title": "组合影响",
+      "close": "关闭组合影响",
+      "deploy": "本次部署",
+      "regression": "待回归",
+      "observe": "仅观察",
+      "unknown": "缺少实测证据",
+      "evidence": "部署与绑定详情",
+      "binding": "绑定版本",
+      "digests": "查看核对摘要",
+      "preview": "发布预览",
+      "snapshot": "影响快照",
+      "changed": "方案或部署已变化。请重新检查发布影响。",
+      "unavailable": "无法核实组合影响。请重新检查发布影响。",
+      "note": "只有本次部署清单中的服务会进入发布。回归与观察清单仅用于核对。"
+    },
     "rollout": "受控发布",
     "chooseChanges": "仅填写要发布的服务，其余留空",
     "revision": "目标应用修订",

@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Badge, Button, Card, FormField, Input, TextArea, Typography } from "@ui/xiak";
+import { Alert, Badge, Button, Card, Dialog, FormField, Input, Spinner, TextArea, Typography } from "@ui/xiak";
 import { useEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
-import { applicationCenter, type Assessment, type Environment, type System } from "../repositories/applicationCenter";
+import { HttpProblem } from "@/infrastructure/http/jsonRequest";
+import { applicationCenter, type Assessment, type Environment, type RolloutImpact, type System } from "../repositories/applicationCenter";
 import styles from "./ApplicationCenter.module.css";
 
 export function ApplicationCenter({ account }: { account: string }) {
@@ -101,7 +102,8 @@ function Workspace({ account, credential }: { account: string; credential: strin
           <Typography.Title as="h3" level={3}>{design.environment}</Typography.Title>
           <Badge status="info">{design.region} · r{design.revision}</Badge>
         </div>
-        {design.nodes.some(n => n.hosting) && <Releases design={design} rollout={rollout} pending={pending} run={run} refresh={refresh} />}
+        {design.nodes.some(n => n.hosting) && <Releases key={view.observedAt} environment={{ design, live, bindings, rollout }}
+          pending={pending} run={run} refresh={refresh} />}
         {design.nodes.map((node) => {
           const deployment = live.deployments[node.key];
           const instance = live.instances[node.key];
@@ -143,22 +145,42 @@ function Workspace({ account, credential }: { account: string; credential: strin
   </Card>;
 }
 
-function Releases({ design, rollout, pending, run, refresh }: {
-  design: Environment["design"]; rollout?: Environment["rollout"]; pending: boolean;
+function Releases({ environment, pending, run, refresh }: {
+  environment: Environment; pending: boolean;
   run: (action: (client: Client) => Promise<void>) => Promise<void>;
   refresh: (action: (client: Client) => Promise<unknown>) => void;
 }) {
   const t = useTranslations("ApplicationCenter");
+  const { design, rollout } = environment;
   const [review, setReview] = useState<Awaited<ReturnType<Client["preview"]>>>();
   const [restore, setRestore] = useState(false);
+  const [impact, setImpact] = useState<RolloutImpact | "loading" | "unavailable" | "changed">();
   const plan = review?.preview ?? rollout;
   const active = rollout && !["SUCCEEDED", "RESTORED", "CANCELLED"].includes(rollout.state);
+  function discard() {
+    setReview(undefined);
+    setImpact(undefined);
+  }
+  function inspect() {
+    if (!review || pending) return;
+    setImpact("loading");
+    void run(async client => {
+      try {
+        setImpact(await client.impact(environment, review));
+      } catch (error) {
+        setReview(undefined);
+        if (error instanceof HttpProblem && (error.status === 401 || error.status === 403)) throw error;
+        setImpact(error instanceof HttpProblem && error.status === 409 ? "changed" : "unavailable");
+      }
+    });
+  }
   return <div className={styles.rollout}>
     <strong>{t("rollout")}</strong>
     {!active && <details>
       <summary>{t("chooseChanges")}</summary>
-      <form className={styles.content} onChange={() => setReview(undefined)} onSubmit={event => {
+      <form className={styles.content} onChange={discard} onSubmit={event => {
         event.preventDefault();
+        discard();
         const form = new FormData(event.currentTarget);
         const changes = design.nodes.filter(n => n.hosting).map(({ key }) => ({
           unit: key, revision: String(form.get(key + "/revision") ?? "").trim(),
@@ -175,6 +197,9 @@ function Releases({ design, rollout, pending, run, refresh }: {
         <Button disabled={pending} type="submit" variant="secondary">{t("preview")}</Button>
       </form>
     </details>}
+    {typeof impact === "string" && impact !== "loading" &&
+      <p role="alert" data-rollout-impact={impact}>{t(`impact.${impact}`)}</p>}
+    {review && typeof impact === "object" && <ImpactDialog snapshot={impact} close={() => setImpact(undefined)} />}
     {plan && <>
       <div>{plan.id} · {plan.state}</div>
       <div>{t("regression")} · {plan.regression.join(", ")}</div>
@@ -186,6 +211,10 @@ function Releases({ design, rollout, pending, run, refresh }: {
         {s.restore.operation && <span>{t("recovery")} · {s.restore.operation} {s.restore.result}</span>}
       </div>)}
       <div className={styles.row}>
+        {review && <Button variant="secondary" data-action="rollout-impact" aria-haspopup="dialog"
+          data-rollout-impact={impact === "loading" ? "loading" : undefined}
+          aria-disabled={pending} aria-busy={impact === "loading"} onClick={inspect}>
+          {impact === "loading" && <Spinner />}{t("impact.title")}</Button>}
         {review && <Button disabled={pending} onClick={() => refresh(c => c.deploy(design, plan, review.proposal.changes))}>{t("approve")}</Button>}
         {active && ["RUNNING", "RECOVERING"].includes(plan.state) &&
           <Button disabled={pending} onClick={() => refresh(c => c.deploy(design, plan))}>{t("resume")}</Button>}
@@ -196,4 +225,55 @@ function Releases({ design, rollout, pending, run, refresh }: {
       </div>
     </>}
   </div>;
+}
+
+function ImpactDialog({ snapshot, close }: { snapshot: RolloutImpact; close(): void }) {
+  const t = useTranslations("ApplicationCenter.impact");
+  const labels = useTranslations("ReleaseImpact");
+  const deployment = useTranslations("ApplicationDeploymentManagement");
+  const stamp = (time: string) => <time dateTime={time}>{time.slice(0, 19).replace("T", " ")} UTC</time>;
+  return <Dialog open title={t("title")} closeLabel={t("close")} onClose={close}>
+    <div className={styles.impact} data-rollout-impact="ready">
+      <header>
+        <strong>{snapshot.project} / {snapshot.system} / {snapshot.environment}</strong>
+        <p>{snapshot.region} · r{snapshot.revision} · {stamp(snapshot.observedAt)}</p>
+      </header>
+      {snapshot.unknown.length > 0 && <div className={styles.unknown} data-impact-group="unknown">
+        <Badge status="warning">{t("unknown")}</Badge> {snapshot.unknown.join(", ")}
+      </div>}
+      {(["deploy", "regression", "observe"] as const).map(group =>
+        <section key={group} data-impact-group={group}>
+          <h3>{t(group)} · {snapshot[group].length}</h3>
+          {snapshot[group].map(unit => {
+            const target = snapshot.targets.find(row => row.unit === unit);
+            const bindings = snapshot.bindings.filter(row => row.unit === unit);
+            return <div key={unit} data-impact-unit={unit} className={styles.unit}>
+              <div>
+                <strong>{unit}</strong>
+                {target && <span>{deployment(`phases.${target.phase}`)}</span>}
+                {target && <Badge status={target.health === "UNHEALTHY" ? "danger" : "neutral"}>{labels(target.health)}</Badge>}
+              </div>
+              {target && <p>{target.application} / {target.deployment} · {target.revision} · #{target.generation}</p>}
+              {(target || bindings.length > 0) && <details>
+                <summary>{t("evidence")}</summary>
+                {target && <>
+                  <p>{labels("resource")} {target.resourceVersion} · {stamp(target.observedAt)}</p>
+                  <code>{target.digest}</code>
+                </>}
+                {bindings.map(row => <p key={row.input}>
+                  {row.input} · {row.node} → {row.resource} v{row.version} · {t("binding")} v{row.bindingVersion}
+                </p>)}
+              </details>}
+            </div>;
+          })}
+        </section>
+      )}
+      <details>
+        <summary>{t("digests")}</summary>
+        <p>{t("preview")}</p><code>{snapshot.previewDigest}</code>
+        <p>{t("snapshot")}</p><code>{snapshot.digest}</code>
+      </details>
+      <p>{t("note")}</p>
+    </div>
+  </Dialog>;
 }

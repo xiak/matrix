@@ -41,3 +41,23 @@
   gap: var(--xiak-spacing-narrow);
   min-width: 0;
 }
+
+.impact, .impact section, .unit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--xiak-spacing-comfortable);
+  overflow-wrap: anywhere;
+}
+.impact { font-size: var(--xiak-font-size-body); }
+.impact h3, .impact p { margin: 0; }
+.impact h3 { color: var(--xiak-color-text-strong); font-size: inherit; }
+.impact p, .impact code, .unit { font-size: var(--xiak-font-size-small); }
+.impact p, .unit span:not([data-status]) { color: var(--xiak-color-text-muted); }
+.impact time { display: inline-block; }
+.impact section { border-top: var(--xiak-border-subtle); padding-top: var(--xiak-spacing-comfortable); gap: .5rem; }
+.unit { gap: .125rem; }
+.unit > div, .unknown { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .5rem; }
+.unit > div strong { min-width: 0; margin-inline-end: auto; }
+.impact summary { padding-block: .5rem; }
+.impact summary:focus-visible { outline: .125rem solid var(--xiak-color-border-focus); }
+.impact code { display: block; white-space: normal; user-select: all; }

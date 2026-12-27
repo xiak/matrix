@@ -5404,6 +5404,22 @@
     }
   },
   "ApplicationCenter": {
+    "impact": {
+      "title": "Combined impact",
+      "close": "Close combined impact",
+      "deploy": "Deploy",
+      "regression": "Retest",
+      "observe": "Monitor only",
+      "unknown": "Missing observations",
+      "evidence": "Deployment and bindings",
+      "binding": "Binding",
+      "digests": "View digests",
+      "preview": "Rollout preview",
+      "snapshot": "Impact snapshot",
+      "changed": "The design or deployment changed. Review the rollout again.",
+      "unavailable": "Could not verify the impact. Review the rollout again.",
+      "note": "Only services in the deploy group are in the rollout. Retest and monitor lists are for review only."
+    },
     "rollout": "Controlled release",
     "chooseChanges": "Fill in only the services to deploy",
     "revision": "Target revision",
