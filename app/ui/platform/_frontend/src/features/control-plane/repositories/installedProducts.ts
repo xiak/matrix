@@ -1,7 +1,26 @@
 import { HttpProblem, requestJSON } from "@/infrastructure/http/jsonRequest";
 
 export type InstalledService = { id: string; version: string; salesClosed: boolean; health?: "READY" | "DEGRADED" | "UNAVAILABLE" };
-export type ServiceListState = InstalledService[] | "empty" | "denied" | "unavailable" | "expired";
+export type ServiceListState = InstalledService[] | "empty" | "denied" | "unavailable" | "expired" |
+  { active: InstalledService[]; paused: InstalledService[] };
+
+function entries(value: unknown): InstalledService[] | undefined {
+  if (!Array.isArray(value) || value.length > 128) return;
+  const services: InstalledService[] = [];
+  let previous = "";
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object" || Object.keys(entry).length !== 3 ||
+        typeof entry.id !== "string" || !/^[a-z][a-z0-9-]{1,61}[a-z0-9]$/.test(entry.id) ||
+        entry.id <= previous || typeof entry.version !== "string" ||
+        !/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[a-zA-Z0-9][a-zA-Z0-9.-]{0,63})?$/.test(entry.version) ||
+        typeof entry.salesClosed !== "boolean") return;
+    services.push({ id: entry.id, version: entry.version, salesClosed: entry.salesClosed });
+    previous = entry.id;
+  }
+  return services;
+}
+
+const runtime = ({ id }: InstalledService) => id === "application-paas" || id === "devops" ? id : "managed";
 
 // Installation metadata cannot supply external routes or executable UI.
 export async function controlPlaneInventory(credential: string, signal: AbortSignal, source: "services" | "products" = "services"): Promise<ServiceListState> {
@@ -17,6 +36,7 @@ export async function controlPlaneInventory(credential: string, signal: AbortSig
         !("observedAt" in value) || typeof value.observedAt !== "string" || !Number.isFinite(Date.parse(value.observedAt)) ||
         !("products" in value) || !Array.isArray(value.products)) return "unavailable";
     if (source === "products") {
+      if ("pausedServices" in value) return "unavailable";
       const declared: InstalledService[] = [];
       let prior = "";
       for (const item of value.products) {
@@ -37,18 +57,15 @@ export async function controlPlaneInventory(credential: string, signal: AbortSig
       return declared.length ? declared : "empty";
     }
     if (value.products.length !== 0) return "unavailable";
-    if (!("services" in value)) return "empty";
-    if (!Array.isArray(value.services) || value.services.length > 128) return "unavailable";
-    const services: InstalledService[] = [];
-    let previous = "";
-    for (const entry of value.services) {
-      if (!entry || typeof entry !== "object" || Object.keys(entry).length !== 3 ||
-          typeof entry.id !== "string" || !/^[a-z][a-z0-9-]{1,61}[a-z0-9]$/.test(entry.id) ||
-          entry.id <= previous || typeof entry.version !== "string" ||
-          !/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[a-zA-Z0-9][a-zA-Z0-9.-]{0,63})?$/.test(entry.version) ||
-          typeof entry.salesClosed !== "boolean") return "unavailable";
-      services.push({ id: entry.id, version: entry.version, salesClosed: entry.salesClosed });
-      previous = entry.id;
+    const services = entries("services" in value ? value.services : []);
+    if (!services) return "unavailable";
+    if ("pausedServices" in value) {
+      const paused = entries(value.pausedServices);
+      if (!paused || paused.length + services.length > 128) return "unavailable";
+      const scope = paused[0] && runtime(paused[0]);
+      if (scope && (paused.some(item => runtime(item) !== scope) ||
+          services.some(item => runtime(item) === scope))) return "unavailable";
+      return { active: services, paused };
     }
     return services.length ? services : "empty";
   } catch (error) {

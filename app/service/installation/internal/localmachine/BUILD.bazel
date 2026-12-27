@@ -166,6 +166,7 @@ go_test(
         "//app/service/installation/internal/lifecycle",
         "//app/service/installation/internal/nodecommand",
         "//app/service/installation/internal/platformcommand",
+        "//app/service/installation/internal/productdiscovery",
         "//app/service/installation/internal/releasetest",
         "//app/service/installation/internal/runnerenrollment",
         "//app/service/installation/internal/runnernodecommand",

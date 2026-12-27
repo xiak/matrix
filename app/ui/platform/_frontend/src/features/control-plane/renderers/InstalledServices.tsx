@@ -16,30 +16,45 @@ export function useInstalledServices(active: boolean, source: "services" | "prod
   const credential = useEffectiveCredential();
   const expire = useExpireEffectiveCredential();
   const [attempt, retry] = useState(0);
-  const [result, setResult] = useState<{ credential: string; attempt: number; state: ServiceListState }>();
+  const [result, setResult] = useState<{ credential: string; attempt: number; source: string; state: ServiceListState }>();
   useEffect(() => {
     if (!active || !credential) return;
     const controller = new AbortController();
-    const timeout = setTimeout(() => {
-      controller.abort();
-      setResult({ credential, attempt, state: "unavailable" });
-    }, 10000);
-    void controlPlaneInventory(credential, controller.signal, source).then((state) => {
+    // Keep the committed view during a handoff. Stop on errors or after a
+    // minute so an interrupted change cannot keep an idle session alive.
+    const until = Date.now() + 60000;
+    let timer: ReturnType<typeof setTimeout>;
+    const read = async () => {
+      timer = setTimeout(() => {
+        controller.abort();
+        setResult({ credential, attempt, source, state: "unavailable" });
+      }, 10000);
+      const state = await controlPlaneInventory(credential, controller.signal, source);
       if (controller.signal.aborted) return;
-      clearTimeout(timeout);
-      if (state === "expired") expire(credential);
-      else setResult({ credential, attempt, state });
-    });
-    return () => { clearTimeout(timeout); controller.abort(); };
+      clearTimeout(timer);
+      if (state === "expired") {
+        setResult(undefined);
+        expire(credential);
+        return;
+      }
+      setResult({ credential, attempt, source, state });
+      if (typeof state === "object" && !Array.isArray(state) && Date.now() < until) {
+        timer = setTimeout(read, 3000);
+      }
+    };
+    void read();
+    return () => { clearTimeout(timer); controller.abort(); };
   }, [active, attempt, credential, expire, source]);
-  const state = active && credential && result?.credential === credential && result.attempt === attempt ? result.state : undefined;
-  return { state, credential, reload: () => retry((n) => n + 1) };
+  const current = active && credential && result?.credential === credential && result.source === source && result.attempt === attempt ? result.state : undefined;
+  const changing = typeof current === "object" && !Array.isArray(current);
+  return { state: changing ? current.active : current, paused: changing ? current.paused : undefined,
+    credential, reload: () => retry((n) => n + 1) };
 }
 
 export function InstalledServices({ tenant, combined, view }: { view?: string; tenant?: string; combined?: DeliveryRoutes }) {
   const t = useTranslations("Platform");
   const { navigate } = useConsoleNavigation();
-  const { state, credential, reload } = useInstalledServices(true, combined ? "products" : "services");
+  const { state, paused, credential, reload } = useInstalledServices(true, combined ? "products" : "services");
   const services = Array.isArray(state) ? state : [];
   const product = services.find((s) => s.id === "devops");
   const hosting = services.find((s) => s.id === "application-paas" && s.health !== "UNAVAILABLE");
@@ -47,7 +62,8 @@ export function InstalledServices({ tenant, combined, view }: { view?: string; t
     {!combined && <Button variant="ghost" onClick={() => navigate("/console/")}>
       <ArrowLeft aria-hidden />{t("backProducts")}</Button>}
     {product?.health === "DEGRADED" && <Alert status="warning">{t("degraded")}</Alert>}
-    {product?.health === "UNAVAILABLE" ? <Alert status="warning">{t("unavailable")}</Alert> :
+    {paused?.some(entry => entry.id === "devops") ? <Alert status="warning">{t("changing")}</Alert> :
+      product?.health === "UNAVAILABLE" ? <Alert status="warning">{t("unavailable")}</Alert> :
       tenant && credential && product ?
       <Suspense fallback={<p role="status">{t("loading")}</p>}>
         <DevOpsWorkspace routes={combined} view={view === "environments" || view === "pipelines" ? view : "overview"}
@@ -58,6 +74,7 @@ export function InstalledServices({ tenant, combined, view }: { view?: string; t
       </Suspense> :
       <p role="status">{t(!state ? "loading" : state === "denied" ? "denied" : state === "unavailable" ? "unavailable" :
         "notInstalled")}</p>}
-    {(state === "unavailable" || product?.health === "UNAVAILABLE") && <Button onClick={reload}>{t("retry")}</Button>}
+    {(state === "unavailable" || product?.health === "UNAVAILABLE" || paused?.some(entry => entry.id === "devops")) &&
+      <Button onClick={reload}>{t("retry")}</Button>}
   </section>;
 }

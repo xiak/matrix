@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, X509Certificate } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -12,7 +12,8 @@ import { pathToFileURL } from "node:url";
 // storage, traces or the private retention fixture: they may contain secrets.
 const [retentionPath, playwrightPath, evidencePath, mode] = process.argv.slice(2);
 const dynamicService = ["dynamic-order", "dynamic-upgrade", "dynamic-retained", "dynamic-closed", "dynamic-terminate", "dynamic-maintained", "dynamic-reattached", "dynamic-reopened"].includes(mode);
-const controlPlane = dynamicService || mode === "control-plane" || mode === "control-first-use";
+const directoryChange = ["directory-compensation", "directory-upgrade", "directory-rollback"].includes(mode);
+const controlPlane = dynamicService || directoryChange || mode === "control-plane" || mode === "control-first-use";
 const redisOnly = ["redis-first-use", "redis-closed", "redis-restored"].includes(mode);
 const firstUse = mode === "first-use" || mode === "control-first-use" || mode === "redis-first-use";
 const signedIn = (target) => target.getByRole("button", { name: "打开账号菜单，当前用户 admin", exact: true });
@@ -20,6 +21,60 @@ async function openInstalledProducts() {
   await page.locator('a[href="/console/?view=products"]:visible').first().click();
   await page.waitForURL(origin + "/console/?view=products");
 }
+// Keep the signed-in reader independent of the installer. Only the two
+// empty synchronization files and aggregate counts leave the session.
+async function observeDirectoryChange() {
+  const product = process.env.MATRIX_DYNAMIC_SERVICE.toLowerCase().replaceAll("_", "-");
+  const previous = mode === "directory-rollback" ? "v1.3.1" : "v1.3.0";
+  const committed = mode === "directory-upgrade" ? "v1.3.1" : "v1.3.0";
+  const signal = path.join(path.dirname(retentionPath), mode);
+  const samples = report.directoryReads = { before: 0, paused: 0, restored: 0 };
+  const runtime = (id) => ["application-paas", "devops"].includes(id) ? id : "managed";
+  let baseline;
+  for (;;) {
+    // Sample after the command exits as well, including after compensation.
+    const finished = existsSync(signal + ".done");
+    const list = await page.evaluate(async () => {
+      const headers = { "Matrix-Browser-Transport": "cookie" };
+      const session = await fetch("/api/iam/v1/auth/browser-session", { headers });
+      if (session.status !== 200) throw new Error("missing session");
+      headers.Authorization = "MatrixSession " + (await session.json()).browserCredential;
+      const result = await fetch("/api/platform/v1/installed-products", { headers, cache: "no-store" });
+      if (result.status !== 200 || !result.headers.get("cache-control")?.split(/,\s*/).includes("no-store")) {
+        throw new Error("directory unavailable");
+      }
+      return result.json();
+    });
+    assert.deepEqual(list.products, []);
+    const changing = Object.hasOwn(list, "pausedServices");
+    const active = list.services ?? [];
+    const paused = changing ? list.pausedServices : [];
+    const all = [...active, ...paused].sort((a, b) => a.id.localeCompare(b.id));
+    if (!baseline) {
+      assert.ok(!changing && all.some(entry => entry.id === product));
+      baseline = all;
+    }
+    const phase = changing ? "paused" : samples.paused ? "restored" : "before";
+    if (changing) {
+      assert.equal(samples.restored, 0);
+      assert.ok(paused.some(entry => entry.id === product));
+      assert.ok(paused.every(entry => runtime(entry.id) === runtime(product)));
+      assert.ok(active.every(entry => runtime(entry.id) !== runtime(product)));
+    }
+    const version = phase === "restored" ? committed : previous;
+    assert.deepEqual(all, baseline.map(entry => entry.id === product ? { ...entry, version } : entry));
+    samples[phase]++;
+    if (finished) {
+      assert.ok(samples.paused > 0 && phase === "restored");
+      return;
+    }
+    if (samples.before === 1 && !samples.paused) {
+      await writeFile(signal + ".ready", "", { flag: "wx", mode: 0o600 });
+    }
+    await delay(500);
+  }
+}
+
 const origin = process.env.MATRIX_PHASE1_EDGE || "http://127.0.0.1:8080";
 const products = (redisOnly ? [{ id: "redis", name: "Redis 接入示例" }] : firstUse || controlPlane ? [] : [
   { id: "elasticsearch", name: "Elasticsearch 接入示例" },
@@ -912,7 +967,9 @@ try {
       }
     });
   }
-  if (controlPlane && !dynamicService) {
+  if (directoryChange) {
+    await step(mode, observeDirectoryChange);
+  } else if (controlPlane && !dynamicService) {
     await step("empty-authorized-service-list", async () => {
       await openInstalledProducts();
       await page.locator("main").getByText("尚未安装业务产品", { exact: true }).waitFor();

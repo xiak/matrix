@@ -37,6 +37,34 @@ func TestInstalledProductListDistinguishesEmptyFromMissing(t *testing.T) {
 	}
 }
 
+func TestIndependentServiceChangeUsesOneRuntimeAndOneCommittedInventory(t *testing.T) {
+	devops := InstalledService{ID: "devops", Version: "v1.3.0"}
+	keycloak := InstalledService{ID: "keycloak", Version: "v1.3.0"}
+	redis := InstalledService{ID: "redis", Version: "v1.1.0"}
+	v := validProductList()
+	v.PausedServices = []InstalledService{}
+	if ValidateInstalledProductList(v) == nil {
+		t.Fatal("a release application cannot introduce an independent service change")
+	}
+	v.Products = []InstalledProduct{}
+	v.Services = []InstalledService{devops}
+	v.PausedServices = []InstalledService{keycloak, redis}
+	if err := ValidateInstalledProductList(v); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range [][]InstalledService{{devops}, {redis, keycloak}, {redis, redis}, {devops, redis}, {{ID: "keycloak", Version: ""}}} {
+		v.PausedServices = invalid
+		if ValidateInstalledProductList(v) == nil {
+			t.Fatal("invalid transition accepted", invalid)
+		}
+	}
+	v.Services = []InstalledService{redis}
+	v.PausedServices = []InstalledService{keycloak}
+	if ValidateInstalledProductList(v) == nil {
+		t.Fatal("a sibling behind the paused gateway cannot admit requests")
+	}
+}
+
 func TestInstalledProductListRejectsAuthorityAndStateDrift(t *testing.T) {
 	valid := validProductList()
 	tests := map[string]func(*InstalledProductList){

@@ -17,7 +17,7 @@ import type { InstallationPhase } from "../domain/resources";
 import type { FrameLink } from "./ConsoleFrame";
 import styles from "./ConsoleOverview.module.css";
 
-export type ConsoleProduct = FrameLink & { version: string; status?: "DEGRADED" | "UNAVAILABLE" | "CLOSED"; offeringId?: string };
+export type ConsoleProduct = FrameLink & { version: string; status?: "DEGRADED" | "UNAVAILABLE" | "CLOSED" | "CHANGING"; offeringId?: string };
 type Health = { checkedAt: string; releaseId: string; ready: boolean };
 type OverviewProps = {
   platform: boolean;
@@ -26,6 +26,7 @@ type OverviewProps = {
   products: ConsoleProduct[];
   detail?: ConsoleProduct;
   inventoryMessage: string;
+  changing?: boolean;
   pending: boolean;
   inventoryError: boolean;
   retry(): void;
@@ -65,7 +66,7 @@ function Note({ children }: { children: ReactNode }) {
   return <div className={styles.note}>{children}</div>;
 }
 
-export function ConsoleOverview({ platform, identity, products, inventoryMessage, pending, inventoryError, retry,
+export function ConsoleOverview({ platform, identity, products, inventoryMessage, pending, changing, inventoryError, retry,
   page, detail, actions, accountName, listHref, health, audit, auditHref, instances, instancesHref }: OverviewProps) {
   const t = useTranslations("ConsoleScope");
   const p = useTranslations("Platform");
@@ -87,7 +88,7 @@ export function ConsoleOverview({ platform, identity, products, inventoryMessage
   const count = directory ? format.number(directory.items.length) + (directory.nextAfter ? "+" : "") : "–";
   const active = tenants?.items.filter((account) => account.enabled).length;
   const canCreate = platform && identity && findActionCapability(identity.capabilities, "iam.account.create", "ACCOUNT", "collection")?.available;
-  const productCount = pending || inventoryError ? "–" : format.number(platform ? products.length : products.filter(item => item.status !== "UNAVAILABLE").length);
+  const productCount = pending || inventoryError || (changing && !products.length) ? "–" : format.number(platform ? products.length : products.filter(item => item.status !== "UNAVAILABLE" && item.status !== "CHANGING").length);
   const action = (id: string) => actions.find((item) => item.id === id)?.href;
   const date = (time: string) => format.dateTime(new Date(time), { dateStyle: "medium", timeStyle: "short" });
   const timestamp = health ? date(health.checkedAt) : undefined;
@@ -102,6 +103,7 @@ export function ConsoleOverview({ platform, identity, products, inventoryMessage
         <td data-label={t("version")}>{version}</td><td data-label={t("status")}><Badge status={status ? "warning" : "success"}>{t(status ?? "visible")}</Badge></td>
       </tr>)}</tbody>
     </Table> : <Note>{inventoryMessage}</Note>}
+    {changing && <Card.Body>{products.length > 0 && <span role="status">{p("changing")} </span>}<Button variant="secondary" size="small" onClick={retry}>{t("refresh")}</Button></Card.Body>}
     {inventoryError && <Card.Body><Button variant="secondary" size="small" onClick={retry}>{p("retry")}</Button></Card.Body>}
   </Panel>;
   if (detail) return <Panel label={detail.label} sub={detail.id} icon={detail.icon} href={listHref}>
@@ -109,7 +111,7 @@ export function ConsoleOverview({ platform, identity, products, inventoryMessage
       <div><dt>{t("version")}</dt><dd>{detail.version}</dd></div>
       <div><dt>{t("status")}</dt><dd>{t(detail.status ?? "visible")}</dd></div>
       <div><dt>{t("scopeLabel")}</dt><dd>{platform ? t("platform") : accountName}</dd></div>
-    </dl></Card.Body>
+    </dl>{detail.status === "CHANGING" && <p role="status">{p("changing")} <Button variant="secondary" size="small" onClick={retry}>{t("refresh")}</Button></p>}</Card.Body>
   </Panel>;
   if (page === "products") return productList;
   if (page === "status") return <div className={styles.stack}>

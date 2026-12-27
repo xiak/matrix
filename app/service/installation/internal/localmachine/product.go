@@ -62,19 +62,30 @@ func loadProductPackage(plan platformcommand.InstallPlan, id release.ProductID, 
 	return bundle, nil
 }
 
+func directoryEntries(bindings []lifecycle.ProductBinding) []installationv1.InstalledService {
+	if bindings == nil {
+		return nil
+	}
+	entries := make([]installationv1.InstalledService, 0, len(bindings))
+	for _, b := range bindings {
+		id := strings.ToLower(strings.ReplaceAll(b.ID, "_", "-"))
+		entries = append(entries, installationv1.InstalledService{ID: id, Version: b.Current.Release.Version, SalesClosed: b.SalesClosed})
+	}
+	slices.SortFunc(entries, func(a, b installationv1.InstalledService) int { return strings.Compare(a.ID, b.ID) })
+	return entries
+}
+
 func (*Effects) ProjectProducts(plan platformcommand.InstallPlan, inventory lifecycle.ProductInventory) error {
 	key, err := readManagedFile(plan.Root, filepath.FromSlash(layout.PlatformIAMCredential), maximumCredentialFile)
 	if err != nil {
 		return err
 	}
 	defer clear(key)
-	visible := inventory.PublishedBindings()
-	snapshot := productdiscovery.Directory{Generation: inventory.Generation, Fenced: inventory.Pending != nil && len(visible) == 0, Services: make([]installationv1.InstalledService, 0, len(visible))}
-	for _, b := range visible {
-		id := strings.ToLower(strings.ReplaceAll(b.ID, "_", "-"))
-		snapshot.Services = append(snapshot.Services, installationv1.InstalledService{ID: id, Version: b.Current.Release.Version, SalesClosed: b.SalesClosed})
+	active, paused := inventory.PublishedBindings()
+	snapshot := productdiscovery.Directory{
+		Generation: inventory.Generation, Fenced: inventory.Pending != nil && len(active) == 0,
+		Services: directoryEntries(active), PausedServices: directoryEntries(paused),
 	}
-	slices.SortFunc(snapshot.Services, func(a, b installationv1.InstalledService) int { return strings.Compare(a.ID, b.ID) })
 	raw, err := snapshot.Seal(plan.InstallationID, key)
 	if err != nil {
 		return err

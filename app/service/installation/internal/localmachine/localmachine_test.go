@@ -30,6 +30,7 @@ import (
 	"github.com/xiak/matrix/app/service/installation/internal/layout"
 	"github.com/xiak/matrix/app/service/installation/internal/lifecycle"
 	"github.com/xiak/matrix/app/service/installation/internal/platformcommand"
+	"github.com/xiak/matrix/app/service/installation/internal/productdiscovery"
 	"github.com/xiak/matrix/app/service/installation/internal/releasetest"
 	"github.com/xiak/matrix/app/service/installation/nodeconfig"
 	"github.com/xiak/matrix/app/service/installation/release"
@@ -302,6 +303,61 @@ func TestEnrollmentControllerCannotAdoptSubstitutedMaterial(t *testing.T) {
 				t.Fatal("rejected enrollment controller changed installation credentials")
 			}
 		})
+	}
+}
+
+func TestProjectProductsPreservesOnlyCommittedServicesDuringChange(t *testing.T) {
+	plan := platformcommand.InstallPlan{Root: t.TempDir(), InstallationID: "installation-product-test"}
+	if err := os.Chmod(plan.Root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key := bytes.Repeat([]byte("k"), 64)
+	if err := writeManagedOnce(plan.Root, filepath.FromSlash(layout.PlatformIAMCredential), key); err != nil {
+		t.Fatal(err)
+	}
+	publish := func(inventory lifecycle.ProductInventory) productdiscovery.Directory {
+		t.Helper()
+		if err := (&Effects{}).ProjectProducts(plan, inventory); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := readManagedFile(plan.Root, filepath.FromSlash(layout.ServiceDirectoryFile), 65536)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view, err := productdiscovery.OpenDirectory(raw, plan.InstallationID, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return view
+	}
+	current := lifecycle.ProductPackage{Release: release.ReleaseIdentity{Version: "v1.3.0"}}
+	inventory := lifecycle.ProductInventory{Pending: &lifecycle.ProductChange{
+		Action: lifecycle.InstallProduct, ProductID: "keycloak", Candidate: &current,
+	}}
+	if view := publish(inventory); !view.Fenced || view.PausedServices == nil || len(view.PausedServices)+len(view.Services) != 0 {
+		t.Fatal("first installation must not expose the candidate", view)
+	}
+	inventory.Generation = 3
+	inventory.Bindings = []lifecycle.ProductBinding{
+		{ID: string(release.ProductDevOps), Current: current},
+		{ID: "keycloak", Current: current},
+		{ID: "redis", Current: current, SalesClosed: true},
+	}
+	next := lifecycle.ProductPackage{Release: release.ReleaseIdentity{Version: "v1.3.1"}}
+	inventory.Pending = &lifecycle.ProductChange{
+		Action: lifecycle.UpgradeProduct, ProductID: "keycloak", Candidate: &next, ExpectedGeneration: inventory.Generation,
+	}
+	view := publish(inventory)
+	if view.Fenced || len(view.Services) != 1 || view.Services[0].ID != "devops" ||
+		len(view.PausedServices) != 2 || view.PausedServices[0].ID != "keycloak" || view.PausedServices[0].Version != current.Release.Version ||
+		view.PausedServices[1].ID != "redis" || !view.PausedServices[1].SalesClosed {
+		t.Fatal("upgrade must preserve the committed versions and sales policy of the entire affected runtime", view)
+	}
+	inventory.Pending = nil
+	restored := publish(inventory)
+	if restored.Fenced || restored.PausedServices != nil || len(restored.Services) != 3 ||
+		!slices.Equal(restored.Services[1:], view.PausedServices) {
+		t.Fatal("compensation did not restore the prior admissions", restored)
 	}
 }
 

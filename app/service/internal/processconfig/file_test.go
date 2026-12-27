@@ -28,6 +28,37 @@ func TestReadTextRequiresExactProtectedRegularFile(t *testing.T) {
 	}
 }
 
+func TestOpeningAcrossPublicationNeverReturnsUncheckedBytes(t *testing.T) {
+	root := t.TempDir()
+	path, next := filepath.Join(root, "current"), filepath.Join(root, "next")
+	if err := os.WriteFile(path, []byte("prior"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(next, []byte("committed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaced := false
+	value, err := readExactFile(path, 128, func(info os.FileInfo) bool {
+		if !replaced && os.SameFile(info, original) {
+			if err := os.Rename(next, path); err != nil {
+				t.Fatal(err)
+			}
+			replaced = true
+		}
+		return acceptableFile(info, 128, true)
+	})
+	if err != ErrFileReplaced || value != nil {
+		t.Fatalf("replacement produced bytes or an ambiguous error: %v", err)
+	}
+	if value, err := ReadFile(path, 128, true); err != nil || string(value) != "committed" {
+		t.Fatal("fresh read did not observe the committed file", err)
+	}
+}
+
 func TestReadFileRejectsOversizeLinksAndBroadSecretModes(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "input")

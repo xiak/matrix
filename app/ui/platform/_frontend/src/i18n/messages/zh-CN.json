@@ -648,6 +648,7 @@
     "version": "版本",
     "DEGRADED": "运行异常",
     "UNAVAILABLE": "暂不可用",
+    "CHANGING": "切换中",
     "CLOSED": "已停售",
     "visible": "可用",
     "all": "查看全部",
@@ -747,6 +748,7 @@
     "delivery": "持续交付",
     "backProducts": "返回产品中心",
     "notInstalled": "本环境尚未安装 DevOps。",
+    "changing": "产品切换中，受影响的服务暂时仅供查看。",
     "products": {
       "gitea": "代码托管 · Gitea",
       "zot": "制品仓库 · Zot",

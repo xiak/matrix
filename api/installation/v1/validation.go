@@ -62,6 +62,43 @@ func ValidateInstalledServices(entries []InstalledService) error {
 	return nil
 }
 
+// Independent applications have their own runtime. All other entries use
+// the same managed-service gateway and must move together.
+func (entry InstalledService) RuntimeID() string {
+	switch entry.ID {
+	case "application-paas", "devops":
+		return entry.ID
+	}
+	return ""
+}
+
+func ValidateServiceDirectory(services, paused []InstalledService) error {
+	if len(services)+len(paused) > MaxServices {
+		return errors.New("too many installed services")
+	}
+	if err := ValidateInstalledServices(services); err != nil {
+		return err
+	}
+	if len(paused) == 0 {
+		return nil
+	}
+	if err := ValidateInstalledServices(paused); err != nil {
+		return err
+	}
+	runtime := paused[0].RuntimeID()
+	for _, entry := range paused[1:] {
+		if entry.RuntimeID() != runtime {
+			return errors.New("multiple service runtimes paused")
+		}
+	}
+	for _, entry := range services {
+		if entry.RuntimeID() == runtime {
+			return errors.New("paused runtime cannot serve requests")
+		}
+	}
+	return nil
+}
+
 func ValidateInstalledProductList(value InstalledProductList) error {
 	var problems []error
 	if value.APIVersion != APIVersion || value.Kind != "InstalledProductList" {
@@ -76,7 +113,10 @@ func ValidateInstalledProductList(value InstalledProductList) error {
 	if value.Products == nil || len(value.Products) > MaxProducts {
 		problems = append(problems, errors.New("installed product list size is invalid"))
 	}
-	problems = append(problems, ValidateInstalledServices(value.Services))
+	problems = append(problems, ValidateServiceDirectory(value.Services, value.PausedServices))
+	if value.PausedServices != nil && len(value.Products) != 0 {
+		problems = append(problems, errors.New("only independent service installations may report a transition"))
+	}
 	previous := ProductID("")
 	for _, product := range value.Products {
 		problems = append(problems, ValidateInstalledProduct(product))
