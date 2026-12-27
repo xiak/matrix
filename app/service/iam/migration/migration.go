@@ -448,12 +448,20 @@ func executeReleaseServiceFunction(
 		return "", errors.New("IAM release service database is unavailable")
 	}
 	defer connection.Close(context.Background())
+	// Verification, enrollment and read-back use independent connections.
+	// Release the shared migration lock before returning a result, even if
+	// the server has not yet processed this connection's disconnect.
+	tx, err := connection.Begin(ctx)
+	if err != nil {
+		return "", errors.New("IAM release service database transaction is unavailable")
+	}
+	defer tx.Rollback(context.Background())
 	var serverVersion int
 	var locked bool
-	if err := connection.QueryRow(
+	if err := tx.QueryRow(
 		ctx,
 		`SELECT pg_catalog.current_setting('server_version_num')::integer,
-		        pg_catalog.pg_try_advisory_lock(
+		        pg_catalog.pg_try_advisory_xact_lock(
 		            pg_catalog.hashtextextended('matrix:postgres-migration:iam', 0)
 		        )`,
 	).Scan(&serverVersion, &locked); err != nil || serverVersion < 180000 ||
@@ -461,8 +469,11 @@ func executeReleaseServiceFunction(
 		return "", errors.New("IAM release service migration lock is unavailable")
 	}
 	var outcome string
-	if err := connection.QueryRow(ctx, statement, arguments...).Scan(&outcome); err != nil {
+	if err := tx.QueryRow(ctx, statement, arguments...).Scan(&outcome); err != nil {
 		return "", errors.New("IAM release service database operation failed")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", errors.New("IAM release service database commit failed")
 	}
 	return outcome, nil
 }

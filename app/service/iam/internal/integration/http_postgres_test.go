@@ -29710,6 +29710,26 @@ func TestIAMControlPlaneBootstrapPostgres(t *testing.T) {
 	if _, err := workflow.ServiceIdentity(ctx, runtime); !errors.Is(err, identityaccess.ErrUnauthenticated) {
 		t.Fatal("failed enrollment left an active identity", err)
 	}
+	// A live schema migration still excludes enrollment. Once it commits,
+	// the same installation can proceed immediately without replacing a key.
+	migration, err := admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migration.Rollback(context.Background())
+	var locked bool
+	if err := migration.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock(hashtextextended('matrix:postgres-migration:iam',0))").Scan(&locked); err != nil || !locked {
+		t.Fatal("cannot hold migration lock", err)
+	}
+	if enroll(document.InstallationID, platform, runtime) == nil {
+		t.Fatal("enrollment bypassed a concurrent migration")
+	}
+	if err := migration.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workflow.ServiceIdentity(ctx, runtime); !errors.Is(err, identityaccess.ErrUnauthenticated) {
+		t.Fatal("contended enrollment left a credential", err)
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := enroll(document.InstallationID, platform, runtime); err != nil {
 			t.Fatal("enroll and replay", err)
@@ -29731,8 +29751,13 @@ func TestIAMControlPlaneBootstrapPostgres(t *testing.T) {
 		t.Fatal("enrollment audit duplicated or missing", err)
 	}
 	const credential = "mx1.DevOpsHTTPIntegrationCredential0000000000001"
-	if err := iammigration.EnrollDevOpsRuntime(ctx, os.Getenv("MATRIX_IAM_CONTROL_PLANE_POSTGRES_TEST_DSN"), document.InstallationID, platform, iamHTTPSecret(t, credential)); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if err := iammigration.EnrollDevOpsRuntime(ctx, os.Getenv("MATRIX_IAM_CONTROL_PLANE_POSTGRES_TEST_DSN"), document.InstallationID, platform, iamHTTPSecret(t, credential)); err != nil {
+			t.Fatal("enroll and replay DevOps service", err)
+		}
+	}
+	if err := admin.QueryRow(ctx, "SELECT count(*) FROM iam.audit_outbox WHERE event_document->>'requestId' LIKE 'migration-devops-%'").Scan(&count); err != nil || count != 1 {
+		t.Fatal("DevOps enrollment audit duplicated or missing", err)
 	}
 	handler, err := iamhttp.NewHandler(workflow, iamhttp.Config{})
 	if err != nil {
