@@ -22,16 +22,19 @@ type ReleaseSource struct {
 }
 
 type ReleaseCandidate struct {
-	Pipeline    devops.ResourceID `json:"pipelineId"`
-	Repository  string            `json:"repository"`
-	Run         devops.ResourceID `json:"runId,omitempty"`
-	Commit      string            `json:"mergeCommit,omitempty"`
-	Manifest    string            `json:"manifestDigest,omitempty"`
-	Attempt     uint64            `json:"attempt,omitempty"`
-	Phase       string            `json:"phase"`
-	Application devops.ResourceID `json:"applicationId,omitempty"`
-	Deployment  devops.ResourceID `json:"deploymentId,omitempty"`
-	Generation  uint64            `json:"generation,omitempty"`
+	Pipeline        devops.ResourceID `json:"pipelineId"`
+	Repository      string            `json:"repository"`
+	Run             devops.ResourceID `json:"runId,omitempty"`
+	Commit          string            `json:"mergeCommit,omitempty"`
+	Manifest        string            `json:"manifestDigest,omitempty"`
+	Attempt         uint64            `json:"attempt,omitempty"`
+	Phase           string            `json:"phase"`
+	Application     devops.ResourceID `json:"applicationId,omitempty"`
+	Deployment      devops.ResourceID `json:"deploymentId,omitempty"`
+	Generation      uint64            `json:"generation,omitempty"`
+	Component       string            `json:"component,omitempty"`
+	ResourceVersion uint64            `json:"resourceVersion,omitempty"`
+	Handoff         *domain.Handoff   `json:"handoff,omitempty"`
 }
 
 type ReleaseActor struct {
@@ -58,7 +61,7 @@ type ReleaseView struct {
 	Steps       []domain.ReleaseStep `json:"steps"`
 }
 
-func releaseView(f domain.ReleaseFlow, current []domain.ReleaseMember, now time.Time) ReleaseView {
+func releaseView(f domain.ReleaseFlow, current []domain.ReleaseMember, sources []ReleaseSource, now time.Time) ReleaseView {
 	state := f.Current(now, current)
 	v := ReleaseView{Plan: f.Plan, PlanStatus: f.PlanStatus(state, now), Project: f.Project, Version: f.Version, State: state, Graph: f.Graph, Author: f.Author, ActivatedBy: f.ActivatedBy, StartedBy: f.StartedBy, ApprovedBy: f.ApprovedBy, Reason: f.Reason, Digest: f.Digest, Expires: f.Expires, Steps: f.Steps(state), Candidates: []ReleaseCandidate{}}
 	members := current
@@ -66,10 +69,25 @@ func releaseView(f domain.ReleaseFlow, current []domain.ReleaseMember, now time.
 		members = f.Members
 	}
 	for i, m := range members {
-		if i < len(current) && m.Pipeline == current[i].Pipeline && m.Run == current[i].Run && m.Manifest == current[i].Manifest {
-			m.Phase = current[i].Phase
+		item := ReleaseCandidate{
+			Pipeline: m.Pipeline, Repository: m.Repository, Run: m.Run, Commit: m.Commit, Manifest: m.Manifest,
+			Attempt: m.Attempt, Phase: m.Phase, Application: m.Target.Application, Deployment: m.Target.Deployment,
+			Generation: m.Target.Generation, Component: m.Target.Component, ResourceVersion: m.Target.Version,
 		}
-		v.Candidates = append(v.Candidates, ReleaseCandidate{Pipeline: m.Pipeline, Repository: m.Repository, Run: m.Run, Commit: m.Commit, Manifest: m.Manifest, Attempt: m.Attempt, Phase: m.Phase, Application: m.Target.Application, Deployment: m.Target.Deployment, Generation: m.Target.Generation})
+		// Only phase may advance after the batch is frozen. Receipts must belong
+		// to the same source, artifact, revision, attempt and initial target.
+		if i < len(current) && i < len(sources) {
+			m.Phase = current[i].Phase
+			if m == current[i] {
+				item.Phase = m.Phase
+				if deliveries := sources[i].Timeline.Deliveries; len(deliveries) > 0 {
+					if h := deliveries[0].Handoff; h != (domain.Handoff{}) {
+						item.Handoff = &h
+					}
+				}
+			}
+		}
+		v.Candidates = append(v.Candidates, item)
 	}
 	return v
 }
@@ -359,7 +377,7 @@ func (l Ledger) ProjectReview(ctx context.Context, project devops.ResourceID, a 
 			if err != nil {
 				return err
 			}
-			view := releaseView(flow, members, now)
+			view := releaseView(flow, members, sources, now)
 			if view.State != "WAITING_APPROVAL" || !flow.FrozenBatchMatches(a.TenantID) {
 				out.Status = "BLOCKED"
 				return nil
@@ -654,7 +672,7 @@ func (l Ledger) release(ctx context.Context, credential string, project devops.R
 				return err
 			}
 		}
-		out = releaseView(f, members, now)
+		out = releaseView(f, members, sources, now)
 		return nil
 	})
 	return out, err

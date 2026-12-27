@@ -3433,6 +3433,9 @@
             "minimum": 0,
             "type": "integer"
           },
+          "component": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
           "deploymentId": {
             "$ref": "#/components/schemas/ResourceID"
           },
@@ -3440,6 +3443,9 @@
             "maximum": 9007199254740991,
             "minimum": 0,
             "type": "integer"
+          },
+          "handoff": {
+            "$ref": "#/components/schemas/ApplicationHandoff"
           },
           "manifestDigest": {
             "pattern": "^sha256:[a-f0-9]{64}$",
@@ -3479,6 +3485,11 @@
           },
           "repository": {
             "type": "string"
+          },
+          "resourceVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
           },
           "runId": {
             "pattern": "^pipeline-run-[a-f0-9]{48}$",

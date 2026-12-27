@@ -148,6 +148,36 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 	step(domain.RollingBack, h, nil)
 	h.Operation, h.Revision, h.Observed = "rollback", "old", 10
 	step(domain.RolledBack, h, nil)
+	t.Run("batch impact uses the exact rollback receipt", func(t *testing.T) {
+		src := sources[0]
+		src.Timeline, src.Evidence = state, []RunEvidence{evidence}
+		live := []ReleaseSource{src}
+		verified, err := verifyRelease(t.Context(), r.Scope.TenantID, live)
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch := domain.ReleaseFlow{Digest: "frozen", Members: members, State: "RELEASING"}
+		got := releaseView(batch, verified, live, d.ObservedAt).Candidates[0]
+		if got.Handoff == nil || *got.Handoff != h || got.Phase != "ROLLED_BACK" ||
+			got.Generation != 3 || got.ResourceVersion != 8 || got.Component != enrollment.Target.Component {
+			t.Fatalf("rollback mixed with the initial deployment: %#v", got)
+		}
+		for _, change := range []func(*domain.ReleaseMember){
+			func(m *domain.ReleaseMember) { m.SourceID = "other" },
+			func(m *domain.ReleaseMember) { m.ArtifactID = "other" },
+			func(m *domain.ReleaseMember) { m.Target.Version++ },
+			func(m *domain.ReleaseMember) { m.Target.Component = "other" },
+			func(m *domain.ReleaseMember) { m.Revision = "other" },
+		} {
+			frozen := members[0]
+			change(&frozen)
+			batch.Members = []domain.ReleaseMember{frozen}
+			item := releaseView(batch, verified, live, d.ObservedAt).Candidates[0]
+			if item.Handoff != nil || item.Phase != frozen.Phase {
+				t.Fatal("substituted release evidence", item)
+			}
+		}
+	})
 	if f := project(); f.Stages[deployStage].State != "FAILED" || f.Stages[rollbackStage].State != "SUCCEEDED" || len(f.History) != 10 || f.Reason != "" ||
 		f.History[5].Handoff != nil || f.History[6].Handoff == nil || f.History[6].Handoff.Operation != "" ||
 		f.History[7].Handoff == nil || f.History[7].Handoff.Operation != "deploy" || f.History[7].Handoff.Revision != "new" ||
