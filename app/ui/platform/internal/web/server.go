@@ -158,7 +158,22 @@ func validStaticQuery(request *http.Request, assetName string) bool {
 			if route != "console/access/user-sso" || viewKeys != 1 || !directoryKey.MatchString(entries[0]) {
 				return false
 			}
-		case "view", "item":
+		case "service", "view", "item":
+			// The installed DevOps console uses the overview document for its
+			// three tabs. The client still resolves installation and IAM access.
+			if values.Has("service") {
+				if route != "console" || values.Get("service") != "devops" {
+					return false
+				}
+				if viewKeys == 1 {
+					continue
+				}
+				tab := values.Get("view")
+				if viewKeys != 2 || (tab != "pipelines" && tab != "environments") {
+					return false
+				}
+				continue
+			}
 			if route != "console" || values.Get("view") != "products" {
 				return false
 			}

@@ -21,6 +21,9 @@ func TestControlPlaneRoutes(t *testing.T) {
 		"/console/?sso=local-logout",
 		"/console/?view=products",
 		"/console/?view=products&item=keycloak",
+		"/console/?service=devops",
+		"/console/?service=devops&view=pipelines",
+		"/console/?service=devops&view=environments",
 		"/console/access/user-sso/?provider=oidc",
 		"/console/access/user-sso/?provider=saml",
 	} {
