@@ -88,6 +88,12 @@ WHERE p.tenant_id=$1 AND p.id=$2 AND (
 ORDER BY push.commit_id,r.completed_at,r.id`
 
 func (t mainlineTx) Snapshot(ctx context.Context) (mainline.Timeline, error) {
+	return t.snapshot(ctx, false)
+}
+
+// A project-level join needs the candidates and target generations, but no
+// unrelated check history, executor details or artifact browsing window.
+func (t mainlineTx) snapshot(ctx context.Context, candidatesOnly bool) (mainline.Timeline, error) {
 	tenant, id := t.auth.TenantID, devops.ResourceID(t.auth.Resource.ID)
 	state := mainline.Timeline{PipelineID: id, Checks: []mainline.Check{}, Deliveries: []domain.Delivery{}, Artifacts: []domain.ArtifactVersion{}}
 	var raw []byte
@@ -107,24 +113,26 @@ func (t mainlineTx) Snapshot(ctx context.Context) (mainline.Timeline, error) {
 		}
 		state.Enrollment = &e
 	}
-	rows, err := t.tx.Query(ctx, `SELECT id,(document#>>'{input,change,number}')::bigint,document#>>'{input,change,headCommit}',state,updated_at
+	if !candidatesOnly {
+		rows, err := t.tx.Query(ctx, `SELECT id,(document#>>'{input,change,number}')::bigint,document#>>'{input,change,headCommit}',state,updated_at
    FROM delivery.pipeline_runs WHERE tenant_id=$1 AND pipeline_id=$2 ORDER BY created_at DESC,id LIMIT 24`, tenant, id)
-	if err != nil {
-		return state, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var run mainline.Check
-		if err := rows.Scan(&run.RunID, &run.Number, &run.Head, &run.Phase, &run.UpdatedAt); err != nil {
+		if err != nil {
 			return state, err
 		}
-		run.UpdatedAt = run.UpdatedAt.UTC()
-		state.Checks = append(state.Checks, run)
+		defer rows.Close()
+		for rows.Next() {
+			var run mainline.Check
+			if err := rows.Scan(&run.RunID, &run.Number, &run.Head, &run.Phase, &run.UpdatedAt); err != nil {
+				return state, err
+			}
+			run.UpdatedAt = run.UpdatedAt.UTC()
+			state.Checks = append(state.Checks, run)
+		}
+		if err := rows.Err(); err != nil {
+			return state, err
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return state, err
-	}
-	rows, err = t.tx.Query(ctx, "SELECT * FROM ("+candidatesSQL+") candidates ORDER BY received_at DESC,commit_id LIMIT 24", tenant, id)
+	rows, err := t.tx.Query(ctx, "SELECT * FROM ("+candidatesSQL+") candidates ORDER BY received_at DESC,commit_id LIMIT 24", tenant, id)
 	if err != nil {
 		return state, err
 	}
@@ -145,6 +153,9 @@ func (t mainlineTx) Snapshot(ctx context.Context) (mainline.Timeline, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return state, err
+	}
+	if candidatesOnly {
+		return state, nil
 	}
 	rows, err = t.tx.Query(ctx, `SELECT document FROM delivery.artifact_versions WHERE tenant_id=$1 AND pipeline_id=$2 ORDER BY confirmed_at DESC,id LIMIT 24`, tenant, id)
 	if err != nil {

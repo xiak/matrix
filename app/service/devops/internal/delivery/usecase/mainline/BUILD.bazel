@@ -10,6 +10,7 @@ matrix_go_library(
         "machines.go",
         "registration.go",
         "release.go",
+        "release_flow.go",
         "service.go",
         "workbench.go",
     ],
@@ -33,6 +34,8 @@ go_test(
     embed = [":mainline"],
     deps = [
         "//api/devops/v1:devops",
+        "//api/iam/v1:iam",
         "//app/service/devops/internal/delivery/domain",
+        "//app/service/devops/internal/delivery/port",
     ],
 )

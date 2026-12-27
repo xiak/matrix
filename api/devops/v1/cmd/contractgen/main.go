@@ -157,6 +157,7 @@ func buildDocument() object {
 
 func buildPaths() object {
 	return object{
+		"/v1/projects/{projectId}/release-flow":           object{"get": deliveryOperation("getReleaseFlow", "Inspect a project release and its verified multi-repository candidates", "", "ReleaseView"), "post": deliveryOperation("executeReleaseCommand", "Edit or advance a versioned project release", "ReleaseCommand", "ReleaseView")},
 		"/v1/pipelines/{pipelineId}/delivery":             object{"get": deliveryOperation("getDeliveryTimeline", "Read recent verification, publication and artifact history", "", "DeliveryRead")},
 		"/v1/pipelines/{pipelineId}/delivery/activate":    object{"post": deliveryOperation("activateDelivery", "Bind a destination and receipt signing key to the current revision", "DeliveryEnrollment", "DeliveryEnrollment")},
 		"/v1/pipelines/{pipelineId}/delivery/transitions": object{"post": deliveryOperation("recordDeliveryTransition", "Record an authorized signed change at one delivery version", "SignedTransition", "MainlineDelivery")},
@@ -620,6 +621,9 @@ func deliveryOperation(name, summary, input, output string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "413", "415", "500", "503")
 	responses["200"] = response("Authorized delivery state.", output, nil)
 	params := []any{openapi31.PathIDParameter("pipelineId")}
+	if output == "ReleaseView" {
+		params = []any{openapi31.PathIDParameter("projectId")}
+	}
 	if output == "DeliveryRead" {
 		params = append(params, object{"name": "view", "in": "query", "description": "Omit for DeliveryTimeline. Use workbench for DeliveryWorkbench, including verified change history.", "schema": object{"type": "string", "const": "workbench"}})
 	}
@@ -628,6 +632,9 @@ func deliveryOperation(name, summary, input, output string) object {
 		params = append(params, openapi31.ComponentRef("#/components/parameters/IdempotencyKey"))
 		op["description"] = "Idempotency-Key is sha256:<hex> of the canonical command JSON. A repeated command cannot replace the enrollment or advance a different version."
 		op["requestBody"] = openapi31.JSONRequestBody(input)
+	}
+	if input == "ReleaseCommand" {
+		op["description"] = "A unique Idempotency-Key per command is scoped to the current tenant, project and principal. An identical retry reads the latest authorized view."
 	}
 	op["parameters"] = params
 	return op
@@ -673,22 +680,37 @@ func deliverySchemas(s object) {
 	closed("DeliveryExecutor", object{"id": id, "lastSeen": stamp, "online": b, "ready": b, "version": n, "command": ref("DeliveryExecutorCommand")})
 	closed("DeliveryRollbackRequest", object{"runId": run, "version": n, "artifactId": pattern("^artifact-[a-f0-9]{64}$"), "deploymentId": id, "generation": n, "previousRevisionId": id})
 	enum := func(values ...string) object { return object{"type": "string", "enum": values} }
+	nodeID := pattern("^[a-zA-Z][a-zA-Z0-9_-]{0,31}$")
+	position := object{"type": "integer", "minimum": 0, "maximum": 4096}
+	list := func(name string, min, max int) object {
+		return object{"type": "array", "minItems": min, "maxItems": max, "items": ref(name)}
+	}
+	closed("ReleaseNode", object{"id": nodeID, "kind": enum("VERIFY", "CONDITION", "APPROVAL", "STOP", "RELEASE"), "x": position, "y": position, "pipelineId": id, "condition": enum("HAS_RETRY", "ALL_FIRST_PASS")}, "pipelineId", "condition")
+	closed("ReleaseEdge", object{"from": nodeID, "to": nodeID, "on": enum("TRUE", "FALSE")}, "on")
+	closed("ReleaseGraph", object{"nodes": list("ReleaseNode", 1, 16), "edges": list("ReleaseEdge", 0, 32)})
+	closed("ReleaseInput", object{"pipelineId": id, "runId": run})
+	reason := object{"type": "string", "minLength": 1, "maxLength": 240}
+	closed("ReleaseCommand", object{"action": enum("SAVE", "ACTIVATE", "DEACTIVATE", "START", "APPROVE", "REJECT", "CANCEL", "RELEASE", "RESET"), "expectedVersion": n, "graph": ref("ReleaseGraph"), "inputs": list("ReleaseInput", 2, 8), "digest": digest, "reason": reason}, "graph", "inputs", "digest", "reason")
+	s["ReleaseCommand"].(object)["description"] = "SAVE requires a graph. START requires the exact current inputs. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied."
+	closed("ReleaseCandidate", object{"pipelineId": id, "repository": object{"type": "string"}, "runId": run, "mergeCommit": commit, "manifestDigest": digest, "attempt": n, "phase": object{"oneOf": []any{phase, object{"const": "NONE"}}}, "applicationId": id, "deploymentId": id, "generation": n}, "runId", "mergeCommit", "manifestDigest", "attempt", "applicationId", "deploymentId", "generation")
+	closed("ReleaseStep", object{"nodeId": nodeID, "state": enum("WAITING", "SUCCEEDED", "SKIPPED", "BLOCKED", "REJECTED", "RUNNING", "FAILED")})
+	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 16), "steps": list("ReleaseStep", 0, 16)}, "graph", "author", "activatedBy", "startedBy", "approvedBy", "reason", "digest", "expiresAt")
 	closed("DeliveryFlowStage", object{"key": enum("CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"), "state": enum("WAITING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED", "SKIPPED")})
 	closed("DeliveryFlowStep", object{"version": object{"type": "integer", "minimum": 1, "maximum": 13}, "phase": object{"allOf": []any{phase, object{"not": object{"const": "PENDING"}}}}, "attempt": object{"type": "integer", "minimum": 1, "maximum": 3}, "observedAt": stamp, "handoff": ref("ApplicationHandoff")}, "handoff")
 	closed("DeliveryFlow", object{
 		"runId": run, "changeNumber": n, "headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "revisionDigest": digest, "checkState": ref("PipelineRunState"),
 		"startedAt": stamp, "updatedAt": stamp, "completedAt": stamp, "replayOfRunId": run,
-		"reason":  enum("CHECK_FAILED", "CHECK_CANCELLED", "MANUAL_INTERVENTION", "REPLAY_ONLY", "REVISION_CHANGED", "NOT_ENROLLED", "AWAITING_MERGE", "EXECUTOR_PAUSED", "EXECUTOR_OFFLINE", "EXECUTOR_NOT_READY", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "DEPLOY_FAILED", "ROLLBACK_REQUESTED", "ROLLBACK_FAILED"),
+		"reason":  enum("CHECK_FAILED", "CHECK_CANCELLED", "MANUAL_INTERVENTION", "REPLAY_ONLY", "REVISION_CHANGED", "NOT_ENROLLED", "AWAITING_MERGE", "JOINT_RELEASE_PENDING", "EXECUTOR_PAUSED", "EXECUTOR_OFFLINE", "EXECUTOR_NOT_READY", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "DEPLOY_FAILED", "ROLLBACK_REQUESTED", "ROLLBACK_FAILED"),
 		"stages":  object{"type": "array", "minItems": 6, "maxItems": 6, "items": ref("DeliveryFlowStage"), "description": "Check, merge, build, publish, deploy and rollback, in order."},
 		"history": object{"type": "array", "maxItems": 13, "items": ref("DeliveryFlowStep"), "description": "Verified consecutive transitions starting at version one. Empty before the first signed transition."},
 	}, "completedAt", "replayOfRunId", "reason")
 	timeline := func() object {
-		return object{"pipelineId": id, "projectId": id, "revisionDigest": object{"oneOf": []any{digest, object{"const": ""}}}, "enrollment": ref("DeliveryEnrollment"), "executor": ref("DeliveryExecutor"), "rollbackRequest": ref("DeliveryRollbackRequest"), "checks": rows("DeliveryCheck"), "deliveries": rows("MainlineDelivery"), "artifacts": rows("ArtifactVersion")}
+		return object{"deploymentHeld": b, "pipelineId": id, "projectId": id, "revisionDigest": object{"oneOf": []any{digest, object{"const": ""}}}, "enrollment": ref("DeliveryEnrollment"), "executor": ref("DeliveryExecutor"), "rollbackRequest": ref("DeliveryRollbackRequest"), "checks": rows("DeliveryCheck"), "deliveries": rows("MainlineDelivery"), "artifacts": rows("ArtifactVersion")}
 	}
-	closed("DeliveryTimeline", timeline(), "enrollment", "executor", "rollbackRequest")
+	closed("DeliveryTimeline", timeline(), "enrollment", "executor", "rollbackRequest", "deploymentHeld")
 	workbench := timeline()
 	workbench["flows"] = object{"type": "array", "maxItems": 48, "items": ref("DeliveryFlow"), "description": "Union of recent checks and mainline candidates by run ID, newest update first, then ascending run ID."}
-	closed("DeliveryWorkbench", workbench, "enrollment", "executor", "rollbackRequest")
+	closed("DeliveryWorkbench", workbench, "enrollment", "executor", "rollbackRequest", "deploymentHeld")
 	s["DeliveryRead"] = object{"oneOf": []any{ref("DeliveryTimeline"), ref("DeliveryWorkbench")}}
 }
 

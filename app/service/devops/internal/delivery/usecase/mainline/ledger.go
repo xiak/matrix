@@ -20,18 +20,22 @@ type Check struct {
 }
 
 type Timeline struct {
-	Rollback   *domain.RollbackRequest  `json:"rollbackRequest,omitempty"`
-	Executor   *ExecutorStatus          `json:"executor,omitempty"`
-	PipelineID devops.ResourceID        `json:"pipelineId"`
-	ProjectID  devops.ResourceID        `json:"projectId"`
-	Revision   string                   `json:"revisionDigest"`
-	Enrollment *domain.Enrollment       `json:"enrollment,omitempty"`
-	Checks     []Check                  `json:"checks"`
-	Deliveries []domain.Delivery        `json:"deliveries"`
-	Artifacts  []domain.ArtifactVersion `json:"artifacts"`
+	DeploymentHeld bool                     `json:"deploymentHeld,omitempty"`
+	Rollback       *domain.RollbackRequest  `json:"rollbackRequest,omitempty"`
+	Executor       *ExecutorStatus          `json:"executor,omitempty"`
+	PipelineID     devops.ResourceID        `json:"pipelineId"`
+	ProjectID      devops.ResourceID        `json:"projectId"`
+	Revision       string                   `json:"revisionDigest"`
+	Enrollment     *domain.Enrollment       `json:"enrollment,omitempty"`
+	Checks         []Check                  `json:"checks"`
+	Deliveries     []domain.Delivery        `json:"deliveries"`
+	Artifacts      []domain.ArtifactVersion `json:"artifacts"`
 }
 
 type Transaction interface {
+	ReleaseFlow(context.Context, devops.ResourceID, string) (domain.ReleaseFlow, string, error)
+	ReleaseSource(context.Context, devops.ResourceID, port.Authorization, devops.ResourceID) (ReleaseSource, error)
+	SaveRelease(context.Context, domain.ReleaseFlow, string, string, string, []string) error
 	Resources(context.Context, devops.ResourceID, int) ([]devops.WorkspaceResource, error)
 	RequestRollback(context.Context, domain.RollbackRequest) error
 	Advertise(context.Context, domain.CapacityObservation) error
@@ -63,7 +67,11 @@ func (l Ledger) Read(ctx context.Context, a port.Authorization, id devops.Resour
 	if port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, id) != nil {
 		return out, domain.ErrPublicationDenied
 	}
-	err := l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error { var err error; out, err = tx.Snapshot(ctx); return err })
+	err := l.Store.WithinMainline(ctx, a, func(tx Transaction, now time.Time) error {
+		var err error
+		out, err = timelineWithGate(ctx, tx, now)
+		return err
+	})
 	return out, err
 }
 
@@ -119,6 +127,15 @@ func (l Ledger) Report(ctx context.Context, a port.Authorization, id devops.Reso
 			}
 			if c.Phase == domain.RollingBack && state.Executor != nil && (state.Rollback == nil || !state.Rollback.Matches(*state.Enrollment, d)) {
 				return ErrStale
+			}
+			if c.Phase == domain.Deploying {
+				flow, _, err := tx.ReleaseFlow(ctx, state.ProjectID, "")
+				if err != nil {
+					return err
+				}
+				if flow.Controls(id) && (state.Deliveries[0].Candidate.RunID != c.RunID || !flow.AllowsDeployment(*state.Enrollment, d, c.Handoff, now)) {
+					return ErrStale
+				}
 			}
 			next, err := d.Advance(*state.Enrollment, c, now)
 			if err != nil {

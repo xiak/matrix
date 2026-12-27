@@ -461,6 +461,7 @@
               "REVISION_CHANGED",
               "NOT_ENROLLED",
               "AWAITING_MERGE",
+              "JOINT_RELEASE_PENDING",
               "EXECUTOR_PAUSED",
               "EXECUTOR_OFFLINE",
               "EXECUTOR_NOT_READY",
@@ -706,6 +707,9 @@
             "maxItems": 24,
             "type": "array"
           },
+          "deploymentHeld": {
+            "type": "boolean"
+          },
           "enrollment": {
             "$ref": "#/components/schemas/DeliveryEnrollment"
           },
@@ -815,6 +819,9 @@
             },
             "maxItems": 24,
             "type": "array"
+          },
+          "deploymentHeld": {
+            "type": "boolean"
           },
           "enrollment": {
             "$ref": "#/components/schemas/DeliveryEnrollment"
@@ -2311,6 +2318,347 @@
           "NOT_READY"
         ],
         "type": "string"
+      },
+      "ReleaseCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "applicationId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "attempt": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deploymentId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "generation": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "manifestDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "mergeCommit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "phase": {
+            "oneOf": [
+              {
+                "enum": [
+                  "PENDING",
+                  "BUILDING",
+                  "PUBLISHING",
+                  "PUBLISHED",
+                  "BUILD_FAILED",
+                  "PUBLISH_FAILED",
+                  "SUPERSEDED",
+                  "DEPLOYING",
+                  "DEPLOYED",
+                  "DEPLOY_FAILED",
+                  "ROLLING_BACK",
+                  "ROLLED_BACK",
+                  "ROLLBACK_FAILED"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "NONE"
+              }
+            ]
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "phase",
+          "pipelineId",
+          "repository"
+        ],
+        "type": "object"
+      },
+      "ReleaseCommand": {
+        "additionalProperties": false,
+        "description": "SAVE requires a graph. START requires the exact current inputs. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied.",
+        "properties": {
+          "action": {
+            "enum": [
+              "SAVE",
+              "ACTIVATE",
+              "DEACTIVATE",
+              "START",
+              "APPROVE",
+              "REJECT",
+              "CANCEL",
+              "RELEASE",
+              "RESET"
+            ],
+            "type": "string"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/ReleaseGraph"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseInput"
+            },
+            "maxItems": 8,
+            "minItems": 2,
+            "type": "array"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedVersion"
+        ],
+        "type": "object"
+      },
+      "ReleaseEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "on": {
+            "enum": [
+              "TRUE",
+              "FALSE"
+            ],
+            "type": "string"
+          },
+          "to": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "type": "object"
+      },
+      "ReleaseGraph": {
+        "additionalProperties": false,
+        "properties": {
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseEdge"
+            },
+            "maxItems": 32,
+            "minItems": 0,
+            "type": "array"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseNode"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "edges",
+          "nodes"
+        ],
+        "type": "object"
+      },
+      "ReleaseInput": {
+        "additionalProperties": false,
+        "properties": {
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pipelineId",
+          "runId"
+        ],
+        "type": "object"
+      },
+      "ReleaseNode": {
+        "additionalProperties": false,
+        "properties": {
+          "condition": {
+            "enum": [
+              "HAS_RETRY",
+              "ALL_FIRST_PASS"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "VERIFY",
+              "CONDITION",
+              "APPROVAL",
+              "STOP",
+              "RELEASE"
+            ],
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "x": {
+            "maximum": 4096,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "y": {
+            "maximum": 4096,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      },
+      "ReleaseStep": {
+        "additionalProperties": false,
+        "properties": {
+          "nodeId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "WAITING",
+              "SUCCEEDED",
+              "SKIPPED",
+              "BLOCKED",
+              "REJECTED",
+              "RUNNING",
+              "FAILED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "nodeId",
+          "state"
+        ],
+        "type": "object"
+      },
+      "ReleaseView": {
+        "additionalProperties": false,
+        "properties": {
+          "activatedBy": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "approvedBy": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "author": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseCandidate"
+            },
+            "maxItems": 16,
+            "minItems": 0,
+            "type": "array"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/ReleaseGraph"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "startedBy": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "state": {
+            "enum": [
+              "EMPTY",
+              "DRAFT",
+              "ARMED",
+              "WAITING_APPROVAL",
+              "APPROVED",
+              "BLOCKED",
+              "REJECTED",
+              "EXPIRED",
+              "RELEASING",
+              "SUCCEEDED",
+              "FAILED",
+              "CANCELLED"
+            ],
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseStep"
+            },
+            "maxItems": 16,
+            "minItems": 0,
+            "type": "array"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "candidates",
+          "projectId",
+          "state",
+          "steps",
+          "version"
+        ],
+        "type": "object"
       },
       "ReporterPolicy": {
         "enum": [
@@ -3864,6 +4212,134 @@
           }
         },
         "summary": "Get a DevOps project"
+      }
+    },
+    "/v1/projects/{projectId}/release-flow": {
+      "get": {
+        "operationId": "getReleaseFlow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseView"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect a project release and its verified multi-repository candidates"
+      },
+      "post": {
+        "description": "A unique Idempotency-Key per command is scoped to the current tenant, project and principal. An identical retry reads the latest authorized view.",
+        "operationId": "executeReleaseCommand",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseView"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Edit or advance a versioned project release"
       }
     },
     "/v1/repository-bindings": {

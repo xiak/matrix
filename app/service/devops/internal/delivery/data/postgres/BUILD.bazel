@@ -13,6 +13,7 @@ matrix_go_library(
         "executor.go",
         "ingress_read.go",
         "mainline.go",
+        "release_flow.go",
         "read.go",
         "readiness.go",
         "registration.go",

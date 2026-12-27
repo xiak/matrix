@@ -776,6 +776,68 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		return err
 	})
 
+	t.Run("project release fences edits and reauthorizes retries", func(t *testing.T) {
+		project := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
+		permit := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			d := auth(action, kind, id)
+			d.RequestID = project.RequestID
+			return d, nil
+		}
+		readProject := func() (mainline.ReleaseView, error) { return ledger.Release(ctx, projectID, project, nil, "", permit) }
+		initial, err := readProject()
+		if err != nil || initial.State != "EMPTY" || initial.Candidates == nil || initial.Steps == nil {
+			t.Fatalf("empty project: %v", err)
+		}
+		graph := domain.ReleaseGraph{
+			Nodes: []domain.ReleaseNode{{ID: "a", Kind: "VERIFY", Pipeline: pipelineID}, {ID: "b", Kind: "VERIFY", Pipeline: secondaryPipelineID}, {ID: "approval", Kind: "APPROVAL"}, {ID: "release", Kind: "RELEASE"}},
+			Edges: []domain.ReleaseEdge{{From: "a", To: "approval"}, {From: "b", To: "approval"}, {From: "approval", To: "release"}},
+		}
+		cmd := &domain.ReleaseCommand{Action: "SAVE", Expected: &initial.Version, Graph: &graph}
+		for range 2 {
+			view, err := ledger.Release(ctx, projectID, project, cmd, "save", permit)
+			if err != nil || view.Version != 1 || view.State != "DRAFT" || len(view.Candidates) != 2 || view.Candidates[0].Repository == "" {
+				t.Fatalf("save/retry %v, state %s", err, view.State)
+			}
+		}
+		graph.Nodes[0].X++
+		if _, err := ledger.Release(ctx, projectID, project, cmd, "save", permit); !errors.Is(err, mainline.ErrStale) {
+			t.Fatalf("rebound key %v", err)
+		}
+		if _, err := ledger.Release(ctx, projectID, project, cmd, "stale", permit); !errors.Is(err, domain.ErrFlowConflict) {
+			t.Fatalf("overwrote latest %v", err)
+		}
+		graph.Nodes[0].X--
+		denied := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			d, _ := permit(action, kind, id)
+			if id == secondaryPipelineID && action == iamv1.ActionDevOpsPipelineActivate {
+				d.Subject.ID = "someone-else"
+			}
+			return d, nil
+		}
+		if v, err := ledger.Release(ctx, projectID, project, cmd, "save", denied); !errors.Is(err, domain.ErrPublicationDenied) || v.Graph != nil {
+			t.Fatal("retry escaped exact identity check", err)
+		}
+		cross := authForTenant("tenant-invisible", project.Action, project.Resource.Kind, projectID)
+		if v, err := ledger.Release(ctx, projectID, cross, nil, "", permit); !errors.Is(err, domain.ErrPublicationDenied) || v.Graph != nil {
+			t.Fatal("read a different tenant", err)
+		}
+		latest, err := readProject()
+		if err != nil || latest.Version != 1 || latest.Graph.Nodes[0].X != 0 {
+			t.Fatal("stale edit was visible", err)
+		}
+		if _, err := ledger.Release(ctx, projectID, project, &domain.ReleaseCommand{Action: "ACTIVATE", Expected: &latest.Version}, "activate", permit); !errors.Is(err, domain.ErrInvalidFlow) {
+			t.Fatal("armed a duplicate source or an unbound target", err)
+		}
+		assertDenied(t, func() error {
+			_, err := pool.Exec(ctx, "DELETE FROM delivery.release_flow_versions WHERE false")
+			return err
+		})
+		assertDenied(t, func() error {
+			_, err := pool.Exec(ctx, "UPDATE delivery.release_flow_versions SET version=10 WHERE false")
+			return err
+		})
+	})
+
 	for index := 2; index <= 15; index++ {
 		command := sourceAdmissionCommand(
 			connectionID,
