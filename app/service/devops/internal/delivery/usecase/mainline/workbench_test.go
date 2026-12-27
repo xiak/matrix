@@ -91,6 +91,7 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 	}
 
 	h := domain.Handoff{SourceGeneration: 3, Previous: "old", Expected: 8, Generation: 4}
+	t.Run("split release authority on a signed candidate", func(t *testing.T) { checkReleaseAuthority(t, sources[0], members[0]) })
 	checkJointFence(t, state, members[0], key, h)
 	step(domain.Deploying, h, nil)
 	h.Operation, h.Revision, h.Observed = "deploy", "new", 9
@@ -99,6 +100,7 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 		t.Fatal(f)
 	}
 	state.Rollback = &domain.RollbackRequest{RunID: r.ID, ArtifactID: devops.ResourceID(v.ID), Deployment: "shop-web", Generation: 4, Previous: "old", Version: d.Version}
+	t.Run("rollback authority binds the observed deployment", func(t *testing.T) { checkRollbackAuthority(t, state, key) })
 	if f := project(); f.Reason != "ROLLBACK_REQUESTED" || f.Stages[rollbackStage].State != "WAITING" {
 		t.Fatal(f)
 	}
@@ -256,6 +258,258 @@ func (r *releaseFence) Append(_ context.Context, d domain.Delivery, _ domain.Sig
 	r.writes++
 	r.state.Deliveries[0] = d
 	return nil
+}
+
+// Use the same signed run as the workbench. Isolate the authorization
+// boundary after the graph has already selected its approval path.
+type releaseChecks struct {
+	releaseFence
+	source   ReleaseSource
+	proof    iam.ProjectReview
+	decision string
+}
+
+func (r *releaseChecks) WithinMainline(_ context.Context, _ port.Authorization, fn func(Transaction, time.Time) error) error {
+	return fn(r, time.Now().UTC())
+}
+func (r *releaseChecks) ReleaseSource(context.Context, devops.ResourceID, port.Authorization, devops.ResourceID) (ReleaseSource, error) {
+	return r.source, nil
+}
+func (r *releaseChecks) SaveRelease(_ context.Context, f domain.ReleaseFlow, action, _, _ string, decisions []string) error {
+	if action == "APPROVE" {
+		f.ReviewDecision = decisions[1]
+	}
+	if action == "RELEASE" && decisions[len(decisions)-1] != r.gate.ReviewDecision {
+		return domain.ErrPublicationDenied
+	}
+	r.gate = f
+	r.writes++
+	return nil
+}
+func (r *releaseChecks) VerifyProjectReview(_ context.Context, credential string, q iam.VerifyProjectReviewRequest) (iam.ProjectReview, error) {
+	if credential != "Bearer execute" || q.ReviewDecisionID != r.gate.ReviewDecision || q.ExecuteDecisionID != "execute-action" {
+		return iam.ProjectReview{}, port.ErrPermissionDenied
+	}
+	return r.proof, nil
+}
+func (r *releaseChecks) RollbackAuthority(context.Context, devops.ResourceID) (devops.ResourceID, bool, error) {
+	return r.state.ProjectID, r.gate.Enforced, nil
+}
+func (r *releaseChecks) RequestRollback(_ context.Context, req domain.RollbackRequest, decision string) error {
+	r.writes++
+	r.decision = decision
+	r.state.Rollback = &req
+	return nil
+}
+
+func releaseViewer(s Timeline, actor string) port.Authorization {
+	return port.Authorization{TenantID: s.Enrollment.Destination.Scope.TenantID, Subject: devops.SubjectRef{Kind: devops.SubjectUser, ID: actor}, DecisionID: actor + "-view", Action: iam.ActionDevOpsProjectRead, Resource: iam.ResourceReference{Kind: iam.ResourceDevOpsProject, ID: string(s.ProjectID)}, RequestID: "request", CorrelationID: "correlation"}
+}
+func TestProjectReleaseChecksOnlyTheRequestedActionBeforeMutating(t *testing.T) {
+	v := uint64(7)
+	digest := domain.ContentDigest([]byte("snapshot"))
+	graph := &domain.ReleaseGraph{Nodes: []domain.ReleaseNode{{ID: "verify", Kind: "VERIFY", Pipeline: "freight"}}, Edges: []domain.ReleaseEdge{}}
+	commands := []struct {
+		command domain.ReleaseCommand
+		want    iam.Action
+	}{
+		{domain.ReleaseCommand{Action: "SAVE", Graph: graph}, iam.ActionDevOpsReleaseEdit},
+		{domain.ReleaseCommand{Action: "ACTIVATE"}, iam.ActionDevOpsReleaseActivate},
+		{domain.ReleaseCommand{Action: "DEACTIVATE"}, iam.ActionDevOpsReleaseActivate},
+		{domain.ReleaseCommand{Action: "START", Inputs: []domain.ReleaseInput{{Pipeline: "freight", Run: "a"}, {Pipeline: "tax", Run: "b"}}}, iam.ActionDevOpsReleaseStart},
+		{domain.ReleaseCommand{Action: "APPROVE", Reason: "ready", Digest: digest}, iam.ActionDevOpsReleaseReview},
+		{domain.ReleaseCommand{Action: "REJECT", Reason: "stop", Digest: digest}, iam.ActionDevOpsReleaseReview},
+		{domain.ReleaseCommand{Action: "RELEASE", Digest: digest}, iam.ActionDevOpsReleaseExecute},
+		{domain.ReleaseCommand{Action: "CANCEL", Reason: "stop", Digest: digest}, iam.ActionDevOpsReleaseCancel},
+		{domain.ReleaseCommand{Action: "RESET"}, iam.ActionDevOpsReleaseReset},
+	}
+	r := &releaseChecks{}
+	r.gate = domain.ReleaseFlow{Project: "shop", Version: v, Enforced: true, State: "ARMED", Graph: graph}
+	l := Ledger{Store: r}
+	viewer := port.Authorization{TenantID: "tenant", Subject: devops.SubjectRef{Kind: devops.SubjectUser, ID: "operator"}, DecisionID: "read", Action: iam.ActionDevOpsProjectRead, Resource: iam.ResourceReference{Kind: iam.ResourceDevOpsProject, ID: "shop"}, RequestID: "request", CorrelationID: "trace"}
+	for _, tc := range commands {
+		t.Run(tc.command.Action, func(t *testing.T) {
+			tc.command.Expected = &v
+			seen := false
+			_, err := l.Release(t.Context(), "", "shop", viewer, &tc.command, "key", func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+				if action != tc.want || kind != iam.ResourceDevOpsProject || id != "shop" {
+					t.Fatalf("unexpected action %s %s %s", action, kind, id)
+				}
+				seen = true
+				return port.Authorization{}, port.ErrPermissionDenied
+			})
+			if !seen || !errors.Is(err, port.ErrPermissionDenied) || r.writes != 0 {
+				t.Fatalf("unprotected %s: %v", tc.command.Action, err)
+			}
+		})
+	}
+	grant := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+		d := viewer
+		d.Action = action
+		d.Resource = iam.ResourceReference{Kind: kind, ID: string(id)}
+		d.DecisionID = "allowed"
+		return d, nil
+	}
+	command := EnforceReleasePermissions{Action: "ENFORCE", Expected: &v, Confirm: "shop"}
+	if _, err := l.EnforcePermissions(t.Context(), "shop", viewer, command, "mode", grant); !errors.Is(err, ErrStale) {
+		t.Fatal("in-flight adoption", err)
+	}
+	l.SalesClosed = true
+	if _, err := l.EnforcePermissions(t.Context(), "shop", viewer, command, "mode", grant); !errors.Is(err, domain.ErrPublicationDenied) {
+		t.Fatal("closed product adoption", err)
+	}
+	l.SalesClosed = false
+	r.gate.State = "DRAFT"
+	r.gate.Enforced = false
+	_, err := l.Release(t.Context(), "", "shop", viewer, &domain.ReleaseCommand{Action: "SAVE", Expected: &v, Graph: graph}, "edit", func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+		if action == iam.ActionDevOpsPipelineActivate {
+			r.gate.Enforced = true
+		}
+		return grant(action, kind, id)
+	})
+	if !errors.Is(err, ErrStale) || r.writes != 0 {
+		t.Fatal("cutover race admitted old writer", err)
+	}
+}
+
+func checkReleaseAuthority(t *testing.T, source ReleaseSource, m domain.ReleaseMember) {
+	t.Helper()
+	s := source.Timeline
+	r := &releaseChecks{source: source}
+	r.gate = domain.ReleaseFlow{Project: s.ProjectID, Enforced: true, Version: 4, State: "WAITING_APPROVAL", Author: "editor", ActivatedBy: "activator", StartedBy: "starter", Digest: domain.ContentDigest([]byte("frozen")), Expires: time.Now().Add(time.Hour), Members: []domain.ReleaseMember{m}, Graph: &domain.ReleaseGraph{Nodes: []domain.ReleaseNode{{ID: "source", Kind: "VERIFY", Pipeline: s.PipelineID}, {ID: "review", Kind: "APPROVAL"}, {ID: "release", Kind: "RELEASE"}}}}
+	l := Ledger{Store: r, Reviews: r}
+	viewer := releaseViewer(s, "reviewer")
+	allowed := iam.ActionDevOpsReleaseReview
+	permit := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+		if action != allowed && action != iam.ActionDevOpsPipelineRead {
+			return port.Authorization{}, port.ErrPermissionDenied
+		}
+		d := viewer
+		d.Action, d.Resource, d.DecisionID = action, iam.ResourceReference{Kind: kind, ID: string(id)}, viewer.Subject.ID+"-action"
+		if action == iam.ActionDevOpsPipelineRead {
+			d.DecisionID = viewer.Subject.ID + "-member"
+		}
+		return d, nil
+	}
+	approve := domain.ReleaseCommand{Action: "APPROVE", Expected: &r.gate.Version, Digest: r.gate.Digest, Reason: "reviewed"}
+	apply := func(c domain.ReleaseCommand, want error) {
+		t.Helper()
+		_, err := l.Release(t.Context(), "Bearer "+viewer.Subject.ID, s.ProjectID, viewer, &c, c.Action, permit)
+		if !errors.Is(err, want) {
+			t.Fatalf("%s %s: %v want %v", viewer.Subject.ID, c.Action, err, want)
+		}
+	}
+	for _, actor := range []string{"editor", "starter", "activator"} {
+		viewer = releaseViewer(s, actor)
+		apply(approve, domain.ErrPublicationDenied)
+	}
+	viewer = releaseViewer(s, "reviewer")
+	allowed = iam.ActionDevOpsPipelineActivate
+	apply(approve, port.ErrPermissionDenied)
+	allowed = iam.ActionDevOpsReleaseReview
+	apply(approve, nil)
+	if r.writes != 1 || r.gate.ApprovedBy != "reviewer" || r.gate.ReviewDecision != "reviewer-action" {
+		t.Fatal("approval lost exact receipt")
+	}
+	execute := domain.ReleaseCommand{Action: "RELEASE", Expected: &r.gate.Version, Digest: r.gate.Digest}
+	apply(execute, port.ErrPermissionDenied)
+	viewer = releaseViewer(s, "execute")
+	allowed = iam.ActionDevOpsReleaseExecute
+	apply(execute, domain.ErrPublicationDenied)
+	proof := iam.ProjectReview{TenantID: iam.AccountID(viewer.TenantID), ProjectID: string(s.ProjectID), ViewerDecisionID: viewer.DecisionID, ExecuteDecisionID: "execute-action", ReviewDecisionID: "reviewer-action", ReviewerID: "reviewer"}
+	for _, change := range []func(*iam.ProjectReview){
+		func(p *iam.ProjectReview) { p.TenantID = "other" }, func(p *iam.ProjectReview) { p.ProjectID = "other" },
+		func(p *iam.ProjectReview) { p.ReviewerID = "editor" }, func(p *iam.ProjectReview) { p.ReviewDecisionID = "another" },
+		func(p *iam.ProjectReview) { p.ExecuteDecisionID = "another" }, func(p *iam.ProjectReview) { p.ViewerDecisionID = "another" },
+	} {
+		r.proof = proof
+		change(&r.proof)
+		apply(execute, domain.ErrPublicationDenied)
+	}
+	r.proof = proof
+	bad := execute
+	bad.Digest = domain.ContentDigest([]byte("changed"))
+	apply(bad, ErrStale)
+	if r.writes != 1 {
+		t.Fatal("release without proof")
+	}
+	apply(execute, nil)
+	if r.writes != 2 || r.gate.State != "RELEASING" {
+		t.Fatal("no release after exact approval verification")
+	}
+}
+
+func checkRollbackAuthority(t *testing.T, s Timeline, key ed25519.PrivateKey) {
+	t.Helper()
+	expected := *s.Rollback
+	s.Rollback = nil
+	s.Executor = &ExecutorStatus{}
+	r := &releaseChecks{}
+	r.state = s
+	r.gate.Enforced = true
+	l := Ledger{Store: r}
+	actor := releaseViewer(s, "on-call")
+	actor.Action = iam.ActionDevOpsPipelineRead
+	actor.Resource = iam.ResourceReference{Kind: iam.ResourcePipeline, ID: string(s.PipelineID)}
+	allowed := iam.ActionDevOpsPipelineActivate
+	permit := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+		if action != allowed && action != iam.ActionDevOpsProjectRead {
+			return port.Authorization{}, port.ErrPermissionDenied
+		}
+		if kind != iam.ResourceDevOpsProject || id != s.ProjectID {
+			t.Fatal("wrong project")
+		}
+		d := actor
+		d.Action = action
+		d.Resource = iam.ResourceReference{Kind: kind, ID: string(id)}
+		d.DecisionID = "on-call-" + string(action)
+		return d, nil
+	}
+	request := func(q domain.RollbackRequest, want error) {
+		t.Helper()
+		if err := l.RequestRollback(t.Context(), actor, s.PipelineID, q, permit); !errors.Is(err, want) {
+			t.Fatalf("rollback %v want %v", err, want)
+		}
+	}
+	// Even a valid transition signature cannot stand in for a registered
+	// executor and the user request after adoption.
+	r.state.Executor = nil
+	delivery := s.Deliveries[0]
+	h := delivery.Handoff
+	start := domain.Transition{Phase: domain.RollingBack, RunID: expected.RunID, Commit: delivery.Candidate.Commit, Expected: expected.Version,
+		Handoff: domain.Handoff{SourceGeneration: h.SourceGeneration, Previous: h.Previous, Expected: h.Observed, Generation: h.Generation + 1}}
+	signed := domain.SignedTransition{Change: start, Signature: hex.EncodeToString(ed25519.Sign(key, start.SigningBytes(*s.Enrollment)))}
+	signer := actor
+	signer.Action = iam.ActionDevOpsPipelineActivate
+	if signed.Verify(*s.Enrollment) != nil {
+		t.Fatal("invalid rollback fixture")
+	}
+	if _, err := l.Report(t.Context(), signer, s.PipelineID, signed); !errors.Is(err, ErrStale) {
+		t.Fatal("direct rollback without registration", err)
+	}
+	r.state.Executor = s.Executor
+	request(expected, port.ErrPermissionDenied)
+	actor.Action = iam.ActionDevOpsPipelineActivate
+	request(expected, domain.ErrPublicationDenied)
+	actor.Action = iam.ActionDevOpsPipelineRead
+	allowed = iam.ActionDevOpsReleaseRollback
+	stale := expected
+	stale.Generation++
+	request(stale, ErrStale)
+	request(expected, nil)
+	request(expected, nil)
+	allowed = iam.ActionDevOpsReleaseExecute
+	request(expected, port.ErrPermissionDenied)
+	if r.writes != 1 || r.decision != "on-call-devops.release.rollback" {
+		t.Fatal("rollback decision not bound exactly once")
+	}
+	r.gate.Enforced = false
+	r.state.Rollback = nil
+	actor.Action = iam.ActionDevOpsPipelineActivate
+	request(expected, nil)
+	if r.writes != 2 || r.decision != "" {
+		t.Fatal("legacy executor rollback changed")
+	}
 }
 
 func checkJointFence(t *testing.T, state Timeline, member domain.ReleaseMember, key ed25519.PrivateKey, h domain.Handoff) {

@@ -1114,7 +1114,8 @@ func TestReleasePermissionPreviewIsSelfOnlyVersionedAndReadOnly(t *testing.T) {
 		}
 		return preview
 	}
-	call("POST", "", false, 405)
+	call("DELETE", "", false, 405)
+	call("POST", "", false, 400)
 	call("GET", "?user=other", false, 400)
 	call("GET", "", true, 400)
 	if viewer.calls != 0 {

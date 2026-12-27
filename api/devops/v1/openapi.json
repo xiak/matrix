@@ -895,6 +895,31 @@
         ],
         "type": "object"
       },
+      "EnforceReleasePermissions": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "ENFORCE"
+            ],
+            "type": "string"
+          },
+          "confirmProjectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "confirmProjectId",
+          "expectedVersion"
+        ],
+        "type": "object"
+      },
       "ErrorCode": {
         "enum": [
           "INVALID_ARGUMENT",
@@ -3379,6 +3404,31 @@
         ],
         "type": "object"
       },
+      "ReleaseEnforcement": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "ENFORCED"
+            ],
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mode",
+          "projectId",
+          "version"
+        ],
+        "type": "object"
+      },
       "ReleaseGraph": {
         "additionalProperties": false,
         "properties": {
@@ -3508,7 +3558,10 @@
             "type": "boolean"
           },
           "mode": {
-            "const": "PREVIEW",
+            "enum": [
+              "PREVIEW",
+              "ENFORCED"
+            ],
             "type": "string"
           },
           "permissions": {
@@ -5563,6 +5616,76 @@
           }
         },
         "summary": "Compare the current viewer's IAM grants on a saved flow. A preview cannot authorize any command."
+      },
+      "post": {
+        "description": "A unique Idempotency-Key per command is scoped to the current tenant, project and principal. An identical retry reads the latest authorized view.",
+        "operationId": "enforceReleasePermissions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnforceReleasePermissions"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseEnforcement"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Adopt project permissions once on an empty flow or saved draft. Requires both current control and project release activation."
       }
     },
     "/v1/repository-bindings": {

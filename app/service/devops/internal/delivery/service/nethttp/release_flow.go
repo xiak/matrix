@@ -12,12 +12,28 @@ import (
 )
 
 func (v *handler) releasePermissions(w http.ResponseWriter, r *http.Request) {
-	if !v.acceptEnvelope(w, r, http.MethodGet, false) {
+	method := http.MethodGet
+	if r.Method == http.MethodPost {
+		method = http.MethodPost
+	}
+	if !v.acceptEnvelope(w, r, method, method == http.MethodPost) {
 		return
 	}
 	id, ok := pathID(w, r, "projectId")
 	if !ok {
 		return
+	}
+	var key string
+	var command mainline.EnforceReleasePermissions
+	if method == http.MethodPost {
+		key, ok = idempotencyKey(w, r)
+		if !ok {
+			return
+		}
+		command, ok = decodeJSON[mainline.EnforceReleasePermissions](w, r)
+		if !ok {
+			return
+		}
 	}
 	viewer, ok := v.authorize(w, r, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, id)
 	if !ok {
@@ -27,9 +43,16 @@ func (v *handler) releasePermissions(w http.ResponseWriter, r *http.Request) {
 		writeDelivery(w, r, nil, mainline.ErrStale)
 		return
 	}
-	result, err := v.config.Mainline.ReleasePermissions(r.Context(), id, viewer, func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
+	authorize := func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
 		return v.authorizeRelated(r, viewer, action, kind, target)
-	})
+	}
+	var result any
+	var err error
+	if method == http.MethodPost {
+		result, err = v.config.Mainline.EnforcePermissions(r.Context(), id, viewer, command, key, authorize)
+	} else {
+		result, err = v.config.Mainline.ReleasePermissions(r.Context(), id, viewer, authorize)
+	}
 	if errors.Is(err, port.ErrUnauthenticated) || errors.Is(err, port.ErrPermissionDenied) {
 		writeAuthorizationError(w, requestID(r), err)
 		return
@@ -70,7 +93,7 @@ func (v *handler) releaseFlow(w http.ResponseWriter, r *http.Request) {
 		writeDelivery(w, r, nil, mainline.ErrStale)
 		return
 	}
-	result, err := v.config.Mainline.Release(r.Context(), id, project, command, key, func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
+	result, err := v.config.Mainline.Release(r.Context(), r.Header.Get("Authorization"), id, project, command, key, func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
 		var decision port.Authorization
 		decision, ok = v.authorize(w, r, action, kind, target)
 		if !ok {
@@ -78,6 +101,10 @@ func (v *handler) releaseFlow(w http.ResponseWriter, r *http.Request) {
 		}
 		return decision, nil
 	})
+	if ok && (errors.Is(err, port.ErrPermissionDenied) || errors.Is(err, port.ErrUnauthenticated)) {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
 	if ok {
 		if err == nil {
 			result.Actors = v.config.Mainline.ReleaseActors(r.Context(), r.Header.Get("Authorization"), project, result)

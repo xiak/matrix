@@ -120,6 +120,11 @@ type PoolDelegations interface {
 	AuthorizeVerification(context.Context, iamv1.WorkloadRoleBinding, iamv1.Action, string) (iamv1.AuthorizationDecision, error)
 }
 
+// ProjectReviews verifies an existing approval for the current execution.
+type ProjectReviews interface {
+	VerifyProjectReview(context.Context, string, iamv1.VerifyProjectReviewRequest) (iamv1.ProjectReview, error)
+}
+
 // ProjectActors resolves decision evidence, never arbitrary principal IDs.
 type ProjectActors interface {
 	ResolveProjectActors(context.Context, string, iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error)

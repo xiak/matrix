@@ -171,7 +171,8 @@ func buildPaths() object {
 		"/v1/source-connections/{sourceConnectionId}/pool-delegation": object{
 			"get":  deliveryOperation("planPoolObserver", "Inspect the signed template and current consent for the configured pool", "", "PoolDelegationPlan"),
 			"post": deliveryOperation("delegatePoolObserver", "Bind, check or revoke one read-only pool observer", "PoolDelegationCommand", "PoolDelegationReceipt")},
-		"/v1/projects/{projectId}/release-permissions":    object{"get": deliveryOperation("previewReleasePermissions", "Compare the current viewer's IAM grants on a saved flow. A preview cannot authorize any command.", "", "ReleasePermissionPreview")},
+		"/v1/projects/{projectId}/release-permissions": object{"get": deliveryOperation("previewReleasePermissions", "Compare the current viewer's IAM grants on a saved flow. A preview cannot authorize any command.", "", "ReleasePermissionPreview"),
+			"post": deliveryOperation("enforceReleasePermissions", "Adopt project permissions once on an empty flow or saved draft. Requires both current control and project release activation.", "EnforceReleasePermissions", "ReleaseEnforcement")},
 		"/v1/projects/{projectId}/release-flow":           object{"get": deliveryOperation("getReleaseFlow", "Inspect a project release and its verified multi-repository candidates", "", "ReleaseView"), "post": deliveryOperation("executeReleaseCommand", "Edit or advance a versioned project release", "ReleaseCommand", "ReleaseView")},
 		"/v1/pipelines/{pipelineId}/delivery":             object{"get": deliveryOperation("getDeliveryTimeline", "Read recent verification, publication and artifact history", "", "DeliveryRead")},
 		"/v1/pipelines/{pipelineId}/delivery/activate":    object{"post": deliveryOperation("activateDelivery", "Bind a destination and receipt signing key to the current revision", "DeliveryEnrollment", "DeliveryEnrollment")},
@@ -663,7 +664,7 @@ func deliveryOperation(name, summary, input, output string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "413", "415", "500", "503")
 	responses["200"] = response("Authorized delivery state.", output, nil)
 	params := []any{openapi31.PathIDParameter("pipelineId")}
-	if output == "ReleaseView" || output == "ReleasePermissionPreview" {
+	if output == "ReleaseView" || output == "ReleasePermissionPreview" || output == "ReleaseEnforcement" {
 		params = []any{openapi31.PathIDParameter("projectId")}
 	}
 	if output == "PoolDelegationPlan" || output == "PoolDelegationReceipt" || output == "PoolHeartbeatPlan" || output == "PoolHeartbeatReceipt" || output == "PoolClaimPlan" || output == "PoolReceiptPlan" || output == "PoolVerificationReceipt" {
@@ -687,7 +688,7 @@ func deliveryOperation(name, summary, input, output string) object {
 	if input == "PoolDelegationCommand" {
 		op["description"] = "Use an Idempotency-Key per command. Confirm the exact workload and template digest for BIND. For REVOKE send the binding ID instead of the digest. A failed verification does not undo consent."
 	}
-	if input == "ReleaseCommand" {
+	if input == "ReleaseCommand" || input == "EnforceReleasePermissions" {
 		op["description"] = "A unique Idempotency-Key per command is scoped to the current tenant, project and principal. An identical retry reads the latest authorized view."
 	}
 	op["parameters"] = params
@@ -798,7 +799,9 @@ func deliverySchemas(s object) {
 	}
 	closed("PoolDelegationReceipt", object{"bindingId": bindingID, "workloadId": workloadID, "status": enum("ACTIVE", "REVOKED"), "verification": enum("VERIFIED", "DENIED", "UNAVAILABLE", "NOT_APPLICABLE"), "observation": ref("PoolObservation")}, "observation")
 	closed("ReleasePermission", object{"action": enum("devops.release.edit", "devops.release.activate", "devops.release.start", "devops.release.review", "devops.release.execute", "devops.release.cancel", "devops.release.reset", "devops.release.rollback"), "granted": object{"type": "boolean"}})
-	closed("ReleasePermissionPreview", object{"projectId": id, "version": n, "mode": object{"type": "string", "const": "PREVIEW"}, "pipelineCount": object{"type": "integer", "minimum": 0, "maximum": 16},
+	closed("EnforceReleasePermissions", object{"action": enum("ENFORCE"), "expectedVersion": n, "confirmProjectId": id})
+	closed("ReleaseEnforcement", object{"projectId": id, "version": n, "mode": enum("ENFORCED")})
+	closed("ReleasePermissionPreview", object{"projectId": id, "version": n, "mode": enum("PREVIEW", "ENFORCED"), "pipelineCount": object{"type": "integer", "minimum": 0, "maximum": 16},
 		"currentAction": enum("devops.pipeline.activate", "devops.project.create"), "currentGranted": object{"type": "boolean"}, "permissions": list("ReleasePermission", 8, 8)})
 	closed("ReleaseGraph", object{"nodes": list("ReleaseNode", 1, 16), "edges": list("ReleaseEdge", 0, 32)})
 	closed("ReleaseInput", object{"pipelineId": id, "runId": run})

@@ -43,17 +43,17 @@ func (v *handler) delivery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (v *handler) activateDelivery(w http.ResponseWriter, r *http.Request) {
-	mutateDelivery(v, w, r, func(a port.Authorization, id devops.ResourceID, e domain.Enrollment) (any, error) {
+	mutateDelivery(v, w, r, iam.ActionDevOpsPipelineActivate, func(a port.Authorization, id devops.ResourceID, e domain.Enrollment) (any, error) {
 		return e, v.config.Mainline.Activate(r.Context(), a, id, e)
 	})
 }
 func (v *handler) transition(w http.ResponseWriter, r *http.Request) {
-	mutateDelivery(v, w, r, func(a port.Authorization, id devops.ResourceID, s domain.SignedTransition) (any, error) {
+	mutateDelivery(v, w, r, iam.ActionDevOpsPipelineActivate, func(a port.Authorization, id devops.ResourceID, s domain.SignedTransition) (any, error) {
 		return v.config.Mainline.Report(r.Context(), a, id, s)
 	})
 }
 
-func mutateDelivery[T any](v *handler, w http.ResponseWriter, r *http.Request, apply func(port.Authorization, devops.ResourceID, T) (any, error)) {
+func mutateDelivery[T any](v *handler, w http.ResponseWriter, r *http.Request, action iam.Action, apply func(port.Authorization, devops.ResourceID, T) (any, error)) {
 	if !v.acceptEnvelope(w, r, http.MethodPost, true) {
 		return
 	}
@@ -65,7 +65,26 @@ func mutateDelivery[T any](v *handler, w http.ResponseWriter, r *http.Request, a
 	if !ok {
 		return
 	}
-	a, ok := v.authorize(w, r, iam.ActionDevOpsPipelineActivate, iam.ResourcePipeline, id)
+	q, ok := authorizationRequestFor(w, r, action, iam.ResourcePipeline, id, false)
+	if !ok {
+		return
+	}
+	var a port.Authorization
+	if action == iam.ActionDevOpsPipelineRead {
+		// Legacy executor owners can request rollback with activation alone.
+		// A read denial is never authorization on an enforced project.
+		var err error
+		a, err = v.authorizer.Authorize(r.Context(), q)
+		if errors.Is(err, port.ErrActionDenied) {
+			q.Action = iam.ActionDevOpsPipelineActivate
+			a, ok = v.decideAuthorization(w, r, q)
+		} else if err != nil || port.ValidateDecision(a, q) != nil {
+			writeAuthorizationError(w, requestID(r), err)
+			return
+		}
+	} else {
+		a, ok = v.decideAuthorization(w, r, q)
+	}
 	if !ok {
 		return
 	}
@@ -83,6 +102,10 @@ func mutateDelivery[T any](v *handler, w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	result, err := apply(a, id, body)
+	if errors.Is(err, port.ErrPermissionDenied) || errors.Is(err, port.ErrUnauthenticated) {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
 	writeDelivery(w, r, result, err)
 }
 
@@ -172,8 +195,10 @@ func (v *handler) assignExecutor(w http.ResponseWriter, r *http.Request) {
 }
 
 func (v *handler) rollback(w http.ResponseWriter, r *http.Request) {
-	mutateDelivery(v, w, r, func(a port.Authorization, id devops.ResourceID, c domain.RollbackRequest) (any, error) {
-		return c, v.config.Mainline.RequestRollback(r.Context(), a, id, c)
+	mutateDelivery(v, w, r, iam.ActionDevOpsPipelineRead, func(a port.Authorization, id devops.ResourceID, c domain.RollbackRequest) (any, error) {
+		return c, v.config.Mainline.RequestRollback(r.Context(), a, id, c, func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
+			return v.authorizeRelated(r, a, action, kind, target)
+		})
 	})
 }
 

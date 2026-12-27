@@ -151,7 +151,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ledger := &mainline.Ledger{Store: repository, Actors: authorizer, PoolGrants: authorizer, PoolReader: repository, NodeReports: probes, SalesClosed: closed,
+	ledger := &mainline.Ledger{Store: repository, Actors: authorizer, Reviews: authorizer, PoolGrants: authorizer, PoolReader: repository, NodeReports: probes, SalesClosed: closed,
 		Heartbeats: heartbeats, Renewals: repository, Verifications: repository}
 	handler, err := devopshttp.NewHandler(authorizer, workflow, devopshttp.Config{
 		Mainline:      ledger,

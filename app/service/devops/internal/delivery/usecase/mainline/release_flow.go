@@ -184,6 +184,9 @@ func (l Ledger) ReleasePermissions(ctx context.Context, project devops.ResourceI
 	}
 	result := ReleasePermissionPreview{Project: project, Version: flow.Version, Mode: "PREVIEW", PipelineCount: len(ids),
 		CurrentAction: iam.ActionDevOpsPipelineActivate, CurrentGranted: true}
+	if flow.Enforced {
+		result.Mode = "ENFORCED"
+	}
 	for _, id := range ids {
 		readable, err := query(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, id)
 		if err != nil {
@@ -226,13 +229,64 @@ func (l Ledger) ReleasePermissions(ctx context.Context, project devops.ResourceI
 	if err != nil {
 		return empty, err
 	}
-	if current.Version != flow.Version {
+	if current.Version != flow.Version || current.Enforced != flow.Enforced {
 		return empty, ErrStale
 	}
 	return result, nil
 }
 
-func (l Ledger) Release(ctx context.Context, project devops.ResourceID, a port.Authorization, cmd *domain.ReleaseCommand, key string, authorize ReleaseAuthorization) (ReleaseView, error) {
+// ReleasePermissionFor maps business commands, never client-supplied IAM actions.
+func ReleasePermissionFor(command string) iam.Action {
+	switch command {
+	case "SAVE":
+		return iam.ActionDevOpsReleaseEdit
+	case "ACTIVATE", "DEACTIVATE":
+		return iam.ActionDevOpsReleaseActivate
+	case "START":
+		return iam.ActionDevOpsReleaseStart
+	case "APPROVE", "REJECT":
+		return iam.ActionDevOpsReleaseReview
+	case "RELEASE":
+		return iam.ActionDevOpsReleaseExecute
+	case "CANCEL":
+		return iam.ActionDevOpsReleaseCancel
+	case "RESET":
+		return iam.ActionDevOpsReleaseReset
+	}
+	return ""
+}
+
+type EnforceReleasePermissions struct {
+	Action   string            `json:"action"`
+	Expected *uint64           `json:"expectedVersion"`
+	Confirm  devops.ResourceID `json:"confirmProjectId"`
+}
+
+type ReleaseEnforcement struct {
+	Project devops.ResourceID `json:"projectId"`
+	Version uint64            `json:"version"`
+	Mode    string            `json:"mode"`
+}
+
+func (l Ledger) EnforcePermissions(ctx context.Context, project devops.ResourceID, a port.Authorization, cmd EnforceReleasePermissions, key string, authorize ReleaseAuthorization) (ReleaseEnforcement, error) {
+	if cmd.Action != "ENFORCE" || cmd.Expected == nil || *cmd.Expected > devops.MaximumContractInteger || cmd.Confirm != project || key == "" {
+		return ReleaseEnforcement{}, domain.ErrInvalidFlow
+	}
+	if l.SalesClosed || a.Subject.Kind != devops.SubjectUser {
+		return ReleaseEnforcement{}, domain.ErrPublicationDenied
+	}
+	v, err := l.release(ctx, "", project, a, nil, cmd.Expected, key, authorize)
+	if err != nil {
+		return ReleaseEnforcement{}, err
+	}
+	return ReleaseEnforcement{Project: v.Project, Version: v.Version, Mode: "ENFORCED"}, nil
+}
+
+func (l Ledger) Release(ctx context.Context, credential string, project devops.ResourceID, a port.Authorization, cmd *domain.ReleaseCommand, key string, authorize ReleaseAuthorization) (ReleaseView, error) {
+	return l.release(ctx, credential, project, a, cmd, nil, key, authorize)
+}
+
+func (l Ledger) release(ctx context.Context, credential string, project devops.ResourceID, a port.Authorization, cmd *domain.ReleaseCommand, cutover *uint64, key string, authorize ReleaseAuthorization) (ReleaseView, error) {
 	var out ReleaseView
 	if port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project) != nil {
 		return out, domain.ErrPublicationDenied
@@ -248,16 +302,20 @@ func (l Ledger) Release(ctx context.Context, project devops.ResourceID, a port.A
 		raw, _ := json.Marshal(cmd)
 		requestDigest, keyDigest = domain.ContentDigest(raw), domain.ContentDigest([]byte(key))
 	}
+	var retry string
 	var before domain.ReleaseFlow
 	err := l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
 		var err error
-		before, _, err = tx.ReleaseFlow(ctx, project, "")
+		before, retry, err = tx.ReleaseFlow(ctx, project, keyDigest)
 		return err
 	})
 	if err != nil {
 		return out, err
 	}
 	var ids []devops.ResourceID
+	if before.Project != project {
+		return out, domain.ErrPublicationDenied
+	}
 	if before.Graph != nil {
 		ids = before.Graph.Pipelines()
 	}
@@ -282,7 +340,26 @@ func (l Ledger) Release(ctx context.Context, project devops.ResourceID, a port.A
 		decisions = append(decisions, d.DecisionID)
 		return nil
 	}
-	if len(ids) == 0 && cmd != nil {
+	// The first two references always identify the viewer and the exact
+	// project action in enforced mode. Pipeline membership still requires
+	// independent read permission on the old and proposed graphs.
+	legacy := cutover != nil || cmd != nil && !before.Enforced
+	if cutover != nil || cmd != nil && before.Enforced {
+		action := iam.ActionDevOpsReleaseActivate
+		if cmd != nil {
+			action = ReleasePermissionFor(cmd.Action)
+		}
+		if action == "" {
+			return out, domain.ErrPublicationDenied
+		}
+		if err := authorizeOne(action, iam.ResourceDevOpsProject, project); err != nil {
+			return out, err
+		}
+		if decisions[1] == a.DecisionID {
+			return out, domain.ErrPublicationDenied
+		}
+	}
+	if len(ids) == 0 && legacy {
 		if err := authorizeOne(iam.ActionDevOpsProjectCreate, iam.ResourceDevOpsProject, project); err != nil {
 			return out, err
 		}
@@ -291,19 +368,45 @@ func (l Ledger) Release(ctx context.Context, project devops.ResourceID, a port.A
 		if err := authorizeOne(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, id); err != nil {
 			return out, err
 		}
-		if cmd != nil {
+		if legacy {
 			if err := authorizeOne(iam.ActionDevOpsPipelineActivate, iam.ResourcePipeline, id); err != nil {
 				return out, err
 			}
 		}
+	}
+	// Recheck the immutable APPROVE receipt using today's effective IAM
+	// policy. Neither the browser nor the execute user chooses a reviewer.
+	if cmd != nil && cmd.Action == "RELEASE" && before.Enforced && retry == "" && before.State == "APPROVED" {
+		if *cmd.Expected != before.Version || cmd.Digest != before.Digest {
+			return out, ErrStale
+		}
+		if before.ReviewDecision == "" || before.ApprovedBy == "" || l.Reviews == nil || credential == "" {
+			return out, domain.ErrPublicationDenied
+		}
+		q := iam.VerifyProjectReviewRequest{ProjectID: string(project), ViewerDecisionID: a.DecisionID, ExecuteDecisionID: decisions[1], ReviewDecisionID: before.ReviewDecision}
+		proof, err := l.Reviews.VerifyProjectReview(ctx, credential, q)
+		if err != nil {
+			return out, err
+		}
+		if !iam.MatchesProjectReview(q, string(a.TenantID), before.ApprovedBy, proof) {
+			return out, domain.ErrPublicationDenied
+		}
+		decisions = append(decisions, before.ReviewDecision)
 	}
 	err = l.Store.WithinMainline(ctx, a, func(tx Transaction, now time.Time) error {
 		f, prior, err := tx.ReleaseFlow(ctx, project, keyDigest)
 		if err != nil {
 			return err
 		}
-		if f.Version != before.Version || prior != "" && prior != requestDigest {
+		if f.Project != project || f.Enforced != before.Enforced || f.Version != before.Version || prior != retry || prior != "" && prior != requestDigest {
 			return ErrStale
+		}
+		if cutover != nil {
+			if f.Version != *cutover || (f.State != "EMPTY" && f.State != "DRAFT") {
+				return ErrStale
+			}
+			out.Project, out.Version = project, f.Version
+			return tx.EnforceRelease(ctx, project, f.Version, domain.ContentDigest([]byte(key)), decisions)
 		}
 		graph := f.Graph
 		if prior == "" && cmd != nil && cmd.Graph != nil {

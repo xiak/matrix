@@ -125,12 +125,24 @@ func (t mainlineTx) Register(ctx context.Context, p domain.ExecutorProfile) erro
 	return err
 }
 
-func (t mainlineTx) RequestRollback(ctx context.Context, r domain.RollbackRequest) error {
-	result, err := t.tx.Exec(ctx, `INSERT INTO delivery.rollback_requests(tenant_id,pipeline_id,revision_digest,run_id,principal,document,decision_id,request_id)
- SELECT a.tenant_id,a.pipeline_id,a.revision_digest,$3,x.principal,$4,$5,$6 FROM delivery.executor_assignments a
+func (t mainlineTx) RollbackAuthority(ctx context.Context, id devops.ResourceID) (devops.ResourceID, bool, error) {
+	var project devops.ResourceID
+	var enforced bool
+	err := t.tx.QueryRow(ctx, `SELECT p.project_id,e.project_id IS NOT NULL FROM delivery.pipelines p
+  LEFT JOIN delivery.release_permission_policies e ON e.tenant_id=p.tenant_id AND e.project_id=p.project_id
+  WHERE p.tenant_id=$1 AND p.id=$2`, t.auth.TenantID, id).Scan(&project, &enforced)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, domain.ErrPublicationDenied
+	}
+	return project, enforced, err
+}
+
+func (t mainlineTx) RequestRollback(ctx context.Context, r domain.RollbackRequest, decision string) error {
+	result, err := t.tx.Exec(ctx, `INSERT INTO delivery.rollback_requests(tenant_id,pipeline_id,revision_digest,run_id,principal,document,decision_id,request_id,release_decision_id)
+ SELECT a.tenant_id,a.pipeline_id,a.revision_digest,$3,$7,$4,$5,$6,NULLIF($8,'') FROM delivery.executor_assignments a
  JOIN delivery.delivery_executors x ON x.tenant_id=a.tenant_id AND x.id=a.executor_id
  JOIN delivery.pipelines p ON p.tenant_id=a.tenant_id AND p.id=a.pipeline_id AND p.active_revision_digest=a.revision_digest
- WHERE a.tenant_id=$1 AND a.pipeline_id=$2 AND x.principal=$7 AND a.version=1`, t.auth.TenantID, t.auth.Resource.ID, r.RunID, r, t.auth.DecisionID, t.auth.RequestID, t.auth.Subject)
+ WHERE a.tenant_id=$1 AND a.pipeline_id=$2 AND (x.principal=$7 OR $8::text<>'') AND a.version=1`, t.auth.TenantID, t.auth.Resource.ID, r.RunID, r, t.auth.DecisionID, t.auth.RequestID, t.auth.Subject, decision)
 	if err == nil && result.RowsAffected() != 1 {
 		return domain.ErrPublicationDenied
 	}

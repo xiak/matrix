@@ -141,29 +141,52 @@ func (client *Client) decide(ctx context.Context, subjectCredential iamv1.Secret
 	return decision, nil
 }
 
+func (client *Client) VerifyProjectReview(ctx context.Context, credential string, q iamv1.VerifyProjectReviewRequest) (iamv1.ProjectReview, error) {
+	var result iamv1.ProjectReview
+	if iamv1.ValidateVerifyProjectReviewRequest(q) != nil {
+		return result, port.ErrAuthorizationUnavailable
+	}
+	err := client.projectReceipt(ctx, credential, "/v1/internal/project-reviews:verify", q, &result)
+	if err != nil {
+		return iamv1.ProjectReview{}, err
+	}
+	return result, nil
+}
+
 func (client *Client) ResolveProjectActors(ctx context.Context, credential string, q iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
 	var result iamv1.ProjectActors
-	subject, err := parseBearer(credential)
-	if err != nil || iamv1.ValidateResolveProjectActorsRequest(q) != nil {
+	if iamv1.ValidateResolveProjectActorsRequest(q) != nil {
 		return result, port.ErrUnauthenticated
+	}
+	err := client.projectReceipt(ctx, credential, "/v1/internal/project-actors:resolve", q, &result)
+	if err != nil {
+		return iamv1.ProjectActors{}, err
+	}
+	return result, nil
+}
+
+func (client *Client) projectReceipt(ctx context.Context, credential, path string, q, result any) error {
+	subject, err := parseBearer(credential)
+	if err != nil {
+		return port.ErrUnauthenticated
 	}
 	body, err := json.Marshal(q)
 	if err != nil {
-		return result, port.ErrAuthorizationUnavailable
+		return port.ErrAuthorizationUnavailable
 	}
 	defer clear(body)
-	response, err := client.http.Do(ctx, http.MethodPost, "/v1/internal/project-actors:resolve", bytes.NewReader(body), "application/json", client.serviceCredential, subject)
+	response, err := client.http.Do(ctx, http.MethodPost, path, bytes.NewReader(body), "application/json", client.serviceCredential, subject)
 	if err != nil {
-		return result, port.ErrAuthorizationUnavailable
+		return port.ErrAuthorizationUnavailable
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return result, authorizationStatusError(response.StatusCode)
+		return authorizationStatusError(response.StatusCode)
 	}
-	if !authorityhttp.ResponseIsJSON(response) || iamv1.DecodeRequest(response.Body, &result) != nil {
-		return iamv1.ProjectActors{}, port.ErrAuthorizationUnavailable
+	if !authorityhttp.ResponseIsJSON(response) || iamv1.DecodeRequest(response.Body, result) != nil {
+		return port.ErrAuthorizationUnavailable
 	}
-	return result, nil
+	return nil
 }
 
 func authorizationFromDecision(

@@ -794,7 +794,9 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			d.RequestID = project.RequestID
 			return d, nil
 		}
-		readProject := func() (mainline.ReleaseView, error) { return ledger.Release(ctx, projectID, project, nil, "", permit) }
+		readProject := func() (mainline.ReleaseView, error) {
+			return ledger.Release(ctx, "", projectID, project, nil, "", permit)
+		}
 		initial, err := readProject()
 		if err != nil || initial.State != "EMPTY" || initial.Candidates == nil || initial.Steps == nil {
 			t.Fatalf("empty project: %v", err)
@@ -805,16 +807,16 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		}
 		cmd := &domain.ReleaseCommand{Action: "SAVE", Expected: &initial.Version, Graph: &graph}
 		for range 2 {
-			view, err := ledger.Release(ctx, projectID, project, cmd, "save", permit)
+			view, err := ledger.Release(ctx, "", projectID, project, cmd, "save", permit)
 			if err != nil || view.Version != 1 || view.State != "DRAFT" || len(view.Candidates) != 2 || view.Candidates[0].Repository == "" {
 				t.Fatalf("save/retry %v, state %s", err, view.State)
 			}
 		}
 		graph.Nodes[0].X++
-		if _, err := ledger.Release(ctx, projectID, project, cmd, "save", permit); !errors.Is(err, mainline.ErrStale) {
+		if _, err := ledger.Release(ctx, "", projectID, project, cmd, "save", permit); !errors.Is(err, mainline.ErrStale) {
 			t.Fatalf("rebound key %v", err)
 		}
-		if _, err := ledger.Release(ctx, projectID, project, cmd, "stale", permit); !errors.Is(err, domain.ErrFlowConflict) {
+		if _, err := ledger.Release(ctx, "", projectID, project, cmd, "stale", permit); !errors.Is(err, domain.ErrFlowConflict) {
 			t.Fatalf("overwrote latest %v", err)
 		}
 		graph.Nodes[0].X--
@@ -825,11 +827,11 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}
 			return d, nil
 		}
-		if v, err := ledger.Release(ctx, projectID, project, cmd, "save", denied); !errors.Is(err, domain.ErrPublicationDenied) || v.Graph != nil {
+		if v, err := ledger.Release(ctx, "", projectID, project, cmd, "save", denied); !errors.Is(err, domain.ErrPublicationDenied) || v.Graph != nil {
 			t.Fatal("retry escaped exact identity check", err)
 		}
 		cross := authForTenant("tenant-invisible", project.Action, project.Resource.Kind, projectID)
-		if v, err := ledger.Release(ctx, projectID, cross, nil, "", permit); !errors.Is(err, domain.ErrPublicationDenied) || v.Graph != nil {
+		if v, err := ledger.Release(ctx, "", projectID, cross, nil, "", permit); !errors.Is(err, domain.ErrPublicationDenied) || v.Graph != nil {
 			t.Fatal("read a different tenant", err)
 		}
 		latest, err := readProject()
@@ -850,8 +852,64 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := ledger.Release(ctx, projectID, project, &domain.ReleaseCommand{Action: "ACTIVATE", Expected: &latest.Version}, "activate", permit); !errors.Is(err, domain.ErrInvalidFlow) {
+		if _, err := ledger.Release(ctx, "", projectID, project, &domain.ReleaseCommand{Action: "ACTIVATE", Expected: &latest.Version}, "activate", permit); !errors.Is(err, domain.ErrInvalidFlow) {
 			t.Fatal("armed a duplicate source or an unbound target", err)
+		}
+		split := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			d, _ := permit(action, kind, id)
+			d.DecisionID = "permit-" + string(action)
+			return d, nil
+		}
+		adopt := mainline.EnforceReleasePermissions{Action: "ENFORCE", Expected: &latest.Version, Confirm: projectID}
+		for range 2 {
+			if r, err := ledger.EnforcePermissions(ctx, projectID, project, adopt, "cutover", split); err != nil || r.Version != latest.Version || r.Mode != "ENFORCED" {
+				t.Fatal("adopt/retry", r, err)
+			}
+		}
+		if _, err := ledger.EnforcePermissions(ctx, projectID, project, adopt, "other", split); !errors.Is(err, mainline.ErrStale) {
+			t.Fatal("another cutover", err)
+		}
+		// An old writer may still be serving traffic during a rolling upgrade.
+		err = ledger.Store.WithinMainline(ctx, project, func(tx mainline.Transaction, _ time.Time) error {
+			f, _, err := tx.ReleaseFlow(ctx, projectID, "")
+			if err != nil {
+				return err
+			}
+			if !f.Enforced || f.Version != latest.Version {
+				t.Fatal("lost policy or changed graph")
+			}
+			f.Enforced = false
+			f.Version++
+			return tx.SaveRelease(ctx, f, "SAVE", domain.ContentDigest([]byte("old")), domain.ContentDigest([]byte("edit")), []string{project.DecisionID, "old-activation"})
+		})
+		if !errors.Is(err, mainline.ErrStale) {
+			t.Fatal("accepted unsigned downgrade", err)
+		}
+		recovery := auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, secondaryPipelineID)
+		recovery.Subject.ID = "on-call"
+		// Exercise both insert guards in transactions that intentionally abort.
+		rolledBack := errors.New("end rollback probe")
+		for _, decision := range []string{"", "project-rollback"} {
+			err := ledger.Store.WithinMainline(ctx, recovery, func(tx mainline.Transaction, _ time.Time) error {
+				p, mode, e := tx.RollbackAuthority(ctx, secondaryPipelineID)
+				if e != nil || !mode || p != projectID {
+					t.Fatal("wrong recovery policy", e)
+				}
+				if e = tx.RequestRollback(ctx, domain.RollbackRequest{RunID: "recovery-run", Version: 3}, decision); e != nil {
+					return e
+				}
+				return rolledBack
+			})
+			if decision == "" && !errors.Is(err, domain.ErrPublicationDenied) || decision != "" && !errors.Is(err, rolledBack) {
+				t.Fatal("recovery actor", decision, err)
+			}
+		}
+		cmd.Expected = &latest.Version
+		if v, err := ledger.Release(ctx, "", projectID, project, cmd, "new-edit", split); err != nil || v.Version != latest.Version+1 {
+			t.Fatal("enforced edit", err)
+		}
+		for _, statement := range []string{"DELETE FROM delivery.release_permission_policies WHERE false", "UPDATE delivery.release_permission_policies SET version=1 WHERE false"} {
+			assertDenied(t, func() error { _, err := pool.Exec(ctx, statement); return err })
 		}
 		assertDenied(t, func() error {
 			_, err := pool.Exec(ctx, "DELETE FROM delivery.release_flow_versions WHERE false")

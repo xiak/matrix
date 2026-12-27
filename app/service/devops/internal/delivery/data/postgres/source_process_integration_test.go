@@ -804,7 +804,7 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 	}
 	readerName, readerPassword := user.LoginName+"@"+string(user.AccountID), "Test-7!"+rand.Text()
 	credential := activate(readerName, initial, "proof-reader", readerPassword)
-	grant := func(label string, statements ...iamv1.PolicyStatement) iamv1.PolicyAttachment {
+	grantTo := func(target, label string, statements ...iamv1.PolicyStatement) iamv1.PolicyAttachment {
 		t.Helper()
 		var policy iamv1.PolicyDetail
 		policyResponse := call(http.MethodPost, iamAPI+"/v1/policies", root, iamv1.CreatePolicyRequest{
@@ -817,13 +817,16 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 		}
 		var result iamv1.PolicyAttachment
 		attachment := call(http.MethodPost, iamAPI+"/v1/policy-attachments", root, iamv1.CreatePolicyAttachmentRequest{
-			Target:   iamv1.PolicyAttachmentTarget{Kind: iamv1.PolicyTargetUser, ID: string(user.ID)},
+			Target:   iamv1.PolicyAttachmentTarget{Kind: iamv1.PolicyTargetUser, ID: target},
 			PolicyID: policy.Policy.ID, PolicyResourceVersion: policy.Policy.ResourceVersion, RequestID: label + "-grant",
 		}, http.StatusOK)
-		if json.Unmarshal(attachment, &result) != nil || result.Target.ID != string(user.ID) {
+		if json.Unmarshal(attachment, &result) != nil || result.Target.ID != target {
 			t.Fatal("reader grant")
 		}
 		return result
+	}
+	grant := func(label string, statements ...iamv1.PolicyStatement) iamv1.PolicyAttachment {
+		return grantTo(string(user.ID), label, statements...)
 	}
 	grant("proof-list",
 		iamv1.PolicyStatement{SID: "project", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsProjectRead},
@@ -867,12 +870,57 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 	version = draft.Version
 	memberCount = 1
 	currentAction = iamv1.ActionDevOpsPipelineActivate
+	exactProject := func(sid string, actions ...iamv1.Action) iamv1.PolicyStatement {
+		return iamv1.PolicyStatement{SID: sid, Effect: iamv1.PolicyAllow, Actions: actions, Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsProject, Match: iamv1.PolicyResourceExact, ID: string(run.ProjectID)}}}
+	}
+	var releaseUser iamv1.User
+	password := "Release-3!" + rand.Text()
+	if json.Unmarshal(call(http.MethodPost, iamAPI+"/v1/users", root, map[string]any{
+		"loginName": "freight.release", "displayName": "Freight release", "initialPassword": password, "permissionBoundary": nil, "requestId": "proof-create-execution-user",
+	}, 201), &releaseUser) != nil || releaseUser.AccountID != user.AccountID {
+		t.Fatal("execution user")
+	}
+	shipper := activate(releaseUser.LoginName+"@"+string(user.AccountID), password, "proof-executor", "Test-8!"+rand.Text())
+	grantTo(string(releaseUser.ID), "proof-execution", exactProject("execute", iamv1.ActionDevOpsProjectRead, iamv1.ActionDevOpsReleaseExecute))
 	reviewGrant := grant("proof-review", iamv1.PolicyStatement{SID: "review-only", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsReleaseReview},
 		Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsProject, Match: iamv1.PolicyResourceExact, ID: string(run.ProjectID)}}})
+	// Use the real internal IAM client. These are policy receipts, not a
+	// simulated approval or a release of the unfinished freight draft.
+	authority, err := iamhttp.NewClient(iamhttp.Config{Endpoint: iamAPI, ServiceCredential: sourceProcessSecret(t, sourceProcessServiceSecret)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decide := func(who string, action iamv1.Action, request string) string {
+		t.Helper()
+		d, e := authority.Authorize(ctx, port.AuthorizationRequest{Credential: "Bearer " + who, Action: action, Resource: iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsProject, ID: string(run.ProjectID)}, RequestID: request, CorrelationID: "proof-review-use"})
+		if e != nil {
+			t.Fatal(action, e)
+		}
+		return d.DecisionID
+	}
+	receipt := iamv1.VerifyProjectReviewRequest{ProjectID: string(run.ProjectID), ReviewDecisionID: decide(credential, iamv1.ActionDevOpsReleaseReview, "proof-real-review"),
+		ViewerDecisionID: decide(shipper, iamv1.ActionDevOpsProjectRead, "proof-real-execute"), ExecuteDecisionID: decide(shipper, iamv1.ActionDevOpsReleaseExecute, "proof-real-execute")}
+	verify := func(q iamv1.VerifyProjectReviewRequest, who string, allowed bool) {
+		t.Helper()
+		result, e := authority.VerifyProjectReview(ctx, "Bearer "+who, q)
+		if allowed && (e != nil || !iamv1.MatchesProjectReview(q, string(user.AccountID), string(user.ID), result)) ||
+			!allowed && (!errors.Is(e, port.ErrPermissionDenied) || result != (iamv1.ProjectReview{})) {
+			t.Fatalf("review eligibility wanted %t: %v", allowed, e)
+		}
+	}
+	verify(receipt, shipper, true)
+	verify(receipt, credential, false)
+	wrong := receipt
+	wrong.ProjectID = "wrong-project"
+	verify(wrong, shipper, false)
+	wrong = receipt
+	wrong.ExecuteDecisionID = decide(shipper, iamv1.ActionDevOpsReleaseExecute, "proof-different-request")
+	verify(wrong, shipper, false)
 	preview(true)
 	call(http.MethodPost, iamAPI+"/v1/policy-attachments/"+string(reviewGrant.ID)+":revoke", root, iamv1.RevokePolicyAttachmentRequest{
 		ResourceVersion: reviewGrant.ResourceVersion, RequestID: "proof-revoke-review",
 	}, http.StatusOK)
+	verify(receipt, shipper, false)
 	preview(false)
 	url := api + "/v1/projects/" + string(run.ProjectID) + "/changes"
 	detail := url + "/" + string(run.ID) + "?pipelineId=" + string(run.PipelineID)
@@ -906,6 +954,56 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 		t.Fatal("project list crossed tenant scope")
 	}
 	call(http.MethodGet, permissionsURL, other, nil, http.StatusForbidden)
+	verify(receipt, other, false)
+	flowURL := api + "/v1/projects/" + string(run.ProjectID) + "/release-flow"
+	switchPolicy := mainline.EnforceReleasePermissions{Action: "ENFORCE", Confirm: run.ProjectID, Expected: &version}
+	call(http.MethodPost, permissionsURL, other, switchPolicy, 403)
+	call(http.MethodPost, permissionsURL, root, switchPolicy, 403)
+	call(http.MethodPost, permissionsURL, credential, switchPolicy, 403)
+	activateProject := grant("release-cutover", exactProject("activate", iamv1.ActionDevOpsReleaseActivate))
+	call(http.MethodPost, permissionsURL, credential, switchPolicy, 403)
+	old := grant("release-existing", iamv1.PolicyStatement{SID: "pipeline", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsPipelineActivate}, Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipeline, Match: iamv1.PolicyResourceExact, ID: string(run.PipelineID)}}})
+	invalid := switchPolicy
+	invalid.Confirm = "different"
+	call(http.MethodPost, permissionsURL, credential, invalid, 400)
+	stale := uint64(0)
+	invalid = switchPolicy
+	invalid.Expected = &stale
+	call(http.MethodPost, permissionsURL, credential, invalid, 409)
+	started := time.Now()
+	for range 2 {
+		var result mainline.ReleaseEnforcement
+		if json.Unmarshal(call(http.MethodPost, permissionsURL, credential, switchPolicy, 200), &result) != nil || result.Project != run.ProjectID || result.Version != version || result.Mode != "ENFORCED" {
+			t.Fatal("cutover changed draft version")
+		}
+	}
+	t.Logf("project split enforcement and retry %s", time.Since(started))
+	call(http.MethodPost, permissionsURL, root, switchPolicy, 403)
+	var mode mainline.ReleasePermissionPreview
+	if json.Unmarshal(call(http.MethodGet, permissionsURL, credential, nil, 200), &mode) != nil || mode.Mode != "ENFORCED" || mode.Version != version || !mode.CurrentGranted {
+		t.Fatal("cutover not visible")
+	}
+	edit := domain.ReleaseCommand{Action: "SAVE", Expected: &version, Graph: graph}
+	call(http.MethodPost, flowURL, credential, edit, 403)
+	revoke := func(a iamv1.PolicyAttachment, id string) {
+		call(http.MethodPost, iamAPI+"/v1/policy-attachments/"+string(a.ID)+":revoke", root, iamv1.RevokePolicyAttachmentRequest{ResourceVersion: a.ResourceVersion, RequestID: id}, 200)
+	}
+	revoke(old, "revoke-old-activation")
+	revoke(activateProject, "revoke-new-activation")
+	editor := grant("release-edit", exactProject("edit", iamv1.ActionDevOpsReleaseEdit))
+	var saved mainline.ReleaseView
+	for range 2 {
+		if json.Unmarshal(call(http.MethodPost, flowURL, credential, edit, 200), &saved) != nil || saved.Author != string(user.ID) || saved.Version != version+1 || saved.State != "DRAFT" {
+			t.Fatal("edit without activation or retry failed")
+		}
+	}
+	call(http.MethodPost, flowURL, credential, domain.ReleaseCommand{Action: "ACTIVATE", Expected: &saved.Version}, 403)
+	revoke(editor, "revoke-release-editor")
+	call(http.MethodPost, flowURL, credential, edit, 403)
+	call(http.MethodPost, flowURL, other, edit, 403)
+	if json.Unmarshal(call(http.MethodGet, permissionsURL, credential, nil, 200), &mode) != nil || mode.Mode != "ENFORCED" || mode.Version != saved.Version || mode.CurrentGranted {
+		t.Fatal("revocation downgraded project")
+	}
 	call(http.MethodGet, detail, other, nil, http.StatusForbidden)
 	call(http.MethodPost, iamAPI+"/v1/policy-attachments/"+string(permission.ID)+":revoke", root, iamv1.RevokePolicyAttachmentRequest{
 		ResourceVersion: permission.ResourceVersion, RequestID: "proof-revoke-detail",

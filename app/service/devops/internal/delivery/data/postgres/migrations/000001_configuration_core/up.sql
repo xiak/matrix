@@ -1675,6 +1675,23 @@ ALTER TABLE delivery.executor_pools ADD CONSTRAINT executor_pools_parallelism_ch
      AND cardinality(string_to_array(runner_set,',')) BETWEEN parallelism AND 8));
 ALTER TABLE delivery.executor_pools ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.executor_pools FORCE ROW LEVEL SECURITY;
+-- The project adopts split authority once. No edit to a signed flow,
+-- no global default switch, and no implicit downgrade on an older binary.
+CREATE TABLE IF NOT EXISTS delivery.release_permission_policies (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    version bigint NOT NULL CHECK (version BETWEEN 0 AND 9007199254740991),
+    actor_id text COLLATE "C" NOT NULL CHECK (actor_id <> ''),
+    key_digest text NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    decision_ids text[] NOT NULL CHECK (cardinality(decision_ids) >= 3 AND array_position(decision_ids,NULL) IS NULL AND array_position(decision_ids,'') IS NULL),
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects(tenant_id,id)
+);
+ALTER TABLE delivery.release_permission_policies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.release_permission_policies FORCE ROW LEVEL SECURITY;
+
 CREATE TABLE IF NOT EXISTS delivery.release_flow_versions (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
@@ -1717,6 +1734,53 @@ ALTER TABLE delivery.executor_registrations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.executor_registrations FORCE ROW LEVEL SECURITY;
 ALTER TABLE delivery.rollback_requests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.rollback_requests FORCE ROW LEVEL SECURITY;
+ALTER TABLE delivery.release_flow_versions ADD COLUMN IF NOT EXISTS release_action text;
+ALTER TABLE delivery.rollback_requests ADD COLUMN IF NOT EXISTS release_decision_id text;
+
+CREATE OR REPLACE FUNCTION delivery.check_release_authority() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    project text;
+    checked boolean;
+    required_action text;
+BEGIN
+    IF TG_TABLE_NAME='release_flow_versions' THEN
+        project := NEW.project_id;
+        checked := NEW.release_action IS NOT NULL;
+        required_action := CASE NEW.action
+            WHEN 'SAVE' THEN 'devops.release.edit'
+            WHEN 'ACTIVATE' THEN 'devops.release.activate'
+            WHEN 'DEACTIVATE' THEN 'devops.release.activate'
+            WHEN 'START' THEN 'devops.release.start'
+            WHEN 'APPROVE' THEN 'devops.release.review'
+            WHEN 'REJECT' THEN 'devops.release.review'
+            WHEN 'RELEASE' THEN 'devops.release.execute'
+            WHEN 'CANCEL' THEN 'devops.release.cancel'
+            WHEN 'RESET' THEN 'devops.release.reset' END;
+        IF checked AND (NEW.release_action IS DISTINCT FROM required_action
+            OR NULLIF(NEW.decision_ids[2],'') IS NULL OR NEW.decision_ids[1]=NEW.decision_ids[2]) THEN
+            RAISE EXCEPTION 'invalid release authority' USING ERRCODE='42501';
+        END IF;
+    ELSE
+        SELECT project_id INTO STRICT project FROM delivery.pipelines
+            WHERE tenant_id=NEW.tenant_id AND id=NEW.pipeline_id;
+        checked := NULLIF(NEW.release_decision_id,'') IS NOT NULL;
+        IF checked AND NEW.release_decision_id=NEW.decision_id THEN
+            RAISE EXCEPTION 'invalid rollback authority' USING ERRCODE='42501';
+        END IF;
+    END IF;
+    IF checked IS DISTINCT FROM EXISTS (SELECT FROM delivery.release_permission_policies
+        WHERE tenant_id=NEW.tenant_id AND project_id=project) THEN
+        RAISE EXCEPTION 'project release authority changed' USING ERRCODE='40001';
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION delivery.check_release_authority() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER release_authority BEFORE INSERT ON delivery.release_flow_versions
+    FOR EACH ROW EXECUTE FUNCTION delivery.check_release_authority();
+CREATE OR REPLACE TRIGGER rollback_authority BEFORE INSERT ON delivery.rollback_requests
+    FOR EACH ROW EXECUTE FUNCTION delivery.check_release_authority();
+
 CREATE TABLE IF NOT EXISTS delivery.mainline_history (
     tenant_id text COLLATE "C" NOT NULL,
     pipeline_id text COLLATE "C" NOT NULL,
@@ -1814,7 +1878,7 @@ BEGIN
         'mutations', 'audit_operations',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies',
         'mainline_enrollments', 'mainline_history', 'artifact_versions'
     ]
     LOOP
@@ -8902,7 +8966,7 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
          matrix_devops_check_reporter;
 GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
 GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
-GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests, delivery.release_flow_versions TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests, delivery.release_flow_versions, delivery.release_permission_policies TO matrix_devops_api;
 GRANT UPDATE (seen_at,document,mr_claim_binding,mr_receipt_binding,heartbeat_binding,heartbeat_blocked,heartbeat_generation,heartbeat_due_at,heartbeat_decision,heartbeat_version,heartbeat_intent) ON delivery.executor_capacity TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.delivery_executors, delivery.executor_assignments TO matrix_devops_api;
 GRANT UPDATE (seen_at,ready_for) ON delivery.delivery_executors TO matrix_devops_api;

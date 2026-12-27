@@ -204,18 +204,22 @@ type ReleaseMember struct {
 }
 
 type ReleaseFlow struct {
-	Project     devops.ResourceID `json:"projectId"`
-	Version     uint64            `json:"version"`
-	State       string            `json:"state"`
-	Graph       *ReleaseGraph     `json:"graph,omitempty"`
-	Author      string            `json:"author,omitempty"`
-	ActivatedBy string            `json:"activatedBy,omitempty"`
-	StartedBy   string            `json:"startedBy,omitempty"`
-	ApprovedBy  string            `json:"approvedBy,omitempty"`
-	Reason      string            `json:"reason,omitempty"`
-	Digest      string            `json:"digest,omitempty"`
-	Expires     time.Time         `json:"expiresAt,omitzero"`
-	Members     []ReleaseMember   `json:"members,omitempty"`
+	// Loaded from the append-only project policy and review receipt. Neither
+	// belongs in the signed candidate set or a client-supplied document.
+	Enforced       bool              `json:"-"`
+	ReviewDecision string            `json:"-"`
+	Project        devops.ResourceID `json:"projectId"`
+	Version        uint64            `json:"version"`
+	State          string            `json:"state"`
+	Graph          *ReleaseGraph     `json:"graph,omitempty"`
+	Author         string            `json:"author,omitempty"`
+	ActivatedBy    string            `json:"activatedBy,omitempty"`
+	StartedBy      string            `json:"startedBy,omitempty"`
+	ApprovedBy     string            `json:"approvedBy,omitempty"`
+	Reason         string            `json:"reason,omitempty"`
+	Digest         string            `json:"digest,omitempty"`
+	Expires        time.Time         `json:"expiresAt,omitzero"`
+	Members        []ReleaseMember   `json:"members,omitempty"`
 }
 
 func (f ReleaseFlow) Controls(id devops.ResourceID) bool {
@@ -413,7 +417,7 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 				return fail(ErrFlowConflict)
 			}
 		}
-		f = ReleaseFlow{Project: f.Project, Version: f.Version, Graph: f.Graph, Author: f.Author, ActivatedBy: f.ActivatedBy, State: "ARMED"}
+		f = ReleaseFlow{Enforced: f.Enforced, Project: f.Project, Version: f.Version, Graph: f.Graph, Author: f.Author, ActivatedBy: f.ActivatedBy, State: "ARMED"}
 	}
 	return f, nil
 }

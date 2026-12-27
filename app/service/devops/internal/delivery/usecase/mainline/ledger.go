@@ -39,9 +39,11 @@ type Transaction interface {
 	ReleaseActorDecisions(context.Context, ReleaseView) (map[string]string, error)
 	ReleaseFlow(context.Context, devops.ResourceID, string) (domain.ReleaseFlow, string, error)
 	ReleaseSource(context.Context, devops.ResourceID, port.Authorization, devops.ResourceID) (ReleaseSource, error)
+	EnforceRelease(context.Context, devops.ResourceID, uint64, string, []string) error
 	SaveRelease(context.Context, domain.ReleaseFlow, string, string, string, []string) error
 	Resources(context.Context, devops.ResourceID, int) ([]devops.WorkspaceResource, error)
-	RequestRollback(context.Context, domain.RollbackRequest) error
+	RollbackAuthority(context.Context, devops.ResourceID) (devops.ResourceID, bool, error)
+	RequestRollback(context.Context, domain.RollbackRequest, string) error
 	Advertise(context.Context, domain.CapacityObservation) error
 	Catalog(context.Context) (Catalog, error)
 	SavePool(context.Context, domain.PoolPolicy, *HeartbeatProof) error
@@ -65,6 +67,7 @@ type Ledger struct {
 	PoolGrants    port.PoolDelegations
 	PoolReader    PoolObservationReader
 	Actors        port.ProjectActors
+	Reviews       port.ProjectReviews
 	Store         Repository
 	SalesClosed   bool
 }
@@ -136,8 +139,20 @@ func (l Ledger) Report(ctx context.Context, a port.Authorization, id devops.Reso
 			if state.Executor != nil && !state.Executor.Ready && (c.Phase == domain.Building || c.Phase == domain.Deploying) {
 				return ErrStale
 			}
-			if c.Phase == domain.RollingBack && state.Executor != nil && (state.Rollback == nil || !state.Rollback.Matches(*state.Enrollment, d)) {
-				return ErrStale
+			if c.Phase == domain.RollingBack {
+				if state.Executor == nil {
+					// An older direct signer cannot skip project rollback consent by
+					// reporting a transition on a pipeline without a registered executor.
+					flow, _, err := tx.ReleaseFlow(ctx, state.ProjectID, "")
+					if err != nil {
+						return err
+					}
+					if flow.Enforced {
+						return ErrStale
+					}
+				} else if state.Rollback == nil || !state.Rollback.Matches(*state.Enrollment, d) {
+					return ErrStale
+				}
 			}
 			if c.Phase == domain.Deploying {
 				flow, _, err := tx.ReleaseFlow(ctx, state.ProjectID, "")

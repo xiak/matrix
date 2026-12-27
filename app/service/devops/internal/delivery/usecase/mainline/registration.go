@@ -90,16 +90,66 @@ func (l Ledger) Register(ctx context.Context, a port.Authorization, id devops.Re
 
 // Record the exact user decision. Only the enrolled signer can advance the
 // delivery and only Application PaaS can restore a previous generation.
-func (l Ledger) RequestRollback(ctx context.Context, a port.Authorization, id devops.ResourceID, r domain.RollbackRequest) error {
-	if port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsPipelineActivate, iam.ResourcePipeline, id) != nil {
+func (l Ledger) RequestRollback(ctx context.Context, a port.Authorization, id devops.ResourceID, r domain.RollbackRequest, authorize ReleaseAuthorization) error {
+	hasRead := port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, id) == nil
+	if !hasRead && port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsPipelineActivate, iam.ResourcePipeline, id) != nil {
 		return domain.ErrPublicationDenied
 	}
+	// Derive project membership on the server. Recheck the project, mode and
+	// latest deployment in the write transaction after the remote decisions.
+	var project devops.ResourceID
+	var enforced bool
+	err := l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
+		var err error
+		project, enforced, err = tx.RollbackAuthority(ctx, id)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	check := func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
+		d, err := authorize(action, kind, target)
+		if err != nil {
+			return d, err
+		}
+		if a.Subject != d.Subject || a.TenantID != d.TenantID || a.RequestID != d.RequestID || port.ValidateAuthorizationForRequest(d, action, kind, target) != nil {
+			return d, domain.ErrPublicationDenied
+		}
+		return d, nil
+	}
+	var decision string
+	if enforced {
+		if !hasRead || a.Subject.Kind != devops.SubjectUser {
+			return domain.ErrPublicationDenied
+		}
+		if _, err := check(iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project); err != nil {
+			return err
+		}
+		grant, err := check(iam.ActionDevOpsReleaseRollback, iam.ResourceDevOpsProject, project)
+		if err != nil {
+			return err
+		}
+		decision = grant.DecisionID
+	} else if hasRead {
+		grant, err := check(iam.ActionDevOpsPipelineActivate, iam.ResourcePipeline, id)
+		if err != nil {
+			return err
+		}
+		a = grant
+	}
 	return l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
+		current, mode, err := tx.RollbackAuthority(ctx, id)
+		if err != nil {
+			return err
+		}
+		if current != project || mode != enforced {
+			return ErrStale
+		}
 		s, err := tx.Snapshot(ctx)
 		if err != nil {
 			return err
 		}
-		if s.PipelineID != id || s.Executor == nil || s.Enrollment == nil || len(s.Deliveries) == 0 {
+		if s.ProjectID != project || s.PipelineID != id || s.Executor == nil || s.Enrollment == nil || len(s.Deliveries) == 0 {
 			return ErrStale
 		}
 		if s.Rollback != nil {
@@ -111,7 +161,7 @@ func (l Ledger) RequestRollback(ctx context.Context, a port.Authorization, id de
 		if !r.Matches(*s.Enrollment, s.Deliveries[0]) {
 			return ErrStale
 		}
-		return tx.RequestRollback(ctx, r)
+		return tx.RequestRollback(ctx, r, decision)
 	})
 }
 
