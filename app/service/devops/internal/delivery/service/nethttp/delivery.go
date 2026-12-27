@@ -187,6 +187,12 @@ func (v *handler) configurePool(w http.ResponseWriter, r *http.Request) {
 	v.environment(w, r, "pool")
 }
 func (v *handler) poolDelegation(w http.ResponseWriter, r *http.Request) {
+	v.poolRole(w, r, iam.ActionDevOpsExecutorPoolDiscover)
+}
+func (v *handler) poolHeartbeat(w http.ResponseWriter, r *http.Request) {
+	v.poolRole(w, r, iam.ActionDevOpsExecutorPoolHeartbeat)
+}
+func (v *handler) poolRole(w http.ResponseWriter, r *http.Request, purpose iam.Action) {
 	method, action := http.MethodGet, iam.ActionDevOpsSourceConnectionRead
 	if r.Method == http.MethodPost {
 		method, action = http.MethodPost, iam.ActionDevOpsSourceConnectionUpdate
@@ -229,9 +235,9 @@ func (v *handler) poolDelegation(w http.ResponseWriter, r *http.Request) {
 	var result any
 	var err error
 	if method == http.MethodGet {
-		result, err = v.config.Mainline.PlanObserver(r.Context(), a, id, r.Header.Get("Authorization"))
+		result, err = v.config.Mainline.PlanPoolRole(r.Context(), a, id, r.Header.Get("Authorization"), purpose)
 	} else {
-		result, err = v.config.Mainline.DelegateObserver(r.Context(), a, id, r.Header.Get("Authorization"), key, command)
+		result, err = v.config.Mainline.DelegatePoolRole(r.Context(), a, id, r.Header.Get("Authorization"), key, command, purpose)
 	}
 	if errors.Is(err, domain.ErrInvalidFlow) {
 		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid delegation", "check the workload, template, binding and operation", false)

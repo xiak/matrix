@@ -159,6 +159,9 @@ func buildPaths() object {
 	return object{
 		"/v1/projects/{projectId}/changes":         object{"get": projectChangesOperation(false)},
 		"/v1/projects/{projectId}/changes/{runId}": object{"get": projectChangesOperation(true)},
+		"/v1/source-connections/{sourceConnectionId}/pool-heartbeat": object{
+			"get":  deliveryOperation("planPoolHeartbeat", "Read current consent and signed capacity renewal freshness", "", "PoolHeartbeatPlan"),
+			"post": deliveryOperation("delegatePoolHeartbeat", "Manage background capacity renewal for one registered pool", "PoolHeartbeatCommand", "PoolHeartbeatReceipt")},
 		"/v1/source-connections/{sourceConnectionId}/pool-delegation": object{
 			"get":  deliveryOperation("planPoolObserver", "Inspect the signed template and current consent for the configured pool", "", "PoolDelegationPlan"),
 			"post": deliveryOperation("delegatePoolObserver", "Bind, check or revoke one read-only pool observer", "PoolDelegationCommand", "PoolDelegationReceipt")},
@@ -657,7 +660,7 @@ func deliveryOperation(name, summary, input, output string) object {
 	if output == "ReleaseView" || output == "ReleasePermissionPreview" {
 		params = []any{openapi31.PathIDParameter("projectId")}
 	}
-	if output == "PoolDelegationPlan" || output == "PoolDelegationReceipt" {
+	if output == "PoolDelegationPlan" || output == "PoolDelegationReceipt" || output == "PoolHeartbeatPlan" || output == "PoolHeartbeatReceipt" {
 		params = []any{openapi31.PathIDParameter("sourceConnectionId")}
 	}
 	if output == "DeliveryRead" {
@@ -668,6 +671,9 @@ func deliveryOperation(name, summary, input, output string) object {
 		params = append(params, openapi31.ComponentRef("#/components/parameters/IdempotencyKey"))
 		op["description"] = "Idempotency-Key is sha256:<hex> of the canonical command JSON. A repeated command cannot replace the enrollment or advance a different version."
 		op["requestBody"] = openapi31.JSONRequestBody(input)
+	}
+	if input == "PoolHeartbeatCommand" {
+		op["description"] = "Use one Idempotency-Key per intent. Confirm the template digest for BIND, the exact binding ID for REVOKE or RESUME. Re-read the plan after every write. No permission to claim a task, publish, or deploy."
 	}
 	if input == "PoolDelegationCommand" {
 		op["description"] = "Use an Idempotency-Key per command. Confirm the exact workload and template digest for BIND. For REVOKE send the binding ID instead of the digest. A failed verification does not undo consent."
@@ -728,7 +734,18 @@ func deliverySchemas(s object) {
 	closed("ReleaseEdge", object{"from": nodeID, "to": nodeID, "on": enum("TRUE", "FALSE")}, "on")
 	workloadID := pattern("^pool-[a-f0-9]{64}$")
 	bindingID := pattern("^wrb-[a-f0-9]{64}$")
-	closed("PoolObserverTemplate", object{"id": object{"const": "devops.executor-pool-observer", "type": "string"}, "version": object{"type": "integer", "const": 1}, "contentDigest": digest})
+	closed("PoolHeartbeatTemplate", object{"id": object{"const": "devops.executor-pool-heartbeat", "type": "string"}, "version": object{"type": "integer", "const": 1}, "contentDigest": digest})
+	closed("PoolHeartbeatPlan", object{"poolId": id, "workloadId": workloadID, "template": ref("PoolHeartbeatTemplate"), "sessionSeconds": object{"type": "integer", "const": 60},
+		"permission": object{"type": "string", "const": "devops.executor-pool.heartbeat"},
+		"bindingId":  bindingID, "status": enum("UNBOUND", "ACTIVE"), "state": enum("UNCONFIGURED", "INACTIVE", "PENDING", "CURRENT", "STALE", "PAUSED", "BLOCKED"),
+		"observedAt": object{"type": "string", "format": "date-time"}}, "bindingId", "observedAt")
+	s["PoolHeartbeatPlan"].(object)["oneOf"] = []any{
+		object{"properties": object{"status": object{"const": "UNBOUND"}, "state": enum("UNCONFIGURED", "INACTIVE"), "bindingId": false, "observedAt": false}},
+		object{"properties": object{"status": object{"const": "ACTIVE"}, "state": enum("UNCONFIGURED", "PENDING", "PAUSED", "BLOCKED"), "observedAt": false}, "required": []string{"bindingId"}},
+		object{"properties": object{"status": object{"const": "ACTIVE"}, "state": enum("CURRENT", "STALE")}, "required": []string{"bindingId", "observedAt"}},
+	}
+	closed("PoolHeartbeatReceipt", object{"workloadId": workloadID, "bindingId": bindingID, "status": enum("ACTIVE", "REVOKED")})
+	closed("PoolObserverTemplate", object{"id": object{"const": "devops.executor-pool-observer", "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2}}, "contentDigest": digest})
 	closed("PoolDelegationPlan", object{"poolId": id, "workloadId": workloadID, "template": ref("PoolObserverTemplate"), "sessionSeconds": object{"type": "integer", "const": 60}, "permission": object{"type": "string", "const": "devops.executor-pool.discover"}})
 	plan := s["PoolDelegationPlan"].(object)
 	plan["properties"].(object)["status"] = enum("UNBOUND", "ACTIVE")
@@ -736,6 +753,11 @@ func deliverySchemas(s object) {
 	plan["oneOf"] = []any{
 		object{"properties": object{"status": object{"const": "UNBOUND"}, "bindingId": false}, "required": []string{"status"}},
 		object{"properties": object{"status": object{"const": "ACTIVE"}}, "required": []string{"status", "bindingId"}},
+	}
+	closed("PoolHeartbeatCommand", object{"action": enum("BIND", "RESUME", "REVOKE"), "workloadId": workloadID, "templateDigest": digest, "bindingId": bindingID}, "templateDigest", "bindingId")
+	s["PoolHeartbeatCommand"].(object)["oneOf"] = []any{
+		object{"properties": object{"action": object{"const": "BIND"}}, "required": []string{"templateDigest"}, "not": object{"required": []string{"bindingId"}}},
+		object{"properties": object{"action": enum("RESUME", "REVOKE")}, "required": []string{"bindingId"}, "not": object{"required": []string{"templateDigest"}}},
 	}
 	closed("PoolDelegationCommand", object{"action": enum("BIND", "CHECK", "REVOKE"), "workloadId": workloadID, "templateDigest": digest, "bindingId": bindingID}, "templateDigest", "bindingId")
 	s["PoolDelegationCommand"].(object)["oneOf"] = []any{

@@ -526,7 +526,7 @@ func digestGatewayBytes(value []byte) string {
 }
 
 func TestObservationRequiresPrivateRouteAndCurrentTrustChain(t *testing.T) {
-	var probes NodeProbes
+	var probes PoolRoutes
 	pki := newGatewayTestPKI(t)
 	id := "pool-" + strings.Repeat("a", 64)
 	for _, bad := range []string{"https://example.test:443", "https://192.0.2.1:443", "http://127.0.0.1:443", "https://127.0.0.1:443/jobs", "https://127.0.0.1:443?redirect"} {

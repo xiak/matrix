@@ -295,6 +295,55 @@ func (r NodeReport) Verify(w PoolWorkload, q NodeChallenge, now time.Time) error
 	return nil
 }
 
+// A renewal cannot enroll a pool, edit its catalog or renew another grant.
+// The signed answer only contains the transient state of the existing slots.
+type HeartbeatChallenge struct {
+	Resume         bool   `json:"resume,omitempty"`
+	Workload       string `json:"workloadId"`
+	BindingDigest  string `json:"bindingDigest"`
+	CapacityDigest string `json:"capacityDigest"`
+	Version        uint64 `json:"version"`
+	Nonce          string `json:"nonce"`
+}
+
+func (q HeartbeatChallenge) ValidFor(w PoolWorkload) bool {
+	id, err := w.ID()
+	return err == nil && q.Workload == id && q.Version > 0 && q.Version <= devops.MaximumContractInteger &&
+		devops.ValidateDigest("binding", q.BindingDigest) == nil && devops.ValidateDigest("capacity", q.CapacityDigest) == nil &&
+		devops.ValidateDigest("nonce", q.Nonce) == nil
+}
+
+type CapacityRenewal struct {
+	Nodes      []PoolNode `json:"nodes"`
+	ObservedAt time.Time  `json:"observedAt"`
+	Signature  string     `json:"signature"`
+}
+
+func (r CapacityRenewal) SigningBytes(q HeartbeatChallenge) []byte {
+	r.Signature = ""
+	raw, _ := json.Marshal(struct {
+		Challenge HeartbeatChallenge `json:"challenge"`
+		Answer    CapacityRenewal    `json:"answer"`
+	}{q, r})
+	return append([]byte("matrix.devops.pool-capacity-renewal.v1\n"), raw...)
+}
+
+func (r CapacityRenewal) Renew(w PoolWorkload, q HeartbeatChallenge, c Capacity, policy PoolPolicy, now time.Time) (Capacity, error) {
+	if !q.ValidFor(w) || policy.ID != w.Pool || policy.Paused != q.Resume || policy.Version != q.Version || policy.Apply(policy) != nil ||
+		c.Scope.TenantID != w.Tenant || c.Connection != w.Connection || c.PublicKey != w.Signer || c.Digest() != q.CapacityDigest ||
+		r.ObservedAt.IsZero() || r.ObservedAt.Before(now.Add(-5*time.Second)) || r.ObservedAt.After(now.Add(5*time.Second)) {
+		return Capacity{}, ErrPublicationDenied
+	}
+	key, err := hex.DecodeString(w.Signer)
+	sig, sigErr := hex.DecodeString(r.Signature)
+	c.Nodes = slices.Clone(r.Nodes)
+	if err != nil || len(key) != ed25519.PublicKeySize || sigErr != nil || c.Validate() != nil || c.Digest() != q.CapacityDigest ||
+		!c.Supports(policy) || !ed25519.Verify(key, r.SigningBytes(q), sig) {
+		return Capacity{}, ErrPublicationDenied
+	}
+	return c, nil
+}
+
 type PoolPolicy struct {
 	ID             devops.ResourceID `json:"id"`
 	Nodes          string            `json:"nodeIds,omitempty"`
@@ -327,6 +376,15 @@ func (p PoolPolicy) Target(demand, healthy int) int {
 		return 0
 	}
 	return min(healthy, p.Parallelism, max(p.MinNodes, demand))
+}
+
+func (p PoolPolicy) ResumeOnly(next PoolPolicy) bool {
+	if !p.Paused || next.Paused || p.Version == 0 || p.Apply(next) != nil {
+		return false
+	}
+	p.Paused = false
+	p.Version++
+	return p == next
 }
 
 // The requested version is the successor, or an exact retry of the last

@@ -20,9 +20,9 @@ const NodeReportPath = "/v1/pool/node-observation"
 
 // Probe destinations are provisioned with the service, never derived from a
 // tenant request. No admin operation or worker assignment is exposed here.
-type NodeProbes struct{ routes map[string]*AdminClient }
+type PoolRoutes struct{ routes map[string]*AdminClient }
 
-func (p *NodeProbes) Register(workload, origin string, certificate tls.Certificate, roots *x509.CertPool) error {
+func (p *PoolRoutes) Register(workload, origin string, certificate tls.Certificate, roots *x509.CertPool) error {
 	u, err := url.Parse(origin)
 	invalid := errors.New("invalid pool observation route")
 	if err != nil || u == nil || !strings.HasPrefix(workload, "pool-") || devops.ValidateDigest("workload", "sha256:"+strings.TrimPrefix(workload, "pool-")) != nil || p.routes[workload] != nil {
@@ -43,31 +43,48 @@ func (p *NodeProbes) Register(workload, origin string, certificate tls.Certifica
 	return nil
 }
 
-func (p *NodeProbes) ProbeNodes(ctx context.Context, q domain.NodeChallenge) (domain.NodeReport, bool, error) {
-	var empty domain.NodeReport
-	client := p.routes[q.Workload]
-	if client == nil {
-		return empty, false, nil
+func (p *PoolRoutes) Configured(workload string) bool { return p != nil && p.routes[workload] != nil }
+
+func (p *PoolRoutes) ProbeNodes(ctx context.Context, q domain.NodeChallenge) (domain.NodeReport, bool, error) {
+	var report domain.NodeReport
+	if !p.Configured(q.Workload) {
+		return report, false, nil
 	}
+	err := p.request(ctx, q.Workload, NodeReportPath, 1024, q, &report)
+	return report, true, err
+}
+
+const HeartbeatPath = "/v1/pool/capacity-renewal"
+
+func (p *PoolRoutes) Attest(ctx context.Context, q domain.HeartbeatChallenge) (domain.CapacityRenewal, error) {
+	var report domain.CapacityRenewal
+	if !p.Configured(q.Workload) {
+		return report, domain.ErrPublicationDenied
+	}
+	err := p.request(ctx, q.Workload, HeartbeatPath, 8192, q, &report)
+	return report, err
+}
+
+func (p *PoolRoutes) request(ctx context.Context, workload, path string, limit int64, q, report any) error {
+	client := p.routes[workload]
 	raw, err := json.Marshal(q)
 	if err != nil {
-		return empty, true, err
+		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.origin+NodeReportPath, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.origin+path, bytes.NewReader(raw))
 	if err != nil {
-		return empty, true, err
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	// Always perform a fresh mutual handshake, including after a rotation.
 	req.Close = true
 	res, err := client.httpClient.Do(req)
 	if err != nil {
-		return empty, true, domain.ErrPublicationDenied
+		return domain.ErrPublicationDenied
 	}
 	defer res.Body.Close()
-	var report domain.NodeReport
-	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "application/json" || res.ContentLength < 1 || res.ContentLength > 1024 || devops.Decode(res.Body, &report) != nil {
-		return empty, true, domain.ErrPublicationDenied
+	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "application/json" || res.ContentLength < 1 || res.ContentLength > limit || devops.Decode(res.Body, report) != nil {
+		return domain.ErrPublicationDenied
 	}
-	return report, true, nil
+	return nil
 }

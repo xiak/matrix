@@ -377,11 +377,22 @@ func (o operator) serve(ctx context.Context) error {
 		defer stop()
 		a.workers = pool
 		if a.env.Workers.Probe != nil {
-			stopProbes, err := a.operator.listenNodeProbes(a.env, key)
+			stopProbes, err := a.operator.listenPoolEndpoint(a.env, key, false)
 			if err != nil {
 				return err
 			}
 			defer stopProbes()
+		}
+		if a.env.Workers.Heartbeat != nil {
+			stopHeartbeat, err := a.operator.listenPoolEndpoint(a.env, key, true)
+			if err != nil {
+				return err
+			}
+			defer stopHeartbeat()
+			// Explicit renewal-only mode: never load a human gateway token,
+			// dispatch jobs, scale machines or start the sandbox engine.
+			<-ctx.Done()
+			return nil
 		}
 	}
 	engine, err := runnersandboxdocker.New(a.env.Socket, o.root)

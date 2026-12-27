@@ -126,29 +126,29 @@ func (o operator) environment() (environment, error) {
 	return n, nil
 }
 
-func (o operator) offer(ctx context.Context, n environment, key ed25519.PrivateKey) (mainline.Catalog, error) {
+func (o operator) inspectCapacity(ctx context.Context, n environment, key ed25519.PrivateKey) (domain.Capacity, error) {
 	cert, err := o.read("git.crt")
 	if err != nil {
-		return mainline.Catalog{}, err
+		return domain.Capacity{}, err
 	}
 	roots, err := sourcetrust.EndpointPool(n.Source.EndpointOrigin, cert, time.Now().UTC())
 	if err != nil {
-		return mainline.Catalog{}, err
+		return domain.Capacity{}, err
 	}
 	token, err := o.read("hook-token")
 	if err != nil {
-		return mainline.Catalog{}, err
+		return domain.Capacity{}, err
 	}
 	defer clear(token)
 	httpClient := client(roots)
 	defer httpClient.CloseIdleConnections()
 	repositories, err := gitea.ManagedRepositories(ctx, httpClient, n.Source, n.Connection, token)
 	if err != nil {
-		return mainline.Catalog{}, mainline.ErrSource
+		return domain.Capacity{}, mainline.ErrSource
 	}
 	registry, err := o.read("registry.crt")
 	if err != nil {
-		return mainline.Catalog{}, err
+		return domain.Capacity{}, err
 	}
 	c := domain.Capacity{Source: n.Source, Connection: n.Connection, PublicKey: hex.EncodeToString(key.Public().(ed25519.PublicKey)),
 		Scope: n.Scope, RegistryPin: domain.ContentDigest(registry), Repositories: repositories, ArtifactRepositories: n.ArtifactRepositories, Starter: n.Starter, Hosting: n.GrantRoot != ""}
@@ -156,7 +156,15 @@ func (o operator) offer(ctx context.Context, n environment, key ed25519.PrivateK
 		c.Nodes = o.workers.Roster()
 	}
 	if c.Validate() != nil {
-		return mainline.Catalog{}, domain.ErrPublicationDenied
+		return domain.Capacity{}, domain.ErrPublicationDenied
+	}
+	return c, nil
+}
+
+func (o operator) offer(ctx context.Context, n environment, key ed25519.PrivateKey) (mainline.Catalog, error) {
+	c, err := o.inspectCapacity(ctx, n, key)
+	if err != nil {
+		return mainline.Catalog{}, err
 	}
 	h := domain.CapacityObservation{Capacity: c, ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
 	h.Signature = hex.EncodeToString(ed25519.Sign(key, h.SigningBytes()))

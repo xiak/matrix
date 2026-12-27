@@ -14,7 +14,7 @@ func (t mainlineTx) Advertise(ctx context.Context, h domain.CapacityObservation)
 	result, err := t.tx.Exec(ctx, `INSERT INTO delivery.executor_capacity AS c(tenant_id,connection_id,principal,public_key,document,seen_at)
  VALUES($1,$2,$3,$4,$5,$6)
  ON CONFLICT (tenant_id,connection_id,principal) DO UPDATE SET seen_at=excluded.seen_at,document=excluded.document
- WHERE c.public_key=excluded.public_key AND c.seen_at<excluded.seen_at`, t.auth.TenantID, t.auth.Resource.ID, t.auth.Subject, h.Capacity.PublicKey, h.Capacity, h.ObservedAt)
+ WHERE c.public_key=excluded.public_key AND c.seen_at<excluded.seen_at AND (c.heartbeat_binding IS NULL OR c.heartbeat_blocked)`, t.auth.TenantID, t.auth.Resource.ID, t.auth.Subject, h.Capacity.PublicKey, h.Capacity, h.ObservedAt)
 	if err == nil && result.RowsAffected() != 1 {
 		return mainline.ErrStale
 	}
@@ -24,12 +24,13 @@ func (t mainlineTx) Catalog(ctx context.Context) (mainline.Catalog, error) {
 	var c mainline.Catalog
 	var raw []byte
 	err := t.tx.QueryRow(ctx, `SELECT c.document,c.seen_at>transaction_timestamp()-interval '45 seconds',
+ COALESCE(s.paused AND c.heartbeat_binding IS NOT NULL AND NOT c.heartbeat_blocked,false),
  COALESCE(s.pool_id,''),COALESCE(s.parallelism,0),COALESCE(s.paused,false),COALESCE(s.version,0),COALESCE(s.runner_set,''),COALESCE(s.min_nodes,0),COALESCE(s.recycle_seconds,0),
  (SELECT count(*) FROM delivery.executor_registrations r JOIN delivery.executor_assignments a USING(tenant_id,executor_id)
  JOIN delivery.pipeline_runs v ON v.tenant_id=a.tenant_id AND v.pipeline_id=a.pipeline_id AND v.pipeline_revision_digest=a.revision_digest
  WHERE r.tenant_id=c.tenant_id AND r.connection_id=c.connection_id AND r.principal=c.principal AND a.version=1 AND v.state='VERIFYING')
  FROM delivery.executor_capacity c LEFT JOIN delivery.executor_pools s USING(tenant_id,connection_id,principal)
- WHERE c.tenant_id=$1 AND c.connection_id=$2 AND c.principal=$3`, t.auth.TenantID, t.auth.Resource.ID, t.auth.Subject).Scan(&raw, &c.Online, &c.Policy.ID, &c.Policy.Parallelism, &c.Policy.Paused, &c.Policy.Version, &c.Policy.Nodes, &c.Policy.MinNodes, &c.Policy.RecycleSeconds, &c.Verifying)
+ WHERE c.tenant_id=$1 AND c.connection_id=$2 AND c.principal=$3`, t.auth.TenantID, t.auth.Resource.ID, t.auth.Subject).Scan(&raw, &c.Online, &c.CanVerifyResume, &c.Policy.ID, &c.Policy.Parallelism, &c.Policy.Paused, &c.Policy.Version, &c.Policy.Nodes, &c.Policy.MinNodes, &c.Policy.RecycleSeconds, &c.Verifying)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, mainline.ErrStale
 	}
@@ -88,7 +89,16 @@ func (r *ControlPlaneRepository) ReadDelegatedPool(ctx context.Context, pool dom
 	return out, nil
 }
 
-func (t mainlineTx) SavePool(ctx context.Context, p domain.PoolPolicy) error {
+func (t mainlineTx) SavePool(ctx context.Context, p domain.PoolPolicy, proof *mainline.HeartbeatProof) error {
+	if proof != nil {
+		if !proof.Challenge.Resume || proof.Pool.Tenant != t.auth.TenantID || proof.Pool.Owner != t.auth.Subject ||
+			string(proof.Pool.Connection) != t.auth.Resource.ID || !proof.Claim.Policy.ResumeOnly(p) || t.auth.Action != iam.ActionDevOpsSourceConnectionUpdate {
+			return domain.ErrPublicationDenied
+		}
+		if err := persistHeartbeat(ctx, t.tx, *proof); err != nil {
+			return err
+		}
+	}
 	result, err := t.tx.Exec(ctx, `INSERT INTO delivery.executor_pools AS s
  (tenant_id,connection_id,principal,pool_id,parallelism,paused,version,decision_id,request_id,runner_set,min_nodes,recycle_seconds)
  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)

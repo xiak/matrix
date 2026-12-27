@@ -11,12 +11,13 @@ import (
 )
 
 type Catalog struct {
-	Verifying int                      `json:"verifying,omitempty"`
-	Capacity  domain.Capacity          `json:"capacity"`
-	Digest    string                   `json:"digest"`
-	Online    bool                     `json:"online"`
-	Policy    domain.PoolPolicy        `json:"policy"`
-	Members   []domain.ExecutorProfile `json:"members"`
+	CanVerifyResume bool                     `json:"canVerifyResume,omitempty"`
+	Verifying       int                      `json:"verifying,omitempty"`
+	Capacity        domain.Capacity          `json:"capacity"`
+	Digest          string                   `json:"digest"`
+	Online          bool                     `json:"online"`
+	Policy          domain.PoolPolicy        `json:"policy"`
+	Members         []domain.ExecutorProfile `json:"members"`
 }
 
 func (l Ledger) Capacities(ctx context.Context, a port.Authorization, id devops.ResourceID, observation *domain.CapacityObservation) (Catalog, error) {
@@ -48,6 +49,10 @@ func (l Ledger) Capacities(ctx context.Context, a port.Authorization, id devops.
 		result, err = tx.Catalog(ctx)
 		return err
 	})
+	if err == nil && result.CanVerifyResume {
+		pool := domain.PoolWorkload{Tenant: a.TenantID, Connection: id, Owner: a.Subject, Pool: result.Policy.ID, Signer: result.Capacity.PublicKey}
+		result.CanVerifyResume = observation == nil && !result.Online && !l.SalesClosed && l.heartbeatConfigured(pool)
+	}
 	return result, err
 }
 
@@ -115,25 +120,58 @@ func (l Ledger) ConfigurePool(ctx context.Context, a port.Authorization, id devo
 		(l.SalesClosed && !next.Paused) {
 		return domain.ErrPublicationDenied
 	}
-	return l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
-		c, err := tx.Catalog(ctx)
-		if err != nil {
-			return err
-		}
-		if c.Capacity.Scope.TenantID != a.TenantID || c.Capacity.Connection != id {
-			return domain.ErrPublicationDenied
-		}
-		if err = c.Policy.Apply(next); err == domain.ErrStaleAssignment {
-			return ErrStale
-		} else if err != nil {
-			return err
-		}
-		if c.Policy == next {
-			return nil
-		}
-		if !c.Capacity.Supports(next) || (!next.Paused && !c.Online) {
-			return ErrStale
-		}
-		return tx.SavePool(ctx, next)
-	})
+	// A long pause outlives the 45-second advertisement. Only an explicit
+	// unchanged-policy resume can obtain a fresh proof outside the transaction.
+	var pending domain.PoolWorkload
+	var version uint64
+	apply := func(proof *HeartbeatProof) error {
+		return l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
+			c, err := tx.Catalog(ctx)
+			if err != nil {
+				return err
+			}
+			if c.Capacity.Scope.TenantID != a.TenantID || c.Capacity.Connection != id {
+				return domain.ErrPublicationDenied
+			}
+			if err = c.Policy.Apply(next); err == domain.ErrStaleAssignment {
+				return ErrStale
+			} else if err != nil {
+				return err
+			}
+			if c.Policy == next {
+				return nil
+			}
+			if !c.Capacity.Supports(next) {
+				return ErrStale
+			}
+			if !next.Paused && !c.Online {
+				if !c.CanVerifyResume || !c.Policy.ResumeOnly(next) {
+					return ErrStale
+				}
+				if proof == nil {
+					pending = domain.PoolWorkload{Tenant: a.TenantID, Connection: id, Owner: a.Subject, Pool: c.Policy.ID, Signer: c.Capacity.PublicKey}
+					version = c.Policy.Version
+					return nil
+				}
+				if proof.Pool != pending || proof.Claim.Policy != c.Policy || proof.Challenge.CapacityDigest != c.Digest {
+					return ErrStale
+				}
+			}
+			return tx.SavePool(ctx, next, proof)
+		})
+	}
+	if err := apply(nil); err != nil || version == 0 {
+		return err
+	}
+	if !l.heartbeatConfigured(pending) {
+		return ErrStale
+	}
+	proof, err := l.attestCapacity(ctx, pending, version)
+	if err != nil {
+		return err
+	}
+	if proof == nil {
+		return ErrStale
+	}
+	return apply(proof)
 }

@@ -16,6 +16,7 @@ matrix_go_library(
         "mainline.go",
         "read.go",
         "readiness.go",
+        "pool_heartbeat.go",
         "registration.go",
         "release_flow.go",
         "repository.go",

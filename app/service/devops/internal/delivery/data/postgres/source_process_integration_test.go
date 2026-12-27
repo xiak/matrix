@@ -11,6 +11,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -23,6 +24,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -188,7 +190,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	reportRoot := makeExecutionProcessDirectory(t, temporary, "source-report", 0o700)
 	archiveRoot := makeExecutionProcessDirectory(t, temporary, "source-archives", 0o700)
 	endpoint, provider, providerCalls := newSourceProcessProvider(
-		t, upstream, providerEndpoint,
+		t, upstream, providerEndpoint, environment == heartbeatProcessDSN,
 	)
 	scope := devopsv1.ResourceScope{TenantID: sourceProcessTenantID}
 	trustRoot := makeExecutionProcessDirectory(t, temporary, "source-trust", 0o700)
@@ -199,7 +201,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	trustDirectory := makeExecutionProcessDirectory(
 		t, trustRoot, trustDirectoryName, 0o700,
 	)
-	trustBundle, err := sourcetrust.Canonicalize(
+	trustBundle, err := sourcetrust.EndpointBundle(endpoint,
 		pem.EncodeToMemory(&pem.Block{
 			Type: "CERTIFICATE", Bytes: provider.Certificate().Raw,
 		}),
@@ -455,7 +457,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	apiEndpoint := "http://" + apiAddress
 	waitExecutionProcessHTTPStatus(t, ctx, api, apiEndpoint+"/ready", http.StatusOK)
 
-	body := sourceProcessWebhookBody(t, endpoint, repository, change)
+	body := sourceProcessWebhookBody(t, provider.URL, repository, change)
 	webhookEndpoint := apiEndpoint + "/v1/source-ingress/" + string(sourceProcessTenantID) +
 		"/" + string(sourceProcessConnectionID)
 	postSourceProcessWebhook(
@@ -524,18 +526,43 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	secondFetcher.stop()
 	observer.stop()
 	bootstrapReporter.stop()
-	if environment == changesProcessDSNEnvironment || environment == nodeProbeDSN {
-		var enableProbes func(string) string
-		if environment == nodeProbeDSN {
-			enableProbes = func(dir string) string {
+	if environment == changesProcessDSNEnvironment || environment == nodeProbeDSN || environment == heartbeatProcessDSN {
+		var installation *poolInstallation
+		if environment == nodeProbeDSN || environment == heartbeatProcessDSN {
+			installation = &poolInstallation{plain: apiEndpoint}
+			if environment == heartbeatProcessDSN {
+				installation.gitCert = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: provider.Certificate().Raw})
+				installation.readToken = []byte(fetchCredential.value)
+				defer clear(installation.readToken)
+			}
+			installation.start = func(live *nodeProbeProcesses) string {
 				address := reserveExecutionProcessAddress(t)
-				child := start(apiBinary, append(apiEnv, "MATRIX_DEVOPS_LISTEN_ADDRESS="+address, "MATRIX_DEVOPS_POOL_PROBE_DIRECTORY="+dir))
+				env := append(slices.Clone(apiEnv), "MATRIX_DEVOPS_LISTEN_ADDRESS="+address, "MATRIX_DEVOPS_POOL_PROBE_DIRECTORY="+live.routes)
+				if live.heartbeats != "" {
+					env = append(env, "MATRIX_DEVOPS_POOL_HEARTBEAT_DIRECTORY="+live.heartbeats)
+				}
+				child := start(apiBinary, env)
+				live.api = child
 				origin := "http://" + address
 				waitExecutionProcessHTTPStatus(t, ctx, child, origin+"/ready", http.StatusOK)
 				return origin
 			}
 		}
-		verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, completed, controlRepository, enableProbes)
+		verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, completed, controlRepository, installation)
+		if environment == heartbeatProcessDSN {
+			var all, matched, renewed, sessions int
+			err := admin.QueryRow(ctx, `SELECT count(*),count(*) FILTER(WHERE n=1),count(*) FILTER(WHERE action_name='devops.executor-pool.heartbeat'),
+                count(DISTINCT session) FILTER(WHERE action_name='devops.executor-pool.heartbeat')
+                FROM (SELECT d.tenant_id,d.id,d.action_name,d.document#>>'{subject,roleSession,sessionId}' AS session,count(o.event_id) AS n
+                  FROM iam.authorization_decisions d LEFT JOIN iam.audit_outbox o
+                  ON o.tenant_id=d.tenant_id AND o.event_document#>>'{target,id}'=d.id AND o.event_document->>'action'='iam.authorization.decided'
+                  AND o.event_document->>'result'=CASE WHEN d.allowed THEN 'ALLOWED' ELSE 'DENIED' END
+                  GROUP BY d.tenant_id,d.id) decisions`).Scan(&all, &matched, &renewed, &sessions)
+			if err != nil || all != matched || renewed == 0 || sessions < 3 {
+				t.Fatalf("audit/role evidence decisions=%d matched=%d renewals=%d sessions=%d err=%v", all, matched, renewed, sessions, err)
+			}
+			t.Logf("IAM decisions with one matching audit outbox event: %d/%d; heartbeat decisions=%d sessions=%d", matched, all, renewed, sessions)
+		}
 		return
 	}
 	auditDispatcherBinary := requiredExecutionProcessBinary(
@@ -669,7 +696,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, terminal, controlRepository, nil)
 }
 
-func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api string, run devopsv1.PipelineRun, repository *devopspostgres.ControlPlaneRepository, enableProbes func(string) string) {
+func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api string, run devopsv1.PipelineRun, repository *devopspostgres.ControlPlaneRepository, installation *poolInstallation) {
 	t.Helper()
 	call := func(method, path, credential string, data any, want int) []byte {
 		t.Helper()
@@ -853,12 +880,189 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceRepositoryBinding, Match: iamv1.PolicyResourceExact, ID: string(sourceProcessBindingID)}}},
 	)
 	operator := login(readerName, readerPassword, "proof-operator")
-	verifySourceProcessPool(t, ctx, iamAPI, api, operator, other, user, repository, call, grant, enableProbes, func() string { return login(readerName, readerPassword, "proof-login-for-unbind") })
+	verifySourceProcessPool(t, ctx, iamAPI, api, operator, other, user, repository, call, grant, installation, func() string { return login(readerName, readerPassword, "proof-login-for-unbind") })
 	t.Logf("real Gitea MR #%d head %.10s state %s -> list %s; detail %s (includes IAM)", view.Flow.Number, view.Flow.Head, view.Flow.CheckState, listDuration, detailDuration)
 }
 
+// A separate real-runtime gate keeps the observer-only age-out assertion
+// independent. The installation has a Gitea repository read token but no
+// human MATRIX credential, release authority, or working Docker engine.
+func verifyRenewal(t *testing.T, ctx context.Context, live *nodeProbeProcesses, installation *poolInstallation, pool domain.PoolWorkload, policy domain.PoolPolicy, observation domain.CapacityObservation, repo *devopspostgres.ControlPlaneRepository, iamAPI, api, operator, foreign string,
+	call func(string, string, string, any, int) []byte, grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment, loginAgain func() string, observer iamv1.WorkloadRoleBinding) {
+	t.Helper()
+	id, _ := pool.ID()
+	path := func() string { return api + "/v1/source-connections/" + string(pool.Connection) }
+	endpoint := func() string { return path() + "/pool-heartbeat" }
+	plan := func(state string) mainline.PoolDelegationPlan {
+		t.Helper()
+		var plan mainline.PoolDelegationPlan
+		raw := call(http.MethodGet, endpoint(), operator, nil, 200)
+		if json.Unmarshal(raw, &plan) != nil || plan.Workload != id || plan.Permission != iamv1.ActionDevOpsExecutorPoolHeartbeat ||
+			plan.Seconds != 60 || plan.Template.ID != "devops.executor-pool-heartbeat" || plan.Template.Version != 1 || plan.State != state ||
+			plan.ObservedAt.IsZero() == (state == "CURRENT" || state == "STALE") || bytes.Contains(raw, []byte("credential")) {
+			t.Fatalf("heartbeat expected %s got %s", state, plan.State)
+		}
+		return plan
+	}
+	status := func() mainline.HeartbeatStatus {
+		t.Helper()
+		s, e := repo.HeartbeatStatus(ctx, pool)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return s
+	}
+	first := plan("INACTIVE")
+	bind := mainline.PoolDelegationCommand{Action: "BIND", Workload: id, TemplateDigest: first.Template.ContentDigest}
+	call(http.MethodPost, endpoint(), operator, bind, 403)
+	grant("grant-renewal", iamv1.PolicyStatement{SID: "renew", Effect: iamv1.PolicyAllow,
+		Actions:   []iamv1.Action{iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind},
+		Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsExecutorPool, Match: iamv1.PolicyResourceExact, ID: id}}})
+	stale := bind
+	stale.TemplateDigest = observer.Template.ContentDigest
+	call(http.MethodPost, endpoint(), operator, stale, 409)
+	call(http.MethodPost, endpoint(), foreign, bind, 409)
+	call(http.MethodPost, endpoint(), operator, mainline.PoolDelegationCommand{Action: "CHECK", Workload: id, Binding: observer.ID}, 400)
+	call(http.MethodPost, endpoint(), operator, mainline.PoolDelegationCommand{Action: "RESUME", Workload: id, Binding: observer.ID}, 409)
+	var receipt mainline.PoolDelegationReceipt
+	for range 2 {
+		raw := call(http.MethodPost, endpoint(), operator, bind, 200)
+		var got mainline.PoolDelegationReceipt
+		if json.Unmarshal(raw, &got) != nil || got.Status != iamv1.WorkloadRoleBindingActive || got.Binding == "" || got.Binding == observer.ID ||
+			got.Workload != id || got.Verification != "" || got.Observation != nil || receipt.Binding != "" && receipt.Binding != got.Binding {
+			t.Fatal("heartbeat bind did not preserve single intent")
+		}
+		receipt = got
+	}
+	client, err := iamhttp.NewClient(iamhttp.Config{Endpoint: iamAPI, ServiceCredential: sourceProcessSecret(t, sourceProcessServiceSecret)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := client.ResolvePoolBinding(ctx, "Bearer "+operator, iamv1.ResolveWorkloadRoleBindingRequest{Template: first.Template, Workload: observer.Workload})
+	if err != nil || resolved.Binding == nil || resolved.Binding.ID != receipt.Binding || resolved.Binding.RoleID == observer.RoleID {
+		t.Fatal("role separation failed", err)
+	}
+	role := *resolved.Binding
+	for _, pair := range []struct {
+		b      iamv1.WorkloadRoleBinding
+		action iamv1.Action
+	}{{observer, iamv1.ActionDevOpsExecutorPoolHeartbeat}, {role, iamv1.ActionDevOpsExecutorPoolDiscover}} {
+		if d, e := client.AuthorizePoolRole(ctx, pair.b, pair.action); !errors.Is(e, port.ErrPermissionDenied) || d.Allowed {
+			t.Fatal("mixed purpose granted", e)
+		}
+	}
+	call(http.MethodPost, iamAPI+"/v1/auth/logout", operator, map[string]string{"requestId": "logout-for-heartbeat"}, 200)
+	call(http.MethodGet, endpoint(), operator, nil, 401)
+	wait := func(after time.Time) mainline.HeartbeatStatus {
+		t.Helper()
+		start := time.Now()
+		for {
+			s := status()
+			if s.Binding == receipt.Binding && !s.Blocked && s.Current && s.ObservedAt.After(after) {
+				t.Logf("signed renewal at %s, wait %s, generation %d", s.ObservedAt.Format(time.RFC3339Nano), time.Since(start), s.Generation)
+				return s
+			}
+			if s.Blocked || time.Since(start) > 25*time.Second {
+				t.Fatalf("renewal unavailable blocked=%t generation=%d", s.Blocked, s.Generation)
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
+	start := time.Now()
+	s := wait(observation.ObservedAt)
+	// Two copies of the API use the same route and contend for the same
+	// reservation while the original operator session is invalid.
+	oldAPI := live.api
+	api = installation.start(live)
+	prior := s
+	s = wait(s.ObservedAt)
+	if s.Generation != prior.Generation+2 {
+		t.Fatal("duplicate heartbeat across replicas")
+	}
+	oldAPI.crash(t)
+	s = wait(s.ObservedAt)
+	live.gateway.crash(t)
+	time.Sleep(time.Until(s.ObservedAt.Add(46 * time.Second)))
+	if stalled := status(); stalled.ObservedAt != s.ObservedAt || stalled.Current || stalled.Blocked {
+		t.Fatal("unreachable gateway refreshed capacity")
+	}
+	live.gateway = live.startGateway()
+	s = wait(s.ObservedAt)
+	for time.Since(start) < 123*time.Second {
+		s = wait(s.ObservedAt)
+	}
+	operator = loginAgain()
+	if plan("CURRENT").Binding != receipt.Binding {
+		t.Fatal("lost binding across restart")
+	}
+	policy.Version++
+	policy.Paused = true
+	call(http.MethodPost, path()+"/pool", operator, policy, 200)
+	plan("PAUSED")
+	paused := status()
+	time.Sleep(time.Until(s.ObservedAt.Add(46 * time.Second)))
+	if current := status(); current.Generation != paused.Generation || !current.Paused {
+		t.Fatal("paused worker attempted renewal")
+	}
+	policy.Version++
+	policy.Paused = false
+	var expired mainline.Catalog
+	if json.Unmarshal(call(http.MethodGet, path()+"/capacity", operator, nil, 200), &expired) != nil || expired.Online || !expired.CanVerifyResume || !expired.Policy.Paused {
+		t.Fatal("missing verified resume path")
+	}
+	changed := policy
+	changed.Parallelism = 1
+	call(http.MethodPost, path()+"/pool", operator, changed, 409)
+	live.gateway.crash(t)
+	call(http.MethodPost, path()+"/pool", operator, policy, 503)
+	plan("PAUSED")
+	if current := status(); !current.Paused || current.Current {
+		t.Fatal("unverified policy resumed")
+	}
+	live.gateway = live.startGateway()
+	time.Sleep(11 * time.Second)
+	call(http.MethodPost, path()+"/pool", operator, policy, 200)
+	var resumed mainline.Catalog
+	if json.Unmarshal(call(http.MethodGet, path()+"/capacity", operator, nil, 200), &resumed) != nil || !resumed.Online || resumed.Policy != policy || resumed.CanVerifyResume {
+		t.Fatal("failed atomic resume")
+	}
+	t.Log("46s paused, resize and unreachable gateway denied; signed capacity and unpause committed together")
+	s = wait(s.ObservedAt)
+	revoke := mainline.PoolDelegationCommand{Action: "REVOKE", Workload: id, Binding: role.ID}
+	// Pause the automatic replica so a test-controlled scheduler can
+	// interleave revocation after a real signature, without any credential stub.
+	live.api.stop()
+	api = installation.plain
+	time.Sleep(11 * time.Second)
+	before := status()
+	live.afterSignature = func() { call(http.MethodPost, endpoint(), operator, revoke, 200) }
+	worker := mainline.Ledger{PoolGrants: client, Renewals: repo, Heartbeats: live}
+	renewalErr := worker.RenewCapacity(ctx, pool)
+	if live.afterSignature != nil || !(errors.Is(renewalErr, port.ErrPermissionDenied) || errors.Is(renewalErr, port.ErrUnauthenticated)) {
+		t.Fatal("signature was not fenced by in-flight revocation", renewalErr)
+	}
+	call(http.MethodPost, endpoint(), operator, revoke, 200)
+	if unbound := plan("UNCONFIGURED"); unbound.Status != "UNBOUND" {
+		t.Fatal("revocation from recovery endpoint failed")
+	}
+	if current := status(); current.Generation != before.Generation+2 {
+		t.Fatal("a revoked attempt mutated capacity")
+	}
+	t.Log("signed response discarded after concurrent revocation; no automatic worker on the recovery API")
+	if d, e := client.AuthorizePoolRole(ctx, role, iamv1.ActionDevOpsExecutorPoolHeartbeat); e == nil || d.Allowed {
+		t.Fatal("revoked renewal remained usable")
+	}
+	if d, e := client.AuthorizePoolRole(ctx, observer, iamv1.ActionDevOpsExecutorPoolDiscover); e != nil || !d.Allowed {
+		t.Fatal("revoking renewal changed the observer", e)
+	}
+	if current := status(); current.Binding != "" || !current.ObservedAt.IsZero() {
+		t.Fatal("local registration survived revoke")
+	}
+	t.Logf("reauthenticated capacity renewed without a user for %s, last generation %d; observer retained", time.Since(start), s.Generation)
+}
+
 func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, operator, foreign string, user iamv1.User, repo *devopspostgres.ControlPlaneRepository,
-	call func(string, string, string, any, int) []byte, grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment, enableProbes func(string) string, loginAgain func() string) {
+	call func(string, string, string, any, int) []byte, grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment, installation *poolInstallation, loginAgain func() string) {
 	t.Helper()
 	path := api + "/v1/source-connections/" + string(sourceProcessConnectionID)
 	delegation := path + "/pool-delegation"
@@ -878,9 +1082,9 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 	owner := user.ID
 	pool := domain.PoolWorkload{Tenant: sourceProcessTenantID, Connection: sourceProcessConnectionID, Owner: devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: string(owner)}, Pool: policy.ID, Signer: observation.Capacity.PublicKey}
 	var live *nodeProbeProcesses
-	if enableProbes != nil {
-		live = startPoolNodes(t, ctx, pool, key, &observation.Capacity, &policy)
-		api = enableProbes(live.routes)
+	if installation != nil {
+		live = startPoolNodes(t, ctx, pool, key, &observation.Capacity, &policy, installation)
+		api = installation.start(live)
 		path = api + "/v1/source-connections/" + string(sourceProcessConnectionID)
 		delegation = path + "/pool-delegation"
 		observation.ObservedAt = time.Now().UTC().Truncate(time.Microsecond)
@@ -980,13 +1184,17 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolution, err := resolver.ResolveObserver(ctx, "Bearer "+operator, iamv1.ResolveWorkloadRoleBindingRequest{
+	resolution, err := resolver.ResolvePoolBinding(ctx, "Bearer "+operator, iamv1.ResolveWorkloadRoleBindingRequest{
 		Template: plan.Template, Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsExecutorPool, ID: id},
 	})
 	if err != nil || resolution.Binding == nil || resolution.Binding.ID != receipt.Binding || resolution.AccountID != user.AccountID {
 		t.Fatal("binding unavailable without directory access", err)
 	}
 	binding := *resolution.Binding
+	if live != nil && live.heartbeats != "" {
+		verifyRenewal(t, ctx, live, installation, pool, policy, observation, repo, iamAPI, api, operator, foreign, call, grant, loginAgain, binding)
+		return
+	}
 	call(http.MethodPost, iamAPI+"/v1/auth/logout", operator, map[string]string{"requestId": "logout-pool-owner"}, 200)
 	call(http.MethodGet, delegation, operator, nil, 401)
 	// Interrupt only this observer's authorization after IAM issues a session.
@@ -1474,7 +1682,7 @@ func requireSourceProcessEndpoint(t *testing.T, value string) *url.URL {
 func newSourceProcessProvider(
 	t *testing.T,
 	upstream *url.URL,
-	endpoint *url.URL,
+	endpoint *url.URL, managed bool,
 ) (string, *httptest.Server, *sourceProcessProviderCalls) {
 	t.Helper()
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
@@ -1510,11 +1718,48 @@ func newSourceProcessProvider(
 	if err != nil {
 		t.Fatalf("listen on source process provider endpoint: %v", err)
 	}
+	if managed {
+		// The installed source has two addresses. Both listeners terminate
+		// on the same ephemeral leaf. Its digest-derived private DNS alias
+		// is provisioned on the isolated fixture network, not by the app.
+		dir := os.Getenv("MATRIX_DEVOPS_HEARTBEAT_PROCESS_TEST_TLS")
+		if dir == "" {
+			t.Fatal("provide the disposable managed source TLS directory")
+		}
+		cert, e := tls.LoadX509KeyPair(dir+"/tls.crt", dir+"/tls.key")
+		if e != nil {
+			t.Fatal(e)
+		}
+		server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
+		private, e := net.Listen("tcp", "127.0.0.1:13306")
+		if e != nil {
+			t.Fatal(e)
+		}
+		internal := &http.Server{Handler: handler, ReadHeaderTimeout: 3 * time.Second}
+		t.Cleanup(func() { _ = internal.Close() })
+		go func() { _ = internal.Serve(tls.NewListener(private, server.TLS.Clone())) }()
+	}
 	server.Listener = listener
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	if server.URL != endpoint.String() {
 		t.Fatalf("source process provider endpoint=%q want=%q", server.URL, endpoint)
+	}
+	if managed {
+		n, _ := strconv.Atoi(endpoint.Port())
+		alias, e := sourcetrust.ManagedOrigin(n, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), time.Now().UTC())
+		if e != nil {
+			t.Fatal("use a managed Gitea HTTPS test endpoint on 127.0.0.1:20000-39999", e)
+		}
+		private, e := url.Parse(alias)
+		if e != nil {
+			t.Fatal(e)
+		}
+		ips, e := net.LookupIP(private.Hostname())
+		if e != nil || len(ips) != 1 || !ips[0].Equal(net.IPv4(127, 0, 0, 1)) {
+			t.Fatal("map the managed test source alias to 127.0.0.1 in the disposable network", private.Hostname())
+		}
+		return alias, server, calls
 	}
 	return server.URL, server, calls
 }

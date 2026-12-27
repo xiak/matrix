@@ -44,7 +44,7 @@ type Transaction interface {
 	RequestRollback(context.Context, domain.RollbackRequest) error
 	Advertise(context.Context, domain.CapacityObservation) error
 	Catalog(context.Context) (Catalog, error)
-	SavePool(context.Context, domain.PoolPolicy) error
+	SavePool(context.Context, domain.PoolPolicy, *HeartbeatProof) error
 	Register(context.Context, domain.ExecutorProfile) error
 	ExecutorStore
 	Snapshot(context.Context) (Timeline, error)
@@ -58,6 +58,8 @@ type Repository interface {
 }
 
 type Ledger struct {
+	Renewals    HeartbeatStore
+	Heartbeats  HeartbeatGateway
 	NodeReports NodeReports
 	PoolGrants  port.PoolDelegations
 	PoolReader  PoolObservationReader

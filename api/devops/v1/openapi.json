@@ -2171,6 +2171,237 @@
         ],
         "type": "object"
       },
+      "PoolHeartbeatCommand": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "not": {
+              "required": [
+                "bindingId"
+              ]
+            },
+            "properties": {
+              "action": {
+                "const": "BIND"
+              }
+            },
+            "required": [
+              "templateDigest"
+            ]
+          },
+          {
+            "not": {
+              "required": [
+                "templateDigest"
+              ]
+            },
+            "properties": {
+              "action": {
+                "enum": [
+                  "RESUME",
+                  "REVOKE"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "BIND",
+              "RESUME",
+              "REVOKE"
+            ],
+            "type": "string"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "templateDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "workloadId": {
+            "pattern": "^pool-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "PoolHeartbeatPlan": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "bindingId": false,
+              "observedAt": false,
+              "state": {
+                "enum": [
+                  "UNCONFIGURED",
+                  "INACTIVE"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "const": "UNBOUND"
+              }
+            }
+          },
+          {
+            "properties": {
+              "observedAt": false,
+              "state": {
+                "enum": [
+                  "UNCONFIGURED",
+                  "PENDING",
+                  "PAUSED",
+                  "BLOCKED"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "const": "ACTIVE"
+              }
+            },
+            "required": [
+              "bindingId"
+            ]
+          },
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "CURRENT",
+                  "STALE"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "const": "ACTIVE"
+              }
+            },
+            "required": [
+              "bindingId",
+              "observedAt"
+            ]
+          }
+        ],
+        "properties": {
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "observedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "permission": {
+            "const": "devops.executor-pool.heartbeat",
+            "type": "string"
+          },
+          "poolId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "sessionSeconds": {
+            "const": 60,
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "UNCONFIGURED",
+              "INACTIVE",
+              "PENDING",
+              "CURRENT",
+              "STALE",
+              "PAUSED",
+              "BLOCKED"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "UNBOUND",
+              "ACTIVE"
+            ],
+            "type": "string"
+          },
+          "template": {
+            "$ref": "#/components/schemas/PoolHeartbeatTemplate"
+          },
+          "workloadId": {
+            "pattern": "^pool-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "permission",
+          "poolId",
+          "sessionSeconds",
+          "state",
+          "status",
+          "template",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "PoolHeartbeatReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ACTIVE",
+              "REVOKED"
+            ],
+            "type": "string"
+          },
+          "workloadId": {
+            "pattern": "^pool-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bindingId",
+          "status",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "PoolHeartbeatTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "contentDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "const": "devops.executor-pool-heartbeat",
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contentDigest",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
       "PoolObservation": {
         "additionalProperties": false,
         "properties": {
@@ -2218,7 +2449,10 @@
             "type": "string"
           },
           "version": {
-            "const": 1,
+            "enum": [
+              1,
+              2
+            ],
             "type": "integer"
           }
         },
@@ -6048,6 +6282,134 @@
           }
         },
         "summary": "Bind, check or revoke one read-only pool observer"
+      }
+    },
+    "/v1/source-connections/{sourceConnectionId}/pool-heartbeat": {
+      "get": {
+        "operationId": "planPoolHeartbeat",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sourceConnectionId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolHeartbeatPlan"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read current consent and signed capacity renewal freshness"
+      },
+      "post": {
+        "description": "Use one Idempotency-Key per intent. Confirm the template digest for BIND, the exact binding ID for REVOKE or RESUME. Re-read the plan after every write. No permission to claim a task, publish, or deploy.",
+        "operationId": "delegatePoolHeartbeat",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sourceConnectionId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PoolHeartbeatCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolHeartbeatReceipt"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Manage background capacity renewal for one registered pool"
       }
     },
     "/v1/source-connections/{sourceConnectionId}/recheck": {

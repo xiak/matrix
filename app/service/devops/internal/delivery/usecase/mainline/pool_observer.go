@@ -42,6 +42,8 @@ type PoolObservation struct {
 }
 
 type PoolDelegationPlan struct {
+	State      string                           `json:"state,omitempty"`
+	ObservedAt time.Time                        `json:"observedAt,omitzero"`
 	Status     string                           `json:"status"`
 	Binding    iam.WorkloadRoleBindingID        `json:"bindingId,omitempty"`
 	Pool       devops.ResourceID                `json:"poolId"`
@@ -62,7 +64,7 @@ type PoolDelegationReceipt struct {
 	Workload     string                        `json:"workloadId"`
 	Binding      iam.WorkloadRoleBindingID     `json:"bindingId"`
 	Status       iam.WorkloadRoleBindingStatus `json:"status"`
-	Verification string                        `json:"verification"`
+	Verification string                        `json:"verification,omitempty"`
 	Observation  *PoolObservation              `json:"observation,omitempty"`
 }
 
@@ -88,7 +90,7 @@ func (l Ledger) poolIdentity(ctx context.Context, a port.Authorization, connecti
 	return identity, err
 }
 
-func (l Ledger) PlanObserver(ctx context.Context, a port.Authorization, connection devops.ResourceID, credential string) (PoolDelegationPlan, error) {
+func (l Ledger) PlanPoolRole(ctx context.Context, a port.Authorization, connection devops.ResourceID, credential string, purpose iam.Action) (PoolDelegationPlan, error) {
 	var plan PoolDelegationPlan
 	pool, err := l.poolIdentity(ctx, a, connection, iam.ActionDevOpsSourceConnectionRead)
 	if err != nil {
@@ -98,24 +100,50 @@ func (l Ledger) PlanObserver(ctx context.Context, a port.Authorization, connecti
 	if err != nil {
 		return plan, err
 	}
-	template, err := l.PoolGrants.ObserverTemplate(ctx, credential)
+	template, err := l.PoolGrants.PoolTemplate(ctx, credential, purpose)
 	if err != nil {
 		return plan, err
 	}
-	r, err := l.resolveObserver(ctx, credential, pool, workload, template.Reference())
+	r, err := l.resolvePoolBinding(ctx, credential, pool, workload, template.Reference())
 	if err != nil {
 		return plan, err
 	}
-	plan = PoolDelegationPlan{Pool: pool.Pool, Workload: workload, Template: template.Reference(), Seconds: template.Spec.MaxSessionDurationSeconds, Permission: iam.ActionDevOpsExecutorPoolDiscover, Status: r.Status}
+	plan = PoolDelegationPlan{Pool: pool.Pool, Workload: workload, Template: template.Reference(), Seconds: template.Spec.MaxSessionDurationSeconds, Permission: purpose, Status: r.Status}
 	if r.Binding != nil {
+		plan.Template = r.Template
 		plan.Binding = r.Binding.ID
+	}
+	if purpose == iam.ActionDevOpsExecutorPoolHeartbeat {
+		plan.State = "UNCONFIGURED"
+		if l.heartbeatConfigured(pool) {
+			state, err := l.Renewals.HeartbeatStatus(ctx, pool)
+			if err != nil {
+				return PoolDelegationPlan{}, err
+			}
+			plan.State, plan.ObservedAt = state.Display(plan.Binding)
+		}
 	}
 	return plan, nil
 }
 
-func (l Ledger) resolveObserver(ctx context.Context, credential string, pool domain.PoolWorkload, id string, template iam.ServiceRoleTemplateReference) (iam.WorkloadRoleBindingResolution, error) {
+func (l Ledger) resolvePoolBinding(ctx context.Context, credential string, pool domain.PoolWorkload, id string, template iam.ServiceRoleTemplateReference) (iam.WorkloadRoleBindingResolution, error) {
+	current, err := l.exactPoolBinding(ctx, credential, pool, id, template)
+	if err != nil || current.Binding != nil || template.ID != "devops.executor-pool-observer" || template.Version != 2 {
+		return current, err
+	}
+	// Already installed v1 roles have a different IAM role identity. They
+	// remain discoverable and revocable, never offered as new consent.
+	old := iam.ServiceRoleTemplateReference{ID: template.ID, Version: 1, ContentDigest: "sha256:2f74549b5539f6cd48c5f188b5a788a0a09fde30f75989a90a423febabcc9a69"}
+	previous, err := l.exactPoolBinding(ctx, credential, pool, id, old)
+	if err != nil || previous.Binding != nil {
+		return previous, err
+	}
+	return current, nil
+}
+
+func (l Ledger) exactPoolBinding(ctx context.Context, credential string, pool domain.PoolWorkload, id string, template iam.ServiceRoleTemplateReference) (iam.WorkloadRoleBindingResolution, error) {
 	q := iam.ResolveWorkloadRoleBindingRequest{Template: template, Workload: iam.ResourceReference{Kind: iam.ResourceDevOpsExecutorPool, ID: id}}
-	r, err := l.PoolGrants.ResolveObserver(ctx, credential, q)
+	r, err := l.PoolGrants.ResolvePoolBinding(ctx, credential, q)
 	if err != nil {
 		return iam.WorkloadRoleBindingResolution{}, err
 	}
@@ -132,15 +160,22 @@ func poolReference(value, prefix string) bool {
 
 // IAM alone owns consent. A retry uses the same issuer key. No subscription
 // or local row can keep a revoked binding alive.
-func (l Ledger) DelegateObserver(ctx context.Context, a port.Authorization, connection devops.ResourceID, credential, key string, cmd PoolDelegationCommand) (PoolDelegationReceipt, error) {
+func (l Ledger) DelegatePoolRole(ctx context.Context, a port.Authorization, connection devops.ResourceID, credential, key string, cmd PoolDelegationCommand, purpose iam.Action) (PoolDelegationReceipt, error) {
 	var out PoolDelegationReceipt
 	bind := cmd.Action == "BIND"
+	role, known := port.PoolRole(purpose)
+	renewal := purpose == iam.ActionDevOpsExecutorPoolHeartbeat
+	check := cmd.Action == "CHECK" && !renewal
+	resume := cmd.Action == "RESUME" && renewal
+	if !known {
+		return out, domain.ErrInvalidFlow
+	}
 	if (bind && (cmd.Binding != "" || iam.ValidateDigest("templateDigest", cmd.TemplateDigest) != nil)) ||
-		(!bind && (cmd.Action != "REVOKE" && cmd.Action != "CHECK" || !poolReference(string(cmd.Binding), "wrb-") || cmd.TemplateDigest != "")) ||
+		(!bind && (cmd.Action != "REVOKE" && !check && !resume || !poolReference(string(cmd.Binding), "wrb-") || cmd.TemplateDigest != "")) ||
 		!poolReference(cmd.Workload, "pool-") || key == "" {
 		return out, domain.ErrInvalidFlow
 	}
-	if bind && l.SalesClosed {
+	if (bind || resume) && l.SalesClosed {
 		return out, domain.ErrPublicationDenied
 	}
 	pool, err := l.poolIdentity(ctx, a, connection, iam.ActionDevOpsSourceConnectionUpdate)
@@ -151,26 +186,52 @@ func (l Ledger) DelegateObserver(ctx context.Context, a port.Authorization, conn
 	if err != nil || id != cmd.Workload {
 		return out, ErrStale
 	}
-	if cmd.Action == "CHECK" {
-		template, err := l.PoolGrants.ObserverTemplate(ctx, credential)
+	if renewal && (bind || resume) && !l.heartbeatConfigured(pool) {
+		return out, ErrStale
+	}
+	var snapshot HeartbeatStatus
+	if renewal && (bind || resume) {
+		snapshot, err = l.Renewals.HeartbeatStatus(ctx, pool)
 		if err != nil {
 			return out, err
 		}
-		r, err := l.resolveObserver(ctx, credential, pool, id, template.Reference())
+	}
+	if check || resume {
+		template, err := l.PoolGrants.PoolTemplate(ctx, credential, purpose)
+		if err != nil {
+			return out, err
+		}
+		r, err := l.resolvePoolBinding(ctx, credential, pool, id, template.Reference())
 		if err != nil {
 			return out, err
 		}
 		if r.Binding == nil || r.Binding.ID != cmd.Binding {
 			return out, ErrStale
 		}
+		if resume {
+			// A fresh USER decision is required even for an existing binding.
+			grant, err := l.PoolGrants.Authorize(ctx, port.AuthorizationRequest{Credential: credential, Action: role.Bind, Resource: r.Workload,
+				RequestID: "resume-" + rand.Text(), CorrelationID: a.CorrelationID})
+			if err != nil {
+				return out, err
+			}
+			if grant.TenantID != a.TenantID || grant.Subject != a.Subject || port.ValidateAuthorizationForRequest(grant, role.Bind, iam.ResourceDevOpsExecutorPool, devops.ResourceID(id)) != nil {
+				return out, domain.ErrPublicationDenied
+			}
+			return l.recordRenewal(ctx, pool, *r.Binding, snapshot, cmd.Action, key)
+		}
 		return l.poolReceipt(ctx, pool, *r.Binding), nil
 	}
-	kind, action := iam.WorkloadRoleCommandUnbind, iam.ActionDevOpsExecutorPoolRoleUnbind
+	kind, action := iam.WorkloadRoleCommandUnbind, role.Unbind
 	if bind {
-		kind, action = iam.WorkloadRoleCommandBind, iam.ActionDevOpsExecutorPoolRoleBind
+		kind, action = iam.WorkloadRoleCommandBind, role.Bind
 	}
 	// Realm-prefix the public key before entering IAM's shared command space.
-	intent := domain.ContentDigest([]byte("matrix.devops.pool-consent.v1\x00" + id + "\x00" + key))
+	realm := "matrix.devops.pool-consent.v1"
+	if renewal {
+		realm = "matrix.devops.pool-heartbeat.v1"
+	}
+	intent := domain.ContentDigest([]byte(realm + "\x00" + id + "\x00" + key))
 	requestID, err := iam.WorkloadRoleCommandRequestID(kind, intent)
 	if err != nil {
 		return out, domain.ErrInvalidFlow
@@ -181,29 +242,52 @@ func (l Ledger) DelegateObserver(ctx context.Context, a port.Authorization, conn
 	}
 	var binding iam.WorkloadRoleBinding
 	if bind {
-		template, err := l.PoolGrants.ObserverTemplate(ctx, credential)
+		template, err := l.PoolGrants.PoolTemplate(ctx, credential, purpose)
 		if err != nil {
 			return out, err
 		}
 		if cmd.TemplateDigest != template.ContentDigest {
 			return out, ErrStale
 		}
-		binding, err = l.PoolGrants.BindObserver(ctx, credential, iam.CreateWorkloadRoleBindingRequest{IdempotencyKey: intent, Template: template.Reference(), Authorization: request})
+		if !renewal {
+			current, err := l.resolvePoolBinding(ctx, credential, pool, id, template.Reference())
+			if err != nil {
+				return out, err
+			}
+			if current.Template != template.Reference() {
+				return out, ErrStale
+			}
+		}
+		binding, err = l.PoolGrants.BindPoolRole(ctx, credential, iam.CreateWorkloadRoleBindingRequest{IdempotencyKey: intent, Template: template.Reference(), Authorization: request})
 		if err != nil {
 			return out, err
 		}
 		if binding.Template != template.Reference() {
 			return out, port.ErrAuthorizationUnavailable
 		}
+		if renewal {
+			// IAM can replay an immutable command receipt after revocation.
+			// Never persist a stale receipt over a newer active registration.
+			current, err := l.exactPoolBinding(ctx, credential, pool, id, template.Reference())
+			if err != nil {
+				return out, err
+			}
+			if current.Binding == nil || *current.Binding != binding {
+				return out, ErrStale
+			}
+		}
 	} else {
-		binding, err = l.PoolGrants.RevokeObserver(ctx, credential, cmd.Binding, iam.RevokeWorkloadRoleBindingRequest{IdempotencyKey: intent, ResourceVersion: 1, Authorization: request})
+		binding, err = l.PoolGrants.RevokePoolRole(ctx, credential, cmd.Binding, iam.RevokeWorkloadRoleBindingRequest{IdempotencyKey: intent, ResourceVersion: 1, Authorization: request})
 		if err != nil {
 			return out, err
 		}
 	}
-	if iam.ValidateWorkloadRoleBinding(binding) != nil || !poolReference(string(binding.ID), "wrb-") || string(binding.AccountID) != string(a.TenantID) || binding.Workload != request.Resource ||
+	if iam.ValidateWorkloadRoleBinding(binding) != nil || !role.Recognizes(binding.Template) || !poolReference(string(binding.ID), "wrb-") || string(binding.AccountID) != string(a.TenantID) || binding.Workload != request.Resource ||
 		(!bind && (binding.ID != cmd.Binding || binding.Status != iam.WorkloadRoleBindingRevoked)) {
 		return out, port.ErrAuthorizationUnavailable
+	}
+	if renewal {
+		return l.recordRenewal(ctx, pool, binding, snapshot, cmd.Action, key)
 	}
 	return l.poolReceipt(ctx, pool, binding), nil
 }
@@ -272,7 +356,7 @@ func (l Ledger) DiscoverPool(ctx context.Context, pool domain.PoolWorkload, bind
 
 func (l Ledger) readAuthorizedPool(ctx context.Context, pool domain.PoolWorkload, binding iam.WorkloadRoleBinding) (PoolObservation, error) {
 	var empty PoolObservation
-	decision, err := l.PoolGrants.ObservePool(ctx, binding)
+	decision, err := l.PoolGrants.AuthorizePoolRole(ctx, binding, iam.ActionDevOpsExecutorPoolDiscover)
 	if err != nil {
 		return empty, err
 	}

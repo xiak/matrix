@@ -22,6 +22,18 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
 
+const heartbeatProcessDSN = "MATRIX_DEVOPS_HEARTBEAT_PROCESS_TEST_DSN"
+
+func TestDelegatedPoolHeartbeatWithGiteaAndIAM(t *testing.T) {
+	exerciseSourceProcess(t, heartbeatProcessDSN)
+}
+
+type poolInstallation struct {
+	plain              string
+	start              func(*nodeProbeProcesses) string
+	gitCert, readToken []byte
+}
+
 const nodeProbeDSN = "MATRIX_DEVOPS_POOL_PROCESS_TEST_DSN"
 
 // Use an isolated network namespace for the enrolled runner protocol (18448).
@@ -32,13 +44,28 @@ func TestPoolNodeConnectionsWithGiteaAndIAM(t *testing.T) {
 }
 
 type nodeProbeProcesses struct {
+	renewal         *executorgatewayhttp.PoolRoutes
+	afterSignature  func()
+	heartbeats      string
+	api             *executionProcessChild
 	afterReport     func(domain.NodeChallenge, domain.NodeReport)
-	probes          *executorgatewayhttp.NodeProbes
+	probes          *executorgatewayhttp.PoolRoutes
 	routes          string
 	gateway, runner *executionProcessChild
 	startGateway    func() *executionProcessChild
 	startRunner     func(int) *executionProcessChild
 	ready           [2]string
+}
+
+func (r *nodeProbeProcesses) Configured(id string) bool { return r.renewal.Configured(id) }
+func (r *nodeProbeProcesses) Attest(ctx context.Context, q domain.HeartbeatChallenge) (domain.CapacityRenewal, error) {
+	report, err := r.renewal.Attest(ctx, q)
+	if err == nil && r.afterSignature != nil {
+		fn := r.afterSignature
+		r.afterSignature = nil
+		fn()
+	}
+	return report, err
 }
 
 // Interleave a real control plane update after the gateway has signed, but
@@ -53,7 +80,7 @@ func (r *nodeProbeProcesses) ProbeNodes(ctx context.Context, q domain.NodeChalle
 	return report, ok, err
 }
 
-func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload, key ed25519.PrivateKey, capacity *domain.Capacity, policy *domain.PoolPolicy) *nodeProbeProcesses {
+func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload, key ed25519.PrivateKey, capacity *domain.Capacity, policy *domain.PoolPolicy, installation *poolInstallation) *nodeProbeProcesses {
 	t.Helper()
 	root := t.TempDir()
 	// Model an engine which stopped after creating its private Unix socket.
@@ -82,7 +109,7 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig := &nodeProbeProcesses{routes: dir(root, "routes"), probes: &executorgatewayhttp.NodeProbes{}}
+	rig := &nodeProbeProcesses{routes: dir(root, "routes"), probes: &executorgatewayhttp.PoolRoutes{}}
 	const observer = "spiffe://matrix.test/devops/pool-observer"
 	now := time.Now()
 	serverCA, serverKey, serverRoots := executionProcessCA(t, "pool-gateway", 80, now)
@@ -156,11 +183,35 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 	slices.Sort(ids)
 	slices.SortFunc(capacity.Nodes, func(a, b domain.PoolNode) int { return strings.Compare(a.ID, b.ID) })
 	policy.Nodes, policy.MinNodes = strings.Join(ids, ","), 1
+	workers := map[string]any{"address": "127.0.0.1:18448", "namespace": executionProcessRunnerNamespace, "nodes": slots,
+		"observation": map[string]any{"address": address, "clientIdentity": observer, "ownerId": pool.Owner.ID, "poolId": pool.Pool}}
+	if len(installation.readToken) > 0 {
+		const client = "spiffe://matrix.test/devops/pool-heartbeat"
+		addr := reserveExecutionProcessAddress(t)
+		ca, key, roots := executionProcessCA(t, "heartbeat", 86, now)
+		cert, priv := executionProcessLeaf(t, ca, key, 87, now, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil, client)
+		credential, e := tls.X509KeyPair(cert, priv)
+		rig.renewal = &executorgatewayhttp.PoolRoutes{}
+		if e != nil || rig.renewal.Register(workload, "https://"+addr, credential, authority) != nil {
+			t.Fatal("invalid renewal client")
+		}
+		rig.heartbeats = dir(root, "heartbeats")
+		config := dir(rig.heartbeats, workload)
+		store(config, "ca.pem", serverRoots)
+		store(config, "client.crt", cert)
+		store(config, "client.key", priv)
+		save(rig.heartbeats, "routes.json", map[string]any{"routes": []any{map[string]any{"origin": "https://" + addr, "workloadId": workload,
+			"pool": map[string]any{"tenantId": pool.Tenant, "connectionId": pool.Connection, "ownerId": pool.Owner.ID, "poolId": pool.Pool, "publicKey": pool.Signer}}}})
+		workers["heartbeat"] = map[string]any{"address": addr, "clientIdentity": client, "ownerId": pool.Owner.ID, "poolId": pool.Pool}
+		store(gatewayRoot, "pool-heartbeat-ca.pem", roots)
+		store(gatewayRoot, "git.crt", installation.gitCert)
+		store(gatewayRoot, "hook-token", installation.readToken)
+		store(gatewayRoot, "registry.crt", serverRoots)
+		capacity.RegistryPin = domain.ContentDigest(serverRoots)
+	}
 	save(gatewayRoot, "environment.json", map[string]any{
 		"scope": capacity.Scope, "sourceConnectionId": pool.Connection, "source": capacity.Source,
-		"registry": "https://127.0.0.1:28446", "runnerSocket": socket, "gateway": "https://127.0.0.1:18445",
-		"workers": map[string]any{"address": "127.0.0.1:18448", "namespace": executionProcessRunnerNamespace, "nodes": slots,
-			"observation": map[string]any{"address": address, "clientIdentity": observer, "ownerId": pool.Owner.ID, "poolId": pool.Pool}},
+		"registry": "https://127.0.0.1:28446", "runnerSocket": socket, "gateway": "https://127.0.0.1:18445", "workers": workers,
 	})
 	mainlineBin := requiredExecutionProcessBinary(t, "MATRIX_DEVOPS_POOL_PROCESS_MAINLINE_BINARY")
 	runnerBin := requiredExecutionProcessBinary(t, executionProcessRunnerEnvironment)
@@ -192,7 +243,7 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 	// The same issuer also signs this leaf. A matching issuer alone must
 	// never let a build worker read the installed observer's namespace.
 	other, err := tls.X509KeyPair(issue(86, executionProcessAdminIdentity))
-	wrong := new(executorgatewayhttp.NodeProbes)
+	wrong := new(executorgatewayhttp.PoolRoutes)
 	if err != nil || wrong.Register(workload, origin, other, authority) != nil {
 		t.Fatal("invalid alternate certificate", err)
 	}

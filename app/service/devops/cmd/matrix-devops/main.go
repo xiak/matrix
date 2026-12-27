@@ -22,6 +22,7 @@ import (
 	iamhttp "github.com/xiak/matrix/app/service/devops/internal/delivery/data/iamhttp"
 	devopspostgres "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcecredentialfile"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	devopshttp "github.com/xiak/matrix/app/service/devops/internal/delivery/service/nethttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/pipelineconfiguration"
@@ -142,12 +143,18 @@ func run(ctx context.Context) error {
 		return err
 	}
 	ingress.SalesClosed = closed
-	probes, err := loadNodeProbes()
+	probes, _, err := loadPoolRoutes("MATRIX_DEVOPS_POOL_PROBE_DIRECTORY", false)
 	if err != nil {
 		return err
 	}
+	heartbeats, pools, err := loadPoolRoutes("MATRIX_DEVOPS_POOL_HEARTBEAT_DIRECTORY", true)
+	if err != nil {
+		return err
+	}
+	ledger := &mainline.Ledger{Store: repository, Actors: authorizer, PoolGrants: authorizer, PoolReader: repository, NodeReports: probes, SalesClosed: closed,
+		Heartbeats: heartbeats, Renewals: repository}
 	handler, err := devopshttp.NewHandler(authorizer, workflow, devopshttp.Config{
-		Mainline:      &mainline.Ledger{Store: repository, Actors: authorizer, PoolGrants: authorizer, PoolReader: repository, NodeReports: probes, SalesClosed: closed},
+		Mainline:      ledger,
 		SourceIngress: ingress, RunControl: runController,
 		Readiness: func(readinessContext context.Context) (devopsv1.Readiness, error) {
 			readiness, checkErr := repository.Readiness(readinessContext)
@@ -166,6 +173,12 @@ func run(ctx context.Context) error {
 	handler, err = processhttp.BrowserSessionHandler(handler, os.Getenv("MATRIX_BROWSER_ORIGIN"))
 	if err != nil {
 		return err
+	}
+	if len(pools) > 0 && !closed {
+		life, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); ledger.RunHeartbeats(life, pools) }()
+		defer func() { stop(); <-done }()
 	}
 	return processhttp.Serve(ctx, config.listenAddress, handler)
 }
@@ -195,29 +208,48 @@ func loadConfiguration() (configuration, error) {
 
 // Each route has its own CA and client credential. Changing an endpoint or a
 // trust root requires changing the private installation, never the UI request.
-func loadNodeProbes() (mainline.NodeReports, error) {
-	dir, set := os.LookupEnv("MATRIX_DEVOPS_POOL_PROBE_DIRECTORY")
+func loadPoolRoutes(env string, heartbeat bool) (*executorgatewayhttp.PoolRoutes, []domain.PoolWorkload, error) {
+	probes := &executorgatewayhttp.PoolRoutes{}
+	var pools []domain.PoolWorkload
+	dir, set := os.LookupEnv(env)
 	if !set {
-		return nil, nil
+		return probes, nil, nil
 	}
-	bad := errors.New("invalid DevOps node observation configuration")
+	bad := errors.New("invalid DevOps private pool route configuration")
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
-		return nil, bad
+		return nil, nil, bad
 	}
 	raw, err := processconfig.ReadFile(filepath.Join(dir, "routes.json"), 256<<10, true)
 	var spec struct {
 		Routes []struct {
+			Pool *struct {
+				Tenant     devopsv1.TenantID   `json:"tenantId"`
+				Owner      string              `json:"ownerId"`
+				Connection devopsv1.ResourceID `json:"connectionId"`
+				ID         devopsv1.ResourceID `json:"poolId"`
+				Key        string              `json:"publicKey"`
+			} `json:"pool,omitempty"`
 			Workload string `json:"workloadId"`
 			Origin   string `json:"origin"`
 		} `json:"routes"`
 	}
 	if err != nil || devopsv1.Decode(bytes.NewReader(raw), &spec) != nil || len(spec.Routes) == 0 || len(spec.Routes) > 1024 {
-		return nil, bad
+		return nil, nil, bad
 	}
-	probes := &executorgatewayhttp.NodeProbes{}
+
 	for _, route := range spec.Routes {
 		if devopsv1.ValidateID("workload", route.Workload) != nil || !filepath.IsLocal(route.Workload) || filepath.Base(route.Workload) != route.Workload {
-			return nil, bad
+			return nil, nil, bad
+		}
+		if (route.Pool != nil) != heartbeat {
+			return nil, nil, bad
+		}
+		if v := route.Pool; v != nil {
+			pool := domain.PoolWorkload{Tenant: v.Tenant, Connection: v.Connection, Owner: devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: v.Owner}, Pool: v.ID, Signer: v.Key}
+			if id, e := pool.ID(); e != nil || id != route.Workload {
+				return nil, nil, bad
+			}
+			pools = append(pools, pool)
 		}
 		read := func(name string) ([]byte, error) {
 			return processconfig.ReadFile(filepath.Join(dir, route.Workload, name), 16384, true)
@@ -229,8 +261,8 @@ func loadNodeProbes() (mainline.NodeReports, error) {
 		pair, err := tls.X509KeyPair(crt, key)
 		clear(key)
 		if c != nil || t != nil || k != nil || !roots.AppendCertsFromPEM(ca) || err != nil || probes.Register(route.Workload, route.Origin, pair, roots) != nil {
-			return nil, bad
+			return nil, nil, bad
 		}
 	}
-	return probes, nil
+	return probes, pools, nil
 }

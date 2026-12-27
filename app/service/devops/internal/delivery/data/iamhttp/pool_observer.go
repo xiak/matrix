@@ -19,8 +19,12 @@ import (
 
 var _ port.PoolDelegations = (*Client)(nil)
 
-func (client *Client) ObserverTemplate(ctx context.Context, credential string) (iam.ServiceRoleTemplate, error) {
+func (client *Client) PoolTemplate(ctx context.Context, credential string, action iam.Action) (iam.ServiceRoleTemplate, error) {
 	var empty iam.ServiceRoleTemplate
+	role, known := port.PoolRole(action)
+	if !known {
+		return empty, port.ErrPermissionDenied
+	}
 	bearer, err := parseBearer(credential)
 	if err != nil {
 		return empty, port.ErrUnauthenticated
@@ -39,11 +43,11 @@ func (client *Client) ObserverTemplate(ctx context.Context, credential string) (
 		return empty, port.ErrAuthorizationUnavailable
 	}
 	for _, t := range directory.Items {
-		if t.ID == "devops.executor-pool-observer" && t.Status == iam.ServiceRoleTemplateActive && t.Version == 1 &&
+		if t.ID == role.Template && t.Status == iam.ServiceRoleTemplateActive && t.Version == role.CurrentVersion() &&
 			t.Spec.Product == iam.ProductDevOps && t.Spec.ServicePurpose == iam.ServiceDevOps &&
-			t.Spec.PolicyVersion.PolicyID == iam.SystemPolicyDevOpsPoolObserver && t.Spec.MaxSessionDurationSeconds == 60 &&
+			t.Spec.PolicyVersion.PolicyID == role.Policy && t.Spec.MaxSessionDurationSeconds == 60 &&
 			len(t.Spec.Workloads) == 1 && t.Spec.Workloads[0] == (iam.ServiceRoleWorkloadSpec{ResourceKind: iam.ResourceDevOpsExecutorPool,
-			BindAction: iam.ActionDevOpsExecutorPoolRoleBind, UnbindAction: iam.ActionDevOpsExecutorPoolRoleUnbind}) &&
+			BindAction: role.Bind, UnbindAction: role.Unbind}) &&
 			iam.CheckServiceRoleTemplate(t, iam.AllAuthorizationProfiles()) == nil {
 			return t, nil
 		}
@@ -78,9 +82,18 @@ func (client *Client) poolCommand(ctx context.Context, method, route, credential
 	return nil
 }
 
-func (client *Client) ResolveObserver(ctx context.Context, credential string, q iam.ResolveWorkloadRoleBindingRequest) (iam.WorkloadRoleBindingResolution, error) {
+func poolRoleByTemplate(ref iam.ServiceRoleTemplateReference) (port.PoolRoleSpec, bool) {
+	for _, purpose := range []iam.Action{iam.ActionDevOpsExecutorPoolDiscover, iam.ActionDevOpsExecutorPoolHeartbeat} {
+		if spec, ok := port.PoolRole(purpose); ok && spec.Recognizes(ref) {
+			return spec, true
+		}
+	}
+	return port.PoolRoleSpec{}, false
+}
+
+func (client *Client) ResolvePoolBinding(ctx context.Context, credential string, q iam.ResolveWorkloadRoleBindingRequest) (iam.WorkloadRoleBindingResolution, error) {
 	var empty, result iam.WorkloadRoleBindingResolution
-	if credential == "" || iam.ValidateResolveWorkloadRoleBindingRequest(q) != nil || q.Template.ID != "devops.executor-pool-observer" || q.Template.Version != 1 || q.Workload.Kind != iam.ResourceDevOpsExecutorPool {
+	if _, ok := poolRoleByTemplate(q.Template); !ok || credential == "" || iam.ValidateResolveWorkloadRoleBindingRequest(q) != nil || q.Workload.Kind != iam.ResourceDevOpsExecutorPool {
 		return empty, port.ErrPermissionDenied
 	}
 	if err := client.poolCommand(ctx, http.MethodPost, "/v1/internal/workload-role-bindings:resolve", credential, q, &result); err != nil {
@@ -92,9 +105,10 @@ func (client *Client) ResolveObserver(ctx context.Context, credential string, q 
 	return result, nil
 }
 
-func (client *Client) BindObserver(ctx context.Context, credential string, command iam.CreateWorkloadRoleBindingRequest) (iam.WorkloadRoleBinding, error) {
+func (client *Client) BindPoolRole(ctx context.Context, credential string, command iam.CreateWorkloadRoleBindingRequest) (iam.WorkloadRoleBinding, error) {
 	var empty iam.WorkloadRoleBinding
-	if credential == "" || command.Authorization.Action != iam.ActionDevOpsExecutorPoolRoleBind || iam.ValidateCreateWorkloadRoleBindingRequest(command) != nil {
+	role, known := poolRoleByTemplate(command.Template)
+	if !known || command.Template.Version != role.CurrentVersion() || credential == "" || command.Authorization.Action != role.Bind || iam.ValidateCreateWorkloadRoleBindingRequest(command) != nil {
 		return empty, port.ErrPermissionDenied
 	}
 	var result iam.ServiceLinkedRoleAccess
@@ -102,23 +116,23 @@ func (client *Client) BindObserver(ctx context.Context, credential string, comma
 		return empty, err
 	}
 	if iam.ValidateServiceLinkedRoleAccess(result) != nil || result.Relation.Template != command.Template ||
-		result.Relation.ServicePrincipal.Purpose != iam.ServiceDevOps || result.Relation.PermissionCeiling.PolicyID != iam.SystemPolicyDevOpsPoolObserver ||
+		result.Relation.ServicePrincipal.Purpose != iam.ServiceDevOps || result.Relation.PermissionCeiling.PolicyID != role.Policy ||
 		len(result.Bindings) != 1 || result.Bindings[0].Workload != command.Authorization.Resource {
 		return empty, port.ErrAuthorizationUnavailable
 	}
 	return result.Bindings[0], nil
 }
 
-func (client *Client) RevokeObserver(ctx context.Context, credential string, id iam.WorkloadRoleBindingID, command iam.RevokeWorkloadRoleBindingRequest) (iam.WorkloadRoleBinding, error) {
+func (client *Client) RevokePoolRole(ctx context.Context, credential string, id iam.WorkloadRoleBindingID, command iam.RevokeWorkloadRoleBindingRequest) (iam.WorkloadRoleBinding, error) {
 	var empty, binding iam.WorkloadRoleBinding
-	if credential == "" || iam.ValidateID("binding", string(id)) != nil || command.Authorization.Action != iam.ActionDevOpsExecutorPoolRoleUnbind ||
+	if credential == "" || iam.ValidateID("binding", string(id)) != nil || (command.Authorization.Action != iam.ActionDevOpsExecutorPoolRoleUnbind && command.Authorization.Action != iam.ActionDevOpsExecutorPoolHeartbeatUnbind) ||
 		iam.ValidateRevokeWorkloadRoleBindingRequest(command) != nil {
 		return empty, port.ErrPermissionDenied
 	}
 	if err := client.poolCommand(ctx, http.MethodDelete, "/v1/internal/workload-role-bindings/"+string(id), credential, command, &binding); err != nil {
 		return empty, err
 	}
-	if iam.ValidateWorkloadRoleBinding(binding) != nil || binding.ID != id || binding.Workload != command.Authorization.Resource ||
+	if role, ok := poolRoleByTemplate(binding.Template); !ok || command.Authorization.Action != role.Unbind || iam.ValidateWorkloadRoleBinding(binding) != nil || binding.ID != id || binding.Workload != command.Authorization.Resource ||
 		binding.Status != iam.WorkloadRoleBindingRevoked {
 		return empty, port.ErrAuthorizationUnavailable
 	}
@@ -251,7 +265,7 @@ func (client *Client) observationSession(ctx context.Context, b iam.WorkloadRole
 
 	// Never hold the session lock during the exchange. Reserve at least
 	// one IAM request timeout, with jitter to spread simultaneous renewals.
-	req := iam.AssumeServiceRoleRequest{BindingID: b.ID, RequestID: "observe-" + rand.Text()}
+	req := iam.AssumeServiceRoleRequest{BindingID: b.ID, RequestID: "pool-" + rand.Text()}
 	start := time.Now()
 	var issued iam.AssumeRoleResponse
 	err := client.poolCommand(ctx, http.MethodPost, "/v1/internal/service-role-sessions", "", req, &issued)
@@ -282,13 +296,13 @@ func (client *Client) observationSession(ctx context.Context, b iam.WorkloadRole
 	return entry, false, err
 }
 
-func (client *Client) ObservePool(ctx context.Context, binding iam.WorkloadRoleBinding) (iam.AuthorizationDecision, error) {
+func (client *Client) AuthorizePoolRole(ctx context.Context, binding iam.WorkloadRoleBinding, action iam.Action) (iam.AuthorizationDecision, error) {
 	var empty iam.AuthorizationDecision
 	if client == nil || client.http == nil || ctx == nil || ctx.Err() != nil {
 		return empty, port.ErrAuthorizationUnavailable
 	}
-	if iam.ValidateWorkloadRoleBinding(binding) != nil || binding.Status != iam.WorkloadRoleBindingActive ||
-		binding.Workload.Kind != iam.ResourceDevOpsExecutorPool || binding.Template.ID != "devops.executor-pool-observer" || binding.Template.Version != 1 {
+	if role, ok := port.PoolRole(action); !ok || iam.ValidateWorkloadRoleBinding(binding) != nil || binding.Status != iam.WorkloadRoleBindingActive ||
+		binding.Workload.Kind != iam.ResourceDevOpsExecutorPool || !role.Recognizes(binding.Template) {
 		return empty, port.ErrPermissionDenied
 	}
 	for attempt := 0; ; attempt++ {
@@ -296,7 +310,7 @@ func (client *Client) ObservePool(ctx context.Context, binding iam.WorkloadRoleB
 		if err != nil {
 			return empty, err
 		}
-		d, err := client.authorizeObservation(ctx, binding, entry.issued)
+		d, err := client.authorizePool(ctx, binding, entry.issued, action)
 		valid := client.observers.finish(binding, entry, err != nil && ctx.Err() == nil)
 		if ctx.Err() != nil {
 			return empty, port.ErrAuthorizationUnavailable
@@ -315,11 +329,11 @@ func (client *Client) ObservePool(ctx context.Context, binding iam.WorkloadRoleB
 	}
 }
 
-func (client *Client) authorizeObservation(ctx context.Context, binding iam.WorkloadRoleBinding, issued iam.AssumeRoleResponse) (iam.AuthorizationDecision, error) {
+func (client *Client) authorizePool(ctx context.Context, binding iam.WorkloadRoleBinding, issued iam.AssumeRoleResponse, action iam.Action) (iam.AuthorizationDecision, error) {
 	var empty iam.AuthorizationDecision
 	s := issued.Session
-	id := "observe-" + rand.Text()
-	q, err := iam.NewAuthorizationRequest(iam.ActionDevOpsExecutorPoolDiscover, binding.Workload, iam.AuthorizationResourceInstance, "", id+"-read", id)
+	id := "pool-" + rand.Text()
+	q, err := iam.NewAuthorizationRequest(action, binding.Workload, iam.AuthorizationResourceInstance, "", id+"-decision", id)
 	if err != nil {
 		return empty, port.ErrAuthorizationUnavailable
 	}

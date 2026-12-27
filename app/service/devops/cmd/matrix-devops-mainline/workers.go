@@ -24,6 +24,7 @@ import (
 // Only the installation provisions addresses, trust anchors and slot
 // identities. A console user can select a subset, never a network target.
 type nodeListener struct {
+	Heartbeat     *probeListener `json:"heartbeat,omitempty"`
 	Probe         *probeListener `json:"observation,omitempty"`
 	HostDirectory string         `json:"hostDirectory,omitempty"`
 	Address       string         `json:"address"`
@@ -160,8 +161,14 @@ func (h workerReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (o operator) listenNodeProbes(env environment, key ed25519.PrivateKey) (func(), error) {
-	entry := env.Workers.Probe
+func (o operator) listenPoolEndpoint(env environment, key ed25519.PrivateKey, heartbeat bool) (func(), error) {
+	entry, caName := env.Workers.Probe, "pool-observer-ca.pem"
+	if heartbeat {
+		entry, caName = env.Workers.Heartbeat, "pool-heartbeat-ca.pem"
+		if observer := env.Workers.Probe; observer != nil && (observer.ClientIdentity == entry.ClientIdentity || observer.Owner != entry.Owner || observer.Pool != entry.Pool) {
+			return nil, domain.ErrPublicationDenied
+		}
+	}
 	w := domain.PoolWorkload{Tenant: env.Scope.TenantID, Connection: env.Connection,
 		Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: entry.Owner}, Pool: entry.Pool, Signer: hex.EncodeToString(key.Public().(ed25519.PublicKey))}
 	addr, err := netip.ParseAddrPort(entry.Address)
@@ -171,7 +178,7 @@ func (o operator) listenNodeProbes(env environment, key ed25519.PrivateKey) (fun
 	}
 	crt, c := o.read("pool-server.crt")
 	raw, k := o.read("pool-server.key")
-	ca, a := o.read("pool-observer-ca.pem")
+	ca, a := o.read(caName)
 	cert, err := tls.X509KeyPair(crt, raw)
 	clear(raw)
 	roots := x509.NewCertPool()
@@ -186,7 +193,7 @@ func (o operator) listenNodeProbes(env environment, key ed25519.PrivateKey) (fun
 	if err != nil {
 		return nil, err
 	}
-	h := nodeProbeReceiver{fleet: o.workers, pool: w, key: append(ed25519.PrivateKey(nil), key...)}
+	h := nodeProbeReceiver{operator: o, env: env, pool: w, key: append(ed25519.PrivateKey(nil), key...), heartbeat: heartbeat}
 	s := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second, MaxHeaderBytes: 4096}
 	s.SetKeepAlivesEnabled(false)
 	go func() { _ = s.Serve(tls.NewListener(listener, cfg)) }()
@@ -194,21 +201,22 @@ func (o operator) listenNodeProbes(env environment, key ed25519.PrivateKey) (fun
 }
 
 type nodeProbeReceiver struct {
-	fleet *mainline.Fleet
-	pool  domain.PoolWorkload
-	key   ed25519.PrivateKey
+	operator
+	env       environment
+	heartbeat bool
+	pool      domain.PoolWorkload
+	key       ed25519.PrivateKey
 }
 
 func (h nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodPost || r.RequestURI != executorgatewayhttp.NodeReportPath ||
+	path := executorgatewayhttp.NodeReportPath
+	if h.heartbeat {
+		path = executorgatewayhttp.HeartbeatPath
+	}
+	if r.Method != http.MethodPost || r.RequestURI != path ||
 		r.ContentLength < 1 || r.ContentLength > 2048 || r.Header.Get("Content-Type") != "application/json" ||
 		len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("Cookie")) != 0 {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	var q domain.NodeChallenge
-	if devops.Decode(http.MaxBytesReader(w, r.Body, 2048), &q) != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -216,7 +224,33 @@ func (h nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	report, err := h.fleet.Connections(h.pool, q)
+	if h.heartbeat {
+		var q domain.HeartbeatChallenge
+		if devops.Decode(http.MaxBytesReader(w, r.Body, 2048), &q) != nil || !q.ValidFor(h.pool) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		// Inspect Gitea and the live roster with local, scoped credentials.
+		// A connection count alone cannot refresh a catalog.
+		c, err := h.inspectCapacity(r.Context(), h.env, h.key)
+		if err != nil || c.Digest() != q.CapacityDigest {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		report := domain.CapacityRenewal{Nodes: c.Nodes, ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
+		report.Signature = hex.EncodeToString(ed25519.Sign(h.key, report.SigningBytes(q)))
+		raw, _ := json.Marshal(report)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", fmt.Sprint(len(raw)))
+		_, _ = w.Write(raw)
+		return
+	}
+	var q domain.NodeChallenge
+	if devops.Decode(http.MaxBytesReader(w, r.Body, 2048), &q) != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	report, err := h.workers.Connections(h.pool, q)
 	if err != nil {
 		w.WriteHeader(http.StatusForbidden)
 		return

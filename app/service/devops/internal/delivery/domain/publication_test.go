@@ -219,3 +219,74 @@ func TestNodeReportBindsPoolSelectionAndRead(t *testing.T) {
 		t.Fatal("report crossed tenant")
 	}
 }
+
+func TestRenewalCanOnlyRefreshAnUnchangedAuthorizedRoster(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{8}, 32))
+	pool := PoolWorkload{Tenant: "tenant-one", Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "operator"}, Connection: "git", Pool: "build", Signer: hex.EncodeToString(key.Public().(ed25519.PublicKey))}
+	id, err := pool.ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := func(s string) string { return ContentDigest([]byte(s)) }
+	n := PoolNode{ID: devops.PoolRunnerPrefix(pool.Tenant) + strings.Repeat("1", 64), Name: "east", State: "OFFLINE"}
+	original := Capacity{Scope: devops.ResourceScope{TenantID: pool.Tenant}, PublicKey: pool.Signer, Connection: pool.Connection,
+		RegistryPin: hash("zot"), Nodes: []PoolNode{n},
+		Source:       devops.SourceConnectionSpec{AdapterID: "source-adapter-gitea-v1", EndpointOrigin: "https://127.0.0.1:13306", WebhookSecretRef: "hook", FetchCredentialRef: "reader", ReportCredentialRef: "reports"},
+		Repositories: []devops.RepositoryBindingSpec{{SourceConnectionID: pool.Connection, ExternalRepositoryID: "43", RepositoryPath: "owner/freight", TrustedDefaultBranch: "main"}}}
+	if err := original.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	policy := PoolPolicy{ID: pool.Pool, Version: 2, Nodes: n.ID, Parallelism: 1, MinNodes: 1}
+	q := HeartbeatChallenge{Nonce: hash("fresh"), Workload: id, BindingDigest: hash("wrb"), CapacityDigest: original.Digest(), Version: policy.Version}
+	now := time.Now().UTC()
+	sign := func(q HeartbeatChallenge, n PoolNode, at time.Time) CapacityRenewal {
+		r := CapacityRenewal{Nodes: []PoolNode{n}, ObservedAt: at}
+		r.Signature = hex.EncodeToString(ed25519.Sign(key, r.SigningBytes(q)))
+		return r
+	}
+	n.State = "STANDBY"
+	report := sign(q, n, now)
+	fresh, err := report.Renew(pool, q, original, policy, now)
+	if err != nil || fresh.Nodes[0] != n || original.Nodes[0].State != "OFFLINE" || fresh.Digest() != original.Digest() {
+		t.Fatal("renewal changed registration or lost live status", err)
+	}
+	for _, mutate := range []func(*HeartbeatChallenge){
+		func(v *HeartbeatChallenge) { v.Workload = "pool-" + strings.Repeat("a", 64) },
+		func(v *HeartbeatChallenge) { v.BindingDigest = hash("other binding") },
+		func(v *HeartbeatChallenge) { v.Nonce = hash("replay") },
+		func(v *HeartbeatChallenge) { v.CapacityDigest = hash("other catalog") },
+		func(v *HeartbeatChallenge) { v.Version++ },
+		func(v *HeartbeatChallenge) { v.Resume = true },
+	} {
+		changed := q
+		mutate(&changed)
+		if _, err = report.Renew(pool, changed, original, policy, now); err == nil {
+			t.Fatal("accepted replayed challenge")
+		}
+	}
+	other := n
+	other.Name = "foreign"
+	for _, invalid := range []CapacityRenewal{sign(q, other, now), sign(q, n, now.Add(-6*time.Second)), sign(q, n, now.Add(6*time.Second)), {Nodes: []PoolNode{n}, ObservedAt: now, Signature: "00"}} {
+		if _, err = invalid.Renew(pool, q, original, policy, now); err == nil {
+			t.Fatal("accepted altered roster, clock or signature")
+		}
+	}
+	paused := policy
+	paused.Paused = true
+	if _, err = report.Renew(pool, q, original, paused, now); err == nil {
+		t.Fatal("background report crossed pause")
+	}
+	q.Resume = true
+	if _, err = sign(q, n, now).Renew(pool, q, original, paused, now); err != nil {
+		t.Fatal("explicit resume proof rejected", err)
+	}
+	next := policy
+	next.Version++
+	if !paused.ResumeOnly(next) {
+		t.Fatal("unchanged resume rejected")
+	}
+	next.Nodes = devops.PoolRunnerPrefix(pool.Tenant) + strings.Repeat("2", 64)
+	if paused.ResumeOnly(next) {
+		t.Fatal("resume silently changed the roster")
+	}
+}

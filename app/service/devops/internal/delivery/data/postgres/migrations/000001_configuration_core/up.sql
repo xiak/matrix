@@ -1617,6 +1617,16 @@ CREATE TABLE IF NOT EXISTS delivery.executor_capacity (
     CHECK ((document->>'sourceConnectionId'=connection_id AND document#>>'{scope,tenantId}'=tenant_id
         AND document->>'publicKey'=public_key) IS TRUE)
 );
+-- The existing tenant/connection/owner row fences ordinary advertisement and
+-- delegated renewal. Never store a user token, role credential or private key.
+ALTER TABLE delivery.executor_capacity
+ ADD COLUMN IF NOT EXISTS heartbeat_binding jsonb,
+ ADD COLUMN IF NOT EXISTS heartbeat_blocked boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS heartbeat_generation bigint NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS heartbeat_due_at timestamptz,
+ ADD COLUMN IF NOT EXISTS heartbeat_decision text,
+ ADD COLUMN IF NOT EXISTS heartbeat_version bigint,
+ ADD COLUMN IF NOT EXISTS heartbeat_intent text;
 CREATE TABLE IF NOT EXISTS delivery.executor_registrations (
     tenant_id text COLLATE "C" NOT NULL,
     connection_id text COLLATE "C" NOT NULL,
@@ -8826,7 +8836,7 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
 GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
 GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests, delivery.release_flow_versions TO matrix_devops_api;
-GRANT UPDATE (seen_at,document) ON delivery.executor_capacity TO matrix_devops_api;
+GRANT UPDATE (seen_at,document,heartbeat_binding,heartbeat_blocked,heartbeat_generation,heartbeat_due_at,heartbeat_decision,heartbeat_version,heartbeat_intent) ON delivery.executor_capacity TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.delivery_executors, delivery.executor_assignments TO matrix_devops_api;
 GRANT UPDATE (seen_at,ready_for) ON delivery.delivery_executors TO matrix_devops_api;
 GRANT SELECT ON delivery.projects TO matrix_devops_api;

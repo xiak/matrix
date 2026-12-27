@@ -246,7 +246,7 @@ func TestPoolResolutionRequiresBoundedConsistentReply(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(reply)
 			}))
 			defer server.Close()
-			got, err := newTestClient(t, server.URL).ResolveObserver(t.Context(), "Bearer "+testSubjectCredential, q)
+			got, err := newTestClient(t, server.URL).ResolvePoolBinding(t.Context(), "Bearer "+testSubjectCredential, q)
 			if scenario == "unbound" || scenario == "active" {
 				if err != nil || got.Status != reply.Status || got.AccountID != b.AccountID || got.Template != b.Template || got.Workload != b.Workload || (got.Binding != nil) != (scenario == "active") || got.Binding != nil && *got.Binding != b {
 					t.Fatalf("invalid resolution %v, %v", got, err)
@@ -334,7 +334,7 @@ func TestPoolDiscoveryRequiresMatchingLiveRoleDecision(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			got, err := newTestClient(t, server.URL).ObservePool(context.Background(), b)
+			got, err := newTestClient(t, server.URL).AuthorizePoolRole(context.Background(), b, iamv1.ActionDevOpsExecutorPoolDiscover)
 			if scenario == "valid" {
 				if err != nil || !got.Allowed || got.ID != "decision-one" {
 					t.Fatal("no grant", err)
@@ -406,7 +406,7 @@ func TestPoolSessionSharingNeverSharesDecisions(t *testing.T) {
 	client := newTestClient(t, server.URL)
 	var calls sync.WaitGroup
 	read := func() {
-		d, err := client.ObservePool(t.Context(), b)
+		d, err := client.AuthorizePoolRole(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover)
 		if err != nil || !d.Allowed || d.Subject.RoleSession.SessionID != "session-1" {
 			t.Errorf("first wave %v", err)
 		}
@@ -419,7 +419,7 @@ func TestPoolSessionSharingNeverSharesDecisions(t *testing.T) {
 	}
 	timeout, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	if d, err := client.ObservePool(timeout, b); err == nil || d.Allowed {
+	if d, err := client.AuthorizePoolRole(timeout, b, iamv1.ActionDevOpsExecutorPoolDiscover); err == nil || d.Allowed {
 		t.Fatal("canceled wait granted")
 	}
 	for range 15 {
@@ -431,16 +431,16 @@ func TestPoolSessionSharingNeverSharesDecisions(t *testing.T) {
 		t.Fatal("concurrent observations must only share issuance", exchanges.Load(), decisions.Load())
 	}
 	response.Store(401)
-	d, err := client.ObservePool(t.Context(), b)
+	d, err := client.AuthorizePoolRole(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover)
 	if err != nil || !d.Allowed || d.Subject.RoleSession.SessionID != "session-2" || exchanges.Load() != 2 || decisions.Load() != 18 {
 		t.Fatal("failed to exchange stale credential once", err)
 	}
 	response.Store(403)
-	if d, err = client.ObservePool(t.Context(), b); !errors.Is(err, port.ErrPermissionDenied) || d.Allowed || exchanges.Load() != 2 || decisions.Load() != 19 {
+	if d, err = client.AuthorizePoolRole(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover); !errors.Is(err, port.ErrPermissionDenied) || d.Allowed || exchanges.Load() != 2 || decisions.Load() != 19 {
 		t.Fatal("retried an explicit denial", err)
 	}
 	response.Store(401)
-	if d, err = client.ObservePool(t.Context(), b); !errors.Is(err, port.ErrUnauthenticated) || d.Allowed || exchanges.Load() != 3 || decisions.Load() != 20 {
+	if d, err = client.AuthorizePoolRole(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover); !errors.Is(err, port.ErrUnauthenticated) || d.Allowed || exchanges.Load() != 3 || decisions.Load() != 20 {
 		t.Fatal("retried a rejected fresh credential", err)
 	}
 }
@@ -493,18 +493,21 @@ func TestPoolObservationSpansRefresh(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err = client.ObservePool(t.Context(), b); err != nil {
+				if _, err = client.AuthorizePoolRole(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover); err != nil {
 					t.Fatal(err)
 				}
 				time.Sleep(49 * time.Second)
 				late := make(chan error, 1)
-				go func() { _, err := client.ObservePool(t.Context(), b); late <- err }()
+				go func() {
+					_, err := client.AuthorizePoolRole(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover)
+					late <- err
+				}()
 				synctest.Wait()
 				time.Sleep(7 * time.Second)
 				switch scenario {
 				case "refresh":
 					// New readers wait until the in-flight IAM call drains.
-					fresh, err := client.ObservePool(t.Context(), b)
+					fresh, err := client.AuthorizePoolRole(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover)
 					if err != nil || fresh.Subject.RoleSession.SessionID != "session-2" || <-late != nil || issued.Load() != 2 || reads.Load() != 3 {
 						t.Fatal("renewal rejected a valid observation or duplicated its decision", err)
 					}

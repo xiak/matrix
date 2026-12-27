@@ -160,6 +160,10 @@ BEGIN
       OR has_table_privilege('matrix_devops_api','delivery.executor_registrations','UPDATE,DELETE,TRUNCATE')
       OR has_table_privilege('matrix_devops_api','delivery.release_flow_versions','UPDATE,DELETE,TRUNCATE')
       OR has_table_privilege('matrix_devops_api','delivery.rollback_requests','UPDATE,DELETE,TRUNCATE')
+      OR EXISTS (SELECT 1 FROM unnest(ARRAY['heartbeat_binding','heartbeat_blocked','heartbeat_generation',
+             'heartbeat_due_at','heartbeat_decision','heartbeat_version','heartbeat_intent']) AS h(col)
+          WHERE NOT has_column_privilege('matrix_devops_api','delivery.executor_capacity',h.col,'UPDATE')
+             OR has_column_privilege('matrix_devops_worker','delivery.executor_capacity',h.col,'UPDATE'))
       OR has_column_privilege('matrix_devops_api','delivery.executor_capacity','public_key','UPDATE')
       OR has_table_privilege('matrix_devops_worker','delivery.executor_capacity','SELECT')
       OR has_table_privilege('matrix_devops_api','delivery.executor_assignments','UPDATE,DELETE,TRUNCATE')

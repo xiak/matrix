@@ -54,14 +54,44 @@ type Authorizer interface {
 	Authorize(context.Context, AuthorizationRequest) (Authorization, error)
 }
 
+// PoolRoleSpec is selected by the use case, never by the request body.
+// Observer consent and renewal consent have disjoint permission ceilings.
+type PoolRoleSpec struct {
+	Template     iamv1.ServiceRoleTemplateID
+	Policy       iamv1.PolicyID
+	Bind, Unbind iamv1.Action
+}
+
+func PoolRole(action iamv1.Action) (PoolRoleSpec, bool) {
+	switch action {
+	case iamv1.ActionDevOpsExecutorPoolDiscover:
+		return PoolRoleSpec{"devops.executor-pool-observer", iamv1.SystemPolicyDevOpsPoolObserver, iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind}, true
+	case iamv1.ActionDevOpsExecutorPoolHeartbeat:
+		return PoolRoleSpec{"devops.executor-pool-heartbeat", iamv1.SystemPolicyDevOpsPoolHeartbeat, iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind}, true
+	}
+	return PoolRoleSpec{}, false
+}
+
+func (s PoolRoleSpec) CurrentVersion() uint64 {
+	if s.Policy == iamv1.SystemPolicyDevOpsPoolObserver {
+		return 2
+	}
+	return 1
+}
+
+func (s PoolRoleSpec) Recognizes(ref iamv1.ServiceRoleTemplateReference) bool {
+	return ref.ID == s.Template && ref.Version > 0 && ref.Version <= s.CurrentVersion()
+}
+
 // PoolDelegations keeps the service session and both caller credentials in
 // the IAM adapter. A role decision is never promoted to a user Authorization.
 type PoolDelegations interface {
-	ObserverTemplate(context.Context, string) (iamv1.ServiceRoleTemplate, error)
-	ResolveObserver(context.Context, string, iamv1.ResolveWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBindingResolution, error)
-	BindObserver(context.Context, string, iamv1.CreateWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBinding, error)
-	RevokeObserver(context.Context, string, iamv1.WorkloadRoleBindingID, iamv1.RevokeWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBinding, error)
-	ObservePool(context.Context, iamv1.WorkloadRoleBinding) (iamv1.AuthorizationDecision, error)
+	Authorizer
+	PoolTemplate(context.Context, string, iamv1.Action) (iamv1.ServiceRoleTemplate, error)
+	ResolvePoolBinding(context.Context, string, iamv1.ResolveWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBindingResolution, error)
+	BindPoolRole(context.Context, string, iamv1.CreateWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBinding, error)
+	RevokePoolRole(context.Context, string, iamv1.WorkloadRoleBindingID, iamv1.RevokeWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBinding, error)
+	AuthorizePoolRole(context.Context, iamv1.WorkloadRoleBinding, iamv1.Action) (iamv1.AuthorizationDecision, error)
 }
 
 // ProjectActors resolves decision evidence, never arbitrary principal IDs.
