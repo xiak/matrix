@@ -7,7 +7,7 @@ import PipelineConsole from "./PipelineConsole";
 
 const expire = vi.fn();
 vi.mock("@/features/auth/application/RoleSessionProvider", () => ({ useExpireEffectiveCredential: () => expire }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); window.history.replaceState(null, ""); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 const body = (id: string) => ({ metadata: { id, scope: { tenantId: "tenant" }, resourceVersion: 1 } });
 const missing = () => Response.json({ code: "NOT_FOUND" }, { status: 404 });
@@ -555,4 +555,222 @@ it("opens a listed pipeline and switches to live hosting targets without retaini
   expect(screen.queryByText(artifact.id)).toBeNull();
   expect(f.mock.calls.map(([url]) => url)).toEqual(["/api/platform/devops/v1/pipelines/orders/delivery?view=workbench",
     "/api/platform/paas/v1/deployments", "/api/platform/paas/v1/application-revisions/app-v2"]);
+});
+
+const archiveRow = {
+  pipelineId: "orders", repositoryBindingId: "checkout-bind", inputDigest: digest, runId,
+  headCommit: candidate.headCommit, revisionDigest: digest, changeNumber: 23, checkState: "SUCCEEDED" as const,
+  startedAt: observedAt, updatedAt: observedAt
+};
+const retryRow = { ...archiveRow, runId: replayId, replayOfRunId: runId, checkState: "FAILED" as const };
+const archive = {
+  scope: destination.scope, projectId: "sales", pipelineId: "orders", repositoryBindingId: archiveRow.repositoryBindingId,
+  inputDigest: digest, target: slot.profile.target, flow: { ...paired.flows[1], startedAt: "2026-12-20T09:02:03+08:00",
+    updatedAt: "2026-12-20T01:15:05Z" },
+  delivery: { ...paired.deliveries[0], candidate: { ...candidate, inputDigest: digest },
+    artifact: { ...artifact, input: { ...artifact.input, inputDigest: digest } } }
+};
+const failed = { ...archive, flow: { ...replay, checkState: "FAILED", reason: "CHECK_FAILED", stages: stages("FAILED") },
+  delivery: undefined, target: undefined };
+const listPage = (items: unknown[], nextAfter?: string) => page(items, { projectId: "sales", nextAfter });
+const cursor = runId + "." + "1".repeat(64);
+const changes = (sessionId = "same-session") => <LocaleProvider>
+  <DevOpsWorkspace tenant="tenant" credential="browser" sessionId={sessionId}
+    git zot hosting canProvision salesClosed={false} version="1.0" /></LocaleProvider>;
+const changesButton = () => screen.findByRole("button", { name: /项目变更|Project changes/ });
+function changesAPI(read: (path: string) => Response | Promise<Response>) {
+  const f = vi.fn(async (url: string, options: RequestInit) => {
+    expect(options.method ?? "GET").toBe("GET");
+    const path = url.replace("/api/platform/devops/v1/", "");
+    switch (path) {
+      case "projects": return page([{ id: "sales", name: "Sales" }]);
+      case "pipelines": return page([{ id: "orders", projectId: "sales", name: "Orders" }]);
+      case "source-connections": return page([]);
+      default: return read(path);
+    }
+  });
+  vi.stubGlobal("fetch", f);
+  return f;
+}
+const selectedRun = () => document.querySelector("section[data-flow-id]")?.getAttribute("data-flow-id");
+const selectStage = (key: string) => fireEvent.click(document.querySelector('button[data-stage="' + key + '"]')!);
+const reloadChanges = () => fireEvent.click(document.querySelector('[data-action="refresh-changes"]')!);
+
+it("reads one exact historical run, preserves selection and rechecks the latest pipeline before any rollback", async () => {
+  const calls = changesAPI((path) => {
+    if (path === "projects/sales/changes") return listPage([retryRow, archiveRow]);
+    if (path === "pipelines/orders/delivery?view=workbench") return Response.json(paired);
+    if (path.endsWith("/" + replayId + "?pipelineId=orders")) return Response.json(failed);
+    if (path.endsWith("/" + runId + "?pipelineId=orders")) return Response.json(archive);
+    return missing();
+  });
+  const root = render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  expect(calls.mock.calls.filter(([url]) => url.includes("/changes/"))).toHaveLength(1);
+  const list = within(screen.getByRole("list", { name: /代码变更|Changes/ }));
+  const [first, second] = list.getAllByRole("button");
+  first!.focus();
+  fireEvent.keyDown(first!, { key: "End" });
+  expect(document.activeElement).toBe(second);
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  selectStage("DEPLOY");
+  expect(screen.getByText("deploy-23")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /回滚部署|Roll back deployment/ })).toBeNull();
+  reloadChanges();
+  await screen.findByText("deploy-23");
+  expect(JSON.stringify(window.history.state)).not.toContain("browser");
+  expect(JSON.stringify(window.history.state)).not.toContain("deploy-23");
+  root.unmount();
+  render(changes());
+  await screen.findByText("deploy-23");
+  expect(selectedRun()).toBe(runId);
+  fireEvent.click(document.querySelector('[data-action="open-pipeline"]')!);
+  await screen.findByRole("button", { name: /回滚部署|Roll back deployment/ });
+  expect(selectedRun()).toBe(runId);
+  expect(calls.mock.calls.at(-1)?.[0]).toMatch(/pipelines\/orders\/delivery\?view=workbench$/);
+});
+
+it("never replaces a filtered or missing selection and discards a stale cursor without scanning the other pipelines", async () => {
+  let count = 0;
+  const calls = changesAPI((path) => {
+    if (path.includes("after=")) return Response.json({}, { status: 409 });
+    if (path === "projects/sales/changes") {
+      count++;
+      return listPage(count === 1 ? [retryRow, archiveRow] : [archiveRow], count === 1 ? cursor : undefined);
+    }
+    if (path.endsWith("status=SUCCEEDED")) return listPage([archiveRow]);
+    return Response.json(failed);
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  fireEvent.click(screen.getByRole("button", { name: /下一页|Next page/ }));
+  await screen.findByText(/记录已更新|Records changed/);
+  await waitFor(() => expect(count).toBe(2));
+  expect(selectedRun()).toBeUndefined();
+  fireEvent.change(document.querySelector('select[name="flow-pipeline"]')!, { target: { value: "orders" } });
+  fireEvent.change(document.querySelector('select[name="flow-status"]')!, { target: { value: "SUCCEEDED" } });
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "  MR #23 " } });
+  await waitFor(() => expect(calls.mock.calls.at(-1)?.[0]).toMatch(/changes\?pipelineId=orders&q=MR\+%2323&status=SUCCEEDED$/));
+  expect(selectedRun()).toBeUndefined();
+  expect(calls.mock.calls.filter(([url]) => url.includes("/changes/"))).toHaveLength(1);
+});
+
+it("keeps the list read separate from run and log authority, clears prior evidence and isolates session history", async () => {
+  let code = 200;
+  const calls = changesAPI((path) => {
+    if (path.endsWith("/changes")) return listPage([archiveRow]);
+    if (path.startsWith("runs/")) return Response.json({ runId, afterSequence: 0, nextSequence: 1, hasMore: false,
+      truncated: false, chunks: [{ sequence: 1, content: "restricted step output" }] });
+    return Response.json(code === 200 ? archive : {}, { status: code });
+  });
+  const root = render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  expect(calls.mock.calls.some(([url]) => url.includes("/logs"))).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: /日志|Logs/i }));
+  await screen.findByText("restricted step output");
+  code = 403;
+  reloadChanges();
+  expect(screen.queryByText("restricted step output")).toBeNull();
+  await waitFor(() => expect(calls.mock.calls.filter(([url]) => url.includes("/changes/"))).toHaveLength(2));
+  expect(selectedRun()).toBeUndefined();
+  expect(document.querySelector('li[data-version]')).toBeNull();
+  code = 409;
+  reloadChanges();
+  await screen.findByText(/记录已变化|The record changed/);
+  expect(selectedRun()).toBeUndefined();
+  root.rerender(changes("different-session"));
+  await changesButton();
+  expect(document.querySelector("[data-project-changes]")).toBeNull();
+});
+
+it("rejects evidence from another tenant, project, pipeline, source, revision, input, time or run", async () => {
+  const client = deliveryClient("tenant", "browser", { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" });
+  const bad = "sha256:" + "b".repeat(64);
+  const { delivery } = archive;
+  const invalid = [
+    { scope: { tenantId: "other" } }, { projectId: "other" }, { pipelineId: "other" }, { repositoryBindingId: "other" },
+    { inputDigest: bad }, { flow: { ...archive.flow, runId: replayId } }, { flow: { ...archive.flow, revisionDigest: bad } },
+    { flow: { ...archive.flow, startedAt: "2026-12-20T01:02:03.000001Z" } },
+    { delivery: { ...delivery, candidate: { ...delivery.candidate, inputDigest: bad } } },
+    { delivery: { ...delivery, artifact: { ...delivery.artifact, input: { ...delivery.artifact.input, inputDigest: bad } } } },
+    { flow: { ...archive.flow, history: published } }, { target: undefined }
+  ];
+  const read = vi.fn();
+  vi.stubGlobal("fetch", read);
+  const signal = new AbortController().signal;
+  for (const item of invalid) {
+    read.mockResolvedValueOnce(Response.json({ ...archive, ...item }));
+    await expect(client.change("sales", archiveRow, signal)).rejects.toThrow();
+  }
+  read.mockResolvedValueOnce(Response.json(archive));
+  await expect(client.change("sales", { ...archiveRow, checkState: "REPORTING" }, signal)).resolves.toEqual(archive);
+  expect(read.mock.calls[0]?.[0]).toBe("/api/devops/v1/projects/sales/changes/" + runId + "?pipelineId=orders");
+  const filters = { q: "", pipelineId: "", status: "" as const };
+  for (const invalidPage of [listPage([archiveRow, archiveRow]), listPage([archiveRow], "bad"),
+    listPage([{ ...archiveRow, checkState: "DEPLOYED" }]), listPage([{ ...archiveRow, inputDigest: "abc" }]),
+    listPage(new Array(21).fill(archiveRow)), page([archiveRow], { projectId: "elsewhere" })]) {
+    read.mockResolvedValueOnce(invalidPage);
+    await expect(client.changes("sales", filters, undefined, signal)).rejects.toThrow();
+  }
+  read.mockClear();
+  await expect(client.changes("sales", { ...filters, q: "非 ASCII" }, undefined, signal)).rejects.toThrow();
+  await expect(client.changes("sales", filters, "../", signal)).rejects.toThrow();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("keeps deployment and rollback receipts distinct on a historical run outside the current pipeline window", async () => {
+  const handoff = { ...rolling, observedResourceVersion: 6, operationId: "restore-23", applicationRevisionId: "revision-1" };
+  const restored = { ...archive, delivery: { ...archive.delivery, phase: "ROLLED_BACK", version: 7, handoff },
+    flow: { ...archive.flow, stages: stages(...Array(6).fill("SUCCEEDED")),
+      history: [...deployingHistory, receipt("ROLLING_BACK", 6, rolling), receipt("ROLLED_BACK", 7, handoff)] } };
+  changesAPI((path) => {
+    if (path === "projects/sales/changes") return listPage([archiveRow]);
+    if (path === "pipelines/orders/delivery?view=workbench")
+      return Response.json({ ...configured, checks: paired.checks, flows: [replay] });
+    return Response.json(restored);
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  await screen.findByText("restore-23");
+  expect(screen.getByText("2 → 3")).toBeTruthy();
+  selectStage("DEPLOY");
+  expect(screen.getByText("1 → 2")).toBeTruthy();
+  expect(screen.getByText("deploy-23")).toBeTruthy();
+  expect(screen.queryByText("restore-23")).toBeNull();
+  fireEvent.click(document.querySelector('[data-action="open-pipeline"]')!);
+  await screen.findByText(/请选择一条运行记录|Select a run/);
+  expect(selectedRun()).toBeUndefined();
+  expect(document.querySelector('button[data-run-id][aria-pressed="true"]')).toBeNull();
+  expect(document.querySelector('button[data-run-id][tabindex="0"]')).toBeTruthy();
+});
+
+it("drops late evidence after changing runs and clears the list when project read is revoked", async () => {
+  let receive!: (response: Response) => void;
+  const late = new Promise<Response>((resolve) => { receive = resolve; });
+  let denied = false;
+  const calls = changesAPI((path) => {
+    if (denied) return Response.json({}, { status: 403 });
+    if (path.endsWith("/changes")) return listPage([archiveRow, retryRow]);
+    return path.includes(replayId) ? Response.json(failed) : late;
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(calls.mock.calls.at(-1)?.[0]).toContain(runId));
+  const pending = calls.mock.calls.at(-1)?.[1].signal;
+  fireEvent.click(document.querySelector('[data-run-id="' + replayId + '"]')!);
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  expect(pending?.aborted).toBe(true);
+  receive(Response.json(archive));
+  await late;
+  expect(selectedRun()).toBe(replayId);
+  denied = true;
+  reloadChanges();
+  await waitFor(() => expect(calls.mock.calls.at(-1)?.[0]).toMatch(/\/changes$/));
+  await waitFor(() => expect(window.history.state.matrixChanges.location.selection).toBeNull());
+  expect(selectedRun()).toBeUndefined();
+  expect(document.querySelector("button[data-run-id]")).toBeNull();
+  expect(screen.queryByText("checkout-bind")).toBeNull();
 });

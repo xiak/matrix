@@ -379,6 +379,33 @@
       "RESET": "Close this batch and load new candidates. Joint release stays active."
     }
   },
+  "ProjectChanges": {
+    "placeholder": "Search MR, commit or ID",
+    "noMerge": "No matching merge receipt. Only the check result is confirmed.",
+    "title": "Project changes",
+    "back": "Back to workspace",
+    "search": "Search MR, commit, run, pipeline or binding",
+    "allPipelines": "All pipelines",
+    "checkStatus": "Check status",
+    "allChecks": "All check states",
+    "check": "Check",
+    "invalidSearch": "Enter up to 96 printable ASCII characters.",
+    "noMatches": "Try another search or clear the filters.",
+    "noRuns": "Runs will appear here when checks start on a merge request in this project.",
+    "page": "Page {page}",
+    "previous": "Previous page",
+    "next": "Next page",
+    "resetPage": "Records changed. Returned to the first page.",
+    "unselected": "Select a run",
+    "choose": "The previous run is outside this list. Select another run or return to the original list.",
+    "binding": "Repository binding",
+    "input": "Input digest",
+    "details": "View stage details",
+    "close": "Close stage details",
+    "openPipeline": "Review in pipeline",
+    "changed": "The record changed. Refresh to check it again.",
+    "read": "Loading project changes…"
+  },
   "PipelineConsole": {
     "workspaceNav": "DevOps navigation",
     "views": {

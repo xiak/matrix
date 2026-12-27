@@ -379,6 +379,33 @@
       "RESET": "结束本批次并重新读取候选制品。联合发布保持启用。"
     }
   },
+  "ProjectChanges": {
+    "placeholder": "搜索 MR、提交或标识",
+    "noMerge": "暂无匹配的合并回执。检查通过仅代表本次检查结果。",
+    "title": "项目变更",
+    "back": "返回工作台",
+    "search": "搜索 MR、提交、运行、流水线或仓库绑定",
+    "allPipelines": "全部流水线",
+    "checkStatus": "检查状态",
+    "allChecks": "全部检查状态",
+    "check": "检查",
+    "invalidSearch": "请使用英文字母、数字或半角符号，最多 96 个字符。",
+    "noMatches": "请尝试其他关键词或清除筛选。",
+    "noRuns": "项目中的合并请求开始检查后，运行记录会显示在这里。",
+    "page": "第 {page} 页",
+    "previous": "上一页",
+    "next": "下一页",
+    "resetPage": "记录已更新，已返回第一页。",
+    "unselected": "请选择一条运行记录",
+    "choose": "之前的记录不在当前列表中。选择其他运行，或返回原来的列表查看。",
+    "binding": "仓库绑定",
+    "input": "输入摘要",
+    "details": "查看阶段详情",
+    "close": "关闭阶段详情",
+    "openPipeline": "在流水线中核对",
+    "changed": "记录已变化，请刷新后重新核对。",
+    "read": "正在读取项目变更…"
+  },
   "PipelineConsole": {
     "workspaceNav": "DevOps 导航",
     "views": {

@@ -2,18 +2,21 @@
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Boxes, GitBranch, Layers3, Plus, RefreshCw, Server, Workflow } from "lucide-react";
+import { Boxes, GitBranch, GitPullRequest, Layers3, Plus, RefreshCw, Server, Workflow } from "lucide-react";
 import { NativeSelect, Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { namePattern, setupClient, type Directory } from "../repositories/provisioning";
 import { type DeliveryRoutes, installedRoutes } from "../repositories/delivery";
 import PipelineConsole from "./PipelineConsole";
+import { projectChanges, useChangeNavigation } from "./changeNavigation";
 import styles from "./PipelineConsole.module.css";
 
 const ReleaseComposer = lazy(() => import("./ReleaseComposer"));
+const ProjectChanges = lazy(() => import("./ProjectChanges"));
 type View = "overview" | "pipelines" | "environments";
 type WorkspaceProps = {
+  sessionId?: string;
   view?: View; changeView?: (view: View) => void;
   routes?: DeliveryRoutes; tenant: string; credential: string; version: string; salesClosed: boolean;
   git: boolean; zot: boolean; hosting: boolean; canProvision: boolean;
@@ -25,18 +28,21 @@ const failure = (error: unknown): Failure => error instanceof HttpProblem
   : "unavailable";
 
 export default function DevOpsWorkspace(props: WorkspaceProps) {
-  return <Workspace key={JSON.stringify([props.tenant, props.credential])} {...props} />;
+  return <Workspace key={JSON.stringify([props.tenant, props.credential, props.sessionId, props.routes?.devops])} {...props} />;
 }
 
-function Workspace({ view = "overview", changeView, routes = installedRoutes, tenant, credential, version, salesClosed, git, zot, hosting, canProvision }: WorkspaceProps) {
+function Workspace({ view = "overview", changeView, routes = installedRoutes, tenant, credential, version, salesClosed, git, zot, hosting, canProvision, sessionId }: WorkspaceProps) {
   const t = useTranslations("PipelineConsole");
+  const changes = useTranslations("ProjectChanges");
+  const { location, visit } = useChangeNavigation(sessionId && JSON.stringify([tenant, sessionId, routes.devops]));
   const composer = useTranslations("ReleaseFlow");
   const [composing, setComposing] = useState(false);
   const expire = useExpireEffectiveCredential();
   const [directory, setDirectory] = useState<Directory>();
   const [problem, setProblem] = useState<Failure>();
   const [partial, setPartial] = useState<{ connections?: Failure; pipelines?: Failure }>({});
-  const [project, setProject] = useState("");
+  const [currentProject, setProject] = useState("");
+  const project = location?.project ?? currentProject;
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -91,6 +97,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     try {
       await setupClient(tenant, credential, controller.signal, routes).openProject(name);
       if (controller.signal.aborted) return;
+      if (location) visit(undefined);
       setProject(name);
       setAdding(false);
       setName("");
@@ -102,6 +109,14 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   };
   const active = Boolean(directory?.projects.length);
   const selected = directory?.projects.find((p) => p.id === project);
+  if (location && directory && view !== "environments" && (!selected || location.mode === "changes")) {
+    const back = () => { if (selected) setProject(selected.id); visit(undefined, true); };
+    if (!selected) return <><Button onClick={back}>{changes("back")}</Button><Alert status="warning">{t("denied")}</Alert></>;
+    return <Suspense fallback={<p role="status">{t("loadingWorkspace")}</p>}>
+      <ProjectChanges key={project} routes={routes} tenant={tenant} credential={credential} directory={directory}
+        location={location} visit={visit} onBack={back} onExpired={() => expire(credential)} />
+    </Suspense>;
+  }
   if (composing && directory && selected && view !== "environments") {
     return <Suspense fallback={<p role="status">{t("loadingWorkspace")}</p>}>
       <ReleaseComposer key={project} routes={routes} credential={credential} project={selected}
@@ -127,7 +142,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         <Badge status="neutral">{version}</Badge></div>
       {directory && active && view !== "environments" && <div className={styles.project}>
         <FormField label={t("project")}><NativeSelect className={styles.select} name="project" value={project}
-          disabled={opening} onChange={(event) => setProject(event.currentTarget.value)}>
+          disabled={opening} onChange={(event) => { if (location) visit(undefined); setProject(event.currentTarget.value); }}>
           {directory.projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
         </NativeSelect></FormField>
         <div className={styles.line}>
@@ -140,8 +155,11 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       {changeView && active && <nav className={styles.tabs} aria-label={t("workspaceNav")}>
         {(["overview", "pipelines", "environments"] as const).map((tab) => <Button type="button"
           key={tab} variant="ghost" aria-current={view === tab ? "page" : undefined}
-          onClick={() => changeView(tab)}>{t(`views.${tab}`)}</Button>)}
+          onClick={() => { if (location) { setProject(project); visit(undefined); } changeView(tab); }}>{t(`views.${tab}`)}</Button>)}
       </nav>}
+      {selected && view !== "environments" && <Button data-action="project-changes" size="small" variant="secondary"
+        disabled={opening} onClick={() => visit(location ? { ...location, mode: "changes" } : projectChanges(project), true)}>
+        <GitPullRequest aria-hidden />{changes("title")}</Button>}
       {selected && view !== "environments" && <Button data-action="compose" size="small" variant="secondary"
         disabled={opening || !!partial.pipelines} onClick={() => setComposing(true)}><Workflow aria-hidden />{composer("title")}</Button>}
       <Button variant="ghost" disabled={opening || (!directory && !problem)} onClick={refresh} aria-label={t("reloadResources")} title={t("reloadResources")}>
@@ -165,7 +183,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       {partial.connections && <Alert status="warning">{t("connection")} · {t(partial.connections)}</Alert>}
       {partial.pipelines && <Alert status="warning">{t("pipeline")} · {t(partial.pipelines)}</Alert>}
       {active && !partial.connections && !directory.connections.length && <Alert status="warning">{t("noSlots")}</Alert>}
-      {active && <PipelineConsole view={view} routes={routes} key={JSON.stringify([view, project])} tenant={tenant} credential={credential} project={project}
+      {active && <PipelineConsole view={view} routes={routes} key={JSON.stringify([view, project, location?.selection?.runId])} tenant={tenant} credential={credential} project={project}
+        entry={location?.mode === "pipeline" && view !== "environments" ? location.selection ?? undefined : undefined}
         directory={directory} canCreate={(linked ? connected : git && zot) && !salesClosed && !partial.pipelines} hosting={hosting} canProvision={canProvision}
         onCreated={(item) => {
           if (!directory.pipelines.some((p) => p.id === item.pipelineId)) setDirectory({ ...directory,

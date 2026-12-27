@@ -4,7 +4,8 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowLeft } from "lucide-react";
 import { Alert, Button } from "@ui/xiak";
-import { useEffectiveCredential, useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
+import { useEffectiveCredential, useExpireEffectiveCredential, useRoleSession } from "@/features/auth/application/RoleSessionProvider";
+import { useSession } from "@/features/auth/application/SessionProvider";
 import type { DeliveryRoutes } from "@/features/devops/repositories/delivery";
 import { controlPlaneInventory, type ServiceListState } from "../repositories/installedProducts";
 import { useConsoleNavigation } from "../routes/ConsoleNavigation";
@@ -53,6 +54,9 @@ export function useInstalledServices(active: boolean, source: "services" | "prod
 
 export function InstalledServices({ tenant, combined, view }: { view?: string; tenant?: string; combined?: DeliveryRoutes }) {
   const t = useTranslations("Platform");
+  const role = useRoleSession();
+  const session = useSession();
+  const sessionId = role.mode === "ROLE" ? role.identity?.session.id : session.current?.session.id;
   const { navigate } = useConsoleNavigation();
   const { state, paused, credential, reload } = useInstalledServices(true, combined ? "products" : "services");
   const services = Array.isArray(state) ? state : [];
@@ -66,7 +70,7 @@ export function InstalledServices({ tenant, combined, view }: { view?: string; t
       product?.health === "UNAVAILABLE" ? <Alert status="warning">{t("unavailable")}</Alert> :
       tenant && credential && product ?
       <Suspense fallback={<p role="status">{t("loading")}</p>}>
-        <DevOpsWorkspace routes={combined} view={view === "environments" || view === "pipelines" ? view : "overview"}
+        <DevOpsWorkspace sessionId={sessionId} routes={combined} view={view === "environments" || view === "pipelines" ? view : "overview"}
           changeView={combined ? undefined : (tab) => navigate("/console/?service=devops" + (tab === "overview" ? "" : "&view=" + tab))}
           tenant={tenant} credential={credential} version={product.version} salesClosed={product.salesClosed}
           git={services.some((s) => s.id === "gitea")} zot={services.some((s) => s.id === "zot")}

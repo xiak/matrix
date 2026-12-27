@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { Boxes, ChevronDown, RefreshCw } from "lucide-react";
 import { NativeSelect, Alert, Badge, Button, FormField, Typography } from "@ui/xiak";
@@ -8,12 +8,14 @@ import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSe
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline } from "../repositories/delivery";
 import { DeliveryWorkbench } from "./DeliveryWorkbench";
+import type { ChangeSelection } from "./changeNavigation";
 import { PipelineSetup } from "./PipelineSetup";
 import { registrationClient } from "../repositories/registration";
 import { setupClient, pause, type Directory, type Location } from "../repositories/provisioning";
 import styles from "./PipelineConsole.module.css";
 
 type Props = {
+  entry?: ChangeSelection;
   view?: "overview" | "pipelines" | "environments"; routes: DeliveryRoutes; tenant: string; credential: string; directory: Directory; project: string; canCreate: boolean;
   hosting: boolean; canProvision: boolean; onCreated: (value: Timeline) => void;
 };
@@ -24,19 +26,21 @@ export default function PipelineConsole(props: Props) {
 
 type Notice = "changed" | "denied" | "unavailable" | "invalid" | "missing";
 
-function Workspace({ view = "overview", routes, tenant, credential, directory, project, canCreate, hosting, canProvision, onCreated }: Props) {
+function Workspace({ view = "overview", routes, tenant, credential, directory, project, canCreate, hosting, canProvision, onCreated, entry }: Props) {
   const t = useTranslations("PipelineConsole");
   const locale = useLocale();
   const expire = useExpireEffectiveCredential();
   const client = deliveryClient(tenant, credential, routes);
   const [creating, setCreating] = useState<"create" | "manage">();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(entry?.pipelineId ?? "");
   const [result, setResult] = useState<Timeline>();
   const [notice, setNotice] = useState<Notice>();
   const [expanded, setExpanded] = useState<boolean>();
   const [pending, setPending] = useState(false);
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
+  const openEntry = useEffectEvent((pipeline: string) => { void load(pipeline); });
+  useEffect(() => { if (entry) openEntry(entry.pipelineId); }, [entry]);
   const date = (value: string) => new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "medium" });
   function clear() {
     active.current?.abort();
@@ -200,6 +204,7 @@ function Workspace({ view = "overview", routes, tenant, credential, directory, p
         <Typography.Text tone="muted">{slot.command.paused ? t("pauseHint") : slot.ready ? t("nextMR") : t("refreshHint")}</Typography.Text>
       </div>}
       <DeliveryWorkbench key={result.pipelineId} timeline={result} pending={pending}
+        entry={entry?.pipelineId === result.pipelineId ? entry : undefined}
         onRollback={restore} readLog={client.log} onExpired={() => { clear(); expire(credential); }} />
       <h3><Boxes aria-hidden />{t("artifacts")}</h3>
       {!result.artifacts.length && <p>{t("noArtifact")}</p>}

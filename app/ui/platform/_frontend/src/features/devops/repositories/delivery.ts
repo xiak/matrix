@@ -6,9 +6,9 @@ const commit = /^[a-f0-9]{40}([a-f0-9]{24})?$/;
 const digest = /^sha256:[a-f0-9]{64}$/;
 
 type Destination = { scope: { tenantId: string }; projectId: string; pipelineId: string; repository: string; package?: string; revisionDigest: string };
-type Candidate = { runId: string; changeNumber: number; headCommit: string; mergeCommit: string; revisionDigest: string };
+type Candidate = { inputDigest?: string; runId: string; changeNumber: number; headCommit: string; mergeCommit: string; revisionDigest: string };
 export type Artifact = {
-  id: string; manifestDigest: string; input: { runId: string; mergeCommit: string; destination: Destination };
+  id: string; manifestDigest: string; input: { inputDigest?: string; runId: string; mergeCommit: string; destination: Destination };
 };
 export type BuildCommand = {
   executorId: string; profileDigest: string; revisionDigest: string; package: string;
@@ -40,12 +40,13 @@ export type Timeline = {
   artifacts: Artifact[];
 };
 
-const states = ["QUEUED", "FETCHING", "VERIFYING", "REPORTING", "SUCCEEDED", "FAILED", "CANCELLED", "RECONCILING", "MANUAL_INTERVENTION"] as const;
+export const states = ["QUEUED", "FETCHING", "VERIFYING", "REPORTING", "SUCCEEDED", "FAILED", "CANCELLED", "RECONCILING", "MANUAL_INTERVENTION"] as const;
 export const phases = ["PENDING", "BUILDING", "PUBLISHING", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "PUBLISHED",
   "DEPLOYING", "DEPLOYED", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK", "ROLLBACK_FAILED"] as const;
 type DeliveryPhase = typeof phases[number];
+type Delivery = Timeline["deliveries"][number];
 type Target = NonNullable<Timeline["enrollment"]>["target"];
-const stages = ["CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"] as const;
+export const stages = ["CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"] as const;
 const stageStates = ["WAITING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED", "SKIPPED"] as const;
 const reasons = ["CHECK_FAILED", "CHECK_CANCELLED", "MANUAL_INTERVENTION", "REPLAY_ONLY", "REVISION_CHANGED",
   "NOT_ENROLLED", "AWAITING_MERGE", "EXECUTOR_PAUSED", "EXECUTOR_OFFLINE", "EXECUTOR_NOT_READY", "BUILD_FAILED",
@@ -88,6 +89,86 @@ function sameHandoff(a?: ApplicationDelivery, b?: ApplicationDelivery) {
     a.observedResourceVersion === b.observedResourceVersion);
 }
 
+function checkFlow(flow: ChangeFlow, item?: Delivery, target?: Target) {
+  const { runId, stages: steps, history, reason, replayOfRunId } = flow;
+  if (!states.includes(flow.checkState) || !valid(digest, flow.revisionDigest) ||
+      !timestamp(flow.startedAt) || !timestamp(flow.updatedAt) || (flow.completedAt !== undefined && !timestamp(flow.completedAt)) ||
+      (reason !== undefined && !reasons.includes(reason)) ||
+      (replayOfRunId !== undefined && (!valid(run, replayOfRunId) || replayOfRunId === runId)) ||
+      !Array.isArray(steps) || steps.length !== stages.length ||
+      steps.some((step, index) => step.key !== stages[index] || !stageStates.includes(step.state)) ||
+      !Array.isArray(history) || history.length > 13 || history.length !== (item?.version ?? 0)) reject();
+
+  if (item) {
+    const { candidate } = item;
+    const last = history.at(-1);
+    if (!sameHandoff(last?.handoff, item.handoff) || replayOfRunId || flow.checkState !== "SUCCEEDED" || candidate.headCommit !== flow.headCommit ||
+        candidate.changeNumber !== flow.changeNumber || candidate.revisionDigest !== flow.revisionDigest ||
+        (last ? last.phase !== item.phase || last.attempt !== item.attempt || last.observedAt !== item.observedAt :
+          item.phase !== "PENDING" || item.attempt !== 0)) reject();
+  }
+  let deployed: ApplicationDelivery | undefined;
+  for (const [index, event] of history.entries()) {
+    checkHandoff(event.phase, event.handoff, target);
+    if (event.phase === "DEPLOYED" || event.phase === "DEPLOY_FAILED") deployed = event.handoff;
+    if (event.phase.startsWith("ROLL") && (!deployed || event.handoff?.sourceGeneration !== deployed.sourceGeneration ||
+        event.handoff.previousRevisionId !== deployed.previousRevisionId || event.handoff.expectedResourceVersion !== deployed.observedResourceVersion)) reject();
+    if (event.version !== index + 1 || phases.indexOf(event.phase) <= 0 || !positive(event.attempt) ||
+        event.attempt > 3 || !timestamp(event.observedAt)) reject();
+  }
+}
+
+function checkTarget(target?: Target) {
+  if (target !== undefined && (!target || !positive(target.generation) || !positive(target.resourceVersion) ||
+      ![target.applicationId, target.deploymentId, target.component].every((id) => valid(pipelineID, id)))) reject();
+}
+
+function validDestination(d: Destination, tenant: string, project: string, pipeline: string) {
+  return d.scope.tenantId === tenant && d.projectId === project && d.pipelineId === pipeline &&
+    valid(digest, d.revisionDigest) && valid(/^team\/[a-z0-9]+([._-][a-z0-9]+)*$/, d.repository) && d.repository.length <= 128;
+}
+
+function validArtifact(artifact: Artifact, tenant: string, project: string, pipeline: string) {
+  return valid(/^artifact-[0-9a-f]{64}$/, artifact.id) && valid(digest, artifact.manifestDigest) &&
+    valid(run, artifact.input.runId) && valid(commit, artifact.input.mergeCommit) &&
+    validDestination(artifact.input.destination, tenant, project, pipeline);
+}
+
+function checkDelivery(item: Delivery, tenant: string, project: string, pipeline: string, revision: string, target?: Target) {
+  const c = item.candidate;
+  const hosting = checkHandoff(item.phase, item.handoff, target);
+  if (!phases.includes(item.phase) || !Number.isSafeInteger(item.attempt) || item.attempt < 0 || item.attempt > 3 ||
+      !valid(run, c.runId) || c.revisionDigest !== revision || !positive(c.changeNumber) ||
+      !valid(commit, c.headCommit) || !valid(commit, c.mergeCommit) || !timestamp(item.observedAt) ||
+      (item.phase === "PUBLISHED" || hosting) !== Boolean(item.artifact) || (item.artifact &&
+      (!validArtifact(item.artifact, tenant, project, pipeline) || item.artifact.input.runId !== c.runId ||
+       item.artifact.input.mergeCommit !== c.mergeCommit || item.artifact.input.destination.revisionDigest !== c.revisionDigest))) reject();
+}
+
+export type ProjectChange = Pick<ChangeFlow, "runId" | "changeNumber" | "headCommit" | "revisionDigest" | "checkState" |
+  "startedAt" | "updatedAt" | "replayOfRunId"> & { pipelineId: string; repositoryBindingId: string; inputDigest: string };
+export type ChangeFilters = { q: string; status: ChangeFlow["checkState"] | ""; pipelineId: string };
+type ChangeScope = { scope: { tenantId: string }; projectId: string };
+export type ChangePage = ChangeScope & { items: ProjectChange[]; nextAfter?: string };
+export type ChangeEvidence = ChangeScope & Pick<ProjectChange, "pipelineId" | "repositoryBindingId" | "inputDigest"> &
+  { flow: ChangeFlow; delivery?: Delivery; target?: Target };
+
+export const validSearch = (q: string) => /^[\x20-\x7e]{0,96}$/.test(q);
+export const validCursor = (value: string) => valid(/^pipeline-run-[a-f0-9]{48}\.[a-f0-9]{64}$/, value);
+
+// Keep fractional seconds when the source uses microsecond timestamps.
+function instant(value: string) {
+  const subsecond = value.match(/\.(\d+)/)?.[1] ?? "";
+  return Math.floor(Date.parse(value) / 1000) + ":" + subsecond.replace(/0+$/, "");
+}
+
+function checkChange(row: ProjectChange) {
+  if (!valid(pipelineID, row.pipelineId) || !valid(pipelineID, row.repositoryBindingId) || !valid(run, row.runId) ||
+      !positive(row.changeNumber) || !valid(commit, row.headCommit) || !valid(digest, row.revisionDigest) ||
+      !valid(digest, row.inputDigest) || !states.includes(row.checkState) || !timestamp(row.startedAt) || !timestamp(row.updatedAt) ||
+      (row.replayOfRunId !== undefined && (!valid(run, row.replayOfRunId) || row.replayOfRunId === row.runId))) reject();
+}
+
 // Check and delivery windows are independent. Only immutable run IDs join them.
 function checkFlows({ flows, checks, deliveries, rollbackRequest, enrollment }: Timeline) {
   if (!Array.isArray(flows) || flows.length > 48) reject();
@@ -96,34 +177,12 @@ function checkFlows({ flows, checks, deliveries, rollbackRequest, enrollment }: 
   if (checks.length !== byCheck.size || deliveries.length !== byDelivery.size ||
       (rollbackRequest && rollbackRequest.runId !== deliveries[0]?.candidate.runId)) reject();
   for (const flow of flows) {
-    const { runId, stages: steps, history, reason, replayOfRunId } = flow;
+    const { runId } = flow;
     const check = byCheck.get(runId);
     const item = byDelivery.get(runId);
-    if ((!check && !item) || !states.includes(flow.checkState) || !valid(digest, flow.revisionDigest) ||
-        !timestamp(flow.startedAt) || !timestamp(flow.updatedAt) || (flow.completedAt !== undefined && !timestamp(flow.completedAt)) ||
-        (reason !== undefined && !reasons.includes(reason)) ||
-        (replayOfRunId !== undefined && (!valid(run, replayOfRunId) || replayOfRunId === runId)) ||
-        !Array.isArray(steps) || steps.length !== stages.length ||
-        steps.some((step, index) => step.key !== stages[index] || !stageStates.includes(step.state)) ||
-        !Array.isArray(history) || history.length > 13 || history.length !== (item?.version ?? 0)) reject();
-    if (check && (check.headCommit !== flow.headCommit || check.changeNumber !== flow.changeNumber || check.state !== flow.checkState)) reject();
-    if (item) {
-      const { candidate } = item;
-      const last = history.at(-1);
-      if (!sameHandoff(last?.handoff, item.handoff) || replayOfRunId || flow.checkState !== "SUCCEEDED" || candidate.headCommit !== flow.headCommit ||
-          candidate.changeNumber !== flow.changeNumber || candidate.revisionDigest !== flow.revisionDigest ||
-          (last ? last.phase !== item.phase || last.attempt !== item.attempt || last.observedAt !== item.observedAt :
-            item.phase !== "PENDING" || item.attempt !== 0)) reject();
-    }
-    let deployed: ApplicationDelivery | undefined;
-    for (const [index, event] of history.entries()) {
-      checkHandoff(event.phase, event.handoff, enrollment?.target);
-      if (event.phase === "DEPLOYED" || event.phase === "DEPLOY_FAILED") deployed = event.handoff;
-      if (event.phase.startsWith("ROLL") && (!deployed || event.handoff?.sourceGeneration !== deployed.sourceGeneration ||
-          event.handoff.previousRevisionId !== deployed.previousRevisionId || event.handoff.expectedResourceVersion !== deployed.observedResourceVersion)) reject();
-      if (event.version !== index + 1 || phases.indexOf(event.phase) <= 0 || !positive(event.attempt) ||
-          event.attempt > 3 || !timestamp(event.observedAt)) reject();
-    }
+    if ((!check && !item) || (check && (check.headCommit !== flow.headCommit || check.changeNumber !== flow.changeNumber ||
+        check.state !== flow.checkState))) reject();
+    checkFlow(flow, item, enrollment?.target);
     byCheck.delete(runId);
     byDelivery.delete(runId);
   }
@@ -144,13 +203,11 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
     async timeline(id: string, project: string, signal: AbortSignal) {
       if (!tenant || !pipelineID.test(id) || !pipelineID.test(project)) reject();
       const result = await read<Timeline>("pipelines/" + id + "/delivery?view=workbench", signal);
-      const authorized = (d: Destination) => d.scope.tenantId === tenant && d.projectId === result.projectId && d.pipelineId === id &&
-        valid(digest, d.revisionDigest) && valid(/^team\/[a-z0-9]+([._-][a-z0-9]+)*$/, d.repository) && d.repository.length <= 128;
       const hasRevision = (result.revisionDigest === "" || valid(digest, result.revisionDigest));
       if (result.pipelineId !== id || result.projectId !== project || !hasRevision ||
           (result.deploymentHeld !== undefined && typeof result.deploymentHeld !== "boolean") ||
           [result.checks, result.artifacts, result.deliveries].some((rows) => !Array.isArray(rows) || rows.length > 24)) reject();
-      if (result.enrollment && (!authorized(result.enrollment.destination) || result.enrollment.destination.revisionDigest !== result.revisionDigest)) reject();
+      if (result.enrollment && (!validDestination(result.enrollment.destination, tenant, project, id) || result.enrollment.destination.revisionDigest !== result.revisionDigest)) reject();
       if (result.executor) {
         checkSlot(result.executor, result.revisionDigest);
         if (!result.enrollment || result.executor.command.deploy !== Boolean(result.enrollment.target) ||
@@ -160,25 +217,58 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
         if (!states.includes(check.state) || !positive(check.changeNumber) || !valid(commit, check.headCommit) ||
             !valid(run, check.runId) || !Number.isFinite(Date.parse(check.updatedAt))) reject();
       }
-      const accepted = (artifact: Artifact) => valid(/^artifact-[0-9a-f]{64}$/, artifact.id) && valid(digest, artifact.manifestDigest) &&
-        valid(run, artifact.input.runId) && valid(commit, artifact.input.mergeCommit) && authorized(artifact.input.destination);
-      if (!result.artifacts.every(accepted)) reject();
+      if (!result.artifacts.every((a) => validArtifact(a, tenant, project, id))) reject();
       const target = result.enrollment?.target;
-      if (target && (!positive(target.generation) || !positive(target.resourceVersion) ||
-          ![target.applicationId, target.deploymentId, target.component].every((id) => valid(pipelineID, id)))) reject();
+      checkTarget(target);
       for (const item of result.deliveries) {
-        const c = item.candidate;
-        const hosting = checkHandoff(item.phase, item.handoff, target);
-        if (!result.enrollment || !phases.includes(item.phase) || !Number.isSafeInteger(item.attempt) || item.attempt < 0 || item.attempt > 3 ||
-            !valid(run, c.runId) || c.revisionDigest !== result.revisionDigest || !positive(c.changeNumber) ||
-            !valid(commit, c.headCommit) || !valid(commit, c.mergeCommit) || !Number.isFinite(Date.parse(item.observedAt)) ||
-            (item.phase === "PUBLISHED" || hosting) !== Boolean(item.artifact) || (item.artifact && (!accepted(item.artifact) ||
-              item.artifact.input.runId !== c.runId || item.artifact.input.mergeCommit !== c.mergeCommit ||
-              item.artifact.input.destination.revisionDigest !== c.revisionDigest ||
-              item.artifact.input.destination.repository !== result.enrollment.destination.repository))) reject();
+        if (!result.enrollment || (item.artifact &&
+            item.artifact.input.destination.repository !== result.enrollment.destination.repository)) reject();
+        checkDelivery(item, tenant, project, id, result.revisionDigest, target);
       }
       checkFlows(result);
       return result;
+    },
+    async changes(project: string, filters: ChangeFilters, after: string | undefined, signal: AbortSignal) {
+      const { pipelineId, status } = filters;
+      const q = filters.q.trim();
+      if (!tenant || !valid(pipelineID, project) || (pipelineId && !valid(pipelineID, pipelineId)) ||
+          (after !== undefined && !validCursor(after)) || !validSearch(filters.q) || (status && !states.includes(status))) reject();
+      const query = new URLSearchParams();
+      if (after) query.set("after", after);
+      if (pipelineId) query.set("pipelineId", pipelineId);
+      if (q) query.set("q", q);
+      if (status) query.set("status", status);
+      const page = await read<ChangePage>("projects/" + project + "/changes" + (query.size ? "?" + query : ""), signal);
+      if (page.scope.tenantId !== tenant || page.projectId !== project || !Array.isArray(page.items) || page.items.length > 20 ||
+          (page.nextAfter !== undefined && (!validCursor(page.nextAfter) || page.nextAfter === after || !page.items.length))) reject();
+      const seen = new Set<string>();
+      for (const row of page.items) {
+        checkChange(row);
+        if (seen.has(row.runId) || (pipelineId && pipelineId !== row.pipelineId) || (status && status !== row.checkState)) reject();
+        seen.add(row.runId);
+      }
+      return page;
+    },
+    async change(project: string, row: ProjectChange, signal: AbortSignal) {
+      if (!tenant || !valid(pipelineID, project)) reject();
+      checkChange(row);
+      const detail = await read<ChangeEvidence>("projects/" + project + "/changes/" + row.runId +
+        "?pipelineId=" + encodeURIComponent(row.pipelineId), signal);
+      const { flow, delivery, target } = detail;
+      // A check can progress after the list was read. Only immutable source evidence joins the two reads.
+      if (detail.scope.tenantId !== tenant || detail.projectId !== project || detail.pipelineId !== row.pipelineId ||
+          detail.repositoryBindingId !== row.repositoryBindingId || detail.inputDigest !== row.inputDigest ||
+          flow.runId !== row.runId || flow.headCommit !== row.headCommit || flow.changeNumber !== row.changeNumber ||
+          flow.revisionDigest !== row.revisionDigest || flow.replayOfRunId !== row.replayOfRunId ||
+          instant(row.startedAt) !== instant(flow.startedAt)) reject();
+      checkTarget(target);
+      if (delivery !== undefined) {
+        checkDelivery(delivery, tenant, project, row.pipelineId, row.revisionDigest, target);
+        if (delivery.candidate.runId !== row.runId || delivery.candidate.inputDigest !== row.inputDigest ||
+            (delivery.artifact && delivery.artifact.input.inputDigest !== row.inputDigest)) reject();
+      }
+      checkFlow(flow, delivery, target);
+      return detail;
     },
     async log(runId: string, cursor: number, signal: AbortSignal) {
       if (!run.test(runId) || !Number.isSafeInteger(cursor) || cursor < 0) reject();
