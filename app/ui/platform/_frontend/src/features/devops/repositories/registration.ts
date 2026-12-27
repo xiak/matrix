@@ -7,6 +7,19 @@ type Starter = {
   setting: string; configurationDigest: string;
 };
 export type PoolPolicy = { id: string; parallelism: number; paused: boolean; version: number; nodeIds?: string; minNodes?: number; recycleSeconds?: number };
+export type PoolDelegationPlan = {
+  poolId: string; workloadId: string; sessionSeconds: 60; permission: "devops.executor-pool.discover";
+  template: { id: "devops.executor-pool-observer"; version: 1; contentDigest: string };
+} & ({ status: "UNBOUND"; bindingId?: never } | { status: "ACTIVE"; bindingId: string });
+export type PoolDelegationAction = "BIND" | "REVOKE" | "CHECK";
+export type PoolDelegationReceipt = {
+  workloadId: string; bindingId: string;
+} & (
+  | { status: "REVOKED"; verification: "NOT_APPLICABLE" }
+  | { status: "ACTIVE"; verification: "DENIED" | "UNAVAILABLE" }
+  | { status: "ACTIVE"; verification: "VERIFIED";
+      observation: { poolId: string; version: number; parallelism: number; online: boolean; paused: boolean } }
+);
 const nodeStates = ["STANDBY", "READY", "VERIFYING", "BUILDING", "DRAINING", "OFFLINE"] as const;
 const powerStates = ["COLD", "STARTING", "RUNNING", "RETIRING", "UNAVAILABLE"] as const;
 type PoolNode = { id: string; name: string; state: typeof nodeStates[number]; power?: typeof powerStates[number]; instanceId?: string };
@@ -40,6 +53,34 @@ const registry = /^team\/[a-z0-9]+([._-][a-z0-9]+)*$/;
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
 function conflict(): never { throw new HttpProblem(409, "SETUP_CHANGED"); }
 
+const bindingID = /^wrb-[a-f0-9]{64}$/;
+function checkPlan(plan: PoolDelegationPlan, poolId: string) {
+  if (!plan || plan.poolId !== poolId || typeof plan.workloadId !== "string" || !/^pool-[a-f0-9]{64}$/.test(plan.workloadId) ||
+      plan.permission !== "devops.executor-pool.discover" || plan.sessionSeconds !== 60 ||
+      plan.template?.id !== "devops.executor-pool-observer" || plan.template.version !== 1 ||
+      typeof plan.template.contentDigest !== "string" || !digest.test(plan.template.contentDigest) ||
+      Object.keys(plan.template).length !== 3 || (plan.status === "ACTIVE"
+        ? typeof plan.bindingId !== "string" || !bindingID.test(plan.bindingId) || Object.keys(plan).length !== 7
+        : plan.status !== "UNBOUND" || Object.keys(plan).length !== 6)) throw new Error("INVALID_POOL_DELEGATION");
+}
+
+function checkReceipt(receipt: PoolDelegationReceipt, plan: PoolDelegationPlan, action: PoolDelegationAction) {
+  if (!receipt || receipt.workloadId !== plan.workloadId || typeof receipt.bindingId !== "string" ||
+      !bindingID.test(receipt.bindingId) || (action !== "BIND" && receipt.bindingId !== plan.bindingId) ||
+      Object.keys(receipt).length !== (receipt.verification === "VERIFIED" ? 5 : 4) ||
+      (action === "REVOKE" ? receipt.status !== "REVOKED" || receipt.verification !== "NOT_APPLICABLE" :
+        receipt.status !== "ACTIVE" || !["VERIFIED", "DENIED", "UNAVAILABLE"].includes(receipt.verification))) {
+    throw new Error("INVALID_POOL_RECEIPT");
+  }
+  if (receipt.verification === "VERIFIED") {
+    const snapshot = receipt.observation;
+    if (snapshot?.poolId !== plan.poolId || Object.keys(snapshot).length !== 5 || !positive(snapshot.version) ||
+        !positive(snapshot.parallelism) || typeof snapshot.online !== "boolean" || typeof snapshot.paused !== "boolean") {
+      throw new Error("INVALID_POOL_RECEIPT");
+    }
+  }
+}
+
 async function fingerprint(body: unknown) {
   const data = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(body)));
   return "sha256:" + Array.from(new Uint8Array(data), (n) => n.toString(16).padStart(2, "0")).join("");
@@ -62,6 +103,10 @@ export function registrationClient(tenant: string, credential: string, signal: A
   const route = (source: string) => {
     if (!tenant || !pipelineID.test(source)) conflict();
     return devops + "source-connections/" + source + "/";
+  };
+  const delegationPath = (catalog: Catalog) => {
+    if (!credential || catalog.capacity.scope.tenantId !== tenant || !validPolicy(catalog.policy, catalog.capacity.nodes)) conflict();
+    return route(catalog.capacity.sourceConnectionId) + "pool-delegation";
   };
 
   // PaaS authorizes every command under the interactive user. A retry uses
@@ -179,6 +224,20 @@ export function registrationClient(tenant: string, credential: string, signal: A
           v.repositories.some((r) => r.sourceConnectionId !== source || !/^[1-9]\d*$/.test(r.externalRepositoryId) ||
             !/^[\w.-]+\/[\w.-]+$/.test(r.repositoryPath) || !r.trustedDefaultBranch)) conflict();
       return result;
+    },
+    async delegation(data: Catalog) {
+      const plan = await read<PoolDelegationPlan>(delegationPath(data));
+      checkPlan(plan, data.policy.id);
+      return plan;
+    },
+    async delegate(data: Catalog, plan: PoolDelegationPlan, action: PoolDelegationAction, key: string) {
+      checkPlan(plan, data.policy.id);
+      if (!key || (plan.status === "UNBOUND" ? action !== "BIND" : action !== "CHECK" && action !== "REVOKE")) conflict();
+      const body = action === "BIND" ? { action, workloadId: plan.workloadId, templateDigest: plan.template.contentDigest }
+        : { action, workloadId: plan.workloadId, bindingId: plan.bindingId };
+      const receipt = await post<PoolDelegationReceipt>(delegationPath(data), body, key);
+      checkReceipt(receipt, plan, action);
+      return receipt;
     },
     async configure(data: Catalog, policy: PoolPolicy) {
       const current = data.policy;

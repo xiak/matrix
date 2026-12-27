@@ -9,11 +9,12 @@ import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
 import { entryPattern, namePattern, setupClient, type Slot, type Stage, type ResourceChoice, type Location } from "../repositories/provisioning";
 import { registrationClient, type Catalog, type PoolPolicy, type Registration } from "../repositories/registration";
+import { PoolDelegation } from "./PoolDelegation";
 import styles from "./PipelineConsole.module.css";
 
-type Props = { routes: DeliveryRoutes; project: string; connections: ResourceChoice[]; hosting: boolean; canProvision: boolean; manage: boolean; tenant: string; credential: string; onClose: () => void; onReady: (result: Timeline) => void };
+type Props = { routes: DeliveryRoutes; project: string; connections: ResourceChoice[]; hosting: boolean; canProvision: boolean; salesClosed: boolean; manage: boolean; tenant: string; credential: string; onClose: () => void; onReady: (result: Timeline) => void };
 type Failure = "registrationPending" | "deploymentPending" | "invalidSetup" | "changed" | "denied" | "unavailable" | "noSlots" | "observeFailed" | "hookPending";
-export function PipelineSetup({ routes, project, connections, hosting, canProvision, manage, tenant, credential, onClose, onReady }: Props) {
+export function PipelineSetup({ routes, project, connections, hosting, canProvision, salesClosed, manage, tenant, credential, onClose, onReady }: Props) {
   const t = useTranslations("PipelineConsole");
   const expire = useExpireEffectiveCredential();
   const current = useRef<AbortController | null>(null);
@@ -149,6 +150,8 @@ export function PipelineSetup({ routes, project, connections, hosting, canProvis
           {saved?.version ? <Typography.Text tone="muted">
             {t("poolSummary", { count: catalog.members.length, limit: saved.parallelism, version: saved.version })}
           </Typography.Text> : null}
+          {manage && saved?.version ? <PoolDelegation key={JSON.stringify([alias, saved.id])} routes={routes}
+            tenant={tenant} credential={credential} catalog={catalog} salesClosed={salesClosed} /> : null}
         </div>
         <FormField label={t("poolName")}><Input name="poolId" value={policy.id} disabled={Boolean(saved?.version)}
           pattern={namePattern} maxLength={63} required autoComplete="off"

@@ -433,6 +433,57 @@
     "read": "Loading project changes…"
   },
   "PipelineConsole": {
+    "delegation": {
+      "title": "Read-only delegation",
+      "close": "Close read-only delegation",
+      "source": "Source",
+      "refresh": "Refresh delegation status",
+      "scope": "Pool read access",
+      "hint": "After you sign out, DevOps can still use a {seconds}-second IAM role session to read concurrency, connectivity and pause status for this pool.",
+      "limits": "The role cannot send heartbeats, claim tasks or release applications.",
+      "UNBOUND": "Not bound",
+      "ACTIVE": "Bound",
+      "BIND": "Bind role",
+      "REVOKE": "Revoke",
+      "CHECK": "Test read",
+      "cancel": "Cancel",
+      "confirm": {
+        "BIND": "Confirm binding",
+        "REVOKE": "Revoke access"
+      },
+      "impact": {
+        "BIND": "Give DevOps read access to pool “{name}”? Binding also runs one test read.",
+        "REVOKE": "Revoke access to pool “{name}”? Existing role sessions and future test reads will lose access."
+      },
+      "verification": {
+        "VERIFIED": "Test read succeeded",
+        "DENIED": "The role is bound. The test read was denied. Check the service role permissions.",
+        "UNAVAILABLE": "The role is bound. The test read is temporarily unavailable. Try again later."
+      },
+      "connection": "Connection",
+      "schedule": "Scheduling",
+      "online": "Online",
+      "offline": "Offline",
+      "paused": "Paused",
+      "running": "Not paused",
+      "parallelism": "Concurrency",
+      "version": "Policy version",
+      "details": "Delegation details",
+      "permission": "Allowed action",
+      "template": "Service role template",
+      "digest": "Template digest",
+      "workload": "Workload ID",
+      "binding": "Binding ID",
+      "loading": "Checking delegation status",
+      "revoked": "Read access to this pool has been revoked.",
+      "closed": "New bindings are unavailable while sales are closed.",
+      "unknown": "The result is unknown. Refresh the delegation status before retrying.",
+      "retry": "Status refreshed. Retrying “{action}” will reuse the original request ID.",
+      "changed": "Delegation details have changed. Refresh and review them before continuing.",
+      "denied": "Your current identity cannot access or change this delegation.",
+      "unavailable": "Delegation status is temporarily unavailable. Try again later.",
+      "checkFailed": "The test read returned no valid result. Refresh the delegation status before retrying."
+    },
     "workspaceNav": "DevOps navigation",
     "views": {
       "overview": "Overview",

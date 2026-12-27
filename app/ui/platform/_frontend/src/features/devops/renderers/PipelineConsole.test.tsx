@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { deliveryClient, installedRoutes } from "../repositories/delivery";
@@ -37,7 +37,7 @@ const state = {
   checks: [{ runId, state: "SUCCEEDED", headCommit: candidate.headCommit, changeNumber: 23, updatedAt: observedAt }],
   deliveries: [{ candidate, phase: "PUBLISHED", attempt: 1, version: 3, observedAt, artifact }], artifacts: [artifact]
 };
-const view = (id = "tenant") => <LocaleProvider><PipelineConsole routes={installedRoutes} tenant={id} credential="browser" directory={{
+const view = (id = "tenant", salesClosed = false, routes = installedRoutes) => <LocaleProvider><PipelineConsole routes={routes} salesClosed={salesClosed} tenant={id} credential="browser" directory={{
   projects: [{ id: "sales", name: "Sales" }], connections: [{ id: "source", name: "commerce" }],
   pipelines: ["orders", "dispatch", "another-pipeline"].map((key) => ({ id: key, projectId: "sales", name: key }))
 }} project="sales" hosting canProvision canCreate onCreated={() => {}} /></LocaleProvider>;
@@ -392,6 +392,204 @@ const shared = {
   capacity: { scope: { tenantId: "tenant" }, sourceConnectionId: "source", registryPin: digest, repositories: [slot.profile.binding], hosting: true },
   policy: { id: "commerce", version: 4, parallelism: 1, paused: false }
 };
+const workloadId = "pool-" + "1".repeat(64);
+const bindingId = "wrb-" + "2".repeat(64);
+const unbound = { poolId: shared.policy.id, workloadId, sessionSeconds: 60, status: "UNBOUND",
+  permission: "devops.executor-pool.discover", template: { id: "devops.executor-pool-observer", version: 1, contentDigest: digest } };
+const bound = { ...unbound, status: "ACTIVE", bindingId };
+const verified = { workloadId, bindingId, status: "ACTIVE", verification: "VERIFIED",
+  observation: { poolId: shared.policy.id, version: 4, parallelism: 1, online: false, paused: true } };
+const revoked = { workloadId, bindingId, status: "REVOKED", verification: "NOT_APPLICABLE" };
+const poolButton = (key: string, kind = "action") => document.querySelector<HTMLButtonElement>(`[data-pool-${kind}="${key}"]`)!;
+const openDelegation = () => fireEvent.click(document.querySelector("[data-action=pool-delegation]")!);
+const waitPool = (state: string) => waitFor(() =>
+  expect(document.querySelector("[data-pool-delegation]")?.getAttribute("data-pool-delegation")).toBe(state));
+function changeDelegation(key: "BIND" | "REVOKE") {
+  fireEvent.click(poolButton(key));
+  fireEvent.click(poolButton(key, "confirm"));
+}
+
+async function managePool(...replies: (object | number)[]) {
+  const f = vi.fn();
+  for (const value of [[], ...replies]) f.mockResolvedValueOnce(typeof value === "number"
+    ? Response.json({ code: "POOL_PROBLEM", detail: "private detail" }, { status: value }) : Response.json(value));
+  vi.stubGlobal("fetch", f);
+  fireEvent.click(screen.getByRole("button", { name: /管理执行器池|Manage executor pool/ }));
+  fireEvent.change(screen.getByRole("combobox", { name: /Gitea/ }), { target: { value: "source" } });
+  fireEvent.click(screen.getByRole("button", { name: /打开执行器池|Open pool/ }));
+  await screen.findByRole("textbox", { name: /执行器池名称|Executor pool name/ });
+  expect(f).toHaveBeenCalledTimes(2);
+  return f;
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "delegates only a saved pool after confirmation through $devops, then checks, revokes and creates a new intent", async (routes) => {
+    render(view("tenant", false, routes));
+    const f = await managePool(shared, unbound, { ...verified, observation: undefined, verification: "DENIED" },
+      verified, revoked, unbound, { ...verified, bindingId: "wrb-" + "4".repeat(64) });
+    fireEvent.click(screen.getByRole("button", { name: /2 个名额|2 concurrent/ }));
+    openDelegation();
+    await waitPool("UNBOUND");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("60");
+    expect(poolButton("CHECK")).toBeNull();
+    fireEvent.click(poolButton("BIND"));
+    expect(f).toHaveBeenCalledTimes(3);
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(document.activeElement).toBe(poolButton("BIND"));
+    changeDelegation("BIND");
+    await waitPool("ACTIVE");
+    expect(document.querySelector("[data-verification=DENIED]")).toBeTruthy();
+    expect(poolButton("BIND")).toBeNull();
+    fireEvent.click(poolButton("CHECK"));
+    await waitFor(() => expect(document.querySelector("[data-verification=VERIFIED]")).toBeTruthy());
+    expect(dialog.textContent).toContain("离线");
+    expect(dialog.textContent).toContain("已暂停");
+    fireEvent.click(poolButton("REVOKE"));
+    expect(f).toHaveBeenCalledTimes(5);
+    fireEvent.click(poolButton("REVOKE", "confirm"));
+    await waitPool("UNBOUND");
+    expect(dialog.textContent).not.toContain(bindingId);
+    changeDelegation("BIND");
+    await waitPool("ACTIVE");
+    expect(f.mock.calls.map(([path]) => path).slice(2)).toEqual(Array(6).fill(routes.devops + "source-connections/source/pool-delegation"));
+    const reads = f.mock.calls.slice(2).filter(([, init]) => !init.method || init.method === "GET");
+    expect(reads).toHaveLength(2);
+    for (const [, init] of reads) {
+      expect(init.body).toBeUndefined();
+      expect(init.headers.Authorization).toBe("Bearer browser");
+      expect(init.headers["Idempotency-Key"]).toBeUndefined();
+    }
+    const writes = f.mock.calls.filter(([, init]) => init.method === "POST");
+    const bind = { action: "BIND", workloadId, templateDigest: digest };
+    expect(writes.map(([, init]) => JSON.parse(init.body))).toEqual([bind, { action: "CHECK", workloadId, bindingId },
+      { action: "REVOKE", workloadId, bindingId }, bind]);
+    expect(new Set(writes.map(([, init]) => init.headers["Idempotency-Key"])).size).toBe(4);
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(screen.getByRole("button", { name: /2 个名额|2 concurrent/ }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+it("offers no delegation on a new pool and keeps the release workflow separate", async () => {
+  render(view());
+  const f = await managePool({ ...shared, policy: { version: 0 } }, { ...shared.policy, version: 1 });
+  expect(document.querySelector("[data-action=pool-delegation]")).toBeNull();
+  fireEvent.change(document.querySelector('[name="poolId"]')!, { target: { value: shared.policy.id } });
+  fireEvent.click(screen.getByRole("button", { name: /保存执行器池|Save pool/ }));
+  await waitFor(() => expect(document.querySelector("[data-action=pool-delegation]")).toBeTruthy());
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+it("discards an in-flight delegation read when the tenant changes", async () => {
+  const app = render(view());
+  const f = await managePool(shared);
+  let finish!: (response: Response) => void;
+  f.mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; }));
+  openDelegation();
+  await waitPool("loading");
+  const signal = f.mock.calls[2]![1].signal;
+  app.rerender(view("other"));
+  expect(signal.aborted).toBe(true);
+  await act(async () => { finish(Response.json(bound)); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.body.textContent).not.toContain(bindingId);
+});
+
+it("requires a fresh plan after a lost response, retains only the same intent key and never retries a POST automatically", async () => {
+  render(view());
+  const f = await managePool(shared, unbound);
+  let late!: (response: Response) => void;
+  f.mockReturnValueOnce(new Promise<Response>((resolve) => { late = resolve; }))
+    .mockResolvedValueOnce(Response.json(unbound)).mockResolvedValueOnce(Response.json(verified));
+  openDelegation();
+  await waitPool("UNBOUND");
+  vi.useFakeTimers();
+  try {
+    changeDelegation("BIND");
+    await act(async () => { await vi.advanceTimersByTimeAsync(21000); });
+  } finally { vi.useRealTimers(); }
+  await waitPool("unknown");
+  expect(f).toHaveBeenCalledTimes(4);
+  expect(poolButton("BIND")).toBeNull();
+  expect(f.mock.calls[3]![1].signal.aborted).toBe(true);
+  fireEvent.click(poolButton("REFRESH"));
+  await waitPool("UNBOUND");
+  expect(f).toHaveBeenCalledTimes(5);
+  changeDelegation("BIND");
+  await waitPool("ACTIVE");
+  const previous = f.mock.calls[3]![1], retried = f.mock.calls[5]![1];
+  expect(retried.headers["Idempotency-Key"]).toBeTruthy();
+  expect(previous.headers["Idempotency-Key"]).toBe(retried.headers["Idempotency-Key"]);
+  expect(previous.body).toBe(retried.body);
+  await act(async () => late(Response.json({}, { status: 401 })));
+  expect(expire).not.toHaveBeenCalled();
+  expect(poolButton("CHECK")).toBeTruthy();
+});
+
+it("does not retry a lost revocation against a replacement binding", async () => {
+  render(view());
+  const next = "wrb-" + "6".repeat(64);
+  const f = await managePool(shared, bound, 503, { ...bound, bindingId: next }, { ...revoked, bindingId: next }, unbound);
+  openDelegation();
+  await waitPool("ACTIVE");
+  changeDelegation("REVOKE");
+  await waitPool("unknown");
+  fireEvent.click(poolButton("REFRESH"));
+  await waitPool("ACTIVE");
+  changeDelegation("REVOKE");
+  await waitPool("UNBOUND");
+  expect(JSON.parse(f.mock.calls[5]![1].body).bindingId).toBe(next);
+  expect(f.mock.calls[3]![1].headers["Idempotency-Key"]).not.toBe(f.mock.calls[5]![1].headers["Idempotency-Key"]);
+});
+
+it.each([[401, "denied"], [403, "denied"], [409, "changed"], [503, "unavailable"]] as const)(
+  "drops old delegated access and observations on a %i refresh", async (code, state) => {
+    render(view());
+    await managePool(shared, bound, verified, code);
+    openDelegation();
+    await waitPool("ACTIVE");
+    fireEvent.click(poolButton("CHECK"));
+    await waitFor(() => expect(document.querySelector("[data-verification]")).toBeTruthy());
+    fireEvent.click(poolButton("REFRESH"));
+    await waitPool(state);
+    expect(document.querySelector("[data-verification]")).toBeNull();
+    expect(poolButton("CHECK")).toBeNull();
+    expect(poolButton("REVOKE")).toBeNull();
+    expect(document.body.textContent).not.toContain("private detail");
+    expect(document.body.textContent).not.toContain(bindingId);
+    expect(expire).toHaveBeenCalledTimes(code === 401 ? 1 : 0);
+  });
+
+it("rejects unexpected templates, binding identities and observations, and prevents new consent while sales are closed", async () => {
+  render(view("tenant", true));
+  const invalid = [{ ...bound, poolId: "wrong" }, { ...bound, permission: "devops.release.execute" },
+    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 2 } },
+    { ...bound, bindingId: undefined }, { ...unbound, bindingId }, { ...bound, token: "sensitive" }];
+  const f = await managePool(shared, ...invalid, bound, { ...verified, bindingId: "wrb-" + "c".repeat(64) },
+    bound, { ...verified, observation: { ...verified.observation, poolId: "another" } },
+    bound, { ...verified, verification: "UNAVAILABLE", observation: undefined }, revoked, unbound);
+  for (let i = 0; i < invalid.length; i++) {
+    openDelegation();
+    await waitPool("unavailable");
+    expect(poolButton("BIND")).toBeNull();
+    expect(poolButton("CHECK")).toBeNull();
+    fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  }
+  openDelegation();
+  for (let i = 0; i < 2; i++) {
+    await waitPool("ACTIVE");
+    fireEvent.click(poolButton("CHECK"));
+    await waitPool("checkFailed");
+    fireEvent.click(poolButton("REFRESH"));
+  }
+  await waitPool("ACTIVE");
+  fireEvent.click(poolButton("CHECK"));
+  await waitFor(() => expect(document.querySelector("[data-verification=UNAVAILABLE]")).toBeTruthy());
+  changeDelegation("REVOKE");
+  await waitPool("UNBOUND");
+  expect(poolButton("BIND").disabled).toBe(true);
+  expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(4);
+});
+
 it("changes the budget and drains a pool without rewriting its registered pipeline", async () => {
   const expected = { ...shared.policy, version: 5, parallelism: 2, paused: true };
   const f = vi.fn();
@@ -419,6 +617,7 @@ it("opens a second authorization without reusing the first pipeline's consent or
   fireEvent.change(screen.getByRole("combobox", { name: /Gitea/ }), { target: { value: "source" } });
   fireEvent.click(screen.getByRole("button", { name: /查找仓库|Find repositories/ }));
   fireEvent.click(await screen.findByRole("button", { name: /向池中添加流水线|Add pipeline to pool/ }));
+  expect(document.querySelector("[data-action=pool-delegation]")).toBeNull();
   expect((await screen.findByRole("checkbox") as HTMLInputElement).checked).toBe(false);
   expect((document.querySelector('input[name="repository"]') as HTMLInputElement).value).toBe("");
   expect((screen.getByRole("button", { name: /授权并注册|Authorize and register/ }) as HTMLButtonElement).disabled).toBe(true);
@@ -543,7 +742,7 @@ it("opens a listed pipeline and switches to live hosting targets without retaini
     spec: { applicationId: "orders-app", components: [{ name: "web" }, { name: "sleeping" }] } }));
   vi.stubGlobal("fetch", f);
   const section = (tab: "environments" | "pipelines") => <LocaleProvider><PipelineConsole key={tab} view={tab}
-    tenant="tenant" credential="browser" routes={installedRoutes} canProvision canCreate hosting project="sales" onCreated={() => {}}
+    tenant="tenant" credential="browser" routes={installedRoutes} salesClosed={false} canProvision canCreate hosting project="sales" onCreated={() => {}}
     directory={{ connections: [], pipelines: [{ name: "Order delivery", id: "orders", projectId: "sales" }], projects: [] }}
   /></LocaleProvider>;
   const screenView = render(section("pipelines"));

@@ -110,6 +110,40 @@
 .consent { font-size: var(--xiak-font-size-body); }
 .choices > * { min-width: 0; }
 .choices code, .setup code { overflow-wrap: anywhere; white-space: normal; }
+.delegation { --xiak-dialog-width: 28rem; }
+.delegation > button { min-height: 2rem; }
+.delegationBody, .delegationScope, .delegationDetails dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .75rem;
+  font-size: var(--xiak-font-size-body);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.poolHeading, .delegationNotice { display: flex; align-items: center; gap: .5rem; }
+.poolHeading { justify-content: space-between; }
+.poolHeading > :first-child { min-width: 0; }
+.poolHeading strong { color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-semibold); }
+.poolHeading button, .delegationNotice svg { flex: none; }
+.delegationScope { gap: .35rem; border-top: var(--xiak-border-subtle); padding-top: .75rem; }
+.delegationBody p, .delegationBody dt { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
+.delegationNotice { align-items: flex-start; }
+.delegationNotice svg { margin-top: .15rem; width: 1rem; height: 1rem; color: var(--xiak-color-status-warning); }
+.delegationBody [data-verification="VERIFIED"] svg { color: var(--xiak-color-status-success); }
+.delegationBody [role="status"] > svg { color: var(--xiak-color-accent-text); }
+.delegationBody dl, .delegationBody dd { margin: 0; }
+.delegationBody dl { margin-top: .6rem; }
+.observation { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .65rem; }
+.observation dd { margin-top: .125rem; font-weight: var(--xiak-font-weight-medium); }
+.delegationDetails { border-top: var(--xiak-border-subtle); padding-top: .45rem; font-size: var(--xiak-font-size-small); }
+.delegationDetails summary { color: var(--xiak-color-text-muted); cursor: pointer; padding-block: .4rem; }
+.delegationDetails summary:hover { color: var(--xiak-color-accent-text); }
+.delegationDetails code { user-select: all; font-size: var(--xiak-font-size-small); }
+@media (max-width: 32rem) {
+  .observation { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .delegation footer button { min-height: 2.25rem; padding-inline: .65rem; }
+  .delegation > button, .delegationDetails summary { min-height: 2.25rem; }
+}
 .executor {
   display: flex;
   flex-wrap: wrap;

@@ -433,6 +433,57 @@
     "read": "正在读取项目变更…"
   },
   "PipelineConsole": {
+    "delegation": {
+      "title": "只读委托",
+      "close": "关闭只读委托",
+      "source": "源连接",
+      "refresh": "重新查询委托状态",
+      "scope": "执行器池只读权限",
+      "hint": "绑定后，即使你已退出，DevOps 也能通过有效期为 {seconds} 秒的 IAM 角色会话读取此池的并发数、在线和暂停状态。",
+      "limits": "委托不能维持心跳、领取任务或发布应用。",
+      "UNBOUND": "未绑定",
+      "ACTIVE": "已绑定",
+      "BIND": "绑定委托",
+      "REVOKE": "撤销委托",
+      "CHECK": "试读",
+      "cancel": "取消",
+      "confirm": {
+        "BIND": "确认绑定",
+        "REVOKE": "确认撤销"
+      },
+      "impact": {
+        "BIND": "确认将执行器池「{name}」的只读权限委托给 DevOps？绑定后将试读一次。",
+        "REVOKE": "确认撤销执行器池「{name}」的委托？现有角色会话和后续试读将失去访问权限。"
+      },
+      "verification": {
+        "VERIFIED": "试读成功",
+        "DENIED": "委托已绑定，本次试读被拒绝。请核对服务角色权限。",
+        "UNAVAILABLE": "委托已绑定，本次试读暂不可用。请稍后重试。"
+      },
+      "connection": "连接状态",
+      "schedule": "调度状态",
+      "online": "在线",
+      "offline": "离线",
+      "paused": "已暂停",
+      "running": "未暂停",
+      "parallelism": "并发数",
+      "version": "策略版本",
+      "details": "委托详情",
+      "permission": "允许的操作",
+      "template": "服务角色模板",
+      "digest": "模板摘要",
+      "workload": "工作负载 ID",
+      "binding": "绑定 ID",
+      "loading": "正在查询委托状态",
+      "revoked": "已撤销此池的只读委托。",
+      "closed": "产品已停售，暂不能新增委托。",
+      "unknown": "尚未确认操作结果，请先重新查询委托状态。",
+      "retry": "已重新查询当前状态。重试“{action}”将沿用原请求编号。",
+      "changed": "委托信息已变更，请重新查询后核对。",
+      "denied": "当前身份无法访问或操作此委托。",
+      "unavailable": "暂时无法查询委托状态，请稍后重试。",
+      "checkFailed": "本次试读未返回有效结果。请重新查询委托状态后再试。"
+    },
     "workspaceNav": "DevOps 导航",
     "views": {
       "overview": "交付总览",

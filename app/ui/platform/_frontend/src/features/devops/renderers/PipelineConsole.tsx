@@ -17,16 +17,16 @@ import styles from "./PipelineConsole.module.css";
 type Props = {
   entry?: ChangeSelection;
   view?: "overview" | "pipelines" | "environments"; routes: DeliveryRoutes; tenant: string; credential: string; directory: Directory; project: string; canCreate: boolean;
-  hosting: boolean; canProvision: boolean; onCreated: (value: Timeline) => void;
+  hosting: boolean; canProvision: boolean; salesClosed: boolean; onCreated: (value: Timeline) => void;
 };
 
 export default function PipelineConsole(props: Props) {
-  return <Workspace key={JSON.stringify([props.tenant, props.credential])} {...props} />;
+  return <Workspace key={JSON.stringify([props.tenant, props.credential, props.routes.devops, props.project])} {...props} />;
 }
 
 type Notice = "changed" | "denied" | "unavailable" | "invalid" | "missing";
 
-function Workspace({ view = "overview", routes, tenant, credential, directory, project, canCreate, hosting, canProvision, onCreated, entry }: Props) {
+function Workspace({ view = "overview", routes, tenant, credential, directory, project, canCreate, hosting, canProvision, salesClosed, onCreated, entry }: Props) {
   const t = useTranslations("PipelineConsole");
   const locale = useLocale();
   const expire = useExpireEffectiveCredential();
@@ -175,7 +175,8 @@ function Workspace({ view = "overview", routes, tenant, credential, directory, p
         setQuery(item.id); void load(item.id);
       }}>{t(result?.pipelineId === item.id ? "refresh" : "open")}</Button>
     </div>)}</div>}
-    {creating && <PipelineSetup routes={routes} project={project} connections={directory.connections} hosting={hosting} canProvision={canProvision} manage={creating === "manage"} tenant={tenant} credential={credential} onClose={() => setCreating(undefined)}
+    {creating && <PipelineSetup routes={routes} project={project} connections={directory.connections} hosting={hosting} canProvision={canProvision}
+      salesClosed={salesClosed} manage={creating === "manage"} tenant={tenant} credential={credential} onClose={() => setCreating(undefined)}
       onReady={(value) => { onCreated(value); setQuery(value.pipelineId); setCreating(undefined); setResult(value); }} />}
     {pending && !result && <p role="status">{t("loading")}</p>}
     {notice && <Alert status="warning">{t(notice)}</Alert>}

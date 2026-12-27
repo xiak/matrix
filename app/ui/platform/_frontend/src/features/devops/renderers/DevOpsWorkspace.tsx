@@ -185,7 +185,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       {active && !partial.connections && !directory.connections.length && <Alert status="warning">{t("noSlots")}</Alert>}
       {active && <PipelineConsole view={view} routes={routes} key={JSON.stringify([view, project, location?.selection?.runId])} tenant={tenant} credential={credential} project={project}
         entry={location?.mode === "pipeline" && view !== "environments" ? location.selection ?? undefined : undefined}
-        directory={directory} canCreate={(linked ? connected : git && zot) && !salesClosed && !partial.pipelines} hosting={hosting} canProvision={canProvision}
+        directory={directory} canCreate={(linked ? connected : git && zot) && !salesClosed && !partial.pipelines} salesClosed={salesClosed} hosting={hosting} canProvision={canProvision}
         onCreated={(item) => {
           if (!directory.pipelines.some((p) => p.id === item.pipelineId)) setDirectory({ ...directory,
             pipelines: [...directory.pipelines, { name: item.pipelineId, id: item.pipelineId, projectId: item.projectId }] });
