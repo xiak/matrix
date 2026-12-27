@@ -1,5 +1,6 @@
 import { requestJSON, requestJSONResponse, requestToken } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, coordinate, kinds, type Graph } from "../domain/releaseGraph";
+import { planStatuses, validPlan, type PlanStatus, type ReleasePlan } from "../domain/releasePlan";
 import { phases, pipelineID, type DeliveryRoutes } from "./delivery";
 
 const states = ["EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED",
@@ -16,12 +17,13 @@ export type ReleaseFlow = {
   author?: string; activatedBy?: string; startedBy?: string; approvedBy?: string;
   actors?: { id: string; username: string }[];
   reason?: string; digest?: string; expiresAt?: string;
+  plan?: ReleasePlan; planStatus?: PlanStatus;
   candidates: Candidate[]; steps: { nodeId: string; state: typeof progress[number] }[];
 };
 export type Command =
   | { action: "SAVE"; graph: Graph }
   | { action: "ACTIVATE" | "DEACTIVATE" | "RESET" }
-  | { action: "START"; inputs: { pipelineId: string; runId: string }[] }
+  | { action: "START"; inputs: { pipelineId: string; runId: string }[]; plan?: ReleasePlan }
   | { action: "RELEASE"; digest: string }
   | { action: "APPROVE" | "REJECT" | "CANCEL"; digest: string; reason: string };
 
@@ -29,7 +31,8 @@ function reject(): never { throw new Error("INVALID_RELEASE_FLOW"); }
 const id = (value: unknown) => typeof value === "string" && pipelineID.test(value);
 const digest = (value: unknown) => typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value);
 const line = (value: unknown) => typeof value === "string" && !!value.trim() && !/\p{Cc}/u.test(value);
-function checkGraph({ nodes, edges }: Graph) {
+function checkGraph({ nodes, edges, planRequired }: Graph) {
+  if (planRequired !== undefined && planRequired !== true) reject();
   if (!Array.isArray(nodes) || !nodes.length || nodes.length > 16 || !Array.isArray(edges) || edges.length > 32) reject();
   const ids = new Set<string>();
   for (const node of nodes) {
@@ -69,6 +72,9 @@ function validate(flow: ReleaseFlow, project: string) {
           typeof actor.username !== "string" || !/^[a-z][a-z0-9._-]{2,63}$/.test(actor.username)) reject();
     }
   }
+  if (graph?.planRequired && state !== "EMPTY" && state !== "DRAFT" && state !== "ARMED") {
+    if (!flow.plan || !validPlan(flow.plan) || !flow.planStatus || !planStatuses.includes(flow.planStatus)) reject();
+  } else if (flow.plan !== undefined || flow.planStatus !== undefined) reject();
   if (state === "EMPTY") {
     if (graph !== undefined || candidates.length || steps.length || flow.digest || participantRoles.some((role) => flow[role])) reject();
     return flow;
@@ -97,6 +103,7 @@ function validate(flow: ReleaseFlow, project: string) {
 export async function releaseFlow(routes: DeliveryRoutes, project: string, credential: string, signal: AbortSignal,
   change?: { expectedVersion: number } & Command) {
   if (!id(project) || !credential) reject();
+  if (change?.action === "START" && change.plan !== undefined && !validPlan(change.plan)) reject();
   const result = await requestJSON<ReleaseFlow>(routes.devops + "projects/" + project + "/release-flow", {
     signal, method: change ? "POST" : "GET",
     headers: { Authorization: "Bearer " + credential, ...(change ? {
@@ -105,6 +112,15 @@ export async function releaseFlow(routes: DeliveryRoutes, project: string, crede
     body: change ? JSON.stringify(change) : undefined
   });
   const flow = validate(result, project);
+  if (change?.action === "SAVE" && flow.graph?.planRequired !== change.graph.planRequired) reject();
+  if (change?.action === "START") {
+    const saved = flow.plan;
+    const plan = change.plan;
+    if (plan ? !saved || plan.release !== saved.release || plan.opensAt !== saved.opensAt ||
+        plan.closesAt !== saved.closesAt || plan.requirements.length !== saved.requirements.length ||
+        plan.requirements.some((row, i) => saved.requirements[i]?.id !== row.id || saved.requirements[i]?.version !== row.version)
+      : saved !== undefined) reject();
+  }
   if (change && (change.action === "APPROVE" || change.action === "REJECT") &&
       (flow.digest !== change.digest || flow.version !== change.expectedVersion + 1 ||
         (change.action === "APPROVE" ? flow.state !== "APPROVED" || !flow.approvedBy :
@@ -147,6 +163,7 @@ export async function releaseReview(routes: DeliveryRoutes, project: string, cre
 
 export function isReviewBatch(flow: ReleaseFlow): flow is ReviewBatch {
   return flow.state === "WAITING_APPROVAL" && !!flow.digest && !!flow.expiresAt &&
+    (!flow.plan || flow.planStatus === "UPCOMING" || flow.planStatus === "OPEN") &&
     /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(flow.expiresAt) &&
     !!flow.author && !!flow.activatedBy && !!flow.startedBy && flow.approvedBy === undefined &&
     flow.candidates.every((c) => c.phase === "PUBLISHED" && !!c.applicationId && !!c.deploymentId && !!c.generation);

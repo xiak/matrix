@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useId, useRef, useState, type RefObject } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ArrowLeft, CheckCircle2, ClipboardCheck, GitBranch, ListChecks, LockKeyhole, RefreshCw, ShieldCheck, Workflow } from "lucide-react";
-import { Alert, Badge, Button, Dialog, EmptyState, FormField, Input, Skeleton, Spinner, Typography, UserReference } from "@ui/xiak";
+import { Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Input, Skeleton, Spinner, Typography, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, type Graph } from "../domain/releaseGraph";
+import { planStatusAt, type ReleasePlan } from "../domain/releasePlan";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
 import {
@@ -13,6 +14,7 @@ import {
   type Command, type ReleaseFlow, type ReleasePermissions, type ReleaseReview, type ReviewBatch, type ReviewLink
 } from "../repositories/releaseFlow";
 import { ReleaseCanvas, template } from "./ReleaseCanvas";
+import { FrozenPlan, PlanStart, usePlanStatus } from "./ReleasePlan";
 import styles from "./ReleaseComposer.module.css";
 
 type Props = {
@@ -36,9 +38,10 @@ function commands(flow: ReleaseFlow): Decision[] {
   }
 }
 
-function command(flow: ReleaseFlow, action: Decision, reason: string): Command {
+function command(flow: ReleaseFlow, action: Decision, reason: string, plan?: ReleasePlan): Command {
   switch (action) {
-    case "START": return { action, inputs: flow.candidates.map(({ pipelineId, runId }) => ({ pipelineId, runId: runId! })) };
+    case "START": return { action, inputs: flow.candidates.map(({ pipelineId, runId }) => ({ pipelineId, runId: runId! })),
+      ...(plan && { plan }) };
     case "APPROVE": case "CANCEL": case "REJECT": return { action, digest: flow.digest!, reason };
     case "RELEASE": return { action, digest: flow.digest! };
     default: return { action };
@@ -79,10 +82,12 @@ function useApprovalDeadline(deadline: string | undefined, onExpire: () => void)
   }, [deadline, onExpire]);
 }
 
-export default function ReleaseComposer({ project, pipelines, credential, routes, salesClosed, onBack, onExpired, reviewLink }:
-  Props & { reviewLink?: ReviewLink }) {
+export default function ReleaseComposer({ project, tenant, pipelines, credential, routes, salesClosed, onBack, onExpired, reviewLink }:
+  Props & { tenant: string; reviewLink?: ReviewLink }) {
   const t = useTranslations("ReleaseFlow");
+  const planText = useTranslations("ReleasePlan");
   const [flow, setFlow] = useState<ReleaseFlow>();
+  const planStatus = usePlanStatus(flow);
   const [draft, setDraft] = useState<Graph>();
   const [intent, setIntent] = useState<Intent>();
   const [pending, setPending] = useState(true);
@@ -167,9 +172,11 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
   const sources = graph.nodes.filter((n) => n.kind === "VERIFY");
   const ready = flow?.candidates.length === sources.length && flow.candidates.every((c) => c.phase === "PUBLISHED");
   const canPause = flow?.candidates.every((c) => ["NONE", "DEPLOYED", "ROLLED_BACK", "SUPERSEDED"].includes(c.phase));
-  const allowed = (action: Decision) => {
+  const allowed = (action: Decision, status = planStatus) => {
     if (locked || !flow || (salesClosed && !["CANCEL", "RESET", "DEACTIVATE"].includes(action))) return false;
     if ((action === "APPROVE" || action === "REJECT") && problem === "expired") return false;
+    if (flow.plan && action === "RELEASE") return status === "OPEN";
+    if (flow.plan && (action === "APPROVE" || action === "REJECT")) return status === "OPEN" || status === "UPCOMING";
     if (action === "ACTIVATE") return flow.state === "DRAFT" && !draft && !issue;
     if (action === "START") return ready;
     if (action === "DEACTIVATE") return canPause;
@@ -181,20 +188,23 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
     setSaved(false);
     setProblem(undefined);
   }
-  function run(action: Intent | "SAVE", reason = "") {
+  function run(action: Intent | "SAVE", reason = "", plan?: ReleasePlan) {
     setIntent(undefined);
     if (action === "back") return onBack();
-    if (action === "parallel" || action === "conditional") return edit(template(pipelines, action === "conditional"));
+    if (action === "parallel" || action === "conditional") {
+      return edit({ ...graph, ...template(pipelines, action === "conditional") });
+    }
     if (action === "reload") {
       setPending(true);
       setSaved(false);
       void sync();
     } else if (flow && !locked) {
-      if (action !== "SAVE" && !allowed(action)) return;
+      if (action !== "SAVE" && !allowed(action, planStatusAt(flow, Date.now()))) return;
+      if (action === "START" && !!flow.graph?.planRequired !== !!plan) return;
       if ((action === "APPROVE" || action === "REJECT") && expired(flow)) return expireApproval();
       setPending(true);
       setSaved(false);
-      const body: Command = action === "SAVE" ? { action, graph } : command(flow, action, reason);
+      const body: Command = action === "SAVE" ? { action, graph } : command(flow, action, reason, plan);
       void sync({ ...body, expectedVersion: flow.version });
     }
   }
@@ -244,22 +254,33 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
             <Workflow aria-hidden />{t("parallel")}</Button>
           <Button size="small" variant="secondary" data-template="conditional" disabled={locked} onClick={() => replace("conditional")}>
             <GitBranch aria-hidden />{t("conditional")}</Button>
+          <Checkbox name="plan-required" checked={!!graph.planRequired} disabled={locked}
+            onChange={(e) => edit(e.currentTarget.checked ? { ...graph, planRequired: true } :
+              { nodes: graph.nodes, edges: graph.edges })}>{planText("title")}</Checkbox>
         </div>}
         <span role="status">{t(issue ?? (flow.state === "EMPTY" || draft ? "saveFirst" : "ready"))}</span>
-      </div> : <p role="status">{t(flow.state === "ARMED" && ready ? "readyBatch" : `guidance.${flow.state}`)}</p>}
+      </div> : <p role="status">{flow.state === "ARMED" && ready && graph.planRequired ? planText("armed") :
+        t(flow.state === "ARMED" && ready ? "readyBatch" : `guidance.${flow.state}`)}</p>}
+      {graph.planRequired && (editing || (flow.state === "ARMED" && !ready)) && <p>{planText("required")}</p>}
+      {flow.plan && planStatus && <FrozenPlan plan={flow.plan} status={planStatus} />}
       <div inert={locked || undefined}>
         <ReleaseCanvas key={flow.version} graph={graph} state={flow.state} editable={editable} onChange={edit}
           pipelines={pipelines} steps={flow.steps} />
       </div>
       {!editing && <Batch flow={flow} />}
     </>}
-    {intent && <ActionConfirmation intent={intent} flow={flow} header={header}
+    {intent === "START" && flow?.graph?.planRequired ?
+      allowed("START") && <PlanStart project={project.id} tenant={tenant} routes={routes} credential={credential}
+        header={header} dismiss={dismissIntent} onExpired={() => { dismissIntent(); deny(401); }}
+        confirm={(plan) => run("START", "", plan)}><Impact flow={flow} /></PlanStart> :
+      intent && <ActionConfirmation intent={intent} flow={flow} header={header}
+      disabled={intent === "RELEASE" && !allowed("RELEASE")}
       onClose={dismissIntent} onConfirm={(reason) => run(intent, reason)} />}
   </section>;
 }
 
-function ActionConfirmation({ intent, flow, header, onClose, onConfirm }: {
-  intent: Intent; flow?: ReleaseFlow; header: RefObject<HTMLElement | null>;
+function ActionConfirmation({ intent, flow, header, disabled, onClose, onConfirm }: {
+  intent: Intent; flow?: ReleaseFlow; header: RefObject<HTMLElement | null>; disabled?: boolean;
   onClose(): void; onConfirm(reason: string): void;
 }) {
   const t = useTranslations("ReleaseFlow");
@@ -272,7 +293,7 @@ function ActionConfirmation({ intent, flow, header, onClose, onConfirm }: {
       footer={<>
         <Button variant="secondary" onClick={onClose}>{t("dismiss")}</Button>
         <Button variant={intent === "CANCEL" || intent === "REJECT" ? "danger" : "primary"}
-          data-confirm={intent} disabled={note && invalidNote} onClick={() => onConfirm(reason.trim())}>
+          data-confirm={intent} disabled={disabled || (note && invalidNote)} onClick={() => onConfirm(reason.trim())}>
           {intent === "parallel" || intent === "conditional" ? t("useTemplate") : intent === "back" ? t("discard") : t(intent)}
         </Button>
       </>}>
@@ -298,6 +319,7 @@ export function ProjectReview({ project, routes, credential, salesClosed, onExpi
   const task = typeof view === "object" ? view : undefined;
   const status = typeof view === "string" ? view : salesClosed && view.status === "READY" ? "CLOSED" : view.status;
   const batch = status === "READY" ? task?.flow : undefined;
+  const planStatus = usePlanStatus(batch);
   const pending = status === "loading" || status === "submitting";
   const expire = useCallback(() => {
     setDecision(undefined);
@@ -359,7 +381,7 @@ export function ProjectReview({ project, routes, credential, salesClosed, onExpi
   }
   function confirm(reason: string) {
     if (!batch || !decision || request.current || salesClosed || batch.projectId !== project.id) return;
-    if (expired(batch)) return expire();
+    if (expired(batch) || planStatusAt(batch, Date.now()) === "EXPIRED") return expire();
     setDecision(undefined);
     setView("submitting");
     void sync({ batch, action: decision, reason });
@@ -383,6 +405,7 @@ export function ProjectReview({ project, routes, credential, salesClosed, onExpi
       </div>
     </header>
     {batch && task && <>
+      {batch.plan && planStatus && <FrozenPlan plan={batch.plan} status={planStatus} />}
       <Batch flow={batch} reviewMode={task.mode} />
       <div className={styles.reviewActions}>
         <p>{t("review.hint")}</p>
@@ -578,7 +601,9 @@ function PermissionPreview({ flow, project, credential, routes, pending, dirty, 
 
 function Impact({ flow }: { flow: ReleaseFlow }) {
   const t = useTranslations("ReleaseFlow");
+  const status = usePlanStatus(flow);
   return <section className={styles.impact} aria-label={t("scope")}>
+    {flow.plan && status && <FrozenPlan plan={flow.plan} status={status} />}
     <strong>{t("scope")} · {flow.candidates.length}</strong>
     {flow.candidates.map((item) => <div key={item.pipelineId} className={styles.impactRow}>
       <strong>{item.repository}</strong>
@@ -604,7 +629,9 @@ function Batch({ flow, reviewMode }: { flow: ReleaseFlow; reviewMode?: ReleaseRe
         <span>{t(`review.${reviewMode}`)}</span>
       </> : <><ListChecks aria-hidden /><strong>{t(flow.digest ? "frozen" : "batch")}</strong></>}
       {flow.expiresAt && ["WAITING_APPROVAL", "APPROVED"].includes(flow.state) &&
-        <span>{t("expires")} <time dateTime={flow.expiresAt}>{new Date(flow.expiresAt).toLocaleString(locale)}</time></span>}
+        <span>{t("expires")} <time dateTime={flow.expiresAt}>{flow.plan ?
+          new Date(flow.expiresAt).toISOString().slice(0, 19).replace("T", " ") + " UTC" :
+          new Date(flow.expiresAt).toLocaleString(locale)}</time></span>}
     </div>
     {participantRoles.some((role) => flow[role]) && <div className={styles.people}>
       {participantRoles.map((role) => {

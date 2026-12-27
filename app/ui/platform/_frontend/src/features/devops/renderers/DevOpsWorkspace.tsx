@@ -144,7 +144,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         <ProjectReview key={project} project={selected} routes={routes} credential={credential} salesClosed={salesClosed}
           onExpired={expire} onBack={() => { restoreReviewFocus.current = true; setReleasePage(undefined); }}
           onCompose={partial.pipelines ? undefined : setReleasePage} /> :
-        <ReleaseComposer key={project} routes={routes} credential={credential} project={selected}
+        <ReleaseComposer key={project} routes={routes} credential={credential} project={selected} tenant={tenant}
           pipelines={directory.pipelines.filter((p) => p.projectId === project)} salesClosed={salesClosed}
           reviewLink={releasePage === "compose" ? undefined : releasePage}
           onExpired={expire} onBack={() => setReleasePage(releasePage === "compose" ? undefined : "review")} />}

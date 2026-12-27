@@ -109,6 +109,69 @@ it("asks for linked requirements only on demand and returns to the same project 
   expect(f.mock.calls.filter(([url]) => url.includes("/requirements"))).toHaveLength(1);
 });
 
+it("shares the exact release filter across list and calendar, and keeps the chosen UTC day after visiting an item", async () => {
+  const release = "仓库 + ship/1.4";
+  const dated = { ...row, release };
+  const march = { ...dated, id: "shipping", title: "Shipping", plannedAt: "2027-03-01T00:00:00Z" };
+  const sameRelease = { ...list, items: [dated, march] };
+  const f = service(list, sameRelease, { ...draft, ...march }, sameRelease, list);
+  render(entry());
+  await screen.findByText(row.title);
+  fill("requirement-release", release);
+  expect(f).toHaveBeenCalledTimes(1);
+  click("filter-release");
+  await screen.findByText(march.title);
+  expect(f.mock.calls[1]?.[0]).toBe(installedRoutes.devops + root + "?" + new URLSearchParams({ release }));
+  click("version-calendar");
+  expect(document.querySelector("[data-calendar-month]")?.getAttribute("data-calendar-month")).toBe("2027-02");
+  expect(btn("previous-month").disabled).toBe(true);
+  click("next-month");
+  const day = () => document.querySelector<HTMLButtonElement>('[data-calendar-day="2027-03-01"]')!;
+  fireEvent.click(day());
+  expect(day().getAttribute("aria-pressed")).toBe("true");
+  expect(f).toHaveBeenCalledTimes(2);
+  click("open-requirement");
+  await state("DRAFT");
+  expect(f.mock.calls[2]?.[0]).toBe(installedRoutes.devops + root + "/shipping");
+  click("back");
+  await waitFor(() => expect(day()?.getAttribute("aria-pressed")).toBe("true"));
+  expect(f.mock.calls[3]?.[0]).toBe(f.mock.calls[1]?.[0]);
+  click("requirements-list");
+  expect(screen.getByText(march.title)).toBeTruthy();
+  click("clear-release");
+  await waitFor(() => expect(screen.queryByText(march.title)).toBeNull());
+  expect(f.mock.calls[4]?.[0]).toBe(installedRoutes.devops + root);
+  expect(f.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("combines exact version, opaque cursor and both change identifiers without mixing releases", async () => {
+  const cursor = row.id + "." + "a".repeat(64);
+  const client = requirementsClient("store", project.id, "session", installedRoutes);
+  const signal = new AbortController().signal;
+  const f = service(list, list);
+  await expect(client.list(undefined, change, signal, " a")).rejects.toThrow();
+  await expect(client.list(undefined, change, signal, "x".repeat(65))).rejects.toThrow();
+  await client.list(cursor, change, signal, row.release);
+  const params = new URL(f.mock.calls[0]?.[0], "https://matrix.invalid").searchParams;
+  expect(Object.fromEntries(params)).toEqual({ after: cursor, pipelineId: change.pipelineId, runId: change.runId, release: row.release });
+  await expect(client.list(undefined, undefined, signal, "other")).rejects.toThrow();
+  expect(f).toHaveBeenCalledTimes(2);
+});
+
+it("keeps calendar results page-scoped and clears details after a denied query", async () => {
+  const cursor = row.id + "." + "a".repeat(64);
+  const f = service({ ...list, nextAfter: cursor }, 403);
+  render(entry());
+  await screen.findByText(row.title);
+  click("version-calendar");
+  expect(screen.getByText(/仅显示当前页排期/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /下一页|Next page/ }));
+  await screen.findByText(/无法访问此项目/);
+  expect(screen.queryByText(row.title)).toBeNull();
+  expect(document.querySelector("[data-calendar-month]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(2);
+});
+
 it("does not display evidence with a mismatched input digest", async () => {
   const f = service(list, draft, { ...evidence, inputDigest: "sha256:" + "8".repeat(64) });
   render(entry());

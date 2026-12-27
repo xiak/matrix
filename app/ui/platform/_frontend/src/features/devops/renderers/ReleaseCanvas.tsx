@@ -57,7 +57,7 @@ function vertical(graph: Graph) {
     });
     if (pair) y += height + 45;
   }
-  return { nodes, edges: graph.edges };
+  return { ...graph, nodes };
 }
 
 function route(graph: Graph, { from, on }: Link, end: Point, column: boolean) {
@@ -361,7 +361,7 @@ export function ReleaseCanvas({ graph, steps, state: batchState, pipelines, edit
         {editable && <Button size="small" variant="ghost" className={styles.remove} data-action="remove-node" onClick={() => {
           cancel();
           const nodes = graph.nodes.filter((n) => n !== node);
-          onChange({ nodes, edges: graph.edges.filter((e) => e.from !== node.id && e.to !== node.id) });
+          onChange({ ...graph, nodes, edges: graph.edges.filter((e) => e.from !== node.id && e.to !== node.id) });
           select(nodes[0]?.id);
         }}><Trash2 aria-hidden />{t("remove")}</Button>}
       </> : <p>{t("none")}</p>}

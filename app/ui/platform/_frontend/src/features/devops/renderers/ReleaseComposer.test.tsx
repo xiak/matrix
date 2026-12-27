@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { activationIssue, connect } from "../domain/releaseGraph";
+import { preparePlan, planStatusAt, validPlan } from "../domain/releasePlan";
 import { installedRoutes } from "../repositories/delivery";
 import { releaseFlow, releasePermissions, releaseReview } from "../repositories/releaseFlow";
 import DevOpsWorkspace from "./DevOpsWorkspace";
@@ -36,7 +37,7 @@ const preview = {
 };
 const previewState = (state: string) => waitFor(() =>
   expect(document.querySelector("[data-release-permissions]")?.getAttribute("data-release-permissions")).toBe(state));
-const view = (closed = false) => <LocaleProvider><ReleaseComposer project={project} pipelines={pipelines}
+const view = (closed = false) => <LocaleProvider><ReleaseComposer tenant="store" project={project} pipelines={pipelines}
   routes={installedRoutes} credential="subject" onBack={() => {}} salesClosed={closed} onExpired={expire} /></LocaleProvider>;
 const action = (key: string) => document.querySelector<HTMLButtonElement>(`[data-action="${key}"]`)!;
 const choose = (name: string, value: string) => fireEvent.change(document.querySelector(`[name="${name}"]`)!, { target: { value } });
@@ -236,7 +237,7 @@ it("allows read-only review refresh when sales close", async () => {
 it.each([{ version: 4 }, { digest: "sha256:" + "d".repeat(64) }, { expiresAt: "2099-01-02T00:00:00Z" }])(
   "never follows a review link into a different batch %o", async (change) => {
     const f = service({ ...batch, ...change });
-    render(<LocaleProvider><ReleaseComposer reviewLink={batch} project={project} pipelines={pipelines}
+    render(<LocaleProvider><ReleaseComposer tenant="store" reviewLink={batch} project={project} pipelines={pipelines}
       routes={installedRoutes} credential="subject" onBack={() => {}} salesClosed={false} onExpired={expire} /></LocaleProvider>);
     await screen.findByText(/返回「我的审批」|Return to My reviews/);
     expect(action("APPROVE")).toBeNull();
@@ -298,7 +299,7 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
 it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
   "reads my grants only on demand via $devops without deciding the batch commands", async (routes) => {
     const f = service(approval, preview, { ...preview, permissions: preview.permissions.map((entry) => ({ ...entry, granted: false })) });
-    render(<LocaleProvider><ReleaseComposer project={project} pipelines={pipelines} routes={routes}
+    render(<LocaleProvider><ReleaseComposer tenant="store" project={project} pipelines={pipelines} routes={routes}
       credential="subject" onBack={() => {}} salesClosed={false} onExpired={expire} /></LocaleProvider>);
     await stage("WAITING_APPROVAL");
     expect(f).toHaveBeenCalledTimes(1);
@@ -449,7 +450,7 @@ function enforce() {
 it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
   "requires a fresh exact project ID, commits once and reads back actual grants via $devops", async (routes) => {
     const f = service(draft, eligible, applied, enforced);
-    render(<LocaleProvider><ReleaseComposer project={project} pipelines={pipelines} routes={routes}
+    render(<LocaleProvider><ReleaseComposer tenant="store" project={project} pipelines={pipelines} routes={routes}
       credential="subject" onBack={() => {}} salesClosed={false} onExpired={expire} /></LocaleProvider>);
     await stage("DRAFT");
     expect(f).toHaveBeenCalledTimes(1);
@@ -669,6 +670,162 @@ it("edits a conditional graph without a mouse and keeps disconnected drafts unar
   fireEvent.click(action("remove-node"));
   expect(action("ACTIVATE").disabled).toBe(true);
   expect(document.querySelector("[data-from=verify1]")).toBeNull();
+});
+
+const plannedGraph = { ...graph, planRequired: true as const };
+const scheduled = { ...armed, graph: plannedGraph };
+const epoch = Math.floor(Date.now() / 60000) * 60000;
+const hour = 3600000;
+const at = (n: number) => new Date(epoch + n * hour).toISOString().replace(".000Z", "Z");
+const release = "checkout/1.2 + 税";
+const schedule = {
+  scope: { tenantId: "store" }, projectId: project.id,
+  items: ["shipping", "tax"].map((id, i) => ({ id, title: "Review " + id, release, version: i + 3,
+    state: "REVIEWED" as const, plannedAt: at(1 + i), updatedAt: at(-1) }))
+};
+const plan = { release, opensAt: at(1), closesAt: at(3), requirements: schedule.items.map(({ id, version }) => ({ id, version })) };
+const plannedBatch = { ...batch, graph: plannedGraph, plan, planStatus: "UPCOMING" as const, expiresAt: plan.closesAt };
+const startPlan = () => {
+  fireEvent.click(action("START"));
+  choose("plan-release", release);
+  choose("plan-opens-at", at(1).slice(0, 16));
+  choose("plan-closes-at", at(3).slice(0, 16));
+};
+const planCheck = (state: string) => waitFor(() =>
+  expect(document.querySelector("[data-plan-check]")?.getAttribute("data-plan-check")).toBe(state));
+
+it("keeps the release gate across template and node edits and omits it when cleared", async () => {
+  const f = service(empty, { ...draft, graph: plannedGraph }, draft);
+  render(view());
+  await stage("EMPTY");
+  const toggle = () => fireEvent.click(document.querySelector("[name=plan-required]")!);
+  toggle();
+  fireEvent.click(document.querySelector("[data-template=conditional]")!);
+  fireEvent.click(document.querySelector("[data-confirm=conditional]")!);
+  fireEvent.click(document.querySelector("[data-add=VERIFY]")!);
+  fireEvent.click(action("remove-node"));
+  fireEvent.click(action("SAVE"));
+  await stage("DRAFT");
+  expect(JSON.parse(f.mock.calls[1]?.[1].body).graph.planRequired).toBe(true);
+  toggle();
+  fireEvent.click(action("SAVE"));
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(3));
+  expect(JSON.parse(f.mock.calls[2]?.[1].body).graph).not.toHaveProperty("planRequired");
+});
+
+it("locks every revision returned by one exact query, allows early approval and withholds release until rechecked", async () => {
+  const approved = { ...plannedBatch, state: "APPROVED", approvedBy: "anna", version: 4 };
+  const f = service(scheduled, schedule, plannedBatch, approved, { ...approved, state: "BLOCKED", planStatus: "CHANGED" });
+  render(view());
+  await stage("ARMED");
+  expect(document.querySelector("[name=plan-required]")).toBeNull();
+  startPlan();
+  expect(f).toHaveBeenCalledTimes(1);
+  const start = document.querySelector<HTMLButtonElement>("[data-confirm=START]")!;
+  expect(start.disabled).toBe(true);
+  fireEvent.click(action("load-plan"));
+  await planCheck("ready");
+  expect(f.mock.calls[1]?.[0]).toBe(installedRoutes.devops + "projects/shop/requirements?" + new URLSearchParams({ release }));
+  expect(document.querySelectorAll("[data-plan-requirement]")).toHaveLength(2);
+  expect(document.querySelector("[data-plan-requirement] input")).toBeNull();
+  fireEvent.click(start);
+  await stage("WAITING_APPROVAL");
+  expect(JSON.parse(f.mock.calls[2]?.[1].body)).toEqual({ expectedVersion: 2, action: "START", plan,
+    inputs: armed.candidates.map(({ pipelineId, runId }) => ({ pipelineId, runId })) });
+  expect(document.querySelector("[data-plan-status=UPCOMING]")).toBeTruthy();
+  confirm("APPROVE", "Approved");
+  await stage("APPROVED");
+  expect(action("RELEASE").disabled).toBe(true);
+  expect(JSON.parse(f.mock.calls[3]?.[1].body)).toEqual({ action: "APPROVE", expectedVersion: 3, digest, reason: "Approved" });
+  fireEvent.click(action("refresh"));
+  await stage("BLOCKED");
+  expect(action("RELEASE")).toBeNull();
+  expect(action("CANCEL")).toBeNull();
+  expect(action("RESET").disabled).toBe(false);
+  expect(f).toHaveBeenCalledTimes(5);
+});
+
+it("blocks partial or unreviewed schedules and clears ready evidence after version edits or lost access", async () => {
+  const f = service(scheduled, { ...schedule, nextAfter: "tax." + "c".repeat(64) },
+    { ...schedule, items: [{ ...schedule.items[0], state: "DEFERRED" }] }, schedule, 403);
+  render(view());
+  await stage("ARMED");
+  startPlan();
+  const check = () => fireEvent.click(action("load-plan"));
+  const start = document.querySelector<HTMLButtonElement>("[data-confirm=START]")!;
+  check();
+  await planCheck("tooMany");
+  expect(start.disabled).toBe(true);
+  check();
+  await planCheck("unreviewed");
+  expect(start.disabled).toBe(true);
+  check();
+  await planCheck("ready");
+  choose("plan-closes-at", at(2).slice(0, 16));
+  await planCheck("outside");
+  expect(start.disabled).toBe(true);
+  choose("plan-closes-at", at(3).slice(0, 16));
+  expect(start.disabled).toBe(false);
+  choose("plan-release", "other");
+  expect(start.disabled).toBe(true);
+  expect(document.querySelector("[data-plan-requirement]")).toBeNull();
+  check();
+  await screen.findByText(/无法访问此项目/);
+  expect(start.disabled).toBe(true);
+  expect(f.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("presents the frozen plan on the review task and accepts an early decision without re-querying the directory", async () => {
+  const f = service({ ...task, flow: plannedBatch },
+    { ...plannedBatch, state: "APPROVED", approvedBy: "anna", version: 4 });
+  render(review());
+  await reviewStatus("READY");
+  expect(document.querySelector("[data-plan-status=UPCOMING]")?.textContent).toContain(release);
+  confirm("APPROVE", "reviewed early");
+  await reviewStatus("APPROVED");
+  expect(f).toHaveBeenCalledTimes(2);
+});
+
+it("rechecks a window at the final click and never advances an upcoming server decision using local time", async () => {
+  const current = { ...plannedBatch, state: "APPROVED", approvedBy: "anna", version: 4, planStatus: "OPEN",
+    plan: { ...plan, opensAt: at(-1) } };
+  const f = service(current);
+  render(view());
+  await stage("APPROVED");
+  fireEvent.click(action("RELEASE"));
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(plan.closesAt));
+  try {
+    fireEvent.click(document.querySelector("[data-confirm=RELEASE]")!);
+    expect(f).toHaveBeenCalledTimes(1);
+  } finally { clock.mockRestore(); }
+  expect(planStatusAt(plannedBatch, epoch + 2 * hour)).toBe("UPCOMING");
+  expect(planStatusAt({ ...plannedBatch, planStatus: "OPEN" }, epoch + hour)).toBe("OPEN");
+  expect(planStatusAt({ ...plannedBatch, planStatus: "OPEN" }, epoch + 3 * hour)).toBe("EXPIRED");
+});
+
+it("enforces inclusive open and exclusive close, whole seconds and the two 24-hour bounds", () => {
+  const prepare = (start: number, end: number, now = epoch) =>
+    preparePlan(release, at(start).slice(0, -1), at(end).slice(0, -1), schedule, now);
+  expect(prepare(1, 3)).toEqual(plan);
+  expect(prepare(1, 2)).toBe("outside");
+  expect(prepare(1, 25)).toMatchObject({ opensAt: at(1) });
+  expect(prepare(1, 26)).toBe("duration");
+  expect(prepare(1, 3, epoch - 23 * hour)).toEqual(plan);
+  expect(prepare(1, 3, epoch - 23 * hour - 1)).toBe("tooEarly");
+  expect(prepare(1, 3, epoch + 3 * hour)).toBe("closed");
+  expect(prepare(1, 3, epoch + 2 * hour)).toEqual(plan);
+  expect(validPlan({ ...plan, closesAt: plan.closesAt.replace("Z", ".1Z") })).toBe(false);
+  expect(validPlan({ ...plan, requirements: [...plan.requirements].reverse() })).toBe(false);
+  expect(validPlan({ ...plan, requirements: [] })).toBe(false);
+});
+
+it("rejects a missing, unrelated or malformed plan and unknown flow modes", async () => {
+  const bad = [{ planStatus: undefined }, { plan: undefined }, { graph }, { graph: { ...graph, planRequired: false } },
+    { planStatus: "OTHER" }, { plan: { ...plan, requirements: [{ id: "bad", version: 0 }] } }];
+  service(...bad.map((part) => ({ ...plannedBatch, ...part })), { ...scheduled, plan, planStatus: "UPCOMING" });
+  for (let i = 0; i <= bad.length; i++) {
+    await expect(releaseFlow(installedRoutes, project.id, "session", new AbortController().signal)).rejects.toThrow();
+  }
 });
 
 it("pins the batch to exact runs and a reviewed digest, with distinct write keys and minimal bodies", async () => {

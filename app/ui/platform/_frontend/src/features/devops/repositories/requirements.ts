@@ -66,9 +66,13 @@ export function requirementsClient(tenant: string, project: string, credential: 
   }
 
   return {
-    async list(after: string | undefined, linked: ChangeReference | undefined, signal: AbortSignal) {
+    async list(after: string | undefined, linked: ChangeReference | undefined, signal: AbortSignal, release?: string) {
       checkProject();
       const params = new URLSearchParams();
+      if (release !== undefined) {
+        if (!validText("release", release)) reject();
+        params.set("release", release);
+      }
       if (after !== undefined) {
         if (!cursor.test(after)) reject();
         params.set("after", after);
@@ -86,7 +90,7 @@ export function requirementsClient(tenant: string, project: string, credential: 
       let last = "";
       for (const item of body.items) {
         checkSummary(item);
-        if (item.id <= last) reject();
+        if (item.id <= last || (release !== undefined && item.release !== release)) reject();
         last = item.id;
       }
       return body;

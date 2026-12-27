@@ -5,7 +5,7 @@ export type ReleaseNode = {
   id: string; kind: Kind; x: number; y: number; pipelineId?: string; condition?: "HAS_RETRY" | "ALL_FIRST_PASS";
 };
 export type Edge = { from: string; to: string; on?: Branch };
-export type Graph = { nodes: ReleaseNode[]; edges: Edge[] };
+export type Graph = { nodes: ReleaseNode[]; edges: Edge[]; planRequired?: true };
 export const coordinate = (value: number) => Math.max(0, Math.min(4096, Math.round(value)));
 
 export function outputs(node: ReleaseNode): (Branch | undefined)[] {

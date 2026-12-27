@@ -15,6 +15,7 @@ import {
 } from "../repositories/requirements";
 import { RunDetails } from "./DeliveryWorkbench";
 import { RequirementEditor } from "./RequirementEditor";
+import { ScheduleTools, VersionCalendar, type ScheduleView } from "./VersionCalendar";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRequirements.module.css";
 
@@ -42,12 +43,13 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
   const t = useTranslations("Requirements");
   const [selection, open] = useState<Selection | "new">();
   const [pages, browse] = useState<string[]>([]);
+  const [view, update] = useState<ScheduleView>({});
   const [revision, reload] = useState(0);
   const [denied, deny] = useState(false);
   const header = useRef<HTMLElement>(null);
   const client = useMemo(() => requirementsClient(tenant, project.id, credential, routes), [tenant, project.id, credential, routes]);
   const delivery = useMemo(() => deliveryClient(tenant, credential, routes), [tenant, credential, routes]);
-  const onDenied = useCallback(() => { deny(true); open(undefined); browse([]); }, []);
+  const onDenied = useCallback(() => { deny(true); open(undefined); browse([]); update({}); }, []);
   const source = { delivery, project: project.id, onExpired, onDenied };
   useEffect(() => { header.current?.focus(); }, [selection, denied]);
 
@@ -69,31 +71,45 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
     </header>}
     {denied ? <Alert status="warning">{t("denied")}</Alert> :
       !selection ? <Directory client={client} source={source} linked={linked} revision={revision} pages={pages}
-        browse={browse} open={open} /> :
+        browse={browse} open={open} view={view} update={update} search={(release) => {
+          update({ calendar: view.calendar, release });
+          browse([]);
+          reload(revision + 1);
+        }} /> :
         <RecordPage key={JSON.stringify(selection)} client={client} source={source} selection={selection}
           salesClosed={salesClosed} subjectId={subjectId} open={open} />}
   </section>;
 }
 
-function Directory({ client, source, linked, revision, pages, browse, open }: {
+function Directory({ client, source, linked, revision, pages, browse, open, view, update, search }: {
   client: Client; source: Source; linked?: ChangeReference; revision: number; pages: string[];
+  view: ScheduleView; update(view: ScheduleView): void; search(release?: string): void;
   browse(pages: string[]): void; open(selection: Selection): void;
 }) {
   const t = useTranslations("Requirements");
   const labels = useTranslations("ProjectChanges");
   const after = pages.at(-1);
-  const read = useMemo(() => (signal: AbortSignal) => client.list(after, linked, signal), [client, after, linked]);
+  const read = useMemo(() => (signal: AbortSignal) => client.list(after, linked, signal, view.release),
+    [client, after, linked, view.release]);
   const result = useProjectRead<RequirementPage>(read, source.onExpired, ({ error }) => {
     if (error === "denied") source.onDenied();
   }, 0, revision);
   const items = result?.data?.items;
   const next = result?.data?.nextAfter;
+  function turn(cursors: string[]) {
+    update({ calendar: view.calendar, release: view.release });
+    browse(cursors);
+  }
   return <>
     {linked && <p className={styles.row}><GitPullRequest aria-hidden />{t("related")} · {linked.pipelineId} ·
       <Table.Identifier value={linked.runId} /></p>}
+    <ScheduleTools view={view} update={update} search={search} />
     {result?.error && <Alert status="warning">{t(result.error)}</Alert>}
     <div>
-      <Table aria-label={t("title")} className={styles.table} aria-busy={!result}>
+      {view.calendar ? !result ? <Spinner /> : items?.length ? <VersionCalendar items={items}
+        view={view} update={update} paginated={!!after || !!next} state={(value) => <State value={value} />}
+        open={({ id, version }) => open({ id, latest: version })} /> : null :
+        <Table aria-label={t("title")} className={styles.table} aria-busy={!result}>
         <Table.Head labels={[t("requirement"), t("release"), t("plannedAt"), t("state"), t("updatedAt")]} />
         <tbody>
           {!result && <Table.LoadingRows columns={5} />}
@@ -105,11 +121,11 @@ function Directory({ client, source, linked, revision, pages, browse, open }: {
             <td><State value={row.state} /></td><td><Stamp value={row.updatedAt} /></td>
           </tr>)}
         </tbody>
-      </Table>
-      {items?.length === 0 && <EmptyState compact icon={<FileText />} title={t(linked ? "noRelated" : "empty")} />}
+      </Table>}
+      {items?.length === 0 && <EmptyState compact icon={<FileText />} title={t(view.release ? "noRelease" : linked ? "noRelated" : "empty")} />}
       <TablePagination mode="cursor" summary={labels("page", { page: pages.length + 1 })}
-        previous={{ label: labels("previous"), disabled: !after || !result, onClick: () => browse(pages.slice(0, -1)) }}
-        next={{ label: labels("next"), disabled: !next, onClick: () => { if (next) browse([...pages, next]); } }} />
+        previous={{ label: labels("previous"), disabled: !after || !result, onClick: () => turn(pages.slice(0, -1)) }}
+        next={{ label: labels("next"), disabled: !next, onClick: () => { if (next) turn([...pages, next]); } }} />
     </div>
   </>;
 }
