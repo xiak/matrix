@@ -935,13 +935,13 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 	}, http.StatusOK)
 	verify(receipt, shipper, false)
 	preview(false)
-	url := api + "/v1/projects/" + string(run.ProjectID) + "/changes"
-	detail := url + "/" + string(run.ID) + "?pipelineId=" + string(run.PipelineID)
-	call(http.MethodGet, url, "", nil, http.StatusUnauthorized)
-	call(http.MethodGet, url+"?tenantId=other", credential, nil, http.StatusBadRequest)
+	changeURL := api + "/v1/projects/" + string(run.ProjectID) + "/changes"
+	detail := changeURL + "/" + string(run.ID) + "?pipelineId=" + string(run.PipelineID)
+	call(http.MethodGet, changeURL, "", nil, http.StatusUnauthorized)
+	call(http.MethodGet, changeURL+"?tenantId=other", credential, nil, http.StatusBadRequest)
 	call(http.MethodGet, detail, credential, nil, http.StatusForbidden)
 	start := time.Now()
-	page := call(http.MethodGet, url+"?q=MR+%23"+strconv.FormatUint(run.Input.Change.Number, 10), credential, nil, http.StatusOK)
+	page := call(http.MethodGet, changeURL+"?q=MR+%23"+strconv.FormatUint(run.Input.Change.Number, 10), credential, nil, http.StatusOK)
 	listDuration := time.Since(start)
 	permission := grant("proof-detail", iamv1.PolicyStatement{SID: "inspect", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRunRead},
 		Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipelineRun, Match: iamv1.PolicyResourceExact, ID: string(run.ID)}}})
@@ -961,7 +961,7 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 		"initialPassword": otherPassword, "requestId": "proof-tenant-other",
 	}, http.StatusCreated)
 	other := activate("proof.other", otherPassword, "proof-secondary", "Test-7!"+rand.Text())
-	empty := call(http.MethodGet, url, other, nil, http.StatusOK)
+	empty := call(http.MethodGet, changeURL, other, nil, http.StatusOK)
 	var isolated mainline.ChangePage
 	if json.Unmarshal(empty, &isolated) != nil || isolated.Scope.TenantID != "tenant-proof-other" || len(isolated.Items) != 0 || isolated.NextAfter != "" {
 		t.Fatal("project list crossed tenant scope")
@@ -1029,7 +1029,7 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 	grant("freight-planning", exactProject("edit", iamv1.ActionDevOpsRequirementRead, iamv1.ActionDevOpsRequirementEdit, iamv1.ActionDevOpsRequirementReview))
 	call(http.MethodGet, reqPath, credential, nil, 404)
 	call(http.MethodGet, reqRoot+"?runId="+string(run.ID), credential, nil, 400)
-	plan := map[string]any{"action": "SAVE", "expectedVersion": 0, "title": "运费阶梯定价", "release": "checkout-1", "plannedAt": "2027-01-15T12:00:00Z", "risk": "MEDIUM", "design": "按重量分段计算运费", "criteria": "整公斤边界验证报价", "changes": []domain.RequirementChange{{Pipeline: run.PipelineID, Run: run.ID, InputDigest: run.InputDigest}}}
+	plan := map[string]any{"action": "SAVE", "expectedVersion": 0, "title": "运费阶梯定价", "release": "联运 1.0+华东", "plannedAt": "2027-01-15T12:00:00Z", "risk": "MEDIUM", "design": "按重量分段计算运费", "criteria": "整公斤边界验证报价", "changes": []domain.RequirementChange{{Pipeline: run.PipelineID, Run: run.ID, InputDigest: run.InputDigest}}}
 	clock := time.Now()
 	var draftPlan mainline.RequirementView
 	if json.Unmarshal(call(http.MethodPost, reqPath, credential, plan, 200), &draftPlan) != nil || draftPlan.Version != 1 || draftPlan.State != "DRAFT" || len(draftPlan.Changes) != 1 || draftPlan.Changes[0].InputDigest != run.InputDigest || draftPlan.Owner != string(user.ID) || len(draftPlan.Actors) != 1 || draftPlan.Actors[0].Username != user.LoginName {
@@ -1052,6 +1052,17 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 		t.Fatal("missing design approval")
 	}
 	reviewDuration := time.Since(clock)
+	name := url.QueryEscape(reviewed.Release)
+	for _, path := range []string{reqRoot + "?release=" + name, byChange + "&release=" + name} {
+		var calendar mainline.RequirementPage
+		if json.Unmarshal(call(http.MethodGet, path, shipper, nil, 200), &calendar) != nil || len(calendar.Items) != 1 || calendar.Items[0].ID != reviewed.ID || calendar.Items[0].State != "REVIEWED" || calendar.Items[0].Version != reviewed.Version {
+			t.Fatal("calendar did not match reviewed change")
+		}
+		call(http.MethodGet, path, other, nil, 403)
+	}
+	for _, value := range []string{"", name + "&release=" + name, "%20" + name, "%0A", "%FF", strings.Repeat("x", 65)} {
+		call(http.MethodGet, reqRoot+"?release="+value, credential, nil, 400)
+	}
 	call(http.MethodPost, reqPath, shipper, map[string]any{"action": "ACCEPT", "expectedVersion": 2, "reason": "不可提前验收"}, 409)
 	call(http.MethodPost, reqPath, credential, map[string]any{"action": "DEFER", "expectedVersion": 1, "reason": "旧版"}, 409)
 	for _, response := range [][]byte{call(http.MethodPost, reqPath, credential, plan, 200), call(http.MethodGet, reqPath+"?version=1", credential, nil, 200)} {
@@ -1068,7 +1079,7 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 		ResourceVersion: permission.ResourceVersion, RequestID: "proof-revoke-detail",
 	}, http.StatusOK)
 	call(http.MethodGet, detail, credential, nil, http.StatusForbidden)
-	call(http.MethodGet, url, credential, nil, http.StatusOK)
+	call(http.MethodGet, changeURL, credential, nil, http.StatusOK)
 	call(http.MethodGet, reqPath, credential, nil, 403)
 	call(http.MethodGet, reqPath+"?version=1", credential, nil, 403)
 	call(http.MethodPost, reqPath, credential, plan, 403)

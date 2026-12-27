@@ -45,7 +45,7 @@ func (v *handler) requirements(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if id == "" {
-			if name != "after" && name != "pipelineId" && name != "runId" {
+			if name != "after" && name != "release" && name != "pipelineId" && name != "runId" {
 				invalid()
 				return
 			}
@@ -93,7 +93,7 @@ func (v *handler) requirements(w http.ResponseWriter, r *http.Request) {
 	}
 	var result any
 	if id == "" {
-		filter := mainline.RequirementFilter{Pipeline: devops.ResourceID(q.Get("pipelineId")), Run: devops.ResourceID(q.Get("runId")), After: q.Get("after")}
+		filter := mainline.RequirementFilter{Release: q.Get("release"), Pipeline: devops.ResourceID(q.Get("pipelineId")), Run: devops.ResourceID(q.Get("runId")), After: q.Get("after")}
 		result, err = v.config.Mainline.Requirements(r.Context(), project, a, filter, check)
 	} else {
 		result, err = v.config.Mainline.Requirement(r.Context(), r.Header.Get("Authorization"), project, id, version, a, command, key, check)

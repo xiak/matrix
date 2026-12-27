@@ -2054,6 +2054,22 @@
         ],
         "type": "object"
       },
+      "PlannedRequirement": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/RequirementID"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
       "PoolClaimPlan": {
         "additionalProperties": false,
         "oneOf": [
@@ -3478,7 +3494,7 @@
       },
       "ReleaseCommand": {
         "additionalProperties": false,
-        "description": "SAVE requires a graph. START requires the exact current inputs. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied.",
+        "description": "SAVE requires a graph. START requires the exact current inputs and a plan if and only if the activated graph requires it. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied.",
         "properties": {
           "action": {
             "enum": [
@@ -3513,6 +3529,9 @@
             "maxItems": 8,
             "minItems": 2,
             "type": "array"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/ReleasePlan"
           },
           "reason": {
             "maxLength": 240,
@@ -3594,6 +3613,10 @@
             "maxItems": 16,
             "minItems": 1,
             "type": "array"
+          },
+          "planRequired": {
+            "const": true,
+            "type": "boolean"
           }
         },
         "required": [
@@ -3744,6 +3767,42 @@
         ],
         "type": "object"
       },
+      "ReleasePlan": {
+        "additionalProperties": false,
+        "description": "Every current requirement for this project release, ordered by ID. All must be reviewed, scheduled in the half-open UTC window of at most 24 hours and cover exactly the verified inputs.",
+        "properties": {
+          "closesAt": {
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "type": "string"
+          },
+          "opensAt": {
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "type": "string"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "requirements": {
+            "items": {
+              "$ref": "#/components/schemas/PlannedRequirement"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "closesAt",
+          "opensAt",
+          "release",
+          "requirements"
+        ],
+        "type": "object"
+      },
       "ReleaseStep": {
         "additionalProperties": false,
         "properties": {
@@ -3807,6 +3866,19 @@
           },
           "graph": {
             "$ref": "#/components/schemas/ReleaseGraph"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/ReleasePlan"
+          },
+          "planStatus": {
+            "enum": [
+              "UPCOMING",
+              "OPEN",
+              "EXPIRED",
+              "CHANGED",
+              "COMPLETED"
+            ],
+            "type": "string"
           },
           "projectId": {
             "$ref": "#/components/schemas/ResourceID"
@@ -6221,6 +6293,16 @@
             "name": "after",
             "schema": {
               "$ref": "#/components/schemas/RequirementCursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "release",
+            "schema": {
+              "description": "Exact, case-sensitive release name on the current revision.",
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           {

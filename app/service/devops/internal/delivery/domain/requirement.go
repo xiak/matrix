@@ -74,13 +74,15 @@ func requirementText(s string, limit int, lines bool) bool {
 	return true
 }
 
+func ValidRequirementRelease(name string) bool { return requirementText(name, 64, false) }
+
 func (c RequirementCommand) Validate() error {
 	if c.Expected == nil || *c.Expected >= devops.MaximumContractInteger {
 		return ErrInvalidRequirement
 	}
 	switch c.Action {
 	case "SAVE":
-		if !requirementText(c.Title, 120, false) || !requirementText(c.Release, 64, false) || !requirementText(c.Design, 1500, true) || !requirementText(c.Criteria, 1500, true) ||
+		if !requirementText(c.Title, 120, false) || !ValidRequirementRelease(c.Release) || !requirementText(c.Design, 1500, true) || !requirementText(c.Criteria, 1500, true) ||
 			c.Reason != "" || c.PlannedAt.Location() != time.UTC || c.PlannedAt.Year() < 2000 || c.PlannedAt.Year() > 9999 ||
 			c.Risk != "LOW" && c.Risk != "MEDIUM" && c.Risk != "HIGH" || c.Changes == nil || len(c.Changes) > 8 {
 			return ErrInvalidRequirement

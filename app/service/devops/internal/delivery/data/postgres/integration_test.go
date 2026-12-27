@@ -833,6 +833,41 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			t.Fatal("list", e)
 		}
 		filter := mainline.RequirementFilter{After: initial.Next}
+		calendar, e := find(project, mainline.RequirementFilter{Release: "march"})
+		if e != nil || len(calendar.Items) != 20 || calendar.Next == "" || calendar.Next == initial.Next {
+			t.Fatal("release page", e)
+		}
+		if _, e := find(project, mainline.RequirementFilter{Release: "april", After: calendar.Next}); !errors.Is(e, domain.ErrInvalidRequirement) {
+			t.Fatal("calendar cursor escaped release", e)
+		}
+		if p, e := find(project, mainline.RequirementFilter{Release: "march", After: calendar.Next}); e != nil || len(p.Items) != 2 || p.Next != "" {
+			t.Fatal("release tail", e)
+		}
+		if p, e := find(project, mainline.RequirementFilter{Release: "March"}); e != nil || len(p.Items) != 0 {
+			t.Fatal("imprecise version", e)
+		}
+		checkHeads := func(a port.Authorization, release string, want int, first string) {
+			t.Helper()
+			if e := ledger.Store.WithinMainline(ctx, a, func(tx mainline.Transaction, _ time.Time) error {
+				rows, e := tx.ReleaseRequirements(ctx, projectID, release)
+				if e != nil {
+					return e
+				}
+				if len(rows) != want || want > 0 && rows[0].ID != first {
+					t.Fatalf("release %s returned %d requirements", release, len(rows))
+				}
+				for _, r := range rows {
+					if r.Project != projectID || r.Scope.TenantID != a.TenantID || r.Release != release {
+						t.Fatal("mixed tenant/project/release")
+					}
+				}
+				return nil
+			}); e != nil {
+				t.Fatal(e)
+			}
+		}
+		checkHeads(project, "march", 21, "rate-00")
+		checkHeads(foreign, "march", 0, "")
 		next, e := find(project, filter)
 		if e != nil || len(next.Items) != 2 || next.Next != "" || next.Items[0].ID != "rate-20" {
 			t.Fatal("unstable page", e)
@@ -906,13 +941,24 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			t.Fatal(e)
 		}
 		linked := save(4)
+		linked.Release = "联运 4.0"
+		linked.PlannedAt = linked.PlannedAt.Add(-time.Nanosecond)
 		linked.Changes = []domain.RequirementChange{{Pipeline: pipelineID, Run: r, InputDigest: digest}}
 		if v, e := recordRequirement(project, id, "revise", linked); e != nil || v.State != "DRAFT" {
 			t.Fatal("revised input retained old approval", e)
 		}
+		checkHeads(project, "march", 21, "rate-01")
+		checkHeads(project, linked.Release, 1, id)
+		checkHeads(foreign, "march", 1, id)
+		if p, e := find(project, mainline.RequirementFilter{Release: "march"}); e != nil || len(p.Items) != 20 || p.Items[0].ID != "rate-01" {
+			t.Fatal("previous release resurfaced", e)
+		}
+		if p, e := find(project, mainline.RequirementFilter{Pipeline: pipelineID, Run: r, Release: "march"}); e != nil || len(p.Items) != 0 {
+			t.Fatal("earlier or unrelated version", e)
+		}
 		byRun := mainline.RequirementFilter{Pipeline: pipelineID, Run: r}
-		if p, e := find(project, byRun); e != nil || len(p.Items) != 1 || p.Items[0].ID != id {
-			t.Fatal("missing reverse link", e)
+		if p, e := find(project, byRun); e != nil || len(p.Items) != 1 || p.Items[0].ID != id || !p.Items[0].PlannedAt.Equal(linked.PlannedAt) {
+			t.Fatal("missing reverse link or inexact calendar time", e)
 		}
 		if _, e := find(foreign, byRun); !errors.Is(e, domain.ErrPublicationDenied) {
 			t.Fatal("foreign run", e)
@@ -953,13 +999,14 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			t.Fatalf("empty project: %v", err)
 		}
 		graph := domain.ReleaseGraph{
-			Nodes: []domain.ReleaseNode{{ID: "a", Kind: "VERIFY", Pipeline: pipelineID}, {ID: "b", Kind: "VERIFY", Pipeline: secondaryPipelineID}, {ID: "approval", Kind: "APPROVAL"}, {ID: "release", Kind: "RELEASE"}},
-			Edges: []domain.ReleaseEdge{{From: "a", To: "approval"}, {From: "b", To: "approval"}, {From: "approval", To: "release"}},
+			PlanRequired: true,
+			Nodes:        []domain.ReleaseNode{{ID: "a", Kind: "VERIFY", Pipeline: pipelineID}, {ID: "b", Kind: "VERIFY", Pipeline: secondaryPipelineID}, {ID: "approval", Kind: "APPROVAL"}, {ID: "release", Kind: "RELEASE"}},
+			Edges:        []domain.ReleaseEdge{{From: "a", To: "approval"}, {From: "b", To: "approval"}, {From: "approval", To: "release"}},
 		}
 		cmd := &domain.ReleaseCommand{Action: "SAVE", Expected: &initial.Version, Graph: &graph}
 		for range 2 {
 			view, err := ledger.Release(ctx, "", projectID, project, cmd, "save", permit)
-			if err != nil || view.Version != 1 || view.State != "DRAFT" || len(view.Candidates) != 2 || view.Candidates[0].Repository == "" {
+			if err != nil || view.Version != 1 || view.State != "DRAFT" || view.Graph == nil || !view.Graph.PlanRequired || len(view.Candidates) != 2 || view.Candidates[0].Repository == "" {
 				t.Fatalf("save/retry %v, state %s", err, view.State)
 			}
 		}
@@ -1058,6 +1105,61 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		cmd.Expected = &latest.Version
 		if v, err := ledger.Release(ctx, "", projectID, project, cmd, "new-edit", split); err != nil || v.Version != latest.Version+1 {
 			t.Fatal("enforced edit", err)
+		}
+		// Probe the storage boundary with the API role and abort even the
+		// successful sequence. No synthetic batch may survive in this project.
+		for _, probe := range []string{"valid", "downgrade", "omit", "shift", "expire", "early"} {
+			var attempted string
+			e := ledger.Store.WithinMainline(ctx, project, func(tx mainline.Transaction, now time.Time) error {
+				f, _, e := tx.ReleaseFlow(ctx, projectID, "")
+				if e != nil {
+					return e
+				}
+				write := func(action, state string) error {
+					attempted = action
+					f.Version++
+					f.State = state
+					return tx.SaveRelease(ctx, f, action, domain.ContentDigest([]byte(action)), domain.ContentDigest([]byte(probe)), []string{project.DecisionID, "release-" + action})
+				}
+				if probe == "downgrade" {
+					f.Graph.PlanRequired = false
+				}
+				if e = write("ACTIVATE", "ARMED"); e != nil {
+					return e
+				}
+				opens := now.UTC().Truncate(time.Second).Add(-time.Minute)
+				if probe == "early" {
+					opens = opens.Add(10 * time.Minute)
+				}
+				if probe == "expire" {
+					opens = opens.Add(-2 * time.Hour)
+				}
+				f.Expires = opens.Add(time.Hour)
+				if probe != "omit" {
+					f.Plan = &domain.ReleasePlan{Release: "checkout-1", OpensAt: opens, ClosesAt: f.Expires, Requirements: []domain.PlannedRequirement{{ID: "pricing", Version: 2}}}
+				}
+				if e = write("START", "WAITING_APPROVAL"); e != nil {
+					return e
+				}
+				if probe == "shift" {
+					f.Plan.Requirements[0].Version++
+				}
+				if e = write("APPROVE", "APPROVED"); e != nil {
+					return e
+				}
+				if e = write("RELEASE", "RELEASING"); e != nil {
+					return e
+				}
+				return rolledBack
+			})
+			want := mainline.ErrStale
+			if probe == "valid" {
+				want = rolledBack
+			}
+			expectedStep := map[string]string{"valid": "RELEASE", "downgrade": "ACTIVATE", "omit": "START", "shift": "APPROVE", "expire": "START", "early": "RELEASE"}
+			if attempted != expectedStep[probe] || !errors.Is(e, want) {
+				t.Fatalf("release storage %s at %s: %v, want %v", probe, attempted, e, want)
+			}
 		}
 		for _, statement := range []string{"DELETE FROM delivery.release_permission_policies WHERE false", "UPDATE delivery.release_permission_policies SET version=1 WHERE false"} {
 			assertDenied(t, func() error { _, err := pool.Exec(ctx, statement); return err })

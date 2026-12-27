@@ -16,8 +16,9 @@ import (
 // ReleaseGraph is deliberately restricted. Evidence sources form one parallel
 // wave. Every successful path joins the complete wave and crosses a human gate.
 type ReleaseGraph struct {
-	Nodes []ReleaseNode `json:"nodes"`
-	Edges []ReleaseEdge `json:"edges"`
+	PlanRequired bool          `json:"planRequired,omitempty"`
+	Nodes        []ReleaseNode `json:"nodes"`
+	Edges        []ReleaseEdge `json:"edges"`
 }
 type ReleaseNode struct {
 	ID        string            `json:"id"`
@@ -140,11 +141,105 @@ func (g ReleaseGraph) Validate(activate bool) error {
 	return nil
 }
 
+// ReleasePlan pins the complete set of current requirements for one project
+// release. Times are UTC and the close is exclusive.
+type ReleasePlan struct {
+	Release      string               `json:"release"`
+	OpensAt      time.Time            `json:"opensAt"`
+	ClosesAt     time.Time            `json:"closesAt"`
+	Requirements []PlannedRequirement `json:"requirements"`
+}
+
+type PlannedRequirement struct {
+	ID      string `json:"id"`
+	Version uint64 `json:"version"`
+}
+
+const MaximumPlannedRequirements = 20
+
+func (p ReleasePlan) valid() bool {
+	if !ValidRequirementRelease(p.Release) || len(p.Requirements) == 0 || len(p.Requirements) > MaximumPlannedRequirements ||
+		!p.OpensAt.Before(p.ClosesAt) || p.ClosesAt.Sub(p.OpensAt) > 24*time.Hour {
+		return false
+	}
+	for _, t := range []time.Time{p.OpensAt, p.ClosesAt} {
+		if t.Location() != time.UTC || t.Nanosecond() != 0 || t.Year() < 2000 || t.Year() > 9999 {
+			return false
+		}
+	}
+	var last string
+	for _, r := range p.Requirements {
+		if !ValidRequirementID(r.ID) || r.ID <= last || r.Version == 0 || r.Version > devops.MaximumContractInteger {
+			return false
+		}
+		last = r.ID
+	}
+	return true
+}
+
+func (p ReleasePlan) Current(tenant devops.TenantID, project devops.ResourceID, heads []Requirement) bool {
+	if !p.valid() || len(p.Requirements) != len(heads) {
+		return false
+	}
+	for i, r := range heads {
+		if r.Scope.TenantID != tenant || r.Project != project || r.Release != p.Release || r.State != "REVIEWED" ||
+			r.ID != p.Requirements[i].ID || r.Version != p.Requirements[i].Version ||
+			r.PlannedAt.Before(p.OpensAt) || !r.PlannedAt.Before(p.ClosesAt) || len(r.Changes) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// Several requirements can share an input. No input outside the verified
+// wave may ride along, and no repository may ship without a reviewed change.
+func (p ReleasePlan) covers(heads []Requirement, members []ReleaseMember) bool {
+	wanted := make(map[RequirementChange]bool, len(members))
+	for _, m := range members {
+		if devops.ValidateDigest("inputDigest", m.Input) != nil {
+			return false
+		}
+		wanted[RequirementChange{Pipeline: m.Pipeline, Run: m.Run, InputDigest: m.Input}] = false
+	}
+	for _, r := range heads {
+		for _, link := range r.Changes {
+			if _, ok := wanted[link]; !ok {
+				return false
+			}
+			wanted[link] = true
+		}
+	}
+	for _, covered := range wanted {
+		if !covered {
+			return false
+		}
+	}
+	return true
+}
+
+func (f ReleaseFlow) PlanStatus(state string, now time.Time) string {
+	switch {
+	case f.Plan == nil:
+		return ""
+	case state == "SUCCEEDED":
+		return "COMPLETED"
+	case !now.Before(f.Expires) || !now.Before(f.Plan.ClosesAt):
+		return "EXPIRED"
+	case !f.PlanVerified:
+		return "CHANGED"
+	case now.Before(f.Plan.OpensAt):
+		return "UPCOMING"
+	default:
+		return "OPEN"
+	}
+}
+
 type ReleaseInput struct {
 	Pipeline devops.ResourceID `json:"pipelineId"`
 	Run      devops.ResourceID `json:"runId"`
 }
 type ReleaseCommand struct {
+	Plan     *ReleasePlan   `json:"plan,omitempty"`
 	Action   string         `json:"action"`
 	Expected *uint64        `json:"expectedVersion"`
 	Graph    *ReleaseGraph  `json:"graph,omitempty"`
@@ -154,6 +249,9 @@ type ReleaseCommand struct {
 }
 
 func (c ReleaseCommand) Validate() error {
+	if c.Plan != nil && (c.Action != "START" || !c.Plan.valid()) {
+		return ErrInvalidFlow
+	}
 	if c.Expected == nil || *c.Expected >= devops.MaximumContractInteger || (c.Action == "SAVE") != (c.Graph != nil) || (c.Action == "START") != (c.Inputs != nil) {
 		return ErrInvalidFlow
 	}
@@ -190,6 +288,7 @@ func (c ReleaseCommand) Validate() error {
 // ReleaseMember is the verified, immutable identity of one candidate. The
 // execution target's preconditions are part of the approval, not UI input.
 type ReleaseMember struct {
+	Input      string            `json:"inputDigest,omitempty"`
 	Pipeline   devops.ResourceID `json:"pipelineId"`
 	Repository string            `json:"repository"`
 	SourceID   string            `json:"sourceId"`
@@ -220,6 +319,9 @@ type ReleaseFlow struct {
 	Digest         string            `json:"digest,omitempty"`
 	Expires        time.Time         `json:"expiresAt,omitzero"`
 	Members        []ReleaseMember   `json:"members,omitempty"`
+	Plan           *ReleasePlan      `json:"plan,omitempty"`
+	// Never persisted. A fresh snapshot must establish this at every gate.
+	PlanVerified bool `json:"-"`
 }
 
 // IndependentReviewer applies to both the task list and the write gate.
@@ -262,7 +364,7 @@ func (f ReleaseFlow) Current(now time.Time, current []ReleaseMember) string {
 		if !now.Before(f.Expires) {
 			return "EXPIRED"
 		}
-		if !slices.Equal(current, f.Members) {
+		if f.Plan != nil && !f.PlanVerified || !slices.Equal(current, f.Members) {
 			return "BLOCKED"
 		}
 	case "RELEASING":
@@ -280,7 +382,7 @@ func (f ReleaseFlow) Current(now time.Time, current []ReleaseMember) string {
 			switch phase {
 			case string(Deployed):
 			case string(Published):
-				if !now.Before(f.Expires) {
+				if !now.Before(f.Expires) || f.Plan != nil && f.PlanStatus(f.State, now) != "OPEN" {
 					return "FAILED"
 				}
 				done = false
@@ -311,6 +413,12 @@ func (f ReleaseFlow) checksum(tenant devops.TenantID) string {
 // approval. Only the approval fields and one version increment are allowed
 // between freezing the batch and submitting it for execution.
 func (f ReleaseFlow) FrozenBatchMatches(tenant devops.TenantID) bool {
+	if f.State == "RELEASING" {
+		if f.Version < 3 {
+			return false
+		}
+		f.State, f.Version = "APPROVED", f.Version-1
+	}
 	if f.State == "APPROVED" {
 		if f.Version < 2 || !f.IndependentReviewer(devops.SubjectRef{Kind: devops.SubjectUser, ID: f.ApprovedBy}) {
 			return false
@@ -319,7 +427,8 @@ func (f ReleaseFlow) FrozenBatchMatches(tenant devops.TenantID) bool {
 	}
 	if f.State != "WAITING_APPROVAL" || f.Version == 0 || f.Reason != "" || f.ApprovedBy != "" ||
 		f.Author == "" || f.ActivatedBy == "" || f.StartedBy == "" || f.Expires.IsZero() ||
-		f.Graph == nil || f.Graph.Validate(true) != nil || !f.Graph.accepts(f.Members) {
+		f.Graph == nil || f.Graph.Validate(true) != nil || !f.Graph.accepts(f.Members) ||
+		f.Graph.PlanRequired != (f.Plan != nil) || f.Plan != nil && (!f.Plan.valid() || !f.Expires.After(f.Plan.OpensAt) || f.Expires.After(f.Plan.ClosesAt)) {
 		return false
 	}
 	digest := f.Digest
@@ -345,7 +454,7 @@ func (g ReleaseGraph) accepts(members []ReleaseMember) bool {
 	return true
 }
 
-func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c ReleaseCommand, now time.Time, current []ReleaseMember) (ReleaseFlow, error) {
+func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c ReleaseCommand, now time.Time, current []ReleaseMember, heads []Requirement) (ReleaseFlow, error) {
 	fail := func(err error) (ReleaseFlow, error) { return ReleaseFlow{}, err }
 	if err := c.Validate(); err != nil {
 		return fail(err)
@@ -405,9 +514,23 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 				return fail(ErrFlowConflict)
 			}
 		}
+		if f.Graph.PlanRequired != (c.Plan != nil) {
+			return fail(ErrFlowConflict)
+		}
 		f.Members = slices.Clone(current)
 		f.StartedBy, f.State = actor.ID, "WAITING_APPROVAL"
 		f.Expires = now.UTC().Add(24 * time.Hour)
+		if c.Plan != nil {
+			p := *c.Plan
+			if !now.Before(p.ClosesAt) || !p.OpensAt.Before(f.Expires) || !p.Current(tenant, f.Project, heads) || !p.covers(heads, current) {
+				return fail(ErrFlowConflict)
+			}
+			p.Requirements = slices.Clone(p.Requirements)
+			f.Plan, f.PlanVerified = &p, true
+			if p.ClosesAt.Before(f.Expires) {
+				f.Expires = p.ClosesAt
+			}
+		}
 		if _, stop := f.branch(); stop {
 			f.State = "BLOCKED"
 		}
@@ -426,7 +549,7 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 			f.ApprovedBy, f.State = actor.ID, "APPROVED"
 		}
 	case "RELEASE":
-		if state != "APPROVED" || f.ApprovedBy == "" || f.ApprovedBy == f.StartedBy {
+		if state != "APPROVED" || f.Plan != nil && f.PlanStatus(state, now) != "OPEN" || f.ApprovedBy == "" || f.ApprovedBy == f.StartedBy {
 			return fail(ErrFlowConflict)
 		}
 		f.State = "RELEASING"
@@ -461,11 +584,14 @@ func (f ReleaseFlow) AllowsDeployment(g Enrollment, d Delivery, h Handoff, now t
 	if f.State != "RELEASING" || !now.Before(f.Expires) || f.ApprovedBy == "" || f.Project != g.Destination.ProjectID || d.Artifact == nil {
 		return false
 	}
+	if (f.Graph.PlanRequired || f.Plan != nil) && (f.PlanStatus(f.State, now) != "OPEN" || !f.FrozenBatchMatches(g.Destination.Scope.TenantID)) {
+		return false
+	}
 	for _, m := range f.Members {
 		if m.Pipeline != id {
 			continue
 		}
-		return m.Run == d.Candidate.RunID && m.Commit == d.Candidate.Commit && m.Revision == g.Destination.RevisionDigest &&
+		return (f.Plan == nil || m.Input == d.Candidate.Input) && m.Run == d.Candidate.RunID && m.Commit == d.Candidate.Commit && m.Revision == g.Destination.RevisionDigest &&
 			m.ArtifactID == string(d.Artifact.ID) && m.Manifest == d.Artifact.ManifestDigest && m.Target.Deployment == g.Target.Deployment &&
 			m.Target.Application == g.Target.Application && m.Target.Component == g.Target.Component &&
 			(h == (Handoff{}) || h.Expected == m.Target.Version && h.SourceGeneration == m.Target.Generation)

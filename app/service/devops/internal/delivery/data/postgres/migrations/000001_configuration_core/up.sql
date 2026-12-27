@@ -1730,6 +1730,8 @@ CREATE TABLE IF NOT EXISTS delivery.requirement_revisions (
 );
 CREATE INDEX IF NOT EXISTS requirement_heads_idx
     ON delivery.requirement_revisions(tenant_id,project_id,requirement_id,version DESC);
+CREATE INDEX IF NOT EXISTS requirement_release_lookup
+    ON delivery.requirement_revisions(tenant_id,project_id,(document->>'release'),requirement_id,version DESC);
 ALTER TABLE delivery.requirement_revisions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.requirement_revisions FORCE ROW LEVEL SECURITY;
 
@@ -1843,10 +1845,43 @@ DECLARE
     project text;
     checked boolean;
     required_action text;
+    prior jsonb;
+    instant timestamptz;
 BEGIN
     IF TG_TABLE_NAME='release_flow_versions' THEN
         project := NEW.project_id;
         checked := NEW.release_action IS NOT NULL;
+        -- A writer that does not understand the schedule cannot drop it
+        -- during activation, approval or execution of an existing graph.
+        SELECT document INTO prior FROM delivery.release_flow_versions
+          WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id
+          ORDER BY version DESC LIMIT 1;
+        IF prior#>>'{graph,planRequired}'='true' OR NEW.document#>>'{graph,planRequired}'='true'
+           OR NEW.document ? 'plan' THEN
+            IF NEW.version<>COALESCE((prior->>'version')::bigint,0)+1
+               OR (NEW.action='SAVE' AND prior IS NOT NULL AND prior->>'state'<>'DRAFT')
+               OR (NEW.action<>'SAVE' AND prior->'graph' IS DISTINCT FROM NEW.document->'graph')
+               OR (NEW.action IN ('START','APPROVE','REJECT','RELEASE','CANCEL')) <> (NEW.document ? 'plan')
+               OR (NEW.document ? 'plan' AND (jsonb_typeof(NEW.document->'plan')<>'object'
+                   OR NEW.document#>>'{graph,planRequired}' IS DISTINCT FROM 'true')) THEN
+                RAISE EXCEPTION 'release plan policy changed' USING ERRCODE='40001';
+            END IF;
+            IF NEW.action IN ('APPROVE','REJECT','RELEASE','CANCEL') AND
+                (NEW.document->'plan' IS DISTINCT FROM prior->'plan'
+                 OR NEW.document->'members' IS DISTINCT FROM prior->'members'
+                 OR NEW.document->'digest' IS DISTINCT FROM prior->'digest'
+                 OR NEW.document->'expiresAt' IS DISTINCT FROM prior->'expiresAt') THEN
+                RAISE EXCEPTION 'frozen release changed' USING ERRCODE='40001';
+            END IF;
+            IF NEW.action IN ('START','APPROVE','RELEASE') THEN
+                instant := clock_timestamp();
+                IF (instant < (NEW.document->>'expiresAt')::timestamptz
+                    AND (NEW.document->>'expiresAt')::timestamptz <= (NEW.document#>>'{plan,closesAt}')::timestamptz
+                    AND (NEW.action<>'RELEASE' OR instant >= (NEW.document#>>'{plan,opensAt}')::timestamptz)) IS NOT TRUE THEN
+                    RAISE EXCEPTION 'release window closed' USING ERRCODE='40001';
+                END IF;
+            END IF;
+        END IF;
         required_action := CASE NEW.action
             WHEN 'SAVE' THEN 'devops.release.edit'
             WHEN 'ACTIVATE' THEN 'devops.release.activate'

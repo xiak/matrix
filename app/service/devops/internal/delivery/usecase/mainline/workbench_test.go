@@ -91,7 +91,8 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 	}
 
 	h := domain.Handoff{SourceGeneration: 3, Previous: "old", Expected: 8, Generation: 4}
-	t.Run("split release authority across two signed repositories", func(t *testing.T) { checkReleaseAuthority(t, sources[0]) })
+	t.Run("split release authority across two signed repositories", func(t *testing.T) { checkReleaseAuthority(t, sources[0], false, key, h) })
+	t.Run("version calendar pins both signed repositories", func(t *testing.T) { checkReleaseAuthority(t, sources[0], true, key, h) })
 	checkJointFence(t, state, members[0], key, h)
 	step(domain.Deploying, h, nil)
 	h.Operation, h.Revision, h.Observed = "deploy", "new", 9
@@ -302,6 +303,7 @@ func (r *releaseFence) Append(_ context.Context, d domain.Delivery, _ domain.Sig
 // Use the same signed run as the workbench. Isolate the authorization
 // boundary after the graph has already selected its approval path.
 type releaseChecks struct {
+	heads []domain.Requirement
 	releaseFence
 	sources  map[devops.ResourceID]ReleaseSource
 	proof    iam.ProjectReview
@@ -310,6 +312,12 @@ type releaseChecks struct {
 
 func (r *releaseChecks) WithinMainline(_ context.Context, _ port.Authorization, fn func(Transaction, time.Time) error) error {
 	return fn(r, time.Now().UTC())
+}
+func (r *releaseChecks) ReleaseRequirements(_ context.Context, project devops.ResourceID, label string) ([]domain.Requirement, error) {
+	if project != r.gate.Project || label != "checkout-1" {
+		return nil, domain.ErrPublicationDenied
+	}
+	return r.heads, nil
 }
 func (r *releaseChecks) ReleaseSource(_ context.Context, _ devops.ResourceID, d port.Authorization, _ devops.ResourceID) (ReleaseSource, error) {
 	s, ok := r.sources[devops.ResourceID(d.Resource.ID)]
@@ -449,7 +457,7 @@ func publishedCompanion(t *testing.T) ReleaseSource {
 	return ReleaseSource{Timeline: Timeline{PipelineID: r.PipelineID, ProjectID: r.ProjectID, Revision: r.Input.PipelineRevisionDigest, Enrollment: &e, Deliveries: []domain.Delivery{d}}, Evidence: []RunEvidence{evidence}, SourceID: "two", Repository: "team/packing"}
 }
 
-func checkReleaseAuthority(t *testing.T, source ReleaseSource) {
+func checkReleaseAuthority(t *testing.T, source ReleaseSource, planned bool, key ed25519.PrivateKey, handoff domain.Handoff) {
 	t.Helper()
 	s := source.Timeline
 	other := publishedCompanion(t)
@@ -459,20 +467,37 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource) {
 	l := Ledger{Store: r, Reviews: r}
 	viewer := releaseViewer(s, "reviewer")
 	allowed := iam.ActionDevOpsReleaseReview
+	var deniedRead iam.Action
+	var plan *domain.ReleasePlan
+	if planned {
+		start := time.Now().UTC().Truncate(time.Second)
+		plan = &domain.ReleasePlan{Release: "checkout-1", OpensAt: start.Add(-time.Minute), ClosesAt: start.Add(time.Hour)}
+		for i, repo := range []Timeline{s, other.Timeline} {
+			c := repo.Deliveries[0].Candidate
+			id := []string{"delivery", "packing"}[i]
+			plan.Requirements = append(plan.Requirements, domain.PlannedRequirement{ID: id, Version: 2})
+			r.heads = append(r.heads, domain.Requirement{RequirementSummary: domain.RequirementSummary{ID: id, Release: plan.Release, State: "REVIEWED", PlannedAt: start, Version: 2}, Scope: repo.Enrollment.Destination.Scope, Project: repo.ProjectID, Changes: []domain.RequirementChange{{Pipeline: repo.PipelineID, Run: c.RunID, InputDigest: c.Input}}})
+		}
+	}
 	permit := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
-		if action != allowed && action != iam.ActionDevOpsPipelineRead && action != iam.ActionDevOpsProjectRead {
+		readPlan := planned && (action == iam.ActionDevOpsRunRead || action == iam.ActionDevOpsRequirementRead)
+		if action == deniedRead || !readPlan && action != allowed && action != iam.ActionDevOpsPipelineRead && action != iam.ActionDevOpsProjectRead {
 			return port.Authorization{}, port.ErrActionDenied
 		}
 		d := viewer
 		d.Action, d.Resource, d.DecisionID = action, iam.ResourceReference{Kind: kind, ID: string(id)}, viewer.Subject.ID+"-action"
+		if readPlan {
+			d.DecisionID = "read-" + string(id)
+		}
 		if action == iam.ActionDevOpsPipelineRead {
 			d.DecisionID = viewer.Subject.ID + "-member"
 		}
 		return d, nil
 	}
 	graph := &domain.ReleaseGraph{
-		Nodes: []domain.ReleaseNode{{ID: "freight", Kind: "VERIFY", Pipeline: s.PipelineID}, {ID: "packing", Kind: "VERIFY", Pipeline: second}, {ID: "review", Kind: "APPROVAL"}, {ID: "ship", Kind: "RELEASE"}},
-		Edges: []domain.ReleaseEdge{{From: "freight", To: "review"}, {From: "packing", To: "review"}, {From: "review", To: "ship"}},
+		PlanRequired: planned,
+		Nodes:        []domain.ReleaseNode{{ID: "freight", Kind: "VERIFY", Pipeline: s.PipelineID}, {ID: "packing", Kind: "VERIFY", Pipeline: second}, {ID: "review", Kind: "APPROVAL"}, {ID: "ship", Kind: "RELEASE"}},
+		Edges:        []domain.ReleaseEdge{{From: "freight", To: "review"}, {From: "packing", To: "review"}, {From: "review", To: "ship"}},
 	}
 	review := func(status string) {
 		t.Helper()
@@ -505,6 +530,19 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource) {
 		viewer = releaseViewer(s, step.user)
 		allowed = step.action
 		step.command.Expected = &r.gate.Version
+		if planned && step.command.Action == "START" {
+			apply(step.command, domain.ErrFlowConflict)
+			step.command.Plan = plan
+			ref := r.heads[1].Changes[0]
+			r.heads[1].Changes[0].InputDigest = domain.ContentDigest([]byte("old"))
+			apply(step.command, domain.ErrFlowConflict)
+			r.heads[1].Changes[0] = r.heads[0].Changes[0]
+			apply(step.command, domain.ErrFlowConflict)
+			r.heads[1].Changes[0] = ref
+			r.heads[1].Scope.TenantID = "other"
+			apply(step.command, domain.ErrFlowConflict)
+			r.heads[1].Scope.TenantID = viewer.TenantID
+		}
 		apply(step.command, nil)
 	}
 	if r.writes != 3 || r.gate.State != "WAITING_APPROVAL" {
@@ -526,6 +564,23 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource) {
 	apply(approve, port.ErrPermissionDenied)
 	allowed = iam.ActionDevOpsReleaseReview
 	review("READY")
+	if planned {
+		for _, deniedRead = range []iam.Action{iam.ActionDevOpsRequirementRead, iam.ActionDevOpsRunRead} {
+			if result, e := l.ProjectReview(t.Context(), s.ProjectID, viewer, permit); !errors.Is(e, domain.ErrPublicationDenied) || result.Flow != nil {
+				t.Fatal("revoked plan read", e)
+			}
+			apply(approve, domain.ErrPublicationDenied)
+		}
+		deniedRead = ""
+		r.heads[0].Version++
+		review("BLOCKED")
+		apply(approve, domain.ErrFlowConflict)
+		r.heads[0].Version--
+		task, e := l.ProjectReview(t.Context(), s.ProjectID, viewer, permit)
+		if e != nil || task.Flow == nil || task.Flow.Plan == nil || task.Flow.PlanStatus != "OPEN" || len(task.Flow.Plan.Requirements) != 2 {
+			t.Fatal("missing schedule", e)
+		}
+	}
 	l.SalesClosed = true
 	review("CLOSED")
 	l.SalesClosed = false
@@ -605,9 +660,52 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource) {
 	if r.writes != 4 {
 		t.Fatal("release without proof")
 	}
+	if planned {
+		extra := r.heads[0]
+		extra.ID = "tax"
+		r.heads = append(r.heads, extra)
+		apply(execute, domain.ErrFlowConflict)
+		r.heads = r.heads[:2]
+	}
 	apply(execute, nil)
 	if r.writes != 5 || r.gate.State != "RELEASING" {
 		t.Fatal("no release after exact approval verification")
+	}
+	if planned {
+		checkHeld := func(held bool) {
+			t.Helper()
+			got, e := applyDeploymentGate(t.Context(), r, time.Now().UTC(), s)
+			if e != nil || got.DeploymentHeld != held {
+				t.Fatalf("gate held=%t, wanted %t: %v", got.DeploymentHeld, held, e)
+			}
+		}
+		checkHeld(false)
+		// Compare the two orderings of the same signed deployment and a
+		// revision change. Only a previously committed receipt can replay.
+		r.state = s
+		committed := *r
+		committed.state.Deliveries = slices.Clone(s.Deliveries)
+		live := Ledger{Store: &committed}
+		writer := viewer
+		writer.Action, writer.Resource = iam.ActionDevOpsPipelineActivate, iam.ResourceReference{Kind: iam.ResourcePipeline, ID: string(s.PipelineID)}
+		d := s.Deliveries[0]
+		change := domain.Transition{RunID: d.Candidate.RunID, Commit: d.Candidate.Commit, Phase: domain.Deploying, Expected: d.Version, Handoff: handoff}
+		signed := domain.SignedTransition{Change: change, Signature: hex.EncodeToString(ed25519.Sign(key, change.SigningBytes(*s.Enrollment)))}
+		if _, err := live.Report(t.Context(), writer, s.PipelineID, signed); err != nil || committed.writes != 6 {
+			t.Fatal("verified deployment", err)
+		}
+		r.heads[1].Version++
+		checkHeld(true)
+		if _, err := l.Report(t.Context(), writer, s.PipelineID, signed); !errors.Is(err, ErrStale) || r.writes != 5 {
+			t.Fatal("stale signed task deployed", err)
+		}
+		if _, err := live.Report(t.Context(), writer, s.PipelineID, signed); err != nil || committed.writes != 6 {
+			t.Fatal("lost ack caused another write", err)
+		}
+		view, e := l.Release(t.Context(), "Bearer execute", s.ProjectID, viewer, nil, "", permit)
+		if e != nil || view.State != "FAILED" || view.PlanStatus != "CHANGED" {
+			t.Fatal("redeemed stale release", e, view.State, view.PlanStatus)
+		}
 	}
 }
 

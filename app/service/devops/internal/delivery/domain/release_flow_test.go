@@ -58,10 +58,7 @@ func TestReleaseGraphRequiresEveryRepositoryAndReviewOnEveryPath(t *testing.T) {
 	}
 }
 
-func TestReleaseRequiresFreshSignedCandidatesAndDistinctHumanApproval(t *testing.T) {
-	f := ReleaseFlow{Project: "shop", State: "EMPTY"}
-	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
-	graph := releaseGraph()
+func releaseWave(graph ReleaseGraph) ([]ReleaseMember, []ReleaseInput) {
 	var members []ReleaseMember
 	var inputs []ReleaseInput
 	for _, id := range graph.Pipelines() {
@@ -69,6 +66,137 @@ func TestReleaseRequiresFreshSignedCandidatesAndDistinctHumanApproval(t *testing
 		inputs = append(inputs, ReleaseInput{Pipeline: id, Run: m.Run})
 		members = append(members, m)
 	}
+	return members, inputs
+}
+
+func TestReleasePlanPinsTheCompleteWaveAndAnExclusiveUTCWindow(t *testing.T) {
+	opens := time.Date(2027, 1, 1, 13, 0, 0, 0, time.UTC)
+	closes := opens.Add(time.Hour)
+	now := opens.Add(-time.Hour)
+	graph := releaseGraph()
+	graph.PlanRequired = true
+	members, inputs := releaseWave(graph)
+	scope := devops.ResourceScope{TenantID: "tenant"}
+	heads := []Requirement{
+		{Scope: scope, Project: "shop", RequirementSummary: RequirementSummary{ID: "cost", Version: 2, State: "REVIEWED", Release: "结算 1.0", PlannedAt: opens}},
+		{Scope: scope, Project: "shop", RequirementSummary: RequirementSummary{ID: "tax", Version: 3, State: "REVIEWED", Release: "结算 1.0", PlannedAt: closes.Add(-time.Second)}},
+	}
+	for i, m := range members {
+		members[i].Input = ContentDigest([]byte(m.Run))
+		heads[i].Changes = []RequirementChange{{Pipeline: m.Pipeline, Run: m.Run, InputDigest: members[i].Input}}
+	}
+	heads[0].Changes = append(heads[0].Changes, heads[1].Changes...)
+	plan := ReleasePlan{Release: heads[0].Release, OpensAt: opens, ClosesAt: closes, Requirements: []PlannedRequirement{{ID: "cost", Version: 2}, {ID: "tax", Version: 3}}}
+	f := ReleaseFlow{Project: "shop", Version: 2, State: "ARMED", Graph: &graph, Author: "author", ActivatedBy: "author"}
+	apply := func(action string, p *ReleasePlan, want error) {
+		t.Helper()
+		user := "starter"
+		cmd := ReleaseCommand{Action: action, Expected: &f.Version, Plan: p}
+		switch action {
+		case "START":
+			cmd.Inputs = inputs
+		case "APPROVE", "REJECT":
+			user, cmd.Reason, cmd.Digest = "reviewer", "confirmed", f.Digest
+		case "RELEASE":
+			cmd.Digest = f.Digest
+		}
+		next, err := f.Apply(scope.TenantID, devops.SubjectRef{Kind: devops.SubjectUser, ID: user}, cmd, now, members, heads)
+		if !errors.Is(err, want) {
+			t.Fatalf("%s at %s: %v want %v", action, now, err, want)
+		}
+		if err == nil {
+			f = next
+		}
+	}
+	for _, change := range []func(*ReleasePlan){
+		func(p *ReleasePlan) { p.Release = " bad" },
+		func(p *ReleasePlan) { p.ClosesAt = p.OpensAt },
+		func(p *ReleasePlan) { p.OpensAt = p.OpensAt.Add(time.Nanosecond) },
+		func(p *ReleasePlan) { p.ClosesAt = p.OpensAt.Add(24*time.Hour + time.Second) },
+		func(p *ReleasePlan) { p.Requirements = nil },
+		func(p *ReleasePlan) {
+			p.Requirements = []PlannedRequirement{plan.Requirements[1], plan.Requirements[0]}
+		},
+		func(p *ReleasePlan) {
+			p.Requirements = []PlannedRequirement{plan.Requirements[0], plan.Requirements[0]}
+		},
+		func(p *ReleasePlan) { p.Requirements = []PlannedRequirement{{ID: "bad id", Version: 1}} },
+		func(p *ReleasePlan) { p.Requirements = []PlannedRequirement{{ID: "a", Version: 0}} },
+		func(p *ReleasePlan) { p.Requirements = make([]PlannedRequirement, 21) },
+	} {
+		bad := plan
+		change(&bad)
+		apply("START", &bad, ErrInvalidFlow)
+	}
+	apply("START", nil, ErrFlowConflict)
+	graph.PlanRequired = false
+	apply("START", &plan, ErrFlowConflict)
+	graph.PlanRequired = true
+	now = opens.Add(-24 * time.Hour)
+	apply("START", &plan, ErrFlowConflict)
+	now = closes
+	apply("START", &plan, ErrFlowConflict)
+	now = opens.Add(-time.Hour)
+	for _, change := range []func(*Requirement){
+		func(r *Requirement) { r.PlannedAt = closes },
+		func(r *Requirement) { r.PlannedAt = opens.Add(-time.Second) },
+		func(r *Requirement) { r.Project = "elsewhere" },
+		func(r *Requirement) { r.State = "DEFERRED" },
+		func(r *Requirement) { r.Changes = nil },
+		func(r *Requirement) { r.Version++ },
+	} {
+		original := heads[1]
+		change(&heads[1])
+		apply("START", &plan, ErrFlowConflict)
+		heads[1] = original
+	}
+	apply("START", &plan, nil)
+	plan.Requirements[0].Version++
+	if !f.FrozenBatchMatches(scope.TenantID) || f.PlanStatus(f.State, now) != "UPCOMING" || !f.Expires.Equal(closes) {
+		t.Fatal("window or immutable plan not frozen")
+	}
+	apply("APPROVE", &plan, ErrInvalidFlow)
+	apply("APPROVE", nil, nil)
+	apply("RELEASE", nil, ErrFlowConflict)
+	now = opens
+	f.Plan.Requirements[0].Version++
+	apply("RELEASE", nil, ErrFlowConflict)
+	f.Plan.Requirements[0].Version--
+	f.PlanVerified = false
+	if f.Current(now, members) != "BLOCKED" || f.PlanStatus(f.State, now) != "CHANGED" {
+		t.Fatal("unverified plan remained eligible")
+	}
+	apply("RELEASE", nil, ErrFlowConflict)
+	f.PlanVerified = true
+	apply("RELEASE", nil, nil)
+	if !f.FrozenBatchMatches(scope.TenantID) || f.PlanStatus(f.State, now) != "OPEN" {
+		t.Fatal("release lost plan")
+	}
+	if f.Current(closes, members) != "FAILED" || f.PlanStatus(f.State, closes) != "EXPIRED" {
+		t.Fatal("late deployment still eligible")
+	}
+	members[0].Phase, members[1].Phase = string(Deploying), string(Deployed)
+	if f.Current(closes, members) != "RELEASING" {
+		t.Fatal("lost in-flight receipt")
+	}
+	now = closes
+	apply("RESET", nil, ErrFlowConflict)
+	members[0].Phase = string(Deployed)
+	f.PlanVerified = false
+	if f.Current(now, members) != "SUCCEEDED" || f.PlanStatus("SUCCEEDED", now) != "COMPLETED" {
+		t.Fatal("later acceptance changed deployment history")
+	}
+	apply("RESET", nil, nil)
+	if f.Plan != nil || f.Digest != "" || f.State != "ARMED" || !f.Graph.PlanRequired {
+		t.Fatal("reset changed policy or retained batch")
+	}
+}
+
+func TestReleaseRequiresFreshSignedCandidatesAndDistinctHumanApproval(t *testing.T) {
+	f := ReleaseFlow{Project: "shop", State: "EMPTY"}
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	graph := releaseGraph()
+	members, inputs := releaseWave(graph)
 	step := func(user, action string, want error) {
 		t.Helper()
 		cmd := ReleaseCommand{Action: action, Expected: &f.Version}
@@ -82,7 +210,7 @@ func TestReleaseRequiresFreshSignedCandidatesAndDistinctHumanApproval(t *testing
 		case "APPROVE", "REJECT", "CANCEL":
 			cmd.Digest, cmd.Reason = f.Digest, "reviewed"
 		}
-		next, err := f.Apply("tenant", devops.SubjectRef{ID: user, Kind: devops.SubjectUser}, cmd, now, members)
+		next, err := f.Apply("tenant", devops.SubjectRef{ID: user, Kind: devops.SubjectUser}, cmd, now, members, nil)
 		if !errors.Is(err, want) {
 			t.Fatalf("%s as %s: %v, want %v", action, user, err, want)
 		}
@@ -138,7 +266,7 @@ func TestReleaseRequiresFreshSignedCandidatesAndDistinctHumanApproval(t *testing
 	} {
 		changed := f
 		mutate(&changed)
-		if _, err := changed.Apply("tenant", devops.SubjectRef{Kind: devops.SubjectUser, ID: "publisher"}, ReleaseCommand{Action: "RELEASE", Expected: &changed.Version, Digest: changed.Digest}, now, members); !errors.Is(err, ErrFlowConflict) {
+		if _, err := changed.Apply("tenant", devops.SubjectRef{Kind: devops.SubjectUser, ID: "publisher"}, ReleaseCommand{Action: "RELEASE", Expected: &changed.Version, Digest: changed.Digest}, now, members, nil); !errors.Is(err, ErrFlowConflict) {
 			t.Fatal("changed frozen facts reached release", err)
 		}
 	}

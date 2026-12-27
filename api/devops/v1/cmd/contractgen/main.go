@@ -665,7 +665,7 @@ func requirementOperation(detail, write bool) object {
 	} else {
 		op["operationId"] = "listRequirements"
 		op["summary"] = "List current project requirements by ID. Specify both pipelineId and runId to look up one exact change."
-		params = append(params, query("after", openapi31.Ref("RequirementCursor")), query("pipelineId", openapi31.Ref("ResourceID")), query("runId", object{"type": "string", "pattern": "^pipeline-run-[a-f0-9]{48}$"}))
+		params = append(params, query("after", openapi31.Ref("RequirementCursor")), query("release", object{"type": "string", "minLength": 1, "maxLength": 64, "description": "Exact, case-sensitive release name on the current revision."}), query("pipelineId", openapi31.Ref("ResourceID")), query("runId", object{"type": "string", "pattern": "^pipeline-run-[a-f0-9]{48}$"}))
 	}
 	responses["200"] = response("Authorized project requirements.", schema, nil)
 	op["parameters"] = params
@@ -849,11 +849,11 @@ func deliverySchemas(s object) {
 	}
 	closed("ReleasePermissionPreview", object{"projectId": id, "version": n, "mode": enum("PREVIEW", "ENFORCED"), "pipelineCount": object{"type": "integer", "minimum": 0, "maximum": 16},
 		"currentAction": enum("devops.pipeline.activate", "devops.project.create"), "currentGranted": object{"type": "boolean"}, "permissions": list("ReleasePermission", 8, 8)})
-	closed("ReleaseGraph", object{"nodes": list("ReleaseNode", 1, 16), "edges": list("ReleaseEdge", 0, 32)})
+	closed("ReleaseGraph", object{"nodes": list("ReleaseNode", 1, 16), "edges": list("ReleaseEdge", 0, 32), "planRequired": object{"type": "boolean", "const": true}}, "planRequired")
 	closed("ReleaseInput", object{"pipelineId": id, "runId": run})
 	reason := object{"type": "string", "minLength": 1, "maxLength": 240}
-	closed("ReleaseCommand", object{"action": enum("SAVE", "ACTIVATE", "DEACTIVATE", "START", "APPROVE", "REJECT", "CANCEL", "RELEASE", "RESET"), "expectedVersion": n, "graph": ref("ReleaseGraph"), "inputs": list("ReleaseInput", 2, 8), "digest": digest, "reason": reason}, "graph", "inputs", "digest", "reason")
-	s["ReleaseCommand"].(object)["description"] = "SAVE requires a graph. START requires the exact current inputs. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied."
+	closed("ReleaseCommand", object{"action": enum("SAVE", "ACTIVATE", "DEACTIVATE", "START", "APPROVE", "REJECT", "CANCEL", "RELEASE", "RESET"), "expectedVersion": n, "graph": ref("ReleaseGraph"), "inputs": list("ReleaseInput", 2, 8), "plan": ref("ReleasePlan"), "digest": digest, "reason": reason}, "plan", "graph", "inputs", "digest", "reason")
+	s["ReleaseCommand"].(object)["description"] = "SAVE requires a graph. START requires the exact current inputs and a plan if and only if the activated graph requires it. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied."
 	closed("ReleaseCandidate", object{"pipelineId": id, "repository": object{"type": "string"}, "runId": run, "mergeCommit": commit, "manifestDigest": digest, "attempt": n, "phase": object{"oneOf": []any{phase, object{"const": "NONE"}}}, "applicationId": id, "deploymentId": id, "generation": n}, "runId", "mergeCommit", "manifestDigest", "attempt", "applicationId", "deploymentId", "generation")
 	closed("ReleaseStep", object{"nodeId": nodeID, "state": enum("WAITING", "SUCCEEDED", "SKIPPED", "BLOCKED", "REJECTED", "RUNNING", "FAILED")})
 	s["RequirementID"] = pattern("^[a-z0-9][a-z0-9-]{0,47}$")
@@ -862,6 +862,10 @@ func deliverySchemas(s object) {
 	closed("RequirementChange", object{"pipelineId": id, "runId": run, "inputDigest": digest})
 	text := func(maximum int) object { return object{"type": "string", "minLength": 1, "maxLength": maximum} }
 	title, release, notes, decisionReason := text(120), text(64), text(1500), text(240)
+	closed("PlannedRequirement", object{"id": ref("RequirementID"), "version": ref("RequirementVersion")})
+	second := object{"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"}
+	closed("ReleasePlan", object{"release": release, "opensAt": second, "closesAt": second, "requirements": list("PlannedRequirement", 1, 20)})
+	s["ReleasePlan"].(object)["description"] = "Every current requirement for this project release, ordered by ID. All must be reviewed, scheduled in the half-open UTC window of at most 24 hours and cover exactly the verified inputs."
 	risk := enum("LOW", "MEDIUM", "HIGH")
 	changes := list("RequirementChange", 0, 8)
 	decision := enum("APPROVE", "RETURN", "DEFER", "ACCEPT", "REPORT_DEFECT")
@@ -878,7 +882,7 @@ func deliverySchemas(s object) {
 	}
 	closed("RequirementView", requirement, "actors", "reason")
 	closed("ReleaseActor", object{"id": id, "username": object{"type": "string", "pattern": "^[a-z][a-z0-9._-]{2,63}$"}})
-	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "actors": list("ReleaseActor", 1, 4), "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 16), "steps": list("ReleaseStep", 0, 16)}, "graph", "author", "activatedBy", "startedBy", "approvedBy", "actors", "reason", "digest", "expiresAt")
+	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "actors": list("ReleaseActor", 1, 4), "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 16), "steps": list("ReleaseStep", 0, 16), "plan": ref("ReleasePlan"), "planStatus": enum("UPCOMING", "OPEN", "EXPIRED", "CHANGED", "COMPLETED")}, "plan", "planStatus", "graph", "author", "activatedBy", "startedBy", "approvedBy", "actors", "reason", "digest", "expiresAt")
 	closed("ProjectChange", object{
 		"pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "runId": run, "changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger},
 		"headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "revisionDigest": digest, "checkState": ref("PipelineRunState"), "startedAt": stamp, "updatedAt": stamp, "replayOfRunId": run,

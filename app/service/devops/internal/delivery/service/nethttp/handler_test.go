@@ -1174,7 +1174,7 @@ func TestRequirementRejectsAmbiguousCommandsAndUnrelatedDecisions(t *testing.T) 
 			t.Fatalf("path %s status %d (want %d) body %s", path, w.Code, want, w.Body.String())
 		}
 	}
-	for _, path := range []string{"?tenantId=other", "?runId=", "?after=x&after=y", "/Wrong", "/rate?version=0", "/rate?version=01", "/rate?version=1&version=2", "/rate?version=9007199254740992", "/rate?subject=reader"} {
+	for _, path := range []string{"?tenantId=other", "?runId=", "?release=", "?release=x&release=y", "/rate?release=x", "?after=x&after=y", "/Wrong", "/rate?version=0", "/rate?version=01", "/rate?version=1&version=2", "/rate?version=9007199254740992", "/rate?subject=reader"} {
 		request(path, "", 400)
 	}
 	const decide = `{"action":"APPROVE","expectedVersion":1,"reason":"secret-design"}`
@@ -1366,6 +1366,18 @@ func TestProjectReleaseUsesOnlyIAMTenantAndRequiresCanonicalCommands(t *testing.
 	check("", "", false, true, 400)
 	check(draft, "", false, false, 400)
 	check(strings.Replace(draft, `"x":0`, `"x":0,"shell":"other"`, 1), "", true, false, 400)
+	check(strings.Replace(draft, `"nodes":`, `"planRequired":"true","nodes":`, 1), "", true, false, 400)
+	check(strings.Replace(draft, `"action":`, `"planStatus":"OPEN","action":`, 1), "", true, false, 400)
+	check(strings.Replace(draft, `"nodes":`, `"planRequired":false,"nodes":`, 1), "", true, false, 400)
+	check(strings.Replace(draft, `"nodes":`, `"planRequired":null,"nodes":`, 1), "", true, false, 400)
+	check(strings.Replace(draft, `"action":`, `"plan":null,"action":`, 1), "", true, false, 400)
+	const planned = `{"action":"START","expectedVersion":1,"inputs":[{"pipelineId":"a","runId":"aa"},{"pipelineId":"b","runId":"bb"}],"plan":{"release":"2027.1","opensAt":"2027-01-01T00:00:00Z","closesAt":"2027-01-02T00:00:00Z","requirements":[{"id":"checkout","version":2}]}}`
+	if !releaseDocument([]byte(planned), &domain.ReleaseCommand{}) {
+		t.Fatal("rejected UTC plan")
+	}
+	for _, v := range []string{"00.000Z", "00.0000000001Z", "00+00:00", "00+02:00"} {
+		check(strings.Replace(planned, "00Z", v, 1), "", true, false, 400)
+	}
 	if a.calls != 0 {
 		t.Fatal("ambiguous envelope reached IAM")
 	}

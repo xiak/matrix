@@ -35,8 +35,8 @@ type RequirementView struct {
 }
 
 type RequirementFilter struct {
-	Pipeline, Run devops.ResourceID
-	After         string
+	Pipeline, Run  devops.ResourceID
+	After, Release string
 }
 type RequirementPage struct {
 	Scope   devops.ResourceScope        `json:"scope"`
@@ -47,6 +47,9 @@ type RequirementPage struct {
 
 func (q RequirementFilter) cursor(a port.Authorization, id string) string {
 	v := strings.Join([]string{"requirements-v1", string(a.TenantID), a.Subject.ID, a.Resource.ID, string(q.Pipeline), string(q.Run), id}, "\x00")
+	if q.Release != "" {
+		v += "\x00" + q.Release
+	}
 	return id + "." + strings.TrimPrefix(domain.ContentDigest([]byte(v)), "sha256:")
 }
 
@@ -74,6 +77,9 @@ func (authorize ProjectAuthorization) require(a port.Authorization, action iam.A
 func (l Ledger) Requirements(ctx context.Context, project devops.ResourceID, a port.Authorization, q RequirementFilter, authorize ProjectAuthorization) (RequirementPage, error) {
 	if _, err := requirementAccess(a, project, authorize); err != nil {
 		return RequirementPage{}, err
+	}
+	if q.Release != "" && !domain.ValidRequirementRelease(q.Release) {
+		return RequirementPage{}, domain.ErrInvalidRequirement
 	}
 	var after string
 	if q.After != "" {

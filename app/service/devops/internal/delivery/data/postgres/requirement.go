@@ -46,6 +46,44 @@ func (t mainlineTx) Requirement(ctx context.Context, id string, version uint64, 
 	return out, nil
 }
 
+// Filtering by a name or link may never resurrect a superseded revision.
+// The anti-join checks newer revisions regardless of their release name.
+const currentRequirements = ` FROM delivery.requirement_revisions r
+ WHERE tenant_id=$1 AND project_id=$2 AND requirement_id>$3
+ AND NOT EXISTS (SELECT 1 FROM delivery.requirement_revisions newer
+   WHERE newer.tenant_id=r.tenant_id AND newer.project_id=r.project_id
+    AND newer.requirement_id=r.requirement_id AND newer.version>r.version)`
+
+// The release gate needs immutable references and their schedule. Never
+// transfer design notes, reasons or identities to a polling executor.
+func (t mainlineTx) ReleaseRequirements(ctx context.Context, project devops.ResourceID, release string) ([]domain.Requirement, error) {
+	rows, err := t.tx.Query(ctx, `SELECT tenant_id,project_id,requirement_id,version,document->>'release',
+        document->>'state',document->>'plannedAt',document->'changes'`+currentRequirements+
+		` AND document->>'release'=$4 ORDER BY requirement_id LIMIT $5`,
+		t.auth.TenantID, project, "", release, domain.MaximumPlannedRequirements+1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var heads []domain.Requirement
+	for rows.Next() {
+		var r domain.Requirement
+		var at string
+		var raw []byte
+		if err := rows.Scan(&r.Scope.TenantID, &r.Project, &r.ID, &r.Version, &r.Release, &r.State, &at, &raw); err != nil {
+			return nil, err
+		}
+		// PostgreSQL timestamptz rounds to microseconds. Preserve a planned
+		// time just before the exclusive close when comparing boundaries.
+		if r.PlannedAt.UnmarshalText([]byte(at)) != nil || decodeDocument("Requirement changes", raw, &r.Changes) != nil ||
+			r.Changes == nil || len(r.Changes) > 8 {
+			return nil, domain.ErrPublicationDenied
+		}
+		heads = append(heads, r)
+	}
+	return heads, rows.Err()
+}
+
 func (t mainlineTx) Requirements(ctx context.Context, after string, q mainline.RequirementFilter, limit int) ([]domain.RequirementSummary, error) {
 	var exists bool
 	if err := t.tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM delivery.projects WHERE tenant_id=$1 AND id=$2)`, t.auth.TenantID, t.auth.Resource.ID).Scan(&exists); err != nil {
@@ -54,16 +92,11 @@ func (t mainlineTx) Requirements(ctx context.Context, after string, q mainline.R
 	if !exists {
 		return nil, domain.ErrPublicationDenied
 	}
-	// Filter only after identifying the latest revision. A removed link must
-	// never resurrect a historical requirement in the live reverse lookup.
 	rows, err := t.tx.Query(ctx, `SELECT requirement_id,version,document->>'title',document->>'release',
- (document->>'plannedAt')::timestamptz,document->>'state',recorded_at FROM (
- SELECT DISTINCT ON (requirement_id) requirement_id,version,document,recorded_at
- FROM delivery.requirement_revisions
- WHERE tenant_id=$1 AND project_id=$2 AND requirement_id>$3
- ORDER BY requirement_id,version DESC) latest
- WHERE ($4::text='' OR document->'changes' @> jsonb_build_array(jsonb_build_object('runId',$4::text,'pipelineId',$5::text)))
- ORDER BY requirement_id LIMIT $6`, t.auth.TenantID, t.auth.Resource.ID, after, q.Run, q.Pipeline, limit)
+ document->>'plannedAt',document->>'state',recorded_at`+currentRequirements+
+		` AND ($4::text='' OR document->>'release'=$4)
+   AND ($5::text='' OR document->'changes' @> jsonb_build_array(jsonb_build_object('runId',$5::text,'pipelineId',$6::text)))
+ ORDER BY requirement_id LIMIT $7`, t.auth.TenantID, t.auth.Resource.ID, after, q.Release, q.Run, q.Pipeline, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -71,8 +104,12 @@ func (t mainlineTx) Requirements(ctx context.Context, after string, q mainline.R
 	var out []domain.RequirementSummary
 	for rows.Next() {
 		var item domain.RequirementSummary
-		if err := rows.Scan(&item.ID, &item.Version, &item.Title, &item.Release, &item.PlannedAt, &item.State, &item.UpdatedAt); err != nil {
+		var at string
+		if err := rows.Scan(&item.ID, &item.Version, &item.Title, &item.Release, &at, &item.State, &item.UpdatedAt); err != nil {
 			return nil, err
+		}
+		if item.PlannedAt.UnmarshalText([]byte(at)) != nil {
+			return nil, domain.ErrPublicationDenied
 		}
 		item.PlannedAt, item.UpdatedAt = item.PlannedAt.UTC(), item.UpdatedAt.UTC()
 		out = append(out, item)

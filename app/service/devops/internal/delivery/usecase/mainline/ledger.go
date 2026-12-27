@@ -34,6 +34,7 @@ type Timeline struct {
 
 type Transaction interface {
 	Requirement(context.Context, string, uint64, string) (RequirementRecord, error)
+	ReleaseRequirements(context.Context, devops.ResourceID, string) ([]domain.Requirement, error)
 	Requirements(context.Context, string, RequirementFilter, int) ([]domain.RequirementSummary, error)
 	SaveRequirement(context.Context, RequirementRecord) error
 	ChangeRows(context.Context, ChangeFilter, devops.ResourceID, ProjectChange, int) ([]ProjectChange, error)
@@ -158,7 +159,7 @@ func (l Ledger) Report(ctx context.Context, a port.Authorization, id devops.Reso
 				}
 			}
 			if c.Phase == domain.Deploying {
-				flow, _, err := tx.ReleaseFlow(ctx, state.ProjectID, "")
+				flow, _, err := currentRelease(ctx, tx, a.TenantID, state.ProjectID, "")
 				if err != nil {
 					return err
 				}

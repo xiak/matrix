@@ -40,6 +40,8 @@ type ReleaseActor struct {
 }
 
 type ReleaseView struct {
+	Plan        *domain.ReleasePlan  `json:"plan,omitempty"`
+	PlanStatus  string               `json:"planStatus,omitempty"`
 	Actors      []ReleaseActor       `json:"actors,omitempty"`
 	Project     devops.ResourceID    `json:"projectId"`
 	Version     uint64               `json:"version"`
@@ -58,7 +60,7 @@ type ReleaseView struct {
 
 func releaseView(f domain.ReleaseFlow, current []domain.ReleaseMember, now time.Time) ReleaseView {
 	state := f.Current(now, current)
-	v := ReleaseView{Project: f.Project, Version: f.Version, State: state, Graph: f.Graph, Author: f.Author, ActivatedBy: f.ActivatedBy, StartedBy: f.StartedBy, ApprovedBy: f.ApprovedBy, Reason: f.Reason, Digest: f.Digest, Expires: f.Expires, Steps: f.Steps(state), Candidates: []ReleaseCandidate{}}
+	v := ReleaseView{Plan: f.Plan, PlanStatus: f.PlanStatus(state, now), Project: f.Project, Version: f.Version, State: state, Graph: f.Graph, Author: f.Author, ActivatedBy: f.ActivatedBy, StartedBy: f.StartedBy, ApprovedBy: f.ApprovedBy, Reason: f.Reason, Digest: f.Digest, Expires: f.Expires, Steps: f.Steps(state), Candidates: []ReleaseCandidate{}}
 	members := current
 	if f.Digest != "" {
 		members = f.Members
@@ -165,6 +167,64 @@ func releaseSources(ctx context.Context, tx Transaction, project devops.Resource
 	return sources, nil
 }
 
+// Only planned batches include signed input digests in their frozen members.
+// Existing approval receipts must reproduce the exact bytes frozen at START.
+func verifyBatch(ctx context.Context, tenant devops.TenantID, sources []ReleaseSource, planned bool) ([]domain.ReleaseMember, error) {
+	members, err := verifyRelease(ctx, tenant, sources)
+	if err == nil && planned {
+		for i, src := range sources {
+			if len(src.Timeline.Deliveries) > 0 {
+				members[i].Input = src.Timeline.Deliveries[0].Candidate.Input
+			}
+		}
+	}
+	return members, err
+}
+
+// Read all heads in the same serializable snapshot as the batch. Comparing
+// just the pinned IDs would miss additions to the release after approval.
+func currentRelease(ctx context.Context, tx Transaction, tenant devops.TenantID, project devops.ResourceID, key string) (domain.ReleaseFlow, string, error) {
+	flow, prior, err := tx.ReleaseFlow(ctx, project, key)
+	if err != nil || flow.Plan == nil {
+		return flow, prior, err
+	}
+	heads, err := tx.ReleaseRequirements(ctx, project, flow.Plan.Release)
+	if err != nil {
+		return domain.ReleaseFlow{}, "", err
+	}
+	flow.PlanVerified = flow.Plan.Current(tenant, project, heads)
+	return flow, prior, nil
+}
+
+func authorizePlan(a port.Authorization, f domain.ReleaseFlow, start *domain.ReleaseCommand, authorize ProjectAuthorization) ([]string, error) {
+	if f.Plan == nil && (start == nil || start.Plan == nil) {
+		return nil, nil
+	}
+	read, err := requirementAccess(a, f.Project, authorize)
+	if err != nil {
+		return nil, err
+	}
+	decisions := []string{read.DecisionID}
+	runs := make([]devops.ResourceID, 0, len(f.Members))
+	if f.Plan != nil {
+		for _, m := range f.Members {
+			runs = append(runs, m.Run)
+		}
+	} else {
+		for _, in := range start.Inputs {
+			runs = append(runs, in.Run)
+		}
+	}
+	for _, run := range runs {
+		d, err := authorize.require(a, iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, run)
+		if err != nil {
+			return nil, err
+		}
+		decisions = append(decisions, d.DecisionID)
+	}
+	return decisions, nil
+}
+
 func (l Ledger) savedRelease(ctx context.Context, project devops.ResourceID, a port.Authorization, key string) (domain.ReleaseFlow, string, error) {
 	var flow domain.ReleaseFlow
 	var prior string
@@ -257,6 +317,9 @@ func (l Ledger) ProjectReview(ctx context.Context, project devops.ResourceID, a 
 		}
 	}
 	if allowed {
+		if _, err := authorizePlan(a, before, nil, authorize); err != nil {
+			return empty, err
+		}
 		_, readable, err := authorize.inspect(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project)
 		if err != nil {
 			return empty, err
@@ -267,7 +330,7 @@ func (l Ledger) ProjectReview(ctx context.Context, project devops.ResourceID, a 
 	}
 	out := ProjectReview{Project: project, Version: before.Version, Mode: releaseMode(before)}
 	err = l.Store.WithinMainline(ctx, a, func(tx Transaction, now time.Time) error {
-		flow, _, err := tx.ReleaseFlow(ctx, project, "")
+		flow, _, err := currentRelease(ctx, tx, a.TenantID, project, "")
 		if err != nil {
 			return err
 		}
@@ -292,7 +355,7 @@ func (l Ledger) ProjectReview(ctx context.Context, project devops.ResourceID, a 
 			if err != nil {
 				return err
 			}
-			members, err := verifyRelease(ctx, a.TenantID, sources)
+			members, err := verifyBatch(ctx, a.TenantID, sources, flow.Plan != nil)
 			if err != nil {
 				return err
 			}
@@ -512,6 +575,13 @@ func (l Ledger) release(ctx context.Context, credential string, project devops.R
 			}
 		}
 	}
+	if cutover == nil {
+		proof, err := authorizePlan(a, before, cmd, authorize)
+		if err != nil {
+			return out, err
+		}
+		decisions = append(decisions, proof...)
+	}
 	// Recheck the immutable APPROVE receipt using today's effective IAM
 	// policy. Neither the browser nor the execute user chooses a reviewer.
 	if cmd != nil && cmd.Action == "RELEASE" && before.Enforced && retry == "" && before.State == "APPROVED" {
@@ -532,7 +602,7 @@ func (l Ledger) release(ctx context.Context, credential string, project devops.R
 		decisions = append(decisions, before.ReviewDecision)
 	}
 	err = l.Store.WithinMainline(ctx, a, func(tx Transaction, now time.Time) error {
-		f, prior, err := tx.ReleaseFlow(ctx, project, keyDigest)
+		f, prior, err := currentRelease(ctx, tx, a.TenantID, project, keyDigest)
 		if err != nil {
 			return err
 		}
@@ -554,7 +624,8 @@ func (l Ledger) release(ctx context.Context, credential string, project devops.R
 		if err != nil {
 			return err
 		}
-		members, err := verifyRelease(ctx, a.TenantID, sources)
+		plannedStart := cmd != nil && prior == "" && cmd.Plan != nil
+		members, err := verifyBatch(ctx, a.TenantID, sources, f.Plan != nil || plannedStart)
 		if err != nil {
 			return err
 		}
@@ -568,7 +639,14 @@ func (l Ledger) release(ctx context.Context, credential string, project devops.R
 			}
 		}
 		if cmd != nil && prior == "" {
-			f, err = f.Apply(a.TenantID, a.Subject, *cmd, now, members)
+			var heads []domain.Requirement
+			if plannedStart {
+				heads, err = tx.ReleaseRequirements(ctx, project, cmd.Plan.Release)
+				if err != nil {
+					return err
+				}
+			}
+			f, err = f.Apply(a.TenantID, a.Subject, *cmd, now, members, heads)
 			if err != nil {
 				return err
 			}
@@ -647,7 +725,7 @@ func applyDeploymentGate(ctx context.Context, tx Transaction, now time.Time, t T
 	if t.Enrollment == nil || t.Enrollment.Target == (domain.DeliveryTarget{}) || len(t.Deliveries) == 0 || t.Deliveries[0].Phase != domain.Published {
 		return t, nil
 	}
-	f, _, err := tx.ReleaseFlow(ctx, t.ProjectID, "")
+	f, _, err := currentRelease(ctx, tx, t.Enrollment.Destination.Scope.TenantID, t.ProjectID, "")
 	if err != nil {
 		return Timeline{}, err
 	}
