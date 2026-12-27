@@ -185,6 +185,19 @@ managedservice 的首个 northbound bind 候选使用 `POST /managed-services/v1
 
 本切片复用 006 的 Role、Role boundary、RoleSession、凭据发行和唯一策略求值器；只有服务来源、模板/同意及 workload 绑定构成新的安全边界。它不新增可由客户写入的产品目录、不把 ServiceIdentity 直接当租户管理员、不开放跨 installation 通配，也不把服务模板政策混入客户自定义 Policy。
 
+### DevOps 执行器池的服务角色
+
+[授权声明](../../../api/iam/v1/enums.go)第 4 版把容量续报与只读发现分开。两种委托均限本账号单个 `DEVOPS_EXECUTOR_POOL` 实例。人员授权以指定工作负载实例为界，服务主体固定为安装中的 DevOps 服务，服务会话时长 60 秒。用户不能直接执行角色动作。两种角色不能互换，均无重新绑定、激活流水线或执行发布权限。
+
+| 当前模板 | 用户绑定、撤销权限 | 角色唯一权限 |
+| --- | --- | --- |
+| `devops.executor-pool-observer` v2 | `devops.executor-pool.service-role.bind`、`devops.executor-pool.service-role.unbind` | `devops.executor-pool.discover` |
+| `devops.executor-pool-heartbeat` v1 | `devops.executor-pool.heartbeat.bind`、`devops.executor-pool.heartbeat.unbind` | `devops.executor-pool.heartbeat` |
+
+只读观察 v1 保持第 3 版权限定义及原摘要。升级安装继续精确读取、使用和撤销已有授权，新授权使用当前模板。全新安装不插入历史同意。查询已知的历史模板引用仍需服务凭据、用户会话和该模板所对应角色的实例读取权。不存在绑定时返回未绑定。未知摘要或其他服务不获得查询权。新建策略仍须引用当前声明。
+
+[模板目录](../../../app/service/iam/internal/authority/service_role.go)最多返回 3 个内置当前版本和 99 个签名产品模板，保持 256 KiB 字节上限。其他 IAM 目录的分页边界不变。[真实 PostgreSQL 测试](../../../app/service/iam/internal/integration/http_postgres_test.go)验证用户退出后角色仍需逐次授权，错误池、不同用途、重新授权及发布均拒绝。产品侧运行和升级验收归 [FEAT-015](../devops/FEAT-015-delivery.md)。
+
 ### 对象与入口
 
 | 对象 | 最小字段/关系 | 所有权与可变性 |

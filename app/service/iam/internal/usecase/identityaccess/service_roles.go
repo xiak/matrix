@@ -699,6 +699,27 @@ func (service *Authority) ResolveWorkloadRoleBinding(ctx context.Context, servic
 		if err != nil {
 			return err
 		}
+		// A fresh installation omits retained-only templates. Resolve an
+		// exact archived reference as unbound only after the same role read
+		// decision as on an upgraded installation. This never creates a
+		// template, a role or a binding and cannot authorize an assumption.
+		if !found {
+			archive, e := authority.BuiltInServiceRoleTemplateArchive()
+			if e != nil {
+				return ErrUnavailable
+			}
+			for _, candidate := range archive {
+				if candidate.Reference() == q.Template {
+					for _, newer := range archive {
+						if newer.ID == candidate.ID && newer.Version > candidate.Version {
+							template, found = candidate, true
+							break
+						}
+					}
+					break
+				}
+			}
+		}
 		if !found || template.Reference() != q.Template || template.Spec.ServicePurpose != caller.Identity.Purpose {
 			return ErrForbidden
 		}

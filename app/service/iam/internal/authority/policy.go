@@ -780,6 +780,8 @@ func systemPolicyVersion(id iamv1.PolicyID, profiles []iamv1.AuthorizationProfil
 	case iamv1.SystemPolicyInstallationVerifier:
 		scope = iamv1.AuthorityScopeInstallationProbe
 		actions = []iamv1.Action{iamv1.ActionInstallationVerify}
+	case iamv1.SystemPolicyDevOpsPoolHeartbeat:
+		actions = []iamv1.Action{iamv1.ActionDevOpsExecutorPoolHeartbeat}
 	case iamv1.SystemPolicyDevOpsPoolObserver:
 		actions = []iamv1.Action{iamv1.ActionDevOpsExecutorPoolDiscover}
 	case iamv1.SystemPolicyManagedServiceInstallationReader:

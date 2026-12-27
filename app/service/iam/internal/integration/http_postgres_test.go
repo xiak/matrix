@@ -29762,13 +29762,16 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &directory) != nil || iamv1.ValidateServiceRoleTemplateList(directory) != nil {
 		t.Fatal("unavailable template directory", res.Code)
 	}
-	var template iamv1.ServiceRoleTemplate
+	var template, renewal iamv1.ServiceRoleTemplate
 	for _, item := range directory.Items {
+		if item.ID == "devops.executor-pool-heartbeat" {
+			renewal = item
+		}
 		if item.ID == "devops.executor-pool-observer" {
 			template = item
 		}
 	}
-	if template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
+	if template.Version != 2 || renewal.Version != 1 || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
 		t.Fatal("missing scoped DevOps template")
 	}
 	attach(template.Spec.PolicyVersion.PolicyID, 1, "pool-ceiling-direct", http.StatusForbidden)
@@ -29778,7 +29781,7 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 		r := performIAMWorkloadRoleBinding(t, handler, caller, root, command)
 		var access iamv1.ServiceLinkedRoleAccess
 		if r.Code != want || want == 200 && (json.Unmarshal(r.Body.Bytes(), &access) != nil || iamv1.ValidateServiceLinkedRoleAccess(access) != nil ||
-			len(access.Bindings) != 1 || access.Bindings[0].Workload != cmd.Authorization.Resource || access.Relation.Template != template.Reference()) {
+			len(access.Bindings) != 1 || access.Bindings[0].Workload != cmd.Authorization.Resource || access.Relation.Template != command.Template) {
 			t.Fatalf("pool consent %d want %d", r.Code, want)
 		}
 		return access
@@ -29825,6 +29828,18 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 	bind(service, serviceRoleBindingRequest(t, template, "another-pool", "foreign-consent"), http.StatusForbidden)
 	access := bind(service, cmd, http.StatusOK)
 	binding := access.Bindings[0]
+	heartbeatCmd := serviceRoleBindingRequest(t, renewal, pool, "checkout-renew")
+	bind(service, heartbeatCmd, http.StatusForbidden)
+	var permission iamv1.PolicyDetail
+	post("/v1/policies", iamv1.CreatePolicyRequest{DisplayName: "Renew checkout pool", RequestID: "renew-checkout-pool",
+		Document: iamv1.PolicyDocument{LanguageVersion: iamv1.PolicyLanguageVersion, Scope: iamv1.AuthorityScopeTenant,
+			Statements: []iamv1.PolicyStatement{{SID: "renew", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind},
+				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsExecutorPool, Match: iamv1.PolicyResourceExact, ID: pool}}}}}}, &permission, http.StatusCreated)
+	attach(permission.Policy.ID, permission.Policy.ResourceVersion, "pool-renew-authority", http.StatusOK)
+	renewalAccess := bind(service, heartbeatCmd, http.StatusOK)
+	if renewalAccess.Relation.Role.ID == access.Relation.Role.ID {
+		t.Fatal("independent grants shared one role")
+	}
 	resolve(service, root, query, 200, binding.ID)
 	other := query
 	other.Workload.ID = "different-pool"
@@ -29874,10 +29889,25 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 	}
 	check(observer.Credential, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ResourceDevOpsExecutorPool, pool, "observe-assigned", true, 200)
 	t.Logf("pool session and first decision after logout %s", time.Since(started))
+	check(observer.Credential, iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ResourceDevOpsExecutorPool, pool, "observer-renew", false, 200)
+	var session struct {
+		Credential string `json:"credential"`
+	}
+	renewalResponse := performIAMRequest(handler, http.MethodPost, "/v1/internal/service-role-sessions", service, mustIAMJSON(t, iamv1.AssumeServiceRoleRequest{BindingID: renewalAccess.Bindings[0].ID, RequestID: "renew-after-logout"}))
+	if renewalResponse.Code != 200 || json.Unmarshal(renewalResponse.Body.Bytes(), &session) != nil || session.Credential == "" {
+		t.Fatal("no renewal credential", renewalResponse.Code)
+	}
+	check(session.Credential, iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ResourceDevOpsExecutorPool, pool, "renew-same-pool", true, 200)
+	check(session.Credential, iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ResourceDevOpsExecutorPool, "another-pool", "renew-another-pool", false, 200)
+	check(session.Credential, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ResourceDevOpsExecutorPool, pool, "renew-observe", false, 200)
+	check(session.Credential, iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ResourceDevOpsExecutorPool, pool, "renew-rebind", false, 200)
+	check(session.Credential, iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, pool, "renew-activate", false, 200)
+	check(session.Credential, iamv1.ActionDevOpsReleaseExecute, iamv1.ResourceDevOpsProject, pool, "renew-release", false, 200)
 	check(observer.Credential, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ResourceDevOpsExecutorPool, "another-pool", "observe-foreign", false, 200)
 	check(observer.Credential, iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, pool, "observer-activate", false, 200)
 	check(observer.Credential, iamv1.ActionDevOpsReleaseReview, iamv1.ResourceDevOpsProject, pool, "observer-review", false, 200)
 	root = localRecoveryLogin(t, handler, "admin", changedAdminPassword, false)
+	check(root, iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ResourceDevOpsExecutorPool, pool, "person-renew", false, 200)
 	check(root, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ResourceDevOpsExecutorPool, pool, "person-observe", false, 200)
 	check(root, iamv1.ActionDevOpsReleaseExecute, iamv1.ResourceDevOpsProject, "checkout", "no-implicit-execute", false, 200)
 	// A single explicit review grant must not imply another command or project.

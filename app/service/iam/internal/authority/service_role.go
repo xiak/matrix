@@ -8,6 +8,7 @@ import (
 )
 
 const managedServiceInstallationReaderTemplateID iamv1.ServiceRoleTemplateID = "managedservice.installation-reader"
+const devOpsPoolHeartbeatTemplateID iamv1.ServiceRoleTemplateID = "devops.executor-pool-heartbeat"
 const devOpsPoolObserverTemplateID iamv1.ServiceRoleTemplateID = "devops.executor-pool-observer"
 
 // Advancing this Profile requires a new immutable template version.
@@ -28,12 +29,12 @@ func BuiltInServiceRoleTemplates() ([]iamv1.ServiceRoleTemplate, error) {
 	var result []iamv1.ServiceRoleTemplate
 	for _, template := range archive {
 		if template.ID == managedServiceInstallationReaderTemplateID && template.Version == 3 ||
-			template.ID == devOpsPoolObserverTemplateID && template.Version == 1 {
+			template.ID == devOpsPoolObserverTemplateID && template.Version == 2 || template.ID == devOpsPoolHeartbeatTemplateID && template.Version == 1 {
 			result = append(result, template)
 		}
 	}
 	slices.SortFunc(result, func(a, b iamv1.ServiceRoleTemplate) int { return cmp.Compare(a.ID, b.ID) })
-	if len(result) != 2 || iamv1.ValidateServiceRoleTemplateList(iamv1.ServiceRoleTemplateList{
+	if len(result) != 3 || iamv1.ValidateServiceRoleTemplateList(iamv1.ServiceRoleTemplateList{
 		APIVersion: iamv1.APIVersion, Kind: "ServiceRoleTemplateList", Items: result,
 	}) != nil {
 		return nil, ErrInvalidPolicyState
@@ -80,34 +81,54 @@ func BuiltInServiceRoleTemplateArchive() ([]iamv1.ServiceRoleTemplate, error) {
 		}
 		result = append(result, template)
 	}
-	observer, err := devOpsPoolObserver()
+	for version, revision := range []uint64{3, 4} {
+		observer, err := devOpsPoolRole(devOpsPoolObserverTemplateID, iamv1.SystemPolicyDevOpsPoolObserver, uint64(version+1), revision,
+			"DevOpsPoolObserver", "Reads capacity and status of one explicitly delegated DevOps executor pool.",
+			iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, observer)
+	}
+	heartbeat, err := devOpsPoolRole(devOpsPoolHeartbeatTemplateID, iamv1.SystemPolicyDevOpsPoolHeartbeat, 1, 4,
+		"DevOpsPoolHeartbeat", "Renews signed capacity for one explicitly delegated DevOps executor pool.",
+		iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind)
 	if err != nil {
 		return nil, err
 	}
-	result = append(result, observer)
+	result = append(result, heartbeat)
 	return cloneServiceRoleTemplates(result), nil
 }
 
-// Version 1 is pinned to the first role-capable profile. A profile advance
+// Each version is pinned to its original profile. A profile advance
 // must preserve the original ceiling for existing consent.
-func devOpsPoolObserver() (iamv1.ServiceRoleTemplate, error) {
-	ceiling, err := SystemPolicyVersion(iamv1.SystemPolicyDevOpsPoolObserver)
+func devOpsPoolRole(id iamv1.ServiceRoleTemplateID, policy iamv1.PolicyID, version, revision uint64, name, description string, bind, unbind iamv1.Action) (iamv1.ServiceRoleTemplate, error) {
+	var profiles []iamv1.AuthorizationProfile
+	for _, p := range append(iamv1.HistoricalAuthorizationProfiles(), iamv1.AllAuthorizationProfiles()...) {
+		if p.Product == iamv1.ProductDevOps && p.Revision == revision {
+			profiles = append(profiles, p)
+		}
+	}
+	if len(profiles) != 1 {
+		return iamv1.ServiceRoleTemplate{}, ErrInvalidPolicyState
+	}
+	ceiling, err := systemPolicyVersion(policy, profiles)
 	if err != nil || ceiling.Compilation == nil || len(ceiling.Compilation.Profiles) != 1 ||
-		ceiling.Compilation.Profiles[0].Product != iamv1.ProductDevOps || ceiling.Compilation.Profiles[0].Revision != 3 {
+		ceiling.Compilation.Profiles[0].Product != iamv1.ProductDevOps || ceiling.Compilation.Profiles[0].Revision != revision {
 		return iamv1.ServiceRoleTemplate{}, ErrInvalidPolicyState
 	}
 	spec := iamv1.ServiceRoleTemplateSpec{
 		Product: iamv1.ProductDevOps, ServicePurpose: iamv1.ServiceDevOps,
-		RoleName: "DevOpsPoolObserver", RoleDescription: "Reads capacity and status of one explicitly delegated DevOps executor pool.",
+		RoleName: name, RoleDescription: description,
 		PolicyVersion: iamv1.PolicyVersionReference{PolicyID: ceiling.PolicyID, VersionID: ceiling.ID, ContentDigest: ceiling.ContentDigest},
 		Workloads: []iamv1.ServiceRoleWorkloadSpec{{ResourceKind: iamv1.ResourceDevOpsExecutorPool,
-			BindAction: iamv1.ActionDevOpsExecutorPoolRoleBind, UnbindAction: iamv1.ActionDevOpsExecutorPoolRoleUnbind}},
+			BindAction: bind, UnbindAction: unbind}},
 		MaxSessionDurationSeconds: iamv1.MinRoleSessionDurationSeconds,
 	}
 	_, digest, err := iamv1.CanonicalizeServiceRoleTemplateSpec(spec)
-	template := iamv1.ServiceRoleTemplate{APIVersion: iamv1.APIVersion, Kind: "ServiceRoleTemplate", ID: devOpsPoolObserverTemplateID,
-		Version: 1, Spec: spec, ContentDigest: digest, Status: iamv1.ServiceRoleTemplateActive}
-	if err != nil || iamv1.CheckServiceRoleTemplate(template, iamv1.AllAuthorizationProfiles()) != nil {
+	template := iamv1.ServiceRoleTemplate{APIVersion: iamv1.APIVersion, Kind: "ServiceRoleTemplate", ID: id,
+		Version: version, Spec: spec, ContentDigest: digest, Status: iamv1.ServiceRoleTemplateActive}
+	if err != nil || iamv1.CheckServiceRoleTemplate(template, profiles) != nil {
 		return iamv1.ServiceRoleTemplate{}, ErrInvalidPolicyState
 	}
 	return template, nil

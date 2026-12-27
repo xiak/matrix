@@ -319,35 +319,38 @@ const (
 	ActionPaaSDeploymentRead              Action = "paas.deployment.read"
 	ActionPaaSOperationRead               Action = "paas.operation.read"
 
-	ActionDevOpsProjectCreate            Action = "devops.project.create"
-	ActionDevOpsProjectRead              Action = "devops.project.read"
-	ActionDevOpsSourceConnectionCreate   Action = "devops.source-connection.create"
-	ActionDevOpsSourceConnectionRead     Action = "devops.source-connection.read"
-	ActionDevOpsSourceConnectionUpdate   Action = "devops.source-connection.update"
-	ActionDevOpsSourceConnectionRecheck  Action = "devops.source-connection.recheck"
-	ActionDevOpsRepositoryBindingCreate  Action = "devops.repository-binding.create"
-	ActionDevOpsRepositoryBindingRead    Action = "devops.repository-binding.read"
-	ActionDevOpsRepositoryBindingUpdate  Action = "devops.repository-binding.update"
-	ActionDevOpsRepositoryBindingRecheck Action = "devops.repository-binding.recheck"
-	ActionDevOpsPipelineCreate           Action = "devops.pipeline.create"
-	ActionDevOpsPipelineRead             Action = "devops.pipeline.read"
-	ActionDevOpsPipelineUpdate           Action = "devops.pipeline.update"
-	ActionDevOpsPipelineActivate         Action = "devops.pipeline.activate"
-	ActionDevOpsExecutorPoolDiscover     Action = "devops.executor-pool.discover"
-	ActionDevOpsExecutorPoolRoleBind     Action = "devops.executor-pool.service-role.bind"
-	ActionDevOpsExecutorPoolRoleUnbind   Action = "devops.executor-pool.service-role.unbind"
-	ActionDevOpsReleaseEdit              Action = "devops.release.edit"
-	ActionDevOpsReleaseActivate          Action = "devops.release.activate"
-	ActionDevOpsReleaseStart             Action = "devops.release.start"
-	ActionDevOpsReleaseReview            Action = "devops.release.review"
-	ActionDevOpsReleaseExecute           Action = "devops.release.execute"
-	ActionDevOpsReleaseCancel            Action = "devops.release.cancel"
-	ActionDevOpsReleaseReset             Action = "devops.release.reset"
-	ActionDevOpsReleaseRollback          Action = "devops.release.rollback"
-	ActionDevOpsRunRead                  Action = "devops.run.read"
-	ActionDevOpsRunReplay                Action = "devops.run.replay"
-	ActionDevOpsRunCancel                Action = "devops.run.cancel"
-	ActionDevOpsLogRead                  Action = "devops.log.read"
+	ActionDevOpsProjectCreate               Action = "devops.project.create"
+	ActionDevOpsProjectRead                 Action = "devops.project.read"
+	ActionDevOpsSourceConnectionCreate      Action = "devops.source-connection.create"
+	ActionDevOpsSourceConnectionRead        Action = "devops.source-connection.read"
+	ActionDevOpsSourceConnectionUpdate      Action = "devops.source-connection.update"
+	ActionDevOpsSourceConnectionRecheck     Action = "devops.source-connection.recheck"
+	ActionDevOpsRepositoryBindingCreate     Action = "devops.repository-binding.create"
+	ActionDevOpsRepositoryBindingRead       Action = "devops.repository-binding.read"
+	ActionDevOpsRepositoryBindingUpdate     Action = "devops.repository-binding.update"
+	ActionDevOpsRepositoryBindingRecheck    Action = "devops.repository-binding.recheck"
+	ActionDevOpsPipelineCreate              Action = "devops.pipeline.create"
+	ActionDevOpsPipelineRead                Action = "devops.pipeline.read"
+	ActionDevOpsPipelineUpdate              Action = "devops.pipeline.update"
+	ActionDevOpsPipelineActivate            Action = "devops.pipeline.activate"
+	ActionDevOpsExecutorPoolHeartbeat       Action = "devops.executor-pool.heartbeat"
+	ActionDevOpsExecutorPoolHeartbeatBind   Action = "devops.executor-pool.heartbeat.bind"
+	ActionDevOpsExecutorPoolHeartbeatUnbind Action = "devops.executor-pool.heartbeat.unbind"
+	ActionDevOpsExecutorPoolDiscover        Action = "devops.executor-pool.discover"
+	ActionDevOpsExecutorPoolRoleBind        Action = "devops.executor-pool.service-role.bind"
+	ActionDevOpsExecutorPoolRoleUnbind      Action = "devops.executor-pool.service-role.unbind"
+	ActionDevOpsReleaseEdit                 Action = "devops.release.edit"
+	ActionDevOpsReleaseActivate             Action = "devops.release.activate"
+	ActionDevOpsReleaseStart                Action = "devops.release.start"
+	ActionDevOpsReleaseReview               Action = "devops.release.review"
+	ActionDevOpsReleaseExecute              Action = "devops.release.execute"
+	ActionDevOpsReleaseCancel               Action = "devops.release.cancel"
+	ActionDevOpsReleaseReset                Action = "devops.release.reset"
+	ActionDevOpsReleaseRollback             Action = "devops.release.rollback"
+	ActionDevOpsRunRead                     Action = "devops.run.read"
+	ActionDevOpsRunReplay                   Action = "devops.run.replay"
+	ActionDevOpsRunCancel                   Action = "devops.run.cancel"
+	ActionDevOpsLogRead                     Action = "devops.log.read"
 
 	ActionManagedServiceOfferingRead             Action = "managedservice.offering.read"
 	ActionManagedServiceDefinitionRead           Action = "managedservice.service-definition.read"
@@ -551,7 +554,7 @@ func BootstrapServicePurposes() []ServicePurpose {
 var authorizationProfiles = authorizationProfilesForBuild([]AuthorizationProfile{
 	iamEnterpriseDirectoryProfile(),
 	paasProfileRevisionFifteen,
-	devOpsProfileRevisionThree,
+	devOpsProfileRevisionFour,
 	managedServiceProfileRevisionEight,
 	auditProfileRevisionFour,
 	declaredProductProfile(ProductPlatform, ServicePlatform, 1,
@@ -608,7 +611,7 @@ var iamProfileRevisionOne = declaredProductProfile(ProductIAM, ServiceIAM, 1,
 )
 
 func HistoricalAuthorizationProfiles() []AuthorizationProfile {
-	return []AuthorizationProfile{cloneAuthorizationProfile(iamProfileRevisionOne), iamRoleManagementProfile(), iamRoleSessionProfile(), iamRoleSessionManagementProfile(), iamAccessKeyManagementProfile(), iamSecuritySettingsReadProfile(), iamSecuritySettingsProfile(), iamServiceRoleProfile(), iamSecurityReportProfile(), iamAccessAnalyzerProfile(), iamAccessFindingProfile(), iamAccessDispositionProfile(), iamPolicyAttachmentChangeProfile(), cloneAuthorizationProfile(paasProfileRevisionOne), cloneAuthorizationProfile(paasProfileRevisionTwo), cloneAuthorizationProfile(paasProfileRevisionThree), cloneAuthorizationProfile(paasProfileRevisionFour), cloneAuthorizationProfile(paasProfileRevisionFive), cloneAuthorizationProfile(paasProfileRevisionSix), cloneAuthorizationProfile(paasProfileRevisionSeven), cloneAuthorizationProfile(paasProfileRevisionEight), cloneAuthorizationProfile(paasProfileRevisionNine), cloneAuthorizationProfile(paasProfileRevisionTen), cloneAuthorizationProfile(paasProfileRevisionEleven), cloneAuthorizationProfile(paasProfileRevisionTwelve), cloneAuthorizationProfile(paasProfileRevisionThirteen), cloneAuthorizationProfile(managedServiceProfileRevisionOne), cloneAuthorizationProfile(managedServiceProfileRevisionTwo), cloneAuthorizationProfile(managedServiceProfileRevisionThree), cloneAuthorizationProfile(managedServiceProfileRevisionFour), cloneAuthorizationProfile(managedServiceProfileRevisionFive), cloneAuthorizationProfile(managedServiceProfileRevisionSix), cloneAuthorizationProfile(managedServiceProfileRevisionSeven), cloneAuthorizationProfile(auditProfileRevisionOne), cloneAuthorizationProfile(auditProfileRevisionTwo), cloneAuthorizationProfile(auditProfileRevisionThree), cloneAuthorizationProfile(devOpsProfileRevisionTwo)}
+	return []AuthorizationProfile{cloneAuthorizationProfile(iamProfileRevisionOne), iamRoleManagementProfile(), iamRoleSessionProfile(), iamRoleSessionManagementProfile(), iamAccessKeyManagementProfile(), iamSecuritySettingsReadProfile(), iamSecuritySettingsProfile(), iamServiceRoleProfile(), iamSecurityReportProfile(), iamAccessAnalyzerProfile(), iamAccessFindingProfile(), iamAccessDispositionProfile(), iamPolicyAttachmentChangeProfile(), cloneAuthorizationProfile(paasProfileRevisionOne), cloneAuthorizationProfile(paasProfileRevisionTwo), cloneAuthorizationProfile(paasProfileRevisionThree), cloneAuthorizationProfile(paasProfileRevisionFour), cloneAuthorizationProfile(paasProfileRevisionFive), cloneAuthorizationProfile(paasProfileRevisionSix), cloneAuthorizationProfile(paasProfileRevisionSeven), cloneAuthorizationProfile(paasProfileRevisionEight), cloneAuthorizationProfile(paasProfileRevisionNine), cloneAuthorizationProfile(paasProfileRevisionTen), cloneAuthorizationProfile(paasProfileRevisionEleven), cloneAuthorizationProfile(paasProfileRevisionTwelve), cloneAuthorizationProfile(paasProfileRevisionThirteen), cloneAuthorizationProfile(managedServiceProfileRevisionOne), cloneAuthorizationProfile(managedServiceProfileRevisionTwo), cloneAuthorizationProfile(managedServiceProfileRevisionThree), cloneAuthorizationProfile(managedServiceProfileRevisionFour), cloneAuthorizationProfile(managedServiceProfileRevisionFive), cloneAuthorizationProfile(managedServiceProfileRevisionSix), cloneAuthorizationProfile(managedServiceProfileRevisionSeven), cloneAuthorizationProfile(auditProfileRevisionOne), cloneAuthorizationProfile(auditProfileRevisionTwo), cloneAuthorizationProfile(auditProfileRevisionThree), cloneAuthorizationProfile(devOpsProfileRevisionTwo), cloneAuthorizationProfile(devOpsProfileRevisionThree)}
 }
 
 // Revision one remains archived because compiled policy content and decisions
@@ -722,6 +725,20 @@ var devOpsProfileRevisionTwo = workspaceReadProfile(devOpsProfileRevisionOne,
 
 // Keep workload discovery disjoint from user operations. Neither a pipeline
 // activation nor a service session implies permission to release a project.
+var devOpsProfileRevisionFour = func() AuthorizationProfile {
+	profile := cloneAuthorizationProfile(devOpsProfileRevisionThree)
+	profile.Revision++
+	for _, action := range []Action{ActionDevOpsExecutorPoolHeartbeatBind, ActionDevOpsExecutorPoolHeartbeatUnbind, ActionDevOpsExecutorPoolHeartbeat} {
+		declaration := declaredProfileAction(action, ResourceDevOpsExecutorPool, AuthorityScopeTenant, "", []AuthorizationResourceShape{{Mode: AuthorizationResourceInstance}})
+		declaration.SubjectTypes = []SubjectType{SubjectUser}
+		if action == ActionDevOpsExecutorPoolHeartbeat {
+			declaration.SubjectTypes = []SubjectType{SubjectRole}
+		}
+		profile.Actions = append(profile.Actions, declaration)
+	}
+	return profile
+}()
+
 var devOpsProfileRevisionThree = func() AuthorizationProfile {
 	profile := cloneAuthorizationProfile(devOpsProfileRevisionTwo)
 	profile.Revision++
