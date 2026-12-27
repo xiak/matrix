@@ -120,7 +120,8 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
   });
 
 it("checks the saved empty flow even with unsaved pipelines and keeps the reload confirmation", async () => {
-  const f = service(empty, { ...preview, currentAction: "devops.project.create", pipelineCount: 0, version: 0 }, 409, draft);
+  const f = service(empty, { ...preview, currentAction: "devops.project.create", pipelineCount: 0, version: 0 }, 409, draft,
+    { ...preview, version: draft.version });
   render(view());
   await stage("EMPTY");
   fireEvent.click(document.querySelector("[data-template=conditional]")!);
@@ -136,6 +137,8 @@ it("checks the saved empty flow even with unsaved pipelines and keeps the reload
   fireEvent.click(document.querySelector("[data-confirm=reload]")!);
   await stage("DRAFT");
   expect(f.mock.calls[3]?.[0]).toBe(installedRoutes.devops + "projects/shop/release-flow");
+  await previewState("ready");
+  expect(f.mock.calls[4]?.[0]).toBe(installedRoutes.devops + "projects/shop/release-permissions");
   expect(f.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
 });
 
@@ -204,7 +207,7 @@ it("counts each bound pipeline only once in a saved draft even with incomplete c
 it("rejects a different project, unexpected mode, inconsistent counts and malformed grants", async () => {
   const first = preview.permissions[0]!;
   const rest = preview.permissions.slice(1);
-  const invalid = [{ projectId: "other" }, { mode: "ENFORCED" }, { currentGranted: "true" }, { version: -1 },
+  const invalid = [{ projectId: "other" }, { mode: "UNKNOWN" }, { currentGranted: "true" }, { version: -1 },
     { pipelineCount: 1 }, { currentAction: "devops.project.create" }, { permissions: rest }, { unknown: true },
     { permissions: preview.permissions.slice().reverse() }, { permissions: [rest[0], ...rest] },
     { permissions: [{ ...first, granted: "false" }, ...rest] }, { permissions: [{ ...first, extra: true }, ...rest] }];
@@ -215,6 +218,222 @@ it("rejects a different project, unexpected mode, inconsistent counts and malfor
     await expect(releasePermissions(installedRoutes, saved, "subject", signal)).rejects.toThrow("INVALID_RELEASE_FLOW");
   }
 });
+
+const eligible = {
+  ...preview, version: draft.version, currentGranted: true,
+  permissions: preview.permissions.map(({ action }) => ({ action, granted: action === "devops.release.activate" }))
+};
+const applied = { projectId: project.id, version: draft.version, mode: "ENFORCED" };
+const enforced = { ...eligible, ...applied, currentGranted: false };
+const mode = () => document.querySelector("[data-release-permissions]")?.getAttribute("data-permission-mode");
+const submitEnforcement = () => document.querySelector<HTMLButtonElement>("[data-confirm=enforce-permissions]")!;
+async function openPermissions() {
+  fireEvent.click(action("preview-permissions"));
+  await previewState("ready");
+}
+function enforce() {
+  fireEvent.click(action("enforce-permissions"));
+  choose("confirm-project-id", project.id);
+  fireEvent.click(submitEnforcement());
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "requires a fresh exact project ID, commits once and reads back actual grants via $devops", async (routes) => {
+    const f = service(draft, eligible, applied, enforced);
+    render(<LocaleProvider><ReleaseComposer project={project} pipelines={pipelines} routes={routes}
+      credential="subject" onBack={() => {}} salesClosed={false} onExpired={expire} /></LocaleProvider>);
+    await stage("DRAFT");
+    expect(f).toHaveBeenCalledTimes(1);
+    await openPermissions();
+    expect(mode()).toBe("PREVIEW");
+    fireEvent.click(action("enforce-permissions"));
+    const input = document.querySelector<HTMLInputElement>("[name=confirm-project-id]")!;
+    expect(document.activeElement).toBe(input);
+    expect(screen.getByRole("dialog").textContent).toContain("无法切回");
+    for (const value of ["", "Shop", " shop", "shop ", "other"]) {
+      choose("confirm-project-id", value);
+      expect(submitEnforcement().disabled).toBe(true);
+    }
+    choose("confirm-project-id", "shop");
+    expect(submitEnforcement().disabled).toBe(false);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(document.activeElement).toBe(action("enforce-permissions"));
+    expect(f).toHaveBeenCalledTimes(2);
+    fireEvent.click(action("enforce-permissions"));
+    expect(submitEnforcement().disabled).toBe(true);
+    choose("confirm-project-id", "shop");
+    fireEvent.click(submitEnforcement());
+    await previewState("ready");
+    expect(mode()).toBe("ENFORCED");
+    expect(action("enforce-permissions")).toBeNull();
+    expect(document.querySelector("[name=confirm-project-id]")).toBeNull();
+    expect(screen.getByRole("dialog").textContent).toContain("仅供对照");
+    expect(screen.getByRole("dialog").textContent).toContain("不能替代审批权");
+    expect(document.querySelector('[data-current-action][data-granted=false]')).toBeTruthy();
+    expect(document.querySelectorAll("[data-permission]")).toHaveLength(8);
+    expect(document.querySelector('[data-permission="devops.release.review"][data-granted=false]')).toBeTruthy();
+    const url = routes.devops + "projects/shop/release-permissions";
+    expect(f.mock.calls.slice(1).map(([path, init]) => [path, init.method])).toEqual([[url, "GET"], [url, "POST"], [url, "GET"]]);
+    const write = f.mock.calls[2]![1];
+    expect(write.headers).toMatchObject({ Authorization: "Bearer subject", "Content-Type": "application/json",
+      "Idempotency-Key": expect.stringMatching(/^console-[a-f0-9]{32}$/) });
+    expect(JSON.parse(write.body)).toEqual({ action: "ENFORCE", expectedVersion: 1, confirmProjectId: project.id });
+    expect(action("ACTIVATE").disabled).toBe(false);
+  });
+
+it("uses project creation as the old check for an empty flow and never saves the suggested template", async () => {
+  const before = { ...eligible, version: 0, pipelineCount: 0, currentAction: "devops.project.create" };
+  const f = service(empty, before, { ...applied, version: 0 }, { ...before, mode: "ENFORCED" });
+  render(view());
+  await stage("EMPTY");
+  await openPermissions();
+  enforce();
+  await previewState("ready");
+  expect(mode()).toBe("ENFORCED");
+  expect(JSON.parse(f.mock.calls[2]![1].body).expectedVersion).toBe(0);
+  expect(f.mock.calls.filter(([path]) => path.endsWith("release-flow"))).toHaveLength(1);
+  expect(action("SAVE").disabled).toBe(false);
+});
+
+it.each([
+  { reason: "legacy grant missing", access: { ...eligible, currentGranted: false } },
+  { reason: "activation missing", access: { ...eligible, permissions: preview.permissions } },
+  { reason: "already enforced", access: { ...eligible, mode: "ENFORCED" } },
+  { reason: "flow armed", access: { ...eligible, version: armed.version } },
+  { reason: "sales closed", access: eligible },
+  { reason: "dirty draft", access: eligible }
+])("keeps enforcement unavailable for $reason without changing command access", async ({ reason, access }) => {
+  const saved = reason === "flow armed" ? armed : draft;
+  const f = service(saved, access);
+  render(view(reason === "sales closed"));
+  await stage(saved.state);
+  if (reason === "dirty draft") fireEvent.click(document.querySelector("[data-add=VERIFY]")!);
+  const command = saved === armed ? "START" : "ACTIVATE";
+  const disabled = action(command).disabled;
+  await openPermissions();
+  expect(action("enforce-permissions")).toBeNull();
+  expect(action(command).disabled).toBe(disabled);
+  expect(document.querySelectorAll("[data-permission]")).toHaveLength(8);
+  expect(f).toHaveBeenCalledTimes(2);
+});
+
+it("reloads a conflicting flow before grants and never replays the write on a changed graph", async () => {
+  const f = service(draft, eligible, 409, armed, { ...eligible, version: armed.version });
+  render(view());
+  await stage("DRAFT");
+  await openPermissions();
+  enforce();
+  await previewState("changed");
+  expect(document.querySelector("[data-granted]")).toBeNull();
+  expect(action("enforce-permissions")).toBeNull();
+  fireEvent.click(action("reload-flow"));
+  await stage("ARMED");
+  await previewState("ready");
+  expect(action("enforce-permissions")).toBeNull();
+  expect(f.mock.calls.slice(3).map(([url, init]) => [url.split("/").pop(), init.method]))
+    .toEqual([["release-flow", "GET"], ["release-permissions", "GET"]]);
+});
+
+it("keeps the acknowledged mode but no earlier grants while rechecking, then clears the project on denial", async () => {
+  const f = service(draft, eligible, applied);
+  let finish!: (response: Response) => void;
+  f.mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; }));
+  render(view());
+  await stage("DRAFT");
+  await openPermissions();
+  enforce();
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(4));
+  await previewState("loading");
+  expect(mode()).toBe("ENFORCED");
+  expect(document.querySelector("[data-granted]")).toBeNull();
+  expect(action("enforce-permissions")).toBeNull();
+  await act(async () => finish(Response.json({}, { status: 403 })));
+  expect(action("preview-permissions")).toBeNull();
+  expect(document.querySelector("[data-release-permissions]")).toBeNull();
+  expect(document.querySelector("[data-permission-mode]")).toBeNull();
+});
+
+it("retains only the acknowledged mode when the readback fails or still says preview", async () => {
+  const f = service(draft, eligible, applied, 503, eligible, enforced);
+  render(view());
+  await stage("DRAFT");
+  await openPermissions();
+  enforce();
+  await previewState("applied");
+  for (let i = 0; i < 2; i++) {
+    expect(mode()).toBe("ENFORCED");
+    expect(document.querySelector("[data-granted]")).toBeNull();
+    expect(action("enforce-permissions")).toBeNull();
+    expect(screen.queryByText("private backend detail")).toBeNull();
+    fireEvent.click(action("refresh-permissions"));
+    await previewState(i ? "ready" : "applied");
+  }
+  expect(mode()).toBe("ENFORCED");
+  expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+it.each([401, 403])("clears access to the flow and permissions on %i at enforcement", async (status) => {
+  const f = service(draft, eligible, status);
+  render(view());
+  await stage("DRAFT");
+  await openPermissions();
+  enforce();
+  await waitFor(() => expect(action("preview-permissions")).toBeNull());
+  expect(action("ACTIVATE")).toBeNull();
+  expect(document.querySelector("[data-permission]")).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(expire).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+it("re-queries and requires a fresh confirmation with the same key after an uncertain result", async () => {
+  const f = service(draft, eligible);
+  let finish!: (response: Response) => void;
+  f.mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; }))
+    .mockResolvedValueOnce(Response.json(eligible)).mockResolvedValueOnce(Response.json(applied)).mockResolvedValueOnce(Response.json(enforced));
+  render(view());
+  await stage("DRAFT");
+  await openPermissions();
+  vi.useFakeTimers();
+  try {
+    enforce();
+    expect(submitEnforcement().disabled).toBe(true);
+    fireEvent.click(submitEnforcement());
+    fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(31000); });
+  } finally { vi.useRealTimers(); }
+  await previewState("unknown");
+  expect(mode()).toBeNull();
+  expect(action("enforce-permissions")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(3);
+  expect(f.mock.calls[2]![1].signal.aborted).toBe(true);
+  fireEvent.click(screen.getByLabelText("关闭权限预览"));
+  await openPermissions();
+  expect(submitEnforcement()).toBeNull();
+  enforce();
+  await previewState("ready");
+  expect(mode()).toBe("ENFORCED");
+  const writes = f.mock.calls.filter(([, init]) => init.method === "POST");
+  expect(writes).toHaveLength(2);
+  expect(writes[0]![1].headers["Idempotency-Key"]).toEqual(writes[1]![1].headers["Idempotency-Key"]);
+  await act(async () => finish(Response.json({}, { status: 401 })));
+  expect(expire).not.toHaveBeenCalled();
+  expect(mode()).toBe("ENFORCED");
+});
+
+it.each([{ mode: "PREVIEW" }, { version: 2 }, { projectId: "other" }, { extra: true }])(
+  "never acknowledges an invalid enforcement response %j", async (invalid) => {
+    const f = service(draft, eligible, { ...applied, ...invalid });
+    render(view());
+    await stage("DRAFT");
+    await openPermissions();
+    enforce();
+    await previewState("unknown");
+    expect(mode()).toBeNull();
+    expect(document.querySelector("[data-granted]")).toBeNull();
+    expect(f).toHaveBeenCalledTimes(3);
+  });
 
 it("edits a conditional graph without a mouse and keeps disconnected drafts unarmed", async () => {
   const f = service(empty, draft);

@@ -109,7 +109,7 @@ export async function releaseFlow(routes: DeliveryRoutes, project: string, crede
 
 export const releaseActions = ["edit", "activate", "start", "review", "execute", "cancel", "reset", "rollback"] as const;
 export type ReleasePermissions = {
-  projectId: string; version: number; mode: "PREVIEW"; pipelineCount: number;
+  projectId: string; version: number; mode: "PREVIEW" | "ENFORCED"; pipelineCount: number;
   currentAction: "devops.pipeline.activate" | "devops.project.create"; currentGranted: boolean;
   permissions: { action: `devops.release.${typeof releaseActions[number]}`; granted: boolean }[];
 };
@@ -120,7 +120,7 @@ export async function releasePermissions(routes: DeliveryRoutes, saved: ReleaseF
     routes.devops + "projects/" + saved.projectId + "/release-permissions",
     { signal, method: "GET", headers: { Authorization: "Bearer " + credential } }
   );
-  if (status !== 200 || !body || Object.keys(body).length !== 7 || body.mode !== "PREVIEW" ||
+  if (status !== 200 || !body || Object.keys(body).length !== 7 || (body.mode !== "PREVIEW" && body.mode !== "ENFORCED") ||
       body.projectId !== saved.projectId || !Number.isSafeInteger(body.version) || body.version < 0 ||
       !Number.isSafeInteger(body.pipelineCount) || body.pipelineCount < 0 || typeof body.currentGranted !== "boolean" ||
       body.currentAction !== (body.pipelineCount ? "devops.pipeline.activate" : "devops.project.create") ||
@@ -130,4 +130,22 @@ export async function releasePermissions(routes: DeliveryRoutes, saved: ReleaseF
   if (body.version !== saved.version) return "changed";
   if (body.pipelineCount !== memberPipelines(saved.graph).size) reject();
   return body;
+}
+
+export async function enforceReleasePermissions(routes: DeliveryRoutes, saved: ReleaseFlow, credential: string,
+  signal: AbortSignal, confirmProjectId: string, key: string) {
+  const { projectId, version, state } = saved;
+  if (!id(projectId) || confirmProjectId !== projectId || !credential || !key ||
+      (state !== "EMPTY" && state !== "DRAFT") || !Number.isSafeInteger(version) || version < 0) reject();
+  const { body, status } = await requestJSONResponse<Pick<ReleasePermissions, "projectId" | "version" | "mode">>(
+    routes.devops + "projects/" + projectId + "/release-permissions", {
+      signal, method: "POST",
+      headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json", "Idempotency-Key": key },
+      body: JSON.stringify({ action: "ENFORCE", expectedVersion: version, confirmProjectId })
+    }
+  );
+  // Enforcing project permissions does not change the saved graph or its version.
+  if (status !== 200 || !body || Object.keys(body).length !== 3 || body.projectId !== projectId ||
+      body.version !== version || body.mode !== "ENFORCED") reject();
+  return body.mode;
 }

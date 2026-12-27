@@ -24,6 +24,7 @@
 }
 .composer p { margin: 0; line-height: 1.6; }
 .composer strong, .batch summary:hover { color: var(--xiak-color-text-strong); }
+.permissionDialog { display: contents; }
 .preview {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -33,6 +34,10 @@
 .preview .info { flex-wrap: nowrap; }
 .preview .info > div { min-width: 0; }
 .preview .info button { flex: none; }
+.permissionMode { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .5rem; margin-bottom: .25rem; }
+.permissionMode strong { min-width: 0; }
+.projectId { display: grid; gap: .3rem; font-size: var(--xiak-font-size-small); color: var(--xiak-color-text-muted); }
+.projectId code { color: var(--xiak-color-text-strong); font-size: var(--xiak-font-size-body); white-space: normal; overflow-wrap: anywhere; }
 .preview > button { justify-self: start; }
 .preview section + section { border-top: var(--xiak-border-subtle); padding-top: var(--xiak-spacing-comfortable); }
 .preview h3 {
