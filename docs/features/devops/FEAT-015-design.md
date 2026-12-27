@@ -381,10 +381,12 @@ flowchart LR
 
 首个切片限定一个账号中一个源连接下的一个执行器池。用户退出后，服务可以独立读取最近一次签名的容量记录。在线标志取决于观测是否在 45 秒内，委托本身不会刷新心跳。后台心跳、任务领取和签署回执需另行接入和验收。
 
-- **确定委托对象**　[执行器池](../../../app/service/devops/internal/delivery/domain/registration.go)按租户、连接、所属用户、池和签名公钥生成稳定的工作负载标识。`GET /v1/source-connections/{sourceConnectionId}/pool-delegation` 读取服务端已核准的容量、策略和 IAM 模板。更换账号、主体、连接、池或公钥后，旧授权无法访问新对象。
-- **取得同意**　同路径 POST 仅允许 `BIND` 或 `REVOKE`。需要原连接更新权、[IAM 工作负载角色](../../../api/iam/v1/service_role.go)管理权以及该 `DEVOPS_EXECUTOR_POOL` 的 `devops.executor-pool.service-role.bind` 或 `unbind` 权限。绑定校验模板摘要，撤销校验绑定标识，停售时禁止新绑定。IAM 持有绑定和命令回执，重试沿用幂等键。客户端可从 IAM 服务关联角色找回非秘密标识。若旧池身份已变更，须先对账清理原绑定，不能将其转给新池。
-- **按次发现**　[只读用例](../../../app/service/devops/internal/delivery/usecase/mainline/pool_observer.go)由受信 DevOps 服务发起。[专用适配器](../../../app/service/devops/internal/delivery/data/iamhttp/pool_observer.go)只在当前进程中复用同一服务、账号、角色、模板、工作负载和绑定代次的 60 秒 RoleSession，作用域只准 `devops.executor-pool.discover`。核对角色、服务来源、租户、会话和决定时间后，在租户事务中按全部归属字段读取池状态、策略版本和并发度。不把凭据、源码仓库或签名材料发给浏览器。IAM 不可用时停止发现。每次探测仍向 IAM 取得独立授权决定。并发签发按完整绑定合并，单副本最多同时持有或申请 1024 份，单租户最多占 64 份。到期前 5 至 10 秒随机淘汰，下次使用时重新签发。旧凭据返回 401 只允许重新承担一次，403、刚签发即失败或服务不可用时直接停止本次观察。新签发与撤销相遇时丢弃迟到结果。
-- **区分两种结果**　绑定成功后试读失败，返回实际绑定标识、状态与失败原因类别。再次提交相同命令可重新探测，不能多建绑定。撤销终止旧会话的授权和新签发。服务角色不进入用户审批路径。
+从统一控制台选项目与源连接需先通过[工作台的集合读取](../../../app/service/devops/internal/delivery/service/nethttp/delivery.go)，再逐项鉴权。直接按标识访问和浏览集合是两种授权。缺少集合读取权时显示权限错误，不返回更大范围的数据，也不能将空列表视为未开通。IAM 的精确资源选择器匹配标识。策略设计须同时检查与集合标识同名的实例，不能把标识匹配当作资源模式隔离。
+
+- **确定委托对象**　[执行器池](../../../app/service/devops/internal/delivery/domain/registration.go)按租户、连接、所属用户、池和签名公钥生成稳定的工作负载标识。`GET /v1/source-connections/{sourceConnectionId}/pool-delegation` 要求连接读取权和 `iam.service-role-template.list`，由服务端核对已登记的容量、策略和 IAM 模板。DevOps 携带产品与用户两种凭据调用 [IAM 精确查询](../../../app/service/iam/internal/usecase/identityaccess/service_roles.go)。IAM 从凭据和模板推导租户与角色，校验 `iam.service-linked-role.read` 后，按模板版本、摘要和工作负载查找唯一有效绑定。浏览器只得到当前池的 `UNBOUND` 或 `ACTIVE`，后者带非秘密绑定标识。查询失败不能当作未绑定。此路径不要求 `iam.service-linked-role.list`，模板清单和角色清单权限互相独立。更换账号、主体、连接、池或公钥后，旧授权无法访问新对象。
+- **取得同意**　同路径 POST 的 `BIND` 和 `REVOKE` 需要原连接更新权、[IAM 工作负载角色](../../../api/iam/v1/service_role.go)管理权以及该 `DEVOPS_EXECUTOR_POOL` 的 `devops.executor-pool.service-role.bind` 或 `unbind` 权限。IAM 按账号校验创建服务关联角色的权限，按角色校验 `iam.role.pass`，撤销时另校验该绑定的撤销权限。绑定校验模板摘要，撤销校验绑定标识，停售时禁止新绑定。IAM 持有绑定和命令回执，重试沿用幂等键。刷新页面后由 GET 恢复当前绑定。用 `CHECK` 验读需要连接更新权与角色读取权，须提交当前工作负载、绑定标识和独立的请求幂等键。旧标识返回 409。验读不建立或延长委托，每次都重新授权。若旧池身份已变更，须先对账清理原绑定，不能将其转给新池。
+- **按次发现**　[只读用例](../../../app/service/devops/internal/delivery/usecase/mainline/pool_observer.go)由受信 DevOps 服务发起。[专用适配器](../../../app/service/devops/internal/delivery/data/iamhttp/pool_observer.go)只在当前进程中复用同一服务、账号、角色、模板、工作负载和绑定代次的 60 秒 RoleSession，作用域只准 `devops.executor-pool.discover`。核对角色、服务来源、租户、会话和决定时间后，在租户事务中按全部归属字段读取池状态、策略版本和并发度。不把凭据、源码仓库或签名材料发给浏览器。IAM 不可用时停止发现。每次探测仍向 IAM 取得独立授权决定。并发签发按完整绑定合并，单副本最多同时持有或申请 1024 份，单租户最多占 64 份。到期前随机提前 5 至 10 秒停止接纳新读取。已经在途的读取可在真实有效期内完成，同一绑定的新读取待旧请求结束后复用一次新签发。撤销、凭据失效或到期会阻止迟到的允许结果。旧凭据返回 401 只允许重新承担一次，403、刚签发即失败或服务不可用时直接停止本次观察。新签发与撤销相遇时丢弃迟到结果。
+- **区分两种结果**　绑定成功后试读失败，返回实际绑定标识、状态与失败原因类别。再次提交相同命令可重新探测，不能多建绑定。[执行器池对话框](../../../app/ui/platform/_frontend/src/features/devops/renderers/PoolDelegation.tsx)只在打开时读取状态，绑定和撤销均需二次确认。响应丢失先核对再重试，409 清除旧观察，撤销后以新读取为准。撤销终止旧会话的授权和新签发。服务角色不进入用户审批路径。
 
 | 调用链 | 身份与最小权限 | 迁移时必须证明 |
 | --- | --- | --- |
