@@ -56,7 +56,7 @@ const validPolicy = (p: PoolPolicy, nodes?: PoolNode[]) => {
     (!i || id > ids[i - 1]!) && nodes?.some((n) => n.id === id && Boolean(n.power) === managed));
 };
 export type Catalog = {
-  digest: string; online: boolean; policy: PoolPolicy; members: Slot["profile"][];
+  digest: string; online: boolean; canVerifyResume?: boolean; policy: PoolPolicy; members: Slot["profile"][];
   capacity: {
     nodes?: PoolNode[]; artifactRepositories?: string[];
     sourceConnectionId: string; scope: { tenantId: string }; registryPin: string;
@@ -72,6 +72,13 @@ const validName = new RegExp("^" + namePattern + "$");
 const digest = /^sha256:[a-f0-9]{64}$/;
 const registry = /^team\/[a-z0-9]+([._-][a-z0-9]+)*$/;
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
+export function canVerifyPoolResume(data: Catalog) {
+  return data.canVerifyResume === true && data.online === false && data.policy.paused === true && positive(data.policy.version);
+}
+export function samePoolSettings(a: PoolPolicy, b: PoolPolicy) {
+  return a.id === b.id && a.parallelism === b.parallelism && a.nodeIds === b.nodeIds &&
+    a.minNodes === b.minNodes && a.recycleSeconds === b.recycleSeconds;
+}
 function conflict(): never { throw new HttpProblem(409, "SETUP_CHANGED"); }
 
 const bindingID = /^wrb-[a-f0-9]{64}$/;
@@ -270,7 +277,8 @@ export function registrationClient(tenant: string, credential: string, signal: A
           v.nodes.some((n) => !validName.test(n.name) || !nodeId.test(n.id) || !nodeStates.includes(n.state) ||
             (n.power !== undefined && !powerStates.includes(n.power)) ||
             (n.instanceId !== undefined && (!n.power || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(n.instanceId)))))) conflict();
-      if (typeof result.online !== "boolean" || !result.policy || (result.policy.version !== 0 && !validPolicy(result.policy, v.nodes)) ||
+      if (typeof result.online !== "boolean" || (result.canVerifyResume !== undefined && typeof result.canVerifyResume !== "boolean") ||
+          !result.policy || (result.policy.version !== 0 && !validPolicy(result.policy, v.nodes)) ||
           !Array.isArray(result.members) || result.members.length > 16 ||
           result.members.some((m) => m.scope.tenantId !== tenant || m.binding.sourceConnectionId !== source || !validName.test(m.id)) ||
           !digest.test(result.digest) || v.scope.tenantId !== tenant || !digest.test(v.registryPin) ||
@@ -312,10 +320,10 @@ export function registrationClient(tenant: string, credential: string, signal: A
     async configure(data: Catalog, policy: PoolPolicy) {
       const current = data.policy;
       if (data.capacity.scope.tenantId !== tenant || !validPolicy(policy, data.capacity.nodes) || policy.version !== current.version + 1 ||
-          (current.version && current.id !== policy.id) || (!data.online && !policy.paused)) conflict();
+          (current.version && current.id !== policy.id) || (canVerifyPoolResume(data)
+            ? policy.paused || !samePoolSettings(current, policy) : !data.online && !policy.paused)) conflict();
       const saved = await post<PoolPolicy>(route(data.capacity.sourceConnectionId) + "pool", policy, await fingerprint(policy));
-      if (saved.id !== policy.id || saved.paused !== policy.paused || saved.parallelism !== policy.parallelism ||
-          saved.nodeIds !== policy.nodeIds || saved.recycleSeconds !== policy.recycleSeconds || saved.minNodes !== policy.minNodes || saved.version !== policy.version) conflict();
+      if (!samePoolSettings(saved, policy) || saved.paused !== policy.paused || saved.version !== policy.version) conflict();
       return saved;
     },
     async register(c: Registration, data: Catalog, stage: (s: Stage) => void) {

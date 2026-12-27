@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { deliveryClient, installedRoutes } from "../repositories/delivery";
+import { registrationClient } from "../repositories/registration";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import PipelineConsole from "./PipelineConsole";
 
@@ -846,6 +847,83 @@ it("rejects unexpected templates, binding identities and observations, and preve
   await waitPool("UNBOUND");
   expect(poolButton("BIND").disabled).toBe(true);
   expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(4);
+});
+
+const resumeNodes = ["east", "west"].map((name, i) => ({
+  id: "pool-" + "a".repeat(24) + "-" + String(i).repeat(64), name, state: "READY" as const, power: "RUNNING" as const
+}));
+const expiredPool = {
+  ...shared, online: false, canVerifyResume: true, capacity: { ...shared.capacity, nodes: resumeNodes },
+  policy: { ...shared.policy, paused: true, parallelism: 2, nodeIds: resumeNodes.map((n) => n.id).join(","), minNodes: 1, recycleSeconds: 120 }
+};
+const resumed = { ...expiredPool.policy, paused: false, version: expiredPool.policy.version + 1 };
+const togglePool = () => document.querySelector<HTMLButtonElement>("[data-action=toggle-pool-pause]")!;
+const savePool = () => document.querySelector<HTMLButtonElement>("[data-action=save-pool]")!;
+
+it.each([true, false])("saves only an expired pool's verified resume, then uses the re-read online=%s", async (online) => {
+  render(view());
+  const f = await managePool(expiredPool, resumed, { ...expiredPool, policy: resumed, online, canVerifyResume: undefined });
+  expect(document.querySelector("[data-verify-resume]")?.textContent).toContain("核验失败时执行器池保持暂停");
+  expect(document.querySelector("[data-pool-capacity=OFFLINE]")).toBeTruthy();
+  for (const field of screen.getAllByRole("checkbox")) expect(field.matches(":disabled")).toBe(true);
+  for (const name of [/1 个名额/, /2 台常驻/, /30 秒后回收/]) {
+    expect(screen.getByRole("button", { name }).matches(":disabled")).toBe(true);
+  }
+  expect(savePool().disabled).toBe(true);
+  fireEvent.click(togglePool());
+  expect(savePool().disabled).toBe(false);
+  fireEvent.click(savePool());
+  await waitFor(() => expect(document.querySelector("[data-verify-resume]")).toBeNull());
+  await waitFor(() => expect(savePool().closest("fieldset")!.disabled).toBe(false));
+  expect(f.mock.calls.slice(-2).map(([url]) => url.split("/").pop())).toEqual(["pool", "capacity"]);
+  const writes = f.mock.calls.filter(([, init]) => init.method === "POST");
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(writes[0]![1].body)).toEqual(resumed);
+  expect(document.querySelector("[data-pool-capacity]")?.getAttribute("data-pool-capacity")).toBe(online ? "ONLINE" : "OFFLINE");
+  expect(!!screen.queryByText("执行器池已启用")).toBe(online);
+});
+
+it("keeps the pool paused on a denied verified resume and never promotes a failed capacity read to online", async () => {
+  render(view());
+  await managePool(expiredPool, 403, resumed, 503);
+  fireEvent.click(togglePool());
+  fireEvent.click(savePool());
+  await screen.findByText("当前身份无权读取所请求的记录。");
+  expect(togglePool().getAttribute("aria-pressed")).toBe("true");
+  expect(savePool().disabled).toBe(true);
+  expect(document.querySelector("[data-pool-capacity=OFFLINE]")).toBeTruthy();
+  fireEvent.click(togglePool());
+  fireEvent.click(savePool());
+  await screen.findByText("无法确认交付结果，请刷新后重试。");
+  expect(document.querySelector("[data-pool-capacity=OFFLINE]")).toBeTruthy();
+  expect(screen.queryByText("执行器池已启用")).toBeNull();
+});
+
+it.each([undefined, false])("locks offline resume without explicit permission (%s)", async (canVerifyResume) => {
+  render(view());
+  const f = await managePool({ ...expiredPool, canVerifyResume });
+  expect(document.querySelector("[data-verify-resume]")).toBeNull();
+  expect(togglePool().disabled).toBe(true);
+  fireEvent.click(togglePool());
+  fireEvent.click(savePool());
+  expect(f).toHaveBeenCalledTimes(2);
+});
+
+it("rejects non-boolean resume hints and prevents other policy changes or an unverified offline resume", async () => {
+  const client = registrationClient("tenant", "browser", new AbortController().signal, installedRoutes);
+  const f = vi.fn().mockResolvedValueOnce(Response.json({ ...expiredPool, canVerifyResume: "true" }));
+  vi.stubGlobal("fetch", f);
+  await expect(client.catalog("source")).rejects.toMatchObject({ status: 409 });
+  for (const change of [{ parallelism: 1 }, { minNodes: 2 }, { recycleSeconds: 30 }, { id: "another" },
+    { nodeIds: resumeNodes[0]!.id, parallelism: 1 }]) {
+    await expect(client.configure(expiredPool, { ...resumed, ...change })).rejects.toMatchObject({ status: 409 });
+  }
+  for (const patch of [{ canVerifyResume: undefined }, { canVerifyResume: false }, { policy: { ...expiredPool.policy, paused: false } }]) {
+    await expect(client.configure({ ...expiredPool, ...patch }, resumed)).rejects.toMatchObject({ status: 409 });
+  }
+  await expect(client.configure({ ...expiredPool, policy: { ...expiredPool.policy, version: 0 } }, { ...resumed, version: 1 }))
+    .rejects.toMatchObject({ status: 409 });
+  expect(f).toHaveBeenCalledTimes(1);
 });
 
 it("changes the budget and drains a pool without rewriting its registered pipeline", async () => {

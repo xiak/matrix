@@ -8,7 +8,7 @@ import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSe
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
 import { entryPattern, namePattern, setupClient, type Slot, type Stage, type ResourceChoice, type Location } from "../repositories/provisioning";
-import { registrationClient, type Catalog, type PoolPolicy, type Registration } from "../repositories/registration";
+import { canVerifyPoolResume, registrationClient, samePoolSettings, type Catalog, type PoolPolicy, type Registration } from "../repositories/registration";
 import { PoolDelegation } from "./PoolDelegation";
 import styles from "./PipelineConsole.module.css";
 
@@ -45,8 +45,11 @@ export function PipelineSetup({ routes, project, connections, hosting, canProvis
     setPolicy({ ...policy, parallelism: limit, minNodes, nodeIds: ids.join(","),
       ...(managed ? { recycleSeconds: policy.recycleSeconds ?? 120 } : {}) });
   };
-  const dirty = !saved?.version || saved.recycleSeconds !== policy.recycleSeconds || saved.nodeIds !== policy.nodeIds || saved.minNodes !== policy.minNodes || saved.id !== policy.id || saved.parallelism !== policy.parallelism || saved.paused !== policy.paused;
-  const canSave = Boolean(catalog && dirty && !busy && maxNodes > 0 && (catalog.online || policy.paused) &&
+  const settingsChanged = !saved?.version || !samePoolSettings(saved, policy);
+  const dirty = settingsChanged || saved.paused !== policy.paused;
+  const verifyResume = !!catalog && canVerifyPoolResume(catalog);
+  const canSave = Boolean(catalog && dirty && !busy && maxNodes > 0 &&
+    (verifyResume ? !salesClosed && !policy.paused && !settingsChanged : catalog.online || policy.paused) &&
     new RegExp("^" + namePattern + "$").test(policy.id));
   const submit = async (action?: "add" | "save" | "refresh" | "targets" | "provision") => {
     if (busy || current.current) return;
@@ -73,23 +76,28 @@ export function PipelineSetup({ routes, project, connections, hosting, canProvis
         }
         return;
       }
-      if (action === "refresh" && !dirty) {
-        setStage("discover");
+      const refreshPool = async () => {
         const refreshed = await environment.catalog(alias);
         if (!signal.aborted) {
           setCatalog(refreshed);
           setPolicy(refreshed.policy);
         }
+      };
+      if (action === "refresh" && !dirty) {
+        setStage("discover");
+        await refreshPool();
         return;
       }
       if (catalog && (action === "save" || manage)) {
         if (!canSave) return;
         setStage("savingPool");
+        if (verifyResume) setPolicy(catalog.policy);
         const next = await environment.configure(catalog, { ...policy, version: catalog.policy.version + 1 });
         if (!signal.aborted) {
-          setCatalog({ ...catalog, policy: next });
+          setCatalog({ ...catalog, canVerifyResume: false, policy: next });
           setSelection((c) => ({ ...c, authorizeRepository: false }));
           setPolicy(next);
+          if (verifyResume) await refreshPool();
         }
       } else if (catalog) {
         if (dirty || policy.paused) return;
@@ -146,7 +154,9 @@ export function PipelineSetup({ routes, project, connections, hosting, canProvis
         <legend>{t("sharedPool")}</legend>
         <div className={styles.header}>
           <strong>{alias}</strong>
-          <Badge status={catalog.online ? "success" : "warning"}>{catalog.online ? t("online") : t("offline")}</Badge>
+          <Badge data-pool-capacity={catalog.online ? "ONLINE" : "OFFLINE"} status={catalog.online ? "success" : "warning"}>
+            {catalog.online ? t("online") : t("offline")}
+          </Badge>
           {saved?.version ? <Typography.Text tone="muted">
             {t("poolSummary", { count: catalog.members.length, limit: saved.parallelism, version: saved.version })}
           </Typography.Text> : null}
@@ -176,32 +186,35 @@ export function PipelineSetup({ routes, project, connections, hosting, canProvis
           {managed && selected.length > 0 && <div className={styles.actions} role="group" aria-label={t("recycle")}>
             <strong>{t("recycle")}</strong>
             {[30, 120, 600].map((seconds) =>
-              <Button key={seconds} type="button" aria-pressed={policy.recycleSeconds === seconds}
+              <Button key={seconds} type="button" disabled={verifyResume} aria-pressed={policy.recycleSeconds === seconds}
                 variant={policy.recycleSeconds === seconds ? "primary" : "ghost"}
                 onClick={() => setPolicy({ ...policy, recycleSeconds: seconds })}>{t("idle", { seconds })}</Button>)}
           </div>}
           {selected.length > 0 && <div className={styles.actions} role="group" aria-label={t("minNodes")}>
             <strong>{t("minNodes")}</strong>
-            {managed && <Button type="button" aria-pressed={!policy.minNodes} variant={!policy.minNodes ? "primary" : "ghost"}
+            {managed && <Button type="button" disabled={verifyResume} aria-pressed={!policy.minNodes} variant={!policy.minNodes ? "primary" : "ghost"}
               onClick={() => setPolicy({ ...policy, minNodes: undefined })}>{t("scaleZero")}</Button>}
             {Array.from({ length: policy.parallelism }, (_, i) => i + 1).map((count) =>
-              <Button key={count} type="button" aria-pressed={policy.minNodes === count}
+              <Button key={count} type="button" disabled={verifyResume} aria-pressed={policy.minNodes === count}
                 variant={policy.minNodes === count ? "primary" : "ghost"}
                 onClick={() => setPolicy({ ...policy, minNodes: count })}>{t("warm", { count })}</Button>)}
           </div>}
         </>}
         <div className={styles.actions} role="group" aria-label={t("budget")}>
           <strong>{t("budget")}</strong>
-          {Array.from({ length: maxNodes }, (_, i) => i + 1).map((limit) => <Button key={limit} type="button" aria-pressed={policy.parallelism === limit}
+          {Array.from({ length: maxNodes }, (_, i) => i + 1).map((limit) => <Button key={limit} type="button" disabled={verifyResume} aria-pressed={policy.parallelism === limit}
             variant={policy.parallelism === limit ? "primary" : "ghost"}
             onClick={() => setPolicy({ ...policy, parallelism: limit, ...(policy.minNodes ? { minNodes: Math.min(policy.minNodes, limit) } : {}) })}>{t("workers", { count: limit })}</Button>)}
         </div>
-        <Typography.Text tone="muted">{t("poolHint")}</Typography.Text>
+        {verifyResume && !salesClosed ? <Typography.Text tone="muted" data-verify-resume>{t("verifyResume")}</Typography.Text>
+          : <Typography.Text tone="muted">{t("poolHint")}</Typography.Text>}
         <div className={styles.actions}>
-          <Button type="button" variant="ghost" aria-pressed={policy.paused}
+          <Button type="button" variant="ghost" data-action="toggle-pool-pause" aria-pressed={policy.paused}
+            disabled={!!saved?.paused && policy.paused && (salesClosed || (!catalog.online && !verifyResume))}
             onClick={() => setPolicy({ ...policy, paused: !policy.paused })}>{t(policy.paused ? "resumePool" : "pausePool")}</Button>
-          <Button type="button" disabled={!canSave} onClick={() => void submit("save")}>{t("savePool")}</Button>
-          {!dirty && <Badge status={policy.paused ? "warning" : "success"}>{t(policy.paused ? "poolPaused" : "poolSaved")}</Badge>}
+          <Button type="button" data-action="save-pool" disabled={!canSave} onClick={() => void submit("save")}>{t("savePool")}</Button>
+          {!dirty && (policy.paused || catalog.online) &&
+            <Badge status={policy.paused ? "warning" : "success"}>{t(policy.paused ? "poolPaused" : "poolSaved")}</Badge>}
         </div>
       </fieldset>
       {manage ? <>
