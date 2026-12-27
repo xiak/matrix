@@ -1292,6 +1292,64 @@ func assertSourceProcessDevOpsIdentity(
 		identity.PrincipalID != "service-devops" || identity.Purpose != iamv1.ServiceDevOps {
 		t.Fatalf("physical IAM DevOps identity status=%d identity=%#v", response.StatusCode, identity)
 	}
+
+	// An authenticated service may still be incompatible with the selected
+	// IAM release. Exercise the same endpoint used by product readiness.
+	check := func(token string, ref iamv1.AuthorizationProfileReference, want int) {
+		t.Helper()
+		body, err := json.Marshal(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, iamEndpoint+"/v1/internal/service-identity:verify-profile", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		res, err := (&http.Client{Transport: transport, Timeout: 5 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, err := io.ReadAll(io.LimitReader(res.Body, 4096))
+		if err != nil || res.StatusCode != want {
+			t.Fatalf("verify product profile: status %d want %d", res.StatusCode, want)
+		}
+		if want == http.StatusOK {
+			var verified iamv1.ServiceIdentity
+			if iamv1.DecodeRequest(bytes.NewReader(raw), &verified) != nil || verified != identity {
+				t.Fatal("wrong profile identity")
+			}
+		} else if bytes.Contains(raw, []byte(identity.PrincipalID)) || bytes.Contains(raw, []byte(ref.ContentDigest)) {
+			t.Fatal("profile mismatch disclosed identity or reference")
+		}
+	}
+	reference := func(p iamv1.AuthorizationProfile) iamv1.AuthorizationProfileReference {
+		t.Helper()
+		_, digest, err := iamv1.CanonicalizeAuthorizationProfile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return iamv1.AuthorizationProfileReference{Product: p.Product, Revision: p.Revision, ContentDigest: digest}
+	}
+	current, _ := iamv1.LookupAuthorizationProfile(iamv1.ProductDevOps)
+	ref := reference(current)
+	check(credential, ref, http.StatusOK)
+	check(sourceProcessPaaSSecret, ref, http.StatusUnprocessableEntity)
+	wrong := ref
+	wrong.ContentDigest = domain.ContentDigest([]byte("other contract"))
+	check(credential, wrong, http.StatusUnprocessableEntity)
+	var archived bool
+	for _, p := range iamv1.HistoricalAuthorizationProfiles() {
+		if p.Product == ref.Product && p.Revision+1 == ref.Revision {
+			archived = true
+			check(credential, reference(p), http.StatusUnprocessableEntity)
+		}
+	}
+	if !archived {
+		t.Fatal("missing preceding DevOps contract")
+	}
 }
 
 func postSourceProcessWebhook(

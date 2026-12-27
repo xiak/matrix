@@ -27,6 +27,7 @@ type Config struct {
 type Client struct {
 	http              *authorityhttp.Client
 	serviceCredential iamv1.Secret
+	profileRequest    []byte
 	observers         observerSessions
 }
 
@@ -38,7 +39,21 @@ func NewClient(config Config) (*Client, error) {
 	if !config.ServiceCredential.Present() {
 		return nil, errors.New("DevOps service credential is required")
 	}
-	return &Client{http: httpClient, serviceCredential: config.ServiceCredential}, nil
+	// Pin the product's compiled contract. The result of a probe must
+	// never override it or act as a permission to access a tenant.
+	profile, ok := iamv1.LookupAuthorizationProfile(iamv1.ProductDevOps)
+	if !ok || profile.CallingService != iamv1.ServiceDevOps {
+		return nil, port.ErrAuthorizationUnavailable
+	}
+	_, digest, err := iamv1.CanonicalizeAuthorizationProfile(profile)
+	if err != nil {
+		return nil, port.ErrAuthorizationUnavailable
+	}
+	ref, err := json.Marshal(iamv1.AuthorizationProfileReference{Product: profile.Product, Revision: profile.Revision, ContentDigest: digest})
+	if err != nil {
+		return nil, port.ErrAuthorizationUnavailable
+	}
+	return &Client{http: httpClient, serviceCredential: config.ServiceCredential, profileRequest: ref}, nil
 }
 
 func (client *Client) Ready(ctx context.Context) error {
@@ -46,7 +61,7 @@ func (client *Client) Ready(ctx context.Context) error {
 		return port.ErrAuthorizationUnavailable
 	}
 	response, err := client.http.Do(
-		ctx, http.MethodGet, "/v1/service-identity", nil, "",
+		ctx, http.MethodPost, "/v1/internal/service-identity:verify-profile", bytes.NewReader(client.profileRequest), "application/json",
 		client.serviceCredential, iamv1.Secret{},
 	)
 	if err != nil {

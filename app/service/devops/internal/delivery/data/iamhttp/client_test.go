@@ -142,7 +142,20 @@ func TestClientFailsClosedForDenialStatusAndMismatchedDecision(t *testing.T) {
 
 func TestClientReadinessRequiresDevOpsServiceIdentity(t *testing.T) {
 	purpose := iamv1.ServiceDevOps
-	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+	profile, _ := iamv1.LookupAuthorizationProfile(iamv1.ProductDevOps)
+	var status, calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var ref iamv1.AuthorizationProfileReference
+		if r.Method != http.MethodPost || r.RequestURI != "/v1/internal/service-identity:verify-profile" || r.Header.Get("Content-Type") != "application/json" ||
+			r.Header.Get("Authorization") != "Bearer "+testServiceCredential || len(r.Header.Values("Matrix-Subject-Credential")) != 0 ||
+			iamv1.DecodeRequest(r.Body, &ref) != nil || iamv1.CheckAuthorizationProfileReference(profile, ref) != nil {
+			t.Error("probe did not pin the service's profile")
+		}
+		if code := status.Load(); code != 0 {
+			response.WriteHeader(int(code))
+			return
+		}
 		response.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(response).Encode(iamv1.ServiceIdentity{
 			APIVersion: iamv1.APIVersion, Kind: "ServiceIdentity", InstallationID: "installation-one",
@@ -158,6 +171,16 @@ func TestClientReadinessRequiresDevOpsServiceIdentity(t *testing.T) {
 	if err := client.Ready(context.Background()); !errors.Is(err, port.ErrAuthorizationUnavailable) {
 		t.Fatalf("wrong service purpose readiness error=%v", err)
 	}
+	for _, code := range []int32{404, 422, 503} {
+		status.Store(code)
+		if err := client.Ready(t.Context()); !errors.Is(err, port.ErrAuthorizationUnavailable) {
+			t.Fatal("unexpected readiness", code, err)
+		}
+	}
+	if calls.Load() != 5 {
+		t.Fatal("unexpected fallback to identity or retry")
+	}
+
 }
 
 func TestClientRejectsMalformedBearerBeforeIAMCall(t *testing.T) {
