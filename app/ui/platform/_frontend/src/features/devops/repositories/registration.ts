@@ -12,13 +12,16 @@ export type PoolDelegationPlan = {
   template: { id: "devops.executor-pool-observer"; version: 1; contentDigest: string };
 } & ({ status: "UNBOUND"; bindingId?: never } | { status: "ACTIVE"; bindingId: string });
 export type PoolDelegationAction = "BIND" | "REVOKE" | "CHECK";
+export type PoolObservation = {
+  poolId: string; version: number; parallelism: number; online: boolean; paused: boolean;
+  nodes?: { status: "VERIFIED"; selected: number; connected: number; observedAt: string } | { status: "UNAVAILABLE" };
+};
 export type PoolDelegationReceipt = {
   workloadId: string; bindingId: string;
 } & (
   | { status: "REVOKED"; verification: "NOT_APPLICABLE" }
   | { status: "ACTIVE"; verification: "DENIED" | "UNAVAILABLE" }
-  | { status: "ACTIVE"; verification: "VERIFIED";
-      observation: { poolId: string; version: number; parallelism: number; online: boolean; paused: boolean } }
+  | { status: "ACTIVE"; verification: "VERIFIED"; observation: PoolObservation }
 );
 const nodeStates = ["STANDBY", "READY", "VERIFYING", "BUILDING", "DRAINING", "OFFLINE"] as const;
 const powerStates = ["COLD", "STARTING", "RUNNING", "RETIRING", "UNAVAILABLE"] as const;
@@ -64,6 +67,17 @@ function checkPlan(plan: PoolDelegationPlan, poolId: string) {
         : plan.status !== "UNBOUND" || Object.keys(plan).length !== 6)) throw new Error("INVALID_POOL_DELEGATION");
 }
 
+function validNodes(nodes: NonNullable<PoolObservation["nodes"]>) {
+  if (!nodes) return false;
+  if (nodes.status === "UNAVAILABLE") return Object.keys(nodes).length === 1;
+  if (nodes.status !== "VERIFIED" || Object.keys(nodes).length !== 4 || !positive(nodes.selected) ||
+      !Number.isSafeInteger(nodes.connected) || nodes.connected < 0 || nodes.connected > nodes.selected ||
+      typeof nodes.observedAt !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)$/.test(nodes.observedAt)) return false;
+  const observed = new Date(nodes.observedAt);
+  // Reject calendar overflows (e.g. February 30) normalized by Date.parse.
+  return Number.isFinite(observed.getTime()) && observed.toISOString().slice(0, 19) === nodes.observedAt.slice(0, 19);
+}
+
 function checkReceipt(receipt: PoolDelegationReceipt, plan: PoolDelegationPlan, action: PoolDelegationAction) {
   if (!receipt || receipt.workloadId !== plan.workloadId || typeof receipt.bindingId !== "string" ||
       !bindingID.test(receipt.bindingId) || (action !== "BIND" && receipt.bindingId !== plan.bindingId) ||
@@ -74,7 +88,9 @@ function checkReceipt(receipt: PoolDelegationReceipt, plan: PoolDelegationPlan, 
   }
   if (receipt.verification === "VERIFIED") {
     const snapshot = receipt.observation;
-    if (snapshot?.poolId !== plan.poolId || Object.keys(snapshot).length !== 5 || !positive(snapshot.version) ||
+    if (snapshot?.poolId !== plan.poolId || !positive(snapshot.version) ||
+        Object.keys(snapshot).length !== (snapshot.nodes === undefined ? 5 : 6) ||
+        (snapshot.nodes !== undefined && !validNodes(snapshot.nodes)) ||
         !positive(snapshot.parallelism) || typeof snapshot.online !== "boolean" || typeof snapshot.paused !== "boolean") {
       throw new Error("INVALID_POOL_RECEIPT");
     }

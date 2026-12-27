@@ -399,6 +399,8 @@ const unbound = { poolId: shared.policy.id, workloadId, sessionSeconds: 60, stat
 const bound = { ...unbound, status: "ACTIVE", bindingId };
 const verified = { workloadId, bindingId, status: "ACTIVE", verification: "VERIFIED",
   observation: { poolId: shared.policy.id, version: 4, parallelism: 1, online: false, paused: true } };
+const connectedNodes = { status: "VERIFIED", selected: 3, connected: 2, observedAt: "2026-12-24T08:30:55.123456789Z" };
+const withNodes = (nodes: unknown, online = false) => ({ ...verified, observation: { ...verified.observation, online, nodes } });
 const revoked = { workloadId, bindingId, status: "REVOKED", verification: "NOT_APPLICABLE" };
 const poolButton = (key: string, kind = "action") => document.querySelector<HTMLButtonElement>(`[data-pool-${kind}="${key}"]`)!;
 const openDelegation = () => fireEvent.click(document.querySelector("[data-action=pool-delegation]")!);
@@ -445,6 +447,7 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     await waitFor(() => expect(document.querySelector("[data-verification=VERIFIED]")).toBeTruthy());
     expect(dialog.textContent).toContain("离线");
     expect(dialog.textContent).toContain("已暂停");
+    expect(dialog.querySelector("[data-node-observation]")).toBeNull();
     fireEvent.click(poolButton("REVOKE"));
     expect(f).toHaveBeenCalledTimes(5);
     fireEvent.click(poolButton("REVOKE", "confirm"));
@@ -541,17 +544,76 @@ it("does not retry a lost revocation against a replacement binding", async () =>
   expect(f.mock.calls[3]![1].headers["Idempotency-Key"]).not.toBe(f.mock.calls[5]![1].headers["Idempotency-Key"]);
 });
 
+it("separates signed capacity freshness from connected nodes, actual zero, unavailable and absent observations", async () => {
+  render(view());
+  const zero = { ...connectedNodes, connected: 0, observedAt: "2026-12-24T08:31:01+00:00" };
+  await managePool(shared, unbound, withNodes(connectedNodes), withNodes(zero, true),
+    withNodes({ status: "UNAVAILABLE" }, true), verified, withNodes(connectedNodes), revoked, unbound);
+  openDelegation();
+  await waitPool("UNBOUND");
+  const dialog = screen.getByRole("dialog");
+  const count = () => dialog.querySelector("[data-node-count]")?.textContent;
+  const time = () => dialog.querySelector("time")?.getAttribute("datetime");
+  changeDelegation("BIND");
+  await waitPool("ACTIVE");
+  expect(dialog.querySelector("[data-capacity=OFFLINE]")).toBeTruthy();
+  expect(dialog.textContent).toContain("45 秒内未收到签名容量上报");
+  expect(count()).toContain("2 / 3");
+  expect(time()).toBe(connectedNodes.observedAt);
+  expect(dialog.querySelector("time")?.textContent).toContain("08:30:55");
+  expect(dialog.textContent).toContain("不代表可以领取任务");
+  fireEvent.click(poolButton("CHECK"));
+  expect(time()).toBeUndefined();
+  await waitFor(() => expect(count()).toContain("0 / 3"));
+  expect(dialog.querySelector("[data-capacity=ONLINE]")).toBeTruthy();
+  expect(time()).toBe(zero.observedAt);
+  fireEvent.click(poolButton("CHECK"));
+  await waitFor(() => expect(dialog.querySelector("[data-verification=VERIFIED] [data-node-observation=UNAVAILABLE]")).toBeTruthy());
+  expect(dialog.querySelector("[data-capacity=ONLINE]")).toBeTruthy();
+  expect(count()).toBeUndefined();
+  expect(time()).toBeUndefined();
+  fireEvent.click(poolButton("CHECK"));
+  await waitFor(() => expect(dialog.querySelector("[data-capacity=OFFLINE]")).toBeTruthy());
+  expect(dialog.querySelector("[data-node-observation]")).toBeNull();
+  fireEvent.click(poolButton("CHECK"));
+  await waitFor(() => expect(count()).toContain("2 / 3"));
+  changeDelegation("REVOKE");
+  await waitPool("UNBOUND");
+  expect(dialog.querySelector("[data-node-observation]")).toBeNull();
+  expect(time()).toBeUndefined();
+});
+
+it("rejects invalid node counts, non-UTC or impossible timestamps, and fields outside the node contract", async () => {
+  render(view());
+  const invalid = [null, { status: "UNAVAILABLE", connected: 0 }, { ...connectedNodes, status: "UNKNOWN" },
+    { ...connectedNodes, selected: 0, connected: 0 }, { ...connectedNodes, selected: 2.5 },
+    { ...connectedNodes, connected: -1 }, { ...connectedNodes, connected: 1.5 }, { ...connectedNodes, connected: 4 },
+    { ...connectedNodes, observedAt: "2026-02-30T08:30:55Z" }, { ...connectedNodes, observedAt: "2026-12-24T08:30:55+08:00" },
+    { ...connectedNodes, observedAt: undefined }, { ...connectedNodes, nodeIds: ["private-node"] }];
+  await managePool(shared, ...invalid.flatMap((nodes) => [bound, withNodes(nodes)]));
+  openDelegation();
+  for (const [index] of invalid.entries()) {
+    if (index) fireEvent.click(poolButton("REFRESH"));
+    await waitPool("ACTIVE");
+    fireEvent.click(poolButton("CHECK"));
+    await waitPool("checkFailed");
+    expect(document.querySelector("[data-verification]")).toBeNull();
+    expect(document.body.textContent).not.toContain("private-node");
+  }
+});
+
 it.each([[401, "denied"], [403, "denied"], [409, "changed"], [503, "unavailable"]] as const)(
   "drops old delegated access and observations on a %i refresh", async (code, state) => {
     render(view());
-    await managePool(shared, bound, verified, code);
+    await managePool(shared, bound, withNodes(connectedNodes), code);
     openDelegation();
     await waitPool("ACTIVE");
     fireEvent.click(poolButton("CHECK"));
-    await waitFor(() => expect(document.querySelector("[data-verification]")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector("[data-node-observation=VERIFIED]")).toBeTruthy());
     fireEvent.click(poolButton("REFRESH"));
     await waitPool(state);
     expect(document.querySelector("[data-verification]")).toBeNull();
+    expect(document.querySelector("[data-node-observation]")).toBeNull();
     expect(poolButton("CHECK")).toBeNull();
     expect(poolButton("REVOKE")).toBeNull();
     expect(document.body.textContent).not.toContain("private detail");

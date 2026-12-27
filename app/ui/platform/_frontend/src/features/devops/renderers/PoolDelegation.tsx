@@ -1,14 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { CheckCircle2, RefreshCw, Shield, TriangleAlert } from "lucide-react";
 import { Badge, Button, Dialog, Spinner } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import {
-  registrationClient, type Catalog, type PoolDelegationAction, type PoolDelegationPlan, type PoolDelegationReceipt
+  registrationClient, type Catalog, type PoolDelegationAction, type PoolDelegationPlan, type PoolDelegationReceipt, type PoolObservation
 } from "../repositories/registration";
 import styles from "./PipelineConsole.module.css";
 
@@ -36,11 +36,14 @@ export function PoolDelegation({ routes, tenant, credential, catalog, salesClose
   const cancel = useRef<HTMLButtonElement>(null);
   const review = useRef<HTMLButtonElement>(null);
   const refresh = useRef<HTMLButtonElement>(null);
+  const check = useRef<HTMLButtonElement>(null);
   const impact = useRef<HTMLParagraphElement>(null);
+  const result = useRef<HTMLDivElement>(null);
   const restoring = useRef(false);
   const ready = typeof state === "object" ? state : undefined;
   const plan = ready?.plan;
   const receipt = ready?.receipt;
+  const compactScope = plan?.status === "ACTIVE" && !confirm;
   const pool = catalog.policy.id;
 
   useEffect(() => () => request.current?.abort(), []);
@@ -51,8 +54,9 @@ export function PoolDelegation({ routes, tenant, credential, catalog, salesClose
     } else if (restoring.current) {
       restoring.current = false;
       review.current?.focus();
-    } else if (!posting && document.activeElement === document.body) {
-      refresh.current?.focus();
+    } else if (!posting) {
+      if (document.activeElement === document.body) (result.current ? check : refresh).current?.focus();
+      result.current?.scrollIntoView?.({ block: "nearest" });
     }
   }, [confirm, posting, state]);
 
@@ -137,7 +141,7 @@ export function PoolDelegation({ routes, tenant, credential, catalog, salesClose
       </> : plan ? <>
         {plan.status === "ACTIVE" && <Button data-pool-action="REVOKE" variant="secondary" ref={review}
           disabled={!!posting} loading={posting === "REVOKE"} onClick={() => setConfirm("REVOKE")}>{t("REVOKE")}</Button>}
-        {plan.status === "ACTIVE" ? <Button data-pool-action="CHECK" loading={posting === "CHECK"} disabled={!!posting}
+        {plan.status === "ACTIVE" ? <Button data-pool-action="CHECK" ref={check} loading={posting === "CHECK"} disabled={!!posting}
           onClick={() => void run("CHECK")}>{t("CHECK")}</Button>
           : <Button data-pool-action="BIND" ref={review} disabled={!!posting || salesClosed} loading={posting === "BIND"}
             onClick={() => setConfirm("BIND")}>{t("BIND")}</Button>}
@@ -157,7 +161,7 @@ export function PoolDelegation({ routes, tenant, credential, catalog, salesClose
               <strong>{t("scope")}</strong>
               <Badge status={state.plan.status === "ACTIVE" ? "info" : "neutral"}>{t(state.plan.status)}</Badge>
             </div>
-            <p>{t("hint", { seconds: state.plan.sessionSeconds })}</p>
+            {!compactScope && <p>{t("hint", { seconds: state.plan.sessionSeconds })}</p>}
             <p>{t("limits")}</p>
           </div>
           {confirm ? <p role="alert" ref={impact} className={styles.delegationNotice}>
@@ -166,21 +170,17 @@ export function PoolDelegation({ routes, tenant, credential, catalog, salesClose
             {state.revoked && <p role="status">{t("revoked")}</p>}
             {state.retry && <p role="status">{t("retry", { action: t(state.retry) })}</p>}
             {salesClosed && state.plan.status === "UNBOUND" && <p role="status">{t("closed")}</p>}
-            {receipt && !posting && <div role="status" data-verification={receipt.verification}>
+            {receipt && !posting && <div ref={result} role="status" data-verification={receipt.verification}>
               <div className={styles.delegationNotice}>
                 {receipt.verification === "VERIFIED" ? <CheckCircle2 aria-hidden /> : <TriangleAlert aria-hidden />}
                 {t(`verification.${receipt.verification}`)}
               </div>
-              {receipt.verification === "VERIFIED" && <dl className={styles.observation}>
-                <div><dt>{t("connection")}</dt><dd>{t(receipt.observation.online ? "online" : "offline")}</dd></div>
-                <div><dt>{t("schedule")}</dt><dd>{t(receipt.observation.paused ? "paused" : "running")}</dd></div>
-                <div><dt>{t("parallelism")}</dt><dd>{receipt.observation.parallelism}</dd></div>
-                <div><dt>{t("version")}</dt><dd>v{receipt.observation.version}</dd></div>
-              </dl>}
+              {receipt.verification === "VERIFIED" && <PoolReadout snapshot={receipt.observation} />}
             </div>}
           </>}
           <details key={confirm ?? "status"} className={styles.delegationDetails}>
             <summary>{t("details")}</summary>
+            {compactScope && <p>{t("hint", { seconds: state.plan.sessionSeconds })}</p>}
             <dl>
               <div><dt>{t("permission")}</dt><dd><code>{state.plan.permission}</code></dd></div>
               <div><dt>{t("template")}</dt><dd><code>{state.plan.template.id} · v{state.plan.template.version}</code></dd></div>
@@ -193,4 +193,36 @@ export function PoolDelegation({ routes, tenant, credential, catalog, salesClose
       </div>
     </Dialog>}
   </div>;
+}
+
+function PoolReadout({ snapshot }: { snapshot: PoolObservation }) {
+  const t = useTranslations("PipelineConsole.delegation");
+  const locale = useLocale();
+  const { online, paused, parallelism, version, nodes } = snapshot;
+  return <>
+    <dl className={styles.observation}>
+      <div><dt>{t("capacity")}</dt><dd data-capacity={online ? "ONLINE" : "OFFLINE"}>{t(online ? "online" : "offline")}</dd></div>
+      <div><dt>{t("schedule")}</dt><dd>{t(paused ? "paused" : "running")}</dd></div>
+      <div><dt>{t("parallelism")}</dt><dd>{parallelism}</dd></div>
+      <div><dt>{t("version")}</dt><dd>v{version}</dd></div>
+    </dl>
+    <p className={styles.capacityWindow}>{t(online ? "capacityRecent" : "capacityStale")}</p>
+    {nodes && <div className={styles.nodeReadout} data-node-observation={nodes.status}>
+      <div className={styles.nodeHeading}>
+        <strong>{t("selectedNodes")}</strong>
+        {nodes.status === "VERIFIED"
+          ? <span data-node-count>{t("connected", { count: nodes.connected, selected: nodes.selected })}</span>
+          : <span>{t("nodesUnavailable")}</span>}
+      </div>
+      {nodes.status === "VERIFIED" ? <>
+        <p className={styles.observedAt}>{t("observedAt")} <time dateTime={nodes.observedAt} title={nodes.observedAt}>
+          {new Date(nodes.observedAt).toLocaleString(locale, {
+            timeZone: "UTC", year: "numeric", month: "2-digit", day: "2-digit",
+            hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23", timeZoneName: "short"
+          })}
+        </time></p>
+        <p>{t("nodeLimits")}</p>
+      </> : <p>{t("retryNodes")}</p>}
+    </div>}
+  </>;
 }

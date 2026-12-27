@@ -129,12 +129,19 @@
 .delegationBody p, .delegationBody dt { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
 .delegationNotice { align-items: flex-start; }
 .delegationNotice svg { margin-top: .15rem; width: 1rem; height: 1rem; color: var(--xiak-color-status-warning); }
+.delegationBody [data-verification] { scroll-margin-block: .65rem; }
 .delegationBody [data-verification="VERIFIED"] svg { color: var(--xiak-color-status-success); }
 .delegationBody [role="status"] > svg { color: var(--xiak-color-accent-text); }
 .delegationBody dl, .delegationBody dd { margin: 0; }
 .delegationBody dl { margin-top: .6rem; }
 .observation { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .65rem; }
 .observation dd { margin-top: .125rem; font-weight: var(--xiak-font-weight-medium); }
+.delegationBody .capacityWindow { margin-top: .4rem; }
+.nodeReadout { margin-top: .75rem; padding-top: .65rem; border-top: var(--xiak-border-subtle); }
+.nodeHeading, .observedAt { display: flex; flex-wrap: wrap; column-gap: .5rem; }
+.nodeHeading { justify-content: space-between; align-items: baseline; margin-bottom: .25rem; }
+.nodeHeading strong { font-weight: var(--xiak-font-weight-semibold); color: var(--xiak-color-text-strong); }
+.nodeHeading span, .observedAt time { font-variant-numeric: tabular-nums; }
 .delegationDetails { border-top: var(--xiak-border-subtle); padding-top: .45rem; font-size: var(--xiak-font-size-small); }
 .delegationDetails summary { color: var(--xiak-color-text-muted); cursor: pointer; padding-block: .4rem; }
 .delegationDetails summary:hover { color: var(--xiak-color-accent-text); }
