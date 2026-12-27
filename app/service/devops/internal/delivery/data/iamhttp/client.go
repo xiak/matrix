@@ -27,6 +27,7 @@ type Config struct {
 type Client struct {
 	http              *authorityhttp.Client
 	serviceCredential iamv1.Secret
+	observers         observerSessions
 }
 
 func NewClient(config Config) (*Client, error) {

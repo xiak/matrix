@@ -933,7 +933,14 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, roo
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	var interrupt atomic.Bool
+	var sessions, decisions atomic.Int32
 	fault := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/internal/service-role-sessions":
+			sessions.Add(1)
+		case "/v1/authorize":
+			decisions.Add(1)
+		}
 		if r.URL.Path == "/v1/authorize" && interrupt.CompareAndSwap(true, false) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -946,12 +953,43 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, roo
 		t.Fatal(err)
 	}
 	ledger := mainline.Ledger{PoolGrants: client, PoolReader: repo}
+	// Observe from the same service process for longer than two real IAM
+	// session lifetimes. This gate is restricted to the dedicated Gitea and
+	// IAM process scenario. The capacity record must age even as IAM renews.
+	t.Run("natural pool session rotation", func(t *testing.T) {
+		pollAt := []int{0, 1, 2, 10, 20, 30, 40, 50, 57, 62, 72, 82, 92, 100, 107, 115, 122}
+		start := time.Now()
+		var elapsed time.Duration
+		for _, sec := range pollAt {
+			select {
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(time.Until(start.Add(time.Duration(sec) * time.Second))):
+			}
+			tick := time.Now()
+			observation, err := ledger.DiscoverPool(ctx, pool, binding)
+			duration := time.Since(tick)
+			elapsed += duration
+			if err != nil || observation.Pool != pool.Pool || observation.Version != 1 || observation.Paused || observation.Parallelism != 2 || sec >= 50 && observation.Online {
+				t.Fatalf("pool state at %ds after logout, online=%t error=%v", sec, observation.Online, err)
+			}
+			t.Logf("pool poll %ds, issued=%d decisions=%d duration=%s", sec, sessions.Load(), decisions.Load(), duration)
+		}
+		t.Logf("pool after logout: %d polls, %d sessions, %d decisions, active total %s", len(pollAt), sessions.Load(), decisions.Load(), elapsed)
+		if sessions.Load() != 3 {
+			t.Fatalf("expected the initial session and two automatic rotations, got %d", sessions.Load())
+		}
+		if int(decisions.Load()) != len(pollAt) {
+			t.Fatal("an observation did not match exactly one fresh IAM decision")
+		}
+	})
 	started := time.Now()
 	status, err := ledger.DiscoverPool(ctx, pool, binding)
 	if err != nil || status.Pool != pool.Pool || status.Version != 1 || status.Paused || status.Parallelism != 2 {
 		t.Fatal("service discovery after logout", err)
 	}
 	t.Logf("pool observation after logout %s", time.Since(started))
+	beforeFailure := sessions.Load()
 	interrupt.Store(true)
 	if unavailable, err := ledger.DiscoverPool(ctx, pool, binding); !errors.Is(err, port.ErrAuthorizationUnavailable) || interrupt.Load() || unavailable != (mainline.PoolObservation{}) {
 		t.Fatal("lost IAM decision was treated as a grant")
@@ -959,6 +997,9 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, roo
 	retryAt := time.Now()
 	if restored, err := ledger.DiscoverPool(ctx, pool, binding); err != nil || restored.Pool != pool.Pool || restored.Version != status.Version {
 		t.Fatal("fresh discovery did not recover after IAM was restored", err)
+	}
+	if sessions.Load() != beforeFailure+1 {
+		t.Fatal("recovery did not obtain fresh authority")
 	}
 	t.Logf("pool observation after IAM restored %s", time.Since(retryAt))
 	replacement, _, err := ed25519.GenerateKey(rand.Reader)

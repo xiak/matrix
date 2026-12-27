@@ -6,7 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -171,15 +174,19 @@ func TestClientRejectsMalformedBearerBeforeIAMCall(t *testing.T) {
 	}
 }
 
-func TestPoolDiscoveryRequiresMatchingLiveRoleDecision(t *testing.T) {
-	at := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
-	b := iamv1.WorkloadRoleBinding{
+func poolObserverBinding(at time.Time) iamv1.WorkloadRoleBinding {
+	return iamv1.WorkloadRoleBinding{
 		APIVersion: iamv1.APIVersion, Kind: "WorkloadRoleBinding", ID: iamv1.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: "commerce", RoleID: "observer",
 		Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsExecutorPool, ID: "pool-" + strings.Repeat("2", 64)},
 		Template: iamv1.ServiceRoleTemplateReference{ID: "devops.executor-pool-observer", Version: 1, ContentDigest: "sha256:" + strings.Repeat("3", 64)},
 		Status:   iamv1.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: at, UpdatedAt: at,
 	}
-	for _, scenario := range []string{"valid", "wrong tenant", "wrong issuer", "long lifetime", "replay", "wrong session", "wrong role", "different pool", "expired", "pre-issued", "offline"} {
+}
+
+func TestPoolDiscoveryRequiresMatchingLiveRoleDecision(t *testing.T) {
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	b := poolObserverBinding(at)
+	for _, scenario := range []string{"valid", "wrong tenant", "wrong issuer", "long lifetime", "future issuer", "stale issue", "replay", "wrong session", "wrong role", "different pool", "expired", "pre-issued", "offline"} {
 		t.Run(scenario, func(t *testing.T) {
 			session := iamv1.RoleSession{APIVersion: iamv1.APIVersion, Kind: "RoleSession", ID: "session-1", AccountID: b.AccountID, RoleID: b.RoleID,
 				SourceServicePrincipalID: "service-devops", Status: iamv1.SessionActive, IssuedAt: at, ExpiresAt: at.Add(time.Minute)}
@@ -207,6 +214,12 @@ func TestPoolDiscoveryRequiresMatchingLiveRoleDecision(t *testing.T) {
 						issued.AccountID = "other"
 					case "wrong issuer":
 						issued.SourceServicePrincipalID = "service-paas"
+					case "future issuer":
+						issued.IssuedAt = at.Add(time.Minute)
+						issued.ExpiresAt = issued.IssuedAt.Add(time.Minute)
+					case "stale issue":
+						issued.IssuedAt = at.Add(-time.Minute)
+						issued.ExpiresAt = at
 					case "long lifetime":
 						issued.ExpiresAt = at.Add(2 * time.Minute)
 					case "replay":
@@ -255,6 +268,182 @@ func TestPoolDiscoveryRequiresMatchingLiveRoleDecision(t *testing.T) {
 				t.Fatal("accepted invalid grant", err)
 			}
 		})
+	}
+}
+
+func TestPoolSessionSharingNeverSharesDecisions(t *testing.T) {
+	b := poolObserverBinding(time.Now().UTC().Truncate(time.Microsecond))
+	var exchanges, decisions, response atomic.Int32
+	var requests sync.Map
+	start, resume := make(chan struct{}), make(chan struct{})
+	var release sync.Once
+	unblock := func() { release.Do(func() { close(resume) }) }
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/internal/service-role-sessions":
+			var req iamv1.AssumeServiceRoleRequest
+			if iamv1.DecodeRequest(r.Body, &req) != nil || req.BindingID != b.ID {
+				t.Error("unrelated binding")
+				w.WriteHeader(400)
+				return
+			}
+			n := exchanges.Add(1)
+			if n == 1 {
+				close(start)
+				<-resume
+			}
+			id := strconv.Itoa(int(n))
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			session := iamv1.RoleSession{APIVersion: iamv1.APIVersion, Kind: "RoleSession", ID: iamv1.RoleSessionID("session-" + id), AccountID: b.AccountID, RoleID: b.RoleID,
+				SourceServicePrincipalID: "service-devops", Status: iamv1.SessionActive, IssuedAt: now, ExpiresAt: now.Add(time.Minute)}
+			_ = json.NewEncoder(w).Encode(map[string]any{"outcome": "APPLIED", "session": session, "credential": testSubjectCredential + id})
+		case "/v1/authorize":
+			var q iamv1.AuthorizationRequest
+			if iamv1.DecodeRequest(r.Body, &q) != nil || q.Action != iamv1.ActionDevOpsExecutorPoolDiscover || q.Resource != b.Workload {
+				t.Error("unexpected pool authorization")
+				w.WriteHeader(400)
+				return
+			}
+			if _, dup := requests.LoadOrStore(q.RequestID, struct{}{}); dup {
+				t.Error("shared IAM request")
+			}
+			decisions.Add(1)
+			id, ok := strings.CutPrefix(r.Header.Get("Matrix-Subject-Credential"), testSubjectCredential)
+			if !ok || id == "" {
+				t.Error("no role proof")
+				w.WriteHeader(401)
+				return
+			}
+			if status := response.Swap(0); status != 0 {
+				w.WriteHeader(int(status))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(iamv1.AuthorizationDecision{APIVersion: iamv1.APIVersion, Kind: "AuthorizationDecision", ID: iamv1.DecisionID(q.RequestID), Allowed: true, Reason: iamv1.DecisionAllowed,
+				TenantID: b.AccountID, Subject: &iamv1.Subject{Type: iamv1.SubjectRole, ID: string(b.RoleID), RoleSession: &iamv1.RoleSessionReference{SessionID: iamv1.RoleSessionID("session-" + id), SourceServicePrincipalID: "service-devops"}},
+				Action: q.Action, Resource: q.Resource, Profile: &q.Profile, RequestID: q.RequestID, CorrelationID: q.CorrelationID, ResourceMode: q.ResourceMode, DecidedAt: time.Now().UTC().Truncate(time.Microsecond)})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	defer unblock()
+	client := newTestClient(t, server.URL)
+	var calls sync.WaitGroup
+	read := func() {
+		d, err := client.ObservePool(t.Context(), b)
+		if err != nil || !d.Allowed || d.Subject.RoleSession.SessionID != "session-1" {
+			t.Errorf("first wave %v", err)
+		}
+	}
+	calls.Go(read)
+	select {
+	case <-start:
+	case <-time.After(5 * time.Second):
+		t.Fatal("issuer did not receive request")
+	}
+	timeout, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if d, err := client.ObservePool(timeout, b); err == nil || d.Allowed {
+		t.Fatal("canceled wait granted")
+	}
+	for range 15 {
+		calls.Go(read)
+	}
+	unblock()
+	calls.Wait()
+	if exchanges.Load() != 1 || decisions.Load() != 16 {
+		t.Fatal("concurrent observations must only share issuance", exchanges.Load(), decisions.Load())
+	}
+	response.Store(401)
+	d, err := client.ObservePool(t.Context(), b)
+	if err != nil || !d.Allowed || d.Subject.RoleSession.SessionID != "session-2" || exchanges.Load() != 2 || decisions.Load() != 18 {
+		t.Fatal("failed to exchange stale credential once", err)
+	}
+	response.Store(403)
+	if d, err = client.ObservePool(t.Context(), b); !errors.Is(err, port.ErrPermissionDenied) || d.Allowed || exchanges.Load() != 2 || decisions.Load() != 19 {
+		t.Fatal("retried an explicit denial", err)
+	}
+	response.Store(401)
+	if d, err = client.ObservePool(t.Context(), b); !errors.Is(err, port.ErrUnauthenticated) || d.Allowed || exchanges.Load() != 3 || decisions.Load() != 20 {
+		t.Fatal("retried a rejected fresh credential", err)
+	}
+}
+
+func TestObserverSessionsSeparateTenantBudgetsAndInvalidateRacingExchange(t *testing.T) {
+	b := poolObserverBinding(time.Now().UTC().Truncate(time.Microsecond))
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req iamv1.AssumeServiceRoleRequest
+		if iamv1.DecodeRequest(r.Body, &req) != nil || r.URL.Path != "/v1/internal/service-role-sessions" {
+			t.Error("unexpected request")
+			w.WriteHeader(400)
+			return
+		}
+		calls.Add(1)
+		account := b.AccountID
+		if req.BindingID == "unrelated" {
+			account = "other"
+		}
+		if req.BindingID == b.ID {
+			close(entered)
+			<-release
+		}
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		session := iamv1.RoleSession{APIVersion: iamv1.APIVersion, Kind: "RoleSession", ID: iamv1.RoleSessionID("session-" + string(req.BindingID)), AccountID: account, RoleID: b.RoleID,
+			SourceServicePrincipalID: "service-devops", Status: iamv1.SessionActive, IssuedAt: now, ExpiresAt: now.Add(time.Minute)}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"outcome": "APPLIED", "session": session, "credential": testSubjectCredential})
+	}))
+	defer server.Close()
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	client := newTestClient(t, server.URL)
+	result := make(chan error, 1)
+	go func() {
+		_, _, err := client.observationSession(t.Context(), b)
+		result <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no pending exchange")
+	}
+	for n := 1; n < maxObserverSessionsPerTenant; n++ {
+		grant := b
+		grant.ID = iamv1.WorkloadRoleBindingID("grant-" + strconv.Itoa(n))
+		grant.Workload.ID = "pool-" + strconv.Itoa(n)
+		if _, cached, err := client.observationSession(t.Context(), grant); err != nil || cached {
+			t.Fatal("unavailable or shared unrelated grant", err)
+		}
+		defer client.observers.revoke(grant)
+	}
+	another := b
+	another.ID = "over-budget"
+	if _, _, err := client.observationSession(t.Context(), another); !errors.Is(err, port.ErrAuthorizationUnavailable) || calls.Load() != maxObserverSessionsPerTenant {
+		t.Fatal("unbounded issuance", err)
+	}
+	other := b
+	other.ID = "unrelated"
+	other.AccountID = "other"
+	defer client.observers.revoke(other)
+	if _, cached, err := client.observationSession(t.Context(), other); err != nil || cached {
+		t.Fatal("tenant budget interference", err)
+	}
+	client.observers.revoke(b)
+	unblock()
+	if err := <-result; !errors.Is(err, port.ErrPermissionDenied) {
+		t.Fatal("late grant survived revoke", err)
+	}
+	if _, cached, err := client.observationSession(t.Context(), another); err != nil || cached {
+		t.Fatal("budget did not recover", err)
+	}
+	defer client.observers.revoke(another)
+	if _, cached, err := client.observationSession(t.Context(), other); err != nil || !cached {
+		t.Fatal("unrelated grant invalidated", err)
 	}
 }
 
