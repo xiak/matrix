@@ -228,10 +228,11 @@ export function registrationClient(tenant: string, credential: string, signal: A
       }
       throw new HttpProblem(503, "REGISTRATION_PENDING");
     },
-    async rollback(t: Timeline) {
+    async rollback(t: Timeline, runId: string) {
       const d = t.deliveries[0];
       const destination = t.enrollment?.target;
-      if (!t.executor || !destination || !d?.handoff || !d.artifact || !positive(d.version) ||
+      if (!t.executor?.online || t.rollbackRequest || !destination || !d?.handoff || !d.artifact ||
+          d.candidate.runId !== runId || !positive(d.version) ||
           !["DEPLOYED","DEPLOY_FAILED"].includes(d.phase) || d.artifact.input.runId !== d.candidate.runId) conflict();
       const body = { runId: d.candidate.runId, version: d.version, artifactId: d.artifact.id, deploymentId: destination.deploymentId,
         generation: d.handoff.generation, previousRevisionId: d.handoff.previousRevisionId };

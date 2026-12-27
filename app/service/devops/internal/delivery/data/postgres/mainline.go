@@ -183,3 +183,48 @@ func (t mainlineTx) Snapshot(ctx context.Context) (mainline.Timeline, error) {
 	state.Executor, err = t.executorStatus(ctx, state)
 	return state, err
 }
+
+// FlowEvidence retrieves the union of the two authorized windows in one trip.
+// Only selected candidates participate in the history and artifact joins.
+// One surplus row makes an overlong transition chain a hard failure.
+func (t mainlineTx) FlowEvidence(ctx context.Context, checks, deliveries []devops.ResourceID) ([]mainline.RunEvidence, error) {
+	rows, err := t.tx.Query(ctx, `
+ SELECT r.document,
+        (SELECT jsonb_agg(jsonb_build_object('delivery',step.document,'receipt',step.receipt) ORDER BY step.version)
+           FROM (SELECT h.version,h.document,h.receipt FROM delivery.mainline_history h
+                 WHERE h.tenant_id=r.tenant_id AND h.pipeline_id=r.pipeline_id AND h.run_id=r.id
+                   AND r.id=ANY($4::text[]) ORDER BY h.version LIMIT $5) step),
+        a.document
+ FROM delivery.pipeline_runs r
+ LEFT JOIN delivery.artifact_versions a ON a.tenant_id=r.tenant_id AND a.pipeline_id=r.pipeline_id
+      AND a.run_id=r.id AND r.id=ANY($4::text[])
+ WHERE r.tenant_id=$1 AND r.pipeline_id=$2 AND (r.id=ANY($3::text[]) OR r.id=ANY($4::text[]))`,
+		t.auth.TenantID, t.auth.Resource.ID, checks, deliveries, mainline.MaxFlowSteps+1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []mainline.RunEvidence
+	for rows.Next() {
+		var e mainline.RunEvidence
+		var run, records, artifact []byte
+		if err = rows.Scan(&run, &records, &artifact); err != nil {
+			return nil, err
+		}
+		if err = decodeDocument("PipelineRun", run, &e.Run); err != nil {
+			return nil, err
+		}
+		if records != nil {
+			if err = decodeDocument("Delivery history", records, &e.Records); err != nil {
+				return nil, err
+			}
+		}
+		if artifact != nil {
+			if err = decodeDocument("ArtifactVersion", artifact, &e.Artifact); err != nil {
+				return nil, err
+			}
+		}
+		result = append(result, e)
+	}
+	return result, rows.Err()
+}

@@ -40,6 +40,7 @@ type Transaction interface {
 	Register(context.Context, domain.ExecutorProfile) error
 	ExecutorStore
 	Snapshot(context.Context) (Timeline, error)
+	FlowEvidence(context.Context, []devops.ResourceID, []devops.ResourceID) ([]RunEvidence, error)
 	Activate(context.Context, domain.Enrollment) error
 	Append(context.Context, domain.Delivery, domain.SignedTransition) error
 }

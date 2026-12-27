@@ -17,6 +17,132 @@ const controlPlane = dynamicService || directoryChange || mode === "control-plan
 const redisOnly = ["redis-first-use", "redis-closed", "redis-restored"].includes(mode);
 const firstUse = mode === "first-use" || mode === "control-first-use" || mode === "redis-first-use";
 const signedIn = (target) => target.getByRole("button", { name: "打开账号菜单，当前用户 admin", exact: true });
+
+// The status filter also contains the translated label in a hidden option.
+// Assert the visible receipt and status on the exact run we rolled back.
+async function inspectRestored(region, runId) {
+  assert.match(runId, /^pipeline-run-[a-f0-9]{48}$/);
+  const detail = region.locator(`section[data-flow-id="${runId}"]`);
+  await detail.locator('li[data-phase="ROLLED_BACK"]').getByText(/^已回滚$|^Rolled back$/).waitFor({ timeout: 135000 });
+  await detail.locator('button[data-stage="ROLLBACK"][data-state="SUCCEEDED"]').waitFor();
+}
+
+// The console must prove the original operation and the later compensation
+// separately, even when a newer MR check is at the top of the list.
+async function inspectDelivery(region, response, expected) {
+  assert.equal(response.status(), 200);
+  assert.equal(new URL(response.url()).search, "?view=workbench");
+  const timeline = await response.json();
+  const item = timeline.deliveries[0];
+  assert.equal(item.phase, expected);
+  const id = item.candidate.runId;
+  assert.match(id, /^pipeline-run-[a-f0-9]{48}$/);
+  const matches = timeline.flows.filter((flow) => flow.runId === id);
+  assert.equal(matches.length, 1);
+  const [flow] = matches;
+  assert.equal(flow.checkState, "SUCCEEDED");
+  assert.equal(flow.headCommit, item.candidate.headCommit);
+  assert.equal(flow.revisionDigest, item.candidate.revisionDigest);
+  assert.equal(flow.history.length, item.version);
+  assert.equal(flow.history.at(-1).phase, expected);
+  const selected = region.locator(`button[data-run-id="${id}"]`);
+  await selected.click();
+  await region.locator(`button[data-run-id="${id}"][aria-pressed="true"]`).waitFor();
+  const detail = region.locator(`section[data-flow-id="${id}"]`);
+  assert.deepEqual(await detail.locator("button[data-stage]").evaluateAll((buttons) =>
+    buttons.map((button) => [button.dataset.stage, button.dataset.state])),
+  ["CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"].map((stage) =>
+    [stage, stage === "ROLLBACK" && expected === "DEPLOYED" ? "SKIPPED" : "SUCCEEDED"]));
+  assert.deepEqual(await detail.locator("li[data-version]").evaluateAll((rows) =>
+    rows.map((row) => [Number(row.dataset.version), row.dataset.phase])),
+  flow.history.map((event, index) => [index + 1, event.phase]));
+  const inspect = async (key, value) => {
+    await detail.locator(`button[data-stage="${key}"]`).click();
+    await detail.locator(`[data-step="${key}"]`).getByText(value, { exact: true }).waitFor();
+  };
+  await inspect("MERGE", item.candidate.mergeCommit);
+  await inspect("PUBLISH", item.artifact.manifestDigest);
+  const deployed = flow.history.find((event) => event.phase === "DEPLOYED").handoff;
+  assert.equal(deployed.generation, 2);
+  assert.notEqual(deployed.applicationRevisionId, deployed.previousRevisionId);
+  await inspect("DEPLOY", deployed.applicationRevisionId);
+  if (expected === "ROLLED_BACK") {
+    const restored = flow.history.at(-1).handoff;
+    assert.equal(restored.generation, 3);
+    assert.equal(restored.applicationRevisionId, deployed.previousRevisionId);
+    assert.notEqual(restored.operationId, deployed.operationId);
+    await inspect("ROLLBACK", restored.applicationRevisionId);
+  }
+  return timeline;
+}
+
+// The installation administrator can inspect the installed package, but
+// only a tenant principal may enter the product. Keep the disposable account
+// in the private retention directory across detach, restart and reattachment.
+async function enterDelivery(phase) {
+  phase("tenant-identity");
+  const file = path.join(path.dirname(retentionPath), "delivery-user.json");
+  if (process.env.MATRIX_CONSOLE_ACTION === "enroll") {
+    const identity = await page.evaluate(async () => {
+      const transport = { "Matrix-Browser-Transport": "cookie" };
+      const session = await (await fetch("/api/iam/v1/auth/browser-session", { headers: transport })).json();
+      const admin = { ...transport, Authorization: "MatrixSession " + session.browserCredential };
+      const request = async (route, payload, status, headers = admin) => {
+        const response = await fetch("/api/iam/v1/" + route, {
+          method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+          credentials: headers === admin ? "same-origin" : "omit", body: JSON.stringify(payload)
+        });
+        if (response.status !== status) throw new Error("tenant enrollment failed");
+        return response.json();
+      };
+      const random = () => "Mx1!" + crypto.randomUUID() + "-z9Q";
+      const initial = random(), password = random();
+      const account = await request("users", { loginName: "delivery", displayName: "Delivery operator",
+        initialPassword: initial, permissionBoundary: null, requestId: "delivery-create-user" }, 201);
+      const loginName = account.loginName + "@" + account.accountId;
+      const first = await request("auth/login", { loginName, password: initial, requestId: "delivery-user-first" }, 200, {});
+      await request("auth/password", { currentPassword: initial, newPassword: password, requestId: "delivery-user-change" },
+        200, { Authorization: "Bearer " + first.credential });
+      const grant = await request("policy-attachments", { target: { kind: "USER", id: account.id },
+        policyId: "system.account-administrator", policyResourceVersion: 1, requestId: "delivery-account-grant" }, 200);
+      if (grant.accountId !== account.accountId || grant.target.id !== account.id) throw new Error("invalid tenant grant");
+      return { loginName, password, id: account.id };
+    });
+    await writeFile(file, JSON.stringify(identity), { flag: "wx", mode: 0o600 });
+  }
+  const source = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  let identity;
+  try {
+    const info = await source.stat();
+    assert.ok(info.isFile() && info.uid === process.getuid() && (info.mode & 0o777) === 0o600 && info.size < 4096);
+    identity = JSON.parse(await source.readFile("utf8"));
+  } finally { await source.close(); }
+  phase("tenant-login");
+  await page.context().clearCookies();
+  await page.goto(origin + "/console/");
+  await page.getByRole("tab", { name: "IAM 子账号", exact: true }).click();
+  await page.locator("#login-name").fill(identity.loginName);
+  await page.locator("#login-password").fill(identity.password);
+  const [login] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === "/api/iam/v1/auth/login" && r.request().method() === "POST"),
+    page.getByRole("button", { name: "登录控制台", exact: true }).click()
+  ]);
+  assert.equal(login.status(), 200);
+  await page.locator("#login-form").waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(async () => {
+    const response = await fetch("/api/iam/v1/auth/browser-session", { headers: { "Matrix-Browser-Transport": "cookie" } });
+    return (await response.json()).session.principalId;
+  }), identity.id);
+  phase("tenant-directory");
+  await openDeliveryProduct(page);
+}
+
+async function openDeliveryProduct(target) {
+  await target.locator('a[href="/console/?view=products"]:visible').first().click();
+  await target.waitForURL(origin + "/console/?view=products");
+  await target.locator('main a[href="/console/?service=devops"]:visible').first().click();
+  await target.waitForURL((url) => url.searchParams.get("service") === "devops");
+}
 async function openInstalledProducts() {
   await page.locator('a[href="/console/?view=products"]:visible').first().click();
   await page.waitForURL(origin + "/console/?view=products");
@@ -645,9 +771,14 @@ try {
         };
         report.execution.consoleRequests = calls;
         page.on("response", observe);
+        await enterDelivery(phase);
+        if (process.env.MATRIX_CONSOLE_ACTION === "enroll") {
+          phase("tenant-enrolled");
+          await page.locator('input[name="project-name"]').waitFor();
+          page.off("response", observe);
+          return;
+        }
         phase("open");
-        await page.getByRole("button", { name: title }).click();
-        await page.waitForURL((url) => url.searchParams.get("service") === "devops");
         if (process.env.MATRIX_CONSOLE_ACTION === "create") {
           phase("enable-product");
           await page.locator('input[name="project-name"]').fill("phase1-project");
@@ -714,8 +845,11 @@ try {
           return receipt;
         };
         if (process.env.MATRIX_CONSOLE_ACTION === "create") {
+          phase("authorized-capacity");
+          const create = button(/^创建流水线$|^Create pipeline$/);
+          assert.equal(await create.isEnabled(), true);
+          await create.click();
           phase("discover");
-          await button(/^创建流水线$|^Create pipeline$/).click();
           await select("connection","phase1-source");
           await button(/查找仓库|Find repositories/).click();
           await workspace.getByText("matrix_owner/service",{exact:true}).waitFor();
@@ -872,12 +1006,15 @@ try {
           const second = await page.context().newPage();
           try {
             await second.goto(origin+"/console/");
-            await signedIn(second).waitFor();
-            await second.getByRole("button",{name:title}).click();
+            await openDeliveryProduct(second);
             const prepare = async (p) => {
               const region = p.getByRole("region",{name:title});
               await region.locator('select[name="pipeline"]').selectOption("phase1-pipeline");
-              await region.locator('button[type="submit"]').click();
+              const [response] = await Promise.all([
+                p.waitForResponse((reply) => new URL(reply.url()).pathname.endsWith("/phase1-pipeline/delivery")),
+                region.locator('button[type="submit"]').click()
+              ]);
+              await inspectDelivery(region, response, "DEPLOYED");
               const open = region.getByRole("button",{name:/^回滚部署$|^Roll back deployment$/});
               await open.click();
               const confirm = region.getByRole("group",{name:/确认回滚|Confirm rollback/});
@@ -900,7 +1037,7 @@ try {
             };
             const ack=await confirm(page,first);
             phase("observe-restored-generation");
-            await workspace.getByText(/已回滚|Rolled back/,{exact:true}).first().waitFor({timeout:135000});
+            await inspectRestored(workspace, ack.runId);
             phase("replay-confirmation");
             assert.deepEqual(await confirm(second,retry),ack);
             report.execution.rollbackRequests=2;
@@ -931,8 +1068,8 @@ try {
         const digest = process.env.MATRIX_VERIFY_LEDGER;
         assert.match(digest, /^sha256:[a-f0-9]{64}$/);
         const title = /流水线控制台|Pipeline console/;
+        await enterDelivery((value) => { report.execution.ledgerStage = value; });
         report.execution.ledgerStage = "open";
-        await page.getByRole("button", { name: title }).click();
         const workspace = page.getByRole("region", { name: title });
         report.execution.ledgerStage = "select-pipeline";
         assert.equal(await page.locator('input[name="project-name"]').count(),0);
@@ -942,8 +1079,7 @@ try {
           page.waitForResponse((response) => new URL(response.url()).pathname === "/api/platform/devops/v1/pipelines/phase1-pipeline/delivery"),
           workspace.locator('button[type="submit"]').click()
         ]);
-        assert.equal(loaded.status(), 200);
-        const timeline = await loaded.json();
+        const timeline = await inspectDelivery(workspace, loaded, "ROLLED_BACK");
         report.execution.receipts = timeline.deliveries.length;
         report.execution.versions = timeline.artifacts.length;
         assert.equal(timeline.artifacts.length, 1);
@@ -956,7 +1092,7 @@ try {
         report.execution.ledgerStage = "verify-digest";
         await entry.getByText(digest, { exact: true }).waitFor();
         report.execution.ledgerStage = "verify-status";
-        await workspace.getByText(/已回滚|Rolled back/, { exact: true }).first().waitFor();
+        await inspectRestored(workspace, timeline.deliveries[0].candidate.runId);
         await page.setViewportSize({ width: 360, height: 800 });
         assert.ok(await workspace.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
         report.execution.ledgerStage = "passed";

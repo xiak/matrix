@@ -11,6 +11,7 @@ matrix_go_library(
         "registration.go",
         "release.go",
         "service.go",
+        "workbench.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline",
     visibility = ["//app/service/devops:__subpackages__"],
@@ -25,7 +26,10 @@ matrix_go_library(
 
 go_test(
     name = "mainline_test",
-    srcs = ["service_test.go"],
+    srcs = [
+        "service_test.go",
+        "workbench_test.go",
+    ],
     embed = [":mainline"],
     deps = [
         "//api/devops/v1:devops",
