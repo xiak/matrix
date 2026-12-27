@@ -279,6 +279,9 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	secretRoot := t.TempDir()
+	if err := os.Chmod(secretRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
 	secretDirectory, err := sourcecredential.DirectoryName(
 		sourcecredential.PurposeWebhook,
 		devopsv1.ResourceScope{TenantID: "tenant-one"}, rotated.WebhookSecretRef,
@@ -359,8 +362,16 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		t.Fatalf("cross-tenant push %v", err)
 	}
 	ledger := mainline.Ledger{Store: repository}
+	primaryPublic, primaryKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, secondaryKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Run("console executor assignment lifecycle", func(t *testing.T) {
-		key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+		key := secondaryKey
 		h := domain.ExecutorHeartbeat{Profile: domain.ExecutorProfile{ID: "slot-one", Scope: push.Scope, PublicKey: hex.EncodeToString(key.Public().(ed25519.PublicKey)), Source: ingressConnection.Spec, Binding: updatedBinding.Value.Spec, RegistryPin: domain.ContentDigest([]byte("registry")), Repository: "team/orders", Target: domain.DeliveryTarget{Application: "orders", Deployment: "live", Component: "api", Generation: 1, Version: 3}}}
 		observe := auth(iamv1.ActionDevOpsSourceConnectionUpdate, iamv1.ResourceSourceConnection, connectionID)
 		discover := auth(iamv1.ActionDevOpsSourceConnectionRead, iamv1.ResourceSourceConnection, connectionID)
@@ -750,7 +761,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	if err != nil || len(state.Checks) != 1 || len(state.Deliveries) != 0 || state.Enrollment != nil {
 		t.Fatalf("pre-enrollment snapshot checks=%d err=%v", len(state.Checks), err)
 	}
-	e := domain.Enrollment{PublicKey: strings.Repeat("a", 64), Destination: domain.Destination{Scope: push.Scope, PipelineID: pipelineID, ProjectID: state.ProjectID, RevisionDigest: state.Revision, RegistryPin: domain.ContentDigest([]byte("zot")), Repository: "team/sum"}}
+	e := domain.Enrollment{PublicKey: hex.EncodeToString(primaryPublic), Destination: domain.Destination{Scope: push.Scope, PipelineID: pipelineID, ProjectID: state.ProjectID, RevisionDigest: state.Revision, RegistryPin: domain.ContentDigest([]byte("zot")), Repository: "team/sum"}}
 	if err := ledger.Activate(ctx, read, pipelineID, e); !errors.Is(err, domain.ErrPublicationDenied) {
 		t.Errorf("read-only activation=%v", err)
 	}
@@ -1614,6 +1625,71 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		t.Fatalf("restore exact source endpoint after negative gate: %v", err)
 	}
 	assertConcurrentProjectAdmission(t, ctx, admin, repository)
+	t.Run("signed historical change remains bound to both source events", func(t *testing.T) {
+		// The fixture has completed a check while the live binding is no
+		// longer available. Use the actual winning run, independent of which
+		// of the two pipelines acquired the worker lease first.
+		var raw []byte
+		if err := admin.QueryRow(ctx, `SELECT document FROM delivery.pipeline_runs
+      WHERE tenant_id=$1 AND project_id=$2 AND state='SUCCEEDED' AND replay_of_run_id IS NULL
+      ORDER BY completed_at,id LIMIT 1`, read.TenantID, projectID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var r devopsv1.PipelineRun
+		if json.Unmarshal(raw, &r) != nil || devopsv1.ValidatePipelineRun(r) != nil {
+			t.Fatal("invalid terminal check")
+		}
+		key := map[devopsv1.ResourceID]ed25519.PrivateKey{pipelineID: primaryKey, secondaryPipelineID: secondaryKey}[r.PipelineID]
+		if len(key) == 0 {
+			t.Fatal("unexpected winning pipeline")
+		}
+		candidate := domain.Candidate{RunID: r.ID, Commit: strings.Repeat("d", 40), Head: r.Input.Change.HeadCommit,
+			Base: r.Input.Change.TrustedBaseCommit, Number: r.Input.Change.Number, Revision: r.Input.PipelineRevisionDigest,
+			Input: r.InputDigest, Binding: r.Input.RepositoryBindingDigest, PushID: "623e4567-e89b-42d3-a456-426614174000",
+			MergeID: "723e4567-e89b-42d3-a456-426614174000"}
+		// Seed only the provider's two historical notifications. The API
+		// role must still find the actual binding revision and enrollment.
+		if _, err := admin.Exec(ctx, `INSERT INTO delivery.mainline_events
+     (tenant_id,connection_id,repository_id,branch,commit_id,is_push,prior_commit,change_number,delivery_id,payload_digest)
+     VALUES ($1,$2,$3,$4,$5,true,$6,0,$7,$8), ($1,$2,$3,$4,$5,false,$9,$10,$11,$12)`,
+			r.Scope.TenantID, connectionID, push.RepositoryID, push.Signal.Branch, candidate.Commit, candidate.Base, candidate.PushID,
+			domain.ContentDigest([]byte("push-input")), candidate.Head, candidate.Number, candidate.MergeID, domain.ContentDigest([]byte("merge-input"))); err != nil {
+			t.Fatal(err)
+		}
+		view := auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, r.PipelineID)
+		write := auth(iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, r.PipelineID)
+		if err := repository.WithinMainline(ctx, write, func(tx mainline.Transaction, now time.Time) error {
+			enrollment, err := tx.HistoricalEnrollment(ctx, r, candidate)
+			if err != nil {
+				return err
+			}
+			delivery := domain.Delivery{Candidate: candidate, Phase: domain.Pending, ObservedAt: *r.Status.CompletedAt}
+			change := domain.Transition{RunID: r.ID, Phase: domain.Building, Commit: candidate.Commit}
+			delivery, err = delivery.Advance(enrollment, change, now)
+			if err != nil {
+				return err
+			}
+			signature := ed25519.Sign(key, change.SigningBytes(enrollment))
+			return tx.Append(ctx, delivery, domain.SignedTransition{Change: change, Signature: hex.EncodeToString(signature)})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		load := func() (mainline.ChangeDetail, error) {
+			return ledger.Change(ctx, projectID, r.PipelineID, r.ID, auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID),
+				view, auth(iamv1.ActionDevOpsRunRead, iamv1.ResourcePipelineRun, r.ID))
+		}
+		detail, err := load()
+		if err != nil || detail.Delivery == nil || detail.Delivery.Candidate != candidate || len(detail.Flow.History) != 1 ||
+			detail.Flow.History[0].Phase != domain.Building || detail.Flow.Stages[1].State != "SUCCEEDED" {
+			t.Fatalf("missing signed historical change: %v", err)
+		}
+		if _, err = admin.Exec(ctx, `UPDATE delivery.mainline_events SET change_number=change_number+1 WHERE tenant_id=$1 AND delivery_id=$2`, r.Scope.TenantID, candidate.MergeID); err != nil {
+			t.Fatal(err)
+		}
+		if detail, err := load(); !errors.Is(err, domain.ErrPublicationDenied) || detail.Delivery != nil || detail.Target != nil {
+			t.Fatalf("accepted different MR with same commit: %v", err)
+		}
+	})
 }
 
 func assertConcurrentProjectAdmission(t *testing.T, ctx context.Context, admin *pgx.Conn, repository *devopspostgres.ControlPlaneRepository) {

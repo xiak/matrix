@@ -76,6 +76,56 @@ async function inspectDelivery(region, response, expected) {
   return timeline;
 }
 
+async function inspectProjectReceipt(target, timeline) {
+  const item = timeline.deliveries[0];
+  const { runId, inputDigest } = item.candidate;
+  const source = timeline.flows.find((flow) => flow.runId === runId);
+  const path = "/api/platform/devops/v1/projects/" + timeline.projectId + "/changes";
+  await target.locator('select[name="project"]').selectOption(timeline.projectId);
+  await target.locator('[data-action="project-changes"]').click();
+  const project = target.locator(`[data-project-changes="${timeline.projectId}"]`);
+  const [page] = await Promise.all([
+    target.waitForResponse((r) => {
+      const u = new URL(r.url());
+      return u.pathname === path && u.searchParams.get("q") === runId;
+    }),
+    project.locator('input[name="flow-search"]').fill(runId)
+  ]);
+  assert.equal(page.status(), 200);
+  const results = await page.json();
+  assert.equal(results.items.length, 1);
+  assert.equal(results.items[0].inputDigest, inputDigest);
+  assert.equal(results.items[0].headCommit, source.headCommit);
+  const row = project.locator(`button[data-pipeline-id="${timeline.pipelineId}"][data-run-id="${runId}"]`);
+  await row.click();
+  const detail = project.locator(`section[data-flow-id="${runId}"]`);
+  await detail.waitFor();
+  const [restored] = await Promise.all([
+    target.waitForResponse((r) => {
+      const u = new URL(r.url());
+      return u.pathname === path + "/" + runId && u.searchParams.get("pipelineId") === timeline.pipelineId;
+    }),
+    target.reload()
+  ]);
+  assert.equal(restored.status(), 200);
+  const evidence = await restored.json();
+  assert.equal(evidence.inputDigest, inputDigest);
+  assert.deepEqual(evidence.delivery, item);
+  assert.deepEqual(evidence.flow.history, source.history);
+  await detail.waitFor();
+  assert.equal(await row.getAttribute("aria-pressed"), "true");
+  for (const [stage, phase] of [["DEPLOY", "DEPLOYED"], ["ROLLBACK", "ROLLED_BACK"]]) {
+    const handoff = source.history.find((step) => step.phase === phase).handoff;
+    const button = detail.locator(`button[data-stage="${stage}"][data-state="SUCCEEDED"]`);
+    await button.click();
+    const sheet = target.locator(`dialog[open] [data-step="${stage}"]`);
+    await sheet.getByText(handoff.applicationRevisionId, { exact: true }).waitFor();
+    await target.keyboard.press("Escape");
+    await sheet.waitFor({ state: "hidden" });
+  }
+  assert.ok(await project.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+}
+
 // The installation administrator can inspect the installed package, but
 // only a tenant principal may enter the product. Keep the disposable account
 // in the private retention directory across detach, restart and reattachment.
@@ -1226,6 +1276,8 @@ try {
         await inspectRestored(workspace, timeline.deliveries[0].candidate.runId);
         await page.setViewportSize({ width: 360, height: 800 });
         assert.ok(await workspace.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+        report.execution.ledgerStage = "project-receipts";
+        await inspectProjectReceipt(page, timeline);
         report.execution.ledgerStage = "passed";
         report.execution.ledgerVerified = true;
       }
