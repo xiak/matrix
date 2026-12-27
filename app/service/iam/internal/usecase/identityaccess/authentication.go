@@ -334,11 +334,32 @@ func (service *Authority) ServiceIdentity(
 	ctx context.Context,
 	credential iamv1.Secret,
 ) (iamv1.ServiceIdentity, error) {
+	return service.serviceIdentity(ctx, credential, nil)
+}
+
+// VerifyServiceProfile is a readiness check for a product executable. It
+// authenticates only the service and issues neither a permit nor a session.
+func (service *Authority) VerifyServiceProfile(ctx context.Context, credential iamv1.Secret, expected iamv1.AuthorizationProfileReference) (iamv1.ServiceIdentity, error) {
+	return service.serviceIdentity(ctx, credential, &expected)
+}
+
+func (service *Authority) serviceIdentity(ctx context.Context, credential iamv1.Secret, expected *iamv1.AuthorizationProfileReference) (iamv1.ServiceIdentity, error) {
 	var identity iamv1.ServiceIdentity
 	err := service.withinTransaction(ctx, func(transactionContext context.Context, transaction Transaction) error {
 		binding, err := service.authenticateService(transactionContext, transaction, credential)
 		if err != nil {
 			return err
+		}
+		if expected != nil {
+			profile, current, err := transaction.LookupCurrentAuthorizationProfile(transactionContext, *expected)
+			if err != nil {
+				return err
+			}
+			// Conceal whether a different service's reference exists. Archived
+			// revisions are admissible for past evidence only.
+			if !current || profile.CallingService != binding.Identity.Purpose {
+				return ErrInvalidArgument
+			}
 		}
 		identity = binding.Identity
 		return nil

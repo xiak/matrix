@@ -117,6 +117,7 @@ type Workflow interface {
 	Readiness(context.Context) (iamv1.Readiness, error)
 	BootstrapStatus(context.Context, iamv1.Secret) (iamv1.BootstrapStatus, error)
 	ServiceIdentity(context.Context, iamv1.Secret) (iamv1.ServiceIdentity, error)
+	VerifyServiceProfile(context.Context, iamv1.Secret, iamv1.AuthorizationProfileReference) (iamv1.ServiceIdentity, error)
 	ResolveAuditProducer(context.Context, iamv1.Secret, iamv1.ResolveAuditProducerRequest) (iamv1.AuditProducerAuthorization, error)
 	Login(context.Context, iamv1.LoginRequest) (iamv1.LoginResponse, error)
 	VerifyAuthenticationChallenge(context.Context, string, iamv1.VerifyAuthenticationChallengeRequest) (iamv1.LoginResponse, error)
@@ -217,6 +218,7 @@ func NewHandler(workflow Workflow, config Config) (http.Handler, error) {
 	routes.HandleFunc("/ready", value.ready)
 	routes.HandleFunc("/v1/bootstrap/status", value.bootstrapStatus)
 	routes.HandleFunc("/v1/service-identity", value.serviceIdentity)
+	routes.HandleFunc("/v1/internal/service-identity:verify-profile", value.verifyServiceProfile)
 	routes.HandleFunc("/v1/audit-producer:resolve", value.resolveAuditProducer)
 	routes.HandleFunc("/v1/auth/login", value.login)
 	routes.HandleFunc("/v1/auth/browser-session", value.currentBrowserSession)
@@ -820,6 +822,34 @@ func (value *handler) serviceIdentity(response http.ResponseWriter, request *htt
 	identity, err := value.workflow.ServiceIdentity(request.Context(), credential)
 	if err != nil {
 		value.writeError(response, request, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, identity)
+}
+
+func (value *handler) verifyServiceProfile(response http.ResponseWriter, request *http.Request) {
+	if !value.requireMethod(response, request, http.MethodPost) || !rejectQuery(response, request) {
+		return
+	}
+	if len(request.Header.Values("Matrix-Subject-Credential")) != 0 {
+		writeProblem(response, requestID(request), http.StatusBadRequest, "iam.header.unsupported", "IAM header unsupported")
+		return
+	}
+	credential, ok := bearerCredential(response, request)
+	if !ok {
+		return
+	}
+	ref, ok := decodeJSON[iamv1.AuthorizationProfileReference](value, response, request)
+	if !ok {
+		return
+	}
+	identity, err := value.workflow.VerifyServiceProfile(request.Context(), credential, ref)
+	if err != nil {
+		value.writeError(response, request, err)
+		return
+	}
+	if iamv1.ValidateServiceIdentity(identity) != nil {
+		value.writeError(response, request, identityaccess.ErrUnavailable)
 		return
 	}
 	writeJSON(response, http.StatusOK, identity)

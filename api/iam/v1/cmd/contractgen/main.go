@@ -185,6 +185,10 @@ func buildPaths() object {
 			"getServiceIdentity", "Get the identity bound to the current service credential", "ServiceIdentity",
 			[]any{object{"ServiceCredential": []string{}}}, nil,
 		)},
+		"/v1/internal/service-identity:verify-profile": object{"post": mutationOperation(
+			"verifyServiceProfile", "Return the authenticated service identity only for its exact current product profile. This read issues no permit or session.", "AuthorizationProfileReference", "ServiceIdentity", "200",
+			[]any{object{"ServiceCredential": []string{}}}, nil,
+		)},
 		"/v1/audit-producer:resolve": object{"post": mutationOperation(
 			"resolveAuditProducer", "Prove one Audit event against committed IAM authority", "ResolveAuditProducerRequest", "AuditProducerAuthorization", "200",
 			[]any{object{"ServiceCredential": []string{}}}, nil,

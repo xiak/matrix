@@ -9386,6 +9386,17 @@ func TestIAMOpenAPICredentialBoundaries(t *testing.T) {
 	if parameters, exists := identity["parameters"]; exists {
 		t.Fatalf("service identity endpoint exposes selector parameters: %#v", parameters)
 	}
+	path := mustIAMObject(t, paths["/v1/internal/service-identity:verify-profile"], "service profile path")
+	verify := mustIAMObject(t, path["post"], "service profile verification")
+	if !reflect.DeepEqual(verify["security"], identitySecurity) || verify["parameters"] != nil {
+		t.Fatal("profile verification must use only the service identity credential")
+	}
+	request := mustIAMObject(t, verify["requestBody"], "profile reference body")
+	content := mustIAMObject(t, request["content"], "profile reference content")
+	media := mustIAMObject(t, content["application/json"], "profile reference JSON")
+	if request["required"] != true || mustIAMObject(t, media["schema"], "profile reference")["$ref"] != "#/components/schemas/AuthorizationProfileReference" {
+		t.Fatal("profile verification must require an exact profile reference")
+	}
 
 	authorizationRequest := mustIAMObject(t, iamOpenAPISchemas(t, document)["AuthorizationRequest"], "authorization request schema")
 	properties := mustIAMObject(t, authorizationRequest["properties"], "authorization request properties")

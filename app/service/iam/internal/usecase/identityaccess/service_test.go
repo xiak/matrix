@@ -3744,6 +3744,49 @@ func TestBootstrapReplayUsesSealedInputWithoutReadmittingItsPassword(t *testing.
 	}
 }
 
+func TestServiceProfileProbeRequiresCurrentCallerAndCreatesNoAuthority(t *testing.T) {
+	tx := newCoreTransaction()
+	svc, err := newCoreAuthority(&coreRepository{transaction: tx}, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := coreBootstrap(t)
+	if _, err := svc.Bootstrap(t.Context(), doc); err != nil {
+		t.Fatal(err)
+	}
+	cred := coreServiceCredential(t, doc, iamv1.ServicePaaS)
+	other := coreServiceCredential(t, doc, iamv1.ServiceAudit)
+	profile, ok := iamv1.LookupAuthorizationProfile(iamv1.ProductPaaS)
+	_, digest, err := iamv1.CanonicalizeAuthorizationProfile(profile)
+	if !ok || err != nil {
+		t.Fatal(err)
+	}
+	ref := iamv1.AuthorizationProfileReference{Product: profile.Product, Revision: profile.Revision, ContentDigest: digest}
+	before := len(tx.authorizations)
+	if got, e := svc.VerifyServiceProfile(t.Context(), cred, ref); e != nil || got.Purpose != iamv1.ServicePaaS {
+		t.Fatal("matching service", e)
+	}
+	reject := func(c iamv1.Secret, r iamv1.AuthorizationProfileReference, want error) {
+		t.Helper()
+		if got, e := svc.VerifyServiceProfile(t.Context(), c, r); !errors.Is(e, want) || got != (iamv1.ServiceIdentity{}) {
+			t.Fatal("unexpected authority", e)
+		}
+	}
+	reject(other, ref, ErrInvalidArgument)
+	reject(coreSecret(t, "unknown-service-credential"), ref, ErrUnauthenticated)
+	stale := ref
+	stale.Revision--
+	reject(cred, stale, ErrInvalidArgument)
+	altered := ref
+	altered.ContentDigest = "sha256:" + strings.Repeat("1", 64)
+	reject(cred, altered, ErrInvalidArgument)
+	tx.profileErr = ErrUnavailable
+	reject(cred, ref, ErrUnavailable)
+	if len(tx.authorizations) != before || len(tx.sessions) != 0 || len(tx.roleSessions) != 0 {
+		t.Fatal("probe issued authority")
+	}
+}
+
 func TestIAMCoreUsecasesBindCredentialsAndRecordClosedAuthorization(t *testing.T) {
 	repository := &coreRepository{transaction: newCoreTransaction()}
 	sequence := 0

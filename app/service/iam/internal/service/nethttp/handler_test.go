@@ -927,6 +927,42 @@ func TestIAMHTTPWorkloadRoleCommandResultsRequireExactTypeAndTwoCredentials(t *t
 	}
 }
 
+func TestServiceProfileRejectsUserAndCallerSelectors(t *testing.T) {
+	flow := newHTTPWorkflow(t)
+	h := newTestHandler(t, flow)
+	profile, _ := iamv1.LookupAuthorizationProfile(iamv1.ProductPaaS)
+	_, digest, _ := iamv1.CanonicalizeAuthorizationProfile(profile)
+	ref := iamv1.AuthorizationProfileReference{Product: profile.Product, Revision: profile.Revision, ContentDigest: digest}
+	raw, _ := json.Marshal(ref)
+	const path = "/v1/internal/service-identity:verify-profile"
+	for _, test := range []struct {
+		name, route, body, subject string
+		status                     int
+	}{
+		{"exact", path, string(raw), "", 200},
+		{"query", path + "?tenant=other", string(raw), "", 400},
+		{"subject", path, string(raw), "user", 400},
+		{"selector", path, strings.TrimSuffix(string(raw), "}") + `,"principalId":"service-devops"}`, "", 400},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, test.route, strings.NewReader(test.body))
+			r.Header.Set("Authorization", "Bearer service-credential")
+			r.Header.Set("Content-Type", "application/json")
+			if test.subject != "" {
+				r.Header.Set("Matrix-Subject-Credential", test.subject)
+			}
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, r)
+			if rr.Code != test.status || rr.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("status", rr.Code)
+			}
+		})
+	}
+	if flow.identityCalls != 1 || flow.profileChecked != ref {
+		t.Fatal("invalid probe reached workflow", flow.identityCalls)
+	}
+}
+
 func TestIAMHTTPServiceRoleSessionUsesOnlyCurrentServiceCredential(t *testing.T) {
 	workflow := newHTTPWorkflow(t)
 	credential, err := iamv1.NewSecret("issued-service-role-credential")
@@ -2732,6 +2768,7 @@ func httpSecurityReportFixture(t testing.TB) (iamv1.AccountSecurityReport, []byt
 }
 
 type httpWorkflow struct {
+	profileChecked                  iamv1.AuthorizationProfileReference
 	resetCompletion                 iamv1.UserPasswordResetCompletion
 	resetCompletionCalls            int
 	resetCompletionError            error
@@ -3325,6 +3362,12 @@ func (workflow *httpWorkflow) Readiness(context.Context) (iamv1.Readiness, error
 
 func (workflow *httpWorkflow) BootstrapStatus(context.Context, iamv1.Secret) (iamv1.BootstrapStatus, error) {
 	return workflow.status, nil
+}
+
+func (workflow *httpWorkflow) VerifyServiceProfile(_ context.Context, _ iamv1.Secret, ref iamv1.AuthorizationProfileReference) (iamv1.ServiceIdentity, error) {
+	workflow.identityCalls++
+	workflow.profileChecked = ref
+	return workflow.identity, nil
 }
 
 func (workflow *httpWorkflow) ServiceIdentity(context.Context, iamv1.Secret) (iamv1.ServiceIdentity, error) {
