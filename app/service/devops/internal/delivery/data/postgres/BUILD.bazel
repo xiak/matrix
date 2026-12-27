@@ -16,6 +16,7 @@ matrix_go_library(
         "read.go",
         "readiness.go",
         "registration.go",
+        "release_flow.go",
         "repository.go",
         "run_control.go",
         "run_transition.go",

@@ -1031,6 +1031,9 @@ verify_shared_pool() {
     gitea "/api/v1/repos/$owner/$name/hooks" | jq -e 'length==1 and .[0].active' >/dev/null
   done
   echo 'PASS console authorized four routes on one shared pool with distinct hosting targets'
+  MATRIX_CONSOLE_ACTION=compose-arm selection_browser compose-arm dynamic-reopened
+  [[ "$(delivery_sql "SELECT document->>'state' FROM delivery.release_flow_versions WHERE project_id='phase1-project' ORDER BY version DESC LIMIT 1")" == ARMED ]]
+  echo 'PASS drag, save and activate three repository checks with conditional human approval'
   MATRIX_CONSOLE_ACTION=pool-stop selection_browser pool-stop dynamic-reopened
   for name in freight packing tax; do service_change "$name"; done
   for _ in $(seq 1 60); do
@@ -1098,7 +1101,7 @@ verify_shared_pool() {
   done
   [[ "$phases" == *'|BUILDING'* ]]
   MATRIX_CONSOLE_ACTION=pool-expand selection_browser pool-expand dynamic-reopened
-  local overlap=0
+  local overlap=0 released=0
   for tick in $(seq 1 350); do
     kill -0 "$watcher"
     phases="$(pool_phases)"
@@ -1107,6 +1110,15 @@ verify_shared_pool() {
       echo 'PASS three concurrent mainline builds after expanding the pool in the console'
       deny_foreign_slot
       crash_busy_node builds
+    fi
+    if [[ "$phases" == $'freight-pipeline|PUBLISHED\npacking-pipeline|PUBLISHED\ntax-pipeline|PUBLISHED' && "$released" == 0 ]]; then
+      MATRIX_CONSOLE_ACTION=compose-start selection_browser compose-start dynamic-reopened
+      MATRIX_CONSOLE_ACTION=compose-approve selection_browser compose-approve dynamic-reopened
+      [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase IN ('DEPLOYING','DEPLOYED') AND pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")" == 0 ]]
+      jq -e '.execution.selfApproval==403' "$work/evidence/compose-start/report.json" >/dev/null
+      echo 'PASS all three manifests held, review followed actual retry, self approval denied, independent review alone did not deploy'
+      MATRIX_CONSOLE_ACTION=compose-release selection_browser compose-release dynamic-reopened
+      released=1
     fi
     if [[ "$phases" == $'freight-pipeline|DEPLOYED\npacking-pipeline|DEPLOYED\ntax-pipeline|DEPLOYED' ]]; then break; fi
     if [[ "$((tick%15))" == 0 ]]; then printf 'Service phases %s\n' "$phases"; tail -3 "$delivery/watcher-log"; fi
@@ -1123,10 +1135,19 @@ verify_shared_pool() {
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase='PUBLISHING' AND pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")" == 3 ]]
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase='PUBLISHED' AND pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")" == 3 ]]
   echo 'PASS identical source recovered on a surviving node, one publish intent and one confirmed artifact per service'
+  [[ "$released" == 1 ]]
+  MATRIX_CONSOLE_ACTION=compose-verify selection_browser compose-verify dynamic-reopened
+  jq -es '([.[].execution.batch] | unique | length)==1 and
+    (.[0].execution.batch | test("^sha256:[0-9a-f]{64}$")) and
+    .[3].execution.members==3 and .[3].execution.releaseState=="SUCCEEDED"' "$work/evidence/"compose-{start,approve,release,verify}/report.json >/dev/null
+  [[ "$(delivery_sql "SELECT string_agg(action,',' ORDER BY version) FROM delivery.release_flow_versions WHERE project_id='phase1-project'")" == SAVE,ACTIVATE,START,APPROVE,RELEASE ]]
   check_service freight 0
   check_service packing 150
   check_service tax 1018
   [[ "$(jq -r .manifestDigest "$work/evidence/freight.json")" != "$(jq -r .manifestDigest "$work/evidence/tax.json")" ]]
+  jq -es --slurpfile batch "$work/evidence/compose-verify/report.json" \
+    '([.[].manifestDigest] | sort) == $batch[0].execution.manifests' "$work/evidence/"{freight,packing,tax}.json >/dev/null
+  echo 'PASS deployed OCI receipts match the reviewed multi-repository batch'
   [[ "$(jq -rs '[.[].manifestDigest] | unique | length' "$work/evidence/"{freight,packing,tax}.json)" == 3 ]]
   [[ "$(awk '$1=="manifest-put" {n++} END{print n+0}' "$delivery/watcher-log")" -eq "$((before_puts+3))" ]]
   for _ in $(seq 1 70); do

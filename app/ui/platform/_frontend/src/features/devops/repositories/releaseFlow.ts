@@ -1,0 +1,93 @@
+import { requestJSON, requestToken } from "@/infrastructure/http/jsonRequest";
+import { activationIssue, coordinate, kinds, type Graph } from "../domain/releaseGraph";
+import { phases, pipelineID, type DeliveryRoutes } from "./delivery";
+
+const states = ["EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED",
+  "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"] as const;
+const progress = ["WAITING", "SUCCEEDED", "SKIPPED", "BLOCKED", "REJECTED", "RUNNING", "FAILED"] as const;
+const candidatePhases = ["NONE", ...phases] as const;
+export type Candidate = {
+  pipelineId: string; repository: string; runId?: string; mergeCommit?: string; manifestDigest?: string;
+  phase: typeof candidatePhases[number]; attempt?: number; applicationId?: string; deploymentId?: string; generation?: number;
+};
+export type ReleaseFlow = {
+  projectId: string; version: number; state: typeof states[number]; graph?: Graph;
+  author?: string; activatedBy?: string; startedBy?: string; approvedBy?: string;
+  reason?: string; digest?: string; expiresAt?: string;
+  candidates: Candidate[]; steps: { nodeId: string; state: typeof progress[number] }[];
+};
+export type Command =
+  | { action: "SAVE"; graph: Graph }
+  | { action: "ACTIVATE" | "DEACTIVATE" | "RESET" }
+  | { action: "START"; inputs: { pipelineId: string; runId: string }[] }
+  | { action: "RELEASE"; digest: string }
+  | { action: "APPROVE" | "REJECT" | "CANCEL"; digest: string; reason: string };
+
+function reject(): never { throw new Error("INVALID_RELEASE_FLOW"); }
+const id = (value: unknown) => typeof value === "string" && pipelineID.test(value);
+const digest = (value: unknown) => typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value);
+const line = (value: unknown) => typeof value === "string" && !!value.trim() && !/\p{Cc}/u.test(value);
+function checkGraph({ nodes, edges }: Graph) {
+  if (!Array.isArray(nodes) || !nodes.length || nodes.length > 16 || !Array.isArray(edges) || edges.length > 32) reject();
+  const ids = new Set<string>();
+  for (const node of nodes) {
+    if (typeof node.id !== "string" || !/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(node.id) || ids.has(node.id) ||
+      !kinds.includes(node.kind) || node.x !== coordinate(node.x) || node.y !== coordinate(node.y) ||
+      (node.pipelineId !== undefined && (node.kind !== "VERIFY" || !id(node.pipelineId))) ||
+      (node.kind === "CONDITION" ? node.condition !== "HAS_RETRY" && node.condition !== "ALL_FIRST_PASS" :
+        node.condition !== undefined)) reject();
+    ids.add(node.id);
+  }
+  const ports = new Set<string>();
+  for (const { from, to, on } of edges) {
+    const port = from + ":" + (on ?? "");
+    if (ports.has(port) || !ids.has(from) || !ids.has(to) || from === to ||
+      (nodes.find((n) => n.id === from)?.kind === "CONDITION" ? on !== "TRUE" && on !== "FALSE" : on !== undefined)) reject();
+    ports.add(port);
+  }
+}
+
+function validate(flow: ReleaseFlow, project: string) {
+  const { graph, candidates, steps, version, state } = flow;
+  if (flow.projectId !== project || !Number.isSafeInteger(version) || version < 0 || !states.includes(state) ||
+      (state === "EMPTY") !== (version === 0) || !Array.isArray(candidates) || !Array.isArray(steps) ||
+      [flow.author, flow.activatedBy, flow.startedBy, flow.approvedBy, flow.reason].some((v) => v !== undefined && !line(v)) ||
+      (flow.expiresAt !== undefined && (!line(flow.expiresAt) || !Number.isFinite(Date.parse(flow.expiresAt)))) ||
+      (flow.digest !== undefined && !digest(flow.digest))) reject();
+  if (state === "EMPTY") {
+    if (graph !== undefined || candidates.length || steps.length || flow.digest) reject();
+    return flow;
+  }
+  if (!graph) reject();
+  checkGraph(graph);
+  const active = state !== "DRAFT";
+  const frozen = active && state !== "ARMED";
+  const sources = new Set(graph.nodes.flatMap((n) => n.pipelineId ? [n.pipelineId] : []));
+  if (active && activationIssue(graph) || frozen !== !!flow.digest ||
+      new Set(steps.map((s) => s.nodeId)).size !== steps.length ||
+      steps.some((s) => !progress.includes(s.state) || !graph.nodes.some((n) => n.id === s.nodeId)) ||
+      new Set(candidates.map((c) => c.pipelineId)).size !== candidates.length ||
+      (frozen && candidates.length !== sources.size)) reject();
+  for (const c of candidates) {
+    if (!sources.has(c.pipelineId) || !candidatePhases.includes(c.phase) || !line(c.repository) ||
+        [c.applicationId, c.deploymentId, c.runId].some((v) => v !== undefined && !id(v)) ||
+        [c.attempt, c.generation].some((v) => v !== undefined && (!Number.isSafeInteger(v) || v < 1)) ||
+        (c.mergeCommit !== undefined && (!line(c.mergeCommit) || !/^[a-f0-9]{40}([a-f0-9]{24})?$/.test(c.mergeCommit))) ||
+        (c.manifestDigest !== undefined && !digest(c.manifestDigest)) ||
+        ((frozen || c.phase === "PUBLISHED") && (!c.runId || !c.manifestDigest || !c.mergeCommit || !c.attempt))) reject();
+  }
+  return flow;
+}
+
+export async function releaseFlow(routes: DeliveryRoutes, project: string, credential: string, signal: AbortSignal,
+  change?: { expectedVersion: number } & Command) {
+  if (!id(project) || !credential) reject();
+  const result = await requestJSON<ReleaseFlow>(routes.devops + "projects/" + project + "/release-flow", {
+    signal, method: change ? "POST" : "GET",
+    headers: { Authorization: "Bearer " + credential, ...(change ? {
+      "Content-Type": "application/json", "Idempotency-Key": requestToken("console-")
+    } : {}) },
+    body: change ? JSON.stringify(change) : undefined
+  });
+  return validate(result, project);
+}

@@ -81,9 +81,10 @@ async function inspectDelivery(region, response, expected) {
 // in the private retention directory across detach, restart and reattachment.
 async function enterDelivery(phase) {
   phase("tenant-identity");
-  const file = path.join(path.dirname(retentionPath), "delivery-user.json");
-  if (process.env.MATRIX_CONSOLE_ACTION === "enroll") {
-    const identity = await page.evaluate(async () => {
+  const reviewer = process.env.MATRIX_CONSOLE_ACTION === "compose-approve";
+  const file = path.join(path.dirname(retentionPath), reviewer ? "delivery-reviewer.json" : "delivery-user.json");
+  if (process.env.MATRIX_CONSOLE_ACTION === "enroll" || reviewer) {
+    const identity = await page.evaluate(async (user) => {
       const transport = { "Matrix-Browser-Transport": "cookie" };
       const session = await (await fetch("/api/iam/v1/auth/browser-session", { headers: transport })).json();
       const admin = { ...transport, Authorization: "MatrixSession " + session.browserCredential };
@@ -97,17 +98,17 @@ async function enterDelivery(phase) {
       };
       const random = () => "Mx1!" + crypto.randomUUID() + "-z9Q";
       const initial = random(), password = random();
-      const account = await request("users", { loginName: "delivery", displayName: "Delivery operator",
-        initialPassword: initial, permissionBoundary: null, requestId: "delivery-create-user" }, 201);
+      const account = await request("users", { loginName: user, displayName: user,
+        initialPassword: initial, permissionBoundary: null, requestId: user + "-create-user" }, 201);
       const loginName = account.loginName + "@" + account.accountId;
-      const first = await request("auth/login", { loginName, password: initial, requestId: "delivery-user-first" }, 200, {});
-      await request("auth/password", { currentPassword: initial, newPassword: password, requestId: "delivery-user-change" },
+      const first = await request("auth/login", { loginName, password: initial, requestId: user + "-user-first" }, 200, {});
+      await request("auth/password", { currentPassword: initial, newPassword: password, requestId: user + "-user-change" },
         200, { Authorization: "Bearer " + first.credential });
       const grant = await request("policy-attachments", { target: { kind: "USER", id: account.id },
-        policyId: "system.account-administrator", policyResourceVersion: 1, requestId: "delivery-account-grant" }, 200);
+        policyId: "system.account-administrator", policyResourceVersion: 1, requestId: user + "-account-grant" }, 200);
       if (grant.accountId !== account.accountId || grant.target.id !== account.id) throw new Error("invalid tenant grant");
       return { loginName, password, id: account.id };
-    });
+    }, reviewer ? "reviewer" : "delivery");
     await writeFile(file, JSON.stringify(identity), { flag: "wx", mode: 0o600 });
   }
   const source = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -135,6 +136,134 @@ async function enterDelivery(phase) {
   }), identity.id);
   phase("tenant-directory");
   await openDeliveryProduct(page);
+}
+
+// Use the real graph editor and two independent IAM sessions. Only sanitized
+// status, counts and the digest are returned to the CI evidence directory.
+async function jointRelease(action, phase) {
+  const path = "/api/platform/devops/v1/projects/phase1-project/release-flow";
+  const observed = (method) => page.waitForResponse((r) =>
+    new URL(r.url()).pathname === path && r.request().method() === method);
+  const press = (name) => page.locator('[data-action="' + name + '"]').click();
+  const select = (name, value) => page.locator('select[name="' + name + '"]').selectOption(value);
+  const accept = async (response, state) => {
+    report.execution.releaseStatus = response.status();
+    assert.equal(response.status(), 200);
+    const result = await response.json();
+    assert.equal(result.projectId, "phase1-project");
+    assert.equal(result.state, state);
+    await page.locator('[data-release-state="' + state + '"]').waitFor();
+    report.execution.releaseState = state;
+    return result;
+  };
+  const command = async (name, state, reason) => {
+    phase("release-" + name);
+    const send = async () => {
+      await press(name);
+      if (name === "SAVE") return;
+      if (reason) await page.locator('input[name="release-reason"]').fill(reason);
+      await page.locator('[data-confirm="' + name + '"]').click();
+    };
+    const [response] = await Promise.all([observed("POST"), send()]);
+    return accept(response, state);
+  };
+  phase("open-" + action);
+  const [response] = await Promise.all([observed("GET"), press("compose")]);
+  const states = { "compose-arm":"EMPTY", "compose-start":"ARMED", "compose-approve":"WAITING_APPROVAL",
+    "compose-release":"APPROVED", "compose-verify":"SUCCEEDED" };
+  const view = await accept(response, states[action]);
+  const ids = ["freight-pipeline", "packing-pipeline", "tax-pipeline"];
+  if (action === "compose-arm") {
+    phase("connect-repositories");
+    await page.setViewportSize({ width: 1720, height: 960 });
+    await page.locator('[data-template="conditional"]').click();
+    const pick = (value) => select("selected-node", value);
+    await pick("retry");
+    await select("node-condition", "ALL_FIRST_PASS");
+    await page.locator('[data-add="VERIFY"]').click();
+    await select("next-node", "retry");
+    for (const n of ["verify1", "verify2", "verify3"]) {
+      await pick(n);
+      await select("node-pipeline", "");
+    }
+    for (const [i, id] of ids.entries()) {
+      await pick("verify" + (i + 1));
+      await select("node-pipeline", id);
+    }
+    phase("drag-release-node");
+    const node = page.locator('button[data-node-id="verify1"][data-editable="true"]');
+    await node.scrollIntoViewIfNeeded();
+    const box = await node.boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 34, y + 20, { steps: 8 });
+    await page.mouse.up();
+    const moved = await node.boundingBox();
+    assert.ok(Math.abs(moved.x - box.x) > 5 || Math.abs(moved.y - box.y) > 5);
+    const draft = await command("SAVE", "DRAFT");
+    const active = await command("ACTIVATE", "ARMED");
+    assert.deepEqual(active.graph, draft.graph);
+    assert.deepEqual(active.candidates.map((r) => r.pipelineId).sort(), ids);
+    assert.ok(active.candidates.every((r) => r.phase === "NONE"));
+    phase("release-armed");
+    return;
+  }
+  assert.deepEqual(view.candidates.map((r) => r.pipelineId).sort(), ids);
+  assert.equal(new Set(view.candidates.map((r) => r.manifestDigest)).size, 3);
+  assert.ok(view.candidates.some((r) => r.attempt > 1));
+  for (const c of view.candidates) {
+    assert.equal(c.phase, action === "compose-verify" ? "DEPLOYED" : "PUBLISHED");
+    assert.match(c.manifestDigest, /^sha256:[a-f0-9]{64}$/);
+    assert.equal(c.deploymentId, c.pipelineId.replace("-pipeline", "-deploy"));
+  }
+  if (action === "compose-start") {
+    for (const id of ids) {
+      const held = await page.evaluate(async (id) => {
+        const transport = { "Matrix-Browser-Transport": "cookie" };
+        const session = await (await fetch("/api/iam/v1/auth/browser-session", { headers: transport })).json();
+        const r = await fetch("/api/platform/devops/v1/pipelines/" + id + "/delivery?view=workbench",
+          { headers: { ...transport, Authorization: "MatrixSession " + session.browserCredential } });
+        const data = await r.json();
+        return r.ok && data.deploymentHeld && data.flows.some((f) => f.runId === data.deliveries[0].candidate.runId &&
+          f.reason === "JOINT_RELEASE_PENDING" && f.stages.some((s) => s.key === "DEPLOY" && s.state === "BLOCKED"));
+      }, id);
+      assert.ok(held);
+    }
+    const pending = await command("START", "WAITING_APPROVAL");
+    assert.deepEqual(pending.candidates, view.candidates);
+    assert.equal(pending.steps.filter((s) => s.state === "SUCCEEDED").length, 4);
+    assert.equal(pending.steps.find((s) => s.nodeId === "stop").state, "SKIPPED");
+    phase("reject-self-approval");
+    const denied = await page.evaluate(async ({ path, expectedVersion, digest }) => {
+      const transport = { "Matrix-Browser-Transport": "cookie" };
+      const session = await (await fetch("/api/iam/v1/auth/browser-session", { headers: transport })).json();
+      const r = await fetch(path, {method:"POST", headers: { ...transport, Authorization:"MatrixSession " + session.browserCredential,
+        "Content-Type":"application/json", "Idempotency-Key":crypto.randomUUID() },
+        body: JSON.stringify({ action:"APPROVE",expectedVersion,digest,reason:"self review" }) });
+      return r.status;
+    }, {path,expectedVersion:pending.version,digest:pending.digest});
+    assert.equal(denied, 403);
+    report.execution.selfApproval = denied;
+    report.execution.batch = pending.digest;
+  } else if (action === "compose-approve") {
+    const approved = await command("APPROVE", "APPROVED", "Verified all three OCI receipts after VM failover");
+    assert.ok(approved.approvedBy && approved.approvedBy !== approved.startedBy && approved.approvedBy !== approved.author);
+    assert.equal(approved.digest, view.digest);
+    report.execution.batch = approved.digest;
+  } else if (action === "compose-release") {
+    const released = await command("RELEASE", "RELEASING");
+    assert.equal(released.digest, view.digest);
+    report.execution.batch = released.digest;
+  } else {
+    assert.equal(action, "compose-verify");
+    assert.equal(view.steps.filter((s) => s.state === "SUCCEEDED").length, 6);
+    assert.equal(view.steps.filter((s) => s.state === "SKIPPED").length, 1);
+    report.execution.batch = view.digest;
+    report.execution.members = view.candidates.length;
+    report.execution.manifests = view.candidates.map((c) => c.manifestDigest).sort();
+  }
+  phase(action);
 }
 
 async function openDeliveryProduct(target) {
@@ -764,7 +893,7 @@ try {
           const route = new URL(response.url()).pathname;
           if (!route.startsWith("/api/platform/devops/v1/") && !route.startsWith("/api/platform/paas/v1/")) return;
           const action = route.split("/").at(-1);
-          if (["projects","source-connections","repository-bindings","pipelines","activate","executor","executors","delivery","phase1-deployment","capacity","pool","register","applications","configurations","configuration-revisions","application-revisions","deployments","rollback"].includes(action)) {
+          if (["projects","source-connections","repository-bindings","pipelines","activate","executor","executors","delivery","phase1-deployment","release-flow","capacity","pool","register","applications","configurations","configuration-revisions","application-revisions","deployments","rollback"].includes(action)) {
             const marker = [response.request().method(),action,response.status()].join(" ");
             if (calls.at(-1) !== marker) calls.push(marker);
           }
@@ -844,7 +973,9 @@ try {
           assert.equal(receipt.command.deploy,true);
           return receipt;
         };
-        if (process.env.MATRIX_CONSOLE_ACTION === "create") {
+        if (process.env.MATRIX_CONSOLE_ACTION.startsWith("compose-")) {
+          await jointRelease(process.env.MATRIX_CONSOLE_ACTION, phase);
+        } else if (process.env.MATRIX_CONSOLE_ACTION === "create") {
           phase("authorized-capacity");
           const create = button(/^创建流水线$|^Create pipeline$/);
           assert.equal(await create.isEnabled(), true);

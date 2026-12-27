@@ -1,0 +1,57 @@
+package nethttp
+
+import (
+	"net/http"
+
+	devops "github.com/xiak/matrix/api/devops/v1"
+	iam "github.com/xiak/matrix/api/iam/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
+)
+
+func (v *handler) releaseFlow(w http.ResponseWriter, r *http.Request) {
+	method := http.MethodGet
+	if r.Method == http.MethodPost {
+		method = http.MethodPost
+	}
+	if !v.acceptEnvelope(w, r, method, method == http.MethodPost) {
+		return
+	}
+	id, ok := pathID(w, r, "projectId")
+	if !ok {
+		return
+	}
+	var key string
+	var command *domain.ReleaseCommand
+	if method == http.MethodPost {
+		key, ok = idempotencyKey(w, r)
+		if !ok {
+			return
+		}
+		body, ok := decodeJSON[domain.ReleaseCommand](w, r)
+		if !ok {
+			return
+		}
+		command = &body
+	}
+	project, ok := v.authorize(w, r, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, id)
+	if !ok {
+		return
+	}
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, mainline.ErrStale)
+		return
+	}
+	result, err := v.config.Mainline.Release(r.Context(), id, project, command, key, func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
+		var decision port.Authorization
+		decision, ok = v.authorize(w, r, action, kind, target)
+		if !ok {
+			return decision, domain.ErrPublicationDenied
+		}
+		return decision, nil
+	})
+	if ok {
+		writeDelivery(w, r, result, err)
+	}
+}

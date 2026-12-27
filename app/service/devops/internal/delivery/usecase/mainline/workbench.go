@@ -74,9 +74,9 @@ func (l Ledger) Workbench(ctx context.Context, a port.Authorization, id devops.R
 	}
 	var state Timeline
 	var evidence []RunEvidence
-	err := l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
+	err := l.Store.WithinMainline(ctx, a, func(tx Transaction, now time.Time) error {
 		var err error
-		state, err = tx.Snapshot(ctx)
+		state, err = timelineWithGate(ctx, tx, now)
 		if err != nil {
 			return err
 		}
@@ -265,6 +265,10 @@ func (t Timeline) projectDelivery(f *ChangeFlow, d domain.Delivery, e RunEvidenc
 		default:
 			f.Reason = "EXECUTOR_NOT_READY"
 		}
+	}
+	if t.DeploymentHeld && d.Phase == domain.Published && len(t.Deliveries) > 0 && t.Deliveries[0].Candidate.RunID == d.Candidate.RunID {
+		f.Stages[deployStage].State = "BLOCKED"
+		f.Reason = "JOINT_RELEASE_PENDING"
 	}
 	return nil
 }

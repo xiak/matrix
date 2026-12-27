@@ -1,0 +1,493 @@
+package domain
+
+import (
+	"encoding/json"
+	"errors"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	devops "github.com/xiak/matrix/api/devops/v1"
+)
+
+// ReleaseGraph is deliberately restricted. Evidence sources form one parallel
+// wave. Every successful path joins the complete wave and crosses a human gate.
+type ReleaseGraph struct {
+	Nodes []ReleaseNode `json:"nodes"`
+	Edges []ReleaseEdge `json:"edges"`
+}
+type ReleaseNode struct {
+	ID        string            `json:"id"`
+	Kind      string            `json:"kind"`
+	X         int               `json:"x"`
+	Y         int               `json:"y"`
+	Pipeline  devops.ResourceID `json:"pipelineId,omitempty"`
+	Condition string            `json:"condition,omitempty"`
+}
+type ReleaseEdge struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	On   string `json:"on,omitempty"`
+}
+
+var (
+	ErrInvalidFlow  = errors.New("invalid release flow")
+	ErrFlowConflict = errors.New("release evidence or version changed")
+	nodeName        = regexp.MustCompile("^[a-zA-Z][a-zA-Z0-9_-]{0,31}$")
+)
+
+func (g ReleaseGraph) Pipelines() []devops.ResourceID {
+	var ids []devops.ResourceID
+	for _, n := range g.Nodes {
+		if n.Pipeline != "" {
+			ids = append(ids, n.Pipeline)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+func (g ReleaseGraph) Validate(activate bool) error {
+	if len(g.Nodes) == 0 || len(g.Nodes) > 16 || g.Edges == nil || len(g.Edges) > 32 {
+		return ErrInvalidFlow
+	}
+	nodes := make(map[string]ReleaseNode)
+	count := make(map[string]int)
+	for _, n := range g.Nodes {
+		if !nodeName.MatchString(n.ID) || nodes[n.ID].ID != "" || n.X < 0 || n.Y < 0 || n.X > 4096 || n.Y > 4096 {
+			return ErrInvalidFlow
+		}
+		if n.Kind != "VERIFY" && n.Pipeline != "" || n.Kind != "CONDITION" && n.Condition != "" {
+			return ErrInvalidFlow
+		}
+		switch n.Kind {
+		case "VERIFY":
+			if (activate || n.Pipeline != "") && devops.ValidateID("pipelineId", string(n.Pipeline)) != nil {
+				return ErrInvalidFlow
+			}
+		case "CONDITION":
+			if n.Condition != "HAS_RETRY" && n.Condition != "ALL_FIRST_PASS" {
+				return ErrInvalidFlow
+			}
+		case "APPROVAL", "RELEASE", "STOP":
+		default:
+			return ErrInvalidFlow
+		}
+		count[n.Kind]++
+		nodes[n.ID] = n
+	}
+	next := make(map[string]map[string]string)
+	incoming := make(map[string]int)
+	for _, e := range g.Edges {
+		a, b := nodes[e.From], nodes[e.To]
+		if a.ID == "" || b.ID == "" || a.ID == b.ID || next[e.From][e.On] != "" {
+			return ErrInvalidFlow
+		}
+		if a.Kind == "CONDITION" {
+			if e.On != "TRUE" && e.On != "FALSE" {
+				return ErrInvalidFlow
+			}
+		} else if e.On != "" {
+			return ErrInvalidFlow
+		}
+		if next[e.From] == nil {
+			next[e.From] = map[string]string{}
+		}
+		next[e.From][e.On] = e.To
+		incoming[e.To]++
+	}
+	if !activate {
+		return nil
+	}
+	roots := count["VERIFY"]
+	if roots < 2 || roots > 8 || len(g.Pipelines()) != roots || count["CONDITION"] > 1 || count["RELEASE"] != 1 || count["APPROVAL"] < 1 {
+		return ErrInvalidFlow
+	}
+	var join string
+	for _, n := range g.Nodes {
+		out, in := next[n.ID], incoming[n.ID]
+		switch n.Kind {
+		case "VERIFY":
+			if in != 0 || len(out) != 1 || join != "" && join != out[""] {
+				return ErrInvalidFlow
+			}
+			join = out[""]
+		case "CONDITION":
+			if in != roots || len(out) != 2 || out["TRUE"] == out["FALSE"] {
+				return ErrInvalidFlow
+			}
+			for _, v := range out {
+				if k := nodes[v].Kind; k != "APPROVAL" && k != "STOP" {
+					return ErrInvalidFlow
+				}
+			}
+		case "APPROVAL":
+			if in == 0 || len(out) != 1 || nodes[out[""]].Kind != "RELEASE" {
+				return ErrInvalidFlow
+			}
+		case "STOP", "RELEASE":
+			if in == 0 || len(out) != 0 {
+				return ErrInvalidFlow
+			}
+		}
+	}
+	if count["CONDITION"] == 0 && nodes[join].Kind != "APPROVAL" || count["CONDITION"] == 1 && nodes[join].Kind != "CONDITION" {
+		return ErrInvalidFlow
+	}
+	return nil
+}
+
+type ReleaseInput struct {
+	Pipeline devops.ResourceID `json:"pipelineId"`
+	Run      devops.ResourceID `json:"runId"`
+}
+type ReleaseCommand struct {
+	Action   string         `json:"action"`
+	Expected *uint64        `json:"expectedVersion"`
+	Graph    *ReleaseGraph  `json:"graph,omitempty"`
+	Inputs   []ReleaseInput `json:"inputs,omitempty"`
+	Digest   string         `json:"digest,omitempty"`
+	Reason   string         `json:"reason,omitempty"`
+}
+
+func (c ReleaseCommand) Validate() error {
+	if c.Expected == nil || *c.Expected >= devops.MaximumContractInteger || (c.Action == "SAVE") != (c.Graph != nil) || (c.Action == "START") != (c.Inputs != nil) {
+		return ErrInvalidFlow
+	}
+	needDigest, needReason := false, false
+	switch c.Action {
+	case "SAVE":
+		if err := c.Graph.Validate(false); err != nil {
+			return err
+		}
+	case "ACTIVATE", "DEACTIVATE", "RESET":
+	case "START":
+		if len(c.Inputs) < 2 || len(c.Inputs) > 8 {
+			return ErrInvalidFlow
+		}
+		for _, v := range c.Inputs {
+			if devops.ValidateID("pipelineId", string(v.Pipeline)) != nil || devops.ValidateID("runId", string(v.Run)) != nil {
+				return ErrInvalidFlow
+			}
+		}
+	case "RELEASE":
+		needDigest = true
+	case "APPROVE", "REJECT", "CANCEL":
+		needDigest, needReason = true, true
+	default:
+		return ErrInvalidFlow
+	}
+	if needDigest != (c.Digest != "") || needDigest && devops.ValidateDigest("digest", c.Digest) != nil || needReason != (c.Reason != "") ||
+		c.Reason != strings.TrimSpace(c.Reason) || utf8.RuneCountInString(c.Reason) > 240 || strings.IndexFunc(c.Reason, unicode.IsControl) >= 0 {
+		return ErrInvalidFlow
+	}
+	return nil
+}
+
+// ReleaseMember is the verified, immutable identity of one candidate. The
+// execution target's preconditions are part of the approval, not UI input.
+type ReleaseMember struct {
+	Pipeline   devops.ResourceID `json:"pipelineId"`
+	Repository string            `json:"repository"`
+	SourceID   string            `json:"sourceId"`
+	Revision   string            `json:"revisionDigest"`
+	Run        devops.ResourceID `json:"runId,omitempty"`
+	Commit     string            `json:"mergeCommit,omitempty"`
+	Manifest   string            `json:"manifestDigest,omitempty"`
+	ArtifactID string            `json:"artifactId,omitempty"`
+	Attempt    uint64            `json:"attempt,omitempty"`
+	Phase      string            `json:"phase"`
+	Target     DeliveryTarget    `json:"target"`
+}
+
+type ReleaseFlow struct {
+	Project     devops.ResourceID `json:"projectId"`
+	Version     uint64            `json:"version"`
+	State       string            `json:"state"`
+	Graph       *ReleaseGraph     `json:"graph,omitempty"`
+	Author      string            `json:"author,omitempty"`
+	ActivatedBy string            `json:"activatedBy,omitempty"`
+	StartedBy   string            `json:"startedBy,omitempty"`
+	ApprovedBy  string            `json:"approvedBy,omitempty"`
+	Reason      string            `json:"reason,omitempty"`
+	Digest      string            `json:"digest,omitempty"`
+	Expires     time.Time         `json:"expiresAt,omitzero"`
+	Members     []ReleaseMember   `json:"members,omitempty"`
+}
+
+func (f ReleaseFlow) Controls(id devops.ResourceID) bool {
+	return f.State != "DRAFT" && f.Graph != nil && slices.Contains(f.Graph.Pipelines(), id)
+}
+
+func (f ReleaseFlow) branch() (string, bool) {
+	var retry bool
+	for _, m := range f.Members {
+		retry = retry || m.Attempt > 1
+	}
+	for _, n := range f.Graph.Nodes {
+		if n.Kind != "CONDITION" {
+			continue
+		}
+		for _, e := range f.Graph.Edges {
+			if e.From == n.ID && (e.On == "TRUE") == ((n.Condition == "HAS_RETRY") == retry) {
+				for _, to := range f.Graph.Nodes {
+					if to.ID == e.To {
+						return e.To, to.Kind == "STOP"
+					}
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// Re-evaluate time and external delivery facts on every read. No timer
+// process, browser or runner is trusted to mark the batch complete.
+func (f ReleaseFlow) Current(now time.Time, current []ReleaseMember) string {
+	switch f.State {
+	case "WAITING_APPROVAL", "APPROVED":
+		if !now.Before(f.Expires) {
+			return "EXPIRED"
+		}
+		if !slices.Equal(current, f.Members) {
+			return "BLOCKED"
+		}
+	case "RELEASING":
+		if len(f.Members) == 0 || len(f.Members) != len(current) {
+			return "FAILED"
+		}
+		done := true
+		for i, want := range f.Members {
+			have := current[i]
+			phase := have.Phase
+			have.Phase = want.Phase
+			if have != want {
+				return "FAILED"
+			}
+			switch phase {
+			case string(Deployed):
+			case string(Published):
+				if !now.Before(f.Expires) {
+					return "FAILED"
+				}
+				done = false
+			case string(Deploying):
+				done = false
+			default:
+				return "FAILED"
+			}
+		}
+		if done {
+			return "SUCCEEDED"
+		}
+	}
+	return f.State
+}
+
+func (f ReleaseFlow) checksum(tenant devops.TenantID) string {
+	// Include version of the start command, actor, tenant and graph. The digest
+	// remains fixed throughout review, even across separate browser sessions.
+	data, _ := json.Marshal(struct {
+		Tenant devops.TenantID
+		Flow   ReleaseFlow
+	}{tenant, f})
+	return ContentDigest(data)
+}
+
+func (g ReleaseGraph) accepts(members []ReleaseMember) bool {
+	ids := g.Pipelines()
+	if len(members) != len(ids) {
+		return false
+	}
+	repos := map[string]bool{}
+	targets := map[devops.ResourceID]bool{}
+	for i, m := range members {
+		if ids[i] != m.Pipeline || m.Repository == "" || m.SourceID == "" || repos[m.SourceID] || targets[m.Target.Deployment] ||
+			m.Target.Deployment == "" || m.Target.Application == "" || m.Target.Generation == 0 || m.Target.Version == 0 || devops.ValidateDigest("revision", m.Revision) != nil {
+			return false
+		}
+		repos[m.SourceID] = true
+		targets[m.Target.Deployment] = true
+	}
+	return true
+}
+
+func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c ReleaseCommand, now time.Time, current []ReleaseMember) (ReleaseFlow, error) {
+	fail := func(err error) (ReleaseFlow, error) { return ReleaseFlow{}, err }
+	if err := c.Validate(); err != nil {
+		return fail(err)
+	}
+	if actor.Kind != devops.SubjectUser || devops.ValidateSubjectRef(actor) != nil {
+		return fail(ErrPublicationDenied)
+	}
+	if *c.Expected != f.Version || c.Digest != "" && c.Digest != f.Digest {
+		return fail(ErrFlowConflict)
+	}
+	state := f.Current(now, current)
+	f.Version++
+	switch c.Action {
+	case "SAVE":
+		if state != "EMPTY" && state != "DRAFT" {
+			return fail(ErrFlowConflict)
+		}
+		f.Author, f.Graph, f.State = actor.ID, c.Graph, "DRAFT"
+	case "ACTIVATE":
+		if state != "DRAFT" || f.Graph == nil {
+			return fail(ErrFlowConflict)
+		}
+		if f.Graph.Validate(true) != nil || !f.Graph.accepts(current) {
+			return fail(ErrInvalidFlow)
+		}
+		for _, m := range current {
+			if m.Phase == string(Deploying) || m.Phase == string(RollingBack) {
+				return fail(ErrFlowConflict)
+			}
+		}
+		f.ActivatedBy, f.State = actor.ID, "ARMED"
+	case "DEACTIVATE":
+		if state != "ARMED" || !f.Graph.accepts(current) {
+			return fail(ErrFlowConflict)
+		}
+		for _, m := range current {
+			switch m.Phase {
+			case "NONE", string(Deployed), string(RolledBack), string(Superseded):
+			default:
+				return fail(ErrFlowConflict)
+			}
+		}
+		f.ActivatedBy, f.State = "", "DRAFT"
+	case "START":
+		if state != "ARMED" || len(current) != len(c.Inputs) || !f.Graph.accepts(current) {
+			return fail(ErrFlowConflict)
+		}
+		inputs := map[devops.ResourceID]devops.ResourceID{}
+		for _, in := range c.Inputs {
+			inputs[in.Pipeline] = in.Run
+		}
+		for _, m := range current {
+			if inputs[m.Pipeline] != m.Run || m.Run == "" || m.Phase != string(Published) || m.Attempt < 1 || m.Attempt > 3 || m.ArtifactID == "" || !gitCommit.MatchString(m.Commit) || devops.ValidateDigest("manifest", m.Manifest) != nil {
+				return fail(ErrFlowConflict)
+			}
+		}
+		f.Members = slices.Clone(current)
+		f.StartedBy, f.State = actor.ID, "WAITING_APPROVAL"
+		f.Expires = now.UTC().Add(24 * time.Hour)
+		if _, stop := f.branch(); stop {
+			f.State = "BLOCKED"
+		}
+		f.Digest = f.checksum(tenant)
+	case "APPROVE", "REJECT":
+		if state != "WAITING_APPROVAL" {
+			return fail(ErrFlowConflict)
+		}
+		if actor.ID == f.Author || actor.ID == f.ActivatedBy || actor.ID == f.StartedBy {
+			return fail(ErrPublicationDenied)
+		}
+		f.Reason = c.Reason
+		if c.Action == "REJECT" {
+			f.State = "REJECTED"
+		} else {
+			f.ApprovedBy, f.State = actor.ID, "APPROVED"
+		}
+	case "RELEASE":
+		if state != "APPROVED" || f.ApprovedBy == "" || f.ApprovedBy == f.StartedBy {
+			return fail(ErrFlowConflict)
+		}
+		f.State = "RELEASING"
+	case "CANCEL":
+		if state != "APPROVED" && state != "WAITING_APPROVAL" {
+			return fail(ErrFlowConflict)
+		}
+		f.Reason, f.State = c.Reason, "CANCELLED"
+	case "RESET":
+		switch state {
+		case "REJECTED", "BLOCKED", "EXPIRED", "SUCCEEDED", "FAILED", "CANCELLED":
+		default:
+			return fail(ErrFlowConflict)
+		}
+		for _, m := range current {
+			if m.Phase == string(Deploying) || m.Phase == string(RollingBack) {
+				return fail(ErrFlowConflict)
+			}
+		}
+		f = ReleaseFlow{Project: f.Project, Version: f.Version, Graph: f.Graph, Author: f.Author, ActivatedBy: f.ActivatedBy, State: "ARMED"}
+	}
+	return f, nil
+}
+
+// AllowsDeployment fences even a correctly signed task from an executor that
+// read the timeline before the project switched to joint release.
+func (f ReleaseFlow) AllowsDeployment(g Enrollment, d Delivery, h Handoff, now time.Time) bool {
+	id := g.Destination.PipelineID
+	if !f.Controls(id) {
+		return true
+	}
+	if f.State != "RELEASING" || !now.Before(f.Expires) || f.ApprovedBy == "" || f.Project != g.Destination.ProjectID || d.Artifact == nil {
+		return false
+	}
+	for _, m := range f.Members {
+		if m.Pipeline != id {
+			continue
+		}
+		return m.Run == d.Candidate.RunID && m.Commit == d.Candidate.Commit && m.Revision == g.Destination.RevisionDigest &&
+			m.ArtifactID == string(d.Artifact.ID) && m.Manifest == d.Artifact.ManifestDigest && m.Target.Deployment == g.Target.Deployment &&
+			m.Target.Application == g.Target.Application && m.Target.Component == g.Target.Component &&
+			(h == (Handoff{}) || h.Expected == m.Target.Version && h.SourceGeneration == m.Target.Generation)
+	}
+	return false
+}
+
+type ReleaseStep struct {
+	ID    string `json:"nodeId"`
+	State string `json:"state"`
+}
+
+func (f ReleaseFlow) Steps(state string) []ReleaseStep {
+	steps := []ReleaseStep{}
+	if f.Graph == nil {
+		return steps
+	}
+	chosen, stop := f.branch()
+	for _, n := range f.Graph.Nodes {
+		status := "WAITING"
+		if f.Digest != "" {
+			switch n.Kind {
+			case "VERIFY", "CONDITION":
+				status = "SUCCEEDED"
+			case "STOP":
+				if n.ID == chosen {
+					status = "BLOCKED"
+				} else {
+					status = "SKIPPED"
+				}
+			case "APPROVAL":
+				switch {
+				case chosen != "" && n.ID != chosen:
+					status = "SKIPPED"
+				case state == "REJECTED":
+					status = "REJECTED"
+				case f.ApprovedBy != "":
+					status = "SUCCEEDED"
+				case state != "WAITING_APPROVAL":
+					status = "BLOCKED"
+				}
+			case "RELEASE":
+				switch {
+				case stop:
+					status = "SKIPPED"
+				case state == "RELEASING":
+					status = "RUNNING"
+				case state == "SUCCEEDED" || state == "FAILED":
+					status = state
+				case state != "APPROVED":
+					status = "BLOCKED"
+				}
+			}
+		}
+		steps = append(steps, ReleaseStep{n.ID, status})
+	}
+	return steps
+}

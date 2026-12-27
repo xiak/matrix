@@ -1,6 +1,7 @@
 package mainline
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
@@ -9,7 +10,9 @@ import (
 	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
+	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 )
 
 func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
@@ -67,7 +70,27 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 	v.ID = id
 	step(domain.Published, domain.Handoff{}, &v)
 	evidence.Artifact = &v
+	state.DeploymentHeld = true
+	if f := project(); f.Reason != "JOINT_RELEASE_PENDING" || f.Stages[deployStage].State != "BLOCKED" {
+		t.Fatal(f)
+	}
+	if err := ReconcileHosting(t.Context(), nil, enrollment, d, state, false, nil); err != nil {
+		t.Fatal("waiting for approval must not issue a hosting request", err)
+	}
+	state.DeploymentHeld = false
+	sources := []ReleaseSource{{Timeline: state, Evidence: []RunEvidence{evidence}, SourceID: "one", Repository: "team/one"}}
+	members, err := verifyRelease(t.Context(), r.Scope.TenantID, sources)
+	if err != nil || len(members) != 1 || members[0].Attempt != 2 || members[0].Manifest != v.ManifestDigest || members[0].Target != enrollment.Target {
+		t.Fatal("invalid release projection", err)
+	}
+	invalid := evidence
+	invalid.Artifact = nil
+	if joined, err := verifyRelease(t.Context(), r.Scope.TenantID, append(sources, ReleaseSource{Timeline: state, Evidence: []RunEvidence{invalid}})); err == nil || joined != nil {
+		t.Fatal("partial join on invalid artifact")
+	}
+
 	h := domain.Handoff{SourceGeneration: 3, Previous: "old", Expected: 8, Generation: 4}
+	checkJointFence(t, state, members[0], key, h)
 	step(domain.Deploying, h, nil)
 	h.Operation, h.Revision, h.Observed = "deploy", "new", 9
 	step(domain.DeployFailed, h, nil)
@@ -158,5 +181,57 @@ func TestWorkbenchNeedsBothEventsAndCurrentRevision(t *testing.T) {
 		if _, err := state.project(t.Context(), r.Scope.TenantID, data); !errors.Is(err, errEvidence) {
 			t.Fatal("accepted missing or duplicate evidence")
 		}
+	}
+}
+
+// A stale runner can still have a valid signing key and an old snapshot.
+// The server checks authority again at the commit of the first hosting intent.
+type releaseFence struct {
+	Transaction
+	state  Timeline
+	gate   domain.ReleaseFlow
+	writes int
+}
+
+func (r *releaseFence) WithinMainline(_ context.Context, _ port.Authorization, fn func(Transaction, time.Time) error) error {
+	return fn(r, time.Now().UTC())
+}
+func (r *releaseFence) Snapshot(context.Context) (Timeline, error) { return r.state, nil }
+func (r *releaseFence) ReleaseFlow(context.Context, devops.ResourceID, string) (domain.ReleaseFlow, string, error) {
+	return r.gate, "", nil
+}
+func (r *releaseFence) Append(_ context.Context, d domain.Delivery, _ domain.SignedTransition) error {
+	r.writes++
+	r.state.Deliveries[0] = d
+	return nil
+}
+
+func checkJointFence(t *testing.T, state Timeline, member domain.ReleaseMember, key ed25519.PrivateKey, h domain.Handoff) {
+	t.Helper()
+	state.Deliveries = []domain.Delivery{state.Deliveries[0]}
+	f := domain.ReleaseFlow{Project: state.ProjectID, State: "ARMED", Graph: &domain.ReleaseGraph{Nodes: []domain.ReleaseNode{{Kind: "VERIFY", Pipeline: state.PipelineID}}}}
+	repo := &releaseFence{state: state, gate: f}
+	ledger := Ledger{Store: repo}
+	write := port.Authorization{TenantID: state.Enrollment.Destination.Scope.TenantID, Subject: devops.SubjectRef{Kind: devops.SubjectUser, ID: "user"}, DecisionID: "decision", Action: iam.ActionDevOpsPipelineActivate, Resource: iam.ResourceReference{Kind: iam.ResourcePipeline, ID: string(state.PipelineID)}, RequestID: "request", CorrelationID: "correlation"}
+	change := domain.Transition{RunID: member.Run, Commit: member.Commit, Phase: domain.Deploying, Expected: state.Deliveries[0].Version, Handoff: h}
+	send := func(want error) {
+		t.Helper()
+		signed := domain.SignedTransition{Change: change, Signature: hex.EncodeToString(ed25519.Sign(key, change.SigningBytes(*state.Enrollment)))}
+		if _, err := ledger.Report(t.Context(), write, state.PipelineID, signed); !errors.Is(err, want) {
+			t.Fatalf("signed deployment got %v want %v", err, want)
+		}
+	}
+	send(ErrStale)
+	repo.gate.State = "RELEASING"
+	repo.gate.Members = []domain.ReleaseMember{member}
+	repo.gate.ApprovedBy = "other"
+	repo.gate.Expires = time.Now().Add(time.Hour)
+	change.Handoff.Expected++
+	send(ErrStale)
+	change.Handoff = h
+	send(nil)
+	send(nil)
+	if repo.writes != 1 {
+		t.Fatalf("intents %d", repo.writes)
 	}
 }

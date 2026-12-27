@@ -92,7 +92,9 @@ func writeDelivery(w http.ResponseWriter, r *http.Request, result any, err error
 		writeJSON(w, http.StatusOK, result)
 	case errors.Is(err, domain.ErrPublicationDenied):
 		writeProblem(w, requestID(r), 403, devops.ErrorForbidden, "Delivery denied", "the requested delivery is not authorized", false)
-	case errors.Is(err, mainline.ErrStale):
+	case errors.Is(err, domain.ErrInvalidFlow):
+		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid release flow", "check the graph, pipeline bindings and command", false)
+	case errors.Is(err, mainline.ErrStale), errors.Is(err, domain.ErrFlowConflict):
 		writeProblem(w, requestID(r), 409, devops.ErrorConflict, "Delivery changed", "reload the delivery and verify the active revision", false)
 	default:
 		writeProblem(w, requestID(r), 503, devops.ErrorUnavailable, "Delivery unavailable", "the delivery workflow is unavailable", true)

@@ -952,3 +952,66 @@ func TestWorkbenchViewRequiresSinglePipelineDecision(t *testing.T) {
 	a.err = port.ErrPermissionDenied
 	get(view, false, 403)
 }
+
+func (workspaceRows) ReleaseFlow(_ context.Context, id devopsv1.ResourceID, _ string) (domain.ReleaseFlow, string, error) {
+	return domain.ReleaseFlow{Project: id, State: "EMPTY"}, "", nil
+}
+func (workspaceRows) ReleaseSource(_ context.Context, id devopsv1.ResourceID, auth port.Authorization, _ devopsv1.ResourceID) (mainline.ReleaseSource, error) {
+	return mainline.ReleaseSource{Repository: "team/" + auth.Resource.ID, Timeline: mainline.Timeline{PipelineID: devopsv1.ResourceID(auth.Resource.ID), ProjectID: id}}, nil
+}
+func (workspaceRows) SaveRelease(_ context.Context, f domain.ReleaseFlow, action, key, request string, decisions []string) error {
+	if action != "SAVE" || len(decisions) != 5 || f.Version != 1 || key == "" || request == "" {
+		return errors.New("incomplete decision set")
+	}
+	return nil
+}
+
+func TestProjectReleaseUsesOnlyIAMTenantAndRequiresCanonicalCommands(t *testing.T) {
+	a := &fakeAuthorizer{}
+	h, err := NewHandler(a, newFakeWorkflow(t), Config{Readiness: func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil }, SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: workspaceRows{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(body, query string, key, spoof bool, want int) string {
+		t.Helper()
+		method := "GET"
+		if body != "" {
+			method = "POST"
+		}
+		request := httptest.NewRequest(method, "/v1/projects/shop/release-flow"+query, strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer console")
+		if body != "" {
+			request.Header.Set("Content-Type", "application/json")
+		}
+		if key {
+			request.Header.Set("Idempotency-Key", "edit-release")
+		}
+		if spoof {
+			request.Header.Set("Matrix-Tenant-ID", "tenant-two")
+		}
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, request)
+		if response.Code != want || response.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("got %d %s want %d", response.Code, response.Body.String(), want)
+		}
+		return response.Body.String()
+	}
+	const draft = `{"action":"SAVE","expectedVersion":0,"graph":{"nodes":[{"id":"a","kind":"VERIFY","pipelineId":"tax","x":0,"y":1},{"id":"b","kind":"VERIFY","pipelineId":"freight","x":30,"y":20}],"edges":[]}}`
+	check("", "?projectId=shop", false, false, 400)
+	check("", "", false, true, 400)
+	check(draft, "", false, false, 400)
+	check(strings.Replace(draft, `"x":0`, `"x":0,"shell":"other"`, 1), "", true, false, 400)
+	if a.calls != 0 {
+		t.Fatal("ambiguous envelope reached IAM")
+	}
+	if got := check("", "", false, false, 200); !strings.Contains(got, `"candidates":[],"steps":[]`) || a.calls != 1 || a.request.Action != iamv1.ActionDevOpsProjectRead {
+		t.Fatal("unbound empty graph", got)
+	}
+	if got := check(draft, "", true, false, 200); !strings.Contains(got, `"state":"DRAFT"`) || a.calls != 6 || a.request.Action != iamv1.ActionDevOpsPipelineActivate {
+		t.Fatal("missing per-pipeline checks", got)
+	}
+	check(`{"action":"ACTIVATE","expectedVersion":2}`, "", true, false, 409)
+	check(`{"action":"APPROVE","expectedVersion":0}`, "", true, false, 400)
+	check(`{"action":"ACTIVATE"}`, "", true, false, 400)
+	check(`{"action":"START","expectedVersion":1,"inputs":[]}`, "", true, false, 400)
+}

@@ -1,0 +1,257 @@
+package mainline
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"sync"
+	"time"
+
+	devops "github.com/xiak/matrix/api/devops/v1"
+	iam "github.com/xiak/matrix/api/iam/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
+)
+
+// ReleaseSource is a bounded snapshot. No worker shares a database connection.
+type ReleaseSource struct {
+	Repository, SourceID string
+	Timeline             Timeline
+	Evidence             []RunEvidence
+}
+
+type ReleaseCandidate struct {
+	Pipeline    devops.ResourceID `json:"pipelineId"`
+	Repository  string            `json:"repository"`
+	Run         devops.ResourceID `json:"runId,omitempty"`
+	Commit      string            `json:"mergeCommit,omitempty"`
+	Manifest    string            `json:"manifestDigest,omitempty"`
+	Attempt     uint64            `json:"attempt,omitempty"`
+	Phase       string            `json:"phase"`
+	Application devops.ResourceID `json:"applicationId,omitempty"`
+	Deployment  devops.ResourceID `json:"deploymentId,omitempty"`
+	Generation  uint64            `json:"generation,omitempty"`
+}
+type ReleaseView struct {
+	Project     devops.ResourceID    `json:"projectId"`
+	Version     uint64               `json:"version"`
+	State       string               `json:"state"`
+	Graph       *domain.ReleaseGraph `json:"graph,omitempty"`
+	Author      string               `json:"author,omitempty"`
+	ActivatedBy string               `json:"activatedBy,omitempty"`
+	StartedBy   string               `json:"startedBy,omitempty"`
+	ApprovedBy  string               `json:"approvedBy,omitempty"`
+	Reason      string               `json:"reason,omitempty"`
+	Digest      string               `json:"digest,omitempty"`
+	Expires     time.Time            `json:"expiresAt,omitzero"`
+	Candidates  []ReleaseCandidate   `json:"candidates"`
+	Steps       []domain.ReleaseStep `json:"steps"`
+}
+
+func releaseView(f domain.ReleaseFlow, current []domain.ReleaseMember, now time.Time) ReleaseView {
+	state := f.Current(now, current)
+	v := ReleaseView{Project: f.Project, Version: f.Version, State: state, Graph: f.Graph, Author: f.Author, ActivatedBy: f.ActivatedBy, StartedBy: f.StartedBy, ApprovedBy: f.ApprovedBy, Reason: f.Reason, Digest: f.Digest, Expires: f.Expires, Steps: f.Steps(state), Candidates: []ReleaseCandidate{}}
+	members := current
+	if f.Digest != "" {
+		members = f.Members
+	}
+	for i, m := range members {
+		if i < len(current) && m.Pipeline == current[i].Pipeline && m.Run == current[i].Run && m.Manifest == current[i].Manifest {
+			m.Phase = current[i].Phase
+		}
+		v.Candidates = append(v.Candidates, ReleaseCandidate{Pipeline: m.Pipeline, Repository: m.Repository, Run: m.Run, Commit: m.Commit, Manifest: m.Manifest, Attempt: m.Attempt, Phase: m.Phase, Application: m.Target.Application, Deployment: m.Target.Deployment, Generation: m.Target.Generation})
+	}
+	return v
+}
+
+// One serializable read supplies all candidates. Verify the signed histories
+// in parallel and join before recording any decision, even for a STOP branch.
+func verifyRelease(ctx context.Context, tenant devops.TenantID, sources []ReleaseSource) ([]domain.ReleaseMember, error) {
+	members := make([]domain.ReleaseMember, len(sources))
+	failures := make([]error, len(sources))
+	var wave sync.WaitGroup
+	for i, src := range sources {
+		wave.Go(func() {
+			t := src.Timeline
+			m := domain.ReleaseMember{Pipeline: t.PipelineID, Revision: t.Revision, SourceID: src.SourceID, Repository: src.Repository, Phase: "NONE"}
+			if t.Enrollment != nil {
+				m.Target = t.Enrollment.Target
+			}
+			if len(t.Deliveries) > 0 {
+				d := t.Deliveries[0]
+				m.Run, m.Commit, m.Phase, m.Attempt = d.Candidate.RunID, d.Candidate.Commit, string(d.Phase), d.Attempt
+				if d.Artifact != nil {
+					m.Manifest, m.ArtifactID = d.Artifact.ManifestDigest, string(d.Artifact.ID)
+				}
+				m.Target = releaseTarget(m.Target, t.Deliveries[1:])
+				if h := d.Handoff; h != (domain.Handoff{}) && (d.Phase == domain.Deployed || d.Phase == domain.DeployFailed || d.Phase == domain.Deploying) {
+					m.Target.Generation, m.Target.Version = h.SourceGeneration, h.Expected
+				}
+				t.Deliveries = t.Deliveries[:1]
+			}
+			t.Checks = nil
+			_, failures[i] = t.project(ctx, tenant, src.Evidence)
+			members[i] = m
+		})
+	}
+	wave.Wait()
+	for _, err := range failures {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return members, ctx.Err()
+}
+
+func releaseTarget(target domain.DeliveryTarget, prior []domain.Delivery) domain.DeliveryTarget {
+	for _, other := range prior {
+		if (other.Phase == domain.Deployed || other.Phase == domain.RolledBack) && other.Handoff.Generation > target.Generation {
+			target.Generation, target.Version = other.Handoff.Generation, other.Handoff.Observed
+		}
+	}
+	return target
+}
+
+// The caller supplies fresh IAM decisions outside of the database transaction.
+// A concurrent graph edit invalidates the entire authorization set.
+type ReleaseAuthorization func(iam.Action, iam.ResourceKind, devops.ResourceID) (port.Authorization, error)
+
+func (l Ledger) Release(ctx context.Context, project devops.ResourceID, a port.Authorization, cmd *domain.ReleaseCommand, key string, authorize ReleaseAuthorization) (ReleaseView, error) {
+	var out ReleaseView
+	if port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project) != nil {
+		return out, domain.ErrPublicationDenied
+	}
+	var requestDigest, keyDigest string
+	if cmd != nil {
+		if cmd.Validate() != nil || key == "" {
+			return out, domain.ErrInvalidFlow
+		}
+		if a.Subject.Kind != devops.SubjectUser || l.SalesClosed && cmd.Action != "CANCEL" && cmd.Action != "RESET" && cmd.Action != "DEACTIVATE" {
+			return out, domain.ErrPublicationDenied
+		}
+		raw, _ := json.Marshal(cmd)
+		requestDigest, keyDigest = domain.ContentDigest(raw), domain.ContentDigest([]byte(key))
+	}
+	var before domain.ReleaseFlow
+	err := l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
+		var err error
+		before, _, err = tx.ReleaseFlow(ctx, project, "")
+		return err
+	})
+	if err != nil {
+		return out, err
+	}
+	var ids []devops.ResourceID
+	if before.Graph != nil {
+		ids = before.Graph.Pipelines()
+	}
+	if cmd != nil && cmd.Graph != nil {
+		ids = append(ids, cmd.Graph.Pipelines()...)
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
+	}
+	reads := map[devops.ResourceID]port.Authorization{}
+	decisions := []string{a.DecisionID}
+	authorizeOne := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) error {
+		d, err := authorize(action, kind, id)
+		if err != nil {
+			return err
+		}
+		if a.TenantID != d.TenantID || a.Subject != d.Subject || a.RequestID != d.RequestID || port.ValidateAuthorizationForRequest(d, action, kind, id) != nil {
+			return domain.ErrPublicationDenied
+		}
+		if action == iam.ActionDevOpsPipelineRead {
+			reads[id] = d
+		}
+		decisions = append(decisions, d.DecisionID)
+		return nil
+	}
+	if len(ids) == 0 && cmd != nil {
+		if err := authorizeOne(iam.ActionDevOpsProjectCreate, iam.ResourceDevOpsProject, project); err != nil {
+			return out, err
+		}
+	}
+	for _, id := range ids {
+		if err := authorizeOne(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, id); err != nil {
+			return out, err
+		}
+		if cmd != nil {
+			if err := authorizeOne(iam.ActionDevOpsPipelineActivate, iam.ResourcePipeline, id); err != nil {
+				return out, err
+			}
+		}
+	}
+	err = l.Store.WithinMainline(ctx, a, func(tx Transaction, now time.Time) error {
+		f, prior, err := tx.ReleaseFlow(ctx, project, keyDigest)
+		if err != nil {
+			return err
+		}
+		if f.Version != before.Version || prior != "" && prior != requestDigest {
+			return ErrStale
+		}
+		graph := f.Graph
+		if prior == "" && cmd != nil && cmd.Graph != nil {
+			graph = cmd.Graph
+		}
+		var sources []ReleaseSource
+		if graph != nil {
+			for _, id := range graph.Pipelines() {
+				var released devops.ResourceID
+				if f.State == "RELEASING" {
+					for _, m := range f.Members {
+						if m.Pipeline == id {
+							released = m.Run
+							break
+						}
+					}
+				}
+				source, err := tx.ReleaseSource(ctx, project, reads[id], released)
+				if err != nil {
+					return err
+				}
+				if source.Timeline.PipelineID != id || source.Timeline.ProjectID != project {
+					return domain.ErrPublicationDenied
+				}
+				sources = append(sources, source)
+			}
+		}
+		members, err := verifyRelease(ctx, a.TenantID, sources)
+		if err != nil {
+			return err
+		}
+		if cmd != nil && prior == "" && (cmd.Action == "RESET" || cmd.Action == "DEACTIVATE" || cmd.Action == "ACTIVATE" || cmd.Action == "START") {
+			for _, src := range sources {
+				for _, d := range src.Timeline.Deliveries {
+					if d.Phase == domain.Deploying || d.Phase == domain.RollingBack {
+						return ErrStale
+					}
+				}
+			}
+		}
+		if cmd != nil && prior == "" {
+			f, err = f.Apply(a.TenantID, a.Subject, *cmd, now, members)
+			if err != nil {
+				return err
+			}
+			if err := tx.SaveRelease(ctx, f, cmd.Action, keyDigest, requestDigest, decisions); err != nil {
+				return err
+			}
+		}
+		out = releaseView(f, members, now)
+		return nil
+	})
+	return out, err
+}
+
+func timelineWithGate(ctx context.Context, tx Transaction, now time.Time) (Timeline, error) {
+	t, err := tx.Snapshot(ctx)
+	if err != nil || t.Enrollment == nil || t.Enrollment.Target == (domain.DeliveryTarget{}) || len(t.Deliveries) == 0 || t.Deliveries[0].Phase != domain.Published {
+		return t, err
+	}
+	f, _, err := tx.ReleaseFlow(ctx, t.ProjectID, "")
+	if err != nil {
+		return Timeline{}, err
+	}
+	t.DeploymentHeld = !f.AllowsDeployment(*t.Enrollment, t.Deliveries[0], domain.Handoff{}, now)
+	return t, nil
+}

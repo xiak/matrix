@@ -27,6 +27,7 @@ export function checkSlot(slot: SlotStatus, revision: string) {
 }
 
 export type Timeline = {
+  deploymentHeld?: boolean;
   flows: ChangeFlow[];
   executor?: SlotStatus;
   projectId: string;
@@ -40,7 +41,7 @@ export type Timeline = {
 };
 
 const states = ["QUEUED", "FETCHING", "VERIFYING", "REPORTING", "SUCCEEDED", "FAILED", "CANCELLED", "RECONCILING", "MANUAL_INTERVENTION"] as const;
-const phases = ["PENDING", "BUILDING", "PUBLISHING", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "PUBLISHED",
+export const phases = ["PENDING", "BUILDING", "PUBLISHING", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "PUBLISHED",
   "DEPLOYING", "DEPLOYED", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK", "ROLLBACK_FAILED"] as const;
 type DeliveryPhase = typeof phases[number];
 type Target = NonNullable<Timeline["enrollment"]>["target"];
@@ -48,7 +49,7 @@ const stages = ["CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"] as c
 const stageStates = ["WAITING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED", "SKIPPED"] as const;
 const reasons = ["CHECK_FAILED", "CHECK_CANCELLED", "MANUAL_INTERVENTION", "REPLAY_ONLY", "REVISION_CHANGED",
   "NOT_ENROLLED", "AWAITING_MERGE", "EXECUTOR_PAUSED", "EXECUTOR_OFFLINE", "EXECUTOR_NOT_READY", "BUILD_FAILED",
-  "PUBLISH_FAILED", "SUPERSEDED", "DEPLOY_FAILED", "ROLLBACK_REQUESTED", "ROLLBACK_FAILED"] as const;
+  "PUBLISH_FAILED", "SUPERSEDED", "DEPLOY_FAILED", "ROLLBACK_REQUESTED", "ROLLBACK_FAILED", "JOINT_RELEASE_PENDING"] as const;
 export type ChangeFlow = {
   runId: string; changeNumber: number; headCommit: string; revisionDigest: string;
   checkState: typeof states[number]; startedAt: string; updatedAt: string; completedAt?: string;
@@ -147,6 +148,7 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
         valid(digest, d.revisionDigest) && valid(/^team\/[a-z0-9]+([._-][a-z0-9]+)*$/, d.repository) && d.repository.length <= 128;
       const hasRevision = (result.revisionDigest === "" || valid(digest, result.revisionDigest));
       if (result.pipelineId !== id || result.projectId !== project || !hasRevision ||
+          (result.deploymentHeld !== undefined && typeof result.deploymentHeld !== "boolean") ||
           [result.checks, result.artifacts, result.deliveries].some((rows) => !Array.isArray(rows) || rows.length > 24)) reject();
       if (result.enrollment && (!authorized(result.enrollment.destination) || result.enrollment.destination.revisionDigest !== result.revisionDigest)) reject();
       if (result.executor) {

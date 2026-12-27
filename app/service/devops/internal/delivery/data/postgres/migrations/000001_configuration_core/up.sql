@@ -1661,6 +1661,28 @@ ALTER TABLE delivery.executor_pools ADD CONSTRAINT executor_pools_parallelism_ch
      AND cardinality(string_to_array(runner_set,',')) BETWEEN parallelism AND 8));
 ALTER TABLE delivery.executor_pools ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.executor_pools FORCE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS delivery.release_flow_versions (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    actor_id text COLLATE "C" NOT NULL CHECK (actor_id <> ''),
+    action text NOT NULL CHECK (action IN ('SAVE','ACTIVATE','DEACTIVATE','START','APPROVE','REJECT','CANCEL','RESET','RELEASE')),
+    key_digest text COLLATE "C" NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_digest text NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    decision_ids text[] NOT NULL CHECK (cardinality(decision_ids) >= 2 AND array_position(decision_ids,NULL) IS NULL),
+    document jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id,version),
+    UNIQUE (tenant_id,project_id,actor_id,key_digest),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects(tenant_id,id),
+    CHECK ((document->>'projectId'=project_id AND (document->>'version')::bigint=version
+        AND document->>'state' IN ('DRAFT','ARMED','WAITING_APPROVAL','APPROVED','BLOCKED','REJECTED','CANCELLED','RELEASING')
+        AND jsonb_typeof(document->'graph')='object') IS TRUE)
+);
+ALTER TABLE delivery.release_flow_versions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.release_flow_versions FORCE ROW LEVEL SECURITY;
+
 CREATE TABLE IF NOT EXISTS delivery.rollback_requests (
     tenant_id text COLLATE "C" NOT NULL,
     pipeline_id text COLLATE "C" NOT NULL,
@@ -1778,7 +1800,7 @@ BEGIN
         'mutations', 'audit_operations',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions'
     ]
     LOOP
@@ -8801,7 +8823,7 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
          matrix_devops_check_reporter;
 GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
 GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
-GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests, delivery.release_flow_versions TO matrix_devops_api;
 GRANT UPDATE (seen_at,document) ON delivery.executor_capacity TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.delivery_executors, delivery.executor_assignments TO matrix_devops_api;
 GRANT UPDATE (seen_at,ready_for) ON delivery.delivery_executors TO matrix_devops_api;
