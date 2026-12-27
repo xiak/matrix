@@ -413,16 +413,19 @@ MR 和主干均通过 32 个 Bazel 测试目标、1,118 个前端用例与两套
 | 故障隔离 | 同一用例在 IAM 签发角色后中断该观察者的一次授权调用。收到 503 时返回空结果与错误，恢复后重新签发并读取耗时 31.06 毫秒。更换签名公钥后旧绑定拒绝访问。此轮用时 22.01 秒，未注入全站故障 |
 | Chrome 控制台 | 两个 Go 内嵌入口、真实 IAM 和 DevOps 进程、临时 TLS 入口和隔离安装清单。独立版 1450 像素、组合版 360 像素从点击至预览就绪各 242、258 毫秒。打开前无预览请求，打开后各一次 GET。原启用权未授予，八项中仅评审获准。撤权重查后八项均未授权，Esc 关闭还焦，未触发 DevOps 写请求。IAM 服务授权模板各一次 GET，显示专用池资源和绑定、解绑动作 |
 
-**需求与计划（D32，部分验证）**　[需求领域规则](../../../app/service/devops/internal/delivery/domain/requirement.go)和[项目用例](../../../app/service/devops/internal/delivery/usecase/mainline/requirement.go)支持本地事项、设计评审、延期、缺陷、业务验收及历史回读。控制台沿用项目入口。用户操作使用[单项目 IAM 权限](../iam/FEAT-IAM-008-product-enforcement.md#devops-项目需求)。需求与发布分别审批。投递成功不会关闭事项。
+**需求与计划（D32，部分验证）**　[需求领域规则](../../../app/service/devops/internal/delivery/domain/requirement.go)和[项目用例](../../../app/service/devops/internal/delivery/usecase/mainline/requirement.go)支持本地事项、设计评审、延期、缺陷、业务验收及历史回读。[版本日历](../../../app/ui/platform/_frontend/src/features/devops/renderers/VersionCalendar.tsx)和[按计划发布](../../../app/ui/platform/_frontend/src/features/devops/renderers/ReleasePlan.tsx)沿用统一控制台与[单项目 IAM 权限](../iam/FEAT-IAM-008-product-enforcement.md#devops-项目需求)。业务评审、发布批准和业务验收是三个独立决定。
 
 | 验收边界 | 实测结果 |
 | --- | --- |
-| [数据库与授权](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go) | PostgreSQL 18 中两个租户使用同名项目及相同需求编号。22 项分页为 20 加 2，异租户游标、输入摘要替换、过期版本和越权访问被拒。同版并发编辑仅一次成功。解除关联后反查不再出现，历史版本仍按原运行鉴权。 |
-| [交付证据](../../../app/service/devops/internal/delivery/usecase/mainline/workbench_test.go) | 测试密钥签署从构建到部署的转换，真实数据库保存运行、版本、操作与摘要。待回滚时禁止新验收，重放原命令仍返回已验收版本。换输入或删签名无法验收。此项未调用真实应用托管。 |
-| [进程与真实业务变更](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go) | 隔离 Compose 内的运费 MR #1 `6f5252ecf5` 使用真实 Gitea、IAM 与 DevOps。创建、设计通过、登记缺陷共三个版本。自批、错误主体、跨租户、过期提交、部署前验收均失败。撤销运行读取后，详情、历史、重试与反查均拒绝。创建请求 59 ms，评审 64 ms。337 条 IAM 决定与审计事务发件箱逐条对应，三个版本的 15 个决定匹配写入人和请求。 |
-| [控制台](../../../app/ui/platform/_frontend/src/features/devops/renderers/ProjectRequirements.tsx) | 两个普通 IAM 账号在独立入口 1450 px 和组合入口 360 px 操作「结算满 50 元免运费」。保存并关联原运行 149 ms，另一人评审 322 ms，部署前验收 410 ms 返回 409，原编辑人延期 367 ms。核对历史、运行证据与反查，撤权后 403 且清空详情。六个版本全部 30 个授权决定匹配，293 个决定各有一条发件箱事件。 |
+| [数据库与授权](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go) | PostgreSQL 18 两租户使用同名项目和相同编号，22 项按 20 加 2 分页。版本名区分大小写。筛选或主体变化使旧游标失效。同版并发编辑仅一次成功，移出版本或解除关联后反查不会复活旧记录。排期保留到纳秒。API 数据库角色在回滚事务中验证漏传计划、移除开关、替换评审版本、过期发起和提前放行均被拒绝。 |
+| [冻结与交付证据](../../../app/service/devops/internal/delivery/usecase/mainline/workbench_test.go) | 两仓测试密钥签署的运行、构建和制品证据进入同一发布波次。完整计划可经独立评审后放行。漏仓、输入摘要替换、异租户、撤权、审批时改版、批准后增项均阻断。放行后改版，已签名但还未登记的部署被拦截。相反顺序下，已经登记的部署重发原回执不产生第二次写入。[窗口测试](../../../app/service/devops/internal/delivery/domain/release_flow_test.go)覆盖开窗前审批、到点放行、关窗后停止新部署、在途结果及重置。正向部署使用签名测试回执，未调用真实托管。 |
+| [进程与真实业务变更](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go) | 隔离 Compose 中真实 Gitea 运费 MR #1 的两次独立运行，提交分别为 `170dd2a470`、`0d7be84a61`。创建、评审、登记缺陷共三版，错误用户、自批、跨租户、过期提交及提前验收均失败。执行器故障后接管同一份源码并签名取消一次，各轮 355/355 项 IAM 决策有唯一匹配的审计发件箱事件。两轮为 53.57 和 80.54 秒，后者与构建回归并行，不能据此推算优化幅度。 |
+| [数据库升级](../../../app/service/devops/migration/migration.go) | 隔离库用 `14ccc1ea9` 的迁移建立前版结构。已有运费需求三版、发布草稿两版及分权策略，连续两次执行本版迁移和安装核验共 668 ms。核实新增索引，三组既有数据逐行相同。此项只验证数据库升级。 |
+| [控制台](../../../app/ui/platform/_frontend/src/features/devops/renderers/ProjectRequirements.tsx) | 两个普通 IAM 账号分别使用 1450 px 独立入口和 360 px 组合入口。升级后项目第 3 版流程草稿保存并读回按计划发布开关。使用运费 MR 头 `67e975148c` 实测。查询「联运 1.0+华东」并选日各用 223、252 ms，组合入口切换版本并定位 3 月 12 日用时 163 ms。保存「结算满 50 元免运费」101 ms，另一人评审 339 ms，提前验收 328 ms 返回 409，原编辑人延期 321 ms。核对历史、证据、运行及版本联合反查，撤权后 403 清除详情。六版需求的 30/30 项、三版流程的 9/9 项授权与写入人、请求相符。两轮浏览器验收的 331/331 和 332/332 项 IAM 决策各有唯一审计发件箱事件。 |
 
-浏览器通过临时 TLS 转发和测试安装清单访问两套正式 Go 内嵌产物，业务接口使用真实服务。时间为单次操作观测，浏览器计时从点击至收到 HTTP 响应。[三仓验收](../../../.github/scripts/accept-devops-delivery.sh)已加入精确关联三个运行、提前验收被拒、三项报价与 OCI 摘要核对后由独立账号确认验收的门禁。脚本中的创建和评审步骤已在单仓环境单独复验。完整临时签名安装、三仓真实托管验收、外部事项同步、跨项目版本日历及冻结尚待验证，A19 保持开放。
+浏览器验收通过隔离 TLS 测试入口和测试安装清单访问两套正式 Go 内嵌资源，IAM、Gitea、DevOps、PostgreSQL 是真实进程。临时自签证书仅供本次浏览器测试使用。日历计时从发起筛选到定位日程，写入计时从点击至收到 HTTP 响应，均为单次观测。前端 98 个测试文件 2550 例和 10 个导出测试通过，双内嵌 436 加 190 个文件与正式导出逐字节相同。
+
+[三仓安装验收](../../../.github/scripts/accept-devops-delivery.sh)要求运费、包装、税费三仓按同一需求第 2 版冻结，核对审批、放行、三个真实报价与 OCI 摘要，最后由独立账号验收。当前已验证脚本语法、单仓业务和两仓签名测试。完整临时签名安装、沙箱构建、三仓实际部署及回读仍待执行。测试引擎可见 7.75 GiB，执行器最低要求 8 GiB。外部事项同步、跨项目版本统筹和紧急例外仍待实现，A10、A19 保持开放。
 
 **我的审批（D30，部分验证）**　[服务端测试](../../../app/service/devops/internal/delivery/usecase/mainline/workbench_test.go)用两个不同仓库、同一 MR 编号和独立签名历史覆盖七项状态，验证读取撤权、权限依赖不可用、并发编辑、清单和审批回执变化。[HTTP 验证](../../../app/service/devops/internal/delivery/service/nethttp/handler_test.go)核对拒绝代查、未获准时无清单和人员查询。真实 Gitea 运费 MR `5c5dcfcc45` 在 `VERIFYING` 阶段没有可审任务。空项目、已切换与未切换草稿均返回 `NONE`，跨租户及退出后拒绝。此轮进程验收 52.90 秒，248/248 项 IAM 决定各有唯一审计发件箱事件。
 
