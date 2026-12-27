@@ -172,8 +172,8 @@ func (o operator) send(ctx context.Context, origin, path string, cmd, dst any, h
 	}
 	return nil
 }
-func (o operator) source(ctx context.Context, grant request, a mainline.Approval) (mainline.Approval, mainline.Source, error) {
-	var s mainline.Source
+func (o operator) source(ctx context.Context, grant request, a mainline.Approval) (mainline.Approval, domain.MainlineSource, error) {
+	var s domain.MainlineSource
 	get := func(collection string, id devops.ResourceID, dst any) bool {
 		return devops.ValidateID(collection, string(id)) == nil && o.exchange(ctx, grant, collection+"/"+string(id), nil, dst) == nil
 	}
@@ -185,7 +185,7 @@ func (o operator) source(ctx context.Context, grant request, a mainline.Approval
 	}
 	return a, s, nil
 }
-func (o operator) fetch(ctx context.Context, s mainline.Source, commit string) ([]byte, error) {
+func (o operator) fetch(ctx context.Context, s domain.MainlineSource, commit string) ([]byte, error) {
 	cert, err := o.read("git.crt")
 	if err != nil {
 		return nil, err
@@ -219,7 +219,7 @@ func (o operator) run(ctx context.Context, grant request, approval mainline.Appr
 	journal := mainlinefile.Journal{Root: o.root}
 	var inventory *domain.GoInventory
 	service := mainline.Service{
-		Current: func(ctx context.Context) (mainline.Approval, mainline.Source, error) {
+		Current: func(ctx context.Context) (mainline.Approval, domain.MainlineSource, error) {
 			return o.source(ctx, grant, approval)
 		},
 		Fetch: o.fetch,

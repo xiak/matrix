@@ -790,6 +790,7 @@
     },
     "deliveryDelegation": {
       "title": "Delivery access",
+      "short": "Access",
       "close": "Close delivery access",
       "assignment": "{name} · Assignment v{version}",
       "scope": "Read-only access",
@@ -813,6 +814,21 @@
       "profile": "Executor profile digest",
       "registryPin": "Registry certificate pin"
     },
+    "deliveryBuild": {
+      "title": "Mainline build access",
+      "short": "Build roles",
+      "close": "Close mainline build access",
+      "scope": "Grants work independently after sign-out in {seconds}-second IAM sessions. Builds require signed readiness and pool capacity. Neither grant allows publishing or deployment.",
+      "claim": {
+        "title": "Claim builds",
+        "description": "Let DevOps claim mainline builds assigned to this executor."
+      },
+      "receipt": {
+        "title": "Submit results",
+        "description": "Let DevOps submit signed results for builds with a valid lease."
+      },
+      "mismatch": "The routes differ or both grants use the same binding ID. Check both grants again."
+    },
     "poolVerification": {
       "title": "MR verification access",
       "close": "Close MR verification access",
@@ -825,8 +841,10 @@
         "title": "Submit receipts",
         "description": "Let DevOps submit signed results for checks in this pool."
       },
+      "mismatch": "The pool IDs or bindings are inconsistent. Refresh both grants."
+    },
+    "verificationActions": {
       "refresh": "Refresh access for “{name}”",
-      "mismatch": "The pool IDs or bindings are inconsistent. Refresh both grants.",
       "BIND": "Grant",
       "REVOKE": "Revoke",
       "confirm": { "BIND": "Grant access", "REVOKE": "Revoke access" },
@@ -1119,6 +1137,7 @@
     "NOT_ENROLLED": "Not enrolled",
     "AWAITING_MERGE": "Awaiting evidence",
     "JOINT_RELEASE_PENDING": "Joint release pending",
+    "PUBLICATION_AUTHORIZATION_REQUIRED": "Awaiting publish grant",
     "EXECUTOR_PAUSED": "Executor paused",
     "EXECUTOR_OFFLINE": "Executor offline",
     "EXECUTOR_NOT_READY": "Executor not ready",
@@ -1149,6 +1168,7 @@
       "NOT_ENROLLED": "Automatic publication is off for this revision.",
       "AWAITING_MERGE": "Checks passed. No matching mainline merge and push evidence is in the current window.",
       "JOINT_RELEASE_PENDING": "Artifact published. Deployment is on hold until the batch is released in the flow editor.",
+      "PUBLICATION_AUTHORIZATION_REQUIRED": "The mainline build is complete. The artifact has not been published to Zot. Publishing requires a separate grant.",
       "EXECUTOR_PAUSED": "The executor has paused new work.",
       "EXECUTOR_OFFLINE": "Waiting for the executor to reconnect.",
       "EXECUTOR_NOT_READY": "The executor is not ready for new work.",
@@ -1183,6 +1203,7 @@
     "MANUAL_INTERVENTION": "Action required",
     "PENDING": "Pending",
     "BUILDING": "Building",
+    "BUILT": "Build complete",
     "PUBLISHING": "Publishing",
     "BUILD_FAILED": "Build failed",
     "PUBLISH_FAILED": "Publication failed",

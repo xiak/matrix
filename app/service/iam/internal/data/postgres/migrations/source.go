@@ -14,9 +14,8 @@ import (
 	"github.com/xiak/matrix/app/service/internal/postgresmigration"
 )
 
-// Profile seeds are embedded twice in IAM's atomic migration/verification
-// source. Keep explicit headroom below the shared 4 MiB SQL executor budget;
-// a release with a larger catalog needs a non-embedded installation protocol.
+// Hold the profile archive to its release budget even when earlier
+// registrations are retained for installed policies.
 const maxAuthorizationProfileSeedBytes = iamv1.MaxProductAuthorizationReleaseCatalogBytes
 
 var (
@@ -153,8 +152,13 @@ func SourceWithProductAuthorization(catalog iamv1.ProductAuthorizationReleaseCat
 	if err != nil || strings.Count(authorityUpSQL, profilePlaceholder) != 1 || strings.Count(authorityVerifySQL, profilePlaceholder) != 1 {
 		return postgresmigration.Source{Context: "iam"}
 	}
-	profileLiteral := "'" + strings.ReplaceAll(profileSeeds, "'", "''") + "'::jsonb"
-	authoritySQL := strings.Replace(authorityUpSQL, profilePlaceholder, profileLiteral, 1)
+	// Apply and its final verification run in a single transaction. Pass the
+	// signed profile archive once, unconditionally replacing any session value.
+	// The standalone verifier never depends on a session setting.
+	profileLiteral := "'" + strings.ReplaceAll(profileSeeds, "'", "''") + "'"
+	const localProfiles = "pg_catalog.current_setting('matrix_iam.release_profiles')::jsonb"
+	authoritySQL := "SET LOCAL matrix_iam.release_profiles = " + profileLiteral + ";\n" +
+		strings.Replace(authorityUpSQL, profilePlaceholder, localProfiles, 1)
 	templateSeeds, seedCount, err := serviceRoleTemplateSeeds(catalog.ServiceRoleTemplates)
 	const templatePlaceholder = "__SERVICE_ROLE_TEMPLATE_SEEDS__"
 	const countPlaceholder = "__SERVICE_ROLE_TEMPLATE_SEED_COUNT__"
@@ -176,13 +180,13 @@ func SourceWithProductAuthorization(catalog iamv1.ProductAuthorizationReleaseCat
 	ruleLiteral := "'" + strings.ReplaceAll(string(rules), "'", "''") + "'::jsonb"
 	inboxSQL := strings.Replace(inboxUpSQL, rulePlaceholder, ruleLiteral, 1) + "\n" + subscriptionsUpSQL
 	inboxVerification := strings.Replace(inboxVerifySQL, rulePlaceholder, ruleLiteral, 1) + "\n" + subscriptionsVerifySQL
-	verification := strings.Replace(authorityVerifySQL, profilePlaceholder, profileLiteral, 1) + "\n" + tenantAccountsVerifySQL + "\n" + localRecoveryVerifySQL + "\n" + policyVerifySQL + "\n" + groupsVerifySQL + "\n" + rolesVerifySQL + "\n" + accessKeysVerifySQL + "\n" + totpVerifySQL + "\n" + securityMailVerifySQL + "\n" + authenticationRecoveryVerifySQL + "\n" + authenticationRecoveryInspectionVerifySQL + "\n" + serviceRolesVerification + "\n" + securityReportsVerifySQL + "\n" + accessAnalyzersVerifySQL + "\n" + accessAnalysisVerifySQL + "\n" + accessDispositionVerifySQL + "\n" + policyAttachmentChangesVerifySQL + "\n" + accessKeyListAuthorizationVerifySQL + "\n" + accessKeyCredentialStateVerifySQL + "\n" + releaseProductAuthorityVerifySQL + "\n" + enterpriseVerifySQL + "\n" + inboxVerification + "\n" + federationVerifySQL + "\n" + projectActorsVerifySQL
+	remainingChecks := "\n" + tenantAccountsVerifySQL + "\n" + localRecoveryVerifySQL + "\n" + policyVerifySQL + "\n" + groupsVerifySQL + "\n" + rolesVerifySQL + "\n" + accessKeysVerifySQL + "\n" + totpVerifySQL + "\n" + securityMailVerifySQL + "\n" + authenticationRecoveryVerifySQL + "\n" + authenticationRecoveryInspectionVerifySQL + "\n" + serviceRolesVerification + "\n" + securityReportsVerifySQL + "\n" + accessAnalyzersVerifySQL + "\n" + accessAnalysisVerifySQL + "\n" + accessDispositionVerifySQL + "\n" + policyAttachmentChangesVerifySQL + "\n" + accessKeyListAuthorizationVerifySQL + "\n" + accessKeyCredentialStateVerifySQL + "\n" + releaseProductAuthorityVerifySQL + "\n" + enterpriseVerifySQL + "\n" + inboxVerification + "\n" + federationVerifySQL + "\n" + projectActorsVerifySQL
 	return postgresmigration.Source{
 		Context: "iam", BootstrapSQL: bootstrapSQL,
 		// IAM owns one commit boundary across schema, retained-state changes and
 		// its final invariant verification. A late failure exposes none of them.
-		UpSQL:         "BEGIN;\n" + policyCutoverPreflight + "\n" + authoritySQL + "\n" + tenantAccountsUpSQL + "\n" + localRecoveryUpSQL + "\n" + policySQL + "\n" + groupsUpSQL + "\n" + rolesUpSQL + "\n" + accessKeysUpSQL + "\n" + totpUpSQL + "\n" + securityMailUpSQL + "\n" + authenticationRecoveryUpSQL + "\n" + authenticationRecoveryInspectionUpSQL + "\n" + serviceRolesSQL + "\n" + securityReportsUpSQL + "\n" + accessAnalyzersUpSQL + "\n" + accessAnalysisUpSQL + "\n" + accessDispositionUpSQL + "\n" + policyAttachmentChangesUpSQL + "\n" + accessKeyListAuthorizationUpSQL + "\n" + accessKeyCredentialStateUpSQL + "\n" + releaseProductAuthorityUpSQL + "\n" + enterpriseUpSQL + "\n" + inboxSQL + "\n" + federationUpSQL + "\n" + projectActorsUpSQL + "\n" + verification + "\nCOMMIT;",
-		VerifySQL:     verification,
+		UpSQL:         "BEGIN;\n" + policyCutoverPreflight + "\n" + authoritySQL + "\n" + tenantAccountsUpSQL + "\n" + localRecoveryUpSQL + "\n" + policySQL + "\n" + groupsUpSQL + "\n" + rolesUpSQL + "\n" + accessKeysUpSQL + "\n" + totpUpSQL + "\n" + securityMailUpSQL + "\n" + authenticationRecoveryUpSQL + "\n" + authenticationRecoveryInspectionUpSQL + "\n" + serviceRolesSQL + "\n" + securityReportsUpSQL + "\n" + accessAnalyzersUpSQL + "\n" + accessAnalysisUpSQL + "\n" + accessDispositionUpSQL + "\n" + policyAttachmentChangesUpSQL + "\n" + accessKeyListAuthorizationUpSQL + "\n" + accessKeyCredentialStateUpSQL + "\n" + releaseProductAuthorityUpSQL + "\n" + enterpriseUpSQL + "\n" + inboxSQL + "\n" + federationUpSQL + "\n" + projectActorsUpSQL + "\n" + strings.Replace(authorityVerifySQL, profilePlaceholder, localProfiles, 1) + remainingChecks + "\nCOMMIT;",
+		VerifySQL:     strings.Replace(authorityVerifySQL, profilePlaceholder, profileLiteral+"::jsonb", 1) + remainingChecks,
 		ExecutionRole: "matrix_iam_migrator",
 	}
 }
@@ -446,6 +450,8 @@ func systemPolicySQL(additional []iamv1.ProductServiceRolePolicy) (string, error
 		{LegacyRole: "PAAS_VIEWER", PolicyID: iamv1.SystemPolicyPaaSViewer, DisplayName: "PaaSViewer"},
 		{LegacyRole: "AUDIT_READER", PolicyID: iamv1.SystemPolicyAuditReader, DisplayName: "AuditReader"},
 		{LegacyRole: "INSTALLATION_VERIFIER", PolicyID: iamv1.SystemPolicyInstallationVerifier, DisplayName: "InstallationVerifier"},
+		{PolicyID: iamv1.SystemPolicyDevOpsRouteBuildClaim, DisplayName: "DevOpsRouteBuildClaim"},
+		{PolicyID: iamv1.SystemPolicyDevOpsRouteBuildReceipt, DisplayName: "DevOpsRouteBuildReceipt"},
 		{PolicyID: iamv1.SystemPolicyDevOpsRouteHeartbeat, DisplayName: "DevOpsRouteHeartbeat"},
 		{PolicyID: iamv1.SystemPolicyDevOpsRouteObserver, DisplayName: "DevOpsRouteObserver"},
 		{PolicyID: iamv1.SystemPolicyDevOpsPoolClaim, DisplayName: "DevOpsPoolClaim"},

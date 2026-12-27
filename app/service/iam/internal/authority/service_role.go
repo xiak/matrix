@@ -8,6 +8,8 @@ import (
 )
 
 const managedServiceInstallationReaderTemplateID iamv1.ServiceRoleTemplateID = "managedservice.installation-reader"
+const devOpsRouteBuildClaimTemplateID iamv1.ServiceRoleTemplateID = "devops.delivery-route-build-claim"
+const devOpsRouteBuildReceiptTemplateID iamv1.ServiceRoleTemplateID = "devops.delivery-route-build-receipt"
 const devOpsRouteHeartbeatTemplateID iamv1.ServiceRoleTemplateID = "devops.delivery-route-heartbeat"
 const devOpsRouteObserverTemplateID iamv1.ServiceRoleTemplateID = "devops.delivery-route-observer"
 const devOpsPoolClaimTemplateID iamv1.ServiceRoleTemplateID = "devops.executor-pool-claim"
@@ -96,24 +98,30 @@ func BuiltInServiceRoleTemplateArchive() ([]iamv1.ServiceRoleTemplate, error) {
 		bind, unbind      iamv1.Action
 		revisions         []uint64
 	}{
+		{devOpsRouteBuildClaimTemplateID, iamv1.SystemPolicyDevOpsRouteBuildClaim,
+			"DevOpsRouteBuildClaim", "Claims a mainline build for one approved delivery route without publishing or deploying.",
+			iamv1.ActionDevOpsRouteBuildClaimBind, iamv1.ActionDevOpsRouteBuildClaimUnbind, []uint64{9}},
+		{devOpsRouteBuildReceiptTemplateID, iamv1.SystemPolicyDevOpsRouteBuildReceipt,
+			"DevOpsRouteBuildReceipt", "Records a signed mainline build result for one approved delivery route without publishing or deploying.",
+			iamv1.ActionDevOpsRouteBuildReceiptBind, iamv1.ActionDevOpsRouteBuildReceiptUnbind, []uint64{9}},
 		{devOpsRouteHeartbeatTemplateID, iamv1.SystemPolicyDevOpsRouteHeartbeat,
 			"DevOpsRouteHeartbeat", "Renews signed readiness for a single previously approved DevOps delivery route.",
-			iamv1.ActionDevOpsRouteHeartbeatBind, iamv1.ActionDevOpsRouteHeartbeatUnbind, []uint64{8}},
+			iamv1.ActionDevOpsRouteHeartbeatBind, iamv1.ActionDevOpsRouteHeartbeatUnbind, []uint64{8, 9}},
 		{devOpsRouteObserverTemplateID, iamv1.SystemPolicyDevOpsRouteObserver,
 			"DevOpsRouteObserver", "Reads one approved DevOps delivery route without publishing or deploying.",
-			iamv1.ActionDevOpsRouteBind, iamv1.ActionDevOpsRouteUnbind, []uint64{7, 8}},
+			iamv1.ActionDevOpsRouteBind, iamv1.ActionDevOpsRouteUnbind, []uint64{7, 8, 9}},
 		{devOpsPoolObserverTemplateID, iamv1.SystemPolicyDevOpsPoolObserver,
 			"DevOpsPoolObserver", "Reads capacity and status of one explicitly delegated DevOps executor pool.",
-			iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind, []uint64{3, 4, 5, 6, 7, 8}},
+			iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind, []uint64{3, 4, 5, 6, 7, 8, 9}},
 		{devOpsPoolHeartbeatTemplateID, iamv1.SystemPolicyDevOpsPoolHeartbeat,
 			"DevOpsPoolHeartbeat", "Renews signed capacity for one explicitly delegated DevOps executor pool.",
-			iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind, []uint64{4, 5, 6, 7, 8}},
+			iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind, []uint64{4, 5, 6, 7, 8, 9}},
 		{devOpsPoolClaimTemplateID, iamv1.SystemPolicyDevOpsPoolClaim,
 			"DevOpsPoolClaim", "Claims MR verification work in one explicitly delegated DevOps executor pool.",
-			iamv1.ActionDevOpsExecutorPoolClaimBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind, []uint64{5, 6, 7, 8}},
+			iamv1.ActionDevOpsExecutorPoolClaimBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind, []uint64{5, 6, 7, 8, 9}},
 		{devOpsPoolReceiptTemplateID, iamv1.SystemPolicyDevOpsPoolReceipt,
 			"DevOpsPoolReceipt", "Submits signed MR verification receipts in one explicitly delegated DevOps executor pool.",
-			iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind, []uint64{5, 6, 7, 8}},
+			iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind, []uint64{5, 6, 7, 8, 9}},
 	} {
 		for index, revision := range family.revisions {
 			item, err := devOpsServiceRole(family.id, family.policy, uint64(index+1), revision, family.name, family.description, family.bind, family.unbind)

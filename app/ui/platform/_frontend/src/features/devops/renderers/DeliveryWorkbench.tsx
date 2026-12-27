@@ -6,7 +6,7 @@ import {
   CheckCircle2, CircleDashed, CircleX, Clock3, Files, GitCommitHorizontal, GitPullRequest, History, LockKeyhole,
   Minus, RotateCcw, SquareTerminal
 } from "lucide-react";
-import { Alert, Badge, Button, Dialog, EmptyState, NativeSelect, SearchInput, Spinner } from "@ui/xiak";
+import { Alert, Badge, Button, Dialog, EmptyState, NativeSelect, SearchInput, Spinner, Table } from "@ui/xiak";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { ChangeEvidence, ChangeFlow, deliveryClient, Timeline } from "../repositories/delivery";
 import type { ChangeSelection } from "./changeNavigation";
@@ -29,6 +29,7 @@ const stageIcons = { SUCCEEDED: CheckCircle2, RUNNING: CircleDashed, FAILED: Cir
 function statusOf(flow: ChangeFlow, item?: Delivery) {
   switch (flow.reason) {
     case "REPLAY_ONLY": case "REVISION_CHANGED": case "NOT_ENROLLED": case "AWAITING_MERGE": case "JOINT_RELEASE_PENDING":
+    case "PUBLICATION_AUTHORIZATION_REQUIRED":
     case "EXECUTOR_PAUSED": case "EXECUTOR_OFFLINE": case "EXECUTOR_NOT_READY": case "ROLLBACK_REQUESTED":
       return flow.reason;
     default: return item?.phase ?? flow.checkState;
@@ -40,7 +41,8 @@ export function Outcome({ value }: { value: ReturnType<typeof statusOf> }) {
   const tone = ["SUCCEEDED", "PUBLISHED", "DEPLOYED"].includes(value) ? "success" :
     value.endsWith("FAILED") ? "danger" :
     ["CANCELLED", "SUPERSEDED", "REPLAY_ONLY", "NOT_ENROLLED"].includes(value) ? "neutral" :
-    value.startsWith("EXECUTOR_") || ["ROLLED_BACK", "MANUAL_INTERVENTION", "REVISION_CHANGED"].includes(value) ? "warning" : "info";
+    value.startsWith("EXECUTOR_") || value === "PUBLICATION_AUTHORIZATION_REQUIRED" ||
+      ["ROLLED_BACK", "MANUAL_INTERVENTION", "REVISION_CHANGED"].includes(value) ? "warning" : "info";
   return <Badge status={tone}>{t(value)}</Badge>;
 }
 
@@ -82,7 +84,8 @@ export function DeliveryWorkbench(props: Props) {
   const search = query.trim().toLowerCase();
   const matches = rows.filter(({ flow, item, status }) => (!filter || filter === status) &&
     (!search || [`mr #${flow.changeNumber}`, flow.runId, flow.headCommit, item?.candidate.mergeCommit,
-      item?.artifact?.manifestDigest].some((key) => key?.toLowerCase().includes(search))));
+      item?.artifact?.manifestDigest, item?.build?.sourceDigest, item?.build?.binaryDigest, item?.build?.manifestDigest,
+      item?.build?.toolchain].some((key) => key?.toLowerCase().includes(search))));
   const selected = matches.find(({ flow }) => flow.runId === selection);
   const currentId = selected?.flow.runId;
   useLayoutEffect(() => {
@@ -138,6 +141,7 @@ export function DeliveryWorkbench(props: Props) {
 }
 
 function focusStage(flow: ChangeFlow) {
+  if (flow.reason === "PUBLICATION_AUTHORIZATION_REQUIRED") return "PUBLISH";
   if (flow.stages.some((stage) => stage.key === "ROLLBACK" && stage.state !== "SKIPPED")) return "ROLLBACK";
   if (flow.stages.some((stage) => stage.key === "MERGE" && stage.state === "BLOCKED")) return "CHECK";
   return flow.stages.find((stage) => !["SUCCEEDED", "SKIPPED"].includes(stage.state))?.key ??
@@ -155,6 +159,18 @@ type DetailProps = Pick<Props, "readLog" | "onExpired" | "pending"> & (
   | (Pick<Props, "timeline" | "entry" | "onRollback"> & { flow: ChangeFlow; item?: Delivery; review?: never })
   | { review: ProjectReview; timeline?: never; entry?: never; onRollback?: never }
 );
+
+function BuildEvidence({ build }: { build: NonNullable<Delivery["build"]> }) {
+  const t = useTranslations("SupplyChain");
+  const fields = [
+    ["source", build.sourceDigest], ["binary", build.binaryDigest], ["manifest", build.manifestDigest], ["toolchain", build.toolchain]
+  ] as const;
+  return <dl className={styles.buildDigests} data-build-evidence="BUILT">
+    {fields.map(([key, value]) => <div key={key}>
+      <dt>{t(key)}</dt><dd><Table.Identifier value={value} /></dd>
+    </div>)}
+  </dl>;
+}
 
 export function RunDetails(props: DetailProps) {
   const { timeline, pending, onRollback, readLog, onExpired, review, entry } = props;
@@ -226,7 +242,8 @@ export function RunDetails(props: DetailProps) {
             <dt>{t("revision")}</dt><dd>{handoff.applicationRevisionId}</dd></>}
         </>}
       </dl>
-      {((active === "MERGE" || active === "BUILD") && !item || active === "PUBLISH" && !artifact ||
+      {item?.build && (active === "BUILD" || active === "PUBLISH") && <BuildEvidence build={item.build} />}
+      {((active === "MERGE" || active === "BUILD") && !item || active === "PUBLISH" && !artifact && !item?.build ||
         (active === "DEPLOY" || active === "ROLLBACK") && !handoff) && <p>{t("noReceipt")}</p>}
     </div>
     {isLatest && onRollback && timeline?.executor && target && item.handoff && artifact && item.version > 0 &&
@@ -270,7 +287,10 @@ export function RunDetails(props: DetailProps) {
         {review.supplyChain}
       </div>}
     </div>
-    {flow.reason && <p className={styles.reason} role="status">{t(`reasons.${flow.reason}`)}</p>}
+    {flow.reason && <p className={styles.reason} role="status"
+      data-publication-authorization={flow.reason === "PUBLICATION_AUTHORIZATION_REQUIRED" ? "required" : undefined}>
+      {t(`reasons.${flow.reason}`)}
+    </p>}
     {review && !item && flow.checkState === "SUCCEEDED" && !flow.reason &&
       <p className={styles.reason} role="status">{changes("noMerge")}</p>}
     <ol className={styles.stages} aria-label={t("stages")}

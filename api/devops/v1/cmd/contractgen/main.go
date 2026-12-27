@@ -172,6 +172,12 @@ func buildPaths() object {
 		"/v1/source-connections/{sourceConnectionId}/pool-heartbeat": object{
 			"get":  deliveryOperation("planPoolHeartbeat", "Read current consent and signed capacity renewal freshness", "", "PoolHeartbeatPlan"),
 			"post": deliveryOperation("delegatePoolHeartbeat", "Manage background capacity renewal for one registered pool", "PoolHeartbeatCommand", "PoolHeartbeatReceipt")},
+		"/v1/pipelines/{pipelineId}/delivery-build-claim": object{
+			"get":  deliveryOperation("planRouteBuildClaim", "Inspect one delegated mainline build claim permission", "", "RouteBuildClaimPlan"),
+			"post": deliveryOperation("delegateRouteBuildClaim", "Manage authorization for a mainline build claim only", "RouteBuildCommand", "RouteBuildReceipt")},
+		"/v1/pipelines/{pipelineId}/delivery-build-receipt": object{
+			"get":  deliveryOperation("planRouteBuildReceipt", "Inspect one delegated mainline build receipt permission", "", "RouteBuildReceiptPlan"),
+			"post": deliveryOperation("delegateRouteBuildReceipt", "Manage authorization for a mainline build receipt only", "RouteBuildCommand", "RouteBuildReceipt")},
 		"/v1/pipelines/{pipelineId}/delivery-heartbeat": object{
 			"get":  deliveryOperation("planRouteHeartbeat", "Read signed readiness for one registered mainline assignment", "", "RouteHeartbeatPlan"),
 			"post": deliveryOperation("delegateRouteHeartbeat", "Manage renewal of an existing assignment's signed readiness", "RouteHeartbeatCommand", "RouteHeartbeatReceipt")},
@@ -742,6 +748,9 @@ func deliveryOperation(name, summary, input, output string) object {
 	if input == "PoolHeartbeatCommand" {
 		op["description"] = "Use one Idempotency-Key per intent. Confirm the template digest for BIND, the exact binding ID for REVOKE or RESUME. Re-read the plan after every write. No permission to claim a task, publish, or deploy."
 	}
+	if input == "RouteBuildCommand" {
+		op["description"] = "Use one Idempotency-Key per purpose and intent. Confirm the assignment version, workload and either the template digest (BIND) or binding ID (REVOKE). Both independent grants are required. Neither permits publication or deployment."
+	}
 	if input == "RouteHeartbeatCommand" {
 		op["description"] = "Use one Idempotency-Key per intent. Confirm the exact workload and assignment version. BIND confirms the template digest, REVOKE or RESUME the binding ID. Re-read the plan after each write. Requires a registered pool renewal channel and local approval. Never grants task execution, publication or deployment."
 	}
@@ -779,7 +788,10 @@ func deliverySchemas(s object) {
 	run := pattern("^pipeline-run-[a-f0-9]{48}$")
 	id, stamp := ref("ResourceID"), ref("Timestamp")
 	n := object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger}
-	phase := object{"type": "string", "enum": []string{"PENDING", "BUILDING", "PUBLISHING", "PUBLISHED", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "DEPLOYING", "DEPLOYED", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK", "ROLLBACK_FAILED"}}
+	// PENDING is derived from source observations. Only the delegated build
+	// channel may commit BUILT. Neither is a publisher command.
+	reportable := []string{"BUILDING", "PUBLISHING", "PUBLISHED", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "DEPLOYING", "DEPLOYED", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK", "ROLLBACK_FAILED"}
+	phase := object{"type": "string", "enum": append([]string{"PENDING", "BUILT"}, reportable...)}
 	closed("DeliveryDestination", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "revisionDigest": digest, "registryPin": digest, "repository": pattern("^team/[a-z0-9]+([._-][a-z0-9]+)*$")}, "")
 	closed("DeliveryTarget", object{"applicationId": id, "deploymentId": id, "component": id, "generation": n, "resourceVersion": n})
 	closed("ApplicationHandoff", object{"sourceGeneration": n, "previousRevisionId": id, "expectedResourceVersion": n, "generation": n, "operationId": id, "applicationRevisionId": id, "observedResourceVersion": n}, "operationId", "applicationRevisionId", "observedResourceVersion")
@@ -787,13 +799,17 @@ func deliverySchemas(s object) {
 	closed("MainlineInput", object{"destination": ref("DeliveryDestination"), "runId": run, "inputDigest": digest, "bindingDigest": digest, "mergeCommit": commit, "sourceDigest": digest, "toolchain": digest}, "")
 	closed("ArtifactVersion", object{"id": pattern("^artifact-[a-f0-9]{64}$"), "input": ref("MainlineInput"), "manifestDigest": digest}, "")
 	closed("MainlineCandidate", object{"runId": run, "changeNumber": n, "mergeCommit": commit, "headCommit": commit, "baseCommit": commit, "revisionDigest": digest, "inputDigest": digest, "bindingDigest": digest, "pushId": id, "mergeId": id}, "")
-	closed("DeliveryTransition", object{"runId": run, "mergeCommit": commit, "expectedVersion": n, "phase": phase, "artifact": ref("ArtifactVersion"), "inventory": ref("GoInventory"), "handoff": ref("ApplicationHandoff")}, "artifact", "handoff", "inventory")
+	closed("DeliveryTransition", object{"runId": run, "mergeCommit": commit, "expectedVersion": n, "phase": object{"type": "string", "enum": reportable}, "artifact": ref("ArtifactVersion"), "inventory": ref("GoInventory"), "handoff": ref("ApplicationHandoff")}, "artifact", "handoff", "inventory")
 	transition := s["DeliveryTransition"].(object)
 	transition["if"] = object{"properties": object{"phase": object{"const": "PUBLISHED"}}}
 	transition["then"] = object{"required": []string{"artifact"}}
 	transition["else"] = object{"properties": object{"artifact": false, "inventory": false}}
 	closed("SignedTransition", object{"change": ref("DeliveryTransition"), "signature": pattern("^[0-9a-f]{128}$")}, "")
-	closed("MainlineDelivery", object{"candidate": ref("MainlineCandidate"), "phase": phase, "version": n, "attempt": n, "observedAt": stamp, "leaseUntil": stamp, "artifact": ref("ArtifactVersion"), "handoff": ref("ApplicationHandoff")}, "artifact", "handoff")
+	closed("BuildEvidence", object{"sourceDigest": digest, "binaryDigest": digest, "manifestDigest": digest, "toolchain": object{"type": "string", "const": devopsv1.Go126OfflineToolchainImageDigest}})
+	closed("MainlineDelivery", object{"candidate": ref("MainlineCandidate"), "phase": phase, "version": n, "attempt": n, "observedAt": stamp, "leaseUntil": stamp, "artifact": ref("ArtifactVersion"), "handoff": ref("ApplicationHandoff"), "build": ref("BuildEvidence")}, "artifact", "handoff", "build")
+	s["MainlineDelivery"].(object)["if"] = object{"properties": object{"phase": object{"const": "BUILT"}}}
+	s["MainlineDelivery"].(object)["then"] = object{"required": []string{"build"}, "properties": object{"artifact": false, "handoff": false}}
+	s["MainlineDelivery"].(object)["else"] = object{"properties": object{"build": false}}
 	closed("DeliveryCheck", object{"runId": run, "changeNumber": n, "headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "state": ref("PipelineRunState"), "updatedAt": stamp}, "")
 	pkg := object{"type": "string", "pattern": "^\\./cmd/[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$"}
 	s["DeliveryDestination"].(object)["properties"].(object)["package"] = pkg
@@ -814,7 +830,7 @@ func deliverySchemas(s object) {
 	for _, purpose := range []struct{ name, action string }{{"Claim", "claim"}, {"Receipt", "receipt"}} {
 		template := "Pool" + purpose.name + "Template"
 		plan := "Pool" + purpose.name + "Plan"
-		closed(template, object{"id": object{"const": "devops.executor-pool-" + purpose.action, "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4}}, "contentDigest": digest})
+		closed(template, object{"id": object{"const": "devops.executor-pool-" + purpose.action, "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5}}, "contentDigest": digest})
 		closed(plan, object{"poolId": id, "workloadId": workloadID, "template": ref(template), "sessionSeconds": object{"type": "integer", "const": 60},
 			"permission": object{"type": "string", "const": "devops.executor-pool." + purpose.action}, "bindingId": bindingID, "status": enum("UNBOUND", "ACTIVE")}, "bindingId")
 		s[plan].(object)["oneOf"] = []any{
@@ -828,7 +844,7 @@ func deliverySchemas(s object) {
 		object{"properties": object{"action": object{"const": "BIND"}, "bindingId": false}, "required": []string{"templateDigest"}},
 		object{"properties": object{"action": object{"const": "REVOKE"}, "templateDigest": false}, "required": []string{"bindingId"}},
 	}
-	closed("PoolHeartbeatTemplate", object{"id": object{"const": "devops.executor-pool-heartbeat", "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5}}, "contentDigest": digest})
+	closed("PoolHeartbeatTemplate", object{"id": object{"const": "devops.executor-pool-heartbeat", "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5, 6}}, "contentDigest": digest})
 	closed("PoolHeartbeatPlan", object{"poolId": id, "workloadId": workloadID, "template": ref("PoolHeartbeatTemplate"), "sessionSeconds": object{"type": "integer", "const": 60},
 		"permission": object{"type": "string", "const": "devops.executor-pool.heartbeat"},
 		"bindingId":  bindingID, "status": enum("UNBOUND", "ACTIVE"), "state": enum("UNCONFIGURED", "INACTIVE", "PENDING", "CURRENT", "STALE", "PAUSED", "BLOCKED"),
@@ -839,7 +855,7 @@ func deliverySchemas(s object) {
 		object{"properties": object{"status": object{"const": "ACTIVE"}, "state": enum("CURRENT", "STALE")}, "required": []string{"bindingId", "observedAt"}},
 	}
 	closed("PoolHeartbeatReceipt", object{"workloadId": workloadID, "bindingId": bindingID, "status": enum("ACTIVE", "REVOKED")})
-	closed("PoolObserverTemplate", object{"id": object{"const": "devops.executor-pool-observer", "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5, 6}}, "contentDigest": digest})
+	closed("PoolObserverTemplate", object{"id": object{"const": "devops.executor-pool-observer", "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5, 6, 7}}, "contentDigest": digest})
 	closed("PoolDelegationPlan", object{"poolId": id, "workloadId": workloadID, "template": ref("PoolObserverTemplate"), "sessionSeconds": object{"type": "integer", "const": 60}, "permission": object{"type": "string", "const": "devops.executor-pool.discover"}})
 	plan := s["PoolDelegationPlan"].(object)
 	plan["properties"].(object)["status"] = enum("UNBOUND", "ACTIVE")
@@ -860,7 +876,7 @@ func deliverySchemas(s object) {
 	}
 	routeID := pattern("^route-[a-f0-9]{64}$")
 	assignmentVersion := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
-	closed("RouteObserverTemplate", object{"id": enum("devops.delivery-route-observer"), "version": object{"type": "integer", "enum": []int{1, 2}}, "contentDigest": digest})
+	closed("RouteObserverTemplate", object{"id": enum("devops.delivery-route-observer"), "version": object{"type": "integer", "enum": []int{1, 2, 3}}, "contentDigest": digest})
 	routeFields := func() object {
 		return object{
 			"status": enum("UNBOUND", "ACTIVE"), "bindingId": bindingID, "workloadId": routeID, "template": ref("RouteObserverTemplate"), "sessionSeconds": object{"type": "integer", "const": 60},
@@ -869,7 +885,20 @@ func deliverySchemas(s object) {
 			"package": object{"type": "string"}, "repository": pattern("^team/[a-z0-9]+([._-][a-z0-9]+)*$"), "registryPin": digest, "target": ref("DeliveryTarget")}
 	}
 	closed("RouteDelegationPlan", routeFields(), "bindingId", "target")
-	closed("RouteHeartbeatTemplate", object{"id": enum("devops.delivery-route-heartbeat"), "version": object{"type": "integer", "const": 1}, "contentDigest": digest})
+	for name, purpose := range map[string]string{"Claim": "claim", "Receipt": "receipt"} {
+		template := "RouteBuild" + name + "Template"
+		closed(template, object{"id": enum("devops.delivery-route-build-" + purpose), "version": object{"type": "integer", "const": 1}, "contentDigest": digest})
+		fields := routeFields()
+		fields["template"] = ref(template)
+		fields["permission"] = enum("devops.delivery-route.build." + purpose)
+		key := "RouteBuild" + name + "Plan"
+		closed(key, fields, "bindingId", "target")
+		s[key].(object)["oneOf"] = plan["oneOf"]
+	}
+	closed("RouteBuildCommand", object{"action": enum("BIND", "REVOKE"), "workloadId": routeID, "expectedVersion": assignmentVersion, "templateDigest": digest, "bindingId": bindingID}, "templateDigest", "bindingId")
+	s["RouteBuildCommand"].(object)["oneOf"] = s["PoolVerificationCommand"].(object)["oneOf"]
+	closed("RouteBuildReceipt", object{"workloadId": routeID, "bindingId": bindingID, "status": enum("ACTIVE", "REVOKED")})
+	closed("RouteHeartbeatTemplate", object{"id": enum("devops.delivery-route-heartbeat"), "version": object{"type": "integer", "enum": []int{1, 2}}, "contentDigest": digest})
 	heartbeatFields := routeFields()
 	heartbeatFields["permission"] = enum("devops.delivery-route.heartbeat")
 	heartbeatFields["template"] = ref("RouteHeartbeatTemplate")
@@ -978,7 +1007,7 @@ func deliverySchemas(s object) {
 	closed("DeliveryFlow", object{
 		"runId": run, "changeNumber": n, "headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "revisionDigest": digest, "checkState": ref("PipelineRunState"),
 		"startedAt": stamp, "updatedAt": stamp, "completedAt": stamp, "replayOfRunId": run,
-		"reason":  enum("CHECK_FAILED", "CHECK_CANCELLED", "MANUAL_INTERVENTION", "REPLAY_ONLY", "REVISION_CHANGED", "NOT_ENROLLED", "AWAITING_MERGE", "JOINT_RELEASE_PENDING", "EXECUTOR_PAUSED", "EXECUTOR_OFFLINE", "EXECUTOR_NOT_READY", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "DEPLOY_FAILED", "ROLLBACK_REQUESTED", "ROLLBACK_FAILED"),
+		"reason":  enum("CHECK_FAILED", "CHECK_CANCELLED", "MANUAL_INTERVENTION", "REPLAY_ONLY", "REVISION_CHANGED", "NOT_ENROLLED", "AWAITING_MERGE", "JOINT_RELEASE_PENDING", "PUBLICATION_AUTHORIZATION_REQUIRED", "EXECUTOR_PAUSED", "EXECUTOR_OFFLINE", "EXECUTOR_NOT_READY", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "DEPLOY_FAILED", "ROLLBACK_REQUESTED", "ROLLBACK_FAILED"),
 		"stages":  object{"type": "array", "minItems": 6, "maxItems": 6, "items": ref("DeliveryFlowStage"), "description": "Check, merge, build, publish, deploy and rollback, in order."},
 		"history": object{"type": "array", "maxItems": 13, "items": ref("DeliveryFlowStep"), "description": "Verified consecutive transitions starting at version one. Empty before the first signed transition."},
 	}, "completedAt", "replayOfRunId", "reason")

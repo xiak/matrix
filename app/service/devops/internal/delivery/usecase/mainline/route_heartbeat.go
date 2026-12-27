@@ -43,6 +43,7 @@ func (s RouteHeartbeatStatus) display(id iam.WorkloadRoleBindingID) (string, tim
 // Only non-secret references and the final signed statement are durable.
 // Each cycle must be based on a new, committed, unpaused pool observation.
 type RouteRenewal struct {
+	HasBuild                   bool
 	Route                      domain.DeliveryRoute
 	Binding                    iam.WorkloadRoleBinding
 	Generation, PoolGeneration int64
@@ -146,7 +147,14 @@ func (l Ledger) renewRoute(ctx context.Context, c RouteRenewal) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return l.Readiness.CommitReadiness(ctx, ReadinessProof{Claim: c, Challenge: q, Report: report, Decision: d})
+	proof := ReadinessProof{Claim: c, Challenge: q, Report: report, Decision: d}
+	if err := l.Readiness.CommitReadiness(ctx, proof); err != nil {
+		return err
+	}
+	if c.HasBuild && l.buildConfigured(c.Route.Pool) {
+		return l.advanceBuild(ctx, proof)
+	}
+	return nil
 }
 
 // Run only after committing capacity and scheduling MR slots. One broken

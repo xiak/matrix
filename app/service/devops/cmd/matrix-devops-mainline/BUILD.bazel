@@ -5,6 +5,7 @@ matrix_go_library(
     name = "matrix-devops-mainline_lib",
     srcs = [
         "access.go",
+        "build.go",
         "executor.go",
         "main.go",
         "registration.go",

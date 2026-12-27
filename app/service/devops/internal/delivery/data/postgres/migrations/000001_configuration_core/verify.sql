@@ -182,9 +182,11 @@ BEGIN
       OR has_column_privilege('matrix_devops_api','delivery.executor_capacity','public_key','UPDATE')
       OR has_table_privilege('matrix_devops_worker','delivery.executor_capacity','SELECT')
       OR has_table_privilege('matrix_devops_api','delivery.executor_assignments','UPDATE,DELETE,TRUNCATE')
-      OR EXISTS (SELECT 1 FROM unnest(ARRAY['route_binding','route_blocked','route_generation','route_intent','route_prior_intents','route_seen_at','route_proof']) AS h(col)
+      OR EXISTS (SELECT 1 FROM unnest(ARRAY['build_claim','build_receipt','route_binding','route_blocked','route_generation','route_intent','route_prior_intents','route_seen_at','route_proof']) AS h(col)
           WHERE NOT has_column_privilege('matrix_devops_api','delivery.delivery_executors',h.col,'UPDATE')
-             OR has_column_privilege('matrix_devops_worker','delivery.delivery_executors',h.col,'UPDATE'))
+             OR EXISTS (SELECT 1 FROM unnest(ARRAY['matrix_devops_worker','matrix_devops_check_reporter',
+                  'matrix_devops_source_fetcher','matrix_devops_source_observer']) AS actor(name)
+                WHERE has_column_privilege(actor.name,'delivery.delivery_executors',h.col,'UPDATE')))
       OR has_column_privilege('matrix_devops_api','delivery.delivery_executors','profile','UPDATE')
       OR has_column_privilege('matrix_devops_api','delivery.delivery_executors','principal','UPDATE')
     THEN

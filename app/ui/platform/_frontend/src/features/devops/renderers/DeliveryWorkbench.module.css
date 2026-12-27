@@ -157,6 +157,18 @@
 .facts { display: grid; grid-template-columns: minmax(6rem, 18%) minmax(0, 1fr); gap: .4rem 1rem; margin: 0; }
 .facts dd { margin: 0; font-size: var(--xiak-font-size-small); }
 .facts:empty { display: none; }
+.buildDigests {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(15rem, 45%)), 1fr));
+  gap: .25rem 1rem;
+  margin: 0;
+  font-size: var(--xiak-font-size-small);
+}
+.buildDigests > div { display: grid; grid-template-columns: minmax(0, min(45%, 8rem)) minmax(0, 1fr); gap: .5rem; }
+.buildDigests dt { color: var(--xiak-color-text-muted); padding-block-start: .35rem; }
+.buildDigests dd { margin: 0; overflow-wrap: anywhere; }
+.buildDigests details > code { user-select: all; white-space: normal; }
+.buildDigests summary { min-height: 2rem; }
 .tools { width: 100%; display: flex; align-items: center; gap: .5rem 1rem; flex-wrap: wrap; padding-block: .5rem; border-block: var(--xiak-border-subtle); }
 .tools > * { min-width: 0; font-size: var(--xiak-font-size-small); }
 .tools .trace[open], .tools .log:has([aria-expanded="true"]) { width: 100%; }

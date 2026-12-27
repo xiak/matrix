@@ -26,6 +26,7 @@ import (
 // Only the installation provisions addresses, trust anchors and slot
 // identities. A console user can select a subset, never a network target.
 type nodeListener struct {
+	Build         *probeListener `json:"mainlineBuild,omitempty"`
 	Verification  *probeListener `json:"verification,omitempty"`
 	Heartbeat     *probeListener `json:"heartbeat,omitempty"`
 	Probe         *probeListener `json:"observation,omitempty"`
@@ -164,7 +165,7 @@ func (h workerReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (o operator) listenPoolEndpoint(env environment, key ed25519.PrivateKey, path string) (func(), error) {
+func (o operator) listenPoolEndpoint(env environment, key ed25519.PrivateKey, path string, builds *buildStation) (func(), error) {
 	config := env.Workers
 	var entry *probeListener
 	var caName string
@@ -173,13 +174,15 @@ func (o operator) listenPoolEndpoint(env environment, key ed25519.PrivateKey, pa
 		entry, caName = config.Probe, "pool-observer-ca.pem"
 	case executorgatewayhttp.HeartbeatPath:
 		entry, caName = config.Heartbeat, "pool-heartbeat-ca.pem"
+	case executorgatewayhttp.RouteBuildPath:
+		entry, caName = config.Build, "pool-build-ca.pem"
 	case executorgatewayhttp.VerificationWindowPath:
 		entry, caName = config.Verification, "pool-verification-ca.pem"
 	}
 	if entry == nil {
 		return nil, domain.ErrPublicationDenied
 	}
-	for _, other := range []*probeListener{config.Probe, config.Heartbeat, config.Verification} {
+	for _, other := range []*probeListener{config.Probe, config.Heartbeat, config.Verification, config.Build} {
 		if other != nil && other != entry && (other.ClientIdentity == entry.ClientIdentity || other.Owner != entry.Owner || other.Pool != entry.Pool) {
 			return nil, domain.ErrPublicationDenied
 		}
@@ -208,7 +211,7 @@ func (o operator) listenPoolEndpoint(env environment, key ed25519.PrivateKey, pa
 	if err != nil {
 		return nil, err
 	}
-	h := &nodeProbeReceiver{operator: o, env: env, pool: w, key: append(ed25519.PrivateKey(nil), key...), path: path}
+	h := &nodeProbeReceiver{operator: o, env: env, pool: w, key: append(ed25519.PrivateKey(nil), key...), path: path, builds: builds}
 	s := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second, MaxHeaderBytes: 4096}
 	s.SetKeepAlivesEnabled(false)
 	go func() { _ = s.Serve(tls.NewListener(listener, cfg)) }()
@@ -224,6 +227,7 @@ type inspectedPool struct {
 }
 
 type nodeProbeReceiver struct {
+	builds *buildStation
 	latest atomic.Pointer[inspectedPool]
 	operator
 	env  environment
@@ -238,6 +242,8 @@ func (h *nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	limit := int64(2048)
 	if readiness {
 		limit = 8192
+	} else if h.path == executorgatewayhttp.RouteBuildPath {
+		limit = 256 << 10
 	}
 	if r.Method != http.MethodPost || (!readiness && r.RequestURI != h.path) ||
 		r.ContentLength < 1 || r.ContentLength > limit || r.Header.Get("Content-Type") != "application/json" ||
@@ -247,6 +253,21 @@ func (h *nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := executorgatewayhttp.PeerDeadline(r.TLS, time.Now()); err != nil {
 		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if h.path == executorgatewayhttp.RouteBuildPath {
+		var q domain.BuildRequest
+		if h.builds == nil || devops.Decode(http.MaxBytesReader(w, r.Body, limit), &q) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		reply, err := h.exchangeBuild(q)
+		if err != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(reply)
 		return
 	}
 	if readiness {
@@ -292,7 +313,11 @@ func (h *nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		report := domain.CapacityRenewal{Nodes: c.Nodes, ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
 		report.Signature = hex.EncodeToString(ed25519.Sign(h.key, report.SigningBytes(q)))
 		if !q.Resume {
-			h.latest.Store(&inspectedPool{capacity: c, renewal: domain.ContentDigest([]byte(report.Signature)), until: time.Now().Add(9 * time.Second)})
+			live := &inspectedPool{capacity: c, renewal: domain.ContentDigest([]byte(report.Signature)), until: time.Now().Add(9 * time.Second)}
+			h.latest.Store(live)
+			if h.builds != nil {
+				h.builds.latest.Store(live)
+			}
 		}
 		if h.env.Workers.Verification != nil && !q.Resume {
 			h.workers.WitnessRenewal(q.Version, report.Signature)
@@ -321,11 +346,20 @@ func (h *nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // The workload can attest an already provisioned assignment, never create
 // a journal, install a hook or fetch a user's gateway or hosting token.
 func (h *nodeProbeReceiver) attestRoute(q domain.RouteChallenge) (domain.RouteAttestation, bool) {
-	var none domain.RouteAttestation
-	live := h.latest.Load()
+	_, _, ok := h.approvedRoute(q, &h.latest)
+	if !ok {
+		return domain.RouteAttestation{}, false
+	}
+	report := domain.RouteAttestation{ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	report.Signature = hex.EncodeToString(ed25519.Sign(h.key, report.SigningBytes(q)))
+	return report, true
+}
+
+func (h *nodeProbeReceiver) approvedRoute(q domain.RouteChallenge, latest *atomic.Pointer[inspectedPool]) (operator, domain.ExecutorProfile, bool) {
+	live := latest.Load()
 	r := domain.DeliveryRoute{Pool: h.pool, RevisionID: q.RevisionID, BindingID: q.BindingID, BindingDigest: q.BindingDigest, Assignment: q.Assignment}
 	if live == nil || !q.Matches(r) || q.Renewal != live.renewal || !time.Now().Before(live.until) {
-		return none, false
+		return operator{}, domain.ExecutorProfile{}, false
 	}
 	// The first executor uses the installation root. Other journal locations
 	// are derived solely from the validated hexadecimal profile digest.
@@ -334,29 +368,27 @@ func (h *nodeProbeReceiver) attestRoute(q domain.RouteChallenge) (domain.RouteAt
 	if err != nil || c.Profile.Digest() != q.Assignment.Command.ProfileDigest {
 		sub := filepath.Join(o.root, "route-"+q.Assignment.Command.ProfileDigest[len("sha256:"):])
 		if actual, e := filepath.EvalSymlinks(sub); e != nil || actual != sub {
-			return none, false
+			return operator{}, domain.ExecutorProfile{}, false
 		}
 		st, e := os.Lstat(sub)
 		if e != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
-			return none, false
+			return operator{}, domain.ExecutorProfile{}, false
 		}
 		o = operator{root: sub, account: h.root}
 		c, err = o.capacity(h.key)
 	}
 	if err != nil || c.Gateway != h.env.Gateway || c.Registry != h.env.Registry || c.Socket != h.env.Socket {
-		return none, false
+		return operator{}, domain.ExecutorProfile{}, false
 	}
 	p := c.Profile
 	actual, e := live.capacity.Register(domain.Registration{CapacityDigest: live.capacity.Digest(), Executor: p.ID, RepositoryID: p.Binding.ExternalRepositoryID, Authorized: true, Repository: p.Repository, Target: p.Target})
 	if e != nil || actual != p {
-		return none, false
+		return operator{}, domain.ExecutorProfile{}, false
 	}
 	want, e := c.approved(q.Assignment)
 	grant, err := o.grant()
-	if e != nil || err != nil || grant != want || h.latest.Load() != live || !time.Now().Before(live.until) {
-		return none, false
+	if e != nil || err != nil || grant != want || !time.Now().Before(live.until) {
+		return operator{}, domain.ExecutorProfile{}, false
 	}
-	report := domain.RouteAttestation{ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
-	report.Signature = hex.EncodeToString(ed25519.Sign(h.key, report.SigningBytes(q)))
-	return report, true
+	return o, p, latest.Load() == live
 }

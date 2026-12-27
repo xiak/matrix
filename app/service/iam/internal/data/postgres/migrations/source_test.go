@@ -1,12 +1,15 @@
 package migrations
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
+	"github.com/xiak/matrix/app/service/internal/postgresmigration"
 )
 
 func productProfileFixture(revision uint64) iamv1.AuthorizationProfile {
@@ -96,6 +99,14 @@ func TestAuthorizationProfilesForSourceCopiesValidatedReleaseOwnedHeads(t *testi
 	}
 }
 
+// Exercise the shared executor's actual input budget. The integration gate
+// separately runs these migrations and reopens the directory on PostgreSQL.
+type migrationBudgetProbe struct{}
+
+func (migrationBudgetProbe) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+
 func TestSourceWithProductAuthorizationFillsOneBoundedTemplateDirectory(t *testing.T) {
 	profile := productProfileFixture(1)
 	policy, template := productServiceRoleFixture(t, profile)
@@ -108,8 +119,9 @@ func TestSourceWithProductAuthorizationFillsOneBoundedTemplateDirectory(t *testi
 	catalog := productReleaseCatalog([]iamv1.AuthorizationProfile{profile}, nil)
 	catalog.ServiceRolePolicies = []iamv1.ProductServiceRolePolicy{policy}
 	catalog.ServiceRoleTemplates = templates
-	if source := SourceWithProductAuthorization(catalog); source.UpSQL == "" || source.VerifySQL == "" {
-		t.Fatal("product templates and current built-in templates must fit alongside retained history")
+	source := SourceWithProductAuthorization(catalog)
+	if err := postgresmigration.Bootstrap(t.Context(), migrationBudgetProbe{}, source); err != nil {
+		t.Fatalf("full directory and retained profiles must fit the migration budget: %v", err)
 	}
 	catalog.ServiceRoleTemplates = append(catalog.ServiceRoleTemplates, template)
 	if source := SourceWithProductAuthorization(catalog); source.UpSQL != "" || source.VerifySQL != "" {

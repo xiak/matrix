@@ -20,8 +20,9 @@ const NodeLease = 18 * time.Second
 const idleDelay = 15 * time.Second
 
 type Fleet struct {
-	// Present only on an installed MR-only agent. Neither ordinary
+	// Present only on an installed delegated agent. Neither ordinary
 	// discovery nor a heartbeat on its own can issue an MR ticket.
+	openRenewal    string
 	pendingRenewal string
 	renewalAt      time.Time
 	renewalVersion uint64
@@ -47,9 +48,10 @@ type slot struct {
 	build                 *compilation
 }
 type compilation struct {
-	pkg      string
-	snapshot []byte
-	result   chan []byte
+	policyVersion uint64
+	pkg           string
+	snapshot      []byte
+	result        chan []byte
 }
 type Work struct {
 	Ticket   string
@@ -101,6 +103,7 @@ func (f *Fleet) OpenVerification(w domain.PoolWorkload, v domain.VerificationWin
 		}
 	}
 	f.pendingRenewal = ""
+	f.openRenewal = v.Renewal
 	f.pollDeadline = f.renewalAt.Add(24 * time.Second)
 	f.policy, f.verifying = v.Policy, v.Pending
 	f.rebalance(now)
@@ -286,7 +289,11 @@ func (f *Fleet) Poll(peer NodePeer) (Work, error) {
 	if taken >= f.policy.Parallelism {
 		return Work{}, nil
 	}
-	if len(f.waiting) > 0 && f.pollDeadline.IsZero() {
+	for len(f.waiting) > 0 && !f.pollDeadline.IsZero() && f.waiting[0].policyVersion != f.policy.Version {
+		f.waiting[0].result <- nil
+		f.waiting = f.waiting[1:]
+	}
+	if len(f.waiting) > 0 && (f.pollDeadline.IsZero() || now.Before(f.pollDeadline)) {
 		b := f.waiting[0]
 		f.waiting = f.waiting[1:]
 		s.build = b
@@ -331,12 +338,31 @@ func (f *Fleet) Touch(peer NodePeer, ticket string, done bool, output []byte) er
 }
 
 func (f *Fleet) Build(ctx context.Context, pkg string, src []byte) ([]byte, error) {
+	return f.compile(ctx, pkg, src, 0)
+}
+
+// A signed task can enter only a live fleet with the very same pool policy.
+// The ordinary Build method cannot spend a verification window.
+func (f *Fleet) BuildClaim(ctx context.Context, route domain.DeliveryRoute, q domain.BuildRequest, src []byte) ([]byte, error) {
+	if q.Claim == nil || !q.Valid(route, f.now()) || len(src) == 0 {
+		return nil, domain.ErrPublicationDenied
+	}
+	return f.compile(ctx, route.Assignment.Enrollment.Destination.Package, src, q.PoolVersion)
+}
+
+func (f *Fleet) AcceptsBuild(renewal string, version uint64) bool {
 	f.mu.Lock()
-	if !f.pollDeadline.IsZero() {
+	defer f.mu.Unlock()
+	return renewal != "" && renewal == f.openRenewal && f.policy.Version == version && !f.policy.Paused && f.now().Before(f.pollDeadline)
+}
+
+func (f *Fleet) compile(ctx context.Context, pkg string, src []byte, v uint64) ([]byte, error) {
+	f.mu.Lock()
+	if (v == 0) != f.pollDeadline.IsZero() || v != 0 && (v != f.policy.Version || f.policy.Paused || !f.now().Before(f.pollDeadline)) {
 		f.mu.Unlock()
 		return nil, domain.ErrPublicationDenied
 	}
-	b := &compilation{pkg: pkg, snapshot: src, result: make(chan []byte, 1)}
+	b := &compilation{policyVersion: v, pkg: pkg, snapshot: src, result: make(chan []byte, 1)}
 	f.waiting = append(f.waiting, b)
 	f.mu.Unlock()
 	select {

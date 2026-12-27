@@ -790,6 +790,7 @@
     },
     "deliveryDelegation": {
       "title": "交付授权",
+      "short": "交付授权",
       "close": "关闭交付授权",
       "assignment": "{name} · 分配版本 v{version}",
       "scope": "主干交付只读权限",
@@ -813,6 +814,21 @@
       "profile": "执行器配置摘要",
       "registryPin": "制品仓库证书指纹"
     },
+    "deliveryBuild": {
+      "title": "主干构建授权",
+      "short": "构建授权",
+      "close": "关闭主干构建授权",
+      "scope": "两项授权独立生效，退出后仍可使用 {seconds} 秒的 IAM 角色会话。构建前须核验就绪签报和池容量，授权不含制品发布和部署。",
+      "claim": {
+        "title": "领取构建任务",
+        "description": "只允许领取当前路径的主干构建任务。"
+      },
+      "receipt": {
+        "title": "提交构建回执",
+        "description": "只允许在租约有效期内提交签名结果。"
+      },
+      "mismatch": "交付路径不一致或绑定 ID 重复。请重新核对两项授权。"
+    },
     "poolVerification": {
       "title": "MR 验证授权",
       "close": "关闭 MR 验证授权",
@@ -825,8 +841,10 @@
         "title": "提交验证回执",
         "description": "允许 DevOps 提交已签名的回执。"
       },
+      "mismatch": "两项授权的池标识或绑定信息不一致，请重新查询。"
+    },
+    "verificationActions": {
       "refresh": "刷新「{name}」授权状态",
-      "mismatch": "两项授权的池标识或绑定信息不一致，请重新查询。",
       "BIND": "授权",
       "REVOKE": "撤销",
       "confirm": { "BIND": "确认授权", "REVOKE": "确认撤销" },
@@ -1119,6 +1137,7 @@
     "NOT_ENROLLED": "未启用发布",
     "AWAITING_MERGE": "待确认合并",
     "JOINT_RELEASE_PENDING": "待联合发布",
+    "PUBLICATION_AUTHORIZATION_REQUIRED": "待发布授权",
     "EXECUTOR_PAUSED": "执行器已暂停",
     "EXECUTOR_OFFLINE": "执行器离线",
     "EXECUTOR_NOT_READY": "执行器未就绪",
@@ -1149,6 +1168,7 @@
       "NOT_ENROLLED": "此修订尚未启用自动发布。",
       "AWAITING_MERGE": "检查已通过，当前记录中尚无匹配的主干合并与推送凭据。",
       "JOINT_RELEASE_PENDING": "制品已发布。部署正等待联合发布放行，请前往流程编排查看批次。",
+      "PUBLICATION_AUTHORIZATION_REQUIRED": "主干构建已完成，制品尚未发布到 Zot。发布需要单独授权。",
       "EXECUTOR_PAUSED": "执行器暂停接收新任务。",
       "EXECUTOR_OFFLINE": "执行器离线，等待重新连接。",
       "EXECUTOR_NOT_READY": "执行器尚未准备好接收任务。",
@@ -1183,6 +1203,7 @@
     "MANUAL_INTERVENTION": "需要人工介入",
     "PENDING": "待构建",
     "BUILDING": "构建中",
+    "BUILT": "构建完成",
     "PUBLISHING": "发布中",
     "BUILD_FAILED": "构建失败",
     "PUBLISH_FAILED": "发布失败",

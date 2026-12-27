@@ -30,10 +30,17 @@ import (
 // Each lane requires a clean disposable authority and an isolated, eligible
 // Docker/runsc engine. Never send these gates to a shared Docker socket.
 const (
-	idleSlotDSN   = "MATRIX_DEVOPS_IDLE_SLOT_PROCESS_TEST_DSN"
-	repairSlotDSN = "MATRIX_DEVOPS_REPAIR_SLOT_PROCESS_TEST_DSN"
-	lostSlotDSN   = "MATRIX_DEVOPS_LOST_SLOT_PROCESS_TEST_DSN"
+	deliveryBuildDSN = "MATRIX_DEVOPS_DELIVERY_BUILD_PROCESS_TEST_DSN"
+	idleSlotDSN      = "MATRIX_DEVOPS_IDLE_SLOT_PROCESS_TEST_DSN"
+	repairSlotDSN    = "MATRIX_DEVOPS_REPAIR_SLOT_PROCESS_TEST_DSN"
+	lostSlotDSN      = "MATRIX_DEVOPS_LOST_SLOT_PROCESS_TEST_DSN"
 )
+
+// Requires an independent Gitea reviewer and the same isolated runsc
+// engine as the MR gate. The installation has no registry or hosting keys.
+func TestDelegatedMainlineBuildWithGiteaAndIAM(t *testing.T) {
+	exerciseSourceProcess(t, deliveryBuildDSN)
+}
 
 func TestDelegatedPoolBuildWithGiteaAndIAM(t *testing.T) {
 	exerciseSourceProcess(t, repairSlotDSN)
@@ -67,6 +74,7 @@ type poolInstallation struct {
 // The takeover gate drives two wire clients for a cancellation. The
 // business gates run the actual node process with a dedicated sandbox.
 type signedSlotGate struct {
+	delivery        bool
 	idle, loseFirst bool
 	workerReady     string
 	restartGateway  func() *executionProcessChild
@@ -310,6 +318,7 @@ func TestPoolNodeConnectionsWithGiteaAndIAM(t *testing.T) {
 }
 
 type nodeProbeProcesses struct {
+	builds, root   string
 	restartedAt    time.Time
 	provisionRoute func(domain.ExecutorProfile, domain.Enrollment)
 	// In the fault exercise the east wire client stops after obtaining the
@@ -422,6 +431,7 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 	save(rig.routes, "routes.json", map[string]any{"routes": []any{map[string]string{"workloadId": workload, "origin": origin}}})
 
 	gatewayRoot := dir(root, "gateway")
+	rig.root = gatewayRoot
 	store(gatewayRoot, "pool-observer-ca.pem", obsRoots)
 	store(gatewayRoot, "pool-runner-ca.pem", nodeRoots)
 	store(gatewayRoot, "pool-server.crt", crt)
@@ -513,6 +523,14 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 			rig.schedule = parent
 			workers["verification"] = map[string]any{"address": addr, "clientIdentity": schedule, "ownerId": pool.Owner.ID, "poolId": pool.Pool}
 			store(gatewayRoot, "pool-verification-ca.pem", roots)
+			if slot.delivery {
+				const identity = "spiffe://matrix.test/devops/mainline-builder"
+				parent, addr, roots, _ := installClient("mainline", identity, 121)
+				rig.builds = parent
+				workers["mainlineBuild"] = map[string]any{"address": addr, "clientIdentity": identity, "ownerId": pool.Owner.ID, "poolId": pool.Pool}
+				store(gatewayRoot, "pool-build-ca.pem", roots)
+				store(gatewayRoot, "fetch", installation.readToken)
+			}
 		}
 		const client = "spiffe://matrix.test/devops/pool-heartbeat"
 		parent, addr, roots, credential := installClient("heartbeats", client, 86)

@@ -149,7 +149,7 @@
 .delegationDetails summary:hover { color: var(--xiak-color-accent-text); }
 .delegationDetails code { user-select: all; font-size: var(--xiak-font-size-small); }
 .verificationHeading, .verificationButtons { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; }
-.delegationScope[data-pool-purpose] > [role="status"].delegationNotice { min-height: 2.25rem; align-items: center; }
+.delegationScope:is([data-pool-purpose], [data-build-purpose]) > [role="status"].delegationNotice { min-height: 2.25rem; align-items: center; }
 .verificationButtons { justify-content: flex-end; }
 .verificationActions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
 .verificationActions details { grid-area: 1 / 1 / 2 / -1; border: 0; padding: 0; }
@@ -186,6 +186,7 @@
 }
 .deliveryScope code { font-size: var(--xiak-font-size-small); }
 .executor .delegationScope .poolHeading { flex-wrap: wrap; }
+.executor [data-build-purpose] .poolHeading { flex-wrap: nowrap; }
 @container (max-width: 32rem) {
   .context .executor {
     width: 100%;
@@ -204,6 +205,9 @@
   .executor > button[aria-expanded] { text-align: start; white-space: normal; }
   .executor > button, .executor .delegation > button { min-height: max(44px, 2.25rem); }
   .executor .delegation > button { padding-inline: 0; }
+}
+@container (max-width: 14.5rem) {
+  .deliveryActions .delegation > button > svg { display: none; }
 }
 .config {
   display: grid;

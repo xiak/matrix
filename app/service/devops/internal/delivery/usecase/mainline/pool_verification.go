@@ -76,7 +76,7 @@ func (l *Ledger) VerifySlot(ctx context.Context, v domain.VerificationAccess) er
 		return port.ErrPermissionDenied
 	}
 	digest := v.Digest()
-	d, err := l.Delegations.AuthorizeVerification(ctx, b, action, digest)
+	d, err := l.Delegations.AuthorizeTask(ctx, b, action, digest)
 	if err != nil {
 		return err
 	}

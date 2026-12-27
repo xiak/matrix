@@ -18,16 +18,9 @@ type Approval struct {
 	MergeCommit string             `json:"mergeCommit"`
 }
 
-type Source struct {
-	Run        devops.PipelineRun
-	Pipeline   devops.Pipeline
-	Binding    devops.RepositoryBinding
-	Connection devops.SourceConnection
-}
-
 type Service struct {
-	Current func(context.Context) (Approval, Source, error)
-	Fetch   func(context.Context, Source, string) ([]byte, error)
+	Current func(context.Context) (Approval, domain.MainlineSource, error)
+	Fetch   func(context.Context, domain.MainlineSource, string) ([]byte, error)
 	Build   func(context.Context, []byte) ([]byte, error)
 	Package func(domain.MainlineInput, []byte) (string, func(context.Context, bool) error, error)
 	Record  func(domain.ArtifactVersion, bool) (bool, error)
@@ -40,18 +33,19 @@ var (
 	ErrEvidence = errors.New("artifact evidence conflicts")
 )
 
-func (s Service) approved(ctx context.Context) (Approval, Source, error) {
+func (s Service) approved(ctx context.Context) (Approval, domain.MainlineSource, error) {
 	a, b, err := s.Current(ctx)
 	if err != nil || ctx.Err() != nil || b.Run.ID != a.RunID || domain.AuthorizeMainline(a.Destination, b.Run, b.Pipeline, b.Binding, b.Connection) != nil {
-		return Approval{}, Source{}, domain.ErrPublicationDenied
+		return Approval{}, domain.MainlineSource{}, domain.ErrPublicationDenied
 	}
 	return a, b, nil
 }
 
-func (s Service) Deliver(ctx context.Context) (domain.ArtifactVersion, error) {
+// Prepare verifies the selected source before and after compilation.
+// The packaging function computes an OCI digest. No publication journal or
+// registry operation is reachable from the delegated build use case.
+func (s Service) Prepare(ctx context.Context, pack func(domain.MainlineInput, []byte) (string, error)) (domain.ArtifactVersion, error) {
 	var none domain.ArtifactVersion
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(devops.FixedRunTimeoutSeconds)*time.Second)
-	defer cancel()
 	a, source, err := s.approved(ctx)
 	if err != nil {
 		return none, err
@@ -75,8 +69,8 @@ func (s Service) Deliver(ctx context.Context) (domain.ArtifactVersion, error) {
 		return none, ErrBuild
 	}
 	defer clear(binary)
-	digest, confirm, err := s.Package(input, binary)
-	if err != nil || confirm == nil || devops.ValidateDigest("manifest", digest) != nil {
+	digest, err := pack(input, binary)
+	if err != nil || devops.ValidateDigest("manifest", digest) != nil {
 		return none, ErrBuild
 	}
 	version := domain.ArtifactVersion{ID: id, MainlineInput: input, ManifestDigest: digest}
@@ -91,6 +85,25 @@ func (s Service) Deliver(ctx context.Context) (domain.ArtifactVersion, error) {
 		return none, ErrSource
 	}
 	clear(verified)
+	return version, nil
+}
+
+func (s Service) Deliver(ctx context.Context) (domain.ArtifactVersion, error) {
+	var none domain.ArtifactVersion
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(devops.FixedRunTimeoutSeconds)*time.Second)
+	defer cancel()
+	var confirm func(context.Context, bool) error
+	version, err := s.Prepare(ctx, func(i domain.MainlineInput, raw []byte) (string, error) {
+		digest, send, err := s.Package(i, raw)
+		if err != nil || send == nil {
+			return "", ErrBuild
+		}
+		confirm = send
+		return digest, nil
+	})
+	if err != nil {
+		return none, err
+	}
 	confirmed, err := s.Record(version, false)
 	if err != nil {
 		return none, ErrEvidence

@@ -161,8 +161,18 @@ func run(ctx context.Context) error {
 			return errors.New("MR scheduling requires the same installed renewal pool and slot authority")
 		}
 	}
+	builders, buildPools, err := loadPoolRoutes("MATRIX_DEVOPS_DELIVERY_BUILD_DIRECTORY", true)
+	if err != nil {
+		return err
+	}
+	for _, pool := range buildPools {
+		id, _ := pool.ID()
+		if !windows.Configured(id) || !heartbeats.Configured(id) {
+			return errors.New("mainline builds require installed renewal and worker scheduling for the same pool")
+		}
+	}
 	ledger := &mainline.Ledger{Store: repository, Actors: authorizer, Reviews: authorizer, Delegations: authorizer, PoolReader: repository, RouteReader: repository, NodeReports: probes, SalesClosed: closed,
-		Heartbeats: heartbeats, Renewals: repository, Readiness: repository, Attestations: heartbeats, Verifications: repository, Windows: windows}
+		Heartbeats: heartbeats, Renewals: repository, Readiness: repository, Builder: builders, BuildRoutes: repository, Attestations: heartbeats, Verifications: repository, Windows: windows}
 	handler, err := devopshttp.NewHandler(authorizer, workflow, devopshttp.Config{
 		Mainline:      ledger,
 		SourceIngress: ingress, RunControl: runController,

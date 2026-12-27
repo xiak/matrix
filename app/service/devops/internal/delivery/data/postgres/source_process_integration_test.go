@@ -24,6 +24,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -120,7 +121,8 @@ func TestProjectChangesRecoverWithGiteaAndIAM(t *testing.T) {
 
 func exerciseSourceProcess(t *testing.T, environment string) {
 	t.Helper()
-	sandbox := environment == repairSlotDSN || environment == idleSlotDSN || environment == lostSlotDSN
+	delivery := environment == deliveryBuildDSN
+	sandbox := delivery || environment == repairSlotDSN || environment == idleSlotDSN || environment == lostSlotDSN
 	adminDSN := os.Getenv(environment)
 	if adminDSN == "" {
 		t.Skipf("set %s to a clean disposable PostgreSQL 18 database", environment)
@@ -231,6 +233,9 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	freight := sourceProcessFreight
 	if sandbox {
 		freight = strings.Replace(freight, ">= 5000", "> 5000", 1)
+	}
+	if delivery {
+		freight = checkoutProgram(freight)
 	}
 	change := provisionSourceProcessChange(t, upstream, repository, freight)
 	fetchCredential := provisionSourceProcessToken(
@@ -562,7 +567,8 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		}
 		if environment == signedSlotDSN || sandbox {
 			g := &signedSlotGate{
-				idle: environment == idleSlotDSN, loseFirst: environment == lostSlotDSN,
+				delivery: delivery,
+				idle:     environment == idleSlotDSN, loseFirst: environment == lostSlotDSN,
 				verificationRoute: slotClient, workerDSN: workerDSN, archiveRoot: archiveRoot, run: completed,
 			}
 			installation.signed = g
@@ -574,7 +580,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 					defer cancel()
 					current, head := completed, change
 					if !reject {
-						head = correctFreightThreshold(t, upstream, repository, change)
+						head = correctFreightThreshold(t, upstream, repository, change, delivery)
 						payload := sourceProcessWebhookBody(t, provider.URL, repository, head, "synchronized")
 						for range 2 {
 							postSourceProcessWebhook(t, buildCtx, webhookEndpoint, "123e4567-e89b-42d3-a456-000000000703", payload,
@@ -668,6 +674,10 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 						from = "IAM restart"
 					}
 					t.Logf("Gitea MR #%d head %.10s status %d, %s/%s, %s to verified report %s", head.Number, head.HeadCommit, statusID, terminal.Status.State, terminal.Status.Reason, from, time.Since(started))
+					if delivery && !reject {
+						commit := mergeReviewedFreight(t, ctx, upstream, repository, head, webhookEndpoint)
+						awaitMainlineBuild(t, ctx, admin, terminal, commit, live)
+					}
 				}
 			}
 		}
@@ -685,6 +695,9 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 				}
 				if live.schedule != "" {
 					env = append(env, "MATRIX_DEVOPS_MR_AUTHORITY_DIRECTORY="+slotAuthority, "MATRIX_DEVOPS_MR_SCHEDULE_DIRECTORY="+live.schedule)
+				}
+				if live.builds != "" {
+					env = append(env, "MATRIX_DEVOPS_DELIVERY_BUILD_DIRECTORY="+live.builds)
 				}
 				child := start(apiBinary, env)
 				live.api = child
@@ -1298,7 +1311,7 @@ func verifyRenewal(t *testing.T, ctx context.Context, live *nodeProbeProcesses, 
 		var plan mainline.PoolDelegationPlan
 		raw := call(http.MethodGet, endpoint(), operator, nil, 200)
 		if json.Unmarshal(raw, &plan) != nil || plan.Workload != id || plan.Permission != iamv1.ActionDevOpsExecutorPoolHeartbeat ||
-			plan.Seconds != 60 || plan.Template.ID != "devops.executor-pool-heartbeat" || plan.Template.Version != 5 || plan.State != state ||
+			plan.Seconds != 60 || plan.Template.ID != "devops.executor-pool-heartbeat" || plan.Template.Version != 6 || plan.State != state ||
 			plan.ObservedAt.IsZero() == (state == "CURRENT" || state == "STALE") || bytes.Contains(raw, []byte("credential")) {
 			t.Fatalf("heartbeat expected %s got %s", state, plan.State)
 		}
@@ -1489,7 +1502,7 @@ func verifyRouteDelegation(t *testing.T, ctx context.Context, iamAPI, pipelinePa
 			plan.Connection != sourceProcessConnectionID || plan.Executor != assignment.ExecutorID || plan.Profile != assignment.ProfileDigest ||
 			plan.Revision != assignment.Revision || plan.Version != version || plan.Repository != "team/freight" || plan.Package != "" || !bytes.Contains(raw, []byte(`"package":""`)) ||
 			plan.Target != target || target.Deployment == "" || plan.Seconds != 60 || plan.Permission != iamv1.ActionDevOpsRouteDiscover ||
-			plan.Template.ID != "devops.delivery-route-observer" || plan.Template.Version != 2 || !strings.HasPrefix(plan.Workload, "route-") ||
+			plan.Template.ID != "devops.delivery-route-observer" || plan.Template.Version != 3 || !strings.HasPrefix(plan.Workload, "route-") ||
 			(state == "ACTIVE") != (plan.Binding != "") || bytes.Contains(raw, []byte("credential")) {
 			t.Fatal("unexpected delivery plan", state, version)
 		}
@@ -1626,6 +1639,104 @@ func awaitRouteReport(t *testing.T, ctx context.Context, repo *devopspostgres.Co
 	}
 }
 
+func verifyBuildGrants(t *testing.T, path, actor, foreign string, route domain.DeliveryRoute, call func(string, string, string, any, int) []byte, grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment) {
+	t.Helper()
+	id, _ := route.ID()
+	var previous iamv1.WorkloadRoleBindingID
+	for _, item := range []struct {
+		name                 string
+		effect, bind, unbind iamv1.Action
+	}{
+		{"claim", iamv1.ActionDevOpsRouteBuildClaim, iamv1.ActionDevOpsRouteBuildClaimBind, iamv1.ActionDevOpsRouteBuildClaimUnbind},
+		{"receipt", iamv1.ActionDevOpsRouteBuildReceipt, iamv1.ActionDevOpsRouteBuildReceiptBind, iamv1.ActionDevOpsRouteBuildReceiptUnbind},
+	} {
+		endpoint := path + "/delivery-build-" + item.name
+		read := func(status string) mainline.RouteDelegationPlan {
+			var plan mainline.RouteDelegationPlan
+			raw := call(http.MethodGet, endpoint, actor, nil, 200)
+			if json.Unmarshal(raw, &plan) != nil || plan.Status != status || plan.Workload != id || plan.Permission != item.effect || plan.Version != route.Assignment.Version ||
+				plan.Pipeline != route.Assignment.Pipeline || plan.Template.Version != 1 || plan.Seconds != 60 || plan.State != "" || bytes.Contains(raw, []byte("credential")) {
+				t.Fatal("unexpected build consent", item.name)
+			}
+			return plan
+		}
+		plan := read("UNBOUND")
+		cmd := mainline.RouteDelegationCommand{Action: "BIND", Version: plan.Version, Workload: id, TemplateDigest: plan.Template.ContentDigest}
+		call(http.MethodPost, endpoint, actor, cmd, 403)
+		grant("proof-build-"+item.name, iamv1.PolicyStatement{SID: item.name, Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{item.bind, item.unbind}, Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsDeliveryRoute, Match: iamv1.PolicyResourceExact, ID: id}}})
+		call(http.MethodPost, endpoint, foreign, cmd, 409)
+		wrong := cmd
+		wrong.Version++
+		call(http.MethodPost, endpoint, actor, wrong, 409)
+		for range 2 {
+			var receipt mainline.RouteDelegationReceipt
+			if json.Unmarshal(call(http.MethodPost, endpoint, actor, cmd, 200), &receipt) != nil || receipt.Status != iamv1.WorkloadRoleBindingActive || receipt.Workload != id || receipt.Observation != nil || receipt.Verification != "" || receipt.Binding == "" || receipt.Binding == previous || read("ACTIVE").Binding != receipt.Binding {
+				t.Fatal("invalid build grant", item.name)
+			}
+		}
+		bound := read("ACTIVE")
+		previous = bound.Binding
+		for _, action := range []string{"CHECK", "RESUME"} {
+			call(http.MethodPost, endpoint, actor, mainline.RouteDelegationCommand{Action: action, Version: plan.Version, Workload: id, Binding: previous}, 400)
+		}
+	}
+}
+
+// The receipt can be revoked without also revoking claim, and the original
+// bind retries must never restore either authority or discard signed history.
+func verifyBuildRevocation(t *testing.T, path, actor string, call func(string, string, string, any, int) []byte) {
+	t.Helper()
+	read := func(purpose, want string) mainline.RouteDelegationPlan {
+		t.Helper()
+		var plan mainline.RouteDelegationPlan
+		if json.Unmarshal(call(http.MethodGet, path+"/delivery-build-"+purpose, actor, nil, 200), &plan) != nil || plan.Status != want {
+			t.Fatalf("expected %s %s", purpose, want)
+		}
+		return plan
+	}
+	first := read("claim", "ACTIVE")
+	for _, purpose := range []string{"receipt", "claim"} {
+		endpoint := path + "/delivery-build-" + purpose
+		p := read(purpose, "ACTIVE")
+		if purpose == "claim" && p.Binding != first.Binding {
+			t.Fatal("receipt revocation changed claim")
+		}
+		revoke := mainline.RouteDelegationCommand{Action: "REVOKE", Version: p.Version, Workload: p.Workload, Binding: p.Binding}
+		for range 2 {
+			var reply mainline.RouteDelegationReceipt
+			if json.Unmarshal(call(http.MethodPost, endpoint, actor, revoke, 200), &reply) != nil || reply.Binding != p.Binding || reply.Status != iamv1.WorkloadRoleBindingRevoked {
+				t.Fatal("revocation not confirmed", purpose)
+			}
+		}
+		call(http.MethodPost, endpoint, actor, mainline.RouteDelegationCommand{Action: "BIND", Version: p.Version, Workload: p.Workload, TemplateDigest: p.Template.ContentDigest}, 409)
+		read(purpose, "UNBOUND")
+	}
+	verifyBuiltWorkbench(t, path, actor, call)
+	t.Log("build roles independently revoked, original bind retries denied, unpublished evidence intact")
+}
+
+func verifyBuiltWorkbench(t *testing.T, path, actor string, call func(string, string, string, any, int) []byte) {
+	t.Helper()
+	var v mainline.Workbench
+	if json.Unmarshal(call(http.MethodGet, path+"/delivery?view=workbench", actor, nil, 200), &v) != nil || len(v.Deliveries) != 1 || len(v.Artifacts) != 0 {
+		t.Fatal("expected an unpublished build")
+	}
+	d := v.Deliveries[0]
+	if d.Phase != domain.Built || d.Build == nil || !d.Build.Valid() || d.Artifact != nil || d.Version != 2 || d.Attempt != 1 {
+		t.Fatal("build evidence unavailable")
+	}
+	for _, f := range v.Flows {
+		if f.RunID != d.Candidate.RunID {
+			continue
+		}
+		if f.Reason != "PUBLICATION_AUTHORIZATION_REQUIRED" || f.Stages[2].State != "SUCCEEDED" || f.Stages[3].State != "BLOCKED" || len(f.History) != 2 || f.History[0].Phase != domain.Building || f.History[1].Phase != domain.Built {
+			t.Fatal("unexpected publish authority")
+		}
+		return
+	}
+	t.Fatal("missing delivery on workbench")
+}
+
 func exerciseRouteReadiness(t *testing.T, ctx context.Context, iamAPI, pipelinePath, operator, foreign string, repo *devopspostgres.ControlPlaneRepository,
 	call func(string, string, string, any, int) []byte, grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment,
 	profile domain.ExecutorProfile, cmd domain.ExecutorCommand, live *nodeProbeProcesses, key ed25519.PrivateKey) (domain.DeliveryRoute, func(string)) {
@@ -1636,7 +1747,7 @@ func exerciseRouteReadiness(t *testing.T, ctx context.Context, iamAPI, pipelineP
 		var plan mainline.RouteDelegationPlan
 		raw := call(http.MethodGet, endpoint, actor, nil, 200)
 		if json.Unmarshal(raw, &plan) != nil || plan.Version != version || plan.Pipeline != sourceProcessPipelineID || plan.Profile != profile.Digest() || plan.Repository != profile.Repository ||
-			plan.Template.ID != "devops.delivery-route-heartbeat" || plan.Template.Version != 1 || plan.Seconds != 60 ||
+			plan.Template.ID != "devops.delivery-route-heartbeat" || plan.Template.Version != 2 || plan.Seconds != 60 ||
 			plan.Permission != iamv1.ActionDevOpsRouteHeartbeat || plan.State != state || plan.Status == "ACTIVE" != (state != "INACTIVE") ||
 			(plan.Binding != "") != (plan.Status == "ACTIVE") || plan.ObservedAt.IsZero() == (state == "CURRENT" || state == "STALE") || bytes.Contains(raw, []byte("credential")) {
 			t.Fatal("unexpected ready state", plan.Status, plan.State, plan.Version, state, version)
@@ -1895,6 +2006,9 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 		var renewal mainline.PoolDelegationPlan
 		if live != nil {
 			signedPath, endReadiness = exerciseRouteReadiness(t, ctx, iamAPI, pipelinePath, operator, foreign, repo, call, grant, profile, cmd, live, key)
+			if g.delivery {
+				verifyBuildGrants(t, pipelinePath, operator, foreign, signedPath, call, grant)
+			}
 			renewal = bindOne("/pool-heartbeat", "proof-slot-renewal", iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind)
 			if renewal.Binding == claim.Binding || renewal.Binding == receipt.Binding {
 				t.Fatal("capacity and task purposes share a role")
@@ -1941,6 +2055,13 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 			awaitRouteReport(t, ctx, repo, signedPath, start.Add(delay))
 			call(http.MethodGet, pipelinePath, operator, nil, 401)
 			g.build(live, worker, false)
+			if g.delivery {
+				actor := loginAgain()
+				verifyBuiltWorkbench(t, pipelinePath, actor, call)
+				verifyBuildRevocation(t, pipelinePath, actor, call)
+				endReadiness(actor)
+				return
+			}
 			endReadiness(loginAgain())
 			return
 		}
@@ -2811,6 +2932,17 @@ func QuoteFreight(subtotalCents int) int {
 }
 `
 
+func checkoutProgram(freight string) string {
+	return strings.Replace(freight, "package processgate", "package main\n\nimport (\n \"fmt\"\n \"os\"\n \"strconv\"\n)", 1) + `
+func main(){
+ if len(os.Args)!=2{os.Exit(2)}
+ cents,err:=strconv.Atoi(os.Args[1])
+ if err!=nil||cents<0{os.Exit(2)}
+ fmt.Println(QuoteFreight(cents))
+}
+`
+}
+
 const sourceProcessFreightTest = `package processgate
 
 import "testing"
@@ -2831,6 +2963,12 @@ func provisionSourceProcessChange(
 ) sourceProcessChange {
 	t.Helper()
 	prefix := "/api/v1/repos/" + repository.FullName
+	asPackage := func(content string) string {
+		if strings.HasPrefix(freight, "package main") {
+			return strings.Replace(content, "package processgate", "package main", 1)
+		}
+		return content
+	}
 	for _, file := range []struct {
 		path    string
 		content string
@@ -2871,7 +3009,7 @@ go 1.26.0
 			t, upstream, http.MethodPost, prefix+"/contents/"+file.path,
 			map[string]any{
 				"branch":  "main",
-				"content": base64.StdEncoding.EncodeToString([]byte(file.content)),
+				"content": base64.StdEncoding.EncodeToString([]byte(asPackage(file.content))),
 				"message": "add " + file.path + " fixture",
 			},
 			http.StatusCreated, nil,
@@ -2901,7 +3039,7 @@ go 1.26.0
 		t, upstream, http.MethodPost, prefix+"/contents/freight_test.go",
 		map[string]any{
 			"branch":  "feature/source-process",
-			"content": base64.StdEncoding.EncodeToString([]byte(sourceProcessFreightTest)),
+			"content": base64.StdEncoding.EncodeToString([]byte(asPackage(sourceProcessFreightTest))),
 			"message": "check both sides of the free shipping threshold",
 		}, http.StatusCreated, nil,
 	)
@@ -2930,7 +3068,121 @@ go 1.26.0
 	}
 }
 
-func correctFreightThreshold(t *testing.T, upstream *url.URL, repo sourceProcessRepository, previous sourceProcessChange) sourceProcessChange {
+// Real independent Gitea review, protected two-parent merge and native
+// push/closed deliveries. Unlike the MR redelivery exercises this does
+// not construct any event, signature, candidate or result in the test.
+func mergeReviewedFreight(t *testing.T, ctx context.Context, upstream *url.URL, repo sourceProcessRepository, head sourceProcessChange, hook string) string {
+	t.Helper()
+	prefix := "/api/v1/repos/" + repo.FullName
+	call := func(method, path string, body any, code int, out any) {
+		sourceProcessFixtureRequest(t, upstream, method, prefix+path, body, code, out)
+	}
+	call(http.MethodPut, "/collaborators/matrix_reviewer", map[string]string{"permission": "write"}, 204, nil)
+	call(http.MethodPost, "/branch_protections", map[string]any{"rule_name": "main", "enable_push": false, "required_approvals": 1, "dismiss_stale_approvals": true}, 201, nil)
+	pull := "/pulls/" + strconv.FormatUint(head.Number, 10)
+	call(http.MethodPost, pull+"/reviews", map[string]any{"event": "APPROVED", "body": "Checked both sides of the freight threshold", "commit_id": head.HeadCommit}, 200, nil)
+	call(http.MethodPost, "/hooks", map[string]any{"type": "gitea", "active": true, "events": []string{"push", "pull_request"}, "config": map[string]string{"url": hook, "content_type": "json", "secret": sourceProcessWebhookSecret}}, 201, nil)
+	var pr struct {
+		Merged bool   `json:"merged"`
+		Merge  string `json:"merge_commit_sha"`
+		Head   struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+	data, _ := json.Marshal(map[string]string{"Do": "merge", "head_commit_id": head.HeadCommit})
+	for range 15 {
+		call(http.MethodGet, pull, nil, 200, &pr)
+		if pr.Merged || pr.Head.SHA != head.HeadCommit {
+			t.Fatal("refused changed MR head")
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstream.String()+prefix+pull+"/merge", bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.SetBasicAuth(sourceProcessFixtureUsername, sourceProcessFixturePassword)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var info struct {
+			Message string `json:"message"`
+		}
+		_ = json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&info)
+		res.Body.Close()
+		if res.StatusCode == 200 || res.StatusCode == 204 {
+			break
+		}
+		if res.StatusCode != 405 || info.Message != "Please try again later" {
+			t.Fatalf("protected merge status %d", res.StatusCode)
+		}
+		time.Sleep(time.Second)
+	}
+	call(http.MethodGet, pull, nil, 200, &pr)
+	if !pr.Merged || !sourceProcessSHA1(pr.Merge) || pr.Head.SHA != head.HeadCommit {
+		t.Fatal("merge head not confirmed")
+	}
+	return pr.Merge
+}
+
+func awaitMainlineBuild(t *testing.T, ctx context.Context, admin *pgx.Conn, run devopsv1.PipelineRun, commit string, live *nodeProbeProcesses) {
+	t.Helper()
+	start := time.Now()
+	var first time.Time
+	var task string
+	for {
+		var events, n, artifacts int
+		err := admin.QueryRow(ctx, `SELECT (SELECT count(*) FROM delivery.mainline_events WHERE commit_id=$1),
+ (SELECT count(*) FROM delivery.mainline_history),(SELECT count(*) FROM delivery.artifact_versions)`, commit).Scan(&events, &n, &artifacts)
+		if err != nil || artifacts != 0 || n > 2 || events > 2 || time.Since(start) > 110*time.Second {
+			t.Fatalf("mainline evidence: %d events, %d transitions, %d artifacts, err=%v", events, n, artifacts, err)
+		}
+		if n > 0 && first.IsZero() {
+			first = time.Now()
+			if events != 2 {
+				t.Fatal("unmatched native deliveries")
+			}
+			t.Logf("matching push and merge %.10s, first lease after %s", commit, time.Since(start))
+		}
+		if n == 2 {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	var doc []byte
+	var matches, sessions int
+	if err := admin.QueryRow(ctx, `SELECT count(*),count(DISTINCT d.document#>>'{subject,roleSession,sessionId}')
+ FROM delivery.mainline_history h JOIN iam.authorization_decisions d ON h.tenant_id=d.tenant_id AND h.decision_id=d.id
+ WHERE h.run_id=$1 AND d.allowed AND d.document->>'requestId'=h.request_id
+ AND ((h.version=1 AND h.phase='BUILDING' AND d.action_name='devops.delivery-route.build.claim') OR
+ (h.version=2 AND h.phase='BUILT' AND d.action_name='devops.delivery-route.build.receipt'))`, run.ID).Scan(&matches, &sessions); err != nil || matches != 2 || sessions != 2 {
+		t.Fatalf("two independent lease decisions required, got %d/%d: %v", matches, sessions, err)
+	}
+	if err := admin.QueryRow(ctx, `SELECT document,receipt#>>'{change,buildTask}' FROM delivery.mainline_history WHERE run_id=$1 AND version=2`, run.ID).Scan(&doc, &task); err != nil {
+		t.Fatal(err)
+	}
+	var d domain.Delivery
+	if json.Unmarshal(doc, &d) != nil || d.Candidate.Commit != commit || d.Candidate.Input != run.InputDigest || d.Candidate.RunID != run.ID || d.Build == nil || !d.Build.Valid() || d.Artifact != nil || !d.LeaseUntil.IsZero() || devopsv1.ValidateDigest("task", task) != nil {
+		t.Fatal("incomplete build receipt")
+	}
+	file := filepath.Join(live.root, "build-"+task[7:]+".bin")
+	info, err := os.Lstat(file)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		t.Fatal("invalid staged executable")
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil || domain.ContentDigest(raw) != d.Build.BinaryDigest {
+		t.Fatal("retained executable differs")
+	}
+	clear(raw)
+	t.Logf("signed mainline build %d bytes in %s, total %s, no publication", info.Size(), time.Since(first), time.Since(start))
+}
+
+func correctFreightThreshold(t *testing.T, upstream *url.URL, repo sourceProcessRepository, previous sourceProcessChange, delivery bool) sourceProcessChange {
+	freight := sourceProcessFreight
+	if delivery {
+		freight = checkoutProgram(freight)
+	}
 	t.Helper()
 	prefix := "/api/v1/repos/" + repo.FullName
 	path := prefix + "/contents/freight.go"
@@ -2949,7 +3201,7 @@ func correctFreightThreshold(t *testing.T, upstream *url.URL, repo sourceProcess
 	}
 	sourceProcessFixtureRequest(t, upstream, http.MethodPut, path, map[string]any{
 		"branch": branch, "sha": file.SHA, "message": "Include orders at exactly 5000 cents in free shipping",
-		"content": base64.StdEncoding.EncodeToString([]byte(sourceProcessFreight)),
+		"content": base64.StdEncoding.EncodeToString([]byte(freight)),
 	}, http.StatusOK, &updated)
 	if !sourceProcessSHA1(updated.Commit.SHA) || updated.Commit.SHA == previous.HeadCommit {
 		t.Fatal("expected a new commit on the same branch")
@@ -3010,6 +3262,13 @@ func sourceProcessFixtureRequest(
 	target any,
 ) {
 	t.Helper()
+	user, pass := sourceProcessFixtureUsername, sourceProcessFixturePassword
+	if strings.HasSuffix(requestPath, "/reviews") && method == http.MethodPost {
+		user, pass = "matrix_reviewer", os.Getenv("MATRIX_DEVOPS_DELIVERY_TEST_REVIEW_PASSWORD")
+		if pass == "" {
+			t.Fatal("an independent Gitea reviewer is required")
+		}
+	}
 	var content []byte
 	var err error
 	if body != nil {
@@ -3027,7 +3286,7 @@ func sourceProcessFixtureRequest(
 	}
 	request.Header.Set(
 		"Authorization", "Basic "+base64.StdEncoding.EncodeToString(
-			[]byte(sourceProcessFixtureUsername+":"+sourceProcessFixturePassword),
+			[]byte(user+":"+pass),
 		),
 	)
 	if body != nil {

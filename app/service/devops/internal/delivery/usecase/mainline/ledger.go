@@ -64,6 +64,8 @@ type Repository interface {
 }
 
 type Ledger struct {
+	BuildRoutes   RouteBuildStore
+	Builder       RouteBuilder
 	Readiness     RouteReadinessStore
 	Attestations  RouteReadinessGateway
 	RouteReader   RouteObservationReader
@@ -123,6 +125,7 @@ func (l Ledger) Activate(ctx context.Context, a port.Authorization, id devops.Re
 func (l Ledger) Report(ctx context.Context, a port.Authorization, id devops.ResourceID, signed domain.SignedTransition) (domain.Delivery, error) {
 	var out domain.Delivery
 	if port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsPipelineActivate, iam.ResourcePipeline, id) != nil ||
+		signed.Change.Task != "" || signed.Change.Build != nil || signed.Change.Phase == domain.Built ||
 		(l.SalesClosed && (signed.Change.Phase == domain.Building || signed.Change.Phase == domain.Deploying)) {
 		return out, domain.ErrPublicationDenied
 	}
@@ -138,6 +141,21 @@ func (l Ledger) Report(ctx context.Context, a port.Authorization, id devops.Reso
 			c := signed.Change
 			if d.Candidate.RunID != c.RunID || d.Candidate.Commit != c.Commit || d.Candidate.Revision != state.Revision {
 				continue
+			}
+			// A human-session receipt cannot adopt a service lease, or continue
+			// a delegated build through the legacy all-in-one publisher.
+			if d.Phase == domain.Building || d.Phase == domain.BuildFailed {
+				rows, err := tx.FlowEvidence(ctx, nil, []devops.ResourceID{c.RunID})
+				if err != nil {
+					return err
+				}
+				if len(rows) != 1 || rows[0].Run.ID != c.RunID || len(rows[0].Records) == 0 {
+					return ErrStale
+				}
+				last := rows[0].Records[len(rows[0].Records)-1]
+				if last.Receipt.Verify(*state.Enrollment) != nil || last.Delivery.Version != d.Version || last.Receipt.Change.Task != "" {
+					return domain.ErrPublicationDenied
+				}
 			}
 			// A lost acknowledgement can only replay the same transition and result.
 			if d.Version == c.Expected+1 && d.Phase == c.Phase && d.Handoff == c.Handoff && ((c.Handoff != (domain.Handoff{}) && c.Artifact == nil) || (d.Artifact == nil && c.Artifact == nil) || (d.Artifact != nil && c.Artifact != nil && *d.Artifact == *c.Artifact)) {

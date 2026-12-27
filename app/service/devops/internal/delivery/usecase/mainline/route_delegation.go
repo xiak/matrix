@@ -89,7 +89,7 @@ func (l Ledger) deliveryIdentity(ctx context.Context, a port.Authorization, pipe
 
 func (l Ledger) PlanRouteRole(ctx context.Context, a port.Authorization, pipeline devops.ResourceID, credential string, purpose iam.Action) (RouteDelegationPlan, error) {
 	var plan RouteDelegationPlan
-	if purpose != iam.ActionDevOpsRouteDiscover && purpose != iam.ActionDevOpsRouteHeartbeat {
+	if purpose != iam.ActionDevOpsRouteDiscover && purpose != iam.ActionDevOpsRouteHeartbeat && !buildPurpose(purpose) {
 		return plan, domain.ErrInvalidFlow
 	}
 	route, workload, err := l.deliveryIdentity(ctx, a, pipeline)
@@ -149,6 +149,9 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 	if workload.ID != cmd.Workload || route.Assignment.Version != cmd.Version {
 		return empty, ErrStale
 	}
+	if buildPurpose(purpose) && (l.BuildRoutes == nil || bind && !l.buildConfigured(route.Pool)) {
+		return empty, ErrStale
+	}
 	var snapshot RouteHeartbeatStatus
 	if renewal {
 		if l.Readiness == nil {
@@ -173,6 +176,9 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 		scope := "matrix.devops.delivery-route.v1"
 		if renewal {
 			scope = "matrix.devops.delivery-route.heartbeat.v1"
+		}
+		if buildPurpose(purpose) {
+			scope = "matrix." + string(purpose) + ".v1"
 		}
 		intent := domain.ContentDigest([]byte(scope + "\x00" + workload.ID + "\x00" + key))
 		requestID, err := iam.WorkloadRoleCommandRequestID(kind, intent)
@@ -226,6 +232,9 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 			if binding.ID != cmd.Binding || binding.Status != iam.WorkloadRoleBindingRevoked {
 				return empty, port.ErrAuthorizationUnavailable
 			}
+			if buildPurpose(purpose) {
+				return l.recordBuildRole(ctx, route, purpose, binding)
+			}
 			if renewal {
 				return l.registerReadiness(ctx, route, binding, snapshot, cmd.Action, key)
 			}
@@ -249,6 +258,9 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 		return empty, ErrStale
 	}
 	binding = *resolved.Binding
+	if buildPurpose(purpose) {
+		return l.recordBuildRole(ctx, route, purpose, binding)
+	}
 	if renewal {
 		if resume {
 			grant, err := l.Delegations.Authorize(ctx, port.AuthorizationRequest{Credential: credential, Action: role.Bind, Resource: workload, RequestID: "resume-" + rand.Text(), CorrelationID: read.CorrelationID})

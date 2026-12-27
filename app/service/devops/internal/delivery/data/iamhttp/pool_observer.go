@@ -91,7 +91,7 @@ func (client *Client) workloadCommand(ctx context.Context, method, route, creden
 }
 
 func roleByTemplate(ref iam.ServiceRoleTemplateReference) (port.WorkloadRoleSpec, bool) {
-	for _, purpose := range []iam.Action{iam.ActionDevOpsRouteDiscover, iam.ActionDevOpsRouteHeartbeat, iam.ActionDevOpsExecutorPoolDiscover, iam.ActionDevOpsExecutorPoolHeartbeat, iam.ActionDevOpsExecutorPoolClaim, iam.ActionDevOpsExecutorPoolReceipt} {
+	for _, purpose := range []iam.Action{iam.ActionDevOpsRouteBuildClaim, iam.ActionDevOpsRouteBuildReceipt, iam.ActionDevOpsRouteDiscover, iam.ActionDevOpsRouteHeartbeat, iam.ActionDevOpsExecutorPoolDiscover, iam.ActionDevOpsExecutorPoolHeartbeat, iam.ActionDevOpsExecutorPoolClaim, iam.ActionDevOpsExecutorPoolReceipt} {
 		if spec, ok := port.WorkloadRole(purpose); ok && spec.Recognizes(ref) {
 			return spec, true
 		}
@@ -133,7 +133,7 @@ func (client *Client) BindWorkloadRole(ctx context.Context, credential string, c
 
 func (client *Client) RevokeWorkloadRole(ctx context.Context, credential string, id iam.WorkloadRoleBindingID, command iam.RevokeWorkloadRoleBindingRequest) (iam.WorkloadRoleBinding, error) {
 	var empty, binding iam.WorkloadRoleBinding
-	if credential == "" || iam.ValidateID("binding", string(id)) != nil || (command.Authorization.Action != iam.ActionDevOpsRouteUnbind && command.Authorization.Action != iam.ActionDevOpsRouteHeartbeatUnbind && command.Authorization.Action != iam.ActionDevOpsExecutorPoolRoleUnbind && command.Authorization.Action != iam.ActionDevOpsExecutorPoolHeartbeatUnbind &&
+	if credential == "" || iam.ValidateID("binding", string(id)) != nil || (command.Authorization.Action != iam.ActionDevOpsRouteUnbind && command.Authorization.Action != iam.ActionDevOpsRouteBuildClaimUnbind && command.Authorization.Action != iam.ActionDevOpsRouteBuildReceiptUnbind && command.Authorization.Action != iam.ActionDevOpsRouteHeartbeatUnbind && command.Authorization.Action != iam.ActionDevOpsExecutorPoolRoleUnbind && command.Authorization.Action != iam.ActionDevOpsExecutorPoolHeartbeatUnbind &&
 		command.Authorization.Action != iam.ActionDevOpsExecutorPoolClaimUnbind && command.Authorization.Action != iam.ActionDevOpsExecutorPoolReceiptUnbind) ||
 		iam.ValidateRevokeWorkloadRoleBindingRequest(command) != nil {
 		return empty, port.ErrPermissionDenied
@@ -310,17 +310,18 @@ func (client *Client) issueWorkloadSession(ctx context.Context, b iam.WorkloadRo
 	return issued, now, ttl, margin, err
 }
 
-// MR grants are deliberately absent from the reusable observation cache.
+// Task grants are deliberately absent from the reusable observation cache.
 // The authority validates the live task on both sides of this exchange.
-func (client *Client) AuthorizeVerification(ctx context.Context, b iam.WorkloadRoleBinding, action iam.Action, digest string) (iam.AuthorizationDecision, error) {
+func (client *Client) AuthorizeTask(ctx context.Context, b iam.WorkloadRoleBinding, action iam.Action, digest string) (iam.AuthorizationDecision, error) {
 	var empty iam.AuthorizationDecision
 	if client == nil || client.http == nil || ctx == nil || ctx.Err() != nil {
 		return empty, port.ErrAuthorizationUnavailable
 	}
 	role, ok := port.WorkloadRole(action)
-	if !ok || (action != iam.ActionDevOpsExecutorPoolClaim && action != iam.ActionDevOpsExecutorPoolReceipt) ||
+	if !ok || (action != iam.ActionDevOpsExecutorPoolClaim && action != iam.ActionDevOpsExecutorPoolReceipt &&
+		action != iam.ActionDevOpsRouteBuildClaim && action != iam.ActionDevOpsRouteBuildReceipt) ||
 		iam.ValidateDigest("challenge", digest) != nil || iam.ValidateWorkloadRoleBinding(b) != nil || b.Status != iam.WorkloadRoleBindingActive ||
-		b.Workload.Kind != iam.ResourceDevOpsExecutorPool || !role.Recognizes(b.Template) {
+		b.Workload.Kind != role.ResourceKind() || !role.Recognizes(b.Template) {
 		return empty, port.ErrPermissionDenied
 	}
 	id := "slot-" + digest[len("sha256:"):]

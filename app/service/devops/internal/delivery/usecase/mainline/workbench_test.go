@@ -45,6 +45,77 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 		t.Fatal(f)
 	}
 	state.Executor = nil
+	t.Run("separate signed build cannot enter the publisher", func(t *testing.T) {
+		sign := func(c domain.Transition) domain.SignedTransition {
+			return domain.SignedTransition{Change: c, Signature: hex.EncodeToString(ed25519.Sign(key, c.SigningBytes(enrollment)))}
+		}
+		q := domain.BuildRequest{Candidate: candidate, Version: 1, ClaimDigest: domain.ContentDigest([]byte("claim")), ReceiptDigest: domain.ContentDigest([]byte("receipt")), PoolVersion: 2}
+		claim := sign(q.ClaimStatement())
+		lease, err := d.Advance(enrollment, claim.Change, d.ObservedAt.Add(time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.Claim = &claim
+		q.Until = lease.LeaseUntil
+		old := q.Task()
+		q.Challenge.Nonce = "fresh"
+		q.Challenge.Renewal = "renewed"
+		if q.Task() != old {
+			t.Fatal("renewal changed task identity")
+		}
+		for _, alter := range []func(*domain.BuildRequest){
+			func(x *domain.BuildRequest) { x.PoolVersion++ },
+			func(x *domain.BuildRequest) { x.Challenge.Assignment.Version++ },
+			func(x *domain.BuildRequest) { x.Challenge.Workload = "other" },
+			func(x *domain.BuildRequest) { x.Challenge.Consent = "other" },
+			func(x *domain.BuildRequest) { x.ReceiptDigest = "other" },
+			func(x *domain.BuildRequest) { x.ClaimDigest = "other" },
+			func(x *domain.BuildRequest) { x.Version++ },
+			func(x *domain.BuildRequest) { x.Candidate.Input = "other" },
+		} {
+			changed := q
+			alter(&changed)
+			if changed.Task() == old {
+				t.Fatal("lease was transferable")
+			}
+		}
+		result := q.Result(&domain.BuildEvidence{SourceDigest: domain.ContentDigest([]byte("src")), ManifestDigest: domain.ContentDigest([]byte("oci")), BinaryDigest: domain.ContentDigest([]byte("app")), Toolchain: devops.Go126OfflineToolchainImageDigest})
+		now := lease.ObservedAt.Add(time.Second)
+		if _, err = lease.Advance(enrollment, result, lease.LeaseUntil); err == nil {
+			t.Fatal("accepted an expired receipt")
+		}
+		bad := *result.Build
+		bad.Toolchain = bad.BinaryDigest
+		if _, err = lease.Advance(enrollment, q.Result(&bad), now); err == nil {
+			t.Fatal("accepted a substitute toolchain")
+		}
+		built, err := lease.Advance(enrollment, result, now)
+		if err != nil || built.Artifact != nil || built.Claimable(now) || !built.LeaseUntil.IsZero() {
+			t.Fatal("invalid built state", err)
+		}
+		st := state
+		st.Deliveries = []domain.Delivery{built}
+		records := RunEvidence{Run: r, Records: []RecordedTransition{{Delivery: lease, Receipt: claim}, {Delivery: built, Receipt: sign(result)}}}
+		w, err := st.project(t.Context(), r.Scope.TenantID, []RunEvidence{records})
+		if err != nil || len(w.Flows) != 1 || w.Flows[0].Stages[buildStage].State != "SUCCEEDED" || w.Flows[0].Stages[publishStage].State != "BLOCKED" || w.Flows[0].Reason != "PUBLICATION_AUTHORIZATION_REQUIRED" {
+			t.Fatal("unexpected publication", err)
+		}
+		result.Task = domain.ContentDigest([]byte("other-lease"))
+		records.Records[1].Receipt = sign(result)
+		if _, err = st.project(t.Context(), r.Scope.TenantID, []RunEvidence{records}); err == nil {
+			t.Fatal("accepted signature from a different lease")
+		}
+		st.Deliveries = []domain.Delivery{lease}
+		records.Records = records.Records[:1]
+		auth := port.Authorization{TenantID: r.Scope.TenantID, Subject: devops.SubjectRef{Kind: devops.SubjectUser, ID: "writer"}, DecisionID: "write", Action: iam.ActionDevOpsPipelineActivate, Resource: iam.ResourceReference{Kind: iam.ResourcePipeline, ID: string(r.PipelineID)}, RequestID: "order", CorrelationID: "test"}
+		ledger := Ledger{Store: &changeArchive{now: st, evidence: records}}
+		publish := domain.Transition{RunID: r.ID, Commit: candidate.Commit, Phase: domain.Publishing, Expected: lease.Version}
+		for _, s := range []domain.SignedTransition{claim, sign(publish), sign(result)} {
+			if _, err := ledger.Report(t.Context(), auth, r.PipelineID, s); !errors.Is(err, domain.ErrPublicationDenied) {
+				t.Fatal("user took over delegated build", err)
+			}
+		}
+	})
 	step := func(phase domain.DeliveryPhase, h domain.Handoff, v *domain.ArtifactVersion) {
 		t.Helper()
 		change := domain.Transition{RunID: r.ID, Commit: candidate.Commit, Phase: phase, Expected: d.Version, Handoff: h, Artifact: v}
@@ -526,7 +597,8 @@ func (s *routeAuthorityChange) BlockReadiness(_ context.Context, c RouteRenewal)
 	return nil
 }
 
-func TestRouteAttestationRequiresAuthorityAfterTheInstallationReplies(t *testing.T) {
+func assignedBuildRoute(t *testing.T) (Approval, domain.MainlineSource, ed25519.PrivateKey, RouteRenewal) {
+	t.Helper()
 	a, source := approvedSource(t)
 	pub, key, _ := ed25519.GenerateKey(nil)
 	signer := hex.EncodeToString(pub)
@@ -542,9 +614,14 @@ func TestRouteAttestationRequiresAuthorityAfterTheInstallationReplies(t *testing
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	b := iam.WorkloadRoleBinding{APIVersion: iam.APIVersion, Kind: "WorkloadRoleBinding", ID: iam.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: iam.AccountID(scope.TenantID), RoleID: "readiness",
 		Workload: iam.ResourceReference{Kind: iam.ResourceDevOpsDeliveryRoute, ID: id},
-		Template: iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 1, ContentDigest: domain.ContentDigest([]byte("heartbeat"))},
+		Template: iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 2, ContentDigest: domain.ContentDigest([]byte("heartbeat"))},
 		Status:   iam.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: now, UpdatedAt: now}
 	c := RouteRenewal{Route: r, Binding: b, Generation: 3, PoolVersion: 5, PoolGeneration: 9, Renewal: domain.ContentDigest([]byte("capacity"))}
+	return a, source, key, c
+}
+
+func TestRouteAttestationRequiresAuthorityAfterTheInstallationReplies(t *testing.T) {
+	_, _, key, c := assignedBuildRoute(t)
 	for _, tc := range []struct {
 		name    string
 		changed error
@@ -569,6 +646,129 @@ func TestRouteAttestationRequiresAuthorityAfterTheInstallationReplies(t *testing
 				t.Fatal("proof must reference the final decision for the signed route")
 			}
 		})
+	}
+}
+
+// A signed answer can outlive one of the two independently revocable
+// grants. Only an authorization for this change at commit may advance it.
+type buildRevocation struct {
+	routeAuthorityChange
+	offer                               BuildOffer
+	deny                                iam.Action
+	afterExchange, contacted, committed bool
+}
+
+func (s *buildRevocation) PendingBuild(_ context.Context, p ReadinessProof) (BuildOffer, error) {
+	s.offer.Readiness = p
+	s.offer.Request.Challenge = p.Challenge
+	s.offer.Request.Proof = p.Report
+	return s.offer, nil
+}
+func (s *buildRevocation) ConfigureBuild(context.Context, domain.DeliveryRoute, iam.Action, iam.WorkloadRoleBinding) error {
+	panic("cannot rebind while dispatching")
+}
+func (s *buildRevocation) AuthorizeTask(ctx context.Context, b iam.WorkloadRoleBinding, a iam.Action, digest string) (iam.AuthorizationDecision, error) {
+	if s.deny == a && s.contacted == s.afterExchange {
+		return iam.AuthorizationDecision{}, port.ErrActionDenied
+	}
+	d, err := s.AuthorizeWorkload(ctx, b, a)
+	d.CorrelationID = "slot-" + digest[len("sha256:"):]
+	d.RequestID = d.CorrelationID + "-decision"
+	return d, err
+}
+func (s *buildRevocation) sign(c domain.Transition) *domain.SignedTransition {
+	return &domain.SignedTransition{Change: c, Signature: hex.EncodeToString(ed25519.Sign(s.key, c.SigningBytes(s.offer.Readiness.Claim.Route.Assignment.Enrollment)))}
+}
+func (s *buildRevocation) ExchangeBuild(_ context.Context, q domain.BuildRequest) (domain.BuildReply, error) {
+	s.contacted = true
+	c := q.ClaimStatement()
+	if q.Claim != nil {
+		digest := domain.ContentDigest([]byte("freight"))
+		c = q.Result(&domain.BuildEvidence{SourceDigest: digest, BinaryDigest: digest, ManifestDigest: digest, Toolchain: devops.Go126OfflineToolchainImageDigest})
+	}
+	return domain.BuildReply{Transition: s.sign(c)}, nil
+}
+func (s *buildRevocation) CommitBuild(_ context.Context, o BuildOffer, reply domain.SignedTransition, d iam.AuthorizationDecision) error {
+	s.committed = true
+	return nil
+}
+
+func TestRevokeDuringMainlineExchange(t *testing.T) {
+	a, src, key, c := assignedBuildRoute(t)
+	head := src.Run.Input.Change
+	grant := func(name, hexDigit string) iam.WorkloadRoleBinding {
+		v := c.Binding
+		v.ID = iam.WorkloadRoleBindingID("wrb-" + strings.Repeat(hexDigit, 64))
+		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-build-" + name), Version: 1, ContentDigest: domain.ContentDigest([]byte(name))}
+		v.RoleID = iam.RoleID(name)
+		return v
+	}
+	offer := BuildOffer{Claim: grant("claim", "2"), Receipt: grant("receipt", "3")}
+	offer.Request = domain.BuildRequest{Version: 1, Source: src, PoolVersion: c.PoolVersion, ClaimDigest: domain.ContentDigest([]byte(offer.Claim.ID)), ReceiptDigest: domain.ContentDigest([]byte(offer.Receipt.ID)),
+		Candidate: domain.Candidate{RunID: src.Run.ID, Head: head.HeadCommit, Base: head.TrustedBaseCommit, Number: head.Number, Revision: src.Run.Input.PipelineRevisionDigest, Input: src.Run.InputDigest, Binding: src.Run.Input.RepositoryBindingDigest, MergeID: "merge", PushID: "push", Commit: a.MergeCommit}}
+	for _, tc := range []struct {
+		name          string
+		deny          iam.Action
+		result, after bool
+	}{
+		{"claim", "", false, false}, {"result", "", true, false},
+		{"claim withdrawn", iam.ActionDevOpsRouteBuildClaim, false, false}, {"receipt withdrawn", iam.ActionDevOpsRouteBuildReceipt, false, false},
+		{"claim revoked before commit", iam.ActionDevOpsRouteBuildClaim, false, true}, {"receipt revoked before commit", iam.ActionDevOpsRouteBuildReceipt, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &buildRevocation{routeAuthorityChange: routeAuthorityChange{key: key}, offer: offer, deny: tc.deny, afterExchange: tc.after}
+			l := Ledger{Delegations: s, Heartbeats: s, Renewals: s, Attestations: s, Readiness: s, BuildRoutes: s, Builder: s}
+			if err := l.renewRoute(t.Context(), c); err != nil || s.saved == nil {
+				t.Fatal("missing signed route", err)
+			}
+			if tc.result {
+				s.offer.Readiness = *s.saved
+				q := &s.offer.Request
+				q.Challenge = s.saved.Challenge
+				q.Claim = s.sign(q.ClaimStatement())
+				q.Until = time.Now().UTC().Add(time.Minute)
+			}
+			err := l.advanceBuild(t.Context(), *s.saved)
+			if tc.deny == "" {
+				if err != nil || !s.committed || !s.contacted {
+					t.Fatal("valid build refused", err)
+				}
+			} else if !errors.Is(err, port.ErrActionDenied) || s.committed || s.contacted != tc.after {
+				t.Fatalf("unsafe build decision: contacted=%v committed=%v err=%v", s.contacted, s.committed, err)
+			}
+		})
+	}
+}
+
+func TestBuildDecisionCannotCrossPurposeAttemptOrAuthorizationPoint(t *testing.T) {
+	b := iam.WorkloadRoleBinding{AccountID: "tenant", RoleID: "build", Workload: iam.ResourceReference{Kind: iam.ResourceDevOpsDeliveryRoute, ID: "route-" + strings.Repeat("a", 64)}}
+	o := BuildOffer{Claim: b, Receipt: b, Request: domain.BuildRequest{Version: 1}}
+	for _, action := range []iam.Action{iam.ActionDevOpsRouteBuildClaim, iam.ActionDevOpsRouteBuildReceipt} {
+		var auth routeAuthorityChange
+		d, err := auth.AuthorizeWorkload(t.Context(), b, action)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := "slot-" + o.decisionKey(action, "commit")[len("sha256:"):]
+		d.RequestID = key + "-decision"
+		d.CorrelationID = key
+		now := d.DecidedAt
+		if !o.accepts(action, "commit", d, now) {
+			t.Fatal("fresh role decision refused", action)
+		}
+		retry := o
+		retry.Request.Version++
+		other := iam.ActionDevOpsRouteBuildClaim
+		if action == other {
+			other = iam.ActionDevOpsRouteBuildReceipt
+		}
+		if retry.accepts(action, "commit", d, now) || o.accepts(other, "commit", d, now) || o.accepts(action, "dispatch", d, now) || o.accepts(action, "commit", d, now.Add(6*time.Second)) {
+			t.Fatal("misapplied a decision", action)
+		}
+		d.CorrelationID = "an-unrelated-lease"
+		if o.accepts(action, "commit", d, now) {
+			t.Fatal("accepted decision from another authorization")
+		}
 	}
 }
 

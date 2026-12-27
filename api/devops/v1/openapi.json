@@ -121,6 +121,34 @@
         ],
         "type": "object"
       },
+      "BuildEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "binaryDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "manifestDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "sourceDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "toolchain": {
+            "const": "sha256:07558d5472e9acb5fc5656b485e963602e925e00111b8ad676a804306e711ba3",
+            "type": "string"
+          }
+        },
+        "required": [
+          "binaryDigest",
+          "manifestDigest",
+          "sourceDigest",
+          "toolchain"
+        ],
+        "type": "object"
+      },
       "ChangeAction": {
         "enum": [
           "OPENED",
@@ -598,6 +626,7 @@
               "NOT_ENROLLED",
               "AWAITING_MERGE",
               "JOINT_RELEASE_PENDING",
+              "PUBLICATION_AUTHORIZATION_REQUIRED",
               "EXECUTOR_PAUSED",
               "EXECUTOR_OFFLINE",
               "EXECUTOR_NOT_READY",
@@ -703,6 +732,7 @@
               {
                 "enum": [
                   "PENDING",
+                  "BUILT",
                   "BUILDING",
                   "PUBLISHING",
                   "PUBLISHED",
@@ -919,7 +949,6 @@
           },
           "phase": {
             "enum": [
-              "PENDING",
               "BUILDING",
               "PUBLISHING",
               "PUBLISHED",
@@ -1267,6 +1296,18 @@
       },
       "MainlineDelivery": {
         "additionalProperties": false,
+        "else": {
+          "properties": {
+            "build": false
+          }
+        },
+        "if": {
+          "properties": {
+            "phase": {
+              "const": "BUILT"
+            }
+          }
+        },
         "properties": {
           "artifact": {
             "$ref": "#/components/schemas/ArtifactVersion"
@@ -1275,6 +1316,9 @@
             "maximum": 9007199254740991,
             "minimum": 0,
             "type": "integer"
+          },
+          "build": {
+            "$ref": "#/components/schemas/BuildEvidence"
           },
           "candidate": {
             "$ref": "#/components/schemas/MainlineCandidate"
@@ -1291,6 +1335,7 @@
           "phase": {
             "enum": [
               "PENDING",
+              "BUILT",
               "BUILDING",
               "PUBLISHING",
               "PUBLISHED",
@@ -1320,6 +1365,15 @@
           "phase",
           "version"
         ],
+        "then": {
+          "properties": {
+            "artifact": false,
+            "handoff": false
+          },
+          "required": [
+            "build"
+          ]
+        },
         "type": "object"
       },
       "MainlineInput": {
@@ -2363,7 +2417,8 @@
               1,
               2,
               3,
-              4
+              4,
+              5
             ],
             "type": "integer"
           }
@@ -2771,7 +2826,8 @@
               2,
               3,
               4,
-              5
+              5,
+              6
             ],
             "type": "integer"
           }
@@ -2836,7 +2892,8 @@
               3,
               4,
               5,
-              6
+              6,
+              7
             ],
             "type": "integer"
           }
@@ -2927,7 +2984,8 @@
               1,
               2,
               3,
-              4
+              4,
+              5
             ],
             "type": "integer"
           }
@@ -3690,6 +3748,7 @@
               {
                 "enum": [
                   "PENDING",
+                  "BUILT",
                   "BUILDING",
                   "PUBLISHING",
                   "PUBLISHED",
@@ -4662,6 +4721,377 @@
         ],
         "type": "object"
       },
+      "RouteBuildClaimPlan": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "bindingId": false,
+              "status": {
+                "const": "UNBOUND"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "ACTIVE"
+              }
+            },
+            "required": [
+              "status",
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "assignmentVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "executorId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "package": {
+            "type": "string"
+          },
+          "permission": {
+            "enum": [
+              "devops.delivery-route.build.claim"
+            ],
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "profileDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "registryPin": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "repository": {
+            "pattern": "^team/[a-z0-9]+([._-][a-z0-9]+)*$",
+            "type": "string"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "sessionSeconds": {
+            "const": 60,
+            "type": "integer"
+          },
+          "sourceConnectionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "status": {
+            "enum": [
+              "UNBOUND",
+              "ACTIVE"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DeliveryTarget"
+          },
+          "template": {
+            "$ref": "#/components/schemas/RouteBuildClaimTemplate"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assignmentVersion",
+          "executorId",
+          "package",
+          "permission",
+          "pipelineId",
+          "profileDigest",
+          "projectId",
+          "registryPin",
+          "repository",
+          "repositoryBindingId",
+          "revisionDigest",
+          "sessionSeconds",
+          "sourceConnectionId",
+          "status",
+          "template",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RouteBuildClaimTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "contentDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "devops.delivery-route-build-claim"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contentDigest",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "RouteBuildCommand": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "action": {
+                "const": "BIND"
+              },
+              "bindingId": false
+            },
+            "required": [
+              "templateDigest"
+            ]
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "REVOKE"
+              },
+              "templateDigest": false
+            },
+            "required": [
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "BIND",
+              "REVOKE"
+            ],
+            "type": "string"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "templateDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedVersion",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RouteBuildReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ACTIVE",
+              "REVOKED"
+            ],
+            "type": "string"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bindingId",
+          "status",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RouteBuildReceiptPlan": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "bindingId": false,
+              "status": {
+                "const": "UNBOUND"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "ACTIVE"
+              }
+            },
+            "required": [
+              "status",
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "assignmentVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "executorId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "package": {
+            "type": "string"
+          },
+          "permission": {
+            "enum": [
+              "devops.delivery-route.build.receipt"
+            ],
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "profileDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "registryPin": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "repository": {
+            "pattern": "^team/[a-z0-9]+([._-][a-z0-9]+)*$",
+            "type": "string"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "sessionSeconds": {
+            "const": 60,
+            "type": "integer"
+          },
+          "sourceConnectionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "status": {
+            "enum": [
+              "UNBOUND",
+              "ACTIVE"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DeliveryTarget"
+          },
+          "template": {
+            "$ref": "#/components/schemas/RouteBuildReceiptTemplate"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assignmentVersion",
+          "executorId",
+          "package",
+          "permission",
+          "pipelineId",
+          "profileDigest",
+          "projectId",
+          "registryPin",
+          "repository",
+          "repositoryBindingId",
+          "revisionDigest",
+          "sessionSeconds",
+          "sourceConnectionId",
+          "status",
+          "template",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RouteBuildReceiptTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "contentDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "devops.delivery-route-build-receipt"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contentDigest",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
       "RouteDelegationCommand": {
         "additionalProperties": false,
         "oneOf": [
@@ -5234,7 +5664,10 @@
             "type": "string"
           },
           "version": {
-            "const": 1,
+            "enum": [
+              1,
+              2
+            ],
             "type": "integer"
           }
         },
@@ -5287,7 +5720,8 @@
           "version": {
             "enum": [
               1,
-              2
+              2,
+              3
             ],
             "type": "integer"
           }
@@ -6193,6 +6627,262 @@
           }
         },
         "summary": "Read recent verification, publication and artifact history"
+      }
+    },
+    "/v1/pipelines/{pipelineId}/delivery-build-claim": {
+      "get": {
+        "operationId": "planRouteBuildClaim",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteBuildClaimPlan"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect one delegated mainline build claim permission"
+      },
+      "post": {
+        "description": "Use one Idempotency-Key per purpose and intent. Confirm the assignment version, workload and either the template digest (BIND) or binding ID (REVOKE). Both independent grants are required. Neither permits publication or deployment.",
+        "operationId": "delegateRouteBuildClaim",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteBuildCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteBuildReceipt"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Manage authorization for a mainline build claim only"
+      }
+    },
+    "/v1/pipelines/{pipelineId}/delivery-build-receipt": {
+      "get": {
+        "operationId": "planRouteBuildReceipt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteBuildReceiptPlan"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect one delegated mainline build receipt permission"
+      },
+      "post": {
+        "description": "Use one Idempotency-Key per purpose and intent. Confirm the assignment version, workload and either the template digest (BIND) or binding ID (REVOKE). Both independent grants are required. Neither permits publication or deployment.",
+        "operationId": "delegateRouteBuildReceipt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteBuildCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteBuildReceipt"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Manage authorization for a mainline build receipt only"
       }
     },
     "/v1/pipelines/{pipelineId}/delivery-delegation": {

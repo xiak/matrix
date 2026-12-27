@@ -70,5 +70,9 @@ go_test(
     name = "migrations_test",
     srcs = ["source_test.go"],
     embed = [":migrations"],
-    deps = ["//api/iam/v1:iam"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//app/service/internal/postgresmigration",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
 )

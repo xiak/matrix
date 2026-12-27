@@ -16,13 +16,15 @@ func TestDeliveryRechecksAuthorizationAndConfirmsOriginalDigest(t *testing.T) {
 	var writes, confirmed, builds int
 	revoked, lost, unavailable := false, true, false
 	service := Service{
-		Current: func(context.Context) (Approval, Source, error) {
+		Current: func(context.Context) (Approval, domain.MainlineSource, error) {
 			if revoked && builds != 0 {
-				return Approval{}, Source{}, errors.New("revoked")
+				return Approval{}, domain.MainlineSource{}, errors.New("revoked")
 			}
 			return a, s, nil
 		},
-		Fetch: func(context.Context, Source, string) ([]byte, error) { return []byte("verified tree"), nil },
+		Fetch: func(context.Context, domain.MainlineSource, string) ([]byte, error) {
+			return []byte("verified tree"), nil
+		},
 		Build: func(context.Context, []byte) ([]byte, error) { builds++; return []byte("static executable"), nil },
 		Package: func(i domain.MainlineInput, b []byte) (string, func(context.Context, bool) error, error) {
 			return domain.ContentDigest(b), func(_ context.Context, write bool) error {
@@ -68,12 +70,12 @@ func TestDeliveryRechecksAuthorizationAndConfirmsOriginalDigest(t *testing.T) {
 	}
 }
 
-func approvedSource(t *testing.T) (Approval, Source) {
+func approvedSource(t *testing.T) (Approval, domain.MainlineSource) {
 	t.Helper()
 	return approvedRepository(t, "one", "42", "team/sample")
 }
 
-func approvedRepository(t *testing.T, name, external, repository string) (Approval, Source) {
+func approvedRepository(t *testing.T, name, external, repository string) (Approval, domain.MainlineSource) {
 	t.Helper()
 	check := func(err error) {
 		t.Helper()
@@ -109,7 +111,7 @@ func approvedRepository(t *testing.T, name, external, repository string) (Approv
 		r, err = domain.AdvancePipelineRun(r, state, reason, r.UpdatedAt.Add(time.Second))
 		check(err)
 	}
-	return Approval{Destination: domain.Destination{Scope: scope, ProjectID: r.ProjectID, PipelineID: r.PipelineID, RevisionDigest: r.Input.PipelineRevisionDigest, RegistryPin: domain.ContentDigest([]byte("cert")), Repository: "team/service"}, RunID: r.ID, MergeCommit: strings.Repeat("a", 40)}, Source{r, active.Pipeline, b, c}
+	return Approval{Destination: domain.Destination{Scope: scope, ProjectID: r.ProjectID, PipelineID: r.PipelineID, RevisionDigest: r.Input.PipelineRevisionDigest, RegistryPin: domain.ContentDigest([]byte("cert")), Repository: "team/service"}, RunID: r.ID, MergeCommit: strings.Repeat("a", 40)}, domain.MainlineSource{Run: r, Pipeline: active.Pipeline, Binding: b, Connection: c}
 }
 
 func TestElasticDispatchScalesDrainsAndRejectsLateCompletion(t *testing.T) {

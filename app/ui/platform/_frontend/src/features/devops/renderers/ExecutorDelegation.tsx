@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { Activity, CheckCircle2, GitPullRequest, RefreshCw, Shield, TriangleAlert } from "lucide-react";
+import { Activity, CheckCircle2, GitPullRequest, Hammer, RefreshCw, Shield, TriangleAlert } from "lucide-react";
 import { Badge, Button, Dialog, Spinner } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
@@ -42,6 +42,7 @@ export function DeliveryDelegation(props: DeliveryProps) {
   return <div key={JSON.stringify(identity)} className={styles.deliveryActions}>
     <GrantDialog {...props} heartbeat={false} />
     <GrantDialog {...props} heartbeat />
+    <VerificationDialog {...props} />
   </div>;
 }
 
@@ -211,8 +212,8 @@ function GrantDialog(props: (Props | DeliveryProps) & { heartbeat: boolean }) {
   }}>
     <Button size="small" variant="ghost" aria-haspopup="dialog" disabled={delivery && props.pending}
       data-action={entry} aria-label={title} onClick={() => void run()}>
-      <Icon aria-hidden />{delivery && heartbeat
-        ? <><span className={styles.full}>{title}</span><span className={styles.compact}>{renewal("short")}</span></>
+      <Icon aria-hidden />{delivery
+        ? <><span className={styles.full}>{title}</span><span className={styles.compact}>{heartbeat ? renewal("short") : route("short")}</span></>
         : title}
     </Button>
     {state && <Dialog open title={title} onClose={dismiss} closeLabel={scope("close")} busy={!!posting}
@@ -281,15 +282,21 @@ function GrantDialog(props: (Props | DeliveryProps) & { heartbeat: boolean }) {
   </div>;
 }
 
-function VerificationDialog(props: Props) {
-  const t = useTranslations("PipelineConsole.poolVerification");
+function VerificationDialog(props: Props | DeliveryProps) {
+  const build = "timeline" in props;
+  const t = useTranslations(build ? "PipelineConsole.deliveryBuild" : "PipelineConsole.poolVerification");
+  const route = useTranslations("PipelineConsole.deliveryDelegation");
   const common = useTranslations("PipelineConsole.delegation");
-  const claim = useGrant({ ...props, purpose: "claim" });
-  const receipt = useGrant({ ...props, purpose: "receipt" });
+  const claim = useGrant(build ? { ...props, purpose: "build-claim" } : { ...props, purpose: "claim" });
+  const receipt = useGrant(build ? { ...props, purpose: "build-receipt" } : { ...props, purpose: "receipt" });
   const pending = claim.confirm ? claim : receipt.confirm ? receipt : undefined;
   const busy = !!(claim.posting || receipt.posting);
-  const { policy, capacity } = props.catalog;
+  const prefix = build ? "build" : "pool";
+  const Icon = build ? Hammer : GitPullRequest;
   const mismatch = claim.plan && receipt.plan && (claim.plan.workloadId !== receipt.plan.workloadId ||
+    ("pipelineId" in claim.plan && "pipelineId" in receipt.plan &&
+      (claim.plan.sourceConnectionId !== receipt.plan.sourceConnectionId ||
+       claim.plan.repositoryBindingId !== receipt.plan.repositoryBindingId)) ||
     (claim.plan.bindingId && claim.plan.bindingId === receipt.plan.bindingId));
 
   function queryBoth() {
@@ -312,21 +319,26 @@ function VerificationDialog(props: Props) {
     event.stopPropagation();
     if (!event.repeat) dismiss();
   }}>
-    <Button size="small" variant="ghost" aria-haspopup="dialog" data-action="pool-verification" onClick={queryBoth}>
-      <GitPullRequest aria-hidden />{t("title")}
+    <Button size="small" variant="ghost" aria-haspopup="dialog" disabled={build && props.pending}
+      data-action={build ? "delivery-build" : "pool-verification"} aria-label={t("title")} onClick={queryBoth}>
+      <Icon aria-hidden />{build
+        ? <><span className={styles.full}>{t("title")}</span><span className={styles.compact}>{t("short")}</span></>
+        : t("title")}
     </Button>
     {(claim.state || receipt.state) && <Dialog open title={t("title")} closeLabel={t("close")} busy={busy} onClose={dismiss}>
       <div className={styles.delegationBody}>
         <div className={styles.poolHeading}>
-          <div><strong>{policy.id}</strong><p>{common("source")} · {capacity.sourceConnectionId}</p></div>
+          {build ? <div><strong>{props.timeline.pipelineId}</strong>
+            <p>{route("assignment", { name: props.timeline.projectId, version: props.timeline.executor!.version })}</p>
+          </div> : <div><strong>{props.catalog.policy.id}</strong><p>{common("source")} · {props.catalog.capacity.sourceConnectionId}</p></div>}
         </div>
         <p>{t("scope", { seconds: 60 })}</p>
         {mismatch ? <>
           <p role="alert" className={styles.delegationNotice}><TriangleAlert aria-hidden />{t("mismatch")}</p>
-          <Button variant="secondary" data-pool-action="REFRESH" onClick={queryBoth}>{common("refresh")}</Button>
+          <Button variant="secondary" {...{ ["data-" + prefix + "-action"]: "REFRESH" }} onClick={queryBoth}>{common("refresh")}</Button>
         </> : <>
-          <VerificationRow purpose="claim" grant={claim} locked={busy || !!receipt.confirm} />
-          <VerificationRow purpose="receipt" grant={receipt} locked={busy || !!claim.confirm} />
+          <VerificationRow prefix={prefix} purpose="claim" grant={claim} locked={busy || !!receipt.confirm || (build && receipt.state === "loading")} />
+          <VerificationRow prefix={prefix} purpose="receipt" grant={receipt} locked={busy || !!claim.confirm || (build && claim.state === "loading")} />
         </>}
         {props.salesClosed && <p role="status">{common("closed")}</p>}
       </div>
@@ -334,14 +346,16 @@ function VerificationDialog(props: Props) {
   </div>;
 }
 
-function VerificationRow({ purpose, grant, locked }: {
-  purpose: VerificationPurpose; grant: ReturnType<typeof useGrant>; locked: boolean;
+function VerificationRow({ prefix, purpose, grant, locked }: {
+  prefix: "pool" | "build"; purpose: VerificationPurpose; grant: ReturnType<typeof useGrant>; locked: boolean;
 }) {
-  const t = useTranslations("PipelineConsole.poolVerification");
+  const labels = useTranslations(prefix === "build" ? "PipelineConsole.deliveryBuild" : "PipelineConsole.poolVerification");
+  const t = useTranslations("PipelineConsole.verificationActions");
   const common = useTranslations("PipelineConsole.delegation");
   const { state, plan, posting, confirm, setConfirm, closed, run } = grant;
-  const title = t(`${purpose}.title`);
+  const title = labels(`${purpose}.title`);
   const titleId = useId();
+  const data = (key: string, value: string) => ({ [`data-${prefix}-${key}`]: value });
   const action = plan?.status === "ACTIVE" ? "REVOKE" : "BIND";
   const cancel = useRef<HTMLButtonElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -358,30 +372,30 @@ function VerificationRow({ purpose, grant, locked }: {
     }
   }, [confirm, posting, state]);
 
-  return <section aria-labelledby={titleId} data-pool-purpose={purpose} className={styles.delegationScope}>
+  return <section aria-labelledby={titleId} {...data("purpose", purpose)} className={styles.delegationScope}>
     <div className={styles.poolHeading}>
       <div className={styles.verificationHeading}>
         <strong id={titleId}>{title}</strong>
-        {plan && <Badge role="status" data-pool-status={plan.status} status={plan.status === "ACTIVE" ? "info" : "neutral"}>{common(plan.status)}</Badge>}
+        {plan && <Badge role="status" {...data("status", plan.status)} status={plan.status === "ACTIVE" ? "info" : "neutral"}>{common(plan.status)}</Badge>}
       </div>
-      <Button ref={refresh} data-pool-action="REFRESH" variant="ghost" size="large" iconOnly disabled={locked || !!confirm || state === "loading"}
+      <Button ref={refresh} {...data("action", "REFRESH")} variant="ghost" size="large" iconOnly disabled={locked || !!confirm || state === "loading"}
         aria-label={t("refresh", { name: title })} title={t("refresh", { name: title })}
         onClick={() => { restore.current = "refresh"; void run(); }}><RefreshCw aria-hidden /></Button>
     </div>
     {confirm ? <p role="alert" className={styles.delegationNotice}>
       <TriangleAlert aria-hidden />{t(`impact.${action}`, { name: title })}
-    </p> : <p>{t(`${purpose}.description`)}</p>}
+    </p> : <p>{labels(`${purpose}.description`)}</p>}
     {typeof state === "string" ? <p role={state === "loading" ? "status" : "alert"} className={styles.delegationNotice}>
       {state === "loading" ? <Spinner /> : <TriangleAlert aria-hidden />}{common(state)}
     </p> : state && <>
       {state.retry && !closed(action) && <p role="status">{common("retry", { action: t(action) })}</p>}
       {confirm ? <div className={styles.verificationButtons}>
         <Button ref={cancel} variant="secondary" onClick={() => setConfirm(undefined)}>{common("cancel")}</Button>
-        <Button data-pool-confirm={action} aria-describedby={titleId} variant={action === "REVOKE" ? "danger" : "primary"} disabled={closed(action)}
+        <Button {...data("confirm", action)} aria-describedby={titleId} variant={action === "REVOKE" ? "danger" : "primary"} disabled={closed(action)}
           onClick={() => { restore.current = "refresh"; void run(action); }}>{t(`confirm.${action}`)}</Button>
       </div> : <div className={styles.verificationActions}>
         <GrantDetails plan={state.plan} title={common("details")} />
-        <Button ref={trigger} data-pool-action={action} aria-describedby={titleId} variant="secondary" disabled={locked || closed(action)}
+        <Button ref={trigger} {...data("action", action)} aria-describedby={titleId} variant="secondary" disabled={locked || closed(action)}
           loading={posting === action} onClick={() => setConfirm(action)}>{t(action)}</Button>
       </div>}
     </>}
@@ -394,7 +408,7 @@ function GrantDetails({ plan, title, compact }: { plan: Plan; title: string; com
   return <details className={styles.delegationDetails}>
     <summary>{title}</summary>
     {compact && <p>{("pipelineId" in plan ? route : t)("hint", { seconds: plan.sessionSeconds })}</p>}
-    {plan.permission === "devops.delivery-route.heartbeat" && <DeliveryScope plan={plan} />}
+    {"pipelineId" in plan && plan.permission !== "devops.delivery-route.discover" && <DeliveryScope plan={plan} />}
     <dl>
       {"pipelineId" in plan && <DeliveryReferences plan={plan} />}
       <div><dt>{t("permission")}</dt><dd><code>{plan.permission}</code></dd></div>

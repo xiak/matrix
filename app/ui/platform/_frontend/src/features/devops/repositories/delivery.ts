@@ -10,6 +10,7 @@ type Destination = {
   package?: string; revisionDigest: string; registryPin?: string;
 };
 type Candidate = { inputDigest?: string; runId: string; changeNumber: number; headCommit: string; mergeCommit: string; revisionDigest: string };
+type BuildResult = { sourceDigest: string; binaryDigest: string; manifestDigest: string; toolchain: string };
 export type Artifact = {
   id: string; manifestDigest: string; input: {
     inputDigest?: string; runId: string; mergeCommit: string; destination: Destination; sourceDigest?: string; toolchain?: string;
@@ -41,21 +42,25 @@ export type Timeline = {
   enrollment?: { destination: Destination; target?: { applicationId: string; deploymentId: string; component: string; generation: number; resourceVersion: number } };
   checks: { runId: string; state: typeof states[number]; changeNumber: number; headCommit: string; updatedAt: string }[];
   rollbackRequest?: { runId: string; version: number; artifactId: string; deploymentId: string; generation: number; previousRevisionId: string };
-  deliveries: { version: number; candidate: Candidate; phase: typeof phases[number]; attempt: number; observedAt: string; artifact?: Artifact; handoff?: ApplicationDelivery }[];
+  deliveries: Delivery[];
   artifacts: Artifact[];
 };
 
 export const states = ["QUEUED", "FETCHING", "VERIFYING", "REPORTING", "SUCCEEDED", "FAILED", "CANCELLED", "RECONCILING", "MANUAL_INTERVENTION"] as const;
-export const phases = ["PENDING", "BUILDING", "PUBLISHING", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "PUBLISHED",
+export const phases = ["PENDING", "BUILDING", "BUILT", "PUBLISHING", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "PUBLISHED",
   "DEPLOYING", "DEPLOYED", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK", "ROLLBACK_FAILED"] as const;
 type DeliveryPhase = typeof phases[number];
-type Delivery = Timeline["deliveries"][number];
+type Delivery = { version: number; candidate: Candidate; attempt: number; observedAt: string } & (
+  | { phase: "BUILT"; build: BuildResult; artifact?: never; handoff?: never }
+  | { phase: Exclude<DeliveryPhase, "BUILT">; build?: never; artifact?: Artifact; handoff?: ApplicationDelivery }
+);
 type Target = NonNullable<Timeline["enrollment"]>["target"];
 export const stages = ["CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"] as const;
 const stageStates = ["WAITING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED", "SKIPPED"] as const;
 const reasons = ["CHECK_FAILED", "CHECK_CANCELLED", "MANUAL_INTERVENTION", "REPLAY_ONLY", "REVISION_CHANGED",
   "NOT_ENROLLED", "AWAITING_MERGE", "EXECUTOR_PAUSED", "EXECUTOR_OFFLINE", "EXECUTOR_NOT_READY", "BUILD_FAILED",
-  "PUBLISH_FAILED", "SUPERSEDED", "DEPLOY_FAILED", "ROLLBACK_REQUESTED", "ROLLBACK_FAILED", "JOINT_RELEASE_PENDING"] as const;
+  "PUBLISH_FAILED", "SUPERSEDED", "DEPLOY_FAILED", "ROLLBACK_REQUESTED", "ROLLBACK_FAILED", "JOINT_RELEASE_PENDING",
+  "PUBLICATION_AUTHORIZATION_REQUIRED"] as const;
 export type ChangeFlow = {
   runId: string; changeNumber: number; headCommit: string; revisionDigest: string;
   checkState: typeof states[number]; startedAt: string; updatedAt: string; completedAt?: string;
@@ -104,6 +109,10 @@ function checkFlow(flow: ChangeFlow, item?: Delivery, target?: Target) {
       steps.some((step, index) => step.key !== stages[index] || !stageStates.includes(step.state)) ||
       !Array.isArray(history) || history.length > 13 || history.length !== (item?.version ?? 0)) reject();
 
+  if ((reason === "PUBLICATION_AUTHORIZATION_REQUIRED") !== (item?.phase === "BUILT")) reject();
+  if (item?.phase === "BUILT" && steps.some(({ key, state }) =>
+    (key === "BUILD" && state !== "SUCCEEDED") || (key === "PUBLISH" && state !== "BLOCKED") ||
+    ((key === "DEPLOY" || key === "ROLLBACK") && !["SKIPPED", "WAITING", "BLOCKED"].includes(state)))) reject();
   if (item) {
     const { candidate } = item;
     const last = history.at(-1);
@@ -115,6 +124,8 @@ function checkFlow(flow: ChangeFlow, item?: Delivery, target?: Target) {
   let deployed: ApplicationDelivery | undefined;
   for (const [index, event] of history.entries()) {
     checkHandoff(event.phase, event.handoff, target);
+    if ("build" in event || (event.phase === "BUILT" &&
+        (history[index - 1]?.phase !== "BUILDING" || history[index - 1]?.attempt !== event.attempt))) reject();
     if (event.phase === "DEPLOYED" || event.phase === "DEPLOY_FAILED") deployed = event.handoff;
     if (event.phase.startsWith("ROLL") && (!deployed || event.handoff?.sourceGeneration !== deployed.sourceGeneration ||
         event.handoff.previousRevisionId !== deployed.previousRevisionId || event.handoff.expectedResourceVersion !== deployed.observedResourceVersion)) reject();
@@ -143,6 +154,11 @@ function validArtifact(artifact: Artifact, tenant: string, project: string, pipe
 function checkDelivery(item: Delivery, tenant: string, project: string, pipeline: string, revision: string, target?: Target) {
   const c = item.candidate;
   const hosting = checkHandoff(item.phase, item.handoff, target);
+  const build = item.build;
+  if (item.phase === "BUILT") {
+    if (!build || Object.keys(build).length !== 4 ||
+        ![build.sourceDigest, build.binaryDigest, build.manifestDigest, build.toolchain].every((value) => valid(digest, value))) reject();
+  } else if (build !== undefined) reject();
   if (!phases.includes(item.phase) || !Number.isSafeInteger(item.attempt) || item.attempt < 0 || item.attempt > 3 ||
       !valid(run, c.runId) || c.revisionDigest !== revision || !positive(c.changeNumber) ||
       !valid(commit, c.headCommit) || !valid(commit, c.mergeCommit) || !timestamp(item.observedAt) ||
@@ -180,10 +196,11 @@ function checkChange(row: ProjectChange) {
 }
 
 // Check and delivery windows are independent. Only immutable run IDs join them.
-function checkFlows({ flows, checks, deliveries, rollbackRequest, enrollment }: Timeline) {
+function checkFlows({ flows, checks, deliveries, rollbackRequest, enrollment, artifacts }: Timeline) {
   if (!Array.isArray(flows) || flows.length > 48) reject();
   const byCheck = new Map(checks.map((check) => [check.runId, check]));
   const byDelivery = new Map(deliveries.map((item) => [item.candidate.runId, item]));
+  if (artifacts.some((artifact) => byDelivery.get(artifact.input.runId)?.phase === "BUILT")) reject();
   if (checks.length !== byCheck.size || deliveries.length !== byDelivery.size ||
       (rollbackRequest && rollbackRequest.runId !== deliveries[0]?.candidate.runId)) reject();
   for (const flow of flows) {

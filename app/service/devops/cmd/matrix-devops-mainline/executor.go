@@ -365,6 +365,14 @@ func (o operator) serve(ctx context.Context) error {
 		}
 	}
 	if a.env.Workers != nil {
+		var builds *buildStation
+		if a.env.Workers.Build != nil {
+			if a.env.Workers.Verification == nil {
+				return domain.ErrPublicationDenied
+			}
+			builds = newBuildStation(ctx)
+			defer builds.close()
+		}
 		if cfg := a.env.Workers; cfg.Verification != nil && (cfg.Heartbeat == nil || cfg.HostDirectory != "") {
 			return domain.ErrPublicationDenied
 		}
@@ -381,24 +389,31 @@ func (o operator) serve(ctx context.Context) error {
 		defer stop()
 		a.workers = pool
 		if a.env.Workers.Probe != nil {
-			stopProbes, err := a.operator.listenPoolEndpoint(a.env, key, executorgatewayhttp.NodeReportPath)
+			stopProbes, err := a.operator.listenPoolEndpoint(a.env, key, executorgatewayhttp.NodeReportPath, builds)
 			if err != nil {
 				return err
 			}
 			defer stopProbes()
 		}
 		if a.env.Workers.Heartbeat != nil {
-			stopHeartbeat, err := a.operator.listenPoolEndpoint(a.env, key, executorgatewayhttp.HeartbeatPath)
+			stopHeartbeat, err := a.operator.listenPoolEndpoint(a.env, key, executorgatewayhttp.HeartbeatPath, builds)
 			if err != nil {
 				return err
 			}
 			defer stopHeartbeat()
 			if a.env.Workers.Verification != nil {
-				stopVerification, err := a.operator.listenPoolEndpoint(a.env, key, executorgatewayhttp.VerificationWindowPath)
+				stopVerification, err := a.operator.listenPoolEndpoint(a.env, key, executorgatewayhttp.VerificationWindowPath, builds)
 				if err != nil {
 					return err
 				}
 				defer stopVerification()
+			}
+			if builds != nil {
+				stopBuild, err := a.operator.listenPoolEndpoint(a.env, key, executorgatewayhttp.RouteBuildPath, builds)
+				if err != nil {
+					return err
+				}
+				defer stopBuild()
 			}
 			// Even with MR polling enabled, never load a user token,
 			// publish, provision machines or start a local build engine.

@@ -71,6 +71,17 @@ func (p *PoolRoutes) ScheduleVerification(ctx context.Context, v domain.Verifica
 
 const HeartbeatPath = "/v1/pool/capacity-renewal"
 
+const RouteBuildPath = "/v1/pool/mainline-build"
+
+func (p *PoolRoutes) ExchangeBuild(ctx context.Context, q domain.BuildRequest) (domain.BuildReply, error) {
+	var result domain.BuildReply
+	if !p.Configured(q.Challenge.PoolID) {
+		return result, domain.ErrPublicationDenied
+	}
+	err := p.request(ctx, q.Challenge.PoolID, RouteBuildPath, 4096, q, &result)
+	return result, err
+}
+
 const RouteHeartbeatPath = "/v1/pool/delivery-readiness"
 
 // This channel only reaches the installation configured for the pool.

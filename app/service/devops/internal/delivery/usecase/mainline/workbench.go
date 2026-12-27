@@ -224,7 +224,14 @@ func (t Timeline) projectDelivery(f *ChangeFlow, d domain.Delivery, e RunEvidenc
 	if g.Target == (domain.DeliveryTarget{}) {
 		f.Stages[deployStage].State = "SKIPPED"
 	}
+	var task string
 	for _, record := range e.Records {
+		change := record.Receipt.Change
+		if change.Phase == domain.Building {
+			task = change.Task
+		} else if task != change.Task {
+			return errEvidence
+		}
 		if record.Receipt.Verify(*g) != nil {
 			return errEvidence
 		}
@@ -281,6 +288,10 @@ func (f *ChangeFlow) transition(p domain.DeliveryPhase) {
 	case domain.Building:
 		f.Stages[buildStage].State = "RUNNING"
 		f.Stages[publishStage].State = "BLOCKED"
+	case domain.Built:
+		f.Stages[buildStage].State = "SUCCEEDED"
+		f.Stages[publishStage].State = "BLOCKED"
+		f.Reason = "PUBLICATION_AUTHORIZATION_REQUIRED"
 	case domain.BuildFailed:
 		f.Stages[buildStage].State = "FAILED"
 		f.Reason = string(p)

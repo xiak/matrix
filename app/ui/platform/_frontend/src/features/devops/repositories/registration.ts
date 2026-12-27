@@ -8,8 +8,12 @@ type Starter = {
 };
 export type PoolPolicy = { id: string; parallelism: number; paused: boolean; version: number; nodeIds?: string; minNodes?: number; recycleSeconds?: number };
 export type VerificationPurpose = "claim" | "receipt";
-export type DeliveryPurpose = "observer" | "heartbeat";
-export type PoolPurpose = DeliveryPurpose | VerificationPurpose;
+const buildPermissions = {
+  "build-claim": "devops.delivery-route.build.claim",
+  "build-receipt": "devops.delivery-route.build.receipt"
+} as const;
+export type DeliveryPurpose = "observer" | "heartbeat" | keyof typeof buildPermissions;
+export type PoolPurpose = "observer" | "heartbeat" | VerificationPurpose;
 type DelegationPlan = {
   workloadId: string; sessionSeconds: 60;
 } & ({ status: "UNBOUND"; bindingId?: never } | { status: "ACTIVE"; bindingId: string });
@@ -24,11 +28,14 @@ type DeliveryScope = {
 };
 export type DeliveryHeartbeatPlan = DeliveryScope & HeartbeatStatus<"WAITING_POOL"> & {
   workloadId: string; sessionSeconds: 60; permission: "devops.delivery-route.heartbeat";
-  template: { id: "devops.delivery-route-heartbeat"; version: 1; contentDigest: string };
+  template: { id: "devops.delivery-route-heartbeat"; version: 1 | 2; contentDigest: string };
 };
 export type DeliveryGrantPlan = DeliveryHeartbeatPlan | (DeliveryScope & DelegationPlan & {
   permission: "devops.delivery-route.discover";
-  template: { id: "devops.delivery-route-observer"; version: 1 | 2; contentDigest: string };
+  template: { id: "devops.delivery-route-observer"; version: 1 | 2 | 3; contentDigest: string };
+}) | (DeliveryScope & DelegationPlan & {
+  permission: (typeof buildPermissions)[keyof typeof buildPermissions];
+  template: { id: `devops.delivery-route-build-${VerificationPurpose}`; version: 1; contentDigest: string };
 });
 export type DeliveryObservation = { assignmentVersion: number; paused: boolean; online: boolean; ready: boolean };
 export type DeliveryGrantReceipt = { workloadId: string; bindingId: string } & (
@@ -39,16 +46,16 @@ export type DeliveryGrantReceipt = { workloadId: string; bindingId: string } & (
 type PoolDelegationPlan = DelegationPlan & {
   poolId: string;
   permission: "devops.executor-pool.discover";
-  template: { id: "devops.executor-pool-observer"; version: 1 | 2 | 3 | 4 | 5 | 6; contentDigest: string };
+  template: { id: "devops.executor-pool-observer"; version: 1 | 2 | 3 | 4 | 5 | 6 | 7; contentDigest: string };
 };
 type VerificationPlan = DelegationPlan & {
   poolId: string;
   permission: `devops.executor-pool.${VerificationPurpose}`;
-  template: { id: `devops.executor-pool-${VerificationPurpose}`; version: 1 | 2 | 3 | 4; contentDigest: string };
+  template: { id: `devops.executor-pool-${VerificationPurpose}`; version: 1 | 2 | 3 | 4 | 5; contentDigest: string };
 };
 export type PoolHeartbeatPlan = HeartbeatStatus & {
   poolId: string; workloadId: string; sessionSeconds: 60; permission: "devops.executor-pool.heartbeat";
-  template: { id: "devops.executor-pool-heartbeat"; version: 1 | 2 | 3 | 4 | 5; contentDigest: string };
+  template: { id: "devops.executor-pool-heartbeat"; version: 1 | 2 | 3 | 4 | 5 | 6; contentDigest: string };
 };
 export type PoolGrantPlan = PoolDelegationPlan | PoolHeartbeatPlan | VerificationPlan;
 export type GrantPlan = PoolGrantPlan | DeliveryGrantPlan;
@@ -139,12 +146,16 @@ function checkDeliveryGrant(plan: DeliveryGrantPlan, timeline: Timeline, purpose
   }
   const fields = 16 + Number(!!target) + Number(plan.status === "ACTIVE");
   if (purpose === "heartbeat") {
-    if (plan.permission !== "devops.delivery-route.heartbeat" || plan.template.version !== 1 ||
+    if (plan.permission !== "devops.delivery-route.heartbeat" || ![1, 2].includes(plan.template.version) ||
         !validHeartbeat(plan) || Object.keys(plan).length !== fields + 1 + Number(plan.observedAt !== undefined)) {
       throw new Error("INVALID_DELIVERY_HEARTBEAT");
     }
-  } else if (plan.permission !== "devops.delivery-route.discover" || ![1, 2].includes(plan.template.version) ||
-      Object.keys(plan).length !== fields) throw new Error("INVALID_DELIVERY_DELEGATION");
+  } else {
+    const valid = purpose === "observer"
+      ? plan.permission === "devops.delivery-route.discover" && [1, 2, 3].includes(plan.template.version)
+      : plan.permission === buildPermissions[purpose] && plan.template.version === 1;
+    if (!valid || Object.keys(plan).length !== fields) throw new Error("INVALID_DELIVERY_DELEGATION");
+  }
   // A read made after the workspace opened must describe the exact saved assignment.
   if (plan.projectId !== timeline.projectId || plan.pipelineId !== timeline.pipelineId ||
       plan.revisionDigest !== timeline.revisionDigest || plan.executorId !== executor.id ||
@@ -182,11 +193,11 @@ function checkGrant(plan: PoolGrantPlan, poolId: string, purpose: PoolPurpose) {
     throw new Error("INVALID_POOL_DELEGATION");
   }
   if (plan.permission !== "devops.executor-pool.heartbeat") {
-    if (!(purpose === "observer" ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4]).includes(plan.template.version) ||
+    if (!(purpose === "observer" ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5]).includes(plan.template.version) ||
         Object.keys(plan).length !== (plan.status === "ACTIVE" ? 7 : 6)) throw new Error("INVALID_POOL_DELEGATION");
     return;
   }
-  if (![1, 2, 3, 4, 5].includes(plan.template.version) || !validHeartbeat(plan) ||
+  if (![1, 2, 3, 4, 5, 6].includes(plan.template.version) || !validHeartbeat(plan) ||
       Object.keys(plan).length !== 7 + Number(plan.status === "ACTIVE") + Number(plan.observedAt !== undefined)) {
     throw new Error("INVALID_POOL_HEARTBEAT");
   }
@@ -258,7 +269,7 @@ export function registrationClient(tenant: string, credential: string, signal: A
         !pipelineID.test(timeline.pipelineId) || destination.pipelineId !== timeline.pipelineId ||
         destination.projectId !== timeline.projectId || destination.revisionDigest !== timeline.revisionDigest ||
         !destination.registryPin || !digest.test(destination.registryPin)) conflict();
-    return devops + "pipelines/" + timeline.pipelineId + (purpose === "heartbeat" ? "/delivery-heartbeat" : "/delivery-delegation");
+    return devops + "pipelines/" + timeline.pipelineId + "/delivery-" + (purpose === "observer" ? "delegation" : purpose);
   };
 
   async function saveGrant(path: string, body: { action: GrantAction; workloadId: string; bindingId?: string }, key: string) {
@@ -398,7 +409,7 @@ export function registrationClient(tenant: string, credential: string, signal: A
       const command = { action, workloadId: plan.workloadId, expectedVersion: plan.assignmentVersion };
       const body = action === "BIND" ? { ...command, templateDigest: plan.template.contentDigest }
         : { ...command, bindingId: plan.bindingId };
-      if (purpose === "heartbeat") return saveGrant(path, body, key);
+      if (purpose !== "observer") return saveGrant(path, body, key);
       const receipt = await post<DeliveryGrantReceipt>(path, body, key);
       checkDeliveryReceipt(receipt, plan, action, timeline.executor.command.paused);
       return receipt;

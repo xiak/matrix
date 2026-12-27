@@ -91,7 +91,7 @@ function validate(flow: ReleaseFlow, project: string) {
       new Set(candidates.map((c) => c.pipelineId)).size !== candidates.length ||
       (frozen && candidates.length !== sources.size)) reject();
   for (const c of candidates) {
-    if (!sources.has(c.pipelineId) || !candidatePhases.includes(c.phase) || !line(c.repository) ||
+    if (!sources.has(c.pipelineId) || !candidatePhases.includes(c.phase) || !line(c.repository) || (frozen && c.phase === "BUILT") ||
         [c.applicationId, c.deploymentId, c.runId, c.component].some((v) => v !== undefined && !id(v)) ||
         [c.attempt, c.generation, c.resourceVersion].some((v) => v !== undefined && (!Number.isSafeInteger(v) || v < 1)) ||
         (c.mergeCommit !== undefined && (!line(c.mergeCommit) || !/^[a-f0-9]{40}([a-f0-9]{24})?$/.test(c.mergeCommit))) ||
