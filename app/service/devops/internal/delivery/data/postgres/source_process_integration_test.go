@@ -461,6 +461,11 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		"MATRIX_DEVOPS_SERVICE_CREDENTIAL_FILE=" + devopsServiceCredentialPath,
 		"MATRIX_DEVOPS_WEBHOOK_SECRET_ROOT=" + webhookRoot,
 	}
+	var slotAuthority, slotClient string
+	if environment == signedSlotDSN {
+		slotAuthority, slotClient = newSlotRoute(t)
+		apiEnv = append(apiEnv, "MATRIX_DEVOPS_MR_AUTHORITY_DIRECTORY="+slotAuthority)
+	}
 	api := start(apiBinary, append(apiEnv, "MATRIX_DEVOPS_LISTEN_ADDRESS="+apiAddress))
 	apiEndpoint := "http://" + apiAddress
 	waitExecutionProcessHTTPStatus(t, ctx, api, apiEndpoint+"/ready", http.StatusOK)
@@ -537,7 +542,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	if environment == changesProcessDSNEnvironment || environment == nodeProbeDSN || environment == heartbeatProcessDSN || environment == signedSlotDSN {
 		var installation *poolInstallation
 		if environment == signedSlotDSN {
-			installation = &poolInstallation{signed: &signedSlotGate{workerDSN: workerDSN, archiveRoot: archiveRoot, run: completed}}
+			installation = &poolInstallation{signed: &signedSlotGate{verificationRoute: slotClient, workerDSN: workerDSN, archiveRoot: archiveRoot, run: completed}}
 		}
 		if environment == nodeProbeDSN || environment == heartbeatProcessDSN {
 			installation = &poolInstallation{plain: apiEndpoint}
@@ -574,6 +579,15 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 				t.Fatalf("verify installation with signed receipt: %v", err)
 			}
 			t.Logf("one confirmed signed cancellation for %s at fence %d", receipt.RunID, receipt.RunnerProof.FencingToken)
+			var claims, receipts, sessions, decisions int
+			if err := admin.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action_name='devops.executor-pool.claim'),
+			  count(*) FILTER (WHERE action_name='devops.executor-pool.receipt'),
+			  count(DISTINCT document#>>'{subject,roleSession,sessionId}'),count(DISTINCT document->>'correlationId')
+			  FROM iam.authorization_decisions WHERE allowed AND action_name IN ('devops.executor-pool.claim','devops.executor-pool.receipt')`).Scan(&claims, &receipts, &sessions, &decisions); err != nil || claims != 4 || receipts != 1 || claims+receipts != sessions || sessions != decisions {
+				t.Fatalf("task grants %d/%d, sessions %d, correlations %d: %v", claims, receipts, sessions, decisions, err)
+			}
+			t.Logf("unique slot decisions %d with %d distinct service sessions", decisions, sessions)
+
 		}
 		if environment == heartbeatProcessDSN || environment == signedSlotDSN {
 			var all, matched, renewed, sessions int
@@ -928,7 +942,7 @@ func verifyRenewal(t *testing.T, ctx context.Context, live *nodeProbeProcesses, 
 		var plan mainline.PoolDelegationPlan
 		raw := call(http.MethodGet, endpoint(), operator, nil, 200)
 		if json.Unmarshal(raw, &plan) != nil || plan.Workload != id || plan.Permission != iamv1.ActionDevOpsExecutorPoolHeartbeat ||
-			plan.Seconds != 60 || plan.Template.ID != "devops.executor-pool-heartbeat" || plan.Template.Version != 1 || plan.State != state ||
+			plan.Seconds != 60 || plan.Template.ID != "devops.executor-pool-heartbeat" || plan.Template.Version != 2 || plan.State != state ||
 			plan.ObservedAt.IsZero() == (state == "CURRENT" || state == "STALE") || bytes.Contains(raw, []byte("credential")) {
 			t.Fatalf("heartbeat expected %s got %s", state, plan.State)
 		}
@@ -1127,8 +1141,67 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 	}
 	call(http.MethodPost, path+"/capacity", operator, observation, 200)
 	call(http.MethodPost, path+"/pool", operator, policy, 200)
+	call(http.MethodGet, delegation, operator, nil, 403)
+	grant("proof-pool-role",
+		iamv1.PolicyStatement{SID: "template", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMServiceRoleTemplateList, iamv1.ActionIAMServiceLinkedRoleCreate},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceAccount, Match: iamv1.PolicyResourceExact, ID: string(user.AccountID)}}},
+		iamv1.PolicyStatement{SID: "role", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMServiceLinkedRoleRead, iamv1.ActionIAMRolePass},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceRole, Match: iamv1.PolicyResourceAnyInAuthority}}},
+		iamv1.PolicyStatement{SID: "revoke", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMWorkloadRoleBindingRevoke},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceWorkloadRoleBinding, Match: iamv1.PolicyResourceAnyInAuthority}}},
+	)
 	if installation != nil && installation.signed != nil {
 		g := installation.signed
+		id, err := pool.ID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		planFor := func(route, actor string, action iamv1.Action, state string) mainline.PoolDelegationPlan {
+			t.Helper()
+			var plan mainline.PoolDelegationPlan
+			raw := call(http.MethodGet, path+route, actor, nil, 200)
+			if json.Unmarshal(raw, &plan) != nil || plan.Status != state || plan.Workload != id || plan.Permission != action ||
+				plan.Pool != pool.Pool || plan.Seconds != 60 || (state == "ACTIVE") != (plan.Binding != "") || bytes.Contains(raw, []byte("credential")) {
+				t.Fatal("unexpected task delegation plan", route, state)
+			}
+			return plan
+		}
+		bindOne := func(route, name string, action, bind, revoke iamv1.Action) mainline.PoolDelegationPlan {
+			t.Helper()
+			plan := planFor(route, operator, action, "UNBOUND")
+			cmd := mainline.PoolDelegationCommand{Action: "BIND", Workload: id, TemplateDigest: plan.Template.ContentDigest}
+			call(http.MethodPost, path+route, operator, cmd, 403)
+			grant(name, iamv1.PolicyStatement{SID: "consent", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{bind, revoke},
+				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsExecutorPool, Match: iamv1.PolicyResourceExact, ID: id}}})
+			wrong := cmd
+			wrong.TemplateDigest = domain.ContentDigest([]byte("wrong-template"))
+			call(http.MethodPost, path+route, operator, wrong, 409)
+			call(http.MethodPost, path+route, foreign, cmd, 409)
+			for n := range 2 {
+				var r mainline.PoolDelegationReceipt
+				raw := call(http.MethodPost, path+route, operator, cmd, 200)
+				if json.Unmarshal(raw, &r) != nil || r.Status != iamv1.WorkloadRoleBindingActive || r.Workload != id || r.Binding == "" ||
+					r.Verification != "" || r.Observation != nil || n > 0 && plan.Binding != r.Binding || bytes.Contains(raw, []byte("credential")) {
+					t.Fatal("non-idempotent or overly broad task grant", route)
+				}
+				plan.Binding = r.Binding
+			}
+			for _, action := range []string{"CHECK", "RESUME"} {
+				call(http.MethodPost, path+route, operator, mainline.PoolDelegationCommand{Action: action, Workload: id, Binding: plan.Binding}, 400)
+			}
+			active := planFor(route, operator, action, "ACTIVE")
+			if active.Binding != plan.Binding || active.Template != plan.Template {
+				t.Fatal("missing or substituted binding")
+			}
+			return active
+		}
+		claim := bindOne("/pool-claim", "proof-slot-claim", iamv1.ActionDevOpsExecutorPoolClaim, iamv1.ActionDevOpsExecutorPoolClaimBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind)
+		receipt := bindOne("/pool-receipt", "proof-slot-receipt", iamv1.ActionDevOpsExecutorPoolReceipt, iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind)
+		if claim.Binding == receipt.Binding {
+			t.Fatal("purposes share a binding")
+		}
+		unbind := mainline.PoolDelegationCommand{Action: "REVOKE", Workload: id, Binding: claim.Binding}
+		call(http.MethodPost, path+"/pool-receipt", operator, unbind, 409)
 		grant("proof-mr-slot",
 			iamv1.PolicyStatement{SID: "assign", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsPipelineActivate},
 				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipeline, Match: iamv1.PolicyResourceExact, ID: string(sourceProcessPipelineID)}}},
@@ -1153,8 +1226,9 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 		call(http.MethodPost, iamAPI+"/v1/auth/logout", operator, map[string]string{"requestId": "slot-owner-exit"}, 200)
 		call(http.MethodGet, pipelinePath, operator, nil, 401)
 		runPath := api + "/v1/runs/" + string(g.run.ID)
+		var actor string
 		g.takeover(t, ctx, policy, func() func() devopsv1.PipelineRun {
-			actor := loginAgain()
+			actor = loginAgain()
 			call(http.MethodPost, runPath+"/cancel", actor, nil, 200)
 			return func() devopsv1.PipelineRun {
 				var run devopsv1.PipelineRun
@@ -1163,18 +1237,15 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 				}
 				return run
 			}
+		}, func() {
+			call(http.MethodPost, path+"/pool-claim", actor, unbind, 200)
+			planFor("/pool-claim", actor, iamv1.ActionDevOpsExecutorPoolClaim, "UNBOUND")
+			if planFor("/pool-receipt", actor, iamv1.ActionDevOpsExecutorPoolReceipt, "ACTIVE").Binding != receipt.Binding {
+				t.Fatal("revoking claim revoked receipt")
+			}
 		})
 		return
 	}
-	call(http.MethodGet, delegation, operator, nil, 403)
-	grant("proof-pool-role",
-		iamv1.PolicyStatement{SID: "template", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMServiceRoleTemplateList, iamv1.ActionIAMServiceLinkedRoleCreate},
-			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceAccount, Match: iamv1.PolicyResourceExact, ID: string(user.AccountID)}}},
-		iamv1.PolicyStatement{SID: "role", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMServiceLinkedRoleRead, iamv1.ActionIAMRolePass},
-			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceRole, Match: iamv1.PolicyResourceAnyInAuthority}}},
-		iamv1.PolicyStatement{SID: "revoke", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMWorkloadRoleBindingRevoke},
-			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceWorkloadRoleBinding, Match: iamv1.PolicyResourceAnyInAuthority}}},
-	)
 	var plan mainline.PoolDelegationPlan
 	id, err := pool.ID()
 	if err != nil || json.Unmarshal(call(http.MethodGet, delegation, operator, nil, 200), &plan) != nil || plan.Pool != pool.Pool || plan.Workload != id ||

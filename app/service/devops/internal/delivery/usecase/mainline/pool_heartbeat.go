@@ -105,7 +105,7 @@ func (l Ledger) heartbeatDecision(ctx context.Context, pool domain.PoolWorkload,
 	spec, _ := port.PoolRole(iam.ActionDevOpsExecutorPoolHeartbeat)
 	b := c.Binding
 	if err != nil || iam.ValidateWorkloadRoleBinding(b) != nil || b.Status != iam.WorkloadRoleBindingActive ||
-		b.Template.ID != spec.Template || b.Template.Version != 1 || string(b.AccountID) != string(pool.Tenant) ||
+		!spec.Recognizes(b.Template) || string(b.AccountID) != string(pool.Tenant) ||
 		b.Workload != (iam.ResourceReference{Kind: iam.ResourceDevOpsExecutorPool, ID: id}) {
 		return iam.AuthorizationDecision{}, domain.ErrPublicationDenied
 	}

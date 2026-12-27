@@ -58,14 +58,15 @@ type Repository interface {
 }
 
 type Ledger struct {
-	Renewals    HeartbeatStore
-	Heartbeats  HeartbeatGateway
-	NodeReports NodeReports
-	PoolGrants  port.PoolDelegations
-	PoolReader  PoolObservationReader
-	Actors      port.ProjectActors
-	Store       Repository
-	SalesClosed bool
+	Verifications VerificationStore
+	Renewals      HeartbeatStore
+	Heartbeats    HeartbeatGateway
+	NodeReports   NodeReports
+	PoolGrants    port.PoolDelegations
+	PoolReader    PoolObservationReader
+	Actors        port.ProjectActors
+	Store         Repository
+	SalesClosed   bool
 }
 
 var ErrStale = errors.New("mainline state changed")

@@ -20,6 +20,7 @@ import (
 
 	devopsbuildv1 "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/sourcearchive"
 )
 
@@ -661,6 +662,30 @@ func TestPooledVerificationUsesFreshSlotAndFencesPreviousLogsAndResult(t *testin
 			t.Fatal("foreign claim", err)
 		}
 	}
+	if _, body, ok, err := spool.Claim(ctx, one, at); ok || body != nil || !errors.Is(err, ErrUnavailable) {
+		t.Fatal("unconfigured pool delivered source", err)
+	}
+	seen := map[string]bool{}
+	block := "CLAIM"
+	gate := func(ctx context.Context, v domain.VerificationAccess) error {
+		if !v.Valid() || v.Run != req.RunID || v.Input != req.InputDigest || v.Nodes != req.RunnerSet || seen[v.Digest()] ||
+			(v.Fence == 1 && v.Key != domain.ContentDigest(one.PublicKey)) || (v.Fence == 2 && v.Key != domain.ContentDigest(two.PublicKey)) {
+			t.Fatal("unbound request")
+		}
+		seen[v.Digest()] = true
+		if v.Effect == block {
+			return domain.ErrPublicationDenied
+		}
+		return nil
+	}
+	spool, err = NewWithVerification(root, gate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, body, ok, err := spool.Claim(ctx, one, at); ok || body != nil || err != nil {
+		t.Fatal("denied claim delivered source", err)
+	}
+	block = ""
 	a, r, ok, err := spool.Claim(ctx, one, at)
 	if err != nil || !ok || r == nil {
 		t.Fatal(err)
@@ -676,7 +701,7 @@ func TestPooledVerificationUsesFreshSlotAndFencesPreviousLogsAndResult(t *testin
 	if _, _, ok, err = spool.Claim(ctx, two, a.LeaseExpiresAt.Add(-time.Microsecond)); err != nil || ok {
 		t.Fatal("early takeover")
 	}
-	restarted, err := New(root)
+	restarted, err := NewWithVerification(root, gate)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -700,6 +725,15 @@ func TestPooledVerificationUsesFreshSlotAndFencesPreviousLogsAndResult(t *testin
 		t.Fatal(err)
 	}
 	current := spoolLogBatch(req, 0, devopsbuildv1.LogProgress{}, []string{"[stdout] recovered\n"})
+	block = "RENEW"
+	if _, e := restarted.Renew(ctx, two, b.ExecutionID, 2, at); !errors.Is(e, ErrStaleAssignment) {
+		t.Fatal("denied renewal", e)
+	}
+	block = "LOG"
+	if e := restarted.AppendLogs(ctx, two, b.ExecutionID, 2, current, at); !errors.Is(e, ErrStaleAssignment) {
+		t.Fatal("denied logs", e)
+	}
+	block = ""
 	if err = restarted.AppendLogs(ctx, two, b.ExecutionID, 2, current, at); err != nil {
 		t.Fatal(err)
 	}
@@ -729,6 +763,11 @@ func TestPooledVerificationUsesFreshSlotAndFencesPreviousLogsAndResult(t *testin
 		}
 	}
 	signed := sign(req, 2, key)
+	block = "RECEIPT"
+	if _, e := restarted.Complete(ctx, signed, b.ExecutionID, 2, receipt, at); !errors.Is(e, ErrStaleAssignment) {
+		t.Fatal("denied receipt", e)
+	}
+	block = ""
 	if _, err = restarted.Complete(ctx, signed, b.ExecutionID, 2, receipt, at); err != nil {
 		t.Fatal(err)
 	}
@@ -745,5 +784,70 @@ func TestPooledVerificationUsesFreshSlotAndFencesPreviousLogsAndResult(t *testin
 	got, found, err := restarted.ReadLogs(ctx, req, 0)
 	if err != nil || !found || !reflect.DeepEqual(got, current) {
 		t.Fatal("wrong winning logs", err)
+	}
+}
+
+func TestPooledClaimFailsClosedAcrossOutageAndConcurrentCancellation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, src := executionFixture(t, 'a', fixtureStart())
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.RunnerSet = devopsv1.PoolRunnerPrefix(req.TenantID) + strings.Repeat("a", 64)
+	peer := RunnerPeer{ID: req.RunnerSet, PublicKey: key}
+	waiting, release := make(chan struct{}), make(chan struct{})
+	offline := true
+	spool, err := NewWithVerification(spoolRoot(t), func(ctx context.Context, v domain.VerificationAccess) error {
+		if offline {
+			return errors.New("authority unavailable")
+		}
+		close(waiting)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-release:
+			return nil
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := spool.Create(ctx, submissionFrame(t, req, src)); err != nil {
+		t.Fatal(err)
+	}
+	at := req.StartedAt.Add(time.Second)
+	if _, r, found, err := spool.Claim(ctx, peer, at); !errors.Is(err, ErrUnavailable) || found || r != nil {
+		t.Fatal("authority outage released source", err)
+	}
+	offline = false
+	done := make(chan error, 1)
+	go func() {
+		_, body, ok, err := spool.Claim(ctx, peer, at)
+		if body != nil {
+			body.Close()
+		}
+		if ok || body != nil {
+			err = errors.New("late decision released source")
+		}
+		done <- err
+	}()
+	select {
+	case <-waiting:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Cancellation must be able to commit while IAM is still in flight.
+	if _, err := spool.Cancel(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

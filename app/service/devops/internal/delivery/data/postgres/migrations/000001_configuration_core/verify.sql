@@ -160,7 +160,11 @@ BEGIN
       OR has_table_privilege('matrix_devops_api','delivery.executor_registrations','UPDATE,DELETE,TRUNCATE')
       OR has_table_privilege('matrix_devops_api','delivery.release_flow_versions','UPDATE,DELETE,TRUNCATE')
       OR has_table_privilege('matrix_devops_api','delivery.rollback_requests','UPDATE,DELETE,TRUNCATE')
-      OR EXISTS (SELECT 1 FROM unnest(ARRAY['heartbeat_binding','heartbeat_blocked','heartbeat_generation',
+      OR NOT has_function_privilege('matrix_devops_api','delivery.live_verification(text,text,text,text,text,text,text)','EXECUTE')
+      OR EXISTS (SELECT 1 FROM unnest(ARRAY['matrix_devops_worker','matrix_devops_source_observer',
+           'matrix_devops_source_fetcher','matrix_devops_check_reporter']) AS role(name)
+          WHERE has_function_privilege(role.name,'delivery.live_verification(text,text,text,text,text,text,text)','EXECUTE'))
+      OR EXISTS (SELECT 1 FROM unnest(ARRAY['mr_claim_binding','mr_receipt_binding','heartbeat_binding','heartbeat_blocked','heartbeat_generation',
              'heartbeat_due_at','heartbeat_decision','heartbeat_version','heartbeat_intent']) AS h(col)
           WHERE NOT has_column_privilege('matrix_devops_api','delivery.executor_capacity',h.col,'UPDATE')
              OR has_column_privilege('matrix_devops_worker','delivery.executor_capacity',h.col,'UPDATE'))
@@ -480,6 +484,8 @@ BEGIN
              'requested_tenant_id text, requested_run_id text, requested_command_id text, requested_worker_id text, expected_fencing_token bigint, requested_state text, requested_reason text, submitted_receipt jsonb, submitted_run_document jsonb, submitted_audit_event jsonb'),
             ('record_build_worker_heartbeat',
              'requested_worker_id text'),
+            ('live_verification',
+              'requested_run text, requested_command text, requested_input text, requested_source text, requested_revision text, requested_nodes text, requested_effect text'),
             ('claim_build_task',
              'requested_worker_id text, requested_lease_seconds integer'),
             ('renew_build_task',

@@ -186,13 +186,10 @@ func (v *handler) register(w http.ResponseWriter, r *http.Request) {
 func (v *handler) configurePool(w http.ResponseWriter, r *http.Request) {
 	v.environment(w, r, "pool")
 }
-func (v *handler) poolDelegation(w http.ResponseWriter, r *http.Request) {
-	v.poolRole(w, r, iam.ActionDevOpsExecutorPoolDiscover)
+func (v *handler) poolRole(purpose iam.Action) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { v.managePoolRole(w, r, purpose) }
 }
-func (v *handler) poolHeartbeat(w http.ResponseWriter, r *http.Request) {
-	v.poolRole(w, r, iam.ActionDevOpsExecutorPoolHeartbeat)
-}
-func (v *handler) poolRole(w http.ResponseWriter, r *http.Request, purpose iam.Action) {
+func (v *handler) managePoolRole(w http.ResponseWriter, r *http.Request, purpose iam.Action) {
 	method, action := http.MethodGet, iam.ActionDevOpsSourceConnectionRead
 	if r.Method == http.MethodPost {
 		method, action = http.MethodPost, iam.ActionDevOpsSourceConnectionUpdate

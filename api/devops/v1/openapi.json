@@ -2000,6 +2000,92 @@
         ],
         "type": "object"
       },
+      "PoolClaimPlan": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "bindingId": false,
+              "status": {
+                "const": "UNBOUND"
+              }
+            }
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "ACTIVE"
+              }
+            },
+            "required": [
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "permission": {
+            "const": "devops.executor-pool.claim",
+            "type": "string"
+          },
+          "poolId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "sessionSeconds": {
+            "const": 60,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "UNBOUND",
+              "ACTIVE"
+            ],
+            "type": "string"
+          },
+          "template": {
+            "$ref": "#/components/schemas/PoolClaimTemplate"
+          },
+          "workloadId": {
+            "pattern": "^pool-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "permission",
+          "poolId",
+          "sessionSeconds",
+          "status",
+          "template",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "PoolClaimTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "contentDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "const": "devops.executor-pool-claim",
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contentDigest",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
       "PoolDelegationCommand": {
         "additionalProperties": false,
         "oneOf": [
@@ -2391,7 +2477,10 @@
             "type": "string"
           },
           "version": {
-            "const": 1,
+            "enum": [
+              1,
+              2
+            ],
             "type": "integer"
           }
         },
@@ -2451,7 +2540,8 @@
           "version": {
             "enum": [
               1,
-              2
+              2,
+              3
             ],
             "type": "integer"
           }
@@ -2460,6 +2550,171 @@
           "contentDigest",
           "id",
           "version"
+        ],
+        "type": "object"
+      },
+      "PoolReceiptPlan": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "bindingId": false,
+              "status": {
+                "const": "UNBOUND"
+              }
+            }
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "ACTIVE"
+              }
+            },
+            "required": [
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "permission": {
+            "const": "devops.executor-pool.receipt",
+            "type": "string"
+          },
+          "poolId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "sessionSeconds": {
+            "const": 60,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "UNBOUND",
+              "ACTIVE"
+            ],
+            "type": "string"
+          },
+          "template": {
+            "$ref": "#/components/schemas/PoolReceiptTemplate"
+          },
+          "workloadId": {
+            "pattern": "^pool-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "permission",
+          "poolId",
+          "sessionSeconds",
+          "status",
+          "template",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "PoolReceiptTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "contentDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "const": "devops.executor-pool-receipt",
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contentDigest",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "PoolVerificationCommand": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "action": {
+                "const": "BIND"
+              },
+              "bindingId": false
+            },
+            "required": [
+              "templateDigest"
+            ]
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "REVOKE"
+              },
+              "templateDigest": false
+            },
+            "required": [
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "BIND",
+              "REVOKE"
+            ],
+            "type": "string"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "templateDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "workloadId": {
+            "pattern": "^pool-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "PoolVerificationReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ACTIVE",
+              "REVOKED"
+            ],
+            "type": "string"
+          },
+          "workloadId": {
+            "pattern": "^pool-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bindingId",
+          "status",
+          "workloadId"
         ],
         "type": "object"
       },
@@ -6156,6 +6411,134 @@
         "summary": "Replace source connection credential references"
       }
     },
+    "/v1/source-connections/{sourceConnectionId}/pool-claim": {
+      "get": {
+        "operationId": "planPoolClaim",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sourceConnectionId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolClaimPlan"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read IAM delegation for claiming MR verification tasks in this pool"
+      },
+      "post": {
+        "description": "Confirm one pool and purpose per intent. Use the template digest for BIND and the binding ID for REVOKE. Read back the binding. IAM consent alone never permits execution, release or deployment.",
+        "operationId": "delegatePoolClaim",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sourceConnectionId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PoolVerificationCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolVerificationReceipt"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Bind or revoke consent for claiming MR verification tasks"
+      }
+    },
     "/v1/source-connections/{sourceConnectionId}/pool-delegation": {
       "get": {
         "operationId": "planPoolObserver",
@@ -6410,6 +6793,134 @@
           }
         },
         "summary": "Manage background capacity renewal for one registered pool"
+      }
+    },
+    "/v1/source-connections/{sourceConnectionId}/pool-receipt": {
+      "get": {
+        "operationId": "planPoolReceipt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sourceConnectionId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolReceiptPlan"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read IAM delegation for submitting signed MR verification receipts in this pool"
+      },
+      "post": {
+        "description": "Confirm one pool and purpose per intent. Use the template digest for BIND and the binding ID for REVOKE. Read back the binding. IAM consent alone never permits execution, release or deployment.",
+        "operationId": "delegatePoolReceipt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sourceConnectionId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PoolVerificationCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolVerificationReceipt"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Bind or revoke consent for submitting signed MR verification receipts"
       }
     },
     "/v1/source-connections/{sourceConnectionId}/recheck": {

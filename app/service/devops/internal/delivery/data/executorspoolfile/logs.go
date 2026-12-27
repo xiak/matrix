@@ -13,6 +13,7 @@ import (
 
 	devopsbuildv1 "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 )
 
 // AppendLogs atomically stores one normalized step batch under the current
@@ -61,13 +62,16 @@ func (spool *Spool) AppendLogs(
 		devopsbuildv1.ValidateLogBatch(execution.request, batch) != nil {
 		return ErrInvalid
 	}
-	batches, err := readLogBatches(ctx, root, execution)
-	if err != nil {
-		return err
-	}
 	content, err := devopsbuildv1.EncodeLogBatch(execution.request, batch)
 	if err != nil {
 		return errors.Join(ErrInvalid, err)
+	}
+	if err := spool.verifySlot(ctx, root, &execution, peer, fencingToken, observedAt, "LOG", domain.ContentDigest(content)); err != nil {
+		return err
+	}
+	batches, err := readLogBatches(ctx, root, execution)
+	if err != nil {
+		return err
 	}
 	for _, existing := range batches {
 		if existing.Next.LastSequence != batch.Next.LastSequence {

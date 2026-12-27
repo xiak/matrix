@@ -250,6 +250,55 @@ func (w PoolWorkload) ID() (string, error) {
 	return "pool-" + strings.TrimPrefix(ContentDigest(key), "sha256:"), nil
 }
 
+// VerificationAccess describes exactly one operation on an authenticated
+// MR slot. The gateway derives every field, including the key, from its
+// durable request, current lease and TLS peer. It never supplies a pool,
+// role, user credential or policy. The authority finds these independently.
+type VerificationAccess struct {
+	Tenant   devops.TenantID   `json:"tenantId"`
+	Run      devops.ResourceID `json:"runId"`
+	Command  string            `json:"commandId"`
+	Input    string            `json:"inputDigest"`
+	Source   string            `json:"sourceDigest"`
+	Revision string            `json:"revisionDigest"`
+	Nodes    string            `json:"runnerSet"`
+	Runner   string            `json:"runnerId"`
+	Key      string            `json:"runnerKeyDigest"`
+	Fence    uint64            `json:"fencingToken"`
+	Request  string            `json:"requestDigest"`
+	Effect   string            `json:"effect"`
+	Evidence string            `json:"evidenceDigest,omitempty"`
+	Nonce    string            `json:"nonce"`
+}
+
+func (v VerificationAccess) Valid() bool {
+	switch v.Effect {
+	case "CLAIM", "RENEW":
+		if v.Evidence != "" {
+			return false
+		}
+	case "LOG", "RECEIPT", "CANCELLED":
+		if devops.ValidateDigest("evidence", v.Evidence) != nil {
+			return false
+		}
+	default:
+		return false
+	}
+	return devops.ValidateID("tenant", string(v.Tenant)) == nil && devops.ValidatePipelineRunID("run", v.Run) == nil &&
+		devops.ValidateID("command", v.Command) == nil && strings.HasPrefix(v.Command, string(v.Run)+":verify:") &&
+		v.Nodes != "" && devops.ValidPoolNodes(v.Tenant, v.Nodes) && devops.PoolAllows(v.Nodes, v.Runner) &&
+		v.Fence > 0 && v.Fence <= devops.MaximumContractInteger && devops.ValidateDigest("input", v.Input) == nil &&
+		devops.ValidateDigest("source", v.Source) == nil && devops.ValidateDigest("revision", v.Revision) == nil &&
+		devops.ValidateDigest("key", v.Key) == nil && devops.ValidateDigest("request", v.Request) == nil &&
+		devops.ValidateDigest("nonce", v.Nonce) == nil
+}
+
+// The digest correlates one short-lived decision, never a bearer token.
+func (v VerificationAccess) Digest() string {
+	raw, _ := json.Marshal(v)
+	return ContentDigest(append([]byte("matrix.devops.mr-slot.v1\x00"), raw...))
+}
+
 // NodeChallenge binds one read to the current selection. It carries no role,
 // session, node secret, repository path or right to start work.
 type NodeChallenge struct {

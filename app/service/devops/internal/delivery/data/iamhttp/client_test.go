@@ -203,7 +203,7 @@ func poolObserverBinding(at time.Time) iamv1.WorkloadRoleBinding {
 	return iamv1.WorkloadRoleBinding{
 		APIVersion: iamv1.APIVersion, Kind: "WorkloadRoleBinding", ID: iamv1.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: "commerce", RoleID: "observer",
 		Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsExecutorPool, ID: "pool-" + strings.Repeat("2", 64)},
-		Template: iamv1.ServiceRoleTemplateReference{ID: "devops.executor-pool-observer", Version: 1, ContentDigest: "sha256:" + strings.Repeat("3", 64)},
+		Template: iamv1.ServiceRoleTemplateReference{ID: "devops.executor-pool-observer", Version: 1, ContentDigest: "sha256:2f74549b5539f6cd48c5f188b5a788a0a09fde30f75989a90a423febabcc9a69"},
 		Status:   iamv1.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: at, UpdatedAt: at,
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
 
@@ -34,7 +35,8 @@ func (r *ControlPlaneRepository) HeartbeatStatus(ctx context.Context, p domain.P
 
 func (r *ControlPlaneRepository) RegisterHeartbeat(ctx context.Context, p domain.PoolWorkload, b iam.WorkloadRoleBinding, before mainline.HeartbeatStatus, intent string) error {
 	id, err := p.ID()
-	if err != nil || iam.ValidateWorkloadRoleBinding(b) != nil || b.Template.ID != "devops.executor-pool-heartbeat" || b.Template.Version != 1 ||
+	spec, _ := port.PoolRole(iam.ActionDevOpsExecutorPoolHeartbeat)
+	if err != nil || iam.ValidateWorkloadRoleBinding(b) != nil || !spec.Recognizes(b.Template) ||
 		b.Workload != (iam.ResourceReference{Kind: iam.ResourceDevOpsExecutorPool, ID: id}) || string(b.AccountID) != string(p.Tenant) {
 		return domain.ErrPublicationDenied
 	}

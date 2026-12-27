@@ -1621,6 +1621,8 @@ CREATE TABLE IF NOT EXISTS delivery.executor_capacity (
 -- delegated renewal. Never store a user token, role credential or private key.
 ALTER TABLE delivery.executor_capacity
  ADD COLUMN IF NOT EXISTS heartbeat_binding jsonb,
+ ADD COLUMN IF NOT EXISTS mr_claim_binding jsonb,
+ ADD COLUMN IF NOT EXISTS mr_receipt_binding jsonb,
  ADD COLUMN IF NOT EXISTS heartbeat_blocked boolean NOT NULL DEFAULT false,
  ADD COLUMN IF NOT EXISTS heartbeat_generation bigint NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS heartbeat_due_at timestamptz,
@@ -4389,6 +4391,43 @@ GRANT EXECUTE ON FUNCTION delivery.claim_source_fetch_task(text, integer)
 -- A reconciliation must use exactly the submission originally dispatched,
 -- even when a policy has since changed. Freeze the eligible slots on first claim.
 ALTER TABLE delivery.pipeline_run_tasks ADD COLUMN IF NOT EXISTS runner_set text NOT NULL DEFAULT '';
+-- A fixed tenant and exact input are required. The product API cannot
+-- list worker tasks, open archives or change the worker lease.
+CREATE OR REPLACE FUNCTION delivery.live_verification(
+    requested_run text, requested_command text, requested_input text,
+    requested_source text, requested_revision text, requested_nodes text, requested_effect text
+) RETURNS TABLE (
+    connection_id text, principal jsonb, pool_id text, public_key text,
+    pool_version bigint, assignment_version bigint, worker_fence bigint, cancelling boolean, binding jsonb
+) LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $verify$
+    SELECT p.connection_id, p.principal, p.pool_id, c.public_key, p.version, a.version, k.fencing_token,
+           v.cancellation_requested_at IS NOT NULL, CASE WHEN requested_effect IN ('RECEIPT','CANCELLED') THEN c.mr_receipt_binding ELSE c.mr_claim_binding END
+      FROM delivery.pipeline_runs v
+      JOIN delivery.pipeline_run_tasks k ON k.tenant_id=v.tenant_id AND k.run_id=v.id AND k.input_digest=v.input_digest
+      JOIN delivery.source_archives s ON s.tenant_id=v.tenant_id AND s.run_id=v.id AND s.input_digest=v.input_digest
+      JOIN LATERAL (
+          SELECT x.executor_id,x.version,x.paused FROM delivery.executor_assignments x
+           WHERE x.tenant_id=v.tenant_id AND x.pipeline_id=v.pipeline_id AND x.revision_digest=v.pipeline_revision_digest
+           ORDER BY x.version DESC LIMIT 1
+      ) a ON true
+      JOIN delivery.executor_registrations r ON r.tenant_id=v.tenant_id AND r.executor_id=a.executor_id
+      JOIN delivery.executor_pools p ON p.tenant_id=r.tenant_id AND p.connection_id=r.connection_id AND p.principal=r.principal
+      JOIN delivery.executor_capacity c ON c.tenant_id=p.tenant_id AND c.connection_id=p.connection_id AND c.principal=p.principal
+     WHERE v.tenant_id=delivery.current_tenant_id() AND v.id=requested_run AND v.input_digest=requested_input
+       AND v.pipeline_revision_digest=requested_revision AND v.state='VERIFYING' AND v.stage='VERIFY'
+       AND k.status='INTENT' AND k.stage='VERIFY' AND k.command_id=requested_command
+       AND k.lease_owner IS NOT NULL
+       AND k.runner_set<>'' AND k.runner_set=requested_nodes AND p.runner_set=k.runner_set
+       AND s.archive_digest=requested_source
+       AND ((v.cancellation_requested_at IS NOT NULL AND requested_effect IN ('RENEW','CANCELLED'))
+         OR (v.cancellation_requested_at IS NULL AND k.lease_expires_at>statement_timestamp()
+           AND (requested_effect IN ('RENEW','LOG','RECEIPT','CANCELLED') OR
+             (requested_effect='CLAIM' AND NOT a.paused AND NOT p.paused
+                AND c.seen_at>statement_timestamp()-interval '45 seconds'))))
+$verify$;
+REVOKE ALL ON FUNCTION delivery.live_verification(text,text,text,text,text,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION delivery.live_verification(text,text,text,text,text,text,text) TO matrix_devops_api;
+
 DROP FUNCTION IF EXISTS delivery.claim_build_task(text,integer);
 CREATE OR REPLACE FUNCTION delivery.claim_build_task(
     requested_worker_id text,
@@ -8864,7 +8903,7 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
 GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
 GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests, delivery.release_flow_versions TO matrix_devops_api;
-GRANT UPDATE (seen_at,document,heartbeat_binding,heartbeat_blocked,heartbeat_generation,heartbeat_due_at,heartbeat_decision,heartbeat_version,heartbeat_intent) ON delivery.executor_capacity TO matrix_devops_api;
+GRANT UPDATE (seen_at,document,mr_claim_binding,mr_receipt_binding,heartbeat_binding,heartbeat_blocked,heartbeat_generation,heartbeat_due_at,heartbeat_decision,heartbeat_version,heartbeat_intent) ON delivery.executor_capacity TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.delivery_executors, delivery.executor_assignments TO matrix_devops_api;
 GRANT UPDATE (seen_at,ready_for) ON delivery.delivery_executors TO matrix_devops_api;
 GRANT SELECT ON delivery.projects TO matrix_devops_api;

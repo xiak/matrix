@@ -16,8 +16,9 @@ import (
 var traceParentPattern = regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$`)
 
 var (
-	ErrUnauthenticated  = errors.New("IAM authentication failed")
-	ErrPermissionDenied = errors.New("IAM authorization denied")
+	ErrUnauthenticated     = errors.New("IAM authentication failed")
+	ErrPermissionDenied    = errors.New("IAM authorization denied")
+	ErrPoolBindingConflict = errors.New("pool delegation no longer matches")
 	// Only a validated negative decision can be shown as a missing grant.
 	// Transport refusals must abort the entire preview.
 	ErrActionDenied             = fmt.Errorf("IAM policy decision: %w", ErrPermissionDenied)
@@ -55,7 +56,7 @@ type Authorizer interface {
 }
 
 // PoolRoleSpec is selected by the use case, never by the request body.
-// Observer consent and renewal consent have disjoint permission ceilings.
+// Observation, capacity, task acquisition and receipts have disjoint ceilings.
 type PoolRoleSpec struct {
 	Template     iamv1.ServiceRoleTemplateID
 	Policy       iamv1.PolicyID
@@ -66,21 +67,45 @@ func PoolRole(action iamv1.Action) (PoolRoleSpec, bool) {
 	switch action {
 	case iamv1.ActionDevOpsExecutorPoolDiscover:
 		return PoolRoleSpec{"devops.executor-pool-observer", iamv1.SystemPolicyDevOpsPoolObserver, iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind}, true
+	case iamv1.ActionDevOpsExecutorPoolClaim:
+		return PoolRoleSpec{"devops.executor-pool-claim", iamv1.SystemPolicyDevOpsPoolClaim, iamv1.ActionDevOpsExecutorPoolClaimBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind}, true
+	case iamv1.ActionDevOpsExecutorPoolReceipt:
+		return PoolRoleSpec{"devops.executor-pool-receipt", iamv1.SystemPolicyDevOpsPoolReceipt, iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind}, true
 	case iamv1.ActionDevOpsExecutorPoolHeartbeat:
 		return PoolRoleSpec{"devops.executor-pool-heartbeat", iamv1.SystemPolicyDevOpsPoolHeartbeat, iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind}, true
 	}
 	return PoolRoleSpec{}, false
 }
 
-func (s PoolRoleSpec) CurrentVersion() uint64 {
-	if s.Policy == iamv1.SystemPolicyDevOpsPoolObserver {
-		return 2
+// Historical consent is looked up by immutable reference. New bindings can
+// only use the head returned by IAM for the current installation.
+func (s PoolRoleSpec) priorDigests() []string {
+	switch s.Policy {
+	case iamv1.SystemPolicyDevOpsPoolObserver:
+		return []string{"sha256:2f74549b5539f6cd48c5f188b5a788a0a09fde30f75989a90a423febabcc9a69", "sha256:2e683ed58eb2d4bd53219cd6fc62d15817168e50ad7a7eb5eee23c4aada66a26"}
+	case iamv1.SystemPolicyDevOpsPoolHeartbeat:
+		return []string{"sha256:b8ae7fcbd288acdd9c048f6c2de6b79ace2a6a17131455fbaf87aed700f83611"}
 	}
-	return 1
+	return nil
+}
+
+func (s PoolRoleSpec) CurrentVersion() uint64 {
+	return uint64(len(s.priorDigests())) + 1
+}
+
+func (s PoolRoleSpec) Previous(version uint64) (iamv1.ServiceRoleTemplateReference, bool) {
+	prior := s.priorDigests()
+	if version < 2 || version > uint64(len(prior)+1) {
+		return iamv1.ServiceRoleTemplateReference{}, false
+	}
+	return iamv1.ServiceRoleTemplateReference{ID: s.Template, Version: version - 1, ContentDigest: prior[version-2]}, true
 }
 
 func (s PoolRoleSpec) Recognizes(ref iamv1.ServiceRoleTemplateReference) bool {
-	return ref.ID == s.Template && ref.Version > 0 && ref.Version <= s.CurrentVersion()
+	if ref.ID != s.Template || ref.Version < 1 || ref.Version > s.CurrentVersion() {
+		return false
+	}
+	return ref.Version == s.CurrentVersion() || s.priorDigests()[ref.Version-1] == ref.ContentDigest
 }
 
 // PoolDelegations keeps the service session and both caller credentials in
@@ -92,6 +117,7 @@ type PoolDelegations interface {
 	BindPoolRole(context.Context, string, iamv1.CreateWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBinding, error)
 	RevokePoolRole(context.Context, string, iamv1.WorkloadRoleBindingID, iamv1.RevokeWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBinding, error)
 	AuthorizePoolRole(context.Context, iamv1.WorkloadRoleBinding, iamv1.Action) (iamv1.AuthorizationDecision, error)
+	AuthorizeVerification(context.Context, iamv1.WorkloadRoleBinding, iamv1.Action, string) (iamv1.AuthorizationDecision, error)
 }
 
 // ProjectActors resolves decision evidence, never arbitrary principal IDs.

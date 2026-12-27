@@ -4,6 +4,7 @@ package executorspoolfile
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	devopsbuildv1 "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 )
 
 const RunnerLeaseDuration = 30 * time.Second
@@ -27,16 +29,23 @@ var (
 )
 
 type Spool struct {
+	verify   func(context.Context, domain.VerificationAccess) error
 	rootPath string
 	mutex    sync.Mutex
 }
 
 func New(rootPath string) (*Spool, error) {
+	return NewWithVerification(rootPath, nil)
+}
+
+// A gateway without a trusted verifier can serve dedicated, unpooled work
+// only. It cannot fall back to peer identity for a pooled MR.
+func NewWithVerification(rootPath string, verify func(context.Context, domain.VerificationAccess) error) (*Spool, error) {
 	cleaned, err := validateRoot(rootPath)
 	if err != nil {
 		return nil, err
 	}
-	spool := &Spool{rootPath: cleaned}
+	spool := &Spool{rootPath: cleaned, verify: verify}
 	root, err := spool.openRoot()
 	if err != nil {
 		return nil, err
@@ -247,6 +256,72 @@ func (spool *Spool) Cancel(
 	return observation(request, current)
 }
 
+// verifySlot is called with the spool lock. No network I/O holds that lock.
+// Reopen the authoritative record after the round trip. A concurrent renewal
+// can advance the expiry, but cannot change the runner, fence or cancellation.
+func (spool *Spool) verifySlot(ctx context.Context, root *os.Root, e *storedExecution, peer RunnerPeer, fence uint64, at time.Time, effect, evidence string) error {
+	q := e.request
+	if q.RunnerSet == "" {
+		return nil
+	}
+	if spool.verify == nil {
+		return ErrUnavailable
+	}
+	digest, err := devopsbuildv1.DigestRequest(q)
+	if err != nil {
+		return ErrInvalid
+	}
+	v := domain.VerificationAccess{Tenant: q.TenantID, Run: q.RunID, Command: q.CommandID, Input: q.InputDigest, Source: q.SourceArchiveDigest,
+		Revision: q.PipelineRevisionDigest, Nodes: q.RunnerSet, Runner: peer.ID, Key: domain.ContentDigest(peer.PublicKey), Fence: fence,
+		Request: digest, Effect: effect, Evidence: evidence, Nonce: domain.ContentDigest([]byte(rand.Text()))}
+	if !v.Valid() {
+		return ErrInvalid
+	}
+	start := time.Now()
+	func() {
+		spool.mutex.Unlock()
+		defer spool.mutex.Lock()
+		life, stop := context.WithTimeout(ctx, 5*time.Second)
+		defer stop()
+		err = spool.verify(life, v)
+		if life.Err() != nil {
+			err = ErrUnavailable
+		}
+	}()
+	stopping := errors.Is(err, domain.ErrPipelineRunCancellationSet) && effect == "RENEW" && fence == e.state.FencingToken
+	if stopping {
+		err = nil
+	}
+	if errors.Is(err, domain.ErrPublicationDenied) {
+		return ErrStaleAssignment
+	}
+	if err != nil || ctx.Err() != nil {
+		return ErrUnavailable
+	}
+	current, ok, err := readExecution(ctx, root, e.key, nil, false)
+	if err != nil || !ok {
+		return ErrUnavailable
+	}
+	now := at.Add(time.Since(start))
+	if current.request != q || !now.Before(q.DeadlineAt) || time.Since(start) >= 5*time.Second {
+		return ErrStaleAssignment
+	}
+	if fence != e.state.FencingToken {
+		if current.state.ContentDigest != e.state.ContentDigest {
+			return ErrStaleAssignment
+		}
+	} else if current.state.Phase != phaseAssigned || !peer.matches(current.state) || current.state.FencingToken != fence ||
+		current.state.LeaseExpiresAt == nil || !now.Before(*current.state.LeaseExpiresAt) ||
+		(!stopping && current.state.CancellationRequested != e.state.CancellationRequested) {
+		return ErrStaleAssignment
+	}
+	*e = current
+	if stopping {
+		return domain.ErrPipelineRunCancellationSet
+	}
+	return nil
+}
+
 // Claim returns the oldest eligible assignment. A first claim may execute;
 // an expired pooled verification can be rerun only by an unused authorized
 // slot with the original immutable source and a strictly newer fence.
@@ -324,66 +399,85 @@ func (spool *Spool) Claim(
 		}
 		return leftRequest.StartedAt.Before(rightRequest.StartedAt)
 	})
-	selected := candidates[0]
-	execution, found, err := readExecution(
-		ctx, root, selected.execution.key, nil, true,
-	)
-	if err != nil || !found {
-		return devopsbuildv1.Assignment{}, nil, false, errors.Join(ErrUnavailable, err)
-	}
-	if _, err := readLogBatches(ctx, root, execution); err != nil {
-		return devopsbuildv1.Assignment{}, nil, false, err
-	}
-	leaseExpiresAt := observedAt.Add(RunnerLeaseDuration)
-	if leaseExpiresAt.After(execution.request.DeadlineAt) {
-		leaseExpiresAt = execution.request.DeadlineAt
-	}
-	next := nextState(execution.state)
-	next.Phase = phaseAssigned
-	next.RunnerID = runnerID
-	next.RunnerKey = peer.PublicKey
-	next.LeaseExpiresAt = &leaseExpiresAt
-	if execution.state.Phase == phaseQueued {
-		next.FencingToken = 1
-	} else {
-		if next.FencingToken == devopsv1.MaximumContractInteger {
-			return devopsbuildv1.Assignment{}, nil, false, ErrUnavailable
-		}
-		next.FencingToken++
-	}
-	sealState(&next)
-
-	var archive io.ReadCloser
-	if selected.mode == devopsbuildv1.AssignmentExecute {
-		archive, err = openVerifiedArchive(
-			ctx, root, execution.key+"/"+archiveName, execution.request,
+	started := time.Now()
+	for _, selected := range candidates {
+		execution, found, err := readExecution(
+			ctx, root, selected.execution.key, nil, true,
 		)
-		if err != nil {
+		if err != nil || !found {
+			return devopsbuildv1.Assignment{}, nil, false, errors.Join(ErrUnavailable, err)
+		}
+		if execution.state.ContentDigest != selected.execution.state.ContentDigest {
+			continue
+		}
+		if _, err := readLogBatches(ctx, root, execution); err != nil {
 			return devopsbuildv1.Assignment{}, nil, false, err
 		}
-	}
-	if err := appendState(ctx, root, execution, next); err != nil {
-		if archive != nil {
-			_ = archive.Close()
+		leaseExpiresAt := observedAt.Add(RunnerLeaseDuration)
+		if leaseExpiresAt.After(execution.request.DeadlineAt) {
+			leaseExpiresAt = execution.request.DeadlineAt
 		}
-		return devopsbuildv1.Assignment{}, nil, false, err
-	}
-	assignment := devopsbuildv1.Assignment{
-		APIVersion:     devopsbuildv1.APIVersion,
-		Kind:           devopsbuildv1.AssignmentKind,
-		Mode:           selected.mode,
-		ExecutionID:    execution.state.ExecutionID,
-		FencingToken:   next.FencingToken,
-		LeaseExpiresAt: leaseExpiresAt,
-		Request:        execution.request,
-	}
-	if err := devopsbuildv1.ValidateAssignment(assignment); err != nil {
-		if archive != nil {
-			_ = archive.Close()
+		next := nextState(execution.state)
+		next.Phase = phaseAssigned
+		next.RunnerID = runnerID
+		next.RunnerKey = peer.PublicKey
+		next.LeaseExpiresAt = &leaseExpiresAt
+		if execution.state.Phase == phaseQueued {
+			next.FencingToken = 1
+		} else {
+			if next.FencingToken == devopsv1.MaximumContractInteger {
+				return devopsbuildv1.Assignment{}, nil, false, ErrUnavailable
+			}
+			next.FencingToken++
 		}
-		return devopsbuildv1.Assignment{}, nil, false, errors.Join(ErrUnavailable, err)
+		effect := "CLAIM"
+		if selected.mode != devopsbuildv1.AssignmentExecute {
+			effect = "RENEW"
+		}
+		if err := spool.verifySlot(ctx, root, &execution, peer, next.FencingToken, observedAt.Add(time.Since(started)), effect, ""); err != nil {
+			if errors.Is(err, ErrStaleAssignment) && time.Since(started) < 5*time.Second {
+				continue
+			}
+			return devopsbuildv1.Assignment{}, nil, false, err
+		}
+		if !observedAt.Add(time.Since(started)).Before(leaseExpiresAt) {
+			return devopsbuildv1.Assignment{}, nil, false, ErrStaleAssignment
+		}
+		sealState(&next)
+
+		var archive io.ReadCloser
+		if selected.mode == devopsbuildv1.AssignmentExecute {
+			archive, err = openVerifiedArchive(
+				ctx, root, execution.key+"/"+archiveName, execution.request,
+			)
+			if err != nil {
+				return devopsbuildv1.Assignment{}, nil, false, err
+			}
+		}
+		if err := appendState(ctx, root, execution, next); err != nil {
+			if archive != nil {
+				_ = archive.Close()
+			}
+			return devopsbuildv1.Assignment{}, nil, false, err
+		}
+		assignment := devopsbuildv1.Assignment{
+			APIVersion:     devopsbuildv1.APIVersion,
+			Kind:           devopsbuildv1.AssignmentKind,
+			Mode:           selected.mode,
+			ExecutionID:    execution.state.ExecutionID,
+			FencingToken:   next.FencingToken,
+			LeaseExpiresAt: leaseExpiresAt,
+			Request:        execution.request,
+		}
+		if err := devopsbuildv1.ValidateAssignment(assignment); err != nil {
+			if archive != nil {
+				_ = archive.Close()
+			}
+			return devopsbuildv1.Assignment{}, nil, false, errors.Join(ErrUnavailable, err)
+		}
+		return assignment, archive, true, nil
 	}
-	return assignment, archive, true, nil
+	return devopsbuildv1.Assignment{}, nil, false, nil
 }
 
 func (spool *Spool) Renew(
@@ -419,11 +513,16 @@ func (spool *Spool) Renew(
 		!observedAt.Before(execution.request.DeadlineAt) {
 		return devopsbuildv1.Renewal{}, ErrStaleAssignment
 	}
+	err = spool.verifySlot(ctx, root, &execution, peer, fencingToken, observedAt, "RENEW", "")
+	stopping := errors.Is(err, domain.ErrPipelineRunCancellationSet)
+	if err != nil && !stopping {
+		return devopsbuildv1.Renewal{}, err
+	}
 	leaseExpiresAt := observedAt.Add(RunnerLeaseDuration)
 	if leaseExpiresAt.After(execution.request.DeadlineAt) {
 		leaseExpiresAt = execution.request.DeadlineAt
 	}
-	if leaseExpiresAt.After(*execution.state.LeaseExpiresAt) {
+	if !stopping && leaseExpiresAt.After(*execution.state.LeaseExpiresAt) {
 		next := nextState(execution.state)
 		next.LeaseExpiresAt = &leaseExpiresAt
 		sealState(&next)
@@ -438,7 +537,7 @@ func (spool *Spool) Renew(
 		ExecutionID:           executionID,
 		FencingToken:          fencingToken,
 		LeaseExpiresAt:        *execution.state.LeaseExpiresAt,
-		CancellationRequested: execution.state.CancellationRequested,
+		CancellationRequested: stopping || execution.state.CancellationRequested,
 	}
 	if err := devopsbuildv1.ValidateRenewal(execution.request, renewal); err != nil {
 		return devopsbuildv1.Renewal{}, errors.Join(ErrUnavailable, err)
@@ -498,6 +597,13 @@ func (spool *Spool) Complete(
 	if err := devopsbuildv1.ValidateReceipt(execution.request, receipt); err != nil ||
 		!peer.verifies(execution.request, fencingToken, receipt) {
 		return devopsbuildv1.Observation{}, errors.Join(ErrInvalid, err)
+	}
+	effect := "RECEIPT"
+	if receipt.Conclusion == devopsbuildv1.ConclusionCancelled {
+		effect = "CANCELLED"
+	}
+	if err := spool.verifySlot(ctx, root, &execution, peer, fencingToken, observedAt, effect, receipt.ContentDigest); err != nil {
+		return devopsbuildv1.Observation{}, err
 	}
 	next := nextState(execution.state)
 	next.Phase = phaseTerminal

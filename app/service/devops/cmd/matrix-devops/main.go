@@ -152,7 +152,7 @@ func run(ctx context.Context) error {
 		return err
 	}
 	ledger := &mainline.Ledger{Store: repository, Actors: authorizer, PoolGrants: authorizer, PoolReader: repository, NodeReports: probes, SalesClosed: closed,
-		Heartbeats: heartbeats, Renewals: repository}
+		Heartbeats: heartbeats, Renewals: repository, Verifications: repository}
 	handler, err := devopshttp.NewHandler(authorizer, workflow, devopshttp.Config{
 		Mainline:      ledger,
 		SourceIngress: ingress, RunControl: runController,
@@ -179,6 +179,13 @@ func run(ctx context.Context) error {
 		done := make(chan struct{})
 		go func() { defer close(done); ledger.RunHeartbeats(life, pools) }()
 		defer func() { stop(); <-done }()
+	}
+	if dir, configured := os.LookupEnv("MATRIX_DEVOPS_MR_AUTHORITY_DIRECTORY"); configured {
+		addr, security, private, err := executorgatewayhttp.VerificationListener(dir, ledger.VerifySlot)
+		if err != nil {
+			return err
+		}
+		return processhttp.ServeTLSWithBackground(ctx, addr, private, security, func(life context.Context) error { return processhttp.Serve(life, config.listenAddress, handler) })
 	}
 	return processhttp.Serve(ctx, config.listenAddress, handler)
 }

@@ -18,6 +18,7 @@ matrix_go_library(
     deps = [
         "//api/adapter/devopsbuild/v1:devopsbuild",
         "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/sourcearchive",
     ] + select({
         "@rules_go//go/platform:windows": [
@@ -39,6 +40,7 @@ go_test(
     deps = [
         "//api/adapter/devopsbuild/v1:devopsbuild",
         "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/sourcearchive",
     ],
 )

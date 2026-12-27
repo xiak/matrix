@@ -23,6 +23,7 @@ import (
 	devops "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/runnerlog"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
 
@@ -42,11 +43,32 @@ type poolInstallation struct {
 // The two clients drive the installed runner wire protocol. Neither starts
 // a sandbox. Cancellation must reach the new lease before it can attest it.
 type signedSlotGate struct {
+	verificationRoute      string
 	winner                 string
 	workerDSN, archiveRoot string
 	run                    devops.PipelineRun
 	pki                    executionProcessPKI
 	certificates           [3]tls.Certificate
+}
+
+func newSlotRoute(t *testing.T) (string, string) {
+	t.Helper()
+	now := time.Now()
+	server, sk, sca := executionProcessCA(t, "mr-server", 81, now)
+	client, ck, cca := executionProcessCA(t, "mr-client", 82, now)
+	serverCert, serverKey := executionProcessLeaf(t, server, sk, 83, now, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, []string{"127.0.0.1"}, "")
+	clientCert, clientKey := executionProcessLeaf(t, client, ck, 84, now, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil, "spiffe://matrix.internal/devops/executor-gateway")
+	addr := reserveExecutionProcessAddress(t)
+	route := func(cert, key, ca []byte) string {
+		dir := t.TempDir()
+		chmodExact(t, dir, 0700)
+		writeExecutionProcessFile(t, dir, "address", []byte(addr), 0600)
+		writeExecutionProcessFile(t, dir, "tls.crt", cert, 0600)
+		writeExecutionProcessFile(t, dir, "tls.key", key, 0600)
+		writeExecutionProcessFile(t, dir, "ca.crt", ca, 0600)
+		return dir
+	}
+	return route(serverCert, serverKey, cca), route(clientCert, clientKey, sca)
 }
 
 func (g *signedSlotGate) prepare(t *testing.T, c *domain.Capacity, p *domain.PoolPolicy) {
@@ -81,7 +103,7 @@ func (g *signedSlotGate) prepare(t *testing.T, c *domain.Capacity, p *domain.Poo
 	p.MinNodes = 1
 }
 
-func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy domain.PoolPolicy, cancelRun func() func() devops.PipelineRun) {
+func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy domain.PoolPolicy, cancelRun func() func() devops.PipelineRun, revokeClaim func()) {
 	t.Helper()
 	ctx, stop := context.WithTimeout(ctx, 145*time.Second)
 	defer stop()
@@ -89,6 +111,7 @@ func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy doma
 	chmodExact(t, tmp, 0700)
 	spool := makeExecutionProcessDirectory(t, tmp, "spool", 0700)
 	gatewayEnv, workerEnv, _, address, ready, workerReady := configureExecutionGateway(t, tmp, spool, g.workerDSN, g.archiveRoot, g.pki)
+	gatewayEnv = append(gatewayEnv, "MATRIX_DEVOPS_MR_GATEWAY_DIRECTORY="+g.verificationRoute)
 	launch := func(env string, config []string, probe string) *executionProcessChild {
 		binary := requiredExecutionProcessBinary(t, env)
 		child := startExecutionProcess(t, binary, config)
@@ -142,6 +165,12 @@ func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy doma
 		t.Fatal("first lease")
 	}
 	t.Logf("assigned real source %d bytes, fence %d", len(src), a.FencingToken)
+	content := "[stdout] freight source received\n"
+	progress := runnerlog.Progress{NativeBytes: int64(len(content)), NormalizedBytes: int64(len(content)), LastSequence: 1}
+	if e := first.Publish(ctx, a, a.Request.Steps[0], runnerlog.Progress{}, progress, []runnerlog.Chunk{{Sequence: 1, Content: content}}); e != nil {
+		t.Fatal("first slot log", e)
+	}
+
 	gateway.crash(t)
 	gateway = launch(executionProcessGatewayEnvironment, gatewayEnv, ready)
 	time.Sleep(time.Until(a.LeaseExpiresAt))
@@ -162,11 +191,19 @@ func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy doma
 			t.Fatal("renew", e)
 		}
 		if r.CancellationRequested {
+			if !r.LeaseExpiresAt.Equal(b.LeaseExpiresAt) {
+				t.Fatal("cancel extended the lease")
+			}
+
 			break
 		}
 		time.Sleep(550 * time.Millisecond)
 	}
-	signedCancel := func(peer *executorgatewayhttp.RunnerClient, a build.Assignment) error {
+	revokeClaim()
+	if _, err := second.Renew(ctx, b); !errors.Is(err, executorgatewayhttp.ErrRunnerStale) {
+		t.Fatal("renewal after revocation", err)
+	}
+	signed := func(peer *executorgatewayhttp.RunnerClient, a build.Assignment, pass bool) error {
 		q := a.Request
 		r := build.Receipt{
 			TenantID: q.TenantID, RunID: q.RunID, CommandID: q.CommandID, InputDigest: q.InputDigest, SourceArchiveDigest: q.SourceArchiveDigest,
@@ -177,13 +214,21 @@ func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy doma
 				{Ordinal: q.Steps[1].Ordinal, Kind: q.Steps[1].Kind, Conclusion: build.StepConclusionNotRun},
 			},
 		}
+		if pass {
+			r.Conclusion = build.ConclusionPassed
+			r.Steps[0].Conclusion = build.StepConclusionPassed
+			r.Steps[1].Conclusion = build.StepConclusionPassed
+		}
 		r.ContentDigest = build.DigestReceipt(r)
 		return peer.Complete(ctx, a, r)
 	}
-	if err := signedCancel(first, a); !errors.Is(err, executorgatewayhttp.ErrRunnerStale) {
+	if err := signed(first, a, false); !errors.Is(err, executorgatewayhttp.ErrRunnerStale) {
 		t.Fatal("old fence", err)
 	}
-	if err := signedCancel(second, b); err != nil {
+	if err := signed(second, b, true); !errors.Is(err, executorgatewayhttp.ErrRunnerStale) {
+		t.Fatal("success after cancellation", err)
+	}
+	if err := signed(second, b, false); err != nil {
 		t.Fatal("new fence", err)
 	}
 	for {
@@ -202,7 +247,7 @@ func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy doma
 	t.Logf("signed cancellation processed in %s", time.Since(start))
 	gateway.crash(t)
 	launch(executionProcessGatewayEnvironment, gatewayEnv, ready)
-	if err := signedCancel(second, b); err != nil {
+	if err := signed(second, b, false); err != nil {
 		t.Fatal("replay after restart", err)
 	}
 	waitExecutionProcessHTTPStatus(t, ctx, worker, "http://"+workerReady+"/ready", http.StatusOK)

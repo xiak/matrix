@@ -403,7 +403,7 @@ flowchart LR
 
 **容量续报与暂停恢复**
 
-[执行器池续报用例](../../../app/service/devops/internal/delivery/usecase/mainline/pool_heartbeat.go)只刷新一个已登记池的容量。观察、续报、执行和发布分权。前两者的委托可分别撤销。后两者仍走现有执行与目标授权流程。节点连接、容量有效、任务可执行在界面上分别判断。
+[执行器池续报用例](../../../app/service/devops/internal/delivery/usecase/mainline/pool_heartbeat.go)只刷新一个已登记池的容量。观察、续报、MR 领取和签名回执使用四份独立委托。发布和部署仍需目标产品授权。节点连接、容量有效、任务可执行在界面上分别判断。
 
 1. **明示同意**　`GET /v1/source-connections/{sourceConnectionId}/pool-heartbeat` 只查当前人的池。预览不写入登记。同一路径的 POST 受连接更新权和逐池操作权约束。`BIND` 需要 `devops.executor-pool.heartbeat.bind` 和相应 IAM 角色管理权。用户确认工作负载和模板摘要，服务在登记前再次核对实际生效的绑定。`REVOKE` 需要 `devops.executor-pool.heartbeat.unbind` 和对应 IAM 撤销权，按确认的绑定标识撤销。新申请需部署方已配置对应路由。停售禁止新增、恢复和自动续报，仍允许查询和撤销。权限定义与版本归 [IAM 产品鉴权](../iam/FEAT-IAM-008-product-enforcement.md)。
 2. **分离登记和授权**　IAM 管授权。DevOps 只在原租户容量行保存非秘密绑定、请求摘要、代次、最近一次判定标识与调度状态。IAM 写入和本地登记之间中断，查询会显示已授权但停止。恢复操作 `RESUME` 重新核对连接更新权、当前绑定和该工作负载的用户绑定权。普通查询或重试初次绑定不能解锁已停止的登记。撤销按绑定标识清理，旧响应不能清除新绑定。
@@ -430,7 +430,19 @@ flowchart LR
 
 切换前先生成影响清单，列出使用用户凭据的节点、任务、部署目标和未完成意图。由管理员逐项确认绑定。只读试查结果和旧路径做集合对照，记录缺项与越权项，任一越权即停止。切换时暂停新领取、核对原租约和意图、提升配置代次后再开放。运行中只允许一条写路径。切换失败则暂停该池并恢复经验证的配置或人工对账，不隐式借用上次登录人的身份。
 
-**执行身份的信任边界。** IAM 分别判定用户操作、受托观察和容量续报的权限。验证节点不接收登录令牌或续报会话。安装方的证书信任根决定可接入的节点身份，执行网关按任务冻结的槽位集合控制源码读取。每次请求都复查已验证证书链的有效期，包括复用的连接。请求期限取证书链最早的到期时间与调用方期限中的较早值。提交暂存文件前复查上下文。主干发布与托管部署仍需各自的目标授权。按任务签发、撤销 IAM 角色会话仍是独立验收项。
+**MR 验证的两项委托**
+
+控制台在已保存的执行器池内按需查询两项授权。`GET /v1/source-connections/{sourceConnectionId}/pool-claim` 和同一连接下的 `pool-receipt` 只读取当前账号、连接、用户、池和签名公钥对应的 IAM 绑定。两者都要求连接读取权。POST 要求连接更新权、对应 IAM 角色管理权和精确到该池的操作权。仅接受 `BIND` 和 `REVOKE`。新授予须复核模板，停售时拒绝。撤销核对绑定标识，错误用途不得改变任一授权。用户退出、刷新页面、绑定重试不能改变用途或代次。
+
+| IAM 操作 | 人员同意与撤回 | 允许的网关行为 |
+| --- | --- | --- |
+| `devops.executor-pool.claim` | `devops.executor-pool.claim.bind`、`devops.executor-pool.claim.unbind` | 取得当前 MR 的源码和槽位租约。按次核验续租和追加日志，取得停止通知不得延长租约 |
+| `devops.executor-pool.receipt` | `devops.executor-pool.receipt.bind`、`devops.executor-pool.receipt.unbind` | 提交与任务、公钥、执行者及当前租约代次相符的签名结果。取消后只接受签名取消结果 |
+
+1. **绑定与生效**　[执行器池用例](../../../app/service/devops/internal/delivery/usecase/mainline/pool_observer.go)以 IAM 的实时授权为准。IAM 和产品库分别提交。收到绑定回执后按工作负载与模板再次解析，检查结果完全一致才写入原容量行。仅存非秘密引用。按绑定创建时间及资源版本拒绝迟到的旧绑定，保留撤销记录。若本地提交失败，接口报错，原意图可用同一键重试。IAM 显示已绑定仅表示用户同意。缺本地引用或 IAM 拒绝都不能执行。
+2. **安装隔离**　[专用通道](../../../app/service/devops/internal/delivery/data/executorgatewayhttp/verification.go)由 DevOps 的 `MATRIX_DEVOPS_MR_AUTHORITY_DIRECTORY` 和执行网关的 `MATRIX_DEVOPS_MR_GATEWAY_DIRECTORY` 分别指定受保护的目录。各自读取 `address`、`tls.crt`、`tls.key`、`ca.crt`。地址为私网或回环 IP 加端口。服务证书须匹配该 IP。客户端身份限定 `spiffe://matrix.internal/devops/executor-gateway`。双方独立验链，使用 TLS 1.3 和专用信任根。此接口不挂到控制台、APISIX 或 Runner 入口。网关无 IAM 或数据库凭据。未配置时池化 MR 拒绝领取，非池化任务保持原入口。启用前须逐池完成在途任务对账及证书、绑定、路由核验。
+3. **按次判定**　[私有队列](../../../app/service/devops/internal/delivery/data/executorspoolfile/spool.go)核验槽位证书、公钥、租约及回执签名。每项请求绑定租户、运行、命令、输入、源归档、修订、冻结的节点集合、执行者、公钥摘要、槽位代次、请求摘要、动作、适用的证据摘要及一次性随机值。执行网关是这些证据的信任边界。[DevOps 用例](../../../app/service/devops/internal/delivery/usecase/mainline/pool_verification.go)从当前验证意图、源归档和流水线分配反查池。新领取还需池与分配未暂停、容量在 45 秒内有效。IAM 发行的 60 秒服务会话只限定到池和用途。每项操作使用新会话和独立判定，关联号含本次请求摘要。任务边界由 DevOps 和网关共同执行，服务会话不会交给节点或沙箱。
+4. **并发与故障**　[数据库适配器](../../../app/service/devops/internal/delivery/data/postgres/pool_verification.go)使用限租户、按任务精确匹配的只读函数，不向产品 API 开放任务表和归档表。IAM 返回后复核工作进程租约、分配、池代次和原绑定。远程调用期间不持有队列互斥锁。提交前重读本地状态，旧代次、证书到期、服务不可用、无权或已取消均不能取得新源码。取消立即终止数据库旧租约，允许原槽位取停止通知和提交签名取消回执，此时仍校验两种委托与槽位代次。重新取得数据库租约的工作进程核对结果并结算。重送完全相同的终态签名只读回已有结果。操作审计与执行证据不能由一次绑定或一次试读代替。
 
 ### 6.3 工作台
 

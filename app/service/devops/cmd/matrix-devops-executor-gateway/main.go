@@ -84,7 +84,16 @@ func run(ctx context.Context) (runErr error) {
 		return errors.New("executor gateway spool ownership is unavailable")
 	}
 	defer func() { runErr = errors.Join(runErr, ownership.Close()) }()
-	spool, err := executorspoolfile.New(config.spoolRoot)
+	var spool *executorspoolfile.Spool
+	if dir, configured := os.LookupEnv("MATRIX_DEVOPS_MR_GATEWAY_DIRECTORY"); configured {
+		verify, e := executorgatewayhttp.VerificationClient(dir)
+		if e != nil {
+			return e
+		}
+		spool, err = executorspoolfile.NewWithVerification(config.spoolRoot, verify)
+	} else {
+		spool, err = executorspoolfile.New(config.spoolRoot)
+	}
 	if err != nil {
 		return errors.New("executor gateway spool is unavailable")
 	}
