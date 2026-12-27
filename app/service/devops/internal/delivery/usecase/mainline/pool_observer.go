@@ -2,6 +2,7 @@ package mainline
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"strings"
 	"time"
@@ -17,7 +18,22 @@ type PoolObservationReader interface {
 	ReadDelegatedPool(context.Context, domain.PoolWorkload, iam.AuthorizationDecision) (PoolObservation, error)
 }
 
+// Only installation-managed routes can be probed. An absent route differs
+// from a configured gateway that cannot attest its live connections.
+type NodeReports interface {
+	ProbeNodes(context.Context, domain.NodeChallenge) (domain.NodeReport, bool, error)
+}
+
+type NodeObservation struct {
+	Status     string    `json:"status"`
+	Selected   int       `json:"selected,omitempty"`
+	Connected  *int      `json:"connected,omitempty"`
+	ObservedAt time.Time `json:"observedAt,omitzero"`
+}
+
 type PoolObservation struct {
+	SelectedIDs string            `json:"-"`
+	Nodes       *NodeObservation  `json:"nodes,omitempty"`
 	Pool        devops.ResourceID `json:"poolId"`
 	Version     uint64            `json:"version"`
 	Parallelism int               `json:"parallelism"`
@@ -220,6 +236,42 @@ func (l Ledger) DiscoverPool(ctx context.Context, pool domain.PoolWorkload, bind
 	if l.PoolGrants == nil || l.PoolReader == nil {
 		return empty, port.ErrAuthorizationUnavailable
 	}
+	state, err := l.readAuthorizedPool(ctx, pool, binding)
+	if err != nil || l.NodeReports == nil || state.SelectedIDs == "" {
+		return state, err
+	}
+	q := domain.NodeChallenge{Workload: id, Version: state.Version, Selected: state.SelectedIDs, Nonce: domain.ContentDigest([]byte(rand.Text()))}
+	if !q.ValidFor(pool) {
+		return empty, domain.ErrPublicationDenied
+	}
+	// Never wait for the gateway inside a tenant transaction. Do not hold
+	// a connection, lease or IAM decision open while the probe is running.
+	brief, cancel := context.WithTimeout(ctx, 3*time.Second)
+	report, configured, probeErr := l.NodeReports.ProbeNodes(brief, q)
+	expired := brief.Err() != nil
+	cancel()
+	if !configured && probeErr == nil {
+		return state, nil
+	}
+
+	// The operator can revoke the binding or edit the selection during mTLS.
+	// A signed but stale response must not override the new authority.
+	current, err := l.readAuthorizedPool(ctx, pool, binding)
+	if err != nil {
+		return empty, err
+	}
+	if current.Version != state.Version || current.SelectedIDs != state.SelectedIDs || current.Pool != state.Pool {
+		return empty, ErrStale
+	}
+	current.Nodes = &NodeObservation{Status: "UNAVAILABLE"}
+	if configured && !expired && probeErr == nil && report.Verify(pool, q, time.Now()) == nil {
+		current.Nodes = &NodeObservation{Status: "VERIFIED", Selected: strings.Count(q.Selected, ",") + 1, Connected: &report.Connected, ObservedAt: report.ObservedAt.UTC()}
+	}
+	return current, nil
+}
+
+func (l Ledger) readAuthorizedPool(ctx context.Context, pool domain.PoolWorkload, binding iam.WorkloadRoleBinding) (PoolObservation, error) {
+	var empty PoolObservation
 	decision, err := l.PoolGrants.ObservePool(ctx, binding)
 	if err != nil {
 		return empty, err
@@ -229,5 +281,12 @@ func (l Ledger) DiscoverPool(ctx context.Context, pool domain.PoolWorkload, bind
 		decision.Resource != binding.Workload || decision.ResourceMode != iam.AuthorizationResourceInstance || iam.ValidateAuthorizationDecision(decision) != nil {
 		return empty, domain.ErrPublicationDenied
 	}
-	return l.PoolReader.ReadDelegatedPool(ctx, pool, decision)
+	observed, err := l.PoolReader.ReadDelegatedPool(ctx, pool, decision)
+	if err != nil {
+		return empty, err
+	}
+	if observed.Pool != pool.Pool || observed.Version == 0 || !devops.ValidPoolNodes(pool.Tenant, observed.SelectedIDs) || observed.Nodes != nil {
+		return empty, domain.ErrPublicationDenied
+	}
+	return observed, nil
 }

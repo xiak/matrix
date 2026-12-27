@@ -695,7 +695,14 @@ func executionProcessLeaf(
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(serial), NotBefore: now.Add(-time.Hour),
 		NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: usage, DNSNames: dnsNames,
+		ExtKeyUsage: usage,
+	}
+	for _, host := range dnsNames {
+		if ip := net.ParseIP(host); ip != nil {
+			template.IPAddresses = append(template.IPAddresses, ip)
+		} else {
+			template.DNSNames = append(template.DNSNames, host)
+		}
 	}
 	if spiffeIdentity != "" {
 		identity, err := url.Parse(spiffeIdentity)
@@ -820,11 +827,11 @@ func (buffer *synchronizedExecutionProcessBuffer) String() string {
 func startExecutionProcess(
 	t *testing.T,
 	binary string,
-	environment []string,
+	environment []string, args ...string,
 ) *executionProcessChild {
 	t.Helper()
 	child := &executionProcessChild{done: make(chan error, 1)}
-	child.command = exec.Command(binary)
+	child.command = exec.Command(binary, args...)
 	child.command.Env = append([]string{"PATH=/usr/bin:/bin"}, environment...)
 	child.command.Stdout = &child.stdout
 	child.command.Stderr = &child.stderr

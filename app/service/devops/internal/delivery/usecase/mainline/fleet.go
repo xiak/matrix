@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +32,8 @@ type slot struct {
 	node                  domain.PoolNode
 	started, vacant, lost time.Time
 	seen                  time.Time
+	connectedAt           time.Time
+	authenticatedUntil    time.Time
 	active                bool
 	surplus               time.Time
 	ticket                string
@@ -150,21 +153,72 @@ func (f *Fleet) find(id string) *slot {
 	return nil
 }
 
-func (f *Fleet) Poll(id string) (Work, error) { return f.PollMachine(id, "") }
+// NodePeer is captured from the verified mTLS chain for each request, including
+// a renewal on an existing HTTP connection. A replacement VM cannot renew the
+// previous instance's ticket. Renewing the certificate preserves the node ID.
+type NodePeer struct {
+	ID         string
+	Instance   string
+	ValidUntil time.Time
+}
 
-func (f *Fleet) PollMachine(id, instance string) (Work, error) {
+func (s *slot) accepts(peer NodePeer, now time.Time) bool {
+	return s != nil && now.Before(peer.ValidUntil) && peer.Instance == s.node.InstanceID &&
+		(s.node.Power == "" || (peer.Instance != "" && (s.node.Power == "RUNNING" || s.node.Power == "STARTING")))
+}
+
+// Connections observes the enrolled roster without rebalancing it or touching
+// a lease. A missing slot is a topology mismatch, never a zero count.
+func (f *Fleet) Connections(w domain.PoolWorkload, q domain.NodeChallenge) (domain.NodeReport, error) {
+	if !q.ValidFor(w) {
+		return domain.NodeReport{}, domain.ErrPublicationDenied
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	s := f.find(id)
-	if s == nil || instance != s.node.InstanceID || (s.node.Power != "" && (instance == "" || (s.node.Power != "RUNNING" && s.node.Power != "STARTING"))) {
+	now := f.now().UTC()
+	report := domain.NodeReport{ObservedAt: now.Truncate(time.Microsecond)}
+	for _, id := range strings.Split(q.Selected, ",") {
+		s := f.find(id)
+		if s == nil {
+			return domain.NodeReport{}, ErrStale
+		}
+		if !s.connectedAt.IsZero() && !s.connectedAt.After(now) && now.Before(s.connectedAt.Add(NodeLease)) && now.Before(s.authenticatedUntil) &&
+			(s.node.Power == "" || s.node.Power == "RUNNING" || s.node.Power == "STARTING") {
+			report.Connected++
+		}
+	}
+	return report, nil
+}
+
+// Presence proves transport reachability even when the sandbox is not ready.
+// It can never renew a job, record ready capacity or advance VM startup.
+func (f *Fleet) Presence(peer NodePeer) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.now()
+	s := f.find(peer.ID)
+	if !s.accepts(peer, now) {
+		return domain.ErrPublicationDenied
+	}
+	s.connectedAt = now
+	s.authenticatedUntil = peer.ValidUntil
+	return nil
+}
+
+func (f *Fleet) Poll(peer NodePeer) (Work, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.find(peer.ID)
+	now := f.now()
+	if !s.accepts(peer, now) {
 		return Work{}, domain.ErrPublicationDenied
 	}
-	now := f.now()
 	f.rebalance(now)
 	if s.ticket != "" {
 		return Work{}, ErrStale
 	}
-	s.seen = now
+	s.seen, s.connectedAt = now, now
+	s.authenticatedUntil = peer.ValidUntil
 	if s.node.Power != "" {
 		s.node.Power = "RUNNING"
 	}
@@ -200,16 +254,17 @@ func (f *Fleet) PollMachine(id, instance string) (Work, error) {
 	return Work{Ticket: s.ticket}, nil
 }
 
-func (f *Fleet) Touch(id, ticket string, done bool, output []byte) error {
+func (f *Fleet) Touch(peer NodePeer, ticket string, done bool, output []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.now()
 	f.rebalance(now)
-	s := f.find(id)
-	if s == nil || ticket == "" || s.ticket != ticket {
+	s := f.find(peer.ID)
+	if !s.accepts(peer, now) || ticket == "" || s.ticket != ticket {
 		return ErrStale
 	}
-	s.seen = now
+	s.seen, s.connectedAt = now, now
+	s.authenticatedUntil = peer.ValidUntil
 	s.vacant = time.Time{}
 	if done {
 		if s.build != nil {

@@ -177,3 +177,45 @@ func TestRollbackDecisionIsBoundToOneHostedGeneration(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeReportBindsPoolSelectionAndRead(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
+	pool := PoolWorkload{Tenant: "tenant-one", Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "user"}, Connection: "git", Pool: "orders", Signer: hex.EncodeToString(key.Public().(ed25519.PublicKey))}
+	id, err := pool.ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := devops.PoolRunnerPrefix(pool.Tenant) + strings.Repeat("1", 64)
+	q := NodeChallenge{Workload: id, Version: 1, Selected: node, Nonce: ContentDigest([]byte("nonce"))}
+	now := time.Now().UTC()
+	sign := func(n int, at time.Time) NodeReport {
+		r := NodeReport{Connected: n, ObservedAt: at}
+		r.Signature = hex.EncodeToString(ed25519.Sign(key, r.SigningBytes(q)))
+		return r
+	}
+	r := sign(1, now)
+	if r.Verify(pool, q, now) != nil || sign(0, now).Verify(pool, q, now) != nil {
+		t.Fatal("valid response rejected")
+	}
+	for _, change := range []func(*NodeChallenge){
+		func(b *NodeChallenge) { b.Version++ }, func(b *NodeChallenge) { b.Nonce = ContentDigest([]byte("another read")) },
+		func(b *NodeChallenge) { b.Selected = devops.PoolRunnerPrefix(pool.Tenant) + strings.Repeat("2", 64) },
+		func(b *NodeChallenge) { b.Selected = devops.PoolRunnerPrefix("tenant-two") + strings.Repeat("1", 64) },
+	} {
+		other := q
+		change(&other)
+		if r.Verify(pool, other, now) == nil {
+			t.Fatal("report reused outside challenge")
+		}
+	}
+	for _, bad := range []NodeReport{sign(-1, now), sign(2, now), sign(1, now.Add(-6*time.Second)), sign(1, now.Add(6*time.Second)),
+		{Connected: 0, ObservedAt: now, Signature: r.Signature}, {Connected: 1, ObservedAt: now.Add(time.Second), Signature: r.Signature}} {
+		if bad.Verify(pool, q, now) == nil {
+			t.Fatal("invalid count, time or changed report accepted")
+		}
+	}
+	pool.Tenant = "tenant-two"
+	if r.Verify(pool, q, now) == nil {
+		t.Fatal("report crossed tenant")
+	}
+}

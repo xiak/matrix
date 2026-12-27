@@ -742,7 +742,12 @@ func deliverySchemas(s object) {
 		object{"properties": object{"action": object{"const": "BIND"}}, "required": []string{"templateDigest"}, "not": object{"required": []string{"bindingId"}}},
 		object{"properties": object{"action": enum("CHECK", "REVOKE")}, "required": []string{"bindingId"}, "not": object{"required": []string{"templateDigest"}}},
 	}
-	closed("PoolObservation", object{"poolId": id, "version": n, "parallelism": n, "paused": object{"type": "boolean"}, "online": object{"type": "boolean"}})
+	closed("PoolObservation", object{"poolId": id, "version": n, "parallelism": n, "paused": object{"type": "boolean"}, "online": object{"type": "boolean"}, "nodes": ref("NodeObservation")}, "nodes")
+	closed("NodeObservation", object{"status": enum("VERIFIED", "UNAVAILABLE"), "selected": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaxPoolNodes}, "connected": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaxPoolNodes}, "observedAt": object{"type": "string", "format": "date-time"}}, "selected", "connected", "observedAt")
+	s["NodeObservation"].(object)["oneOf"] = []any{
+		object{"properties": object{"status": object{"const": "VERIFIED"}}, "required": []string{"selected", "connected", "observedAt"}},
+		object{"properties": object{"status": object{"const": "UNAVAILABLE"}, "connected": false, "selected": false, "observedAt": false}},
+	}
 	closed("PoolDelegationReceipt", object{"bindingId": bindingID, "workloadId": workloadID, "status": enum("ACTIVE", "REVOKED"), "verification": enum("VERIFIED", "DENIED", "UNAVAILABLE", "NOT_APPLICABLE"), "observation": ref("PoolObservation")}, "observation")
 	closed("ReleasePermission", object{"action": enum("devops.release.edit", "devops.release.activate", "devops.release.start", "devops.release.review", "devops.release.execute", "devops.release.cancel", "devops.release.reset", "devops.release.rollback"), "granted": object{"type": "boolean"}})
 	closed("ReleasePermissionPreview", object{"projectId": id, "version": n, "mode": object{"type": "string", "const": "PREVIEW"}, "pipelineCount": object{"type": "integer", "minimum": 0, "maximum": 16},

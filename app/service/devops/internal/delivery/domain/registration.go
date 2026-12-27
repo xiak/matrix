@@ -250,6 +250,51 @@ func (w PoolWorkload) ID() (string, error) {
 	return "pool-" + strings.TrimPrefix(ContentDigest(key), "sha256:"), nil
 }
 
+// NodeChallenge binds one read to the current selection. It carries no role,
+// session, node secret, repository path or right to start work.
+type NodeChallenge struct {
+	Workload string `json:"workloadId"`
+	Version  uint64 `json:"version"`
+	Selected string `json:"nodeIds"`
+	Nonce    string `json:"nonce"`
+}
+
+func (q NodeChallenge) ValidFor(w PoolWorkload) bool {
+	id, err := w.ID()
+	return err == nil && id == q.Workload && q.Version > 0 && q.Version <= devops.MaximumContractInteger &&
+		q.Selected != "" && devops.ValidPoolNodes(w.Tenant, q.Selected) && devops.ValidateDigest("nonce", q.Nonce) == nil
+}
+
+// NodeReport attests only to the live connections in this challenge. A report
+// cannot renew a lease or substitute for a signed capacity advertisement.
+type NodeReport struct {
+	Connected  int       `json:"connected"`
+	ObservedAt time.Time `json:"observedAt"`
+	Signature  string    `json:"signature"`
+}
+
+func (r NodeReport) SigningBytes(q NodeChallenge) []byte {
+	raw, _ := json.Marshal(struct {
+		Query NodeChallenge `json:"query"`
+		Count int           `json:"count"`
+		At    time.Time     `json:"at"`
+	}{q, r.Connected, r.ObservedAt})
+	return append([]byte("matrix.devops.pool-node-observation.v1\n"), raw...)
+}
+
+func (r NodeReport) Verify(w PoolWorkload, q NodeChallenge, now time.Time) error {
+	if !q.ValidFor(w) || r.Connected < 0 || r.Connected > strings.Count(q.Selected, ",")+1 ||
+		r.ObservedAt.IsZero() || r.ObservedAt.Before(now.Add(-5*time.Second)) || r.ObservedAt.After(now.Add(5*time.Second)) {
+		return ErrPublicationDenied
+	}
+	key, err := hex.DecodeString(w.Signer)
+	sig, sigErr := hex.DecodeString(r.Signature)
+	if err != nil || len(key) != ed25519.PublicKeySize || sigErr != nil || !ed25519.Verify(key, r.SigningBytes(q), sig) {
+		return ErrPublicationDenied
+	}
+	return nil
+}
+
 type PoolPolicy struct {
 	ID             devops.ResourceID `json:"id"`
 	Nodes          string            `json:"nodeIds,omitempty"`

@@ -445,13 +445,13 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	waitExecutionProcessHTTPStatus(
 		t, ctx, firstFetcher, "http://"+firstFetcherAddress+"/ready", http.StatusOK,
 	)
-	api := start(apiBinary, []string{
+	apiEnv := []string{
 		"MATRIX_DEVOPS_DATABASE_DSN_FILE=" + apiDSNPath,
 		"MATRIX_DEVOPS_IAM_ENDPOINT=" + iamEndpoint,
 		"MATRIX_DEVOPS_SERVICE_CREDENTIAL_FILE=" + devopsServiceCredentialPath,
 		"MATRIX_DEVOPS_WEBHOOK_SECRET_ROOT=" + webhookRoot,
-		"MATRIX_DEVOPS_LISTEN_ADDRESS=" + apiAddress,
-	})
+	}
+	api := start(apiBinary, append(apiEnv, "MATRIX_DEVOPS_LISTEN_ADDRESS="+apiAddress))
 	apiEndpoint := "http://" + apiAddress
 	waitExecutionProcessHTTPStatus(t, ctx, api, apiEndpoint+"/ready", http.StatusOK)
 
@@ -524,8 +524,18 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	secondFetcher.stop()
 	observer.stop()
 	bootstrapReporter.stop()
-	if environment == changesProcessDSNEnvironment {
-		verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, completed, controlRepository)
+	if environment == changesProcessDSNEnvironment || environment == nodeProbeDSN {
+		var enableProbes func(string) string
+		if environment == nodeProbeDSN {
+			enableProbes = func(dir string) string {
+				address := reserveExecutionProcessAddress(t)
+				child := start(apiBinary, append(apiEnv, "MATRIX_DEVOPS_LISTEN_ADDRESS="+address, "MATRIX_DEVOPS_POOL_PROBE_DIRECTORY="+dir))
+				origin := "http://" + address
+				waitExecutionProcessHTTPStatus(t, ctx, child, origin+"/ready", http.StatusOK)
+				return origin
+			}
+		}
+		verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, completed, controlRepository, enableProbes)
 		return
 	}
 	auditDispatcherBinary := requiredExecutionProcessBinary(
@@ -656,10 +666,10 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 			sourceProcessAdminPassword,
 		},
 	)
-	verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, terminal, controlRepository)
+	verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, terminal, controlRepository, nil)
 }
 
-func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api string, run devopsv1.PipelineRun, repository *devopspostgres.ControlPlaneRepository) {
+func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api string, run devopsv1.PipelineRun, repository *devopspostgres.ControlPlaneRepository, enableProbes func(string) string) {
 	t.Helper()
 	call := func(method, path, credential string, data any, want int) []byte {
 		t.Helper()
@@ -677,7 +687,7 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 		}
 		if data != nil {
 			req.Header.Set("Content-Type", "application/json")
-			if strings.HasPrefix(path, api+"/") {
+			if !strings.HasPrefix(path, iamAPI+"/") {
 				req.Header.Set("Idempotency-Key", domain.ContentDigest(raw))
 			}
 		}
@@ -843,12 +853,12 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceRepositoryBinding, Match: iamv1.PolicyResourceExact, ID: string(sourceProcessBindingID)}}},
 	)
 	operator := login(readerName, readerPassword, "proof-operator")
-	verifySourceProcessPool(t, ctx, iamAPI, api, operator, other, user, repository, call, grant, func() string { return login(readerName, readerPassword, "proof-login-for-unbind") })
+	verifySourceProcessPool(t, ctx, iamAPI, api, operator, other, user, repository, call, grant, enableProbes, func() string { return login(readerName, readerPassword, "proof-login-for-unbind") })
 	t.Logf("real Gitea MR #%d head %.10s state %s -> list %s; detail %s (includes IAM)", view.Flow.Number, view.Flow.Head, view.Flow.CheckState, listDuration, detailDuration)
 }
 
 func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, operator, foreign string, user iamv1.User, repo *devopspostgres.ControlPlaneRepository,
-	call func(string, string, string, any, int) []byte, grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment, loginAgain func() string) {
+	call func(string, string, string, any, int) []byte, grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment, enableProbes func(string) string, loginAgain func() string) {
 	t.Helper()
 	path := api + "/v1/source-connections/" + string(sourceProcessConnectionID)
 	delegation := path + "/pool-delegation"
@@ -864,15 +874,24 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 	}
 	observation := domain.CapacityObservation{Capacity: domain.Capacity{Scope: source.Metadata.Scope, Connection: sourceProcessConnectionID, PublicKey: hex.EncodeToString(public),
 		Source: connection.Spec, RegistryPin: domain.ContentDigest(public), Repositories: []devopsv1.RepositoryBindingSpec{source.Spec}}, ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	policy := domain.PoolPolicy{ID: "checkout-build", Parallelism: 2, Version: 1}
+	owner := user.ID
+	pool := domain.PoolWorkload{Tenant: sourceProcessTenantID, Connection: sourceProcessConnectionID, Owner: devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: string(owner)}, Pool: policy.ID, Signer: observation.Capacity.PublicKey}
+	var live *nodeProbeProcesses
+	if enableProbes != nil {
+		live = startPoolNodes(t, ctx, pool, key, &observation.Capacity, &policy)
+		api = enableProbes(live.routes)
+		path = api + "/v1/source-connections/" + string(sourceProcessConnectionID)
+		delegation = path + "/pool-delegation"
+		observation.ObservedAt = time.Now().UTC().Truncate(time.Microsecond)
+	}
 	observation.Signature = hex.EncodeToString(ed25519.Sign(key, observation.SigningBytes()))
 	if err := observation.Verify(time.Now()); err != nil {
 		t.Fatal("invalid pool capacity", err)
 	}
 	call(http.MethodPost, path+"/capacity", operator, observation, 200)
-	policy := domain.PoolPolicy{ID: "checkout-build", Parallelism: 2, Version: 1}
 	call(http.MethodPost, path+"/pool", operator, policy, 200)
 	call(http.MethodGet, delegation, operator, nil, 403)
-	owner := user.ID
 	grant("proof-pool-role",
 		iamv1.PolicyStatement{SID: "template", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMServiceRoleTemplateList, iamv1.ActionIAMServiceLinkedRoleCreate},
 			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceAccount, Match: iamv1.PolicyResourceExact, ID: string(user.AccountID)}}},
@@ -882,7 +901,6 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceWorkloadRoleBinding, Match: iamv1.PolicyResourceAnyInAuthority}}},
 	)
 	var plan mainline.PoolDelegationPlan
-	pool := domain.PoolWorkload{Tenant: sourceProcessTenantID, Connection: sourceProcessConnectionID, Owner: devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: string(owner)}, Pool: policy.ID, Signer: observation.Capacity.PublicKey}
 	id, err := pool.ID()
 	if err != nil || json.Unmarshal(call(http.MethodGet, delegation, operator, nil, 200), &plan) != nil || plan.Pool != pool.Pool || plan.Workload != id ||
 		plan.Status != "UNBOUND" || plan.Binding != "" || plan.Seconds != 60 || plan.Permission != iamv1.ActionDevOpsExecutorPoolDiscover {
@@ -977,6 +995,9 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 		t.Fatal(err)
 	}
 	ledger := mainline.Ledger{PoolGrants: client, PoolReader: repo}
+	if live != nil {
+		ledger.NodeReports = live
+	}
 	// Observe from the same service process for longer than two real IAM
 	// session lifetimes. This gate is restricted to the dedicated Gitea and
 	// IAM process scenario. The capacity record must age even as IAM renews.
@@ -990,6 +1011,9 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 				t.Fatal(ctx.Err())
 			case <-time.After(time.Until(start.Add(time.Duration(sec) * time.Second))):
 			}
+			if live != nil {
+				live.advance(t, ctx, sec)
+			}
 			tick := time.Now()
 			observation, err := ledger.DiscoverPool(ctx, pool, binding)
 			duration := time.Since(tick)
@@ -997,14 +1021,21 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 			if err != nil || observation.Pool != pool.Pool || observation.Version != 1 || observation.Paused || observation.Parallelism != 2 || sec >= 50 && observation.Online {
 				t.Fatalf("pool state at %ds after logout, online=%t error=%v", sec, observation.Online, err)
 			}
+			if live != nil {
+				live.verify(t, sec, observation)
+			}
 			t.Logf("pool poll %ds, issued=%d decisions=%d duration=%s", sec, sessions.Load(), decisions.Load(), duration)
 		}
 		t.Logf("pool after logout: %d polls, %d sessions, %d decisions, active total %s", len(pollAt), sessions.Load(), decisions.Load(), elapsed)
 		if sessions.Load() != 3 {
 			t.Fatalf("expected the initial session and two automatic rotations, got %d", sessions.Load())
 		}
-		if int(decisions.Load()) != len(pollAt) {
-			t.Fatal("an observation did not match exactly one fresh IAM decision")
+		expected := len(pollAt)
+		if live != nil {
+			expected *= 2
+		}
+		if int(decisions.Load()) != expected {
+			t.Fatal("unexpected number of IAM authorizations", decisions.Load(), expected)
 		}
 	})
 	started := time.Now()
@@ -1043,19 +1074,47 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 	}
 	operator = loginAgain()
 	unbind := mainline.PoolDelegationCommand{Action: "REVOKE", Workload: id, Binding: receipt.Binding}
-	for range 2 {
+	revoke := func() {
 		var revoked mainline.PoolDelegationReceipt
 		if json.Unmarshal(call(http.MethodPost, delegation, operator, unbind, 200), &revoked) != nil || revoked.Status != iamv1.WorkloadRoleBindingRevoked ||
 			revoked.Observation != nil || revoked.Binding != receipt.Binding {
 			t.Fatal("revoke was not terminal")
 		}
 	}
+	if live != nil {
+		duringRead := func(update func(), want error) {
+			t.Helper()
+			live.afterReport = func(q domain.NodeChallenge, r domain.NodeReport) {
+				if r.Verify(pool, q, time.Now()) != nil || r.Connected != 1 {
+					t.Fatal("expected signed live report before update")
+				}
+				update()
+			}
+			result, e := ledger.DiscoverPool(ctx, pool, binding)
+			if live.afterReport != nil || !errors.Is(e, want) || result != (mainline.PoolObservation{}) {
+				t.Fatal("in-flight update was not fenced", e)
+			}
+		}
+		duringRead(func() {
+			policy.Paused = true
+			policy.Version++
+			call(http.MethodPost, path+"/pool", operator, policy, 200)
+		}, mainline.ErrStale)
+		if fresh, e := ledger.DiscoverPool(ctx, pool, binding); e != nil || fresh.Version != policy.Version || !fresh.Paused || fresh.Nodes == nil || fresh.Nodes.Status != "VERIFIED" {
+			t.Fatal("changed pool not reloaded", e)
+		}
+		duringRead(revoke, port.ErrPermissionDenied)
+		t.Log("signed observations fenced by in-flight policy change and IAM revocation")
+	} else {
+		revoke()
+	}
+	revoke()
 	call(http.MethodPost, delegation, operator, probe, 409)
 	var cleared mainline.PoolDelegationPlan
 	if json.Unmarshal(call(http.MethodGet, delegation, operator, nil, 200), &cleared) != nil || cleared.Status != "UNBOUND" || cleared.Binding != "" || cleared.Workload != id {
 		t.Fatal("revoked binding visible as active")
 	}
-	if _, err := ledger.DiscoverPool(ctx, pool, binding); !errors.Is(err, port.ErrPermissionDenied) {
+	if result, err := ledger.DiscoverPool(ctx, pool, binding); !errors.Is(err, port.ErrPermissionDenied) || result != (mainline.PoolObservation{}) {
 		t.Fatal("discovery after revoke", err)
 	}
 }

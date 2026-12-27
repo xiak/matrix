@@ -524,3 +524,28 @@ func digestGatewayBytes(value []byte) string {
 	digest := sha256.Sum256(value)
 	return "sha256:" + hex.EncodeToString(digest[:])
 }
+
+func TestObservationRequiresPrivateRouteAndCurrentTrustChain(t *testing.T) {
+	var probes NodeProbes
+	pki := newGatewayTestPKI(t)
+	id := "pool-" + strings.Repeat("a", 64)
+	for _, bad := range []string{"https://example.test:443", "https://192.0.2.1:443", "http://127.0.0.1:443", "https://127.0.0.1:443/jobs", "https://127.0.0.1:443?redirect"} {
+		if probes.Register(id, bad, pki.adminCertificate, pki.serverRoots) == nil {
+			t.Fatal("invalid observation destination", bad)
+		}
+	}
+	if probes.Register(id, "https://10.0.0.1:4443", pki.adminCertificate, pki.serverRoots) != nil ||
+		probes.Register(id, "https://10.0.0.2:4443", pki.adminCertificate, pki.serverRoots) == nil {
+		t.Fatal("workload route must be unique")
+	}
+	now := time.Now()
+	state := &tls.ConnectionState{Version: tls.VersionTLS13, VerifiedChains: [][]*x509.Certificate{{
+		{NotBefore: now, NotAfter: now.Add(time.Hour)}, {NotBefore: now, NotAfter: now.Add(time.Second)},
+	}}}
+	if end, err := PeerDeadline(state, now); err != nil || !end.Equal(now.Add(time.Second)) {
+		t.Fatal("earliest certificate expiry not applied", err)
+	}
+	if _, err := PeerDeadline(state, now.Add(time.Second)); err == nil {
+		t.Fatal("connection outlived intermediate")
+	}
+}

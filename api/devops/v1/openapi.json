@@ -1096,6 +1096,60 @@
         ],
         "type": "object"
       },
+      "NodeObservation": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "status": {
+                "const": "VERIFIED"
+              }
+            },
+            "required": [
+              "selected",
+              "connected",
+              "observedAt"
+            ]
+          },
+          {
+            "properties": {
+              "connected": false,
+              "observedAt": false,
+              "selected": false,
+              "status": {
+                "const": "UNAVAILABLE"
+              }
+            }
+          }
+        ],
+        "properties": {
+          "connected": {
+            "maximum": 8,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "observedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "selected": {
+            "maximum": 8,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "VERIFIED",
+              "UNAVAILABLE"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
       "Pipeline": {
         "additionalProperties": false,
         "properties": {
@@ -2120,6 +2174,9 @@
       "PoolObservation": {
         "additionalProperties": false,
         "properties": {
+          "nodes": {
+            "$ref": "#/components/schemas/NodeObservation"
+          },
           "online": {
             "type": "boolean"
           },

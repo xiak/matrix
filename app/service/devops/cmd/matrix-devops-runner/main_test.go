@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -267,4 +269,37 @@ func waitForRunnerReady(t *testing.T, readiness *runnerReadiness) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("runner did not become ready")
+}
+
+func TestWorkerPresenceIsOptionalAndBacksOffWithoutRequestingTickets(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.RequestURI != "/v1/pool/presence" || r.Method != http.MethodPost || r.ContentLength != 0 || r.Header.Get("X-Matrix-Instance") != "slot" || len(r.Header.Values("X-Matrix-Ticket")) != 0 {
+			t.Error("unexpected request on presence path")
+		}
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	w := poolWorker{origin: server.URL, client: server.Client(), instance: "slot"}
+	w.signalPresence(t.Context())
+	if calls.Load() != 0 {
+		t.Fatal("unconfigured presence sent")
+	}
+	w.reportPresence = true
+	w.signalPresence(t.Context())
+	w.signalPresence(t.Context())
+	if calls.Load() != 1 || !w.reportPresence {
+		t.Fatal("rate limit should delay, not disable, presence")
+	}
+	w.nextPresence = time.Time{}
+	w.signalPresence(t.Context())
+	w.nextPresence = time.Time{}
+	w.signalPresence(t.Context())
+	if calls.Load() != 2 || w.reportPresence {
+		t.Fatal("repeated presence after explicit rejection")
+	}
 }

@@ -134,11 +134,11 @@ func TestElasticDispatchScalesDrainsAndRejectsLateCompletion(t *testing.T) {
 	}
 	f.Configure(p, 0)
 	for _, id := range ids {
-		if w, err := f.Poll(id); err != nil || w.Ticket != "" {
+		if w, err := f.Poll(registeredPeer(id, "")); err != nil || w.Ticket != "" {
 			t.Fatal(err)
 		}
 	}
-	if _, err := f.Poll(devops.PoolRunnerPrefix("another") + strings.Repeat("1", 64)); err == nil {
+	if _, err := f.Poll(registeredPeer(devops.PoolRunnerPrefix("another")+strings.Repeat("1", 64), "")); err == nil {
 		t.Fatal("cross tenant")
 	}
 	if r := f.Roster(); r[0].State != "READY" || r[1].State != "STANDBY" {
@@ -150,7 +150,7 @@ func TestElasticDispatchScalesDrainsAndRejectsLateCompletion(t *testing.T) {
 	first := f.waiting[0]
 	var jobs []Work
 	for _, id := range ids {
-		w, err := f.Poll(id)
+		w, err := f.Poll(registeredPeer(id, ""))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,19 +161,19 @@ func TestElasticDispatchScalesDrainsAndRejectsLateCompletion(t *testing.T) {
 	}
 	now = now.Add(NodeLease - time.Second)
 	for _, i := range []int{1, 2} {
-		if err := f.Touch(ids[i], jobs[i].Ticket, false, nil); err != nil {
+		if err := f.Touch(registeredPeer(ids[i], ""), jobs[i].Ticket, false, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if w, err := f.Poll(ids[3]); err != nil || w.Ticket != "" {
+	if w, err := f.Poll(registeredPeer(ids[3], "")); err != nil || w.Ticket != "" {
 		t.Fatal("early failover")
 	}
 	now = now.Add(time.Second)
-	takeover, err := f.Poll(ids[3])
+	takeover, err := f.Poll(registeredPeer(ids[3], ""))
 	if err != nil || takeover.Ticket == "" || takeover.Ticket == jobs[0].Ticket || string(takeover.Snapshot) != "a" {
 		t.Fatal("missing job", err)
 	}
-	if f.Touch(ids[0], jobs[0].Ticket, true, []byte("late")) == nil || f.Touch(ids[1], takeover.Ticket, true, nil) == nil {
+	if f.Touch(registeredPeer(ids[0], ""), jobs[0].Ticket, true, []byte("late")) == nil || f.Touch(registeredPeer(ids[1], ""), takeover.Ticket, true, nil) == nil {
 		t.Fatal("stale worker")
 	}
 	p.Parallelism = 1
@@ -181,11 +181,11 @@ func TestElasticDispatchScalesDrainsAndRejectsLateCompletion(t *testing.T) {
 	if r := f.Roster(); r[0].State != "OFFLINE" || r[2].State != "DRAINING" {
 		t.Fatal(r)
 	}
-	if err = f.Touch(ids[3], takeover.Ticket, true, []byte("winner")); err != nil || string(<-first.result) != "winner" {
+	if err = f.Touch(registeredPeer(ids[3], ""), takeover.Ticket, true, []byte("winner")); err != nil || string(<-first.result) != "winner" {
 		t.Fatal(err)
 	}
 	for _, i := range []int{1, 2} {
-		if err = f.Touch(ids[i], jobs[i].Ticket, true, nil); err != nil {
+		if err = f.Touch(registeredPeer(ids[i], ""), jobs[i].Ticket, true, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -228,7 +228,7 @@ func TestFleetCompletesParallelBurstsOncePerSnapshot(t *testing.T) {
 		go func() {
 			first := true
 			for ctx.Err() == nil {
-				w, err := f.Poll(id)
+				w, err := f.Poll(registeredPeer(id, ""))
 				if err != nil {
 					workers <- err
 					return
@@ -250,7 +250,7 @@ func TestFleetCompletesParallelBurstsOncePerSnapshot(t *testing.T) {
 					}
 					first = false
 				}
-				if err = f.Touch(id, w.Ticket, true, w.Snapshot); err != nil || f.Touch(id, w.Ticket, true, nil) == nil {
+				if err = f.Touch(registeredPeer(id, ""), w.Ticket, true, w.Snapshot); err != nil || f.Touch(registeredPeer(id, ""), w.Ticket, true, nil) == nil {
 					workers <- errors.New("duplicate or missing completion")
 					return
 				}
@@ -370,14 +370,14 @@ func TestVirtualMachineOwnershipRecoveryAndScaleToZero(t *testing.T) {
 		t.Fatal("non-idempotent concurrent demand", hosts.creates)
 	}
 	uuid := hosts.running["a"]
-	if _, err := f.PollMachine(ids[0], hosts.running["b"]); err == nil {
+	if _, err := f.Poll(registeredPeer(ids[0], hosts.running["b"])); err == nil {
 		t.Fatal("stolen VM identity")
 	}
-	a, err := f.PollMachine(ids[0], uuid)
+	a, err := f.Poll(registeredPeer(ids[0], uuid))
 	if err != nil || a.Ticket == "" {
 		t.Fatal(err)
 	}
-	b, err := f.PollMachine(ids[1], hosts.running["b"])
+	b, err := f.Poll(registeredPeer(ids[1], hosts.running["b"]))
 	if err != nil || b.Ticket == "" {
 		t.Fatal(err)
 	}
@@ -393,13 +393,13 @@ func TestVirtualMachineOwnershipRecoveryAndScaleToZero(t *testing.T) {
 	if hosts.creates != 3 || hosts.running["c"] == "" || hosts.running["a"] != "" {
 		t.Fatal("spare did not replace failed instance", hosts.running)
 	}
-	if f.Touch(ids[0], a.Ticket, true, nil) == nil {
+	if f.Touch(registeredPeer(ids[0], uuid), a.Ticket, true, nil) == nil {
 		t.Fatal("powered off instance completed work")
 	}
-	if _, err = f.PollMachine(ids[0], uuid); err == nil {
+	if _, err = f.Poll(registeredPeer(ids[0], uuid)); err == nil {
 		t.Fatal("unprovisioned host accepted")
 	}
-	replacement, err := f.PollMachine(ids[2], hosts.running["c"])
+	replacement, err := f.Poll(registeredPeer(ids[2], hosts.running["c"]))
 	if err != nil || replacement.Ticket == "" {
 		t.Fatal("spare not active", err)
 	}
@@ -408,7 +408,7 @@ func TestVirtualMachineOwnershipRecoveryAndScaleToZero(t *testing.T) {
 	reconcile()
 	for range 3 {
 		now = now.Add(11 * time.Second)
-		if f.Touch(ids[1], b.Ticket, false, nil) != nil || f.Touch(ids[2], replacement.Ticket, false, nil) != nil {
+		if f.Touch(registeredPeer(ids[1], hosts.running["b"]), b.Ticket, false, nil) != nil || f.Touch(registeredPeer(ids[2], hosts.running["c"]), replacement.Ticket, false, nil) != nil {
 			t.Fatal("drain cancelled active work")
 		}
 		reconcile()
@@ -416,7 +416,7 @@ func TestVirtualMachineOwnershipRecoveryAndScaleToZero(t *testing.T) {
 	if hosts.retires != 0 {
 		t.Fatal("recycled busy host")
 	}
-	if f.Touch(ids[1], b.Ticket, true, nil) != nil || f.Touch(ids[2], replacement.Ticket, true, nil) != nil {
+	if f.Touch(registeredPeer(ids[1], hosts.running["b"]), b.Ticket, true, nil) != nil || f.Touch(registeredPeer(ids[2], hosts.running["c"]), replacement.Ticket, true, nil) != nil {
 		t.Fatal("lost completion")
 	}
 	reconcile()
@@ -467,7 +467,7 @@ func TestVirtualMachineColdStartFallsBackToAnotherHost(t *testing.T) {
 	if f.Reconcile(t.Context(), hosts) != nil || hosts.creates != 1 || hosts.running["west"] == "" {
 		t.Fatal("a failing cold slot prevented failover")
 	}
-	work, err := f.PollMachine(west, hosts.running["west"])
+	work, err := f.Poll(registeredPeer(west, hosts.running["west"]))
 	if err != nil || work.Ticket == "" {
 		t.Fatal("no work on the healthy host", err)
 	}
@@ -475,4 +475,70 @@ func TestVirtualMachineColdStartFallsBackToAnotherHost(t *testing.T) {
 	if f.Reconcile(t.Context(), hosts) != nil || hosts.creates != 1 || hosts.retires != 0 {
 		t.Fatal("repaired host displaced a healthy instance")
 	}
+}
+
+func registeredPeer(id, instance string) NodePeer {
+	return NodePeer{ID: id, Instance: instance, ValidUntil: time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)}
+}
+
+func TestPresenceAndReadOnlyProbesNeverGrantOrExtendTickets(t *testing.T) {
+	p := domain.PoolWorkload{Tenant: "tenant-one", Connection: "git", Pool: "orders", Signer: strings.Repeat("a", 64), Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "user"}}
+	id, err := p.ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := devops.PoolRunnerPrefix(p.Tenant) + strings.Repeat("3", 64)
+	q := domain.NodeChallenge{Workload: id, Version: 1, Selected: node, Nonce: domain.ContentDigest([]byte("fresh challenge"))}
+	now := time.Now().UTC()
+	f := NewFleet([]domain.PoolNode{{ID: node, Name: "east"}})
+	f.now = func() time.Time { return now }
+	f.Configure(domain.PoolPolicy{ID: p.Pool, Version: 1, Nodes: node, Parallelism: 1, MinNodes: 1}, 1)
+	check := func(connected int, state string) {
+		t.Helper()
+		r, err := f.Connections(p, q)
+		if err != nil || r.Connected != connected || f.Roster()[0].State != state {
+			t.Fatalf("connections=%d state=%v err=%v", r.Connected, f.Roster(), err)
+		}
+	}
+	check(0, "OFFLINE")
+	peer := NodePeer{ID: node, ValidUntil: now.Add(5 * time.Second)}
+	if err = f.Presence(peer); err != nil {
+		t.Fatal(err)
+	}
+	check(1, "OFFLINE")
+	now = peer.ValidUntil
+	check(0, "OFFLINE")
+	if f.Presence(peer) == nil {
+		t.Fatal("expired certificate refreshed connectivity")
+	}
+	if _, err = f.Poll(peer); err == nil {
+		t.Fatal("expired peer received work")
+	}
+	peer.ValidUntil = now.Add(time.Minute)
+	w, err := f.Poll(peer)
+	if err != nil || w.Ticket == "" {
+		t.Fatal("rotated peer not admitted", err)
+	}
+	check(1, "VERIFYING")
+	now = now.Add(NodeLease - time.Second)
+	if err = f.Presence(peer); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	check(1, "OFFLINE")
+	if f.Touch(peer, w.Ticket, true, nil) == nil {
+		t.Fatal("presence renewed a lease")
+	}
+	unknown := q
+	unknown.Selected = devops.PoolRunnerPrefix(p.Tenant) + strings.Repeat("4", 64)
+	if _, err = f.Connections(p, unknown); err == nil {
+		t.Fatal("missing slot reported as zero")
+	}
+	wrong := p
+	wrong.Tenant = "other"
+	if _, err = f.Connections(wrong, q); err == nil {
+		t.Fatal("cross-tenant observation")
+	}
+	now = now.Add(NodeLease)
+	check(0, "OFFLINE")
 }

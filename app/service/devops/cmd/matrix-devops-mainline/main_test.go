@@ -158,7 +158,8 @@ func TestPoolRefusesStaleCapacityAndDrainsTicketsUntilFreshAuthority(t *testing.
 	o := operator{root: root, workers: fleet, access: &gatewayAccess{}}
 	r := &routeState{operator: o, capacity: capacity{Profile: p, Gateway: server.URL}}
 	a := poolAgent{operator: o, key: key, routes: []*routeState{r}, policy: policy, verifying: 1}
-	busy, err := fleet.Poll(id)
+	peer := mainline.NodePeer{ID: id, ValidUntil: time.Now().Add(time.Minute)}
+	busy, err := fleet.Poll(peer)
 	if err != nil || busy.Ticket == "" {
 		t.Fatalf("first ticket: %v", err)
 	}
@@ -169,12 +170,12 @@ func TestPoolRefusesStaleCapacityAndDrainsTicketsUntilFreshAuthority(t *testing.
 			t.Fatalf("invalid authentication: %v", err)
 		}
 	}
-	if calls.Load() != 1 || fleet.Touch(id, busy.Ticket, true, nil) != nil {
+	if calls.Load() != 1 || fleet.Touch(peer, busy.Ticket, true, nil) != nil {
 		t.Fatal("denial retried or lost the in-flight ticket")
 	}
 	assertPaused := func() {
 		t.Helper()
-		if work, e := fleet.Poll(id); e != nil || work.Ticket != "" {
+		if work, e := fleet.Poll(peer); e != nil || work.Ticket != "" {
 			t.Fatalf("new work without authority: %v", e)
 		}
 	}
@@ -201,7 +202,7 @@ func TestPoolRefusesStaleCapacityAndDrainsTicketsUntilFreshAuthority(t *testing.
 	if _, e := a.observe(t.Context()); e != nil || calls.Load() != 4 {
 		t.Fatalf("new observation: %v calls=%d", e, calls.Load())
 	}
-	if work, e := fleet.Poll(id); e != nil || work.Ticket == "" || work.Ticket == busy.Ticket {
+	if work, e := fleet.Poll(peer); e != nil || work.Ticket == "" || work.Ticket == busy.Ticket {
 		t.Fatalf("new ticket missing after recovery: %v", e)
 	}
 }
@@ -498,13 +499,14 @@ func TestCloudSlotChecksTenantEvenWithCurrentInstanceAndTicket(t *testing.T) {
 	}
 	owner := client(issue(3, identity("orders")))
 	foreign := client(issue(4, identity("other-tenant")))
+	machine := instance
 	post := func(client *http.Client, action, ticket string, want int) string {
 		t.Helper()
 		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/v1/pool/"+action, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.Header.Set("X-Matrix-Instance", instance)
+		r.Header.Set("X-Matrix-Instance", machine)
 		r.Header.Set("X-Matrix-Ticket", ticket)
 		resp, err := client.Do(r)
 		if err != nil {
@@ -522,8 +524,18 @@ func TestCloudSlotChecksTenantEvenWithCurrentInstanceAndTicket(t *testing.T) {
 		return result
 	}
 
+	post(foreign, "presence", "", http.StatusForbidden)
+	machine = "74af39fe-8f80-4202-b433-22135d4a1fbd"
+	post(owner, "presence", "", http.StatusForbidden)
+	machine = instance
+	post(owner, "presence", "", http.StatusNoContent)
 	post(foreign, "poll", "", http.StatusForbidden)
 	ticket := post(owner, "poll", "", http.StatusOK)
+	post(owner, "presence", ticket, http.StatusForbidden)
+	machine = "74af39fe-8f80-4202-b433-22135d4a1fbd"
+	post(owner, "renew", ticket, http.StatusConflict)
+	post(owner, "complete", ticket, http.StatusConflict)
+	machine = instance
 	for _, action := range []string{"renew", "complete"} {
 		post(foreign, action, ticket, http.StatusConflict)
 		post(owner, action, ticket, http.StatusNoContent)

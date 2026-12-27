@@ -1,12 +1,16 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -20,13 +24,23 @@ import (
 // Only the installation provisions addresses, trust anchors and slot
 // identities. A console user can select a subset, never a network target.
 type nodeListener struct {
-	HostDirectory string `json:"hostDirectory,omitempty"`
-	Address       string `json:"address"`
-	Namespace     string `json:"namespace"`
+	Probe         *probeListener `json:"observation,omitempty"`
+	HostDirectory string         `json:"hostDirectory,omitempty"`
+	Address       string         `json:"address"`
+	Namespace     string         `json:"namespace"`
 	Nodes         []struct {
 		Name     string `json:"name"`
 		Identity string `json:"identity"`
 	} `json:"nodes"`
+}
+
+// This endpoint has a separate mutual trust domain and accepts only the
+// DevOps observer identity. The browser cannot supply any of these values.
+type probeListener struct {
+	Address        string            `json:"address"`
+	ClientIdentity string            `json:"clientIdentity"`
+	Owner          string            `json:"ownerId"`
+	Pool           devops.ResourceID `json:"poolId"`
 }
 
 func (o operator) listenWorkers(env environment) (*mainline.Fleet, func(), error) {
@@ -89,9 +103,21 @@ func (h workerReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
+	until, err := executorgatewayhttp.PeerDeadline(r.TLS, time.Now())
+	if err != nil || len(r.Header.Values("X-Matrix-Instance")) > 1 || len(r.Header.Values("X-Matrix-Ticket")) > 1 {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	peer := mainline.NodePeer{ID: id, Instance: r.Header.Get("X-Matrix-Instance"), ValidUntil: until}
 	switch r.URL.Path {
+	case "/v1/pool/presence":
+		if r.ContentLength != 0 || r.Header.Get("X-Matrix-Ticket") != "" || h.fleet.Presence(peer) != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	case "/v1/pool/poll":
-		job, err := h.fleet.PollMachine(id, r.Header.Get("X-Matrix-Instance"))
+		job, err := h.fleet.Poll(peer)
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -117,13 +143,13 @@ func (h workerReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if err = h.fleet.Touch(id, ticket, false, nil); err != nil {
+		if err = h.fleet.Touch(peer, ticket, false, nil); err != nil {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
 		if done {
 			b, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<20))
-			if readErr != nil || int64(len(b)) != r.ContentLength || h.fleet.Touch(id, ticket, true, b) != nil {
+			if readErr != nil || int64(len(b)) != r.ContentLength || h.fleet.Touch(peer, ticket, true, b) != nil {
 				w.WriteHeader(http.StatusConflict)
 				return
 			}
@@ -132,4 +158,70 @@ func (h workerReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+func (o operator) listenNodeProbes(env environment, key ed25519.PrivateKey) (func(), error) {
+	entry := env.Workers.Probe
+	w := domain.PoolWorkload{Tenant: env.Scope.TenantID, Connection: env.Connection,
+		Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: entry.Owner}, Pool: entry.Pool, Signer: hex.EncodeToString(key.Public().(ed25519.PublicKey))}
+	addr, err := netip.ParseAddrPort(entry.Address)
+	if _, e := w.ID(); e != nil || err != nil || addr.Port() == 0 || addr.String() != entry.Address || addr.Addr().Zone() != "" ||
+		(!addr.Addr().IsLoopback() && !addr.Addr().IsPrivate()) || strings.HasPrefix(entry.ClientIdentity, env.Workers.Namespace+"/") {
+		return nil, domain.ErrPublicationDenied
+	}
+	crt, c := o.read("pool-server.crt")
+	raw, k := o.read("pool-server.key")
+	ca, a := o.read("pool-observer-ca.pem")
+	cert, err := tls.X509KeyPair(crt, raw)
+	clear(raw)
+	roots := x509.NewCertPool()
+	if err != nil || c != nil || k != nil || a != nil || !roots.AppendCertsFromPEM(ca) {
+		return nil, domain.ErrPublicationDenied
+	}
+	cfg, err := executorgatewayhttp.NewAdminTLSConfig(cert, roots, entry.ClientIdentity)
+	if err != nil {
+		return nil, err
+	}
+	listener, err := net.ListenTCP("tcp", net.TCPAddrFromAddrPort(addr))
+	if err != nil {
+		return nil, err
+	}
+	h := nodeProbeReceiver{fleet: o.workers, pool: w, key: append(ed25519.PrivateKey(nil), key...)}
+	s := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second, MaxHeaderBytes: 4096}
+	s.SetKeepAlivesEnabled(false)
+	go func() { _ = s.Serve(tls.NewListener(listener, cfg)) }()
+	return func() { _ = s.Close() }, nil
+}
+
+type nodeProbeReceiver struct {
+	fleet *mainline.Fleet
+	pool  domain.PoolWorkload
+	key   ed25519.PrivateKey
+}
+
+func (h nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost || r.RequestURI != executorgatewayhttp.NodeReportPath ||
+		r.ContentLength < 1 || r.ContentLength > 2048 || r.Header.Get("Content-Type") != "application/json" ||
+		len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("Cookie")) != 0 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	var q domain.NodeChallenge
+	if devops.Decode(http.MaxBytesReader(w, r.Body, 2048), &q) != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if _, err := executorgatewayhttp.PeerDeadline(r.TLS, time.Now()); err != nil {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	report, err := h.fleet.Connections(h.pool, q)
+	if err != nil {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	report.Signature = hex.EncodeToString(ed25519.Sign(h.key, report.SigningBytes(q)))
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(report)
 }

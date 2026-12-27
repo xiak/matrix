@@ -73,10 +73,10 @@ func (r *ControlPlaneRepository) ReadDelegatedPool(ctx context.Context, pool dom
 		return out, domain.ErrPublicationDenied
 	}
 	err = r.withinTenantTransaction(ctx, pool.Tenant, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `SELECT p.pool_id,p.version,p.parallelism,p.paused,c.seen_at>transaction_timestamp()-interval '45 seconds'
+		err := tx.QueryRow(ctx, `SELECT p.pool_id,p.version,p.parallelism,p.paused,p.runner_set,c.seen_at>transaction_timestamp()-interval '45 seconds'
  FROM delivery.executor_pools p JOIN delivery.executor_capacity c USING (tenant_id,connection_id,principal)
  WHERE p.tenant_id=$1 AND p.connection_id=$2 AND p.principal=$3 AND p.pool_id=$4 AND c.public_key=$5`,
-			pool.Tenant, pool.Connection, pool.Owner, pool.Pool, pool.Signer).Scan(&out.Pool, &out.Version, &out.Parallelism, &out.Paused, &out.Online)
+			pool.Tenant, pool.Connection, pool.Owner, pool.Pool, pool.Signer).Scan(&out.Pool, &out.Version, &out.Parallelism, &out.Paused, &out.SelectedIDs, &out.Online)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.ErrPublicationDenied
 		}

@@ -57,6 +57,7 @@ go_test(
     srcs = [
         "execution_process_integration_test.go",
         "integration_test.go",
+        "pool_nodes_integration_test.go",
         "source_process_integration_test.go",
     ],
     deps = [

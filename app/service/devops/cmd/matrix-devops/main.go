@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 
@@ -13,6 +17,7 @@ import (
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea"
 	iamhttp "github.com/xiak/matrix/app/service/devops/internal/delivery/data/iamhttp"
 	devopspostgres "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres"
@@ -137,8 +142,12 @@ func run(ctx context.Context) error {
 		return err
 	}
 	ingress.SalesClosed = closed
+	probes, err := loadNodeProbes()
+	if err != nil {
+		return err
+	}
 	handler, err := devopshttp.NewHandler(authorizer, workflow, devopshttp.Config{
-		Mainline:      &mainline.Ledger{Store: repository, Actors: authorizer, PoolGrants: authorizer, PoolReader: repository, SalesClosed: closed},
+		Mainline:      &mainline.Ledger{Store: repository, Actors: authorizer, PoolGrants: authorizer, PoolReader: repository, NodeReports: probes, SalesClosed: closed},
 		SourceIngress: ingress, RunControl: runController,
 		Readiness: func(readinessContext context.Context) (devopsv1.Readiness, error) {
 			readiness, checkErr := repository.Readiness(readinessContext)
@@ -182,4 +191,46 @@ func loadConfiguration() (configuration, error) {
 		config.projectLimitPerTenant = uint32(limit)
 	}
 	return config, nil
+}
+
+// Each route has its own CA and client credential. Changing an endpoint or a
+// trust root requires changing the private installation, never the UI request.
+func loadNodeProbes() (mainline.NodeReports, error) {
+	dir, set := os.LookupEnv("MATRIX_DEVOPS_POOL_PROBE_DIRECTORY")
+	if !set {
+		return nil, nil
+	}
+	bad := errors.New("invalid DevOps node observation configuration")
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return nil, bad
+	}
+	raw, err := processconfig.ReadFile(filepath.Join(dir, "routes.json"), 256<<10, true)
+	var spec struct {
+		Routes []struct {
+			Workload string `json:"workloadId"`
+			Origin   string `json:"origin"`
+		} `json:"routes"`
+	}
+	if err != nil || devopsv1.Decode(bytes.NewReader(raw), &spec) != nil || len(spec.Routes) == 0 || len(spec.Routes) > 1024 {
+		return nil, bad
+	}
+	probes := &executorgatewayhttp.NodeProbes{}
+	for _, route := range spec.Routes {
+		if devopsv1.ValidateID("workload", route.Workload) != nil || !filepath.IsLocal(route.Workload) || filepath.Base(route.Workload) != route.Workload {
+			return nil, bad
+		}
+		read := func(name string) ([]byte, error) {
+			return processconfig.ReadFile(filepath.Join(dir, route.Workload, name), 16384, true)
+		}
+		ca, c := read("ca.pem")
+		crt, t := read("client.crt")
+		key, k := read("client.key")
+		roots := x509.NewCertPool()
+		pair, err := tls.X509KeyPair(crt, key)
+		clear(key)
+		if c != nil || t != nil || k != nil || !roots.AppendCertsFromPEM(ca) || err != nil || probes.Register(route.Workload, route.Origin, pair, roots) != nil {
+			return nil, bad
+		}
+	}
+	return probes, nil
 }

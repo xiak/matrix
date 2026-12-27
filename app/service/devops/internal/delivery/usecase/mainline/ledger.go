@@ -58,6 +58,7 @@ type Repository interface {
 }
 
 type Ledger struct {
+	NodeReports NodeReports
 	PoolGrants  port.PoolDelegations
 	PoolReader  PoolObservationReader
 	Actors      port.ProjectActors

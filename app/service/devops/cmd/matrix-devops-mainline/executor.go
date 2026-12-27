@@ -376,6 +376,13 @@ func (o operator) serve(ctx context.Context) error {
 		}
 		defer stop()
 		a.workers = pool
+		if a.env.Workers.Probe != nil {
+			stopProbes, err := a.operator.listenNodeProbes(a.env, key)
+			if err != nil {
+				return err
+			}
+			defer stopProbes()
+		}
 	}
 	engine, err := runnersandboxdocker.New(a.env.Socket, o.root)
 	if err != nil {
