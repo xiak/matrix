@@ -3,6 +3,7 @@ package mainline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -122,6 +123,114 @@ func releaseTarget(target domain.DeliveryTarget, prior []domain.Delivery) domain
 // The caller supplies fresh IAM decisions outside of the database transaction.
 // A concurrent graph edit invalidates the entire authorization set.
 type ReleaseAuthorization func(iam.Action, iam.ResourceKind, devops.ResourceID) (port.Authorization, error)
+
+type ReleasePermission struct {
+	Action  iam.Action `json:"action"`
+	Granted bool       `json:"granted"`
+}
+
+type ReleasePermissionPreview struct {
+	Project        devops.ResourceID   `json:"projectId"`
+	Version        uint64              `json:"version"`
+	Mode           string              `json:"mode"`
+	PipelineCount  int                 `json:"pipelineCount"`
+	CurrentAction  iam.Action          `json:"currentAction"`
+	CurrentGranted bool                `json:"currentGranted"`
+	Permissions    []ReleasePermission `json:"permissions"`
+}
+
+// ReleasePermissions compares this viewer's IAM grants on a saved graph. It
+// cannot authorize a subsequent command, disclose hidden members, or decide
+// separation of duties, artifact eligibility or target-side permission.
+func (l Ledger) ReleasePermissions(ctx context.Context, project devops.ResourceID, a port.Authorization, authorize ReleaseAuthorization) (ReleasePermissionPreview, error) {
+	var empty ReleasePermissionPreview
+	if a.Subject.Kind != devops.SubjectUser || port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project) != nil {
+		return empty, domain.ErrPublicationDenied
+	}
+	read := func() (domain.ReleaseFlow, error) {
+		var flow domain.ReleaseFlow
+		err := l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
+			var err error
+			flow, _, err = tx.ReleaseFlow(ctx, project, "")
+			return err
+		})
+		if err == nil && flow.Project != project {
+			return flow, domain.ErrPublicationDenied
+		}
+		return flow, err
+	}
+	flow, err := read()
+	if err != nil {
+		return empty, err
+	}
+	var ids []devops.ResourceID
+	if flow.Graph != nil {
+		ids = flow.Graph.Pipelines()
+	}
+	// Keep remote decisions outside both short database transactions.
+	query := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (bool, error) {
+		decision, err := authorize(action, kind, id)
+		if errors.Is(err, port.ErrActionDenied) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if decision.TenantID != a.TenantID || decision.Subject != a.Subject || decision.RequestID != a.RequestID ||
+			port.ValidateAuthorizationForRequest(decision, action, kind, id) != nil {
+			return false, port.ErrAuthorizationUnavailable
+		}
+		return true, nil
+	}
+	result := ReleasePermissionPreview{Project: project, Version: flow.Version, Mode: "PREVIEW", PipelineCount: len(ids),
+		CurrentAction: iam.ActionDevOpsPipelineActivate, CurrentGranted: true}
+	for _, id := range ids {
+		readable, err := query(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, id)
+		if err != nil {
+			return empty, err
+		}
+		if !readable {
+			return empty, domain.ErrPublicationDenied
+		}
+		activate, err := query(result.CurrentAction, iam.ResourcePipeline, id)
+		if err != nil {
+			return empty, err
+		}
+		result.CurrentGranted = result.CurrentGranted && activate
+	}
+	if len(ids) == 0 {
+		result.CurrentAction = iam.ActionDevOpsProjectCreate
+		result.CurrentGranted, err = query(result.CurrentAction, iam.ResourceDevOpsProject, project)
+		if err != nil {
+			return empty, err
+		}
+	}
+	for _, action := range []iam.Action{
+		iam.ActionDevOpsReleaseEdit, iam.ActionDevOpsReleaseActivate, iam.ActionDevOpsReleaseStart, iam.ActionDevOpsReleaseReview,
+		iam.ActionDevOpsReleaseExecute, iam.ActionDevOpsReleaseCancel, iam.ActionDevOpsReleaseReset, iam.ActionDevOpsReleaseRollback,
+	} {
+		granted, err := query(action, iam.ResourceDevOpsProject, project)
+		if err != nil {
+			return empty, err
+		}
+		result.Permissions = append(result.Permissions, ReleasePermission{Action: action, Granted: granted})
+	}
+	visible, err := query(iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project)
+	if err != nil {
+		return empty, err
+	}
+	if !visible {
+		return empty, domain.ErrPublicationDenied
+	}
+	current, err := read()
+	if err != nil {
+		return empty, err
+	}
+	if current.Version != flow.Version {
+		return empty, ErrStale
+	}
+	return result, nil
+}
 
 func (l Ledger) Release(ctx context.Context, project devops.ResourceID, a port.Authorization, cmd *domain.ReleaseCommand, key string, authorize ReleaseAuthorization) (ReleaseView, error) {
 	var out ReleaseView

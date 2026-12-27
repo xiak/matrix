@@ -1946,6 +1946,192 @@
         ],
         "type": "object"
       },
+      "PoolDelegationCommand": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "not": {
+              "required": [
+                "bindingId"
+              ]
+            },
+            "properties": {
+              "action": {
+                "const": "BIND"
+              }
+            },
+            "required": [
+              "templateDigest"
+            ]
+          },
+          {
+            "not": {
+              "required": [
+                "templateDigest"
+              ]
+            },
+            "properties": {
+              "action": {
+                "const": "REVOKE"
+              }
+            },
+            "required": [
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "BIND",
+              "REVOKE"
+            ],
+            "type": "string"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "templateDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "workloadId": {
+            "pattern": "^pool-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "PoolDelegationPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "permission": {
+            "const": "devops.executor-pool.discover",
+            "type": "string"
+          },
+          "poolId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "sessionSeconds": {
+            "const": 60,
+            "type": "integer"
+          },
+          "template": {
+            "$ref": "#/components/schemas/PoolObserverTemplate"
+          },
+          "workloadId": {
+            "pattern": "^pool-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "permission",
+          "poolId",
+          "sessionSeconds",
+          "template",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "PoolDelegationReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "observation": {
+            "$ref": "#/components/schemas/PoolObservation"
+          },
+          "status": {
+            "enum": [
+              "ACTIVE",
+              "REVOKED"
+            ],
+            "type": "string"
+          },
+          "verification": {
+            "enum": [
+              "VERIFIED",
+              "DENIED",
+              "UNAVAILABLE",
+              "NOT_APPLICABLE"
+            ],
+            "type": "string"
+          },
+          "workloadId": {
+            "pattern": "^pool-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bindingId",
+          "status",
+          "verification",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "PoolObservation": {
+        "additionalProperties": false,
+        "properties": {
+          "online": {
+            "type": "boolean"
+          },
+          "parallelism": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "poolId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "online",
+          "parallelism",
+          "paused",
+          "poolId",
+          "version"
+        ],
+        "type": "object"
+      },
+      "PoolObserverTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "contentDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "const": "devops.executor-pool-observer",
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contentDigest",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
       "Problem": {
         "additionalProperties": false,
         "allOf": [
@@ -2693,6 +2879,82 @@
           "kind",
           "x",
           "y"
+        ],
+        "type": "object"
+      },
+      "ReleasePermission": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "devops.release.edit",
+              "devops.release.activate",
+              "devops.release.start",
+              "devops.release.review",
+              "devops.release.execute",
+              "devops.release.cancel",
+              "devops.release.reset",
+              "devops.release.rollback"
+            ],
+            "type": "string"
+          },
+          "granted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action",
+          "granted"
+        ],
+        "type": "object"
+      },
+      "ReleasePermissionPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "currentAction": {
+            "enum": [
+              "devops.pipeline.activate",
+              "devops.project.create"
+            ],
+            "type": "string"
+          },
+          "currentGranted": {
+            "type": "boolean"
+          },
+          "mode": {
+            "const": "PREVIEW",
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "$ref": "#/components/schemas/ReleasePermission"
+            },
+            "maxItems": 8,
+            "minItems": 8,
+            "type": "array"
+          },
+          "pipelineCount": {
+            "maximum": 16,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "currentAction",
+          "currentGranted",
+          "mode",
+          "permissions",
+          "pipelineCount",
+          "projectId",
+          "version"
         ],
         "type": "object"
       },
@@ -4659,6 +4921,64 @@
         "summary": "Edit or advance a versioned project release"
       }
     },
+    "/v1/projects/{projectId}/release-permissions": {
+      "get": {
+        "operationId": "previewReleasePermissions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleasePermissionPreview"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Compare the current viewer's IAM grants on a saved flow. A preview cannot authorize any command."
+      }
+    },
     "/v1/repository-bindings": {
       "post": {
         "operationId": "createRepositoryBinding",
@@ -5503,6 +5823,134 @@
           }
         },
         "summary": "Replace source connection credential references"
+      }
+    },
+    "/v1/source-connections/{sourceConnectionId}/pool-delegation": {
+      "get": {
+        "operationId": "planPoolObserver",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sourceConnectionId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolDelegationPlan"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect the signed discovery template for the current user's configured executor pool"
+      },
+      "post": {
+        "description": "Use an Idempotency-Key per command. Confirm the exact workload and template digest for BIND. For REVOKE send the binding ID instead of the digest. A failed verification does not undo consent.",
+        "operationId": "delegatePoolObserver",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sourceConnectionId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PoolDelegationCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolDelegationReceipt"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Bind one read-only pool observer or revoke its exact binding"
       }
     },
     "/v1/source-connections/{sourceConnectionId}/recheck": {

@@ -9,6 +9,7 @@ matrix_go_library(
         "fleet.go",
         "ledger.go",
         "machines.go",
+        "pool_observer.go",
         "registration.go",
         "release.go",
         "release_flow.go",

@@ -58,6 +58,8 @@ type Repository interface {
 }
 
 type Ledger struct {
+	PoolGrants  port.PoolDelegations
+	PoolReader  PoolObservationReader
 	Actors      port.ProjectActors
 	Store       Repository
 	SalesClosed bool

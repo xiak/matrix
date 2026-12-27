@@ -91,9 +91,17 @@ func (client *Client) Authorize(
 	if err != nil {
 		return port.Authorization{}, port.ErrAuthorizationUnavailable
 	}
+	decision, err := client.decide(ctx, subjectCredential, iamRequest)
+	if err != nil {
+		return port.Authorization{}, err
+	}
+	return authorizationFromDecision(request, decision)
+}
+
+func (client *Client) decide(ctx context.Context, subjectCredential iamv1.Secret, iamRequest iamv1.AuthorizationRequest) (iamv1.AuthorizationDecision, error) {
 	body, err := json.Marshal(iamRequest)
 	if err != nil {
-		return port.Authorization{}, port.ErrAuthorizationUnavailable
+		return iamv1.AuthorizationDecision{}, port.ErrAuthorizationUnavailable
 	}
 	defer clear(body)
 	response, err := client.http.Do(
@@ -101,20 +109,20 @@ func (client *Client) Authorize(
 		client.serviceCredential, subjectCredential,
 	)
 	if err != nil {
-		return port.Authorization{}, port.ErrAuthorizationUnavailable
+		return iamv1.AuthorizationDecision{}, port.ErrAuthorizationUnavailable
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return port.Authorization{}, authorizationStatusError(response.StatusCode)
+		return iamv1.AuthorizationDecision{}, authorizationStatusError(response.StatusCode)
 	}
 	var decision iamv1.AuthorizationDecision
 	if !authorityhttp.ResponseIsJSON(response) ||
 		iamv1.DecodeRequest(response.Body, &decision) != nil ||
 		iamv1.ValidateAuthorizationDecision(decision) != nil ||
 		iamv1.CheckAuthorizationDecisionForRequest(decision, iamRequest) != nil {
-		return port.Authorization{}, port.ErrAuthorizationUnavailable
+		return iamv1.AuthorizationDecision{}, port.ErrAuthorizationUnavailable
 	}
-	return authorizationFromDecision(request, decision)
+	return decision, nil
 }
 
 func (client *Client) ResolveProjectActors(ctx context.Context, credential string, q iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
@@ -147,7 +155,7 @@ func authorizationFromDecision(
 	decision iamv1.AuthorizationDecision,
 ) (port.Authorization, error) {
 	if !decision.Allowed {
-		return port.Authorization{}, port.ErrPermissionDenied
+		return port.Authorization{}, port.ErrActionDenied
 	}
 	if decision.Subject == nil {
 		return port.Authorization{}, port.ErrAuthorizationUnavailable

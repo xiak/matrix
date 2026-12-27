@@ -61,6 +61,33 @@ func (t mainlineTx) Catalog(ctx context.Context) (mainline.Catalog, error) {
 	return c, rows.Err()
 }
 
+// ReadDelegatedPool never impersonates the pool owner or loads the private
+// catalog, credentials, source bindings, worker keys or deployment targets.
+func (r *ControlPlaneRepository) ReadDelegatedPool(ctx context.Context, pool domain.PoolWorkload, d iam.AuthorizationDecision) (mainline.PoolObservation, error) {
+	var out mainline.PoolObservation
+	id, err := pool.ID()
+	if err != nil || iam.ValidateAuthorizationDecision(d) != nil || !d.Allowed || d.Subject == nil || d.Subject.Type != iam.SubjectRole ||
+		d.Subject.RoleSession == nil || d.Subject.RoleSession.SourceServicePrincipalID != "service-devops" || string(d.TenantID) != string(pool.Tenant) ||
+		d.Action != iam.ActionDevOpsExecutorPoolDiscover || d.ResourceMode != iam.AuthorizationResourceInstance ||
+		d.Resource != (iam.ResourceReference{Kind: iam.ResourceDevOpsExecutorPool, ID: id}) {
+		return out, domain.ErrPublicationDenied
+	}
+	err = r.withinTenantTransaction(ctx, pool.Tenant, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT p.pool_id,p.version,p.parallelism,p.paused,c.seen_at>transaction_timestamp()-interval '45 seconds'
+ FROM delivery.executor_pools p JOIN delivery.executor_capacity c USING (tenant_id,connection_id,principal)
+ WHERE p.tenant_id=$1 AND p.connection_id=$2 AND p.principal=$3 AND p.pool_id=$4 AND c.public_key=$5`,
+			pool.Tenant, pool.Connection, pool.Owner, pool.Pool, pool.Signer).Scan(&out.Pool, &out.Version, &out.Parallelism, &out.Paused, &out.Online)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ErrPublicationDenied
+		}
+		return err
+	})
+	if err != nil {
+		return mainline.PoolObservation{}, err
+	}
+	return out, nil
+}
+
 func (t mainlineTx) SavePool(ctx context.Context, p domain.PoolPolicy) error {
 	result, err := t.tx.Exec(ctx, `INSERT INTO delivery.executor_pools AS s
  (tenant_id,connection_id,principal,pool_id,parallelism,paused,version,decision_id,request_id,runner_set,min_nodes,recycle_seconds)

@@ -1074,6 +1074,114 @@ func (r *releaseHistory) ResolveProjectActors(ctx context.Context, token string,
 	return r.lookup(q)
 }
 
+type permissionViewer struct {
+	fakeAuthorizer
+	check func(port.AuthorizationRequest, *port.Authorization) error
+}
+
+func (a *permissionViewer) Authorize(ctx context.Context, request port.AuthorizationRequest) (port.Authorization, error) {
+	d, err := a.fakeAuthorizer.Authorize(ctx, request)
+	if err == nil && a.check != nil {
+		err = a.check(request, &d)
+	}
+	return d, err
+}
+
+func TestReleasePermissionPreviewIsSelfOnlyVersionedAndReadOnly(t *testing.T) {
+	viewer := &permissionViewer{}
+	history := &releaseHistory{flow: domain.ReleaseFlow{Project: "shop", Version: 7, State: "DRAFT", Graph: &domain.ReleaseGraph{
+		Nodes: []domain.ReleaseNode{{ID: "a", Kind: "VERIFY", Pipeline: "freight"}, {ID: "b", Kind: "VERIFY", Pipeline: "tax"}, {ID: "c", Kind: "VERIFY"}},
+		Edges: []domain.ReleaseEdge{},
+	}}}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{Readiness: func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil }, SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: history}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, query string, spoof bool, status int) mainline.ReleasePermissionPreview {
+		t.Helper()
+		req := httptest.NewRequest(method, "/v1/projects/shop/release-permissions"+query, nil)
+		req.Header.Set("Authorization", "Bearer console")
+		if spoof {
+			req.Header.Set("Matrix-Tenant-ID", "tenant-two")
+		}
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, req)
+		var preview mainline.ReleasePermissionPreview
+		if response.Code != status || response.Header().Get("Cache-Control") != "no-store" ||
+			status == 200 && json.Unmarshal(response.Body.Bytes(), &preview) != nil ||
+			status != 200 && strings.Contains(response.Body.String(), "permissions") {
+			t.Fatalf("preview status=%d want=%d body=%s", response.Code, status, response.Body.String())
+		}
+		return preview
+	}
+	call("POST", "", false, 405)
+	call("GET", "?user=other", false, 400)
+	call("GET", "", true, 400)
+	if viewer.calls != 0 {
+		t.Fatal("spoofed viewer reached IAM")
+	}
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		if q.Credential != "Bearer console" || q.List {
+			t.Fatal("non-instance or changed credential")
+		}
+		if q.Action == iamv1.ActionDevOpsPipelineActivate && q.Resource.ID == "tax" ||
+			strings.HasPrefix(string(q.Action), "devops.release.") && q.Action != iamv1.ActionDevOpsReleaseReview {
+			return port.ErrActionDenied
+		}
+		return nil
+	}
+	result := call("GET", "", false, 200)
+	if result.Version != 7 || result.Project != "shop" || result.Mode != "PREVIEW" || result.PipelineCount != 2 ||
+		result.CurrentAction != iamv1.ActionDevOpsPipelineActivate || result.CurrentGranted || len(result.Permissions) != 8 ||
+		result.Permissions[3].Action != iamv1.ActionDevOpsReleaseReview {
+		t.Fatal(result)
+	}
+	for _, item := range result.Permissions {
+		if item.Granted != (item.Action == iamv1.ActionDevOpsReleaseReview) {
+			t.Fatal("wrong viewer permissions", item)
+		}
+	}
+	for _, failure := range []struct {
+		name   string
+		status int
+	}{
+		{"unreadable-pipeline", 403}, {"transport", 403}, {"tenant-drift", 503}, {"subject-drift", 503}, {"logout", 401}, {"outage", 503}, {"project-revoked", 403}, {"saved-concurrently", 409},
+	} {
+		t.Run(failure.name, func(t *testing.T) {
+			reads := 0
+			viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+				if q.Action == iamv1.ActionDevOpsProjectRead {
+					reads++
+				}
+				if failure.name == "project-revoked" && reads > 1 {
+					return port.ErrActionDenied
+				}
+				if failure.name == "unreadable-pipeline" && q.Action == iamv1.ActionDevOpsPipelineRead {
+					return port.ErrActionDenied
+				}
+				if q.Action == iamv1.ActionDevOpsReleaseExecute {
+					switch failure.name {
+					case "transport":
+						return port.ErrPermissionDenied
+					case "tenant-drift":
+						d.TenantID = "foreign"
+					case "subject-drift":
+						d.Subject.ID = "foreign"
+					case "logout":
+						return port.ErrUnauthenticated
+					case "outage":
+						return port.ErrAuthorizationUnavailable
+					case "saved-concurrently":
+						history.flow.Version++
+					}
+				}
+				return nil
+			}
+			call("GET", "", false, failure.status)
+		})
+	}
+}
+
 func TestProjectReleaseUsesOnlyIAMTenantAndRequiresCanonicalCommands(t *testing.T) {
 	a := &fakeAuthorizer{}
 	history := &releaseHistory{}

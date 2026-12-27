@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,6 +96,9 @@ func TestClientFailsClosedForDenialStatusAndMismatchedDecision(t *testing.T) {
 				CollectionUsage: request.CollectionUsage, CorrelationID: request.CorrelationID,
 				DecidedAt: time.Date(2026, 9, 8, 1, 2, 3, 0, time.UTC),
 			})
+		}, port.ErrActionDenied},
+		{"refused service", func(response http.ResponseWriter, _ iamv1.AuthorizationRequest) {
+			response.WriteHeader(http.StatusForbidden)
 		}, port.ErrPermissionDenied},
 		{"unauthenticated", func(response http.ResponseWriter, _ iamv1.AuthorizationRequest) {
 			response.WriteHeader(http.StatusUnauthorized)
@@ -164,6 +168,93 @@ func TestClientRejectsMalformedBearerBeforeIAMCall(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Fatalf("malformed credentials reached IAM %d times", calls)
+	}
+}
+
+func TestPoolDiscoveryRequiresMatchingLiveRoleDecision(t *testing.T) {
+	at := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+	b := iamv1.WorkloadRoleBinding{
+		APIVersion: iamv1.APIVersion, Kind: "WorkloadRoleBinding", ID: iamv1.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: "commerce", RoleID: "observer",
+		Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsExecutorPool, ID: "pool-" + strings.Repeat("2", 64)},
+		Template: iamv1.ServiceRoleTemplateReference{ID: "devops.executor-pool-observer", Version: 1, ContentDigest: "sha256:" + strings.Repeat("3", 64)},
+		Status:   iamv1.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: at, UpdatedAt: at,
+	}
+	for _, scenario := range []string{"valid", "wrong tenant", "wrong issuer", "long lifetime", "replay", "wrong session", "wrong role", "different pool", "expired", "pre-issued", "offline"} {
+		t.Run(scenario, func(t *testing.T) {
+			session := iamv1.RoleSession{APIVersion: iamv1.APIVersion, Kind: "RoleSession", ID: "session-1", AccountID: b.AccountID, RoleID: b.RoleID,
+				SourceServicePrincipalID: "service-devops", Status: iamv1.SessionActive, IssuedAt: at, ExpiresAt: at.Add(time.Minute)}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "POST" || r.Header.Get("Authorization") != "Bearer "+testServiceCredential {
+					t.Error("missing service credential")
+					w.WriteHeader(401)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.RequestURI() {
+				case "/v1/internal/service-role-sessions":
+					var req iamv1.AssumeServiceRoleRequest
+					if r.Header.Get("Matrix-Subject-Credential") != "" || iamv1.DecodeRequest(r.Body, &req) != nil || req.BindingID != b.ID || req.RequestID == "" {
+						t.Error("invalid assumption")
+						w.WriteHeader(400)
+						return
+					}
+					issued := session
+					switch scenario {
+					case "offline":
+						w.WriteHeader(503)
+						return
+					case "wrong tenant":
+						issued.AccountID = "other"
+					case "wrong issuer":
+						issued.SourceServicePrincipalID = "service-paas"
+					case "long lifetime":
+						issued.ExpiresAt = at.Add(2 * time.Minute)
+					case "replay":
+						_ = json.NewEncoder(w).Encode(map[string]any{"outcome": "EQUAL_REPLAY", "session": issued})
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"outcome": "APPLIED", "session": issued, "credential": testSubjectCredential})
+				case "/v1/authorize":
+					var q iamv1.AuthorizationRequest
+					if r.Header.Get("Matrix-Subject-Credential") != testSubjectCredential || iamv1.DecodeRequest(r.Body, &q) != nil || q.Resource != b.Workload || q.Action != iamv1.ActionDevOpsExecutorPoolDiscover {
+						t.Error("unexpected authorization scope")
+						w.WriteHeader(400)
+						return
+					}
+					d := iamv1.AuthorizationDecision{APIVersion: iamv1.APIVersion, Kind: "AuthorizationDecision", ID: "decision-one", Allowed: true, Reason: iamv1.DecisionAllowed,
+						TenantID: b.AccountID, Subject: &iamv1.Subject{Type: iamv1.SubjectRole, ID: string(b.RoleID), RoleSession: &iamv1.RoleSessionReference{SessionID: session.ID, SourceServicePrincipalID: session.SourceServicePrincipalID}},
+						Action: q.Action, Resource: q.Resource, RequestID: q.RequestID, Profile: &q.Profile, ResourceMode: q.ResourceMode, CorrelationID: q.CorrelationID, DecidedAt: at}
+					switch scenario {
+					case "wrong session":
+						d.Subject.RoleSession.SessionID = "different"
+					case "wrong role":
+						d.Subject.ID = "different"
+					case "different pool":
+						d.Resource.ID = "other"
+					case "expired":
+						d.DecidedAt = session.ExpiresAt
+					case "pre-issued":
+						d.DecidedAt = at.Add(-time.Second)
+					case "valid":
+					default:
+						t.Error("invalid session reached authorization")
+					}
+					_ = json.NewEncoder(w).Encode(d)
+				default:
+					t.Error("unexpected endpoint")
+					w.WriteHeader(404)
+				}
+			}))
+			defer server.Close()
+			got, err := newTestClient(t, server.URL).ObservePool(context.Background(), b)
+			if scenario == "valid" {
+				if err != nil || !got.Allowed || got.ID != "decision-one" {
+					t.Fatal("no grant", err)
+				}
+			} else if !errors.Is(err, port.ErrAuthorizationUnavailable) || got.Allowed || got.Subject != nil {
+				t.Fatal("accepted invalid grant", err)
+			}
+		})
 	}
 }
 

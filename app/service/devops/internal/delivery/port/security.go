@@ -16,8 +16,11 @@ import (
 var traceParentPattern = regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$`)
 
 var (
-	ErrUnauthenticated          = errors.New("IAM authentication failed")
-	ErrPermissionDenied         = errors.New("IAM authorization denied")
+	ErrUnauthenticated  = errors.New("IAM authentication failed")
+	ErrPermissionDenied = errors.New("IAM authorization denied")
+	// Only a validated negative decision can be shown as a missing grant.
+	// Transport refusals must abort the entire preview.
+	ErrActionDenied             = fmt.Errorf("IAM policy decision: %w", ErrPermissionDenied)
 	ErrAuthorizationUnavailable = errors.New("IAM authorization unavailable")
 )
 
@@ -49,6 +52,15 @@ type Authorization struct {
 
 type Authorizer interface {
 	Authorize(context.Context, AuthorizationRequest) (Authorization, error)
+}
+
+// PoolDelegations keeps the service session and both caller credentials in
+// the IAM adapter. A role decision is never promoted to a user Authorization.
+type PoolDelegations interface {
+	ObserverTemplate(context.Context, string) (iamv1.ServiceRoleTemplate, error)
+	BindObserver(context.Context, string, iamv1.CreateWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBinding, error)
+	RevokeObserver(context.Context, string, iamv1.WorkloadRoleBindingID, iamv1.RevokeWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBinding, error)
+	ObservePool(context.Context, iamv1.WorkloadRoleBinding) (iamv1.AuthorizationDecision, error)
 }
 
 // ProjectActors resolves decision evidence, never arbitrary principal IDs.

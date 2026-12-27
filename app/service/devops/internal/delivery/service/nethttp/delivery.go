@@ -186,6 +186,64 @@ func (v *handler) register(w http.ResponseWriter, r *http.Request) {
 func (v *handler) configurePool(w http.ResponseWriter, r *http.Request) {
 	v.environment(w, r, "pool")
 }
+func (v *handler) poolDelegation(w http.ResponseWriter, r *http.Request) {
+	method, action := http.MethodGet, iam.ActionDevOpsSourceConnectionRead
+	if r.Method == http.MethodPost {
+		method, action = http.MethodPost, iam.ActionDevOpsSourceConnectionUpdate
+	}
+	if !v.acceptEnvelope(w, r, method, method == http.MethodPost) {
+		return
+	}
+	id, ok := pathID(w, r, "sourceConnectionId")
+	if !ok {
+		return
+	}
+	var command mainline.PoolDelegationCommand
+	var key string
+	if method == http.MethodPost {
+		key, ok = idempotencyKey(w, r)
+		if !ok {
+			return
+		}
+		// Each command has exactly three fields. Retain presence so a null
+		// or empty field from the other command cannot be silently dropped.
+		fields, valid := decodeJSON[map[string]string](w, r)
+		if !valid {
+			return
+		}
+		if len(fields) != 3 {
+			writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid delegation", "provide exactly the fields for the selected operation", false)
+			return
+		}
+		command = mainline.PoolDelegationCommand{Action: fields["action"], Workload: fields["workloadId"],
+			TemplateDigest: fields["templateDigest"], Binding: iam.WorkloadRoleBindingID(fields["bindingId"])}
+	}
+	a, ok := v.authorize(w, r, action, iam.ResourceSourceConnection, id)
+	if !ok {
+		return
+	}
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, mainline.ErrStale)
+		return
+	}
+	var result any
+	var err error
+	if method == http.MethodGet {
+		result, err = v.config.Mainline.PlanObserver(r.Context(), a, id, r.Header.Get("Authorization"))
+	} else {
+		result, err = v.config.Mainline.DelegateObserver(r.Context(), a, id, r.Header.Get("Authorization"), key, command)
+	}
+	if errors.Is(err, domain.ErrInvalidFlow) {
+		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid delegation", "check the workload, template, binding and operation", false)
+		return
+	}
+	if errors.Is(err, port.ErrUnauthenticated) || errors.Is(err, port.ErrPermissionDenied) {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
+	writeDelivery(w, r, result, err)
+}
+
 func (v *handler) environment(w http.ResponseWriter, r *http.Request, actionName string) {
 	method, action := http.MethodGet, iam.ActionDevOpsSourceConnectionRead
 	if actionName != "capacity" || r.Method == http.MethodPost {
@@ -276,8 +334,12 @@ func (v *handler) workspace(w http.ResponseWriter, r *http.Request, action iam.A
 }
 
 func (v *handler) authorizeMember(r *http.Request, a port.Authorization, id devops.ResourceID) (port.Authorization, error) {
-	check := port.AuthorizationRequest{Credential: r.Header.Get("Authorization"), Action: a.Action,
-		Resource: iam.ResourceReference{Kind: a.Resource.Kind, ID: string(id)}, RequestID: a.RequestID, CorrelationID: a.CorrelationID, TraceParent: a.TraceParent}
+	return v.authorizeRelated(r, a, a.Action, a.Resource.Kind, id)
+}
+
+func (v *handler) authorizeRelated(r *http.Request, a port.Authorization, action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+	check := port.AuthorizationRequest{Credential: r.Header.Get("Authorization"), Action: action,
+		Resource: iam.ResourceReference{Kind: kind, ID: string(id)}, RequestID: a.RequestID, CorrelationID: a.CorrelationID, TraceParent: a.TraceParent}
 	instance, err := v.authorizer.Authorize(r.Context(), check)
 	if err != nil {
 		return port.Authorization{}, err

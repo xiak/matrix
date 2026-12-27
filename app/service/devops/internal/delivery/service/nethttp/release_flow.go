@@ -1,6 +1,7 @@
 package nethttp
 
 import (
+	"errors"
 	"net/http"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
@@ -9,6 +10,32 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
+
+func (v *handler) releasePermissions(w http.ResponseWriter, r *http.Request) {
+	if !v.acceptEnvelope(w, r, http.MethodGet, false) {
+		return
+	}
+	id, ok := pathID(w, r, "projectId")
+	if !ok {
+		return
+	}
+	viewer, ok := v.authorize(w, r, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, id)
+	if !ok {
+		return
+	}
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, mainline.ErrStale)
+		return
+	}
+	result, err := v.config.Mainline.ReleasePermissions(r.Context(), id, viewer, func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
+		return v.authorizeRelated(r, viewer, action, kind, target)
+	})
+	if errors.Is(err, port.ErrUnauthenticated) || errors.Is(err, port.ErrPermissionDenied) {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
+	writeDelivery(w, r, result, err)
+}
 
 func (v *handler) releaseFlow(w http.ResponseWriter, r *http.Request) {
 	method := http.MethodGet

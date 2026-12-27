@@ -229,6 +229,27 @@ func (r RollbackRequest) Matches(e Enrollment, d Delivery) bool {
 // repository, publisher and optional hosting authorization.
 const MaxPoolRoutes = 16
 
+// PoolWorkload identifies a single capacity owner across service sessions.
+// Pool names can repeat across connections and operators. Capacity changes
+// and scaling preserve identity, while replacing the signing key does not.
+type PoolWorkload struct {
+	Tenant     devops.TenantID
+	Connection devops.ResourceID
+	Owner      devops.SubjectRef
+	Pool       devops.ResourceID
+	Signer     string
+}
+
+func (w PoolWorkload) ID() (string, error) {
+	if devops.ValidateID("tenant", string(w.Tenant)) != nil || devops.ValidateID("connection", string(w.Connection)) != nil ||
+		devops.ValidateSubjectRef(w.Owner) != nil || w.Owner.Kind != devops.SubjectUser ||
+		devops.ValidateID("pool", string(w.Pool)) != nil || !validSignerAndTarget(w.Signer, DeliveryTarget{}) {
+		return "", ErrPublicationDenied
+	}
+	key, _ := json.Marshal([6]string{"matrix.devops.executor-pool.v1", string(w.Tenant), string(w.Connection), w.Owner.ID, string(w.Pool), w.Signer})
+	return "pool-" + strings.TrimPrefix(ContentDigest(key), "sha256:"), nil
+}
+
 type PoolPolicy struct {
 	ID             devops.ResourceID `json:"id"`
 	Nodes          string            `json:"nodeIds,omitempty"`

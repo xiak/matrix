@@ -90,6 +90,7 @@ go_test(
         "@rules_go//go/platform:android": [
             "//app/service/audit/migration",
             "//app/service/devops/internal/delivery/data/executorgatewayhttp",
+            "//app/service/devops/internal/delivery/data/iamhttp",
             "//app/service/devops/internal/delivery/data/executorspoolfile",
             "//app/service/devops/internal/delivery/data/runnerjournalfile",
             "//app/service/devops/internal/delivery/data/sourcearchivefile",
@@ -99,6 +100,7 @@ go_test(
         "@rules_go//go/platform:linux": [
             "//app/service/audit/migration",
             "//app/service/devops/internal/delivery/data/executorgatewayhttp",
+            "//app/service/devops/internal/delivery/data/iamhttp",
             "//app/service/devops/internal/delivery/data/executorspoolfile",
             "//app/service/devops/internal/delivery/data/runnerjournalfile",
             "//app/service/devops/internal/delivery/data/sourcearchivefile",
