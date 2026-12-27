@@ -33,6 +33,9 @@ type Timeline struct {
 }
 
 type Transaction interface {
+	Requirement(context.Context, string, uint64, string) (RequirementRecord, error)
+	Requirements(context.Context, string, RequirementFilter, int) ([]domain.RequirementSummary, error)
+	SaveRequirement(context.Context, RequirementRecord) error
 	ChangeRows(context.Context, ChangeFilter, devops.ResourceID, ProjectChange, int) ([]ProjectChange, error)
 	ChangeSnapshot(context.Context, devops.ResourceID) (Timeline, error)
 	HistoricalEnrollment(context.Context, devops.PipelineRun, domain.Candidate) (domain.Enrollment, error)

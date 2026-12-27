@@ -172,14 +172,27 @@ func (t mainlineTx) snapshot(ctx context.Context, candidatesOnly bool, focus dev
 	if err := rows.Err(); err != nil {
 		return state, err
 	}
+	if focus != "" && (len(state.Deliveries) == 0 || state.Deliveries[0].Candidate.RunID != focus) {
+		return state, nil
+	}
+	// Project-level acceptance needs a pending rollback on a deployed
+	// head, even when no other delivery details were requested.
+	if len(state.Deliveries) > 0 && (!candidatesOnly || state.Deliveries[0].Phase == domain.Deployed) {
+		err = t.tx.QueryRow(ctx, `SELECT document FROM delivery.rollback_requests WHERE tenant_id=$1 AND pipeline_id=$2 AND revision_digest=$3 AND run_id=$4`, tenant, id, state.Revision, state.Deliveries[0].Candidate.RunID).Scan(&raw)
+		if err == nil {
+			var r domain.RollbackRequest
+			if decodeDocument("RollbackRequest", raw, &r) != nil || r.RunID != state.Deliveries[0].Candidate.RunID {
+				return state, domain.ErrPublicationDenied
+			}
+			state.Rollback = &r
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return state, err
+		}
+	}
 	if candidatesOnly {
 		return state, nil
 	}
-	if focus != "" {
-		if len(state.Deliveries) == 0 || state.Deliveries[0].Candidate.RunID != focus {
-			return state, nil
-		}
-	} else {
+	if focus == "" {
 		rows, err = t.tx.Query(ctx, `SELECT document FROM delivery.artifact_versions WHERE tenant_id=$1 AND pipeline_id=$2 ORDER BY confirmed_at DESC,id LIMIT 24`, tenant, id)
 		if err != nil {
 			return state, err
@@ -200,18 +213,6 @@ func (t mainlineTx) snapshot(ctx context.Context, candidatesOnly bool, focus dev
 			state.Artifacts = append(state.Artifacts, v)
 		}
 		if err := rows.Err(); err != nil {
-			return state, err
-		}
-	}
-	if len(state.Deliveries) > 0 {
-		err = t.tx.QueryRow(ctx, `SELECT document FROM delivery.rollback_requests WHERE tenant_id=$1 AND pipeline_id=$2 AND revision_digest=$3 AND run_id=$4`, tenant, id, state.Revision, state.Deliveries[0].Candidate.RunID).Scan(&raw)
-		if err == nil {
-			var r domain.RollbackRequest
-			if decodeDocument("RollbackRequest", raw, &r) != nil || r.RunID != state.Deliveries[0].Candidate.RunID {
-				return state, domain.ErrPublicationDenied
-			}
-			state.Rollback = &r
-		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return state, err
 		}
 	}

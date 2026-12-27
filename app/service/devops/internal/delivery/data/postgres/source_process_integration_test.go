@@ -1019,12 +1019,60 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 		t.Fatal("revocation downgraded project")
 	}
 	readReview(saved.Version, "ENFORCED")
+	// Exercise the planning API on a real provider run. The active check
+	// cannot approve design or substitute for a deployment receipt.
+	reqRoot := api + "/v1/projects/" + string(run.ProjectID) + "/requirements"
+	reqPath := reqRoot + "/freight-rate"
+	byChange := reqRoot + "?pipelineId=" + string(run.PipelineID) + "&runId=" + string(run.ID)
+	call(http.MethodGet, reqRoot, credential, nil, 403)
+	call(http.MethodGet, reqPath, other, nil, 403)
+	grant("freight-planning", exactProject("edit", iamv1.ActionDevOpsRequirementRead, iamv1.ActionDevOpsRequirementEdit, iamv1.ActionDevOpsRequirementReview))
+	call(http.MethodGet, reqPath, credential, nil, 404)
+	call(http.MethodGet, reqRoot+"?runId="+string(run.ID), credential, nil, 400)
+	plan := map[string]any{"action": "SAVE", "expectedVersion": 0, "title": "运费阶梯定价", "release": "checkout-1", "plannedAt": "2027-01-15T12:00:00Z", "risk": "MEDIUM", "design": "按重量分段计算运费", "criteria": "整公斤边界验证报价", "changes": []domain.RequirementChange{{Pipeline: run.PipelineID, Run: run.ID, InputDigest: run.InputDigest}}}
+	clock := time.Now()
+	var draftPlan mainline.RequirementView
+	if json.Unmarshal(call(http.MethodPost, reqPath, credential, plan, 200), &draftPlan) != nil || draftPlan.Version != 1 || draftPlan.State != "DRAFT" || len(draftPlan.Changes) != 1 || draftPlan.Changes[0].InputDigest != run.InputDigest || draftPlan.Owner != string(user.ID) || len(draftPlan.Actors) != 1 || draftPlan.Actors[0].Username != user.LoginName {
+		t.Fatal("wrong requirement or actor")
+	}
+	saveDuration := time.Since(clock)
+	var pageOfPlans mainline.RequirementPage
+	if json.Unmarshal(call(http.MethodGet, byChange, credential, nil, 200), &pageOfPlans) != nil || len(pageOfPlans.Items) != 1 || pageOfPlans.Items[0].ID != draftPlan.ID || pageOfPlans.Next != "" {
+		t.Fatal("wrong reverse change link")
+	}
+	approve := map[string]any{"action": "APPROVE", "expectedVersion": 1, "reason": "明确费用边界"}
+	call(http.MethodPost, reqPath, credential, approve, 403)
+	call(http.MethodPost, reqPath, shipper, approve, 403)
+	grantTo(string(releaseUser.ID), "freight-design", exactProject("review", iamv1.ActionDevOpsRequirementRead, iamv1.ActionDevOpsRequirementReview, iamv1.ActionDevOpsRequirementAccept),
+		iamv1.PolicyStatement{SID: "line", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsPipelineRead}, Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipeline, Match: iamv1.PolicyResourceExact, ID: string(run.PipelineID)}}},
+		iamv1.PolicyStatement{SID: "change", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRunRead}, Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipelineRun, Match: iamv1.PolicyResourceExact, ID: string(run.ID)}}})
+	clock = time.Now()
+	var reviewed mainline.RequirementView
+	if json.Unmarshal(call(http.MethodPost, reqPath, shipper, approve, 200), &reviewed) != nil || reviewed.State != "REVIEWED" || reviewed.Version != 2 || reviewed.Actor != string(releaseUser.ID) || len(reviewed.Actors) != 2 {
+		t.Fatal("missing design approval")
+	}
+	reviewDuration := time.Since(clock)
+	call(http.MethodPost, reqPath, shipper, map[string]any{"action": "ACCEPT", "expectedVersion": 2, "reason": "不可提前验收"}, 409)
+	call(http.MethodPost, reqPath, credential, map[string]any{"action": "DEFER", "expectedVersion": 1, "reason": "旧版"}, 409)
+	for _, response := range [][]byte{call(http.MethodPost, reqPath, credential, plan, 200), call(http.MethodGet, reqPath+"?version=1", credential, nil, 200)} {
+		var oldView mainline.RequirementView
+		if json.Unmarshal(response, &oldView) != nil || oldView.Version != 1 || oldView.State != "DRAFT" || oldView.UpdatedAt != draftPlan.UpdatedAt {
+			t.Fatal("history or replay followed the newer decision")
+		}
+	}
+	call(http.MethodPost, reqPath, shipper, map[string]any{"action": "REPORT_DEFECT", "expectedVersion": 2, "reason": "边界报价仍需复核"}, 200)
+	call(http.MethodGet, reqPath, other, nil, 403)
+	t.Logf("linked real freight run to requirement: save=%s review=%s, premature acceptance denied", saveDuration, reviewDuration)
 	call(http.MethodGet, detail, other, nil, http.StatusForbidden)
 	call(http.MethodPost, iamAPI+"/v1/policy-attachments/"+string(permission.ID)+":revoke", root, iamv1.RevokePolicyAttachmentRequest{
 		ResourceVersion: permission.ResourceVersion, RequestID: "proof-revoke-detail",
 	}, http.StatusOK)
 	call(http.MethodGet, detail, credential, nil, http.StatusForbidden)
 	call(http.MethodGet, url, credential, nil, http.StatusOK)
+	call(http.MethodGet, reqPath, credential, nil, 403)
+	call(http.MethodGet, reqPath+"?version=1", credential, nil, 403)
+	call(http.MethodPost, reqPath, credential, plan, 403)
+	call(http.MethodGet, byChange, credential, nil, 403)
 	call(http.MethodPost, iamAPI+"/v1/auth/logout", credential, map[string]string{"requestId": "logout-reader"}, http.StatusOK)
 	call(http.MethodGet, permissionsURL, credential, nil, http.StatusUnauthorized)
 	call(http.MethodGet, reviewURL, credential, nil, 401)
@@ -1056,7 +1104,7 @@ func verifyRenewal(t *testing.T, ctx context.Context, live *nodeProbeProcesses, 
 		var plan mainline.PoolDelegationPlan
 		raw := call(http.MethodGet, endpoint(), operator, nil, 200)
 		if json.Unmarshal(raw, &plan) != nil || plan.Workload != id || plan.Permission != iamv1.ActionDevOpsExecutorPoolHeartbeat ||
-			plan.Seconds != 60 || plan.Template.ID != "devops.executor-pool-heartbeat" || plan.Template.Version != 2 || plan.State != state ||
+			plan.Seconds != 60 || plan.Template.ID != "devops.executor-pool-heartbeat" || plan.Template.Version != 3 || plan.State != state ||
 			plan.ObservedAt.IsZero() == (state == "CURRENT" || state == "STALE") || bytes.Contains(raw, []byte("credential")) {
 			t.Fatalf("heartbeat expected %s got %s", state, plan.State)
 		}

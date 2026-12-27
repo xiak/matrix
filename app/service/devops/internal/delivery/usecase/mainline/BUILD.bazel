@@ -15,6 +15,7 @@ matrix_go_library(
         "registration.go",
         "release.go",
         "release_flow.go",
+        "requirement.go",
         "service.go",
         "workbench.go",
     ],

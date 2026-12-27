@@ -1146,6 +1146,84 @@ func TestReviewTaskDoesNotDiscloseAnotherUsersBatch(t *testing.T) {
 	query("", 403, "")
 }
 
+func TestRequirementRejectsAmbiguousCommandsAndUnrelatedDecisions(t *testing.T) {
+	viewer := &permissionViewer{}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t),
+		Mainline: &mainline.Ledger{Store: workspaceRows{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(path, body string, want int) {
+		t.Helper()
+		method := http.MethodGet
+		if body != "" {
+			method = http.MethodPost
+		}
+		r := httptest.NewRequest(method, "/v1/projects/shop/requirements"+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer console")
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Idempotency-Key", "freight-design")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), "secret-design") {
+			t.Fatalf("path %s status %d (want %d) body %s", path, w.Code, want, w.Body.String())
+		}
+	}
+	for _, path := range []string{"?tenantId=other", "?runId=", "?after=x&after=y", "/Wrong", "/rate?version=0", "/rate?version=01", "/rate?version=1&version=2", "/rate?version=9007199254740992", "/rate?subject=reader"} {
+		request(path, "", 400)
+	}
+	const decide = `{"action":"APPROVE","expectedVersion":1,"reason":"secret-design"}`
+	const save = `{"action":"SAVE","expectedVersion":0,"title":"Freight","design":"secret-design","criteria":"4999 and 5000","release":"cart","risk":"HIGH","plannedAt":"2027-03-12T10:30:00Z","changes":[]}`
+	request("/rate?version=1", decide, 400)
+	for _, body := range []string{
+		decide[:len(decide)-1] + `,"action":"RETURN"}`,
+		decide[:len(decide)-1] + `,"actor":"someone"}`,
+		decide[:len(decide)-1] + `,"title":""}`,
+		decide[:len(decide)-1] + `,"changes":null}`,
+		strings.Replace(decide, "expectedVersion", "ExpectedVersion", 1),
+		save[:len(save)-1] + `,"reason":""}`,
+		strings.Replace(save, "2027-03-12", "2027-02-30", 1),
+		strings.Replace(save, `,"changes":[]`, "", 1),
+		strings.Replace(save, `[]`, `[{"tenantId":"other"}]`, 1),
+	} {
+		request("/rate", body, 400)
+	}
+	if viewer.calls != 0 {
+		t.Fatal("invalid request reached IAM")
+	}
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		if q.List || q.Resource.ID != "shop" || q.Resource.Kind != iamv1.ResourceDevOpsProject {
+			t.Fatal("non project permission", q.Action)
+		}
+		switch q.Action {
+		case iamv1.ActionDevOpsProjectRead, iamv1.ActionDevOpsRequirementRead:
+			d.DecisionID = "permitted-" + string(q.Action)
+			return nil
+		case iamv1.ActionDevOpsRequirementEdit, iamv1.ActionDevOpsRequirementReview:
+			return port.ErrActionDenied
+		default:
+			t.Fatal("unrelated permission", q.Action)
+			return nil
+		}
+	}
+	request("/rate", save, 403)
+	request("/rate", decide, 403)
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		if q.Action == iamv1.ActionDevOpsRequirementRead {
+			d.Subject.ID = "another-user"
+		}
+		return nil
+	}
+	request("/rate", "", 503)
+	viewer.check = nil // All three allows have the same decision ID.
+	request("/rate", save, 503)
+}
+
 func TestReleasePermissionPreviewIsSelfOnlyVersionedAndReadOnly(t *testing.T) {
 	viewer := &permissionViewer{}
 	history := &releaseHistory{flow: domain.ReleaseFlow{Project: "shop", Version: 7, State: "DRAFT", Graph: &domain.ReleaseGraph{

@@ -157,8 +157,10 @@ func buildDocument() object {
 
 func buildPaths() object {
 	return object{
-		"/v1/projects/{projectId}/changes":         object{"get": projectChangesOperation(false)},
-		"/v1/projects/{projectId}/changes/{runId}": object{"get": projectChangesOperation(true)},
+		"/v1/projects/{projectId}/requirements":                 object{"get": requirementOperation(false, false)},
+		"/v1/projects/{projectId}/requirements/{requirementId}": object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
+		"/v1/projects/{projectId}/changes":                      object{"get": projectChangesOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}":              object{"get": projectChangesOperation(true)},
 		"/v1/source-connections/{sourceConnectionId}/pool-claim": object{
 			"get":  deliveryOperation("planPoolClaim", "Read IAM delegation for claiming MR verification tasks in this pool", "", "PoolClaimPlan"),
 			"post": deliveryOperation("delegatePoolClaim", "Bind or revoke consent for claiming MR verification tasks", "PoolVerificationCommand", "PoolVerificationReceipt")},
@@ -640,6 +642,36 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 	return base
 }
 
+func requirementOperation(detail, write bool) object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "413", "415", "500", "503")
+	params := []any{openapi31.PathIDParameter("projectId")}
+	query := func(name string, schema object) object { return object{"name": name, "in": "query", "schema": schema} }
+	op := object{"responses": responses}
+	schema := "RequirementPage"
+	if detail {
+		schema = "RequirementView"
+		params = append(params, object{"name": "requirementId", "in": "path", "required": true, "schema": openapi31.Ref("RequirementID")})
+		if write {
+			op["operationId"] = "recordRequirementDecision"
+			op["summary"] = "Create or revise a requirement, review its design or record explicit business acceptance"
+			op["description"] = "Supply the current version or zero for a new requirement. Repeat the same key and document to read that decision again, subject to current access."
+			params = append(params, openapi31.ComponentRef("#/components/parameters/IdempotencyKey"))
+			op["requestBody"] = openapi31.JSONRequestBody("RequirementCommand")
+		} else {
+			op["operationId"] = "getRequirement"
+			op["summary"] = "Read the selected immutable requirement revision or its current head"
+			params = append(params, query("version", openapi31.Ref("RequirementVersion")))
+		}
+	} else {
+		op["operationId"] = "listRequirements"
+		op["summary"] = "List current project requirements by ID. Specify both pipelineId and runId to look up one exact change."
+		params = append(params, query("after", openapi31.Ref("RequirementCursor")), query("pipelineId", openapi31.Ref("ResourceID")), query("runId", object{"type": "string", "pattern": "^pipeline-run-[a-f0-9]{48}$"}))
+	}
+	responses["200"] = response("Authorized project requirements.", schema, nil)
+	op["parameters"] = params
+	return op
+}
+
 func projectChangesOperation(detail bool) object {
 	id, summary, schema := "listProjectChanges", "List project checks in descending creation time and run ID order", "ProjectChangePage"
 	params := []any{openapi31.PathIDParameter("projectId"), object{"name": "pipelineId", "in": "query", "required": detail, "schema": openapi31.Ref("ResourceID")}}
@@ -824,6 +856,27 @@ func deliverySchemas(s object) {
 	s["ReleaseCommand"].(object)["description"] = "SAVE requires a graph. START requires the exact current inputs. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied."
 	closed("ReleaseCandidate", object{"pipelineId": id, "repository": object{"type": "string"}, "runId": run, "mergeCommit": commit, "manifestDigest": digest, "attempt": n, "phase": object{"oneOf": []any{phase, object{"const": "NONE"}}}, "applicationId": id, "deploymentId": id, "generation": n}, "runId", "mergeCommit", "manifestDigest", "attempt", "applicationId", "deploymentId", "generation")
 	closed("ReleaseStep", object{"nodeId": nodeID, "state": enum("WAITING", "SUCCEEDED", "SKIPPED", "BLOCKED", "REJECTED", "RUNNING", "FAILED")})
+	s["RequirementID"] = pattern("^[a-z0-9][a-z0-9-]{0,47}$")
+	s["RequirementCursor"] = pattern("^[a-z0-9][a-z0-9-]{0,47}[.][a-f0-9]{64}$")
+	s["RequirementVersion"] = object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
+	closed("RequirementChange", object{"pipelineId": id, "runId": run, "inputDigest": digest})
+	text := func(maximum int) object { return object{"type": "string", "minLength": 1, "maxLength": maximum} }
+	title, release, notes, decisionReason := text(120), text(64), text(1500), text(240)
+	risk := enum("LOW", "MEDIUM", "HIGH")
+	changes := list("RequirementChange", 0, 8)
+	decision := enum("APPROVE", "RETURN", "DEFER", "ACCEPT", "REPORT_DEFECT")
+	save := object{"title": title, "release": release, "plannedAt": stamp, "criteria": notes, "design": notes, "risk": risk, "changes": changes, "action": enum("SAVE"), "expectedVersion": n}
+	closed("SaveRequirement", save)
+	closed("DecideRequirement", object{"action": decision, "expectedVersion": ref("RequirementVersion"), "reason": decisionReason})
+	s["RequirementCommand"] = object{"oneOf": []any{ref("SaveRequirement"), ref("DecideRequirement")}, "description": "Use UTC for plannedAt. Text must be trimmed and contain no control characters except internal LF in design and criteria. Bind at most one exact run per pipeline."}
+	summary := object{"id": ref("RequirementID"), "title": title, "release": release, "plannedAt": stamp, "version": ref("RequirementVersion"), "updatedAt": stamp, "state": enum("DRAFT", "REVIEWED", "RETURNED", "DEFERRED", "ACCEPTED", "DEFECT")}
+	closed("RequirementSummary", summary)
+	closed("RequirementPage", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("RequirementSummary", 0, 20), "nextAfter": ref("RequirementCursor")}, "nextAfter")
+	requirement := object{"scope": ref("ResourceScope"), "projectId": id, "owner": id, "actor": id, "action": enum("SAVE", "APPROVE", "RETURN", "DEFER", "ACCEPT", "REPORT_DEFECT"), "reason": decisionReason, "criteria": notes, "design": notes, "risk": risk, "changes": changes, "actors": list("ReleaseActor", 1, 2)}
+	for key, field := range summary {
+		requirement[key] = field
+	}
+	closed("RequirementView", requirement, "actors", "reason")
 	closed("ReleaseActor", object{"id": id, "username": object{"type": "string", "pattern": "^[a-z][a-z0-9._-]{2,63}$"}})
 	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "actors": list("ReleaseActor", 1, 4), "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 16), "steps": list("ReleaseStep", 0, 16)}, "graph", "author", "activatedBy", "startedBy", "approvedBy", "actors", "reason", "digest", "expiresAt")
 	closed("ProjectChange", object{

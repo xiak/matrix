@@ -90,7 +90,7 @@ func (l Ledger) Register(ctx context.Context, a port.Authorization, id devops.Re
 
 // Record the exact user decision. Only the enrolled signer can advance the
 // delivery and only Application PaaS can restore a previous generation.
-func (l Ledger) RequestRollback(ctx context.Context, a port.Authorization, id devops.ResourceID, r domain.RollbackRequest, authorize ReleaseAuthorization) error {
+func (l Ledger) RequestRollback(ctx context.Context, a port.Authorization, id devops.ResourceID, r domain.RollbackRequest, authorize ProjectAuthorization) error {
 	hasRead := port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, id) == nil
 	if !hasRead && port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsPipelineActivate, iam.ResourcePipeline, id) != nil {
 		return domain.ErrPublicationDenied

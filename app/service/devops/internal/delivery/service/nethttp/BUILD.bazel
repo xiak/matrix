@@ -9,6 +9,7 @@ matrix_go_library(
         "handler.go",
         "protocol.go",
         "release_flow.go",
+        "requirement.go",
         "run_control.go",
         "source_ingress.go",
         "webhook_relay.go",

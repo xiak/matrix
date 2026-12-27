@@ -1692,6 +1692,106 @@ CREATE TABLE IF NOT EXISTS delivery.release_permission_policies (
 ALTER TABLE delivery.release_permission_policies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.release_permission_policies FORCE ROW LEVEL SECURITY;
 
+CREATE TABLE IF NOT EXISTS delivery.requirement_revisions (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    requirement_id text COLLATE "C" NOT NULL CHECK (requirement_id ~ '^[a-z0-9][a-z0-9-]{0,47}$'),
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    actor_id text COLLATE "C" NOT NULL CHECK (actor_id <> ''),
+    action text NOT NULL CHECK (action IN ('SAVE','APPROVE','RETURN','DEFER','ACCEPT','REPORT_DEFECT')),
+    authority text NOT NULL,
+    owner_decision text NOT NULL CHECK (owner_decision <> ''),
+    decision_ids text[] NOT NULL CHECK (cardinality(decision_ids) BETWEEN 3 AND 35
+        AND array_position(decision_ids,NULL) IS NULL AND array_position(decision_ids,'') IS NULL),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    key_digest text COLLATE "C" NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_digest text NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    document jsonb NOT NULL,
+    acceptance jsonb,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id,requirement_id,version),
+    UNIQUE (tenant_id,project_id,requirement_id,actor_id,key_digest),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects,
+    CHECK ((document#>>'{scope,tenantId}'=tenant_id AND document->>'projectId'=project_id
+        AND document->>'id'=requirement_id AND (document->>'version')::bigint=version
+        AND document->>'actor'=actor_id AND document->>'action'=action
+        AND (document->>'updatedAt')::timestamptz=recorded_at
+        AND jsonb_array_length(document->'changes') BETWEEN 0 AND 8
+        AND document->>'state'=CASE action
+            WHEN 'SAVE' THEN 'DRAFT' WHEN 'APPROVE' THEN 'REVIEWED' WHEN 'RETURN' THEN 'RETURNED'
+            WHEN 'DEFER' THEN 'DEFERRED' WHEN 'ACCEPT' THEN 'ACCEPTED' WHEN 'REPORT_DEFECT' THEN 'DEFECT' END
+        AND authority=CASE action
+            WHEN 'SAVE' THEN 'devops.requirement.edit' WHEN 'DEFER' THEN 'devops.requirement.edit'
+            WHEN 'APPROVE' THEN 'devops.requirement.review' WHEN 'RETURN' THEN 'devops.requirement.review'
+            ELSE 'devops.requirement.accept' END) IS TRUE),
+    CHECK (CASE WHEN action='ACCEPT' THEN (jsonb_array_length(acceptance)>0 AND
+        jsonb_array_length(acceptance)=jsonb_array_length(document->'changes')) IS TRUE
+        ELSE acceptance IS NULL OR acceptance='null'::jsonb END)
+);
+CREATE INDEX IF NOT EXISTS requirement_heads_idx
+    ON delivery.requirement_revisions(tenant_id,project_id,requirement_id,version DESC);
+ALTER TABLE delivery.requirement_revisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.requirement_revisions FORCE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION delivery.check_requirement_revision() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    prior delivery.requirement_revisions%ROWTYPE;
+    link jsonb;
+    attestation jsonb;
+    n integer := 0;
+BEGIN
+    SELECT * INTO prior FROM delivery.requirement_revisions
+    WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND requirement_id=NEW.requirement_id
+    ORDER BY version DESC LIMIT 1;
+    IF NEW.version<>COALESCE(prior.version,0)+1 THEN
+        RAISE EXCEPTION 'requirement version changed' USING ERRCODE='40001';
+    END IF;
+    IF NEW.action='SAVE' THEN
+        IF prior.action='ACCEPT' OR NEW.actor_id IS DISTINCT FROM NEW.document->>'owner'
+           OR NEW.decision_ids[1]<>NEW.owner_decision THEN
+            RAISE EXCEPTION 'invalid requirement owner' USING ERRCODE='42501';
+        END IF;
+    ELSIF prior.version IS NULL OR NEW.owner_decision<>prior.owner_decision
+       OR (NEW.action<>'DEFER' AND NEW.actor_id=prior.document->>'owner')
+       OR NEW.document - ARRAY['version','updatedAt','reason','actor','action','state'] IS DISTINCT FROM
+          prior.document - ARRAY['version','updatedAt','reason','actor','action','state']
+       OR NOT (CASE NEW.action
+           WHEN 'APPROVE' THEN prior.action='SAVE'
+           WHEN 'RETURN' THEN prior.action='SAVE'
+           WHEN 'DEFER' THEN prior.action IN ('SAVE','APPROVE')
+           WHEN 'ACCEPT' THEN prior.action='APPROVE'
+           WHEN 'REPORT_DEFECT' THEN prior.action IN ('APPROVE','ACCEPT') END) THEN
+        RAISE EXCEPTION 'invalid requirement decision' USING ERRCODE='42501';
+    END IF;
+    FOR link IN SELECT value FROM jsonb_array_elements(NEW.document->'changes') LOOP
+        IF NOT EXISTS (SELECT FROM delivery.pipeline_runs r WHERE r.tenant_id=NEW.tenant_id
+            AND r.project_id=NEW.project_id AND r.id=link->>'runId' AND r.pipeline_id=link->>'pipelineId'
+            AND r.input_digest=link->>'inputDigest') THEN
+            RAISE EXCEPTION 'invalid requirement input' USING ERRCODE='42501';
+        END IF;
+        IF NEW.action='ACCEPT' THEN
+            attestation := NEW.acceptance->n;
+            IF NOT EXISTS (SELECT FROM delivery.mainline_history h WHERE h.tenant_id=NEW.tenant_id
+                AND h.pipeline_id=link->>'pipelineId' AND h.run_id=link->>'runId' AND h.run_id=attestation->>'runId'
+                AND h.version=(attestation->>'version')::bigint AND h.phase='DEPLOYED'
+                AND h.document#>>'{handoff,operationId}'=attestation->>'operationId'
+                AND h.document#>>'{artifact,manifestDigest}'=attestation->>'manifestDigest'
+                AND NOT EXISTS (SELECT FROM delivery.mainline_history later WHERE later.tenant_id=h.tenant_id
+                    AND later.pipeline_id=h.pipeline_id AND later.run_id=h.run_id AND later.version>h.version)
+                AND NOT EXISTS (SELECT FROM delivery.rollback_requests b WHERE b.tenant_id=h.tenant_id
+                    AND b.pipeline_id=h.pipeline_id AND b.run_id=h.run_id)) THEN
+                RAISE EXCEPTION 'deployment receipt changed' USING ERRCODE='40001';
+            END IF;
+        END IF;
+        n:=n+1;
+    END LOOP;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION delivery.check_requirement_revision() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER requirement_revision BEFORE INSERT ON delivery.requirement_revisions
+    FOR EACH ROW EXECUTE FUNCTION delivery.check_requirement_revision();
+
 CREATE TABLE IF NOT EXISTS delivery.release_flow_versions (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
@@ -1878,7 +1978,7 @@ BEGIN
         'mutations', 'audit_operations',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'requirement_revisions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions'
     ]
     LOOP
@@ -8966,6 +9066,7 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
          matrix_devops_check_reporter;
 GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
 GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests, delivery.release_flow_versions, delivery.release_permission_policies TO matrix_devops_api;
 GRANT UPDATE (seen_at,document,mr_claim_binding,mr_receipt_binding,heartbeat_binding,heartbeat_blocked,heartbeat_generation,heartbeat_due_at,heartbeat_decision,heartbeat_version,heartbeat_intent) ON delivery.executor_capacity TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.delivery_executors, delivery.executor_assignments TO matrix_devops_api;

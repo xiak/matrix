@@ -761,7 +761,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	if err != nil || len(state.Checks) != 1 || len(state.Deliveries) != 0 || state.Enrollment != nil {
 		t.Fatalf("pre-enrollment snapshot checks=%d err=%v", len(state.Checks), err)
 	}
-	e := domain.Enrollment{PublicKey: hex.EncodeToString(primaryPublic), Destination: domain.Destination{Scope: push.Scope, PipelineID: pipelineID, ProjectID: state.ProjectID, RevisionDigest: state.Revision, RegistryPin: domain.ContentDigest([]byte("zot")), Repository: "team/sum"}}
+	e := domain.Enrollment{PublicKey: hex.EncodeToString(primaryPublic), Target: domain.DeliveryTarget{Application: "sum", Deployment: "live-sum", Component: "api", Generation: 1, Version: 3}, Destination: domain.Destination{Scope: push.Scope, PipelineID: pipelineID, ProjectID: state.ProjectID, RevisionDigest: state.Revision, RegistryPin: domain.ContentDigest([]byte("zot")), Repository: "team/sum"}}
 	if err := ledger.Activate(ctx, read, pipelineID, e); !errors.Is(err, domain.ErrPublicationDenied) {
 		t.Errorf("read-only activation=%v", err)
 	}
@@ -785,6 +785,157 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	assertDenied(t, func() error {
 		_, err := pool.Exec(ctx, `DELETE FROM delivery.mainline_enrollments WHERE false`)
 		return err
+	})
+
+	permit := func(who port.Authorization) mainline.ProjectAuthorization {
+		return func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			d := authForTenant(who.TenantID, action, kind, id)
+			d.Subject = who.Subject
+			d.DecisionID = "allow-" + string(action) + "-" + string(id)
+			return d, nil
+		}
+	}
+	save := func(expected uint64) domain.RequirementCommand {
+		return domain.RequirementCommand{Action: "SAVE", Expected: &expected, Title: "Freight", Release: "march", PlannedAt: time.Date(2027, 3, 1, 8, 0, 0, 0, time.UTC), Risk: "MEDIUM", Design: "billing tiers", Criteria: "confirm quote", Changes: []domain.RequirementChange{}}
+	}
+	recordRequirement := func(actor port.Authorization, id, key string, c domain.RequirementCommand) (mainline.RequirementView, error) {
+		return ledger.Requirement(ctx, "", projectID, id, 0, actor, &c, key, permit(actor))
+	}
+	act := func(action string, v uint64) domain.RequirementCommand {
+		return domain.RequirementCommand{Action: action, Expected: &v, Reason: "weighed the basket"}
+	}
+	t.Run("requirement revisions isolate tenants and conflicting decisions", func(t *testing.T) {
+		project := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
+		foreign := authForTenant("other-tenant", project.Action, project.Resource.Kind, projectID)
+		if _, e := usecase.CreateProject(ctx, pipelineconfiguration.CreateProjectCommand{
+			Authorization: authForTenant(foreign.TenantID, iamv1.ActionDevOpsProjectCreate, iamv1.ResourceDevOpsProject, projectID),
+			Request:       projectRequest, IdempotencyKey: "create-project-integration",
+		}); e != nil {
+			t.Fatal(e)
+		}
+		assertDenied(t, func() error {
+			_, err := workerPool.Exec(ctx, "SELECT * FROM delivery.requirement_revisions")
+			return err
+		})
+
+		find := func(a port.Authorization, filter mainline.RequirementFilter) (mainline.RequirementPage, error) {
+			return ledger.Requirements(ctx, projectID, a, filter, permit(a))
+		}
+		start := time.Now()
+		for n := 0; n < 22; n++ {
+			id := fmt.Sprintf("rate-%02d", n)
+			if v, e := recordRequirement(project, id, "init", save(0)); e != nil || v.State != "DRAFT" || v.Version != 1 || v.Changes == nil {
+				t.Fatalf("new requirement %d %v", n, e)
+			}
+		}
+		initial, e := find(project, mainline.RequirementFilter{})
+		if e != nil || len(initial.Items) != 20 || initial.Next == "" {
+			t.Fatal("list", e)
+		}
+		filter := mainline.RequirementFilter{After: initial.Next}
+		next, e := find(project, filter)
+		if e != nil || len(next.Items) != 2 || next.Next != "" || next.Items[0].ID != "rate-20" {
+			t.Fatal("unstable page", e)
+		}
+		if _, e := find(foreign, filter); !errors.Is(e, domain.ErrInvalidRequirement) {
+			t.Fatal("foreign cursor", e)
+		}
+		if p, e := find(foreign, mainline.RequirementFilter{}); e != nil || len(p.Items) != 0 {
+			t.Fatal("foreign list", e)
+		}
+		const id = "rate-00"
+		other := save(0)
+		other.Title = "Other"
+		if v, e := recordRequirement(foreign, id, "init", other); e != nil || v.Title != "Other" {
+			t.Fatal("foreign isolated key", e)
+		}
+		if _, e := recordRequirement(project, id, "init", other); !errors.Is(e, mainline.ErrStale) {
+			t.Fatal("reused key for other command", e)
+		}
+		count := 0
+		both := make(chan error, 2)
+		barrier := make(chan struct{})
+		for _, title := range []string{"regular", "priority"} {
+			go func() {
+				c := save(1)
+				c.Title = title
+				<-barrier
+				_, e := recordRequirement(project, id, title, c)
+				both <- e
+			}()
+		}
+		close(barrier)
+		for range 2 {
+			if e := <-both; e == nil {
+				count++
+			} else if !errors.Is(e, mainline.ErrStale) && !errors.Is(e, domain.ErrRequirementConflict) {
+				t.Fatal(e)
+			}
+		}
+		if count != 1 {
+			t.Fatal("concurrent plans silently overwrote one another")
+		}
+		if v, e := recordRequirement(project, id, "init", save(0)); e != nil || v.Version != 1 || v.Title != "Freight" {
+			t.Fatal("lost idempotent reply", e)
+		}
+		active, e := ledger.Requirement(ctx, "", projectID, id, 0, project, nil, "", permit(project))
+		if e != nil || active.Version != 2 || active.Title == "Other" {
+			t.Fatal("scope or version", e)
+		}
+		who := project
+		who.Subject.ID = "reviewer"
+		if _, e := recordRequirement(project, id, "self", act("APPROVE", 2)); !errors.Is(e, domain.ErrPublicationDenied) {
+			t.Fatal("editing user reviewed their plan", e)
+		}
+		if v, e := recordRequirement(who, id, "approve", act("APPROVE", 2)); e != nil || v.Version != 3 || v.State != "REVIEWED" {
+			t.Fatal("design", e)
+		}
+		if _, e := recordRequirement(who, id, "accept", act("ACCEPT", 3)); !errors.Is(e, domain.ErrRequirementConflict) {
+			t.Fatal("no deployment", e)
+		}
+		if v, e := recordRequirement(project, id, "defer", act("DEFER", 3)); e != nil || v.State != "DEFERRED" {
+			t.Fatal("delay", e)
+		}
+		wb, e := ledger.Workbench(ctx, read, pipelineID)
+		if e != nil || len(wb.Flows) != 1 {
+			t.Fatal("expected exact run", e)
+		}
+		r := wb.Flows[0].RunID
+		var digest string
+		if e := admin.QueryRow(ctx, "SELECT input_digest FROM delivery.pipeline_runs WHERE tenant_id=$1 AND id=$2", project.TenantID, r).Scan(&digest); e != nil {
+			t.Fatal(e)
+		}
+		linked := save(4)
+		linked.Changes = []domain.RequirementChange{{Pipeline: pipelineID, Run: r, InputDigest: digest}}
+		if v, e := recordRequirement(project, id, "revise", linked); e != nil || v.State != "DRAFT" {
+			t.Fatal("revised input retained old approval", e)
+		}
+		byRun := mainline.RequirementFilter{Pipeline: pipelineID, Run: r}
+		if p, e := find(project, byRun); e != nil || len(p.Items) != 1 || p.Items[0].ID != id {
+			t.Fatal("missing reverse link", e)
+		}
+		if _, e := find(foreign, byRun); !errors.Is(e, domain.ErrPublicationDenied) {
+			t.Fatal("foreign run", e)
+		}
+		linked.Changes[0].InputDigest = domain.ContentDigest([]byte("new head"))
+		linked.Expected = new(uint64)
+		*linked.Expected = 5
+		if _, e := recordRequirement(project, id, "replace", linked); !errors.Is(e, domain.ErrRequirementConflict) {
+			t.Fatal("lost digest check", e)
+		}
+		if _, e := recordRequirement(project, id, "unlink", save(5)); e != nil {
+			t.Fatal(e)
+		}
+		if p, e := find(project, byRun); e != nil || len(p.Items) != 0 {
+			t.Fatal("unlinked revision resurfaces", e)
+		}
+		if v, e := ledger.Requirement(ctx, "", projectID, id, 5, project, nil, "", permit(project)); e != nil || len(v.Changes) != 1 || v.Changes[0].InputDigest != digest {
+			t.Fatal("wrong historical link", e)
+		}
+		for _, sql := range []string{"DELETE FROM delivery.requirement_revisions WHERE false", "UPDATE delivery.requirement_revisions SET version=5 WHERE false"} {
+			assertDenied(t, func() error { _, err := pool.Exec(ctx, sql); return err })
+		}
+		t.Logf("requirements: 20+2 rows, two tenants and concurrent saves in %s", time.Since(start))
 	})
 
 	t.Run("project release fences edits and reauthorizes retries", func(t *testing.T) {
@@ -1426,11 +1577,17 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	if err != nil || workerReadiness.State != devopsv1.ReadinessReady {
 		t.Fatalf("DevOps Audit worker readiness=%#v err=%v", workerReadiness, err)
 	}
+	// The independently provisioned tenant contributes one project event.
+	const initialFacts = 92
+	var isolated int
+	if e := admin.QueryRow(ctx, "SELECT count(*) FROM delivery.audit_outbox WHERE tenant_id='other-tenant'").Scan(&isolated); e != nil || isolated != 1 {
+		t.Fatal("other tenant project audit", isolated, e)
+	}
 	snapshot, err := outbox.Snapshot(ctx)
-	if err != nil || snapshot.Pending != 91 || snapshot.Delivered != 0 {
+	if err != nil || snapshot.Pending != initialFacts || snapshot.Delivered != 0 {
 		t.Fatalf("initial Audit outbox snapshot=%#v err=%v", snapshot, err)
 	}
-	for index := 0; index < 91; index++ {
+	for index := 0; index < initialFacts; index++ {
 		claim, found, err := outbox.Claim(ctx, "audit-worker-integration", 30*time.Second)
 		if err != nil || !found {
 			t.Fatalf("claim Audit event %d=%#v found=%t err=%v", index, claim, found, err)
@@ -1458,7 +1615,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		t.Fatalf("empty Audit claim=%#v found=%t err=%v", claim, found, err)
 	}
 	snapshot, err = outbox.Snapshot(ctx)
-	if err != nil || snapshot.Delivered != 91 || snapshot.Pending != 0 || snapshot.Leased != 0 ||
+	if err != nil || snapshot.Delivered != initialFacts || snapshot.Pending != 0 || snapshot.Leased != 0 ||
 		snapshot.Retry != 0 || snapshot.DeadLetter != 0 || snapshot.ExpiredLease != 0 {
 		t.Fatalf("delivered Audit outbox snapshot=%#v err=%v", snapshot, err)
 	}
@@ -1628,8 +1785,8 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	}
 	// Each preceding failure produces one terminal fact. The replay has two
 	// tasks, one cancellation request and exactly one terminal audit fact.
-	expectedFacts := 91 + failedEarlierFetches + 2
-	if mutationCount != 27 || sourceEventCount != 16 || runCount != 34 || runTaskCount != 10+failedEarlierFetches+2 ||
+	expectedFacts := initialFacts + failedEarlierFetches + 2
+	if mutationCount != 28 || sourceEventCount != 16 || runCount != 34 || runTaskCount != 10+failedEarlierFetches+2 ||
 		operationCount != expectedFacts || auditCount != expectedFacts || buildReceiptCount != 3 ||
 		bindingRevisionCount != 2 || pipelineRevisionCount != 3 {
 		t.Fatalf(
@@ -1741,6 +1898,83 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			detail.Flow.History[0].Phase != domain.Building || detail.Flow.Stages[1].State != "SUCCEEDED" {
 			t.Fatalf("missing signed historical change: %v", err)
 		}
+		t.Run("business acceptance pins a signed deployment and stops at rollback", func(t *testing.T) {
+			// Drive real history and requirement persistence with a test signer.
+			// No PaaS call or production key is involved.
+			stage := *detail.Delivery
+			var target domain.DeliveryTarget
+			if err := repository.WithinMainline(ctx, write, func(tx mainline.Transaction, now time.Time) error {
+				enrollment, err := tx.HistoricalEnrollment(ctx, r, candidate)
+				if err != nil {
+					return err
+				}
+				target = enrollment.Target
+				artifact := domain.ArtifactVersion{MainlineInput: domain.MainlineInput{
+					Destination: enrollment.Destination, RunID: r.ID, InputDigest: r.InputDigest,
+					BindingDigest: candidate.Binding, MergeCommit: candidate.Commit, SourceDigest: domain.ContentDigest([]byte("source")),
+					Toolchain: devopsv1.Go126OfflineToolchainImageDigest}, ManifestDigest: domain.ContentDigest([]byte("manifest"))}
+				artifact.ID, err = artifact.CommandID()
+				if err != nil {
+					return err
+				}
+				h := domain.Handoff{SourceGeneration: target.Generation, Previous: "old", Expected: target.Version, Generation: target.Generation + 1}
+				deployed := h
+				deployed.Operation, deployed.Revision, deployed.Observed = "deploy-cart", "new", target.Version+1
+				for _, change := range []domain.Transition{{Phase: domain.Publishing}, {Phase: domain.Published, Artifact: &artifact}, {Phase: domain.Deploying, Handoff: h}, {Phase: domain.Deployed, Handoff: deployed}} {
+					change.RunID, change.Commit, change.Expected = r.ID, candidate.Commit, stage.Version
+					stage, err = stage.Advance(enrollment, change, now)
+					if err != nil {
+						return err
+					}
+					sig := ed25519.Sign(key, change.SigningBytes(enrollment))
+					if err = tx.Append(ctx, stage, domain.SignedTransition{Change: change, Signature: hex.EncodeToString(sig)}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal("stage signed deployment", err)
+			}
+			editor := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
+			reviewer := editor
+			reviewer.Subject.ID = "reviewer"
+			draft := save(0)
+			draft.Changes = []domain.RequirementChange{{Pipeline: r.PipelineID, Run: r.ID, InputDigest: r.InputDigest}}
+			for _, id := range []string{"quote", "quote-after"} {
+				if _, e := recordRequirement(editor, id, "create", draft); e != nil {
+					t.Fatal(e)
+				}
+				if _, e := recordRequirement(reviewer, id, "review", act("APPROVE", 1)); e != nil {
+					t.Fatal(e)
+				}
+			}
+			accept := func(id string) (mainline.RequirementView, error) {
+				return recordRequirement(reviewer, id, "confirm", act("ACCEPT", 2))
+			}
+			if result, e := accept("quote"); e != nil || result.State != "ACCEPTED" || result.Version != 3 {
+				t.Fatal("signed approval", e)
+			}
+			var raw []byte
+			if err := admin.QueryRow(ctx, `SELECT acceptance FROM delivery.requirement_revisions WHERE tenant_id=$1 AND project_id=$2 AND requirement_id='quote' AND version=3`, editor.TenantID, projectID).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var receipts []mainline.DeploymentReceipt
+			want := mainline.DeploymentReceipt{Run: r.ID, Version: stage.Version, Operation: stage.Handoff.Operation, Manifest: stage.Artifact.ManifestDigest}
+			if json.Unmarshal(raw, &receipts) != nil || len(receipts) != 1 || receipts[0] != want {
+				t.Fatal("lost immutable deployment receipt")
+			}
+			request := domain.RollbackRequest{RunID: r.ID, Version: stage.Version, Deployment: target.Deployment, ArtifactID: devopsv1.ResourceID(stage.Artifact.ID), Generation: stage.Handoff.Generation, Previous: stage.Handoff.Previous}
+			if _, e := admin.Exec(ctx, `INSERT INTO delivery.rollback_requests(tenant_id,pipeline_id,revision_digest,run_id,principal,document,decision_id,request_id,release_decision_id)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, r.Scope.TenantID, r.PipelineID, candidate.Revision, r.ID, view.Subject, request, view.DecisionID, view.RequestID, "release-rollback"); e != nil {
+				t.Fatal(e)
+			}
+			if _, e := accept("quote-after"); !errors.Is(e, domain.ErrRequirementConflict) {
+				t.Fatal("pending rollback", e)
+			}
+			if old, e := accept("quote"); e != nil || old.Version != 3 || old.State != "ACCEPTED" {
+				t.Fatal("lost original receipt after rollback request", e)
+			}
+		})
 		if _, err = admin.Exec(ctx, `UPDATE delivery.mainline_events SET change_number=change_number+1 WHERE tenant_id=$1 AND delivery_id=$2`, r.Scope.TenantID, candidate.MergeID); err != nil {
 			t.Fatal(err)
 		}

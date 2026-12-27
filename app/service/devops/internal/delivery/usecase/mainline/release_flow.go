@@ -122,7 +122,7 @@ func releaseTarget(target domain.DeliveryTarget, prior []domain.Delivery) domain
 
 // The caller supplies fresh IAM decisions outside of the database transaction.
 // A concurrent graph edit invalidates the entire authorization set.
-type ReleaseAuthorization func(iam.Action, iam.ResourceKind, devops.ResourceID) (port.Authorization, error)
+type ProjectAuthorization func(iam.Action, iam.ResourceKind, devops.ResourceID) (port.Authorization, error)
 
 type ReleasePermission struct {
 	Action  iam.Action `json:"action"`
@@ -179,7 +179,7 @@ func (l Ledger) savedRelease(ctx context.Context, project devops.ResourceID, a p
 	return flow, prior, err
 }
 
-func (authorize ReleaseAuthorization) inspect(a port.Authorization, action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, bool, error) {
+func (authorize ProjectAuthorization) inspect(a port.Authorization, action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, bool, error) {
 	decision, err := authorize(action, kind, id)
 	if errors.Is(err, port.ErrActionDenied) {
 		return port.Authorization{}, false, nil
@@ -211,7 +211,7 @@ type ProjectReview struct {
 	Flow    *ReleaseView      `json:"flow,omitempty"`
 }
 
-func (l Ledger) ProjectReview(ctx context.Context, project devops.ResourceID, a port.Authorization, authorize ReleaseAuthorization) (ProjectReview, error) {
+func (l Ledger) ProjectReview(ctx context.Context, project devops.ResourceID, a port.Authorization, authorize ProjectAuthorization) (ProjectReview, error) {
 	var empty ProjectReview
 	if a.Subject.Kind != devops.SubjectUser || port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project) != nil {
 		return empty, domain.ErrPublicationDenied
@@ -314,7 +314,7 @@ func (l Ledger) ProjectReview(ctx context.Context, project devops.ResourceID, a 
 // ReleasePermissions compares this viewer's IAM grants on a saved graph. It
 // cannot authorize a subsequent command, disclose hidden members, or decide
 // separation of duties, artifact eligibility or target-side permission.
-func (l Ledger) ReleasePermissions(ctx context.Context, project devops.ResourceID, a port.Authorization, authorize ReleaseAuthorization) (ReleasePermissionPreview, error) {
+func (l Ledger) ReleasePermissions(ctx context.Context, project devops.ResourceID, a port.Authorization, authorize ProjectAuthorization) (ReleasePermissionPreview, error) {
 	var empty ReleasePermissionPreview
 	if a.Subject.Kind != devops.SubjectUser || port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project) != nil {
 		return empty, domain.ErrPublicationDenied
@@ -415,7 +415,7 @@ type ReleaseEnforcement struct {
 	Mode    string            `json:"mode"`
 }
 
-func (l Ledger) EnforcePermissions(ctx context.Context, project devops.ResourceID, a port.Authorization, cmd EnforceReleasePermissions, key string, authorize ReleaseAuthorization) (ReleaseEnforcement, error) {
+func (l Ledger) EnforcePermissions(ctx context.Context, project devops.ResourceID, a port.Authorization, cmd EnforceReleasePermissions, key string, authorize ProjectAuthorization) (ReleaseEnforcement, error) {
 	if cmd.Action != "ENFORCE" || cmd.Expected == nil || *cmd.Expected > devops.MaximumContractInteger || cmd.Confirm != project || key == "" {
 		return ReleaseEnforcement{}, domain.ErrInvalidFlow
 	}
@@ -429,11 +429,11 @@ func (l Ledger) EnforcePermissions(ctx context.Context, project devops.ResourceI
 	return ReleaseEnforcement{Project: v.Project, Version: v.Version, Mode: "ENFORCED"}, nil
 }
 
-func (l Ledger) Release(ctx context.Context, credential string, project devops.ResourceID, a port.Authorization, cmd *domain.ReleaseCommand, key string, authorize ReleaseAuthorization) (ReleaseView, error) {
+func (l Ledger) Release(ctx context.Context, credential string, project devops.ResourceID, a port.Authorization, cmd *domain.ReleaseCommand, key string, authorize ProjectAuthorization) (ReleaseView, error) {
 	return l.release(ctx, credential, project, a, cmd, nil, key, authorize)
 }
 
-func (l Ledger) release(ctx context.Context, credential string, project devops.ResourceID, a port.Authorization, cmd *domain.ReleaseCommand, cutover *uint64, key string, authorize ReleaseAuthorization) (ReleaseView, error) {
+func (l Ledger) release(ctx context.Context, credential string, project devops.ResourceID, a port.Authorization, cmd *domain.ReleaseCommand, cutover *uint64, key string, authorize ProjectAuthorization) (ReleaseView, error) {
 	var out ReleaseView
 	if port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project) != nil {
 		return out, domain.ErrPublicationDenied
@@ -601,9 +601,16 @@ func (l Ledger) ReleaseActors(ctx context.Context, credential string, a port.Aut
 	if err != nil {
 		return nil
 	}
+	return l.projectActors(ctx, credential, a, evidence, view.Author, view.ActivatedBy, view.StartedBy, view.ApprovedBy)
+}
+
+func (l Ledger) projectActors(ctx context.Context, credential string, a port.Authorization, evidence map[string]string, participants ...string) []ReleaseActor {
+	if l.Actors == nil {
+		return nil
+	}
 	var ids []string
-	q := iam.ResolveProjectActorsRequest{ProjectID: string(view.Project), ViewerDecisionID: a.DecisionID}
-	for _, id := range []string{view.Author, view.ActivatedBy, view.StartedBy, view.ApprovedBy} {
+	q := iam.ResolveProjectActorsRequest{ProjectID: a.Resource.ID, ViewerDecisionID: a.DecisionID}
+	for _, id := range participants {
 		if id != "" && evidence[id] != "" && !slices.Contains(ids, id) {
 			ids = append(ids, id)
 			q.DecisionIDs = append(q.DecisionIDs, evidence[id])

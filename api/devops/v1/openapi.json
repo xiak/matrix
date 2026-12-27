@@ -253,6 +253,35 @@
         ],
         "type": "object"
       },
+      "DecideRequirement": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "APPROVE",
+              "RETURN",
+              "DEFER",
+              "ACCEPT",
+              "REPORT_DEFECT"
+            ],
+            "type": "string"
+          },
+          "expectedVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedVersion",
+          "reason"
+        ],
+        "type": "object"
+      },
       "DeliveryCheck": {
         "additionalProperties": false,
         "properties": {
@@ -4024,6 +4053,247 @@
         ],
         "type": "object"
       },
+      "RequirementChange": {
+        "additionalProperties": false,
+        "properties": {
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "inputDigest",
+          "pipelineId",
+          "runId"
+        ],
+        "type": "object"
+      },
+      "RequirementCommand": {
+        "description": "Use UTC for plannedAt. Text must be trimmed and contain no control characters except internal LF in design and criteria. Bind at most one exact run per pipeline.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SaveRequirement"
+          },
+          {
+            "$ref": "#/components/schemas/DecideRequirement"
+          }
+        ]
+      },
+      "RequirementCursor": {
+        "pattern": "^[a-z0-9][a-z0-9-]{0,47}[.][a-f0-9]{64}$",
+        "type": "string"
+      },
+      "RequirementID": {
+        "pattern": "^[a-z0-9][a-z0-9-]{0,47}$",
+        "type": "string"
+      },
+      "RequirementPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RequirementSummary"
+            },
+            "maxItems": 20,
+            "minItems": 0,
+            "type": "array"
+          },
+          "nextAfter": {
+            "$ref": "#/components/schemas/RequirementCursor"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "items",
+          "projectId",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "RequirementSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/RequirementID"
+          },
+          "plannedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "DRAFT",
+              "REVIEWED",
+              "RETURNED",
+              "DEFERRED",
+              "ACCEPTED",
+              "DEFECT"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "id",
+          "plannedAt",
+          "release",
+          "state",
+          "title",
+          "updatedAt",
+          "version"
+        ],
+        "type": "object"
+      },
+      "RequirementVersion": {
+        "maximum": 9007199254740991,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "RequirementView": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "SAVE",
+              "APPROVE",
+              "RETURN",
+              "DEFER",
+              "ACCEPT",
+              "REPORT_DEFECT"
+            ],
+            "type": "string"
+          },
+          "actor": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "actors": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseActor"
+            },
+            "maxItems": 2,
+            "minItems": 1,
+            "type": "array"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/RequirementChange"
+            },
+            "maxItems": 8,
+            "minItems": 0,
+            "type": "array"
+          },
+          "criteria": {
+            "maxLength": 1500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "design": {
+            "maxLength": 1500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/RequirementID"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "plannedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "risk": {
+            "enum": [
+              "LOW",
+              "MEDIUM",
+              "HIGH"
+            ],
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "state": {
+            "enum": [
+              "DRAFT",
+              "REVIEWED",
+              "RETURNED",
+              "DEFERRED",
+              "ACCEPTED",
+              "DEFECT"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "action",
+          "actor",
+          "changes",
+          "criteria",
+          "design",
+          "id",
+          "owner",
+          "plannedAt",
+          "projectId",
+          "release",
+          "risk",
+          "scope",
+          "state",
+          "title",
+          "updatedAt",
+          "version"
+        ],
+        "type": "object"
+      },
       "ResourceID": {
         "maxLength": 128,
         "minLength": 1,
@@ -4076,6 +4346,73 @@
         },
         "required": [
           "tenantId"
+        ],
+        "type": "object"
+      },
+      "SaveRequirement": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "SAVE"
+            ],
+            "type": "string"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/RequirementChange"
+            },
+            "maxItems": 8,
+            "minItems": 0,
+            "type": "array"
+          },
+          "criteria": {
+            "maxLength": 1500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "design": {
+            "maxLength": 1500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "plannedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "risk": {
+            "enum": [
+              "LOW",
+              "MEDIUM",
+              "HIGH"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "changes",
+          "criteria",
+          "design",
+          "expectedVersion",
+          "plannedAt",
+          "release",
+          "risk",
+          "title"
         ],
         "type": "object"
       },
@@ -5862,6 +6199,246 @@
           }
         },
         "summary": "Inspect the authenticated user's pending review for one project. No approval or grant is issued."
+      }
+    },
+    "/v1/projects/{projectId}/requirements": {
+      "get": {
+        "operationId": "listRequirements",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "$ref": "#/components/schemas/RequirementCursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pipelineId",
+            "schema": {
+              "$ref": "#/components/schemas/ResourceID"
+            }
+          },
+          {
+            "in": "query",
+            "name": "runId",
+            "schema": {
+              "pattern": "^pipeline-run-[a-f0-9]{48}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequirementPage"
+                }
+              }
+            },
+            "description": "Authorized project requirements."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List current project requirements by ID. Specify both pipelineId and runId to look up one exact change."
+      }
+    },
+    "/v1/projects/{projectId}/requirements/{requirementId}": {
+      "get": {
+        "operationId": "getRequirement",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "requirementId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RequirementID"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "$ref": "#/components/schemas/RequirementVersion"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequirementView"
+                }
+              }
+            },
+            "description": "Authorized project requirements."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read the selected immutable requirement revision or its current head"
+      },
+      "post": {
+        "description": "Supply the current version or zero for a new requirement. Repeat the same key and document to read that decision again, subject to current access.",
+        "operationId": "recordRequirementDecision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "requirementId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RequirementID"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequirementCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequirementView"
+                }
+              }
+            },
+            "description": "Authorized project requirements."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Create or revise a requirement, review its design or record explicit business acceptance"
       }
     },
     "/v1/repository-bindings": {

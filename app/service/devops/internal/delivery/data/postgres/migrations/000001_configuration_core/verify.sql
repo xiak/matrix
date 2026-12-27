@@ -65,7 +65,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
-            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_permission_policies'),
+            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_permission_policies'), ('requirement_revisions'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -100,7 +100,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
-            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_permission_policies'),
+            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_permission_policies'), ('requirement_revisions'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -142,6 +142,11 @@ BEGIN
            AND policy.qual = 'true'
     ) OR has_table_privilege('matrix_devops_worker','delivery.executor_assignments','SELECT')
       OR has_table_privilege('matrix_devops_worker','delivery.executor_pools','SELECT')
+      OR has_table_privilege('matrix_devops_worker','delivery.requirement_revisions','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.requirement_revisions','SELECT')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.requirement_revisions','INSERT')
+      OR has_table_privilege('matrix_devops_api','delivery.requirement_revisions','UPDATE,DELETE,TRUNCATE')
+      OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='delivery.requirement_revisions'::regclass AND tgname='requirement_revision' AND tgenabled='O')
       OR has_table_privilege('matrix_devops_worker','delivery.release_flow_versions','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
       OR has_table_privilege('matrix_devops_worker','delivery.release_permission_policies','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
       OR NOT has_table_privilege('matrix_devops_api','delivery.release_flow_versions','INSERT')
