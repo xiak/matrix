@@ -161,7 +161,7 @@ func run(ctx context.Context) error {
 			return errors.New("MR scheduling requires the same installed renewal pool and slot authority")
 		}
 	}
-	ledger := &mainline.Ledger{Store: repository, Actors: authorizer, Reviews: authorizer, PoolGrants: authorizer, PoolReader: repository, NodeReports: probes, SalesClosed: closed,
+	ledger := &mainline.Ledger{Store: repository, Actors: authorizer, Reviews: authorizer, Delegations: authorizer, PoolReader: repository, RouteReader: repository, NodeReports: probes, SalesClosed: closed,
 		Heartbeats: heartbeats, Renewals: repository, Verifications: repository, Windows: windows}
 	handler, err := devopshttp.NewHandler(authorizer, workflow, devopshttp.Config{
 		Mainline:      ledger,

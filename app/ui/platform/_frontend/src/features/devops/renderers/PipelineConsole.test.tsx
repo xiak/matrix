@@ -396,6 +396,221 @@ const shared = {
 };
 const workloadId = "pool-" + "1".repeat(64);
 const bindingId = "wrb-" + "2".repeat(64);
+
+const routePin = "sha256:" + "f".repeat(64);
+const routeTimeline = { ...configured, enrollment: {
+  ...configured.enrollment, destination: { ...configured.enrollment.destination, registryPin: routePin }
+} };
+const routeWorkload = "route-" + "1".repeat(64);
+const routeGrant = {
+  workloadId: routeWorkload, status: "UNBOUND", sessionSeconds: 60, permission: "devops.delivery-route.discover",
+  template: { id: "devops.delivery-route-observer", version: 1, contentDigest: digest },
+  projectId: "sales", pipelineId: "orders", revisionDigest: digest, assignmentVersion: 1, executorId: "node-one",
+  profileDigest: digest, sourceConnectionId: "source", repositoryBindingId: "orders-main", package: command.package,
+  repository: "team/orders", registryPin: routePin, target: slot.profile.target
+};
+const activeRoute = { ...routeGrant, status: "ACTIVE", bindingId };
+const routeReceipt = { workloadId: routeWorkload, bindingId, status: "ACTIVE", verification: "VERIFIED",
+  observation: { assignmentVersion: 1, paused: false, online: false, ready: false } };
+const revokedRoute = { workloadId: routeWorkload, bindingId, status: "REVOKED" };
+const routeButton = (action: string, kind = "action") =>
+  document.querySelector<HTMLButtonElement>('button[data-delivery-' + kind + '="' + action + '"]')!;
+const waitRoute = (status: string) => waitFor(() =>
+  expect(document.querySelector('[data-delivery-delegation="' + status + '"]')).toBeTruthy());
+const checkRoute = (verification: string) => waitFor(() =>
+  expect(document.querySelector('[data-delivery-verification="' + verification + '"]')).toBeTruthy());
+function confirmRoute(action: "BIND" | "REVOKE") {
+  fireEvent.click(routeButton(action));
+  fireEvent.click(routeButton(action, "confirm"));
+}
+async function openRoute(...replies: (object | number)[]) {
+  const f = vi.fn().mockResolvedValueOnce(Response.json(routeTimeline));
+  for (const value of replies) f.mockResolvedValueOnce(typeof value === "number"
+    ? Response.json({ code: "GRANT_CHANGED", detail: "private detail" }, { status: value }) : Response.json(value));
+  vi.stubGlobal("fetch", f);
+  load();
+  const trigger = await screen.findByRole("button", { name: /交付授权|Delivery access/ });
+  expect(f).toHaveBeenCalledTimes(1);
+  fireEvent.click(trigger);
+  return f;
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "scopes delivery access to the exact assignment and distinguishes a grant from a successful read through $devops", async (routes) => {
+    render(view("tenant", false, routes));
+    const f = await openRoute(routeGrant, { ...routeReceipt, verification: "DENIED", observation: undefined }, routeReceipt,
+      { ...routeReceipt, verification: "UNAVAILABLE", observation: undefined }, revokedRoute, routeGrant);
+    await waitRoute("UNBOUND");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("orders / prod / web");
+    expect(dialog.textContent).toContain("team/orders");
+    expect(dialog.textContent).toContain("60");
+    expect(dialog.querySelector("details")?.open).toBe(false);
+    expect(dialog.querySelector("details")?.textContent).toContain(routePin);
+    expect(routeButton("CHECK")).toBeNull();
+    fireEvent.click(routeButton("BIND"));
+    expect(f).toHaveBeenCalledTimes(2);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(routeButton("BIND"));
+    confirmRoute("BIND");
+    await waitRoute("ACTIVE");
+    await checkRoute("DENIED");
+    expect(routeButton("BIND")).toBeNull();
+    expect(routeButton("REVOKE")).toBeTruthy();
+    fireEvent.click(routeButton("CHECK"));
+    await checkRoute("VERIFIED");
+    expect(dialog.textContent).toContain("离线");
+    expect(dialog.textContent).toContain("未就绪");
+    fireEvent.click(routeButton("CHECK"));
+    await checkRoute("UNAVAILABLE");
+    expect(dialog.textContent).not.toContain("离线");
+    fireEvent.click(routeButton("REVOKE"));
+    expect(f).toHaveBeenCalledTimes(5);
+    fireEvent.click(routeButton("REVOKE", "confirm"));
+    await waitRoute("UNBOUND");
+    expect(dialog.textContent).not.toContain(bindingId);
+    expect(dialog.querySelector("[data-delivery-verification]")).toBeNull();
+    expect(f.mock.calls.slice(1).map(([path]) => path)).toEqual(Array(6).fill(routes.devops + "pipelines/orders/delivery-delegation"));
+    const commands = f.mock.calls.slice(1).filter(([, init]) => init.method === "POST");
+    const expected = { workloadId: routeWorkload, expectedVersion: 1 };
+    expect(commands.map(([, init]) => JSON.parse(init.body))).toEqual([
+      { ...expected, action: "BIND", templateDigest: digest }, { ...expected, action: "CHECK", bindingId },
+      { ...expected, action: "CHECK", bindingId }, { ...expected, action: "REVOKE", bindingId }
+    ]);
+    const keys = commands.map(([, init]) => init.headers["Idempotency-Key"]);
+    expect(keys.every(Boolean)).toBe(true);
+    expect(new Set(keys).size).toBe(4);
+    for (const [, init] of [f.mock.calls[1]!, f.mock.calls[6]!]) {
+      expect(init.body).toBeUndefined();
+      expect(init.headers.Authorization).toBe("Bearer browser");
+      expect(init.headers["Idempotency-Key"]).toBeUndefined();
+    }
+  });
+
+it("requires an assigned executor and supports the root package without a deployment target", async () => {
+  const unhosted = { ...configured, enrollment: { destination: { ...destination, registryPin: routePin } },
+    executor: { ...assigned, command: { ...command, package: "", deploy: false } } };
+  const f = vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(Response.json(unhosted))
+    .mockResolvedValueOnce(Response.json({ ...routeGrant, target: undefined, package: "" }));
+  vi.stubGlobal("fetch", f);
+  render(view());
+  load();
+  await screen.findByText("sales / orders");
+  expect(document.querySelector("[data-action=delivery-delegation]")).toBeNull();
+  load();
+  fireEvent.click(await screen.findByRole("button", { name: /交付授权|Delivery access/ }));
+  await waitRoute("UNBOUND");
+  expect(screen.getByRole("dialog").textContent).toContain("未配置");
+  expect(screen.getByRole("dialog").querySelector("code")?.textContent).toBe(".");
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+it("permits reading and revoking, never binding a delivery grant after sales close", async () => {
+  render(view("tenant", true));
+  const f = await openRoute(activeRoute, routeReceipt, revokedRoute, routeGrant);
+  await waitRoute("ACTIVE");
+  fireEvent.click(routeButton("CHECK"));
+  await checkRoute("VERIFIED");
+  confirmRoute("REVOKE");
+  await waitRoute("UNBOUND");
+  expect(routeButton("BIND").disabled).toBe(true);
+  fireEvent.click(routeButton("BIND"));
+  expect(routeButton("BIND", "confirm")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(5);
+});
+
+it("rechecks an ambiguous delivery write before replaying only that intent with the same key", async () => {
+  render(view());
+  const f = await openRoute(routeGrant, 503, routeGrant, routeReceipt, revokedRoute, routeGrant, routeReceipt);
+  await waitRoute("UNBOUND");
+  confirmRoute("BIND");
+  await waitRoute("unknown");
+  expect(routeButton("BIND")).toBeNull();
+  fireEvent.click(routeButton("REFRESH"));
+  await waitRoute("UNBOUND");
+  confirmRoute("BIND");
+  await checkRoute("VERIFIED");
+  confirmRoute("REVOKE");
+  await waitRoute("UNBOUND");
+  confirmRoute("BIND");
+  await checkRoute("VERIFIED");
+  const ids = f.mock.calls.filter(([, init]) => init.method === "POST").map(([, init]) => init.headers["Idempotency-Key"]);
+  expect(ids[0]).toBe(ids[1]);
+  expect(ids[3]).not.toBe(ids[0]);
+});
+
+it.each([[401, "denied"], [403, "denied"], [409, "changed"], [503, "unavailable"]] as const)(
+  "clears the grant and its verification after a %i recheck", async (code, status) => {
+    render(view());
+    await openRoute(activeRoute, routeReceipt, code);
+    await waitRoute("ACTIVE");
+    fireEvent.click(routeButton("CHECK"));
+    await checkRoute("VERIFIED");
+    fireEvent.click(routeButton("REFRESH"));
+    await waitRoute(status);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).not.toContain(routeWorkload);
+    expect(dialog.textContent).not.toContain("private detail");
+    expect(dialog.querySelector("[data-delivery-verification]")).toBeNull();
+    expect(routeButton("REVOKE")).toBeNull();
+    expect(expire).toHaveBeenCalledTimes(code === 401 ? 1 : 0);
+  });
+
+it("does not switch to a different route after a conflicting check or display a late response in another tenant", async () => {
+  const page = render(view());
+  const f = await openRoute(activeRoute, 409, { ...activeRoute, repositoryBindingId: "other" });
+  await waitRoute("ACTIVE");
+  fireEvent.click(routeButton("CHECK"));
+  await waitRoute("changed");
+  expect(f).toHaveBeenCalledTimes(3);
+  fireEvent.click(routeButton("REFRESH"));
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(4));
+  await waitRoute("changed");
+  expect(routeButton("CHECK")).toBeNull();
+  let finish!: (value: Response) => void;
+  f.mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; }));
+  fireEvent.click(routeButton("REFRESH"));
+  page.rerender(view("elsewhere"));
+  expect(f.mock.calls[4]![1].signal.aborted).toBe(true);
+  await act(async () => { finish(Response.json(activeRoute)); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("rejects foreign, incomplete or inconsistent delivery routes and refuses unverified observation data", async () => {
+  const f = vi.fn();
+  vi.stubGlobal("fetch", f);
+  const client = registrationClient("tenant", "browser", new AbortController().signal, installedRoutes);
+  for (const patch of [
+    { template: unbound.template }, { template: { ...routeGrant.template, version: 2 } }, { permission: unbound.permission },
+    { workloadId }, { sessionSeconds: 61 }, { bindingId }, { status: "ACTIVE" }, { assignmentVersion: 2 }, { repositoryBindingId: "../" },
+    { sourceConnectionId: [] }, { pipelineId: "other" }, { executorId: "other" }, { projectId: "other" }, { revisionDigest: routePin },
+    { registryPin: digest }, { profileDigest: routePin }, { package: undefined }, { repository: "team/other" },
+    { target: undefined }, { target: { ...routeGrant.target, generation: 2 } }, { target: { ...routeGrant.target, component: "api" } },
+    { target: { ...routeGrant.target, resourceVersion: 4 } }, { unexpected: "secret" }
+  ]) {
+    f.mockResolvedValueOnce(Response.json({ ...routeGrant, ...patch }));
+    await expect(client.deliveryGrant(routeTimeline)).rejects.toThrow();
+  }
+  f.mockResolvedValueOnce(Response.json(activeRoute));
+  const plan = await client.deliveryGrant(routeTimeline);
+  for (const patch of [
+    { workloadId }, { bindingId: "wrb-" + "3".repeat(64) }, { status: "REVOKED" }, { verification: "OTHER" },
+    { verification: "DENIED" }, { verification: "UNAVAILABLE" }, { observation: undefined }, { observation: verified.observation },
+    { observation: { ...routeReceipt.observation, ready: true } }, { observation: { ...routeReceipt.observation, assignmentVersion: 2 } },
+    { observation: { ...routeReceipt.observation, paused: true } }, { observation: { ...routeReceipt.observation, online: 1 } }
+  ]) {
+    f.mockResolvedValueOnce(Response.json({ ...routeReceipt, ...patch }));
+    await expect(client.updateDeliveryGrant(routeTimeline, plan, "CHECK", "key")).rejects.toThrow();
+  }
+  f.mockResolvedValueOnce(Response.json({ ...revokedRoute, verification: "NOT_APPLICABLE" }));
+  await expect(client.updateDeliveryGrant(routeTimeline, plan, "REVOKE", "key")).rejects.toThrow();
+  f.mockClear();
+  await expect(client.updateDeliveryGrant(routeTimeline, plan, "BIND", "key")).rejects.toThrow();
+  await expect(client.updateDeliveryGrant(routeTimeline, plan, "RESUME", "key")).rejects.toThrow();
+  await expect(client.deliveryGrant({ ...routeTimeline, pipelineId: "../" })).rejects.toThrow();
+  expect(f).not.toHaveBeenCalled();
+});
+
 const unbound = { poolId: shared.policy.id, workloadId, sessionSeconds: 60, status: "UNBOUND",
   permission: "devops.executor-pool.discover", template: { id: "devops.executor-pool-observer", version: 1, contentDigest: digest } };
 const bound = { ...unbound, status: "ACTIVE", bindingId };
@@ -621,7 +836,7 @@ it("keeps a lost claim intent independent of a receipt grant, across dismissal a
 it("rejects a different purpose, template, workload or binding and discards authorization after conflicts or denial", async () => {
   render(view());
   const invalid = [receiptPlan, { ...claimPlan, template: receiptPlan.template }, { ...activeClaim, state: "CURRENT" },
-    { ...claimPlan, template: { ...claimPlan.template, version: 3 } }, { ...claimPlan, sessionSeconds: 90 },
+    { ...claimPlan, template: { ...claimPlan.template, version: 4 } }, { ...claimPlan, sessionSeconds: 90 },
     { ...claimPlan, observedAt }, { ...claimPlan, poolId: "elsewhere" }, { ...claimPlan, bindingId }];
   const f = await managePool(shared, invalid[0]!, activeReceipt, ...invalid.slice(1), claimPlan,
     claimGrant, { ...activeClaim, bindingId: "wrb-" + "f".repeat(64) }, activeClaim, 409, activeClaim, 403, 401);
@@ -673,7 +888,7 @@ it("requires the same workload and separate MR bindings, including after a refre
 
 it("never treats an observer receipt or an unsupported receipt template as a verified MR grant", async () => {
   render(view());
-  const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 3 } },
+  const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 4 } },
     receiptPlan, { ...verified, bindingId: receiptGrant.bindingId }, activeReceipt, 503);
   openVerification();
   await within(mrRow("receipt")).findByRole("alert");
@@ -718,7 +933,7 @@ const recent = { ...pending, state: "CURRENT", observedAt };
 const heartbeatRevoked = { ...heartbeatGrant, status: "REVOKED" };
 
 it.each([
-  ["observer", unbound, 4], ["heartbeat", inactive, 3], ["claim", claimPlan, 2], ["receipt", receiptPlan, 2]
+  ["observer", unbound, 5], ["heartbeat", inactive, 4], ["claim", claimPlan, 3], ["receipt", receiptPlan, 3]
 ] as const)("accepts installed and current %s templates within that purpose's version range", async (purpose, plan, latest) => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
@@ -871,7 +1086,7 @@ it("does not attribute a concurrent replacement grant's fresh report to the conf
 it("rejects cross-purpose grants, invalid renewal state combinations, timestamps and mismatched receipts", async () => {
   render(view());
   const invalid = [bound, { ...pending, template: bound.template }, { ...inactive, permission: bound.permission },
-    { ...inactive, template: { ...inactive.template, version: 4 } },
+    { ...inactive, template: { ...inactive.template, version: 5 } },
     { ...inactive, state: "BLOCKED" }, { ...inactive, bindingId }, { ...pending, bindingId: undefined },
     { ...pending, state: "INACTIVE" }, { ...recent, state: "PAUSED" }, { ...pending, state: "OTHER" },
     { ...recent, observedAt: undefined }, { ...recent, observedAt: "2026-02-30T00:00:00Z" },
@@ -1043,7 +1258,7 @@ it.each([[401, "denied"], [403, "denied"], [409, "changed"], [503, "unavailable"
 it("rejects unexpected templates, binding identities and observations, and prevents new consent while sales are closed", async () => {
   render(view("tenant", true));
   const invalid = [{ ...bound, poolId: "wrong" }, { ...bound, permission: "devops.release.execute" },
-    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 5 } },
+    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 6 } },
     { ...bound, template: { ...bound.template, version: "2" } },
     { ...bound, template: { ...bound.template, version: 2, contentDigest: "invalid" } },
     { ...bound, bindingId: undefined }, { ...unbound, bindingId }, { ...bound, token: "sensitive" }];

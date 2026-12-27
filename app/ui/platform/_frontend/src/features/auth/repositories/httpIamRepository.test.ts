@@ -3019,7 +3019,18 @@ describe("IAM HTTP account boundary", () => {
     }
   };
 
-  it("admits five built-ins plus 99 templates without raising the byte or account page bounds", async () => {
+  const routeObserver = {
+    ...serviceRoleTemplate("devops.delivery-route-observer"),
+    spec: {
+      product: "devops", servicePurpose: "DEVOPS", roleName: "DevOpsRouteObserver", maxSessionDurationSeconds: 60,
+      roleDescription: "Checks the saved delivery assignment for a single route.",
+      policyVersion: { policyId: "system.devops-route-observer", versionId: "version-route-v1", contentDigest: `sha256:${"a".repeat(64)}` },
+      workloads: [{ resourceKind: "DEVOPS_DELIVERY_ROUTE", bindAction: "devops.delivery-route.service-role.bind",
+        unbindAction: "devops.delivery-route.service-role.unbind" }]
+    }
+  };
+
+  it("admits six built-ins plus 99 templates without raising the byte or account page bounds", async () => {
     const heartbeat = {
       ...serviceRoleTemplate("devops.executor-pool-heartbeat"),
       spec: {
@@ -3040,13 +3051,13 @@ describe("IAM HTTP account boundary", () => {
           unbindAction: `devops.executor-pool.${purpose}.unbind` }]
       }
     });
-    const builtIns = [verification("claim"), heartbeat, observer, verification("receipt"), serviceRoleTemplate()];
+    const builtIns = [routeObserver, verification("claim"), heartbeat, observer, verification("receipt"), serviceRoleTemplate()];
     const items = [...builtIns, ...Array.from({ length: 99 }, (_, i) => serviceRoleTemplate("product." + String(i).padStart(2, "0")))];
     const list = { apiVersion, kind: "ServiceRoleTemplateList", items };
     reply(list);
     const templates = await httpAccountRepository.listServiceRoleTemplates!("bearer");
-    expect(templates.items).toHaveLength(104);
-    expect(templates.items.slice(0, 5).map((t) => t.spec.workloads)).toEqual(builtIns.map((t) => t.spec.workloads));
+    expect(templates.items).toHaveLength(105);
+    expect(templates.items.slice(0, builtIns.length).map((t) => t.spec.workloads)).toEqual(builtIns.map((t) => t.spec.workloads));
     reply({ ...list, items: [...items, serviceRoleTemplate("product.99")] });
     await expect(httpAccountRepository.listServiceRoleTemplates!("bearer")).rejects.toThrow("INVALID_IAM_RESPONSE");
     const workloads = ["ACCOUNT", "USER", "POLICY", "ROLE", "SESSION", "APPLICATION", "DEPLOYMENT"].map((resourceKind) =>
@@ -3069,28 +3080,30 @@ describe("IAM HTTP account boundary", () => {
     await expect(read()).rejects.toThrow("INVALID_IAM_RESPONSE");
   });
 
-  it("preserves the DevOps v3 instance subjects and the frozen service policy without deriving grants", async () => {
-    const pool = observer.spec.workloads[0]!;
+  it.each([
+    { revision: 3, source: observer, discover: "devops.executor-pool.discover" },
+    { revision: 7, source: routeObserver, discover: "devops.delivery-route.discover" }
+  ])("preserves the DevOps v$revision instance subjects and frozen service policy without deriving grants", async ({ revision, source, discover }) => {
+    const workload = source.spec.workloads[0]!;
     const instance = (action: string, resourceKind: string, subject = "USER") => ({
       action, resourceKind, scope: "TENANT", resourceShapes: [{ mode: "INSTANCE", prefixAllowed: false }], subjectTypes: [subject]
     });
-    const discover = "devops.executor-pool.discover";
-    const actions = [instance(pool.bindAction, pool.resourceKind), instance(pool.unbindAction, pool.resourceKind),
-      instance(discover, pool.resourceKind, "ROLE"),
+    const actions = [instance(workload.bindAction, workload.resourceKind), instance(workload.unbindAction, workload.resourceKind),
+      instance(discover, workload.resourceKind, "ROLE"),
       ...["edit", "activate", "start", "review", "execute", "cancel", "reset", "rollback"]
         .map((key) => instance("devops.release." + key, "DEVOPS_PROJECT"))];
     const entry = profileEntry("devops");
-    const profile = { ...entry.profile, revision: 3, callingService: "DEVOPS", actions };
+    const profile = { ...entry.profile, revision, callingService: "DEVOPS", actions };
     reply({ apiVersion, kind: "AuthorizationProfileList", accountId: account.id, items: [{ ...entry, profile }] });
     const parsed = (await httpAccountRepository.listAuthorizationProfiles("bearer")).items[0]!;
     expect(parsed.profile.actions).toEqual(actions);
-    reply({ apiVersion, kind: "ServiceRoleTemplateList", items: [observer] });
+    reply({ apiVersion, kind: "ServiceRoleTemplateList", items: [source] });
     const template = (await httpAccountRepository.listServiceRoleTemplates!("bearer")).items[0]!;
     expect(reviewServiceTemplateProfile(template, parsed).compatible).toBe(true);
     const { policyId, versionId, contentDigest } = template.spec.policyVersion;
     const policy = { ...tenantPolicy, id: policyId, displayName: template.spec.roleName, defaultVersionId: versionId };
-    const statement = { sid: "observe", effect: "ALLOW", actions: [discover], resources: [{ kind: pool.resourceKind, match: "ANY_IN_AUTHORITY" }] };
-    const compilation = { compilationVersion: "1", profiles: [{ product: "devops", revision: 3, contentDigest: entry.contentDigest }],
+    const statement = { sid: "observe", effect: "ALLOW", actions: [discover], resources: [{ kind: workload.resourceKind, match: "ANY_IN_AUTHORITY" }] };
+    const compilation = { compilationVersion: "1", profiles: [{ product: "devops", revision, contentDigest: entry.contentDigest }],
       resolvedStatements: [{ sid: statement.sid, actions: statement.actions }] };
     const version = { policyId, versionId, contentDigest, contractVersion: 2, compilation,
       document: { languageVersion: "1", scope: "TENANT", statements: [statement] } };

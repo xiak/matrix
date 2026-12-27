@@ -248,6 +248,84 @@ func TestRollbackDecisionIsBoundToOneHostedGeneration(t *testing.T) {
 	}
 }
 
+func TestDeliveryRouteConsentFollowsIdentityButNotSchedulingState(t *testing.T) {
+	digest := ContentDigest([]byte("active"))
+	key := strings.Repeat("ab", 32)
+	target := DeliveryTarget{Application: "store", Deployment: "canary", Component: "freight", Generation: 4, Version: 11}
+	d := Destination{Scope: devops.ResourceScope{TenantID: "tenant-one"}, ProjectID: "orders", PipelineID: "pipeline-one", Repository: "team/freight", RegistryPin: digest, RevisionDigest: digest}
+	route := DeliveryRoute{Pool: PoolWorkload{Tenant: "tenant-one", Connection: "git", Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "operator"}, Pool: "orders", Signer: key},
+		RevisionID: "activated", BindingID: "freight-git", BindingDigest: digest, Assignment: Assignment{Pipeline: d.PipelineID, Version: 1,
+			Command: ExecutorCommand{ExecutorID: "release", ProfileDigest: digest, Revision: digest, Deploy: true}, Enrollment: Enrollment{Destination: d, PublicKey: key, Target: target}}}
+	id, err := route.ID()
+	if err != nil || !strings.HasPrefix(id, "route-") || len(id) != 70 {
+		t.Fatal("invalid route identity", err)
+	}
+	paused := route
+	paused.Assignment.Version, paused.Assignment.Command.Expected, paused.Assignment.Command.Paused = 2, 1, true
+	if next, err := paused.ID(); err != nil || next != id {
+		t.Fatal("pause changed route scope")
+	}
+	other := ContentDigest([]byte("different"))
+	for i, change := range []func(*DeliveryRoute){
+		func(r *DeliveryRoute) {
+			r.Pool.Tenant = "other"
+			r.Assignment.Enrollment.Destination.Scope.TenantID = "other"
+		},
+		func(r *DeliveryRoute) { r.Pool.Owner.ID = "reviewer" },
+		func(r *DeliveryRoute) { r.Pool.Connection = "another" },
+		func(r *DeliveryRoute) { r.Pool.Pool = "other" },
+		func(r *DeliveryRoute) {
+			r.Pool.Signer = strings.Repeat("12", 32)
+			r.Assignment.Enrollment.PublicKey = r.Pool.Signer
+		},
+		func(r *DeliveryRoute) { r.RevisionID = "other" },
+		func(r *DeliveryRoute) { r.BindingID = "other" },
+		func(r *DeliveryRoute) { r.BindingDigest = other },
+		func(r *DeliveryRoute) { r.Assignment.Command.ExecutorID = "another" },
+		func(r *DeliveryRoute) { r.Assignment.Command.ProfileDigest = other },
+		func(r *DeliveryRoute) { r.Assignment.Enrollment.Destination.ProjectID = "other" },
+		func(r *DeliveryRoute) {
+			r.Assignment.Pipeline = "another"
+			r.Assignment.Enrollment.Destination.PipelineID = "another"
+		},
+		func(r *DeliveryRoute) {
+			r.Assignment.Command.Revision = other
+			r.Assignment.Enrollment.Destination.RevisionDigest = other
+		},
+		func(r *DeliveryRoute) { r.Assignment.Enrollment.Destination.Repository = "team/packing" },
+		func(r *DeliveryRoute) { r.Assignment.Enrollment.Destination.RegistryPin = other },
+		func(r *DeliveryRoute) { r.Assignment.Enrollment.Target.Component = "orders" },
+		func(r *DeliveryRoute) { r.Assignment.Enrollment.Target.Version++ },
+		func(r *DeliveryRoute) { r.Assignment.Enrollment.Target.Generation++ },
+		func(r *DeliveryRoute) {
+			r.Assignment.Enrollment.Target = DeliveryTarget{}
+			r.Assignment.Command.Deploy = false
+		},
+	} {
+		r := route
+		change(&r)
+		if next, err := r.ID(); err != nil || next == id {
+			t.Errorf("change %d did not get an independent scope: %v", i, err)
+		}
+	}
+	for i, change := range []func(*DeliveryRoute){
+		func(r *DeliveryRoute) { r.Pool.Tenant = "other" },
+		func(r *DeliveryRoute) { r.Pool.Owner.Kind = devops.SubjectServiceAccount },
+		func(r *DeliveryRoute) { r.Assignment.Command.Expected++ },
+		func(r *DeliveryRoute) { r.Assignment.Command.Deploy = false },
+		func(r *DeliveryRoute) { r.Assignment.Command.Revision = other },
+		func(r *DeliveryRoute) { r.Assignment.Pipeline = "other" },
+		func(r *DeliveryRoute) { r.Assignment.Command.Package = "other" },
+		func(r *DeliveryRoute) { r.Assignment.Enrollment.PublicKey = strings.Repeat("12", 32) },
+	} {
+		r := route
+		change(&r)
+		if _, err := r.ID(); err == nil {
+			t.Errorf("inconsistent consent accepted %d", i)
+		}
+	}
+}
+
 func TestNodeReportBindsPoolSelectionAndRead(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
 	pool := PoolWorkload{Tenant: "tenant-one", Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "user"}, Connection: "git", Pool: "orders", Signer: hex.EncodeToString(key.Public().(ed25519.PublicKey))}

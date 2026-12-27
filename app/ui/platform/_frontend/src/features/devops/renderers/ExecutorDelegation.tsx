@@ -6,41 +6,53 @@ import { Activity, CheckCircle2, GitPullRequest, RefreshCw, Shield, TriangleAler
 import { Badge, Button, Dialog, Spinner } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
-import type { DeliveryRoutes } from "../repositories/delivery";
+import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
 import {
-  allowsPoolAction, registrationClient, type Catalog, type PoolGrantAction as Action, type PoolGrantPlan as Plan,
+  allowsGrantAction, registrationClient, type Catalog, type GrantAction as Action, type GrantPlan as Plan,
+  type DeliveryGrantPlan, type DeliveryGrantReceipt, type DeliveryObservation,
   type PoolDelegationReceipt, type PoolHeartbeatPlan, type PoolObservation, type PoolPurpose, type VerificationPurpose
 } from "../repositories/registration";
 import styles from "./PipelineConsole.module.css";
 
-type Props = { routes: DeliveryRoutes; tenant: string; credential: string; catalog: Catalog; salesClosed: boolean };
+type Access = { routes: DeliveryRoutes; tenant: string; credential: string; salesClosed: boolean };
+type Props = Access & { catalog: Catalog };
+type DeliveryProps = Access & { timeline: Timeline; pending: boolean };
 type Consent = Exclude<Action, "CHECK">;
 type Intent = { action: Action; workloadId: string; reference: string; key: string };
-type Ready = { plan: Plan; receipt?: Extract<PoolDelegationReceipt, { status: "ACTIVE" }>; retry?: Action; revoked?: boolean };
+type Ready = { plan: Plan; receipt?: Extract<PoolDelegationReceipt | DeliveryGrantReceipt, { status: "ACTIVE" }>; retry?: Action; revoked?: boolean };
 type State = Ready | "loading" | "unknown" | "changed" | "denied" | "unavailable" | "checkFailed";
 
 function matches(intent: Intent, plan: Plan) {
-  return allowsPoolAction(plan, intent.action) && intent.workloadId === plan.workloadId &&
+  return allowsGrantAction(plan, intent.action) && intent.workloadId === plan.workloadId &&
     (plan.bindingId ?? plan.template.contentDigest) === intent.reference;
 }
 
 export function PoolDelegation(props: Props) {
   return <div className={styles.grantActions}>
-    <PoolGrantDialog {...props} heartbeat={false} />
-    <PoolGrantDialog {...props} heartbeat />
+    <GrantDialog {...props} heartbeat={false} />
+    <GrantDialog {...props} heartbeat />
     <VerificationDialog {...props} />
   </div>;
 }
 
-// Each purpose owns its request, result and retry key. Only unresolved request
-// identities survive dismissal, until this pool is left.
-function usePoolGrant({ routes, tenant, credential, catalog, salesClosed }: Props, purpose: PoolPurpose) {
+export function DeliveryDelegation(props: DeliveryProps) {
+  const { executor, enrollment, revisionDigest, pipelineId } = props.timeline;
+  if (!executor || !enrollment) return null;
+  const identity = [pipelineId, revisionDigest, executor.id, executor.version, executor.command.profileDigest, enrollment];
+  return <GrantDialog key={JSON.stringify(identity)} {...props} heartbeat={false} />;
+}
+
+// Each grant owns its request, observation and retry key. No grant state
+// survives a change of tenant, credential, pool or delivery assignment.
+function useGrant(props: Props | DeliveryProps, purpose: PoolPurpose) {
+  const { routes, tenant, credential, salesClosed } = props;
   const expire = useExpireEffectiveCredential();
   const [state, setState] = useState<State>();
   const [confirm, setConfirm] = useState<Consent>();
   const [posting, setPosting] = useState<Action>();
   const request = useRef<AbortController | undefined>(undefined);
   const unresolved = useRef<Intent | undefined>(undefined);
+  const routeIdentity = useRef<string | undefined>(undefined);
   const plan = typeof state === "object" ? state.plan : undefined;
   const closed = (action: Action) => salesClosed && (action === "BIND" || action === "RESUME");
 
@@ -50,11 +62,12 @@ function usePoolGrant({ routes, tenant, credential, catalog, salesClosed }: Prop
     request.current?.abort();
     request.current = undefined;
     setConfirm(undefined);
+    routeIdentity.current = undefined;
     setState(undefined);
   }
 
   async function run(action?: Action) {
-    if (request.current || (action && (!plan || closed(action) || !allowsPoolAction(plan, action)))) return;
+    if (request.current || ("timeline" in props && props.pending) || (action && (!plan || closed(action) || !allowsGrantAction(plan, action)))) return;
     const controller = new AbortController();
     const { signal } = controller;
     const client = registrationClient(tenant, credential, signal, routes);
@@ -76,11 +89,14 @@ function usePoolGrant({ routes, tenant, credential, catalog, salesClosed }: Prop
         const previous = unresolved.current;
         const key = previous?.action === action && matches(previous, plan) ? previous.key : requestToken("delegate-");
         unresolved.current = { key, action, workloadId: plan.workloadId, reference: plan.bindingId ?? plan.template.contentDigest };
-        const grant = await client.updateGrant(catalog, purpose, plan, action, key);
+        const grant = "timeline" in props && "pipelineId" in plan
+          ? await client.updateDeliveryGrant(props.timeline, plan, action, key)
+          : "catalog" in props && "poolId" in plan ? await client.updateGrant(props.catalog, purpose, plan, action, key) : undefined;
+        if (!grant) throw new HttpProblem(409, "SETUP_CHANGED");
         if (signal.aborted) return;
         unresolved.current = undefined;
         if (grant.status === "ACTIVE") {
-          if (plan.permission === "devops.executor-pool.discover" && grant.verification) {
+          if ((plan.permission === "devops.executor-pool.discover" || plan.permission === "devops.delivery-route.discover") && grant.verification) {
             setState({ plan: { ...plan, status: "ACTIVE", bindingId: grant.bindingId }, receipt: grant });
             return;
           }
@@ -90,8 +106,13 @@ function usePoolGrant({ routes, tenant, credential, catalog, salesClosed }: Prop
         setPosting(undefined);
       }
       setState("loading");
-      const saved = await client.poolGrant(catalog, purpose);
+      const saved = "timeline" in props ? await client.deliveryGrant(props.timeline) : await client.poolGrant(props.catalog, purpose);
       if (signal.aborted) return;
+      if ("pipelineId" in saved) {
+        const identity = JSON.stringify([saved.workloadId, saved.repositoryBindingId, saved.sourceConnectionId]);
+        if (routeIdentity.current && identity !== routeIdentity.current) throw new HttpProblem(409, "SETUP_CHANGED");
+        routeIdentity.current = identity;
+      }
       if (applied && (saved.workloadId !== plan?.workloadId || saved.bindingId !== expectedBinding)) {
         setState("changed");
         return;
@@ -103,9 +124,10 @@ function usePoolGrant({ routes, tenant, credential, catalog, salesClosed }: Prop
       const status = error instanceof HttpProblem ? error.status : 0;
       if (status === 401 || status === 403) {
         unresolved.current = undefined;
+        routeIdentity.current = undefined;
         setState("denied");
         if (status === 401) expire(credential);
-      } else if (status === 409 || status === 400 || status === 422) {
+      } else if (status === 409 || status === 400 || status === 422 || (status === 404 && "timeline" in props)) {
         unresolved.current = undefined;
         setState("changed");
       } else setState(uncertain());
@@ -121,9 +143,11 @@ function usePoolGrant({ routes, tenant, credential, catalog, salesClosed }: Prop
   return { state, plan, posting, confirm, setConfirm, clear, closed, run };
 }
 
-function PoolGrantDialog(props: Props & { heartbeat: boolean }) {
-  const { catalog, salesClosed, heartbeat } = props;
-  const { state, plan, posting, confirm, setConfirm, clear, closed, run } = usePoolGrant(props, heartbeat ? "heartbeat" : "observer");
+function GrantDialog(props: (Props | DeliveryProps) & { heartbeat: boolean }) {
+  const { salesClosed, heartbeat } = props;
+  const delivery = "timeline" in props;
+  const route = useTranslations("PipelineConsole.deliveryDelegation");
+  const { state, plan, posting, confirm, setConfirm, clear, closed, run } = useGrant(props, heartbeat ? "heartbeat" : "observer");
   const t = useTranslations("PipelineConsole.delegation");
   const label = useTranslations(heartbeat ? "PipelineConsole.poolHeartbeat" : "PipelineConsole.delegation");
   const cancel = useRef<HTMLButtonElement>(null);
@@ -134,8 +158,8 @@ function PoolGrantDialog(props: Props & { heartbeat: boolean }) {
   const result = useRef<HTMLDivElement>(null);
   const restoring = useRef<Consent | undefined>(undefined);
   const receipt = typeof state === "object" ? state.receipt : undefined;
-  const compactScope = !heartbeat && plan?.status === "ACTIVE" && !confirm;
-  const pool = catalog.policy.id;
+  const compactScope = !heartbeat && plan?.status === "ACTIVE" && !confirm && (!delivery || !!receipt);
+  const name = delivery ? props.timeline.pipelineId : props.catalog.policy.id;
 
   useEffect(() => {
     if (confirm) {
@@ -161,7 +185,9 @@ function PoolGrantDialog(props: Props & { heartbeat: boolean }) {
   }
 
   const status = typeof state === "string" ? state : plan?.status;
-  const actionId = (action: Action | "REFRESH") => heartbeat ? { "data-heartbeat-action": action } : { "data-pool-action": action };
+  const actionId = (action: Action | "REFRESH") => delivery ? { "data-delivery-action": action }
+    : heartbeat ? { "data-heartbeat-action": action } : { "data-pool-action": action };
+  const title = delivery ? route("title") : label("title");
   const Icon = heartbeat ? Activity : Shield;
   return <div className={styles.delegation} onKeyDownCapture={(event) => {
     // Repeated native dialog cancel events can become non-cancelable.
@@ -170,57 +196,67 @@ function PoolGrantDialog(props: Props & { heartbeat: boolean }) {
     event.stopPropagation();
     if (!event.repeat) dismiss();
   }}>
-    <Button size="small" variant="ghost" aria-haspopup="dialog" data-action={heartbeat ? "pool-heartbeat" : "pool-delegation"} onClick={() => void run()}>
-      <Icon aria-hidden />{label("title")}
+    <Button size="small" variant="ghost" aria-haspopup="dialog" disabled={delivery && props.pending}
+      data-action={delivery ? "delivery-delegation" : heartbeat ? "pool-heartbeat" : "pool-delegation"} onClick={() => void run()}>
+      <Icon aria-hidden />{title}
     </Button>
-    {state && <Dialog open title={label("title")} onClose={dismiss} closeLabel={label("close")} busy={!!posting}
+    {state && <Dialog open title={title} onClose={dismiss} closeLabel={delivery ? route("close") : label("close")} busy={!!posting}
       footer={confirm ? <>
         <Button variant="secondary" ref={cancel} onClick={dismiss}>{t("cancel")}</Button>
         <Button variant={confirm === "REVOKE" ? "danger" : "primary"}
-          data-pool-confirm={heartbeat ? undefined : confirm} data-heartbeat-confirm={heartbeat ? confirm : undefined}
+          data-pool-confirm={heartbeat || delivery ? undefined : confirm} data-heartbeat-confirm={heartbeat ? confirm : undefined}
+          data-delivery-confirm={delivery ? confirm : undefined}
           disabled={closed(confirm)} onClick={() => void run(confirm)}>{label(`confirm.${confirm}`)}</Button>
-      </> : plan && (plan.status === "ACTIVE" || allowsPoolAction(plan, "BIND")) ? <>
-        {allowsPoolAction(plan, "REVOKE") && <Button {...actionId("REVOKE")} variant="secondary" ref={review}
+      </> : plan && (plan.status === "ACTIVE" || allowsGrantAction(plan, "BIND")) ? <>
+        {allowsGrantAction(plan, "REVOKE") && <Button {...actionId("REVOKE")} variant="secondary" ref={review}
           disabled={!!posting} loading={posting === "REVOKE"} onClick={() => setConfirm("REVOKE")}>{label("REVOKE")}</Button>}
-        {allowsPoolAction(plan, "CHECK") && <Button data-pool-action="CHECK" ref={primary} loading={posting === "CHECK"} disabled={!!posting}
+        {allowsGrantAction(plan, "CHECK") && <Button {...actionId("CHECK")} ref={primary} loading={posting === "CHECK"} disabled={!!posting}
           onClick={() => void run("CHECK")}>{t("CHECK")}</Button>}
-        {allowsPoolAction(plan, "BIND") && <Button {...actionId("BIND")} ref={review} disabled={!!posting || closed("BIND")} loading={posting === "BIND"}
+        {allowsGrantAction(plan, "BIND") && <Button {...actionId("BIND")} ref={review} disabled={!!posting || closed("BIND")} loading={posting === "BIND"}
           onClick={() => setConfirm("BIND")}>{label("BIND")}</Button>}
-        {allowsPoolAction(plan, "RESUME") && <Button data-heartbeat-action="RESUME" ref={primary} disabled={!!posting || closed("RESUME")}
+        {allowsGrantAction(plan, "RESUME") && <Button data-heartbeat-action="RESUME" ref={primary} disabled={!!posting || closed("RESUME")}
           loading={posting === "RESUME"} onClick={() => setConfirm("RESUME")}>{label("RESUME")}</Button>}
       </> : undefined}>
-      <div className={styles.delegationBody} data-pool-delegation={heartbeat ? undefined : status} data-pool-heartbeat={heartbeat ? status : undefined}>
+      <div className={styles.delegationBody} data-pool-delegation={heartbeat || delivery ? undefined : status}
+        data-pool-heartbeat={heartbeat ? status : undefined} data-delivery-delegation={delivery ? status : undefined}>
         <div className={styles.poolHeading}>
-          <div><strong>{pool}</strong><p>{t("source")} · {catalog.capacity.sourceConnectionId}</p></div>
+          <div><strong>{name}</strong>
+            <p>{delivery ? route("assignment", { name: props.timeline.projectId, version: props.timeline.executor!.version })
+              : t("source") + " · " + props.catalog.capacity.sourceConnectionId}</p>
+          </div>
           {state !== "loading" && !confirm && <Button ref={refresh} iconOnly size="large" variant="ghost" title={label("refresh")}
             {...actionId("REFRESH")} aria-label={label("refresh")} disabled={!!posting}
             onClick={() => void run()}><RefreshCw aria-hidden /></Button>}
         </div>
         {typeof state === "string" ? <p role={state === "loading" ? "status" : "alert"} className={styles.delegationNotice}>
-          {state === "loading" ? <Spinner /> : <TriangleAlert aria-hidden />}{label(state)}
+          {state === "loading" ? <Spinner /> : <TriangleAlert aria-hidden />}{delivery && state === "changed" ? route("changed") : label(state)}
         </p> : <>
           <div className={styles.delegationScope}>
             <div className={styles.poolHeading}>
-              <strong>{label("scope")}</strong>
+              <strong>{delivery ? route("scope") : label("scope")}</strong>
               <Badge status={state.plan.status === "ACTIVE" ? "info" : "neutral"}>{t(state.plan.status)}</Badge>
             </div>
-            {!compactScope && <p>{label("hint", { seconds: state.plan.sessionSeconds })}</p>}
-            <p>{label("limits")}</p>
+            {"pipelineId" in state.plan ? <DeliveryScope plan={state.plan} compact={compactScope} /> : <>
+              {!compactScope && <p>{label("hint", { seconds: state.plan.sessionSeconds })}</p>}
+              <p>{label("limits")}</p>
+            </>}
           </div>
           {confirm ? <p role="alert" ref={impact} className={styles.delegationNotice}>
-            <TriangleAlert aria-hidden />{label(`impact.${confirm}`, { name: pool })}
+            <TriangleAlert aria-hidden />{delivery ? (confirm === "REVOKE" ? route("revoke", { name }) : route("bind", { name })) : label(`impact.${confirm}`, { name })}
           </p> : <>
             {"state" in state.plan && !posting && <HeartbeatState plan={state.plan} />}
-            {state.revoked && <p role="status">{label("revoked")}</p>}
+            {state.revoked && <p role="status">{delivery ? route("revoked") : label("revoked")}</p>}
             {state.retry && !closed(state.retry) && <p role="status">{t("retry", { action: label(state.retry) })}</p>}
-            {salesClosed && (allowsPoolAction(state.plan, "BIND") || allowsPoolAction(state.plan, "RESUME")) &&
+            {salesClosed && (allowsGrantAction(state.plan, "BIND") || allowsGrantAction(state.plan, "RESUME")) &&
               <p role="status">{label("closed")}</p>}
-            {receipt && !posting && <div ref={result} role="status" data-verification={receipt.verification}>
+            {receipt && !posting && <div ref={result} role="status" data-verification={delivery ? undefined : receipt.verification}
+              data-delivery-verification={delivery ? receipt.verification : undefined}>
               <div className={styles.delegationNotice}>
                 {receipt.verification === "VERIFIED" ? <CheckCircle2 aria-hidden /> : <TriangleAlert aria-hidden />}
                 {t(`verification.${receipt.verification}`)}
               </div>
-              {receipt.verification === "VERIFIED" && <PoolReadout snapshot={receipt.observation} />}
+              {receipt.verification === "VERIFIED" && ("assignmentVersion" in receipt.observation
+                ? <DeliveryReadout snapshot={receipt.observation} /> : <PoolReadout snapshot={receipt.observation} />)}
             </div>}
           </>}
           <GrantDetails key={confirm ?? "status"} title={label("details")} plan={state.plan} compact={compactScope} />
@@ -233,8 +269,8 @@ function PoolGrantDialog(props: Props & { heartbeat: boolean }) {
 function VerificationDialog(props: Props) {
   const t = useTranslations("PipelineConsole.poolVerification");
   const common = useTranslations("PipelineConsole.delegation");
-  const claim = usePoolGrant(props, "claim");
-  const receipt = usePoolGrant(props, "receipt");
+  const claim = useGrant(props, "claim");
+  const receipt = useGrant(props, "receipt");
   const pending = claim.confirm ? claim : receipt.confirm ? receipt : undefined;
   const busy = !!(claim.posting || receipt.posting);
   const { policy, capacity } = props.catalog;
@@ -284,7 +320,7 @@ function VerificationDialog(props: Props) {
 }
 
 function VerificationRow({ purpose, grant, locked }: {
-  purpose: VerificationPurpose; grant: ReturnType<typeof usePoolGrant>; locked: boolean;
+  purpose: VerificationPurpose; grant: ReturnType<typeof useGrant>; locked: boolean;
 }) {
   const t = useTranslations("PipelineConsole.poolVerification");
   const common = useTranslations("PipelineConsole.delegation");
@@ -339,10 +375,12 @@ function VerificationRow({ purpose, grant, locked }: {
 
 function GrantDetails({ plan, title, compact }: { plan: Plan; title: string; compact?: boolean }) {
   const t = useTranslations("PipelineConsole.delegation");
+  const route = useTranslations("PipelineConsole.deliveryDelegation");
   return <details className={styles.delegationDetails}>
     <summary>{title}</summary>
-    {compact && <p>{t("hint", { seconds: plan.sessionSeconds })}</p>}
+    {compact && <p>{("pipelineId" in plan ? route : t)("hint", { seconds: plan.sessionSeconds })}</p>}
     <dl>
+      {"pipelineId" in plan && <DeliveryReferences plan={plan} />}
       <div><dt>{t("permission")}</dt><dd><code>{plan.permission}</code></dd></div>
       <div><dt>{t("template")}</dt><dd><code>{plan.template.id} · v{plan.template.version}</code></dd></div>
       <div><dt>{t("digest")}</dt><dd><code>{plan.template.contentDigest}</code></dd></div>
@@ -350,6 +388,47 @@ function GrantDetails({ plan, title, compact }: { plan: Plan; title: string; com
       {plan.bindingId && <div><dt>{t("binding")}</dt><dd><code>{plan.bindingId}</code></dd></div>}
     </dl>
   </details>;
+}
+
+function DeliveryScope({ plan, compact }: { plan: DeliveryGrantPlan; compact: boolean }) {
+  const t = useTranslations("PipelineConsole.deliveryDelegation");
+  const target = plan.target;
+  return <>
+    {!compact && <p>{t("hint", { seconds: plan.sessionSeconds })}</p>}
+    <p>{t("limits")}</p>
+    <dl className={styles.deliveryScope}>
+      <div><dt>{t("executor")}</dt><dd>{plan.executorId}</dd></div>
+      <div><dt>{t("package")}</dt><dd><code>{plan.package || "."}</code></dd></div>
+      <div><dt>{t("repository")}</dt><dd>{plan.repository}</dd></div>
+      <div><dt>{t("target")}</dt><dd>{target
+        ? <>{target.applicationId} / {target.deploymentId} / {target.component}
+          <p>{t("baseline", { generation: target.generation, version: target.resourceVersion })}</p></>
+        : t("none")}</dd></div>
+    </dl>
+  </>;
+}
+
+function DeliveryReferences({ plan }: { plan: DeliveryGrantPlan }) {
+  const t = useTranslations("PipelineConsole.deliveryDelegation");
+  const labels = useTranslations("PipelineConsole");
+  return <>
+    <div><dt>{labels("delegation.source")}</dt><dd><code>{plan.sourceConnectionId}</code></dd></div>
+    <div><dt>{t("repositoryBinding")}</dt><dd><code>{plan.repositoryBindingId}</code></dd></div>
+    <div><dt>{labels("pipelineRevision")}</dt><dd><code>{plan.revisionDigest}</code></dd></div>
+    <div><dt>{t("profile")}</dt><dd><code>{plan.profileDigest}</code></dd></div>
+    <div><dt>{t("registryPin")}</dt><dd><code>{plan.registryPin}</code></dd></div>
+  </>;
+}
+
+function DeliveryReadout({ snapshot }: { snapshot: DeliveryObservation }) {
+  const t = useTranslations("PipelineConsole.deliveryDelegation");
+  const common = useTranslations("PipelineConsole.delegation");
+  return <dl className={styles.observation}>
+    <div><dt>{t("version")}</dt><dd>v{snapshot.assignmentVersion}</dd></div>
+    <div><dt>{t("connection")}</dt><dd>{common(snapshot.online ? "online" : "offline")}</dd></div>
+    <div><dt>{common("schedule")}</dt><dd>{common(snapshot.paused ? "paused" : "running")}</dd></div>
+    <div><dt>{t("executor")}</dt><dd>{t(snapshot.ready ? "ready" : "notReady")}</dd></div>
+  </dl>;
 }
 
 function HeartbeatState({ plan }: { plan: PoolHeartbeatPlan }) {

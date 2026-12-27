@@ -5,7 +5,10 @@ const run = /^pipeline-run-[a-f0-9]{48}$/;
 const commit = /^[a-f0-9]{40}([a-f0-9]{24})?$/;
 const digest = /^sha256:[a-f0-9]{64}$/;
 
-type Destination = { scope: { tenantId: string }; projectId: string; pipelineId: string; repository: string; package?: string; revisionDigest: string };
+type Destination = {
+  scope: { tenantId: string }; projectId: string; pipelineId: string; repository: string;
+  package?: string; revisionDigest: string; registryPin?: string;
+};
 type Candidate = { inputDigest?: string; runId: string; changeNumber: number; headCommit: string; mergeCommit: string; revisionDigest: string };
 export type Artifact = {
   id: string; manifestDigest: string; input: {
@@ -127,7 +130,8 @@ function checkTarget(target?: Target) {
 
 function validDestination(d: Destination, tenant: string, project: string, pipeline: string) {
   return d.scope.tenantId === tenant && d.projectId === project && d.pipelineId === pipeline &&
-    valid(digest, d.revisionDigest) && valid(/^team\/[a-z0-9]+([._-][a-z0-9]+)*$/, d.repository) && d.repository.length <= 128;
+    valid(digest, d.revisionDigest) && (d.registryPin === undefined || valid(digest, d.registryPin)) &&
+    valid(/^team\/[a-z0-9]+([._-][a-z0-9]+)*$/, d.repository) && d.repository.length <= 128;
 }
 
 function validArtifact(artifact: Artifact, tenant: string, project: string, pipeline: string) {

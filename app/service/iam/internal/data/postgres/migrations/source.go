@@ -158,12 +158,14 @@ func SourceWithProductAuthorization(catalog iamv1.ProductAuthorizationReleaseCat
 	templateSeeds, seedCount, err := serviceRoleTemplateSeeds(catalog.ServiceRoleTemplates)
 	const templatePlaceholder = "__SERVICE_ROLE_TEMPLATE_SEEDS__"
 	const countPlaceholder = "__SERVICE_ROLE_TEMPLATE_SEED_COUNT__"
-	if err != nil || strings.Count(serviceRolesUpSQL, countPlaceholder) != 1 ||
+	const limitPlaceholder = "__SERVICE_ROLE_TEMPLATE_LIST_LIMIT__"
+	if err != nil || strings.Count(serviceRolesUpSQL, countPlaceholder) != 1 || strings.Count(serviceRolesUpSQL, limitPlaceholder) != 2 ||
 		strings.Count(serviceRolesUpSQL, templatePlaceholder) != 1 || strings.Count(serviceRolesVerifySQL, templatePlaceholder) != 1 {
 		return postgresmigration.Source{Context: "iam"}
 	}
 	templateLiteral := "'" + strings.ReplaceAll(templateSeeds, "'", "''") + "'::jsonb"
 	serviceRolesSQL := strings.Replace(serviceRolesUpSQL, countPlaceholder, strconv.Itoa(seedCount), 1)
+	serviceRolesSQL = strings.ReplaceAll(serviceRolesSQL, limitPlaceholder, strconv.Itoa(iamv1.MaxServiceRoleTemplateListItems))
 	serviceRolesSQL = strings.Replace(serviceRolesSQL, templatePlaceholder, templateLiteral, 1)
 	serviceRolesVerification := strings.Replace(serviceRolesVerifySQL, templatePlaceholder, templateLiteral, 1)
 	const rulePlaceholder = "__PERSONAL_INBOX_RULES__"
@@ -444,6 +446,7 @@ func systemPolicySQL(additional []iamv1.ProductServiceRolePolicy) (string, error
 		{LegacyRole: "PAAS_VIEWER", PolicyID: iamv1.SystemPolicyPaaSViewer, DisplayName: "PaaSViewer"},
 		{LegacyRole: "AUDIT_READER", PolicyID: iamv1.SystemPolicyAuditReader, DisplayName: "AuditReader"},
 		{LegacyRole: "INSTALLATION_VERIFIER", PolicyID: iamv1.SystemPolicyInstallationVerifier, DisplayName: "InstallationVerifier"},
+		{PolicyID: iamv1.SystemPolicyDevOpsRouteObserver, DisplayName: "DevOpsRouteObserver"},
 		{PolicyID: iamv1.SystemPolicyDevOpsPoolClaim, DisplayName: "DevOpsPoolClaim"},
 		{PolicyID: iamv1.SystemPolicyDevOpsPoolReceipt, DisplayName: "DevOpsPoolReceipt"},
 		{PolicyID: iamv1.SystemPolicyDevOpsPoolHeartbeat, DisplayName: "DevOpsPoolHeartbeat"},

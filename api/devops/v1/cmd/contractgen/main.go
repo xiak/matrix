@@ -172,6 +172,9 @@ func buildPaths() object {
 		"/v1/source-connections/{sourceConnectionId}/pool-heartbeat": object{
 			"get":  deliveryOperation("planPoolHeartbeat", "Read current consent and signed capacity renewal freshness", "", "PoolHeartbeatPlan"),
 			"post": deliveryOperation("delegatePoolHeartbeat", "Manage background capacity renewal for one registered pool", "PoolHeartbeatCommand", "PoolHeartbeatReceipt")},
+		"/v1/pipelines/{pipelineId}/delivery-delegation": object{
+			"get":  deliveryOperation("planDeliveryObserver", "Inspect read-only consent for the assigned delivery route", "", "RouteDelegationPlan"),
+			"post": deliveryOperation("delegateDeliveryObserver", "Bind, check or revoke one read-only delivery observer", "RouteDelegationCommand", "RouteDelegationReceipt")},
 		"/v1/source-connections/{sourceConnectionId}/pool-delegation": object{
 			"get":  deliveryOperation("planPoolObserver", "Inspect the signed template and current consent for the configured pool", "", "PoolDelegationPlan"),
 			"post": deliveryOperation("delegatePoolObserver", "Bind, check or revoke one read-only pool observer", "PoolDelegationCommand", "PoolDelegationReceipt")},
@@ -736,6 +739,9 @@ func deliveryOperation(name, summary, input, output string) object {
 	if input == "PoolHeartbeatCommand" {
 		op["description"] = "Use one Idempotency-Key per intent. Confirm the template digest for BIND, the exact binding ID for REVOKE or RESUME. Re-read the plan after every write. No permission to claim a task, publish, or deploy."
 	}
+	if input == "RouteDelegationCommand" {
+		op["description"] = "Use one Idempotency-Key per intent. Confirm workload and assignment version. Bind the exact template digest or check and revoke the current binding ID. Verification reads DevOps assignment state only. It grants no registry or deployment operations."
+	}
 	if input == "PoolDelegationCommand" {
 		op["description"] = "Use an Idempotency-Key per command. Confirm the exact workload and template digest for BIND. For REVOKE send the binding ID instead of the digest. A failed verification does not undo consent."
 	}
@@ -802,7 +808,7 @@ func deliverySchemas(s object) {
 	for _, purpose := range []struct{ name, action string }{{"Claim", "claim"}, {"Receipt", "receipt"}} {
 		template := "Pool" + purpose.name + "Template"
 		plan := "Pool" + purpose.name + "Plan"
-		closed(template, object{"id": object{"const": "devops.executor-pool-" + purpose.action, "type": "string"}, "version": object{"type": "integer", "const": 1}, "contentDigest": digest})
+		closed(template, object{"id": object{"const": "devops.executor-pool-" + purpose.action, "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3}}, "contentDigest": digest})
 		closed(plan, object{"poolId": id, "workloadId": workloadID, "template": ref(template), "sessionSeconds": object{"type": "integer", "const": 60},
 			"permission": object{"type": "string", "const": "devops.executor-pool." + purpose.action}, "bindingId": bindingID, "status": enum("UNBOUND", "ACTIVE")}, "bindingId")
 		s[plan].(object)["oneOf"] = []any{
@@ -816,7 +822,7 @@ func deliverySchemas(s object) {
 		object{"properties": object{"action": object{"const": "BIND"}, "bindingId": false}, "required": []string{"templateDigest"}},
 		object{"properties": object{"action": object{"const": "REVOKE"}, "templateDigest": false}, "required": []string{"bindingId"}},
 	}
-	closed("PoolHeartbeatTemplate", object{"id": object{"const": "devops.executor-pool-heartbeat", "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2}}, "contentDigest": digest})
+	closed("PoolHeartbeatTemplate", object{"id": object{"const": "devops.executor-pool-heartbeat", "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4}}, "contentDigest": digest})
 	closed("PoolHeartbeatPlan", object{"poolId": id, "workloadId": workloadID, "template": ref("PoolHeartbeatTemplate"), "sessionSeconds": object{"type": "integer", "const": 60},
 		"permission": object{"type": "string", "const": "devops.executor-pool.heartbeat"},
 		"bindingId":  bindingID, "status": enum("UNBOUND", "ACTIVE"), "state": enum("UNCONFIGURED", "INACTIVE", "PENDING", "CURRENT", "STALE", "PAUSED", "BLOCKED"),
@@ -827,7 +833,7 @@ func deliverySchemas(s object) {
 		object{"properties": object{"status": object{"const": "ACTIVE"}, "state": enum("CURRENT", "STALE")}, "required": []string{"bindingId", "observedAt"}},
 	}
 	closed("PoolHeartbeatReceipt", object{"workloadId": workloadID, "bindingId": bindingID, "status": enum("ACTIVE", "REVOKED")})
-	closed("PoolObserverTemplate", object{"id": object{"const": "devops.executor-pool-observer", "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3}}, "contentDigest": digest})
+	closed("PoolObserverTemplate", object{"id": object{"const": "devops.executor-pool-observer", "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5}}, "contentDigest": digest})
 	closed("PoolDelegationPlan", object{"poolId": id, "workloadId": workloadID, "template": ref("PoolObserverTemplate"), "sessionSeconds": object{"type": "integer", "const": 60}, "permission": object{"type": "string", "const": "devops.executor-pool.discover"}})
 	plan := s["PoolDelegationPlan"].(object)
 	plan["properties"].(object)["status"] = enum("UNBOUND", "ACTIVE")
@@ -845,6 +851,24 @@ func deliverySchemas(s object) {
 	s["PoolDelegationCommand"].(object)["oneOf"] = []any{
 		object{"properties": object{"action": object{"const": "BIND"}}, "required": []string{"templateDigest"}, "not": object{"required": []string{"bindingId"}}},
 		object{"properties": object{"action": enum("CHECK", "REVOKE")}, "required": []string{"bindingId"}, "not": object{"required": []string{"templateDigest"}}},
+	}
+	routeID := pattern("^route-[a-f0-9]{64}$")
+	assignmentVersion := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
+	closed("RouteObserverTemplate", object{"id": enum("devops.delivery-route-observer"), "version": object{"type": "integer", "const": 1}, "contentDigest": digest})
+	closed("RouteDelegationPlan", object{
+		"status": enum("UNBOUND", "ACTIVE"), "bindingId": bindingID, "workloadId": routeID, "template": ref("RouteObserverTemplate"), "sessionSeconds": object{"type": "integer", "const": 60},
+		"permission": enum("devops.delivery-route.discover"), "projectId": id, "pipelineId": id, "revisionDigest": digest,
+		"assignmentVersion": assignmentVersion, "executorId": id, "profileDigest": digest, "repositoryBindingId": id, "sourceConnectionId": id,
+		"package": object{"type": "string"}, "repository": pattern("^team/[a-z0-9]+([._-][a-z0-9]+)*$"), "registryPin": digest, "target": ref("DeliveryTarget")}, "bindingId", "target")
+	s["RouteDelegationPlan"].(object)["oneOf"] = plan["oneOf"]
+	closed("RouteDelegationCommand", object{"action": enum("BIND", "CHECK", "REVOKE"), "workloadId": routeID, "expectedVersion": assignmentVersion, "templateDigest": digest, "bindingId": bindingID}, "templateDigest", "bindingId")
+	s["RouteDelegationCommand"].(object)["oneOf"] = s["PoolDelegationCommand"].(object)["oneOf"]
+	closed("RouteObservation", object{"assignmentVersion": assignmentVersion, "paused": object{"type": "boolean"}, "online": object{"type": "boolean"}, "ready": object{"type": "boolean"}})
+	closed("RouteDelegationReceipt", object{"workloadId": routeID, "bindingId": bindingID, "status": enum("ACTIVE", "REVOKED"), "verification": enum("VERIFIED", "DENIED", "UNAVAILABLE"), "observation": ref("RouteObservation")}, "verification", "observation")
+	s["RouteDelegationReceipt"].(object)["oneOf"] = []any{
+		object{"properties": object{"status": enum("REVOKED"), "verification": false, "observation": false}},
+		object{"properties": object{"status": enum("ACTIVE"), "verification": enum("VERIFIED")}, "required": []string{"verification", "observation"}},
+		object{"properties": object{"status": enum("ACTIVE"), "verification": enum("DENIED", "UNAVAILABLE"), "observation": false}, "required": []string{"verification"}},
 	}
 	closed("PoolObservation", object{"poolId": id, "version": n, "parallelism": n, "paused": object{"type": "boolean"}, "online": object{"type": "boolean"}, "nodes": ref("NodeObservation")}, "nodes")
 	closed("NodeObservation", object{"status": enum("VERIFIED", "UNAVAILABLE"), "selected": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaxPoolNodes}, "connected": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaxPoolNodes}, "observedAt": object{"type": "string", "format": "date-time"}}, "selected", "connected", "observedAt")

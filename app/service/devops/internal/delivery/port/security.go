@@ -16,9 +16,9 @@ import (
 var traceParentPattern = regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$`)
 
 var (
-	ErrUnauthenticated     = errors.New("IAM authentication failed")
-	ErrPermissionDenied    = errors.New("IAM authorization denied")
-	ErrPoolBindingConflict = errors.New("pool delegation no longer matches")
+	ErrUnauthenticated  = errors.New("IAM authentication failed")
+	ErrPermissionDenied = errors.New("IAM authorization denied")
+	ErrBindingConflict  = errors.New("workload delegation no longer matches")
 	// Only a validated negative decision can be shown as a missing grant.
 	// Transport refusals must abort the entire preview.
 	ErrActionDenied             = fmt.Errorf("IAM policy decision: %w", ErrPermissionDenied)
@@ -55,49 +55,56 @@ type Authorizer interface {
 	Authorize(context.Context, AuthorizationRequest) (Authorization, error)
 }
 
-// PoolRoleSpec is selected by the use case, never by the request body.
+// WorkloadRoleSpec is selected by the use case, never by the request body.
 // Observation, capacity, task acquisition and receipts have disjoint ceilings.
-type PoolRoleSpec struct {
+type WorkloadRoleSpec struct {
 	Template     iamv1.ServiceRoleTemplateID
 	Policy       iamv1.PolicyID
 	Bind, Unbind iamv1.Action
 }
 
-func PoolRole(action iamv1.Action) (PoolRoleSpec, bool) {
+func WorkloadRole(action iamv1.Action) (WorkloadRoleSpec, bool) {
 	switch action {
+	case iamv1.ActionDevOpsRouteDiscover:
+		return WorkloadRoleSpec{"devops.delivery-route-observer", iamv1.SystemPolicyDevOpsRouteObserver, iamv1.ActionDevOpsRouteBind, iamv1.ActionDevOpsRouteUnbind}, true
 	case iamv1.ActionDevOpsExecutorPoolDiscover:
-		return PoolRoleSpec{"devops.executor-pool-observer", iamv1.SystemPolicyDevOpsPoolObserver, iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind}, true
+		return WorkloadRoleSpec{"devops.executor-pool-observer", iamv1.SystemPolicyDevOpsPoolObserver, iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind}, true
 	case iamv1.ActionDevOpsExecutorPoolClaim:
-		return PoolRoleSpec{"devops.executor-pool-claim", iamv1.SystemPolicyDevOpsPoolClaim, iamv1.ActionDevOpsExecutorPoolClaimBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind}, true
+		return WorkloadRoleSpec{"devops.executor-pool-claim", iamv1.SystemPolicyDevOpsPoolClaim, iamv1.ActionDevOpsExecutorPoolClaimBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind}, true
 	case iamv1.ActionDevOpsExecutorPoolReceipt:
-		return PoolRoleSpec{"devops.executor-pool-receipt", iamv1.SystemPolicyDevOpsPoolReceipt, iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind}, true
+		return WorkloadRoleSpec{"devops.executor-pool-receipt", iamv1.SystemPolicyDevOpsPoolReceipt, iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind}, true
 	case iamv1.ActionDevOpsExecutorPoolHeartbeat:
-		return PoolRoleSpec{"devops.executor-pool-heartbeat", iamv1.SystemPolicyDevOpsPoolHeartbeat, iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind}, true
+		return WorkloadRoleSpec{"devops.executor-pool-heartbeat", iamv1.SystemPolicyDevOpsPoolHeartbeat, iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind}, true
 	}
-	return PoolRoleSpec{}, false
+	return WorkloadRoleSpec{}, false
+}
+
+func (s WorkloadRoleSpec) ResourceKind() iamv1.ResourceKind {
+	kind, _ := iamv1.ResourceKindForAction(s.Bind)
+	return kind
 }
 
 // Historical consent is looked up by immutable reference. New bindings can
 // only use the head returned by IAM for the current installation.
-func (s PoolRoleSpec) priorDigests() []string {
+func (s WorkloadRoleSpec) priorDigests() []string {
 	switch s.Policy {
 	case iamv1.SystemPolicyDevOpsPoolObserver:
-		return []string{"sha256:2f74549b5539f6cd48c5f188b5a788a0a09fde30f75989a90a423febabcc9a69", "sha256:2e683ed58eb2d4bd53219cd6fc62d15817168e50ad7a7eb5eee23c4aada66a26", "sha256:a5d2c357c63ba0c4f76253fcbcc34256df4605ee17f459c85b3006e52bd32c3a"}
+		return []string{"sha256:2f74549b5539f6cd48c5f188b5a788a0a09fde30f75989a90a423febabcc9a69", "sha256:2e683ed58eb2d4bd53219cd6fc62d15817168e50ad7a7eb5eee23c4aada66a26", "sha256:a5d2c357c63ba0c4f76253fcbcc34256df4605ee17f459c85b3006e52bd32c3a", "sha256:e4cccc8552c45ccfacc9c1b2deb83fd8e016d5e2af562b438f375fa5efda548f"}
 	case iamv1.SystemPolicyDevOpsPoolHeartbeat:
-		return []string{"sha256:b8ae7fcbd288acdd9c048f6c2de6b79ace2a6a17131455fbaf87aed700f83611", "sha256:10c58dcf95ba84e768d3e544bdb97cc44c79af65857022d4bb6ea49897f150b8"}
+		return []string{"sha256:b8ae7fcbd288acdd9c048f6c2de6b79ace2a6a17131455fbaf87aed700f83611", "sha256:10c58dcf95ba84e768d3e544bdb97cc44c79af65857022d4bb6ea49897f150b8", "sha256:a7c03cb25a24d0de0d18ee6df3ccbfd8f569694f879ace3b056241a38a5e2730"}
 	case iamv1.SystemPolicyDevOpsPoolClaim:
-		return []string{"sha256:555c68a39a5876936321df2fdf87f3e20c2e4a17876739e27307b54ce4167dc7"}
+		return []string{"sha256:555c68a39a5876936321df2fdf87f3e20c2e4a17876739e27307b54ce4167dc7", "sha256:fc6278a7d3dd35da3dd007a4e79c90dda58212196a165876590eea078fc02002"}
 	case iamv1.SystemPolicyDevOpsPoolReceipt:
-		return []string{"sha256:6f7953f220016e8316a1287d506c6715192eee339fd869788ba0b78a246008a8"}
+		return []string{"sha256:6f7953f220016e8316a1287d506c6715192eee339fd869788ba0b78a246008a8", "sha256:2fde6672661d83b93741d1594fce40b6e984ac8a8e1aa4032b4bc9601fb131f4"}
 	}
 	return nil
 }
 
-func (s PoolRoleSpec) CurrentVersion() uint64 {
+func (s WorkloadRoleSpec) CurrentVersion() uint64 {
 	return uint64(len(s.priorDigests())) + 1
 }
 
-func (s PoolRoleSpec) Previous(version uint64) (iamv1.ServiceRoleTemplateReference, bool) {
+func (s WorkloadRoleSpec) Previous(version uint64) (iamv1.ServiceRoleTemplateReference, bool) {
 	prior := s.priorDigests()
 	if version < 2 || version > uint64(len(prior)+1) {
 		return iamv1.ServiceRoleTemplateReference{}, false
@@ -105,22 +112,22 @@ func (s PoolRoleSpec) Previous(version uint64) (iamv1.ServiceRoleTemplateReferen
 	return iamv1.ServiceRoleTemplateReference{ID: s.Template, Version: version - 1, ContentDigest: prior[version-2]}, true
 }
 
-func (s PoolRoleSpec) Recognizes(ref iamv1.ServiceRoleTemplateReference) bool {
+func (s WorkloadRoleSpec) Recognizes(ref iamv1.ServiceRoleTemplateReference) bool {
 	if ref.ID != s.Template || ref.Version < 1 || ref.Version > s.CurrentVersion() {
 		return false
 	}
 	return ref.Version == s.CurrentVersion() || s.priorDigests()[ref.Version-1] == ref.ContentDigest
 }
 
-// PoolDelegations keeps the service session and both caller credentials in
+// WorkloadDelegations keeps the service session and both caller credentials in
 // the IAM adapter. A role decision is never promoted to a user Authorization.
-type PoolDelegations interface {
+type WorkloadDelegations interface {
 	Authorizer
-	PoolTemplate(context.Context, string, iamv1.Action) (iamv1.ServiceRoleTemplate, error)
-	ResolvePoolBinding(context.Context, string, iamv1.ResolveWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBindingResolution, error)
-	BindPoolRole(context.Context, string, iamv1.CreateWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBinding, error)
-	RevokePoolRole(context.Context, string, iamv1.WorkloadRoleBindingID, iamv1.RevokeWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBinding, error)
-	AuthorizePoolRole(context.Context, iamv1.WorkloadRoleBinding, iamv1.Action) (iamv1.AuthorizationDecision, error)
+	WorkloadTemplate(context.Context, string, iamv1.Action) (iamv1.ServiceRoleTemplate, error)
+	ResolveWorkloadBinding(context.Context, string, iamv1.ResolveWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBindingResolution, error)
+	BindWorkloadRole(context.Context, string, iamv1.CreateWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBinding, error)
+	RevokeWorkloadRole(context.Context, string, iamv1.WorkloadRoleBindingID, iamv1.RevokeWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBinding, error)
+	AuthorizeWorkload(context.Context, iamv1.WorkloadRoleBinding, iamv1.Action) (iamv1.AuthorizationDecision, error)
 	AuthorizeVerification(context.Context, iamv1.WorkloadRoleBinding, iamv1.Action, string) (iamv1.AuthorizationDecision, error)
 }
 

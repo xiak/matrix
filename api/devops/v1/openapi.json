@@ -2359,7 +2359,11 @@
             "type": "string"
           },
           "version": {
-            "const": 1,
+            "enum": [
+              1,
+              2,
+              3
+            ],
             "type": "integer"
           }
         },
@@ -2763,7 +2767,9 @@
           "version": {
             "enum": [
               1,
-              2
+              2,
+              3,
+              4
             ],
             "type": "integer"
           }
@@ -2825,7 +2831,9 @@
             "enum": [
               1,
               2,
-              3
+              3,
+              4,
+              5
             ],
             "type": "integer"
           }
@@ -2912,7 +2920,11 @@
             "type": "string"
           },
           "version": {
-            "const": 1,
+            "enum": [
+              1,
+              2,
+              3
+            ],
             "type": "integer"
           }
         },
@@ -4646,6 +4658,339 @@
         ],
         "type": "object"
       },
+      "RouteDelegationCommand": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "not": {
+              "required": [
+                "bindingId"
+              ]
+            },
+            "properties": {
+              "action": {
+                "const": "BIND"
+              }
+            },
+            "required": [
+              "templateDigest"
+            ]
+          },
+          {
+            "not": {
+              "required": [
+                "templateDigest"
+              ]
+            },
+            "properties": {
+              "action": {
+                "enum": [
+                  "CHECK",
+                  "REVOKE"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "BIND",
+              "CHECK",
+              "REVOKE"
+            ],
+            "type": "string"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "templateDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedVersion",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RouteDelegationPlan": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "bindingId": false,
+              "status": {
+                "const": "UNBOUND"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "ACTIVE"
+              }
+            },
+            "required": [
+              "status",
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "assignmentVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "executorId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "package": {
+            "type": "string"
+          },
+          "permission": {
+            "enum": [
+              "devops.delivery-route.discover"
+            ],
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "profileDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "registryPin": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "repository": {
+            "pattern": "^team/[a-z0-9]+([._-][a-z0-9]+)*$",
+            "type": "string"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "sessionSeconds": {
+            "const": 60,
+            "type": "integer"
+          },
+          "sourceConnectionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "status": {
+            "enum": [
+              "UNBOUND",
+              "ACTIVE"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DeliveryTarget"
+          },
+          "template": {
+            "$ref": "#/components/schemas/RouteObserverTemplate"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assignmentVersion",
+          "executorId",
+          "package",
+          "permission",
+          "pipelineId",
+          "profileDigest",
+          "projectId",
+          "registryPin",
+          "repository",
+          "repositoryBindingId",
+          "revisionDigest",
+          "sessionSeconds",
+          "sourceConnectionId",
+          "status",
+          "template",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RouteDelegationReceipt": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "observation": false,
+              "status": {
+                "enum": [
+                  "REVOKED"
+                ],
+                "type": "string"
+              },
+              "verification": false
+            }
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "ACTIVE"
+                ],
+                "type": "string"
+              },
+              "verification": {
+                "enum": [
+                  "VERIFIED"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verification",
+              "observation"
+            ]
+          },
+          {
+            "properties": {
+              "observation": false,
+              "status": {
+                "enum": [
+                  "ACTIVE"
+                ],
+                "type": "string"
+              },
+              "verification": {
+                "enum": [
+                  "DENIED",
+                  "UNAVAILABLE"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verification"
+            ]
+          }
+        ],
+        "properties": {
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "observation": {
+            "$ref": "#/components/schemas/RouteObservation"
+          },
+          "status": {
+            "enum": [
+              "ACTIVE",
+              "REVOKED"
+            ],
+            "type": "string"
+          },
+          "verification": {
+            "enum": [
+              "VERIFIED",
+              "DENIED",
+              "UNAVAILABLE"
+            ],
+            "type": "string"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bindingId",
+          "status",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RouteObservation": {
+        "additionalProperties": false,
+        "properties": {
+          "assignmentVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "assignmentVersion",
+          "online",
+          "paused",
+          "ready"
+        ],
+        "type": "object"
+      },
+      "RouteObserverTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "contentDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "devops.delivery-route-observer"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contentDigest",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
       "SaveRequirement": {
         "additionalProperties": false,
         "properties": {
@@ -5540,6 +5885,134 @@
           }
         },
         "summary": "Read recent verification, publication and artifact history"
+      }
+    },
+    "/v1/pipelines/{pipelineId}/delivery-delegation": {
+      "get": {
+        "operationId": "planDeliveryObserver",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteDelegationPlan"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect read-only consent for the assigned delivery route"
+      },
+      "post": {
+        "description": "Use one Idempotency-Key per intent. Confirm workload and assignment version. Bind the exact template digest or check and revoke the current binding ID. Verification reads DevOps assignment state only. It grants no registry or deployment operations.",
+        "operationId": "delegateDeliveryObserver",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteDelegationCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteDelegationReceipt"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Bind, check or revoke one read-only delivery observer"
       }
     },
     "/v1/pipelines/{pipelineId}/delivery/activate": {

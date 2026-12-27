@@ -214,6 +214,65 @@ func (v *handler) configurePool(w http.ResponseWriter, r *http.Request) {
 func (v *handler) poolRole(purpose iam.Action) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) { v.managePoolRole(w, r, purpose) }
 }
+func (v *handler) manageRouteRole(w http.ResponseWriter, r *http.Request) {
+	method := http.MethodGet
+	if r.Method == http.MethodPost {
+		method = http.MethodPost
+	}
+	if !v.acceptEnvelope(w, r, method, method == http.MethodPost) {
+		return
+	}
+	id, ok := pathID(w, r, "pipelineId")
+	if !ok {
+		return
+	}
+	var cmd mainline.RouteDelegationCommand
+	var key string
+	if method == http.MethodPost {
+		key, ok = idempotencyKey(w, r)
+		if !ok {
+			return
+		}
+		fields, valid := decodeJSON[map[string]json.RawMessage](w, r)
+		if !valid {
+			return
+		}
+		// Preserve exact field presence, even for null or an empty extra value.
+		if len(fields) != 4 || json.Unmarshal(fields["action"], &cmd.Action) != nil ||
+			json.Unmarshal(fields["workloadId"], &cmd.Workload) != nil || json.Unmarshal(fields["expectedVersion"], &cmd.Version) != nil ||
+			cmd.Action == "BIND" && json.Unmarshal(fields["templateDigest"], &cmd.TemplateDigest) != nil ||
+			cmd.Action != "BIND" && json.Unmarshal(fields["bindingId"], &cmd.Binding) != nil {
+			writeDelivery(w, r, nil, domain.ErrInvalidFlow)
+			return
+		}
+	}
+	read, ok := v.authorize(w, r, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, id)
+	if !ok {
+		return
+	}
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, mainline.ErrStale)
+		return
+	}
+	var result any
+	var err error
+	if method == http.MethodGet {
+		result, err = v.config.Mainline.PlanRouteRole(r.Context(), read, id, r.Header.Get("Authorization"))
+	} else {
+		activate, e := v.authorizeRelated(r, read, iam.ActionDevOpsPipelineActivate, iam.ResourcePipeline, id)
+		if e != nil {
+			writeAuthorizationError(w, requestID(r), e)
+			return
+		}
+		result, err = v.config.Mainline.DelegateRouteRole(r.Context(), read, activate, id, r.Header.Get("Authorization"), key, cmd)
+	}
+	if errors.Is(err, port.ErrUnauthenticated) || errors.Is(err, port.ErrPermissionDenied) {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
+	writeDelivery(w, r, result, err)
+}
+
 func (v *handler) managePoolRole(w http.ResponseWriter, r *http.Request, purpose iam.Action) {
 	method, action := http.MethodGet, iam.ActionDevOpsSourceConnectionRead
 	if r.Method == http.MethodPost {

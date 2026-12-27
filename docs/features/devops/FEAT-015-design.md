@@ -459,7 +459,7 @@ flowchart LR
 - **确定委托对象**　[执行器池](../../../app/service/devops/internal/delivery/domain/registration.go)按租户、连接、所属用户、池和签名公钥生成稳定的工作负载标识。`GET /v1/source-connections/{sourceConnectionId}/pool-delegation` 要求连接读取权和 `iam.service-role-template.list`，由服务端核对已登记的容量、策略和 IAM 模板。DevOps 携带产品与用户两种凭据调用 [IAM 精确查询](../../../app/service/iam/internal/usecase/identityaccess/service_roles.go)。IAM 从凭据和模板推导租户与角色，校验 `iam.service-linked-role.read` 后，按模板版本、摘要和工作负载查找唯一有效绑定。浏览器只得到当前池的 `UNBOUND` 或 `ACTIVE`，后者带非秘密绑定标识。查询失败不能当作未绑定。此路径不要求 `iam.service-linked-role.list`，模板清单和角色清单权限互相独立。更换账号、主体、连接、池或公钥后，旧授权无法访问新对象。
 - **取得同意**　同路径 POST 的 `BIND` 和 `REVOKE` 需要原连接更新权、[IAM 工作负载角色](../../../api/iam/v1/service_role.go)管理权以及该 `DEVOPS_EXECUTOR_POOL` 的 `devops.executor-pool.service-role.bind` 或 `unbind` 权限。IAM 按账号校验创建服务关联角色的权限，按角色校验 `iam.role.pass`，撤销时另校验该绑定的撤销权限。绑定校验模板摘要，撤销校验绑定标识，停售时禁止新绑定。IAM 持有绑定和命令回执，重试沿用幂等键。刷新页面后由 GET 恢复当前绑定。用 `CHECK` 验读需要连接更新权与角色读取权，须提交当前工作负载、绑定标识和独立的请求幂等键。旧标识返回 409。验读不建立或延长委托，每次都重新授权。若旧池身份已变更，须先对账清理原绑定，不能将其转给新池。
 - **按次发现**　[只读用例](../../../app/service/devops/internal/delivery/usecase/mainline/pool_observer.go)由受信 DevOps 服务发起。[专用适配器](../../../app/service/devops/internal/delivery/data/iamhttp/pool_observer.go)只在当前进程中复用同一服务、账号、角色、模板、工作负载和绑定代次的 60 秒 RoleSession，作用域只准 `devops.executor-pool.discover`。核对角色、服务来源、租户、会话和决定时间后，在租户事务中按全部归属字段读取池状态、策略版本和并发度。不把凭据、源码仓库或签名材料发给浏览器。IAM 不可用时停止发现。每次探测仍向 IAM 取得独立授权决定。并发签发按完整绑定合并，单副本最多同时持有或申请 1024 份，单租户最多占 64 份。到期前随机提前 5 至 10 秒停止接纳新读取。已经在途的读取可在真实有效期内完成，同一绑定的新读取待旧请求结束后复用一次新签发。撤销、凭据失效或到期会阻止迟到的允许结果。旧凭据返回 401 只允许重新承担一次，403、刚签发即失败或服务不可用时直接停止本次观察。新签发与撤销相遇时丢弃迟到结果。
-- **区分两种结果**　绑定成功后试读失败，返回实际绑定标识、状态与失败原因类别。再次提交相同命令可重新探测，不能多建绑定。[执行器池对话框](../../../app/ui/platform/_frontend/src/features/devops/renderers/PoolDelegation.tsx)只在打开时读取状态，绑定和撤销均需二次确认。响应丢失先核对再重试，409 清除旧观察，撤销后以新读取为准。撤销终止旧会话的授权和新签发。服务角色不进入用户审批路径。
+- **区分两种结果**　绑定成功后试读失败，返回实际绑定标识、状态与失败原因类别。再次提交相同命令可重新探测，不能多建绑定。[执行器池对话框](../../../app/ui/platform/_frontend/src/features/devops/renderers/ExecutorDelegation.tsx)只在打开时读取状态，绑定和撤销均需二次确认。响应丢失先核对再重试，409 清除旧观察，撤销后以新读取为准。撤销终止旧会话的授权和新签发。服务角色不进入用户审批路径。
 
 **节点核验的信任边界**
 
@@ -539,6 +539,12 @@ flowchart LR
 | DevOps 主干任务 | 从已激活修订确定账号、项目、连接、仓库绑定、流水线、执行器和公钥。每次派发再固定合并提交、运行、输入摘要、租约和交付版本 | 用池心跳或旧分配领取，新绑定重签旧任务，直接授予机器流水线启用权 |
 | 制品发布 | 从候选取目标 Zot 实例和完整仓库路径。发布端校验新鲜的主干证据与发布意图，按摘要查询后决定是否需要上传。读回、上传分别受限 | 以项目名推导可写前缀，改写同名仓库，凭标签重放已过期的发布，向构建进程下发写密钥 |
 | 应用托管 | 目标绑定确定账号、应用、部署、组件和允许的用途。放行事实固定制品摘要、预期代次、资源版本及原应用修订。目标核对、受理发布、受理回滚是三项独立决定 | 将读取权当作发布权，凭原发布自动获得回滚权，允许执行器通过自由参数替换操作目标 |
+
+**已实现的只读核验**　[交付路径](../../../app/service/devops/internal/delivery/domain/executor.go)由控制面从同一份数据库快照计算。身份涵盖租户、来源连接与池所有者、执行器池、公钥、项目、流水线、激活修订、仓库绑定及摘要、执行器与配置摘要、构建包路径、制品库证书指纹与仓库路径。声明了托管目标时还绑定应用、部署、组件、代次和资源版本。任一项变动都不能沿用原路径的委托。暂停和恢复沿用同一条路径，分配版本每次递增。
+
+[控制台](../../../app/ui/platform/_frontend/src/features/devops/renderers/ExecutorDelegation.tsx)按需请求 `GET /v1/pipelines/{pipelineId}/delivery-delegation`。只展示当前人员拥有且有流水线读取权限的分配。服务端查询 [IAM 工作负载授权](../iam/FEAT-IAM-008-product-enforcement.md#devops-执行器池的服务角色)，不签发服务会话。POST 要求同一人员另有该流水线的启用权限，携带幂等键、动作、服务端生成的路径标识与预期分配版本。绑定须确认模板摘要，试读与撤销须确认当前绑定 ID。绑定与撤销各自经过 IAM 的实例授权。停售后禁止新绑定，保留试读与撤销。版本冲突要求刷新，不自动重发。
+
+[只读用例](../../../app/service/devops/internal/delivery/usecase/mainline/route_delegation.go)每次使用服务角色向 IAM 取得独立决定。[数据库适配器](../../../app/service/devops/internal/delivery/data/postgres/executor.go)重新解析已激活修订及最新分配，经完全匹配才返回分配版本、分配暂停状态、执行器心跳是否在 45 秒内和签名就绪状态。池已暂停时就绪为否。拒绝或暂不可核验时不返回观测值，绑定状态与试读结果分别显示。这里核验的是 DevOps 已登记的范围，无法证明 Zot 的访问能力或 PaaS 的实时状态，也没有接管写入。后续目标如下。
 
 [主干代理](../../../app/service/devops/cmd/matrix-devops-mainline/main.go)负责递交有签名的任务事实。DevOps 核对当前租约，按动作申请服务会话，核准后交给[交付台账](../../../app/service/devops/internal/delivery/usecase/mainline/ledger.go)复核版本、签名和合法状态迁移。机器不能使用人员的编排、启用、审批或放行接口。身份适配不得向工作进程分发长期用户凭据。
 

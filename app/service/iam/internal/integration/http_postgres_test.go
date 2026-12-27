@@ -29769,8 +29769,11 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &directory) != nil || iamv1.ValidateServiceRoleTemplateList(directory) != nil {
 		t.Fatal("unavailable template directory", res.Code)
 	}
-	var template, renewal, claim, receipt iamv1.ServiceRoleTemplate
+	var template, renewal, claim, receipt, route iamv1.ServiceRoleTemplate
 	for _, item := range directory.Items {
+		if item.ID == "devops.delivery-route-observer" {
+			route = item
+		}
 		if item.ID == "devops.executor-pool-claim" {
 			claim = item
 		}
@@ -29784,10 +29787,11 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 			template = item
 		}
 	}
-	if template.Version != 4 || renewal.Version != 3 || claim.Version != 2 || receipt.Version != 2 || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
+	if template.Version != 5 || renewal.Version != 4 || claim.Version != 3 || receipt.Version != 3 || route.Version != 1 || route.Spec.MaxSessionDurationSeconds != 60 || route.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
 		t.Fatal("missing scoped DevOps template")
 	}
 	attach(template.Spec.PolicyVersion.PolicyID, 1, "pool-ceiling-direct", http.StatusForbidden)
+	attach(route.Spec.PolicyVersion.PolicyID, 1, "route-ceiling-direct", http.StatusForbidden)
 	cmd := serviceRoleBindingRequest(t, template, pool, "checkout-consent")
 	bind := func(caller string, command iamv1.CreateWorkloadRoleBindingRequest, want int) iamv1.ServiceLinkedRoleAccess {
 		t.Helper()

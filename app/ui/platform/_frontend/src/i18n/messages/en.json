@@ -750,6 +750,31 @@
     "read": "Loading project changes…"
   },
   "PipelineConsole": {
+    "deliveryDelegation": {
+      "title": "Delivery access",
+      "close": "Close delivery access",
+      "assignment": "{name} · Assignment v{version}",
+      "scope": "Read-only access",
+      "hint": "DevOps can read the saved mainline settings in {seconds}-second IAM sessions, even after you sign out.",
+      "package": "Go package",
+      "repository": "Registry path",
+      "target": "Target",
+      "baseline": "Gen {generation} · Version {version}",
+      "none": "Not configured",
+      "limits": "No calls to Zot or Application Hosting. This role cannot run tasks, publish or deploy.",
+      "bind": "Allow DevOps to read the delivery settings for “{name}”? Binding runs one test read.",
+      "revoke": "Revoke read access for “{name}”? DevOps will lose access to these settings through this role.",
+      "revoked": "Read access to this delivery route has been revoked.",
+      "changed": "Delivery settings or permissions changed. Close this dialog and refresh the pipeline before reviewing access again.",
+      "version": "Assignment",
+      "connection": "Connection",
+      "executor": "Executor",
+      "ready": "Ready",
+      "notReady": "Not ready",
+      "repositoryBinding": "Repository binding ID",
+      "profile": "Executor profile digest",
+      "registryPin": "Registry certificate pin"
+    },
     "poolVerification": {
       "title": "MR verification access",
       "close": "Close MR verification access",

@@ -450,6 +450,48 @@ func (r *releaseChecks) RequestRollback(_ context.Context, req domain.RollbackRe
 func releaseViewer(s Timeline, actor string) port.Authorization {
 	return port.Authorization{TenantID: s.Enrollment.Destination.Scope.TenantID, Subject: devops.SubjectRef{Kind: devops.SubjectUser, ID: actor}, DecisionID: actor + "-view", Action: iam.ActionDevOpsProjectRead, Resource: iam.ResourceReference{Kind: iam.ResourceDevOpsProject, ID: string(s.ProjectID)}, RequestID: "request", CorrelationID: "correlation"}
 }
+func TestRouteConsentRequiresTheSameOwnerAndPipelineBeforeLookup(t *testing.T) {
+	pipeline := devops.ResourceID("orders")
+	read := port.Authorization{TenantID: "one", Subject: devops.SubjectRef{Kind: devops.SubjectUser, ID: "operator"}, DecisionID: "read", Action: iam.ActionDevOpsPipelineRead,
+		Resource: iam.ResourceReference{Kind: iam.ResourcePipeline, ID: string(pipeline)}, RequestID: "request", CorrelationID: "correlation"}
+	activate := read
+	activate.Action, activate.DecisionID = iam.ActionDevOpsPipelineActivate, "activate"
+	command := RouteDelegationCommand{Action: "BIND", Workload: "route-" + strings.Repeat("1", 64), Version: 1, TemplateDigest: domain.ContentDigest([]byte("reference"))}
+	try := func(l Ledger, reader, actor port.Authorization, cmd RouteDelegationCommand, want error) {
+		t.Helper()
+		result, err := l.DelegateRouteRole(context.Background(), reader, actor, pipeline, "credential", "intent", cmd)
+		if !errors.Is(err, want) || result != (RouteDelegationReceipt{}) {
+			t.Fatalf("unexpected %s reply %v", cmd.Action, err)
+		}
+	}
+	for _, change := range []func(*port.Authorization){
+		func(a *port.Authorization) { a.TenantID = "other" },
+		func(a *port.Authorization) { a.Subject.ID = "reviewer" },
+		func(a *port.Authorization) { a.Subject.Kind = devops.SubjectServiceAccount },
+		func(a *port.Authorization) { a.Resource.ID = "another" },
+		func(a *port.Authorization) { a.List = true },
+	} {
+		changed := activate
+		change(&changed)
+		try(Ledger{}, read, changed, command, domain.ErrPublicationDenied)
+	}
+	try(Ledger{}, read, read, command, domain.ErrPublicationDenied)
+	try(Ledger{}, activate, activate, command, domain.ErrPublicationDenied)
+	closed := Ledger{SalesClosed: true}
+	try(closed, read, activate, command, domain.ErrPublicationDenied)
+	command.TemplateDigest = ""
+	command.Binding = iam.WorkloadRoleBindingID("wrb-" + strings.Repeat("2", 64))
+	for _, action := range []string{"CHECK", "REVOKE"} {
+		command.Action = action
+		// Sales closure still permits the read and cleanup paths. No store is configured.
+		try(closed, read, activate, command, port.ErrAuthorizationUnavailable)
+	}
+	for _, action := range []string{"RESUME", "RELEASE", "APPROVE", "BIND"} {
+		command.Action = action
+		try(Ledger{}, read, activate, command, domain.ErrInvalidFlow)
+	}
+}
+
 func TestProjectReleaseChecksOnlyTheRequestedActionBeforeMutating(t *testing.T) {
 	v := uint64(7)
 	digest := domain.ContentDigest([]byte("snapshot"))

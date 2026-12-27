@@ -529,6 +529,7 @@ const (
 	SystemPolicyPaaSViewer                       PolicyID = "system.paas-viewer"
 	SystemPolicyAuditReader                      PolicyID = "system.audit-reader"
 	SystemPolicyInstallationVerifier             PolicyID = "system.installation-verifier"
+	SystemPolicyDevOpsRouteObserver              PolicyID = "system.devops-route-observer"
 	SystemPolicyDevOpsPoolClaim                  PolicyID = "system.devops-pool-claim"
 	SystemPolicyDevOpsPoolReceipt                PolicyID = "system.devops-pool-receipt"
 	SystemPolicyDevOpsPoolHeartbeat              PolicyID = "system.devops-pool-heartbeat"

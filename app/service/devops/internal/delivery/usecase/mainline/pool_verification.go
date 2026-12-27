@@ -52,7 +52,7 @@ func (l Ledger) scheduleVerification(ctx context.Context, proof HeartbeatProof) 
 // gateway checks the slot certificate, signature and local fence. We check
 // the independent build lease, assignment, binding and per-effect decision.
 func (l *Ledger) VerifySlot(ctx context.Context, v domain.VerificationAccess) error {
-	if l == nil || l.Verifications == nil || l.PoolGrants == nil {
+	if l == nil || l.Verifications == nil || l.Delegations == nil {
 		return port.ErrAuthorizationUnavailable
 	}
 	if !v.Valid() {
@@ -67,7 +67,7 @@ func (l *Ledger) VerifySlot(ctx context.Context, v domain.VerificationAccess) er
 		return err
 	}
 	id, err := g.Pool.ID()
-	role, _ := port.PoolRole(action)
+	role, _ := port.WorkloadRole(action)
 	b := g.Binding
 	if err != nil || g.Pool.Tenant != v.Tenant || g.WorkerFence == 0 || g.PoolVersion == 0 || g.AssignmentVersion == 0 ||
 		iam.ValidateWorkloadRoleBinding(b) != nil || b.Status != iam.WorkloadRoleBindingActive ||
@@ -76,7 +76,7 @@ func (l *Ledger) VerifySlot(ctx context.Context, v domain.VerificationAccess) er
 		return port.ErrPermissionDenied
 	}
 	digest := v.Digest()
-	d, err := l.PoolGrants.AuthorizeVerification(ctx, b, action, digest)
+	d, err := l.Delegations.AuthorizeVerification(ctx, b, action, digest)
 	if err != nil {
 		return err
 	}

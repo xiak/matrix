@@ -10,6 +10,7 @@ import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline } from "
 import { DeliveryWorkbench } from "./DeliveryWorkbench";
 import type { ChangeSelection } from "./changeNavigation";
 import { PipelineSetup } from "./PipelineSetup";
+import { DeliveryDelegation } from "./ExecutorDelegation";
 import { registrationClient } from "../repositories/registration";
 import { setupClient, pause, type Directory, type Location } from "../repositories/provisioning";
 import styles from "./PipelineConsole.module.css";
@@ -187,9 +188,10 @@ function Workspace({ view = "overview", routes, tenant, credential, directory, p
           (!slot || slot.ready) && <Badge status={result.enrollment ? "success" : "neutral"}>{result.enrollment ? t("enabled") : t("disabled")}</Badge>}
         {slot && <section className={styles.executor} aria-label={t("executor")}>
           <Button variant="ghost" size="small" aria-expanded={showConfig} onClick={() => setExpanded(!showConfig)}>
-            {slot.id}<ChevronDown aria-hidden />
+            <span title={slot.id}>{slot.id}</span><ChevronDown aria-hidden />
           </Button>
           <Badge status={slot.ready ? "success" : "warning"}>{slot.command.paused ? t("paused") : !slot.online ? t("offline") : slot.ready ? t("ready") : t("connecting")}</Badge>
+          <DeliveryDelegation routes={routes} tenant={tenant} credential={credential} timeline={result} pending={pending} salesClosed={salesClosed} />
           <Button size="small" variant="secondary" disabled={pending || (slot.command.paused && !slot.online)}
             aria-label={slot.command.paused ? t("resume") : t("pause")} onClick={() => void toggle()}>
             <span className={styles.full}>{slot.command.paused ? t("resume") : t("pause")}</span>

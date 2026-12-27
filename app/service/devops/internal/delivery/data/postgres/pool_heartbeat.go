@@ -35,7 +35,7 @@ func (r *ControlPlaneRepository) HeartbeatStatus(ctx context.Context, p domain.P
 
 func (r *ControlPlaneRepository) RegisterHeartbeat(ctx context.Context, p domain.PoolWorkload, b iam.WorkloadRoleBinding, before mainline.HeartbeatStatus, intent string) error {
 	id, err := p.ID()
-	spec, _ := port.PoolRole(iam.ActionDevOpsExecutorPoolHeartbeat)
+	spec, _ := port.WorkloadRole(iam.ActionDevOpsExecutorPoolHeartbeat)
 	if err != nil || iam.ValidateWorkloadRoleBinding(b) != nil || !spec.Recognizes(b.Template) ||
 		b.Workload != (iam.ResourceReference{Kind: iam.ResourceDevOpsExecutorPool, ID: id}) || string(b.AccountID) != string(p.Tenant) {
 		return domain.ErrPublicationDenied

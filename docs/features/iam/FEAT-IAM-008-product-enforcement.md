@@ -201,18 +201,19 @@ managedservice 的首个 northbound bind 候选使用 `POST /managed-services/v1
 
 ### DevOps 执行器池的服务角色
 
-[授权声明](../../../api/iam/v1/enums.go)第 6 版分别声明只读发现、容量续报、MR 验证任务领取及签名回执提交。四种委托均限本账号单个 `DEVOPS_EXECUTOR_POOL` 实例。人员授权以指定工作负载实例为界，服务主体固定为安装中的 DevOps 服务，服务会话时长 60 秒。用户不能直接执行角色动作。角色的权限上限互相独立，均无重新绑定、激活流水线或执行发布权限。
+[授权声明](../../../api/iam/v1/enums.go)第 7 版把池内操作与主干交付分开。池的四种委托均限本账号单个 `DEVOPS_EXECUTOR_POOL` 实例。交付只读委托另限本账号单个 `DEVOPS_DELIVERY_ROUTE` 实例。人员授权以指定工作负载实例为界，服务主体固定为安装中的 DevOps 服务，服务会话时长 60 秒。用户不能直接执行角色动作。角色的权限上限互相独立，均无重新绑定、激活流水线或执行发布权限。
 
 | 当前模板 | 用户绑定、撤销权限 | 角色唯一权限 |
 | --- | --- | --- |
-| `devops.executor-pool-observer` v4 | `devops.executor-pool.service-role.bind`、`devops.executor-pool.service-role.unbind` | `devops.executor-pool.discover` |
-| `devops.executor-pool-heartbeat` v3 | `devops.executor-pool.heartbeat.bind`、`devops.executor-pool.heartbeat.unbind` | `devops.executor-pool.heartbeat` |
-| `devops.executor-pool-claim` v2 | `devops.executor-pool.claim.bind`、`devops.executor-pool.claim.unbind` | `devops.executor-pool.claim` |
-| `devops.executor-pool-receipt` v2 | `devops.executor-pool.receipt.bind`、`devops.executor-pool.receipt.unbind` | `devops.executor-pool.receipt` |
+| `devops.executor-pool-observer` v5 | `devops.executor-pool.service-role.bind`、`devops.executor-pool.service-role.unbind` | `devops.executor-pool.discover` |
+| `devops.executor-pool-heartbeat` v4 | `devops.executor-pool.heartbeat.bind`、`devops.executor-pool.heartbeat.unbind` | `devops.executor-pool.heartbeat` |
+| `devops.executor-pool-claim` v3 | `devops.executor-pool.claim.bind`、`devops.executor-pool.claim.unbind` | `devops.executor-pool.claim` |
+| `devops.executor-pool-receipt` v3 | `devops.executor-pool.receipt.bind`、`devops.executor-pool.receipt.unbind` | `devops.executor-pool.receipt` |
+| `devops.delivery-route-observer` v1 | `devops.delivery-route.service-role.bind`、`devops.delivery-route.service-role.unbind` | `devops.delivery-route.discover` |
 
-只读观察 v1–v3、容量续报 v1–v2、领取和回执各 v1 继续绑定原有授权声明和摘要。升级安装继续精确读取、使用和撤销已有授权，新授权使用当前模板。全新安装不插入历史同意。查询已知的历史模板引用仍需服务凭据、用户会话和该模板所对应角色的实例读取权。不存在绑定时返回未绑定。未知摘要或其他服务不获得查询权。新建策略仍须引用当前声明。
+只读观察 v1–v4、容量续报 v1–v3、领取和回执各 v1–v2 继续绑定原有授权声明和摘要。升级安装继续精确读取、使用和撤销已有授权，新授权使用当前模板。全新安装不插入历史同意。查询已知的历史模板引用仍需服务凭据、用户会话和该模板所对应角色的实例读取权。不存在绑定时返回未绑定。未知摘要或其他服务不获得查询权。新建策略仍须引用当前声明。
 
-[模板目录](../../../app/service/iam/internal/authority/service_role.go)最多返回 5 个内置当前版本和 99 个签名产品模板，保持 256 KiB 字节上限。其他 IAM 目录的分页边界不变。[迁移](../../../app/service/iam/internal/data/postgres/migrations/source.go)分别核对发布模板数量和包含历史声明的完整种子数量。历史声明不占当前目录名额。PostgreSQL 18 满容量验证覆盖两次安装与校验、HTTP 列表、进程重启后 104 项仍可读、退役模板不回退、篡改被拒绝。[真实 PostgreSQL 测试](../../../app/service/iam/internal/integration/http_postgres_test.go)验证用户退出后四个角色仍需逐次授权，错误池、不同用途、重新授权及发布均拒绝。跨租户撤销被拒。本租户撤销领取权后原会话失效，独立回执权限继续有效至其单独撤销。IAM 决定仅针对池和用途，任务、租约、节点、公钥及结果由 DevOps 核对。产品侧运行和升级验收归 [FEAT-015](../devops/FEAT-015-delivery.md)。
+[模板目录](../../../app/service/iam/internal/authority/service_role.go)最多返回 6 个内置当前版本和 99 个签名产品模板，保持 256 KiB 字节上限。其他 IAM 目录的分页边界不变。[迁移](../../../app/service/iam/internal/data/postgres/migrations/source.go)分别核对发布模板数量和包含历史声明的完整种子数量。历史声明不占当前目录名额。PostgreSQL 18 满容量验证覆盖两次安装与校验、HTTP 列表、进程重启后 105 项仍可读、退役模板不回退、篡改被拒绝。[真实 PostgreSQL 测试](../../../app/service/iam/internal/integration/http_postgres_test.go)验证用户退出后四个池角色仍需逐次授权，错误池、不同用途、重新授权及发布均拒绝。跨租户撤销被拒。本租户撤销领取权后原会话失效，独立回执权限继续有效至其单独撤销。IAM 决定绑定具体工作负载和用途。DevOps 核对任务、租约、节点、公钥、交付路径及结果。升级演练从 `ce1a753f5` 的第 6 版声明保留四笔有效池委托。新版连续迁移与验证两次，绑定与旧模板引用逐项一致，原角色均可申请新的 60 秒会话并通过原用途授权，四者读取交付路径均被拒绝。产品侧运行和升级验收归 [FEAT-015](../devops/FEAT-015-delivery.md)。
 
 ### 对象与入口
 

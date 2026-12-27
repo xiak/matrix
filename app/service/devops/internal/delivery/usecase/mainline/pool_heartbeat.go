@@ -102,14 +102,14 @@ func (l Ledger) recordRenewal(ctx context.Context, pool domain.PoolWorkload, bin
 // the short session only; never cache a previous allow, even for one cycle.
 func (l Ledger) heartbeatDecision(ctx context.Context, pool domain.PoolWorkload, c HeartbeatClaim) (iam.AuthorizationDecision, error) {
 	id, err := pool.ID()
-	spec, _ := port.PoolRole(iam.ActionDevOpsExecutorPoolHeartbeat)
+	spec, _ := port.WorkloadRole(iam.ActionDevOpsExecutorPoolHeartbeat)
 	b := c.Binding
 	if err != nil || iam.ValidateWorkloadRoleBinding(b) != nil || b.Status != iam.WorkloadRoleBindingActive ||
 		!spec.Recognizes(b.Template) || string(b.AccountID) != string(pool.Tenant) ||
 		b.Workload != (iam.ResourceReference{Kind: iam.ResourceDevOpsExecutorPool, ID: id}) {
 		return iam.AuthorizationDecision{}, domain.ErrPublicationDenied
 	}
-	d, err := l.PoolGrants.AuthorizePoolRole(ctx, b, iam.ActionDevOpsExecutorPoolHeartbeat)
+	d, err := l.Delegations.AuthorizeWorkload(ctx, b, iam.ActionDevOpsExecutorPoolHeartbeat)
 	if err != nil {
 		if errors.Is(err, port.ErrPermissionDenied) || errors.Is(err, port.ErrUnauthenticated) {
 			if saveErr := l.Renewals.BlockHeartbeat(ctx, pool, c); saveErr != nil {
@@ -149,7 +149,7 @@ func (l Ledger) RenewCapacity(ctx context.Context, pool domain.PoolWorkload) err
 }
 
 func (l Ledger) attestCapacity(ctx context.Context, pool domain.PoolWorkload, resumeVersion uint64) (*HeartbeatProof, error) {
-	if l.SalesClosed || l.PoolGrants == nil || !l.heartbeatConfigured(pool) {
+	if l.SalesClosed || l.Delegations == nil || !l.heartbeatConfigured(pool) {
 		return nil, domain.ErrPublicationDenied
 	}
 	claim, due, err := l.Renewals.ClaimHeartbeat(ctx, pool, resumeVersion)

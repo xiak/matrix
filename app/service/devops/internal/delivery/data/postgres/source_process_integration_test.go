@@ -890,6 +890,11 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 				req.Header.Set("Idempotency-Key", domain.ContentDigest(raw))
 			}
 		}
+		// Replay a single consent intent across an intervening pause. Even a
+		// caller updating expectedVersion must never resurrect a revoked role.
+		if c, ok := data.(mainline.RouteDelegationCommand); ok && c.Action == "BIND" {
+			req.Header.Set("Idempotency-Key", domain.ContentDigest([]byte("delivery-role-"+c.Workload)))
+		}
 		if method == http.MethodPost && strings.HasSuffix(path, "/cancel") {
 			req.Header.Set("If-Match", "\""+strconv.FormatUint(run.Status.ResourceVersion, 10)+"\"")
 			req.Header.Set("Idempotency-Key", domain.ContentDigest([]byte(path)))
@@ -1287,7 +1292,7 @@ func verifyRenewal(t *testing.T, ctx context.Context, live *nodeProbeProcesses, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := client.ResolvePoolBinding(ctx, "Bearer "+operator, iamv1.ResolveWorkloadRoleBindingRequest{Template: first.Template, Workload: observer.Workload})
+	resolved, err := client.ResolveWorkloadBinding(ctx, "Bearer "+operator, iamv1.ResolveWorkloadRoleBindingRequest{Template: first.Template, Workload: observer.Workload})
 	if err != nil || resolved.Binding == nil || resolved.Binding.ID != receipt.Binding || resolved.Binding.RoleID == observer.RoleID {
 		t.Fatal("role separation failed", err)
 	}
@@ -1296,7 +1301,7 @@ func verifyRenewal(t *testing.T, ctx context.Context, live *nodeProbeProcesses, 
 		b      iamv1.WorkloadRoleBinding
 		action iamv1.Action
 	}{{observer, iamv1.ActionDevOpsExecutorPoolHeartbeat}, {role, iamv1.ActionDevOpsExecutorPoolDiscover}} {
-		if d, e := client.AuthorizePoolRole(ctx, pair.b, pair.action); !errors.Is(e, port.ErrPermissionDenied) || d.Allowed {
+		if d, e := client.AuthorizeWorkload(ctx, pair.b, pair.action); !errors.Is(e, port.ErrPermissionDenied) || d.Allowed {
 			t.Fatal("mixed purpose granted", e)
 		}
 	}
@@ -1385,7 +1390,7 @@ func verifyRenewal(t *testing.T, ctx context.Context, live *nodeProbeProcesses, 
 	time.Sleep(11 * time.Second)
 	before := status()
 	live.afterSignature = func() { call(http.MethodPost, endpoint(), operator, revoke, 200) }
-	worker := mainline.Ledger{PoolGrants: client, Renewals: repo, Heartbeats: live}
+	worker := mainline.Ledger{Delegations: client, Renewals: repo, Heartbeats: live}
 	renewalErr := worker.RenewCapacity(ctx, pool)
 	if live.afterSignature != nil || !(errors.Is(renewalErr, port.ErrPermissionDenied) || errors.Is(renewalErr, port.ErrUnauthenticated)) {
 		t.Fatal("signature was not fenced by in-flight revocation", renewalErr)
@@ -1398,16 +1403,153 @@ func verifyRenewal(t *testing.T, ctx context.Context, live *nodeProbeProcesses, 
 		t.Fatal("a revoked attempt mutated capacity")
 	}
 	t.Log("signed response discarded after concurrent revocation; no automatic worker on the recovery API")
-	if d, e := client.AuthorizePoolRole(ctx, role, iamv1.ActionDevOpsExecutorPoolHeartbeat); e == nil || d.Allowed {
+	if d, e := client.AuthorizeWorkload(ctx, role, iamv1.ActionDevOpsExecutorPoolHeartbeat); e == nil || d.Allowed {
 		t.Fatal("revoked renewal remained usable")
 	}
-	if d, e := client.AuthorizePoolRole(ctx, observer, iamv1.ActionDevOpsExecutorPoolDiscover); e != nil || !d.Allowed {
+	if d, e := client.AuthorizeWorkload(ctx, observer, iamv1.ActionDevOpsExecutorPoolDiscover); e != nil || !d.Allowed {
 		t.Fatal("revoking renewal changed the observer", e)
 	}
 	if current := status(); current.Binding != "" || !current.ObservedAt.IsZero() {
 		t.Fatal("local registration survived revoke")
 	}
 	t.Logf("reauthenticated capacity renewed without a user for %s, last generation %d; observer retained", time.Since(start), s.Generation)
+}
+
+// Keep the user, service, and second service client on real, separate IAM
+// sessions. The caller logs the owner out and exercises slot takeover before
+// using a fresh owner session to pause and revoke the route.
+func verifyRouteDelegation(t *testing.T, ctx context.Context, iamAPI, pipelinePath, operator, foreign string, repo *devopspostgres.ControlPlaneRepository,
+	call func(string, string, string, any, int) []byte, grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment,
+	assignment domain.ExecutorCommand, target domain.DeliveryTarget, claim mainline.PoolDelegationPlan) func() func(string) {
+	t.Helper()
+	endpoint := pipelinePath + "/delivery-delegation"
+	read := func(actor, state string, version uint64) mainline.RouteDelegationPlan {
+		t.Helper()
+		raw := call(http.MethodGet, endpoint, actor, nil, 200)
+		var plan mainline.RouteDelegationPlan
+		if json.Unmarshal(raw, &plan) != nil || plan.Status != state || plan.Pipeline != sourceProcessPipelineID || plan.RepositoryBinding != sourceProcessBindingID ||
+			plan.Connection != sourceProcessConnectionID || plan.Executor != assignment.ExecutorID || plan.Profile != assignment.ProfileDigest ||
+			plan.Revision != assignment.Revision || plan.Version != version || plan.Repository != "team/freight" || plan.Package != "" || !bytes.Contains(raw, []byte(`"package":""`)) ||
+			plan.Target != target || target.Deployment == "" || plan.Seconds != 60 || plan.Permission != iamv1.ActionDevOpsRouteDiscover ||
+			plan.Template.ID != "devops.delivery-route-observer" || plan.Template.Version != 1 || !strings.HasPrefix(plan.Workload, "route-") ||
+			(state == "ACTIVE") != (plan.Binding != "") || bytes.Contains(raw, []byte("credential")) {
+			t.Fatal("unexpected delivery plan", state, version)
+		}
+		return plan
+	}
+	plan := read(operator, "UNBOUND", 1)
+	bind := mainline.RouteDelegationCommand{Action: "BIND", Version: 1, Workload: plan.Workload, TemplateDigest: plan.Template.ContentDigest}
+	call(http.MethodPost, endpoint, operator, bind, 403)
+	resource := iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsDeliveryRoute, ID: plan.Workload}
+	grant("proof-route-reader", iamv1.PolicyStatement{SID: "route", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRouteBind, iamv1.ActionDevOpsRouteUnbind},
+		Resources: []iamv1.PolicyResourceSelector{{Kind: resource.Kind, Match: iamv1.PolicyResourceExact, ID: resource.ID}}})
+	call(http.MethodPost, endpoint, foreign, bind, 409)
+	call(http.MethodPost, endpoint, operator, map[string]any{"action": "BIND", "expectedVersion": 1, "workloadId": plan.Workload, "templateDigest": bind.TemplateDigest, "bindingId": nil}, 400)
+	bad := bind
+	bad.Workload = claim.Workload
+	call(http.MethodPost, endpoint, operator, bad, 400)
+	bad = bind
+	bad.Version++
+	call(http.MethodPost, endpoint, operator, bad, 409)
+	bad = bind
+	bad.TemplateDigest = claim.Template.ContentDigest
+	call(http.MethodPost, endpoint, operator, bad, 409)
+	observe := func(actor string, command mainline.RouteDelegationCommand, paused bool) iamv1.WorkloadRoleBindingID {
+		t.Helper()
+		var result mainline.RouteDelegationReceipt
+		raw := call(http.MethodPost, endpoint, actor, command, 200)
+		if json.Unmarshal(raw, &result) != nil || result.Workload != plan.Workload || result.Status != iamv1.WorkloadRoleBindingActive || result.Binding == "" ||
+			result.Binding == claim.Binding || result.Verification != "VERIFIED" || result.Observation == nil || result.Observation.Version != command.Version ||
+			result.Observation.Paused != paused || result.Observation.Ready || bytes.Contains(raw, []byte("credential")) {
+			t.Fatal("unverified delivery path", result.Status, result.Verification)
+		}
+		return result.Binding
+	}
+	id := observe(operator, bind, false)
+	if observe(operator, bind, false) != id || read(operator, "ACTIVE", 1).Binding != id {
+		t.Fatal("inconsistent delivery consent")
+	}
+	check := mainline.RouteDelegationCommand{Action: "CHECK", Version: 1, Workload: plan.Workload, Binding: claim.Binding}
+	call(http.MethodPost, endpoint, operator, check, 409)
+	check.Binding = id
+	if observe(operator, check, false) != id {
+		t.Fatal("check changed binding")
+	}
+	client, err := iamhttp.NewClient(iamhttp.Config{Endpoint: iamAPI, ServiceCredential: sourceProcessSecret(t, sourceProcessServiceSecret)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := client.ResolveWorkloadBinding(ctx, "Bearer "+operator, iamv1.ResolveWorkloadRoleBindingRequest{Template: plan.Template, Workload: resource})
+	if err != nil || resolved.Binding == nil || resolved.Binding.ID != id {
+		t.Fatal("resolve delivery role", err)
+	}
+	binding := *resolved.Binding
+	auth, err := client.Authorize(ctx, port.AuthorizationRequest{Credential: "Bearer " + operator, Action: iamv1.ActionDevOpsPipelineRead, Resource: iamv1.ResourceReference{Kind: iamv1.ResourcePipeline, ID: string(plan.Pipeline)}, RequestID: "route-inspection", CorrelationID: "route-acceptance"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var route domain.DeliveryRoute
+	err = repo.WithinMainline(ctx, auth, func(tx mainline.Transaction, _ time.Time) error {
+		var err error
+		route, err = tx.DeliveryRoute(ctx)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := mainline.Ledger{Delegations: client, RouteReader: repo}
+	return func() func(string) {
+		if _, err := client.AuthorizeWorkload(ctx, binding, iamv1.ActionDevOpsExecutorPoolDiscover); !errors.Is(err, port.ErrPermissionDenied) {
+			t.Fatal("role crossed into pool", err)
+		}
+		changed := route
+		changed.Assignment.Enrollment.Destination.Repository = "team/packing"
+		if _, err := ledger.DiscoverDeliveryRoute(ctx, changed, binding); !errors.Is(err, domain.ErrPublicationDenied) {
+			t.Fatal("role changed destination", err)
+		}
+		changed = route
+		changed.Assignment.Enrollment.Target.Generation++
+		if _, err := ledger.DiscoverDeliveryRoute(ctx, changed, binding); !errors.Is(err, domain.ErrPublicationDenied) {
+			t.Fatal("role changed hosting generation", err)
+		}
+		if result, err := ledger.DiscoverDeliveryRoute(ctx, route, binding); err != nil || result.Version != 1 || result.Paused {
+			t.Fatal("role required user session", err)
+		}
+		t.Log("exact delivery role verified after logout, independent of pool grants")
+		return func(actor string) {
+			assignment.Expected, assignment.Paused = 1, true
+			call(http.MethodPost, pipelinePath+"/executor", actor, assignment, 200)
+			call(http.MethodPost, endpoint, actor, check, 409)
+			if _, err := ledger.DiscoverDeliveryRoute(ctx, route, binding); !errors.Is(err, mainline.ErrStale) {
+				t.Fatal("stale route version was usable", err)
+			}
+			if current := read(actor, "ACTIVE", 2); current.Binding != id || current.Workload != plan.Workload {
+				t.Fatal("pause changed route identity")
+			}
+			check.Version = 2
+			if observe(actor, check, true) != id {
+				t.Fatal("pause changed binding")
+			}
+			revoke := check
+			revoke.Action = "REVOKE"
+			for range 2 {
+				raw := call(http.MethodPost, endpoint, actor, revoke, 200)
+				var result mainline.RouteDelegationReceipt
+				if json.Unmarshal(raw, &result) != nil || result.Binding != id || result.Status != iamv1.WorkloadRoleBindingRevoked || result.Verification != "" || result.Observation != nil {
+					t.Fatal("route revoke granted access")
+				}
+			}
+			route.Assignment.Version, route.Assignment.Command = 2, assignment
+			if _, err := ledger.DiscoverDeliveryRoute(ctx, route, binding); !errors.Is(err, port.ErrPermissionDenied) {
+				t.Fatal("cached observer survived revocation", err)
+			}
+			call(http.MethodPost, endpoint, actor, check, 409)
+			bind.Version = 2
+			call(http.MethodPost, endpoint, actor, bind, 409)
+			read(actor, "UNBOUND", 2)
+			t.Log("prior assignment refused, paused route verified, cached peer and revoked intent refused")
+		}
+	}
 }
 
 func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, operator, foreign string, user iamv1.User, repo *devopspostgres.ControlPlaneRepository,
@@ -1432,6 +1574,7 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 	pool := domain.PoolWorkload{Tenant: sourceProcessTenantID, Connection: sourceProcessConnectionID, Owner: devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: string(owner)}, Pool: policy.ID, Signer: observation.Capacity.PublicKey}
 	var live *nodeProbeProcesses
 	if installation != nil && installation.signed != nil && installation.signed.socket == "" {
+		observation.Capacity.Hosting = true
 		installation.signed.prepare(t, &observation.Capacity, &policy)
 	} else if installation != nil {
 		live = startPoolNodes(t, ctx, pool, key, &observation.Capacity, &policy, installation)
@@ -1516,6 +1659,10 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipelineRun, Match: iamv1.PolicyResourceExact, ID: string(g.run.ID)}}},
 		)
 		registration := domain.Registration{PoolID: policy.ID, PoolVersion: policy.Version, CapacityDigest: observation.Capacity.Digest(), Executor: "freight-slot", RepositoryID: source.Spec.ExternalRepositoryID, Authorized: true, Repository: "team/freight"}
+		if live == nil {
+			// The assignment references a component. No hosting operation is granted.
+			registration.Target = domain.DeliveryTarget{Application: "checkout", Deployment: "freight-canary", Component: "freight", Generation: 2, Version: 3}
+		}
 		var profile domain.ExecutorProfile
 		if json.Unmarshal(call(http.MethodPost, path+"/register", operator, registration, 200), &profile) != nil || profile.Validate() != nil {
 			t.Fatal("register pooled executor")
@@ -1528,8 +1675,12 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 		if json.Unmarshal(call(http.MethodGet, pipelinePath, operator, nil, 200), &pipeline) != nil || pipeline.ActiveRevision == nil {
 			t.Fatal("load pipeline")
 		}
-		cmd := domain.ExecutorCommand{ExecutorID: profile.ID, ProfileDigest: profile.Digest(), Revision: pipeline.ActiveRevision.ContentDigest}
+		cmd := domain.ExecutorCommand{ExecutorID: profile.ID, ProfileDigest: profile.Digest(), Revision: pipeline.ActiveRevision.ContentDigest, Deploy: registration.Target.Deployment != ""}
 		call(http.MethodPost, pipelinePath+"/executor", operator, cmd, 200)
+		var afterLogout func() func(string)
+		if live == nil {
+			afterLogout = verifyRouteDelegation(t, ctx, iamAPI, pipelinePath, operator, foreign, repo, call, grant, cmd, registration.Target, claim)
+		}
 		var renewal mainline.PoolDelegationPlan
 		if live != nil {
 			renewal = bindOne("/pool-heartbeat", "proof-slot-renewal", iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind)
@@ -1579,6 +1730,7 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 			g.build(live, worker, false)
 			return
 		}
+		finishRoute := afterLogout()
 		runPath := api + "/v1/runs/" + string(g.run.ID)
 		var actor string
 		g.takeover(t, ctx, policy, func() func() devopsv1.PipelineRun {
@@ -1598,6 +1750,7 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 				t.Fatal("revoking claim revoked receipt")
 			}
 		})
+		finishRoute(actor)
 		return
 	}
 	var plan mainline.PoolDelegationPlan
@@ -1680,7 +1833,7 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolution, err := resolver.ResolvePoolBinding(ctx, "Bearer "+operator, iamv1.ResolveWorkloadRoleBindingRequest{
+	resolution, err := resolver.ResolveWorkloadBinding(ctx, "Bearer "+operator, iamv1.ResolveWorkloadRoleBindingRequest{
 		Template: plan.Template, Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsExecutorPool, ID: id},
 	})
 	if err != nil || resolution.Binding == nil || resolution.Binding.ID != receipt.Binding || resolution.AccountID != user.AccountID {
@@ -1720,7 +1873,7 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 	if err != nil {
 		t.Fatal(err)
 	}
-	ledger := mainline.Ledger{PoolGrants: client, PoolReader: repo}
+	ledger := mainline.Ledger{Delegations: client, PoolReader: repo}
 	if live != nil {
 		ledger.NodeReports = live
 	}

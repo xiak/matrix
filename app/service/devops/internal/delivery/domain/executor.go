@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"strings"
 	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
@@ -69,6 +70,37 @@ func (h ExecutorHeartbeat) Verify(now time.Time) error {
 }
 
 var ErrStaleAssignment = errors.New("executor assignment changed")
+
+// DeliveryRoute names one registered and assigned mainline path. Its
+// consent survives a pause. Scheduling still checks the exact assignment
+// version, including every pause or resumption, on each new observation.
+type DeliveryRoute struct {
+	Pool          PoolWorkload
+	RevisionID    devops.ResourceID
+	BindingID     devops.ResourceID
+	BindingDigest string
+	Assignment    Assignment
+}
+
+func (r DeliveryRoute) ID() (string, error) {
+	pool, err := r.Pool.ID()
+	a := r.Assignment
+	c, e := a.Command, a.Enrollment
+	d := e.Destination
+	if err != nil || e.Validate() != nil || d.Scope.TenantID != r.Pool.Tenant || e.PublicKey != r.Pool.Signer ||
+		devops.ValidateID("revision", string(r.RevisionID)) != nil || devops.ValidateID("binding", string(r.BindingID)) != nil ||
+		devops.ValidateDigest("bindingDigest", r.BindingDigest) != nil || devops.ValidateID("executor", string(c.ExecutorID)) != nil ||
+		devops.ValidateDigest("profile", c.ProfileDigest) != nil || a.Version == 0 || a.Version > devops.MaximumContractInteger || c.Expected+1 != a.Version ||
+		d.PipelineID != a.Pipeline || d.RevisionDigest != c.Revision || d.Package != c.Package || c.Deploy != (e.Target != (DeliveryTarget{})) {
+		return "", ErrPublicationDenied
+	}
+	// Enrollment binds project, revision, signing key, repository path,
+	// registry pin, package, target component and deployment precondition.
+	enrolled, _ := json.Marshal(e)
+	raw, _ := json.Marshal([8]string{"matrix.devops.delivery-route.v1", pool, string(r.RevisionID), string(r.BindingID),
+		r.BindingDigest, string(c.ExecutorID), c.ProfileDigest, ContentDigest(enrolled)})
+	return "route-" + strings.TrimPrefix(ContentDigest(raw), "sha256:"), nil
+}
 
 type ExecutorCommand struct {
 	ExecutorID    devops.ResourceID `json:"executorId"`

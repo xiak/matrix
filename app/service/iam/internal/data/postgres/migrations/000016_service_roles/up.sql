@@ -55,7 +55,7 @@ DO $service_role_template_registration$
 DECLARE seeds jsonb:=__SERVICE_ROLE_TEMPLATE_SEEDS__; seed jsonb;
 BEGIN
     IF jsonb_typeof(seeds)<>'array' OR jsonb_array_length(seeds)<>__SERVICE_ROLE_TEMPLATE_SEED_COUNT__
-       OR (SELECT count(*) FROM jsonb_array_elements(seeds) s WHERE s->>'retainedOnly'='false') NOT BETWEEN 1 AND 104 THEN
+       OR (SELECT count(*) FROM jsonb_array_elements(seeds) s WHERE s->>'retainedOnly'='false') NOT BETWEEN 1 AND __SERVICE_ROLE_TEMPLATE_LIST_LIMIT__ THEN
         RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='service role template catalog is invalid'; END IF;
     LOCK TABLE iam.service_role_templates IN SHARE ROW EXCLUSIVE MODE;
     FOR seed IN SELECT value FROM jsonb_array_elements(seeds) ORDER BY value->>'id',(value->>'version')::bigint LOOP
@@ -1305,7 +1305,7 @@ BEGIN
       FROM iam.service_role_templates published GROUP BY published.id) template
     JOIN iam.service_role_templates head
       ON head.id=template.id AND head.version=template.version AND head.status='ACTIVE';
-    IF jsonb_array_length(items)>104 THEN
+    IF jsonb_array_length(items)>__SERVICE_ROLE_TEMPLATE_LIST_LIMIT__ THEN
         RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='service role template directory exceeds its bound'; END IF;
     RETURN jsonb_build_object('apiVersion','iam.matrix.xiak.com/v1','kind','ServiceRoleTemplateList','items',items);
 END $function$;

@@ -750,6 +750,31 @@
     "read": "正在读取项目变更…"
   },
   "PipelineConsole": {
+    "deliveryDelegation": {
+      "title": "交付授权",
+      "close": "关闭交付授权",
+      "assignment": "{name} · 分配版本 v{version}",
+      "scope": "主干交付只读权限",
+      "hint": "绑定后，即使你退出登录，DevOps 仍可通过 {seconds} 秒的 IAM 会话读取已保存的配置。",
+      "package": "Go 构建入口",
+      "repository": "制品仓库",
+      "target": "托管目标",
+      "baseline": "基准代次 {generation} · 资源版本 {version}",
+      "none": "未配置",
+      "limits": "试读不访问 Zot 或应用托管。此委托不能执行任务、发布制品或部署应用。",
+      "bind": "确认委托 DevOps 读取「{name}」的交付配置？绑定后会试读一次。",
+      "revoke": "确认撤销「{name}」的交付只读权限？撤销后，DevOps 将无法通过此委托读取配置。",
+      "revoked": "已撤销此流水线的交付只读权限。",
+      "changed": "交付配置或授权已变更。请关闭弹窗，刷新流水线后重新核对。",
+      "version": "分配版本",
+      "connection": "连接状态",
+      "executor": "执行器",
+      "ready": "已就绪",
+      "notReady": "未就绪",
+      "repositoryBinding": "仓库绑定 ID",
+      "profile": "执行器配置摘要",
+      "registryPin": "制品仓库证书指纹"
+    },
     "poolVerification": {
       "title": "MR 验证授权",
       "close": "关闭 MR 验证授权",

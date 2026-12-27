@@ -246,7 +246,7 @@ func TestPoolResolutionRequiresBoundedConsistentReply(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(reply)
 			}))
 			defer server.Close()
-			got, err := newTestClient(t, server.URL).ResolvePoolBinding(t.Context(), "Bearer "+testSubjectCredential, q)
+			got, err := newTestClient(t, server.URL).ResolveWorkloadBinding(t.Context(), "Bearer "+testSubjectCredential, q)
 			if scenario == "unbound" || scenario == "active" {
 				if err != nil || got.Status != reply.Status || got.AccountID != b.AccountID || got.Template != b.Template || got.Workload != b.Workload || (got.Binding != nil) != (scenario == "active") || got.Binding != nil && *got.Binding != b {
 					t.Fatalf("invalid resolution %v, %v", got, err)
@@ -258,11 +258,31 @@ func TestPoolResolutionRequiresBoundedConsistentReply(t *testing.T) {
 	}
 }
 
-func TestPoolDiscoveryRequiresMatchingLiveRoleDecision(t *testing.T) {
+func TestWorkloadDiscoveryRequiresMatchingLiveRoleDecision(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	b := poolObserverBinding(at)
-	for _, scenario := range []string{"valid", "wrong tenant", "wrong issuer", "long lifetime", "future issuer", "stale issue", "replay", "wrong session", "wrong role", "different pool", "expired", "pre-issued", "offline"} {
-		t.Run(scenario, func(t *testing.T) {
+	pool := poolObserverBinding(at)
+	checkDiscoveryDecisions(t, pool, iamv1.ActionDevOpsExecutorPoolDiscover, at)
+	route := pool
+	route.Template.ID = "devops.delivery-route-observer"
+	route.Workload = iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsDeliveryRoute, ID: "route-" + strings.Repeat("3", 64)}
+	checkDiscoveryDecisions(t, route, iamv1.ActionDevOpsRouteDiscover, at)
+	for _, wrong := range []struct {
+		binding iamv1.WorkloadRoleBinding
+		action  iamv1.Action
+	}{
+		{route, iamv1.ActionDevOpsExecutorPoolDiscover}, {pool, iamv1.ActionDevOpsRouteDiscover}, {route, iamv1.ActionDevOpsRouteBind},
+	} {
+		client := newTestClient(t, "http://127.0.0.1:1")
+		if _, err := client.AuthorizeWorkload(context.Background(), wrong.binding, wrong.action); !errors.Is(err, port.ErrPermissionDenied) {
+			t.Fatal("cross-purpose workload accepted", err)
+		}
+	}
+}
+
+func checkDiscoveryDecisions(t *testing.T, b iamv1.WorkloadRoleBinding, action iamv1.Action, at time.Time) {
+	t.Helper()
+	for _, scenario := range []string{"valid", "wrong tenant", "wrong issuer", "long lifetime", "future issuer", "stale issue", "replay", "wrong session", "wrong role", "different workload", "expired", "pre-issued", "offline"} {
+		t.Run(string(action)+"/"+scenario, func(t *testing.T) {
 			session := iamv1.RoleSession{APIVersion: iamv1.APIVersion, Kind: "RoleSession", ID: "session-1", AccountID: b.AccountID, RoleID: b.RoleID,
 				SourceServicePrincipalID: "service-devops", Status: iamv1.SessionActive, IssuedAt: at, ExpiresAt: at.Add(time.Minute)}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -304,7 +324,7 @@ func TestPoolDiscoveryRequiresMatchingLiveRoleDecision(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(map[string]any{"outcome": "APPLIED", "session": issued, "credential": testSubjectCredential})
 				case "/v1/authorize":
 					var q iamv1.AuthorizationRequest
-					if r.Header.Get("Matrix-Subject-Credential") != testSubjectCredential || iamv1.DecodeRequest(r.Body, &q) != nil || q.Resource != b.Workload || q.Action != iamv1.ActionDevOpsExecutorPoolDiscover {
+					if r.Header.Get("Matrix-Subject-Credential") != testSubjectCredential || iamv1.DecodeRequest(r.Body, &q) != nil || q.Resource != b.Workload || q.Action != action {
 						t.Error("unexpected authorization scope")
 						w.WriteHeader(400)
 						return
@@ -317,7 +337,7 @@ func TestPoolDiscoveryRequiresMatchingLiveRoleDecision(t *testing.T) {
 						d.Subject.RoleSession.SessionID = "different"
 					case "wrong role":
 						d.Subject.ID = "different"
-					case "different pool":
+					case "different workload":
 						d.Resource.ID = "other"
 					case "expired":
 						d.DecidedAt = session.ExpiresAt
@@ -334,7 +354,7 @@ func TestPoolDiscoveryRequiresMatchingLiveRoleDecision(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			got, err := newTestClient(t, server.URL).AuthorizePoolRole(context.Background(), b, iamv1.ActionDevOpsExecutorPoolDiscover)
+			got, err := newTestClient(t, server.URL).AuthorizeWorkload(context.Background(), b, action)
 			if scenario == "valid" {
 				if err != nil || !got.Allowed || got.ID != "decision-one" {
 					t.Fatal("no grant", err)
@@ -406,7 +426,7 @@ func TestPoolSessionSharingNeverSharesDecisions(t *testing.T) {
 	client := newTestClient(t, server.URL)
 	var calls sync.WaitGroup
 	read := func() {
-		d, err := client.AuthorizePoolRole(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover)
+		d, err := client.AuthorizeWorkload(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover)
 		if err != nil || !d.Allowed || d.Subject.RoleSession.SessionID != "session-1" {
 			t.Errorf("first wave %v", err)
 		}
@@ -419,7 +439,7 @@ func TestPoolSessionSharingNeverSharesDecisions(t *testing.T) {
 	}
 	timeout, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	if d, err := client.AuthorizePoolRole(timeout, b, iamv1.ActionDevOpsExecutorPoolDiscover); err == nil || d.Allowed {
+	if d, err := client.AuthorizeWorkload(timeout, b, iamv1.ActionDevOpsExecutorPoolDiscover); err == nil || d.Allowed {
 		t.Fatal("canceled wait granted")
 	}
 	for range 15 {
@@ -431,16 +451,16 @@ func TestPoolSessionSharingNeverSharesDecisions(t *testing.T) {
 		t.Fatal("concurrent observations must only share issuance", exchanges.Load(), decisions.Load())
 	}
 	response.Store(401)
-	d, err := client.AuthorizePoolRole(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover)
+	d, err := client.AuthorizeWorkload(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover)
 	if err != nil || !d.Allowed || d.Subject.RoleSession.SessionID != "session-2" || exchanges.Load() != 2 || decisions.Load() != 18 {
 		t.Fatal("failed to exchange stale credential once", err)
 	}
 	response.Store(403)
-	if d, err = client.AuthorizePoolRole(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover); !errors.Is(err, port.ErrPermissionDenied) || d.Allowed || exchanges.Load() != 2 || decisions.Load() != 19 {
+	if d, err = client.AuthorizeWorkload(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover); !errors.Is(err, port.ErrPermissionDenied) || d.Allowed || exchanges.Load() != 2 || decisions.Load() != 19 {
 		t.Fatal("retried an explicit denial", err)
 	}
 	response.Store(401)
-	if d, err = client.AuthorizePoolRole(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover); !errors.Is(err, port.ErrUnauthenticated) || d.Allowed || exchanges.Load() != 3 || decisions.Load() != 20 {
+	if d, err = client.AuthorizeWorkload(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover); !errors.Is(err, port.ErrUnauthenticated) || d.Allowed || exchanges.Load() != 3 || decisions.Load() != 20 {
 		t.Fatal("retried a rejected fresh credential", err)
 	}
 }
@@ -493,13 +513,13 @@ func TestPoolObservationSpansRefresh(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err = client.AuthorizePoolRole(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover); err != nil {
+				if _, err = client.AuthorizeWorkload(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover); err != nil {
 					t.Fatal(err)
 				}
 				time.Sleep(49 * time.Second)
 				late := make(chan error, 1)
 				go func() {
-					_, err := client.AuthorizePoolRole(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover)
+					_, err := client.AuthorizeWorkload(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover)
 					late <- err
 				}()
 				synctest.Wait()
@@ -507,7 +527,7 @@ func TestPoolObservationSpansRefresh(t *testing.T) {
 				switch scenario {
 				case "refresh":
 					// New readers wait until the in-flight IAM call drains.
-					fresh, err := client.AuthorizePoolRole(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover)
+					fresh, err := client.AuthorizeWorkload(t.Context(), b, iamv1.ActionDevOpsExecutorPoolDiscover)
 					if err != nil || fresh.Subject.RoleSession.SessionID != "session-2" || <-late != nil || issued.Load() != 2 || reads.Load() != 3 {
 						t.Fatal("renewal rejected a valid observation or duplicated its decision", err)
 					}

@@ -15,7 +15,7 @@ import (
 // purpose. A late bind must not overwrite a revoke or a newer binding.
 func (r *ControlPlaneRepository) RecordVerificationGrant(ctx context.Context, p domain.PoolWorkload, b iam.WorkloadRoleBinding, action iam.Action) error {
 	id, err := p.ID()
-	role, ok := port.PoolRole(action)
+	role, ok := port.WorkloadRole(action)
 	if err != nil || !ok || !role.Recognizes(b.Template) || iam.ValidateWorkloadRoleBinding(b) != nil ||
 		b.Workload != (iam.ResourceReference{Kind: iam.ResourceDevOpsExecutorPool, ID: id}) || string(b.AccountID) != string(p.Tenant) {
 		return domain.ErrPublicationDenied

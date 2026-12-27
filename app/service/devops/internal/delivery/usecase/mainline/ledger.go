@@ -64,12 +64,13 @@ type Repository interface {
 }
 
 type Ledger struct {
+	RouteReader   RouteObservationReader
 	Verifications VerificationStore
 	Windows       VerificationScheduler
 	Renewals      HeartbeatStore
 	Heartbeats    HeartbeatGateway
 	NodeReports   NodeReports
-	PoolGrants    port.PoolDelegations
+	Delegations   port.WorkloadDelegations
 	PoolReader    PoolObservationReader
 	Actors        port.ProjectActors
 	Reviews       port.ProjectReviews

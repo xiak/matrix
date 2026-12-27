@@ -9,7 +9,7 @@ import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
 import { entryPattern, namePattern, setupClient, type Slot, type Stage, type ResourceChoice, type Location } from "../repositories/provisioning";
 import { canVerifyPoolResume, registrationClient, samePoolSettings, type Catalog, type PoolPolicy, type Registration } from "../repositories/registration";
-import { PoolDelegation } from "./PoolDelegation";
+import { PoolDelegation } from "./ExecutorDelegation";
 import styles from "./PipelineConsole.module.css";
 
 type Props = { routes: DeliveryRoutes; project: string; connections: ResourceChoice[]; hosting: boolean; canProvision: boolean; salesClosed: boolean; manage: boolean; tenant: string; credential: string; onClose: () => void; onReady: (result: Timeline) => void };

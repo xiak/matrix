@@ -42,7 +42,7 @@ func TestServiceRoleTemplateArchivePreservesPublishedConsentWithoutPublishingItA
 	directory, err := BuiltInServiceRoleTemplates()
 	archive, archiveErr := BuiltInServiceRoleTemplateArchive()
 	policies, profiles, policyErr := builtInServiceRolePolicyVersions()
-	if err != nil || archiveErr != nil || policyErr != nil || len(directory) != 5 || len(archive) != 14 || len(policies) != 3 {
+	if err != nil || archiveErr != nil || policyErr != nil || len(directory) != 6 || len(archive) != 19 || len(policies) != 3 {
 		t.Fatal("service role template archive is unavailable", err, archiveErr, policyErr)
 	}
 	if !slices.ContainsFunc(archive, func(item iamv1.ServiceRoleTemplate) bool {
@@ -68,6 +68,17 @@ func TestServiceRoleTemplateArchivePreservesPublishedConsentWithoutPublishingItA
 		previous := func(item iamv1.ServiceRoleTemplate) bool { return item.ID == id && item.ContentDigest == digest }
 		if !slices.ContainsFunc(archive, previous) || slices.ContainsFunc(directory, previous) {
 			t.Fatalf("profile 5 consent changed or offered to new callers for %s", id)
+		}
+	}
+	for id, digest := range map[iamv1.ServiceRoleTemplateID]string{
+		devOpsPoolClaimTemplateID:     "sha256:fc6278a7d3dd35da3dd007a4e79c90dda58212196a165876590eea078fc02002",
+		devOpsPoolHeartbeatTemplateID: "sha256:a7c03cb25a24d0de0d18ee6df3ccbfd8f569694f879ace3b056241a38a5e2730",
+		devOpsPoolObserverTemplateID:  "sha256:e4cccc8552c45ccfacc9c1b2deb83fd8e016d5e2af562b438f375fa5efda548f",
+		devOpsPoolReceiptTemplateID:   "sha256:2fde6672661d83b93741d1594fce40b6e984ac8a8e1aa4032b4bc9601fb131f4",
+	} {
+		previous := func(item iamv1.ServiceRoleTemplate) bool { return item.ID == id && item.ContentDigest == digest }
+		if !slices.ContainsFunc(archive, previous) || slices.ContainsFunc(directory, previous) {
+			t.Fatalf("profile 6 consent changed or offered to new callers for %s", id)
 		}
 	}
 	archive = slices.DeleteFunc(archive, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product != iamv1.ProductManagedService })
@@ -99,7 +110,7 @@ func TestServiceRoleTemplateArchivePreservesPublishedConsentWithoutPublishingItA
 	}
 }
 
-func TestDevOpsPoolRolesAreSinglePurpose(t *testing.T) {
+func TestDevOpsServiceRolesAreSinglePurpose(t *testing.T) {
 	templates, err := BuiltInServiceRoleTemplates()
 	if err != nil {
 		t.Fatal(err)
@@ -107,12 +118,14 @@ func TestDevOpsPoolRolesAreSinglePurpose(t *testing.T) {
 	for _, want := range []struct {
 		id                   iamv1.ServiceRoleTemplateID
 		version              uint64
+		resource             iamv1.ResourceKind
 		action, bind, unbind iamv1.Action
 	}{
-		{devOpsPoolObserverTemplateID, 4, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind},
-		{devOpsPoolHeartbeatTemplateID, 3, iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind},
-		{devOpsPoolClaimTemplateID, 2, iamv1.ActionDevOpsExecutorPoolClaim, iamv1.ActionDevOpsExecutorPoolClaimBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind},
-		{devOpsPoolReceiptTemplateID, 2, iamv1.ActionDevOpsExecutorPoolReceipt, iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind},
+		{devOpsRouteObserverTemplateID, 1, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteDiscover, iamv1.ActionDevOpsRouteBind, iamv1.ActionDevOpsRouteUnbind},
+		{devOpsPoolObserverTemplateID, 5, iamv1.ResourceDevOpsExecutorPool, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind},
+		{devOpsPoolHeartbeatTemplateID, 4, iamv1.ResourceDevOpsExecutorPool, iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind},
+		{devOpsPoolClaimTemplateID, 3, iamv1.ResourceDevOpsExecutorPool, iamv1.ActionDevOpsExecutorPoolClaim, iamv1.ActionDevOpsExecutorPoolClaimBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind},
+		{devOpsPoolReceiptTemplateID, 3, iamv1.ResourceDevOpsExecutorPool, iamv1.ActionDevOpsExecutorPoolReceipt, iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind},
 	} {
 		index := slices.IndexFunc(templates, func(item iamv1.ServiceRoleTemplate) bool { return item.ID == want.id })
 		if index < 0 {
@@ -124,7 +137,7 @@ func TestDevOpsPoolRolesAreSinglePurpose(t *testing.T) {
 			template.Spec.MaxSessionDurationSeconds != 60 || template.Spec.PolicyVersion.VersionID != ceiling.ID ||
 			template.Spec.PolicyVersion.ContentDigest != ceiling.ContentDigest || len(ceiling.Document.Statements) != 1 ||
 			!slices.Equal(ceiling.Document.Statements[0].Actions, []iamv1.Action{want.action}) ||
-			!slices.Equal(template.Spec.Workloads, []iamv1.ServiceRoleWorkloadSpec{{ResourceKind: iamv1.ResourceDevOpsExecutorPool, BindAction: want.bind, UnbindAction: want.unbind}}) {
+			!slices.Equal(template.Spec.Workloads, []iamv1.ServiceRoleWorkloadSpec{{ResourceKind: want.resource, BindAction: want.bind, UnbindAction: want.unbind}}) {
 			t.Fatal("expanded pool delegation", want.id, err)
 		}
 	}
@@ -135,9 +148,10 @@ func TestServiceRoleTemplateCatalogReturnsIsolatedCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	original := first[0].Spec.Workloads[0].ResourceKind
 	first[0].Spec.Workloads[0].ResourceKind = iamv1.ResourceApplication
 	second, err := BuiltInServiceRoleTemplates()
-	if err != nil || second[0].Spec.Workloads[0].ResourceKind != iamv1.ResourceDevOpsExecutorPool {
+	if err != nil || second[0].Spec.Workloads[0].ResourceKind != original {
 		t.Fatal("caller mutation changed the release-owned service role template")
 	}
 }

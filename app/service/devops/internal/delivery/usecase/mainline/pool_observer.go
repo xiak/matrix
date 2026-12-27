@@ -73,7 +73,7 @@ func (l Ledger) poolIdentity(ctx context.Context, a port.Authorization, connecti
 	if port.ValidateAuthorizationForRequest(a, action, iam.ResourceSourceConnection, connection) != nil || a.Subject.Kind != devops.SubjectUser {
 		return identity, domain.ErrPublicationDenied
 	}
-	if l.PoolGrants == nil || l.PoolReader == nil {
+	if l.Delegations == nil || l.PoolReader == nil {
 		return identity, port.ErrAuthorizationUnavailable
 	}
 	err := l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
@@ -100,7 +100,7 @@ func (l Ledger) PlanPoolRole(ctx context.Context, a port.Authorization, connecti
 	if err != nil {
 		return plan, err
 	}
-	template, err := l.PoolGrants.PoolTemplate(ctx, credential, purpose)
+	template, err := l.Delegations.WorkloadTemplate(ctx, credential, purpose)
 	if err != nil {
 		return plan, err
 	}
@@ -127,11 +127,11 @@ func (l Ledger) PlanPoolRole(ctx context.Context, a port.Authorization, connecti
 }
 
 func (l Ledger) resolvePoolBinding(ctx context.Context, credential string, pool domain.PoolWorkload, id string, template iam.ServiceRoleTemplateReference, purpose iam.Action) (iam.WorkloadRoleBindingResolution, error) {
-	role, ok := port.PoolRole(purpose)
-	if !ok || role.Template != template.ID || template.Version != role.CurrentVersion() {
+	role, ok := port.WorkloadRole(purpose)
+	if !ok || role.ResourceKind() != iam.ResourceDevOpsExecutorPool || role.Template != template.ID || template.Version != role.CurrentVersion() {
 		return iam.WorkloadRoleBindingResolution{}, port.ErrAuthorizationUnavailable
 	}
-	current, err := l.exactPoolBinding(ctx, credential, pool, id, template)
+	current, err := l.exactWorkloadBinding(ctx, credential, pool.Tenant, iam.ResourceReference{Kind: iam.ResourceDevOpsExecutorPool, ID: id}, template)
 	if err != nil || current.Binding != nil {
 		return current, err
 	}
@@ -142,7 +142,7 @@ func (l Ledger) resolvePoolBinding(ctx context.Context, credential string, pool 
 		if !ok {
 			return current, nil
 		}
-		result, err := l.exactPoolBinding(ctx, credential, pool, id, previous)
+		result, err := l.exactWorkloadBinding(ctx, credential, pool.Tenant, iam.ResourceReference{Kind: iam.ResourceDevOpsExecutorPool, ID: id}, previous)
 		if err != nil || result.Binding != nil {
 			return result, err
 		}
@@ -150,13 +150,13 @@ func (l Ledger) resolvePoolBinding(ctx context.Context, credential string, pool 
 	}
 }
 
-func (l Ledger) exactPoolBinding(ctx context.Context, credential string, pool domain.PoolWorkload, id string, template iam.ServiceRoleTemplateReference) (iam.WorkloadRoleBindingResolution, error) {
-	q := iam.ResolveWorkloadRoleBindingRequest{Template: template, Workload: iam.ResourceReference{Kind: iam.ResourceDevOpsExecutorPool, ID: id}}
-	r, err := l.PoolGrants.ResolvePoolBinding(ctx, credential, q)
+func (l Ledger) exactWorkloadBinding(ctx context.Context, credential string, tenant devops.TenantID, workload iam.ResourceReference, template iam.ServiceRoleTemplateReference) (iam.WorkloadRoleBindingResolution, error) {
+	q := iam.ResolveWorkloadRoleBindingRequest{Template: template, Workload: workload}
+	r, err := l.Delegations.ResolveWorkloadBinding(ctx, credential, q)
 	if err != nil {
 		return iam.WorkloadRoleBindingResolution{}, err
 	}
-	if iam.ValidateWorkloadRoleBindingResolution(r) != nil || r.AccountID != iam.AccountID(pool.Tenant) || r.Workload != q.Workload || r.Template != template || (r.Binding != nil && !poolReference(string(r.Binding.ID), "wrb-")) {
+	if iam.ValidateWorkloadRoleBindingResolution(r) != nil || r.AccountID != iam.AccountID(tenant) || r.Workload != q.Workload || r.Template != template || (r.Binding != nil && !poolReference(string(r.Binding.ID), "wrb-")) {
 		return iam.WorkloadRoleBindingResolution{}, port.ErrAuthorizationUnavailable
 	}
 	return r, nil
@@ -172,11 +172,11 @@ func poolReference(value, prefix string) bool {
 func (l Ledger) DelegatePoolRole(ctx context.Context, a port.Authorization, connection devops.ResourceID, credential, key string, cmd PoolDelegationCommand, purpose iam.Action) (PoolDelegationReceipt, error) {
 	var out PoolDelegationReceipt
 	bind := cmd.Action == "BIND"
-	role, known := port.PoolRole(purpose)
+	role, known := port.WorkloadRole(purpose)
 	renewal := purpose == iam.ActionDevOpsExecutorPoolHeartbeat
 	check := cmd.Action == "CHECK" && purpose == iam.ActionDevOpsExecutorPoolDiscover
 	resume := cmd.Action == "RESUME" && renewal
-	if !known {
+	if !known || role.ResourceKind() != iam.ResourceDevOpsExecutorPool {
 		return out, domain.ErrInvalidFlow
 	}
 	if (bind && (cmd.Binding != "" || iam.ValidateDigest("templateDigest", cmd.TemplateDigest) != nil)) ||
@@ -209,7 +209,7 @@ func (l Ledger) DelegatePoolRole(ctx context.Context, a port.Authorization, conn
 		}
 	}
 	if check || resume {
-		template, err := l.PoolGrants.PoolTemplate(ctx, credential, purpose)
+		template, err := l.Delegations.WorkloadTemplate(ctx, credential, purpose)
 		if err != nil {
 			return out, err
 		}
@@ -222,7 +222,7 @@ func (l Ledger) DelegatePoolRole(ctx context.Context, a port.Authorization, conn
 		}
 		if resume {
 			// A fresh USER decision is required even for an existing binding.
-			grant, err := l.PoolGrants.Authorize(ctx, port.AuthorizationRequest{Credential: credential, Action: role.Bind, Resource: r.Workload,
+			grant, err := l.Delegations.Authorize(ctx, port.AuthorizationRequest{Credential: credential, Action: role.Bind, Resource: r.Workload,
 				RequestID: "resume-" + rand.Text(), CorrelationID: a.CorrelationID})
 			if err != nil {
 				return out, err
@@ -259,7 +259,7 @@ func (l Ledger) DelegatePoolRole(ctx context.Context, a port.Authorization, conn
 	}
 	var binding iam.WorkloadRoleBinding
 	if bind {
-		template, err := l.PoolGrants.PoolTemplate(ctx, credential, purpose)
+		template, err := l.Delegations.WorkloadTemplate(ctx, credential, purpose)
 		if err != nil {
 			return out, err
 		}
@@ -275,7 +275,10 @@ func (l Ledger) DelegatePoolRole(ctx context.Context, a port.Authorization, conn
 				return out, ErrStale
 			}
 		}
-		binding, err = l.PoolGrants.BindPoolRole(ctx, credential, iam.CreateWorkloadRoleBindingRequest{IdempotencyKey: intent, Template: template.Reference(), Authorization: request})
+		binding, err = l.Delegations.BindWorkloadRole(ctx, credential, iam.CreateWorkloadRoleBindingRequest{IdempotencyKey: intent, Template: template.Reference(), Authorization: request})
+		if errors.Is(err, port.ErrBindingConflict) {
+			return out, ErrStale
+		}
 		if err != nil {
 			return out, err
 		}
@@ -285,7 +288,7 @@ func (l Ledger) DelegatePoolRole(ctx context.Context, a port.Authorization, conn
 		if purpose != iam.ActionDevOpsExecutorPoolDiscover {
 			// IAM can replay an immutable command receipt after revocation.
 			// Never persist a stale receipt over a newer active registration.
-			current, err := l.exactPoolBinding(ctx, credential, pool, id, template.Reference())
+			current, err := l.exactWorkloadBinding(ctx, credential, pool.Tenant, iam.ResourceReference{Kind: iam.ResourceDevOpsExecutorPool, ID: id}, template.Reference())
 			if err != nil {
 				return out, err
 			}
@@ -294,8 +297,8 @@ func (l Ledger) DelegatePoolRole(ctx context.Context, a port.Authorization, conn
 			}
 		}
 	} else {
-		binding, err = l.PoolGrants.RevokePoolRole(ctx, credential, cmd.Binding, iam.RevokeWorkloadRoleBindingRequest{IdempotencyKey: intent, ResourceVersion: 1, Authorization: request})
-		if errors.Is(err, port.ErrPoolBindingConflict) {
+		binding, err = l.Delegations.RevokeWorkloadRole(ctx, credential, cmd.Binding, iam.RevokeWorkloadRoleBindingRequest{IdempotencyKey: intent, ResourceVersion: 1, Authorization: request})
+		if errors.Is(err, port.ErrBindingConflict) {
 			return out, ErrStale
 		}
 		if err != nil {
@@ -343,7 +346,7 @@ func (l Ledger) DiscoverPool(ctx context.Context, pool domain.PoolWorkload, bind
 		string(binding.AccountID) != string(pool.Tenant) || binding.Workload != (iam.ResourceReference{Kind: iam.ResourceDevOpsExecutorPool, ID: id}) {
 		return empty, domain.ErrPublicationDenied
 	}
-	if l.PoolGrants == nil || l.PoolReader == nil {
+	if l.Delegations == nil || l.PoolReader == nil {
 		return empty, port.ErrAuthorizationUnavailable
 	}
 	state, err := l.readAuthorizedPool(ctx, pool, binding)
@@ -382,7 +385,7 @@ func (l Ledger) DiscoverPool(ctx context.Context, pool domain.PoolWorkload, bind
 
 func (l Ledger) readAuthorizedPool(ctx context.Context, pool domain.PoolWorkload, binding iam.WorkloadRoleBinding) (PoolObservation, error) {
 	var empty PoolObservation
-	decision, err := l.PoolGrants.AuthorizePoolRole(ctx, binding, iam.ActionDevOpsExecutorPoolDiscover)
+	decision, err := l.Delegations.AuthorizeWorkload(ctx, binding, iam.ActionDevOpsExecutorPoolDiscover)
 	if err != nil {
 		return empty, err
 	}
