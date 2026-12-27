@@ -3,8 +3,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import {
-  Check, CircleDashed, Clock3, Files, GitCommitHorizontal, GitPullRequest, History, LockKeyhole,
-  Minus, RotateCcw, SquareTerminal, X
+  CheckCircle2, CircleDashed, CircleX, Clock3, Files, GitCommitHorizontal, GitPullRequest, History, LockKeyhole,
+  Minus, RotateCcw, SquareTerminal
 } from "lucide-react";
 import { Alert, Badge, Button, EmptyState, NativeSelect, SearchInput, Spinner } from "@ui/xiak";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
@@ -21,7 +21,7 @@ type Props = {
   onExpired: () => void;
 };
 
-const stageIcons = { SUCCEEDED: Check, RUNNING: CircleDashed, FAILED: X, CANCELLED: Minus,
+const stageIcons = { SUCCEEDED: CheckCircle2, RUNNING: CircleDashed, FAILED: CircleX, CANCELLED: Minus,
   WAITING: Clock3, SKIPPED: Minus, BLOCKED: LockKeyhole };
 
 function statusOf(flow: ChangeFlow, item?: Delivery) {
@@ -78,7 +78,7 @@ export function DeliveryWorkbench(props: Props) {
   const search = query.trim().toLowerCase();
   const matches = rows.filter(({ flow, item, status }) => (!filter || filter === status) &&
     (!search || [`mr #${flow.changeNumber}`, flow.runId, flow.headCommit, item?.candidate.mergeCommit,
-      item?.artifact?.manifestDigest].some((key) => key?.includes(search))));
+      item?.artifact?.manifestDigest].some((key) => key?.toLowerCase().includes(search))));
   const selected = matches.find(({ flow }) => flow.runId === selection) ?? matches[0];
   const currentId = selected?.flow.runId;
   useLayoutEffect(() => {
@@ -118,7 +118,7 @@ export function DeliveryWorkbench(props: Props) {
             <Button variant="ghost" className={styles.row} aria-pressed={active} data-run-id={flow.runId}
               aria-label={`MR #${flow.changeNumber} · ${t(status)} · ${flow.headCommit.slice(0, 8)} · ${flow.runId.slice(-8)}`}
               tabIndex={active ? 0 : -1} onClick={() => setSelection(flow.runId)}>
-              <span><strong>MR #{flow.changeNumber}</strong><Outcome value={status} /></span>
+              <span><strong><GitPullRequest aria-hidden />MR #{flow.changeNumber}</strong><Outcome value={status} /></span>
               <span><code title={flow.headCommit}>{flow.headCommit.slice(0, 8)}</code>
                 <time dateTime={flow.updatedAt}>{new Date(flow.updatedAt).toLocaleString(locale,
                   { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time></span>
@@ -154,6 +154,12 @@ function RunDetails({ flow, item, status, timeline, pending, onRollback, readLog
   const handoff = receipt?.handoff;
   const fromGeneration = active === "ROLLBACK" ? deployment?.handoff?.generation : handoff?.sourceGeneration;
   const artifact = item?.artifact;
+  const observed = {
+    CHECK: flow.completedAt,
+    PUBLISH: flow.history.find(({ phase }) => phase === "PUBLISHED")?.observedAt,
+    DEPLOY: deployment?.observedAt,
+    ROLLBACK: rollback?.observedAt
+  };
   const isLatest = item && item === timeline.deliveries[0];
   return <section className={styles.detail} data-flow-id={flow.runId} aria-label={t("runDetails")}>
     <div className={styles.heading}>
@@ -164,20 +170,29 @@ function RunDetails({ flow, item, status, timeline, pending, onRollback, readLog
     <ol className={styles.stages} aria-label={t("stages")} onKeyDown={moveSelection}>
       {flow.stages.map(({ key, state }) => {
         const Icon = stageIcons[state];
-        return <li key={key}>
+        const at = key === "MERGE" || key === "BUILD" ? undefined : observed[key];
+        return <li key={key} data-result={state}>
           <Button variant="ghost" className={styles.stage} data-stage={key} data-state={state}
             aria-label={`${t(`stage.${key}`)} ${t(`stageState.${state}`)}`}
             aria-pressed={active === key} tabIndex={active === key ? 0 : -1} onClick={() => setChoice(key)}>
-            <span className={styles.node}><Icon aria-hidden /></span>
-            <strong>{t(`stage.${key}`)}</strong>
-            <span className={styles.state}>{t(`stageState.${state}`)}</span>
+            <strong><Icon aria-hidden />{t(`stage.${key}`)}</strong>
+            <span className={styles.node} title={t(`stageState.${state}`)}>
+              <Icon aria-hidden />
+              {state !== "SUCCEEDED" ? t(`stageState.${state}`) : at ?
+                <time dateTime={at} title={date(at)}>{new Date(at).toLocaleTimeString(locale, { hourCycle: "h23" })}</time> :
+                key === "BUILD" && item ? t("attemptNumber", { count: item.attempt }) :
+                key === "MERGE" && item ? <code title={item.candidate.mergeCommit}>{item.candidate.mergeCommit.slice(0, 7)}</code> :
+                t("stageState.SUCCEEDED")}
+            </span>
           </Button>
         </li>;
       })}
     </ol>
     {flow.reason && <p className={styles.reason} role="status">{t(`reasons.${flow.reason}`)}</p>}
     <div className={styles.inspect} data-step={active}>
-      <div className={styles.caption}><Files aria-hidden /><strong>{t(`stage.${active}`)}</strong></div>
+      <div className={styles.caption}><Files aria-hidden /><strong>{t(`stage.${active}`)}</strong>
+        <span>{t(`stageState.${flow.stages.find(({ key }) => key === active)!.state}`)}</span>
+      </div>
       <dl className={styles.facts}>
         {active === "CHECK" && <>
           <dt>{t("checks")}</dt><dd>{t(flow.checkState)}</dd>
@@ -209,17 +224,19 @@ function RunDetails({ flow, item, status, timeline, pending, onRollback, readLog
         <Badge status="info">{t("rollbackQueued")}</Badge> : !pending &&
         <Rollback key={item.version} handoff={item.handoff} target={target} online={timeline.executor.online}
           confirm={() => onRollback(flow.runId)} />)}
-    <details className={styles.trace}>
-      <summary>{t("identifiers")}</summary>
-      <dl className={styles.facts}>
-        <dt>{t("run")}</dt><dd><code>{flow.runId}</code></dd>
-        {flow.replayOfRunId && <><dt>{t("sourceRun")}</dt><dd><code>{flow.replayOfRunId}</code></dd></>}
-        <dt>{t("head")}</dt><dd><code>{flow.headCommit}</code></dd>
-        <dt>{t("pipelineRevision")}</dt><dd><code>{flow.revisionDigest}</code></dd>
-        {artifact && <><dt>{t("version")}</dt><dd><code>{artifact.id}</code></dd></>}
-      </dl>
-    </details>
-    {!pending && <RunLog runId={flow.runId} readLog={readLog} onExpired={onExpired} />}
+    <div className={styles.tools}>
+      <details className={styles.trace}>
+        <summary>{t("identifiers")}</summary>
+        <dl className={styles.facts}>
+          <dt>{t("run")}</dt><dd><code>{flow.runId}</code></dd>
+          {flow.replayOfRunId && <><dt>{t("sourceRun")}</dt><dd><code>{flow.replayOfRunId}</code></dd></>}
+          <dt>{t("head")}</dt><dd><code>{flow.headCommit}</code></dd>
+          <dt>{t("pipelineRevision")}</dt><dd><code>{flow.revisionDigest}</code></dd>
+          {artifact && <><dt>{t("version")}</dt><dd><code>{artifact.id}</code></dd></>}
+        </dl>
+      </details>
+      {!pending && <RunLog runId={flow.runId} readLog={readLog} onExpired={onExpired} />}
+    </div>
     {flow.history.length > 0 && <div className={styles.receipts}>
       <div className={styles.caption}><History aria-hidden /><strong>{t("history")}</strong></div>
       <ol aria-label={t("history")}>
