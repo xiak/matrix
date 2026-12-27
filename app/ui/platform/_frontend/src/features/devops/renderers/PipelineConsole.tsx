@@ -178,7 +178,8 @@ function Workspace({ view = "overview", routes, tenant, credential, directory, p
     {result && <>
       <div className={styles.context}>
         <strong>{result.projectId} / {result.pipelineId}</strong>
-        {(!slot || slot.ready) && <Badge status={result.enrollment ? "success" : "neutral"}>{result.enrollment ? t("enabled") : t("disabled")}</Badge>}
+        {result.deploymentHeld ? <Badge status="info">{t("JOINT_RELEASE_PENDING")}</Badge> :
+          (!slot || slot.ready) && <Badge status={result.enrollment ? "success" : "neutral"}>{result.enrollment ? t("enabled") : t("disabled")}</Badge>}
         {slot && <section className={styles.executor} aria-label={t("executor")}>
           <Button variant="ghost" size="small" aria-expanded={showConfig} onClick={() => setExpanded(!showConfig)}>
             {slot.id}<ChevronDown aria-hidden />

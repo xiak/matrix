@@ -26,7 +26,7 @@ const stageIcons = { SUCCEEDED: CheckCircle2, RUNNING: CircleDashed, FAILED: Cir
 
 function statusOf(flow: ChangeFlow, item?: Delivery) {
   switch (flow.reason) {
-    case "REPLAY_ONLY": case "REVISION_CHANGED": case "NOT_ENROLLED": case "AWAITING_MERGE":
+    case "REPLAY_ONLY": case "REVISION_CHANGED": case "NOT_ENROLLED": case "AWAITING_MERGE": case "JOINT_RELEASE_PENDING":
     case "EXECUTOR_PAUSED": case "EXECUTOR_OFFLINE": case "EXECUTOR_NOT_READY": case "ROLLBACK_REQUESTED":
       return flow.reason;
     default: return item?.phase ?? flow.checkState;

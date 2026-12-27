@@ -172,7 +172,7 @@
   gap: .625rem;
 }
 .masthead { justify-content: flex-start; gap: .5rem 1.25rem; }
-.masthead > button { margin-inline-start: auto; }
+.masthead > button:first-of-type { margin-inline-start: auto; }
 .masthead .project { gap: .5rem; }
 .masthead .project .line { gap: .375rem; font-size: var(--xiak-font-size-small); }
 .masthead .project .line button span { display: none; }
@@ -219,12 +219,14 @@
 .compact { display: none; }
 @container (max-width: 58rem) {
   .masthead { gap: .5rem .75rem; }
-  .masthead .project .line > span, .masthead > button span { display: none; }
+  .masthead .project .line > span, .masthead > button:last-child span { display: none; }
 }
 @container (max-width: 46rem) {
   .masthead .project { order: 2; width: 100%; }
   .masthead .project .select { max-width: 100%; }
-  .masthead > button span { display: none; }
+  .masthead > button:last-child span { display: none; }
+  .masthead .line:first-child > [data-status] { display: none; }
+  .masthead > button { padding-inline: .25rem; }
   .masthead .tabs { order: 1; width: 100%; gap: .25rem; }
   .masthead .tabs button { flex: 1 1 auto; padding-inline: .25rem; }
   .project { gap: .375rem; }

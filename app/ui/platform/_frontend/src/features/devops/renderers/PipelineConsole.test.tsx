@@ -68,6 +68,18 @@ it("correlates the MR with the immutable artifact and renders log output as text
   expect(screen.queryByText("<b>private output</b>")).toBeNull();
 });
 
+it("distinguishes published artifacts held for a joint release in the status filter and deployment step", async () => {
+  const held = { ...flow, reason: "JOINT_RELEASE_PENDING", stages: stages("SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "BLOCKED") };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ ...state, deploymentHeld: true, flows: [held] })));
+  render(view());
+  load();
+  const filter = await screen.findByRole("combobox", { name: /运行状态|Run status/ });
+  fireEvent.change(filter, { target: { value: "JOINT_RELEASE_PENDING" } });
+  expect(screen.getByRole("button", { name: /MR #23/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /部署 受阻|Deploy Blocked/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByText(/已启用自动发布|Automatic delivery enabled/)).toBeNull();
+});
+
 it("blocks paths, foreign receipts and expired sessions without retaining the previous success", async () => {
   const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state))
     .mockResolvedValueOnce(Response.json({ ...state, enrollment: { destination: { ...destination, scope: { tenantId: "foreign" } } } }))
@@ -252,7 +264,7 @@ it("keeps rollback on the newest delivery only and clears the workbench when ref
 
 it("requires a bounded, complete workbench response on the combined gateway without a machine fallback", async () => {
   const bad = [
-    { projectId: "other" }, { flows: undefined }, { flows: [] }, { flows: [flow, flow] },
+    { projectId: "other" }, { deploymentHeld: "true" }, { flows: undefined }, { flows: [] }, { flows: [flow, flow] },
     { flows: Array(49).fill(flow) }, { checks: [...state.checks, ...state.checks] },
     ...[{ changeNumber: 24 }, { reason: "DIAGNOSTIC" }, { revisionDigest: "sha256:" + "9".repeat(64) },
       { checkState: "QUEUED" }, { completedAt: "unknown" }, { history: [] },

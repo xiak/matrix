@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Boxes, GitBranch, Layers3, Plus, RefreshCw, Server } from "lucide-react";
+import { Boxes, GitBranch, Layers3, Plus, RefreshCw, Server, Workflow } from "lucide-react";
 import { NativeSelect, Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
@@ -11,6 +11,7 @@ import { type DeliveryRoutes, installedRoutes } from "../repositories/delivery";
 import PipelineConsole from "./PipelineConsole";
 import styles from "./PipelineConsole.module.css";
 
+const ReleaseComposer = lazy(() => import("./ReleaseComposer"));
 type View = "overview" | "pipelines" | "environments";
 type WorkspaceProps = {
   view?: View; changeView?: (view: View) => void;
@@ -29,6 +30,8 @@ export default function DevOpsWorkspace(props: WorkspaceProps) {
 
 function Workspace({ view = "overview", changeView, routes = installedRoutes, tenant, credential, version, salesClosed, git, zot, hosting, canProvision }: WorkspaceProps) {
   const t = useTranslations("PipelineConsole");
+  const composer = useTranslations("ReleaseFlow");
+  const [composing, setComposing] = useState(false);
   const expire = useExpireEffectiveCredential();
   const [directory, setDirectory] = useState<Directory>();
   const [problem, setProblem] = useState<Failure>();
@@ -98,6 +101,14 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     } finally { clearTimeout(timer); action.current = null; setOpening(false); }
   };
   const active = Boolean(directory?.projects.length);
+  const selected = directory?.projects.find((p) => p.id === project);
+  if (composing && directory && selected && view !== "environments") {
+    return <Suspense fallback={<p role="status">{t("loadingWorkspace")}</p>}>
+      <ReleaseComposer key={project} routes={routes} credential={credential} project={selected}
+        pipelines={directory.pipelines.filter((p) => p.projectId === project)} salesClosed={salesClosed}
+        onExpired={expire} onBack={() => setComposing(false)} />
+    </Suspense>;
+  }
   const connected = Boolean(directory?.connections.length);
   const linked = routes.devops !== installedRoutes.devops;
   const products = [[GitBranch, "Gitea", git, linked], [Boxes, "Zot", zot, linked], [Server, t("hosting"), hosting, false]] as const;
@@ -131,6 +142,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           key={tab} variant="ghost" aria-current={view === tab ? "page" : undefined}
           onClick={() => changeView(tab)}>{t(`views.${tab}`)}</Button>)}
       </nav>}
+      {selected && view !== "environments" && <Button data-action="compose" size="small" variant="secondary"
+        disabled={opening || !!partial.pipelines} onClick={() => setComposing(true)}><Workflow aria-hidden />{composer("title")}</Button>}
       <Button variant="ghost" disabled={opening || (!directory && !problem)} onClick={refresh} aria-label={t("reloadResources")} title={t("reloadResources")}>
         <RefreshCw aria-hidden /><span>{t("reloadResources")}</span>
       </Button>
