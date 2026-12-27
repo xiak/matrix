@@ -188,6 +188,30 @@ func TestDefinitiveExecutorAbsenceAndInvalidReceiptFailClosed(t *testing.T) {
 	}
 }
 
+func TestUnsignedPoolReceiptCanOnlyBeReadAsHistoricalEvidence(t *testing.T) {
+	cmd := buildCommand(t, runlifecycle.ClaimExecute)
+	cmd.RunnerSet = devopsv1.PoolRunnerPrefix(cmd.Lease.TenantID) + strings.Repeat("1", 64)
+	request, err := requestForCommand(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := &fakeBuildExecutor{mutateReceipt: func(r *devopsbuildv1.Receipt) { r.ExecutorID = cmd.RunnerSet }}
+	legacy := executor.receipt(request)
+	if err := devopsbuildv1.ValidateReceipt(request, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateCompletion(Completion{Command: cmd, State: devopsv1.PipelineRunReporting, Receipt: &legacy}); !errors.Is(err, ErrInvalidReceipt) {
+		t.Fatalf("unsigned report: %v", err)
+	}
+	repo := newBuildRepository(cmd)
+	svc := buildService(t, repo, &fakeArchiveReader{content: []byte("source archive")}, executor)
+	r, err := svc.BuildOnce(t.Context())
+	if err != nil || !r.Claimed || r.Superseded || r.Run.Status.State != devopsv1.PipelineRunFailed ||
+		r.Run.Status.Reason != devopsv1.PipelineRunReasonExecutorUnavailable || repo.completion.Receipt != nil {
+		t.Fatalf("unsigned receipt reached reporting: state=%s err=%v", r.Run.Status.State, err)
+	}
+}
+
 func TestUnavailableSourceArchiveFailsClosedWithoutLeakingAdapterFailure(t *testing.T) {
 	command := buildCommand(t, runlifecycle.ClaimExecute)
 	repository := newBuildRepository(command)
@@ -352,6 +376,42 @@ func TestBuildRetainsIntentWhenLogDrainCannotBeProved(t *testing.T) {
 	}
 }
 
+func TestBuildYieldsOnlyTheFencedClaimOnCancellation(t *testing.T) {
+	for _, stage := range []string{"renew", "logs", "complete"} {
+		t.Run(stage, func(t *testing.T) {
+			cmd := buildCommand(t, runlifecycle.ClaimExecute)
+			repo := newBuildRepository(cmd)
+			executor := &fakeBuildExecutor{}
+			svc := buildService(t, repo, &fakeArchiveReader{content: []byte("source archive")}, executor)
+			stale := errors.Join(errors.New("database fence"), runlifecycle.ErrStaleLease)
+			wantAttempts := 0
+			switch stage {
+			case "renew":
+				svc.renewalInterval = 5 * time.Millisecond
+				repo.renewErr = stale
+				executor.delay = time.Second
+			case "logs":
+				repo.appendErr = stale
+				request, err := requestForCommand(cmd)
+				if err != nil {
+					t.Fatal(err)
+				}
+				svc.logs = &fakeBuildLogSource{batches: []devopsbuildv1.LogBatch{
+					buildLogBatch(t, request, request.Steps[0], devopsbuildv1.LogProgress{}, []string{"[stdout] test\n"}),
+				}}
+			case "complete":
+				repo.completeErr = stale
+				wantAttempts = 1
+			}
+			r, err := svc.BuildOnce(t.Context())
+			if err != nil || !r.Claimed || !r.Superseded || r.Run.ID != "" || r.CommandID != cmd.Lease.Intent.CommandID || executor.executeCalls != 1 ||
+				len(repo.logBatches) > 0 || repo.completeCalls != wantAttempts {
+				t.Fatalf("superseded=%t claimed=%t err=%v execution=%d completions=%d", r.Superseded, r.Claimed, err, executor.executeCalls, repo.completeCalls)
+			}
+		})
+	}
+}
+
 func TestBuildLeaseLossCancelsEffectAndRetainsIntentForObservation(t *testing.T) {
 	command := buildCommand(t, runlifecycle.ClaimExecute)
 	repository := newBuildRepository(command)
@@ -472,16 +532,17 @@ func TestBuildServiceRejectsOpenConfiguration(t *testing.T) {
 }
 
 type fakeBuildRepository struct {
-	mu            sync.Mutex
-	command       Command
-	claimed       bool
-	completion    Completion
-	completeCalls int
-	renewCount    int
-	renewErr      error
-	lastExpiry    time.Time
-	logBatches    []devopsbuildv1.LogBatch
-	events        []string
+	mu                     sync.Mutex
+	command                Command
+	claimed                bool
+	completion             Completion
+	completeCalls          int
+	renewCount             int
+	renewErr               error
+	appendErr, completeErr error
+	lastExpiry             time.Time
+	logBatches             []devopsbuildv1.LogBatch
+	events                 []string
 }
 
 func newBuildRepository(command Command) *fakeBuildRepository {
@@ -527,6 +588,9 @@ func (repository *fakeBuildRepository) AppendLogs(
 	if err := ValidateLogAppend(command, batch); err != nil {
 		return err
 	}
+	if repository.appendErr != nil {
+		return repository.appendErr
+	}
 	repository.logBatches = append(repository.logBatches, batch)
 	repository.events = append(repository.events, "logs")
 	return nil
@@ -543,6 +607,9 @@ func (repository *fakeBuildRepository) Complete(
 	completion Completion,
 ) (devopsv1.PipelineRun, error) {
 	repository.completeCalls++
+	if repository.completeErr != nil {
+		return devopsv1.PipelineRun{}, repository.completeErr
+	}
 	repository.completion = completion
 	repository.events = append(repository.events, "complete")
 	return domain.AdvancePipelineRun(

@@ -158,6 +158,62 @@ func TestBuildWorkerGatewayAndRunnerProcessesRecoverExternalEffects(t *testing.T
 	}
 }
 
+func configureExecutionGateway(t *testing.T, temporary, spoolRoot, workerDSN, archiveRoot string, pki executionProcessPKI) (gatewayEnvironment, workerEnvironment []string, adminAddress, runnerAddress, gatewayReadinessAddress, workerReadinessAddress string) {
+	t.Helper()
+	serverCertificatePath := writeExecutionProcessFile(
+		t, temporary, "gateway-server.crt", pki.serverCertificate, 0o644,
+	)
+	serverKeyPath := writeExecutionProcessFile(
+		t, temporary, "gateway-server.key", pki.serverKey, 0o600,
+	)
+	adminCAPath := writeExecutionProcessFile(t, temporary, "admin-ca.crt", pki.adminCA, 0o644)
+	runnerCAPath := writeExecutionProcessFile(t, temporary, "runner-ca.crt", pki.runnerCA, 0o644)
+	adminCertificatePath := writeExecutionProcessFile(
+		t, temporary, "build-worker.crt", pki.adminCertificate, 0o644,
+	)
+	adminKeyPath := writeExecutionProcessFile(
+		t, temporary, "build-worker.key", pki.adminKey, 0o600,
+	)
+	serverCAPath := writeExecutionProcessFile(t, temporary, "server-ca.crt", pki.serverCA, 0o644)
+	workerDSNPath := writeExecutionProcessFile(
+		t, temporary, "build-worker-dsn", []byte(workerDSN), 0o600,
+	)
+
+	adminAddress = reserveExecutionProcessAddress(t)
+	runnerAddress = reserveDistinctExecutionProcessAddress(t, adminAddress)
+	gatewayReadinessAddress = reserveDistinctExecutionProcessAddress(
+		t, adminAddress, runnerAddress,
+	)
+	workerReadinessAddress = reserveDistinctExecutionProcessAddress(
+		t, adminAddress, runnerAddress, gatewayReadinessAddress,
+	)
+	gatewayEnvironment = []string{
+		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_SPOOL_ROOT=" + spoolRoot,
+		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_ADMIN_LISTEN_ADDRESS=" + adminAddress,
+		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_RUNNER_LISTEN_ADDRESS=" + runnerAddress,
+		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_READINESS_LISTEN_ADDRESS=" + gatewayReadinessAddress,
+		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_SERVER_CERT_FILE=" + serverCertificatePath,
+		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_SERVER_KEY_FILE=" + serverKeyPath,
+		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_ADMIN_CLIENT_CA_FILE=" + adminCAPath,
+		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_ADMIN_CLIENT_IDENTITY=" + executionProcessAdminIdentity,
+		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_RUNNER_CLIENT_CA_FILE=" + runnerCAPath,
+		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_RUNNER_NAMESPACE=" + executionProcessRunnerNamespace,
+	}
+	workerEnvironment = []string{
+		"MATRIX_DEVOPS_BUILD_WORKER_DATABASE_DSN_FILE=" + workerDSNPath,
+		"MATRIX_DEVOPS_BUILD_WORKER_SOURCE_ARCHIVE_ROOT=" + archiveRoot,
+		"MATRIX_DEVOPS_BUILD_WORKER_ID=" + executionProcessWorkerID,
+		"MATRIX_DEVOPS_BUILD_WORKER_LISTEN_ADDRESS=" + workerReadinessAddress,
+		"MATRIX_DEVOPS_BUILD_WORKER_GATEWAY_ORIGIN=https://" + adminAddress,
+		"MATRIX_DEVOPS_BUILD_WORKER_GATEWAY_SERVER_NAME=" + executionProcessGatewayName,
+		"MATRIX_DEVOPS_BUILD_WORKER_CLIENT_CERT_FILE=" + adminCertificatePath,
+		"MATRIX_DEVOPS_BUILD_WORKER_CLIENT_KEY_FILE=" + adminKeyPath,
+		"MATRIX_DEVOPS_BUILD_WORKER_SERVER_CA_FILE=" + serverCAPath,
+		"MATRIX_DEVOPS_BUILD_WORKER_CLIENT_IDENTITY=" + executionProcessAdminIdentity,
+	}
+	return
+}
+
 func recoverExecutionProcessRun(
 	t *testing.T,
 	ctx context.Context,
@@ -179,64 +235,14 @@ func recoverExecutionProcessRun(
 	credentialRoot := makeExecutionProcessDirectory(t, temporary, "runner-credentials", 0o700)
 
 	pki := newExecutionProcessPKI(t)
-	serverCertificatePath := writeExecutionProcessFile(
-		t, temporary, "gateway-server.crt", pki.serverCertificate, 0o644,
-	)
-	serverKeyPath := writeExecutionProcessFile(
-		t, temporary, "gateway-server.key", pki.serverKey, 0o600,
-	)
-	adminCAPath := writeExecutionProcessFile(t, temporary, "admin-ca.crt", pki.adminCA, 0o644)
-	runnerCAPath := writeExecutionProcessFile(t, temporary, "runner-ca.crt", pki.runnerCA, 0o644)
-	adminCertificatePath := writeExecutionProcessFile(
-		t, temporary, "build-worker.crt", pki.adminCertificate, 0o644,
-	)
-	adminKeyPath := writeExecutionProcessFile(
-		t, temporary, "build-worker.key", pki.adminKey, 0o600,
-	)
-	serverCAPath := writeExecutionProcessFile(t, temporary, "server-ca.crt", pki.serverCA, 0o644)
 	writeExecutionProcessFile(t, credentialRoot, "client.crt", pki.runnerCertificate, 0o400)
 	writeExecutionProcessFile(t, credentialRoot, "client.key", pki.runnerKey, 0o400)
 	writeExecutionProcessFile(t, credentialRoot, "server-ca.pem", pki.serverCA, 0o400)
 	chmodExact(t, credentialRoot, 0o500)
-	workerDSNPath := writeExecutionProcessFile(
-		t, temporary, "build-worker-dsn", []byte(workerDSN), 0o600,
-	)
-
-	adminAddress := reserveExecutionProcessAddress(t)
-	runnerAddress := reserveDistinctExecutionProcessAddress(t, adminAddress)
-	gatewayReadinessAddress := reserveDistinctExecutionProcessAddress(
-		t, adminAddress, runnerAddress,
-	)
-	workerReadinessAddress := reserveDistinctExecutionProcessAddress(
-		t, adminAddress, runnerAddress, gatewayReadinessAddress,
-	)
+	gatewayEnvironment, workerEnvironment, adminAddress, runnerAddress, gatewayReadinessAddress, workerReadinessAddress := configureExecutionGateway(t, temporary, spoolRoot, workerDSN, archiveRoot, pki)
 	runnerReadinessAddress := reserveDistinctExecutionProcessAddress(
 		t, adminAddress, runnerAddress, gatewayReadinessAddress, workerReadinessAddress,
 	)
-	gatewayEnvironment := []string{
-		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_SPOOL_ROOT=" + spoolRoot,
-		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_ADMIN_LISTEN_ADDRESS=" + adminAddress,
-		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_RUNNER_LISTEN_ADDRESS=" + runnerAddress,
-		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_READINESS_LISTEN_ADDRESS=" + gatewayReadinessAddress,
-		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_SERVER_CERT_FILE=" + serverCertificatePath,
-		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_SERVER_KEY_FILE=" + serverKeyPath,
-		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_ADMIN_CLIENT_CA_FILE=" + adminCAPath,
-		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_ADMIN_CLIENT_IDENTITY=" + executionProcessAdminIdentity,
-		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_RUNNER_CLIENT_CA_FILE=" + runnerCAPath,
-		"MATRIX_DEVOPS_EXECUTOR_GATEWAY_RUNNER_NAMESPACE=" + executionProcessRunnerNamespace,
-	}
-	workerEnvironment := []string{
-		"MATRIX_DEVOPS_BUILD_WORKER_DATABASE_DSN_FILE=" + workerDSNPath,
-		"MATRIX_DEVOPS_BUILD_WORKER_SOURCE_ARCHIVE_ROOT=" + archiveRoot,
-		"MATRIX_DEVOPS_BUILD_WORKER_ID=" + executionProcessWorkerID,
-		"MATRIX_DEVOPS_BUILD_WORKER_LISTEN_ADDRESS=" + workerReadinessAddress,
-		"MATRIX_DEVOPS_BUILD_WORKER_GATEWAY_ORIGIN=https://" + adminAddress,
-		"MATRIX_DEVOPS_BUILD_WORKER_GATEWAY_SERVER_NAME=" + executionProcessGatewayName,
-		"MATRIX_DEVOPS_BUILD_WORKER_CLIENT_CERT_FILE=" + adminCertificatePath,
-		"MATRIX_DEVOPS_BUILD_WORKER_CLIENT_KEY_FILE=" + adminKeyPath,
-		"MATRIX_DEVOPS_BUILD_WORKER_SERVER_CA_FILE=" + serverCAPath,
-		"MATRIX_DEVOPS_BUILD_WORKER_CLIENT_IDENTITY=" + executionProcessAdminIdentity,
-	}
 	runnerEnvironment := []string{
 		"MATRIX_DEVOPS_RUNNER_JOURNAL_ROOT=" + journalRoot,
 		"MATRIX_DEVOPS_RUNNER_WORKSPACE_ROOT=" + workspaceRoot,

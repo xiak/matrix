@@ -152,6 +152,9 @@ func (spool *Spool) Create(
 	if err := syncDirectory(root, staging); err != nil {
 		return devopsbuildv1.Observation{}, errors.Join(ErrUnavailable, err)
 	}
+	if err := ctx.Err(); err != nil {
+		return devopsbuildv1.Observation{}, err
+	}
 	if err := root.Rename(staging, key); err != nil {
 		if existing, found, readErr := readExecution(ctx, root, key, &request, true); readErr == nil && found {
 			return observation(existing.request, existing.state)
@@ -223,7 +226,7 @@ func (spool *Spool) Cancel(
 		next.Phase = phaseCancelled
 		next.CancellationRequested = true
 		sealState(&next)
-		if err := appendState(root, execution, next); err != nil {
+		if err := appendState(ctx, root, execution, next); err != nil {
 			return devopsbuildv1.Observation{}, err
 		}
 		current = next
@@ -232,7 +235,7 @@ func (spool *Spool) Cancel(
 			next := nextState(current)
 			next.CancellationRequested = true
 			sealState(&next)
-			if err := appendState(root, execution, next); err != nil {
+			if err := appendState(ctx, root, execution, next); err != nil {
 				return devopsbuildv1.Observation{}, err
 			}
 			current = next
@@ -249,11 +252,11 @@ func (spool *Spool) Cancel(
 // slot with the original immutable source and a strictly newer fence.
 func (spool *Spool) Claim(
 	ctx context.Context,
-	runnerID string,
+	peer RunnerPeer,
 	observedAt time.Time,
 ) (devopsbuildv1.Assignment, io.ReadCloser, bool, error) {
-	if spool == nil || ctx == nil ||
-		devopsv1.ValidateID("runnerId", runnerID) != nil || validateSpoolTime(observedAt) != nil {
+	runnerID := peer.ID
+	if spool == nil || ctx == nil || !peer.validClaim() || validateSpoolTime(observedAt) != nil {
 		return devopsbuildv1.Assignment{}, nil, false, ErrInvalid
 	}
 	spool.mutex.Lock()
@@ -338,6 +341,7 @@ func (spool *Spool) Claim(
 	next := nextState(execution.state)
 	next.Phase = phaseAssigned
 	next.RunnerID = runnerID
+	next.RunnerKey = peer.PublicKey
 	next.LeaseExpiresAt = &leaseExpiresAt
 	if execution.state.Phase == phaseQueued {
 		next.FencingToken = 1
@@ -358,7 +362,7 @@ func (spool *Spool) Claim(
 			return devopsbuildv1.Assignment{}, nil, false, err
 		}
 	}
-	if err := appendState(root, execution, next); err != nil {
+	if err := appendState(ctx, root, execution, next); err != nil {
 		if archive != nil {
 			_ = archive.Close()
 		}
@@ -384,12 +388,12 @@ func (spool *Spool) Claim(
 
 func (spool *Spool) Renew(
 	ctx context.Context,
-	runnerID string,
+	peer RunnerPeer,
 	executionID string,
 	fencingToken uint64,
 	observedAt time.Time,
 ) (devopsbuildv1.Renewal, error) {
-	if spool == nil || ctx == nil || devopsv1.ValidateID("runnerId", runnerID) != nil ||
+	if spool == nil || ctx == nil || !peer.validClaim() ||
 		executionKey(executionID) == "" || fencingToken == 0 ||
 		fencingToken > devopsv1.MaximumContractInteger || validateSpoolTime(observedAt) != nil {
 		return devopsbuildv1.Renewal{}, ErrInvalid
@@ -408,7 +412,7 @@ func (spool *Spool) Renew(
 		return devopsbuildv1.Renewal{}, err
 	}
 	if !found || execution.state.Phase != phaseAssigned ||
-		execution.state.RunnerID != runnerID ||
+		!peer.matches(execution.state) ||
 		execution.state.FencingToken != fencingToken ||
 		execution.state.LeaseExpiresAt == nil ||
 		!observedAt.Before(*execution.state.LeaseExpiresAt) ||
@@ -423,7 +427,7 @@ func (spool *Spool) Renew(
 		next := nextState(execution.state)
 		next.LeaseExpiresAt = &leaseExpiresAt
 		sealState(&next)
-		if err := appendState(root, execution, next); err != nil {
+		if err := appendState(ctx, root, execution, next); err != nil {
 			return devopsbuildv1.Renewal{}, err
 		}
 		execution.state = next
@@ -444,13 +448,13 @@ func (spool *Spool) Renew(
 
 func (spool *Spool) Complete(
 	ctx context.Context,
-	runnerID string,
+	peer RunnerPeer,
 	executionID string,
 	fencingToken uint64,
 	receipt devopsbuildv1.Receipt,
 	observedAt time.Time,
 ) (devopsbuildv1.Observation, error) {
-	if spool == nil || ctx == nil || devopsv1.ValidateID("runnerId", runnerID) != nil ||
+	if spool == nil || ctx == nil || devopsv1.ValidateID("runnerId", peer.ID) != nil ||
 		executionKey(executionID) == "" || fencingToken == 0 ||
 		fencingToken > devopsv1.MaximumContractInteger || validateSpoolTime(observedAt) != nil {
 		return devopsbuildv1.Observation{}, ErrInvalid
@@ -475,7 +479,8 @@ func (spool *Spool) Complete(
 		return devopsbuildv1.Observation{}, err
 	}
 	if execution.state.Phase == phaseTerminal {
-		if execution.state.RunnerID == runnerID &&
+		if peer.matches(execution.state) &&
+			peer.verifies(execution.request, fencingToken, receipt) &&
 			execution.state.FencingToken == fencingToken &&
 			execution.state.Receipt != nil && *execution.state.Receipt == receipt {
 			return observation(execution.request, execution.state)
@@ -483,7 +488,7 @@ func (spool *Spool) Complete(
 		return devopsbuildv1.Observation{}, ErrConflict
 	}
 	if execution.state.Phase != phaseAssigned ||
-		execution.state.RunnerID != runnerID ||
+		!peer.matches(execution.state) ||
 		execution.state.FencingToken != fencingToken ||
 		execution.state.LeaseExpiresAt == nil ||
 		!observedAt.Before(*execution.state.LeaseExpiresAt) ||
@@ -491,15 +496,16 @@ func (spool *Spool) Complete(
 		return devopsbuildv1.Observation{}, ErrStaleAssignment
 	}
 	if err := devopsbuildv1.ValidateReceipt(execution.request, receipt); err != nil ||
-		receipt.ExecutorID != runnerID {
+		!peer.verifies(execution.request, fencingToken, receipt) {
 		return devopsbuildv1.Observation{}, errors.Join(ErrInvalid, err)
 	}
 	next := nextState(execution.state)
 	next.Phase = phaseTerminal
 	next.LeaseExpiresAt = nil
 	next.Receipt = &receipt
+	next.RunnerSignature = peer.Signature
 	sealState(&next)
-	if err := appendState(root, execution, next); err != nil {
+	if err := appendState(ctx, root, execution, next); err != nil {
 		return devopsbuildv1.Observation{}, err
 	}
 	return observation(execution.request, next)

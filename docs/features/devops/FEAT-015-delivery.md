@@ -369,7 +369,7 @@ MR 和主干均通过 32 个 Bazel 测试目标、1,118 个前端用例与两套
 | 产品形态 | [DevOpsProduct](../../../app/service/installation/release/manifest.go) 声明 `DEVOPS`、路由 `devops`、`devops-ready-v1`，无强制产品依赖。平台基础组件不出现于租户产品清单 | 同一候选版本分别验证独立安装、组合安装、外部仓库和未选可选产品 |
 | 控制台与销售 | [统一导航](../../../app/ui/platform/_frontend/src/features/control-plane/scenes/serviceDirectory.ts) 已有总览、流水线、环境入口。[项目配置](../../../app/service/devops/internal/delivery/usecase/pipelineconfiguration/service.go)和[联合发布](../../../app/service/devops/internal/delivery/usecase/mainline/release_flow.go)已有停售检查 | 逐入口核实空态、停售期间旧请求重放、运行中回执、恢复操作、并发配额和退订保护。池的槽位不等同租户产品配额 |
 | IAM 与流程 | [DevOps 授权目录](../../../api/iam/v1/enums.go)已有项目、连接、绑定、流水线、运行和日志动作。联合发布要求读取项目及相关流水线，写操作共享流水线启用动作 | D30 必须验证项目动作逐一生效、旧策略切换和撤权。现有防自批规则不能代替职责授权 |
-| 自动执行 | [主干执行代理](../../../app/service/devops/cmd/matrix-devops-mainline/main.go)分用途读取 DevOps 与应用托管凭据。[池委托适配](../../../app/service/devops/internal/delivery/data/iamhttp/pool_observer.go)只接受限定到池和用途的服务角色会话 | D29 已分开验证观察与容量续报。任务领取、回执、发布和部署须分别定义权限，不能提升续报身份 |
+| 自动执行 | [主干执行代理](../../../app/service/devops/cmd/matrix-devops-mainline/main.go)分用途读取 DevOps 与应用托管凭据。[池委托适配](../../../app/service/devops/internal/delivery/data/iamhttp/pool_observer.go)只接受限定到池和用途的服务角色会话 | D29 已分开验证观察、容量续报和 MR 节点回执。按任务领取、回执、发布和部署的 IAM 委托仍须分别验收，不能提升续报身份 |
 | 组合资源 | 已有目标授权、签名回执、制品台账与单应用部署。应用中心有独立的拓扑、影响和受控发布能力 | D33 核实只读快照与实际关系，D35 分路径核实目标授权、稳定期和恢复，避免两个入口同时控制同一部署 |
 
 同一基线复跑架构、安装清单与拓扑、产品发现与服务目录、IAM 迁移、项目配置、DevOps HTTP、运行准入与控制、主干和两套 UI 服务 Go 测试通过。临时签名的三仓场景在升级前出现执行器进程存活而容量和心跳返回 401 的现象，首次拒绝距测试登录约 30 分钟。该场景使用普通用户会话，只证明长期执行身份存在缺口。D29 须独立复验过期、撤销与认证服务不可用，不能把短时发布成功视为长时在线证明。
@@ -463,7 +463,20 @@ MR 和主干均通过 32 个 Bazel 测试目标、1,118 个前端用例与两套
 
 首轮与增加绑定后精确复核的最终版各一次，不能归因为性能改善。最终版浏览器场景（头提交 `923a9eec27`，含结束复核）的 337 个判定均有匹配的审计发件箱事件，两个入口撤销后剩余续报登记为零。此处独立和组合指控制台路由与构建形态，部署方仍需提供按池隔离的路由、证书和专用网关。
 
-**回归范围**　在 Windows 上执行 IAM、DevOps、应用托管、发布构建、控制台及架构相关的 Go 包测试，106 个包通过。Linux 上 IAM 与 DevOps 的 68 个包通过，其中 IAM 权限域、DevOps 领域、IAM 适配、HTTP 和主干用例另通过竞态检测。节点核验涉及的 Runner、主干执行器、网关适配器、调度和领域五个包在 Linux 连续通过三轮竞态测试。就绪核对的 IAM 用例、HTTP、契约及 DevOps 适配器另通过三轮定向竞态测试。续报相关的 DevOps 主干用例、IAM 适配、HTTP、执行网关适配、领域、API 进程和主干进程共七个包通过 Linux 竞态检测。DevOps、IAM 和对应 API 通过 Go vet。控制台在加入过期恢复前全量通过 97 个测试文件共 2462 项和 10 个导出脚本测试。加入恢复后复跑 DevOps 定向 74 项、类型、架构、样式和 ESLint。两份内嵌导出合计 620 个文件与关闭预览的构建逐字节一致。需要专用运行环境的场景只按上面列明的实测结果计入。
+**MR 节点接管与签名回执（D29，部分验证）**　[进程验收](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go)在独立 Docker Compose 环境用 PostgreSQL 18、IAM、Gitea 和 DevOps 创建真实运费变更，普通子账号配置执行器后退出，原会话实测返回 401。[接管场景](../../../app/service/devops/internal/delivery/data/postgres/pool_nodes_integration_test.go)使用真实构建工作进程、执行网关和三个 mTLS 槽位客户端。首个槽位收到源码后终止网关进程，用原持久目录重启，等待 30 秒租约自然到期。另一租户领不到任务或源码。同租户备用槽位按第 2 代租约取回字节相同的归档。用户重登请求取消，接管槽位收到取消指令，旧槽位提交被拒。再次终止并重启网关后重送签名结果，只保留原回执。
+
+取消和旧任务写入并发时，曾出现数据库按旧租约拒写，构建进程退出，运行停在 `VERIFYING`。修复后两次都观察到旧租约被拒，构建进程就绪，最终状态均为 `CANCELLED`。两次均由 [构建用例](../../../app/service/devops/internal/delivery/usecase/buildexecution/service.go)复验原请求，在数据库读回唯一 `CANCELLED / NOT_RUN` 步骤回执，按[签名协议](../../../api/adapter/devopsbuild/v1/runner.go)复核第 2 代、输入和执行者，安装状态校验通过。主干交付记录均为零。
+
+| 运费 MR #1 头提交 | 过期后备用槽位领取和读完 625 字节 | 取消请求返回至读到终态 | IAM 判定匹配唯一审计发件箱事件 | 含场景准备与清理 |
+| --- | --- | --- | --- | --- |
+| `724e9242a0` | 6.42 ms | 1.127 s | 88 / 88 | 50.86 s |
+| `c6d292d8d2` | 7.45 ms | 1.119 s | 88 / 88 | 51.31 s |
+
+领取耗时从另一租户被拒后开始，排除重启和等待租约时间。取消耗时含槽位续租和状态轮询。每轮使用新库，样本不用于推算分位数。审计仅核对 IAM 本地事务，未验证异步送达。[网关复验](../../../app/service/devops/internal/delivery/data/executorgatewayhttp/runner_integration_test.go)覆盖复用 TLS 连接跨证书有效期、旧客户端与旧媒体类型解析、同身份换密钥、重复提交及改写证明后重算摘要。[队列复验](../../../app/service/devops/internal/delivery/data/executorspoolfile/spool_test.go)核对尝试日志、错误密钥和租约。历史无签名结果可读，但不能提交为新池任务的完成证据。
+
+本场景用协议客户端接收真实源码、续约和回送取消，不执行沙箱。测试引擎没有 `runsc`，可用内存低于 8 GiB 的准入要求。成功构建、制品发布、应用部署、按任务委托及跨物理主机容灾仍需独立验收。
+
+**回归范围**　在 Windows 上执行 IAM、DevOps、应用托管、发布构建、控制台、执行协议及架构相关的 Go 包测试，107 个包通过。Linux 上 IAM 与 DevOps 的 68 个包通过，其中 IAM 权限域、DevOps 领域、IAM 适配、HTTP 和主干用例另通过竞态检测。节点核验涉及的 Runner、主干执行器、网关适配器、调度和领域五个包在 Linux 连续通过三轮竞态测试。就绪核对的 IAM 用例、HTTP、契约及 DevOps 适配器另通过三轮定向竞态测试。续报相关的 DevOps 主干用例、IAM 适配、HTTP、执行网关适配、领域、API 进程和主干进程共七个包通过 Linux 竞态检测。MR 领取和回执相关的协议、构建用例、文件队列、执行网关和数据库适配五个包通过 Linux 竞态检测。另用新库运行 [PostgreSQL 权限与交付回归](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go)，同名租户资源隔离、共享名额、发布约束和历史证据均通过。DevOps、IAM 和对应 API 通过 Go vet。控制台在加入过期恢复前全量通过 97 个测试文件共 2462 项和 10 个导出脚本测试。加入恢复后复跑 DevOps 定向 74 项、类型、架构、样式和 ESLint。两份内嵌导出合计 620 个文件与关闭预览的构建逐字节一致。需要专用运行环境的场景只按上面列明的实测结果计入。
 
 以上结果限于所列样本。浏览器复验独立于进程计时。两个入口的首次试读各仅一次，均高于连续操作的 P95，尚未分离首次打开与浏览器自动化等待等成本，不能据此推算生产延迟。按需观察和独立报到均不更新签名容量，续报需要另一份委托。尚需验证跨用户空闲期限与凭据到期的实际任务接管、在途任务对账、制品与部署恰好一次、生产写路径分权、旧池委托清理及管理员可控切换与回退。A16、A17 保持开放。
 

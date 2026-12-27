@@ -3,7 +3,10 @@ package executorspoolfile
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -137,7 +140,7 @@ func TestQueuedCancellationIsDurableIdempotentAndNeverAssigned(t *testing.T) {
 		t.Fatalf("observe cancellation = %#v / %v", observed, err)
 	}
 	assignment, archiveReader, found, err := restarted.Claim(
-		context.Background(), "runner-one", request.StartedAt.Add(time.Second),
+		context.Background(), RunnerPeer{ID: "runner-one"}, request.StartedAt.Add(time.Second),
 	)
 	if err != nil || found || archiveReader != nil || assignment != (devopsbuildv1.Assignment{}) {
 		t.Fatalf("claim cancelled = %#v / %v / %t / %v", assignment, archiveReader, found, err)
@@ -176,7 +179,7 @@ func TestRunnerAssignmentRenewalCancellationAndTerminalReplayAreFenced(t *testin
 	}
 	claimedAt := request.StartedAt.Add(time.Second)
 	assignment, archiveReader, found, err := spool.Claim(
-		context.Background(), "runner-one", claimedAt,
+		context.Background(), RunnerPeer{ID: "runner-one"}, claimedAt,
 	)
 	if err != nil || !found || assignment.Mode != devopsbuildv1.AssignmentExecute ||
 		assignment.FencingToken != 1 || archiveReader == nil {
@@ -188,14 +191,14 @@ func TestRunnerAssignmentRenewalCancellationAndTerminalReplayAreFenced(t *testin
 		t.Fatalf("claimed archive = %d bytes / %v / %v", len(receivedArchive), readErr, closeErr)
 	}
 	if _, _, found, err := spool.Claim(
-		context.Background(), "runner-two", claimedAt.Add(time.Second),
+		context.Background(), RunnerPeer{ID: "runner-two"}, claimedAt.Add(time.Second),
 	); err != nil || found {
 		t.Fatalf("second runner active claim found=%t err=%v", found, err)
 	}
 
 	renewedAt := claimedAt.Add(10 * time.Second)
 	renewal, err := spool.Renew(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, renewedAt,
 	)
 	if err != nil || !renewal.LeaseExpiresAt.Equal(renewedAt.Add(RunnerLeaseDuration)) ||
@@ -207,7 +210,7 @@ func TestRunnerAssignmentRenewalCancellationAndTerminalReplayAreFenced(t *testin
 		t.Fatalf("request cancellation = %#v / %v", cancelling, err)
 	}
 	renewal, err = spool.Renew(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, renewedAt.Add(10*time.Second),
 	)
 	if err != nil || !renewal.CancellationRequested {
@@ -225,13 +228,13 @@ func TestRunnerAssignmentRenewalCancellationAndTerminalReplayAreFenced(t *testin
 	mismatchedRunner.ExecutorID = "runner-two"
 	mismatchedRunner.ContentDigest = devopsbuildv1.DigestReceipt(mismatchedRunner)
 	if _, err := spool.Complete(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, mismatchedRunner, completedAt,
 	); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("mismatched runner receipt error=%v", err)
 	}
 	terminal, err := spool.Complete(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, receipt, completedAt,
 	)
 	if err != nil || terminal.State != devopsbuildv1.ExecutionTerminal ||
@@ -239,7 +242,7 @@ func TestRunnerAssignmentRenewalCancellationAndTerminalReplayAreFenced(t *testin
 		t.Fatalf("complete assignment = %#v / %v", terminal, err)
 	}
 	replayed, err := spool.Complete(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, receipt, completedAt.Add(time.Second),
 	)
 	if err != nil || replayed.Receipt == nil || *replayed.Receipt != receipt {
@@ -249,13 +252,13 @@ func TestRunnerAssignmentRenewalCancellationAndTerminalReplayAreFenced(t *testin
 	changed.ExecutorID = "executor-other"
 	changed.ContentDigest = devopsbuildv1.DigestReceipt(changed)
 	if _, err := spool.Complete(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, changed, completedAt.Add(time.Second),
 	); !errors.Is(err, ErrConflict) {
 		t.Fatalf("changed completion error=%v", err)
 	}
 	if _, err := spool.Renew(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, completedAt.Add(time.Second),
 	); !errors.Is(err, ErrStaleAssignment) {
 		t.Fatalf("terminal renewal error=%v", err)
@@ -285,7 +288,7 @@ func TestExpiredAssignmentCanOnlyReturnToSameRunnerInRecoveryModes(t *testing.T)
 	}
 	claimedAt := request.StartedAt.Add(time.Second)
 	first, firstArchive, found, err := spool.Claim(
-		context.Background(), "runner-one", claimedAt,
+		context.Background(), RunnerPeer{ID: "runner-one"}, claimedAt,
 	)
 	if err != nil || !found || firstArchive == nil {
 		t.Fatalf("first claim = %#v / %t / %v", first, found, err)
@@ -293,19 +296,19 @@ func TestExpiredAssignmentCanOnlyReturnToSameRunnerInRecoveryModes(t *testing.T)
 	_ = firstArchive.Close()
 	recoveryAt := first.LeaseExpiresAt.Add(time.Microsecond)
 	if _, _, found, err := spool.Claim(
-		context.Background(), "runner-two", recoveryAt,
+		context.Background(), RunnerPeer{ID: "runner-two"}, recoveryAt,
 	); err != nil || found {
 		t.Fatalf("different runner recovery found=%t err=%v", found, err)
 	}
 	second, secondArchive, found, err := spool.Claim(
-		context.Background(), "runner-one", recoveryAt,
+		context.Background(), RunnerPeer{ID: "runner-one"}, recoveryAt,
 	)
 	if err != nil || !found || secondArchive != nil ||
 		second.Mode != devopsbuildv1.AssignmentObserve || second.FencingToken != 2 {
 		t.Fatalf("observe recovery = %#v / %v / %t / %v", second, secondArchive, found, err)
 	}
 	if _, err := spool.Renew(
-		context.Background(), "runner-one", first.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, first.ExecutionID,
 		first.FencingToken, recoveryAt.Add(time.Second),
 	); !errors.Is(err, ErrStaleAssignment) {
 		t.Fatalf("stale first fence renewal error=%v", err)
@@ -315,7 +318,7 @@ func TestExpiredAssignmentCanOnlyReturnToSameRunnerInRecoveryModes(t *testing.T)
 	}
 	thirdAt := second.LeaseExpiresAt.Add(time.Microsecond)
 	third, thirdArchive, found, err := spool.Claim(
-		context.Background(), "runner-one", thirdAt,
+		context.Background(), RunnerPeer{ID: "runner-one"}, thirdAt,
 	)
 	if err != nil || !found || thirdArchive != nil ||
 		third.Mode != devopsbuildv1.AssignmentCancel || third.FencingToken != 3 {
@@ -337,7 +340,7 @@ func TestRunnerLeaseNeverCrossesFixedBuildDeadline(t *testing.T) {
 	}
 	claimedAt := request.DeadlineAt.Add(-10 * time.Second)
 	assignment, archiveReader, found, err := spool.Claim(
-		context.Background(), "runner-one", claimedAt,
+		context.Background(), RunnerPeer{ID: "runner-one"}, claimedAt,
 	)
 	if archiveReader != nil {
 		defer archiveReader.Close()
@@ -346,7 +349,7 @@ func TestRunnerLeaseNeverCrossesFixedBuildDeadline(t *testing.T) {
 		t.Fatalf("deadline claim = %#v / %t / %v", assignment, found, err)
 	}
 	renewal, err := spool.Renew(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, request.DeadlineAt.Add(-5*time.Second),
 	)
 	if err != nil || !renewal.LeaseExpiresAt.Equal(request.DeadlineAt) {
@@ -377,7 +380,7 @@ func TestClaimChoosesOldestEligibleExecution(t *testing.T) {
 		}
 	}
 	assignment, archiveReader, found, err := spool.Claim(
-		context.Background(), "runner-one", start.Add(2*time.Second),
+		context.Background(), RunnerPeer{ID: "runner-one"}, start.Add(2*time.Second),
 	)
 	if archiveReader != nil {
 		defer archiveReader.Close()
@@ -633,31 +636,51 @@ func TestPooledVerificationUsesFreshSlotAndFencesPreviousLogsAndResult(t *testin
 		t.Fatal(err)
 	}
 	at := req.StartedAt.Add(time.Second)
+	slot := func(id string) (RunnerPeer, ed25519.PrivateKey) {
+		pub, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		der, err := x509.MarshalPKIXPublicKey(pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !devopsv1.IsPoolRunner(id) {
+			der = nil
+		}
+		return RunnerPeer{ID: id, PublicKey: der}, key
+	}
+	one, _ := slot(first)
+	two, key := slot(second)
+	if _, r, ok, err := spool.Claim(ctx, RunnerPeer{ID: first}, at); ok || r != nil || !errors.Is(err, ErrInvalid) {
+		t.Fatal("unsigned claim", err)
+	}
 	for _, id := range []string{foreign, "runner-one", devopsv1.PoolRunnerPrefix(req.TenantID) + strings.Repeat("3", 64)} {
-		if _, r, ok, err := spool.Claim(ctx, id, at); ok || r != nil || err != nil {
+		other, _ := slot(id)
+		if _, r, ok, err := spool.Claim(ctx, other, at); ok || r != nil || err != nil {
 			t.Fatal("foreign claim", err)
 		}
 	}
-	a, r, ok, err := spool.Claim(ctx, first, at)
+	a, r, ok, err := spool.Claim(ctx, one, at)
 	if err != nil || !ok || r == nil {
 		t.Fatal(err)
 	}
 	r.Close()
 	prior := spoolLogBatch(req, 0, devopsbuildv1.LogProgress{}, []string{"[stdout] partial\n"})
-	if err = spool.AppendLogs(ctx, first, a.ExecutionID, a.FencingToken, prior, at.Add(time.Second)); err != nil {
+	if err = spool.AppendLogs(ctx, one, a.ExecutionID, a.FencingToken, prior, at.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, err := spool.ReadLogs(ctx, req, 0); err != nil || found {
 		t.Fatal("provisional logs escaped", err)
 	}
-	if _, _, ok, err = spool.Claim(ctx, second, a.LeaseExpiresAt.Add(-time.Microsecond)); err != nil || ok {
+	if _, _, ok, err = spool.Claim(ctx, two, a.LeaseExpiresAt.Add(-time.Microsecond)); err != nil || ok {
 		t.Fatal("early takeover")
 	}
 	restarted, err := New(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, r, ok, err := restarted.Claim(ctx, second, a.LeaseExpiresAt)
+	b, r, ok, err := restarted.Claim(ctx, two, a.LeaseExpiresAt)
 	if err != nil || !ok || r == nil || b.FencingToken != 2 || b.Mode != devopsbuildv1.AssignmentExecute || a.Request != b.Request {
 		t.Fatal("no takeover", err)
 	}
@@ -670,20 +693,54 @@ func TestPooledVerificationUsesFreshSlotAndFencesPreviousLogsAndResult(t *testin
 	receipt := receiptFixture(req, devopsbuildv1.ConclusionPassed, devopsbuildv1.StepConclusionPassed, devopsbuildv1.StepConclusionPassed)
 	receipt.ExecutorID = first
 	receipt.ContentDigest = devopsbuildv1.DigestReceipt(receipt)
-	if _, err = restarted.Complete(ctx, first, a.ExecutionID, 1, receipt, at); !errors.Is(err, ErrStaleAssignment) {
+	if _, err = restarted.Complete(ctx, one, a.ExecutionID, 1, receipt, at); !errors.Is(err, ErrStaleAssignment) {
 		t.Fatal(err)
 	}
-	if err = restarted.AppendLogs(ctx, first, a.ExecutionID, 1, prior, at); !errors.Is(err, ErrStaleAssignment) {
+	if err = restarted.AppendLogs(ctx, one, a.ExecutionID, 1, prior, at); !errors.Is(err, ErrStaleAssignment) {
 		t.Fatal(err)
 	}
 	current := spoolLogBatch(req, 0, devopsbuildv1.LogProgress{}, []string{"[stdout] recovered\n"})
-	if err = restarted.AppendLogs(ctx, second, b.ExecutionID, 2, current, at); err != nil {
+	if err = restarted.AppendLogs(ctx, two, b.ExecutionID, 2, current, at); err != nil {
 		t.Fatal(err)
 	}
 	receipt.ExecutorID = second
 	receipt.ContentDigest = devopsbuildv1.DigestReceipt(receipt)
-	if _, err = restarted.Complete(ctx, second, b.ExecutionID, 2, receipt, at); err != nil {
+	sign := func(in devopsbuildv1.Request, fence uint64, priv ed25519.PrivateKey) RunnerPeer {
+		msg, e := devopsbuildv1.CompletionSigningBytes(in, devopsbuildv1.Completion{APIVersion: devopsbuildv1.APIVersion, Kind: devopsbuildv1.CompletionKind, ExecutionID: b.ExecutionID, FencingToken: fence, Receipt: receipt})
+		if e != nil {
+			t.Fatal(e)
+		}
+		peer := two
+		peer.Signature = ed25519.Sign(priv, msg)
+		return peer
+	}
+	rotated, otherKey := slot(second)
+	if _, err := restarted.Renew(ctx, rotated, b.ExecutionID, 2, at); !errors.Is(err, ErrStaleAssignment) {
+		t.Fatal("a different key renewed the lease", err)
+	}
+	if err := restarted.AppendLogs(ctx, rotated, b.ExecutionID, 2, current, at); !errors.Is(err, ErrStaleAssignment) {
+		t.Fatal("a different key wrote logs", err)
+	}
+	changed := req
+	changed.RunnerSet = second
+	for _, bad := range []RunnerPeer{two, sign(req, 1, key), sign(req, 2, otherKey), sign(changed, 2, key)} {
+		if _, e := restarted.Complete(ctx, bad, b.ExecutionID, 2, receipt, at); !errors.Is(e, ErrInvalid) {
+			t.Fatal("missing, stale or substituted proof accepted", e)
+		}
+	}
+	signed := sign(req, 2, key)
+	if _, err = restarted.Complete(ctx, signed, b.ExecutionID, 2, receipt, at); err != nil {
 		t.Fatal(err)
+	}
+	restarted, err = New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = restarted.Complete(ctx, signed, b.ExecutionID, 2, receipt, at); err != nil {
+		t.Fatal("lost reply", err)
+	}
+	if _, err = restarted.Complete(ctx, two, b.ExecutionID, 2, receipt, at); !errors.Is(err, ErrConflict) {
+		t.Fatal("unsigned replay", err)
 	}
 	got, found, err := restarted.ReadLogs(ctx, req, 0)
 	if err != nil || !found || !reflect.DeepEqual(got, current) {

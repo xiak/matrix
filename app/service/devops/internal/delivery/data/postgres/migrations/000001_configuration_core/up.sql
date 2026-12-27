@@ -6105,8 +6105,9 @@ BEGIN
                 'tenantId', 'runId', 'commandId', 'inputDigest',
                 'sourceArchiveDigest', 'pipelineRevisionId',
                 'pipelineRevisionDigest', 'executorId', 'executorProfile',
-                'toolchainImageDigest', 'conclusion', 'steps', 'contentDigest'
+                'toolchainImageDigest', 'conclusion', 'steps', 'contentDigest', 'runnerProof'
            ]) <> '{}'::jsonb
+           OR (authorized_runners <> '') IS DISTINCT FROM (submitted_receipt ? 'runnerProof')
            OR EXISTS (
                 SELECT 1
                   FROM unnest(ARRAY[
@@ -6196,6 +6197,25 @@ BEGIN
                 MESSAGE = 'build receipt authority is invalid';
         END IF;
 
+        -- A pooled receipt must carry the proof verified by the worker.
+        -- Preserve non-pool digests. Only a new claim can change the slot fence.
+        IF authorized_runners <> '' AND (
+            jsonb_typeof(submitted_receipt->'runnerProof') IS DISTINCT FROM 'object'
+            OR ((submitted_receipt->'runnerProof') - ARRAY['requestDigest','fencingToken','publicKey','signature']) <> '{}'::jsonb
+            OR jsonb_typeof(submitted_receipt#>'{runnerProof,requestDigest}') IS DISTINCT FROM 'string'
+            OR (submitted_receipt#>>'{runnerProof,requestDigest}') COLLATE "C" !~ '^sha256:[0-9a-f]{64}$'
+            OR jsonb_typeof(submitted_receipt#>'{runnerProof,fencingToken}') IS DISTINCT FROM 'number'
+            OR (submitted_receipt#>>'{runnerProof,fencingToken}') COLLATE "C" !~ '^[1-9][0-9]{0,15}$'
+            OR (submitted_receipt#>>'{runnerProof,fencingToken}')::numeric > 9007199254740991
+            OR jsonb_typeof(submitted_receipt#>'{runnerProof,publicKey}') IS DISTINCT FROM 'string'
+            OR length(submitted_receipt#>>'{runnerProof,publicKey}') > 2731
+            OR (submitted_receipt#>>'{runnerProof,publicKey}') COLLATE "C" !~ '^[A-Za-z0-9_-]+$'
+            OR jsonb_typeof(submitted_receipt#>'{runnerProof,signature}') IS DISTINCT FROM 'string'
+            OR length(submitted_receipt#>>'{runnerProof,signature}') > 1366
+            OR (submitted_receipt#>>'{runnerProof,signature}') COLLATE "C" !~ '^[A-Za-z0-9_-]+$'
+        ) THEN
+            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='pooled runner proof is invalid';
+        END IF;
         expected_receipt_digest := 'sha256:' || encode(sha256(
             int8send(octet_length(convert_to(
                 'matrix-devops-build-receipt-v1', 'UTF8'
@@ -6248,6 +6268,14 @@ BEGIN
             || int8send(octet_length(convert_to(
                 submitted_receipt#>>'{steps,1,conclusion}', 'UTF8'
             ))::bigint) || convert_to(submitted_receipt#>>'{steps,1,conclusion}', 'UTF8')
+            || CASE WHEN authorized_runners = '' THEN ''::bytea ELSE
+                int8send(71::bigint) || convert_to(submitted_receipt#>>'{runnerProof,requestDigest}', 'UTF8')
+                || int8send((submitted_receipt#>>'{runnerProof,fencingToken}')::bigint)
+                || int8send(octet_length(submitted_receipt#>>'{runnerProof,publicKey}')::bigint)
+                || convert_to(submitted_receipt#>>'{runnerProof,publicKey}', 'UTF8')
+                || int8send(octet_length(submitted_receipt#>>'{runnerProof,signature}')::bigint)
+                || convert_to(submitted_receipt#>>'{runnerProof,signature}', 'UTF8')
+            END
         ), 'hex');
         IF submitted_receipt->>'contentDigest' IS DISTINCT FROM
             expected_receipt_digest THEN

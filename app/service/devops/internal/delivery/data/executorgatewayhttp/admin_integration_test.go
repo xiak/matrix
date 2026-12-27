@@ -78,7 +78,7 @@ func TestAdminMTLSClientDrivesDurableExecution(t *testing.T) {
 	)
 	if _, err := spool.Complete(
 		ctx,
-		"runner-one",
+		executorspoolfile.RunnerPeer{ID: "runner-one"},
 		assignment.ExecutionID,
 		assignment.FencingToken,
 		receipt,
@@ -236,7 +236,7 @@ func waitForAssignment(
 	t.Helper()
 	for {
 		assignment, archive, found, err := spool.Claim(
-			ctx, "runner-one", observedAt,
+			ctx, executorspoolfile.RunnerPeer{ID: "runner-one"}, observedAt,
 		)
 		if err != nil {
 			t.Fatalf("claim gateway assignment: %v", err)

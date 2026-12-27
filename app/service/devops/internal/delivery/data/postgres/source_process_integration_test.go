@@ -104,6 +104,14 @@ func TestSignedGiteaChangeRecoversThroughSourceFetcherProcess(t *testing.T) {
 	exerciseSourceProcess(t, sourceProcessDSNEnvironment)
 }
 
+const signedSlotDSN = "MATRIX_DEVOPS_SIGNED_SLOT_PROCESS_TEST_DSN"
+
+// A real change is cancelled via the tenant API after a fenced handover.
+// This proves claim and signed cancellation, never a successful sandbox build.
+func TestSignedPoolTakeoverWithGiteaAndIAM(t *testing.T) {
+	exerciseSourceProcess(t, signedSlotDSN)
+}
+
 // The read path can be exercised without a build sandbox. The independent
 // execution gate still requires every worker, the sandbox and audit delivery.
 func TestProjectChangesRecoverWithGiteaAndIAM(t *testing.T) {
@@ -526,8 +534,11 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	secondFetcher.stop()
 	observer.stop()
 	bootstrapReporter.stop()
-	if environment == changesProcessDSNEnvironment || environment == nodeProbeDSN || environment == heartbeatProcessDSN {
+	if environment == changesProcessDSNEnvironment || environment == nodeProbeDSN || environment == heartbeatProcessDSN || environment == signedSlotDSN {
 		var installation *poolInstallation
+		if environment == signedSlotDSN {
+			installation = &poolInstallation{signed: &signedSlotGate{workerDSN: workerDSN, archiveRoot: archiveRoot, run: completed}}
+		}
 		if environment == nodeProbeDSN || environment == heartbeatProcessDSN {
 			installation = &poolInstallation{plain: apiEndpoint}
 			if environment == heartbeatProcessDSN {
@@ -549,7 +560,22 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 			}
 		}
 		verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, completed, controlRepository, installation)
-		if environment == heartbeatProcessDSN {
+		if environment == signedSlotDSN {
+			var doc []byte
+			var count int
+			if e := admin.QueryRow(ctx, `select document,count(*) over() from delivery.build_receipts where tenant_id=$1 and run_id=$2`, completed.Scope.TenantID, completed.ID).Scan(&doc, &count); e != nil || count != 1 {
+				t.Fatalf("receipt count %d err %v", count, e)
+			}
+			var receipt devopsbuildv1.Receipt
+			if json.Unmarshal(doc, &receipt) != nil || devopsbuildv1.ValidateReceiptShape(receipt) != nil || receipt.Conclusion != devopsbuildv1.ConclusionCancelled || receipt.RunnerProof.FencingToken != 2 || receipt.InputDigest != completed.InputDigest || receipt.ExecutorID != installation.signed.winner {
+				t.Fatal("missing or inconsistent durable signed proof")
+			}
+			if err := devopsmigration.VerifyInstalled(ctx, adminDSN, apiDSN, reporterDSN, fetcherDSN, observerDSN, workerDSN); err != nil {
+				t.Fatalf("verify installation with signed receipt: %v", err)
+			}
+			t.Logf("one confirmed signed cancellation for %s at fence %d", receipt.RunID, receipt.RunnerProof.FencingToken)
+		}
+		if environment == heartbeatProcessDSN || environment == signedSlotDSN {
 			var all, matched, renewed, sessions int
 			err := admin.QueryRow(ctx, `SELECT count(*),count(*) FILTER(WHERE n=1),count(*) FILTER(WHERE action_name='devops.executor-pool.heartbeat'),
                 count(DISTINCT session) FILTER(WHERE action_name='devops.executor-pool.heartbeat')
@@ -558,7 +584,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
                   ON o.tenant_id=d.tenant_id AND o.event_document#>>'{target,id}'=d.id AND o.event_document->>'action'='iam.authorization.decided'
                   AND o.event_document->>'result'=CASE WHEN d.allowed THEN 'ALLOWED' ELSE 'DENIED' END
                   GROUP BY d.tenant_id,d.id) decisions`).Scan(&all, &matched, &renewed, &sessions)
-			if err != nil || all != matched || renewed == 0 || sessions < 3 {
+			if err != nil || all == 0 || all != matched || (environment == heartbeatProcessDSN && (renewed == 0 || sessions < 3)) {
 				t.Fatalf("audit/role evidence decisions=%d matched=%d renewals=%d sessions=%d err=%v", all, matched, renewed, sessions, err)
 			}
 			t.Logf("IAM decisions with one matching audit outbox event: %d/%d; heartbeat decisions=%d sessions=%d", matched, all, renewed, sessions)
@@ -717,6 +743,10 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 			if !strings.HasPrefix(path, iamAPI+"/") {
 				req.Header.Set("Idempotency-Key", domain.ContentDigest(raw))
 			}
+		}
+		if method == http.MethodPost && strings.HasSuffix(path, "/cancel") {
+			req.Header.Set("If-Match", "\""+strconv.FormatUint(run.Status.ResourceVersion, 10)+"\"")
+			req.Header.Set("Idempotency-Key", domain.ContentDigest([]byte(path)))
 		}
 		if credential != "" {
 			req.Header.Set("Authorization", "Bearer "+credential)
@@ -1082,7 +1112,9 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 	owner := user.ID
 	pool := domain.PoolWorkload{Tenant: sourceProcessTenantID, Connection: sourceProcessConnectionID, Owner: devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: string(owner)}, Pool: policy.ID, Signer: observation.Capacity.PublicKey}
 	var live *nodeProbeProcesses
-	if installation != nil {
+	if installation != nil && installation.signed != nil {
+		installation.signed.prepare(t, &observation.Capacity, &policy)
+	} else if installation != nil {
 		live = startPoolNodes(t, ctx, pool, key, &observation.Capacity, &policy, installation)
 		api = installation.start(live)
 		path = api + "/v1/source-connections/" + string(sourceProcessConnectionID)
@@ -1095,6 +1127,45 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 	}
 	call(http.MethodPost, path+"/capacity", operator, observation, 200)
 	call(http.MethodPost, path+"/pool", operator, policy, 200)
+	if installation != nil && installation.signed != nil {
+		g := installation.signed
+		grant("proof-mr-slot",
+			iamv1.PolicyStatement{SID: "assign", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsPipelineActivate},
+				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipeline, Match: iamv1.PolicyResourceExact, ID: string(sourceProcessPipelineID)}}},
+			iamv1.PolicyStatement{SID: "cancel", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRunCancel, iamv1.ActionDevOpsRunRead},
+				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipelineRun, Match: iamv1.PolicyResourceExact, ID: string(g.run.ID)}}},
+		)
+		registration := domain.Registration{PoolID: policy.ID, PoolVersion: policy.Version, CapacityDigest: observation.Capacity.Digest(), Executor: "freight-slot", RepositoryID: source.Spec.ExternalRepositoryID, Authorized: true, Repository: "team/freight"}
+		var profile domain.ExecutorProfile
+		if json.Unmarshal(call(http.MethodPost, path+"/register", operator, registration, 200), &profile) != nil || profile.Validate() != nil {
+			t.Fatal("register pooled executor")
+		}
+		heartbeat := domain.ExecutorHeartbeat{Profile: profile, ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
+		heartbeat.Signature = hex.EncodeToString(ed25519.Sign(key, heartbeat.SigningBytes()))
+		call(http.MethodPost, path+"/executors", operator, heartbeat, 200)
+		var pipeline devopsv1.Pipeline
+		pipelinePath := api + "/v1/pipelines/" + string(sourceProcessPipelineID)
+		if json.Unmarshal(call(http.MethodGet, pipelinePath, operator, nil, 200), &pipeline) != nil || pipeline.ActiveRevision == nil {
+			t.Fatal("load pipeline")
+		}
+		cmd := domain.ExecutorCommand{ExecutorID: profile.ID, ProfileDigest: profile.Digest(), Revision: pipeline.ActiveRevision.ContentDigest}
+		call(http.MethodPost, pipelinePath+"/executor", operator, cmd, 200)
+		call(http.MethodPost, iamAPI+"/v1/auth/logout", operator, map[string]string{"requestId": "slot-owner-exit"}, 200)
+		call(http.MethodGet, pipelinePath, operator, nil, 401)
+		runPath := api + "/v1/runs/" + string(g.run.ID)
+		g.takeover(t, ctx, policy, func() func() devopsv1.PipelineRun {
+			actor := loginAgain()
+			call(http.MethodPost, runPath+"/cancel", actor, nil, 200)
+			return func() devopsv1.PipelineRun {
+				var run devopsv1.PipelineRun
+				if json.Unmarshal(call(http.MethodGet, runPath, actor, nil, 200), &run) != nil || run.ID != g.run.ID || run.InputDigest != g.run.InputDigest {
+					t.Fatal("changed input")
+				}
+				return run
+			}
+		})
+		return
+	}
 	call(http.MethodGet, delegation, operator, nil, 403)
 	grant("proof-pool-role",
 		iamv1.PolicyStatement{SID: "template", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMServiceRoleTemplateList, iamv1.ActionIAMServiceLinkedRoleCreate},

@@ -3,12 +3,15 @@
 package postgres_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -16,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	build "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
 	devops "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
@@ -29,9 +33,179 @@ func TestDelegatedPoolHeartbeatWithGiteaAndIAM(t *testing.T) {
 }
 
 type poolInstallation struct {
+	signed             *signedSlotGate
 	plain              string
 	start              func(*nodeProbeProcesses) string
 	gitCert, readToken []byte
+}
+
+// The two clients drive the installed runner wire protocol. Neither starts
+// a sandbox. Cancellation must reach the new lease before it can attest it.
+type signedSlotGate struct {
+	winner                 string
+	workerDSN, archiveRoot string
+	run                    devops.PipelineRun
+	pki                    executionProcessPKI
+	certificates           [3]tls.Certificate
+}
+
+func (g *signedSlotGate) prepare(t *testing.T, c *domain.Capacity, p *domain.PoolPolicy) {
+	t.Helper()
+	g.pki = newExecutionProcessPKI(t)
+	now := time.Now()
+	ca, key, pem := executionProcessCA(t, "slot-ca", 70, now)
+	g.pki.runnerCA = pem
+	for i, name := range []string{"east", "west", "foreign"} {
+		tenant := c.Scope.TenantID
+		if i == 2 {
+			tenant = "tenant-proof-other"
+		}
+		scope := strings.TrimSuffix(strings.TrimPrefix(devops.PoolRunnerPrefix(tenant), "pool-"), "-")
+		uri := executionProcessRunnerNamespace + "/nodes/mxp-" + scope + "-" + name + "/slots/1"
+		crt, priv := executionProcessLeaf(t, ca, key, int64(71+i), now, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil, uri)
+		cert, err := tls.X509KeyPair(crt, priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.certificates[i] = cert
+		id, err := executorgatewayhttp.RunnerID(uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i != 2 {
+			c.Nodes = append(c.Nodes, domain.PoolNode{ID: id, Name: name, State: "OFFLINE"})
+		}
+	}
+	slices.SortFunc(c.Nodes, func(a, b domain.PoolNode) int { return strings.Compare(a.ID, b.ID) })
+	p.Nodes = c.Nodes[0].ID + "," + c.Nodes[1].ID
+	p.MinNodes = 1
+}
+
+func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy domain.PoolPolicy, cancelRun func() func() devops.PipelineRun) {
+	t.Helper()
+	ctx, stop := context.WithTimeout(ctx, 145*time.Second)
+	defer stop()
+	tmp := t.TempDir()
+	chmodExact(t, tmp, 0700)
+	spool := makeExecutionProcessDirectory(t, tmp, "spool", 0700)
+	gatewayEnv, workerEnv, _, address, ready, workerReady := configureExecutionGateway(t, tmp, spool, g.workerDSN, g.archiveRoot, g.pki)
+	launch := func(env string, config []string, probe string) *executionProcessChild {
+		binary := requiredExecutionProcessBinary(t, env)
+		child := startExecutionProcess(t, binary, config)
+		t.Cleanup(func() {
+			child.stop()
+			assertExecutionProcessOutputSafe(t, []*executionProcessChild{child}, g.workerDSN, string(g.pki.serverKey), string(g.pki.adminKey))
+		})
+		waitExecutionProcessHTTPStatus(t, ctx, child, "http://"+probe+"/ready", 200)
+		return child
+	}
+	gateway := launch(executionProcessGatewayEnvironment, gatewayEnv, ready)
+	worker := launch(executionProcessBuildWorkerEnvironment, workerEnv, workerReady)
+	trust := x509.NewCertPool()
+	if !trust.AppendCertsFromPEM(g.pki.serverCA) {
+		t.Fatal("gateway CA")
+	}
+	client := func(i int) *executorgatewayhttp.RunnerClient {
+		peer, e := executorgatewayhttp.NewRunnerClient("https://"+address, executionProcessGatewayName, g.certificates[i], trust, executionProcessRunnerNamespace)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return peer
+	}
+	first, second, foreign := client(0), client(1), client(2)
+	g.winner = second.RunnerID()
+	receive := func(peer *executorgatewayhttp.RunnerClient) (build.Assignment, []byte) {
+		for {
+			if exited, e := worker.poll(); exited {
+				t.Fatal("worker stopped", e, worker.output())
+			}
+			var buf bytes.Buffer
+			a, ok, e := peer.Claim(ctx, func(build.Assignment) (io.Writer, error) { return &buf, nil })
+			if e != nil {
+				t.Fatal("claim", e)
+			}
+			if ok {
+				if a.Mode != build.AssignmentExecute || a.Request.TenantID != g.run.Scope.TenantID || a.Request.RunID != g.run.ID ||
+					a.Request.InputDigest != g.run.InputDigest || a.Request.RunnerSet != policy.Nodes || domain.ContentDigest(buf.Bytes()) != a.Request.SourceArchiveDigest {
+					t.Fatal("assignment mismatch")
+				}
+				return a, buf.Bytes()
+			}
+			if ctx.Err() != nil {
+				t.Fatal("task never assigned", ctx.Err())
+			}
+			time.Sleep(180 * time.Millisecond)
+		}
+	}
+	a, src := receive(first)
+	if a.FencingToken != 1 {
+		t.Fatal("first lease")
+	}
+	t.Logf("assigned real source %d bytes, fence %d", len(src), a.FencingToken)
+	gateway.crash(t)
+	gateway = launch(executionProcessGatewayEnvironment, gatewayEnv, ready)
+	time.Sleep(time.Until(a.LeaseExpiresAt))
+	if _, ok, e := foreign.Claim(ctx, func(build.Assignment) (io.Writer, error) { t.Fatal("cross tenant source"); return nil, nil }); e != nil || ok {
+		t.Fatal("foreign claim", e)
+	}
+	start := time.Now()
+	b, recovered := receive(second)
+	if b.FencingToken != 2 || b.Request != a.Request || !bytes.Equal(src, recovered) {
+		t.Fatal("changed snapshot or stale lease")
+	}
+	t.Logf("recovered the same source %s after expiry", time.Since(start))
+	read := cancelRun()
+	start = time.Now()
+	for {
+		r, e := second.Renew(ctx, b)
+		if e != nil {
+			t.Fatal("renew", e)
+		}
+		if r.CancellationRequested {
+			break
+		}
+		time.Sleep(550 * time.Millisecond)
+	}
+	signedCancel := func(peer *executorgatewayhttp.RunnerClient, a build.Assignment) error {
+		q := a.Request
+		r := build.Receipt{
+			TenantID: q.TenantID, RunID: q.RunID, CommandID: q.CommandID, InputDigest: q.InputDigest, SourceArchiveDigest: q.SourceArchiveDigest,
+			PipelineRevisionID: q.PipelineRevisionID, PipelineRevisionDigest: q.PipelineRevisionDigest,
+			ExecutorID: peer.RunnerID(), ExecutorProfile: q.ExecutorProfile, ToolchainImageDigest: q.ToolchainImageDigest,
+			Conclusion: build.ConclusionCancelled, Steps: [2]build.StepReceipt{
+				{Ordinal: q.Steps[0].Ordinal, Kind: q.Steps[0].Kind, Conclusion: build.StepConclusionCancelled},
+				{Ordinal: q.Steps[1].Ordinal, Kind: q.Steps[1].Kind, Conclusion: build.StepConclusionNotRun},
+			},
+		}
+		r.ContentDigest = build.DigestReceipt(r)
+		return peer.Complete(ctx, a, r)
+	}
+	if err := signedCancel(first, a); !errors.Is(err, executorgatewayhttp.ErrRunnerStale) {
+		t.Fatal("old fence", err)
+	}
+	if err := signedCancel(second, b); err != nil {
+		t.Fatal("new fence", err)
+	}
+	for {
+		if exited, e := worker.poll(); exited {
+			t.Fatal("worker did not survive cancellation", e, worker.output())
+		}
+		r := read()
+		if r.Status.State == devops.PipelineRunCancelled {
+			break
+		}
+		if r.Status.State != devops.PipelineRunVerifying || ctx.Err() != nil {
+			t.Fatal("cancellation state", r.Status.State, ctx.Err())
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Logf("signed cancellation processed in %s", time.Since(start))
+	gateway.crash(t)
+	launch(executionProcessGatewayEnvironment, gatewayEnv, ready)
+	if err := signedCancel(second, b); err != nil {
+		t.Fatal("replay after restart", err)
+	}
+	waitExecutionProcessHTTPStatus(t, ctx, worker, "http://"+workerReady+"/ready", http.StatusOK)
 }
 
 const nodeProbeDSN = "MATRIX_DEVOPS_POOL_PROCESS_TEST_DSN"

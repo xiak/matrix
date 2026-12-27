@@ -20,14 +20,14 @@ import (
 // changed or out-of-order sequence reuse conflicts.
 func (spool *Spool) AppendLogs(
 	ctx context.Context,
-	runnerID string,
+	peer RunnerPeer,
 	executionID string,
 	fencingToken uint64,
 	batch devopsbuildv1.LogBatch,
 	observedAt time.Time,
 ) error {
 	if spool == nil || ctx == nil ||
-		devopsv1.ValidateID("runnerId", runnerID) != nil ||
+		!peer.validClaim() ||
 		executionKey(executionID) == "" || fencingToken == 0 ||
 		fencingToken > devopsv1.MaximumContractInteger ||
 		validateSpoolTime(observedAt) != nil {
@@ -50,7 +50,7 @@ func (spool *Spool) AppendLogs(
 		return ErrNotFound
 	}
 	if execution.state.Phase != phaseAssigned ||
-		execution.state.RunnerID != runnerID ||
+		!peer.matches(execution.state) ||
 		execution.state.FencingToken != fencingToken ||
 		execution.state.LeaseExpiresAt == nil ||
 		!observedAt.Before(*execution.state.LeaseExpiresAt) ||
@@ -97,7 +97,10 @@ func (spool *Spool) AppendLogs(
 		len(batches) >= maximumLogBatches {
 		return ErrConflict
 	}
-	return appendLogBatch(root, execution, batch, content)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return appendLogBatch(ctx, root, execution, batch, content)
 }
 
 // ReadLogs returns the next complete durable batch after an exact sequence
@@ -190,6 +193,7 @@ func readLogBatches(
 }
 
 func appendLogBatch(
+	ctx context.Context,
 	root *os.Root,
 	execution storedExecution,
 	batch devopsbuildv1.LogBatch,
@@ -217,6 +221,9 @@ func appendLogBatch(
 	closeErr := file.Close()
 	if writeErr != nil || closeErr != nil {
 		return errors.Join(ErrUnavailable, writeErr, closeErr)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := root.Rename(
 		temporary, execution.key+"/"+execution.logName(batch.Next.LastSequence),

@@ -21,13 +21,13 @@ func TestLogBatchesAppendReadAndReplayAcrossRecoveryFence(t *testing.T) {
 		"[stdout] test ok\n", "[stderr] warning\n",
 	})
 	if err := spool.AppendLogs(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, first, claimedAt.Add(time.Second),
 	); err != nil {
 		t.Fatal(err)
 	}
 	if err := spool.AppendLogs(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, first, claimedAt.Add(2*time.Second),
 	); err != nil {
 		t.Fatalf("equal replay: %v", err)
@@ -39,7 +39,7 @@ func TestLogBatchesAppendReadAndReplayAcrossRecoveryFence(t *testing.T) {
 	)
 	changed.ContentDigest = devopsbuildv1.DigestLogBatch(changed)
 	if err := spool.AppendLogs(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, changed, claimedAt.Add(3*time.Second),
 	); !errors.Is(err, ErrConflict) {
 		t.Fatalf("changed replay error = %v", err)
@@ -60,7 +60,7 @@ func TestLogBatchesAppendReadAndReplayAcrossRecoveryFence(t *testing.T) {
 
 	recoveryAt := assignment.LeaseExpiresAt.Add(time.Microsecond)
 	recovery, archive, found, err := spool.Claim(
-		context.Background(), "runner-one", recoveryAt,
+		context.Background(), RunnerPeer{ID: "runner-one"}, recoveryAt,
 	)
 	if err != nil || !found || archive != nil ||
 		recovery.Mode != devopsbuildv1.AssignmentObserve ||
@@ -68,14 +68,14 @@ func TestLogBatchesAppendReadAndReplayAcrossRecoveryFence(t *testing.T) {
 		t.Fatalf("recovery = %#v / %v / %t / %v", recovery, archive, found, err)
 	}
 	if err := spool.AppendLogs(
-		context.Background(), "runner-one", recovery.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, recovery.ExecutionID,
 		recovery.FencingToken, first, recoveryAt.Add(time.Second),
 	); err != nil {
 		t.Fatalf("later-fence equal replay: %v", err)
 	}
 	second := spoolLogBatch(request, 1, first.Next, []string{"[stdout] vet ok\n"})
 	if err := spool.AppendLogs(
-		context.Background(), "runner-one", recovery.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, recovery.ExecutionID,
 		recovery.FencingToken, second, recoveryAt.Add(2*time.Second),
 	); err != nil {
 		t.Fatal(err)
@@ -116,7 +116,7 @@ func TestLogAppendRejectsForeignStaleInvalidAndOutOfOrderAuthority(t *testing.T)
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := spool.AppendLogs(
-				context.Background(), authority.runner, assignment.ExecutionID,
+				context.Background(), RunnerPeer{ID: authority.runner}, assignment.ExecutionID,
 				authority.fence, first, claimedAt.Add(time.Second),
 			); !errors.Is(err, ErrStaleAssignment) {
 				t.Fatalf("error = %v", err)
@@ -126,20 +126,20 @@ func TestLogAppendRejectsForeignStaleInvalidAndOutOfOrderAuthority(t *testing.T)
 	invalid := cloneSpoolLogBatch(first)
 	invalid.ContentDigest = "sha256:invalid"
 	if err := spool.AppendLogs(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, invalid, claimedAt.Add(time.Second),
 	); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("invalid batch error = %v", err)
 	}
 	second := spoolLogBatch(request, 1, first.Next, []string{"[stdout] vet\n"})
 	if err := spool.AppendLogs(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, second, claimedAt.Add(time.Second),
 	); !errors.Is(err, ErrConflict) {
 		t.Fatalf("out-of-order batch error = %v", err)
 	}
 	if err := spool.AppendLogs(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, first, assignment.LeaseExpiresAt,
 	); !errors.Is(err, ErrStaleAssignment) {
 		t.Fatalf("expired append error = %v", err)
@@ -153,7 +153,7 @@ func TestTamperedLogBlocksReadRecoveryAndCompletion(t *testing.T) {
 		request, 0, devopsbuildv1.LogProgress{}, []string{"[stdout] safe\n"},
 	)
 	if err := spool.AppendLogs(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, batch, claimedAt.Add(time.Second),
 	); err != nil {
 		t.Fatal(err)
@@ -180,13 +180,13 @@ func TestTamperedLogBlocksReadRecoveryAndCompletion(t *testing.T) {
 		devopsbuildv1.StepConclusionFailed, devopsbuildv1.StepConclusionNotRun,
 	)
 	if _, err := spool.Complete(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, receipt, claimedAt.Add(2*time.Second),
 	); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("tampered completion error = %v", err)
 	}
 	if _, archive, found, err := spool.Claim(
-		context.Background(), "runner-one", assignment.LeaseExpiresAt.Add(time.Microsecond),
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.LeaseExpiresAt.Add(time.Microsecond),
 	); !errors.Is(err, ErrUnavailable) || found || archive != nil {
 		if archive != nil {
 			_ = archive.Close()
@@ -213,7 +213,7 @@ func assignedExecution(
 	}
 	claimedAt := request.StartedAt.Add(time.Second)
 	assignment, source, found, err := spool.Claim(
-		context.Background(), "runner-one", claimedAt,
+		context.Background(), RunnerPeer{ID: "runner-one"}, claimedAt,
 	)
 	if err != nil || !found || source == nil {
 		t.Fatalf("claim = %#v / %v / %t / %v", assignment, source, found, err)
