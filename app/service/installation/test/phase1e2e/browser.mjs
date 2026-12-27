@@ -290,6 +290,73 @@ async function checkoutRequirement(action, candidates, phase) {
 
 // Use the real graph editor and two independent IAM sessions. Only sanitized
 // status, counts and the digest are returned to the CI evidence directory.
+// Check each frozen candidate in the same browser that observed the deployment.
+// Validate the actual saved bytes, not the success notification or a fresh export.
+async function inspectPublishedInventories(target, projectId, candidates) {
+  await target.locator('[data-action="project-changes"]').click();
+  const project = target.locator(`[data-project-changes="${projectId}"]`);
+  const path = "/api/platform/devops/v1/projects/" + projectId + "/changes";
+  const inventories = new Set();
+  for (const { pipelineId, runId, manifestDigest, mergeCommit, deploymentId } of candidates) {
+    const [result] = await Promise.all([
+      target.waitForResponse(r => {
+        const u = new URL(r.url());
+        return u.pathname === path && u.searchParams.get("q") === runId;
+      }),
+      project.locator('input[name="flow-search"]').fill(runId)
+    ]);
+    assert.equal(result.status(), 200);
+    const { items } = await result.json();
+    assert.equal(items.length, 1);
+    assert.equal(items[0].pipelineId, pipelineId);
+    assert.equal(items[0].runId, runId);
+    await project.locator(`button[data-pipeline-id="${pipelineId}"][data-run-id="${runId}"]`).click();
+    const [response] = await Promise.all([
+      target.waitForResponse(r => {
+        const u = new URL(r.url());
+        return u.pathname === path + "/" + runId + "/supply-chain" && u.searchParams.get("pipelineId") === pipelineId;
+      }),
+      project.locator(`section[data-flow-id="${runId}"] button[data-action="supply-chain"]`).click()
+    ]);
+    assert.equal(response.status(), 200);
+    const proof = await response.json();
+    assert.equal(proof.manifestDigest, manifestDigest);
+    assert.equal(proof.mergeCommit, mergeCommit);
+    assert.equal(proof.inputDigest, items[0].inputDigest);
+    assert.match(proof.inventory.binaryDigest, /^sha256:[a-f0-9]{64}$/);
+    const panel = target.locator('dialog[open] [data-supply-chain="ready"][data-inventory-status="VERIFIED"]');
+    await panel.waitFor();
+    const [file] = await Promise.all([
+      target.waitForEvent("download"),
+      panel.locator('button[data-action="download-sbom"]').click()
+    ]);
+    try {
+      assert.equal(file.suggestedFilename(), proof.artifactId + ".cdx.json");
+      const bytes = await readFile(await file.path());
+      assert.equal("sha256:" + createHash("sha256").update(bytes).digest("hex"), proof.sbomDigest);
+      const doc = JSON.parse(bytes.toString("utf8"));
+      assert.equal(doc.bomFormat, "CycloneDX");
+      assert.equal(doc.specVersion, "1.6");
+      assert.equal(doc.metadata.component.version, manifestDigest);
+      assert.ok(doc.components.some(c => c.type === "application" && c.version === mergeCommit &&
+        c.hashes.some(h => h.alg === "SHA-256" && "sha256:" + h.content === proof.inventory.binaryDigest)));
+      inventories.add(proof.sbomDigest);
+    } finally {
+      await file.delete();
+    }
+    const [impact] = await Promise.all([
+      target.waitForResponse(r => new URL(r.url()).pathname === "/api/platform/paas/v1/deployments/" + deploymentId + "/release-impact"),
+      panel.locator('button[data-action="check-deployment"]').click()
+    ]);
+    assert.equal(impact.status(), 200);
+    await panel.locator('[data-supply-deployment="matched"]').waitFor();
+    await target.keyboard.press("Escape");
+    await panel.waitFor({ state: "detached" });
+  }
+  assert.equal(inventories.size, candidates.length);
+  return inventories.size;
+}
+
 async function jointRelease(action, phase) {
   const path = "/api/platform/devops/v1/projects/phase1-project/release-flow";
   const observed = (method) => page.waitForResponse((r) =>
@@ -517,6 +584,10 @@ async function jointRelease(action, phase) {
     report.execution.batch = view.digest;
     report.execution.members = view.candidates.length;
     report.execution.manifests = view.candidates.map((c) => c.manifestDigest).sort();
+  }
+  if (action === "compose-verify") {
+    await press("back");
+    report.execution.inventoryChecks = await inspectPublishedInventories(page, view.projectId, view.candidates);
   }
   if (action === "compose-accept") {
     await press("back");

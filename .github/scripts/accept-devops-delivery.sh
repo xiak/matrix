@@ -1142,6 +1142,7 @@ verify_shared_pool() {
   jq -es '([.[].execution.batch] | unique | length)==1 and
     (.[0].execution.batch | test("^sha256:[0-9a-f]{64}$")) and
     .[0].execution.impactChecks==3 and .[3].execution.impactChecks==3 and
+    .[3].execution.inventoryChecks==3 and
     .[3].execution.members==3 and .[3].execution.releaseState=="SUCCEEDED"' "$work/evidence/"compose-{start,approve,release,verify}/report.json >/dev/null
   [[ "$(delivery_sql "SELECT string_agg(action,',' ORDER BY version) FROM delivery.release_flow_versions WHERE project_id='phase1-project'")" == SAVE,ACTIVATE,START,APPROVE,RELEASE ]]
   check_service freight 0
