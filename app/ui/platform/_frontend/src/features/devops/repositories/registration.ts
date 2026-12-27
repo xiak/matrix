@@ -14,15 +14,15 @@ type DelegationPlan = {
 } & ({ status: "UNBOUND"; bindingId?: never } | { status: "ACTIVE"; bindingId: string });
 type PoolDelegationPlan = DelegationPlan & {
   permission: "devops.executor-pool.discover";
-  template: { id: "devops.executor-pool-observer"; version: 1 | 2 | 3; contentDigest: string };
+  template: { id: "devops.executor-pool-observer"; version: 1 | 2 | 3 | 4; contentDigest: string };
 };
 type VerificationPlan = DelegationPlan & {
   permission: `devops.executor-pool.${VerificationPurpose}`;
-  template: { id: `devops.executor-pool-${VerificationPurpose}`; version: 1; contentDigest: string };
+  template: { id: `devops.executor-pool-${VerificationPurpose}`; version: 1 | 2; contentDigest: string };
 };
 export type PoolHeartbeatPlan = {
   poolId: string; workloadId: string; sessionSeconds: 60; permission: "devops.executor-pool.heartbeat";
-  template: { id: "devops.executor-pool-heartbeat"; version: 1 | 2; contentDigest: string };
+  template: { id: "devops.executor-pool-heartbeat"; version: 1 | 2 | 3; contentDigest: string };
 } & (
   | { status: "UNBOUND"; state: "UNCONFIGURED" | "INACTIVE"; bindingId?: never; observedAt?: never }
   | { status: "ACTIVE"; state: "PENDING" | "PAUSED" | "BLOCKED" | "UNCONFIGURED"; bindingId: string; observedAt?: never }
@@ -103,12 +103,12 @@ function checkGrant(plan: PoolGrantPlan, poolId: string, purpose: PoolPurpose) {
     throw new Error("INVALID_POOL_DELEGATION");
   }
   if (plan.permission !== "devops.executor-pool.heartbeat") {
-    if (!(purpose === "observer" ? [1, 2, 3] : [1]).includes(plan.template.version) ||
+    if (!(purpose === "observer" ? [1, 2, 3, 4] : [1, 2]).includes(plan.template.version) ||
         Object.keys(plan).length !== (plan.status === "ACTIVE" ? 7 : 6)) throw new Error("INVALID_POOL_DELEGATION");
     return;
   }
   const timed = plan.state === "CURRENT" || plan.state === "STALE";
-  if (![1, 2].includes(plan.template.version) ||
+  if (![1, 2, 3].includes(plan.template.version) ||
       (plan.status === "UNBOUND" ? !["UNCONFIGURED", "INACTIVE"].includes(plan.state) :
         !["UNCONFIGURED", "PENDING", "CURRENT", "STALE", "PAUSED", "BLOCKED"].includes(plan.state)) ||
       (timed && !validObservationTime(plan.observedAt)) ||

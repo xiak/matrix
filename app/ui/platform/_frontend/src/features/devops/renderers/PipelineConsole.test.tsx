@@ -620,7 +620,7 @@ it("keeps a lost claim intent independent of a receipt grant, across dismissal a
 it("rejects a different purpose, template, workload or binding and discards authorization after conflicts or denial", async () => {
   render(view());
   const invalid = [receiptPlan, { ...claimPlan, template: receiptPlan.template }, { ...activeClaim, state: "CURRENT" },
-    { ...claimPlan, template: { ...claimPlan.template, version: 2 } }, { ...claimPlan, sessionSeconds: 90 },
+    { ...claimPlan, template: { ...claimPlan.template, version: 3 } }, { ...claimPlan, sessionSeconds: 90 },
     { ...claimPlan, observedAt }, { ...claimPlan, poolId: "elsewhere" }, { ...claimPlan, bindingId }];
   const f = await managePool(shared, invalid[0]!, activeReceipt, ...invalid.slice(1), claimPlan,
     claimGrant, { ...activeClaim, bindingId: "wrb-" + "f".repeat(64) }, activeClaim, 409, activeClaim, 403, 401);
@@ -672,7 +672,7 @@ it("requires the same workload and separate MR bindings, including after a refre
 
 it("never treats an observer receipt or an unsupported receipt template as a verified MR grant", async () => {
   render(view());
-  const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 2 } },
+  const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 3 } },
     receiptPlan, { ...verified, bindingId: receiptGrant.bindingId }, activeReceipt, 503);
   openVerification();
   await within(mrRow("receipt")).findByRole("alert");
@@ -715,6 +715,23 @@ const pending = { ...inactive, ...heartbeatGrant, state: "PENDING" };
 const blocked = { ...pending, state: "BLOCKED" };
 const recent = { ...pending, state: "CURRENT", observedAt };
 const heartbeatRevoked = { ...heartbeatGrant, status: "REVOKED" };
+
+it.each([
+  ["observer", unbound, 4], ["heartbeat", inactive, 3], ["claim", claimPlan, 2], ["receipt", receiptPlan, 2]
+] as const)("accepts installed and current %s templates within that purpose's version range", async (purpose, plan, latest) => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const client = registrationClient("tenant", "session", new AbortController().signal, installedRoutes);
+  const read = (version: number) => {
+    fetch.mockResolvedValueOnce(Response.json({ ...plan, template: { ...plan.template, version } }));
+    return client.poolGrant(shared, purpose);
+  };
+  for (let version = 1; version <= latest; version++) {
+    await expect(read(version)).resolves.toMatchObject({ template: { version, contentDigest: plan.template.contentDigest } });
+  }
+  for (const version of [0, latest + 1, 1.5]) await expect(read(version)).rejects.toThrow();
+});
+
 const openHeartbeat = () => fireEvent.click(document.querySelector("[data-action=pool-heartbeat]")!);
 const heartbeatButton = (key: string, kind = "action") => document.querySelector<HTMLButtonElement>(`[data-heartbeat-${kind}="${key}"]`)!;
 const waitHeartbeat = (value: string) => waitFor(() => expect(document.querySelector("[data-heartbeat-state]")?.getAttribute("data-heartbeat-state")).toBe(value));
@@ -853,7 +870,7 @@ it("does not attribute a concurrent replacement grant's fresh report to the conf
 it("rejects cross-purpose grants, invalid renewal state combinations, timestamps and mismatched receipts", async () => {
   render(view());
   const invalid = [bound, { ...pending, template: bound.template }, { ...inactive, permission: bound.permission },
-    { ...inactive, template: { ...inactive.template, version: 3 } },
+    { ...inactive, template: { ...inactive.template, version: 4 } },
     { ...inactive, state: "BLOCKED" }, { ...inactive, bindingId }, { ...pending, bindingId: undefined },
     { ...pending, state: "INACTIVE" }, { ...recent, state: "PAUSED" }, { ...pending, state: "OTHER" },
     { ...recent, observedAt: undefined }, { ...recent, observedAt: "2026-02-30T00:00:00Z" },
@@ -1025,7 +1042,7 @@ it.each([[401, "denied"], [403, "denied"], [409, "changed"], [503, "unavailable"
 it("rejects unexpected templates, binding identities and observations, and prevents new consent while sales are closed", async () => {
   render(view("tenant", true));
   const invalid = [{ ...bound, poolId: "wrong" }, { ...bound, permission: "devops.release.execute" },
-    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 4 } },
+    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 5 } },
     { ...bound, template: { ...bound.template, version: "2" } },
     { ...bound, template: { ...bound.template, version: 2, contentDigest: "invalid" } },
     { ...bound, bindingId: undefined }, { ...unbound, bindingId }, { ...bound, token: "sensitive" }];
