@@ -112,19 +112,10 @@ func (c *Current) deployment(ctx context.Context, n domain.Node) (domain.Deploym
 	if !c.get(ctx, "deployments/"+h.Deployment+"/runtime", &rt) || rt.Scope.TenantID != account {
 		return fail, domain.Unavailable
 	}
-	rt = rt.Snapshot(time.Now())
-	if d.Status.Phase == paas.DeploymentReady && d.Status.ObservedGeneration == d.Generation && rt.State == paas.MeasurementAvailable && rt.Value != nil {
-		v := rt.Value.Observation
-		if v.DeploymentID != d.Metadata.ID || v.Generation != d.Generation || v.ApplicationRevisionID != d.Spec.ApplicationRevisionID || len(v.Instances) == 0 {
-			return actual, nil
-		}
-		actual.ObservedAt = &v.ObservedAt
-		actual.Health = "HEALTHY"
-		for _, i := range v.Instances {
-			if i.Health != paas.DeploymentInstanceHealthHealthy {
-				actual.Health = "UNHEALTHY"
-			}
-		}
+	health, observedAt := rt.HealthFor(d, time.Now())
+	actual.Health = health
+	if !observedAt.IsZero() {
+		actual.ObservedAt = &observedAt
 	}
 	return actual, nil
 }

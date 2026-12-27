@@ -185,6 +185,55 @@ func TestDeploymentListIsBoundedAndTenantScoped(t *testing.T) {
 	}
 }
 
+func TestDeploymentHealthNeedsFreshProofForEveryReplica(t *testing.T) {
+	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	rt := deploymentRuntimeSnapshotFixture(at)
+	d := Deployment{Metadata: ResourceMetadata{ID: "deployment-a", Scope: rt.Scope}, Generation: 2,
+		Spec: DeploymentSpec{ApplicationRevisionID: "revision-a", DesiredState: DeploymentDesiredRunning,
+			Components: []DeploymentComponent{{Name: "web", Replicas: 2}}},
+		Status: DeploymentStatus{Phase: DeploymentReady, ObservedGeneration: 2, ObservedApplicationRevisionID: "revision-a"}}
+	expect := func(want string) {
+		t.Helper()
+		if got, _ := rt.HealthFor(d, at); got != want {
+			t.Fatalf("health=%s want=%s", got, want)
+		}
+	}
+	expect("UNKNOWN")
+	o := &rt.Value.Observation
+	o.Instances = append(o.Instances, o.Instances[0])
+	expect("UNKNOWN")
+	second := &o.Instances[1]
+	second.ID = "instance-abcdef0123456789abcdef0123456789"
+	expect("HEALTHY")
+	second.State = DeploymentInstancePaused
+	expect("UNKNOWN")
+	second.State = DeploymentInstanceRunning
+	second.Health = DeploymentInstanceHealthUnhealthy
+	expect("UNHEALTHY")
+	second.Health = DeploymentInstanceHealthHealthy
+	second.ComponentName = "other"
+	expect("UNKNOWN")
+	second.ComponentName = "web"
+	o.ObservedAt = at.Add(time.Second)
+	expect("UNKNOWN")
+	o.ObservedAt = at
+	o.Generation = 1
+	expect("UNKNOWN")
+	o.Generation = 2
+	d.Status.ObservedApplicationRevisionID = "old"
+	expect("UNKNOWN")
+	d.Status.ObservedApplicationRevisionID = "revision-a"
+	rt.Scope.TenantID = "other"
+	expect("UNKNOWN")
+	rt.Scope = d.Metadata.Scope
+	d.Status.Phase = DeploymentApplying
+	expect("UNKNOWN")
+	d.Status.Phase = DeploymentReady
+	expect("HEALTHY")
+	rt.Value.ValidUntil = at
+	expect("UNKNOWN")
+}
+
 func deploymentRuntimeSnapshotFixture(now time.Time) DeploymentRuntimeSnapshot {
 	return DeploymentRuntimeSnapshot{
 		APIVersion: APIVersion,

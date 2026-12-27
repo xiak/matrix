@@ -904,6 +904,52 @@ func (snapshot DeploymentRuntimeSnapshot) Snapshot(now time.Time) DeploymentRunt
 	return snapshot
 }
 
+// HealthFor projects the current replica evidence for this exact deployment.
+// A zero observation time means no matching, current runtime sample exists.
+// Callers must not infer health from the deployment phase or a partial report.
+func (snapshot DeploymentRuntimeSnapshot) HealthFor(d Deployment, at time.Time) (string, time.Time) {
+	if snapshot.Scope != d.Metadata.Scope || snapshot.Scope.Kind != AuthorityTenant || snapshot.Scope.TenantID == "" ||
+		snapshot.State != MeasurementAvailable || snapshot.Value == nil || !at.Before(snapshot.Value.ValidUntil) ||
+		d.Spec.DesiredState != DeploymentDesiredRunning || d.Status.ObservedGeneration != d.Generation ||
+		d.Status.ObservedApplicationRevisionID != d.Spec.ApplicationRevisionID {
+		return "UNKNOWN", time.Time{}
+	}
+	o := snapshot.Value.Observation
+	if o.DeploymentID != d.Metadata.ID || o.Generation != d.Generation || o.ApplicationRevisionID != d.Spec.ApplicationRevisionID ||
+		o.ObservedAt.After(at) || ValidateDeploymentRuntimeObservation(o) != nil {
+		return "UNKNOWN", time.Time{}
+	}
+	missing := make(map[string]uint32, len(d.Spec.Components))
+	for _, c := range d.Spec.Components {
+		if _, duplicate := missing[c.Name]; duplicate || c.Replicas == 0 {
+			return "UNKNOWN", o.ObservedAt
+		}
+		missing[c.Name] = c.Replicas
+	}
+	health := "HEALTHY"
+	for _, i := range o.Instances {
+		if missing[i.ComponentName] == 0 {
+			return "UNKNOWN", o.ObservedAt
+		}
+		missing[i.ComponentName]--
+		if i.Health == DeploymentInstanceHealthUnhealthy {
+			health = "UNHEALTHY"
+		} else if health != "UNHEALTHY" &&
+			(i.State != DeploymentInstanceRunning || i.Health != DeploymentInstanceHealthHealthy) {
+			health = "UNKNOWN"
+		}
+	}
+	for _, n := range missing {
+		if n != 0 {
+			return "UNKNOWN", o.ObservedAt
+		}
+	}
+	if health == "HEALTHY" && (len(o.Instances) == 0 || d.Status.Phase != DeploymentReady) {
+		return "UNKNOWN", o.ObservedAt
+	}
+	return health, o.ObservedAt
+}
+
 const (
 	MinimumTerminalColumns         = 2
 	MaximumTerminalColumns         = 512

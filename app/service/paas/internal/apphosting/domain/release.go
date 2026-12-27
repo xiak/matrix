@@ -98,7 +98,10 @@ func ReleaseImpact(d paas.Deployment, revision paas.ApplicationRevision, runtime
 		})
 	}
 	slices.SortFunc(out.Components, func(a, b paas.ReleaseImpactComponent) int { return strings.Compare(a.Name, b.Name) })
-	health, observedAt := impactHealth(d, runtime, at)
+	health, observedAt := runtime.HealthFor(d, at)
+	if observedAt.IsZero() {
+		observedAt = d.Status.ObservedAt
+	}
 	out.Health = health
 	// Bind the decision fields, not the clock of each new observation.
 	evidence, err := json.Marshal(out)
@@ -108,43 +111,4 @@ func ReleaseImpact(d paas.Deployment, revision paas.ApplicationRevision, runtime
 	out.Digest = DigestPayload(evidence)
 	out.ObservedAt = observedAt.UTC()
 	return out, nil
-}
-
-func impactHealth(d paas.Deployment, runtime paas.DeploymentRuntimeSnapshot, at time.Time) (string, time.Time) {
-	if runtime.State != paas.MeasurementAvailable || runtime.Value == nil || !at.Before(runtime.Value.ValidUntil) ||
-		d.Spec.DesiredState != paas.DeploymentDesiredRunning || d.Status.ObservedGeneration != d.Generation ||
-		d.Status.ObservedApplicationRevisionID != d.Spec.ApplicationRevisionID {
-		return "UNKNOWN", d.Status.ObservedAt
-	}
-	o := runtime.Value.Observation
-	if o.DeploymentID != d.Metadata.ID || o.Generation != d.Generation || o.ApplicationRevisionID != d.Spec.ApplicationRevisionID ||
-		o.ObservedAt.After(at) || paas.ValidateDeploymentRuntimeObservation(o) != nil {
-		return "UNKNOWN", d.Status.ObservedAt
-	}
-	missing := make(map[string]uint32, len(d.Spec.Components))
-	for _, c := range d.Spec.Components {
-		missing[c.Name] = c.Replicas
-	}
-	health := "HEALTHY"
-	for _, i := range o.Instances {
-		if missing[i.ComponentName] == 0 {
-			return "UNKNOWN", o.ObservedAt
-		}
-		missing[i.ComponentName]--
-		if i.Health == paas.DeploymentInstanceHealthUnhealthy {
-			health = "UNHEALTHY"
-		} else if health != "UNHEALTHY" &&
-			(i.State != paas.DeploymentInstanceRunning || i.Health != paas.DeploymentInstanceHealthHealthy) {
-			health = "UNKNOWN"
-		}
-	}
-	for _, n := range missing {
-		if n != 0 {
-			return "UNKNOWN", o.ObservedAt
-		}
-	}
-	if health == "HEALTHY" && (len(o.Instances) == 0 || d.Status.Phase != paas.DeploymentReady) {
-		return "UNKNOWN", o.ObservedAt
-	}
-	return health, o.ObservedAt
 }

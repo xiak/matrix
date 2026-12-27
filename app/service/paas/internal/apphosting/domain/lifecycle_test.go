@@ -2,7 +2,6 @@ package domain
 
 import (
 	"testing"
-	"time"
 
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
 )
@@ -230,47 +229,4 @@ func containsDeploymentPhase(values []paasv1.DeploymentPhase, target paasv1.Depl
 		}
 	}
 	return false
-}
-
-func TestImpactRequiresFreshProofForEveryReplica(t *testing.T) {
-	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
-	d := paasv1.Deployment{Metadata: paasv1.ResourceMetadata{ID: "orders"}, Generation: 3,
-		Spec: paasv1.DeploymentSpec{ApplicationRevisionID: "r3", DesiredState: paasv1.DeploymentDesiredRunning,
-			Components: []paasv1.DeploymentComponent{{Name: "api", Replicas: 2}}},
-		Status: paasv1.DeploymentStatus{Phase: paasv1.DeploymentReady, ObservedGeneration: 3, ObservedApplicationRevisionID: "r3", ObservedAt: at.Add(-time.Minute)}}
-	v := &paasv1.DeploymentRuntimeValue{ValidUntil: at.Add(time.Second), Observation: paasv1.DeploymentRuntimeObservation{
-		DeploymentID: "orders", Generation: 3, ApplicationRevisionID: "r3", ExecutionTargetID: "worker", ObservedAt: at,
-		Instances: []paasv1.DeploymentRuntimeInstance{{ID: "instance-0123456789abcdef0123456789abcdef", ComponentName: "api", State: paasv1.DeploymentInstanceRunning, Health: paasv1.DeploymentInstanceHealthHealthy}},
-	}}
-	rt := paasv1.DeploymentRuntimeSnapshot{State: paasv1.MeasurementAvailable, Value: v}
-	expect := func(want string) {
-		t.Helper()
-		if got, _ := impactHealth(d, rt, at); got != want {
-			t.Fatalf("health=%s want=%s", got, want)
-		}
-	}
-	expect("UNKNOWN")
-	o := &v.Observation
-	o.Instances = append(o.Instances, o.Instances[0])
-	expect("UNKNOWN")
-	second := &o.Instances[1]
-	second.ID = "instance-abcdef0123456789abcdef0123456789"
-	expect("HEALTHY")
-	second.Health = paasv1.DeploymentInstanceHealthUnhealthy
-	expect("UNHEALTHY")
-	second.Health = paasv1.DeploymentInstanceHealthHealthy
-	second.ComponentName = "other"
-	expect("UNKNOWN")
-	second.ComponentName = "api"
-	o.ObservedAt = at.Add(time.Second)
-	expect("UNKNOWN")
-	o.ObservedAt = at
-	o.Generation = 2
-	expect("UNKNOWN")
-	o.Generation = 3
-	d.Status.ObservedApplicationRevisionID = "r2"
-	expect("UNKNOWN")
-	d.Status.ObservedApplicationRevisionID = "r3"
-	v.ValidUntil = at
-	expect("UNKNOWN")
 }

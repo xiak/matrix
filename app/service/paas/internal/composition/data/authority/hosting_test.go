@@ -13,6 +13,22 @@ import (
 	"github.com/xiak/matrix/app/service/paas/internal/managedservice/port"
 )
 
+func hostedRevision(scope paas.ResourceScope) (paas.Deployment, paas.DeploymentRuntimeSnapshot) {
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	d := paas.Deployment{
+		Metadata: paas.ResourceMetadata{ID: "prod", Name: "orders", Scope: scope, ResourceVersion: 12}, Generation: 2,
+		Spec: paas.DeploymentSpec{ApplicationRevisionID: "r1", DesiredState: paas.DeploymentDesiredRunning,
+			Components: []paas.DeploymentComponent{{Name: "web", Replicas: 1}}},
+		Status: paas.DeploymentStatus{Phase: paas.DeploymentReady, ObservedGeneration: 2, ObservedApplicationRevisionID: "r1"},
+	}
+	rt := paas.DeploymentRuntimeSnapshot{Scope: scope, State: paas.MeasurementAvailable, Value: &paas.DeploymentRuntimeValue{
+		ValidUntil: at.Add(time.Minute), Observation: paas.DeploymentRuntimeObservation{
+			DeploymentID: "prod", Generation: 2, ApplicationRevisionID: "r1", ExecutionTargetID: "worker", ObservedAt: at,
+			Instances: []paas.DeploymentRuntimeInstance{{ID: "instance-0123456789abcdef0123456789abcdef", ComponentName: "web",
+				State: paas.DeploymentInstanceRunning, Health: paas.DeploymentInstanceHealthHealthy}}}}}
+	return d, rt
+}
+
 func TestExactObservationDoesNotJoinByPageOrName(t *testing.T) {
 	scope := paas.ResourceScope{Kind: paas.AuthorityTenant, TenantID: "tenant"}
 	meta := func(id paas.ResourceID) paas.ResourceMetadata {
@@ -21,10 +37,7 @@ func TestExactObservationDoesNotJoinByPageOrName(t *testing.T) {
 	n := domain.Node{Key: "orders", Artifact: domain.Digest("binary"), Hosting: &domain.Hosting{Application: "app", Revision: "r1", Deployment: "prod", Generation: 2}}
 	app := paas.Application{Metadata: meta("app")}
 	rev := paas.ApplicationRevision{Metadata: meta("r1"), Spec: paas.ApplicationRevisionSpec{ApplicationID: "app", Components: []paas.ApplicationRevisionComponent{{Artifact: paas.ArtifactRef{Digest: n.Artifact}}}}}
-	dep := paas.Deployment{Metadata: meta("prod"), Generation: 2, Spec: paas.DeploymentSpec{ApplicationRevisionID: "r1"}, Status: paas.DeploymentStatus{Phase: paas.DeploymentReady, ObservedGeneration: 2}}
-	live := paas.DeploymentRuntimeSnapshot{Scope: scope, State: paas.MeasurementAvailable, Value: &paas.DeploymentRuntimeValue{
-		ValidUntil: time.Now().Add(time.Minute), Observation: paas.DeploymentRuntimeObservation{DeploymentID: "prod", Generation: 2, ApplicationRevisionID: "r1",
-			ObservedAt: time.Now().Add(-time.Second), Instances: []paas.DeploymentRuntimeInstance{{Health: paas.DeploymentInstanceHealthHealthy}}}}}
+	dep, live := hostedRevision(scope)
 	canWrite := false
 	c := Current{credential: "Bearer test", identity: port.Authorization{TenantID: "tenant", Subject: paas.SubjectRef{Type: paas.SubjectUser, ID: "user"}}}
 	c.Hosting = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -117,6 +130,7 @@ func TestRolloutImpactReauthorizesAndFencesConcurrentChanges(t *testing.T) {
 		ObservedGeneration: 2, ObservedRevisionID: "r1", Phase: paas.DeploymentReady, Health: "HEALTHY", DesiredState: paas.DeploymentDesiredRunning,
 		Digest: domain.Digest("proof"), ObservedAt: time.Now().UTC(), Components: []paas.ReleaseImpactComponent{{Name: "web", ArtifactDigest: n.Artifact}}}
 	deny, edit := false, false
+	dep, live := hostedRevision(scope)
 	current.Hosting = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.Header.Get("Authorization") != current.credential {
 			t.Error("unexpected mutation or identity")
@@ -138,14 +152,11 @@ func TestRolloutImpactReauthorizesAndFencesConcurrentChanges(t *testing.T) {
 			}
 			send(paas.ApplicationRevision{Metadata: meta(id), Spec: paas.ApplicationRevisionSpec{ApplicationID: "app", Components: []paas.ApplicationRevisionComponent{{Name: "web", Artifact: paas.ArtifactRef{Kind: paas.ArtifactOCIImage, Digest: digest}}}}})
 		case "/v1/deployments/prod":
-			send(paas.Deployment{Metadata: meta("prod"), Generation: 2, Spec: paas.DeploymentSpec{ApplicationRevisionID: "r1", DesiredState: paas.DeploymentDesiredRunning},
-				Status: paas.DeploymentStatus{Phase: paas.DeploymentReady, ObservedGeneration: 2}})
+			send(dep)
 		case "/v1/deployments/prod/binding-access":
 			send(map[string]string{"account": "tenant", "subject": "user", "type": "USER"})
 		case "/v1/deployments/prod/runtime":
-			send(paas.DeploymentRuntimeSnapshot{Scope: scope, State: paas.MeasurementAvailable, Value: &paas.DeploymentRuntimeValue{ValidUntil: time.Now().Add(time.Minute),
-				Observation: paas.DeploymentRuntimeObservation{DeploymentID: "prod", Generation: 2, ApplicationRevisionID: "r1", ObservedAt: time.Now().UTC(),
-					Instances: []paas.DeploymentRuntimeInstance{{Health: paas.DeploymentInstanceHealthHealthy}}}}})
+			send(live)
 		case "/v1/deployments/prod/release-impact":
 			if deny {
 				w.WriteHeader(403)
@@ -176,6 +187,16 @@ func TestRolloutImpactReauthorizesAndFencesConcurrentChanges(t *testing.T) {
 			t.Fatal(result, err)
 		}
 	}
+	// A new decision must not reuse the complete preflight after a replica disappears.
+	dep.Spec.Components[0].Replicas = 2
+	if _, err := center.Preview(ctx, p); err != domain.Replan {
+		t.Fatal("incomplete runtime proof admitted at preview", err)
+	}
+	blocked(domain.Replan)
+	if _, err := current.Fence(ctx, n, preview.Steps[0], false); err != domain.Replan {
+		t.Fatal("incomplete runtime proof admitted at rollout", err)
+	}
+	dep.Spec.Components[0].Replicas = 1
 	request.Digest = out.Digest
 	blocked(domain.Replan)
 	request.Digest = preview.Digest
