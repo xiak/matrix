@@ -110,9 +110,14 @@ async function enterDelivery(phase) {
   phase("tenant-login");
   await page.context().clearCookies();
   await page.goto(origin + "/console/");
+  await page.getByRole("tab", { name: "IAM 子账号", exact: true }).click();
   await page.locator("#login-name").fill(identity.loginName);
   await page.locator("#login-password").fill(identity.password);
-  await page.getByRole("button", { name: "登录控制台", exact: true }).click();
+  const [login] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === "/api/iam/v1/auth/login" && r.request().method() === "POST"),
+    page.getByRole("button", { name: "登录控制台", exact: true }).click()
+  ]);
+  assert.equal(login.status(), 200);
   await page.locator("#login-form").waitFor({ state: "detached" });
   assert.equal(await page.evaluate(async () => {
     const response = await fetch("/api/iam/v1/auth/browser-session", { headers: { "Matrix-Browser-Transport": "cookie" } });
