@@ -288,8 +288,46 @@ async function checkoutRequirement(action, candidates, phase) {
   await decide("ACCEPT", "Checked all three live quotes and OCI identities", "ACCEPTED", 3);
 }
 
-// Use the real graph editor and two independent IAM sessions. Only sanitized
-// status, counts and the digest are returned to the CI evidence directory.
+// Deployment completion can precede the first node sample. Only a missing
+// sample on the exact committed target may be rechecked, never a changed target.
+async function inspectDeployedArtifact(target, panel, candidate) {
+  const { pipelineId, applicationId, deploymentId, component, handoff, manifestDigest } = candidate;
+  const path = "/api/platform/paas/v1/deployments/" + deploymentId + "/release-impact";
+  const deadline = Date.now() + 15_000;
+  const remaining = () => {
+    const timeout = deadline - Date.now();
+    assert.ok(timeout > 0, "Runtime proof not available for " + pipelineId);
+    return { timeout };
+  };
+  for (;;) {
+    const [impact] = await Promise.all([
+      target.waitForResponse(r => r.request().method() === "GET" && new URL(r.url()).pathname === path, remaining()),
+      panel.locator('button[data-action="check-deployment"]').click(remaining())
+    ]);
+    assert.equal(impact.status(), 200);
+    const current = await impact.json();
+    assert.equal(current.applicationId, applicationId);
+    assert.equal(current.deploymentId, deploymentId);
+    assert.equal(current.generation, handoff.generation);
+    assert.equal(current.resourceVersion, handoff.observedResourceVersion);
+    assert.equal(current.revisionId, handoff.applicationRevisionId);
+    assert.equal(current.desiredState, "RUNNING");
+    assert.equal(current.phase, "READY");
+    assert.equal(current.observedGeneration, current.generation);
+    assert.equal(current.observedRevisionId, current.revisionId);
+    assert.equal(current.components.find(c => c.name === component)?.artifactDigest, manifestDigest);
+    if (current.runtimeVerified === false) {
+      await panel.locator('[data-supply-deployment="unknown"]').waitFor(remaining());
+      await delay(Math.min(1000, remaining().timeout));
+      continue;
+    }
+    assert.equal(current.runtimeVerified, true);
+    await panel.locator('[data-supply-deployment="matched"]').waitFor();
+    await panel.locator('[data-supply-health="' + current.health + '"]').waitFor();
+    return;
+  }
+}
+
 // Check each frozen candidate in the same browser that observed the deployment.
 // Validate the actual saved bytes, not the success notification or a fresh export.
 async function inspectPublishedInventories(target, projectId, candidates) {
@@ -297,7 +335,8 @@ async function inspectPublishedInventories(target, projectId, candidates) {
   const project = target.locator(`[data-project-changes="${projectId}"]`);
   const path = "/api/platform/devops/v1/projects/" + projectId + "/changes";
   const inventories = new Set();
-  for (const { pipelineId, runId, manifestDigest, mergeCommit, deploymentId, component } of candidates) {
+  for (const candidate of candidates) {
+    const { pipelineId, runId, manifestDigest, mergeCommit } = candidate;
     const [result] = await Promise.all([
       target.waitForResponse(r => {
         const u = new URL(r.url());
@@ -344,19 +383,7 @@ async function inspectPublishedInventories(target, projectId, candidates) {
     } finally {
       await file.delete();
     }
-    const [impact] = await Promise.all([
-      target.waitForResponse(r => new URL(r.url()).pathname === "/api/platform/paas/v1/deployments/" + deploymentId + "/release-impact"),
-      panel.locator('button[data-action="check-deployment"]').click()
-    ]);
-    assert.equal(impact.status(), 200);
-    const current = await impact.json();
-    assert.equal(current.runtimeVerified, true);
-    assert.equal(current.observedGeneration, current.generation);
-    assert.equal(current.observedRevisionId, current.revisionId);
-    assert.equal(current.deploymentId, deploymentId);
-    assert.equal(current.components.find(c => c.name === component)?.artifactDigest, manifestDigest);
-    await panel.locator('[data-supply-deployment="matched"]').waitFor();
-    await panel.locator('[data-supply-health="' + current.health + '"]').waitFor();
+    await inspectDeployedArtifact(target, panel, candidate);
     await target.keyboard.press("Escape");
     await panel.waitFor({ state: "detached" });
   }
@@ -364,6 +391,8 @@ async function inspectPublishedInventories(target, projectId, candidates) {
   return inventories.size;
 }
 
+// Use the real graph editor and two independent IAM sessions. Only sanitized
+// status, counts and the digest are returned to the CI evidence directory.
 async function jointRelease(action, phase) {
   const path = "/api/platform/devops/v1/projects/phase1-project/release-flow";
   const observed = (method) => page.waitForResponse((r) =>
