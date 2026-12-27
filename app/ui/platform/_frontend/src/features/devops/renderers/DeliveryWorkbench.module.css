@@ -295,6 +295,22 @@
 .project .receipts li { grid-template-columns: 2rem minmax(0, 1fr) auto auto; gap: .75rem; }
 .project .receipts time { grid-column: auto; }
 .project .stage strong, .project .stage .node { min-width: 0; overflow-wrap: anywhere; }
+/* With the evidence pane open, keep the full timestamp in the pill and
+   move the status icon to the stage label when the run area is tight. */
+@container run (max-width: 54rem) {
+  .detail[data-review="wide"] .stages { grid-template-columns: repeat(6, minmax(min-content, 1fr)); }
+  .detail[data-review="wide"] .stage strong {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: .15rem;
+    font-size: var(--xiak-font-size-caption);
+    white-space: nowrap;
+  }
+  .detail[data-review="wide"] .stage strong svg { display: block; width: .65rem; height: .65rem; flex: none; }
+  .detail[data-review="wide"] .stage .node { width: calc(100% - .3rem); white-space: nowrap; }
+  .detail[data-review="wide"] .stage .node svg { display: none; }
+}
 @container changes (min-width: 760px) {
   .project .split { grid-template-columns: clamp(240px, 23%, 18rem) minmax(0, 1fr); }
   .project .detail { padding: .875rem 0 .875rem 1rem; border: 0; }
