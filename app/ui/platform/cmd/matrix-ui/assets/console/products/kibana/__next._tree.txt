@@ -1,4 +1,4 @@
-:HL["/_next/static/chunks/2icin663m53a_.css","style"]
+:HL["/_next/static/chunks/0373e-qviq_ev.css","style"]
 :HL["/_next/static/chunks/3mubxf3pmruv_.css","style"]
 :HL["/_next/static/chunks/3a23bkmoqfszh.css","style"]
 :HL["/_next/static/chunks/0olm070nss_w_.css","style"]
@@ -7,4 +7,4 @@
 3:[["children",{"s":{"n":"product","t":"d","k":"kibana","s":[]},"h":65632,"c":"$Q4"}]]
 2:[["children",{"s":"products","h":131168,"c":"$Q3"}]]
 1:[["children",{"s":"console","h":131168,"c":"$Q2"}]]
-0:{"b":"matrix-e88282756b57b278d6fc","t":{"t":{"s":"","h":131152,"c":"$Q1"}}}
+0:{"b":"matrix-2bd37ab468aea3d5879b","t":{"t":{"s":"","h":131152,"c":"$Q1"}}}
