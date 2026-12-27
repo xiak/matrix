@@ -3205,6 +3205,124 @@
         ],
         "type": "object"
       },
+      "ProjectReview": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "flow": {
+                "properties": {
+                  "approvedBy": false,
+                  "candidates": {
+                    "items": {
+                      "properties": {
+                        "generation": {
+                          "minimum": 1
+                        },
+                        "phase": {
+                          "enum": [
+                            "PUBLISHED"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "runId",
+                        "mergeCommit",
+                        "manifestDigest",
+                        "attempt",
+                        "applicationId",
+                        "deploymentId",
+                        "generation"
+                      ]
+                    },
+                    "maxItems": 8,
+                    "minItems": 2
+                  },
+                  "state": {
+                    "enum": [
+                      "WAITING_APPROVAL"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "digest",
+                  "expiresAt",
+                  "graph",
+                  "author",
+                  "activatedBy",
+                  "startedBy"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "READY"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "flow"
+            ]
+          },
+          {
+            "properties": {
+              "flow": false,
+              "status": {
+                "enum": [
+                  "NONE",
+                  "SELF",
+                  "DENIED",
+                  "CLOSED",
+                  "EXPIRED",
+                  "BLOCKED"
+                ],
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "properties": {
+          "flow": {
+            "$ref": "#/components/schemas/ReleaseView"
+          },
+          "mode": {
+            "enum": [
+              "PREVIEW",
+              "ENFORCED"
+            ],
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "status": {
+            "enum": [
+              "NONE",
+              "READY",
+              "SELF",
+              "DENIED",
+              "CLOSED",
+              "EXPIRED",
+              "BLOCKED"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mode",
+          "projectId",
+          "status",
+          "version"
+        ],
+        "type": "object"
+      },
       "Readiness": {
         "additionalProperties": false,
         "properties": {
@@ -5686,6 +5804,64 @@
           }
         },
         "summary": "Adopt project permissions once on an empty flow or saved draft. Requires both current control and project release activation."
+      }
+    },
+    "/v1/projects/{projectId}/release-review": {
+      "get": {
+        "operationId": "getProjectReview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectReview"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect the authenticated user's pending review for one project. No approval or grant is issued."
       }
     },
     "/v1/repository-bindings": {

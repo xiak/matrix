@@ -126,6 +126,23 @@ func TestReleaseRequiresFreshSignedCandidatesAndDistinctHumanApproval(t *testing
 		t.Fatal("reused a cancelled approval")
 	}
 	step("reviewer", "APPROVE", nil)
+	if !f.FrozenBatchMatches("tenant") || f.FrozenBatchMatches("foreign") {
+		t.Fatal("approval does not bind tenant")
+	}
+	for _, mutate := range []func(*ReleaseFlow){
+		func(g *ReleaseFlow) { g.StartedBy = "substitute" },
+		func(g *ReleaseFlow) { g.ApprovedBy = g.Author },
+		func(g *ReleaseFlow) { g.Expires = g.Expires.Add(time.Hour) },
+		func(g *ReleaseFlow) { g.Version++ },
+		func(g *ReleaseFlow) { g.Digest = ContentDigest([]byte("another")) },
+	} {
+		changed := f
+		mutate(&changed)
+		if _, err := changed.Apply("tenant", devops.SubjectRef{Kind: devops.SubjectUser, ID: "publisher"}, ReleaseCommand{Action: "RELEASE", Expected: &changed.Version, Digest: changed.Digest}, now, members); !errors.Is(err, ErrFlowConflict) {
+			t.Fatal("changed frozen facts reached release", err)
+		}
+	}
+
 	members[0].Target.Generation++
 	step("initiator", "RELEASE", ErrFlowConflict)
 	if f.Current(now, members) != "BLOCKED" {

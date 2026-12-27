@@ -91,7 +91,7 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 	}
 
 	h := domain.Handoff{SourceGeneration: 3, Previous: "old", Expected: 8, Generation: 4}
-	t.Run("split release authority on a signed candidate", func(t *testing.T) { checkReleaseAuthority(t, sources[0], members[0]) })
+	t.Run("split release authority across two signed repositories", func(t *testing.T) { checkReleaseAuthority(t, sources[0]) })
 	checkJointFence(t, state, members[0], key, h)
 	step(domain.Deploying, h, nil)
 	h.Operation, h.Revision, h.Observed = "deploy", "new", 9
@@ -264,7 +264,7 @@ func (r *releaseFence) Append(_ context.Context, d domain.Delivery, _ domain.Sig
 // boundary after the graph has already selected its approval path.
 type releaseChecks struct {
 	releaseFence
-	source   ReleaseSource
+	sources  map[devops.ResourceID]ReleaseSource
 	proof    iam.ProjectReview
 	decision string
 }
@@ -272,8 +272,12 @@ type releaseChecks struct {
 func (r *releaseChecks) WithinMainline(_ context.Context, _ port.Authorization, fn func(Transaction, time.Time) error) error {
 	return fn(r, time.Now().UTC())
 }
-func (r *releaseChecks) ReleaseSource(context.Context, devops.ResourceID, port.Authorization, devops.ResourceID) (ReleaseSource, error) {
-	return r.source, nil
+func (r *releaseChecks) ReleaseSource(_ context.Context, _ devops.ResourceID, d port.Authorization, _ devops.ResourceID) (ReleaseSource, error) {
+	s, ok := r.sources[devops.ResourceID(d.Resource.ID)]
+	if !ok {
+		return ReleaseSource{}, domain.ErrPublicationDenied
+	}
+	return s, nil
 }
 func (r *releaseChecks) SaveRelease(_ context.Context, f domain.ReleaseFlow, action, _, _ string, decisions []string) error {
 	if action == "APPROVE" {
@@ -372,17 +376,53 @@ func TestProjectReleaseChecksOnlyTheRequestedActionBeforeMutating(t *testing.T) 
 	}
 }
 
-func checkReleaseAuthority(t *testing.T, source ReleaseSource, m domain.ReleaseMember) {
+// Create a second, distinct signed history with the same change number.
+func publishedCompanion(t *testing.T) ReleaseSource {
+	t.Helper()
+	approval, src := approvedRepository(t, "two", "43", "team/packing")
+	approval.Destination.Repository = "team/packing"
+	r := src.Run
+	key := ed25519.NewKeyFromSeed([]byte(strings.Repeat("2", ed25519.SeedSize)))
+	e := domain.Enrollment{PublicKey: hex.EncodeToString(key.Public().(ed25519.PublicKey)), Destination: approval.Destination,
+		Target: domain.DeliveryTarget{Application: "shop", Deployment: "packing", Component: "api", Version: 5, Generation: 2}}
+	c := r.Input.Change
+	d := domain.Delivery{Candidate: domain.Candidate{RunID: r.ID, Head: c.HeadCommit, Base: c.TrustedBaseCommit, Number: c.Number, Revision: r.Input.PipelineRevisionDigest,
+		Input: r.InputDigest, Binding: r.Input.RepositoryBindingDigest, MergeID: "packing-merge", PushID: "packing-push", Commit: approval.MergeCommit}, ObservedAt: r.UpdatedAt.Add(time.Second), Phase: domain.Pending}
+	artifact := &domain.ArtifactVersion{MainlineInput: domain.MainlineInput{Destination: e.Destination, RunID: r.ID, InputDigest: r.InputDigest, BindingDigest: r.Input.RepositoryBindingDigest, MergeCommit: approval.MergeCommit, SourceDigest: domain.ContentDigest([]byte("packing-source")), Toolchain: devops.Go126OfflineToolchainImageDigest}, ManifestDigest: domain.ContentDigest([]byte("packing-manifest"))}
+	id, err := artifact.CommandID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifact.ID = id
+	evidence := RunEvidence{Run: r, Artifact: artifact}
+	for _, phase := range []domain.DeliveryPhase{domain.Building, domain.Publishing, domain.Published} {
+		change := domain.Transition{RunID: r.ID, Commit: approval.MergeCommit, Phase: phase, Expected: d.Version}
+		if phase == domain.Published {
+			change.Artifact = artifact
+		}
+		signed := domain.SignedTransition{Change: change, Signature: hex.EncodeToString(ed25519.Sign(key, change.SigningBytes(e)))}
+		d, err = d.Advance(e, change, d.ObservedAt.Add(time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		evidence.Records = append(evidence.Records, RecordedTransition{Delivery: d, Receipt: signed})
+	}
+	return ReleaseSource{Timeline: Timeline{PipelineID: r.PipelineID, ProjectID: r.ProjectID, Revision: r.Input.PipelineRevisionDigest, Enrollment: &e, Deliveries: []domain.Delivery{d}}, Evidence: []RunEvidence{evidence}, SourceID: "two", Repository: "team/packing"}
+}
+
+func checkReleaseAuthority(t *testing.T, source ReleaseSource) {
 	t.Helper()
 	s := source.Timeline
-	r := &releaseChecks{source: source}
-	r.gate = domain.ReleaseFlow{Project: s.ProjectID, Enforced: true, Version: 4, State: "WAITING_APPROVAL", Author: "editor", ActivatedBy: "activator", StartedBy: "starter", Digest: domain.ContentDigest([]byte("frozen")), Expires: time.Now().Add(time.Hour), Members: []domain.ReleaseMember{m}, Graph: &domain.ReleaseGraph{Nodes: []domain.ReleaseNode{{ID: "source", Kind: "VERIFY", Pipeline: s.PipelineID}, {ID: "review", Kind: "APPROVAL"}, {ID: "release", Kind: "RELEASE"}}}}
+	other := publishedCompanion(t)
+	second := other.Timeline.PipelineID
+	r := &releaseChecks{sources: map[devops.ResourceID]ReleaseSource{s.PipelineID: source, second: other}}
+	r.gate = domain.ReleaseFlow{Project: s.ProjectID, Enforced: true, State: "EMPTY"}
 	l := Ledger{Store: r, Reviews: r}
 	viewer := releaseViewer(s, "reviewer")
 	allowed := iam.ActionDevOpsReleaseReview
 	permit := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
-		if action != allowed && action != iam.ActionDevOpsPipelineRead {
-			return port.Authorization{}, port.ErrPermissionDenied
+		if action != allowed && action != iam.ActionDevOpsPipelineRead && action != iam.ActionDevOpsProjectRead {
+			return port.Authorization{}, port.ErrActionDenied
 		}
 		d := viewer
 		d.Action, d.Resource, d.DecisionID = action, iam.ResourceReference{Kind: kind, ID: string(id)}, viewer.Subject.ID+"-action"
@@ -391,6 +431,21 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource, m domain.ReleaseM
 		}
 		return d, nil
 	}
+	graph := &domain.ReleaseGraph{
+		Nodes: []domain.ReleaseNode{{ID: "freight", Kind: "VERIFY", Pipeline: s.PipelineID}, {ID: "packing", Kind: "VERIFY", Pipeline: second}, {ID: "review", Kind: "APPROVAL"}, {ID: "ship", Kind: "RELEASE"}},
+		Edges: []domain.ReleaseEdge{{From: "freight", To: "review"}, {From: "packing", To: "review"}, {From: "review", To: "ship"}},
+	}
+	review := func(status string) {
+		t.Helper()
+		item, err := l.ProjectReview(t.Context(), s.ProjectID, viewer, permit)
+		if err != nil || item.Status != status || item.Mode != releaseMode(r.gate) || item.Version != r.gate.Version || item.Project != s.ProjectID || (status == "READY") != (item.Flow != nil) {
+			t.Fatal("review task", item.Status, status, err)
+		}
+		if item.Flow != nil && (item.Flow.Digest != r.gate.Digest || item.Flow.State != "WAITING_APPROVAL" || len(item.Flow.Candidates) != 2 || item.Flow.Candidates[0].Run == item.Flow.Candidates[1].Run) {
+			t.Fatal("wrong frozen release")
+		}
+	}
+	review("NONE")
 	approve := domain.ReleaseCommand{Action: "APPROVE", Expected: &r.gate.Version, Digest: r.gate.Digest, Reason: "reviewed"}
 	apply := func(c domain.ReleaseCommand, want error) {
 		t.Helper()
@@ -399,16 +454,94 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource, m domain.ReleaseM
 			t.Fatalf("%s %s: %v want %v", viewer.Subject.ID, c.Action, err, want)
 		}
 	}
+	for _, step := range []struct {
+		user    string
+		action  iam.Action
+		command domain.ReleaseCommand
+	}{
+		{"editor", iam.ActionDevOpsReleaseEdit, domain.ReleaseCommand{Action: "SAVE", Graph: graph}},
+		{"activator", iam.ActionDevOpsReleaseActivate, domain.ReleaseCommand{Action: "ACTIVATE"}},
+		{"starter", iam.ActionDevOpsReleaseStart, domain.ReleaseCommand{Action: "START", Inputs: []domain.ReleaseInput{{Pipeline: s.PipelineID, Run: s.Deliveries[0].Candidate.RunID}, {Pipeline: second, Run: other.Timeline.Deliveries[0].Candidate.RunID}}}},
+	} {
+		viewer = releaseViewer(s, step.user)
+		allowed = step.action
+		step.command.Expected = &r.gate.Version
+		apply(step.command, nil)
+	}
+	if r.writes != 3 || r.gate.State != "WAITING_APPROVAL" {
+		t.Fatal("failed to freeze both candidates")
+	}
+	approve.Digest = r.gate.Digest
+	allowed = iam.ActionDevOpsReleaseReview
 	for _, actor := range []string{"editor", "starter", "activator"} {
 		viewer = releaseViewer(s, actor)
+		review("SELF")
 		apply(approve, domain.ErrPublicationDenied)
 	}
 	viewer = releaseViewer(s, "reviewer")
 	allowed = iam.ActionDevOpsPipelineActivate
+	review("DENIED")
+	r.gate.Enforced = false
+	review("READY")
+	r.gate.Enforced = true
 	apply(approve, port.ErrPermissionDenied)
 	allowed = iam.ActionDevOpsReleaseReview
+	review("READY")
+	l.SalesClosed = true
+	review("CLOSED")
+	l.SalesClosed = false
+	frozen := r.gate.Digest
+	r.gate.Digest = domain.ContentDigest([]byte("unrelated"))
+	review("BLOCKED")
+	r.gate.Digest = frozen
+	expires := r.gate.Expires
+	r.gate.Expires = time.Now().Add(-time.Minute)
+	review("EXPIRED")
+	r.gate.Expires = expires
+	changed := other
+	changed.SourceID = "replaced"
+	r.sources[second] = changed
+	review("BLOCKED")
+	r.sources[second] = other
+	denied, err := l.ProjectReview(t.Context(), s.ProjectID, viewer, func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+		if action == iam.ActionDevOpsPipelineRead && id == second {
+			return port.Authorization{}, port.ErrActionDenied
+		}
+		return permit(action, kind, id)
+	})
+	if !errors.Is(err, domain.ErrPublicationDenied) || denied != (ProjectReview{}) {
+		t.Fatal("partial review leaked")
+	}
+	if leak, err := l.ProjectReview(t.Context(), s.ProjectID, viewer, func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+		if action == iam.ActionDevOpsProjectRead {
+			return port.Authorization{}, port.ErrActionDenied
+		}
+		return permit(action, kind, id)
+	}); !errors.Is(err, domain.ErrPublicationDenied) || leak != (ProjectReview{}) {
+		t.Fatal("revoked project still visible")
+	}
+	unavailable, err := l.ProjectReview(t.Context(), s.ProjectID, viewer, func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+		if action == iam.ActionDevOpsReleaseReview {
+			return port.Authorization{}, port.ErrAuthorizationUnavailable
+		}
+		return permit(action, kind, id)
+	})
+	if !errors.Is(err, port.ErrAuthorizationUnavailable) || unavailable != (ProjectReview{}) {
+		t.Fatal("unavailable policy became a denial or permit")
+	}
+	changedView, err := l.ProjectReview(t.Context(), s.ProjectID, viewer, func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+		if action == iam.ActionDevOpsReleaseReview {
+			r.gate.Version++
+		}
+		return permit(action, kind, id)
+	})
+	if !errors.Is(err, ErrStale) || changedView != (ProjectReview{}) {
+		t.Fatal("review escaped concurrent edit")
+	}
+	r.gate.Version--
 	apply(approve, nil)
-	if r.writes != 1 || r.gate.ApprovedBy != "reviewer" || r.gate.ReviewDecision != "reviewer-action" {
+	review("NONE")
+	if r.writes != 4 || r.gate.ApprovedBy != "reviewer" || r.gate.ReviewDecision != "reviewer-action" {
 		t.Fatal("approval lost exact receipt")
 	}
 	execute := domain.ReleaseCommand{Action: "RELEASE", Expected: &r.gate.Version, Digest: r.gate.Digest}
@@ -430,11 +563,11 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource, m domain.ReleaseM
 	bad := execute
 	bad.Digest = domain.ContentDigest([]byte("changed"))
 	apply(bad, ErrStale)
-	if r.writes != 1 {
+	if r.writes != 4 {
 		t.Fatal("release without proof")
 	}
 	apply(execute, nil)
-	if r.writes != 2 || r.gate.State != "RELEASING" {
+	if r.writes != 5 || r.gate.State != "RELEASING" {
 		t.Fatal("no release after exact approval verification")
 	}
 }

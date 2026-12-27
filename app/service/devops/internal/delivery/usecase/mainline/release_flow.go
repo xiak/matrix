@@ -139,6 +139,178 @@ type ReleasePermissionPreview struct {
 	Permissions    []ReleasePermission `json:"permissions"`
 }
 
+func releaseSources(ctx context.Context, tx Transaction, project devops.ResourceID, f domain.ReleaseFlow, graph *domain.ReleaseGraph, reads map[devops.ResourceID]port.Authorization) ([]ReleaseSource, error) {
+	var sources []ReleaseSource
+	if graph != nil {
+		for _, id := range graph.Pipelines() {
+			var released devops.ResourceID
+			if f.State == "RELEASING" {
+				for _, m := range f.Members {
+					if m.Pipeline == id {
+						released = m.Run
+						break
+					}
+				}
+			}
+			source, err := tx.ReleaseSource(ctx, project, reads[id], released)
+			if err != nil {
+				return nil, err
+			}
+			if source.Timeline.PipelineID != id || source.Timeline.ProjectID != project {
+				return nil, domain.ErrPublicationDenied
+			}
+			sources = append(sources, source)
+		}
+	}
+	return sources, nil
+}
+
+func (l Ledger) savedRelease(ctx context.Context, project devops.ResourceID, a port.Authorization, key string) (domain.ReleaseFlow, string, error) {
+	var flow domain.ReleaseFlow
+	var prior string
+	err := l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
+		var err error
+		flow, prior, err = tx.ReleaseFlow(ctx, project, key)
+		return err
+	})
+	if err == nil && flow.Project != project {
+		err = domain.ErrPublicationDenied
+	}
+	return flow, prior, err
+}
+
+func (authorize ReleaseAuthorization) inspect(a port.Authorization, action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, bool, error) {
+	decision, err := authorize(action, kind, id)
+	if errors.Is(err, port.ErrActionDenied) {
+		return port.Authorization{}, false, nil
+	}
+	if err != nil {
+		return port.Authorization{}, false, err
+	}
+	if decision.TenantID != a.TenantID || decision.Subject != a.Subject || decision.RequestID != a.RequestID ||
+		port.ValidateAuthorizationForRequest(decision, action, kind, id) != nil {
+		return port.Authorization{}, false, port.ErrAuthorizationUnavailable
+	}
+	return decision, true, nil
+}
+
+func releaseMode(flow domain.ReleaseFlow) string {
+	if flow.Enforced {
+		return "ENFORCED"
+	}
+	return "PREVIEW"
+}
+
+// ProjectReview is scoped to the one selected project. Only an actionable
+// review carries the frozen batch. A read is never a reusable approval.
+type ProjectReview struct {
+	Project devops.ResourceID `json:"projectId"`
+	Version uint64            `json:"version"`
+	Mode    string            `json:"mode"`
+	Status  string            `json:"status"`
+	Flow    *ReleaseView      `json:"flow,omitempty"`
+}
+
+func (l Ledger) ProjectReview(ctx context.Context, project devops.ResourceID, a port.Authorization, authorize ReleaseAuthorization) (ProjectReview, error) {
+	var empty ProjectReview
+	if a.Subject.Kind != devops.SubjectUser || port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project) != nil {
+		return empty, domain.ErrPublicationDenied
+	}
+	before, _, err := l.savedRelease(ctx, project, a, "")
+	if err != nil {
+		return empty, err
+	}
+	var ids []devops.ResourceID
+	if before.Graph != nil {
+		ids = before.Graph.Pipelines()
+	}
+	reads := make(map[devops.ResourceID]port.Authorization, len(ids))
+	for _, id := range ids {
+		d, ok, err := authorize.inspect(a, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, id)
+		if err != nil {
+			return empty, err
+		}
+		if !ok {
+			return empty, domain.ErrPublicationDenied
+		}
+		reads[id] = d
+	}
+	allowed := false
+	if before.State == "WAITING_APPROVAL" && !l.SalesClosed && before.IndependentReviewer(a.Subject) {
+		if len(ids) == 0 {
+			return empty, domain.ErrPublicationDenied
+		}
+		if before.Enforced {
+			_, allowed, err = authorize.inspect(a, iam.ActionDevOpsReleaseReview, iam.ResourceDevOpsProject, project)
+			if err != nil {
+				return empty, err
+			}
+		} else {
+			allowed = true
+			for _, id := range ids {
+				_, ok, err := authorize.inspect(a, iam.ActionDevOpsPipelineActivate, iam.ResourcePipeline, id)
+				if err != nil {
+					return empty, err
+				}
+				allowed = allowed && ok
+			}
+		}
+	}
+	if allowed {
+		_, readable, err := authorize.inspect(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project)
+		if err != nil {
+			return empty, err
+		}
+		if !readable {
+			return empty, domain.ErrPublicationDenied
+		}
+	}
+	out := ProjectReview{Project: project, Version: before.Version, Mode: releaseMode(before)}
+	err = l.Store.WithinMainline(ctx, a, func(tx Transaction, now time.Time) error {
+		flow, _, err := tx.ReleaseFlow(ctx, project, "")
+		if err != nil {
+			return err
+		}
+		if flow.Project != project || flow.Version != before.Version || flow.Enforced != before.Enforced {
+			return ErrStale
+		}
+		switch {
+		case flow.State == "BLOCKED":
+			out.Status = "BLOCKED"
+		case flow.State != "WAITING_APPROVAL":
+			out.Status = "NONE"
+		case !now.Before(flow.Expires):
+			out.Status = "EXPIRED"
+		case l.SalesClosed:
+			out.Status = "CLOSED"
+		case !flow.IndependentReviewer(a.Subject):
+			out.Status = "SELF"
+		case !allowed:
+			out.Status = "DENIED"
+		default:
+			sources, err := releaseSources(ctx, tx, project, flow, flow.Graph, reads)
+			if err != nil {
+				return err
+			}
+			members, err := verifyRelease(ctx, a.TenantID, sources)
+			if err != nil {
+				return err
+			}
+			view := releaseView(flow, members, now)
+			if view.State != "WAITING_APPROVAL" || !flow.FrozenBatchMatches(a.TenantID) {
+				out.Status = "BLOCKED"
+				return nil
+			}
+			out.Status, out.Flow = "READY", &view
+		}
+		return nil
+	})
+	if err != nil {
+		return empty, err
+	}
+	return out, nil
+}
+
 // ReleasePermissions compares this viewer's IAM grants on a saved graph. It
 // cannot authorize a subsequent command, disclose hidden members, or decide
 // separation of duties, artifact eligibility or target-side permission.
@@ -147,19 +319,7 @@ func (l Ledger) ReleasePermissions(ctx context.Context, project devops.ResourceI
 	if a.Subject.Kind != devops.SubjectUser || port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project) != nil {
 		return empty, domain.ErrPublicationDenied
 	}
-	read := func() (domain.ReleaseFlow, error) {
-		var flow domain.ReleaseFlow
-		err := l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
-			var err error
-			flow, _, err = tx.ReleaseFlow(ctx, project, "")
-			return err
-		})
-		if err == nil && flow.Project != project {
-			return flow, domain.ErrPublicationDenied
-		}
-		return flow, err
-	}
-	flow, err := read()
+	flow, _, err := l.savedRelease(ctx, project, a, "")
 	if err != nil {
 		return empty, err
 	}
@@ -169,24 +329,11 @@ func (l Ledger) ReleasePermissions(ctx context.Context, project devops.ResourceI
 	}
 	// Keep remote decisions outside both short database transactions.
 	query := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (bool, error) {
-		decision, err := authorize(action, kind, id)
-		if errors.Is(err, port.ErrActionDenied) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if decision.TenantID != a.TenantID || decision.Subject != a.Subject || decision.RequestID != a.RequestID ||
-			port.ValidateAuthorizationForRequest(decision, action, kind, id) != nil {
-			return false, port.ErrAuthorizationUnavailable
-		}
-		return true, nil
+		_, granted, err := authorize.inspect(a, action, kind, id)
+		return granted, err
 	}
-	result := ReleasePermissionPreview{Project: project, Version: flow.Version, Mode: "PREVIEW", PipelineCount: len(ids),
+	result := ReleasePermissionPreview{Project: project, Version: flow.Version, Mode: releaseMode(flow), PipelineCount: len(ids),
 		CurrentAction: iam.ActionDevOpsPipelineActivate, CurrentGranted: true}
-	if flow.Enforced {
-		result.Mode = "ENFORCED"
-	}
 	for _, id := range ids {
 		readable, err := query(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, id)
 		if err != nil {
@@ -225,7 +372,7 @@ func (l Ledger) ReleasePermissions(ctx context.Context, project devops.ResourceI
 	if !visible {
 		return empty, domain.ErrPublicationDenied
 	}
-	current, err := read()
+	current, _, err := l.savedRelease(ctx, project, a, "")
 	if err != nil {
 		return empty, err
 	}
@@ -302,20 +449,11 @@ func (l Ledger) release(ctx context.Context, credential string, project devops.R
 		raw, _ := json.Marshal(cmd)
 		requestDigest, keyDigest = domain.ContentDigest(raw), domain.ContentDigest([]byte(key))
 	}
-	var retry string
-	var before domain.ReleaseFlow
-	err := l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
-		var err error
-		before, retry, err = tx.ReleaseFlow(ctx, project, keyDigest)
-		return err
-	})
+	before, retry, err := l.savedRelease(ctx, project, a, keyDigest)
 	if err != nil {
 		return out, err
 	}
 	var ids []devops.ResourceID
-	if before.Project != project {
-		return out, domain.ErrPublicationDenied
-	}
 	if before.Graph != nil {
 		ids = before.Graph.Pipelines()
 	}
@@ -412,27 +550,9 @@ func (l Ledger) release(ctx context.Context, credential string, project devops.R
 		if prior == "" && cmd != nil && cmd.Graph != nil {
 			graph = cmd.Graph
 		}
-		var sources []ReleaseSource
-		if graph != nil {
-			for _, id := range graph.Pipelines() {
-				var released devops.ResourceID
-				if f.State == "RELEASING" {
-					for _, m := range f.Members {
-						if m.Pipeline == id {
-							released = m.Run
-							break
-						}
-					}
-				}
-				source, err := tx.ReleaseSource(ctx, project, reads[id], released)
-				if err != nil {
-					return err
-				}
-				if source.Timeline.PipelineID != id || source.Timeline.ProjectID != project {
-					return domain.ErrPublicationDenied
-				}
-				sources = append(sources, source)
-			}
+		sources, err := releaseSources(ctx, tx, project, f, graph, reads)
+		if err != nil {
+			return err
 		}
 		members, err := verifyRelease(ctx, a.TenantID, sources)
 		if err != nil {

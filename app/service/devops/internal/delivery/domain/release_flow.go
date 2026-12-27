@@ -222,6 +222,12 @@ type ReleaseFlow struct {
 	Members        []ReleaseMember   `json:"members,omitempty"`
 }
 
+// IndependentReviewer applies to both the task list and the write gate.
+func (f ReleaseFlow) IndependentReviewer(actor devops.SubjectRef) bool {
+	return actor.Kind == devops.SubjectUser && devops.ValidateSubjectRef(actor) == nil &&
+		actor.ID != f.Author && actor.ID != f.ActivatedBy && actor.ID != f.StartedBy
+}
+
 func (f ReleaseFlow) Controls(id devops.ResourceID) bool {
 	return f.State != "DRAFT" && f.Graph != nil && slices.Contains(f.Graph.Pipelines(), id)
 }
@@ -301,6 +307,26 @@ func (f ReleaseFlow) checksum(tenant devops.TenantID) string {
 	return ContentDigest(data)
 }
 
+// FrozenBatchMatches reconstructs the start decision, not the later
+// approval. Only the approval fields and one version increment are allowed
+// between freezing the batch and submitting it for execution.
+func (f ReleaseFlow) FrozenBatchMatches(tenant devops.TenantID) bool {
+	if f.State == "APPROVED" {
+		if f.Version < 2 || !f.IndependentReviewer(devops.SubjectRef{Kind: devops.SubjectUser, ID: f.ApprovedBy}) {
+			return false
+		}
+		f.State, f.Version, f.Reason, f.ApprovedBy = "WAITING_APPROVAL", f.Version-1, "", ""
+	}
+	if f.State != "WAITING_APPROVAL" || f.Version == 0 || f.Reason != "" || f.ApprovedBy != "" ||
+		f.Author == "" || f.ActivatedBy == "" || f.StartedBy == "" || f.Expires.IsZero() ||
+		f.Graph == nil || f.Graph.Validate(true) != nil || !f.Graph.accepts(f.Members) {
+		return false
+	}
+	digest := f.Digest
+	f.Digest = ""
+	return digest == f.checksum(tenant)
+}
+
 func (g ReleaseGraph) accepts(members []ReleaseMember) bool {
 	ids := g.Pipelines()
 	if len(members) != len(ids) {
@@ -328,6 +354,9 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 		return fail(ErrPublicationDenied)
 	}
 	if *c.Expected != f.Version || c.Digest != "" && c.Digest != f.Digest {
+		return fail(ErrFlowConflict)
+	}
+	if (c.Action == "APPROVE" || c.Action == "REJECT" || c.Action == "RELEASE") && !f.FrozenBatchMatches(tenant) {
 		return fail(ErrFlowConflict)
 	}
 	state := f.Current(now, current)
@@ -387,7 +416,7 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 		if state != "WAITING_APPROVAL" {
 			return fail(ErrFlowConflict)
 		}
-		if actor.ID == f.Author || actor.ID == f.ActivatedBy || actor.ID == f.StartedBy {
+		if !f.IndependentReviewer(actor) {
 			return fail(ErrPublicationDenied)
 		}
 		f.Reason = c.Reason

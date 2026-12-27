@@ -70,6 +70,11 @@ func TestDeliveryRechecksAuthorizationAndConfirmsOriginalDigest(t *testing.T) {
 
 func approvedSource(t *testing.T) (Approval, Source) {
 	t.Helper()
+	return approvedRepository(t, "one", "42", "team/sample")
+}
+
+func approvedRepository(t *testing.T, name, external, repository string) (Approval, Source) {
+	t.Helper()
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -84,11 +89,11 @@ func approvedSource(t *testing.T) (Approval, Source) {
 	check(err)
 	c.Status.Health = devops.SourceConnectionReady
 	c.Status.Reason = devops.SourceConnectionReasonObserved
-	b, err := domain.NewRepositoryBinding(devops.CreateRepositoryBindingRequest{ID: "binding-one", Name: "binding", ProjectID: project.Metadata.ID, Spec: devops.RepositoryBindingSpec{SourceConnectionID: c.Metadata.ID, ExternalRepositoryID: "42", RepositoryPath: "team/sample", TrustedDefaultBranch: "main"}}, project, c, when)
+	b, err := domain.NewRepositoryBinding(devops.CreateRepositoryBindingRequest{ID: devops.ResourceID("binding-" + name), Name: "binding", ProjectID: project.Metadata.ID, Spec: devops.RepositoryBindingSpec{SourceConnectionID: c.Metadata.ID, ExternalRepositoryID: devops.ResourceID(external), RepositoryPath: repository, TrustedDefaultBranch: "main"}}, project, c, when)
 	check(err)
 	b.Status.Health = devops.RepositoryBindingReady
 	b.Status.Reason = devops.RepositoryBindingReasonObserved
-	p, err := domain.NewPipeline(devops.CreatePipelineRequest{ID: "pipeline-one", Name: "sample", ProjectID: project.Metadata.ID, Draft: devops.PipelineDraftSpec{RepositoryBindingID: b.Metadata.ID, TriggerPolicy: devops.TriggerChange, VerificationProfile: devops.VerificationGo126OfflineV1, DependencyEgress: devops.DependencyEgressNone, ReporterPolicy: devops.ReporterChangeCheckV1}}, project, b, when)
+	p, err := domain.NewPipeline(devops.CreatePipelineRequest{ID: devops.ResourceID("pipeline-" + name), Name: "sample", ProjectID: project.Metadata.ID, Draft: devops.PipelineDraftSpec{RepositoryBindingID: b.Metadata.ID, TriggerPolicy: devops.TriggerChange, VerificationProfile: devops.VerificationGo126OfflineV1, DependencyEgress: devops.DependencyEgressNone, ReporterPolicy: devops.ReporterChangeCheckV1}}, project, b, when)
 	check(err)
 	active, err := domain.ActivatePipeline(p, p.Metadata.ResourceVersion, devops.SubjectRef{Kind: devops.SubjectUser, ID: "user-owner"}, b, when.Add(time.Minute))
 	check(err)

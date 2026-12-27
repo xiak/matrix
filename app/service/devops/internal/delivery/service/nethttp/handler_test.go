@@ -1087,6 +1087,65 @@ func (a *permissionViewer) Authorize(ctx context.Context, request port.Authoriza
 	return d, err
 }
 
+func TestReviewTaskDoesNotDiscloseAnotherUsersBatch(t *testing.T) {
+	viewer := &permissionViewer{}
+	history := &releaseHistory{flow: domain.ReleaseFlow{Project: "shop", Version: 5, State: "WAITING_APPROVAL", Enforced: true, Author: "another-editor", Expires: time.Now().UTC().Add(time.Hour), Digest: domain.ContentDigest([]byte("private")),
+		Graph: &domain.ReleaseGraph{Nodes: []domain.ReleaseNode{{ID: "one", Kind: "VERIFY", Pipeline: "freight"}, {ID: "two", Kind: "VERIFY", Pipeline: "tax"}}}}}
+	history.lookup = func(iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
+		t.Fatal("resolved names for hidden batch")
+		return iamv1.ProjectActors{}, nil
+	}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{Readiness: func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil }, SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: history, Actors: history}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := func(suffix string, want int, status string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/projects/shop/release-review"+suffix, nil)
+		req.Header.Set("Authorization", "Bearer console")
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, req)
+		var item map[string]any
+		if response.Code != want || response.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(response.Body.Bytes(), &item) != nil ||
+			(want == 200 && (len(item) != 4 || item["projectId"] != "shop" || item["version"] != float64(5) || item["mode"] != "ENFORCED" || item["status"] != status)) ||
+			strings.Contains(response.Body.String(), history.flow.Digest) || strings.Contains(response.Body.String(), "another-editor") || strings.Contains(response.Body.String(), "freight") {
+			t.Fatalf("review status %d: %s", response.Code, response.Body.String())
+		}
+	}
+	query("?subject=other", 400, "")
+	query("?tenantId=other", 400, "")
+	if viewer.calls != 0 {
+		t.Fatal("authority selectors reached IAM")
+	}
+	var deny error = port.ErrActionDenied
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		if q.List || q.Credential != "Bearer console" {
+			t.Fatal("incorrect authority")
+		}
+		switch q.Action {
+		case iamv1.ActionDevOpsProjectRead, iamv1.ActionDevOpsPipelineRead:
+			return nil
+		case iamv1.ActionDevOpsReleaseReview:
+			return deny
+		default:
+			t.Fatal("unrelated permission probed", q.Action)
+			return nil
+		}
+	}
+	query("", 200, "DENIED")
+	deny = port.ErrAuthorizationUnavailable
+	query("", 503, "")
+	history.flow.StartedBy = "user-authorized"
+	query("", 200, "SELF")
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		if q.Action == iamv1.ActionDevOpsPipelineRead && q.Resource.ID == "tax" {
+			return port.ErrActionDenied
+		}
+		return nil
+	}
+	query("", 403, "")
+}
+
 func TestReleasePermissionPreviewIsSelfOnlyVersionedAndReadOnly(t *testing.T) {
 	viewer := &permissionViewer{}
 	history := &releaseHistory{flow: domain.ReleaseFlow{Project: "shop", Version: 7, State: "DRAFT", Graph: &domain.ReleaseGraph{

@@ -171,6 +171,7 @@ func buildPaths() object {
 		"/v1/source-connections/{sourceConnectionId}/pool-delegation": object{
 			"get":  deliveryOperation("planPoolObserver", "Inspect the signed template and current consent for the configured pool", "", "PoolDelegationPlan"),
 			"post": deliveryOperation("delegatePoolObserver", "Bind, check or revoke one read-only pool observer", "PoolDelegationCommand", "PoolDelegationReceipt")},
+		"/v1/projects/{projectId}/release-review": object{"get": deliveryOperation("getProjectReview", "Inspect the authenticated user's pending review for one project. No approval or grant is issued.", "", "ProjectReview")},
 		"/v1/projects/{projectId}/release-permissions": object{"get": deliveryOperation("previewReleasePermissions", "Compare the current viewer's IAM grants on a saved flow. A preview cannot authorize any command.", "", "ReleasePermissionPreview"),
 			"post": deliveryOperation("enforceReleasePermissions", "Adopt project permissions once on an empty flow or saved draft. Requires both current control and project release activation.", "EnforceReleasePermissions", "ReleaseEnforcement")},
 		"/v1/projects/{projectId}/release-flow":           object{"get": deliveryOperation("getReleaseFlow", "Inspect a project release and its verified multi-repository candidates", "", "ReleaseView"), "post": deliveryOperation("executeReleaseCommand", "Edit or advance a versioned project release", "ReleaseCommand", "ReleaseView")},
@@ -664,7 +665,7 @@ func deliveryOperation(name, summary, input, output string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "413", "415", "500", "503")
 	responses["200"] = response("Authorized delivery state.", output, nil)
 	params := []any{openapi31.PathIDParameter("pipelineId")}
-	if output == "ReleaseView" || output == "ReleasePermissionPreview" || output == "ReleaseEnforcement" {
+	if output == "ReleaseView" || output == "ProjectReview" || output == "ReleasePermissionPreview" || output == "ReleaseEnforcement" {
 		params = []any{openapi31.PathIDParameter("projectId")}
 	}
 	if output == "PoolDelegationPlan" || output == "PoolDelegationReceipt" || output == "PoolHeartbeatPlan" || output == "PoolHeartbeatReceipt" || output == "PoolClaimPlan" || output == "PoolReceiptPlan" || output == "PoolVerificationReceipt" {
@@ -801,6 +802,19 @@ func deliverySchemas(s object) {
 	closed("ReleasePermission", object{"action": enum("devops.release.edit", "devops.release.activate", "devops.release.start", "devops.release.review", "devops.release.execute", "devops.release.cancel", "devops.release.reset", "devops.release.rollback"), "granted": object{"type": "boolean"}})
 	closed("EnforceReleasePermissions", object{"action": enum("ENFORCE"), "expectedVersion": n, "confirmProjectId": id})
 	closed("ReleaseEnforcement", object{"projectId": id, "version": n, "mode": enum("ENFORCED")})
+	closed("ProjectReview", object{"projectId": id, "version": n, "mode": enum("PREVIEW", "ENFORCED"), "status": enum("NONE", "READY", "SELF", "DENIED", "CLOSED", "EXPIRED", "BLOCKED"), "flow": ref("ReleaseView")}, "flow")
+	s["ProjectReview"].(object)["oneOf"] = []any{
+		object{"properties": object{"status": enum("READY"), "flow": object{
+			"required": []string{"digest", "expiresAt", "graph", "author", "activatedBy", "startedBy"},
+			"properties": object{"state": enum("WAITING_APPROVAL"), "approvedBy": false,
+				"candidates": object{"minItems": 2, "maxItems": 8, "items": object{
+					"required":   []string{"runId", "mergeCommit", "manifestDigest", "attempt", "applicationId", "deploymentId", "generation"},
+					"properties": object{"phase": enum("PUBLISHED"), "generation": object{"minimum": 1}},
+				}},
+			},
+		}}, "required": []string{"flow"}},
+		object{"properties": object{"status": enum("NONE", "SELF", "DENIED", "CLOSED", "EXPIRED", "BLOCKED"), "flow": false}},
+	}
 	closed("ReleasePermissionPreview", object{"projectId": id, "version": n, "mode": enum("PREVIEW", "ENFORCED"), "pipelineCount": object{"type": "integer", "minimum": 0, "maximum": 16},
 		"currentAction": enum("devops.pipeline.activate", "devops.project.create"), "currentGranted": object{"type": "boolean"}, "permissions": list("ReleasePermission", 8, 8)})
 	closed("ReleaseGraph", object{"nodes": list("ReleaseNode", 1, 16), "edges": list("ReleaseEdge", 0, 32)})

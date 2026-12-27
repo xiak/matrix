@@ -835,6 +835,18 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipeline, Match: iamv1.PolicyResourceAnyInAuthority}}},
 	)
 	permissionsURL := api + "/v1/projects/" + string(run.ProjectID) + "/release-permissions"
+	reviewURL := api + "/v1/projects/" + string(run.ProjectID) + "/release-review"
+	readReview := func(wantVersion uint64, wantMode string) {
+		t.Helper()
+		var result mainline.ProjectReview
+		raw := call(http.MethodGet, reviewURL, credential, nil, 200)
+		if json.Unmarshal(raw, &result) != nil || result != (mainline.ProjectReview{Project: run.ProjectID, Version: wantVersion, Mode: wantMode, Status: "NONE"}) {
+			t.Fatal("review task escaped empty or draft scope")
+		}
+	}
+	call(http.MethodGet, reviewURL+"?reviewerId=other", credential, nil, 400)
+	call(http.MethodPost, reviewURL, credential, map[string]string{}, 405)
+	readReview(0, "PREVIEW")
 	var version uint64
 	var memberCount int
 	currentAction := iamv1.ActionDevOpsProjectCreate
@@ -868,6 +880,7 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 		t.Fatal("save freight draft")
 	}
 	version = draft.Version
+	readReview(version, "PREVIEW")
 	memberCount = 1
 	currentAction = iamv1.ActionDevOpsPipelineActivate
 	exactProject := func(sid string, actions ...iamv1.Action) iamv1.PolicyStatement {
@@ -954,6 +967,7 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 		t.Fatal("project list crossed tenant scope")
 	}
 	call(http.MethodGet, permissionsURL, other, nil, http.StatusForbidden)
+	call(http.MethodGet, reviewURL, other, nil, 403)
 	verify(receipt, other, false)
 	flowURL := api + "/v1/projects/" + string(run.ProjectID) + "/release-flow"
 	switchPolicy := mainline.EnforceReleasePermissions{Action: "ENFORCE", Confirm: run.ProjectID, Expected: &version}
@@ -1004,6 +1018,7 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 	if json.Unmarshal(call(http.MethodGet, permissionsURL, credential, nil, 200), &mode) != nil || mode.Mode != "ENFORCED" || mode.Version != saved.Version || mode.CurrentGranted {
 		t.Fatal("revocation downgraded project")
 	}
+	readReview(saved.Version, "ENFORCED")
 	call(http.MethodGet, detail, other, nil, http.StatusForbidden)
 	call(http.MethodPost, iamAPI+"/v1/policy-attachments/"+string(permission.ID)+":revoke", root, iamv1.RevokePolicyAttachmentRequest{
 		ResourceVersion: permission.ResourceVersion, RequestID: "proof-revoke-detail",
@@ -1012,6 +1027,7 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 	call(http.MethodGet, url, credential, nil, http.StatusOK)
 	call(http.MethodPost, iamAPI+"/v1/auth/logout", credential, map[string]string{"requestId": "logout-reader"}, http.StatusOK)
 	call(http.MethodGet, permissionsURL, credential, nil, http.StatusUnauthorized)
+	call(http.MethodGet, reviewURL, credential, nil, 401)
 	call(http.MethodGet, detail, credential, nil, http.StatusUnauthorized)
 	// The tenant operator manages this single connection. The bootstrap user
 	// only provisions IAM policies and never acts as the executor owner.

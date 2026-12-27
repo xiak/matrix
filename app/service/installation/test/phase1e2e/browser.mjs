@@ -218,10 +218,33 @@ async function jointRelease(action, phase) {
     return accept(response, state);
   };
   phase("open-" + action);
-  const [response] = await Promise.all([observed("GET"), press("compose")]);
+  let task;
+  if (action === "compose-approve") {
+    phase("review-frozen-batch");
+    const [reply] = await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === "/api/platform/devops/v1/projects/phase1-project/release-review" &&
+        r.request().method() === "GET"),
+      press("project-review")
+    ]);
+    assert.equal(reply.status(), 200);
+    task = await reply.json();
+    assert.equal(task.projectId, "phase1-project");
+    assert.equal(task.status, "READY");
+    assert.equal(task.flow.state, "WAITING_APPROVAL");
+    assert.equal(task.version, task.flow.version);
+    await page.locator('[data-review-status="READY"]').waitFor();
+    assert.equal(await page.locator("details[data-pipeline-id]").count(), task.flow.candidates.length);
+  }
+  const [response] = await Promise.all([observed("GET"), press(task ? "review-compose" : "compose")]);
   const states = { "compose-arm":"EMPTY", "compose-start":"ARMED", "compose-approve":"WAITING_APPROVAL",
     "compose-release":"APPROVED", "compose-verify":"SUCCEEDED" };
   const view = await accept(response, states[action]);
+  if (task) {
+    assert.equal(view.version, task.version);
+    assert.equal(view.digest, task.flow.digest);
+    assert.equal(view.expiresAt, task.flow.expiresAt);
+    assert.deepEqual(view.candidates, task.flow.candidates);
+  }
   const ids = ["freight-pipeline", "packing-pipeline", "tax-pipeline"];
   if (action === "compose-arm") {
     phase("connect-repositories");
@@ -300,6 +323,7 @@ async function jointRelease(action, phase) {
     const approved = await command("APPROVE", "APPROVED", "Verified all three OCI receipts after VM failover");
     assert.ok(approved.approvedBy && approved.approvedBy !== approved.startedBy && approved.approvedBy !== approved.author);
     assert.equal(approved.digest, view.digest);
+    assert.equal(approved.version, view.version + 1);
     report.execution.batch = approved.digest;
   } else if (action === "compose-release") {
     const released = await command("RELEASE", "RELEASING");
@@ -943,7 +967,7 @@ try {
           const route = new URL(response.url()).pathname;
           if (!route.startsWith("/api/platform/devops/v1/") && !route.startsWith("/api/platform/paas/v1/")) return;
           const action = route.split("/").at(-1);
-          if (["projects","source-connections","repository-bindings","pipelines","activate","executor","executors","delivery","phase1-deployment","release-flow","capacity","pool","register","applications","configurations","configuration-revisions","application-revisions","deployments","rollback"].includes(action)) {
+          if (["projects","source-connections","repository-bindings","pipelines","activate","executor","executors","delivery","phase1-deployment","release-flow","release-review","capacity","pool","register","applications","configurations","configuration-revisions","application-revisions","deployments","rollback"].includes(action)) {
             const marker = [response.request().method(),action,response.status()].join(" ");
             if (calls.at(-1) !== marker) calls.push(marker);
           }
