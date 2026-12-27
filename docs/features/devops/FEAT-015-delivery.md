@@ -369,7 +369,7 @@ MR 和主干均通过 32 个 Bazel 测试目标、1,118 个前端用例与两套
 | 产品形态 | [DevOpsProduct](../../../app/service/installation/release/manifest.go) 声明 `DEVOPS`、路由 `devops`、`devops-ready-v1`，无强制产品依赖。平台基础组件不出现于租户产品清单 | 同一候选版本分别验证独立安装、组合安装、外部仓库和未选可选产品 |
 | 控制台与销售 | [统一导航](../../../app/ui/platform/_frontend/src/features/control-plane/scenes/serviceDirectory.ts) 已有总览、流水线、环境入口。[项目配置](../../../app/service/devops/internal/delivery/usecase/pipelineconfiguration/service.go)和[联合发布](../../../app/service/devops/internal/delivery/usecase/mainline/release_flow.go)已有停售检查 | 逐入口核实空态、停售期间旧请求重放、运行中回执、恢复操作、并发配额和退订保护。池的槽位不等同租户产品配额 |
 | IAM 与流程 | [DevOps 授权目录](../../../api/iam/v1/enums.go)已有项目、连接、绑定、流水线、运行和日志动作。联合发布要求读取项目及相关流水线，按项目启用逐动作校验 | D30 仍需验证完整分工、审批待办与目标产品的真实生产写路径 |
-| 自动执行 | [主干执行代理](../../../app/service/devops/cmd/matrix-devops-mainline/main.go)分用途读取 DevOps 与应用托管凭据。[池委托适配](../../../app/service/devops/internal/delivery/data/iamhttp/pool_observer.go)只接受限定到池和用途的服务角色会话 | D29 已分开验证观察、容量续报、MR 领取与签名取消回执。发布和部署仍须逐目标授权。[真实沙箱短时发布](#原安装升级与独立业务复验)通过，长期无人值守执行仍须单独验收 |
+| 自动执行 | [主干执行代理](../../../app/service/devops/cmd/matrix-devops-mainline/main.go)分用途读取 DevOps 与应用托管凭据。[池委托适配](../../../app/service/devops/internal/delivery/data/iamhttp/pool_observer.go)只接受限定到池和用途的服务角色会话 | D29 已分开验证观察、容量续报、MR 领取与签名取消回执。[主干发布和应用托管](FEAT-015-design.md#主干发布与托管执行的身份切换)仍须逐目标授权。[真实沙箱短时发布](#原安装升级与独立业务复验)通过，长期无人值守执行仍须单独验收 |
 | 组合资源 | 独立目标与应用中心按各自权限核对内建事实，见 [D33 验收边界](#610-d33-发布影响的验收边界) | D35 分路径核实目标授权、稳定期和恢复，避免两个入口同时控制同一部署 |
 
 同一基线复跑架构、安装清单与拓扑、产品发现与服务目录、IAM 迁移、项目配置、DevOps HTTP、运行准入与控制、主干和两套 UI 服务 Go 测试通过。临时签名的三仓场景在升级前出现执行器进程存活而容量和心跳返回 401 的现象，首次拒绝距测试登录约 30 分钟。该场景使用普通用户会话，只证明长期执行身份存在缺口。D29 须独立复验过期、撤销与认证服务不可用，不能把短时发布成功视为长时在线证明。
