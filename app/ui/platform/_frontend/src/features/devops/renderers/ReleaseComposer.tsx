@@ -2,15 +2,15 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type RefObject } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ArrowLeft, CheckCircle2, GitBranch, ListChecks, LockKeyhole, RefreshCw, ShieldCheck, Workflow } from "lucide-react";
-import { Alert, Badge, Button, Dialog, FormField, Input, Skeleton, Spinner, Typography, UserReference } from "@ui/xiak";
+import { ArrowLeft, CheckCircle2, ClipboardCheck, GitBranch, ListChecks, LockKeyhole, RefreshCw, ShieldCheck, Workflow } from "lucide-react";
+import { Alert, Badge, Button, Dialog, EmptyState, FormField, Input, Skeleton, Spinner, Typography, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, type Graph } from "../domain/releaseGraph";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
 import {
-  enforceReleasePermissions, participantRoles, releaseActions, releaseFlow, releasePermissions,
-  type Command, type ReleaseFlow, type ReleasePermissions
+  enforceReleasePermissions, isReviewBatch, participantRoles, releaseActions, releaseFlow, releasePermissions, releaseReview,
+  type Command, type ReleaseFlow, type ReleasePermissions, type ReleaseReview, type ReviewBatch, type ReviewLink
 } from "../repositories/releaseFlow";
 import { ReleaseCanvas, template } from "./ReleaseCanvas";
 import styles from "./ReleaseComposer.module.css";
@@ -20,7 +20,7 @@ type Props = {
   salesClosed: boolean; onBack: () => void; onExpired: (credential: string) => void;
 };
 type EnforcementIntent = { version: number; key: string };
-type Failure = "denied" | "changed" | "invalid" | "unavailable";
+type Failure = "expired" | "denied" | "changed" | "invalid" | "unavailable";
 type Decision = Exclude<Command["action"], "SAVE">;
 type Intent = Decision | "back" | "reload" | "parallel" | "conditional";
 
@@ -45,12 +45,46 @@ function command(flow: ReleaseFlow, action: Decision, reason: string): Command {
   }
 }
 
-export default function ReleaseComposer({ project, pipelines, credential, routes, salesClosed, onBack, onExpired }: Props) {
+function useReleaseEntry(load: () => Promise<void>, request: RefObject<AbortController | undefined>,
+  header: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    let active = true;
+    header.current?.focus();
+    // Do not issue a second read when Strict Mode immediately remounts the page.
+    queueMicrotask(() => { if (active) void load(); });
+    return () => {
+      active = false;
+      request.current?.abort();
+      request.current = undefined;
+    };
+  }, [load, request, header]);
+}
+
+function expired(flow: ReleaseFlow) {
+  return flow.state === "WAITING_APPROVAL" && !!flow.expiresAt && Date.parse(flow.expiresAt) <= Date.now();
+}
+
+function useApprovalDeadline(deadline: string | undefined, onExpire: () => void) {
+  useEffect(() => {
+    if (!deadline) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const end = Date.parse(deadline);
+    function schedule() {
+      const remaining = end - Date.now();
+      if (remaining <= 0) onExpire();
+      else timer = setTimeout(schedule, Math.min(remaining, 2147483647));
+    }
+    schedule();
+    return () => clearTimeout(timer);
+  }, [deadline, onExpire]);
+}
+
+export default function ReleaseComposer({ project, pipelines, credential, routes, salesClosed, onBack, onExpired, reviewLink }:
+  Props & { reviewLink?: ReviewLink }) {
   const t = useTranslations("ReleaseFlow");
   const [flow, setFlow] = useState<ReleaseFlow>();
   const [draft, setDraft] = useState<Graph>();
   const [intent, setIntent] = useState<Intent>();
-  const [reason, setReason] = useState("");
   const [pending, setPending] = useState(true);
   const [problem, setProblem] = useState<Failure>();
   const [saved, setSaved] = useState(false);
@@ -58,6 +92,11 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
   const [enforcement, setEnforcement] = useState<EnforcementIntent>();
   const request = useRef<AbortController | undefined>(undefined);
   const header = useRef<HTMLElement>(null);
+  const expireApproval = useCallback(() => {
+    setIntent(undefined);
+    setProblem((last) => last === "changed" || last === "unavailable" ? last : "expired");
+  }, []);
+  useApprovalDeadline(!pending && flow?.state === "WAITING_APPROVAL" ? flow.expiresAt : undefined, expireApproval);
   const deny = useCallback((status: number) => {
     setEnforcement(undefined);
     setPermissionsOpen(false);
@@ -75,6 +114,7 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
       controller.abort();
       request.current = undefined;
       setPermissionsOpen(false);
+      if (reviewLink) setFlow(undefined);
       setProblem("unavailable");
       setPending(false);
     }, 30000);
@@ -82,11 +122,21 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
     try {
       const result = await releaseFlow(routes, project.id, credential, controller.signal, change);
       if (controller.signal.aborted) return;
+      // A link from My reviews belongs to one frozen batch, never the project's next batch.
+      if (reviewLink && (!change || result.state === "WAITING_APPROVAL") &&
+          (!isReviewBatch(result) || result.projectId !== reviewLink.projectId ||
+          result.version !== reviewLink.version || result.digest !== reviewLink.digest ||
+          Date.parse(result.expiresAt) !== Date.parse(reviewLink.expiresAt))) {
+        setFlow(undefined);
+        setPermissionsOpen(false);
+        setProblem("changed");
+        return;
+      }
       setEnforcement((last) => last?.version === result.version ? last : undefined);
       setFlow(result);
       setDraft(undefined);
       setSaved(change?.action === "SAVE");
-      setProblem(undefined);
+      setProblem(expired(result) ? "expired" : undefined);
     } catch (error) {
       if (controller.signal.aborted) return;
       const status = error instanceof HttpProblem ? error.status : 0;
@@ -94,6 +144,7 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
         deny(status);
       } else {
         setPermissionsOpen(false);
+        if (reviewLink) setFlow(undefined);
         setProblem(status === 409 ? "changed" : status === 400 || status === 422 ? "invalid" : "unavailable");
       }
     } finally {
@@ -103,13 +154,9 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
         setPending(false);
       }
     }
-  }, [credential, deny, project.id, routes]);
+  }, [credential, deny, project.id, reviewLink, routes]);
 
-  useEffect(() => {
-    header.current?.focus();
-    void sync();
-    return () => { request.current?.abort(); request.current = undefined; };
-  }, [sync]);
+  useReleaseEntry(sync, request, header);
 
   const editing = flow?.state === "EMPTY" || flow?.state === "DRAFT";
   const graph = draft ?? flow?.graph ?? template(pipelines, false);
@@ -122,6 +169,7 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
   const canPause = flow?.candidates.every((c) => ["NONE", "DEPLOYED", "ROLLED_BACK", "SUPERSEDED"].includes(c.phase));
   const allowed = (action: Decision) => {
     if (locked || !flow || (salesClosed && !["CANCEL", "RESET", "DEACTIVATE"].includes(action))) return false;
+    if ((action === "APPROVE" || action === "REJECT") && problem === "expired") return false;
     if (action === "ACTIVATE") return flow.state === "DRAFT" && !draft && !issue;
     if (action === "START") return ready;
     if (action === "DEACTIVATE") return canPause;
@@ -133,9 +181,8 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
     setSaved(false);
     setProblem(undefined);
   }
-  function run(action: Intent | "SAVE") {
+  function run(action: Intent | "SAVE", reason = "") {
     setIntent(undefined);
-    setReason("");
     if (action === "back") return onBack();
     if (action === "parallel" || action === "conditional") return edit(template(pipelines, action === "conditional"));
     if (action === "reload") {
@@ -143,9 +190,11 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
       setSaved(false);
       void sync();
     } else if (flow && !locked) {
+      if (action !== "SAVE" && !allowed(action)) return;
+      if ((action === "APPROVE" || action === "REJECT") && expired(flow)) return expireApproval();
       setPending(true);
       setSaved(false);
-      const body: Command = action === "SAVE" ? { action, graph } : command(flow, action, reason.trim());
+      const body: Command = action === "SAVE" ? { action, graph } : command(flow, action, reason);
       void sync({ ...body, expectedVersion: flow.version });
     }
   }
@@ -154,18 +203,14 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
   function dismissIntent() {
     if (intent === "reload") setPermissionsOpen(false);
     setIntent(undefined);
-    setReason("");
   }
-  const note = intent === "APPROVE" || intent === "REJECT" || intent === "CANCEL";
-  const showImpact = note || intent === "START" || intent === "RELEASE";
-  const invalidNote = !reason.trim() || Array.from(reason.trim()).length > 240 || /\p{Cc}/u.test(reason.trim());
   const tone = flow?.state === "SUCCEEDED" || flow?.state === "APPROVED" ? "success" :
     flow && ["BLOCKED", "FAILED", "REJECTED", "EXPIRED"].includes(flow.state) ? "danger" : editing ? "neutral" : "info";
   return <section className={styles.composer} data-release-state={flow?.state} aria-label={t("title")} aria-busy={pending}>
     <header ref={header} tabIndex={-1} className={styles.header}>
       <div className={styles.line}>
         <Button variant="ghost" size="small" data-action="back" disabled={pending && !!flow}
-          onClick={() => replace("back")}><ArrowLeft aria-hidden />{t("back")}</Button>
+          onClick={() => replace("back")}><ArrowLeft aria-hidden />{t(reviewLink ? "review.back" : "back")}</Button>
         <Typography.Title level={3} as="h2">{t("title")}</Typography.Title>
         <span>{project.name}</span>
         {flow && <Badge status={tone}>{t(`state.${flow.state}`)}{flow.version > 0 && ` · v${flow.version}`}</Badge>}
@@ -189,7 +234,8 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
       </div>
     </header>
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
-    {problem && <Alert status="warning">{t(problem)}</Alert>}
+    {problem && <Alert status="warning">{t(problem === "expired" ? "review.EXPIRED.description" :
+      reviewLink && problem === "changed" ? "review.staleLink" : problem)}</Alert>}
     {flow && <>
       {editing ? <div className={styles.templates}>
         {editable && <div className={styles.line}>
@@ -207,21 +253,153 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
       </div>
       {!editing && <Batch flow={flow} />}
     </>}
-    {intent && <Dialog open title={t(intent)} closeLabel={t("dismiss")} onClose={dismissIntent}
+    {intent && <ActionConfirmation intent={intent} flow={flow} header={header}
+      onClose={dismissIntent} onConfirm={(reason) => run(intent, reason)} />}
+  </section>;
+}
+
+function ActionConfirmation({ intent, flow, header, onClose, onConfirm }: {
+  intent: Intent; flow?: ReleaseFlow; header: RefObject<HTMLElement | null>;
+  onClose(): void; onConfirm(reason: string): void;
+}) {
+  const t = useTranslations("ReleaseFlow");
+  const [reason, setReason] = useState("");
+  const note = intent === "APPROVE" || intent === "REJECT" || intent === "CANCEL";
+  const showImpact = note || intent === "START" || intent === "RELEASE";
+  const invalidNote = !reason.trim() || Array.from(reason.trim()).length > 240 || /\p{Cc}/u.test(reason.trim());
+  return <Dialog open title={t(intent)} closeLabel={t("dismiss")} onClose={onClose}
       fallbackFocusRef={header} size={showImpact ? "wide" : "default"}
       footer={<>
-        <Button variant="secondary" onClick={dismissIntent}>{t("dismiss")}</Button>
+        <Button variant="secondary" onClick={onClose}>{t("dismiss")}</Button>
         <Button variant={intent === "CANCEL" || intent === "REJECT" ? "danger" : "primary"}
-          data-confirm={intent} disabled={note && invalidNote} onClick={() => run(intent)}>
+          data-confirm={intent} disabled={note && invalidNote} onClick={() => onConfirm(reason.trim())}>
           {intent === "parallel" || intent === "conditional" ? t("useTemplate") : intent === "back" ? t("discard") : t(intent)}
         </Button>
       </>}>
       <p className={styles.explanation}>{t(`confirmHint.${intent}`)}</p>
-      {flow && showImpact && <Impact flow={flow} />}
       {note && <FormField label={t("reason")} hint={t("reasonHint")}>
         <Input name="release-reason" autoComplete="off" value={reason} required onChange={(e) => setReason(e.currentTarget.value)} />
       </FormField>}
-    </Dialog>}
+      {flow && showImpact && <Impact flow={flow} />}
+    </Dialog>;
+}
+
+type ReviewDecision = "APPROVE" | "REJECT";
+type ReviewView = ReleaseReview | "loading" | "submitting" | "accessLost" | "unavailable" | "unknown" |
+  "changed" | "EXPIRED" | "APPROVED" | "REJECTED";
+
+export function ProjectReview({ project, routes, credential, salesClosed, onExpired, onBack, onCompose }:
+  Omit<Props, "pipelines"> & { onCompose?: (link: ReviewLink) => void }) {
+  const t = useTranslations("ReleaseFlow");
+  const [view, setView] = useState<ReviewView>("loading");
+  const [decision, setDecision] = useState<ReviewDecision>();
+  const header = useRef<HTMLElement>(null);
+  const request = useRef<AbortController | undefined>(undefined);
+  const task = typeof view === "object" ? view : undefined;
+  const status = typeof view === "string" ? view : salesClosed && view.status === "READY" ? "CLOSED" : view.status;
+  const batch = status === "READY" ? task?.flow : undefined;
+  const pending = status === "loading" || status === "submitting";
+  const expire = useCallback(() => {
+    setDecision(undefined);
+    setView("EXPIRED");
+  }, []);
+  useApprovalDeadline(batch?.expiresAt, expire);
+
+  const sync = useCallback(async (submission?: { batch: ReviewBatch; action: ReviewDecision; reason: string }) => {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
+    const failure = submission ? "unknown" : "unavailable";
+    const timer = setTimeout(() => {
+      controller.abort();
+      request.current = undefined;
+      setView(failure);
+    }, 30000);
+    signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+    const read = () => releaseReview(routes, project.id, credential, signal);
+    async function resolveReview(): Promise<ReviewView> {
+      try {
+        if (submission) {
+          const { batch, action, reason } = submission;
+          await releaseFlow(routes, project.id, credential, signal,
+            { ...command(batch, action, reason), expectedVersion: batch.version });
+          return action === "APPROVE" ? "APPROVED" : "REJECTED";
+        }
+        const result = await read();
+        return result.flow && expired(result.flow) ? "EXPIRED" : result;
+      } catch (error) {
+        if (signal.aborted || !(error instanceof HttpProblem) || error.status !== 409) throw error;
+        // Reconcile once, never replay a decision or substitute a new actionable batch.
+        const latest = await read();
+        return latest.status === "READY" ? "changed" : latest;
+      }
+    }
+    try {
+      const result = await resolveReview();
+      if (!signal.aborted) setView(result);
+    } catch (error) {
+      if (signal.aborted) return;
+      const code = error instanceof HttpProblem ? error.status : 0;
+      setView([401, 403, 404].includes(code) ? "accessLost" : code === 409 ? "changed" : failure);
+      if (code === 401) onExpired(credential);
+    } finally {
+      clearTimeout(timer);
+      if (!signal.aborted) request.current = undefined;
+    }
+  }, [routes, project.id, credential, onExpired]);
+
+  useReleaseEntry(sync, request, header);
+
+  function refresh() {
+    if (request.current) return;
+    setDecision(undefined);
+    setView("loading");
+    void sync();
+  }
+  function confirm(reason: string) {
+    if (!batch || !decision || request.current || salesClosed || batch.projectId !== project.id) return;
+    if (expired(batch)) return expire();
+    setDecision(undefined);
+    setView("submitting");
+    void sync({ batch, action: decision, reason });
+  }
+
+  return <section className={styles.composer} data-review-status={status} data-review-mode={task?.mode}
+    aria-label={t("review.title")} aria-busy={pending}>
+    <header ref={header} tabIndex={-1} className={styles.header}>
+      <div className={styles.line}>
+        <Button variant="ghost" size="small" data-action="back" onClick={onBack} disabled={status === "submitting"}>
+          <ArrowLeft aria-hidden />{t("back")}</Button>
+        <Typography.Title level={3} as="h2">{t("review.title")}</Typography.Title>
+        <span>{project.name}</span>
+      </div>
+      <div className={styles.line}>
+        {batch && onCompose && <Button variant="ghost" size="small" data-action="review-compose"
+          onClick={() => expired(batch) ? expire() : onCompose({ projectId: batch.projectId, version: batch.version,
+            digest: batch.digest, expiresAt: batch.expiresAt })}><Workflow aria-hidden />{t("review.compose")}</Button>}
+        <Button variant="ghost" size="small" data-action="refresh-review" disabled={pending} onClick={refresh}>
+          <RefreshCw aria-hidden />{t("refresh")}</Button>
+      </div>
+    </header>
+    {batch && task && <>
+      <Batch flow={batch} reviewMode={task.mode} />
+      <div className={styles.reviewActions}>
+        <p>{t("review.hint")}</p>
+        <div className={styles.line}>
+          {(["REJECT", "APPROVE"] as const).map((action) => <Button key={action} data-action={action}
+            aria-haspopup="dialog" variant={action === "REJECT" ? "secondary" : "primary"}
+            onClick={() => expired(batch) ? expire() : setDecision(action)}>{t(action)}</Button>)}
+        </div>
+      </div>
+      {decision && <ActionConfirmation intent={decision} flow={batch} header={header}
+        onClose={() => setDecision(undefined)} onConfirm={confirm} />}
+    </>}
+    {status !== "READY" && <div role="status" className={styles.reviewResult}>
+      {status === "loading" || status === "submitting" ? <span className={styles.line}><Spinner />{t(`review.${status}`)}</span> :
+        <EmptyState compact title={t(`review.${status}.title`)} description={t(`review.${status}.description`)}
+          icon={status === "APPROVED" || status === "REJECTED" ? <CheckCircle2 /> : <ClipboardCheck />} />}
+    </div>}
   </section>;
 }
 
@@ -406,7 +584,7 @@ function Impact({ flow }: { flow: ReleaseFlow }) {
       <strong>{item.repository}</strong>
       <span>{t("target")} · {[item.applicationId, item.deploymentId].filter(Boolean).join(" / ") || t("unspecified")}</span>
       {item.manifestDigest && <details>
-        <summary>{t("manifestDigest")} · {item.manifestDigest.slice(0, 19)}…{item.manifestDigest.slice(-6)}</summary>
+        <summary>{t("manifestDigest")} · {item.manifestDigest.slice(7, 15)}…{item.manifestDigest.slice(-6)}</summary>
         <code>{item.manifestDigest}</code>
       </details>}
     </div>)}
@@ -414,13 +592,17 @@ function Impact({ flow }: { flow: ReleaseFlow }) {
   </section>;
 }
 
-function Batch({ flow }: { flow: ReleaseFlow }) {
+function Batch({ flow, reviewMode }: { flow: ReleaseFlow; reviewMode?: ReleaseReview["mode"] }) {
   const t = useTranslations("ReleaseFlow");
   const phase = useTranslations("PipelineConsole");
   const locale = useLocale();
   return <section className={styles.batch} aria-label={t("batch")}>
-    <div className={styles.line}>
-      <ListChecks aria-hidden /><strong>{t(flow.digest ? "frozen" : "batch")}</strong>
+    <div className={reviewMode ? styles.reviewScope : styles.line}>
+      {reviewMode ? <>
+        <Badge status="info">{t("state.WAITING_APPROVAL")} · v{flow.version}</Badge>
+        <strong>{t("review.scope", { count: flow.candidates.length })}</strong>
+        <span>{t(`review.${reviewMode}`)}</span>
+      </> : <><ListChecks aria-hidden /><strong>{t(flow.digest ? "frozen" : "batch")}</strong></>}
       {flow.expiresAt && ["WAITING_APPROVAL", "APPROVED"].includes(flow.state) &&
         <span>{t("expires")} <time dateTime={flow.expiresAt}>{new Date(flow.expiresAt).toLocaleString(locale)}</time></span>}
     </div>
@@ -440,12 +622,14 @@ function Batch({ flow }: { flow: ReleaseFlow }) {
     {flow.candidates.map((c) => <details key={c.pipelineId} data-pipeline-id={c.pipelineId}>
       <summary><span className={styles.candidate}>
         <strong>{c.repository}</strong>
-        <span>{c.pipelineId}</span>
-        <span>{[c.applicationId, c.deploymentId].filter(Boolean).join(" / ") || "—"}</span>
+        <span>{reviewMode && <span>{phase("pipeline")} · </span>}{c.pipelineId}</span>
+        <span>{reviewMode && <span>{t("target")} · </span>}{[c.applicationId, c.deploymentId].filter(Boolean).join(" / ") || "—"}</span>
         <Badge status={c.phase.endsWith("FAILED") ? "danger" : ["PUBLISHED", "DEPLOYED"].includes(c.phase) ? "success" : "neutral"}>
-          {c.phase === "NONE" ? t("waiting") : phase(c.phase)}</Badge>
+          {c.phase === "NONE" ? t("waiting") : c.phase === "PUBLISHED" && flow.state === "WAITING_APPROVAL"
+            ? t("review.artifactReady") : phase(c.phase)}</Badge>
       </span></summary>
-      <dl>{(["runId", "mergeCommit", "manifestDigest", "attempt", "generation"] as const).map((key) =>
+      <dl>{reviewMode && <div className={styles.reviewPipeline}><dt>{phase("pipeline")}</dt><dd>{c.pipelineId}</dd></div>}
+        {(["runId", "mergeCommit", "manifestDigest", "attempt", "generation"] as const).map((key) =>
         c[key] !== undefined && <div key={key}><dt>{t(key)}</dt><dd>{c[key]}</dd></div>)}</dl>
     </details>)}
   </section>;

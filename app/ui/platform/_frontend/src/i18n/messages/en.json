@@ -225,6 +225,67 @@
     "navigationHint": "Platform overview"
   },
   "ReleaseFlow": {
+    "review": {
+      "title": "My reviews",
+      "compose": "View workflow",
+      "back": "Back to my reviews",
+      "scope": "Frozen batch · {count} repositories",
+      "artifactReady": "Artifact ready",
+      "hint": "Expand each repository to verify the commit and artifact digest. Release is a separate step.",
+      "PREVIEW": "Pipeline permissions apply",
+      "ENFORCED": "Project review permission applies",
+      "loading": "Checking this project for reviews",
+      "submitting": "Submitting your decision",
+      "staleLink": "This batch has changed. Return to My reviews to check the current batch.",
+      "NONE": {
+        "title": "No pending reviews",
+        "description": "New batches for this project will appear here."
+      },
+      "SELF": {
+        "title": "Another reviewer is required",
+        "description": "You designed, activated or started this batch. Ask another authorized member to review it."
+      },
+      "DENIED": {
+        "title": "Review permission required",
+        "description": "Ask your project administrator to check your review permissions."
+      },
+      "CLOSED": {
+        "title": "Reviews paused",
+        "description": "Sales have closed. You cannot approve or reject a batch at this time."
+      },
+      "EXPIRED": {
+        "title": "Review expired",
+        "description": "The review period has ended. Ask the requester to check the batch and start a new review."
+      },
+      "BLOCKED": {
+        "title": "Batch blocked",
+        "description": "An artifact changed or a workflow condition blocked the batch. Contact the requester to check."
+      },
+      "APPROVED": {
+        "title": "Batch approved",
+        "description": "Your decision was recorded. A release operator must still release the batch."
+      },
+      "REJECTED": {
+        "title": "Batch rejected",
+        "description": "Your decision was recorded. This batch will not be released."
+      },
+      "accessLost": {
+        "title": "Review unavailable",
+        "description": "Check your session and project access."
+      },
+      "unavailable": {
+        "title": "Could not load reviews",
+        "description": "Refresh to try again later."
+      },
+      "unknown": {
+        "title": "Decision unconfirmed",
+        "description": "No valid receipt was received. Refresh and check the batch status."
+      },
+      "changed": {
+        "title": "The batch has changed",
+        "description": "Refresh and check the new batch before making a decision."
+      }
+    },
     "preview": {
       "title": "Permission preview",
       "close": "Close permission preview",

@@ -2,17 +2,19 @@
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Boxes, GitBranch, GitPullRequest, Layers3, Plus, RefreshCw, Server, Workflow } from "lucide-react";
+import { Boxes, ClipboardCheck, GitBranch, GitPullRequest, Layers3, Plus, RefreshCw, Server, Workflow } from "lucide-react";
 import { NativeSelect, Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { namePattern, setupClient, type Directory } from "../repositories/provisioning";
 import { type DeliveryRoutes, installedRoutes } from "../repositories/delivery";
+import type { ReviewLink } from "../repositories/releaseFlow";
 import PipelineConsole from "./PipelineConsole";
 import { projectChanges, useChangeNavigation } from "./changeNavigation";
 import styles from "./PipelineConsole.module.css";
 
 const ReleaseComposer = lazy(() => import("./ReleaseComposer"));
+const ProjectReview = lazy(() => import("./ReleaseComposer").then((module) => ({ default: module.ProjectReview })));
 const ProjectChanges = lazy(() => import("./ProjectChanges"));
 type View = "overview" | "pipelines" | "environments";
 type WorkspaceProps = {
@@ -36,7 +38,15 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const changes = useTranslations("ProjectChanges");
   const { location, visit } = useChangeNavigation(sessionId && JSON.stringify([tenant, sessionId, routes.devops]));
   const composer = useTranslations("ReleaseFlow");
-  const [composing, setComposing] = useState(false);
+  const [releasePage, setReleasePage] = useState<"compose" | "review" | ReviewLink>();
+  const reviewTrigger = useRef<HTMLButtonElement>(null);
+  const restoreReviewFocus = useRef(false);
+  useEffect(() => {
+    if (!releasePage && restoreReviewFocus.current) {
+      restoreReviewFocus.current = false;
+      reviewTrigger.current?.focus();
+    }
+  }, [releasePage]);
   const expire = useExpireEffectiveCredential();
   const [directory, setDirectory] = useState<Directory>();
   const [problem, setProblem] = useState<Failure>();
@@ -117,11 +127,16 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         location={location} visit={visit} onBack={back} onExpired={() => expire(credential)} />
     </Suspense>;
   }
-  if (composing && directory && selected && view !== "environments") {
+  if (releasePage && directory && selected && view !== "environments") {
     return <Suspense fallback={<p role="status">{t("loadingWorkspace")}</p>}>
-      <ReleaseComposer key={project} routes={routes} credential={credential} project={selected}
-        pipelines={directory.pipelines.filter((p) => p.projectId === project)} salesClosed={salesClosed}
-        onExpired={expire} onBack={() => setComposing(false)} />
+      {releasePage === "review" ?
+        <ProjectReview key={project} project={selected} routes={routes} credential={credential} salesClosed={salesClosed}
+          onExpired={expire} onBack={() => { restoreReviewFocus.current = true; setReleasePage(undefined); }}
+          onCompose={partial.pipelines ? undefined : setReleasePage} /> :
+        <ReleaseComposer key={project} routes={routes} credential={credential} project={selected}
+          pipelines={directory.pipelines.filter((p) => p.projectId === project)} salesClosed={salesClosed}
+          reviewLink={releasePage === "compose" ? undefined : releasePage}
+          onExpired={expire} onBack={() => setReleasePage(releasePage === "compose" ? undefined : "review")} />}
     </Suspense>;
   }
   const connected = Boolean(directory?.connections.length);
@@ -157,11 +172,16 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           key={tab} variant="ghost" aria-current={view === tab ? "page" : undefined}
           onClick={() => { if (location) { setProject(project); visit(undefined); } changeView(tab); }}>{t(`views.${tab}`)}</Button>)}
       </nav>}
-      {selected && view !== "environments" && <Button data-action="project-changes" size="small" variant="secondary"
-        disabled={opening} onClick={() => visit(location ? { ...location, mode: "changes" } : projectChanges(project), true)}>
-        <GitPullRequest aria-hidden />{changes("title")}</Button>}
-      {selected && view !== "environments" && <Button data-action="compose" size="small" variant="secondary"
-        disabled={opening || !!partial.pipelines} onClick={() => setComposing(true)}><Workflow aria-hidden />{composer("title")}</Button>}
+      {selected && view !== "environments" && <div className={styles.projectActions}>
+        <Button data-action="project-changes" size="small" variant="secondary" disabled={opening}
+          onClick={() => visit(location ? { ...location, mode: "changes" } : projectChanges(project), true)}>
+          <GitPullRequest aria-hidden />{changes("title")}</Button>
+        <Button data-action="compose" size="small" variant="secondary" disabled={opening || !!partial.pipelines}
+          onClick={() => setReleasePage("compose")}><Workflow aria-hidden />{composer("title")}</Button>
+        <Button ref={reviewTrigger} data-action="project-review" size="small" variant="secondary"
+          disabled={opening} onClick={() => setReleasePage("review")}>
+          <ClipboardCheck aria-hidden />{composer("review.title")}</Button>
+      </div>}
       <Button variant="ghost" disabled={opening || (!directory && !problem)} onClick={refresh} aria-label={t("reloadResources")} title={t("reloadResources")}>
         <RefreshCw aria-hidden /><span>{t("reloadResources")}</span>
       </Button>

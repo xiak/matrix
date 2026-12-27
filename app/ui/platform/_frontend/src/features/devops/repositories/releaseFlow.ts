@@ -104,7 +104,12 @@ export async function releaseFlow(routes: DeliveryRoutes, project: string, crede
     } : {}) },
     body: change ? JSON.stringify(change) : undefined
   });
-  return validate(result, project);
+  const flow = validate(result, project);
+  if (change && (change.action === "APPROVE" || change.action === "REJECT") &&
+      (flow.digest !== change.digest || flow.version !== change.expectedVersion + 1 ||
+        (change.action === "APPROVE" ? flow.state !== "APPROVED" || !flow.approvedBy :
+          flow.state !== "REJECTED" || flow.approvedBy !== undefined))) reject();
+  return flow;
 }
 
 export const releaseActions = ["edit", "activate", "start", "review", "execute", "cancel", "reset", "rollback"] as const;
@@ -113,6 +118,39 @@ export type ReleasePermissions = {
   currentAction: "devops.pipeline.activate" | "devops.project.create"; currentGranted: boolean;
   permissions: { action: `devops.release.${typeof releaseActions[number]}`; granted: boolean }[];
 };
+
+const unavailableReviews = ["NONE", "SELF", "DENIED", "CLOSED", "EXPIRED", "BLOCKED"] as const;
+export type ReviewBatch = ReleaseFlow & { state: "WAITING_APPROVAL"; digest: string; expiresAt: string };
+export type ReviewLink = Pick<ReviewBatch, "projectId" | "version" | "digest" | "expiresAt">;
+export type ReleaseReview = Pick<ReleasePermissions, "projectId" | "version" | "mode"> & (
+  | { status: "READY"; flow: ReviewBatch }
+  | { status: typeof unavailableReviews[number]; flow?: never }
+);
+
+export async function releaseReview(routes: DeliveryRoutes, project: string, credential: string, signal: AbortSignal) {
+  if (!id(project) || !credential) reject();
+  const { body, status } = await requestJSONResponse<ReleaseReview>(
+    routes.devops + "projects/" + project + "/release-review",
+    { signal, method: "GET", headers: { Authorization: "Bearer " + credential } }
+  );
+  if (status !== 200 || !body || body.projectId !== project || !Number.isSafeInteger(body.version) || body.version < 0 ||
+      (body.mode !== "PREVIEW" && body.mode !== "ENFORCED")) reject();
+  if (body.status !== "READY") {
+    if (!unavailableReviews.includes(body.status) || Object.keys(body).length !== 4) reject();
+    return body;
+  }
+  if (Object.keys(body).length !== 5 || !body.flow) reject();
+  const flow = validate(body.flow, project);
+  if (flow.version !== body.version || !isReviewBatch(flow)) reject();
+  return body;
+}
+
+export function isReviewBatch(flow: ReleaseFlow): flow is ReviewBatch {
+  return flow.state === "WAITING_APPROVAL" && !!flow.digest && !!flow.expiresAt &&
+    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(flow.expiresAt) &&
+    !!flow.author && !!flow.activatedBy && !!flow.startedBy && flow.approvedBy === undefined &&
+    flow.candidates.every((c) => c.phase === "PUBLISHED" && !!c.applicationId && !!c.deploymentId && !!c.generation);
+}
 
 export async function releasePermissions(routes: DeliveryRoutes, saved: ReleaseFlow, credential: string, signal: AbortSignal) {
   if (!id(saved.projectId) || !credential) reject();

@@ -225,7 +225,8 @@
   gap: .625rem;
 }
 .masthead { justify-content: flex-start; gap: .5rem 1.25rem; }
-.masthead > button:first-of-type { margin-inline-start: auto; }
+.projectActions { display: flex; gap: .5rem; margin-inline-start: auto; }
+.masthead:not(:has(.projectActions)) > button { margin-inline-start: auto; }
 .masthead .project { gap: .5rem; }
 .masthead .project .line { gap: .375rem; font-size: var(--xiak-font-size-small); }
 .masthead .project .line button span { display: none; }
@@ -294,6 +295,21 @@
   .workspace .actions { gap: .5rem; }
   .workspace .lookup > :first-child { flex-basis: 9rem; }
   .workspace .resources { gap: .5rem 1rem; }
+}
+@container (max-width: 38rem) {
+  .masthead > button { margin-inline-start: auto; }
+  .projectActions {
+    order: 3;
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: .375rem;
+  }
+  .projectActions button { padding-inline: .25rem; min-height: 2.5rem; line-height: 1.25; text-wrap: balance; }
+}
+@container (max-width: 30rem) {
+  .projectActions button svg { display: none; }
+  .projectActions button { font-size: var(--xiak-font-size-small); }
 }
 @container (max-width: 25rem) {
   .panel > .header .lookup button span, .full { display: none; }

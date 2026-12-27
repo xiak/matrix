@@ -225,6 +225,67 @@
     "navigationHint": "Dashboard · 平台概况"
   },
   "ReleaseFlow": {
+    "review": {
+      "title": "我的审批",
+      "compose": "查看编排",
+      "back": "返回我的审批",
+      "scope": "冻结批次 · {count} 个仓库",
+      "artifactReady": "制品就绪",
+      "hint": "展开仓库可核对提交和制品摘要。批准后仍需单独放行。",
+      "PREVIEW": "按流水线权限校验",
+      "ENFORCED": "按项目审批权校验",
+      "loading": "正在查询当前项目的审批",
+      "submitting": "正在提交审批意见",
+      "staleLink": "此批次已变化。请返回「我的审批」重新核对。",
+      "NONE": {
+        "title": "暂无待审批批次",
+        "description": "当前项目有新的审批时，可在这里查看。"
+      },
+      "SELF": {
+        "title": "请其他成员审批",
+        "description": "你参与了本批次的编排、启用或发起，需要另一位有审批权限的成员审核。"
+      },
+      "DENIED": {
+        "title": "缺少审批权限",
+        "description": "请联系项目管理员确认你在当前项目的审批权限。"
+      },
+      "CLOSED": {
+        "title": "项目审批已暂停",
+        "description": "产品已停售，当前无法批准或驳回批次。"
+      },
+      "EXPIRED": {
+        "title": "审批已过期",
+        "description": "此批次的审批期限已过，请联系发起人核对后重新发起。"
+      },
+      "BLOCKED": {
+        "title": "批次已阻断",
+        "description": "候选制品已变化或未通过流程条件，请联系发起人核对。"
+      },
+      "APPROVED": {
+        "title": "已批准此批次",
+        "description": "审批意见已记录，仍需发布人员单独放行。"
+      },
+      "REJECTED": {
+        "title": "已驳回此批次",
+        "description": "审批意见已记录，此批次不会发布。"
+      },
+      "accessLost": {
+        "title": "无法访问审批",
+        "description": "请确认登录状态和项目访问权限。"
+      },
+      "unavailable": {
+        "title": "暂时无法查询审批",
+        "description": "请稍后刷新重试。"
+      },
+      "unknown": {
+        "title": "审批结果待确认",
+        "description": "未收到有效回执，请刷新并核对批次状态。"
+      },
+      "changed": {
+        "title": "审批批次已变化",
+        "description": "请刷新并重新核对批次，再决定是否审批。"
+      }
+    },
     "preview": {
       "title": "权限预览",
       "close": "关闭权限预览",

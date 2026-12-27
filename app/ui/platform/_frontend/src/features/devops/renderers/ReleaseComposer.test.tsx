@@ -3,10 +3,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { activationIssue, connect } from "../domain/releaseGraph";
 import { installedRoutes } from "../repositories/delivery";
-import { releaseFlow, releasePermissions } from "../repositories/releaseFlow";
+import { releaseFlow, releasePermissions, releaseReview } from "../repositories/releaseFlow";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import { template } from "./ReleaseCanvas";
-import ReleaseComposer from "./ReleaseComposer";
+import ReleaseComposer, { ProjectReview } from "./ReleaseComposer";
 
 const expire = vi.fn();
 vi.mock("@/features/auth/application/RoleSessionProvider", () => ({ useExpireEffectiveCredential: () => expire }));
@@ -22,6 +22,13 @@ const armed = { ...draft, state: "ARMED", version: 2, activatedBy: "operator", c
   ({ pipelineId: id, repository: "team/" + id, phase: "PUBLISHED", runId: "pipeline-run-" + String(i).repeat(48),
     manifestDigest: digest, mergeCommit: "b".repeat(40), attempt: 1 })) };
 const approval = { ...armed, version: 3, state: "WAITING_APPROVAL", startedBy: "requester", digest };
+const batch = { ...approval, expiresAt: "2099-01-01T00:00:00Z", actors: [{ id: "requester", username: "alex" }],
+  candidates: armed.candidates.map((c) => ({ ...c, applicationId: "shop-" + c.pipelineId, deploymentId: "prod", generation: 4 })) };
+const task = { projectId: project.id, version: batch.version, mode: "ENFORCED", status: "READY", flow: batch };
+const review = (closed = false) => <LocaleProvider><ProjectReview project={project} routes={installedRoutes}
+  credential="subject" onBack={() => {}} salesClosed={closed} onExpired={expire} /></LocaleProvider>;
+const reviewStatus = (status: string) => waitFor(() =>
+  expect(document.querySelector("[data-review-status]")?.getAttribute("data-review-status")).toBe(status));
 const preview = {
   projectId: project.id, version: 3, mode: "PREVIEW", pipelineCount: 2, currentAction: "devops.pipeline.activate",
   currentGranted: false, permissions: ["edit", "activate", "start", "review", "execute", "cancel", "reset", "rollback"]
@@ -50,6 +57,208 @@ function service(...replies: (object | number)[]) {
   vi.stubGlobal("fetch", f);
   return f;
 }
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "loads only my selected project's batch via $devops, opens the same workflow and restores focus on return", async (routes) => {
+    const page = (items: unknown[]) => ({ scope: { tenantId: "tenant" }, items });
+    const f = service(page([{ id: "other", name: "Other" }, project]), page([]), page(pipelines), task, batch,
+      { ...task, mode: "PREVIEW" }, task);
+    const app = (token: string) => <LocaleProvider><DevOpsWorkspace tenant="tenant" credential={token} routes={routes}
+      git zot hosting canProvision salesClosed={false} version="1" /></LocaleProvider>;
+    const { rerender } = render(app("session"));
+    await screen.findByRole("option", { name: /Shop/ });
+    choose("project", "shop");
+    expect(f).toHaveBeenCalledTimes(3);
+    fireEvent.click(action("project-review"));
+    await reviewStatus("READY");
+    expect(f.mock.calls[3]?.[0]).toBe(routes.devops + "projects/shop/release-review");
+    expect(f.mock.calls[3]?.[1]).toMatchObject({ method: "GET", cache: "no-store", headers: { Authorization: "Bearer session" } });
+    expect(f.mock.calls[3]?.[1].body).toBeUndefined();
+    expect(screen.getByText("alex")).toBeTruthy();
+    const candidate = document.querySelector("[data-pipeline-id=tax]")!;
+    expect(candidate.textContent).toContain("shop-tax / prod");
+    expect(candidate.textContent).toContain(digest);
+    expect(action("RELEASE")).toBeNull();
+    fireEvent.click(action("review-compose"));
+    await stage("WAITING_APPROVAL");
+    expect(f.mock.calls[4]?.[0]).toBe(routes.devops + "projects/shop/release-flow");
+    expect(action("APPROVE").disabled).toBe(false);
+    fireEvent.click(action("back"));
+    await reviewStatus("READY");
+    expect(document.querySelector("[data-review-mode=PREVIEW]")).toBeTruthy();
+    fireEvent.click(action("back"));
+    expect(document.activeElement).toBe(action("project-review"));
+    fireEvent.click(action("project-review"));
+    await reviewStatus("READY");
+    fireEvent.click(action("REJECT"));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(f).toHaveBeenCalledTimes(7);
+    rerender(app("other"));
+    expect(document.querySelector("[data-review-status], dialog[open]")).toBeNull();
+    expect(screen.queryByText("team/tax")).toBeNull();
+  });
+
+it.each(["NONE", "SELF", "DENIED", "CLOSED", "EXPIRED", "BLOCKED"])("exposes no batch or decision when %s", async (status) => {
+  const f = service({ projectId: "shop", version: status === "NONE" ? 0 : 3, status, mode: "PREVIEW" }, task);
+  render(review());
+  await reviewStatus(status);
+  expect(action("APPROVE")).toBeNull();
+  expect(action("REJECT")).toBeNull();
+  expect(document.querySelector("[data-pipeline-id]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(1);
+  fireEvent.click(action("refresh-review"));
+  await reviewStatus("READY");
+  expect(f).toHaveBeenCalledTimes(2);
+});
+
+it.each([["APPROVE", "APPROVED"], ["REJECT", "REJECTED"]])("confirms %s with the frozen digest and a real reason", async (actionName, result) => {
+  const f = service(task, { ...batch, version: 4, state: result, approvedBy: actionName === "APPROVE" ? "reviewer" : undefined });
+  render(review());
+  await reviewStatus("READY");
+  fireEvent.click(action(actionName));
+  const prompt = screen.getByRole("dialog");
+  expect(prompt.textContent).toContain("shop-tax / prod");
+  expect(prompt.textContent).toContain(digest);
+  choose("release-reason", "   ");
+  expect(prompt.querySelector("button[data-confirm]:disabled")).toBeTruthy();
+  fireEvent(prompt, new Event("cancel", { cancelable: true }));
+  expect(document.querySelector("dialog[open]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(1);
+  confirm(actionName, "  verified artifacts  ");
+  await reviewStatus(result);
+  expect(f).toHaveBeenCalledTimes(2);
+  const [path, init] = f.mock.calls[1]!;
+  expect(path).toBe(installedRoutes.devops + "projects/shop/release-flow");
+  expect(init.method).toBe("POST");
+  expect(init.headers["Idempotency-Key"]).toMatch(/^console-[a-f0-9]{32}$/);
+  expect(JSON.parse(init.body)).toEqual({ action: actionName, expectedVersion: 3, digest, reason: "verified artifacts" });
+  expect(action("APPROVE")).toBeNull();
+  expect(action("RELEASE")).toBeNull();
+});
+
+it.each([401, 403, 404, 503])("drops a previously visible task and its evidence on refresh failure %i", async (code) => {
+  service(task, code);
+  render(review());
+  await reviewStatus("READY");
+  fireEvent.click(action("refresh-review"));
+  expect(screen.queryByText("alex")).toBeNull();
+  await reviewStatus(code === 503 ? "unavailable" : "accessLost");
+  expect(document.querySelector("[data-pipeline-id]")).toBeNull();
+  expect(screen.queryByText("private backend detail")).toBeNull();
+  expect(action("APPROVE")).toBeNull();
+  expect(expire).toHaveBeenCalledTimes(code === 401 ? 1 : 0);
+});
+
+it("reconciles a conflict once without carrying a decision over to the next batch", async () => {
+  const next = { ...task, version: 7, flow: { ...batch, version: 7, digest: "sha256:" + "c".repeat(64) } };
+  const f = service(task, 409, next, next, 403);
+  render(review());
+  await reviewStatus("READY");
+  confirm("APPROVE", "First batch");
+  await reviewStatus("changed");
+  expect(f.mock.calls.map(([, init]) => init.method)).toEqual(["GET", "POST", "GET"]);
+  expect(action("APPROVE")).toBeNull();
+  expect(screen.queryByText("alex")).toBeNull();
+  fireEvent.click(action("refresh-review"));
+  await reviewStatus("READY");
+  confirm("REJECT", "Second batch");
+  await reviewStatus("accessLost");
+  expect(JSON.parse(f.mock.calls[4]?.[1].body)).toMatchObject({ expectedVersion: 7, digest: next.flow.digest });
+  expect(screen.queryByText("alex")).toBeNull();
+});
+
+it("does not infer my approval from a lost response or a different receipt", async () => {
+  const f = service(task, 503, { version: 4, projectId: "shop", mode: "ENFORCED", status: "NONE" }, task,
+    { ...batch, version: 4, state: "APPROVED", approvedBy: "reviewer", digest: "sha256:" + "c".repeat(64) });
+  render(review());
+  await reviewStatus("READY");
+  confirm("APPROVE", "Verify");
+  await reviewStatus("unknown");
+  fireEvent.click(action("refresh-review"));
+  await reviewStatus("NONE");
+  fireEvent.click(action("refresh-review"));
+  await reviewStatus("READY");
+  confirm("APPROVE", "Verify");
+  await reviewStatus("unknown");
+  expect(f).toHaveBeenCalledTimes(5);
+});
+
+it("rejects replay responses for a later version, another decision or a missing approval record", async () => {
+  const approved = { ...batch, state: "APPROVED", approvedBy: "reviewer", version: 4 };
+  const f = service({ ...approved, version: 6 }, { ...approved, state: "REJECTED", approvedBy: undefined },
+    { ...approved, approvedBy: undefined }, { ...approved, state: "REJECTED" });
+  const submit = (action: "APPROVE" | "REJECT") => releaseFlow(installedRoutes, "shop", "subject",
+    new AbortController().signal, { action, digest, reason: "Checked", expectedVersion: 3 });
+  for (const action of ["APPROVE", "APPROVE", "APPROVE", "REJECT"] as const) {
+    await expect(submit(action)).rejects.toThrow("INVALID_RELEASE_FLOW");
+  }
+  expect(f).toHaveBeenCalledTimes(4);
+});
+
+it("expires an open decision at the server deadline without polling or sending", async () => {
+  vi.useFakeTimers();
+  try {
+    const f = service({ ...task, flow: { ...batch, expiresAt: new Date(Date.now() + 3000).toISOString() } });
+    await act(async () => { render(review()); });
+    fireEvent.click(action("APPROVE"));
+    choose("release-reason", "Reviewed");
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    expect(document.querySelector("[data-review-status=EXPIRED]")).toBeTruthy();
+    expect(document.querySelector("dialog[open], [data-pipeline-id], [data-confirm]")).toBeNull();
+    expect(action("REJECT")).toBeNull();
+    expect(f).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it("checks the deadline again at submission even when the timer did not fire", async () => {
+  const f = service(task);
+  render(review());
+  await reviewStatus("READY");
+  fireEvent.click(action("REJECT"));
+  choose("release-reason", "Check again");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(batch.expiresAt));
+  try { fireEvent.click(document.querySelector("[data-confirm=REJECT]")!); }
+  finally { clock.mockRestore(); }
+  await reviewStatus("EXPIRED");
+  expect(f).toHaveBeenCalledTimes(1);
+});
+
+it("allows read-only review refresh when sales close", async () => {
+  const f = service(task, task);
+  render(review(true));
+  await reviewStatus("CLOSED");
+  fireEvent.click(action("refresh-review"));
+  await reviewStatus("CLOSED");
+  expect(action("APPROVE")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(2);
+});
+
+it.each([{ version: 4 }, { digest: "sha256:" + "d".repeat(64) }, { expiresAt: "2099-01-02T00:00:00Z" }])(
+  "never follows a review link into a different batch %o", async (change) => {
+    const f = service({ ...batch, ...change });
+    render(<LocaleProvider><ReleaseComposer reviewLink={batch} project={project} pipelines={pipelines}
+      routes={installedRoutes} credential="subject" onBack={() => {}} salesClosed={false} onExpired={expire} /></LocaleProvider>);
+    await screen.findByText(/返回「我的审批」|Return to My reviews/);
+    expect(action("APPROVE")).toBeNull();
+    expect(screen.queryByText("team/tax")).toBeNull();
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+it("validates project, version, mode, candidates and participants before showing a review", async () => {
+  const bad = [{ ...task, mode: "GRANTED" }, { ...task, projectId: "foreign" }, { ...task, version: 4 },
+    { ...task, status: "SELF" }, { ...task, extra: 1 }, { ...task, flow: undefined },
+    ...[{ state: "APPROVED" }, { projectId: "foreign" }, { expiresAt: "2099" }, { approvedBy: "alex" },
+      { author: undefined }, { activatedBy: undefined }, { startedBy: undefined }, { digest: undefined },
+      ...[{ applicationId: undefined }, { deploymentId: undefined }, { generation: 0 }, { phase: "DEPLOYED" },
+        { runId: undefined }, { manifestDigest: undefined }, { attempt: undefined }, { mergeCommit: undefined }]
+        .map((patch) => ({ candidates: batch.candidates.map((c) => ({ ...c, ...patch })) }))]
+      .map((patch) => ({ ...task, flow: { ...batch, ...patch } }))];
+  const f = service(...bad);
+  const get = (id = "shop") => releaseReview(installedRoutes, id, "subject", new AbortController().signal);
+  await expect(get("../other")).rejects.toThrow();
+  for (let i = 0; i < bad.length; i++) await expect(get()).rejects.toThrow();
+  expect(f).toHaveBeenCalledTimes(bad.length);
+});
 
 it("requires a single join, distinct checks and an approval on every path to release", () => {
   expect(activationIssue(template(pipelines, false))).toBeUndefined();
