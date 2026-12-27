@@ -24,6 +24,7 @@ import (
 // Only the installation provisions addresses, trust anchors and slot
 // identities. A console user can select a subset, never a network target.
 type nodeListener struct {
+	Verification  *probeListener `json:"verification,omitempty"`
 	Heartbeat     *probeListener `json:"heartbeat,omitempty"`
 	Probe         *probeListener `json:"observation,omitempty"`
 	HostDirectory string         `json:"hostDirectory,omitempty"`
@@ -35,8 +36,8 @@ type nodeListener struct {
 	} `json:"nodes"`
 }
 
-// This endpoint has a separate mutual trust domain and accepts only the
-// DevOps observer identity. The browser cannot supply any of these values.
+// Each endpoint has a separate client trust root and a single service
+// identity. The browser cannot supply these values.
 type probeListener struct {
 	Address        string            `json:"address"`
 	ClientIdentity string            `json:"clientIdentity"`
@@ -161,11 +162,23 @@ func (h workerReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (o operator) listenPoolEndpoint(env environment, key ed25519.PrivateKey, heartbeat bool) (func(), error) {
-	entry, caName := env.Workers.Probe, "pool-observer-ca.pem"
-	if heartbeat {
-		entry, caName = env.Workers.Heartbeat, "pool-heartbeat-ca.pem"
-		if observer := env.Workers.Probe; observer != nil && (observer.ClientIdentity == entry.ClientIdentity || observer.Owner != entry.Owner || observer.Pool != entry.Pool) {
+func (o operator) listenPoolEndpoint(env environment, key ed25519.PrivateKey, path string) (func(), error) {
+	config := env.Workers
+	var entry *probeListener
+	var caName string
+	switch path {
+	case executorgatewayhttp.NodeReportPath:
+		entry, caName = config.Probe, "pool-observer-ca.pem"
+	case executorgatewayhttp.HeartbeatPath:
+		entry, caName = config.Heartbeat, "pool-heartbeat-ca.pem"
+	case executorgatewayhttp.VerificationWindowPath:
+		entry, caName = config.Verification, "pool-verification-ca.pem"
+	}
+	if entry == nil {
+		return nil, domain.ErrPublicationDenied
+	}
+	for _, other := range []*probeListener{config.Probe, config.Heartbeat, config.Verification} {
+		if other != nil && other != entry && (other.ClientIdentity == entry.ClientIdentity || other.Owner != entry.Owner || other.Pool != entry.Pool) {
 			return nil, domain.ErrPublicationDenied
 		}
 	}
@@ -193,7 +206,7 @@ func (o operator) listenPoolEndpoint(env environment, key ed25519.PrivateKey, he
 	if err != nil {
 		return nil, err
 	}
-	h := nodeProbeReceiver{operator: o, env: env, pool: w, key: append(ed25519.PrivateKey(nil), key...), heartbeat: heartbeat}
+	h := nodeProbeReceiver{operator: o, env: env, pool: w, key: append(ed25519.PrivateKey(nil), key...), path: path}
 	s := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second, MaxHeaderBytes: 4096}
 	s.SetKeepAlivesEnabled(false)
 	go func() { _ = s.Serve(tls.NewListener(listener, cfg)) }()
@@ -202,19 +215,15 @@ func (o operator) listenPoolEndpoint(env environment, key ed25519.PrivateKey, he
 
 type nodeProbeReceiver struct {
 	operator
-	env       environment
-	heartbeat bool
-	pool      domain.PoolWorkload
-	key       ed25519.PrivateKey
+	env  environment
+	path string
+	pool domain.PoolWorkload
+	key  ed25519.PrivateKey
 }
 
 func (h nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	path := executorgatewayhttp.NodeReportPath
-	if h.heartbeat {
-		path = executorgatewayhttp.HeartbeatPath
-	}
-	if r.Method != http.MethodPost || r.RequestURI != path ||
+	if r.Method != http.MethodPost || r.RequestURI != h.path ||
 		r.ContentLength < 1 || r.ContentLength > 2048 || r.Header.Get("Content-Type") != "application/json" ||
 		len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("Cookie")) != 0 {
 		w.WriteHeader(http.StatusBadRequest)
@@ -224,7 +233,19 @@ func (h nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	if h.heartbeat {
+	if h.path == executorgatewayhttp.VerificationWindowPath {
+		var v domain.VerificationWindow
+		if devops.Decode(http.MaxBytesReader(w, r.Body, 2048), &v) != nil || h.workers.OpenVerification(h.pool, v) != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			Renewal string `json:"renewalDigest"`
+		}{v.Renewal})
+		return
+	}
+	if h.path == executorgatewayhttp.HeartbeatPath {
 		var q domain.HeartbeatChallenge
 		if devops.Decode(http.MaxBytesReader(w, r.Body, 2048), &q) != nil || !q.ValidFor(h.pool) {
 			w.WriteHeader(http.StatusBadRequest)
@@ -239,6 +260,9 @@ func (h nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		report := domain.CapacityRenewal{Nodes: c.Nodes, ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
 		report.Signature = hex.EncodeToString(ed25519.Sign(h.key, report.SigningBytes(q)))
+		if h.env.Workers.Verification != nil && !q.Resume {
+			h.workers.WitnessRenewal(q.Version, report.Signature)
+		}
 		raw, _ := json.Marshal(report)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Content-Length", fmt.Sprint(len(raw)))

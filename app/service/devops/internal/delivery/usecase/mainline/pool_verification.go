@@ -17,8 +17,35 @@ type VerificationGrant struct {
 	PoolVersion, AssignmentVersion, WorkerFence uint64
 }
 type VerificationStore interface {
+	PendingVerifications(context.Context, HeartbeatProof) (int, error)
 	RecordVerificationGrant(context.Context, domain.PoolWorkload, iam.WorkloadRoleBinding, iam.Action) error
 	LiveVerification(context.Context, domain.VerificationAccess) (VerificationGrant, error)
+}
+
+// VerificationScheduler wakes up installed MR slots. The execution
+// gateway still authorizes every operation against the live task lease.
+type VerificationScheduler interface {
+	Configured(string) bool
+	ScheduleVerification(context.Context, domain.VerificationWindow) error
+}
+
+func (l Ledger) scheduleVerification(ctx context.Context, proof HeartbeatProof) error {
+	if l.Windows == nil || !l.Windows.Configured(proof.Challenge.Workload) {
+		return nil
+	}
+	if l.Verifications == nil || proof.Challenge.Resume || proof.Claim.Policy.Nodes == "" {
+		return port.ErrAuthorizationUnavailable
+	}
+	pending, err := l.Verifications.PendingVerifications(ctx, proof)
+	if err != nil {
+		return err
+	}
+	v := domain.VerificationWindow{Workload: proof.Challenge.Workload, Policy: proof.Claim.Policy, Pending: pending,
+		Renewal: domain.ContentDigest([]byte(proof.Report.Signature))}
+	if !v.ValidFor(proof.Pool) {
+		return port.ErrPermissionDenied
+	}
+	return l.Windows.ScheduleVerification(ctx, v)
 }
 
 // VerifySlot is reachable only from the dedicated gateway identity. The

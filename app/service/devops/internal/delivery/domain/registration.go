@@ -250,6 +250,23 @@ func (w PoolWorkload) ID() (string, error) {
 	return "pool-" + strings.TrimPrefix(ContentDigest(key), "sha256:"), nil
 }
 
+// VerificationWindow permits a bounded number of empty MR polls on an
+// installed roster. It grants no task, source, build or publication access.
+// Renewal identifies a single signed observation made by this exact agent.
+type VerificationWindow struct {
+	Workload string     `json:"workloadId"`
+	Renewal  string     `json:"renewalDigest"`
+	Policy   PoolPolicy `json:"policy"`
+	Pending  int        `json:"pending"`
+}
+
+func (v VerificationWindow) ValidFor(w PoolWorkload) bool {
+	id, err := w.ID()
+	return err == nil && v.Workload == id && devops.ValidateDigest("renewal", v.Renewal) == nil &&
+		v.Policy.ID == w.Pool && !v.Policy.Paused && v.Policy.Nodes != "" && devops.ValidPoolNodes(w.Tenant, v.Policy.Nodes) &&
+		v.Policy.Apply(v.Policy) == nil && v.Pending >= 0 && v.Pending <= v.Policy.Parallelism
+}
+
 // VerificationAccess describes exactly one operation on an authenticated
 // MR slot. The gateway derives every field, including the key, from its
 // durable request, current lease and TLS peer. It never supplies a pool,

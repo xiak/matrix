@@ -141,7 +141,11 @@ func (l Ledger) RenewCapacity(ctx context.Context, pool domain.PoolWorkload) err
 	if err != nil || proof == nil {
 		return err
 	}
-	return l.Renewals.CommitHeartbeat(ctx, *proof)
+	if err := l.Renewals.CommitHeartbeat(ctx, *proof); err != nil {
+		return err
+	}
+	// A scheduling failure cannot roll back or re-issue a signed heartbeat.
+	return l.scheduleVerification(ctx, *proof)
 }
 
 func (l Ledger) attestCapacity(ctx context.Context, pool domain.PoolWorkload, resumeVersion uint64) (*HeartbeatProof, error) {
@@ -195,8 +199,8 @@ func (l Ledger) RunHeartbeats(ctx context.Context, pools []domain.PoolWorkload) 
 		workers.Go(func() {
 			for pool := range queue {
 				attempt, cancel := context.WithTimeout(ctx, 9*time.Second)
-				// A failed attempt never advances observedAt. The plan shows
-				// pending, stale or blocked until a verified report arrives.
+				// Capacity and MR polling fail independently. The next cycle
+				// gets fresh evidence instead of replaying an old schedule.
 				_ = l.RenewCapacity(attempt, pool)
 				cancel()
 			}

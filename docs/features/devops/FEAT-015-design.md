@@ -483,7 +483,7 @@ flowchart LR
 3. **限流与隔离**　每个实例将最多 1024 条安装路由分散到 12 秒周期，最多同时处理 16 项，单次预算 9 秒。先在租户事务里争取 10 秒的处理窗口，再释放数据库连接。暂停或未委托的池不签发服务会话。双副本通过同一行的代次排除重复提交。故障只消耗该池的本次尝试，不延长 45 秒新鲜度。
 4. **签名与授权**　先为准确的租户、工作负载、角色和用途取得 IAM 判定。通过专用双向 TLS 接口发送包含随机数、绑定摘要、池版本、恢复意图和目录摘要的挑战。网关重新读取托管 Gitea 可管理的仓库、登记的制品仓库证书和本机节点状态，仅签回节点状态与时间。仓库、权限范围、公钥或节点清单变化均不允许用续报改写，需重新登记。验签后重新请求 IAM 判定。拒绝时停用当前登记，通信故障等待下一轮。任何失败都不能用旧签名续期。
 5. **写入与恢复**　[持久化适配器](../../../app/service/devops/internal/delivery/data/postgres/pool_heartbeat.go)重新验证签名、角色判定、策略版本、租户、绑定、处理代次、旧目录与单调时间。应用和数据库核对 5 秒时差。暂停不续报。超过 45 秒后，GET 容量中的 `canVerifyResume` 仅提示可发起重新核验。用户只能保持配置不变并取消暂停。新签名和两次角色判定通过后，在同一事务写入容量和下一代策略。界面重读结果后才显示在线。核验失败仍暂停。
-6. **安装边界**　[DevOps 服务](../../../app/service/devops/cmd/matrix-devops/main.go)通过 `MATRIX_DEVOPS_POOL_HEARTBEAT_DIRECTORY` 加载专属私有路由及各池客户证书。校验租户、连接、所有者、池、公钥推导出的工作负载与路由一致。[执行网关](../../../app/service/devops/cmd/matrix-devops-mainline/workers.go)通过 `workers.heartbeat` 启用独立监听、客户身份及 `pool-heartbeat-ca.pem`。此进程进入仅续报和观测模式，不启动领取、扩缩容或构建循环。仅可在隔离的专用进程上启用。工作中的池须先评估旧执行进程与新网关的交接，不能直接替换。
+6. **安装边界**　[DevOps 服务](../../../app/service/devops/cmd/matrix-devops/main.go)通过 `MATRIX_DEVOPS_POOL_HEARTBEAT_DIRECTORY` 加载专属私有路由及各池客户证书。校验租户、连接、所有者、池、公钥推导出的工作负载与路由一致。[执行网关](../../../app/service/devops/cmd/matrix-devops-mainline/workers.go)通过 `workers.heartbeat` 启用独立监听、客户身份及 `pool-heartbeat-ca.pem`。只配续报时，进程只执行续报和已配置的观测。另行启用下述 MR 调度时，可以通知已登记的节点查询检查任务。两种模式均不运行主干发布、托管部署、云主机扩缩容或本机构建循环，仅可在隔离的专用进程上启用。工作中的池须先评估旧执行进程与新网关的交接，不能直接替换。
 
 | IAM 绑定 | 本地事实 | 控制台状态 |
 | --- | --- | --- |
@@ -516,6 +516,19 @@ flowchart LR
 2. **安装隔离**　[专用通道](../../../app/service/devops/internal/delivery/data/executorgatewayhttp/verification.go)由 DevOps 的 `MATRIX_DEVOPS_MR_AUTHORITY_DIRECTORY` 和执行网关的 `MATRIX_DEVOPS_MR_GATEWAY_DIRECTORY` 分别指定受保护的目录。各自读取 `address`、`tls.crt`、`tls.key`、`ca.crt`。地址为私网或回环 IP 加端口。服务证书须匹配该 IP。客户端身份限定 `spiffe://matrix.internal/devops/executor-gateway`。双方独立验链，使用 TLS 1.3 和专用信任根。此接口不挂到控制台、APISIX 或 Runner 入口。网关无 IAM 或数据库凭据。未配置时池化 MR 拒绝领取，非池化任务保持原入口。启用前须逐池完成在途任务对账及证书、绑定、路由核验。
 3. **按次判定**　[私有队列](../../../app/service/devops/internal/delivery/data/executorspoolfile/spool.go)核验槽位证书、公钥、租约及回执签名。每项请求绑定租户、运行、命令、输入、源归档、修订、冻结的节点集合、执行者、公钥摘要、槽位代次、请求摘要、动作、适用的证据摘要及一次性随机值。执行网关是这些证据的信任边界。[DevOps 用例](../../../app/service/devops/internal/delivery/usecase/mainline/pool_verification.go)从当前验证意图、源归档和流水线分配反查池。新领取还需池与分配未暂停、容量在 45 秒内有效。IAM 发行的 60 秒服务会话只限定到池和用途。每项操作使用新会话和独立判定，关联号含本次请求摘要。任务边界由 DevOps 和网关共同执行，服务会话不会交给节点或沙箱。
 4. **并发与故障**　[数据库适配器](../../../app/service/devops/internal/delivery/data/postgres/pool_verification.go)使用限租户、按任务精确匹配的只读函数，不向产品 API 开放任务表和归档表。IAM 返回后复核工作进程租约、分配、池代次和原绑定。远程调用期间不持有队列互斥锁。提交前重读本地状态，旧代次、证书到期、服务不可用、无权或已取消均不能取得新源码。取消立即终止数据库旧租约，允许原槽位取停止通知和提交签名取消回执，此时仍校验两种委托与槽位代次。重新取得数据库租约的工作进程核对结果并结算。重送完全相同的终态签名只读回已有结果。操作审计与执行证据不能由一次绑定或一次试读代替。
+
+#### 操作员离线时的 MR 调度
+
+用户开通共享池后，容量证明、允许节点查询任务、读取源码和提交结果各有独立条件。容量仍在续报时，用户关闭控制台或登录到期不影响已委托的 MR 检查。控制台沿用续报、领取和回执三项授权。执行代理不保存用户密码，也不替用户维持登录。审批和主干交付继续按各自身份核验。
+
+| 责任方 | 输入与决定 | 失败时的行为 |
+| --- | --- | --- |
+| [DevOps 用例](../../../app/service/devops/internal/delivery/usecase/mainline/pool_verification.go) | 在容量续报已提交后，按这一笔证明和已安装的调度路由查询待检查量。手动恢复时的挑战不能启动任务 | 失败留待下次续报。调度故障不撤销有效容量，不能凭一次试读派发 |
+| [投递数据库](../../../app/service/devops/internal/delivery/data/postgres/pool_verification.go) | 以租户、连接、池、主体和公钥定位，核对本次续报决定、时间、策略版本和绑定。只计入当前修订上最新有效分配的未取消检查。两项任务授权的本地引用都须有效，返回值封顶于并发度 | 暂停、撤销或版本漂移时不产生新的查询额度。调度通道不返回主干任务、运行标识、仓库和源码 |
+| [池调度器](../../../app/service/devops/internal/delivery/usecase/mainline/fleet.go) | 仅接受最近一次本机签名的摘要和匹配的池、版本、节点集合。签名后 8 秒内可受理一次，24 秒后不再发新票。用本机单调时钟计时。并发上限内先扣除在途检查，一次空领或被拒也消耗一份额度 | 控制面失联时停止新分配，恢复后使用新观察。进程重启、过期或重复投递不得复用旧额度。已经执行的检查仍受原任务租约和取消决定约束 |
+| 执行网关和 IAM | 节点拿到空任务票后必须单独向执行网关请求源码。逐次核验当前任务、分配、槽位密钥、租约代次和对应的角色会话 | 即使调度器尚未收到下一轮配置，错误租户、任务已取消、暂停或撤销领取权都不能取得新源码。IAM 不可用时不沿用旧准许 |
+
+[私网通道](../../../app/service/devops/internal/delivery/data/executorgatewayhttp/node_probe.go)使用独立的双向 TLS 身份。`MATRIX_DEVOPS_MR_SCHEDULE_DIRECTORY` 使用续报目录同形的池路由与独立证书。该工作负载必须同时出现在续报路由，且已配置 MR 授权端。`workers.verification` 只接受同一池、同一所有者的专用身份和 `pool-verification-ca.pem`，不得复用观测、续报或节点身份。首批限已登记的固定节点。服务端未配置或任一端未启用时，不自动转用旧的用户会话。路由清单、证书和身份属于安装侧，用户没有填写任意网络目标的入口。
 
 #### 主干发布与托管执行的身份切换
 

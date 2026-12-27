@@ -120,11 +120,16 @@ func TestProjectChangesRecoverWithGiteaAndIAM(t *testing.T) {
 
 func exerciseSourceProcess(t *testing.T, environment string) {
 	t.Helper()
+	sandbox := environment == repairSlotDSN || environment == idleSlotDSN || environment == lostSlotDSN
 	adminDSN := os.Getenv(environment)
 	if adminDSN == "" {
 		t.Skipf("set %s to a clean disposable PostgreSQL 18 database", environment)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	limit := 10 * time.Minute
+	if environment == idleSlotDSN {
+		limit = 39 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 
 	apiBinary := requiredExecutionProcessBinary(t, sourceProcessAPIEnvironment)
@@ -198,7 +203,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	reportRoot := makeExecutionProcessDirectory(t, temporary, "source-report", 0o700)
 	archiveRoot := makeExecutionProcessDirectory(t, temporary, "source-archives", 0o700)
 	endpoint, provider, providerCalls := newSourceProcessProvider(
-		t, upstream, providerEndpoint, environment == heartbeatProcessDSN,
+		t, upstream, providerEndpoint, environment == heartbeatProcessDSN || sandbox,
 	)
 	scope := devopsv1.ResourceScope{TenantID: sourceProcessTenantID}
 	trustRoot := makeExecutionProcessDirectory(t, temporary, "source-trust", 0o700)
@@ -223,7 +228,11 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	)
 	clear(trustBundle)
 	repository := provisionSourceProcessRepository(t, upstream)
-	change := provisionSourceProcessChange(t, upstream, repository)
+	freight := sourceProcessFreight
+	if sandbox {
+		freight = strings.Replace(freight, ">= 5000", "> 5000", 1)
+	}
+	change := provisionSourceProcessChange(t, upstream, repository, freight)
 	fetchCredential := provisionSourceProcessToken(
 		t, upstream, "source-process-fetch", []string{"read:repository", "read:user"},
 	)
@@ -396,14 +405,15 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	clear(access)
 	clear(totp)
 	iamCursor := writeExecutionProcessFile(t, temporary, "source-iam-cursor", []byte(hex.EncodeToString(key())), 0600)
-	iamProcess := start(iamBinary, []string{
+	iamEnv := []string{
 		"MATRIX_IAM_DATABASE_DSN_FILE=" + iamDSNPath,
 		"MATRIX_IAM_BOOTSTRAP_FILE=" + bootstrapPath,
 		"MATRIX_IAM_CURSOR_KEY_FILE=" + iamCursor,
 		"MATRIX_IAM_ACCESS_KEY_WRAPPING_KEYRING_FILE=" + accessPath,
 		"MATRIX_IAM_TOTP_KEYRING_FILE=" + totpPath,
 		"MATRIX_IAM_LISTEN_ADDRESS=" + iamAddress,
-	})
+	}
+	iamProcess := start(iamBinary, iamEnv)
 	waitExecutionProcessHTTPStatus(t, ctx, iamProcess, iamEndpoint+"/ready", http.StatusOK)
 	enrollSourceProcessDevOpsService(
 		t, ctx, adminDSN, iamAPIDSN, iamWorkerDSN,
@@ -462,19 +472,21 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		"MATRIX_DEVOPS_WEBHOOK_SECRET_ROOT=" + webhookRoot,
 	}
 	var slotAuthority, slotClient string
-	if environment == signedSlotDSN {
+	if sandbox || environment == signedSlotDSN {
 		slotAuthority, slotClient = newSlotRoute(t)
+	}
+	if environment == signedSlotDSN {
 		apiEnv = append(apiEnv, "MATRIX_DEVOPS_MR_AUTHORITY_DIRECTORY="+slotAuthority)
 	}
 	api := start(apiBinary, append(apiEnv, "MATRIX_DEVOPS_LISTEN_ADDRESS="+apiAddress))
 	apiEndpoint := "http://" + apiAddress
 	waitExecutionProcessHTTPStatus(t, ctx, api, apiEndpoint+"/ready", http.StatusOK)
 
-	body := sourceProcessWebhookBody(t, provider.URL, repository, change)
+	body := sourceProcessWebhookBody(t, provider.URL, repository, change, "opened")
 	webhookEndpoint := apiEndpoint + "/v1/source-ingress/" + string(sourceProcessTenantID) +
 		"/" + string(sourceProcessConnectionID)
 	postSourceProcessWebhook(
-		t, ctx, webhookEndpoint, body, strings.Repeat("0", sha256.Size*2),
+		t, ctx, webhookEndpoint, sourceProcessDeliveryID, body, strings.Repeat("0", sha256.Size*2),
 		http.StatusUnauthorized,
 	)
 
@@ -492,16 +504,16 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		t.Fatal(err)
 	}
 	correlationID := postSourceProcessWebhook(
-		t, ctx, webhookEndpoint, body,
+		t, ctx, webhookEndpoint, sourceProcessDeliveryID, body,
 		sourceProcessSignature(body, sourceProcessWebhookSecret), http.StatusNoContent,
 	)
 	postSourceProcessWebhook(
-		t, ctx, webhookEndpoint, body,
+		t, ctx, webhookEndpoint, sourceProcessDeliveryID, body,
 		sourceProcessSignature(body, sourceProcessWebhookSecret), http.StatusNoContent,
 	)
 	changedBody := append(append([]byte(nil), body...), '\n')
 	postSourceProcessWebhook(
-		t, ctx, webhookEndpoint, changedBody,
+		t, ctx, webhookEndpoint, sourceProcessDeliveryID, changedBody,
 		sourceProcessSignature(changedBody, sourceProcessWebhookSecret), http.StatusConflict,
 	)
 	run := readSourceProcessRun(t, ctx, admin)
@@ -537,16 +549,123 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		t.Fatalf("source process completed run=%#v", completed)
 	}
 	secondFetcher.stop()
-	observer.stop()
+	// Further pushes require current observations of the connection and
+	// binding, including while no interactive session exists.
+	if !sandbox {
+		observer.stop()
+	}
 	bootstrapReporter.stop()
-	if environment == changesProcessDSNEnvironment || environment == nodeProbeDSN || environment == heartbeatProcessDSN || environment == signedSlotDSN {
+	if environment == changesProcessDSNEnvironment || environment == nodeProbeDSN || environment == heartbeatProcessDSN || environment == signedSlotDSN || sandbox {
 		var installation *poolInstallation
-		if environment == signedSlotDSN {
-			installation = &poolInstallation{signed: &signedSlotGate{verificationRoute: slotClient, workerDSN: workerDSN, archiveRoot: archiveRoot, run: completed}}
-		}
-		if environment == nodeProbeDSN || environment == heartbeatProcessDSN {
+		if environment != changesProcessDSNEnvironment {
 			installation = &poolInstallation{plain: apiEndpoint}
-			if environment == heartbeatProcessDSN {
+		}
+		if environment == signedSlotDSN || sandbox {
+			g := &signedSlotGate{
+				idle: environment == idleSlotDSN, loseFirst: environment == lostSlotDSN,
+				verificationRoute: slotClient, workerDSN: workerDSN, archiveRoot: archiveRoot, run: completed,
+			}
+			installation.signed = g
+			if sandbox {
+				g.socket = requiredExecutionProcessSocket(t)
+				g.build = func(live *nodeProbeProcesses, worker *executionProcessChild, reject bool) {
+					t.Helper()
+					buildCtx, cancel := context.WithTimeout(ctx, 150*time.Second)
+					defer cancel()
+					current, head := completed, change
+					if !reject {
+						head = correctFreightThreshold(t, upstream, repository, change)
+						payload := sourceProcessWebhookBody(t, provider.URL, repository, head, "synchronized")
+						for range 2 {
+							postSourceProcessWebhook(t, buildCtx, webhookEndpoint, "123e4567-e89b-42d3-a456-000000000703", payload,
+								sourceProcessSignature(payload, sourceProcessWebhookSecret), http.StatusNoContent)
+						}
+						var id devopsv1.ResourceID
+						var count int
+						if err := admin.QueryRow(buildCtx, `SELECT id,count(*) OVER() FROM delivery.pipeline_runs WHERE tenant_id=$1 AND id<>$2`, run.Scope.TenantID, run.ID).Scan(&id, &count); err != nil || count != 1 {
+							t.Fatalf("expected one fresh run on redelivery, got %d: %v", count, err)
+						}
+						fetcher := start(fetcherBinary, secondFetcherEnvironment)
+						defer fetcher.stop()
+						current = waitSourceProcessVerifying(t, buildCtx, runController, id, fetcher)
+						if current.InputDigest == completed.InputDigest || string(current.Input.Change.HeadCommit) != head.HeadCommit || current.Input.PipelineRevisionDigest != completed.Input.PipelineRevisionDigest {
+							t.Fatal("MR update lacked a fresh input under the same revision")
+						}
+					}
+					prior := providerCalls.statusCreates.Load()
+					docker := newExecutionProcessDockerClient(t, g.socket)
+					defer docker.removeExecutionProcessContainers(t)
+					outage := !reject && !g.idle
+					slot, winner := 0, g.winner
+					var lost devopsbuildv1.Assignment
+					if outage && g.loseFirst {
+						// Simulate a disconnected east node exactly between source
+						// download and execution. No sandbox or result is fabricated.
+						var src []byte
+						lost, src = receiveSlotSource(t, buildCtx, worker, live.lost, current, live.runnerSet)
+						if lost.FencingToken != 1 || live.lost.RunnerID() != winner || live.backup == "" || live.backup == winner {
+							t.Fatal("unexpected first owner")
+						}
+						t.Logf("east lost after %d source bytes at fence 1", len(src))
+						slot, winner = 1, live.backup
+					}
+					if outage {
+						iamProcess.stop()
+						if exited, _ := iamProcess.poll(); !exited {
+							t.Fatal("test IAM did not stop")
+						}
+					}
+					started := time.Now()
+					live.runner = live.startRunner(slot)
+					defer live.runner.stop()
+					if outage {
+						// A real process outage outlasts both the local window and
+						// the capacity lease. No role or previous allow may be used.
+						for time.Since(started) < 47*time.Second {
+							if exited, _ := live.runner.poll(); exited || len(docker.gateContainers(t)) > 0 {
+								t.Fatal("slot exited or ran without IAM")
+							}
+							time.Sleep(300 * time.Millisecond)
+						}
+						var expired bool
+						if err := admin.QueryRow(buildCtx, `SELECT c.seen_at<=clock_timestamp()-interval '45 seconds'
+                            AND NOT c.heartbeat_blocked AND v.state='VERIFYING'
+                            AND NOT EXISTS(SELECT FROM delivery.build_receipts b WHERE b.tenant_id=v.tenant_id AND b.run_id=v.id)
+                            AND NOT EXISTS(SELECT FROM delivery.pipeline_run_logs l WHERE l.tenant_id=v.tenant_id AND l.run_id=v.id)
+                            FROM delivery.executor_capacity c JOIN delivery.pipeline_runs v USING(tenant_id)
+                            WHERE c.tenant_id=$1 AND v.id=$2 AND c.connection_id=$3`, current.Scope.TenantID, current.ID, sourceProcessConnectionID).Scan(&expired); err != nil || !expired || time.Now().Before(lost.LeaseExpiresAt) {
+							t.Fatalf("IAM outage did not preserve the pending task under stale capacity: %v", err)
+						}
+						t.Logf("IAM unavailable for %s, no sandbox, log or result", time.Since(started))
+						started = time.Now()
+						iamProcess = start(iamBinary, iamEnv)
+						waitExecutionProcessHTTPStatus(t, buildCtx, iamProcess, iamEndpoint+"/ready", http.StatusOK)
+					}
+					effect := waitExecutionProcessContainerRunning(t, buildCtx, docker, live.runner)
+					t.Logf("observed dedicated sandbox %.12s after %s", effect, time.Since(started))
+					reporting := waitExecutionProcessRunReporting(t, buildCtx, runController, current.Scope.TenantID, current.ID, live.runner, worker, g.gateway, live.gateway, live.api)
+					if reporting.Input != current.Input || reporting.InputDigest != current.InputDigest || len(docker.gateContainers(t)) != 0 {
+						t.Fatal("input changed or residual sandbox")
+					}
+					reporter := start(reporterBinary, sourceProcessReporterEnvironmentValues(
+						reporterDSNPath, reportRoot, trustRoot, "source-reporter-process-first", firstRecoveryReporterAddress))
+					defer reporter.stop()
+					terminal := waitSourceProcessReported(t, buildCtx, runController, current.ID, reporter, reject)
+					statusID := assertSourceProcessProviderStatus(t, upstream, repository, head, terminal)
+					if providerCalls.statusCreates.Load() != prior+1 || terminal.Input != current.Input || terminal.InputDigest != current.InputDigest {
+						t.Fatal("duplicate report or substituted input")
+					}
+					assertSlotReport(t, buildCtx, admin, terminal, winner, statusID, reject, lost)
+					from := "slot launch"
+					if outage {
+						from = "IAM restart"
+					}
+					t.Logf("Gitea MR #%d head %.10s status %d, %s/%s, %s to verified report %s", head.Number, head.HeadCommit, statusID, terminal.Status.State, terminal.Status.Reason, from, time.Since(started))
+				}
+			}
+		}
+		if environment == nodeProbeDSN || environment == heartbeatProcessDSN || sandbox {
+			if environment == heartbeatProcessDSN || sandbox {
 				installation.gitCert = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: provider.Certificate().Raw})
 				installation.readToken = []byte(fetchCredential.value)
 				defer clear(installation.readToken)
@@ -557,6 +676,9 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 				if live.heartbeats != "" {
 					env = append(env, "MATRIX_DEVOPS_POOL_HEARTBEAT_DIRECTORY="+live.heartbeats)
 				}
+				if live.schedule != "" {
+					env = append(env, "MATRIX_DEVOPS_MR_AUTHORITY_DIRECTORY="+slotAuthority, "MATRIX_DEVOPS_MR_SCHEDULE_DIRECTORY="+live.schedule)
+				}
 				child := start(apiBinary, env)
 				live.api = child
 				origin := "http://" + address
@@ -565,31 +687,41 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 			}
 		}
 		verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, completed, controlRepository, installation)
-		if environment == signedSlotDSN {
-			var doc []byte
-			var count int
-			if e := admin.QueryRow(ctx, `select document,count(*) over() from delivery.build_receipts where tenant_id=$1 and run_id=$2`, completed.Scope.TenantID, completed.ID).Scan(&doc, &count); e != nil || count != 1 {
-				t.Fatalf("receipt count %d err %v", count, e)
-			}
-			var receipt devopsbuildv1.Receipt
-			if json.Unmarshal(doc, &receipt) != nil || devopsbuildv1.ValidateReceiptShape(receipt) != nil || receipt.Conclusion != devopsbuildv1.ConclusionCancelled || receipt.RunnerProof.FencingToken != 2 || receipt.InputDigest != completed.InputDigest || receipt.ExecutorID != installation.signed.winner {
-				t.Fatal("missing or inconsistent durable signed proof")
+		if environment == signedSlotDSN || sandbox {
+			expectedReports := 1
+			if sandbox {
+				expectedReports = 2
+				var affected, checks, artifacts int
+				if err := admin.QueryRow(ctx, `SELECT (SELECT count(*) FROM delivery.build_receipts),(SELECT count(*) FROM delivery.check_receipts),(SELECT count(*) FROM delivery.artifact_versions)`).Scan(&affected, &checks, &artifacts); err != nil || affected != 2 || checks != 2 || artifacts != 0 {
+					t.Fatalf("invalid dual head evidence %d/%d/%d: %v", affected, checks, artifacts, err)
+				}
+			} else {
+				var doc []byte
+				var count int
+				if e := admin.QueryRow(ctx, `select document,count(*) over() from delivery.build_receipts where tenant_id=$1 and run_id=$2`, completed.Scope.TenantID, completed.ID).Scan(&doc, &count); e != nil || count != 1 {
+					t.Fatalf("receipt count %d err %v", count, e)
+				}
+				var receipt devopsbuildv1.Receipt
+				if json.Unmarshal(doc, &receipt) != nil || devopsbuildv1.ValidateReceiptShape(receipt) != nil || receipt.Conclusion != devopsbuildv1.ConclusionCancelled ||
+					receipt.RunnerProof.FencingToken != 2 || receipt.InputDigest != completed.InputDigest || receipt.ExecutorID != installation.signed.winner {
+					t.Fatal("missing or inconsistent durable signed proof")
+				}
+				t.Logf("one confirmed signed cancellation for %s at fence %d", receipt.RunID, receipt.RunnerProof.FencingToken)
 			}
 			if err := devopsmigration.VerifyInstalled(ctx, adminDSN, apiDSN, reporterDSN, fetcherDSN, observerDSN, workerDSN); err != nil {
 				t.Fatalf("verify installation with signed receipt: %v", err)
 			}
-			t.Logf("one confirmed signed cancellation for %s at fence %d", receipt.RunID, receipt.RunnerProof.FencingToken)
 			var claims, receipts, sessions, decisions int
 			if err := admin.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action_name='devops.executor-pool.claim'),
 			  count(*) FILTER (WHERE action_name='devops.executor-pool.receipt'),
 			  count(DISTINCT document#>>'{subject,roleSession,sessionId}'),count(DISTINCT document->>'correlationId')
-			  FROM iam.authorization_decisions WHERE allowed AND action_name IN ('devops.executor-pool.claim','devops.executor-pool.receipt')`).Scan(&claims, &receipts, &sessions, &decisions); err != nil || claims != 4 || receipts != 1 || claims+receipts != sessions || sessions != decisions {
+			  FROM iam.authorization_decisions WHERE allowed AND action_name IN ('devops.executor-pool.claim','devops.executor-pool.receipt')`).Scan(&claims, &receipts, &sessions, &decisions); err != nil || (!sandbox && claims != 4) || (sandbox && claims < 2*expectedReports) || receipts != expectedReports || claims+receipts != sessions || sessions != decisions {
 				t.Fatalf("task grants %d/%d, sessions %d, correlations %d: %v", claims, receipts, sessions, decisions, err)
 			}
 			t.Logf("unique slot decisions %d with %d distinct service sessions", decisions, sessions)
 
 		}
-		if environment == heartbeatProcessDSN || environment == signedSlotDSN {
+		if sandbox || environment == heartbeatProcessDSN || environment == signedSlotDSN {
 			var all, matched, renewed, sessions int
 			err := admin.QueryRow(ctx, `SELECT count(*),count(*) FILTER(WHERE n=1),count(*) FILTER(WHERE action_name='devops.executor-pool.heartbeat'),
                 count(DISTINCT session) FILTER(WHERE action_name='devops.executor-pool.heartbeat')
@@ -598,7 +730,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
                   ON o.tenant_id=d.tenant_id AND o.event_document#>>'{target,id}'=d.id AND o.event_document->>'action'='iam.authorization.decided'
                   AND o.event_document->>'result'=CASE WHEN d.allowed THEN 'ALLOWED' ELSE 'DENIED' END
                   GROUP BY d.tenant_id,d.id) decisions`).Scan(&all, &matched, &renewed, &sessions)
-			if err != nil || all == 0 || all != matched || (environment == heartbeatProcessDSN && (renewed == 0 || sessions < 3)) {
+			if err != nil || all == 0 || all != matched || ((environment == heartbeatProcessDSN || sandbox) && (renewed == 0 || sessions < 3)) {
 				t.Fatalf("audit/role evidence decisions=%d matched=%d renewals=%d sessions=%d err=%v", all, matched, renewed, sessions, err)
 			}
 			t.Logf("IAM decisions with one matching audit outbox event: %d/%d; heartbeat decisions=%d sessions=%d", matched, all, renewed, sessions)
@@ -674,8 +806,8 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		t, ctx, secondRecoveryReporter,
 		"http://"+secondRecoveryReporterAddress+"/ready", http.StatusOK,
 	)
-	terminal := waitSourceProcessSucceeded(
-		t, ctx, runController, run.ID, secondRecoveryReporter,
+	terminal := waitSourceProcessReported(
+		t, ctx, runController, run.ID, secondRecoveryReporter, false,
 	)
 	providerStatusID := assertSourceProcessProviderStatus(
 		t, upstream, repository, change, terminal,
@@ -1299,7 +1431,7 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 	owner := user.ID
 	pool := domain.PoolWorkload{Tenant: sourceProcessTenantID, Connection: sourceProcessConnectionID, Owner: devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: string(owner)}, Pool: policy.ID, Signer: observation.Capacity.PublicKey}
 	var live *nodeProbeProcesses
-	if installation != nil && installation.signed != nil {
+	if installation != nil && installation.signed != nil && installation.signed.socket == "" {
 		installation.signed.prepare(t, &observation.Capacity, &policy)
 	} else if installation != nil {
 		live = startPoolNodes(t, ctx, pool, key, &observation.Capacity, &policy, installation)
@@ -1359,8 +1491,10 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 				}
 				plan.Binding = r.Binding
 			}
-			for _, action := range []string{"CHECK", "RESUME"} {
-				call(http.MethodPost, path+route, operator, mainline.PoolDelegationCommand{Action: action, Workload: id, Binding: plan.Binding}, 400)
+			if action != iamv1.ActionDevOpsExecutorPoolHeartbeat {
+				for _, invalid := range []string{"CHECK", "RESUME"} {
+					call(http.MethodPost, path+route, operator, mainline.PoolDelegationCommand{Action: invalid, Workload: id, Binding: plan.Binding}, 400)
+				}
 			}
 			active := planFor(route, operator, action, "ACTIVE")
 			if active.Binding != plan.Binding || active.Template != plan.Template {
@@ -1396,8 +1530,55 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 		}
 		cmd := domain.ExecutorCommand{ExecutorID: profile.ID, ProfileDigest: profile.Digest(), Revision: pipeline.ActiveRevision.ContentDigest}
 		call(http.MethodPost, pipelinePath+"/executor", operator, cmd, 200)
-		call(http.MethodPost, iamAPI+"/v1/auth/logout", operator, map[string]string{"requestId": "slot-owner-exit"}, 200)
-		call(http.MethodGet, pipelinePath, operator, nil, 401)
+		var renewal mainline.PoolDelegationPlan
+		if live != nil {
+			renewal = bindOne("/pool-heartbeat", "proof-slot-renewal", iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind)
+			if renewal.Binding == claim.Binding || renewal.Binding == receipt.Binding {
+				t.Fatal("capacity and task purposes share a role")
+			}
+		}
+		delay := 2 * time.Minute
+		if g.idle {
+			var activity iamv1.SessionActivity
+			raw := call(http.MethodPost, iamAPI+"/v1/auth/sessions/current:touch", operator, nil, 200)
+			if json.Unmarshal(raw, &activity) != nil || iamv1.ValidateSessionActivity(activity) != nil || activity.UserID != user.ID || activity.AccountID != user.AccountID ||
+				activity.IdleExpiresAt.Sub(activity.LastActivityAt) != 30*time.Minute || !activity.AbsoluteExpiresAt.After(activity.IdleExpiresAt) {
+				t.Fatal("expected distinct default idle and absolute deadlines")
+			}
+			delay = activity.IdleExpiresAt.Sub(activity.LastActivityAt)
+			t.Logf("final foreground activity, IAM idle window %s", delay)
+		} else {
+			call(http.MethodPost, iamAPI+"/v1/auth/logout", operator, map[string]string{"requestId": "slot-owner-exit"}, 200)
+			call(http.MethodGet, pipelinePath, operator, nil, 401)
+		}
+		if live != nil {
+			// Neither the test nor the agent refreshes a login. Monitor only
+			// committed pool observations across multiple 60s service sessions.
+			start := time.Now()
+			worker := g.launchWorker()
+			// Finish the original check inside the immutable 20 min build
+			// deadline. Only the developer's next commit waits for expiry.
+			g.build(live, worker, true)
+			var last time.Time
+			for {
+				current, e := repo.HeartbeatStatus(ctx, pool)
+				if e != nil || current.Binding != renewal.Binding || current.Blocked || time.Since(start) > delay+45*time.Second ||
+					(!last.IsZero() && (!current.Current || current.ObservedAt.Before(last) || current.ObservedAt.Sub(last) > 45*time.Second)) {
+					t.Fatalf("signed renewal unavailable: generation %d, blocked=%t err=%v", current.Generation, current.Blocked, e)
+				}
+				if current.ObservedAt.After(start.Add(delay)) && current.Current {
+					t.Logf("signed generation %d after %s without foreground activity", current.Generation, time.Since(start))
+					break
+				}
+				if current.ObservedAt.After(start) {
+					last = current.ObservedAt
+				}
+				time.Sleep(time.Second)
+			}
+			call(http.MethodGet, pipelinePath, operator, nil, 401)
+			g.build(live, worker, false)
+			return
+		}
 		runPath := api + "/v1/runs/" + string(g.run.ID)
 		var actor string
 		g.takeover(t, ctx, policy, func() func() devopsv1.PipelineRun {
@@ -1878,7 +2059,7 @@ func assertSourceProcessDevOpsIdentity(
 func postSourceProcessWebhook(
 	t *testing.T,
 	ctx context.Context,
-	endpoint string,
+	endpoint, deliveryID string,
 	body []byte,
 	signature string,
 	wantStatus int,
@@ -1892,7 +2073,7 @@ func postSourceProcessWebhook(
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Gitea-Event", "pull_request")
-	request.Header.Set("X-Gitea-Delivery", sourceProcessDeliveryID)
+	request.Header.Set("X-Gitea-Delivery", deliveryID)
 	request.Header.Set("X-Gitea-Signature", signature)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
@@ -2279,7 +2460,7 @@ func TestCheckoutFreight(t *testing.T) {
 func provisionSourceProcessChange(
 	t *testing.T,
 	upstream *url.URL,
-	repository sourceProcessRepository,
+	repository sourceProcessRepository, freight string,
 ) sourceProcessChange {
 	t.Helper()
 	prefix := "/api/v1/repos/" + repository.FullName
@@ -2344,7 +2525,7 @@ go 1.26.0
 		t, upstream, http.MethodPost, prefix+"/contents/freight.go",
 		map[string]any{
 			"branch": "main", "new_branch": "feature/source-process",
-			"content": base64.StdEncoding.EncodeToString([]byte(sourceProcessFreight)),
+			"content": base64.StdEncoding.EncodeToString([]byte(freight)),
 			"message": "waive checkout freight at 5000 cents",
 		},
 		http.StatusCreated, nil,
@@ -2380,6 +2561,46 @@ go 1.26.0
 	return sourceProcessChange{
 		Number: uint64(pull.Number), HeadCommit: pull.Head.SHA, BaseCommit: pull.Base.SHA,
 	}
+}
+
+func correctFreightThreshold(t *testing.T, upstream *url.URL, repo sourceProcessRepository, previous sourceProcessChange) sourceProcessChange {
+	t.Helper()
+	prefix := "/api/v1/repos/" + repo.FullName
+	path := prefix + "/contents/freight.go"
+	const branch = "feature/source-process"
+	var file struct {
+		SHA string `json:"sha"`
+	}
+	sourceProcessFixtureRequest(t, upstream, http.MethodGet, path+"?ref="+url.QueryEscape(branch), nil, http.StatusOK, &file)
+	if !sourceProcessSHA1(file.SHA) {
+		t.Fatal("invalid freight blob")
+	}
+	var updated struct {
+		Commit struct {
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	sourceProcessFixtureRequest(t, upstream, http.MethodPut, path, map[string]any{
+		"branch": branch, "sha": file.SHA, "message": "Include orders at exactly 5000 cents in free shipping",
+		"content": base64.StdEncoding.EncodeToString([]byte(sourceProcessFreight)),
+	}, http.StatusOK, &updated)
+	if !sourceProcessSHA1(updated.Commit.SHA) || updated.Commit.SHA == previous.HeadCommit {
+		t.Fatal("expected a new commit on the same branch")
+	}
+	var pull struct {
+		Head struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+		Base struct {
+			SHA string `json:"sha"`
+		} `json:"base"`
+	}
+	sourceProcessFixtureRequest(t, upstream, http.MethodGet, prefix+"/pulls/"+strconv.FormatUint(previous.Number, 10), nil, http.StatusOK, &pull)
+	if pull.Head.SHA != updated.Commit.SHA || pull.Base.SHA != previous.BaseCommit {
+		t.Fatal("MR did not advance to the repair commit")
+	}
+	previous.HeadCommit = pull.Head.SHA
+	return previous
 }
 
 func provisionSourceProcessToken(
@@ -2638,7 +2859,7 @@ func sourceProcessWebhookBody(
 	t *testing.T,
 	endpoint string,
 	repository sourceProcessRepository,
-	change sourceProcessChange,
+	change sourceProcessChange, action string,
 ) []byte {
 	t.Helper()
 	repositoryDocument := map[string]any{
@@ -2649,7 +2870,7 @@ func sourceProcessWebhookBody(
 		"object_format_name": "sha1",
 	}
 	document := map[string]any{
-		"action": "opened", "number": change.Number,
+		"action": action, "number": change.Number,
 		"repository": repositoryDocument,
 		"pull_request": map[string]any{
 			"number": change.Number,
@@ -2926,14 +3147,18 @@ func expireSourceProcessReportLease(
 	}
 }
 
-func waitSourceProcessSucceeded(
+func waitSourceProcessReported(
 	t *testing.T,
 	ctx context.Context,
 	runs *runcontrol.Service,
 	runID devopsv1.ResourceID,
-	reporter *executionProcessChild,
+	reporter *executionProcessChild, reject bool,
 ) devopsv1.PipelineRun {
 	t.Helper()
+	state, reason := devopsv1.PipelineRunSucceeded, devopsv1.PipelineRunReasonCompleted
+	if reject {
+		state, reason = devopsv1.PipelineRunFailed, devopsv1.PipelineRunReasonVerificationFailed
+	}
 	for {
 		if exited, err := reporter.poll(); exited {
 			t.Fatalf("check reporter exited before terminal status: %v output=%q", err, reporter.output())
@@ -2948,15 +3173,15 @@ func waitSourceProcessSucceeded(
 		if err != nil {
 			t.Fatalf("read source process terminal run: %v", err)
 		}
-		if run.Status.State == devopsv1.PipelineRunSucceeded {
+		if run.Status.State == state {
 			if run.Status.Stage != devopsv1.PipelineRunStageReport ||
-				run.Status.Reason != devopsv1.PipelineRunReasonCompleted ||
+				run.Status.Reason != reason ||
 				run.Status.CompletedAt == nil {
 				t.Fatalf("source process terminal run=%#v", run)
 			}
 			return run
 		}
-		if run.Status.State == devopsv1.PipelineRunFailed ||
+		if run.Status.State == devopsv1.PipelineRunSucceeded || run.Status.State == devopsv1.PipelineRunFailed ||
 			run.Status.State == devopsv1.PipelineRunCancelled ||
 			run.Status.State == devopsv1.PipelineRunManualIntervention {
 			t.Fatalf("source process report terminated unexpectedly: %#v", run)
@@ -2971,6 +3196,67 @@ type sourceProcessProviderStatus struct {
 	TargetURL   string `json:"target_url"`
 	Description string `json:"description"`
 	Context     string `json:"context"`
+}
+
+func assertSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, run devopsv1.PipelineRun, winner string, statusID uint64, reject bool, lost devopsbuildv1.Assignment) {
+	t.Helper()
+	var buildDoc, checkDoc []byte
+	var artifacts int
+	var logs string
+	err := admin.QueryRow(ctx, `SELECT b.document,c.document,
+                        (SELECT count(*) FROM delivery.artifact_versions WHERE tenant_id=$1 AND run_id=$2),
+                        (SELECT coalesce(string_agg(chunk->>'content','' ORDER BY last_sequence,i),'')
+                           FROM delivery.pipeline_run_logs l CROSS JOIN LATERAL jsonb_array_elements(l.document->'chunks') WITH ORDINALITY parts(chunk,i)
+                          WHERE l.tenant_id=$1 AND l.run_id=$2 AND l.input_digest=$3 AND step_kind='GO_TEST')
+                        FROM delivery.build_receipts b JOIN delivery.check_receipts c USING(tenant_id,run_id)
+                        WHERE b.tenant_id=$1 AND b.run_id=$2`, run.Scope.TenantID, run.ID, run.InputDigest).Scan(&buildDoc, &checkDoc, &artifacts, &logs)
+	var result devopsbuildv1.Receipt
+	if err != nil || artifacts != 0 || json.Unmarshal(buildDoc, &result) != nil || logs == "" {
+		t.Fatalf("invalid MR-only evidence: artifacts=%d err=%v", artifacts, err)
+	}
+	want := devopsbuildv1.ConclusionPassed
+	if reject {
+		want = devopsbuildv1.ConclusionFailed
+	}
+	if devopsbuildv1.ValidateReceiptShape(result) != nil || result.RunID != run.ID || result.TenantID != run.Scope.TenantID || result.InputDigest != run.InputDigest ||
+		result.ExecutorID != winner || result.RunnerProof.FencingToken != lost.FencingToken+1 || result.Conclusion != want {
+		t.Fatal("invalid signed build receipt")
+	}
+	if lost.FencingToken != 0 {
+		if result.SourceArchiveDigest != lost.Request.SourceArchiveDigest || result.CommandID != lost.Request.CommandID || result.PipelineRevisionDigest != lost.Request.PipelineRevisionDigest {
+			t.Fatal("takeover changed the verified command or archive")
+		}
+		t.Logf("west confirmed the identical source and command at fence %d", result.RunnerProof.FencingToken)
+	}
+	if reject {
+		if result.Steps[0].Conclusion != devopsbuildv1.StepConclusionFailed || result.Steps[1].Conclusion != devopsbuildv1.StepConclusionNotRun || !strings.Contains(logs, "subtotal 5000: fee 650, want 0") {
+			t.Fatal("failure was not the checkout threshold regression")
+		}
+	} else if result.Steps[0].Conclusion != devopsbuildv1.StepConclusionPassed || result.Steps[1].Conclusion != devopsbuildv1.StepConclusionPassed {
+		t.Fatal("both required checks must succeed")
+	}
+	assertReportedChange(t, run, result, statusID, checkDoc)
+}
+
+func assertReportedChange(t *testing.T, run devopsv1.PipelineRun, buildReceipt devopsbuildv1.Receipt, providerStatusID uint64, checkDocument []byte) {
+	t.Helper()
+	var checkReceipt checkreporting.Receipt
+	if json.Unmarshal(checkDocument, &checkReceipt) != nil ||
+		checkReceipt.TenantID != sourceProcessTenantID || checkReceipt.RunID != run.ID ||
+		checkReceipt.CommandID != string(run.ID)+":report:1" ||
+		checkReceipt.InputDigest != run.InputDigest || checkReceipt.AdapterID != gitea.AdapterID ||
+		checkReceipt.SourceConnectionID != sourceProcessConnectionID ||
+		checkReceipt.RepositoryBindingID != sourceProcessBindingID ||
+		checkReceipt.RepositoryBindingDigest != run.Input.RepositoryBindingDigest ||
+		checkReceipt.HeadCommit != run.Input.Change.HeadCommit ||
+		checkReceipt.PipelineRevisionID != run.Input.PipelineRevisionID ||
+		checkReceipt.PipelineRevisionDigest != run.Input.PipelineRevisionDigest ||
+		checkReceipt.BuildReceiptDigest != buildReceipt.ContentDigest ||
+		checkReceipt.ProviderStatusID != providerStatusID ||
+		devopsv1.ValidateDigest("checkReceipt.requestDigest", checkReceipt.RequestDigest) != nil ||
+		checkReceipt.ContentDigest != checkreporting.DigestReceipt(checkReceipt) {
+		t.Fatalf("source process check receipt=%s", checkDocument)
+	}
 }
 
 func assertSourceProcessProviderStatus(
@@ -2992,11 +3278,15 @@ func assertSourceProcessProviderStatus(
 		http.StatusOK,
 		&statuses,
 	)
+	state, description := checkreporting.CheckSuccess, checkreporting.PassedDescription
+	if run.Status.State == devopsv1.PipelineRunFailed {
+		state, description = checkreporting.CheckFailure, checkreporting.FailedDescription
+	}
 	wantContext := "matrix/" + string(sourceProcessPipelineID) + "/" + string(run.ID)
 	if len(statuses) != 1 || statuses[0].ID < 1 ||
 		uint64(statuses[0].ID) > devopsv1.MaximumContractInteger ||
-		statuses[0].Status != string(checkreporting.CheckSuccess) ||
-		statuses[0].Description != checkreporting.PassedDescription ||
+		statuses[0].Status != string(state) ||
+		statuses[0].Description != description ||
 		statuses[0].Context != wantContext || statuses[0].TargetURL != "" {
 		t.Fatalf("source process provider statuses=%#v", statuses)
 	}
@@ -3447,23 +3737,7 @@ func assertSourceProcessEvidence(
 		buildReceipt.Conclusion != devopsbuildv1.ConclusionPassed {
 		t.Fatalf("source process build receipt=%s", buildDocument)
 	}
-	var checkReceipt checkreporting.Receipt
-	if json.Unmarshal(checkDocument, &checkReceipt) != nil ||
-		checkReceipt.TenantID != sourceProcessTenantID || checkReceipt.RunID != run.ID ||
-		checkReceipt.CommandID != string(run.ID)+":report:1" ||
-		checkReceipt.InputDigest != run.InputDigest || checkReceipt.AdapterID != gitea.AdapterID ||
-		checkReceipt.SourceConnectionID != sourceProcessConnectionID ||
-		checkReceipt.RepositoryBindingID != sourceProcessBindingID ||
-		checkReceipt.RepositoryBindingDigest != run.Input.RepositoryBindingDigest ||
-		checkReceipt.HeadCommit != run.Input.Change.HeadCommit ||
-		checkReceipt.PipelineRevisionID != run.Input.PipelineRevisionID ||
-		checkReceipt.PipelineRevisionDigest != run.Input.PipelineRevisionDigest ||
-		checkReceipt.BuildReceiptDigest != buildReceipt.ContentDigest ||
-		checkReceipt.ProviderStatusID != providerStatusID ||
-		devopsv1.ValidateDigest("checkReceipt.requestDigest", checkReceipt.RequestDigest) != nil ||
-		checkReceipt.ContentDigest != checkreporting.DigestReceipt(checkReceipt) {
-		t.Fatalf("source process check receipt=%s", checkDocument)
-	}
+	assertReportedChange(t, run, buildReceipt, providerStatusID, checkDocument)
 
 	var sourceEvents, pipelineRuns, admittedFacts, createdFacts, completedFacts, terminalOperations int
 	err = admin.QueryRow(

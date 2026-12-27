@@ -27,6 +27,30 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
 
+// Each lane requires a clean disposable authority and an isolated, eligible
+// Docker/runsc engine. Never send these gates to a shared Docker socket.
+const (
+	idleSlotDSN   = "MATRIX_DEVOPS_IDLE_SLOT_PROCESS_TEST_DSN"
+	repairSlotDSN = "MATRIX_DEVOPS_REPAIR_SLOT_PROCESS_TEST_DSN"
+	lostSlotDSN   = "MATRIX_DEVOPS_LOST_SLOT_PROCESS_TEST_DSN"
+)
+
+func TestDelegatedPoolBuildWithGiteaAndIAM(t *testing.T) {
+	exerciseSourceProcess(t, repairSlotDSN)
+}
+
+// The primary loses contact after a confirmed claim. The IAM outage
+// overlaps the lease expiry, so the standby must reauthorize after recovery.
+func TestDelegatedPoolRecoversLostSlotWithGiteaAndIAM(t *testing.T) {
+	exerciseSourceProcess(t, lostSlotDSN)
+}
+
+// Natural expiry uses the actual initial account policy, without changing
+// any clock, row, session setting or credential. Allow 40 min for this gate.
+func TestDelegatedPoolSurvivesOwnerIdleExpiry(t *testing.T) {
+	exerciseSourceProcess(t, idleSlotDSN)
+}
+
 const heartbeatProcessDSN = "MATRIX_DEVOPS_HEARTBEAT_PROCESS_TEST_DSN"
 
 func TestDelegatedPoolHeartbeatWithGiteaAndIAM(t *testing.T) {
@@ -40,9 +64,18 @@ type poolInstallation struct {
 	gitCert, readToken []byte
 }
 
-// The two clients drive the installed runner wire protocol. Neither starts
-// a sandbox. Cancellation must reach the new lease before it can attest it.
+// The takeover gate drives two wire clients for a cancellation. The
+// business gates run the actual node process with a dedicated sandbox.
 type signedSlotGate struct {
+	idle, loseFirst bool
+	workerReady     string
+	restartGateway  func() *executionProcessChild
+
+	socket       string
+	launchWorker func() *executionProcessChild
+	gateway      *executionProcessChild
+	build        func(*nodeProbeProcesses, *executionProcessChild, bool)
+
 	verificationRoute      string
 	winner                 string
 	workerDSN, archiveRoot string
@@ -103,10 +136,8 @@ func (g *signedSlotGate) prepare(t *testing.T, c *domain.Capacity, p *domain.Poo
 	p.MinNodes = 1
 }
 
-func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy domain.PoolPolicy, cancelRun func() func() devops.PipelineRun, revokeClaim func()) {
+func (g *signedSlotGate) launch(t *testing.T, ctx context.Context) string {
 	t.Helper()
-	ctx, stop := context.WithTimeout(ctx, 145*time.Second)
-	defer stop()
 	tmp := t.TempDir()
 	chmodExact(t, tmp, 0700)
 	spool := makeExecutionProcessDirectory(t, tmp, "spool", 0700)
@@ -122,8 +153,47 @@ func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy doma
 		waitExecutionProcessHTTPStatus(t, ctx, child, "http://"+probe+"/ready", 200)
 		return child
 	}
-	gateway := launch(executionProcessGatewayEnvironment, gatewayEnv, ready)
-	worker := launch(executionProcessBuildWorkerEnvironment, workerEnv, workerReady)
+	g.restartGateway = func() *executionProcessChild { return launch(executionProcessGatewayEnvironment, gatewayEnv, ready) }
+	g.workerReady = workerReady
+	g.gateway = g.restartGateway()
+	g.launchWorker = func() *executionProcessChild {
+		return launch(executionProcessBuildWorkerEnvironment, workerEnv, workerReady)
+	}
+	return address
+}
+
+func receiveSlotSource(t *testing.T, ctx context.Context, worker *executionProcessChild, peer *executorgatewayhttp.RunnerClient, run devops.PipelineRun, runnerSet string) (build.Assignment, []byte) {
+	t.Helper()
+	for {
+		if exited, e := worker.poll(); exited {
+			t.Fatal("worker stopped", e, worker.output())
+		}
+		var buf bytes.Buffer
+		a, ok, e := peer.Claim(ctx, func(build.Assignment) (io.Writer, error) { return &buf, nil })
+		if e != nil {
+			t.Fatal("claim", e)
+		}
+		if ok {
+			if a.Mode != build.AssignmentExecute || a.Request.TenantID != run.Scope.TenantID || a.Request.RunID != run.ID ||
+				a.Request.InputDigest != run.InputDigest || a.Request.RunnerSet != runnerSet || domain.ContentDigest(buf.Bytes()) != a.Request.SourceArchiveDigest {
+				t.Fatal("assignment mismatch")
+			}
+			return a, buf.Bytes()
+		}
+		if ctx.Err() != nil {
+			t.Fatal("task never assigned", ctx.Err())
+		}
+		time.Sleep(180 * time.Millisecond)
+	}
+}
+
+func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy domain.PoolPolicy, cancelRun func() func() devops.PipelineRun, revokeClaim func()) {
+	t.Helper()
+	ctx, stop := context.WithTimeout(ctx, 145*time.Second)
+	defer stop()
+	address := g.launch(t, ctx)
+	gateway := g.gateway
+	worker := g.launchWorker()
 	trust := x509.NewCertPool()
 	if !trust.AppendCertsFromPEM(g.pki.serverCA) {
 		t.Fatal("gateway CA")
@@ -137,30 +207,7 @@ func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy doma
 	}
 	first, second, foreign := client(0), client(1), client(2)
 	g.winner = second.RunnerID()
-	receive := func(peer *executorgatewayhttp.RunnerClient) (build.Assignment, []byte) {
-		for {
-			if exited, e := worker.poll(); exited {
-				t.Fatal("worker stopped", e, worker.output())
-			}
-			var buf bytes.Buffer
-			a, ok, e := peer.Claim(ctx, func(build.Assignment) (io.Writer, error) { return &buf, nil })
-			if e != nil {
-				t.Fatal("claim", e)
-			}
-			if ok {
-				if a.Mode != build.AssignmentExecute || a.Request.TenantID != g.run.Scope.TenantID || a.Request.RunID != g.run.ID ||
-					a.Request.InputDigest != g.run.InputDigest || a.Request.RunnerSet != policy.Nodes || domain.ContentDigest(buf.Bytes()) != a.Request.SourceArchiveDigest {
-					t.Fatal("assignment mismatch")
-				}
-				return a, buf.Bytes()
-			}
-			if ctx.Err() != nil {
-				t.Fatal("task never assigned", ctx.Err())
-			}
-			time.Sleep(180 * time.Millisecond)
-		}
-	}
-	a, src := receive(first)
+	a, src := receiveSlotSource(t, ctx, worker, first, g.run, policy.Nodes)
 	if a.FencingToken != 1 {
 		t.Fatal("first lease")
 	}
@@ -172,13 +219,13 @@ func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy doma
 	}
 
 	gateway.crash(t)
-	gateway = launch(executionProcessGatewayEnvironment, gatewayEnv, ready)
+	gateway = g.restartGateway()
 	time.Sleep(time.Until(a.LeaseExpiresAt))
 	if _, ok, e := foreign.Claim(ctx, func(build.Assignment) (io.Writer, error) { t.Fatal("cross tenant source"); return nil, nil }); e != nil || ok {
 		t.Fatal("foreign claim", e)
 	}
 	start := time.Now()
-	b, recovered := receive(second)
+	b, recovered := receiveSlotSource(t, ctx, worker, second, g.run, policy.Nodes)
 	if b.FencingToken != 2 || b.Request != a.Request || !bytes.Equal(src, recovered) {
 		t.Fatal("changed snapshot or stale lease")
 	}
@@ -246,11 +293,11 @@ func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy doma
 	}
 	t.Logf("signed cancellation processed in %s", time.Since(start))
 	gateway.crash(t)
-	launch(executionProcessGatewayEnvironment, gatewayEnv, ready)
+	g.restartGateway()
 	if err := signed(second, b, false); err != nil {
 		t.Fatal("replay after restart", err)
 	}
-	waitExecutionProcessHTTPStatus(t, ctx, worker, "http://"+workerReady+"/ready", http.StatusOK)
+	waitExecutionProcessHTTPStatus(t, ctx, worker, "http://"+g.workerReady+"/ready", http.StatusOK)
 }
 
 const nodeProbeDSN = "MATRIX_DEVOPS_POOL_PROCESS_TEST_DSN"
@@ -263,17 +310,22 @@ func TestPoolNodeConnectionsWithGiteaAndIAM(t *testing.T) {
 }
 
 type nodeProbeProcesses struct {
-	renewal         *executorgatewayhttp.PoolRoutes
-	afterSignature  func()
-	heartbeats      string
-	api             *executionProcessChild
-	afterReport     func(domain.NodeChallenge, domain.NodeReport)
-	probes          *executorgatewayhttp.PoolRoutes
-	routes          string
-	gateway, runner *executionProcessChild
-	startGateway    func() *executionProcessChild
-	startRunner     func(int) *executionProcessChild
-	ready           [2]string
+	// In the fault exercise the east wire client stops after obtaining the
+	// exact archive. Only the west runner may execute the replacement lease.
+	lost              *executorgatewayhttp.RunnerClient
+	backup, runnerSet string
+	schedule          string
+	renewal           *executorgatewayhttp.PoolRoutes
+	afterSignature    func()
+	heartbeats        string
+	api               *executionProcessChild
+	afterReport       func(domain.NodeChallenge, domain.NodeReport)
+	probes            *executorgatewayhttp.PoolRoutes
+	routes            string
+	gateway, runner   *executionProcessChild
+	startGateway      func() *executionProcessChild
+	startRunner       func(int) *executionProcessChild
+	ready             [2]string
 }
 
 func (r *nodeProbeProcesses) Configured(id string) bool { return r.renewal.Configured(id) }
@@ -302,18 +354,22 @@ func (r *nodeProbeProcesses) ProbeNodes(ctx context.Context, q domain.NodeChalle
 func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload, key ed25519.PrivateKey, capacity *domain.Capacity, policy *domain.PoolPolicy, installation *poolInstallation) *nodeProbeProcesses {
 	t.Helper()
 	root := t.TempDir()
-	// Model an engine which stopped after creating its private Unix socket.
-	// No Docker API, host socket or substitute for a passing preflight exists.
 	socket := root + "/unavailable.sock"
-	offline, e := net.ListenUnix("unix", &net.UnixAddr{Net: "unix", Name: socket})
-	if e != nil {
-		t.Fatal(e)
+	slot := installation.signed
+	if slot != nil {
+		socket = slot.socket
+	} else {
+		// The observation and renewal gates deliberately withhold Docker.
+		offline, e := net.ListenUnix("unix", &net.UnixAddr{Net: "unix", Name: socket})
+		if e != nil {
+			t.Fatal(e)
+		}
+		offline.SetUnlinkOnClose(false)
+		if e = offline.Close(); e != nil {
+			t.Fatal(e)
+		}
+		chmodExact(t, socket, 0600)
 	}
-	offline.SetUnlinkOnClose(false)
-	if e = offline.Close(); e != nil {
-		t.Fatal(e)
-	}
-	chmodExact(t, socket, 0600)
 
 	dir := func(parent, name string) string { return makeExecutionProcessDirectory(t, parent, name, 0700) }
 	store := func(root, name string, b []byte) { writeExecutionProcessFile(t, root, name, b, 0400) }
@@ -334,6 +390,14 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 	serverCA, serverKey, serverRoots := executionProcessCA(t, "pool-gateway", 80, now)
 	crt, k := executionProcessLeaf(t, serverCA, serverKey, 81, now, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, []string{"127.0.0.1"}, "")
 	nodeCA, nodeKey, nodeRoots := executionProcessCA(t, "pool-nodes", 82, now)
+	runnerAddress, serverName, runnerRoots := "127.0.0.1:18447", "127.0.0.1", serverRoots
+	if slot != nil {
+		slot.pki = newExecutionProcessPKI(t)
+		slot.pki.runnerCA = nodeRoots
+		runnerAddress = slot.launch(t, ctx)
+		serverName, runnerRoots = executionProcessGatewayName, slot.pki.serverCA
+	}
+
 	obsCA, obsKey, obsRoots := executionProcessCA(t, "observations", 84, now)
 	issue := func(serial int64, identity string) ([]byte, []byte) {
 		return executionProcessLeaf(t, obsCA, obsKey, serial, now, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil, identity)
@@ -372,13 +436,31 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 			t.Fatal(e)
 		}
 		slots = append(slots, map[string]string{"name": name, "identity": uri})
+		if i == 0 && slot != nil {
+			slot.winner = id
+		}
 		capacity.Nodes = append(capacity.Nodes, domain.PoolNode{ID: id, Name: name, State: "OFFLINE"})
 		ids = append(ids, id)
 		creds := dir(root, name+"-credentials")
 		cert, priv := executionProcessLeaf(t, nodeCA, nodeKey, int64(90+i), now, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil, uri)
+		if slot != nil && slot.loseFirst {
+			if i == 0 {
+				roots := x509.NewCertPool()
+				credential, e := tls.X509KeyPair(cert, priv)
+				if e != nil || !roots.AppendCertsFromPEM(runnerRoots) {
+					t.Fatal("east slot identity", e)
+				}
+				rig.lost, e = executorgatewayhttp.NewRunnerClient("https://"+runnerAddress, serverName, credential, roots, executionProcessRunnerNamespace)
+				if e != nil {
+					t.Fatal(e)
+				}
+			} else {
+				rig.backup = id
+			}
+		}
 		store(creds, "client.crt", cert)
 		store(creds, "client.key", priv)
-		store(creds, "server-ca.pem", serverRoots)
+		store(creds, "server-ca.pem", runnerRoots)
 		store(creds, "pool-ca.pem", serverRoots)
 		chmodExact(t, creds, 0500)
 		t.Cleanup(func() { chmodExact(t, creds, 0700) })
@@ -390,8 +472,8 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 			"MATRIX_DEVOPS_RUNNER_STORAGE_ROOT=" + storage,
 			"MATRIX_DEVOPS_RUNNER_DOCKER_SOCKET=" + socket,
 			"MATRIX_DEVOPS_RUNNER_LISTEN_ADDRESS=" + rig.ready[i],
-			"MATRIX_DEVOPS_RUNNER_GATEWAY_ORIGIN=https://127.0.0.1:18447",
-			"MATRIX_DEVOPS_RUNNER_GATEWAY_SERVER_NAME=127.0.0.1",
+			"MATRIX_DEVOPS_RUNNER_GATEWAY_ORIGIN=https://" + runnerAddress,
+			"MATRIX_DEVOPS_RUNNER_GATEWAY_SERVER_NAME=" + serverName,
 			"MATRIX_DEVOPS_RUNNER_POOL_ORIGIN=https://127.0.0.1:18448",
 			"MATRIX_DEVOPS_RUNNER_CLIENT_IDENTITY=" + uri,
 			"MATRIX_DEVOPS_RUNNER_NAMESPACE=" + executionProcessRunnerNamespace,
@@ -402,25 +484,41 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 	slices.Sort(ids)
 	slices.SortFunc(capacity.Nodes, func(a, b domain.PoolNode) int { return strings.Compare(a.ID, b.ID) })
 	policy.Nodes, policy.MinNodes = strings.Join(ids, ","), 1
+	rig.runnerSet = policy.Nodes
 	workers := map[string]any{"address": "127.0.0.1:18448", "namespace": executionProcessRunnerNamespace, "nodes": slots,
 		"observation": map[string]any{"address": address, "clientIdentity": observer, "ownerId": pool.Owner.ID, "poolId": pool.Pool}}
 	if len(installation.readToken) > 0 {
+		installClient := func(dirName, identity string, serial int64) (string, string, []byte, tls.Certificate) {
+			addr := reserveExecutionProcessAddress(t)
+			ca, key, roots := executionProcessCA(t, dirName, serial, now)
+			cert, priv := executionProcessLeaf(t, ca, key, serial+1, now, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil, identity)
+			cred, err := tls.X509KeyPair(cert, priv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parent := dir(root, dirName)
+			config := dir(parent, workload)
+			store(config, "ca.pem", serverRoots)
+			store(config, "client.crt", cert)
+			store(config, "client.key", priv)
+			save(parent, "routes.json", map[string]any{"routes": []any{map[string]any{"origin": "https://" + addr, "workloadId": workload,
+				"pool": map[string]any{"tenantId": pool.Tenant, "connectionId": pool.Connection, "ownerId": pool.Owner.ID, "poolId": pool.Pool, "publicKey": pool.Signer}}}})
+			return parent, addr, roots, cred
+		}
+		if slot != nil {
+			const schedule = "spiffe://matrix.test/devops/mr-scheduler"
+			parent, addr, roots, _ := installClient("schedule", schedule, 88)
+			rig.schedule = parent
+			workers["verification"] = map[string]any{"address": addr, "clientIdentity": schedule, "ownerId": pool.Owner.ID, "poolId": pool.Pool}
+			store(gatewayRoot, "pool-verification-ca.pem", roots)
+		}
 		const client = "spiffe://matrix.test/devops/pool-heartbeat"
-		addr := reserveExecutionProcessAddress(t)
-		ca, key, roots := executionProcessCA(t, "heartbeat", 86, now)
-		cert, priv := executionProcessLeaf(t, ca, key, 87, now, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil, client)
-		credential, e := tls.X509KeyPair(cert, priv)
+		parent, addr, roots, credential := installClient("heartbeats", client, 86)
 		rig.renewal = &executorgatewayhttp.PoolRoutes{}
-		if e != nil || rig.renewal.Register(workload, "https://"+addr, credential, authority) != nil {
+		if rig.renewal.Register(workload, "https://"+addr, credential, authority) != nil {
 			t.Fatal("invalid renewal client")
 		}
-		rig.heartbeats = dir(root, "heartbeats")
-		config := dir(rig.heartbeats, workload)
-		store(config, "ca.pem", serverRoots)
-		store(config, "client.crt", cert)
-		store(config, "client.key", priv)
-		save(rig.heartbeats, "routes.json", map[string]any{"routes": []any{map[string]any{"origin": "https://" + addr, "workloadId": workload,
-			"pool": map[string]any{"tenantId": pool.Tenant, "connectionId": pool.Connection, "ownerId": pool.Owner.ID, "poolId": pool.Pool, "publicKey": pool.Signer}}}})
+		rig.heartbeats = parent
 		workers["heartbeat"] = map[string]any{"address": addr, "clientIdentity": client, "ownerId": pool.Owner.ID, "poolId": pool.Pool}
 		store(gatewayRoot, "pool-heartbeat-ca.pem", roots)
 		store(gatewayRoot, "git.crt", installation.gitCert)
@@ -474,6 +572,9 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 	}
 	if report, ok, e := rig.probes.ProbeNodes(brief, q); !ok || e != nil || report.Verify(pool, q, time.Now()) != nil || report.Connected != 0 {
 		t.Fatal("probing changed node count", e)
+	}
+	if slot != nil {
+		return rig
 	}
 	rig.runner = rig.startRunner(0)
 	rig.waitIneligible(t, ctx, 0)

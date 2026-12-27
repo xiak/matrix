@@ -13,6 +13,7 @@ import (
 	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/kvm"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/oci"
@@ -364,6 +365,9 @@ func (o operator) serve(ctx context.Context) error {
 		}
 	}
 	if a.env.Workers != nil {
+		if cfg := a.env.Workers; cfg.Verification != nil && (cfg.Heartbeat == nil || cfg.HostDirectory != "") {
+			return domain.ErrPublicationDenied
+		}
 		if dir := a.env.Workers.HostDirectory; dir != "" {
 			a.machines, err = kvm.Open(dir)
 			if err != nil {
@@ -377,20 +381,27 @@ func (o operator) serve(ctx context.Context) error {
 		defer stop()
 		a.workers = pool
 		if a.env.Workers.Probe != nil {
-			stopProbes, err := a.operator.listenPoolEndpoint(a.env, key, false)
+			stopProbes, err := a.operator.listenPoolEndpoint(a.env, key, executorgatewayhttp.NodeReportPath)
 			if err != nil {
 				return err
 			}
 			defer stopProbes()
 		}
 		if a.env.Workers.Heartbeat != nil {
-			stopHeartbeat, err := a.operator.listenPoolEndpoint(a.env, key, true)
+			stopHeartbeat, err := a.operator.listenPoolEndpoint(a.env, key, executorgatewayhttp.HeartbeatPath)
 			if err != nil {
 				return err
 			}
 			defer stopHeartbeat()
-			// Explicit renewal-only mode: never load a human gateway token,
-			// dispatch jobs, scale machines or start the sandbox engine.
+			if a.env.Workers.Verification != nil {
+				stopVerification, err := a.operator.listenPoolEndpoint(a.env, key, executorgatewayhttp.VerificationWindowPath)
+				if err != nil {
+					return err
+				}
+				defer stopVerification()
+			}
+			// Even with MR polling enabled, never load a user token,
+			// publish, provision machines or start a local build engine.
 			<-ctx.Done()
 			return nil
 		}

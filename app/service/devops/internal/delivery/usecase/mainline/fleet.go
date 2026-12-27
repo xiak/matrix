@@ -20,12 +20,19 @@ const NodeLease = 18 * time.Second
 const idleDelay = 15 * time.Second
 
 type Fleet struct {
-	mu        sync.Mutex
-	slots     []*slot
-	policy    domain.PoolPolicy
-	verifying int
-	waiting   []*compilation
-	now       func() time.Time
+	// Present only on an installed MR-only agent. Neither ordinary
+	// discovery nor a heartbeat on its own can issue an MR ticket.
+	pendingRenewal string
+	renewalAt      time.Time
+	renewalVersion uint64
+	pollDeadline   time.Time
+	pollsRemaining int
+	mu             sync.Mutex
+	slots          []*slot
+	policy         domain.PoolPolicy
+	verifying      int
+	waiting        []*compilation
+	now            func() time.Time
 }
 
 type slot struct {
@@ -65,6 +72,47 @@ func (f *Fleet) Configure(policy domain.PoolPolicy, verifying int) {
 	f.policy = policy
 	f.verifying = verifying
 	f.rebalance(f.now())
+}
+
+// WitnessRenewal remembers only the most recent locally signed challenge.
+// No network timestamp controls the lifetime, including after a clock step.
+func (f *Fleet) WitnessRenewal(version uint64, signature string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.renewalAt, f.renewalVersion = f.now(), version
+	f.pendingRenewal = domain.ContentDigest([]byte(signature))
+}
+
+// OpenVerification consumes the witness once, after the control plane
+// committed it and re-read current assignments. A lost response may delay
+// polling until the next renewal. Never end a running task on expiry.
+func (f *Fleet) OpenVerification(w domain.PoolWorkload, v domain.VerificationWindow) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.now()
+	if !v.ValidFor(w) || f.pendingRenewal != v.Renewal || f.renewalVersion != v.Policy.Version ||
+		now.Before(f.renewalAt) || !now.Before(f.renewalAt.Add(8*time.Second)) ||
+		v.Policy.Version < f.policy.Version || (v.Policy.Version == f.policy.Version && f.policy != v.Policy) {
+		return domain.ErrPublicationDenied
+	}
+	for _, id := range strings.Split(v.Policy.Nodes, ",") {
+		if f.find(id) == nil {
+			return domain.ErrPublicationDenied
+		}
+	}
+	f.pendingRenewal = ""
+	f.pollDeadline = f.renewalAt.Add(24 * time.Second)
+	f.policy, f.verifying = v.Policy, v.Pending
+	f.rebalance(now)
+	// Demand includes in-flight checks. An empty or rejected poll must not
+	// multiply IAM requests until a fresh authoritative observation arrives.
+	f.pollsRemaining = v.Pending
+	for _, s := range f.slots {
+		if s.ticket != "" && s.build == nil {
+			f.pollsRemaining = max(0, f.pollsRemaining-1)
+		}
+	}
+	return nil
 }
 
 // Count live work once. A disconnected build returns to the queue before
@@ -238,7 +286,7 @@ func (f *Fleet) Poll(peer NodePeer) (Work, error) {
 	if taken >= f.policy.Parallelism {
 		return Work{}, nil
 	}
-	if len(f.waiting) > 0 {
+	if len(f.waiting) > 0 && f.pollDeadline.IsZero() {
 		b := f.waiting[0]
 		f.waiting = f.waiting[1:]
 		s.build = b
@@ -248,6 +296,12 @@ func (f *Fleet) Poll(peer NodePeer) (Work, error) {
 	}
 	if checks >= f.verifying {
 		return Work{}, nil
+	}
+	if !f.pollDeadline.IsZero() {
+		if !now.Before(f.pollDeadline) || f.pollsRemaining == 0 {
+			return Work{}, nil
+		}
+		f.pollsRemaining--
 	}
 	s.vacant = time.Time{}
 	s.ticket = rand.Text()
@@ -278,6 +332,10 @@ func (f *Fleet) Touch(peer NodePeer, ticket string, done bool, output []byte) er
 
 func (f *Fleet) Build(ctx context.Context, pkg string, src []byte) ([]byte, error) {
 	f.mu.Lock()
+	if !f.pollDeadline.IsZero() {
+		f.mu.Unlock()
+		return nil, domain.ErrPublicationDenied
+	}
 	b := &compilation{pkg: pkg, snapshot: src, result: make(chan []byte, 1)}
 	f.waiting = append(f.waiting, b)
 	f.mu.Unlock()

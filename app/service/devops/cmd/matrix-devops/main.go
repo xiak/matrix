@@ -151,8 +151,18 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	windows, scheduled, err := loadPoolRoutes("MATRIX_DEVOPS_MR_SCHEDULE_DIRECTORY", true)
+	if err != nil {
+		return err
+	}
+	for _, p := range scheduled {
+		id, _ := p.ID()
+		if !heartbeats.Configured(id) || os.Getenv("MATRIX_DEVOPS_MR_AUTHORITY_DIRECTORY") == "" {
+			return errors.New("MR scheduling requires the same installed renewal pool and slot authority")
+		}
+	}
 	ledger := &mainline.Ledger{Store: repository, Actors: authorizer, Reviews: authorizer, PoolGrants: authorizer, PoolReader: repository, NodeReports: probes, SalesClosed: closed,
-		Heartbeats: heartbeats, Renewals: repository, Verifications: repository}
+		Heartbeats: heartbeats, Renewals: repository, Verifications: repository, Windows: windows}
 	handler, err := devopshttp.NewHandler(authorizer, workflow, devopshttp.Config{
 		Mainline:      ledger,
 		SourceIngress: ingress, RunControl: runController,

@@ -54,6 +54,21 @@ func (p *PoolRoutes) ProbeNodes(ctx context.Context, q domain.NodeChallenge) (do
 	return report, true, err
 }
 
+const VerificationWindowPath = "/v1/pool/mr-window"
+
+func (p *PoolRoutes) ScheduleVerification(ctx context.Context, v domain.VerificationWindow) error {
+	if !p.Configured(v.Workload) {
+		return domain.ErrPublicationDenied
+	}
+	var ack struct {
+		Renewal string `json:"renewalDigest"`
+	}
+	if err := p.request(ctx, v.Workload, VerificationWindowPath, 256, v, &ack); err != nil || ack.Renewal != v.Renewal {
+		return domain.ErrPublicationDenied
+	}
+	return nil
+}
+
 const HeartbeatPath = "/v1/pool/capacity-renewal"
 
 func (p *PoolRoutes) Attest(ctx context.Context, q domain.HeartbeatChallenge) (domain.CapacityRenewal, error) {

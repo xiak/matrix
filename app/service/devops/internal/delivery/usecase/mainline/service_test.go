@@ -486,6 +486,155 @@ func registeredPeer(id, instance string) NodePeer {
 	return NodePeer{ID: id, Instance: instance, ValidUntil: time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)}
 }
 
+func TestVerificationWindowRequiresLatestLocalRenewalAndOwnRoster(t *testing.T) {
+	pool := domain.PoolWorkload{Tenant: "tenant-one", Connection: "git", Pool: "orders", Signer: strings.Repeat("a", 64), Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "user"}}
+	id, err := pool.ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := devops.PoolRunnerPrefix(pool.Tenant)
+	east, west := prefix+strings.Repeat("3", 64), prefix+strings.Repeat("4", 64)
+	roster := []domain.PoolNode{{ID: east, Name: "east"}, {ID: west, Name: "west"}}
+	policy := domain.PoolPolicy{ID: pool.Pool, Nodes: east + "," + west, Parallelism: 1, MinNodes: 1, Version: 2}
+	window := domain.VerificationWindow{Workload: id, Policy: policy, Pending: 1, Renewal: domain.ContentDigest([]byte("latest"))}
+	now := time.Now()
+	f := NewFleet(roster)
+	f.now = func() time.Time { return now }
+	noTicket := func(node string) {
+		t.Helper()
+		if job, err := f.Poll(registeredPeer(node, "")); err != nil || job.Ticket != "" {
+			t.Fatal("unexpected scheduling", err)
+		}
+	}
+	denied := func(v domain.VerificationWindow) {
+		t.Helper()
+		if f.OpenVerification(pool, v) == nil {
+			t.Fatal("unexpected window", v)
+		}
+	}
+	denied(window)
+	f.WitnessRenewal(policy.Version, "older")
+	denied(window)
+	f.WitnessRenewal(policy.Version, "latest")
+	for _, alter := range []func(*domain.VerificationWindow){
+		func(v *domain.VerificationWindow) { v.Workload += "x" },
+		func(v *domain.VerificationWindow) { v.Policy.Version++ },
+		func(v *domain.VerificationWindow) { v.Policy.ID = "other" },
+		func(v *domain.VerificationWindow) { v.Policy.Paused = true },
+		func(v *domain.VerificationWindow) { v.Policy.Nodes = prefix + strings.Repeat("7", 64) },
+		func(v *domain.VerificationWindow) {
+			v.Policy.Nodes = devops.PoolRunnerPrefix("another") + strings.Repeat("3", 64)
+		},
+		func(v *domain.VerificationWindow) { v.Pending = 2 },
+		func(v *domain.VerificationWindow) { v.Pending = -1 },
+	} {
+		invalid := window
+		alter(&invalid)
+		denied(invalid)
+	}
+	noTicket(east)
+	now = now.Add(8 * time.Second)
+	denied(window)
+	f.WitnessRenewal(policy.Version, "current")
+	window.Renewal = domain.ContentDigest([]byte("current"))
+	if err := f.OpenVerification(pool, window); err != nil {
+		t.Fatal(err)
+	}
+	denied(window)
+	if NewFleet(roster).OpenVerification(pool, window) == nil {
+		t.Fatal("window replayed across restart")
+	}
+	peer := registeredPeer(east, "")
+	job, err := f.Poll(peer)
+	if err != nil || job.Ticket == "" || len(job.Snapshot) != 0 || job.Package != "" {
+		t.Fatal("expected empty verification poll", err)
+	}
+	noTicket(west)
+	now = now.Add(12 * time.Second)
+	if err := f.Touch(peer, job.Ticket, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(12 * time.Second)
+	if err := f.Touch(peer, job.Ticket, true, nil); err != nil {
+		t.Fatal("expiry interrupted running task", err)
+	}
+	noTicket(east)
+	if _, err := f.Build(t.Context(), ".", []byte("snapshot")); !errors.Is(err, domain.ErrPublicationDenied) {
+		t.Fatal("MR-only worker accepted mainline build", err)
+	}
+	f.WitnessRenewal(policy.Version, "one poll")
+	window.Renewal = domain.ContentDigest([]byte("one poll"))
+	if err := f.OpenVerification(pool, window); err != nil {
+		t.Fatal(err)
+	}
+	job, err = f.Poll(peer)
+	if err != nil || job.Ticket == "" || f.Touch(peer, job.Ticket, true, nil) != nil {
+		t.Fatal("empty poll", err)
+	}
+	noTicket(east)
+	noTicket(west)
+	f.WitnessRenewal(policy.Version, "expired before polling")
+	window.Renewal = domain.ContentDigest([]byte("expired before polling"))
+	if err := f.OpenVerification(pool, window); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(24 * time.Second)
+	noTicket(east)
+	f.WitnessRenewal(1, "old policy")
+	prior := window
+	prior.Renewal = domain.ContentDigest([]byte("old policy"))
+	prior.Policy.Version = 1
+	denied(prior)
+	f.WitnessRenewal(policy.Version, "no demand")
+	window.Renewal = domain.ContentDigest([]byte("no demand"))
+	window.Pending = 0
+	if err := f.OpenVerification(pool, window); err != nil {
+		t.Fatal(err)
+	}
+	noTicket(east)
+}
+
+func TestNextVerificationWindowReservesInFlightSlotsAcrossRosterChange(t *testing.T) {
+	pool := domain.PoolWorkload{Tenant: "tenant-one", Connection: "git", Pool: "orders", Signer: strings.Repeat("a", 64), Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "owner"}}
+	id, err := pool.ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := devops.PoolRunnerPrefix(pool.Tenant)
+	east, west, north := prefix+strings.Repeat("3", 64), prefix+strings.Repeat("4", 64), prefix+strings.Repeat("5", 64)
+	f := NewFleet([]domain.PoolNode{{ID: east, Name: "east"}, {ID: west, Name: "west"}, {ID: north, Name: "north"}})
+	open := func(version uint64, nodes string, renewal string) {
+		t.Helper()
+		f.WitnessRenewal(version, renewal)
+		policy := domain.PoolPolicy{ID: pool.Pool, Version: version, Nodes: nodes, Parallelism: 2, RecycleSeconds: 30}
+		if err := f.OpenVerification(pool, domain.VerificationWindow{Workload: id, Policy: policy, Renewal: domain.ContentDigest([]byte(renewal)), Pending: 2}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	poll := func(node string, want bool) string {
+		t.Helper()
+		job, err := f.Poll(registeredPeer(node, ""))
+		if err != nil || (job.Ticket != "") != want {
+			t.Fatalf("poll granted=%t want=%t err=%v", job.Ticket != "", want, err)
+		}
+		return job.Ticket
+	}
+	open(1, east+","+west, "pair")
+	a, b := poll(east, true), poll(west, true)
+	open(2, west+","+north, "replace east")
+	if f.Touch(registeredPeer(east, ""), a, true, nil) != nil || f.Touch(registeredPeer(west, ""), b, true, nil) != nil {
+		t.Fatal("cannot drain previous checks")
+	}
+	// Both checks were in progress when demand was measured. Their
+	// completion cannot turn that stale count into two more polls.
+	poll(north, false)
+	poll(west, false)
+	open(2, west+","+north, "new requests")
+	poll(east, false)
+	poll(north, true)
+	poll(west, true)
+}
+
 func TestPresenceAndReadOnlyProbesNeverGrantOrExtendTickets(t *testing.T) {
 	p := domain.PoolWorkload{Tenant: "tenant-one", Connection: "git", Pool: "orders", Signer: strings.Repeat("a", 64), Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "user"}}
 	id, err := p.ID()

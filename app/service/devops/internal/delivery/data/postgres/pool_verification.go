@@ -44,6 +44,32 @@ func (r *ControlPlaneRepository) RecordVerificationGrant(ctx context.Context, p 
 	})
 }
 
+// Return only a capped demand signal for the exact committed heartbeat.
+// Do not enumerate tasks, return run IDs or lock rows during network I/O.
+func (r *ControlPlaneRepository) PendingVerifications(ctx context.Context, proof mainline.HeartbeatProof) (int, error) {
+	p, policy := proof.Pool, proof.Claim.Policy
+	var pending int
+	err := r.withinTenantTransaction(ctx, p.Tenant, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM (
+            SELECT 1 FROM delivery.executor_capacity c
+            JOIN delivery.executor_pools pool USING(tenant_id,connection_id,principal)
+            JOIN delivery.executor_registrations r USING(tenant_id,connection_id,principal)
+            JOIN delivery.executor_assignments a USING(tenant_id,executor_id)
+            JOIN delivery.pipeline_runs v ON v.tenant_id=a.tenant_id AND v.pipeline_id=a.pipeline_id AND v.pipeline_revision_digest=a.revision_digest
+            WHERE c.tenant_id=$1 AND c.connection_id=$2 AND c.principal=$3 AND c.public_key=$4
+              AND pool.pool_id=$5 AND pool.version=$6 AND pool.runner_set=$7 AND NOT pool.paused
+              AND c.heartbeat_decision=$8 AND c.heartbeat_version=pool.version AND c.heartbeat_binding=$9
+              AND c.seen_at=$10 AND NOT c.heartbeat_blocked
+              AND c.mr_claim_binding->>'status'='ACTIVE' AND c.mr_receipt_binding->>'status'='ACTIVE'
+              AND v.state='VERIFYING' AND v.cancellation_requested_at IS NULL AND NOT a.paused
+              AND NOT EXISTS (SELECT FROM delivery.executor_assignments x
+                WHERE x.tenant_id=a.tenant_id AND x.pipeline_id=a.pipeline_id AND x.revision_digest=a.revision_digest AND x.version>a.version)
+            LIMIT $11
+        ) demand`, p.Tenant, p.Connection, p.Owner, p.Signer, p.Pool, policy.Version, policy.Nodes, proof.Decision.ID, proof.Claim.Binding, proof.Report.ObservedAt, policy.Parallelism).Scan(&pending)
+	})
+	return pending, err
+}
+
 func (r *ControlPlaneRepository) LiveVerification(ctx context.Context, v domain.VerificationAccess) (mainline.VerificationGrant, error) {
 	var g mainline.VerificationGrant
 	if !v.Valid() {

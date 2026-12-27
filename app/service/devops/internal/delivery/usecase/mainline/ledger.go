@@ -65,6 +65,7 @@ type Repository interface {
 
 type Ledger struct {
 	Verifications VerificationStore
+	Windows       VerificationScheduler
 	Renewals      HeartbeatStore
 	Heartbeats    HeartbeatGateway
 	NodeReports   NodeReports

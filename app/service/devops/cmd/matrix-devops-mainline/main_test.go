@@ -428,19 +428,8 @@ func TestPoolRouteJournalIsolationAndRestart(t *testing.T) {
 
 // Both clients belong to the same installation and present its valid
 // certificates. Only the tenant owning the slot may use its UUID or ticket.
-func TestCloudSlotChecksTenantEvenWithCurrentInstanceAndTicket(t *testing.T) {
-	const namespace = "spiffe://matrix.test/installation/runners"
-	const instance = "74af39fe-8f80-4202-b433-22135d4a1fbc"
-	identity := func(tenant devops.TenantID) string {
-		return namespace + "/nodes/mxp-" + strings.TrimPrefix(devops.PoolRunnerPrefix(tenant), "pool-") + "east/slots/1"
-	}
-	id, err := executorgatewayhttp.RunnerID(identity("orders"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	fleet := mainline.NewFleet([]domain.PoolNode{{ID: id, Name: "east", Power: "STARTING", InstanceID: instance}})
-	fleet.Configure(domain.PoolPolicy{ID: "checkout", Version: 1, Nodes: id, Parallelism: 1, RecycleSeconds: 30}, 1)
-
+func testPoolCertificates(t *testing.T) (*x509.CertPool, func(int64, string) tls.Certificate) {
+	t.Helper()
 	now := time.Now()
 	ca := &x509.Certificate{SerialNumber: big.NewInt(1), IsCA: true, BasicConstraintsValid: true,
 		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageCertSign}
@@ -483,6 +472,90 @@ func TestCloudSlotChecksTenantEvenWithCurrentInstanceAndTicket(t *testing.T) {
 		}
 		return tls.Certificate{Certificate: [][]byte{raw}, PrivateKey: key}
 	}
+	return roots, issue
+}
+
+func TestVerificationWindowRequiresDedicatedPeerAndOneFreshRenewal(t *testing.T) {
+	const scheduler = "spiffe://matrix.test/services/mr-scheduler"
+	pool := domain.PoolWorkload{
+		Tenant: "orders", Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "owner"},
+		Connection: "source", Pool: "checkout", Signer: strings.Repeat("4", 64),
+	}
+	workload, err := pool.ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := devops.PoolRunnerPrefix(pool.Tenant) + strings.Repeat("a", 64)
+	f := mainline.NewFleet([]domain.PoolNode{{ID: node, Name: "east"}})
+	peer := mainline.NodePeer{ID: node, ValidUntil: time.Now().Add(time.Minute)}
+	window := domain.VerificationWindow{
+		Workload: workload, Renewal: domain.ContentDigest([]byte("local-report")), Pending: 1,
+		Policy: domain.PoolPolicy{ID: pool.Pool, Version: 1, Nodes: node, Parallelism: 1, RecycleSeconds: 30},
+	}
+	roots, issue := testPoolCertificates(t)
+	s := httptest.NewUnstartedServer(nodeProbeReceiver{operator: operator{workers: f}, pool: pool, path: executorgatewayhttp.VerificationWindowPath})
+	s.TLS, err = executorgatewayhttp.NewAdminTLSConfig(issue(2, ""), roots, scheduler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.StartTLS()
+	defer s.Close()
+	route := func(serial int64, uri string) *executorgatewayhttp.PoolRoutes {
+		t.Helper()
+		r := new(executorgatewayhttp.PoolRoutes)
+		if err := r.Register(workload, s.URL, issue(serial, uri), roots); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	// Even a valid certificate from the same issuer is scoped to its purpose.
+	schedule := route(3, scheduler)
+	renew := route(4, "spiffe://matrix.test/services/pool-heartbeat")
+	observe := route(5, "spiffe://matrix.test/services/pool-observer")
+	if schedule.ScheduleVerification(t.Context(), window) == nil {
+		t.Fatal("accepted before local renewal")
+	}
+	f.WitnessRenewal(1, "local-report")
+	for _, c := range []*executorgatewayhttp.PoolRoutes{renew, observe} {
+		if c.ScheduleVerification(t.Context(), window) == nil {
+			t.Fatal("unrelated service opened scheduling")
+		}
+	}
+	if job, err := f.Poll(peer); err != nil || job.Ticket != "" {
+		t.Fatal("poll without scheduler", err)
+	}
+	if err := schedule.ScheduleVerification(t.Context(), window); err != nil {
+		t.Fatal(err)
+	}
+	job, err := f.Poll(peer)
+	if err != nil || job.Ticket == "" || job.Package != "" || len(job.Snapshot) > 0 {
+		t.Fatal("expected empty MR poll only", err)
+	}
+	if err := f.Touch(peer, job.Ticket, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if schedule.ScheduleVerification(t.Context(), window) == nil {
+		t.Fatal("repeated schedule accepted")
+	}
+	if next, err := f.Poll(peer); err != nil || next.Ticket != "" {
+		t.Fatal("replay restored budget", err)
+	}
+}
+
+func TestCloudSlotChecksTenantEvenWithCurrentInstanceAndTicket(t *testing.T) {
+	const namespace = "spiffe://matrix.test/installation/runners"
+	const instance = "74af39fe-8f80-4202-b433-22135d4a1fbc"
+	identity := func(tenant devops.TenantID) string {
+		return namespace + "/nodes/mxp-" + strings.TrimPrefix(devops.PoolRunnerPrefix(tenant), "pool-") + "east/slots/1"
+	}
+	id, err := executorgatewayhttp.RunnerID(identity("orders"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fleet := mainline.NewFleet([]domain.PoolNode{{ID: id, Name: "east", Power: "STARTING", InstanceID: instance}})
+	fleet.Configure(domain.PoolPolicy{ID: "checkout", Version: 1, Nodes: id, Parallelism: 1, RecycleSeconds: 30}, 1)
+
+	roots, issue := testPoolCertificates(t)
 	server := httptest.NewUnstartedServer(workerReceiver{fleet})
 	server.TLS, err = executorgatewayhttp.NewRunnerTLSConfig(issue(2, ""), roots, namespace)
 	if err != nil {
