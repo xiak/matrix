@@ -101,8 +101,8 @@ function Directory({ client, source, linked, revision, pages, browse, open, view
     browse(cursors);
   }
   return <>
-    {linked && <p className={styles.row}><GitPullRequest aria-hidden />{t("related")} · {linked.pipelineId} ·
-      <Table.Identifier value={linked.runId} /></p>}
+    {linked && <div className={`${styles.row} ${styles.linked}`}><GitPullRequest aria-hidden />{t("related")} · {linked.pipelineId} ·
+      <Table.Identifier value={linked.runId} /></div>}
     <ScheduleTools view={view} update={update} search={search} />
     {result?.error && <Alert status="warning">{t(result.error)}</Alert>}
     <div>

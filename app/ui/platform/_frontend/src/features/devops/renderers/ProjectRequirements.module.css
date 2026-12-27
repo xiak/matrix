@@ -108,7 +108,7 @@
 }
 .row > * { min-width: 0; max-width: 100%; }
 .header, .footer { justify-content: space-between; gap: .75rem; }
-.row > span:not([data-status]), .workspace p, .picker p, .choices small {
+.row > span:not([data-status]), .linked, .workspace p, .picker p, .choices small {
   color: var(--xiak-color-text-muted);
   font-size: var(--xiak-font-size-small);
 }

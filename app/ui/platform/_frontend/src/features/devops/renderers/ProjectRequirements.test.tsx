@@ -104,6 +104,14 @@ it("asks for linked requirements only on demand and returns to the same project 
   await screen.findByText(row.title);
   expect(btn("new-requirement")).toBeNull();
   expect(f.mock.calls[5]?.[0]).toBe(installedRoutes.devops + root + "?pipelineId=shipping&runId=" + change.runId);
+  const toggle = screen.getByLabelText(change.runId);
+  const identifier = toggle.closest("details")!;
+  expect(identifier.closest("p")).toBeNull();
+  fireEvent.click(toggle);
+  expect(identifier.open).toBe(true);
+  expect(identifier.textContent).toContain(change.runId);
+  fireEvent.click(toggle);
+  expect(identifier.open).toBe(false);
   click("back");
   await waitFor(() => expect(document.querySelector("[data-flow-id]")?.getAttribute("data-flow-id")).toBe(change.runId));
   expect(f.mock.calls.filter(([url]) => url.includes("/requirements"))).toHaveLength(1);
