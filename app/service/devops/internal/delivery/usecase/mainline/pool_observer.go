@@ -127,11 +127,15 @@ func (l Ledger) PlanPoolRole(ctx context.Context, a port.Authorization, connecti
 }
 
 func (l Ledger) resolvePoolBinding(ctx context.Context, credential string, pool domain.PoolWorkload, id string, template iam.ServiceRoleTemplateReference, purpose iam.Action) (iam.WorkloadRoleBindingResolution, error) {
+	return l.resolveWorkloadBinding(ctx, credential, pool.Tenant, iam.ResourceReference{Kind: iam.ResourceDevOpsExecutorPool, ID: id}, template, purpose)
+}
+
+func (l Ledger) resolveWorkloadBinding(ctx context.Context, credential string, tenant devops.TenantID, workload iam.ResourceReference, template iam.ServiceRoleTemplateReference, purpose iam.Action) (iam.WorkloadRoleBindingResolution, error) {
 	role, ok := port.WorkloadRole(purpose)
-	if !ok || role.ResourceKind() != iam.ResourceDevOpsExecutorPool || role.Template != template.ID || template.Version != role.CurrentVersion() {
+	if !ok || role.ResourceKind() != workload.Kind || role.Template != template.ID || template.Version != role.CurrentVersion() {
 		return iam.WorkloadRoleBindingResolution{}, port.ErrAuthorizationUnavailable
 	}
-	current, err := l.exactWorkloadBinding(ctx, credential, pool.Tenant, iam.ResourceReference{Kind: iam.ResourceDevOpsExecutorPool, ID: id}, template)
+	current, err := l.exactWorkloadBinding(ctx, credential, tenant, workload, template)
 	if err != nil || current.Binding != nil {
 		return current, err
 	}
@@ -142,7 +146,7 @@ func (l Ledger) resolvePoolBinding(ctx context.Context, credential string, pool 
 		if !ok {
 			return current, nil
 		}
-		result, err := l.exactWorkloadBinding(ctx, credential, pool.Tenant, iam.ResourceReference{Kind: iam.ResourceDevOpsExecutorPool, ID: id}, previous)
+		result, err := l.exactWorkloadBinding(ctx, credential, tenant, workload, previous)
 		if err != nil || result.Binding != nil {
 			return result, err
 		}

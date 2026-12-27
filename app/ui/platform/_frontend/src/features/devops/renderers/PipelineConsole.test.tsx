@@ -423,13 +423,15 @@ function confirmRoute(action: "BIND" | "REVOKE") {
   fireEvent.click(routeButton(action));
   fireEvent.click(routeButton(action, "confirm"));
 }
-async function openRoute(...replies: (object | number)[]) {
+const openRoute = (...replies: (object | number)[]) => openDelivery("delivery-delegation", ...replies);
+async function openDelivery(entry: "delivery-delegation" | "delivery-heartbeat", ...replies: (object | number)[]) {
   const f = vi.fn().mockResolvedValueOnce(Response.json(routeTimeline));
   for (const value of replies) f.mockResolvedValueOnce(typeof value === "number"
     ? Response.json({ code: "GRANT_CHANGED", detail: "private detail" }, { status: value }) : Response.json(value));
   vi.stubGlobal("fetch", f);
   load();
-  const trigger = await screen.findByRole("button", { name: /交付授权|Delivery access/ });
+  const trigger = await screen.findByRole("button", { name: entry === "delivery-heartbeat"
+    ? /交付就绪续报|Delivery readiness/ : /交付授权|Delivery access/ });
   expect(f).toHaveBeenCalledTimes(1);
   fireEvent.click(trigger);
   return f;
@@ -581,7 +583,7 @@ it("rejects foreign, incomplete or inconsistent delivery routes and refuses unve
   vi.stubGlobal("fetch", f);
   const client = registrationClient("tenant", "browser", new AbortController().signal, installedRoutes);
   for (const patch of [
-    { template: unbound.template }, { template: { ...routeGrant.template, version: 2 } }, { permission: unbound.permission },
+    { template: unbound.template }, { template: { ...routeGrant.template, version: 3 } }, { permission: unbound.permission },
     { workloadId }, { sessionSeconds: 61 }, { bindingId }, { status: "ACTIVE" }, { assignmentVersion: 2 }, { repositoryBindingId: "../" },
     { sourceConnectionId: [] }, { pipelineId: "other" }, { executorId: "other" }, { projectId: "other" }, { revisionDigest: routePin },
     { registryPin: digest }, { profileDigest: routePin }, { package: undefined }, { repository: "team/other" },
@@ -589,10 +591,11 @@ it("rejects foreign, incomplete or inconsistent delivery routes and refuses unve
     { target: { ...routeGrant.target, resourceVersion: 4 } }, { unexpected: "secret" }
   ]) {
     f.mockResolvedValueOnce(Response.json({ ...routeGrant, ...patch }));
-    await expect(client.deliveryGrant(routeTimeline)).rejects.toThrow();
+    await expect(client.deliveryGrant(routeTimeline, "observer")).rejects.toThrow();
   }
-  f.mockResolvedValueOnce(Response.json(activeRoute));
-  const plan = await client.deliveryGrant(routeTimeline);
+  f.mockResolvedValueOnce(Response.json({ ...activeRoute, template: { ...routeGrant.template, version: 2 } }));
+  const plan = await client.deliveryGrant(routeTimeline, "observer");
+  expect(plan.template.version).toBe(2);
   for (const patch of [
     { workloadId }, { bindingId: "wrb-" + "3".repeat(64) }, { status: "REVOKED" }, { verification: "OTHER" },
     { verification: "DENIED" }, { verification: "UNAVAILABLE" }, { observation: undefined }, { observation: verified.observation },
@@ -600,15 +603,195 @@ it("rejects foreign, incomplete or inconsistent delivery routes and refuses unve
     { observation: { ...routeReceipt.observation, paused: true } }, { observation: { ...routeReceipt.observation, online: 1 } }
   ]) {
     f.mockResolvedValueOnce(Response.json({ ...routeReceipt, ...patch }));
-    await expect(client.updateDeliveryGrant(routeTimeline, plan, "CHECK", "key")).rejects.toThrow();
+    await expect(client.updateDeliveryGrant(routeTimeline, "observer", plan, "CHECK", "key")).rejects.toThrow();
   }
   f.mockResolvedValueOnce(Response.json({ ...revokedRoute, verification: "NOT_APPLICABLE" }));
-  await expect(client.updateDeliveryGrant(routeTimeline, plan, "REVOKE", "key")).rejects.toThrow();
+  await expect(client.updateDeliveryGrant(routeTimeline, "observer", plan, "REVOKE", "key")).rejects.toThrow();
   f.mockClear();
-  await expect(client.updateDeliveryGrant(routeTimeline, plan, "BIND", "key")).rejects.toThrow();
-  await expect(client.updateDeliveryGrant(routeTimeline, plan, "RESUME", "key")).rejects.toThrow();
-  await expect(client.deliveryGrant({ ...routeTimeline, pipelineId: "../" })).rejects.toThrow();
+  await expect(client.updateDeliveryGrant(routeTimeline, "observer", plan, "BIND", "key")).rejects.toThrow();
+  await expect(client.updateDeliveryGrant(routeTimeline, "observer", plan, "RESUME", "key")).rejects.toThrow();
+  await expect(client.deliveryGrant({ ...routeTimeline, pipelineId: "../" }, "observer")).rejects.toThrow();
   expect(f).not.toHaveBeenCalled();
+});
+
+const routeHeartbeat = {
+  ...routeGrant, state: "INACTIVE", permission: "devops.delivery-route.heartbeat",
+  template: { id: "devops.delivery-route-heartbeat", version: 1, contentDigest: "sha256:" + "c".repeat(64) }
+};
+const routeHeartbeatBound = { workloadId: routeWorkload, bindingId: "wrb-" + "4".repeat(64), status: "ACTIVE" };
+const waitingRoute = { ...routeHeartbeat, ...routeHeartbeatBound, state: "WAITING_POOL" };
+const signedRoute = { ...waitingRoute, state: "CURRENT", observedAt };
+const blockedRoute = { ...waitingRoute, state: "BLOCKED" };
+const routeHeartbeatRevoked = { ...routeHeartbeatBound, status: "REVOKED" };
+const renewalButton = (action: string, kind = "action") =>
+  document.querySelector<HTMLButtonElement>('button[data-delivery-heartbeat-' + kind + '="' + action + '"]')!;
+const waitRenewal = (status: string, state?: string) => waitFor(() => {
+  const dialog = document.querySelector('[data-delivery-heartbeat="' + status + '"]');
+  expect(dialog).toBeTruthy();
+  expect(dialog?.querySelector("[data-delivery-heartbeat-state]")?.getAttribute("data-delivery-heartbeat-state")).toBe(state);
+});
+function renewRoute(action: "BIND" | "RESUME" | "REVOKE") {
+  fireEvent.click(renewalButton(action));
+  fireEvent.click(renewalButton(action, "confirm"));
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "reports route readiness only after an explicit grant and readback through $devops", async (routes) => {
+    render(view("tenant", false, routes));
+    const f = await openDelivery("delivery-heartbeat", routeHeartbeat, routeHeartbeatBound, waitingRoute,
+      signedRoute, { ...signedRoute, state: "STALE" }, { ...waitingRoute, state: "PAUSED" }, blockedRoute,
+      routeHeartbeatBound, { ...waitingRoute, state: "PENDING" }, routeHeartbeatRevoked, routeHeartbeat, activeRoute);
+    await waitRenewal("UNBOUND", "INACTIVE");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("主干执行须另行授权");
+    expect(dialog.textContent).toContain("本机配置交付路径");
+    expect(dialog.textContent).toContain("60");
+    expect(dialog.querySelector("[data-delivery-action],[data-heartbeat-action],[data-pool-action]")).toBeNull();
+    expect(renewalButton("CHECK")).toBeNull();
+    fireEvent.click(renewalButton("BIND"));
+    expect(f).toHaveBeenCalledTimes(2);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(renewalButton("BIND"));
+    renewRoute("BIND");
+    await waitRenewal("ACTIVE", "WAITING_POOL");
+    expect(dialog.textContent).toContain("管理执行器池");
+    expect(dialog.querySelector("time")).toBeNull();
+    expect(renewalButton("RESUME")).toBeNull();
+    for (const state of ["CURRENT", "STALE", "PAUSED", "BLOCKED"]) {
+      fireEvent.click(renewalButton("REFRESH"));
+      await waitRenewal("ACTIVE", state);
+      expect(dialog.querySelector("time")?.dateTime).toBe(["CURRENT", "STALE"].includes(state) ? observedAt : undefined);
+      expect(!!renewalButton("RESUME")).toBe(state === "BLOCKED");
+      expect(renewalButton("REVOKE")).toBeTruthy();
+    }
+    fireEvent.click(renewalButton("RESUME"));
+    expect(f).toHaveBeenCalledTimes(8);
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(document.activeElement).toBe(renewalButton("RESUME"));
+    renewRoute("RESUME");
+    await waitRenewal("ACTIVE", "PENDING");
+    expect(dialog.querySelector("time")).toBeNull();
+    expect(renewalButton("RESUME")).toBeNull();
+    fireEvent.click(renewalButton("REVOKE"));
+    expect(f).toHaveBeenCalledTimes(10);
+    fireEvent.click(renewalButton("REVOKE", "confirm"));
+    await waitRenewal("UNBOUND", "INACTIVE");
+    expect(dialog.textContent).not.toContain(routeHeartbeatBound.bindingId);
+    const calls = f.mock.calls.slice(1);
+    expect(calls.map(([path]) => path)).toEqual(Array(11).fill(routes.devops + "pipelines/orders/delivery-heartbeat"));
+    const writes = calls.filter(([, init]) => init.method === "POST");
+    const base = { workloadId: routeWorkload, expectedVersion: assigned.version };
+    expect(writes.map(([, init]) => JSON.parse(init.body))).toEqual([
+      { ...base, action: "BIND", templateDigest: routeHeartbeat.template.contentDigest },
+      { ...base, action: "RESUME", bindingId: routeHeartbeatBound.bindingId },
+      { ...base, action: "REVOKE", bindingId: routeHeartbeatBound.bindingId }
+    ]);
+    const keys = writes.map(([, init]) => init.headers["Idempotency-Key"]);
+    expect(keys.every(Boolean)).toBe(true);
+    expect(new Set(keys).size).toBe(3);
+    for (const [, init] of calls.filter(([, init]) => init.method !== "POST")) {
+      expect(init.body).toBeUndefined();
+      expect(init.headers.Authorization).toBe("Bearer browser");
+      expect(init.headers["Idempotency-Key"]).toBeUndefined();
+    }
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    fireEvent.click(document.querySelector("[data-action=delivery-delegation]")!);
+    await waitRoute("ACTIVE");
+    expect(screen.getByRole("dialog").textContent).toContain(bindingId);
+    expect(routeButton("CHECK")).toBeTruthy();
+    expect(f.mock.calls.at(-1)![0]).toBe(routes.devops + "pipelines/orders/delivery-delegation");
+  });
+
+it("keeps delivery renewal revocable when unconfigured or sales are closed, without allowing bind or resume", async () => {
+  render(view("tenant", true));
+  const f = await openDelivery("delivery-heartbeat", { ...routeHeartbeat, state: "UNCONFIGURED" },
+    routeHeartbeat, blockedRoute, { ...waitingRoute, state: "UNCONFIGURED" }, routeHeartbeatRevoked, routeHeartbeat);
+  await waitRenewal("UNBOUND", "UNCONFIGURED");
+  expect(renewalButton("BIND")).toBeNull();
+  expect(renewalButton("RESUME")).toBeNull();
+  fireEvent.click(renewalButton("REFRESH"));
+  await waitRenewal("UNBOUND", "INACTIVE");
+  expect(renewalButton("BIND").disabled).toBe(true);
+  fireEvent.click(renewalButton("REFRESH"));
+  await waitRenewal("ACTIVE", "BLOCKED");
+  expect(renewalButton("RESUME").disabled).toBe(true);
+  fireEvent.click(renewalButton("REFRESH"));
+  await waitRenewal("ACTIVE", "UNCONFIGURED");
+  expect(renewalButton("RESUME")).toBeNull();
+  expect(renewalButton("BIND")).toBeNull();
+  renewRoute("REVOKE");
+  await waitRenewal("UNBOUND", "INACTIVE");
+  expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+it("retries the same renewal intent only after a manual read and clears conflicting or denied observations", async () => {
+  render(view());
+  const f = await openDelivery("delivery-heartbeat", blockedRoute, 503, blockedRoute, routeHeartbeatBound, signedRoute,
+    409, signedRoute, 403, signedRoute, routeHeartbeatRevoked, 503);
+  await waitRenewal("ACTIVE", "BLOCKED");
+  renewRoute("RESUME");
+  await waitRenewal("unknown");
+  expect(renewalButton("RESUME")).toBeNull();
+  fireEvent.click(renewalButton("REFRESH"));
+  await waitRenewal("ACTIVE", "BLOCKED");
+  renewRoute("RESUME");
+  await waitRenewal("ACTIVE", "CURRENT");
+  expect(f.mock.calls[2]![1].headers["Idempotency-Key"]).toBe(f.mock.calls[4]![1].headers["Idempotency-Key"]);
+  for (const status of ["changed", "denied", "unavailable"]) {
+    if (status === "unavailable") renewRoute("REVOKE");
+    else fireEvent.click(renewalButton("REFRESH"));
+    await waitRenewal(status);
+    expect(renewalButton("REVOKE")).toBeNull();
+    expect(screen.getByRole("dialog").querySelector("time")).toBeNull();
+    expect(document.body.textContent).not.toContain(routeHeartbeatBound.bindingId);
+    if (status === "unavailable") break;
+    fireEvent.click(renewalButton("REFRESH"));
+    await waitRenewal("ACTIVE", "CURRENT");
+  }
+});
+
+it("does not follow a replacement binding after a successful route grant", async () => {
+  render(view());
+  const f = await openDelivery("delivery-heartbeat", routeHeartbeat, routeHeartbeatBound, { ...signedRoute, bindingId });
+  await waitRenewal("UNBOUND", "INACTIVE");
+  renewRoute("BIND");
+  await waitRenewal("changed");
+  expect(f).toHaveBeenCalledTimes(4);
+  expect(screen.getByRole("dialog").querySelector("time")).toBeNull();
+  expect(renewalButton("REVOKE")).toBeNull();
+});
+
+it("fails closed on mixed purposes, invalid signed states, timestamps, assignments or renewal acknowledgements", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const client = registrationClient("tenant", "session", new AbortController().signal, installedRoutes);
+  for (const plan of [
+    routeGrant, { ...waitingRoute, state: "INACTIVE" }, { ...routeHeartbeat, state: "WAITING_POOL" },
+    { ...routeHeartbeat, state: "BLOCKED" }, { ...routeHeartbeat, state: undefined }, { ...waitingRoute, state: "ONLINE" },
+    { ...routeHeartbeat, permission: routeGrant.permission }, { ...routeHeartbeat, template: routeGrant.template },
+    { ...routeHeartbeat, template: { ...routeHeartbeat.template, version: 2 } }, { ...waitingRoute, observedAt },
+    { ...signedRoute, observedAt: undefined }, { ...signedRoute, state: "STALE", observedAt: "2026-02-30T12:34:56Z" },
+    { ...signedRoute, observedAt: "2026-12-19T22:01:02-03:00" }, { ...signedRoute, state: "STALE", observedAt: null },
+    { ...signedRoute, assignmentVersion: 2 }, { ...signedRoute, target: undefined }, { ...signedRoute, registryPin: digest }
+  ]) {
+    fetch.mockResolvedValueOnce(Response.json(plan));
+    await expect(client.deliveryGrant(routeTimeline, "heartbeat")).rejects.toThrow();
+  }
+  fetch.mockResolvedValueOnce(Response.json(signedRoute));
+  await expect(client.deliveryGrant(routeTimeline, "observer")).rejects.toThrow();
+  fetch.mockResolvedValueOnce(Response.json(blockedRoute));
+  const saved = await client.deliveryGrant(routeTimeline, "heartbeat");
+  fetch.mockClear();
+  for (const action of ["BIND", "CHECK"] as const) {
+    await expect(client.updateDeliveryGrant(routeTimeline, "heartbeat", saved, action, "key")).rejects.toThrow();
+  }
+  await expect(client.updateDeliveryGrant(routeTimeline, "observer", saved, "REVOKE", "key")).rejects.toThrow();
+  expect(fetch).not.toHaveBeenCalled();
+  for (const receipt of [routeHeartbeatRevoked, { ...routeHeartbeatBound, bindingId },
+    { ...routeHeartbeatBound, workloadId }, { ...routeHeartbeatBound, verification: "VERIFIED" }]) {
+    fetch.mockResolvedValueOnce(Response.json(receipt));
+    await expect(client.updateDeliveryGrant(routeTimeline, "heartbeat", saved, "RESUME", "key")).rejects.toThrow();
+  }
 });
 
 const unbound = { poolId: shared.policy.id, workloadId, sessionSeconds: 60, status: "UNBOUND",
@@ -836,7 +1019,7 @@ it("keeps a lost claim intent independent of a receipt grant, across dismissal a
 it("rejects a different purpose, template, workload or binding and discards authorization after conflicts or denial", async () => {
   render(view());
   const invalid = [receiptPlan, { ...claimPlan, template: receiptPlan.template }, { ...activeClaim, state: "CURRENT" },
-    { ...claimPlan, template: { ...claimPlan.template, version: 4 } }, { ...claimPlan, sessionSeconds: 90 },
+    { ...claimPlan, template: { ...claimPlan.template, version: 5 } }, { ...claimPlan, sessionSeconds: 90 },
     { ...claimPlan, observedAt }, { ...claimPlan, poolId: "elsewhere" }, { ...claimPlan, bindingId }];
   const f = await managePool(shared, invalid[0]!, activeReceipt, ...invalid.slice(1), claimPlan,
     claimGrant, { ...activeClaim, bindingId: "wrb-" + "f".repeat(64) }, activeClaim, 409, activeClaim, 403, 401);
@@ -888,7 +1071,7 @@ it("requires the same workload and separate MR bindings, including after a refre
 
 it("never treats an observer receipt or an unsupported receipt template as a verified MR grant", async () => {
   render(view());
-  const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 4 } },
+  const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 5 } },
     receiptPlan, { ...verified, bindingId: receiptGrant.bindingId }, activeReceipt, 503);
   openVerification();
   await within(mrRow("receipt")).findByRole("alert");
@@ -933,7 +1116,7 @@ const recent = { ...pending, state: "CURRENT", observedAt };
 const heartbeatRevoked = { ...heartbeatGrant, status: "REVOKED" };
 
 it.each([
-  ["observer", unbound, 5], ["heartbeat", inactive, 4], ["claim", claimPlan, 3], ["receipt", receiptPlan, 3]
+  ["observer", unbound, 6], ["heartbeat", inactive, 5], ["claim", claimPlan, 4], ["receipt", receiptPlan, 4]
 ] as const)("accepts installed and current %s templates within that purpose's version range", async (purpose, plan, latest) => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
@@ -1086,7 +1269,7 @@ it("does not attribute a concurrent replacement grant's fresh report to the conf
 it("rejects cross-purpose grants, invalid renewal state combinations, timestamps and mismatched receipts", async () => {
   render(view());
   const invalid = [bound, { ...pending, template: bound.template }, { ...inactive, permission: bound.permission },
-    { ...inactive, template: { ...inactive.template, version: 5 } },
+    { ...inactive, template: { ...inactive.template, version: 6 } },
     { ...inactive, state: "BLOCKED" }, { ...inactive, bindingId }, { ...pending, bindingId: undefined },
     { ...pending, state: "INACTIVE" }, { ...recent, state: "PAUSED" }, { ...pending, state: "OTHER" },
     { ...recent, observedAt: undefined }, { ...recent, observedAt: "2026-02-30T00:00:00Z" },
@@ -1258,7 +1441,7 @@ it.each([[401, "denied"], [403, "denied"], [409, "changed"], [503, "unavailable"
 it("rejects unexpected templates, binding identities and observations, and prevents new consent while sales are closed", async () => {
   render(view("tenant", true));
   const invalid = [{ ...bound, poolId: "wrong" }, { ...bound, permission: "devops.release.execute" },
-    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 6 } },
+    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 7 } },
     { ...bound, template: { ...bound.template, version: "2" } },
     { ...bound, template: { ...bound.template, version: 2, contentDigest: "invalid" } },
     { ...bound, bindingId: undefined }, { ...unbound, bindingId }, { ...bound, token: "sensitive" }];

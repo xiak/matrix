@@ -12,6 +12,7 @@ matrix_go_library(
         "pool_heartbeat.go",
         "pool_verification.go",
         "route_delegation.go",
+        "route_heartbeat.go",
         "pool_observer.go",
         "registration.go",
         "release.go",

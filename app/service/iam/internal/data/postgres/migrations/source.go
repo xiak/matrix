@@ -446,6 +446,7 @@ func systemPolicySQL(additional []iamv1.ProductServiceRolePolicy) (string, error
 		{LegacyRole: "PAAS_VIEWER", PolicyID: iamv1.SystemPolicyPaaSViewer, DisplayName: "PaaSViewer"},
 		{LegacyRole: "AUDIT_READER", PolicyID: iamv1.SystemPolicyAuditReader, DisplayName: "AuditReader"},
 		{LegacyRole: "INSTALLATION_VERIFIER", PolicyID: iamv1.SystemPolicyInstallationVerifier, DisplayName: "InstallationVerifier"},
+		{PolicyID: iamv1.SystemPolicyDevOpsRouteHeartbeat, DisplayName: "DevOpsRouteHeartbeat"},
 		{PolicyID: iamv1.SystemPolicyDevOpsRouteObserver, DisplayName: "DevOpsRouteObserver"},
 		{PolicyID: iamv1.SystemPolicyDevOpsPoolClaim, DisplayName: "DevOpsPoolClaim"},
 		{PolicyID: iamv1.SystemPolicyDevOpsPoolReceipt, DisplayName: "DevOpsPoolReceipt"},

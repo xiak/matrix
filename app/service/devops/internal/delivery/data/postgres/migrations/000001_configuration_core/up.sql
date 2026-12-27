@@ -1580,6 +1580,16 @@ CREATE TABLE IF NOT EXISTS delivery.delivery_executors (
         profile->>'publicKey' ~ '^[a-f0-9]{64}$') IS TRUE),
     CHECK (ready_for='' OR ready_for ~ '^sha256:[a-f0-9]{64}$')
 );
+-- A service attestation is not the user-authenticated worker heartbeat.
+-- Keep its consent, fence and proof separate from the legacy admission path.
+ALTER TABLE delivery.delivery_executors
+    ADD COLUMN IF NOT EXISTS route_binding jsonb,
+    ADD COLUMN IF NOT EXISTS route_blocked boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS route_generation bigint NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS route_intent text,
+    ADD COLUMN IF NOT EXISTS route_prior_intents text[] NOT NULL DEFAULT '{}',
+    ADD COLUMN IF NOT EXISTS route_seen_at timestamptz,
+    ADD COLUMN IF NOT EXISTS route_proof jsonb;
 CREATE TABLE IF NOT EXISTS delivery.executor_assignments (
     tenant_id text COLLATE "C" NOT NULL,
     executor_id text COLLATE "C" NOT NULL,
@@ -1628,7 +1638,8 @@ ALTER TABLE delivery.executor_capacity
  ADD COLUMN IF NOT EXISTS heartbeat_due_at timestamptz,
  ADD COLUMN IF NOT EXISTS heartbeat_decision text,
  ADD COLUMN IF NOT EXISTS heartbeat_version bigint,
- ADD COLUMN IF NOT EXISTS heartbeat_intent text;
+ ADD COLUMN IF NOT EXISTS heartbeat_intent text,
+ ADD COLUMN IF NOT EXISTS heartbeat_prior_intents text[] NOT NULL DEFAULT '{}';
 CREATE TABLE IF NOT EXISTS delivery.executor_registrations (
     tenant_id text COLLATE "C" NOT NULL,
     connection_id text COLLATE "C" NOT NULL,
@@ -9103,9 +9114,9 @@ GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
 GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests, delivery.release_flow_versions, delivery.release_permission_policies TO matrix_devops_api;
-GRANT UPDATE (seen_at,document,mr_claim_binding,mr_receipt_binding,heartbeat_binding,heartbeat_blocked,heartbeat_generation,heartbeat_due_at,heartbeat_decision,heartbeat_version,heartbeat_intent) ON delivery.executor_capacity TO matrix_devops_api;
+GRANT UPDATE (seen_at,document,mr_claim_binding,mr_receipt_binding,heartbeat_binding,heartbeat_blocked,heartbeat_generation,heartbeat_due_at,heartbeat_decision,heartbeat_version,heartbeat_intent,heartbeat_prior_intents) ON delivery.executor_capacity TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.delivery_executors, delivery.executor_assignments TO matrix_devops_api;
-GRANT UPDATE (seen_at,ready_for) ON delivery.delivery_executors TO matrix_devops_api;
+GRANT UPDATE (seen_at,ready_for,route_binding,route_blocked,route_generation,route_intent,route_prior_intents,route_seen_at,route_proof) ON delivery.delivery_executors TO matrix_devops_api;
 GRANT SELECT ON delivery.projects TO matrix_devops_api;
 GRANT SELECT ON delivery.source_connections TO matrix_devops_api;
 GRANT SELECT ON delivery.repository_bindings TO matrix_devops_api;

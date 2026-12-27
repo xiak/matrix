@@ -71,6 +71,19 @@ func (p *PoolRoutes) ScheduleVerification(ctx context.Context, v domain.Verifica
 
 const HeartbeatPath = "/v1/pool/capacity-renewal"
 
+const RouteHeartbeatPath = "/v1/pool/delivery-readiness"
+
+// This channel only reaches the installation configured for the pool.
+// The route does not supply an address, certificate or process identity.
+func (p *PoolRoutes) AttestRoute(ctx context.Context, q domain.RouteChallenge) (domain.RouteAttestation, error) {
+	var answer domain.RouteAttestation
+	if !p.Configured(q.PoolID) {
+		return answer, domain.ErrPublicationDenied
+	}
+	err := p.request(ctx, q.PoolID, RouteHeartbeatPath, 2048, q, &answer)
+	return answer, err
+}
+
 func (p *PoolRoutes) Attest(ctx context.Context, q domain.HeartbeatChallenge) (domain.CapacityRenewal, error) {
 	var report domain.CapacityRenewal
 	if !p.Configured(q.Workload) {

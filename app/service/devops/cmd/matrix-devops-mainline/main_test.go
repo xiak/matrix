@@ -306,7 +306,11 @@ func TestOnlyAnUnambiguousPrivateApprovalCanSelectResources(t *testing.T) {
 func TestExecutorPinsOneApprovedBuildAndCannotBroadenAnAssignment(t *testing.T) {
 	root := t.TempDir()
 	o := operator{root: root}
-	p := domain.ExecutorProfile{Scope: devops.ResourceScope{TenantID: "tenant"}, ID: "node", PublicKey: strings.Repeat("a", 64),
+	pub, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := domain.ExecutorProfile{Scope: devops.ResourceScope{TenantID: "tenant"}, ID: "node", PublicKey: fmt.Sprintf("%x", pub),
 		Source:      devops.SourceConnectionSpec{AdapterID: "source-adapter-gitea-v1", EndpointOrigin: "https://git-23000-" + strings.Repeat("a", 48) + ".managed.matrix.invalid:13306", FetchCredentialRef: "read", ReportCredentialRef: "write", WebhookSecretRef: "hook"},
 		Binding:     devops.RepositoryBindingSpec{SourceConnectionID: "source", ExternalRepositoryID: "1", RepositoryPath: "team/orders", TrustedDefaultBranch: "main"},
 		RegistryPin: domain.ContentDigest([]byte("cert")), Repository: "team/orders",
@@ -327,6 +331,59 @@ func TestExecutorPinsOneApprovedBuildAndCannotBroadenAnAssignment(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
+	t.Run("service attests only an existing grant after live inspection", func(t *testing.T) {
+		pool := domain.PoolWorkload{Tenant: p.Scope.TenantID, Connection: p.Binding.SourceConnectionID, Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "author"}, Pool: "build", Signer: p.PublicKey}
+		local := &nodeProbeReceiver{operator: o, pool: pool, key: private, path: executorgatewayhttp.HeartbeatPath, env: environment{Gateway: c.Gateway, Socket: c.Socket, Registry: c.Registry}}
+		r := domain.DeliveryRoute{Pool: pool, RevisionID: "revision", BindingID: "binding", BindingDigest: domain.ContentDigest([]byte("binding")), Assignment: a}
+		poolID, _ := pool.ID()
+		routeID, _ := r.ID()
+		q := domain.RouteChallenge{PoolID: poolID, Workload: routeID, RevisionID: r.RevisionID, BindingID: r.BindingID, BindingDigest: r.BindingDigest, Assignment: a,
+			Consent: domain.ContentDigest([]byte("consent")), Renewal: domain.ContentDigest([]byte("renewal")), Nonce: domain.ContentDigest([]byte("random"))}
+		if _, ok := local.attestRoute(q); ok {
+			t.Fatal("attested without a pool renewal")
+		}
+		sighting := inspectedPool{renewal: q.Renewal, until: time.Now().Add(time.Minute), capacity: domain.Capacity{
+			Scope: p.Scope, Connection: pool.Connection, PublicKey: p.PublicKey, Source: p.Source, RegistryPin: p.RegistryPin, Repositories: []devops.RepositoryBindingSpec{p.Binding}, Hosting: true}}
+		local.latest.Store(&sighting)
+		if _, ok := local.attestRoute(q); ok {
+			t.Fatal("missing registration was accepted")
+		}
+		stored := c
+		stored.Profile.PublicKey = ""
+		raw, _ := json.Marshal(stored)
+		if err := os.WriteFile(filepath.Join(root, "pool.json"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		answer, ok := local.attestRoute(q)
+		if !ok || answer.Verify(r, q, time.Now()) != nil {
+			t.Fatal("rejected signed route")
+		}
+		changed := r
+		changed.Assignment.Enrollment.Destination.ProjectID = "other"
+		x := q
+		x.Assignment = changed.Assignment
+		x.Workload, _ = changed.ID()
+		if _, ok := local.attestRoute(x); ok {
+			t.Fatal("changed local assignment accepted")
+		}
+		for _, mutate := range []func(*inspectedPool){
+			func(s *inspectedPool) { s.until = time.Now().Add(-time.Second) },
+			func(s *inspectedPool) { s.renewal = domain.ContentDigest([]byte("another")) },
+			func(s *inspectedPool) { s.capacity.Hosting = false },
+			func(s *inspectedPool) { s.capacity.RegistryPin = domain.ContentDigest([]byte("changed")) },
+			func(s *inspectedPool) { s.capacity.Repositories = nil },
+		} {
+			other := sighting
+			mutate(&other)
+			local.latest.Store(&other)
+			if _, ok := local.attestRoute(q); ok {
+				t.Fatal("attested despite changed capacity")
+			}
+		}
+		if got, e := o.grant(); e != nil || got != grant {
+			t.Fatal("ready check mutated local approval")
+		}
+	})
 	for _, mutate := range []func(*domain.Assignment){
 		func(a *domain.Assignment) { a.Enrollment.Destination.Scope.TenantID = "other" },
 		func(a *domain.Assignment) { a.Enrollment.Destination.Repository = "team/other" },
@@ -493,7 +550,7 @@ func TestVerificationWindowRequiresDedicatedPeerAndOneFreshRenewal(t *testing.T)
 		Policy: domain.PoolPolicy{ID: pool.Pool, Version: 1, Nodes: node, Parallelism: 1, RecycleSeconds: 30},
 	}
 	roots, issue := testPoolCertificates(t)
-	s := httptest.NewUnstartedServer(nodeProbeReceiver{operator: operator{workers: f}, pool: pool, path: executorgatewayhttp.VerificationWindowPath})
+	s := httptest.NewUnstartedServer(&nodeProbeReceiver{operator: operator{workers: f}, pool: pool, path: executorgatewayhttp.VerificationWindowPath})
 	s.TLS, err = executorgatewayhttp.NewAdminTLSConfig(issue(2, ""), roots, scheduler)
 	if err != nil {
 		t.Fatal(err)

@@ -174,8 +174,9 @@
 .executor > button[aria-expanded] span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .executor button[aria-expanded=true] svg { transform: rotate(180deg); }
 .executor .delegation { --xiak-dialog-width: 32rem; }
-.executor .delegationBody p { margin: 0; }
-.executor .delegationBody > .poolHeading p { font-size: var(--xiak-font-size-caption); }
+.deliveryActions { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; }
+.executor .delegationBody p { margin: 0; text-wrap: pretty; }
+.executor .delegationBody > .poolHeading p { font-size: var(--xiak-font-size-caption); word-break: keep-all; }
 .delegationBody .deliveryScope { display: grid; gap: .375rem; margin-block: .5rem 0; }
 .deliveryScope > div {
   display: grid;
@@ -189,14 +190,20 @@
   .context .executor {
     width: 100%;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     gap: .25rem .5rem;
     justify-items: end;
   }
-  .executor > button[aria-expanded], .executor > .delegation { justify-self: start; max-width: 100%; }
+  .executor > button[aria-expanded] { justify-self: start; max-width: 100%; }
+  .deliveryActions {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    width: 100%;
+    justify-content: space-between;
+  }
   .executor > button[aria-expanded] { text-align: start; white-space: normal; }
   .executor > button, .executor .delegation > button { min-height: max(44px, 2.25rem); }
-  .executor .delegation > button { padding-inline-start: 0; }
+  .executor .delegation > button { padding-inline: 0; }
 }
 .config {
   display: grid;

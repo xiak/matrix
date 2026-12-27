@@ -450,6 +450,128 @@ func (r *releaseChecks) RequestRollback(_ context.Context, req domain.RollbackRe
 func releaseViewer(s Timeline, actor string) port.Authorization {
 	return port.Authorization{TenantID: s.Enrollment.Destination.Scope.TenantID, Subject: devops.SubjectRef{Kind: devops.SubjectUser, ID: actor}, DecisionID: actor + "-view", Action: iam.ActionDevOpsProjectRead, Resource: iam.ResourceReference{Kind: iam.ResourceDevOpsProject, ID: string(s.ProjectID)}, RequestID: "request", CorrelationID: "correlation"}
 }
+func TestRouteRenewalAuthorityAndFreshnessAreSeparate(t *testing.T) {
+	stamp := time.Now().UTC()
+	status := RouteHeartbeatStatus{HeartbeatStatus: HeartbeatStatus{Binding: "real", ObservedAt: stamp, Current: true}}
+	for _, tc := range []struct {
+		binding iam.WorkloadRoleBindingID
+		want    string
+		change  func(*RouteHeartbeatStatus)
+	}{
+		{"", "INACTIVE", nil}, {"stale", "BLOCKED", nil}, {"real", "CURRENT", nil},
+		{"real", "PENDING", func(s *RouteHeartbeatStatus) { s.ObservedAt = time.Time{} }},
+		{"real", "STALE", func(s *RouteHeartbeatStatus) { s.Current = false }},
+		{"real", "BLOCKED", func(s *RouteHeartbeatStatus) { s.Blocked = true; s.WaitingPool = true }},
+		{"real", "PAUSED", func(s *RouteHeartbeatStatus) { s.Paused = true; s.WaitingPool = true }},
+		{"real", "WAITING_POOL", func(s *RouteHeartbeatStatus) { s.WaitingPool = true }},
+	} {
+		s := status
+		if tc.change != nil {
+			tc.change(&s)
+		}
+		got, seen := s.display(tc.binding)
+		if got != tc.want || (got == "CURRENT" || got == "STALE") != seen.Equal(stamp) {
+			t.Fatal(tc.want, got, seen)
+		}
+	}
+}
+
+// Exercise a policy change while the installation is inspecting the route.
+// A valid signature alone cannot extend readiness after authority is lost.
+type routeAuthorityChange struct {
+	port.WorkloadDelegations
+	HeartbeatStore
+	HeartbeatGateway
+	RouteReadinessStore
+	key         ed25519.PrivateKey
+	reported    bool
+	afterReport error
+	blocked     *RouteRenewal
+	saved       *ReadinessProof
+}
+
+func (*routeAuthorityChange) Configured(string) bool { return true }
+
+func (s *routeAuthorityChange) AuthorizeWorkload(_ context.Context, b iam.WorkloadRoleBinding, action iam.Action) (iam.AuthorizationDecision, error) {
+	id := "before"
+	if s.reported {
+		if s.afterReport != nil {
+			return iam.AuthorizationDecision{}, s.afterReport
+		}
+		id = "after"
+	}
+	req, err := iam.NewAuthorizationRequest(action, b.Workload, iam.AuthorizationResourceInstance, "", id, "signed-route")
+	if err != nil {
+		return iam.AuthorizationDecision{}, err
+	}
+	return iam.AuthorizationDecision{APIVersion: iam.APIVersion, Kind: "AuthorizationDecision", ID: iam.DecisionID(id), Allowed: true, Reason: iam.DecisionAllowed,
+		TenantID: b.AccountID, Subject: &iam.Subject{Type: iam.SubjectRole, ID: string(b.RoleID), RoleSession: &iam.RoleSessionReference{SessionID: "workload", SourceServicePrincipalID: "service-devops"}},
+		Action: action, Resource: b.Workload, ResourceMode: req.ResourceMode, RequestID: req.RequestID, CorrelationID: req.CorrelationID, Profile: &req.Profile, DecidedAt: time.Now().UTC().Truncate(time.Microsecond)}, nil
+}
+
+func (s *routeAuthorityChange) AttestRoute(_ context.Context, q domain.RouteChallenge) (domain.RouteAttestation, error) {
+	report := domain.RouteAttestation{ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	report.Signature = hex.EncodeToString(ed25519.Sign(s.key, report.SigningBytes(q)))
+	s.reported = true
+	return report, nil
+}
+
+func (s *routeAuthorityChange) CommitReadiness(_ context.Context, p ReadinessProof) error {
+	s.saved = &p
+	return nil
+}
+
+func (s *routeAuthorityChange) BlockReadiness(_ context.Context, c RouteRenewal) error {
+	s.blocked = &c
+	return nil
+}
+
+func TestRouteAttestationRequiresAuthorityAfterTheInstallationReplies(t *testing.T) {
+	a, source := approvedSource(t)
+	pub, key, _ := ed25519.GenerateKey(nil)
+	signer := hex.EncodeToString(pub)
+	scope := a.Destination.Scope
+	digest := domain.ContentDigest([]byte("profile"))
+	r := domain.DeliveryRoute{Pool: domain.PoolWorkload{Tenant: scope.TenantID, Connection: source.Connection.Metadata.ID, Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "user-owner"}, Pool: "orders", Signer: signer},
+		RevisionID: source.Run.Input.PipelineRevisionID, BindingID: source.Run.Input.RepositoryBindingID, BindingDigest: source.Run.Input.RepositoryBindingDigest,
+		Assignment: domain.Assignment{Pipeline: a.Destination.PipelineID, Version: 1, Command: domain.ExecutorCommand{ExecutorID: "release", ProfileDigest: digest, Revision: a.Destination.RevisionDigest}, Enrollment: domain.Enrollment{Destination: a.Destination, PublicKey: signer}}}
+	id, err := r.ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	b := iam.WorkloadRoleBinding{APIVersion: iam.APIVersion, Kind: "WorkloadRoleBinding", ID: iam.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: iam.AccountID(scope.TenantID), RoleID: "readiness",
+		Workload: iam.ResourceReference{Kind: iam.ResourceDevOpsDeliveryRoute, ID: id},
+		Template: iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 1, ContentDigest: domain.ContentDigest([]byte("heartbeat"))},
+		Status:   iam.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: now, UpdatedAt: now}
+	c := RouteRenewal{Route: r, Binding: b, Generation: 3, PoolVersion: 5, PoolGeneration: 9, Renewal: domain.ContentDigest([]byte("capacity"))}
+	for _, tc := range []struct {
+		name    string
+		changed error
+		blocked bool
+	}{
+		{"active", nil, false}, {"revoked", port.ErrActionDenied, true}, {"credential refused", port.ErrUnauthenticated, true}, {"IAM unreachable", port.ErrAuthorizationUnavailable, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &routeAuthorityChange{key: key, afterReport: tc.changed}
+			ledger := Ledger{Delegations: s, Heartbeats: s, Renewals: s, Attestations: s, Readiness: s}
+			err := ledger.renewRoute(t.Context(), c)
+			if !s.reported || !errors.Is(err, tc.changed) || (s.blocked != nil) != tc.blocked || s.blocked != nil && *s.blocked != c {
+				t.Fatal("incorrect disposition for this consent and generation", err)
+			}
+			if tc.changed != nil {
+				if s.saved != nil {
+					t.Fatal("lost authority extended readiness")
+				}
+				return
+			}
+			if s.saved == nil || s.saved.Claim != c || s.saved.Decision.ID != "after" || !s.saved.Valid(time.Now()) {
+				t.Fatal("proof must reference the final decision for the signed route")
+			}
+		})
+	}
+}
+
 func TestRouteConsentRequiresTheSameOwnerAndPipelineBeforeLookup(t *testing.T) {
 	pipeline := devops.ResourceID("orders")
 	read := port.Authorization{TenantID: "one", Subject: devops.SubjectRef{Kind: devops.SubjectUser, ID: "operator"}, DecisionID: "read", Action: iam.ActionDevOpsPipelineRead,
@@ -457,9 +579,28 @@ func TestRouteConsentRequiresTheSameOwnerAndPipelineBeforeLookup(t *testing.T) {
 	activate := read
 	activate.Action, activate.DecisionID = iam.ActionDevOpsPipelineActivate, "activate"
 	command := RouteDelegationCommand{Action: "BIND", Workload: "route-" + strings.Repeat("1", 64), Version: 1, TemplateDigest: domain.ContentDigest([]byte("reference"))}
+	for _, action := range []string{"BIND", "RESUME", "REVOKE", "CHECK"} {
+		cmd := command
+		cmd.Action = action
+		if action != "BIND" {
+			cmd.Binding = iam.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64))
+			cmd.TemplateDigest = ""
+		}
+		want := domain.ErrPublicationDenied
+		switch action {
+		case "CHECK":
+			want = domain.ErrInvalidFlow
+		case "REVOKE":
+			want = port.ErrAuthorizationUnavailable
+		}
+		l := Ledger{SalesClosed: true}
+		if got, err := l.DelegateRouteRole(context.Background(), read, activate, pipeline, "credential", "intent", cmd, iam.ActionDevOpsRouteHeartbeat); !errors.Is(err, want) || got != (RouteDelegationReceipt{}) {
+			t.Errorf("closed %s: %v", action, err)
+		}
+	}
 	try := func(l Ledger, reader, actor port.Authorization, cmd RouteDelegationCommand, want error) {
 		t.Helper()
-		result, err := l.DelegateRouteRole(context.Background(), reader, actor, pipeline, "credential", "intent", cmd)
+		result, err := l.DelegateRouteRole(context.Background(), reader, actor, pipeline, "credential", "intent", cmd, iam.ActionDevOpsRouteDiscover)
 		if !errors.Is(err, want) || result != (RouteDelegationReceipt{}) {
 			t.Fatalf("unexpected %s reply %v", cmd.Action, err)
 		}

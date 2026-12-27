@@ -9,7 +9,7 @@ import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
 import {
   allowsGrantAction, registrationClient, type Catalog, type GrantAction as Action, type GrantPlan as Plan,
-  type DeliveryGrantPlan, type DeliveryGrantReceipt, type DeliveryObservation,
+  type DeliveryGrantPlan, type DeliveryGrantReceipt, type DeliveryHeartbeatPlan, type DeliveryObservation, type DeliveryPurpose,
   type PoolDelegationReceipt, type PoolHeartbeatPlan, type PoolObservation, type PoolPurpose, type VerificationPurpose
 } from "../repositories/registration";
 import styles from "./PipelineConsole.module.css";
@@ -39,12 +39,15 @@ export function DeliveryDelegation(props: DeliveryProps) {
   const { executor, enrollment, revisionDigest, pipelineId } = props.timeline;
   if (!executor || !enrollment) return null;
   const identity = [pipelineId, revisionDigest, executor.id, executor.version, executor.command.profileDigest, enrollment];
-  return <GrantDialog key={JSON.stringify(identity)} {...props} heartbeat={false} />;
+  return <div key={JSON.stringify(identity)} className={styles.deliveryActions}>
+    <GrantDialog {...props} heartbeat={false} />
+    <GrantDialog {...props} heartbeat />
+  </div>;
 }
 
 // Each grant owns its request, observation and retry key. No grant state
 // survives a change of tenant, credential, pool or delivery assignment.
-function useGrant(props: Props | DeliveryProps, purpose: PoolPurpose) {
+function useGrant(props: (Props & { purpose: PoolPurpose }) | (DeliveryProps & { purpose: DeliveryPurpose })) {
   const { routes, tenant, credential, salesClosed } = props;
   const expire = useExpireEffectiveCredential();
   const [state, setState] = useState<State>();
@@ -90,8 +93,8 @@ function useGrant(props: Props | DeliveryProps, purpose: PoolPurpose) {
         const key = previous?.action === action && matches(previous, plan) ? previous.key : requestToken("delegate-");
         unresolved.current = { key, action, workloadId: plan.workloadId, reference: plan.bindingId ?? plan.template.contentDigest };
         const grant = "timeline" in props && "pipelineId" in plan
-          ? await client.updateDeliveryGrant(props.timeline, plan, action, key)
-          : "catalog" in props && "poolId" in plan ? await client.updateGrant(props.catalog, purpose, plan, action, key) : undefined;
+          ? await client.updateDeliveryGrant(props.timeline, props.purpose, plan, action, key)
+          : "catalog" in props && "poolId" in plan ? await client.updateGrant(props.catalog, props.purpose, plan, action, key) : undefined;
         if (!grant) throw new HttpProblem(409, "SETUP_CHANGED");
         if (signal.aborted) return;
         unresolved.current = undefined;
@@ -106,7 +109,8 @@ function useGrant(props: Props | DeliveryProps, purpose: PoolPurpose) {
         setPosting(undefined);
       }
       setState("loading");
-      const saved = "timeline" in props ? await client.deliveryGrant(props.timeline) : await client.poolGrant(props.catalog, purpose);
+      const saved = "timeline" in props ? await client.deliveryGrant(props.timeline, props.purpose)
+        : await client.poolGrant(props.catalog, props.purpose);
       if (signal.aborted) return;
       if ("pipelineId" in saved) {
         const identity = JSON.stringify([saved.workloadId, saved.repositoryBindingId, saved.sourceConnectionId]);
@@ -147,7 +151,10 @@ function GrantDialog(props: (Props | DeliveryProps) & { heartbeat: boolean }) {
   const { salesClosed, heartbeat } = props;
   const delivery = "timeline" in props;
   const route = useTranslations("PipelineConsole.deliveryDelegation");
-  const { state, plan, posting, confirm, setConfirm, clear, closed, run } = useGrant(props, heartbeat ? "heartbeat" : "observer");
+  const renewal = useTranslations("PipelineConsole.deliveryHeartbeat");
+  const { state, plan, posting, confirm, setConfirm, clear, closed, run } = useGrant({
+    ...props, purpose: heartbeat ? "heartbeat" : "observer"
+  });
   const t = useTranslations("PipelineConsole.delegation");
   const label = useTranslations(heartbeat ? "PipelineConsole.poolHeartbeat" : "PipelineConsole.delegation");
   const cancel = useRef<HTMLButtonElement>(null);
@@ -185,9 +192,15 @@ function GrantDialog(props: (Props | DeliveryProps) & { heartbeat: boolean }) {
   }
 
   const status = typeof state === "string" ? state : plan?.status;
-  const actionId = (action: Action | "REFRESH") => delivery ? { "data-delivery-action": action }
-    : heartbeat ? { "data-heartbeat-action": action } : { "data-pool-action": action };
-  const title = delivery ? route("title") : label("title");
+  const entry = delivery ? (heartbeat ? "delivery-heartbeat" : "delivery-delegation")
+    : heartbeat ? "pool-heartbeat" : "pool-delegation";
+  const prefix = delivery ? (heartbeat ? "delivery-heartbeat" : "delivery") : heartbeat ? "heartbeat" : "pool";
+  const actionId = (action: Action | "REFRESH") => ({ ["data-" + prefix + "-action"]: action });
+  const scope = delivery ? (heartbeat ? renewal : route) : label;
+  const title = scope("title");
+  const question = confirm && (delivery && !heartbeat
+    ? route(confirm === "REVOKE" ? "revoke" : "bind", { name })
+    : (delivery ? renewal : label)(`impact.${confirm}`, { name }));
   const Icon = heartbeat ? Activity : Shield;
   return <div className={styles.delegation} onKeyDownCapture={(event) => {
     // Repeated native dialog cancel events can become non-cancelable.
@@ -197,15 +210,16 @@ function GrantDialog(props: (Props | DeliveryProps) & { heartbeat: boolean }) {
     if (!event.repeat) dismiss();
   }}>
     <Button size="small" variant="ghost" aria-haspopup="dialog" disabled={delivery && props.pending}
-      data-action={delivery ? "delivery-delegation" : heartbeat ? "pool-heartbeat" : "pool-delegation"} onClick={() => void run()}>
-      <Icon aria-hidden />{title}
+      data-action={entry} aria-label={title} onClick={() => void run()}>
+      <Icon aria-hidden />{delivery && heartbeat
+        ? <><span className={styles.full}>{title}</span><span className={styles.compact}>{renewal("short")}</span></>
+        : title}
     </Button>
-    {state && <Dialog open title={title} onClose={dismiss} closeLabel={delivery ? route("close") : label("close")} busy={!!posting}
+    {state && <Dialog open title={title} onClose={dismiss} closeLabel={scope("close")} busy={!!posting}
       footer={confirm ? <>
         <Button variant="secondary" ref={cancel} onClick={dismiss}>{t("cancel")}</Button>
         <Button variant={confirm === "REVOKE" ? "danger" : "primary"}
-          data-pool-confirm={heartbeat || delivery ? undefined : confirm} data-heartbeat-confirm={heartbeat ? confirm : undefined}
-          data-delivery-confirm={delivery ? confirm : undefined}
+          {...{ ["data-" + prefix + "-confirm"]: confirm }}
           disabled={closed(confirm)} onClick={() => void run(confirm)}>{label(`confirm.${confirm}`)}</Button>
       </> : plan && (plan.status === "ACTIVE" || allowsGrantAction(plan, "BIND")) ? <>
         {allowsGrantAction(plan, "REVOKE") && <Button {...actionId("REVOKE")} variant="secondary" ref={review}
@@ -214,11 +228,10 @@ function GrantDialog(props: (Props | DeliveryProps) & { heartbeat: boolean }) {
           onClick={() => void run("CHECK")}>{t("CHECK")}</Button>}
         {allowsGrantAction(plan, "BIND") && <Button {...actionId("BIND")} ref={review} disabled={!!posting || closed("BIND")} loading={posting === "BIND"}
           onClick={() => setConfirm("BIND")}>{label("BIND")}</Button>}
-        {allowsGrantAction(plan, "RESUME") && <Button data-heartbeat-action="RESUME" ref={primary} disabled={!!posting || closed("RESUME")}
+        {allowsGrantAction(plan, "RESUME") && <Button {...actionId("RESUME")} ref={primary} disabled={!!posting || closed("RESUME")}
           loading={posting === "RESUME"} onClick={() => setConfirm("RESUME")}>{label("RESUME")}</Button>}
       </> : undefined}>
-      <div className={styles.delegationBody} data-pool-delegation={heartbeat || delivery ? undefined : status}
-        data-pool-heartbeat={heartbeat ? status : undefined} data-delivery-delegation={delivery ? status : undefined}>
+      <div className={styles.delegationBody} {...{ ["data-" + entry]: status }}>
         <div className={styles.poolHeading}>
           <div><strong>{name}</strong>
             <p>{delivery ? route("assignment", { name: props.timeline.projectId, version: props.timeline.executor!.version })
@@ -229,23 +242,25 @@ function GrantDialog(props: (Props | DeliveryProps) & { heartbeat: boolean }) {
             onClick={() => void run()}><RefreshCw aria-hidden /></Button>}
         </div>
         {typeof state === "string" ? <p role={state === "loading" ? "status" : "alert"} className={styles.delegationNotice}>
-          {state === "loading" ? <Spinner /> : <TriangleAlert aria-hidden />}{delivery && state === "changed" ? route("changed") : label(state)}
+          {state === "loading" ? <Spinner /> : <TriangleAlert aria-hidden />}{state === "changed" ? scope("changed") : label(state)}
         </p> : <>
+          {state.plan.permission === "devops.delivery-route.heartbeat" && !confirm && !posting && <HeartbeatState plan={state.plan} />}
           <div className={styles.delegationScope}>
             <div className={styles.poolHeading}>
-              <strong>{delivery ? route("scope") : label("scope")}</strong>
+              <strong>{scope("scope")}</strong>
               <Badge status={state.plan.status === "ACTIVE" ? "info" : "neutral"}>{t(state.plan.status)}</Badge>
             </div>
-            {"pipelineId" in state.plan ? <DeliveryScope plan={state.plan} compact={compactScope} /> : <>
-              {!compactScope && <p>{label("hint", { seconds: state.plan.sessionSeconds })}</p>}
-              <p>{label("limits")}</p>
-            </>}
+            {!compactScope && <p>{scope("hint", { seconds: state.plan.sessionSeconds })}</p>}
+            <p>{scope("limits")}</p>
+            {"pipelineId" in state.plan && (heartbeat
+              ? <p>{renewal("executor", { name: state.plan.executorId })}</p>
+              : <DeliveryScope plan={state.plan} />)}
           </div>
           {confirm ? <p role="alert" ref={impact} className={styles.delegationNotice}>
-            <TriangleAlert aria-hidden />{delivery ? (confirm === "REVOKE" ? route("revoke", { name }) : route("bind", { name })) : label(`impact.${confirm}`, { name })}
+            <TriangleAlert aria-hidden />{question}
           </p> : <>
-            {"state" in state.plan && !posting && <HeartbeatState plan={state.plan} />}
-            {state.revoked && <p role="status">{delivery ? route("revoked") : label("revoked")}</p>}
+            {state.plan.permission === "devops.executor-pool.heartbeat" && !posting && <HeartbeatState plan={state.plan} />}
+            {state.revoked && <p role="status">{scope("revoked")}</p>}
             {state.retry && !closed(state.retry) && <p role="status">{t("retry", { action: label(state.retry) })}</p>}
             {salesClosed && (allowsGrantAction(state.plan, "BIND") || allowsGrantAction(state.plan, "RESUME")) &&
               <p role="status">{label("closed")}</p>}
@@ -269,8 +284,8 @@ function GrantDialog(props: (Props | DeliveryProps) & { heartbeat: boolean }) {
 function VerificationDialog(props: Props) {
   const t = useTranslations("PipelineConsole.poolVerification");
   const common = useTranslations("PipelineConsole.delegation");
-  const claim = useGrant(props, "claim");
-  const receipt = useGrant(props, "receipt");
+  const claim = useGrant({ ...props, purpose: "claim" });
+  const receipt = useGrant({ ...props, purpose: "receipt" });
   const pending = claim.confirm ? claim : receipt.confirm ? receipt : undefined;
   const busy = !!(claim.posting || receipt.posting);
   const { policy, capacity } = props.catalog;
@@ -379,6 +394,7 @@ function GrantDetails({ plan, title, compact }: { plan: Plan; title: string; com
   return <details className={styles.delegationDetails}>
     <summary>{title}</summary>
     {compact && <p>{("pipelineId" in plan ? route : t)("hint", { seconds: plan.sessionSeconds })}</p>}
+    {plan.permission === "devops.delivery-route.heartbeat" && <DeliveryScope plan={plan} />}
     <dl>
       {"pipelineId" in plan && <DeliveryReferences plan={plan} />}
       <div><dt>{t("permission")}</dt><dd><code>{plan.permission}</code></dd></div>
@@ -390,22 +406,18 @@ function GrantDetails({ plan, title, compact }: { plan: Plan; title: string; com
   </details>;
 }
 
-function DeliveryScope({ plan, compact }: { plan: DeliveryGrantPlan; compact: boolean }) {
+function DeliveryScope({ plan }: { plan: DeliveryGrantPlan }) {
   const t = useTranslations("PipelineConsole.deliveryDelegation");
   const target = plan.target;
-  return <>
-    {!compact && <p>{t("hint", { seconds: plan.sessionSeconds })}</p>}
-    <p>{t("limits")}</p>
-    <dl className={styles.deliveryScope}>
-      <div><dt>{t("executor")}</dt><dd>{plan.executorId}</dd></div>
-      <div><dt>{t("package")}</dt><dd><code>{plan.package || "."}</code></dd></div>
-      <div><dt>{t("repository")}</dt><dd>{plan.repository}</dd></div>
-      <div><dt>{t("target")}</dt><dd>{target
-        ? <>{target.applicationId} / {target.deploymentId} / {target.component}
-          <p>{t("baseline", { generation: target.generation, version: target.resourceVersion })}</p></>
-        : t("none")}</dd></div>
-    </dl>
-  </>;
+  return <dl className={styles.deliveryScope}>
+    <div><dt>{t("executor")}</dt><dd>{plan.executorId}</dd></div>
+    <div><dt>{t("package")}</dt><dd><code>{plan.package || "."}</code></dd></div>
+    <div><dt>{t("repository")}</dt><dd>{plan.repository}</dd></div>
+    <div><dt>{t("target")}</dt><dd>{target
+      ? <>{target.applicationId} / {target.deploymentId} / {target.component}
+        <p>{t("baseline", { generation: target.generation, version: target.resourceVersion })}</p></>
+      : t("none")}</dd></div>
+  </dl>;
 }
 
 function DeliveryReferences({ plan }: { plan: DeliveryGrantPlan }) {
@@ -431,12 +443,15 @@ function DeliveryReadout({ snapshot }: { snapshot: DeliveryObservation }) {
   </dl>;
 }
 
-function HeartbeatState({ plan }: { plan: PoolHeartbeatPlan }) {
-  const t = useTranslations("PipelineConsole.poolHeartbeat");
-  return <div role="status" className={styles.heartbeat} data-heartbeat-state={plan.state}>
+function HeartbeatState({ plan }: { plan: PoolHeartbeatPlan | DeliveryHeartbeatPlan }) {
+  const delivery = "pipelineId" in plan;
+  const t = useTranslations(delivery ? "PipelineConsole.deliveryHeartbeat" : "PipelineConsole.poolHeartbeat");
+  const warn = plan.state === "BLOCKED" || plan.state === "STALE" || plan.state === "WAITING_POOL";
+  return <div role="status" className={styles.heartbeat} data-heartbeat-state={delivery ? undefined : plan.state}
+    data-delivery-heartbeat-state={delivery ? plan.state : undefined}>
     <div className={styles.poolHeading}>
       <strong>{t("state")}</strong>
-      <Badge status={plan.state === "BLOCKED" || plan.state === "STALE" ? "warning" : plan.state === "CURRENT" ? "success" : "neutral"}>
+      <Badge status={warn ? "warning" : plan.state === "CURRENT" ? "success" : "neutral"}>
         {t(`states.${plan.state}`)}
       </Badge>
     </div>

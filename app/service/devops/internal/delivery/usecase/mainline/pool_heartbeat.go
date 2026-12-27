@@ -145,7 +145,9 @@ func (l Ledger) RenewCapacity(ctx context.Context, pool domain.PoolWorkload) err
 		return err
 	}
 	// A scheduling failure cannot roll back or re-issue a signed heartbeat.
-	return l.scheduleVerification(ctx, *proof)
+	err = l.scheduleVerification(ctx, *proof)
+	l.renewRoutes(ctx, *proof)
+	return err
 }
 
 func (l Ledger) attestCapacity(ctx context.Context, pool domain.PoolWorkload, resumeVersion uint64) (*HeartbeatProof, error) {

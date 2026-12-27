@@ -264,12 +264,18 @@ func TestWorkloadDiscoveryRequiresMatchingLiveRoleDecision(t *testing.T) {
 	checkDiscoveryDecisions(t, pool, iamv1.ActionDevOpsExecutorPoolDiscover, at)
 	route := pool
 	route.Template.ID = "devops.delivery-route-observer"
+	route.Template.Version = 2
 	route.Workload = iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsDeliveryRoute, ID: "route-" + strings.Repeat("3", 64)}
 	checkDiscoveryDecisions(t, route, iamv1.ActionDevOpsRouteDiscover, at)
+	readiness := route
+	readiness.Template.ID = "devops.delivery-route-heartbeat"
+	readiness.Template.Version = 1
+	checkDiscoveryDecisions(t, readiness, iamv1.ActionDevOpsRouteHeartbeat, at)
 	for _, wrong := range []struct {
 		binding iamv1.WorkloadRoleBinding
 		action  iamv1.Action
 	}{
+		{route, iamv1.ActionDevOpsRouteHeartbeat}, {readiness, iamv1.ActionDevOpsRouteDiscover}, {readiness, iamv1.ActionDevOpsExecutorPoolHeartbeat},
 		{route, iamv1.ActionDevOpsExecutorPoolDiscover}, {pool, iamv1.ActionDevOpsRouteDiscover}, {route, iamv1.ActionDevOpsRouteBind},
 	} {
 		client := newTestClient(t, "http://127.0.0.1:1")

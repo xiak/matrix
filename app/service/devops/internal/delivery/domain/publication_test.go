@@ -248,14 +248,64 @@ func TestRollbackDecisionIsBoundToOneHostedGeneration(t *testing.T) {
 	}
 }
 
-func TestDeliveryRouteConsentFollowsIdentityButNotSchedulingState(t *testing.T) {
+func deliveryRouteFixture(key string) DeliveryRoute {
 	digest := ContentDigest([]byte("active"))
-	key := strings.Repeat("ab", 32)
 	target := DeliveryTarget{Application: "store", Deployment: "canary", Component: "freight", Generation: 4, Version: 11}
 	d := Destination{Scope: devops.ResourceScope{TenantID: "tenant-one"}, ProjectID: "orders", PipelineID: "pipeline-one", Repository: "team/freight", RegistryPin: digest, RevisionDigest: digest}
 	route := DeliveryRoute{Pool: PoolWorkload{Tenant: "tenant-one", Connection: "git", Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "operator"}, Pool: "orders", Signer: key},
 		RevisionID: "activated", BindingID: "freight-git", BindingDigest: digest, Assignment: Assignment{Pipeline: d.PipelineID, Version: 1,
 			Command: ExecutorCommand{ExecutorID: "release", ProfileDigest: digest, Revision: digest, Deploy: true}, Enrollment: Enrollment{Destination: d, PublicKey: key, Target: target}}}
+	return route
+}
+
+func TestDeliveryAttestationCannotMoveBetweenAssignmentsOrCapacityReports(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(nil)
+	r := deliveryRouteFixture(hex.EncodeToString(pub))
+	pool, _ := r.Pool.ID()
+	id, _ := r.ID()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	q := RouteChallenge{PoolID: pool, Workload: id, RevisionID: r.RevisionID, BindingID: r.BindingID, BindingDigest: r.BindingDigest, Assignment: r.Assignment,
+		Consent: ContentDigest([]byte("scope")), Renewal: ContentDigest([]byte("observation")), Nonce: ContentDigest([]byte("random"))}
+	a := RouteAttestation{ObservedAt: now}
+	a.Signature = hex.EncodeToString(ed25519.Sign(key, a.SigningBytes(q)))
+	if a.Verify(r, q, now) != nil {
+		t.Fatal("denied exact approval")
+	}
+	other := ContentDigest([]byte("other"))
+	for i, change := range []func(*RouteChallenge){
+		func(v *RouteChallenge) { v.Nonce = other },
+		func(v *RouteChallenge) { v.Workload = "route-" + strings.Repeat("b", 64) },
+		func(v *RouteChallenge) { v.PoolID = "pool-" + strings.Repeat("b", 64) },
+		func(v *RouteChallenge) { v.Consent = other },
+		func(v *RouteChallenge) { v.Renewal = other },
+		func(v *RouteChallenge) { v.BindingID = "other" },
+		func(v *RouteChallenge) { v.BindingDigest = other },
+		func(v *RouteChallenge) { v.RevisionID = "other" },
+		func(v *RouteChallenge) { v.Assignment.Command.Expected++; v.Assignment.Version++ },
+		func(v *RouteChallenge) { v.Assignment.Enrollment.Destination.Repository = "team/other" },
+		func(v *RouteChallenge) { v.Assignment.Enrollment.Target.Component = "other" },
+	} {
+		v := q
+		change(&v)
+		if a.Verify(r, v, now) == nil {
+			t.Errorf("replayed changed input %d", i)
+		}
+	}
+	for _, offset := range []time.Duration{-6 * time.Second, 6 * time.Second} {
+		if a.Verify(r, q, now.Add(offset)) == nil {
+			t.Fatal("accepted a stale or future observation")
+		}
+	}
+	r.Assignment.Command.Paused = true
+	q.Assignment = r.Assignment
+	a.Signature = hex.EncodeToString(ed25519.Sign(key, a.SigningBytes(q)))
+	if a.Verify(r, q, now) == nil {
+		t.Fatal("valid signature over paused assignment")
+	}
+}
+
+func TestDeliveryRouteConsentFollowsIdentityButNotSchedulingState(t *testing.T) {
+	route := deliveryRouteFixture(strings.Repeat("ab", 32))
 	id, err := route.ID()
 	if err != nil || !strings.HasPrefix(id, "route-") || len(id) != 70 {
 		t.Fatal("invalid route identity", err)

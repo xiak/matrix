@@ -65,6 +65,8 @@ type WorkloadRoleSpec struct {
 
 func WorkloadRole(action iamv1.Action) (WorkloadRoleSpec, bool) {
 	switch action {
+	case iamv1.ActionDevOpsRouteHeartbeat:
+		return WorkloadRoleSpec{"devops.delivery-route-heartbeat", iamv1.SystemPolicyDevOpsRouteHeartbeat, iamv1.ActionDevOpsRouteHeartbeatBind, iamv1.ActionDevOpsRouteHeartbeatUnbind}, true
 	case iamv1.ActionDevOpsRouteDiscover:
 		return WorkloadRoleSpec{"devops.delivery-route-observer", iamv1.SystemPolicyDevOpsRouteObserver, iamv1.ActionDevOpsRouteBind, iamv1.ActionDevOpsRouteUnbind}, true
 	case iamv1.ActionDevOpsExecutorPoolDiscover:
@@ -88,14 +90,16 @@ func (s WorkloadRoleSpec) ResourceKind() iamv1.ResourceKind {
 // only use the head returned by IAM for the current installation.
 func (s WorkloadRoleSpec) priorDigests() []string {
 	switch s.Policy {
+	case iamv1.SystemPolicyDevOpsRouteObserver:
+		return []string{"sha256:273f2e9de6cf0d9ac2b00b05e9885d96b8b01898678a01391af1b3f07bff7a17"}
 	case iamv1.SystemPolicyDevOpsPoolObserver:
-		return []string{"sha256:2f74549b5539f6cd48c5f188b5a788a0a09fde30f75989a90a423febabcc9a69", "sha256:2e683ed58eb2d4bd53219cd6fc62d15817168e50ad7a7eb5eee23c4aada66a26", "sha256:a5d2c357c63ba0c4f76253fcbcc34256df4605ee17f459c85b3006e52bd32c3a", "sha256:e4cccc8552c45ccfacc9c1b2deb83fd8e016d5e2af562b438f375fa5efda548f"}
+		return []string{"sha256:2f74549b5539f6cd48c5f188b5a788a0a09fde30f75989a90a423febabcc9a69", "sha256:2e683ed58eb2d4bd53219cd6fc62d15817168e50ad7a7eb5eee23c4aada66a26", "sha256:a5d2c357c63ba0c4f76253fcbcc34256df4605ee17f459c85b3006e52bd32c3a", "sha256:e4cccc8552c45ccfacc9c1b2deb83fd8e016d5e2af562b438f375fa5efda548f", "sha256:a7348e4d1f255d9d9513ee6da3312240ecbed6fb349add08b39c13737ca86a83"}
 	case iamv1.SystemPolicyDevOpsPoolHeartbeat:
-		return []string{"sha256:b8ae7fcbd288acdd9c048f6c2de6b79ace2a6a17131455fbaf87aed700f83611", "sha256:10c58dcf95ba84e768d3e544bdb97cc44c79af65857022d4bb6ea49897f150b8", "sha256:a7c03cb25a24d0de0d18ee6df3ccbfd8f569694f879ace3b056241a38a5e2730"}
+		return []string{"sha256:b8ae7fcbd288acdd9c048f6c2de6b79ace2a6a17131455fbaf87aed700f83611", "sha256:10c58dcf95ba84e768d3e544bdb97cc44c79af65857022d4bb6ea49897f150b8", "sha256:a7c03cb25a24d0de0d18ee6df3ccbfd8f569694f879ace3b056241a38a5e2730", "sha256:3fd0b0f82ab2f06893de6d350e191da8992c9d91a20f9384f04cdf425b65b2fb"}
 	case iamv1.SystemPolicyDevOpsPoolClaim:
-		return []string{"sha256:555c68a39a5876936321df2fdf87f3e20c2e4a17876739e27307b54ce4167dc7", "sha256:fc6278a7d3dd35da3dd007a4e79c90dda58212196a165876590eea078fc02002"}
+		return []string{"sha256:555c68a39a5876936321df2fdf87f3e20c2e4a17876739e27307b54ce4167dc7", "sha256:fc6278a7d3dd35da3dd007a4e79c90dda58212196a165876590eea078fc02002", "sha256:58045520a5b9915be4b2e3d8c55c4fb09ce19bd7e8303f76f97234ace4f34594"}
 	case iamv1.SystemPolicyDevOpsPoolReceipt:
-		return []string{"sha256:6f7953f220016e8316a1287d506c6715192eee339fd869788ba0b78a246008a8", "sha256:2fde6672661d83b93741d1594fce40b6e984ac8a8e1aa4032b4bc9601fb131f4"}
+		return []string{"sha256:6f7953f220016e8316a1287d506c6715192eee339fd869788ba0b78a246008a8", "sha256:2fde6672661d83b93741d1594fce40b6e984ac8a8e1aa4032b4bc9601fb131f4", "sha256:c913ba12a3c61fb2a562d7d1cd48454ef1a51058c1779e24ac686baf56316c4f"}
 	}
 	return nil
 }

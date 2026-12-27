@@ -91,7 +91,7 @@ func (client *Client) workloadCommand(ctx context.Context, method, route, creden
 }
 
 func roleByTemplate(ref iam.ServiceRoleTemplateReference) (port.WorkloadRoleSpec, bool) {
-	for _, purpose := range []iam.Action{iam.ActionDevOpsRouteDiscover, iam.ActionDevOpsExecutorPoolDiscover, iam.ActionDevOpsExecutorPoolHeartbeat, iam.ActionDevOpsExecutorPoolClaim, iam.ActionDevOpsExecutorPoolReceipt} {
+	for _, purpose := range []iam.Action{iam.ActionDevOpsRouteDiscover, iam.ActionDevOpsRouteHeartbeat, iam.ActionDevOpsExecutorPoolDiscover, iam.ActionDevOpsExecutorPoolHeartbeat, iam.ActionDevOpsExecutorPoolClaim, iam.ActionDevOpsExecutorPoolReceipt} {
 		if spec, ok := port.WorkloadRole(purpose); ok && spec.Recognizes(ref) {
 			return spec, true
 		}
@@ -133,7 +133,7 @@ func (client *Client) BindWorkloadRole(ctx context.Context, credential string, c
 
 func (client *Client) RevokeWorkloadRole(ctx context.Context, credential string, id iam.WorkloadRoleBindingID, command iam.RevokeWorkloadRoleBindingRequest) (iam.WorkloadRoleBinding, error) {
 	var empty, binding iam.WorkloadRoleBinding
-	if credential == "" || iam.ValidateID("binding", string(id)) != nil || (command.Authorization.Action != iam.ActionDevOpsRouteUnbind && command.Authorization.Action != iam.ActionDevOpsExecutorPoolRoleUnbind && command.Authorization.Action != iam.ActionDevOpsExecutorPoolHeartbeatUnbind &&
+	if credential == "" || iam.ValidateID("binding", string(id)) != nil || (command.Authorization.Action != iam.ActionDevOpsRouteUnbind && command.Authorization.Action != iam.ActionDevOpsRouteHeartbeatUnbind && command.Authorization.Action != iam.ActionDevOpsExecutorPoolRoleUnbind && command.Authorization.Action != iam.ActionDevOpsExecutorPoolHeartbeatUnbind &&
 		command.Authorization.Action != iam.ActionDevOpsExecutorPoolClaimUnbind && command.Authorization.Action != iam.ActionDevOpsExecutorPoolReceiptUnbind) ||
 		iam.ValidateRevokeWorkloadRoleBindingRequest(command) != nil {
 		return empty, port.ErrPermissionDenied
@@ -337,7 +337,7 @@ func (client *Client) AuthorizeWorkload(ctx context.Context, binding iam.Workloa
 		return empty, port.ErrAuthorizationUnavailable
 	}
 	// A pool-wide, reusable session is never a task permit.
-	if action != iam.ActionDevOpsRouteDiscover && action != iam.ActionDevOpsExecutorPoolDiscover && action != iam.ActionDevOpsExecutorPoolHeartbeat {
+	if action != iam.ActionDevOpsRouteDiscover && action != iam.ActionDevOpsRouteHeartbeat && action != iam.ActionDevOpsExecutorPoolDiscover && action != iam.ActionDevOpsExecutorPoolHeartbeat {
 		return empty, port.ErrPermissionDenied
 	}
 	if role, ok := port.WorkloadRole(action); !ok || iam.ValidateWorkloadRoleBinding(binding) != nil || binding.Status != iam.WorkloadRoleBindingActive ||

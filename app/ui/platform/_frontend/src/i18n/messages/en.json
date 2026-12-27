@@ -750,6 +750,44 @@
     "read": "Loading project changes…"
   },
   "PipelineConsole": {
+    "deliveryHeartbeat": {
+      "title": "Delivery readiness",
+      "short": "Readiness",
+      "close": "Close delivery readiness",
+      "scope": "Renewal access",
+      "hint": "After sign-out, DevOps can renew signed reports in {seconds}-second IAM sessions. This needs a local route and active pool capacity renewal.",
+      "limits": "Readiness only. Mainline execution needs separate access. No push, deployment, approval or assignment changes.",
+      "executor": "Executor · {name}",
+      "impact": {
+        "BIND": "Allow DevOps to keep reporting readiness for “{name}” after you sign out?",
+        "REVOKE": "Revoke readiness renewal for “{name}”? Read access and pool capacity renewal will stay unchanged.",
+        "RESUME": "Resume readiness reports for “{name}” with the existing grant?"
+      },
+      "revoked": "Readiness renewal has been revoked for this route.",
+      "changed": "The assignment or renewal grant changed. Close this dialog and refresh the pipeline before reviewing access again.",
+      "state": "Signed report",
+      "observedAt": "Last report",
+      "states": {
+        "UNCONFIGURED": "No channel",
+        "INACTIVE": "Inactive",
+        "WAITING_POOL": "Waiting for pool",
+        "PENDING": "Pending",
+        "CURRENT": "Current",
+        "STALE": "Stale",
+        "PAUSED": "Paused",
+        "BLOCKED": "Stopped"
+      },
+      "explain": {
+        "UNCONFIGURED": "Ask an administrator to configure the local channel. Existing grants can still be revoked.",
+        "INACTIVE": "Enable renewal to see the latest signed readiness report here.",
+        "WAITING_POOL": "Pool capacity renewal is off or has lapsed. Check Capacity renewal under Manage executor pool.",
+        "PENDING": "No readiness report yet. Refresh later to check again.",
+        "CURRENT": "The route signature was verified at the last check.",
+        "STALE": "The last report has expired. Current readiness is unknown.",
+        "PAUSED": "Reporting stops while the pool or this assignment is paused.",
+        "BLOCKED": "The IAM grant is still active. Resume to register renewal again with the existing grant."
+      }
+    },
     "deliveryDelegation": {
       "title": "Delivery access",
       "close": "Close delivery access",

@@ -310,6 +310,8 @@ func TestPoolNodeConnectionsWithGiteaAndIAM(t *testing.T) {
 }
 
 type nodeProbeProcesses struct {
+	restartedAt    time.Time
+	provisionRoute func(domain.ExecutorProfile, domain.Enrollment)
 	// In the fault exercise the east wire client stops after obtaining the
 	// exact archive. Only the west runner may execute the replacement lease.
 	lost              *executorgatewayhttp.RunnerClient
@@ -525,6 +527,15 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 		store(gatewayRoot, "hook-token", installation.readToken)
 		store(gatewayRoot, "registry.crt", serverRoots)
 		capacity.RegistryPin = domain.ContentDigest(serverRoots)
+	}
+	// Preinstall the exact approved registration in the isolated test
+	// gateway. Neither gateway-token nor hosting-token is provisioned.
+	rig.provisionRoute = func(profile domain.ExecutorProfile, enrollment domain.Enrollment) {
+		profile.PublicKey = ""
+		const gateway = "https://127.0.0.1:18445"
+		const registry = "https://127.0.0.1:28446"
+		save(gatewayRoot, "pool.json", map[string]any{"profile": profile, "gateway": gateway, "registry": registry, "runnerSocket": socket})
+		save(gatewayRoot, "request.json", map[string]any{"destination": enrollment.Destination, "gateway": gateway, "registry": registry, "runnerSocket": socket})
 	}
 	save(gatewayRoot, "environment.json", map[string]any{
 		"scope": capacity.Scope, "sourceConnectionId": pool.Connection, "source": capacity.Source,

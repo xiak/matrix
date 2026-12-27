@@ -102,6 +102,52 @@ func (r DeliveryRoute) ID() (string, error) {
 	return "route-" + strings.TrimPrefix(ContentDigest(raw), "sha256:"), nil
 }
 
+// RouteChallenge binds the live pool observation to one existing local
+// approval. The gateway never receives a configurable endpoint or credential.
+type RouteChallenge struct {
+	PoolID        string            `json:"poolWorkloadId"`
+	Workload      string            `json:"workloadId"`
+	RevisionID    devops.ResourceID `json:"revisionId"`
+	BindingID     devops.ResourceID `json:"repositoryBindingId"`
+	BindingDigest string            `json:"repositoryBindingDigest"`
+	Assignment    Assignment        `json:"assignment"`
+	Consent       string            `json:"consentDigest"`
+	Renewal       string            `json:"renewalDigest"`
+	Nonce         string            `json:"nonce"`
+}
+
+func (q RouteChallenge) Matches(r DeliveryRoute) bool {
+	pool, err := r.Pool.ID()
+	id, e := r.ID()
+	return err == nil && e == nil && q.PoolID == pool && q.Workload == id && !q.Assignment.Command.Paused &&
+		q.Assignment == r.Assignment && q.RevisionID == r.RevisionID && q.BindingID == r.BindingID && q.BindingDigest == r.BindingDigest &&
+		devops.ValidateDigest("consent", q.Consent) == nil && devops.ValidateDigest("renewal", q.Renewal) == nil && devops.ValidateDigest("nonce", q.Nonce) == nil
+}
+
+type RouteAttestation struct {
+	ObservedAt time.Time `json:"observedAt"`
+	Signature  string    `json:"signature"`
+}
+
+func (a RouteAttestation) SigningBytes(q RouteChallenge) []byte {
+	raw, _ := json.Marshal(struct {
+		Challenge  RouteChallenge `json:"challenge"`
+		ObservedAt time.Time      `json:"observedAt"`
+	}{q, a.ObservedAt})
+	return append([]byte("matrix.devops.delivery-route.heartbeat.v1\n"), raw...)
+}
+
+func (a RouteAttestation) Verify(r DeliveryRoute, q RouteChallenge, now time.Time) error {
+	pub, e := hex.DecodeString(r.Pool.Signer)
+	sig, err := hex.DecodeString(a.Signature)
+	if !q.Matches(r) || err != nil || e != nil || len(pub) != ed25519.PublicKeySize || a.ObservedAt.IsZero() || a.ObservedAt.Location() != time.UTC ||
+		!a.ObservedAt.Equal(a.ObservedAt.Truncate(time.Microsecond)) || a.ObservedAt.Before(now.Add(-5*time.Second)) || a.ObservedAt.After(now.Add(5*time.Second)) ||
+		!ed25519.Verify(pub, a.SigningBytes(q), sig) {
+		return ErrPublicationDenied
+	}
+	return nil
+}
+
 type ExecutorCommand struct {
 	ExecutorID    devops.ResourceID `json:"executorId"`
 	ProfileDigest string            `json:"profileDigest"`

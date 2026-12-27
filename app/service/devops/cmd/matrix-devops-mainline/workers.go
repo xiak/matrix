@@ -12,7 +12,9 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
@@ -206,14 +208,23 @@ func (o operator) listenPoolEndpoint(env environment, key ed25519.PrivateKey, pa
 	if err != nil {
 		return nil, err
 	}
-	h := nodeProbeReceiver{operator: o, env: env, pool: w, key: append(ed25519.PrivateKey(nil), key...), path: path}
+	h := &nodeProbeReceiver{operator: o, env: env, pool: w, key: append(ed25519.PrivateKey(nil), key...), path: path}
 	s := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second, MaxHeaderBytes: 4096}
 	s.SetKeepAlivesEnabled(false)
 	go func() { _ = s.Serve(tls.NewListener(listener, cfg)) }()
 	return func() { _ = s.Close() }, nil
 }
 
+// A readiness request must follow this process's own live inspection of
+// Gitea and the pool. Restart, a new report or expiry invalidates the link.
+type inspectedPool struct {
+	capacity domain.Capacity
+	renewal  string
+	until    time.Time
+}
+
 type nodeProbeReceiver struct {
+	latest atomic.Pointer[inspectedPool]
 	operator
 	env  environment
 	path string
@@ -221,16 +232,36 @@ type nodeProbeReceiver struct {
 	key  ed25519.PrivateKey
 }
 
-func (h nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (h *nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodPost || r.RequestURI != h.path ||
-		r.ContentLength < 1 || r.ContentLength > 2048 || r.Header.Get("Content-Type") != "application/json" ||
+	readiness := h.path == executorgatewayhttp.HeartbeatPath && r.RequestURI == executorgatewayhttp.RouteHeartbeatPath
+	limit := int64(2048)
+	if readiness {
+		limit = 8192
+	}
+	if r.Method != http.MethodPost || (!readiness && r.RequestURI != h.path) ||
+		r.ContentLength < 1 || r.ContentLength > limit || r.Header.Get("Content-Type") != "application/json" ||
 		len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("Cookie")) != 0 {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	if _, err := executorgatewayhttp.PeerDeadline(r.TLS, time.Now()); err != nil {
 		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if readiness {
+		var q domain.RouteChallenge
+		if devops.Decode(http.MaxBytesReader(w, r.Body, limit), &q) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		report, ok := h.attestRoute(q)
+		if !ok {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(report)
 		return
 	}
 	if h.path == executorgatewayhttp.VerificationWindowPath {
@@ -260,6 +291,9 @@ func (h nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		report := domain.CapacityRenewal{Nodes: c.Nodes, ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
 		report.Signature = hex.EncodeToString(ed25519.Sign(h.key, report.SigningBytes(q)))
+		if !q.Resume {
+			h.latest.Store(&inspectedPool{capacity: c, renewal: domain.ContentDigest([]byte(report.Signature)), until: time.Now().Add(9 * time.Second)})
+		}
 		if h.env.Workers.Verification != nil && !q.Resume {
 			h.workers.WitnessRenewal(q.Version, report.Signature)
 		}
@@ -282,4 +316,47 @@ func (h nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	report.Signature = hex.EncodeToString(ed25519.Sign(h.key, report.SigningBytes(q)))
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(report)
+}
+
+// The workload can attest an already provisioned assignment, never create
+// a journal, install a hook or fetch a user's gateway or hosting token.
+func (h *nodeProbeReceiver) attestRoute(q domain.RouteChallenge) (domain.RouteAttestation, bool) {
+	var none domain.RouteAttestation
+	live := h.latest.Load()
+	r := domain.DeliveryRoute{Pool: h.pool, RevisionID: q.RevisionID, BindingID: q.BindingID, BindingDigest: q.BindingDigest, Assignment: q.Assignment}
+	if live == nil || !q.Matches(r) || q.Renewal != live.renewal || !time.Now().Before(live.until) {
+		return none, false
+	}
+	// The first executor uses the installation root. Other journal locations
+	// are derived solely from the validated hexadecimal profile digest.
+	o := h.operator
+	c, err := o.capacity(h.key)
+	if err != nil || c.Profile.Digest() != q.Assignment.Command.ProfileDigest {
+		sub := filepath.Join(o.root, "route-"+q.Assignment.Command.ProfileDigest[len("sha256:"):])
+		if actual, e := filepath.EvalSymlinks(sub); e != nil || actual != sub {
+			return none, false
+		}
+		st, e := os.Lstat(sub)
+		if e != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
+			return none, false
+		}
+		o = operator{root: sub, account: h.root}
+		c, err = o.capacity(h.key)
+	}
+	if err != nil || c.Gateway != h.env.Gateway || c.Registry != h.env.Registry || c.Socket != h.env.Socket {
+		return none, false
+	}
+	p := c.Profile
+	actual, e := live.capacity.Register(domain.Registration{CapacityDigest: live.capacity.Digest(), Executor: p.ID, RepositoryID: p.Binding.ExternalRepositoryID, Authorized: true, Repository: p.Repository, Target: p.Target})
+	if e != nil || actual != p {
+		return none, false
+	}
+	want, e := c.approved(q.Assignment)
+	grant, err := o.grant()
+	if e != nil || err != nil || grant != want || h.latest.Load() != live || !time.Now().Before(live.until) {
+		return none, false
+	}
+	report := domain.RouteAttestation{ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	report.Signature = hex.EncodeToString(ed25519.Sign(h.key, report.SigningBytes(q)))
+	return report, true
 }

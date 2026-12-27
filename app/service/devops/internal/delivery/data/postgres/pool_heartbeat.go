@@ -33,6 +33,9 @@ func (r *ControlPlaneRepository) HeartbeatStatus(ctx context.Context, p domain.P
 	return s, err
 }
 
+// Remember earlier human confirmations for the lifetime of this binding.
+// A retry of the latest intent is acknowledged by the use case. An older
+// one must not clear a later refusal. Automatic renewals append nothing.
 func (r *ControlPlaneRepository) RegisterHeartbeat(ctx context.Context, p domain.PoolWorkload, b iam.WorkloadRoleBinding, before mainline.HeartbeatStatus, intent string) error {
 	id, err := p.ID()
 	spec, _ := port.WorkloadRole(iam.ActionDevOpsExecutorPoolHeartbeat)
@@ -45,11 +48,14 @@ func (r *ControlPlaneRepository) RegisterHeartbeat(ctx context.Context, p domain
 		result, err := tx.Exec(ctx, `UPDATE delivery.executor_capacity c SET
             heartbeat_binding=CASE WHEN $6 THEN NULL ELSE $7::jsonb END,heartbeat_blocked=false,
             heartbeat_due_at=NULL,heartbeat_generation=c.heartbeat_generation+1,heartbeat_decision=NULL,
-            heartbeat_version=NULL,heartbeat_intent=$8
+            heartbeat_version=NULL,heartbeat_intent=$8,
+            heartbeat_prior_intents=CASE WHEN NOT $6 AND c.heartbeat_binding->>'id'=$9 AND c.heartbeat_intent IS NOT NULL
+                THEN array_append(c.heartbeat_prior_intents,c.heartbeat_intent) ELSE '{}'::text[] END
             FROM delivery.executor_pools p
             WHERE p.tenant_id=c.tenant_id AND p.connection_id=c.connection_id AND p.principal=c.principal
             AND c.tenant_id=$1 AND c.connection_id=$2 AND c.principal=$3 AND c.public_key=$4 AND p.pool_id=$5
-            AND CASE WHEN $6 THEN c.heartbeat_binding->>'id'=$9 ELSE c.heartbeat_generation=$10 END`,
+            AND CASE WHEN $6 THEN c.heartbeat_binding->>'id'=$9 ELSE c.heartbeat_generation=$10
+                AND (c.heartbeat_binding->>'id' IS DISTINCT FROM $9 OR $8 <> ALL(c.heartbeat_prior_intents)) END`,
 			p.Tenant, p.Connection, p.Owner, p.Signer, p.Pool, revoke, b, intent, b.ID, before.Generation)
 		if err == nil && !revoke && result.RowsAffected() != 1 {
 			return mainline.ErrStale

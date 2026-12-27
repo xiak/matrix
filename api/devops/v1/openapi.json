@@ -2362,7 +2362,8 @@
             "enum": [
               1,
               2,
-              3
+              3,
+              4
             ],
             "type": "integer"
           }
@@ -2769,7 +2770,8 @@
               1,
               2,
               3,
-              4
+              4,
+              5
             ],
             "type": "integer"
           }
@@ -2833,7 +2835,8 @@
               2,
               3,
               4,
-              5
+              5,
+              6
             ],
             "type": "integer"
           }
@@ -2923,7 +2926,8 @@
             "enum": [
               1,
               2,
-              3
+              3,
+              4
             ],
             "type": "integer"
           }
@@ -4940,6 +4944,307 @@
         ],
         "type": "object"
       },
+      "RouteHeartbeatCommand": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "not": {
+              "required": [
+                "bindingId"
+              ]
+            },
+            "properties": {
+              "action": {
+                "const": "BIND"
+              }
+            },
+            "required": [
+              "templateDigest"
+            ]
+          },
+          {
+            "not": {
+              "required": [
+                "templateDigest"
+              ]
+            },
+            "properties": {
+              "action": {
+                "enum": [
+                  "RESUME",
+                  "REVOKE"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "BIND",
+              "RESUME",
+              "REVOKE"
+            ],
+            "type": "string"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "templateDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedVersion",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RouteHeartbeatPlan": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "bindingId": false,
+              "observedAt": false,
+              "state": {
+                "enum": [
+                  "UNCONFIGURED",
+                  "INACTIVE"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "UNBOUND"
+                ],
+                "type": "string"
+              }
+            }
+          },
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "CURRENT",
+                  "STALE"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "ACTIVE"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "bindingId",
+              "observedAt"
+            ]
+          },
+          {
+            "properties": {
+              "observedAt": false,
+              "state": {
+                "enum": [
+                  "UNCONFIGURED",
+                  "WAITING_POOL",
+                  "PENDING",
+                  "BLOCKED",
+                  "PAUSED"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "ACTIVE"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "assignmentVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "executorId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "observedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "permission": {
+            "enum": [
+              "devops.delivery-route.heartbeat"
+            ],
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "profileDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "registryPin": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "repository": {
+            "pattern": "^team/[a-z0-9]+([._-][a-z0-9]+)*$",
+            "type": "string"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "sessionSeconds": {
+            "const": 60,
+            "type": "integer"
+          },
+          "sourceConnectionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "state": {
+            "enum": [
+              "UNCONFIGURED",
+              "INACTIVE",
+              "WAITING_POOL",
+              "PENDING",
+              "CURRENT",
+              "STALE",
+              "PAUSED",
+              "BLOCKED"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "UNBOUND",
+              "ACTIVE"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DeliveryTarget"
+          },
+          "template": {
+            "$ref": "#/components/schemas/RouteHeartbeatTemplate"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assignmentVersion",
+          "executorId",
+          "package",
+          "permission",
+          "pipelineId",
+          "profileDigest",
+          "projectId",
+          "registryPin",
+          "repository",
+          "repositoryBindingId",
+          "revisionDigest",
+          "sessionSeconds",
+          "sourceConnectionId",
+          "state",
+          "status",
+          "template",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RouteHeartbeatReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ACTIVE",
+              "REVOKED"
+            ],
+            "type": "string"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bindingId",
+          "status",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RouteHeartbeatTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "contentDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "devops.delivery-route-heartbeat"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contentDigest",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
       "RouteObservation": {
         "additionalProperties": false,
         "properties": {
@@ -4980,7 +5285,10 @@
             "type": "string"
           },
           "version": {
-            "const": 1,
+            "enum": [
+              1,
+              2
+            ],
             "type": "integer"
           }
         },
@@ -6013,6 +6321,134 @@
           }
         },
         "summary": "Bind, check or revoke one read-only delivery observer"
+      }
+    },
+    "/v1/pipelines/{pipelineId}/delivery-heartbeat": {
+      "get": {
+        "operationId": "planRouteHeartbeat",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteHeartbeatPlan"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read signed readiness for one registered mainline assignment"
+      },
+      "post": {
+        "description": "Use one Idempotency-Key per intent. Confirm the exact workload and assignment version. BIND confirms the template digest, REVOKE or RESUME the binding ID. Re-read the plan after each write. Requires a registered pool renewal channel and local approval. Never grants task execution, publication or deployment.",
+        "operationId": "delegateRouteHeartbeat",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteHeartbeatCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteHeartbeatReceipt"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Manage renewal of an existing assignment's signed readiness"
       }
     },
     "/v1/pipelines/{pipelineId}/delivery/activate": {

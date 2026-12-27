@@ -624,6 +624,63 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		if !beat(x.Assignment.Digest()).Ready {
 			t.Fatal("missing acknowledged readiness")
 		}
+		t.Run("same executor in a different tenant cannot read or invalidate path consent", func(t *testing.T) {
+			// The two tenants above deliberately use the same owner, pool,
+			// connection and executor identifiers. Exercise the actual API
+			// database role with a binding fixture, without a user session.
+			var route domain.DeliveryRoute
+			read := auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, secondaryPipelineID)
+			if e := repository.WithinMainline(ctx, read, func(tx mainline.Transaction, _ time.Time) error {
+				var e error
+				route, e = tx.DeliveryRoute(ctx)
+				return e
+			}); e != nil {
+				t.Fatal(e)
+			}
+			id, e := route.ID()
+			if e != nil {
+				t.Fatal(e)
+			}
+			stamp := time.Now().UTC().Truncate(time.Microsecond)
+			b := iamv1.WorkloadRoleBinding{APIVersion: iamv1.APIVersion, Kind: "WorkloadRoleBinding", ID: iamv1.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: iamv1.AccountID(read.TenantID), RoleID: "ready",
+				Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsDeliveryRoute, ID: id},
+				Template: iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 1, ContentDigest: domain.ContentDigest([]byte("consent"))},
+				Status:   iamv1.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: stamp, UpdatedAt: stamp}
+			intent := domain.ContentDigest([]byte("authorize path"))
+			initial, e := repository.RouteStatus(ctx, route)
+			if e != nil || initial.Binding != "" {
+				t.Fatal("unexpected consent", e)
+			}
+			if e = repository.ConfigureReadiness(ctx, route, b, initial, intent); e != nil {
+				t.Fatal(e)
+			}
+			active, e := repository.RouteStatus(ctx, route)
+			if e != nil || active.Binding != b.ID || active.Blocked || !active.WaitingPool {
+				t.Fatal("lost consent", e)
+			}
+			foreign := route
+			foreign.Pool.Tenant = "other-tenant"
+			foreign.Assignment.Enrollment.Destination.Scope.TenantID = foreign.Pool.Tenant
+			if v, e := repository.RouteStatus(ctx, foreign); e == nil || v.Binding != "" || !v.ObservedAt.IsZero() {
+				t.Fatal("path disclosed to a second tenant", e)
+			}
+			if e = repository.ConfigureReadiness(ctx, foreign, b, initial, intent); !errors.Is(e, domain.ErrPublicationDenied) {
+				t.Fatal("reused consent in another tenant", e)
+			}
+			if e = repository.BlockReadiness(ctx, mainline.RouteRenewal{Route: foreign, Binding: b, Generation: active.Generation}); e != nil {
+				t.Fatal(e)
+			}
+			if after, e := repository.RouteStatus(ctx, route); e != nil || after != active {
+				t.Fatal("foreign denial affected the owner", e)
+			}
+			b.Status, b.ResourceVersion, b.RevokedAt = iamv1.WorkloadRoleBindingRevoked, 2, &stamp
+			if e = repository.ConfigureReadiness(ctx, route, b, active, domain.ContentDigest([]byte("revoke path"))); e != nil {
+				t.Fatal(e)
+			}
+			if s, e := repository.RouteStatus(ctx, route); e != nil || s.Binding != "" || s.Blocked {
+				t.Fatal("revoked consent retained", e)
+			}
+		})
 		t.Run("mainline lease consumes the last verification slot until expiry", func(t *testing.T) {
 			// Exercise the signed history path as the API and the MR capacity
 			// check as the worker function owner in one rolled-back transaction.

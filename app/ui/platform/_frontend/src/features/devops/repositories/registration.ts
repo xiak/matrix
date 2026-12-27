@@ -8,17 +8,28 @@ type Starter = {
 };
 export type PoolPolicy = { id: string; parallelism: number; paused: boolean; version: number; nodeIds?: string; minNodes?: number; recycleSeconds?: number };
 export type VerificationPurpose = "claim" | "receipt";
-export type PoolPurpose = "observer" | "heartbeat" | VerificationPurpose;
+export type DeliveryPurpose = "observer" | "heartbeat";
+export type PoolPurpose = DeliveryPurpose | VerificationPurpose;
 type DelegationPlan = {
   workloadId: string; sessionSeconds: 60;
 } & ({ status: "UNBOUND"; bindingId?: never } | { status: "ACTIVE"; bindingId: string });
-export type DeliveryGrantPlan = DelegationPlan & {
-  permission: "devops.delivery-route.discover";
-  template: { id: "devops.delivery-route-observer"; version: 1; contentDigest: string };
+type HeartbeatStatus<Extra extends string = never> =
+  | { status: "UNBOUND"; state: "UNCONFIGURED" | "INACTIVE"; bindingId?: never; observedAt?: never }
+  | { status: "ACTIVE"; state: "PENDING" | "PAUSED" | "BLOCKED" | "UNCONFIGURED" | Extra; bindingId: string; observedAt?: never }
+  | { status: "ACTIVE"; state: "CURRENT" | "STALE"; bindingId: string; observedAt: string };
+type DeliveryScope = {
   projectId: string; pipelineId: string; revisionDigest: string; assignmentVersion: number; executorId: string;
   profileDigest: string; repositoryBindingId: string; sourceConnectionId: string; package: string;
   repository: string; registryPin: string; target?: NonNullable<Timeline["enrollment"]>["target"];
 };
+export type DeliveryHeartbeatPlan = DeliveryScope & HeartbeatStatus<"WAITING_POOL"> & {
+  workloadId: string; sessionSeconds: 60; permission: "devops.delivery-route.heartbeat";
+  template: { id: "devops.delivery-route-heartbeat"; version: 1; contentDigest: string };
+};
+export type DeliveryGrantPlan = DeliveryHeartbeatPlan | (DeliveryScope & DelegationPlan & {
+  permission: "devops.delivery-route.discover";
+  template: { id: "devops.delivery-route-observer"; version: 1 | 2; contentDigest: string };
+});
 export type DeliveryObservation = { assignmentVersion: number; paused: boolean; online: boolean; ready: boolean };
 export type DeliveryGrantReceipt = { workloadId: string; bindingId: string } & (
   | { status: "REVOKED"; verification?: never }
@@ -28,25 +39,21 @@ export type DeliveryGrantReceipt = { workloadId: string; bindingId: string } & (
 type PoolDelegationPlan = DelegationPlan & {
   poolId: string;
   permission: "devops.executor-pool.discover";
-  template: { id: "devops.executor-pool-observer"; version: 1 | 2 | 3 | 4 | 5; contentDigest: string };
+  template: { id: "devops.executor-pool-observer"; version: 1 | 2 | 3 | 4 | 5 | 6; contentDigest: string };
 };
 type VerificationPlan = DelegationPlan & {
   poolId: string;
   permission: `devops.executor-pool.${VerificationPurpose}`;
-  template: { id: `devops.executor-pool-${VerificationPurpose}`; version: 1 | 2 | 3; contentDigest: string };
+  template: { id: `devops.executor-pool-${VerificationPurpose}`; version: 1 | 2 | 3 | 4; contentDigest: string };
 };
-export type PoolHeartbeatPlan = {
+export type PoolHeartbeatPlan = HeartbeatStatus & {
   poolId: string; workloadId: string; sessionSeconds: 60; permission: "devops.executor-pool.heartbeat";
-  template: { id: "devops.executor-pool-heartbeat"; version: 1 | 2 | 3 | 4; contentDigest: string };
-} & (
-  | { status: "UNBOUND"; state: "UNCONFIGURED" | "INACTIVE"; bindingId?: never; observedAt?: never }
-  | { status: "ACTIVE"; state: "PENDING" | "PAUSED" | "BLOCKED" | "UNCONFIGURED"; bindingId: string; observedAt?: never }
-  | { status: "ACTIVE"; state: "CURRENT" | "STALE"; bindingId: string; observedAt: string }
-);
+  template: { id: "devops.executor-pool-heartbeat"; version: 1 | 2 | 3 | 4 | 5; contentDigest: string };
+};
 export type PoolGrantPlan = PoolDelegationPlan | PoolHeartbeatPlan | VerificationPlan;
 export type GrantPlan = PoolGrantPlan | DeliveryGrantPlan;
 export type GrantAction = "BIND" | "REVOKE" | "CHECK" | "RESUME";
-type PoolGrantReceipt = { workloadId: string; bindingId: string; status: "ACTIVE" | "REVOKED"; verification?: never };
+type GrantReceipt = { workloadId: string; bindingId: string; status: "ACTIVE" | "REVOKED"; verification?: never };
 export function allowsGrantAction(plan: GrantPlan, action: GrantAction) {
   switch (action) {
     case "BIND": return plan.status === "UNBOUND" && (!("state" in plan) || plan.state === "INACTIVE");
@@ -108,21 +115,36 @@ export function samePoolSettings(a: PoolPolicy, b: PoolPolicy) {
 function conflict(): never { throw new HttpProblem(409, "SETUP_CHANGED"); }
 
 const bindingID = /^wrb-[a-f0-9]{64}$/;
-function checkDeliveryGrant(plan: DeliveryGrantPlan, timeline: Timeline) {
+function validHeartbeat(plan: PoolHeartbeatPlan | DeliveryHeartbeatPlan) {
+  const timed = plan.state === "CURRENT" || plan.state === "STALE";
+  if (timed ? !validObservationTime(plan.observedAt) : plan.observedAt !== undefined) return false;
+  if (plan.status === "UNBOUND") return plan.state === "INACTIVE" || plan.state === "UNCONFIGURED";
+  return timed || ["UNCONFIGURED", "PENDING", "PAUSED", "BLOCKED"].includes(plan.state) ||
+    (plan.permission === "devops.delivery-route.heartbeat" && plan.state === "WAITING_POOL");
+}
+
+function checkDeliveryGrant(plan: DeliveryGrantPlan, timeline: Timeline, purpose: DeliveryPurpose) {
   const { executor, enrollment } = timeline;
   if (!executor || !enrollment) conflict();
   const { destination, target } = enrollment;
   if (!plan || typeof plan.workloadId !== "string" || !/^route-[a-f0-9]{64}$/.test(plan.workloadId) ||
-      plan.permission !== "devops.delivery-route.discover" || plan.sessionSeconds !== 60 ||
-      plan.template?.id !== "devops.delivery-route-observer" || plan.template.version !== 1 ||
+      plan.sessionSeconds !== 60 || plan.template?.id !== `devops.delivery-route-${purpose}` ||
       typeof plan.template.contentDigest !== "string" || !digest.test(plan.template.contentDigest) ||
       Object.keys(plan.template).length !== 3 ||
       (plan.status === "ACTIVE" ? typeof plan.bindingId !== "string" || !bindingID.test(plan.bindingId) : plan.status !== "UNBOUND") ||
       ![plan.repositoryBindingId, plan.sourceConnectionId].every((id) => typeof id === "string" && pipelineID.test(id)) ||
       typeof plan.registryPin !== "string" || !digest.test(plan.registryPin) ||
-      typeof plan.package !== "string" || Object.keys(plan).length !== 16 + Number(!!target) + Number(plan.status === "ACTIVE")) {
+      typeof plan.package !== "string") {
     throw new Error("INVALID_DELIVERY_DELEGATION");
   }
+  const fields = 16 + Number(!!target) + Number(plan.status === "ACTIVE");
+  if (purpose === "heartbeat") {
+    if (plan.permission !== "devops.delivery-route.heartbeat" || plan.template.version !== 1 ||
+        !validHeartbeat(plan) || Object.keys(plan).length !== fields + 1 + Number(plan.observedAt !== undefined)) {
+      throw new Error("INVALID_DELIVERY_HEARTBEAT");
+    }
+  } else if (plan.permission !== "devops.delivery-route.discover" || ![1, 2].includes(plan.template.version) ||
+      Object.keys(plan).length !== fields) throw new Error("INVALID_DELIVERY_DELEGATION");
   // A read made after the workspace opened must describe the exact saved assignment.
   if (plan.projectId !== timeline.projectId || plan.pipelineId !== timeline.pipelineId ||
       plan.revisionDigest !== timeline.revisionDigest || plan.executorId !== executor.id ||
@@ -160,16 +182,14 @@ function checkGrant(plan: PoolGrantPlan, poolId: string, purpose: PoolPurpose) {
     throw new Error("INVALID_POOL_DELEGATION");
   }
   if (plan.permission !== "devops.executor-pool.heartbeat") {
-    if (!(purpose === "observer" ? [1, 2, 3, 4, 5] : [1, 2, 3]).includes(plan.template.version) ||
+    if (!(purpose === "observer" ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4]).includes(plan.template.version) ||
         Object.keys(plan).length !== (plan.status === "ACTIVE" ? 7 : 6)) throw new Error("INVALID_POOL_DELEGATION");
     return;
   }
-  const timed = plan.state === "CURRENT" || plan.state === "STALE";
-  if (![1, 2, 3, 4].includes(plan.template.version) ||
-      (plan.status === "UNBOUND" ? !["UNCONFIGURED", "INACTIVE"].includes(plan.state) :
-        !["UNCONFIGURED", "PENDING", "CURRENT", "STALE", "PAUSED", "BLOCKED"].includes(plan.state)) ||
-      (timed && !validObservationTime(plan.observedAt)) ||
-      Object.keys(plan).length !== (plan.status === "UNBOUND" ? 7 : timed ? 9 : 8)) throw new Error("INVALID_POOL_HEARTBEAT");
+  if (![1, 2, 3, 4, 5].includes(plan.template.version) || !validHeartbeat(plan) ||
+      Object.keys(plan).length !== 7 + Number(plan.status === "ACTIVE") + Number(plan.observedAt !== undefined)) {
+    throw new Error("INVALID_POOL_HEARTBEAT");
+  }
 }
 
 function validObservationTime(value: string) {
@@ -232,14 +252,22 @@ export function registrationClient(tenant: string, credential: string, signal: A
     if (!credential || catalog.capacity.scope.tenantId !== tenant || !validPolicy(catalog.policy, catalog.capacity.nodes)) conflict();
     return route(catalog.capacity.sourceConnectionId) + (purpose === "observer" ? "pool-delegation" : "pool-" + purpose);
   };
-  const deliveryGrantPath = (timeline: Timeline) => {
+  const deliveryGrantPath = (timeline: Timeline, purpose: DeliveryPurpose) => {
     const destination = timeline.enrollment?.destination;
     if (!credential || !tenant || destination?.scope.tenantId !== tenant || !timeline.executor ||
         !pipelineID.test(timeline.pipelineId) || destination.pipelineId !== timeline.pipelineId ||
         destination.projectId !== timeline.projectId || destination.revisionDigest !== timeline.revisionDigest ||
         !destination.registryPin || !digest.test(destination.registryPin)) conflict();
-    return devops + "pipelines/" + timeline.pipelineId + "/delivery-delegation";
+    return devops + "pipelines/" + timeline.pipelineId + (purpose === "heartbeat" ? "/delivery-heartbeat" : "/delivery-delegation");
   };
+
+  async function saveGrant(path: string, body: { action: GrantAction; workloadId: string; bindingId?: string }, key: string) {
+    const receipt = await post<GrantReceipt>(path, body, key);
+    if (receipt?.workloadId !== body.workloadId || typeof receipt.bindingId !== "string" || !bindingID.test(receipt.bindingId) ||
+        (body.action !== "BIND" && receipt.bindingId !== body.bindingId) || Object.keys(receipt).length !== 3 ||
+        receipt.status !== (body.action === "REVOKE" ? "REVOKED" : "ACTIVE")) throw new Error("INVALID_GRANT_RECEIPT");
+    return receipt;
+  }
 
   // PaaS authorizes every command under the interactive user. A retry uses
   // the same request identity and never updates a colliding resource.
@@ -358,18 +386,19 @@ export function registrationClient(tenant: string, credential: string, signal: A
             !/^[\w.-]+\/[\w.-]+$/.test(r.repositoryPath) || !r.trustedDefaultBranch)) conflict();
       return result;
     },
-    async deliveryGrant(timeline: Timeline) {
-      const plan = await read<DeliveryGrantPlan>(deliveryGrantPath(timeline));
-      checkDeliveryGrant(plan, timeline);
+    async deliveryGrant(timeline: Timeline, purpose: DeliveryPurpose) {
+      const plan = await read<DeliveryGrantPlan>(deliveryGrantPath(timeline, purpose));
+      checkDeliveryGrant(plan, timeline, purpose);
       return plan;
     },
-    async updateDeliveryGrant(timeline: Timeline, plan: DeliveryGrantPlan, action: GrantAction, key: string) {
-      const path = deliveryGrantPath(timeline);
-      checkDeliveryGrant(plan, timeline);
+    async updateDeliveryGrant(timeline: Timeline, purpose: DeliveryPurpose, plan: DeliveryGrantPlan, action: GrantAction, key: string) {
+      const path = deliveryGrantPath(timeline, purpose);
+      checkDeliveryGrant(plan, timeline, purpose);
       if (!key || !timeline.executor || !allowsGrantAction(plan, action)) conflict();
       const command = { action, workloadId: plan.workloadId, expectedVersion: plan.assignmentVersion };
       const body = action === "BIND" ? { ...command, templateDigest: plan.template.contentDigest }
         : { ...command, bindingId: plan.bindingId };
+      if (purpose === "heartbeat") return saveGrant(path, body, key);
       const receipt = await post<DeliveryGrantReceipt>(path, body, key);
       checkDeliveryReceipt(receipt, plan, action, timeline.executor.command.paused);
       return receipt;
@@ -390,11 +419,7 @@ export function registrationClient(tenant: string, credential: string, signal: A
         checkReceipt(receipt, plan, action);
         return receipt;
       }
-      const receipt = await post<PoolGrantReceipt>(path, body, key);
-      if (receipt?.workloadId !== plan.workloadId || typeof receipt.bindingId !== "string" || !bindingID.test(receipt.bindingId) ||
-          (action !== "BIND" && receipt.bindingId !== plan.bindingId) || Object.keys(receipt).length !== 3 ||
-          receipt.status !== (action === "REVOKE" ? "REVOKED" : "ACTIVE")) throw new Error("INVALID_POOL_GRANT_RECEIPT");
-      return receipt;
+      return saveGrant(path, body, key);
     },
     async configure(data: Catalog, policy: PoolPolicy) {
       const current = data.policy;

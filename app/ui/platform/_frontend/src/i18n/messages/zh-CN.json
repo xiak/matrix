@@ -750,10 +750,48 @@
     "read": "正在读取项目变更…"
   },
   "PipelineConsole": {
+    "deliveryHeartbeat": {
+      "title": "交付就绪续报",
+      "short": "就绪续报",
+      "close": "关闭交付就绪续报",
+      "scope": "就绪续报权限",
+      "hint": "需预先在本机配置交付路径并启用池容量续报。你退出后，DevOps 可通过 {seconds} 秒的 IAM 角色会话继续上报就绪状态。",
+      "limits": "签报仅证明就绪。主干执行须另行授权，此权限不能推送、部署、审批或更改分配。",
+      "executor": "执行器 · {name}",
+      "impact": {
+        "BIND": "允许 DevOps 在你退出后继续为「{name}」续报就绪状态？",
+        "REVOKE": "撤销「{name}」的就绪续报授权？交付只读授权和池容量续报均保持不变。",
+        "RESUME": "使用现有授权恢复「{name}」的就绪续报？"
+      },
+      "revoked": "已撤销此交付路径的就绪续报授权。",
+      "changed": "分配或续报授权已变更。请关闭弹窗，刷新流水线后重新核对。",
+      "state": "签报状态",
+      "observedAt": "最近签报",
+      "states": {
+        "UNCONFIGURED": "未配置通道",
+        "INACTIVE": "未启用",
+        "WAITING_POOL": "等待池容量续报",
+        "PENDING": "等待签报",
+        "CURRENT": "签报有效",
+        "STALE": "签报已过期",
+        "PAUSED": "已暂停",
+        "BLOCKED": "续报已停止"
+      },
+      "explain": {
+        "UNCONFIGURED": "请联系平台管理员配置本机通道。已有授权仍可撤销。",
+        "INACTIVE": "启用后可在此查看最新的签名就绪状态。",
+        "WAITING_POOL": "池容量续报未启用或已失效。请在「管理执行器池」中核对「容量续报」。",
+        "PENDING": "尚未收到就绪签报，请稍后刷新。",
+        "CURRENT": "已核实此路径的就绪签名。",
+        "STALE": "最近的签报已过期，无法据此确认当前就绪状态。",
+        "PAUSED": "执行器池或此分配已暂停，暂停期间不会续报。",
+        "BLOCKED": "IAM 授权仍有效。恢复后，DevOps 会使用原授权重新登记续报。"
+      }
+    },
     "deliveryDelegation": {
       "title": "交付授权",
       "close": "关闭交付授权",
-      "assignment": "{name} · 分配版本 v{version}",
+      "assignment": "{name} · 分配版本 v{version}",
       "scope": "主干交付只读权限",
       "hint": "绑定后，即使你退出登录，DevOps 仍可通过 {seconds} 秒的 IAM 会话读取已保存的配置。",
       "package": "Go 构建入口",

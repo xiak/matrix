@@ -162,7 +162,7 @@ func run(ctx context.Context) error {
 		}
 	}
 	ledger := &mainline.Ledger{Store: repository, Actors: authorizer, Reviews: authorizer, Delegations: authorizer, PoolReader: repository, RouteReader: repository, NodeReports: probes, SalesClosed: closed,
-		Heartbeats: heartbeats, Renewals: repository, Verifications: repository, Windows: windows}
+		Heartbeats: heartbeats, Renewals: repository, Readiness: repository, Attestations: heartbeats, Verifications: repository, Windows: windows}
 	handler, err := devopshttp.NewHandler(authorizer, workflow, devopshttp.Config{
 		Mainline:      ledger,
 		SourceIngress: ingress, RunControl: runController,

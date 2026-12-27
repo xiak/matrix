@@ -64,6 +64,8 @@ type Repository interface {
 }
 
 type Ledger struct {
+	Readiness     RouteReadinessStore
+	Attestations  RouteReadinessGateway
 	RouteReader   RouteObservationReader
 	Verifications VerificationStore
 	Windows       VerificationScheduler

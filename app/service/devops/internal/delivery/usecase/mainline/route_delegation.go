@@ -2,6 +2,7 @@ package mainline
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"time"
 
@@ -24,6 +25,8 @@ type RouteObservation struct {
 }
 
 type RouteDelegationPlan struct {
+	State             string                           `json:"state,omitempty"`
+	ObservedAt        time.Time                        `json:"observedAt,omitzero"`
 	Status            string                           `json:"status"`
 	Binding           iam.WorkloadRoleBindingID        `json:"bindingId,omitempty"`
 	Workload          string                           `json:"workloadId"`
@@ -84,40 +87,58 @@ func (l Ledger) deliveryIdentity(ctx context.Context, a port.Authorization, pipe
 	return route, iam.ResourceReference{Kind: iam.ResourceDevOpsDeliveryRoute, ID: id}, nil
 }
 
-func (l Ledger) PlanRouteRole(ctx context.Context, a port.Authorization, pipeline devops.ResourceID, credential string) (RouteDelegationPlan, error) {
+func (l Ledger) PlanRouteRole(ctx context.Context, a port.Authorization, pipeline devops.ResourceID, credential string, purpose iam.Action) (RouteDelegationPlan, error) {
 	var plan RouteDelegationPlan
+	if purpose != iam.ActionDevOpsRouteDiscover && purpose != iam.ActionDevOpsRouteHeartbeat {
+		return plan, domain.ErrInvalidFlow
+	}
 	route, workload, err := l.deliveryIdentity(ctx, a, pipeline)
 	if err != nil {
 		return plan, err
 	}
-	template, err := l.Delegations.WorkloadTemplate(ctx, credential, iam.ActionDevOpsRouteDiscover)
+	template, err := l.Delegations.WorkloadTemplate(ctx, credential, purpose)
 	if err != nil {
 		return plan, err
 	}
-	resolved, err := l.exactWorkloadBinding(ctx, credential, a.TenantID, workload, template.Reference())
+	resolved, err := l.resolveWorkloadBinding(ctx, credential, a.TenantID, workload, template.Reference(), purpose)
 	if err != nil {
 		return plan, err
 	}
 	assignment := route.Assignment
 	d := assignment.Enrollment.Destination
-	plan = RouteDelegationPlan{Status: resolved.Status, Workload: workload.ID, Template: resolved.Template, Seconds: template.Spec.MaxSessionDurationSeconds, Permission: iam.ActionDevOpsRouteDiscover,
+	plan = RouteDelegationPlan{Status: resolved.Status, Workload: workload.ID, Template: resolved.Template, Seconds: template.Spec.MaxSessionDurationSeconds, Permission: purpose,
 		Project: d.ProjectID, Pipeline: pipeline, Revision: d.RevisionDigest, Version: assignment.Version, Executor: assignment.Command.ExecutorID, Profile: assignment.Command.ProfileDigest,
 		RepositoryBinding: route.BindingID, Connection: route.Pool.Connection, Package: d.Package, Repository: d.Repository, RegistryPin: d.RegistryPin, Target: assignment.Enrollment.Target}
 	if resolved.Binding != nil {
 		plan.Binding = resolved.Binding.ID
 	}
+	if purpose == iam.ActionDevOpsRouteHeartbeat {
+		plan.State = "UNCONFIGURED"
+		if l.routeConfigured(route.Pool) {
+			snapshot, err := l.Readiness.RouteStatus(ctx, route)
+			if err != nil {
+				return RouteDelegationPlan{}, err
+			}
+			plan.State, plan.ObservedAt = snapshot.display(plan.Binding)
+		}
+	}
 	return plan, nil
 }
 
-func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Authorization, pipeline devops.ResourceID, credential, key string, cmd RouteDelegationCommand) (RouteDelegationReceipt, error) {
+func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Authorization, pipeline devops.ResourceID, credential, key string, cmd RouteDelegationCommand, purpose iam.Action) (RouteDelegationReceipt, error) {
 	var empty RouteDelegationReceipt
-	bind, check := cmd.Action == "BIND", cmd.Action == "CHECK"
-	if key == "" || !poolReference(cmd.Workload, "route-") || cmd.Version == 0 || cmd.Version > devops.MaximumContractInteger ||
-		(bind && (cmd.Binding != "" || iam.ValidateDigest("templateDigest", cmd.TemplateDigest) != nil)) ||
-		(!bind && (!check && cmd.Action != "REVOKE" || cmd.TemplateDigest != "" || !poolReference(string(cmd.Binding), "wrb-"))) {
+	role, known := port.WorkloadRole(purpose)
+	if !known || role.ResourceKind() != iam.ResourceDevOpsDeliveryRoute {
 		return empty, domain.ErrInvalidFlow
 	}
-	if bind && l.SalesClosed || port.ValidateAuthorizationForRequest(activate, iam.ActionDevOpsPipelineActivate, iam.ResourcePipeline, pipeline) != nil ||
+	renewal := purpose == iam.ActionDevOpsRouteHeartbeat
+	bind, check, resume := cmd.Action == "BIND", cmd.Action == "CHECK" && purpose == iam.ActionDevOpsRouteDiscover, cmd.Action == "RESUME" && renewal
+	if key == "" || !poolReference(cmd.Workload, "route-") || cmd.Version == 0 || cmd.Version > devops.MaximumContractInteger ||
+		(bind && (cmd.Binding != "" || iam.ValidateDigest("templateDigest", cmd.TemplateDigest) != nil)) ||
+		(!bind && (!check && !resume && cmd.Action != "REVOKE" || cmd.TemplateDigest != "" || !poolReference(string(cmd.Binding), "wrb-"))) {
+		return empty, domain.ErrInvalidFlow
+	}
+	if (bind || resume) && l.SalesClosed || port.ValidateAuthorizationForRequest(activate, iam.ActionDevOpsPipelineActivate, iam.ResourcePipeline, pipeline) != nil ||
 		read.TenantID != activate.TenantID || read.Subject != activate.Subject {
 		return empty, domain.ErrPublicationDenied
 	}
@@ -128,14 +149,32 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 	if workload.ID != cmd.Workload || route.Assignment.Version != cmd.Version {
 		return empty, ErrStale
 	}
-	role, _ := port.WorkloadRole(iam.ActionDevOpsRouteDiscover)
+	var snapshot RouteHeartbeatStatus
+	if renewal {
+		if l.Readiness == nil {
+			return empty, port.ErrAuthorizationUnavailable
+		}
+		if (bind || resume) && !l.routeConfigured(route.Pool) {
+			return empty, ErrStale
+		}
+		if bind || resume {
+			snapshot, err = l.Readiness.RouteStatus(ctx, route)
+			if err != nil {
+				return empty, err
+			}
+		}
+	}
 	var binding iam.WorkloadRoleBinding
-	if !check {
+	if !check && !resume {
 		kind, action := iam.WorkloadRoleCommandUnbind, role.Unbind
 		if bind {
 			kind, action = iam.WorkloadRoleCommandBind, role.Bind
 		}
-		intent := domain.ContentDigest([]byte("matrix.devops.delivery-route.v1\x00" + workload.ID + "\x00" + key))
+		scope := "matrix.devops.delivery-route.v1"
+		if renewal {
+			scope = "matrix.devops.delivery-route.heartbeat.v1"
+		}
+		intent := domain.ContentDigest([]byte(scope + "\x00" + workload.ID + "\x00" + key))
 		requestID, err := iam.WorkloadRoleCommandRequestID(kind, intent)
 		if err != nil {
 			return empty, domain.ErrInvalidFlow
@@ -145,12 +184,21 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 			return empty, port.ErrAuthorizationUnavailable
 		}
 		if bind {
-			template, err := l.Delegations.WorkloadTemplate(ctx, credential, iam.ActionDevOpsRouteDiscover)
+			template, err := l.Delegations.WorkloadTemplate(ctx, credential, purpose)
 			if err != nil {
 				return empty, err
 			}
 			if template.ContentDigest != cmd.TemplateDigest {
 				return empty, ErrStale
+			}
+			if role.CurrentVersion() > 1 {
+				current, err := l.resolveWorkloadBinding(ctx, credential, read.TenantID, workload, template.Reference(), purpose)
+				if err != nil {
+					return empty, err
+				}
+				if current.Template != template.Reference() {
+					return empty, ErrStale
+				}
 			}
 			binding, err = l.Delegations.BindWorkloadRole(ctx, credential, iam.CreateWorkloadRoleBindingRequest{IdempotencyKey: intent, Template: template.Reference(), Authorization: request})
 			if errors.Is(err, port.ErrBindingConflict) {
@@ -178,26 +226,41 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 			if binding.ID != cmd.Binding || binding.Status != iam.WorkloadRoleBindingRevoked {
 				return empty, port.ErrAuthorizationUnavailable
 			}
+			if renewal {
+				return l.registerReadiness(ctx, route, binding, snapshot, cmd.Action, key)
+			}
 			return RouteDelegationReceipt{Workload: workload.ID, Binding: binding.ID, Status: binding.Status}, nil
 		}
 	}
 	// Do not treat a historical idempotent bind receipt as a current grant.
 	template := binding.Template
-	if check {
-		current, err := l.Delegations.WorkloadTemplate(ctx, credential, iam.ActionDevOpsRouteDiscover)
+	if check || resume {
+		current, err := l.Delegations.WorkloadTemplate(ctx, credential, purpose)
 		if err != nil {
 			return empty, err
 		}
 		template = current.Reference()
 	}
-	resolved, err := l.exactWorkloadBinding(ctx, credential, read.TenantID, workload, template)
+	resolved, err := l.resolveWorkloadBinding(ctx, credential, read.TenantID, workload, template, purpose)
 	if err != nil {
 		return empty, err
 	}
-	if resolved.Binding == nil || check && resolved.Binding.ID != cmd.Binding || bind && *resolved.Binding != binding {
+	if resolved.Binding == nil || (check || resume) && resolved.Binding.ID != cmd.Binding || bind && *resolved.Binding != binding {
 		return empty, ErrStale
 	}
 	binding = *resolved.Binding
+	if renewal {
+		if resume {
+			grant, err := l.Delegations.Authorize(ctx, port.AuthorizationRequest{Credential: credential, Action: role.Bind, Resource: workload, RequestID: "resume-" + rand.Text(), CorrelationID: read.CorrelationID})
+			if err != nil {
+				return empty, err
+			}
+			if grant.TenantID != read.TenantID || grant.Subject != read.Subject || port.ValidateAuthorizationForRequest(grant, role.Bind, iam.ResourceDevOpsDeliveryRoute, devops.ResourceID(workload.ID)) != nil {
+				return empty, domain.ErrPublicationDenied
+			}
+		}
+		return l.registerReadiness(ctx, route, binding, snapshot, cmd.Action, key)
+	}
 	receipt := RouteDelegationReceipt{Workload: workload.ID, Binding: binding.ID, Status: binding.Status}
 	status, err := l.DiscoverDeliveryRoute(ctx, route, binding)
 	switch {
