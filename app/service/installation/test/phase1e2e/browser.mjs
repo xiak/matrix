@@ -131,9 +131,9 @@ async function inspectProjectReceipt(target, timeline) {
 // in the private retention directory across detach, restart and reattachment.
 async function enterDelivery(phase) {
   phase("tenant-identity");
-  const reviewer = process.env.MATRIX_CONSOLE_ACTION === "compose-approve";
+  const reviewer = ["compose-approve", "compose-accept"].includes(process.env.MATRIX_CONSOLE_ACTION);
   const file = path.join(path.dirname(retentionPath), reviewer ? "delivery-reviewer.json" : "delivery-user.json");
-  if (process.env.MATRIX_CONSOLE_ACTION === "enroll" || reviewer) {
+  if (["enroll", "compose-approve"].includes(process.env.MATRIX_CONSOLE_ACTION)) {
     const identity = await page.evaluate(async (user) => {
       const transport = { "Matrix-Browser-Transport": "cookie" };
       const session = await (await fetch("/api/iam/v1/auth/browser-session", { headers: transport })).json();
@@ -157,6 +157,19 @@ async function enterDelivery(phase) {
       const grant = await request("policy-attachments", { target: { kind: "USER", id: account.id },
         policyId: "system.account-administrator", policyResourceVersion: 1, requestId: user + "-account-grant" }, 200);
       if (grant.accountId !== account.accountId || grant.target.id !== account.id) throw new Error("invalid tenant grant");
+      const actions = user === "reviewer"
+        ? ["devops.requirement.read", "devops.requirement.review", "devops.requirement.accept"]
+        : ["devops.requirement.read", "devops.requirement.edit"];
+      const { policy } = await request("policies", {
+        displayName: user + "-pricing", requestId: user + "-pricing-scope",
+        document: { languageVersion: "1", scope: "TENANT", statements: [{
+          sid: "pricing", effect: "ALLOW", actions,
+          resources: [{ kind: "DEVOPS_PROJECT", match: "EXACT", id: "phase1-project" }]
+        }] }
+      }, 201);
+      const plan = await request("policy-attachments", { target: { kind: "USER", id: account.id },
+        policyId: policy.id, policyResourceVersion: policy.resourceVersion, requestId: user + "-pricing-grant" }, 200);
+      if (plan.accountId !== account.accountId || plan.target.id !== account.id) throw new Error("invalid project grant");
       return { loginName, password, id: account.id };
     }, reviewer ? "reviewer" : "delivery");
     await writeFile(file, JSON.stringify(identity), { flag: "wx", mode: 0o600 });
@@ -186,6 +199,81 @@ async function enterDelivery(phase) {
   }), identity.id);
   phase("tenant-directory");
   await openDeliveryProduct(page);
+}
+
+// An approved batch cannot stand in for business acceptance. Follow the
+// exact three runs during review, again after independent quote probes.
+async function checkoutRequirement(action, candidates, phase) {
+  phase("requirement-" + action);
+  const id = "checkout-pricing";
+  const path = "/api/platform/devops/v1/projects/phase1-project/requirements/" + id;
+  const press = (name) => page.locator('button[data-action="' + name + '"]').click();
+  const expectRecord = async (method, send, state, version) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === path && r.request().method() === method),
+      send()
+    ]);
+    if (!state) {
+      assert.equal(response.status(), 409);
+      report.execution.earlyAcceptance = response.status();
+      return;
+    }
+    assert.equal(response.status(), 200);
+    const result = await response.json();
+    assert.equal(result.projectId, "phase1-project");
+    assert.equal(result.id, id);
+    assert.equal(result.version, version);
+    assert.equal(result.state, state);
+    assert.equal(result.changes.length, candidates.length);
+    const article = page.locator('article[data-requirement-state="' + state + '"][data-requirement-version="' + version + '"]');
+    await article.waitFor();
+    for (const {pipelineId, runId} of candidates) {
+      const link = result.changes.find((c) => c.pipelineId === pipelineId && c.runId === runId);
+      assert.match(link.inputDigest, /^sha256:[a-f0-9]{64}$/);
+      assert.equal(await article.locator('[data-run-id="' + runId + '"][data-pipeline-id="' + pipelineId + '"]').count(), 1);
+    }
+    if (state === "DRAFT") {
+      assert.equal(result.actor, result.owner);
+      assert.equal(await article.locator('button[data-action="APPROVE"]').isDisabled(), action === "SAVE");
+    } else {
+      assert.notEqual(result.actor, result.owner);
+    }
+    report.execution.requirement = { state, version, changes: result.changes.length };
+  };
+  const decide = (name, reason, state, version) => expectRecord("POST", async () => {
+    await press(name);
+    await page.locator('input[name="requirement-reason"]').fill(reason);
+    await page.locator('button[data-confirm="' + name + '"]').click();
+  }, state, version);
+  await press("requirements");
+  if (action === "SAVE") {
+    await press("new-requirement");
+    const fields = {
+      "requirement-id": id, title: "Checkout quote adjustments", release: "checkout-1",
+      plannedAt: new Date(Date.now() + 3600000).toISOString().slice(0, 16),
+      design: "Change the freight, packing and tax quotes as one release.",
+      criteria: "For 12345, verify freight 0, packing 150 and tax 1018 on the deployed revisions."
+    };
+    for (const [name, value] of Object.entries(fields)) await page.locator('[name="' + name + '"]').fill(value);
+    await page.locator('select[name="risk"]').selectOption("HIGH");
+    await press("choose-changes");
+    for (const {pipelineId, runId} of candidates) {
+      await page.locator('dialog[open] [data-pipeline-id="' + pipelineId + '"][data-run-id="' + runId + '"] input[type="checkbox"]').check();
+    }
+    await press("apply-changes");
+    await expectRecord("POST", () => press("SAVE"), "DRAFT", 1);
+    return;
+  }
+  const open = () => page.locator('[data-requirement-id="' + id + '"] button[data-action="open-requirement"]').click();
+  if (action === "APPROVE") {
+    await expectRecord("GET", open, "DRAFT", 1);
+    await decide("APPROVE", "Reviewed quote criteria and all three source changes", "REVIEWED", 2);
+    await decide("ACCEPT", "Deployment receipts are still outstanding");
+    return;
+  }
+  assert.equal(action, "ACCEPT");
+  await expectRecord("GET", open, "REVIEWED", 2);
+  await decide("ACCEPT", "Checked all three live quotes and OCI identities", "ACCEPTED", 3);
 }
 
 // Use the real graph editor and two independent IAM sessions. Only sanitized
@@ -237,7 +325,7 @@ async function jointRelease(action, phase) {
   }
   const [response] = await Promise.all([observed("GET"), press(task ? "review-compose" : "compose")]);
   const states = { "compose-arm":"EMPTY", "compose-start":"ARMED", "compose-approve":"WAITING_APPROVAL",
-    "compose-release":"APPROVED", "compose-verify":"SUCCEEDED" };
+    "compose-release":"APPROVED", "compose-verify":"SUCCEEDED", "compose-accept":"SUCCEEDED" };
   const view = await accept(response, states[action]);
   if (task) {
     assert.equal(view.version, task.version);
@@ -286,7 +374,7 @@ async function jointRelease(action, phase) {
   assert.equal(new Set(view.candidates.map((r) => r.manifestDigest)).size, 3);
   assert.ok(view.candidates.some((r) => r.attempt > 1));
   for (const c of view.candidates) {
-    assert.equal(c.phase, action === "compose-verify" ? "DEPLOYED" : "PUBLISHED");
+    assert.equal(c.phase, ["compose-verify", "compose-accept"].includes(action) ? "DEPLOYED" : "PUBLISHED");
     assert.match(c.manifestDigest, /^sha256:[a-f0-9]{64}$/);
     assert.equal(c.deploymentId, c.pipelineId.replace("-pipeline", "-deploy"));
   }
@@ -330,12 +418,21 @@ async function jointRelease(action, phase) {
     assert.equal(released.digest, view.digest);
     report.execution.batch = released.digest;
   } else {
-    assert.equal(action, "compose-verify");
+    assert.ok(["compose-verify", "compose-accept"].includes(action));
     assert.equal(view.steps.filter((s) => s.state === "SUCCEEDED").length, 6);
     assert.equal(view.steps.filter((s) => s.state === "SKIPPED").length, 1);
     report.execution.batch = view.digest;
     report.execution.members = view.candidates.length;
     report.execution.manifests = view.candidates.map((c) => c.manifestDigest).sort();
+  }
+  const decision = { "compose-start": "SAVE", "compose-approve": "APPROVE", "compose-accept": "ACCEPT" }[action];
+  if (decision) {
+    await press("back");
+    if (task) {
+      await page.locator("[data-review-status]").waitFor();
+      await press("back");
+    }
+    await checkoutRequirement(decision, view.candidates, phase);
   }
   phase(action);
 }

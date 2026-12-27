@@ -1148,6 +1148,18 @@ verify_shared_pool() {
   jq -es --slurpfile batch "$work/evidence/compose-verify/report.json" \
     '([.[].manifestDigest] | sort) == $batch[0].execution.manifests' "$work/evidence/"{freight,packing,tax}.json >/dev/null
   echo 'PASS deployed OCI receipts match the reviewed multi-repository batch'
+  MATRIX_CONSOLE_ACTION=compose-accept selection_browser compose-accept dynamic-reopened
+  jq -es '([.[].execution.batch] | unique | length)==1 and
+    .[0].execution.requirement=={state:"DRAFT", version:1, changes:3} and
+    .[1].execution.requirement=={state:"REVIEWED", version:2, changes:3} and .[1].execution.earlyAcceptance==409 and
+    .[2].execution.requirement=={state:"ACCEPTED", version:3, changes:3}' "$work/evidence/"compose-{start,approve,accept}/report.json >/dev/null
+  [[ "$(delivery_sql "SELECT string_agg(action,',' ORDER BY version) FROM delivery.requirement_revisions
+    WHERE tenant_id='organization-default' AND project_id='phase1-project' AND requirement_id='checkout-pricing'")" == SAVE,APPROVE,ACCEPT ]]
+  delivery_sql "SELECT acceptance FROM delivery.requirement_revisions WHERE tenant_id='organization-default'
+    AND project_id='phase1-project' AND requirement_id='checkout-pricing' AND version=3" |
+    jq -e --slurpfile batch "$work/evidence/compose-verify/report.json" \
+      '([.[].manifestDigest] | sort) == $batch[0].execution.manifests and ([.[].operationId] | unique | length)==3' >/dev/null
+  echo 'PASS independent business review rejected early acceptance and retained the three verified deployment receipts'
   [[ "$(jq -rs '[.[].manifestDigest] | unique | length' "$work/evidence/"{freight,packing,tax}.json)" == 3 ]]
   [[ "$(awk '$1=="manifest-put" {n++} END{print n+0}' "$delivery/watcher-log")" -eq "$((before_puts+3))" ]]
   for _ in $(seq 1 70); do
