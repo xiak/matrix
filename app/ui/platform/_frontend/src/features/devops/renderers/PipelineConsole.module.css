@@ -149,7 +149,7 @@
 .delegationDetails summary:hover { color: var(--xiak-color-accent-text); }
 .delegationDetails code { user-select: all; font-size: var(--xiak-font-size-small); }
 .verificationHeading, .verificationButtons { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; }
-.delegationScope:is([data-pool-purpose], [data-build-purpose]) > [role="status"].delegationNotice { min-height: 2.25rem; align-items: center; }
+.delegationScope:is([data-pool-purpose], [data-build-purpose], [data-publication-purpose]) > [role="status"].delegationNotice { min-height: 2.25rem; align-items: center; }
 .verificationButtons { justify-content: flex-end; }
 .verificationActions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
 .verificationActions details { grid-area: 1 / 1 / 2 / -1; border: 0; padding: 0; }
@@ -186,7 +186,11 @@
 }
 .deliveryScope code { font-size: var(--xiak-font-size-small); }
 .executor .delegationScope .poolHeading { flex-wrap: wrap; }
-.executor [data-build-purpose] .poolHeading { flex-wrap: nowrap; }
+.executor :is([data-build-purpose], [data-publication-purpose]) .poolHeading { flex-wrap: nowrap; }
+@container (max-width: 64rem) {
+  .deliveryActions .full { display: none; }
+  .deliveryActions .compact { display: inline; }
+}
 @container (max-width: 32rem) {
   .context .executor {
     width: 100%;
@@ -206,7 +210,11 @@
   .executor > button, .executor .delegation > button { min-height: max(44px, 2.25rem); }
   .executor .delegation > button { padding-inline: 0; }
 }
-@container (max-width: 14.5rem) {
+@container (max-width: 26rem) {
+  .deliveryActions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .deliveryActions .delegation > button { width: 100%; justify-content: flex-start; }
+}
+@container (max-width: 12rem) {
   .deliveryActions .delegation > button > svg { display: none; }
 }
 .config {

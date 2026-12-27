@@ -76,7 +76,7 @@ func TestConfirmRecoversLostResponseAndFailsClosedOnChangedContent(t *testing.T)
 	input := publication(pin)
 	// Use the fixture transport only for this ephemeral test port.
 	var sent atomic.Int32
-	r := &Registry{client: server.Client(), destination: input.Destination, origin: server.URL, prefix: "/v2/team/sum/", writer: []byte("publish"), reader: []byte("reader"),
+	r := &Registry{client: server.Client(), destination: input.Destination, origin: server.URL, prefix: "/v2/team/sum/", reader: []byte("reader"),
 		manifestSent: func(digest string) {
 			if digest != domain.ContentDigest([]byte("manifest")) {
 				t.Errorf("unexpected manifest write %s", digest)
@@ -92,8 +92,22 @@ func TestConfirmRecoversLostResponseAndFailsClosedOnChangedContent(t *testing.T)
 	if r.Confirm(ctx, input, image, false) == nil || writes != 0 {
 		t.Fatal("missing accepted")
 	}
+	if err := r.Confirm(ctx, input, image, true); err == nil || writes != 0 {
+		t.Fatal("read grant authorized a write")
+	}
+	var grants int
+	r.obtainWriter = func() ([]byte, error) { grants++; return bytes.Repeat([]byte("w"), 32), nil }
 	if err := r.Confirm(ctx, input, image, true); err != nil {
 		t.Fatal(err)
+	}
+	if grants != 1 {
+		t.Fatal("writer not obtained once")
+	}
+	clear(r.writer)
+	r.writer = nil
+	r.obtainWriter = func() ([]byte, error) {
+		t.Fatal("writer recovered without confirmed absence")
+		return nil, ErrUntrusted
 	}
 	if err := r.Confirm(ctx, input, image, true); err != nil || writes != 3 {
 		t.Fatal("non-idempotent replay", writes, err)

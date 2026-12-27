@@ -829,6 +829,26 @@
       },
       "mismatch": "The routes differ or both grants use the same binding ID. Check both grants again."
     },
+    "deliveryPublication": {
+      "title": "Publication access",
+      "short": "Publish roles",
+      "close": "Close publication access",
+      "scope": "These independent grants apply only to this Zot repository. Both use {seconds}-second IAM sessions. Neither permits deployment.",
+      "read": {
+        "title": "Verify digests",
+        "description": "Compare the digest in the repository with the digest from this build.",
+        "BIND": "Allow digest verification without granting write access.",
+        "REVOKE": "Revoking read access prevents verification. Write access is unchanged."
+      },
+      "write": {
+        "title": "Write artifacts",
+        "description": "Write the build output to the repository. Publication still requires independent verification.",
+        "BIND": "Allow writes to the Zot repository above. Digest verification requires a separate read grant.",
+        "REVOKE": "Block further writes. Retaining read access allows verification of the original digest."
+      },
+      "readOnly": "Read access allows verification of the original digest. Further writes are blocked.",
+      "mismatch": "The routes differ or both grants use the same binding ID. Check both grants again."
+    },
     "poolVerification": {
       "title": "MR verification access",
       "close": "Close MR verification access",
@@ -1125,6 +1145,7 @@
     "checkCompleted": "Check finished",
     "buildAttempts": "Build attempts",
     "noReceipt": "No receipt for this stage",
+    "publicationPending": "The artifact is unavailable until its digest is verified. Read access still allows verification after write access is revoked.",
     "identifiers": "Trace identifiers",
     "sourceRun": "Replayed from",
     "head": "Head commit",
@@ -1137,7 +1158,7 @@
     "NOT_ENROLLED": "Not enrolled",
     "AWAITING_MERGE": "Awaiting evidence",
     "JOINT_RELEASE_PENDING": "Joint release pending",
-    "PUBLICATION_AUTHORIZATION_REQUIRED": "Awaiting publish grant",
+    "PUBLICATION_AUTHORIZATION_REQUIRED": "Awaiting grant check",
     "EXECUTOR_PAUSED": "Executor paused",
     "EXECUTOR_OFFLINE": "Executor offline",
     "EXECUTOR_NOT_READY": "Executor not ready",
@@ -1168,7 +1189,7 @@
       "NOT_ENROLLED": "Automatic publication is off for this revision.",
       "AWAITING_MERGE": "Checks passed. No matching mainline merge and push evidence is in the current window.",
       "JOINT_RELEASE_PENDING": "Artifact published. Deployment is on hold until the batch is released in the flow editor.",
-      "PUBLICATION_AUTHORIZATION_REQUIRED": "The mainline build is complete. The artifact has not been published to Zot. Publishing requires a separate grant.",
+      "PUBLICATION_AUTHORIZATION_REQUIRED": "The build is complete. The artifact has not been published to Zot. If you already granted access, wait for the next signed readiness report.",
       "EXECUTOR_PAUSED": "The executor has paused new work.",
       "EXECUTOR_OFFLINE": "Waiting for the executor to reconnect.",
       "EXECUTOR_NOT_READY": "The executor is not ready for new work.",

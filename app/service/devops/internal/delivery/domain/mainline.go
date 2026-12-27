@@ -56,19 +56,24 @@ func (q BuildRequest) Result(b *BuildEvidence) Transition {
 	}
 	c := q.change(Built)
 	c.Build = b
+	c.BuildScope = buildScope(q.Challenge, q.Candidate)
 	return c
+}
+func (c Candidate) matchesSource(s MainlineSource, r DeliveryRoute) bool {
+	a := r.Assignment
+	return !(c.RunID != s.Run.ID || c.Input != s.Run.InputDigest || c.Binding != r.BindingDigest || c.Binding != s.Binding.ContentDigest ||
+		r.BindingID != s.Binding.Metadata.ID || r.RevisionID != s.Run.Input.PipelineRevisionID || r.Pool.Connection != s.Connection.Metadata.ID ||
+		c.Revision != a.Command.Revision || c.Base != s.Run.Input.Change.TrustedBaseCommit || c.Head != s.Run.Input.Change.HeadCommit ||
+		c.Number != s.Run.Input.Change.Number || s.Run.Replay != nil ||
+		AuthorizeMainline(a.Enrollment.Destination, s.Run, s.Pipeline, s.Binding, s.Connection) != nil ||
+		SelectMerge(s.Run, c.Commit, []string{c.Base, c.Head}) != nil)
 }
 func (q BuildRequest) Valid(r DeliveryRoute, now time.Time) bool {
 	c, s := q.Candidate, q.Source
 	a := r.Assignment
 	if q.PoolVersion == 0 || q.Version < 1 || q.Version > 5 || q.Proof.Verify(r, q.Challenge, now) != nil ||
 		devops.ValidateDigest("claim", q.ClaimDigest) != nil || devops.ValidateDigest("receipt", q.ReceiptDigest) != nil || q.ClaimDigest == q.ReceiptDigest ||
-		c.RunID != s.Run.ID || c.Input != s.Run.InputDigest || c.Binding != r.BindingDigest || c.Binding != s.Binding.ContentDigest ||
-		r.BindingID != s.Binding.Metadata.ID || r.RevisionID != s.Run.Input.PipelineRevisionID || r.Pool.Connection != s.Connection.Metadata.ID ||
-		c.Revision != a.Command.Revision || c.Base != s.Run.Input.Change.TrustedBaseCommit || c.Head != s.Run.Input.Change.HeadCommit ||
-		c.Number != s.Run.Input.Change.Number || s.Run.Replay != nil ||
-		AuthorizeMainline(a.Enrollment.Destination, s.Run, s.Pipeline, s.Binding, s.Connection) != nil ||
-		SelectMerge(s.Run, c.Commit, []string{c.Base, c.Head}) != nil {
+		!c.matchesSource(s, r) {
 		return false
 	}
 	if q.Claim == nil {
@@ -182,15 +187,16 @@ type Delivery struct {
 }
 
 type Transition struct {
-	Handoff   Handoff           `json:"handoff,omitzero"`
-	RunID     devops.ResourceID `json:"runId"`
-	Commit    string            `json:"mergeCommit"`
-	Inventory *GoInventory      `json:"inventory,omitempty"`
-	Expected  uint64            `json:"expectedVersion"`
-	Phase     DeliveryPhase     `json:"phase"`
-	Artifact  *ArtifactVersion  `json:"artifact,omitempty"`
-	Task      string            `json:"buildTask,omitempty"`
-	Build     *BuildEvidence    `json:"build,omitempty"`
+	Handoff    Handoff           `json:"handoff,omitzero"`
+	RunID      devops.ResourceID `json:"runId"`
+	Commit     string            `json:"mergeCommit"`
+	Inventory  *GoInventory      `json:"inventory,omitempty"`
+	Expected   uint64            `json:"expectedVersion"`
+	Phase      DeliveryPhase     `json:"phase"`
+	Artifact   *ArtifactVersion  `json:"artifact,omitempty"`
+	BuildScope string            `json:"buildScope,omitempty"`
+	Task       string            `json:"buildTask,omitempty"`
+	Build      *BuildEvidence    `json:"build,omitempty"`
 }
 
 type SignedTransition struct {
@@ -225,7 +231,7 @@ func (d Delivery) Claimable(now time.Time) bool {
 	case Pending, BuildFailed, PublishFailed:
 		return true
 	case Publishing, Building:
-		return !now.Before(d.LeaseUntil)
+		return !d.LeaseUntil.IsZero() && !now.Before(d.LeaseUntil)
 	default:
 		return false
 	}
@@ -236,9 +242,10 @@ func (d Delivery) Advance(e Enrollment, change Transition, now time.Time) (Deliv
 	if e.Validate() != nil || c.Revision != e.Destination.RevisionDigest || now.IsZero() || now.Before(d.ObservedAt) ||
 		change.RunID != c.RunID || change.Commit != c.Commit || change.Expected != d.Version ||
 		(change.Artifact != nil) != (change.Phase == Published) ||
+		change.BuildScope != "" && (change.Phase != Built || devops.ValidateDigest("scope", change.BuildScope) != nil) ||
 		(change.Build != nil) != (change.Phase == Built) || change.Build != nil && (change.Task == "" || !change.Build.Valid()) ||
 		change.Task != "" && (devops.ValidateDigest("buildTask", change.Task) != nil || change.Handoff != (Handoff{}) ||
-			(change.Phase != Building && change.Phase != Built && change.Phase != BuildFailed && change.Phase != Superseded)) ||
+			(change.Phase != Building && change.Phase != Built && change.Phase != BuildFailed && change.Phase != Superseded && change.Phase != Publishing && change.Phase != Published)) ||
 		change.Inventory != nil && (change.Phase != Published || change.Inventory.Validate() != nil) {
 		return Delivery{}, ErrPublicationDenied
 	}
@@ -261,7 +268,21 @@ func (d Delivery) Advance(e Enrollment, change Transition, now time.Time) (Deliv
 		next.LeaseUntil = now.UTC().Add(time.Duration(devops.FixedRunTimeoutSeconds+30) * time.Second)
 		return next, nil
 	}
-	if !now.Before(d.LeaseUntil) {
+	// A service publication is fenced by the committed intent, never by
+	// an expired human lease. A timeout leaves only that intent recoverable.
+	if d.Phase == Built {
+		if change.Phase != Publishing || change.Task == "" || d.Build == nil || !d.Build.Valid() || !d.LeaseUntil.IsZero() {
+			return Delivery{}, ErrPublicationDenied
+		}
+		next.Build = nil
+		return next, nil
+	}
+	serviceIntent := d.Phase == Publishing && d.LeaseUntil.IsZero()
+	if serviceIntent && (change.Phase != Published || change.Task == "" || change.Inventory == nil) ||
+		!serviceIntent && change.Task != "" && (change.Phase == Publishing || change.Phase == Published) {
+		return Delivery{}, ErrPublicationDenied
+	}
+	if !serviceIntent && !now.Before(d.LeaseUntil) {
 		return Delivery{}, ErrPublicationDenied
 	}
 	switch change.Phase {

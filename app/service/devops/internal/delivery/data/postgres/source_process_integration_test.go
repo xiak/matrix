@@ -121,7 +121,7 @@ func TestProjectChangesRecoverWithGiteaAndIAM(t *testing.T) {
 
 func exerciseSourceProcess(t *testing.T, environment string) {
 	t.Helper()
-	delivery := environment == deliveryBuildDSN
+	delivery := environment == deliveryBuildDSN || environment == deliveryPublicationDSN
 	sandbox := delivery || environment == repairSlotDSN || environment == idleSlotDSN || environment == lostSlotDSN
 	adminDSN := os.Getenv(environment)
 	if adminDSN == "" {
@@ -571,6 +571,9 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 				idle:     environment == idleSlotDSN, loseFirst: environment == lostSlotDSN,
 				verificationRoute: slotClient, workerDSN: workerDSN, archiveRoot: archiveRoot, run: completed,
 			}
+			if environment == deliveryPublicationDSN {
+				g.publication = &publicationFault{}
+			}
 			installation.signed = g
 			if sandbox {
 				g.socket = requiredExecutionProcessSocket(t)
@@ -699,6 +702,9 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 				if live.builds != "" {
 					env = append(env, "MATRIX_DEVOPS_DELIVERY_BUILD_DIRECTORY="+live.builds)
 				}
+				if live.publication != "" {
+					env = append(env, "MATRIX_DEVOPS_DELIVERY_PUBLICATION_DIRECTORY="+live.publication)
+				}
 				child := start(apiBinary, env)
 				live.api = child
 				origin := "http://" + address
@@ -711,8 +717,12 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 			expectedReports := 1
 			if sandbox {
 				expectedReports = 2
+				expectedArtifacts := 0
+				if environment == deliveryPublicationDSN {
+					expectedArtifacts = 1
+				}
 				var affected, checks, artifacts int
-				if err := admin.QueryRow(ctx, `SELECT (SELECT count(*) FROM delivery.build_receipts),(SELECT count(*) FROM delivery.check_receipts),(SELECT count(*) FROM delivery.artifact_versions)`).Scan(&affected, &checks, &artifacts); err != nil || affected != 2 || checks != 2 || artifacts != 0 {
+				if err := admin.QueryRow(ctx, `SELECT (SELECT count(*) FROM delivery.build_receipts),(SELECT count(*) FROM delivery.check_receipts),(SELECT count(*) FROM delivery.artifact_versions)`).Scan(&affected, &checks, &artifacts); err != nil || affected != 2 || checks != 2 || artifacts != expectedArtifacts {
 					t.Fatalf("invalid dual head evidence %d/%d/%d: %v", affected, checks, artifacts, err)
 				}
 			} else {
@@ -742,6 +752,16 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 
 		}
 		if sandbox || environment == heartbeatProcessDSN || environment == signedSlotDSN {
+			if environment == deliveryPublicationDSN {
+				var n, sessions, stored int
+				if err := admin.QueryRow(ctx, `SELECT count(*),count(DISTINCT d.document#>>'{subject,roleSession,sessionId}'),(SELECT count(*) FROM delivery.artifact_versions)
+ FROM delivery.mainline_history h JOIN iam.authorization_decisions d ON h.tenant_id=d.tenant_id AND h.decision_id=d.id
+ WHERE d.allowed AND d.document->>'requestId'=h.request_id
+ AND ((h.version=3 AND h.phase='PUBLISHING' AND d.action_name='devops.delivery-route.publication.write') OR
+ (h.version=4 AND h.phase='PUBLISHED' AND d.action_name='devops.delivery-route.publication.read'))`).Scan(&n, &sessions, &stored); err != nil || n != 2 || sessions != 2 || stored != 1 {
+					t.Fatalf("publication decision or artifact mismatch %d %d %d: %v", n, sessions, stored, err)
+				}
+			}
 			if sandbox {
 				var decisions, sessions int
 				e := admin.QueryRow(ctx, `SELECT count(*),count(DISTINCT document#>>'{subject,roleSession,sessionId}') FROM iam.authorization_decisions WHERE allowed AND action_name='devops.delivery-route.heartbeat'`).Scan(&decisions, &sessions)
@@ -1311,7 +1331,7 @@ func verifyRenewal(t *testing.T, ctx context.Context, live *nodeProbeProcesses, 
 		var plan mainline.PoolDelegationPlan
 		raw := call(http.MethodGet, endpoint(), operator, nil, 200)
 		if json.Unmarshal(raw, &plan) != nil || plan.Workload != id || plan.Permission != iamv1.ActionDevOpsExecutorPoolHeartbeat ||
-			plan.Seconds != 60 || plan.Template.ID != "devops.executor-pool-heartbeat" || plan.Template.Version != 6 || plan.State != state ||
+			plan.Seconds != 60 || plan.Template.ID != "devops.executor-pool-heartbeat" || plan.Template.Version != 7 || plan.State != state ||
 			plan.ObservedAt.IsZero() == (state == "CURRENT" || state == "STALE") || bytes.Contains(raw, []byte("credential")) {
 			t.Fatalf("heartbeat expected %s got %s", state, plan.State)
 		}
@@ -1502,7 +1522,7 @@ func verifyRouteDelegation(t *testing.T, ctx context.Context, iamAPI, pipelinePa
 			plan.Connection != sourceProcessConnectionID || plan.Executor != assignment.ExecutorID || plan.Profile != assignment.ProfileDigest ||
 			plan.Revision != assignment.Revision || plan.Version != version || plan.Repository != "team/freight" || plan.Package != "" || !bytes.Contains(raw, []byte(`"package":""`)) ||
 			plan.Target != target || target.Deployment == "" || plan.Seconds != 60 || plan.Permission != iamv1.ActionDevOpsRouteDiscover ||
-			plan.Template.ID != "devops.delivery-route-observer" || plan.Template.Version != 3 || !strings.HasPrefix(plan.Workload, "route-") ||
+			plan.Template.ID != "devops.delivery-route-observer" || plan.Template.Version != 4 || !strings.HasPrefix(plan.Workload, "route-") ||
 			(state == "ACTIVE") != (plan.Binding != "") || bytes.Contains(raw, []byte("credential")) {
 			t.Fatal("unexpected delivery plan", state, version)
 		}
@@ -1639,31 +1659,41 @@ func awaitRouteReport(t *testing.T, ctx context.Context, repo *devopspostgres.Co
 	}
 }
 
-func verifyBuildGrants(t *testing.T, path, actor, foreign string, route domain.DeliveryRoute, call func(string, string, string, any, int) []byte, grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment) {
+func verifyTaskGrants(t *testing.T, path, actor, foreign string, route domain.DeliveryRoute, call func(string, string, string, any, int) []byte, grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment, family string) {
 	t.Helper()
 	id, _ := route.ID()
 	var previous iamv1.WorkloadRoleBindingID
-	for _, item := range []struct {
+	type purpose struct {
 		name                 string
 		effect, bind, unbind iamv1.Action
-	}{
+	}
+	version := uint64(2)
+	roles := []purpose{
 		{"claim", iamv1.ActionDevOpsRouteBuildClaim, iamv1.ActionDevOpsRouteBuildClaimBind, iamv1.ActionDevOpsRouteBuildClaimUnbind},
 		{"receipt", iamv1.ActionDevOpsRouteBuildReceipt, iamv1.ActionDevOpsRouteBuildReceiptBind, iamv1.ActionDevOpsRouteBuildReceiptUnbind},
-	} {
-		endpoint := path + "/delivery-build-" + item.name
+	}
+	if family == "publication" {
+		version = 1
+		roles = []purpose{
+			{"read", iamv1.ActionDevOpsRoutePublicationRead, iamv1.ActionDevOpsRoutePublicationReadBind, iamv1.ActionDevOpsRoutePublicationReadUnbind},
+			{"write", iamv1.ActionDevOpsRoutePublicationWrite, iamv1.ActionDevOpsRoutePublicationWriteBind, iamv1.ActionDevOpsRoutePublicationWriteUnbind},
+		}
+	}
+	for _, item := range roles {
+		endpoint := path + "/delivery-" + family + "-" + item.name
 		read := func(status string) mainline.RouteDelegationPlan {
 			var plan mainline.RouteDelegationPlan
 			raw := call(http.MethodGet, endpoint, actor, nil, 200)
 			if json.Unmarshal(raw, &plan) != nil || plan.Status != status || plan.Workload != id || plan.Permission != item.effect || plan.Version != route.Assignment.Version ||
-				plan.Pipeline != route.Assignment.Pipeline || plan.Template.Version != 1 || plan.Seconds != 60 || plan.State != "" || bytes.Contains(raw, []byte("credential")) {
-				t.Fatal("unexpected build consent", item.name)
+				plan.Pipeline != route.Assignment.Pipeline || plan.Template.Version != version || plan.Seconds != 60 || plan.State != "" || bytes.Contains(raw, []byte("credential")) {
+				t.Fatal("unexpected task consent", family, item.name)
 			}
 			return plan
 		}
 		plan := read("UNBOUND")
 		cmd := mainline.RouteDelegationCommand{Action: "BIND", Version: plan.Version, Workload: id, TemplateDigest: plan.Template.ContentDigest}
 		call(http.MethodPost, endpoint, actor, cmd, 403)
-		grant("proof-build-"+item.name, iamv1.PolicyStatement{SID: item.name, Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{item.bind, item.unbind}, Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsDeliveryRoute, Match: iamv1.PolicyResourceExact, ID: id}}})
+		grant("proof-"+family+"-"+item.name, iamv1.PolicyStatement{SID: item.name, Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{item.bind, item.unbind}, Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsDeliveryRoute, Match: iamv1.PolicyResourceExact, ID: id}}})
 		call(http.MethodPost, endpoint, foreign, cmd, 409)
 		wrong := cmd
 		wrong.Version++
@@ -1671,7 +1701,7 @@ func verifyBuildGrants(t *testing.T, path, actor, foreign string, route domain.D
 		for range 2 {
 			var receipt mainline.RouteDelegationReceipt
 			if json.Unmarshal(call(http.MethodPost, endpoint, actor, cmd, 200), &receipt) != nil || receipt.Status != iamv1.WorkloadRoleBindingActive || receipt.Workload != id || receipt.Observation != nil || receipt.Verification != "" || receipt.Binding == "" || receipt.Binding == previous || read("ACTIVE").Binding != receipt.Binding {
-				t.Fatal("invalid build grant", item.name)
+				t.Fatal("invalid task grant", family, item.name)
 			}
 		}
 		bound := read("ACTIVE")
@@ -1747,7 +1777,7 @@ func exerciseRouteReadiness(t *testing.T, ctx context.Context, iamAPI, pipelineP
 		var plan mainline.RouteDelegationPlan
 		raw := call(http.MethodGet, endpoint, actor, nil, 200)
 		if json.Unmarshal(raw, &plan) != nil || plan.Version != version || plan.Pipeline != sourceProcessPipelineID || plan.Profile != profile.Digest() || plan.Repository != profile.Repository ||
-			plan.Template.ID != "devops.delivery-route-heartbeat" || plan.Template.Version != 2 || plan.Seconds != 60 ||
+			plan.Template.ID != "devops.delivery-route-heartbeat" || plan.Template.Version != 3 || plan.Seconds != 60 ||
 			plan.Permission != iamv1.ActionDevOpsRouteHeartbeat || plan.State != state || plan.Status == "ACTIVE" != (state != "INACTIVE") ||
 			(plan.Binding != "") != (plan.Status == "ACTIVE") || plan.ObservedAt.IsZero() == (state == "CURRENT" || state == "STALE") || bytes.Contains(raw, []byte("credential")) {
 			t.Fatal("unexpected ready state", plan.Status, plan.State, plan.Version, state, version)
@@ -1838,8 +1868,8 @@ func exerciseRouteReadiness(t *testing.T, ctx context.Context, iamAPI, pipelineP
 			t.Fatal("lost readiness grant")
 		}
 		var current mainline.Timeline
-		if json.Unmarshal(call(http.MethodGet, pipelinePath+"/delivery", actor, nil, 200), &current) != nil || current.Executor == nil || current.Executor.Online || current.Executor.Ready || len(current.Artifacts) != 0 {
-			t.Fatal("service renewed a legacy user path or published an artifact")
+		if json.Unmarshal(call(http.MethodGet, pipelinePath+"/delivery", actor, nil, 200), &current) != nil || current.Executor == nil || current.Executor.Online || current.Executor.Ready || !slices.Equal(current.Artifacts, live.confirmed) {
+			t.Fatal("readiness changed the user path or the exact authorized artifact list")
 		}
 		cmd.Expected, cmd.Paused = 1, true
 		call(http.MethodPost, pipelinePath+"/executor", actor, cmd, 200)
@@ -2007,7 +2037,7 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 		if live != nil {
 			signedPath, endReadiness = exerciseRouteReadiness(t, ctx, iamAPI, pipelinePath, operator, foreign, repo, call, grant, profile, cmd, live, key)
 			if g.delivery {
-				verifyBuildGrants(t, pipelinePath, operator, foreign, signedPath, call, grant)
+				verifyTaskGrants(t, pipelinePath, operator, foreign, signedPath, call, grant, "build")
 			}
 			renewal = bindOne("/pool-heartbeat", "proof-slot-renewal", iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind)
 			if renewal.Binding == claim.Binding || renewal.Binding == receipt.Binding {
@@ -2059,6 +2089,9 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 				actor := loginAgain()
 				verifyBuiltWorkbench(t, pipelinePath, actor, call)
 				verifyBuildRevocation(t, pipelinePath, actor, call)
+				if g.publication != nil {
+					live.confirmed = []domain.ArtifactVersion{g.publication.exercise(t, ctx, live.root, signedPath, pipelinePath, actor, foreign, call, grant)}
+				}
 				endReadiness(actor)
 				return
 			}

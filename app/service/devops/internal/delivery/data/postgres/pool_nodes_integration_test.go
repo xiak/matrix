@@ -30,16 +30,21 @@ import (
 // Each lane requires a clean disposable authority and an isolated, eligible
 // Docker/runsc engine. Never send these gates to a shared Docker socket.
 const (
-	deliveryBuildDSN = "MATRIX_DEVOPS_DELIVERY_BUILD_PROCESS_TEST_DSN"
-	idleSlotDSN      = "MATRIX_DEVOPS_IDLE_SLOT_PROCESS_TEST_DSN"
-	repairSlotDSN    = "MATRIX_DEVOPS_REPAIR_SLOT_PROCESS_TEST_DSN"
-	lostSlotDSN      = "MATRIX_DEVOPS_LOST_SLOT_PROCESS_TEST_DSN"
+	deliveryPublicationDSN = "MATRIX_DEVOPS_DELIVERY_PUBLICATION_PROCESS_TEST_DSN"
+	deliveryBuildDSN       = "MATRIX_DEVOPS_DELIVERY_BUILD_PROCESS_TEST_DSN"
+	idleSlotDSN            = "MATRIX_DEVOPS_IDLE_SLOT_PROCESS_TEST_DSN"
+	repairSlotDSN          = "MATRIX_DEVOPS_REPAIR_SLOT_PROCESS_TEST_DSN"
+	lostSlotDSN            = "MATRIX_DEVOPS_LOST_SLOT_PROCESS_TEST_DSN"
 )
 
 // Requires an independent Gitea reviewer and the same isolated runsc
 // engine as the MR gate. The installation has no registry or hosting keys.
 func TestDelegatedMainlineBuildWithGiteaAndIAM(t *testing.T) {
 	exerciseSourceProcess(t, deliveryBuildDSN)
+}
+
+func TestDelegatedPublicationWithZotGiteaAndIAM(t *testing.T) {
+	exerciseSourceProcess(t, deliveryPublicationDSN)
 }
 
 func TestDelegatedPoolBuildWithGiteaAndIAM(t *testing.T) {
@@ -74,6 +79,7 @@ type poolInstallation struct {
 // The takeover gate drives two wire clients for a cancellation. The
 // business gates run the actual node process with a dedicated sandbox.
 type signedSlotGate struct {
+	publication     *publicationFault
 	delivery        bool
 	idle, loseFirst bool
 	workerReady     string
@@ -318,6 +324,8 @@ func TestPoolNodeConnectionsWithGiteaAndIAM(t *testing.T) {
 }
 
 type nodeProbeProcesses struct {
+	confirmed      []domain.ArtifactVersion
+	publication    string
 	builds, root   string
 	restartedAt    time.Time
 	provisionRoute func(domain.ExecutorProfile, domain.Enrollment)
@@ -529,6 +537,14 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 				rig.builds = parent
 				workers["mainlineBuild"] = map[string]any{"address": addr, "clientIdentity": identity, "ownerId": pool.Owner.ID, "poolId": pool.Pool}
 				store(gatewayRoot, "pool-build-ca.pem", roots)
+				if slot.publication != nil {
+					const publisher = "spiffe://matrix.test/devops/mainline-publisher"
+					parent, addr, roots, _ := installClient("publisher", publisher, 125)
+					rig.publication = parent
+					workers["publication"] = map[string]any{"address": addr, "clientIdentity": publisher, "ownerId": pool.Owner.ID, "poolId": pool.Pool}
+					store(gatewayRoot, "pool-publication-ca.pem", roots)
+					slot.publication.start(t, crt, k)
+				}
 				store(gatewayRoot, "fetch", installation.readToken)
 			}
 		}

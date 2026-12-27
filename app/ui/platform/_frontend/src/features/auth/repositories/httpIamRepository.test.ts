@@ -3041,17 +3041,20 @@ describe("IAM HTTP account boundary", () => {
     }
   };
 
-  const routeBuild = (purpose: "claim" | "receipt") => ({
-    ...serviceRoleTemplate("devops.delivery-route-build-" + purpose),
-    spec: {
-      ...routeObserver.spec, roleName: purpose === "claim" ? "DevOpsRouteBuildClaim" : "DevOpsRouteBuildReceipt",
-      roleDescription: "Delegates a single mainline build action on one route.",
-      policyVersion: { ...routeObserver.spec.policyVersion, policyId: "system.devops-route-build-" + purpose,
-        versionId: "version-build-" + purpose + "-v1" },
-      workloads: [{ resourceKind: "DEVOPS_DELIVERY_ROUTE", bindAction: `devops.delivery-route.build.${purpose}.bind`,
-        unbindAction: `devops.delivery-route.build.${purpose}.unbind` }]
-    }
-  });
+  const routeAction = (purpose: "build.claim" | "build.receipt" | "publication.read" | "publication.write") => {
+    const suffix = purpose.replace(".", "-");
+    return {
+      ...serviceRoleTemplate("devops.delivery-route-" + suffix),
+      spec: {
+        ...routeObserver.spec, roleName: "DevOpsRoute" + purpose.split(".").map((word) => word[0]!.toUpperCase() + word.slice(1)).join(""),
+        roleDescription: "Delegates a single action on one delivery route.",
+        policyVersion: { ...routeObserver.spec.policyVersion, policyId: "system.devops-route-" + suffix,
+          versionId: "version-" + suffix + "-v1" },
+        workloads: [{ resourceKind: "DEVOPS_DELIVERY_ROUTE", bindAction: `devops.delivery-route.${purpose}.bind`,
+          unbindAction: `devops.delivery-route.${purpose}.unbind` }]
+      }
+    };
+  };
 
   it("admits the current built-ins plus 99 templates without raising the byte or account page bounds", async () => {
     const heartbeat = {
@@ -3074,13 +3077,14 @@ describe("IAM HTTP account boundary", () => {
           unbindAction: `devops.executor-pool.${purpose}.unbind` }]
       }
     });
-    const builtIns = [routeBuild("claim"), routeBuild("receipt"), { ...routeHeartbeat, version: 2 }, { ...routeObserver, version: 3 },
+    const builtIns = [{ ...routeAction("build.claim"), version: 2 }, { ...routeAction("build.receipt"), version: 2 },
+      { ...routeHeartbeat, version: 3 }, { ...routeObserver, version: 4 }, routeAction("publication.read"), routeAction("publication.write"),
       verification("claim"), heartbeat, observer, verification("receipt"), serviceRoleTemplate()];
     const items = [...builtIns, ...Array.from({ length: 99 }, (_, i) => serviceRoleTemplate("product." + String(i).padStart(2, "0")))];
     const list = { apiVersion, kind: "ServiceRoleTemplateList", items };
     reply(list);
     const templates = await httpAccountRepository.listServiceRoleTemplates!("bearer");
-    expect(templates.items).toHaveLength(108);
+    expect(templates.items).toHaveLength(110);
     expect(templates.items.slice(0, builtIns.length).map((t) => t.spec.workloads)).toEqual(builtIns.map((t) => t.spec.workloads));
     reply({ ...list, items: [...items, serviceRoleTemplate("product.99")] });
     await expect(httpAccountRepository.listServiceRoleTemplates!("bearer")).rejects.toThrow("INVALID_IAM_RESPONSE");
@@ -3108,8 +3112,10 @@ describe("IAM HTTP account boundary", () => {
     { revision: 3, source: observer, serviceAction: "devops.executor-pool.discover" },
     { revision: 7, source: routeObserver, serviceAction: "devops.delivery-route.discover" },
     { revision: 8, source: routeHeartbeat, serviceAction: "devops.delivery-route.heartbeat" },
-    { revision: 9, source: routeBuild("claim"), serviceAction: "devops.delivery-route.build.claim" },
-    { revision: 9, source: routeBuild("receipt"), serviceAction: "devops.delivery-route.build.receipt" }
+    { revision: 9, source: routeAction("build.claim"), serviceAction: "devops.delivery-route.build.claim" },
+    { revision: 9, source: routeAction("build.receipt"), serviceAction: "devops.delivery-route.build.receipt" },
+    { revision: 10, source: routeAction("publication.read"), serviceAction: "devops.delivery-route.publication.read" },
+    { revision: 10, source: routeAction("publication.write"), serviceAction: "devops.delivery-route.publication.write" }
   ])("preserves the DevOps v$revision instance subjects and frozen service policy without deriving grants", async ({ revision, source, serviceAction }) => {
     const workload = source.spec.workloads[0]!;
     const instance = (action: string, resourceKind: string, subject = "USER") => ({

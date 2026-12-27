@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { Activity, CheckCircle2, GitPullRequest, Hammer, RefreshCw, Shield, TriangleAlert } from "lucide-react";
+import { Activity, CheckCircle2, GitPullRequest, Hammer, PackageCheck, RefreshCw, Shield, TriangleAlert } from "lucide-react";
 import { Badge, Button, Dialog, Spinner } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
@@ -31,7 +31,7 @@ export function PoolDelegation(props: Props) {
   return <div className={styles.grantActions}>
     <GrantDialog {...props} heartbeat={false} />
     <GrantDialog {...props} heartbeat />
-    <VerificationDialog {...props} />
+    <PairedGrants {...props} />
   </div>;
 }
 
@@ -42,7 +42,8 @@ export function DeliveryDelegation(props: DeliveryProps) {
   return <div key={JSON.stringify(identity)} className={styles.deliveryActions}>
     <GrantDialog {...props} heartbeat={false} />
     <GrantDialog {...props} heartbeat />
-    <VerificationDialog {...props} />
+    <PairedGrants {...props} kind="build" />
+    <PairedGrants {...props} kind="publication" />
   </div>;
 }
 
@@ -282,26 +283,33 @@ function GrantDialog(props: (Props | DeliveryProps) & { heartbeat: boolean }) {
   </div>;
 }
 
-function VerificationDialog(props: Props | DeliveryProps) {
-  const build = "timeline" in props;
-  const t = useTranslations(build ? "PipelineConsole.deliveryBuild" : "PipelineConsole.poolVerification");
+const pairLabels = {
+  pool: "PipelineConsole.poolVerification",
+  build: "PipelineConsole.deliveryBuild",
+  publication: "PipelineConsole.deliveryPublication"
+} as const;
+
+function PairedGrants(props: Props | (DeliveryProps & { kind: "build" | "publication" })) {
+  const delivery = "timeline" in props;
+  const prefix = delivery ? props.kind : "pool";
+  const publication = prefix === "publication";
+  const Icon = publication ? PackageCheck : delivery ? Hammer : GitPullRequest;
+  const t = useTranslations(pairLabels[prefix]);
   const route = useTranslations("PipelineConsole.deliveryDelegation");
   const common = useTranslations("PipelineConsole.delegation");
-  const claim = useGrant(build ? { ...props, purpose: "build-claim" } : { ...props, purpose: "claim" });
-  const receipt = useGrant(build ? { ...props, purpose: "build-receipt" } : { ...props, purpose: "receipt" });
-  const pending = claim.confirm ? claim : receipt.confirm ? receipt : undefined;
-  const busy = !!(claim.posting || receipt.posting);
-  const prefix = build ? "build" : "pool";
-  const Icon = build ? Hammer : GitPullRequest;
-  const mismatch = claim.plan && receipt.plan && (claim.plan.workloadId !== receipt.plan.workloadId ||
-    ("pipelineId" in claim.plan && "pipelineId" in receipt.plan &&
-      (claim.plan.sourceConnectionId !== receipt.plan.sourceConnectionId ||
-       claim.plan.repositoryBindingId !== receipt.plan.repositoryBindingId)) ||
-    (claim.plan.bindingId && claim.plan.bindingId === receipt.plan.bindingId));
+  const first = useGrant(delivery ? { ...props, purpose: publication ? "publication-read" : "build-claim" } : { ...props, purpose: "claim" });
+  const second = useGrant(delivery ? { ...props, purpose: publication ? "publication-write" : "build-receipt" } : { ...props, purpose: "receipt" });
+  const pending = first.confirm ? first : second.confirm ? second : undefined;
+  const busy = !!(first.posting || second.posting);
+  const mismatch = first.plan && second.plan && (first.plan.workloadId !== second.plan.workloadId ||
+    ("pipelineId" in first.plan && "pipelineId" in second.plan &&
+      (first.plan.sourceConnectionId !== second.plan.sourceConnectionId ||
+       first.plan.repositoryBindingId !== second.plan.repositoryBindingId)) ||
+    (first.plan.bindingId && first.plan.bindingId === second.plan.bindingId));
 
   function queryBoth() {
-    void claim.run();
-    void receipt.run();
+    void first.run();
+    void second.run();
   }
   function dismiss() {
     if (busy) return;
@@ -309,8 +317,8 @@ function VerificationDialog(props: Props | DeliveryProps) {
       pending.setConfirm(undefined);
       return;
     }
-    claim.clear();
-    receipt.clear();
+    first.clear();
+    second.clear();
   }
 
   return <div className={styles.delegation} onKeyDownCapture={(event) => {
@@ -319,17 +327,18 @@ function VerificationDialog(props: Props | DeliveryProps) {
     event.stopPropagation();
     if (!event.repeat) dismiss();
   }}>
-    <Button size="small" variant="ghost" aria-haspopup="dialog" disabled={build && props.pending}
-      data-action={build ? "delivery-build" : "pool-verification"} aria-label={t("title")} onClick={queryBoth}>
-      <Icon aria-hidden />{build
+    <Button size="small" variant="ghost" aria-haspopup="dialog" disabled={delivery && props.pending}
+      data-action={delivery ? "delivery-" + prefix : "pool-verification"} aria-label={t("title")} onClick={queryBoth}>
+      <Icon aria-hidden />{delivery
         ? <><span className={styles.full}>{t("title")}</span><span className={styles.compact}>{t("short")}</span></>
         : t("title")}
     </Button>
-    {(claim.state || receipt.state) && <Dialog open title={t("title")} closeLabel={t("close")} busy={busy} onClose={dismiss}>
+    {(first.state || second.state) && <Dialog open title={t("title")} closeLabel={t("close")} busy={busy} onClose={dismiss}>
       <div className={styles.delegationBody}>
         <div className={styles.poolHeading}>
-          {build ? <div><strong>{props.timeline.pipelineId}</strong>
+          {delivery ? <div><strong>{props.timeline.pipelineId}</strong>
             <p>{route("assignment", { name: props.timeline.projectId, version: props.timeline.executor!.version })}</p>
+            {publication && <p>Zot · {props.timeline.enrollment!.destination.repository}</p>}
           </div> : <div><strong>{props.catalog.policy.id}</strong><p>{common("source")} · {props.catalog.capacity.sourceConnectionId}</p></div>}
         </div>
         <p>{t("scope", { seconds: 60 })}</p>
@@ -337,8 +346,11 @@ function VerificationDialog(props: Props | DeliveryProps) {
           <p role="alert" className={styles.delegationNotice}><TriangleAlert aria-hidden />{t("mismatch")}</p>
           <Button variant="secondary" {...{ ["data-" + prefix + "-action"]: "REFRESH" }} onClick={queryBoth}>{common("refresh")}</Button>
         </> : <>
-          <VerificationRow prefix={prefix} purpose="claim" grant={claim} locked={busy || !!receipt.confirm || (build && receipt.state === "loading")} />
-          <VerificationRow prefix={prefix} purpose="receipt" grant={receipt} locked={busy || !!claim.confirm || (build && claim.state === "loading")} />
+          <GrantRow prefix={prefix} purpose={publication ? "read" : "claim"} grant={first}
+            locked={busy || !!second.confirm || (delivery && second.state === "loading")} />
+          <GrantRow prefix={prefix} purpose={publication ? "write" : "receipt"} grant={second}
+            readOnly={publication && first.plan?.status === "ACTIVE" && second.plan?.status === "UNBOUND"}
+            locked={busy || !!first.confirm || (delivery && first.state === "loading")} />
         </>}
         {props.salesClosed && <p role="status">{common("closed")}</p>}
       </div>
@@ -346,10 +358,11 @@ function VerificationDialog(props: Props | DeliveryProps) {
   </div>;
 }
 
-function VerificationRow({ prefix, purpose, grant, locked }: {
-  prefix: "pool" | "build"; purpose: VerificationPurpose; grant: ReturnType<typeof useGrant>; locked: boolean;
+function GrantRow({ prefix, purpose, grant, locked, readOnly }: {
+  prefix: keyof typeof pairLabels; purpose: VerificationPurpose | "read" | "write";
+  grant: ReturnType<typeof useGrant>; locked: boolean; readOnly?: boolean;
 }) {
-  const labels = useTranslations(prefix === "build" ? "PipelineConsole.deliveryBuild" : "PipelineConsole.poolVerification");
+  const labels = useTranslations(pairLabels[prefix]);
   const t = useTranslations("PipelineConsole.verificationActions");
   const common = useTranslations("PipelineConsole.delegation");
   const { state, plan, posting, confirm, setConfirm, closed, run } = grant;
@@ -383,8 +396,9 @@ function VerificationRow({ prefix, purpose, grant, locked }: {
         onClick={() => { restore.current = "refresh"; void run(); }}><RefreshCw aria-hidden /></Button>
     </div>
     {confirm ? <p role="alert" className={styles.delegationNotice}>
-      <TriangleAlert aria-hidden />{t(`impact.${action}`, { name: title })}
-    </p> : <p>{labels(`${purpose}.description`)}</p>}
+      <TriangleAlert aria-hidden />{purpose === "read" || purpose === "write"
+        ? labels(`${purpose}.${action}`) : t(`impact.${action}`, { name: title })}
+    </p> : readOnly ? <p role="status">{labels("readOnly")}</p> : <p>{labels(`${purpose}.description`)}</p>}
     {typeof state === "string" ? <p role={state === "loading" ? "status" : "alert"} className={styles.delegationNotice}>
       {state === "loading" ? <Spinner /> : <TriangleAlert aria-hidden />}{common(state)}
     </p> : state && <>

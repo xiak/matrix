@@ -17,7 +17,7 @@ type RouteBuilder interface {
 	ExchangeBuild(context.Context, domain.BuildRequest) (domain.BuildReply, error)
 }
 type RouteBuildStore interface {
-	ConfigureBuild(context.Context, domain.DeliveryRoute, iam.Action, iam.WorkloadRoleBinding) error
+	ConfigureRouteTask(context.Context, domain.DeliveryRoute, iam.Action, iam.WorkloadRoleBinding) error
 	PendingBuild(context.Context, ReadinessProof) (BuildOffer, error)
 	CommitBuild(context.Context, BuildOffer, domain.SignedTransition, iam.AuthorizationDecision) error
 }
@@ -30,8 +30,8 @@ func (l Ledger) buildConfigured(p domain.PoolWorkload) bool {
 	id, err := p.ID()
 	return err == nil && l.routeConfigured(p) && l.BuildRoutes != nil && l.Builder != nil && l.Builder.Configured(id)
 }
-func (l Ledger) recordBuildRole(ctx context.Context, r domain.DeliveryRoute, purpose iam.Action, b iam.WorkloadRoleBinding) (RouteDelegationReceipt, error) {
-	if err := l.BuildRoutes.ConfigureBuild(ctx, r, purpose, b); err != nil {
+func (l Ledger) recordTaskRole(ctx context.Context, r domain.DeliveryRoute, purpose iam.Action, b iam.WorkloadRoleBinding) (RouteDelegationReceipt, error) {
+	if err := l.BuildRoutes.ConfigureRouteTask(ctx, r, purpose, b); err != nil {
 		return RouteDelegationReceipt{}, err
 	}
 	return RouteDelegationReceipt{Binding: b.ID, Workload: b.Workload.ID, Status: b.Status}, nil
@@ -49,12 +49,13 @@ func (o BuildOffer) Valid(now time.Time) bool {
 	if !p.Valid(now) || p.Challenge != q.Challenge || p.Report != q.Proof || q.PoolVersion != p.Claim.PoolVersion || !q.Valid(r, now) {
 		return false
 	}
-	grant := func(a iam.Action, b iam.WorkloadRoleBinding, digest string) bool {
-		role, _ := port.WorkloadRole(a)
-		return iam.ValidateWorkloadRoleBinding(b) == nil && b.Status == iam.WorkloadRoleBindingActive && b.Workload == p.Claim.Binding.Workload && b.AccountID == p.Claim.Binding.AccountID &&
-			role.Recognizes(b.Template) && digest == domain.ContentDigest([]byte(b.ID))
-	}
-	return grant(iam.ActionDevOpsRouteBuildClaim, o.Claim, q.ClaimDigest) && grant(iam.ActionDevOpsRouteBuildReceipt, o.Receipt, q.ReceiptDigest)
+	return validTaskRole(p, iam.ActionDevOpsRouteBuildClaim, o.Claim) && q.ClaimDigest == domain.ContentDigest([]byte(o.Claim.ID)) &&
+		validTaskRole(p, iam.ActionDevOpsRouteBuildReceipt, o.Receipt) && q.ReceiptDigest == domain.ContentDigest([]byte(o.Receipt.ID))
+}
+func validTaskRole(p ReadinessProof, a iam.Action, b iam.WorkloadRoleBinding) bool {
+	role, ok := port.WorkloadRole(a)
+	return ok && iam.ValidateWorkloadRoleBinding(b) == nil && b.Status == iam.WorkloadRoleBindingActive &&
+		b.Workload == p.Claim.Binding.Workload && b.AccountID == p.Claim.Binding.AccountID && role.Recognizes(b.Template)
 }
 func (o BuildOffer) decisionKey(a iam.Action, stage string) string {
 	raw, _ := json.Marshal([]any{"matrix.devops.build.decision.v1", o.Request.Task(), o.Request.Challenge.Nonce, a, stage})
@@ -65,8 +66,11 @@ func (o BuildOffer) accepts(a iam.Action, stage string, d iam.AuthorizationDecis
 	if a == iam.ActionDevOpsRouteBuildReceipt {
 		b = o.Receipt
 	}
-	id := "slot-" + o.decisionKey(a, stage)[len("sha256:"):]
-	return buildPurpose(a) && d.Allowed && iam.ValidateAuthorizationDecision(d) == nil && d.Subject != nil && d.Subject.Type == iam.SubjectRole &&
+	return buildPurpose(a) && acceptsTaskDecision(b, a, o.decisionKey(a, stage), d, now)
+}
+func acceptsTaskDecision(b iam.WorkloadRoleBinding, a iam.Action, key string, d iam.AuthorizationDecision, now time.Time) bool {
+	id := "slot-" + key[len("sha256:"):]
+	return d.Allowed && iam.ValidateAuthorizationDecision(d) == nil && d.Subject != nil && d.Subject.Type == iam.SubjectRole &&
 		d.Subject.RoleSession != nil && d.Subject.RoleSession.SourceServicePrincipalID == "service-devops" && d.Subject.ID == string(b.RoleID) &&
 		d.Action == a && d.ResourceMode == iam.AuthorizationResourceInstance && d.Resource == b.Workload && d.TenantID == b.AccountID &&
 		d.RequestID == id+"-decision" && d.CorrelationID == id && !d.DecidedAt.Before(now.Add(-5*time.Second)) && !d.DecidedAt.After(now.Add(5*time.Second))

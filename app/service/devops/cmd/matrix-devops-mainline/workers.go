@@ -13,7 +13,9 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,6 +28,7 @@ import (
 // Only the installation provisions addresses, trust anchors and slot
 // identities. A console user can select a subset, never a network target.
 type nodeListener struct {
+	Publication   *probeListener `json:"publication,omitempty"`
 	Build         *probeListener `json:"mainlineBuild,omitempty"`
 	Verification  *probeListener `json:"verification,omitempty"`
 	Heartbeat     *probeListener `json:"heartbeat,omitempty"`
@@ -174,6 +177,8 @@ func (o operator) listenPoolEndpoint(env environment, key ed25519.PrivateKey, pa
 		entry, caName = config.Probe, "pool-observer-ca.pem"
 	case executorgatewayhttp.HeartbeatPath:
 		entry, caName = config.Heartbeat, "pool-heartbeat-ca.pem"
+	case executorgatewayhttp.RoutePublicationPath:
+		entry, caName = config.Publication, "pool-publication-ca.pem"
 	case executorgatewayhttp.RouteBuildPath:
 		entry, caName = config.Build, "pool-build-ca.pem"
 	case executorgatewayhttp.VerificationWindowPath:
@@ -182,7 +187,7 @@ func (o operator) listenPoolEndpoint(env environment, key ed25519.PrivateKey, pa
 	if entry == nil {
 		return nil, domain.ErrPublicationDenied
 	}
-	for _, other := range []*probeListener{config.Probe, config.Heartbeat, config.Verification, config.Build} {
+	for _, other := range []*probeListener{config.Probe, config.Heartbeat, config.Verification, config.Build, config.Publication} {
 		if other != nil && other != entry && (other.ClientIdentity == entry.ClientIdentity || other.Owner != entry.Owner || other.Pool != entry.Pool) {
 			return nil, domain.ErrPublicationDenied
 		}
@@ -227,8 +232,9 @@ type inspectedPool struct {
 }
 
 type nodeProbeReceiver struct {
-	builds *buildStation
-	latest atomic.Pointer[inspectedPool]
+	publishing sync.Map // one concurrent reconciliation per assigned route
+	builds     *buildStation
+	latest     atomic.Pointer[inspectedPool]
 	operator
 	env  environment
 	path string
@@ -242,7 +248,7 @@ func (h *nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	limit := int64(2048)
 	if readiness {
 		limit = 8192
-	} else if h.path == executorgatewayhttp.RouteBuildPath {
+	} else if h.path == executorgatewayhttp.RouteBuildPath || h.path == executorgatewayhttp.RoutePublicationPath {
 		limit = 256 << 10
 	}
 	if r.Method != http.MethodPost || (!readiness && r.RequestURI != h.path) ||
@@ -253,6 +259,23 @@ func (h *nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := executorgatewayhttp.PeerDeadline(r.TLS, time.Now()); err != nil {
 		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if h.path == executorgatewayhttp.RoutePublicationPath {
+		var q domain.PublicationRequest
+		if h.builds == nil || devops.Decode(http.MaxBytesReader(w, r.Body, limit), &q) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		reply, err := h.exchangePublication(r.Context(), q)
+		raw, marshalErr := json.Marshal(reply)
+		if err != nil || marshalErr != nil || len(raw) > executorgatewayhttp.PublicationReceiptLimit {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+		_, _ = w.Write(raw)
 		return
 	}
 	if h.path == executorgatewayhttp.RouteBuildPath {

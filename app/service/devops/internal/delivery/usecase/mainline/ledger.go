@@ -64,6 +64,8 @@ type Repository interface {
 }
 
 type Ledger struct {
+	Publications  RoutePublicationStore
+	Publisher     RoutePublisher
 	BuildRoutes   RouteBuildStore
 	Builder       RouteBuilder
 	Readiness     RouteReadinessStore
@@ -125,7 +127,7 @@ func (l Ledger) Activate(ctx context.Context, a port.Authorization, id devops.Re
 func (l Ledger) Report(ctx context.Context, a port.Authorization, id devops.ResourceID, signed domain.SignedTransition) (domain.Delivery, error) {
 	var out domain.Delivery
 	if port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsPipelineActivate, iam.ResourcePipeline, id) != nil ||
-		signed.Change.Task != "" || signed.Change.Build != nil || signed.Change.Phase == domain.Built ||
+		signed.Change.Task != "" || signed.Change.BuildScope != "" || signed.Change.Build != nil || signed.Change.Phase == domain.Built ||
 		(l.SalesClosed && (signed.Change.Phase == domain.Building || signed.Change.Phase == domain.Deploying)) {
 		return out, domain.ErrPublicationDenied
 	}
@@ -144,6 +146,9 @@ func (l Ledger) Report(ctx context.Context, a port.Authorization, id devops.Reso
 			}
 			// A human-session receipt cannot adopt a service lease, or continue
 			// a delegated build through the legacy all-in-one publisher.
+			if d.Phase == domain.Built || d.Phase == domain.Publishing && d.LeaseUntil.IsZero() {
+				return domain.ErrPublicationDenied
+			}
 			if d.Phase == domain.Building || d.Phase == domain.BuildFailed {
 				rows, err := tx.FlowEvidence(ctx, nil, []devops.ResourceID{c.RunID})
 				if err != nil {

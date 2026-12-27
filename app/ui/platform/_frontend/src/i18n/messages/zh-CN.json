@@ -829,6 +829,26 @@
       },
       "mismatch": "交付路径不一致或绑定 ID 重复。请重新核对两项授权。"
     },
+    "deliveryPublication": {
+      "title": "制品发布授权",
+      "short": "发布授权",
+      "close": "关闭制品发布授权",
+      "scope": "仅限此交付路径的 Zot 仓库。两项授权独立生效，IAM 角色会话有效期 {seconds} 秒，均不含部署权限。",
+      "read": {
+        "title": "读取核验",
+        "description": "读取仓库中的制品摘要，与本次构建的摘要比对。",
+        "BIND": "允许核验仓库中的制品摘要，不允许写入。",
+        "REVOKE": "撤销后将无法核验写入结果。写入授权保持不变。"
+      },
+      "write": {
+        "title": "写入制品",
+        "description": "将本次构建的制品写入仓库。发布结果仍须独立核验。",
+        "BIND": "允许向上方 Zot 仓库写入构建制品。核验摘要需另授读取权。",
+        "REVOKE": "撤销后禁止再次写入。保留读取权仍可核验已写入的原摘要。"
+      },
+      "readOnly": "当前仅可核验已写入的原摘要，不能重新写入。",
+      "mismatch": "交付路径不一致或绑定 ID 重复。请重新核对两项授权。"
+    },
     "poolVerification": {
       "title": "MR 验证授权",
       "close": "关闭 MR 验证授权",
@@ -1125,6 +1145,7 @@
     "checkCompleted": "检查完成",
     "buildAttempts": "构建次数",
     "noReceipt": "此阶段暂无回执",
+    "publicationPending": "制品摘要尚未核实，暂不可用。撤销写入后，保留读取权仍可核验原摘要。",
     "identifiers": "追溯信息",
     "sourceRun": "来源运行",
     "head": "源提交",
@@ -1137,7 +1158,7 @@
     "NOT_ENROLLED": "未启用发布",
     "AWAITING_MERGE": "待确认合并",
     "JOINT_RELEASE_PENDING": "待联合发布",
-    "PUBLICATION_AUTHORIZATION_REQUIRED": "待发布授权",
+    "PUBLICATION_AUTHORIZATION_REQUIRED": "待核验发布授权",
     "EXECUTOR_PAUSED": "执行器已暂停",
     "EXECUTOR_OFFLINE": "执行器离线",
     "EXECUTOR_NOT_READY": "执行器未就绪",
@@ -1168,7 +1189,7 @@
       "NOT_ENROLLED": "此修订尚未启用自动发布。",
       "AWAITING_MERGE": "检查已通过，当前记录中尚无匹配的主干合并与推送凭据。",
       "JOINT_RELEASE_PENDING": "制品已发布。部署正等待联合发布放行，请前往流程编排查看批次。",
-      "PUBLICATION_AUTHORIZATION_REQUIRED": "主干构建已完成，制品尚未发布到 Zot。发布需要单独授权。",
+      "PUBLICATION_AUTHORIZATION_REQUIRED": "构建已完成，制品尚未发布到 Zot。若已授权，请等待下一次签报核验。",
       "EXECUTOR_PAUSED": "执行器暂停接收新任务。",
       "EXECUTOR_OFFLINE": "执行器离线，等待重新连接。",
       "EXECUTOR_NOT_READY": "执行器尚未准备好接收任务。",

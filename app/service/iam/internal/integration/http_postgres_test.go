@@ -29769,13 +29769,19 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &directory) != nil || iamv1.ValidateServiceRoleTemplateList(directory) != nil {
 		t.Fatal("unavailable template directory", res.Code)
 	}
-	var template, renewal, claim, receipt, route, readiness, buildClaim, buildReceipt iamv1.ServiceRoleTemplate
+	var template, renewal, claim, receipt, route, readiness, buildClaim, buildReceipt, publicationRead, publicationWrite iamv1.ServiceRoleTemplate
 	for _, item := range directory.Items {
 		if item.ID == "devops.delivery-route-build-claim" {
 			buildClaim = item
 		}
 		if item.ID == "devops.delivery-route-build-receipt" {
 			buildReceipt = item
+		}
+		if item.ID == "devops.delivery-route-publication-read" {
+			publicationRead = item
+		}
+		if item.ID == "devops.delivery-route-publication-write" {
+			publicationWrite = item
 		}
 		if item.ID == "devops.delivery-route-heartbeat" {
 			readiness = item
@@ -29796,12 +29802,14 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 			template = item
 		}
 	}
-	if template.Version != 7 || renewal.Version != 6 || claim.Version != 5 || receipt.Version != 5 || route.Version != 3 || readiness.Version != 2 || buildClaim.Version != 1 || buildReceipt.Version != 1 || route.Spec.MaxSessionDurationSeconds != 60 || route.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
+	if template.Version != 8 || renewal.Version != 7 || claim.Version != 6 || receipt.Version != 6 || route.Version != 4 || readiness.Version != 3 || buildClaim.Version != 2 || buildReceipt.Version != 2 || publicationRead.Version != 1 || publicationWrite.Version != 1 || route.Spec.MaxSessionDurationSeconds != 60 || route.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
 		t.Fatal("missing scoped DevOps template")
 	}
 	attach(template.Spec.PolicyVersion.PolicyID, 1, "pool-ceiling-direct", http.StatusForbidden)
 	attach(buildClaim.Spec.PolicyVersion.PolicyID, 1, "build-claim-ceiling-direct", http.StatusForbidden)
 	attach(buildReceipt.Spec.PolicyVersion.PolicyID, 1, "build-receipt-ceiling-direct", http.StatusForbidden)
+	attach(publicationRead.Spec.PolicyVersion.PolicyID, 1, "publication-read-ceiling-direct", http.StatusForbidden)
+	attach(publicationWrite.Spec.PolicyVersion.PolicyID, 1, "publication-write-ceiling-direct", http.StatusForbidden)
 	attach(readiness.Spec.PolicyVersion.PolicyID, 1, "readiness-ceiling-direct", http.StatusForbidden)
 	attach(route.Spec.PolicyVersion.PolicyID, 1, "route-ceiling-direct", http.StatusForbidden)
 	cmd := serviceRoleBindingRequest(t, template, pool, "checkout-consent")

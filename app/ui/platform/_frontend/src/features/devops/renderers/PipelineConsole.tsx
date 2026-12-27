@@ -185,7 +185,7 @@ function Workspace({ view = "overview", routes, tenant, credential, directory, p
       <div className={styles.context}>
         <strong>{result.projectId} / {result.pipelineId}</strong>
         {result.deploymentHeld ? <Badge status="info">{t("JOINT_RELEASE_PENDING")}</Badge> :
-          result.deliveries[0]?.phase !== "BUILT" && (!slot || slot.ready) &&
+          result.deliveries[0]?.phase !== "BUILT" && result.deliveries[0]?.phase !== "PUBLISHING" && (!slot || slot.ready) &&
             <Badge status={result.enrollment ? "success" : "neutral"}>{result.enrollment ? t("enabled") : t("disabled")}</Badge>}
         {slot && <section className={styles.executor} aria-label={t("executor")}>
           <Button variant="ghost" size="small" aria-expanded={showConfig} onClick={() => setExpanded(!showConfig)}>

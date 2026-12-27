@@ -110,8 +110,9 @@ function checkFlow(flow: ChangeFlow, item?: Delivery, target?: Target) {
       !Array.isArray(history) || history.length > 13 || history.length !== (item?.version ?? 0)) reject();
 
   if ((reason === "PUBLICATION_AUTHORIZATION_REQUIRED") !== (item?.phase === "BUILT")) reject();
-  if (item?.phase === "BUILT" && steps.some(({ key, state }) =>
-    (key === "BUILD" && state !== "SUCCEEDED") || (key === "PUBLISH" && state !== "BLOCKED") ||
+  if (item?.phase === "PUBLISHING" && reason !== undefined) reject();
+  if ((item?.phase === "BUILT" || item?.phase === "PUBLISHING") && steps.some(({ key, state }) =>
+    (key === "BUILD" && state !== "SUCCEEDED") || (key === "PUBLISH" && state !== (item.phase === "BUILT" ? "BLOCKED" : "RUNNING")) ||
     ((key === "DEPLOY" || key === "ROLLBACK") && !["SKIPPED", "WAITING", "BLOCKED"].includes(state)))) reject();
   if (item) {
     const { candidate } = item;
@@ -124,8 +125,10 @@ function checkFlow(flow: ChangeFlow, item?: Delivery, target?: Target) {
   let deployed: ApplicationDelivery | undefined;
   for (const [index, event] of history.entries()) {
     checkHandoff(event.phase, event.handoff, target);
-    if ("build" in event || (event.phase === "BUILT" &&
-        (history[index - 1]?.phase !== "BUILDING" || history[index - 1]?.attempt !== event.attempt))) reject();
+    const previous = history[index - 1];
+    if ("build" in event || (event.phase === "BUILT" && (previous?.phase !== "BUILDING" || previous.attempt !== event.attempt)) ||
+        (event.phase === "PUBLISHING" && (previous?.phase !== "BUILDING" && previous?.phase !== "BUILT" || previous.attempt !== event.attempt)) ||
+        (event.phase === "PUBLISHED" && (previous?.phase !== "PUBLISHING" || previous.attempt !== event.attempt))) reject();
     if (event.phase === "DEPLOYED" || event.phase === "DEPLOY_FAILED") deployed = event.handoff;
     if (event.phase.startsWith("ROLL") && (!deployed || event.handoff?.sourceGeneration !== deployed.sourceGeneration ||
         event.handoff.previousRevisionId !== deployed.previousRevisionId || event.handoff.expectedResourceVersion !== deployed.observedResourceVersion)) reject();
@@ -200,7 +203,10 @@ function checkFlows({ flows, checks, deliveries, rollbackRequest, enrollment, ar
   if (!Array.isArray(flows) || flows.length > 48) reject();
   const byCheck = new Map(checks.map((check) => [check.runId, check]));
   const byDelivery = new Map(deliveries.map((item) => [item.candidate.runId, item]));
-  if (artifacts.some((artifact) => byDelivery.get(artifact.input.runId)?.phase === "BUILT")) reject();
+  if (artifacts.some((artifact) => {
+    const phase = byDelivery.get(artifact.input.runId)?.phase;
+    return phase === "BUILT" || phase === "PUBLISHING";
+  })) reject();
   if (checks.length !== byCheck.size || deliveries.length !== byDelivery.size ||
       (rollbackRequest && rollbackRequest.runId !== deliveries[0]?.candidate.runId)) reject();
   for (const flow of flows) {

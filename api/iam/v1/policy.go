@@ -531,6 +531,8 @@ const (
 	SystemPolicyInstallationVerifier             PolicyID = "system.installation-verifier"
 	SystemPolicyDevOpsRouteBuildClaim            PolicyID = "system.devops-route-build-claim"
 	SystemPolicyDevOpsRouteBuildReceipt          PolicyID = "system.devops-route-build-receipt"
+	SystemPolicyDevOpsRoutePublicationRead       PolicyID = "system.devops-route-publication-read"
+	SystemPolicyDevOpsRoutePublicationWrite      PolicyID = "system.devops-route-publication-write"
 	SystemPolicyDevOpsRouteHeartbeat             PolicyID = "system.devops-route-heartbeat"
 	SystemPolicyDevOpsRouteObserver              PolicyID = "system.devops-route-observer"
 	SystemPolicyDevOpsPoolClaim                  PolicyID = "system.devops-pool-claim"

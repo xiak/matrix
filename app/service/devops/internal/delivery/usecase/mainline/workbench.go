@@ -225,12 +225,23 @@ func (t Timeline) projectDelivery(f *ChangeFlow, d domain.Delivery, e RunEvidenc
 		f.Stages[deployStage].State = "SKIPPED"
 	}
 	var task string
+	var published domain.PublicationRequest
 	for _, record := range e.Records {
 		change := record.Receipt.Change
 		if change.Phase == domain.Building {
 			task = change.Task
 		} else if task != change.Task {
 			return errEvidence
+		}
+		if change.Phase == domain.Built {
+			published = domain.PublicationRequest{Candidate: d.Candidate, Built: record.Receipt}
+			published.Challenge.Assignment.Enrollment = *g
+		}
+		if change.Phase == domain.Published && task != "" {
+			if !published.MatchesResult(change) {
+				return errEvidence
+			}
+			task = "" // hosting uses a separate authority after confirmed publication
 		}
 		if record.Receipt.Verify(*g) != nil {
 			return errEvidence

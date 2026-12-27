@@ -79,10 +79,17 @@ const builtFlow = { ...flow, reason: "PUBLICATION_AUTHORIZATION_REQUIRED",
   stages: stages("SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "BLOCKED", "WAITING"),
   history: [receipt("BUILDING", 1), receipt("BUILT", 2)] };
 const builtTimeline = { ...state, flows: [builtFlow], deliveries: [builtDelivery], artifacts: [] };
+const publishingFlow = { ...flow, stages: stages("SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "RUNNING", "WAITING"),
+  history: [...builtFlow.history, receipt("PUBLISHING", 3)] };
+const publishingDelivery = { candidate: builtDelivery.candidate, phase: "PUBLISHING", attempt: 1, version: 3, observedAt };
+const publishingTimeline = { ...state, flows: [publishingFlow], deliveries: [publishingDelivery], artifacts: [] };
+const verifiedFlow = { ...flow, history: [...publishingFlow.history, receipt("PUBLISHED", 4)] };
+const verifiedTimeline = { ...state, flows: [verifiedFlow], deliveries: [{ ...state.deliveries[0], version: 4 }] };
 
 it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
   "shows built evidence at the blocked publication and build stages without claiming publication via $devops", async (routes) => {
-    const fetch = vi.fn().mockResolvedValueOnce(Response.json(builtTimeline)).mockResolvedValueOnce(Response.json(state));
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(builtTimeline))
+      .mockResolvedValueOnce(Response.json(publishingTimeline)).mockResolvedValueOnce(Response.json(verifiedTimeline));
     vi.stubGlobal("fetch", fetch);
     render(view("tenant", false, routes));
     load();
@@ -105,7 +112,16 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     fireEvent.change(filter, { target: { value: "" } });
     fireEvent.change(search, { target: { value: "" } });
     load();
+    await waitFor(() => expect(document.querySelector("[data-publication-verification=pending]")).toBeTruthy());
+    expect(document.querySelector("[data-stage=PUBLISH][data-state=RUNNING]")).toBeTruthy();
+    expect(document.querySelector("[data-stage=BUILD][data-state=SUCCEEDED]")).toBeTruthy();
+    expect(document.querySelector("[data-build-evidence], [data-publication-authorization]")).toBeNull();
+    expect(screen.queryByText(/已启用自动发布|已发布|Automatic publication enabled|^Published$/)).toBeNull();
+    expect(screen.queryByText(artifact.id)).toBeNull();
+    expect(screen.queryByText("team/orders", { selector: "strong" })).toBeNull();
+    load();
     await screen.findByText("team/orders", { selector: "strong" });
+    expect(document.querySelector("[data-publication-verification]")).toBeNull();
     expect(document.querySelector("[data-build-evidence], [data-publication-authorization]")).toBeNull();
     expect(screen.queryByText(buildResult.binaryDigest)).toBeNull();
   });
@@ -134,6 +150,18 @@ it("rejects unverified build evidence, mismatched attempts and premature publica
   await reject({ ...builtTimeline, deliveries: [{ ...builtDelivery, artifact }] });
   await reject({ ...state, deliveries: [{ ...state.deliveries[0], build: buildResult }] });
   await reject({ ...state, flows: [{ ...flow, reason: builtFlow.reason }] });
+  await reject({ ...publishingTimeline, artifacts: [artifact] });
+  await reject({ ...publishingTimeline, deliveries: [{ ...publishingDelivery, artifact }] });
+  await reject({ ...publishingTimeline, deliveries: [{ ...publishingDelivery, build: buildResult }] });
+  for (const patch of [{ stages: flow.stages }, { reason: builtFlow.reason },
+    { stages: stages("SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "RUNNING", "SUCCEEDED") }]) {
+    await reject({ ...publishingTimeline, flows: [{ ...publishingFlow, ...patch }] });
+  }
+  await reject({ ...publishingTimeline, deliveries: [{ ...publishingDelivery, attempt: 2 }],
+    flows: [{ ...publishingFlow, history: [...builtFlow.history, { ...receipt("PUBLISHING", 3), attempt: 2 }] }] });
+  await reject({ ...verifiedTimeline, deliveries: [{ ...verifiedTimeline.deliveries[0], attempt: 2 }],
+    flows: [{ ...verifiedFlow, history: [...publishingFlow.history, { ...receipt("PUBLISHED", 4), attempt: 2 }] }] });
+  await reject({ ...state, flows: [{ ...flow, history: [...builtFlow.history, receipt("PUBLISHED", 3)] }] });
 });
 
 it("distinguishes published artifacts held for a joint release in the status filter and deployment step", async () => {
@@ -490,13 +518,14 @@ function confirmRoute(action: "BIND" | "REVOKE") {
   fireEvent.click(routeButton(action, "confirm"));
 }
 const openRoute = (...replies: (object | number)[]) => openDelivery("delivery-delegation", ...replies);
-async function openDelivery(entry: "delivery-delegation" | "delivery-heartbeat" | "delivery-build", ...replies: (object | number)[]) {
+async function openDelivery(entry: "delivery-delegation" | "delivery-heartbeat" | "delivery-build" | "delivery-publication", ...replies: (object | number)[]) {
   const f = vi.fn().mockResolvedValueOnce(Response.json(routeTimeline));
   for (const value of replies) f.mockResolvedValueOnce(typeof value === "number"
     ? Response.json({ code: "GRANT_CHANGED", detail: "private detail" }, { status: value }) : Response.json(value));
   vi.stubGlobal("fetch", f);
   load();
   const trigger = await screen.findByRole("button", { name: entry === "delivery-build" ? /主干构建授权|Mainline build access/ :
+    entry === "delivery-publication" ? /制品发布授权|Publication access/ :
     entry === "delivery-heartbeat" ? /交付就绪续报|Delivery readiness/ : /交付授权|Delivery access/ });
   expect(f).toHaveBeenCalledTimes(1);
   fireEvent.click(trigger);
@@ -566,6 +595,7 @@ it("requires an assigned executor and supports the root package without a deploy
   await screen.findByText("sales / orders");
   expect(document.querySelector("[data-action=delivery-delegation]")).toBeNull();
   expect(document.querySelector("[data-action=delivery-build]")).toBeNull();
+  expect(document.querySelector("[data-action=delivery-publication]")).toBeNull();
   load();
   fireEvent.click(await screen.findByRole("button", { name: /交付授权|Delivery access/ }));
   await waitRoute("UNBOUND");
@@ -650,7 +680,7 @@ it("rejects foreign, incomplete or inconsistent delivery routes and refuses unve
   vi.stubGlobal("fetch", f);
   const client = registrationClient("tenant", "browser", new AbortController().signal, installedRoutes);
   for (const patch of [
-    { template: unbound.template }, { template: { ...routeGrant.template, version: 4 } }, { permission: unbound.permission },
+    { template: unbound.template }, { template: { ...routeGrant.template, version: 5 } }, { permission: unbound.permission },
     { workloadId }, { sessionSeconds: 61 }, { bindingId }, { status: "ACTIVE" }, { assignmentVersion: 2 }, { repositoryBindingId: "../" },
     { sourceConnectionId: [] }, { pipelineId: "other" }, { executorId: "other" }, { projectId: "other" }, { revisionDigest: routePin },
     { registryPin: digest }, { profileDigest: routePin }, { package: undefined }, { repository: "team/other" },
@@ -836,7 +866,7 @@ it("fails closed on mixed purposes, invalid signed states, timestamps, assignmen
     routeGrant, { ...waitingRoute, state: "INACTIVE" }, { ...routeHeartbeat, state: "WAITING_POOL" },
     { ...routeHeartbeat, state: "BLOCKED" }, { ...routeHeartbeat, state: undefined }, { ...waitingRoute, state: "ONLINE" },
     { ...routeHeartbeat, permission: routeGrant.permission }, { ...routeHeartbeat, template: routeGrant.template },
-    { ...routeHeartbeat, template: { ...routeHeartbeat.template, version: 3 } }, { ...waitingRoute, observedAt },
+    { ...routeHeartbeat, template: { ...routeHeartbeat.template, version: 4 } }, { ...waitingRoute, observedAt },
     { ...signedRoute, observedAt: undefined }, { ...signedRoute, state: "STALE", observedAt: "2026-02-30T12:34:56Z" },
     { ...signedRoute, observedAt: "2026-12-19T22:01:02-03:00" }, { ...signedRoute, state: "STALE", observedAt: null },
     { ...signedRoute, assignmentVersion: 2 }, { ...signedRoute, target: undefined }, { ...signedRoute, registryPin: digest }
@@ -867,15 +897,23 @@ const buildReceipt = { ...routeGrant, permission: "devops.delivery-route.build.r
   template: { id: "devops.delivery-route-build-receipt", version: 1, contentDigest: "sha256:" + "d".repeat(64) } };
 const claimed = { workloadId: routeWorkload, bindingId, status: "ACTIVE" };
 const reporting = { ...claimed, bindingId: "wrb-" + "9".repeat(64) };
-const buildRow = (purpose: Purpose) => document.querySelector<HTMLElement>(`[data-build-purpose=${purpose}]`)!;
-const buildButton = (purpose: Purpose, action: string, kind = "action") =>
-  buildRow(purpose).querySelector<HTMLButtonElement>(`button[data-build-${kind}=${action}]`)!;
-const waitBuild = (purpose: Purpose, status: string) =>
-  waitFor(() => expect(buildRow(purpose).querySelector(`[data-build-status=${status}]`)).toBeTruthy());
-function confirmBuild(purpose: Purpose, action: "BIND" | "REVOKE") {
-  fireEvent.click(buildButton(purpose, action));
-  fireEvent.click(buildButton(purpose, action, "confirm"));
+const publicationRead = { ...routeGrant, permission: "devops.delivery-route.publication.read",
+  template: { ...routeGrant.template, id: "devops.delivery-route-publication-read" } };
+const publicationWrite = { ...routeGrant, permission: "devops.delivery-route.publication.write",
+  template: { ...buildReceipt.template, id: "devops.delivery-route-publication-write" } };
+function grantControls(prefix: "build" | "publication") {
+  const row = (purpose: string) => document.querySelector<HTMLElement>(`[data-${prefix}-purpose=${purpose}]`)!;
+  const button = (purpose: string, action: string, kind = "action") =>
+    row(purpose).querySelector<HTMLButtonElement>(`button[data-${prefix}-${kind}=${action}]`)!;
+  const wait = (purpose: string, status: string) =>
+    waitFor(() => expect(row(purpose).querySelector(`[data-${prefix}-status=${status}]`)).toBeTruthy());
+  function confirm(purpose: string, action: "BIND" | "REVOKE") {
+    fireEvent.click(button(purpose, action));
+    fireEvent.click(button(purpose, action, "confirm"));
+  }
+  return { row, button, wait, confirm };
 }
+const { row: buildRow, button: buildButton, wait: waitBuild, confirm: confirmBuild } = grantControls("build");
 
 it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
   "separates mainline build claims from receipts and rechecks just the changed grant via $devops", async (routes) => {
@@ -947,8 +985,78 @@ it.each([{ workloadId: "route-" + "7".repeat(64) }, { bindingId }, { repositoryB
   expect(f).toHaveBeenCalledTimes(3);
 });
 
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "keeps digest verification after write revocation and only rereads the changed publication grant via $devops", async (routes) => {
+    const { row, button, wait, confirm } = grantControls("publication");
+    render(view("tenant", false, routes));
+    const f = await openDelivery("delivery-publication", publicationRead, publicationWrite, claimed, { ...publicationRead, ...claimed },
+      reporting, { ...publicationWrite, ...reporting }, { ...reporting, status: "REVOKED" }, publicationWrite,
+      { ...publicationRead, ...claimed }, { ...claimed, status: "REVOKED" }, publicationRead);
+    await wait("read", "UNBOUND");
+    await wait("write", "UNBOUND");
+    expect(screen.getByRole("dialog").textContent).toContain("team/orders");
+    fireEvent.click(button("write", "BIND"));
+    expect(button("read", "BIND").disabled).toBe(true);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(button("write", "BIND"));
+    expect(f).toHaveBeenCalledTimes(3);
+    confirm("read", "BIND");
+    await wait("read", "ACTIVE");
+    confirm("write", "BIND");
+    await wait("write", "ACTIVE");
+    expect(row("read").textContent).not.toContain(reporting.bindingId);
+    expect(row("write").textContent).not.toContain(bindingId);
+    confirm("write", "REVOKE");
+    await wait("write", "UNBOUND");
+    expect(row("write").textContent).toMatch(/仅可核验已写入的原摘要|Further writes are blocked/);
+    expect(row("write").textContent).not.toContain(reporting.bindingId);
+    expect(button("read", "REVOKE").disabled).toBe(false);
+    fireEvent.click(button("read", "REFRESH"));
+    await wait("read", "ACTIVE");
+    confirm("read", "REVOKE");
+    await wait("read", "UNBOUND");
+    expect(document.querySelector("[data-publication-action=CHECK],[data-publication-action=RESUME]")).toBeNull();
+    const calls = f.mock.calls.slice(1);
+    const url = routes.devops + "pipelines/orders/delivery-publication-";
+    expect(calls.map(([path]) => path)).toEqual(["read", "write", "read", "read", "write", "write", "write", "write",
+      "read", "read", "read"].map((purpose) => url + purpose));
+    const writes = calls.filter(([, init]) => init.method === "POST");
+    const base = { workloadId: routeWorkload, expectedVersion: assigned.version };
+    expect(writes.map(([, init]) => JSON.parse(init.body))).toEqual([
+      { ...base, action: "BIND", templateDigest: publicationRead.template.contentDigest },
+      { ...base, action: "BIND", templateDigest: publicationWrite.template.contentDigest },
+      { ...base, action: "REVOKE", bindingId: reporting.bindingId }, { ...base, action: "REVOKE", bindingId }
+    ]);
+    expect(new Set(writes.map(([, init]) => init.headers["Idempotency-Key"]).filter(Boolean)).size).toBe(4);
+  });
+
+it("does not claim read-only access when the publication write status is stale or access is lost", async () => {
+  const { row, button, wait, confirm } = grantControls("publication");
+  render(view("tenant", true));
+  const f = await openDelivery("delivery-publication", publicationRead, { ...publicationWrite, ...reporting }, 409, 403);
+  await wait("write", "ACTIVE");
+  expect(button("read", "BIND").disabled).toBe(true);
+  confirm("write", "REVOKE");
+  await within(row("write")).findByRole("alert");
+  expect(row("write").textContent).not.toContain(reporting.bindingId);
+  fireEvent.click(button("write", "REFRESH"));
+  await within(row("write")).findByText(/当前身份无法/);
+  expect(button("write", "REVOKE")).toBeNull();
+  expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+it.each([{ bindingId }, { sourceConnectionId: "other" }, { workloadId: "route-" + "0".repeat(64) }])(
+  "blocks publication grants for conflicting route identities %o", async (patch) => {
+    render(view());
+    const f = await openDelivery("delivery-publication", { ...publicationRead, ...claimed }, { ...publicationWrite, ...reporting, ...patch });
+    expect((await screen.findByRole("alert")).textContent).toContain("重新核对两项授权");
+    expect(document.querySelector("[data-publication-purpose]")).toBeNull();
+    expect(f).toHaveBeenCalledTimes(3);
+  });
+
 it.each([
-  ["observer", routeGrant, 3], ["heartbeat", routeHeartbeat, 2], ["build-claim", buildClaim, 1], ["build-receipt", buildReceipt, 1]
+  ["observer", routeGrant, 4], ["heartbeat", routeHeartbeat, 3], ["build-claim", buildClaim, 2], ["build-receipt", buildReceipt, 2],
+  ["publication-read", publicationRead, 1], ["publication-write", publicationWrite, 1]
 ] as const)("only accepts supported versions of the %s route template", async (purpose, plan, latest) => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
@@ -959,6 +1067,18 @@ it.each([
   };
   for (let version = 1; version <= latest; version++) await expect(read(version)).resolves.toMatchObject({ template: { version } });
   for (const version of [0, latest + 1, 1.5]) await expect(read(version)).rejects.toThrow();
+});
+
+it("rejects exchanged publication permissions, templates and unexpected verification data", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const client = registrationClient("tenant", "session", new AbortController().signal, installedRoutes);
+  for (const plan of [publicationRead, { ...publicationWrite, permission: publicationRead.permission },
+    { ...publicationWrite, template: publicationRead.template }, { ...publicationWrite, verification: "VERIFIED" },
+    { ...publicationWrite, state: "CURRENT" }, { ...publicationWrite, repository: "team/other" }]) {
+    fetch.mockResolvedValueOnce(Response.json(plan));
+    await expect(client.deliveryGrant(routeTimeline, "publication-write")).rejects.toThrow();
+  }
 });
 
 it("does not exchange claim and receipt authority or accept unrelated readiness and verification evidence", async () => {
@@ -1209,7 +1329,7 @@ it("keeps a lost claim intent independent of a receipt grant, across dismissal a
 it("rejects a different purpose, template, workload or binding and discards authorization after conflicts or denial", async () => {
   render(view());
   const invalid = [receiptPlan, { ...claimPlan, template: receiptPlan.template }, { ...activeClaim, state: "CURRENT" },
-    { ...claimPlan, template: { ...claimPlan.template, version: 6 } }, { ...claimPlan, sessionSeconds: 90 },
+    { ...claimPlan, template: { ...claimPlan.template, version: 7 } }, { ...claimPlan, sessionSeconds: 90 },
     { ...claimPlan, observedAt }, { ...claimPlan, poolId: "elsewhere" }, { ...claimPlan, bindingId }];
   const f = await managePool(shared, invalid[0]!, activeReceipt, ...invalid.slice(1), claimPlan,
     claimGrant, { ...activeClaim, bindingId: "wrb-" + "f".repeat(64) }, activeClaim, 409, activeClaim, 403, 401);
@@ -1261,7 +1381,7 @@ it("requires the same workload and separate MR bindings, including after a refre
 
 it("never treats an observer receipt or an unsupported receipt template as a verified MR grant", async () => {
   render(view());
-  const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 6 } },
+  const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 7 } },
     receiptPlan, { ...verified, bindingId: receiptGrant.bindingId }, activeReceipt, 503);
   openVerification();
   await within(mrRow("receipt")).findByRole("alert");
@@ -1306,7 +1426,7 @@ const recent = { ...pending, state: "CURRENT", observedAt };
 const heartbeatRevoked = { ...heartbeatGrant, status: "REVOKED" };
 
 it.each([
-  ["observer", unbound, 7], ["heartbeat", inactive, 6], ["claim", claimPlan, 5], ["receipt", receiptPlan, 5]
+  ["observer", unbound, 8], ["heartbeat", inactive, 7], ["claim", claimPlan, 6], ["receipt", receiptPlan, 6]
 ] as const)("accepts installed and current %s templates within that purpose's version range", async (purpose, plan, latest) => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
@@ -1459,7 +1579,7 @@ it("does not attribute a concurrent replacement grant's fresh report to the conf
 it("rejects cross-purpose grants, invalid renewal state combinations, timestamps and mismatched receipts", async () => {
   render(view());
   const invalid = [bound, { ...pending, template: bound.template }, { ...inactive, permission: bound.permission },
-    { ...inactive, template: { ...inactive.template, version: 7 } },
+    { ...inactive, template: { ...inactive.template, version: 8 } },
     { ...inactive, state: "BLOCKED" }, { ...inactive, bindingId }, { ...pending, bindingId: undefined },
     { ...pending, state: "INACTIVE" }, { ...recent, state: "PAUSED" }, { ...pending, state: "OTHER" },
     { ...recent, observedAt: undefined }, { ...recent, observedAt: "2026-02-30T00:00:00Z" },
@@ -1631,7 +1751,7 @@ it.each([[401, "denied"], [403, "denied"], [409, "changed"], [503, "unavailable"
 it("rejects unexpected templates, binding identities and observations, and prevents new consent while sales are closed", async () => {
   render(view("tenant", true));
   const invalid = [{ ...bound, poolId: "wrong" }, { ...bound, permission: "devops.release.execute" },
-    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 8 } },
+    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 9 } },
     { ...bound, template: { ...bound.template, version: "2" } },
     { ...bound, template: { ...bound.template, version: 2, contentDigest: "invalid" } },
     { ...bound, bindingId: undefined }, { ...unbound, bindingId }, { ...bound, token: "sensitive" }];
@@ -1991,6 +2111,27 @@ async function openChain(read: (path: string) => Response | Promise<Response>) {
   await waitFor(() => expect(document.querySelector('[data-supply-chain="ready"]')).toBeTruthy());
   return calls;
 }
+
+it("waits for a published receipt before enabling the selected change's supply chain", async () => {
+  let published = false;
+  const calls = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    path === supplyPath ? Response.json(publication) : Response.json(published
+      ? { ...signedChange, flow: verifiedFlow, delivery: { ...publishingDelivery, phase: "PUBLISHED", version: 4, artifact: signedChange.delivery.artifact } }
+      : { ...archive, flow: publishingFlow, delivery: publishingDelivery }));
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(document.querySelector("[data-publication-verification=pending]")).toBeTruthy());
+  expect(chainButton("supply-chain")).toBeNull();
+  expect(chainButton("download-sbom")).toBeNull();
+  published = true;
+  reloadChanges();
+  await waitFor(() => expect(chainButton("supply-chain")).toBeTruthy());
+  expect(document.querySelector("[data-publication-verification]")).toBeNull();
+  expect(calls.mock.calls.some(([url]) => url.includes("/supply-chain"))).toBe(false);
+  fireEvent.click(chainButton("supply-chain")!);
+  await waitFor(() => expect(document.querySelector('[data-supply-chain="ready"]')).toBeTruthy());
+  expect(chainButton("download-sbom")).toBeTruthy();
+});
 
 it("separates legacy publications from empty module lists and drops the selected evidence on permission loss", async () => {
   let response = Response.json({ ...publication, inventoryStatus: "MISSING", inventory: undefined, sbomDigest: undefined });

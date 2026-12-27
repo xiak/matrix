@@ -92,22 +92,39 @@ func (j Journal) Stage(s domain.SignedTransition, raw []byte) error {
 }
 
 func stagedBinary(name, digest string) bool {
+	data, err := readBinary(name, digest)
+	clear(data)
+	return err == nil
+}
+
+// Return the very bytes whose identity was checked. Do not reopen an
+// already verified file when packaging an approved build for publication.
+func (j Journal) Binary(task, digest string) ([]byte, error) {
+	if devops.ValidateDigest("task", task) != nil || devops.ValidateDigest("binary", digest) != nil {
+		return nil, domain.ErrPublicationDenied
+	}
+	return readBinary(filepath.Join(j.Root, "build-"+task[7:]+".bin"), digest)
+}
+func readBinary(name, digest string) ([]byte, error) {
 	info, err := os.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() <= 0 || info.Size() > 32<<20 {
-		return false
+		return nil, domain.ErrPublicationDenied
 	}
 	f, err := os.Open(name)
 	if err != nil {
-		return false
+		return nil, domain.ErrPublicationDenied
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || !os.SameFile(info, st) {
-		return false
+		return nil, domain.ErrPublicationDenied
 	}
 	data, err := io.ReadAll(io.LimitReader(f, info.Size()+1))
-	defer clear(data)
-	return err == nil && int64(len(data)) == info.Size() && domain.ContentDigest(data) == digest
+	if err != nil || int64(len(data)) != info.Size() || domain.ContentDigest(data) != digest {
+		clear(data)
+		return nil, domain.ErrPublicationDenied
+	}
+	return data, nil
 }
 
 // A lost response or a restarted gateway can return the exact result only

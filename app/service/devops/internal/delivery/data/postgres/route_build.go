@@ -13,11 +13,24 @@ import (
 
 // Retain the newest IAM grant or revocation for each purpose. An older
 // confirmation must neither resurrect a revoked grant nor remove a rebind.
-func (db *ControlPlaneRepository) ConfigureBuild(ctx context.Context, r domain.DeliveryRoute, action iam.Action, b iam.WorkloadRoleBinding) error {
+func (db *ControlPlaneRepository) ConfigureRouteTask(ctx context.Context, r domain.DeliveryRoute, action iam.Action, b iam.WorkloadRoleBinding) error {
 	role, known := port.WorkloadRole(action)
 	id, err := r.ID()
 	p := r.Pool
-	if err != nil || !known || (action != iam.ActionDevOpsRouteBuildClaim && action != iam.ActionDevOpsRouteBuildReceipt) ||
+	var column string
+	switch action {
+	case iam.ActionDevOpsRouteBuildClaim:
+		column = "build_claim"
+	case iam.ActionDevOpsRouteBuildReceipt:
+		column = "build_receipt"
+	case iam.ActionDevOpsRoutePublicationRead:
+		column = "publication_read"
+	case iam.ActionDevOpsRoutePublicationWrite:
+		column = "publication_write"
+	default:
+		return domain.ErrPublicationDenied
+	}
+	if err != nil || !known ||
 		iam.ValidateWorkloadRoleBinding(b) != nil || !role.Recognizes(b.Template) || b.AccountID != iam.AccountID(p.Tenant) ||
 		b.Workload != (iam.ResourceReference{Kind: iam.ResourceDevOpsDeliveryRoute, ID: id}) {
 		return domain.ErrPublicationDenied
@@ -25,10 +38,6 @@ func (db *ControlPlaneRepository) ConfigureBuild(ctx context.Context, r domain.D
 	return db.withinTenantTransaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		if err := confirmRoute(ctx, tx, r); err != nil {
 			return err
-		}
-		column := "build_claim"
-		if action == iam.ActionDevOpsRouteBuildReceipt {
-			column = "build_receipt"
 		}
 		result, err := tx.Exec(ctx, `UPDATE delivery.delivery_executors x SET `+column+`=$5::jsonb
  WHERE x.tenant_id=$1 AND x.id=$2 AND x.connection_id=$3 AND x.principal=$4
@@ -42,22 +51,26 @@ func (db *ControlPlaneRepository) ConfigureBuild(ctx context.Context, r domain.D
 	})
 }
 
-// Read the just-committed renewal, policy, active assignment, two grants and
+type taskGrants struct {
+	claim, receipt, read, write []byte
+	now                         time.Time
+}
+
+// Read the just-committed renewal, policy, active assignment, task grants and
 // latest independently observed push + merge in ONE serializable snapshot.
 // Repeat this selection on receipt. No lock is held across IAM or mTLS.
-func liveBuild(ctx context.Context, tx pgx.Tx, proof mainline.ReadinessProof) (mainline.BuildOffer, domain.Delivery, mainlineTx, error) {
+func liveRouteTask(ctx context.Context, tx pgx.Tx, proof mainline.ReadinessProof) (taskGrants, domain.Delivery, mainlineTx, error) {
 	c := proof.Claim
 	r := c.Route
 	p := r.Pool
 	t := mainlineTx{tx: tx, auth: port.Authorization{TenantID: p.Tenant, Resource: iam.ResourceReference{Kind: iam.ResourcePipeline, ID: string(r.Assignment.Pipeline)}}}
 	var d domain.Delivery
-	o := mainline.BuildOffer{Readiness: proof}
+	var o taskGrants
 	if err := confirmRoute(ctx, tx, r); err != nil {
 		return o, d, t, err
 	}
-	var claim, receipt []byte
-	var now time.Time
-	err := tx.QueryRow(ctx, `SELECT x.build_claim,x.build_receipt,clock_timestamp()
+
+	err := tx.QueryRow(ctx, `SELECT x.build_claim,x.build_receipt,x.publication_read, CASE WHEN x.publication_write->>'status'='ACTIVE' THEN x.publication_write END,clock_timestamp()
  FROM delivery.delivery_executors x
  JOIN delivery.executor_capacity c USING(tenant_id,connection_id,principal)
  JOIN delivery.executor_pools p USING(tenant_id,connection_id,principal)
@@ -66,13 +79,12 @@ func liveBuild(ctx context.Context, tx pgx.Tx, proof mainline.ReadinessProof) (m
  AND x.route_proof->>'signature'=$7 AND x.route_proof->>'poolBinding'=c.heartbeat_binding->>'id'
  AND x.route_seen_at>clock_timestamp()-interval '5 seconds'
  AND c.heartbeat_generation=$8 AND c.heartbeat_version=p.version AND NOT c.heartbeat_blocked
- AND c.public_key=$9 AND p.pool_id=$10 AND p.version=$11 AND NOT p.paused
- AND x.build_claim->>'status'='ACTIVE' AND x.build_receipt->>'status'='ACTIVE'`,
-		p.Tenant, r.Assignment.Command.ExecutorID, p.Connection, p.Owner, c.Binding, c.Generation+1, proof.Report.Signature, c.PoolGeneration, p.Signer, p.Pool, c.PoolVersion).Scan(&claim, &receipt, &now)
+ AND c.public_key=$9 AND p.pool_id=$10 AND p.version=$11 AND NOT p.paused`,
+		p.Tenant, r.Assignment.Command.ExecutorID, p.Connection, p.Owner, c.Binding, c.Generation+1, proof.Report.Signature, c.PoolGeneration, p.Signer, p.Pool, c.PoolVersion).Scan(&o.claim, &o.receipt, &o.read, &o.write, &o.now)
 	if err != nil {
 		return o, d, t, err
 	}
-	if !proof.Valid(now) || decodeDocument("build claim", claim, &o.Claim) != nil || decodeDocument("build receipt", receipt, &o.Receipt) != nil {
+	if !proof.Valid(o.now) {
 		return o, d, t, domain.ErrPublicationDenied
 	}
 	state, err := t.snapshot(ctx, true, "")
@@ -83,6 +95,20 @@ func liveBuild(ctx context.Context, tx pgx.Tx, proof mainline.ReadinessProof) (m
 		return o, d, t, mainline.ErrStale
 	}
 	d = state.Deliveries[0]
+	return o, d, t, nil
+}
+
+func liveBuild(ctx context.Context, tx pgx.Tx, proof mainline.ReadinessProof) (mainline.BuildOffer, domain.Delivery, mainlineTx, error) {
+	grants, d, t, err := liveRouteTask(ctx, tx, proof)
+	o := mainline.BuildOffer{Readiness: proof}
+	if err != nil {
+		return o, d, t, err
+	}
+	c := proof.Claim
+	r, p, now := c.Route, c.Route.Pool, grants.now
+	if decodeDocument("build claim", grants.claim, &o.Claim) != nil || decodeDocument("build receipt", grants.receipt, &o.Receipt) != nil {
+		return o, d, t, domain.ErrPublicationDenied
+	}
 	q := domain.BuildRequest{Challenge: proof.Challenge, Proof: proof.Report, PoolVersion: c.PoolVersion,
 		ClaimDigest: domain.ContentDigest([]byte(o.Claim.ID)), ReceiptDigest: domain.ContentDigest([]byte(o.Receipt.ID)), Candidate: d.Candidate, Version: d.Version + 1}
 	if d.Phase != domain.Pending {
@@ -98,7 +124,7 @@ func liveBuild(ctx context.Context, tx pgx.Tx, proof mainline.ReadinessProof) (m
 		if err != nil {
 			return o, d, t, err
 		}
-		if decodeDocument("build lease", raw, &s) != nil || s.Change.Task == "" || s.Verify(*state.Enrollment) != nil || s.Change.Phase != d.Phase || s.Change.Expected+1 != d.Version {
+		if decodeDocument("build lease", raw, &s) != nil || s.Change.Task == "" || s.Verify(r.Assignment.Enrollment) != nil || s.Change.Phase != d.Phase || s.Change.Expected+1 != d.Version {
 			return o, d, t, domain.ErrPublicationDenied
 		}
 		if d.Phase == domain.Building && now.Before(d.LeaseUntil) {
@@ -110,13 +136,7 @@ func liveBuild(ctx context.Context, tx pgx.Tx, proof mainline.ReadinessProof) (m
 	if q.Claim == nil && !d.Claimable(now) {
 		return o, d, t, mainline.ErrStale
 	}
-	run := runControlTransaction{configurationTransaction{tx: tx, tenantID: p.Tenant}}
-	var ok bool
-	q.Source.Run, ok, err = run.LoadPipelineRun(ctx, q.Candidate.RunID)
-	if err != nil || !ok {
-		return o, d, t, mainline.ErrStale
-	}
-	q.Source.Pipeline, q.Source.Binding, q.Source.Connection, err = t.Configuration(ctx)
+	q.Source, err = t.taskSource(ctx, q.Candidate)
 	if err != nil {
 		return o, d, t, err
 	}
@@ -125,6 +145,17 @@ func liveBuild(ctx context.Context, tx pgx.Tx, proof mainline.ReadinessProof) (m
 		return o, d, t, mainline.ErrStale
 	}
 	return o, d, t, nil
+}
+func (t mainlineTx) taskSource(ctx context.Context, c domain.Candidate) (domain.MainlineSource, error) {
+	var source domain.MainlineSource
+	run := runControlTransaction{configurationTransaction{tx: t.tx, tenantID: t.auth.TenantID}}
+	current, ok, err := run.LoadPipelineRun(ctx, c.RunID)
+	if err != nil || !ok {
+		return source, mainline.ErrStale
+	}
+	source.Run = current
+	source.Pipeline, source.Binding, source.Connection, err = t.Configuration(ctx)
+	return source, err
 }
 func (db *ControlPlaneRepository) PendingBuild(ctx context.Context, p mainline.ReadinessProof) (mainline.BuildOffer, error) {
 	var o mainline.BuildOffer

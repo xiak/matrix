@@ -614,7 +614,7 @@ func assignedBuildRoute(t *testing.T) (Approval, domain.MainlineSource, ed25519.
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	b := iam.WorkloadRoleBinding{APIVersion: iam.APIVersion, Kind: "WorkloadRoleBinding", ID: iam.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: iam.AccountID(scope.TenantID), RoleID: "readiness",
 		Workload: iam.ResourceReference{Kind: iam.ResourceDevOpsDeliveryRoute, ID: id},
-		Template: iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 2, ContentDigest: domain.ContentDigest([]byte("heartbeat"))},
+		Template: iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 3, ContentDigest: domain.ContentDigest([]byte("heartbeat"))},
 		Status:   iam.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: now, UpdatedAt: now}
 	c := RouteRenewal{Route: r, Binding: b, Generation: 3, PoolVersion: 5, PoolGeneration: 9, Renewal: domain.ContentDigest([]byte("capacity"))}
 	return a, source, key, c
@@ -664,7 +664,7 @@ func (s *buildRevocation) PendingBuild(_ context.Context, p ReadinessProof) (Bui
 	s.offer.Request.Proof = p.Report
 	return s.offer, nil
 }
-func (s *buildRevocation) ConfigureBuild(context.Context, domain.DeliveryRoute, iam.Action, iam.WorkloadRoleBinding) error {
+func (s *buildRevocation) ConfigureRouteTask(context.Context, domain.DeliveryRoute, iam.Action, iam.WorkloadRoleBinding) error {
 	panic("cannot rebind while dispatching")
 }
 func (s *buildRevocation) AuthorizeTask(ctx context.Context, b iam.WorkloadRoleBinding, a iam.Action, digest string) (iam.AuthorizationDecision, error) {
@@ -699,7 +699,7 @@ func TestRevokeDuringMainlineExchange(t *testing.T) {
 	grant := func(name, hexDigit string) iam.WorkloadRoleBinding {
 		v := c.Binding
 		v.ID = iam.WorkloadRoleBindingID("wrb-" + strings.Repeat(hexDigit, 64))
-		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-build-" + name), Version: 1, ContentDigest: domain.ContentDigest([]byte(name))}
+		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-build-" + name), Version: 2, ContentDigest: domain.ContentDigest([]byte(name))}
 		v.RoleID = iam.RoleID(name)
 		return v
 	}
@@ -735,6 +735,104 @@ func TestRevokeDuringMainlineExchange(t *testing.T) {
 				}
 			} else if !errors.Is(err, port.ErrActionDenied) || s.committed || s.contacted != tc.after {
 				t.Fatalf("unsafe build decision: contacted=%v committed=%v err=%v", s.contacted, s.committed, err)
+			}
+		})
+	}
+}
+
+type publicationRevocation struct {
+	buildRevocation
+	pub               PublicationOffer
+	write, wrongImage bool
+}
+
+func (s *publicationRevocation) PendingPublication(context.Context, ReadinessProof) (PublicationOffer, error) {
+	return s.pub, nil
+}
+func (s *publicationRevocation) CommitPublication(context.Context, PublicationOffer, domain.SignedTransition, iam.AuthorizationDecision) error {
+	s.committed = true
+	return nil
+}
+func (s *publicationRevocation) ExchangePublication(_ context.Context, q domain.PublicationRequest) (domain.SignedTransition, error) {
+	s.contacted = true
+	s.write = q.Write
+	if q.Intent == nil {
+		return *s.sign(q.IntentStatement()), nil
+	}
+	result, err := q.Published(&domain.GoInventory{Module: "shop/freight", GoVersion: "go1.26.8", BinaryDigest: q.Built.Change.Build.BinaryDigest, Modules: []domain.LinkedModule{}})
+	if err != nil {
+		return domain.SignedTransition{}, err
+	}
+	if s.wrongImage {
+		result.Artifact.ManifestDigest = domain.ContentDigest([]byte("different"))
+	}
+	return *s.sign(result), nil
+}
+
+func TestPublicationConsentDoesNotTransferToAnotherEffect(t *testing.T) {
+	const read = iam.ActionDevOpsRoutePublicationRead
+	const write = iam.ActionDevOpsRoutePublicationWrite
+	a, src, key, c := assignedBuildRoute(t)
+	head := src.Run.Input.Change
+	grant := func(name, hexDigit string) iam.WorkloadRoleBinding {
+		v := c.Binding
+		v.ID = iam.WorkloadRoleBindingID("wrb-" + strings.Repeat(hexDigit, 64))
+		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-publication-" + name), Version: 1, ContentDigest: domain.ContentDigest([]byte(name))}
+		v.RoleID = iam.RoleID("publication-" + name)
+		return v
+	}
+	for _, tc := range []struct {
+		name                                 string
+		deny                                 iam.Action
+		intent, after, withdrawn, wrongImage bool
+		contacted, allowWrite, committed     bool
+	}{
+		{name: "sign intent without writing", contacted: true, committed: true},
+		{name: "read only cannot sign", withdrawn: true},
+		{name: "no implicit write", deny: write},
+		{name: "no blind write", deny: read, intent: true},
+		{name: "read revoked while signing", deny: read, after: true, contacted: true},
+		{name: "write revoked while signing", deny: write, after: true, contacted: true},
+		{name: "upload with both grants", intent: true, contacted: true, allowWrite: true, committed: true},
+		{name: "direct IAM write revocation", intent: true, deny: write, contacted: true, committed: true},
+		{name: "read after writer removed", intent: true, withdrawn: true, contacted: true, committed: true},
+		{name: "read revoked at commit", intent: true, deny: read, after: true, contacted: true, allowWrite: true},
+		{name: "different signed manifest", intent: true, wrongImage: true, contacted: true, allowWrite: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &publicationRevocation{buildRevocation: buildRevocation{routeAuthorityChange: routeAuthorityChange{key: key}, deny: tc.deny, afterExchange: tc.after}, wrongImage: tc.wrongImage}
+			l := Ledger{Delegations: s, Heartbeats: s, Renewals: s, Attestations: s, Readiness: s, Publications: s, Publisher: s}
+			if err := l.renewRoute(t.Context(), c); err != nil || s.saved == nil {
+				t.Fatal("readiness", err)
+			}
+			s.offer.Readiness = *s.saved
+			q := domain.BuildRequest{Challenge: s.saved.Challenge, Version: 1, Source: src, PoolVersion: c.PoolVersion, ClaimDigest: domain.ContentDigest([]byte("claim")), ReceiptDigest: domain.ContentDigest([]byte("receipt")), Candidate: domain.Candidate{RunID: src.Run.ID, Head: head.HeadCommit, Base: head.TrustedBaseCommit, Number: head.Number, Revision: src.Run.Input.PipelineRevisionDigest, Input: src.Run.InputDigest, Binding: src.Run.Input.RepositoryBindingDigest, MergeID: "merge", PushID: "push", Commit: a.MergeCommit}}
+			hash := domain.ContentDigest([]byte("freight"))
+			built := s.sign(q.Result(&domain.BuildEvidence{SourceDigest: hash, BinaryDigest: hash, ManifestDigest: hash, Toolchain: devops.Go126OfflineToolchainImageDigest}))
+			s.pub = PublicationOffer{Readiness: *s.saved, Reader: grant("read", "4"), Writer: grant("write", "5"), Request: domain.PublicationRequest{Candidate: q.Candidate, Challenge: q.Challenge, Source: src, Proof: s.saved.Report, PoolVersion: q.PoolVersion, Built: *built}}
+			if tc.withdrawn {
+				s.pub.Writer = iam.WorkloadRoleBinding{}
+			}
+			if tc.intent {
+				s.pub.Request.Intent = s.sign(s.pub.Request.IntentStatement())
+			}
+			err := l.advancePublication(t.Context(), *s.saved)
+			if s.contacted != tc.contacted || s.committed != tc.committed || s.write != tc.allowWrite || (err == nil) != tc.committed {
+				t.Fatalf("contact=%v write=%v commit=%v err=%v", s.contacted, s.write, s.committed, err)
+			}
+			foreign := s.pub.Request
+			foreign.Candidate.PushID = "another"
+			if foreign.Valid(c.Route, time.Now()) {
+				t.Fatal("transferred a signed build to a different merge event")
+			}
+			now := time.Now().UTC()
+			d := domain.Delivery{Candidate: q.Candidate, Version: 2, Attempt: 1, Phase: domain.Built, Build: built.Change.Build}
+			pending, err := d.Advance(c.Route.Assignment.Enrollment, s.pub.Request.IntentStatement(), now)
+			if err != nil || pending.Phase != domain.Publishing || pending.Build != nil || pending.Claimable(now.Add(time.Hour)) {
+				t.Fatal("uncertain upload became claimable", err)
+			}
+			if _, err := pending.Advance(c.Route.Assignment.Enrollment, domain.Transition{RunID: q.Candidate.RunID, Commit: q.Candidate.Commit, Phase: domain.PublishFailed, Expected: 3}, now); err == nil {
+				t.Fatal("unknown outcome was converted into a failure")
 			}
 		})
 	}

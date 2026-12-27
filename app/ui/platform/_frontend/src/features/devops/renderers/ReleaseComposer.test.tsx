@@ -929,12 +929,12 @@ it("requires reload after conflict and removes evidence after forbidden approval
   await waitFor(() => expect(expire).toHaveBeenCalledWith("subject"));
 });
 
-it("keeps a built but unpublished candidate out of joint releases and frozen batches", async () => {
-  const candidates = armed.candidates.map((c, index) => index ? c : { ...c, phase: "BUILT" });
+it.each(["BUILT", "PUBLISHING"])("keeps a %s candidate out of joint releases and frozen batches", async (phase) => {
+  const candidates = armed.candidates.map((c, index) => index ? c : { ...c, phase });
   const f = service({ ...armed, candidates }, { ...approval, candidates });
   render(view());
   await stage("ARMED");
-  expect(screen.getByText(/构建完成|Build complete/)).toBeTruthy();
+  expect(screen.getByText(phase === "BUILT" ? /构建完成|Build complete/ : /发布中|Publishing/)).toBeTruthy();
   expect(action("START").disabled).toBe(true);
   await expect(releaseFlow(installedRoutes, "shop", "session", new AbortController().signal)).rejects.toThrow("INVALID_RELEASE_FLOW");
   expect(f).toHaveBeenCalledTimes(2);

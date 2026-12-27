@@ -243,7 +243,7 @@ export function RunDetails(props: DetailProps) {
         </>}
       </dl>
       {item?.build && (active === "BUILD" || active === "PUBLISH") && <BuildEvidence build={item.build} />}
-      {((active === "MERGE" || active === "BUILD") && !item || active === "PUBLISH" && !artifact && !item?.build ||
+      {((active === "MERGE" || active === "BUILD") && !item || active === "PUBLISH" && !artifact && !item?.build && item?.phase !== "PUBLISHING" ||
         (active === "DEPLOY" || active === "ROLLBACK") && !handoff) && <p>{t("noReceipt")}</p>}
     </div>
     {isLatest && onRollback && timeline?.executor && target && item.handoff && artifact && item.version > 0 &&
@@ -290,6 +290,9 @@ export function RunDetails(props: DetailProps) {
     {flow.reason && <p className={styles.reason} role="status"
       data-publication-authorization={flow.reason === "PUBLICATION_AUTHORIZATION_REQUIRED" ? "required" : undefined}>
       {t(`reasons.${flow.reason}`)}
+    </p>}
+    {item?.phase === "PUBLISHING" && <p className={styles.reason} role="status" data-publication-verification="pending">
+      {t("publicationPending")}
     </p>}
     {review && !item && flow.checkState === "SUCCEEDED" && !flow.reason &&
       <p className={styles.reason} role="status">{changes("noMerge")}</p>}

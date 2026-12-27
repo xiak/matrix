@@ -36,6 +36,16 @@ func TestPrivateBuildReceiptRequiresOriginalBytesAfterRestart(t *testing.T) {
 	if err != nil || got == nil || got.Signature != s.Signature {
 		t.Fatal("lost original result", err)
 	}
+	binary, err := (Journal{Root: j.Root}).Binary(digest, c.Build.BinaryDigest)
+	if err != nil || string(binary) != string(raw) {
+		t.Fatal("publisher lost original bytes", err)
+	}
+	if _, err := j.Binary(digest, domain.ContentDigest([]byte("different"))); err == nil {
+		t.Fatal("published a mismatched binary")
+	}
+	if _, err := j.Binary("../outside", c.Build.BinaryDigest); err == nil {
+		t.Fatal("accepted a path as a task digest")
+	}
 	other := e
 	other.Destination.Repository = "team/tax"
 	if _, err := j.Staged(digest, other); err == nil {
@@ -43,6 +53,9 @@ func TestPrivateBuildReceiptRequiresOriginalBytesAfterRestart(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(j.Root, "build-"+digest[7:]+".bin"), []byte("tampered"), 0600); err != nil {
 		t.Fatal(err)
+	}
+	if data, err := j.Binary(digest, c.Build.BinaryDigest); err == nil || len(data) != 0 {
+		t.Fatal("released tampered bytes")
 	}
 	if _, err := j.Staged(digest, e); err == nil || j.Stage(s, raw) == nil {
 		t.Fatal("corruption was hidden by a retry")

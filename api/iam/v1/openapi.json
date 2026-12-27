@@ -2636,6 +2636,12 @@
           "devops.delivery-route.build.receipt.bind",
           "devops.delivery-route.build.receipt.unbind",
           "devops.delivery-route.build.receipt",
+          "devops.delivery-route.publication.read.bind",
+          "devops.delivery-route.publication.read.unbind",
+          "devops.delivery-route.publication.read",
+          "devops.delivery-route.publication.write.bind",
+          "devops.delivery-route.publication.write.unbind",
+          "devops.delivery-route.publication.write",
           "managedservice.offering.read",
           "managedservice.region.read",
           "managedservice.quota-entitlement.activate",
@@ -10283,9 +10289,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -10360,9 +10366,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -10416,9 +10422,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -10493,9 +10499,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -10549,9 +10555,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -10605,9 +10611,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -10661,9 +10667,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -10717,9 +10723,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -10773,9 +10779,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -10829,9 +10835,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -10885,9 +10891,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -10962,9 +10968,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11018,9 +11024,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11074,9 +11080,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11130,9 +11136,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11186,9 +11192,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11242,9 +11248,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11298,9 +11304,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11354,9 +11360,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11410,9 +11416,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11466,9 +11472,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11522,9 +11528,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11578,9 +11584,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11634,9 +11640,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11690,9 +11696,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11746,9 +11752,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11802,9 +11808,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11858,9 +11864,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11914,9 +11920,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -11970,9 +11976,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12026,9 +12032,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12082,9 +12088,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12138,9 +12144,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12194,9 +12200,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12250,9 +12256,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12306,9 +12312,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12362,9 +12368,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12418,9 +12424,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12474,9 +12480,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12530,9 +12536,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12586,9 +12592,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12642,9 +12648,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12698,9 +12704,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12754,9 +12760,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12810,9 +12816,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12866,9 +12872,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12922,9 +12928,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -12978,9 +12984,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -13034,9 +13040,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -13090,9 +13096,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -13146,9 +13152,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -13202,9 +13208,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -13258,9 +13264,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -13314,9 +13320,345 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "ROLE"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.read.bind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.read.unbind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.read"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "ROLE"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.write.bind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.write.unbind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.write"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -20771,9 +21113,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -20838,9 +21180,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -20884,9 +21226,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -20951,9 +21293,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -20997,9 +21339,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21043,9 +21385,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21089,9 +21431,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21135,9 +21477,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21181,9 +21523,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21227,9 +21569,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21273,9 +21615,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21340,9 +21682,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21386,9 +21728,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21432,9 +21774,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21478,9 +21820,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21524,9 +21866,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21570,9 +21912,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21616,9 +21958,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21662,9 +22004,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21708,9 +22050,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21754,9 +22096,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21800,9 +22142,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21846,9 +22188,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21892,9 +22234,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21938,9 +22280,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -21984,9 +22326,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22030,9 +22372,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22076,9 +22418,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22122,9 +22464,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22168,9 +22510,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22214,9 +22556,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22260,9 +22602,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22306,9 +22648,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22352,9 +22694,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22398,9 +22740,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22444,9 +22786,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22490,9 +22832,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22536,9 +22878,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22582,9 +22924,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22628,9 +22970,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22674,9 +23016,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22720,9 +23062,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22766,9 +23108,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22812,9 +23154,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22858,9 +23200,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22904,9 +23246,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22950,9 +23292,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -22996,9 +23338,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -23042,9 +23384,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -23088,9 +23430,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -23134,9 +23476,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -23180,9 +23522,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -23226,9 +23568,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -23272,9 +23614,285 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.read.bind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.read.unbind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.read"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.write.bind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.write.unbind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.write"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -31329,9 +31947,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -31396,9 +32014,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -31442,9 +32060,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -31509,9 +32127,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -31555,9 +32173,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -31601,9 +32219,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -31647,9 +32265,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -31693,9 +32311,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -31739,9 +32357,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -31785,9 +32403,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -31831,9 +32449,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -31898,9 +32516,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -31944,9 +32562,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -31990,9 +32608,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32036,9 +32654,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32082,9 +32700,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32128,9 +32746,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32174,9 +32792,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32220,9 +32838,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32266,9 +32884,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32312,9 +32930,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32358,9 +32976,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32404,9 +33022,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32450,9 +33068,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32496,9 +33114,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32542,9 +33160,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32588,9 +33206,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32634,9 +33252,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32680,9 +33298,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32726,9 +33344,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32772,9 +33390,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32818,9 +33436,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32864,9 +33482,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32910,9 +33528,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -32956,9 +33574,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33002,9 +33620,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33048,9 +33666,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33094,9 +33712,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33140,9 +33758,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33186,9 +33804,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33232,9 +33850,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33278,9 +33896,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33324,9 +33942,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33370,9 +33988,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33416,9 +34034,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33462,9 +34080,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33508,9 +34126,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33554,9 +34172,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33600,9 +34218,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33646,9 +34264,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33692,9 +34310,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33738,9 +34356,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33784,9 +34402,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -33830,9 +34448,285 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:ae48ccbc5291c27c1cc10eed3e779e8b5498b34a41324f9517e832d7dd0c6131",
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
                     "product": "devops",
-                    "revision": 9
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.read.bind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.read.unbind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.read"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.write.bind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.write.unbind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_DELIVERY_ROUTE"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.write"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:44c2fc77882b603c6754b8119ff3839bf02264f1040498f630c8ca74c7f38f00",
+                    "product": "devops",
+                    "revision": 10
                   }
                 },
                 "requestTags": false,
@@ -38299,6 +39193,126 @@
             "if": {
               "properties": {
                 "action": {
+                  "const": "devops.delivery-route.publication.read.bind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.read.unbind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.read"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.write.bind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.write.unbind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.delivery-route.publication.write"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
                   "const": "managedservice.offering.read"
                 }
               },
@@ -42388,6 +43402,12 @@
                             "devops.delivery-route.heartbeat",
                             "devops.delivery-route.heartbeat.bind",
                             "devops.delivery-route.heartbeat.unbind",
+                            "devops.delivery-route.publication.read",
+                            "devops.delivery-route.publication.read.bind",
+                            "devops.delivery-route.publication.read.unbind",
+                            "devops.delivery-route.publication.write",
+                            "devops.delivery-route.publication.write.bind",
+                            "devops.delivery-route.publication.write.unbind",
                             "devops.delivery-route.service-role.bind",
                             "devops.delivery-route.service-role.unbind",
                             "devops.executor-pool.*",
@@ -43054,6 +44074,12 @@
                       "devops.delivery-route.heartbeat",
                       "devops.delivery-route.heartbeat.bind",
                       "devops.delivery-route.heartbeat.unbind",
+                      "devops.delivery-route.publication.read",
+                      "devops.delivery-route.publication.read.bind",
+                      "devops.delivery-route.publication.read.unbind",
+                      "devops.delivery-route.publication.write",
+                      "devops.delivery-route.publication.write.bind",
+                      "devops.delivery-route.publication.write.unbind",
                       "devops.delivery-route.service-role.bind",
                       "devops.delivery-route.service-role.unbind",
                       "devops.executor-pool.*",
@@ -43298,6 +44324,12 @@
                       "devops.delivery-route.heartbeat",
                       "devops.delivery-route.heartbeat.bind",
                       "devops.delivery-route.heartbeat.unbind",
+                      "devops.delivery-route.publication.read",
+                      "devops.delivery-route.publication.read.bind",
+                      "devops.delivery-route.publication.read.unbind",
+                      "devops.delivery-route.publication.write",
+                      "devops.delivery-route.publication.write.bind",
+                      "devops.delivery-route.publication.write.unbind",
                       "devops.delivery-route.service-role.bind",
                       "devops.delivery-route.service-role.unbind",
                       "devops.executor-pool.*",
@@ -43542,6 +44574,12 @@
                       "devops.delivery-route.heartbeat",
                       "devops.delivery-route.heartbeat.bind",
                       "devops.delivery-route.heartbeat.unbind",
+                      "devops.delivery-route.publication.read",
+                      "devops.delivery-route.publication.read.bind",
+                      "devops.delivery-route.publication.read.unbind",
+                      "devops.delivery-route.publication.write",
+                      "devops.delivery-route.publication.write.bind",
+                      "devops.delivery-route.publication.write.unbind",
                       "devops.delivery-route.service-role.bind",
                       "devops.delivery-route.service-role.unbind",
                       "devops.executor-pool.*",
@@ -50269,6 +51307,12 @@
                         "devops.delivery-route.heartbeat",
                         "devops.delivery-route.heartbeat.bind",
                         "devops.delivery-route.heartbeat.unbind",
+                        "devops.delivery-route.publication.read",
+                        "devops.delivery-route.publication.read.bind",
+                        "devops.delivery-route.publication.read.unbind",
+                        "devops.delivery-route.publication.write",
+                        "devops.delivery-route.publication.write.bind",
+                        "devops.delivery-route.publication.write.unbind",
                         "devops.delivery-route.service-role.bind",
                         "devops.delivery-route.service-role.unbind"
                       ]
@@ -50308,6 +51352,12 @@
                       "devops.delivery-route.heartbeat",
                       "devops.delivery-route.heartbeat.bind",
                       "devops.delivery-route.heartbeat.unbind",
+                      "devops.delivery-route.publication.read",
+                      "devops.delivery-route.publication.read.bind",
+                      "devops.delivery-route.publication.read.unbind",
+                      "devops.delivery-route.publication.write",
+                      "devops.delivery-route.publication.write.bind",
+                      "devops.delivery-route.publication.write.unbind",
                       "devops.delivery-route.service-role.bind",
                       "devops.delivery-route.service-role.unbind"
                     ]
@@ -50585,6 +51635,162 @@
                   "contains": {
                     "enum": [
                       "devops.delivery-route.build.receipt"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_DELIVERY_ROUTE"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.delivery-route.publication.read.bind"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_DELIVERY_ROUTE"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.delivery-route.publication.read.unbind"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_DELIVERY_ROUTE"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.delivery-route.publication.read"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_DELIVERY_ROUTE"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.delivery-route.publication.write.bind"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_DELIVERY_ROUTE"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.delivery-route.publication.write.unbind"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_DELIVERY_ROUTE"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.delivery-route.publication.write"
                     ]
                   }
                 }
@@ -51776,6 +52982,12 @@
                 "devops.delivery-route.build.receipt.bind",
                 "devops.delivery-route.build.receipt.unbind",
                 "devops.delivery-route.build.receipt",
+                "devops.delivery-route.publication.read.bind",
+                "devops.delivery-route.publication.read.unbind",
+                "devops.delivery-route.publication.read",
+                "devops.delivery-route.publication.write.bind",
+                "devops.delivery-route.publication.write.unbind",
+                "devops.delivery-route.publication.write",
                 "managedservice.offering.read",
                 "managedservice.region.read",
                 "managedservice.quota-entitlement.activate",
@@ -54861,7 +56073,7 @@
             "items": {
               "$ref": "#/components/schemas/ServiceRoleTemplate"
             },
-            "maxItems": 108,
+            "maxItems": 110,
             "type": "array"
           },
           "kind": {

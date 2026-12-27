@@ -19,6 +19,7 @@ matrix_go_library(
         "pool_heartbeat.go",
         "route_build.go",
         "route_heartbeat.go",
+        "route_publication.go",
         "pool_verification.go",
         "registration.go",
         "release_flow.go",
@@ -63,6 +64,7 @@ go_test(
         "execution_process_integration_test.go",
         "integration_test.go",
         "pool_nodes_integration_test.go",
+        "route_publication_integration_test.go",
         "source_process_integration_test.go",
     ],
     deps = [

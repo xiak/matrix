@@ -1585,6 +1585,8 @@ CREATE TABLE IF NOT EXISTS delivery.delivery_executors (
 ALTER TABLE delivery.delivery_executors
     ADD COLUMN IF NOT EXISTS build_claim jsonb,
     ADD COLUMN IF NOT EXISTS build_receipt jsonb,
+    ADD COLUMN IF NOT EXISTS publication_read jsonb,
+    ADD COLUMN IF NOT EXISTS publication_write jsonb,
     ADD COLUMN IF NOT EXISTS route_binding jsonb,
     ADD COLUMN IF NOT EXISTS route_blocked boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS route_generation bigint NOT NULL DEFAULT 0,
@@ -9118,7 +9120,7 @@ GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests, delivery.release_flow_versions, delivery.release_permission_policies TO matrix_devops_api;
 GRANT UPDATE (seen_at,document,mr_claim_binding,mr_receipt_binding,heartbeat_binding,heartbeat_blocked,heartbeat_generation,heartbeat_due_at,heartbeat_decision,heartbeat_version,heartbeat_intent,heartbeat_prior_intents) ON delivery.executor_capacity TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.delivery_executors, delivery.executor_assignments TO matrix_devops_api;
-GRANT UPDATE (seen_at,ready_for,build_claim,build_receipt,route_binding,route_blocked,route_generation,route_intent,route_prior_intents,route_seen_at,route_proof) ON delivery.delivery_executors TO matrix_devops_api;
+GRANT UPDATE (seen_at,ready_for,build_claim,build_receipt,publication_read,publication_write,route_binding,route_blocked,route_generation,route_intent,route_prior_intents,route_seen_at,route_proof) ON delivery.delivery_executors TO matrix_devops_api;
 GRANT SELECT ON delivery.projects TO matrix_devops_api;
 GRANT SELECT ON delivery.source_connections TO matrix_devops_api;
 GRANT SELECT ON delivery.repository_bindings TO matrix_devops_api;

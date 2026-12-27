@@ -8,11 +8,21 @@ type Starter = {
 };
 export type PoolPolicy = { id: string; parallelism: number; paused: boolean; version: number; nodeIds?: string; minNodes?: number; recycleSeconds?: number };
 export type VerificationPurpose = "claim" | "receipt";
-const buildPermissions = {
-  "build-claim": "devops.delivery-route.build.claim",
-  "build-receipt": "devops.delivery-route.build.receipt"
+const deliveryTemplates = {
+  observer: { permission: "devops.delivery-route.discover", versions: [1, 2, 3, 4] },
+  heartbeat: { permission: "devops.delivery-route.heartbeat", versions: [1, 2, 3] },
+  "build-claim": { permission: "devops.delivery-route.build.claim", versions: [1, 2] },
+  "build-receipt": { permission: "devops.delivery-route.build.receipt", versions: [1, 2] },
+  "publication-read": { permission: "devops.delivery-route.publication.read", versions: [1] },
+  "publication-write": { permission: "devops.delivery-route.publication.write", versions: [1] }
 } as const;
-export type DeliveryPurpose = "observer" | "heartbeat" | keyof typeof buildPermissions;
+export type DeliveryPurpose = keyof typeof deliveryTemplates;
+type DeliveryPermission = {
+  [P in DeliveryPurpose]: {
+    permission: (typeof deliveryTemplates)[P]["permission"];
+    template: { id: `devops.delivery-route-${P}`; version: (typeof deliveryTemplates)[P]["versions"][number]; contentDigest: string };
+  }
+};
 export type PoolPurpose = "observer" | "heartbeat" | VerificationPurpose;
 type DelegationPlan = {
   workloadId: string; sessionSeconds: 60;
@@ -26,17 +36,11 @@ type DeliveryScope = {
   profileDigest: string; repositoryBindingId: string; sourceConnectionId: string; package: string;
   repository: string; registryPin: string; target?: NonNullable<Timeline["enrollment"]>["target"];
 };
-export type DeliveryHeartbeatPlan = DeliveryScope & HeartbeatStatus<"WAITING_POOL"> & {
-  workloadId: string; sessionSeconds: 60; permission: "devops.delivery-route.heartbeat";
-  template: { id: "devops.delivery-route-heartbeat"; version: 1 | 2; contentDigest: string };
+export type DeliveryHeartbeatPlan = DeliveryScope & HeartbeatStatus<"WAITING_POOL"> & DeliveryPermission["heartbeat"] & {
+  workloadId: string; sessionSeconds: 60;
 };
-export type DeliveryGrantPlan = DeliveryHeartbeatPlan | (DeliveryScope & DelegationPlan & {
-  permission: "devops.delivery-route.discover";
-  template: { id: "devops.delivery-route-observer"; version: 1 | 2 | 3; contentDigest: string };
-}) | (DeliveryScope & DelegationPlan & {
-  permission: (typeof buildPermissions)[keyof typeof buildPermissions];
-  template: { id: `devops.delivery-route-build-${VerificationPurpose}`; version: 1; contentDigest: string };
-});
+export type DeliveryGrantPlan = DeliveryHeartbeatPlan |
+  (DeliveryScope & DelegationPlan & DeliveryPermission[Exclude<DeliveryPurpose, "heartbeat">]);
 export type DeliveryObservation = { assignmentVersion: number; paused: boolean; online: boolean; ready: boolean };
 export type DeliveryGrantReceipt = { workloadId: string; bindingId: string } & (
   | { status: "REVOKED"; verification?: never }
@@ -46,16 +50,16 @@ export type DeliveryGrantReceipt = { workloadId: string; bindingId: string } & (
 type PoolDelegationPlan = DelegationPlan & {
   poolId: string;
   permission: "devops.executor-pool.discover";
-  template: { id: "devops.executor-pool-observer"; version: 1 | 2 | 3 | 4 | 5 | 6 | 7; contentDigest: string };
+  template: { id: "devops.executor-pool-observer"; version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; contentDigest: string };
 };
 type VerificationPlan = DelegationPlan & {
   poolId: string;
   permission: `devops.executor-pool.${VerificationPurpose}`;
-  template: { id: `devops.executor-pool-${VerificationPurpose}`; version: 1 | 2 | 3 | 4 | 5; contentDigest: string };
+  template: { id: `devops.executor-pool-${VerificationPurpose}`; version: 1 | 2 | 3 | 4 | 5 | 6; contentDigest: string };
 };
 export type PoolHeartbeatPlan = HeartbeatStatus & {
   poolId: string; workloadId: string; sessionSeconds: 60; permission: "devops.executor-pool.heartbeat";
-  template: { id: "devops.executor-pool-heartbeat"; version: 1 | 2 | 3 | 4 | 5 | 6; contentDigest: string };
+  template: { id: "devops.executor-pool-heartbeat"; version: 1 | 2 | 3 | 4 | 5 | 6 | 7; contentDigest: string };
 };
 export type PoolGrantPlan = PoolDelegationPlan | PoolHeartbeatPlan | VerificationPlan;
 export type GrantPlan = PoolGrantPlan | DeliveryGrantPlan;
@@ -134,8 +138,10 @@ function checkDeliveryGrant(plan: DeliveryGrantPlan, timeline: Timeline, purpose
   const { executor, enrollment } = timeline;
   if (!executor || !enrollment) conflict();
   const { destination, target } = enrollment;
+  const expected = deliveryTemplates[purpose];
   if (!plan || typeof plan.workloadId !== "string" || !/^route-[a-f0-9]{64}$/.test(plan.workloadId) ||
       plan.sessionSeconds !== 60 || plan.template?.id !== `devops.delivery-route-${purpose}` ||
+      plan.permission !== expected.permission || !expected.versions.some((version) => version === plan.template.version) ||
       typeof plan.template.contentDigest !== "string" || !digest.test(plan.template.contentDigest) ||
       Object.keys(plan.template).length !== 3 ||
       (plan.status === "ACTIVE" ? typeof plan.bindingId !== "string" || !bindingID.test(plan.bindingId) : plan.status !== "UNBOUND") ||
@@ -145,17 +151,11 @@ function checkDeliveryGrant(plan: DeliveryGrantPlan, timeline: Timeline, purpose
     throw new Error("INVALID_DELIVERY_DELEGATION");
   }
   const fields = 16 + Number(!!target) + Number(plan.status === "ACTIVE");
-  if (purpose === "heartbeat") {
-    if (plan.permission !== "devops.delivery-route.heartbeat" || ![1, 2].includes(plan.template.version) ||
-        !validHeartbeat(plan) || Object.keys(plan).length !== fields + 1 + Number(plan.observedAt !== undefined)) {
+  if (plan.permission === "devops.delivery-route.heartbeat") {
+    if (!validHeartbeat(plan) || Object.keys(plan).length !== fields + 1 + Number(plan.observedAt !== undefined)) {
       throw new Error("INVALID_DELIVERY_HEARTBEAT");
     }
-  } else {
-    const valid = purpose === "observer"
-      ? plan.permission === "devops.delivery-route.discover" && [1, 2, 3].includes(plan.template.version)
-      : plan.permission === buildPermissions[purpose] && plan.template.version === 1;
-    if (!valid || Object.keys(plan).length !== fields) throw new Error("INVALID_DELIVERY_DELEGATION");
-  }
+  } else if (Object.keys(plan).length !== fields) throw new Error("INVALID_DELIVERY_DELEGATION");
   // A read made after the workspace opened must describe the exact saved assignment.
   if (plan.projectId !== timeline.projectId || plan.pipelineId !== timeline.pipelineId ||
       plan.revisionDigest !== timeline.revisionDigest || plan.executorId !== executor.id ||
@@ -193,11 +193,11 @@ function checkGrant(plan: PoolGrantPlan, poolId: string, purpose: PoolPurpose) {
     throw new Error("INVALID_POOL_DELEGATION");
   }
   if (plan.permission !== "devops.executor-pool.heartbeat") {
-    if (!(purpose === "observer" ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5]).includes(plan.template.version) ||
+    if (!(purpose === "observer" ? [1, 2, 3, 4, 5, 6, 7, 8] : [1, 2, 3, 4, 5, 6]).includes(plan.template.version) ||
         Object.keys(plan).length !== (plan.status === "ACTIVE" ? 7 : 6)) throw new Error("INVALID_POOL_DELEGATION");
     return;
   }
-  if (![1, 2, 3, 4, 5, 6].includes(plan.template.version) || !validHeartbeat(plan) ||
+  if (![1, 2, 3, 4, 5, 6, 7].includes(plan.template.version) || !validHeartbeat(plan) ||
       Object.keys(plan).length !== 7 + Number(plan.status === "ACTIVE") + Number(plan.observedAt !== undefined)) {
     throw new Error("INVALID_POOL_HEARTBEAT");
   }

@@ -12,6 +12,17 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 )
 
+func routeTaskPurpose(a iam.Action) bool {
+	return buildPurpose(a) || a == iam.ActionDevOpsRoutePublicationRead || a == iam.ActionDevOpsRoutePublicationWrite
+}
+func (l Ledger) taskConfigured(pool domain.PoolWorkload, a iam.Action) bool {
+	if buildPurpose(a) {
+		return l.buildConfigured(pool)
+	}
+	id, err := pool.ID()
+	return err == nil && routeTaskPurpose(a) && l.routeConfigured(pool) && l.Publications != nil && l.Publisher != nil && l.Publisher.Configured(id)
+}
+
 // Read access to an assigned route carries no registry or hosting authority.
 type RouteObservationReader interface {
 	ReadDelegatedRoute(context.Context, domain.DeliveryRoute, iam.AuthorizationDecision) (RouteObservation, error)
@@ -89,7 +100,7 @@ func (l Ledger) deliveryIdentity(ctx context.Context, a port.Authorization, pipe
 
 func (l Ledger) PlanRouteRole(ctx context.Context, a port.Authorization, pipeline devops.ResourceID, credential string, purpose iam.Action) (RouteDelegationPlan, error) {
 	var plan RouteDelegationPlan
-	if purpose != iam.ActionDevOpsRouteDiscover && purpose != iam.ActionDevOpsRouteHeartbeat && !buildPurpose(purpose) {
+	if purpose != iam.ActionDevOpsRouteDiscover && purpose != iam.ActionDevOpsRouteHeartbeat && !routeTaskPurpose(purpose) {
 		return plan, domain.ErrInvalidFlow
 	}
 	route, workload, err := l.deliveryIdentity(ctx, a, pipeline)
@@ -149,7 +160,7 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 	if workload.ID != cmd.Workload || route.Assignment.Version != cmd.Version {
 		return empty, ErrStale
 	}
-	if buildPurpose(purpose) && (l.BuildRoutes == nil || bind && !l.buildConfigured(route.Pool)) {
+	if routeTaskPurpose(purpose) && (l.BuildRoutes == nil || bind && !l.taskConfigured(route.Pool, purpose)) {
 		return empty, ErrStale
 	}
 	var snapshot RouteHeartbeatStatus
@@ -177,7 +188,7 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 		if renewal {
 			scope = "matrix.devops.delivery-route.heartbeat.v1"
 		}
-		if buildPurpose(purpose) {
+		if routeTaskPurpose(purpose) {
 			scope = "matrix." + string(purpose) + ".v1"
 		}
 		intent := domain.ContentDigest([]byte(scope + "\x00" + workload.ID + "\x00" + key))
@@ -232,8 +243,8 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 			if binding.ID != cmd.Binding || binding.Status != iam.WorkloadRoleBindingRevoked {
 				return empty, port.ErrAuthorizationUnavailable
 			}
-			if buildPurpose(purpose) {
-				return l.recordBuildRole(ctx, route, purpose, binding)
+			if routeTaskPurpose(purpose) {
+				return l.recordTaskRole(ctx, route, purpose, binding)
 			}
 			if renewal {
 				return l.registerReadiness(ctx, route, binding, snapshot, cmd.Action, key)
@@ -258,8 +269,8 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 		return empty, ErrStale
 	}
 	binding = *resolved.Binding
-	if buildPurpose(purpose) {
-		return l.recordBuildRole(ctx, route, purpose, binding)
+	if routeTaskPurpose(purpose) {
+		return l.recordTaskRole(ctx, route, purpose, binding)
 	}
 	if renewal {
 		if resume {

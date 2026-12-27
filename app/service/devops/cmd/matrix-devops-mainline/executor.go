@@ -365,6 +365,9 @@ func (o operator) serve(ctx context.Context) error {
 		}
 	}
 	if a.env.Workers != nil {
+		if a.env.Workers.Publication != nil && a.env.Workers.Build == nil {
+			return domain.ErrPublicationDenied
+		}
 		var builds *buildStation
 		if a.env.Workers.Build != nil {
 			if a.env.Workers.Verification == nil {
@@ -414,9 +417,16 @@ func (o operator) serve(ctx context.Context) error {
 					return err
 				}
 				defer stopBuild()
+				if a.env.Workers.Publication != nil {
+					stopPublisher, err := a.operator.listenPoolEndpoint(a.env, key, executorgatewayhttp.RoutePublicationPath, builds)
+					if err != nil {
+						return err
+					}
+					defer stopPublisher()
+				}
 			}
-			// Even with MR polling enabled, never load a user token,
-			// publish, provision machines or start a local build engine.
+			// Service execution never falls back to a user token, machine
+			// provisioning or the legacy all-in-one delivery loop.
 			<-ctx.Done()
 			return nil
 		}

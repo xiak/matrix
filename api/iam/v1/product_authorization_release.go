@@ -21,7 +21,7 @@ const (
 	MaxProductServiceRolePolicies                    = 100
 	// Preserve all signed product slots in addition to the executable-owned heads.
 	MaxProductServiceRoleTemplates  = 99
-	MaxServiceRoleTemplateListItems = MaxProductServiceRoleTemplates + 9
+	MaxServiceRoleTemplateListItems = MaxProductServiceRoleTemplates + 11
 )
 
 // ProductServiceRolePolicy is an immutable, product-owned permission ceiling.

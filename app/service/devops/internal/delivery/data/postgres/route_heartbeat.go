@@ -95,7 +95,7 @@ func (db *ControlPlaneRepository) PendingReadiness(ctx context.Context, proof ma
 	var out []mainline.RouteRenewal
 	err := db.withinTenantTransaction(ctx, p.Tenant, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT a.pipeline_id,x.route_binding,x.route_generation,
-   COALESCE(x.build_claim->>'status'='ACTIVE' AND x.build_receipt->>'status'='ACTIVE',false)
+   COALESCE(x.build_claim->>'status'='ACTIVE' AND x.build_receipt->>'status'='ACTIVE',false), COALESCE(x.publication_read->>'status'='ACTIVE',false)
    FROM delivery.delivery_executors x
    JOIN delivery.executor_capacity c USING(tenant_id,connection_id,principal)
    JOIN delivery.executor_pools p USING(tenant_id,connection_id,principal)
@@ -113,7 +113,7 @@ func (db *ControlPlaneRepository) PendingReadiness(ctx context.Context, proof ma
 		for rows.Next() {
 			item := mainline.RouteRenewal{PoolGeneration: c.Generation + 1, PoolVersion: c.Policy.Version, Renewal: domain.ContentDigest([]byte(proof.Report.Signature))}
 			var raw []byte
-			if err := rows.Scan(&item.Route.Assignment.Pipeline, &raw, &item.Generation, &item.HasBuild); err != nil {
+			if err := rows.Scan(&item.Route.Assignment.Pipeline, &raw, &item.Generation, &item.HasBuild, &item.HasPublication); err != nil {
 				return err
 			}
 			if decodeDocument("route consent", raw, &item.Binding) == nil {

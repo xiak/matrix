@@ -111,6 +111,8 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/v1/pipelines/{pipelineId}/delivery/rollback", value.rollback)
 	routes.HandleFunc("/v1/source-connections/{sourceConnectionId}/executors", value.executors)
 	routes.HandleFunc("/v1/pipelines/{pipelineId}/delivery-delegation", value.manageRouteRole(iamv1.ActionDevOpsRouteDiscover))
+	routes.HandleFunc("/v1/pipelines/{pipelineId}/delivery-publication-read", value.manageRouteRole(iamv1.ActionDevOpsRoutePublicationRead))
+	routes.HandleFunc("/v1/pipelines/{pipelineId}/delivery-publication-write", value.manageRouteRole(iamv1.ActionDevOpsRoutePublicationWrite))
 	routes.HandleFunc("/v1/pipelines/{pipelineId}/delivery-build-claim", value.manageRouteRole(iamv1.ActionDevOpsRouteBuildClaim))
 	routes.HandleFunc("/v1/pipelines/{pipelineId}/delivery-build-receipt", value.manageRouteRole(iamv1.ActionDevOpsRouteBuildReceipt))
 	routes.HandleFunc("/v1/pipelines/{pipelineId}/delivery-heartbeat", value.manageRouteRole(iamv1.ActionDevOpsRouteHeartbeat))

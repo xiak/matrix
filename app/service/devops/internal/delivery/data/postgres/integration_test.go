@@ -89,12 +89,16 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	if err := devopsmigration.VerifyInstalled(ctx, adminDSN, apiDSN, checkReporterDSN, sourceFetcherDSN, sourceObserverDSN, workerDSN); err != nil {
 		t.Fatalf("verify DevOps migration: %v", err)
 	}
-	// A background login may never grant itself a build. Test the installed
+	// Background logins may not grant themselves build or publication rights. Test the installed
 	// verifier against real permission drift in a rollback-only transaction.
 	for _, change := range []string{
 		"GRANT UPDATE (build_claim) ON delivery.delivery_executors TO matrix_devops_worker",
 		"GRANT UPDATE (build_receipt) ON delivery.delivery_executors TO matrix_devops_check_reporter",
 		"REVOKE UPDATE (build_receipt) ON delivery.delivery_executors FROM matrix_devops_api",
+		"GRANT UPDATE (publication_write) ON delivery.delivery_executors TO matrix_devops_source_observer",
+		"GRANT UPDATE (publication_read) ON delivery.delivery_executors TO matrix_devops_source_fetcher",
+		"REVOKE UPDATE (publication_write) ON delivery.delivery_executors FROM matrix_devops_api",
+		"REVOKE UPDATE (publication_read) ON delivery.delivery_executors FROM matrix_devops_api",
 	} {
 		tx, err := admin.Begin(ctx)
 		if err != nil {
@@ -108,7 +112,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			t.Fatal(err)
 		}
 		if verifyErr == nil {
-			t.Fatal("accepted invalid build authority", change)
+			t.Fatal("accepted invalid build or publication authority", change)
 		}
 	}
 	if err := devopsmigration.Verify(ctx, admin); err != nil {
@@ -669,7 +673,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			stamp := time.Now().UTC().Truncate(time.Microsecond)
 			b := iamv1.WorkloadRoleBinding{APIVersion: iamv1.APIVersion, Kind: "WorkloadRoleBinding", ID: iamv1.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: iamv1.AccountID(read.TenantID), RoleID: "ready",
 				Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsDeliveryRoute, ID: id},
-				Template: iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 2, ContentDigest: domain.ContentDigest([]byte("consent"))},
+				Template: iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 3, ContentDigest: domain.ContentDigest([]byte("consent"))},
 				Status:   iamv1.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: stamp, UpdatedAt: stamp}
 			intent := domain.ContentDigest([]byte("authorize path"))
 			initial, e := repository.RouteStatus(ctx, route)

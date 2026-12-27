@@ -2418,7 +2418,8 @@
               2,
               3,
               4,
-              5
+              5,
+              6
             ],
             "type": "integer"
           }
@@ -2827,7 +2828,8 @@
               3,
               4,
               5,
-              6
+              6,
+              7
             ],
             "type": "integer"
           }
@@ -2893,7 +2895,8 @@
               4,
               5,
               6,
-              7
+              7,
+              8
             ],
             "type": "integer"
           }
@@ -2985,7 +2988,8 @@
               2,
               3,
               4,
-              5
+              5,
+              6
             ],
             "type": "integer"
           }
@@ -4853,7 +4857,10 @@
             "type": "string"
           },
           "version": {
-            "const": 1,
+            "enum": [
+              1,
+              2
+            ],
             "type": "integer"
           }
         },
@@ -4861,91 +4868,6 @@
           "contentDigest",
           "id",
           "version"
-        ],
-        "type": "object"
-      },
-      "RouteBuildCommand": {
-        "additionalProperties": false,
-        "oneOf": [
-          {
-            "properties": {
-              "action": {
-                "const": "BIND"
-              },
-              "bindingId": false
-            },
-            "required": [
-              "templateDigest"
-            ]
-          },
-          {
-            "properties": {
-              "action": {
-                "const": "REVOKE"
-              },
-              "templateDigest": false
-            },
-            "required": [
-              "bindingId"
-            ]
-          }
-        ],
-        "properties": {
-          "action": {
-            "enum": [
-              "BIND",
-              "REVOKE"
-            ],
-            "type": "string"
-          },
-          "bindingId": {
-            "pattern": "^wrb-[a-f0-9]{64}$",
-            "type": "string"
-          },
-          "expectedVersion": {
-            "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "templateDigest": {
-            "pattern": "^sha256:[a-f0-9]{64}$",
-            "type": "string"
-          },
-          "workloadId": {
-            "pattern": "^route-[a-f0-9]{64}$",
-            "type": "string"
-          }
-        },
-        "required": [
-          "action",
-          "expectedVersion",
-          "workloadId"
-        ],
-        "type": "object"
-      },
-      "RouteBuildReceipt": {
-        "additionalProperties": false,
-        "properties": {
-          "bindingId": {
-            "pattern": "^wrb-[a-f0-9]{64}$",
-            "type": "string"
-          },
-          "status": {
-            "enum": [
-              "ACTIVE",
-              "REVOKED"
-            ],
-            "type": "string"
-          },
-          "workloadId": {
-            "pattern": "^route-[a-f0-9]{64}$",
-            "type": "string"
-          }
-        },
-        "required": [
-          "bindingId",
-          "status",
-          "workloadId"
         ],
         "type": "object"
       },
@@ -5081,7 +5003,10 @@
             "type": "string"
           },
           "version": {
-            "const": 1,
+            "enum": [
+              1,
+              2
+            ],
             "type": "integer"
           }
         },
@@ -5666,7 +5591,8 @@
           "version": {
             "enum": [
               1,
-              2
+              2,
+              3
             ],
             "type": "integer"
           }
@@ -5721,7 +5647,8 @@
             "enum": [
               1,
               2,
-              3
+              3,
+              4
             ],
             "type": "integer"
           }
@@ -5730,6 +5657,377 @@
           "contentDigest",
           "id",
           "version"
+        ],
+        "type": "object"
+      },
+      "RoutePublicationReadPlan": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "bindingId": false,
+              "status": {
+                "const": "UNBOUND"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "ACTIVE"
+              }
+            },
+            "required": [
+              "status",
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "assignmentVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "executorId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "package": {
+            "type": "string"
+          },
+          "permission": {
+            "enum": [
+              "devops.delivery-route.publication.read"
+            ],
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "profileDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "registryPin": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "repository": {
+            "pattern": "^team/[a-z0-9]+([._-][a-z0-9]+)*$",
+            "type": "string"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "sessionSeconds": {
+            "const": 60,
+            "type": "integer"
+          },
+          "sourceConnectionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "status": {
+            "enum": [
+              "UNBOUND",
+              "ACTIVE"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DeliveryTarget"
+          },
+          "template": {
+            "$ref": "#/components/schemas/RoutePublicationReadTemplate"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assignmentVersion",
+          "executorId",
+          "package",
+          "permission",
+          "pipelineId",
+          "profileDigest",
+          "projectId",
+          "registryPin",
+          "repository",
+          "repositoryBindingId",
+          "revisionDigest",
+          "sessionSeconds",
+          "sourceConnectionId",
+          "status",
+          "template",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RoutePublicationReadTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "contentDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "devops.delivery-route-publication-read"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contentDigest",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "RoutePublicationWritePlan": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "bindingId": false,
+              "status": {
+                "const": "UNBOUND"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "ACTIVE"
+              }
+            },
+            "required": [
+              "status",
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "assignmentVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "executorId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "package": {
+            "type": "string"
+          },
+          "permission": {
+            "enum": [
+              "devops.delivery-route.publication.write"
+            ],
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "profileDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "registryPin": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "repository": {
+            "pattern": "^team/[a-z0-9]+([._-][a-z0-9]+)*$",
+            "type": "string"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "sessionSeconds": {
+            "const": 60,
+            "type": "integer"
+          },
+          "sourceConnectionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "status": {
+            "enum": [
+              "UNBOUND",
+              "ACTIVE"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DeliveryTarget"
+          },
+          "template": {
+            "$ref": "#/components/schemas/RoutePublicationWriteTemplate"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assignmentVersion",
+          "executorId",
+          "package",
+          "permission",
+          "pipelineId",
+          "profileDigest",
+          "projectId",
+          "registryPin",
+          "repository",
+          "repositoryBindingId",
+          "revisionDigest",
+          "sessionSeconds",
+          "sourceConnectionId",
+          "status",
+          "template",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RoutePublicationWriteTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "contentDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "devops.delivery-route-publication-write"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contentDigest",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "RouteTaskCommand": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "action": {
+                "const": "BIND"
+              },
+              "bindingId": false
+            },
+            "required": [
+              "templateDigest"
+            ]
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "REVOKE"
+              },
+              "templateDigest": false
+            },
+            "required": [
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "BIND",
+              "REVOKE"
+            ],
+            "type": "string"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "templateDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedVersion",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RouteTaskReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ACTIVE",
+              "REVOKED"
+            ],
+            "type": "string"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bindingId",
+          "status",
+          "workloadId"
         ],
         "type": "object"
       },
@@ -6687,7 +6985,7 @@
         "summary": "Inspect one delegated mainline build claim permission"
       },
       "post": {
-        "description": "Use one Idempotency-Key per purpose and intent. Confirm the assignment version, workload and either the template digest (BIND) or binding ID (REVOKE). Both independent grants are required. Neither permits publication or deployment.",
+        "description": "Use one Idempotency-Key per purpose and intent. Confirm the assignment version, workload and either the template digest (BIND) or binding ID (REVOKE). Build claim and receipt are independent. Publication requires separate read and write authorization. Read alone may reconcile a previously authorized upload. None of these grants authorizes deployment.",
         "operationId": "delegateRouteBuildClaim",
         "parameters": [
           {
@@ -6709,7 +7007,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RouteBuildCommand"
+                "$ref": "#/components/schemas/RouteTaskCommand"
               }
             }
           },
@@ -6720,7 +7018,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RouteBuildReceipt"
+                  "$ref": "#/components/schemas/RouteTaskReceipt"
                 }
               }
             },
@@ -6815,7 +7113,7 @@
         "summary": "Inspect one delegated mainline build receipt permission"
       },
       "post": {
-        "description": "Use one Idempotency-Key per purpose and intent. Confirm the assignment version, workload and either the template digest (BIND) or binding ID (REVOKE). Both independent grants are required. Neither permits publication or deployment.",
+        "description": "Use one Idempotency-Key per purpose and intent. Confirm the assignment version, workload and either the template digest (BIND) or binding ID (REVOKE). Build claim and receipt are independent. Publication requires separate read and write authorization. Read alone may reconcile a previously authorized upload. None of these grants authorizes deployment.",
         "operationId": "delegateRouteBuildReceipt",
         "parameters": [
           {
@@ -6837,7 +7135,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RouteBuildCommand"
+                "$ref": "#/components/schemas/RouteTaskCommand"
               }
             }
           },
@@ -6848,7 +7146,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RouteBuildReceipt"
+                  "$ref": "#/components/schemas/RouteTaskReceipt"
                 }
               }
             },
@@ -7139,6 +7437,262 @@
           }
         },
         "summary": "Manage renewal of an existing assignment's signed readiness"
+      }
+    },
+    "/v1/pipelines/{pipelineId}/delivery-publication-read": {
+      "get": {
+        "operationId": "planRoutePublicationRead",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutePublicationReadPlan"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect publication read permission on one delivery route"
+      },
+      "post": {
+        "description": "Use one Idempotency-Key per purpose and intent. Confirm the assignment version, workload and either the template digest (BIND) or binding ID (REVOKE). Build claim and receipt are independent. Publication requires separate read and write authorization. Read alone may reconcile a previously authorized upload. None of these grants authorizes deployment.",
+        "operationId": "delegateRoutePublicationRead",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteTaskCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteTaskReceipt"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Manage only the publication read grant"
+      }
+    },
+    "/v1/pipelines/{pipelineId}/delivery-publication-write": {
+      "get": {
+        "operationId": "planRoutePublicationWrite",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutePublicationWritePlan"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect publication write permission on one delivery route"
+      },
+      "post": {
+        "description": "Use one Idempotency-Key per purpose and intent. Confirm the assignment version, workload and either the template digest (BIND) or binding ID (REVOKE). Build claim and receipt are independent. Publication requires separate read and write authorization. Read alone may reconcile a previously authorized upload. None of these grants authorizes deployment.",
+        "operationId": "delegateRoutePublicationWrite",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteTaskCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteTaskReceipt"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Manage only the publication write grant"
       }
     },
     "/v1/pipelines/{pipelineId}/delivery/activate": {
