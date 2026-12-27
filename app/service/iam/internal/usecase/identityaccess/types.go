@@ -118,6 +118,7 @@ type Transaction interface {
 	LookupRoleSessionForExit(context.Context, string) (RoleSessionExitCredential, bool, error)
 	ExitRoleSession(context.Context, string, auditv1.Event) (iamv1.RoleSession, error)
 	LookupService(context.Context, string) (ServiceCredential, bool, error)
+	ReadProjectReview(context.Context, iamv1.ServiceIdentity, AccountRead, iamv1.VerifyProjectReviewRequest) (authority.ProjectReviewer, error)
 	ReadProjectActors(context.Context, iamv1.ServiceIdentity, AccountRead, string, []string) ([]iamv1.ProjectActor, error)
 	ReadAuditEvidence(context.Context, iamv1.ServiceIdentity, auditv1.Event) (AuditEvidence, bool, error)
 	LookupServicePolicies(

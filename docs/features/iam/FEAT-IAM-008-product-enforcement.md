@@ -185,6 +185,16 @@ managedservice 的首个 northbound bind 候选使用 `POST /managed-services/v1
 
 本切片复用 006 的 Role、Role boundary、RoleSession、凭据发行和唯一策略求值器；只有服务来源、模板/同意及 workload 绑定构成新的安全边界。它不新增可由客户写入的产品目录、不把 ServiceIdentity 直接当租户管理员、不开放跨 installation 通配，也不把服务模板政策混入客户自定义 Policy。
 
+### DevOps 项目放行前的评审资格复核
+
+[内部契约](../../../api/iam/v1/types.go)的 `POST /v1/internal/project-reviews:verify` 只接收项目、当前读取决定、当前放行决定和原评审决定的标识。要求已认证的 DevOps 服务和当前用户会话。拒绝指定租户、用户、策略、会话或任意动作。IAM 不签发代审凭据，也不把历史审批当作新的授权。
+
+[回执读取](../../../app/service/iam/internal/data/postgres/migrations/000029_project_actors/up.sql)验证服务安装、当前账号和活动用户。同一用户对同一项目的读取和放行必须来自同一请求，读取在最近一分钟内。原评审须为同账号同项目、24 小时内、在本次放行之前获准的评审决定。人员从原决定派生，停用、删除或需要改密时拒绝。存储函数只对 IAM API 开放。
+
+[权限域](../../../app/service/iam/internal/authority/authorization.go)按现行产品授权声明、评审人当前有效策略和用户权限边界重新计算项目读取与评审。仅两者均通过才返回与原请求各标识绑定的确认。结果不含策略、凭据或目录信息。应用服务保存的实际批准人、流程版本、制品摘要和目标条件由 [DevOps](../devops/FEAT-015-design.md) 再核对。复核是放行前的时点判断，不构成跨服务事务或持续许可。
+
+[独立 PostgreSQL 验收](../../../app/service/iam/internal/integration/http_postgres_test.go)覆盖非 DevOps 服务、其他租户、读取决定冒充评审或放行、重复回执及自行指定审批人。真实用户的授权和撤权验证见 [D30](../devops/FEAT-015-delivery.md)。
+
 ### DevOps 执行器池的服务角色
 
 [授权声明](../../../api/iam/v1/enums.go)第 5 版分别声明只读发现、容量续报、MR 验证任务领取及签名回执提交。四种委托均限本账号单个 `DEVOPS_EXECUTOR_POOL` 实例。人员授权以指定工作负载实例为界，服务主体固定为安装中的 DevOps 服务，服务会话时长 60 秒。用户不能直接执行角色动作。角色的权限上限互相独立，均无重新绑定、激活流水线或执行发布权限。

@@ -49523,6 +49523,38 @@
         ],
         "type": "object"
       },
+      "ProjectReview": {
+        "additionalProperties": false,
+        "properties": {
+          "executeDecisionId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "reviewDecisionId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "reviewerId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "tenantId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "viewerDecisionId": {
+            "$ref": "#/components/schemas/ID"
+          }
+        },
+        "required": [
+          "executeDecisionId",
+          "projectId",
+          "reviewDecisionId",
+          "reviewerId",
+          "tenantId",
+          "viewerDecisionId"
+        ],
+        "type": "object"
+      },
       "Readiness": {
         "additionalProperties": false,
         "properties": {
@@ -53898,6 +53930,30 @@
           "challengeCredential",
           "code",
           "requestId"
+        ],
+        "type": "object"
+      },
+      "VerifyProjectReviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "executeDecisionId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "reviewDecisionId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "viewerDecisionId": {
+            "$ref": "#/components/schemas/ID"
+          }
+        },
+        "required": [
+          "executeDecisionId",
+          "projectId",
+          "reviewDecisionId",
+          "viewerDecisionId"
         ],
         "type": "object"
       },
@@ -60919,6 +60975,67 @@
           }
         ],
         "summary": "Resolve up to four historical project decisions for the authenticated DevOps viewer, without directory access"
+      }
+    },
+    "/v1/internal/project-reviews:verify": {
+      "post": {
+        "operationId": "verifyProjectReview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyProjectReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectReview"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "security": [
+          {
+            "ServiceCredential": [],
+            "SubjectCredential": []
+          }
+        ],
+        "summary": "Recheck one saved approval using current policy and the authenticated user's fresh execute and read decisions"
       }
     },
     "/v1/internal/service-identity:verify-profile": {

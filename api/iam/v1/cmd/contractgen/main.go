@@ -444,6 +444,10 @@ func buildPaths() object {
 			"diagnoseAuthorization", "Explain one current credential-bound authorization evaluation without issuing or recording a permit", "AuthorizationRequest", "CurrentAccessDiagnosis", "200",
 			[]any{object{"ServiceCredential": []string{}, "SubjectCredential": []string{}}}, nil,
 		)},
+		"/v1/internal/project-reviews:verify": object{"post": mutationOperation(
+			"verifyProjectReview", "Recheck one saved approval using current policy and the authenticated user's fresh execute and read decisions", "VerifyProjectReviewRequest", "ProjectReview", "200",
+			[]any{object{"ServiceCredential": []string{}, "SubjectCredential": []string{}}}, nil,
+		)},
 		"/v1/internal/project-actors:resolve": object{"post": mutationOperation(
 			"resolveProjectActors", "Resolve up to four historical project decisions for the authenticated DevOps viewer, without directory access", "ResolveProjectActorsRequest", "ProjectActors", "200",
 			[]any{object{"ServiceCredential": []string{}, "SubjectCredential": []string{}}}, nil,
@@ -1051,6 +1055,8 @@ func structContracts() map[string]reflect.Type {
 		"AccessDiagnosisSource":                         openapi31.StructType[iamv1.AccessDiagnosisSource](),
 		"AccessDiagnosisRestriction":                    openapi31.StructType[iamv1.AccessDiagnosisRestriction](),
 		"CurrentAccessDiagnosis":                        openapi31.StructType[iamv1.CurrentAccessDiagnosis](),
+		"VerifyProjectReviewRequest":                    openapi31.StructType[iamv1.VerifyProjectReviewRequest](),
+		"ProjectReview":                                 openapi31.StructType[iamv1.ProjectReview](),
 		"ResolveProjectActorsRequest":                   openapi31.StructType[iamv1.ResolveProjectActorsRequest](),
 		"ProjectActor":                                  openapi31.StructType[iamv1.ProjectActor](),
 		"ProjectActors":                                 openapi31.StructType[iamv1.ProjectActors](),

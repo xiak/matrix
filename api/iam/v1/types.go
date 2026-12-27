@@ -1175,6 +1175,26 @@ type ProjectActors struct {
 	Actors           []ProjectActor `json:"actors"`
 }
 
+// VerifyProjectReviewRequest identifies the viewer, current execution
+// decision and original approval solely through immutable IAM receipts.
+type VerifyProjectReviewRequest struct {
+	ProjectID         string `json:"projectId"`
+	ViewerDecisionID  string `json:"viewerDecisionId"`
+	ExecuteDecisionID string `json:"executeDecisionId"`
+	ReviewDecisionID  string `json:"reviewDecisionId"`
+}
+
+// ProjectReview confirms current eligibility for this one execution. It is
+// neither an approval nor a bearer credential.
+type ProjectReview struct {
+	TenantID          AccountID `json:"tenantId"`
+	ProjectID         string    `json:"projectId"`
+	ViewerDecisionID  string    `json:"viewerDecisionId"`
+	ExecuteDecisionID string    `json:"executeDecisionId"`
+	ReviewDecisionID  string    `json:"reviewDecisionId"`
+	ReviewerID        string    `json:"reviewerId"`
+}
+
 // ResolveAuthorizationSubjectRequest asks IAM to authenticate the service and
 // one transient USER/ROLE bearer for an exact current product Profile. It has
 // deliberately no Account, Subject, Action, resource or tag selector.

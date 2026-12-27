@@ -30083,6 +30083,28 @@ func proveProjectActorScope(t *testing.T, handler http.Handler, credential, root
 	resolve(credential, viewer, map[string]any{"projectId": "checkout", "viewerDecisionId": current, "ids": []string{"principal-admin"}}, 400)
 	q.DecisionIDs = []string{author, author}
 	resolve(credential, viewer, q, http.StatusUnprocessableEntity)
+	// Historical read receipts cannot substitute for an approval or current
+	// release authority, even for a legitimate DevOps service.
+	checkReview := func(service, subject string, input any, status int) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/v1/internal/project-reviews:verify", bytes.NewReader(mustIAMJSON(t, input)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+service)
+		req.Header.Set("Matrix-Subject-Credential", subject)
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, req)
+		if out.Code != status || strings.Contains(out.Body.String(), "reviewerId") || strings.Contains(out.Body.String(), "principal-admin") {
+			t.Fatalf("review lookup status %d, want %d without identity details", out.Code, status)
+		}
+	}
+	review := iamv1.VerifyProjectReviewRequest{ProjectID: "checkout", ViewerDecisionID: current, ReviewDecisionID: author, ExecuteDecisionID: other}
+	checkReview(credential, viewer, review, 403)
+	checkReview(paasCredential, viewer, review, 403)
+	checkReview(credential, outside, review, 403)
+	checkReview(credential, viewer, map[string]string{"projectId": "checkout", "reviewerId": "principal-admin"}, 400)
+	review.ReviewDecisionID = current
+	checkReview(credential, viewer, review, 422)
+
 }
 
 func TestIAMHTTPPostgresVerticalSlice(t *testing.T) {

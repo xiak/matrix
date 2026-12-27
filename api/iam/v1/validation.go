@@ -2392,6 +2392,20 @@ func ValidateAccountAccess(value AccountAccess) error {
 	return errors.Join(ValidateAccount(value.Account), validateCapabilities(value.Capabilities, expected))
 }
 
+func ValidateVerifyProjectReviewRequest(q VerifyProjectReviewRequest) error {
+	if ValidateID("projectId", q.ProjectID) != nil || ValidateID("viewerDecisionId", q.ViewerDecisionID) != nil ||
+		ValidateID("executeDecisionId", q.ExecuteDecisionID) != nil || ValidateID("reviewDecisionId", q.ReviewDecisionID) != nil ||
+		q.ViewerDecisionID == q.ExecuteDecisionID || q.ViewerDecisionID == q.ReviewDecisionID || q.ExecuteDecisionID == q.ReviewDecisionID {
+		return errors.New("invalid project review receipts")
+	}
+	return nil
+}
+
+func MatchesProjectReview(q VerifyProjectReviewRequest, tenant, reviewer string, result ProjectReview) bool {
+	return ValidateVerifyProjectReviewRequest(q) == nil && ValidateID("tenantId", tenant) == nil && ValidateID("reviewerId", reviewer) == nil &&
+		result == (ProjectReview{TenantID: AccountID(tenant), ProjectID: q.ProjectID, ViewerDecisionID: q.ViewerDecisionID, ExecuteDecisionID: q.ExecuteDecisionID, ReviewDecisionID: q.ReviewDecisionID, ReviewerID: reviewer})
+}
+
 func ValidateResolveProjectActorsRequest(q ResolveProjectActorsRequest) error {
 	if ValidateID("projectId", q.ProjectID) != nil || ValidateID("viewerDecisionId", q.ViewerDecisionID) != nil || len(q.DecisionIDs) == 0 || len(q.DecisionIDs) > 4 {
 		return errors.New("invalid project actor request")

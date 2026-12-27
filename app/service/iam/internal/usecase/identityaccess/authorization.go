@@ -387,6 +387,71 @@ func (service *Authority) Authorize(
 	return decision, nil
 }
 
+func (service *Authority) withProjectViewer(ctx context.Context, tx Transaction, serviceCredential, subjectCredential iamv1.Secret, decision string, inspect func(iamv1.ServiceIdentity, AccountRead, time.Time) error) error {
+	caller, err := service.authenticateService(ctx, tx, serviceCredential)
+	if err != nil {
+		return err
+	}
+	if caller.Identity.Purpose != iamv1.ServiceDevOps {
+		return ErrForbidden
+	}
+	now, err := transactionTime(ctx, tx)
+	if err != nil {
+		return err
+	}
+	viewer, err := service.authenticateSession(ctx, tx, subjectCredential, now)
+	if err != nil {
+		return err
+	}
+	if viewer.Subject.Principal.Type != iamv1.PrincipalUser || (viewer.Subject.InstallationID != "" && viewer.Subject.InstallationID != caller.Identity.InstallationID) {
+		return ErrForbidden
+	}
+	read := AccountRead{AccountID: viewer.Subject.Organization.ID, ActorPrincipalID: viewer.Subject.Principal.ID, ActorSessionID: viewer.Subject.Session.ID, DecisionID: iamv1.DecisionID(decision)}
+	return inspect(caller.Identity, read, now)
+}
+
+func (service *Authority) VerifyProjectReview(ctx context.Context, serviceCredential, subjectCredential iamv1.Secret, q iamv1.VerifyProjectReviewRequest) (iamv1.ProjectReview, error) {
+	var result iamv1.ProjectReview
+	if iamv1.ValidateVerifyProjectReviewRequest(q) != nil {
+		return result, ErrInvalidArgument
+	}
+	err := service.withinTransaction(ctx, func(ctx context.Context, tx Transaction) error {
+		return service.withProjectViewer(ctx, tx, serviceCredential, subjectCredential, q.ViewerDecisionID, func(caller iamv1.ServiceIdentity, read AccountRead, now time.Time) error {
+			request, err := iamv1.NewAuthorizationRequest(iamv1.ActionDevOpsReleaseReview, iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsProject, ID: q.ProjectID}, iamv1.AuthorizationResourceInstance, "", q.ExecuteDecisionID, q.ReviewDecisionID)
+			if err != nil {
+				return ErrUnavailable
+			}
+			profile, known, err := tx.LookupCurrentAuthorizationProfile(ctx, request.Profile)
+			if err != nil {
+				return err
+			}
+			if !known {
+				return ErrForbidden
+			}
+			reviewer, err := tx.ReadProjectReview(ctx, caller, read, q)
+			if err != nil {
+				return err
+			}
+			if reviewer.AccountID != read.AccountID {
+				return ErrForbidden
+			}
+			allowed, err := reviewer.StillEligible(q, profile, now)
+			if err != nil {
+				return ErrUnavailable
+			}
+			if !allowed {
+				return ErrForbidden
+			}
+			result = iamv1.ProjectReview{TenantID: read.AccountID, ProjectID: q.ProjectID, ViewerDecisionID: q.ViewerDecisionID, ExecuteDecisionID: q.ExecuteDecisionID, ReviewDecisionID: q.ReviewDecisionID, ReviewerID: string(reviewer.ID)}
+			return nil
+		})
+	})
+	if err != nil {
+		return iamv1.ProjectReview{}, err
+	}
+	return result, nil
+}
+
 // ResolveProjectActors enriches an already authorized project view. The
 // viewer comes from the live session; neither tenant nor actor IDs are input.
 func (service *Authority) ResolveProjectActors(ctx context.Context, serviceCredential, subjectCredential iamv1.Secret, q iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
@@ -395,34 +460,17 @@ func (service *Authority) ResolveProjectActors(ctx context.Context, serviceCrede
 		return result, ErrInvalidArgument
 	}
 	err := service.withinTransaction(ctx, func(ctx context.Context, tx Transaction) error {
-		caller, err := service.authenticateService(ctx, tx, serviceCredential)
-		if err != nil {
-			return err
-		}
-		if caller.Identity.Purpose != iamv1.ServiceDevOps {
-			return ErrForbidden
-		}
-		now, err := transactionTime(ctx, tx)
-		if err != nil {
-			return err
-		}
-		viewer, err := service.authenticateSession(ctx, tx, subjectCredential, now)
-		if err != nil {
-			return err
-		}
-		if viewer.Subject.Principal.Type != iamv1.PrincipalUser || (viewer.Subject.InstallationID != "" && viewer.Subject.InstallationID != caller.Identity.InstallationID) {
-			return ErrForbidden
-		}
-		read := AccountRead{AccountID: viewer.Subject.Organization.ID, ActorPrincipalID: viewer.Subject.Principal.ID, ActorSessionID: viewer.Subject.Session.ID, DecisionID: iamv1.DecisionID(q.ViewerDecisionID)}
-		actors, err := tx.ReadProjectActors(ctx, caller.Identity, read, q.ProjectID, q.DecisionIDs)
-		if err != nil {
-			return err
-		}
-		result = iamv1.ProjectActors{TenantID: read.AccountID, ProjectID: q.ProjectID, ViewerDecisionID: q.ViewerDecisionID, Actors: actors}
-		if iamv1.CheckProjectActors(q, read.AccountID, result) != nil {
-			return ErrUnavailable
-		}
-		return nil
+		return service.withProjectViewer(ctx, tx, serviceCredential, subjectCredential, q.ViewerDecisionID, func(caller iamv1.ServiceIdentity, read AccountRead, _ time.Time) error {
+			actors, err := tx.ReadProjectActors(ctx, caller, read, q.ProjectID, q.DecisionIDs)
+			if err != nil {
+				return err
+			}
+			result = iamv1.ProjectActors{TenantID: read.AccountID, ProjectID: q.ProjectID, ViewerDecisionID: q.ViewerDecisionID, Actors: actors}
+			if iamv1.CheckProjectActors(q, read.AccountID, result) != nil {
+				return ErrUnavailable
+			}
+			return nil
+		})
 	})
 	if err != nil {
 		return iamv1.ProjectActors{}, err

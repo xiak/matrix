@@ -456,6 +456,34 @@ func DecideWithProfile(
 	)
 }
 
+// ProjectReviewer has no login session or credential. This limited check
+// cannot mint a new approval or be used to choose a different IAM action.
+type ProjectReviewer struct {
+	AccountID iamv1.AccountID
+	ID        iamv1.PrincipalID
+	Policies  []AttachedPolicy
+	Boundary  *ResolvedUserBoundary
+}
+
+func (r ProjectReviewer) StillEligible(q iamv1.VerifyProjectReviewRequest, profile iamv1.AuthorizationProfile, now time.Time) (bool, error) {
+	if iamv1.ValidateVerifyProjectReviewRequest(q) != nil || iamv1.ValidateID("accountId", string(r.AccountID)) != nil || iamv1.ValidateID("principalId", string(r.ID)) != nil || profile.Product != iamv1.ProductDevOps {
+		return false, ErrInvalidAuthorizationRequest
+	}
+	for _, action := range []iamv1.Action{iamv1.ActionDevOpsProjectRead, iamv1.ActionDevOpsReleaseReview} {
+		request, err := iamv1.NewAuthorizationRequest(action, iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsProject, ID: q.ProjectID}, iamv1.AuthorizationResourceInstance, "", q.ExecuteDecisionID, q.ReviewDecisionID)
+		if err != nil {
+			return false, err
+		}
+		// Only the boolean leaves this evaluation. The immutable original
+		// authorization remains the evidence of the human's action.
+		evaluation, err := decide(r.AccountID, "", iamv1.Subject{Type: iamv1.SubjectUser, ID: string(r.ID)}, false, r.Policies, r.Boundary, nil, iamv1.ServiceDevOps, request, profile, iamv1.DecisionID(q.ReviewDecisionID), now)
+		if err != nil || !evaluation.Allowed {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 // DecideAccessKey applies the same USER policy/boundary evaluator to this
 // request's credential-bound identity. Metadata or a returned value alone is
 // not MAC authentication, a consumed nonce, or a reusable business permit.
