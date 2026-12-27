@@ -183,11 +183,25 @@ func TestRunnerRequiresLiveCertificateAfterHandshake(t *testing.T) {
 	if _, ok, e := c.Claim(t.Context(), dst); e != nil || ok {
 		t.Fatal("valid connection", e)
 	}
-	time.Sleep(time.Until(until))
+	// Sleep uses elapsed time. Certificate validity uses wall time, which
+	// can move during a sleep on a virtualized runner. Check the precondition
+	// before issuing exactly one post-expiry request on the live connection.
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil || !leaf.NotAfter.Equal(until) {
+		t.Fatal("unexpected leaf expiry", err)
+	}
+	started := time.Now()
+	for remaining := time.Until(leaf.NotAfter); remaining > 0; remaining = time.Until(leaf.NotAfter) {
+		if time.Since(started)+remaining > 10*time.Second {
+			t.Fatal("wall clock did not reach certificate deadline")
+		}
+		time.Sleep(remaining)
+	}
+
 	var reused atomic.Bool
 	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) }})
 	if _, ok, e := c.Claim(ctx, dst); !reused.Load() || ok || !errors.Is(e, ErrRunnerRejected) {
-		t.Fatalf("expired connection reused=%t claim=%t err=%v", reused.Load(), ok, e)
+		t.Fatalf("expired connection reused=%t claim=%t wall offset=%v err=%v", reused.Load(), ok, time.Since(leaf.NotAfter), e)
 	}
 }
 
