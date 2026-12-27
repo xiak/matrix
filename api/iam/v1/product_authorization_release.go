@@ -19,9 +19,9 @@ const (
 	// in both apply and verification SQL. Larger catalogs need another protocol.
 	MaxProductAuthorizationReleaseCatalogBytes int64 = 1024 * 1024
 	MaxProductServiceRolePolicies                    = 100
-	// Preserve all signed product slots in addition to the three executable-owned heads.
+	// Preserve all signed product slots in addition to the five executable-owned heads.
 	MaxProductServiceRoleTemplates  = 99
-	MaxServiceRoleTemplateListItems = MaxProductServiceRoleTemplates + 3
+	MaxServiceRoleTemplateListItems = MaxProductServiceRoleTemplates + 5
 )
 
 // ProductServiceRolePolicy is an immutable, product-owned permission ceiling.

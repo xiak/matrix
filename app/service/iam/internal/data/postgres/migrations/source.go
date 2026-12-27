@@ -18,8 +18,8 @@ import (
 // a release with a larger catalog needs a non-embedded installation protocol.
 const maxAuthorizationProfileSeedBytes = iamv1.MaxProductAuthorizationReleaseCatalogBytes
 
-// Retain two managed service versions and the original DevOps observer.
-const maxServiceRoleTemplateSeedItems = iamv1.MaxServiceRoleTemplateListItems + 3
+// Retain two managed service, two observer and one heartbeat template versions.
+const maxServiceRoleTemplateSeedItems = iamv1.MaxServiceRoleTemplateListItems + 5
 
 var (
 	//go:embed 000001_authority/bootstrap.sql
@@ -440,6 +440,8 @@ func systemPolicySQL(additional []iamv1.ProductServiceRolePolicy) (string, error
 		{LegacyRole: "PAAS_VIEWER", PolicyID: iamv1.SystemPolicyPaaSViewer, DisplayName: "PaaSViewer"},
 		{LegacyRole: "AUDIT_READER", PolicyID: iamv1.SystemPolicyAuditReader, DisplayName: "AuditReader"},
 		{LegacyRole: "INSTALLATION_VERIFIER", PolicyID: iamv1.SystemPolicyInstallationVerifier, DisplayName: "InstallationVerifier"},
+		{PolicyID: iamv1.SystemPolicyDevOpsPoolClaim, DisplayName: "DevOpsPoolClaim"},
+		{PolicyID: iamv1.SystemPolicyDevOpsPoolReceipt, DisplayName: "DevOpsPoolReceipt"},
 		{PolicyID: iamv1.SystemPolicyDevOpsPoolHeartbeat, DisplayName: "DevOpsPoolHeartbeat"},
 		{PolicyID: iamv1.SystemPolicyDevOpsPoolObserver, DisplayName: "DevOpsPoolObserver"},
 		{PolicyID: iamv1.SystemPolicyManagedServiceInstallationReader, DisplayName: "ManagedServiceInstallationReader"},

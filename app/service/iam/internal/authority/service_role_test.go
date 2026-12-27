@@ -42,13 +42,22 @@ func TestServiceRoleTemplateArchivePreservesPublishedConsentWithoutPublishingItA
 	directory, err := BuiltInServiceRoleTemplates()
 	archive, archiveErr := BuiltInServiceRoleTemplateArchive()
 	policies, profiles, policyErr := builtInServiceRolePolicyVersions()
-	if err != nil || archiveErr != nil || policyErr != nil || len(directory) != 3 || len(archive) != 6 || len(policies) != 3 {
+	if err != nil || archiveErr != nil || policyErr != nil || len(directory) != 5 || len(archive) != 10 || len(policies) != 3 {
 		t.Fatal("service role template archive is unavailable", err, archiveErr, policyErr)
 	}
 	if !slices.ContainsFunc(archive, func(item iamv1.ServiceRoleTemplate) bool {
 		return item.ID == devOpsPoolObserverTemplateID && item.Version == 1 && item.ContentDigest == "sha256:2f74549b5539f6cd48c5f188b5a788a0a09fde30f75989a90a423febabcc9a69"
 	}) {
 		t.Fatal("lost the original DevOps observer consent")
+	}
+	for id, digest := range map[iamv1.ServiceRoleTemplateID]string{
+		devOpsPoolObserverTemplateID:  "sha256:2e683ed58eb2d4bd53219cd6fc62d15817168e50ad7a7eb5eee23c4aada66a26",
+		devOpsPoolHeartbeatTemplateID: "sha256:b8ae7fcbd288acdd9c048f6c2de6b79ace2a6a17131455fbaf87aed700f83611",
+	} {
+		previous := func(item iamv1.ServiceRoleTemplate) bool { return item.ID == id && item.ContentDigest == digest }
+		if !slices.ContainsFunc(archive, previous) || slices.ContainsFunc(directory, previous) {
+			t.Fatalf("profile 4 consent changed or offered to new callers for %s", id)
+		}
 	}
 	archive = slices.DeleteFunc(archive, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product != iamv1.ProductManagedService })
 	directory = slices.DeleteFunc(directory, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product != iamv1.ProductManagedService })
@@ -79,45 +88,34 @@ func TestServiceRoleTemplateArchivePreservesPublishedConsentWithoutPublishingItA
 	}
 }
 
-func TestDevOpsPoolObserverIsSinglePurpose(t *testing.T) {
+func TestDevOpsPoolRolesAreSinglePurpose(t *testing.T) {
 	templates, err := BuiltInServiceRoleTemplates()
 	if err != nil {
 		t.Fatal(err)
 	}
-	index := slices.IndexFunc(templates, func(item iamv1.ServiceRoleTemplate) bool { return item.ID == devOpsPoolObserverTemplateID })
-	if index < 0 {
-		t.Fatal("missing pool observer")
-	}
-	template := templates[index]
-	ceiling, err := SystemPolicyVersion(template.Spec.PolicyVersion.PolicyID)
-	if err != nil || template.Version != 2 || template.Spec.Product != iamv1.ProductDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps ||
-		template.Spec.MaxSessionDurationSeconds != 60 || template.Spec.PolicyVersion.VersionID != ceiling.ID ||
-		template.Spec.PolicyVersion.ContentDigest != ceiling.ContentDigest || len(ceiling.Document.Statements) != 1 ||
-		!slices.Equal(ceiling.Document.Statements[0].Actions, []iamv1.Action{iamv1.ActionDevOpsExecutorPoolDiscover}) ||
-		!slices.Equal(template.Spec.Workloads, []iamv1.ServiceRoleWorkloadSpec{{ResourceKind: iamv1.ResourceDevOpsExecutorPool,
-			BindAction: iamv1.ActionDevOpsExecutorPoolRoleBind, UnbindAction: iamv1.ActionDevOpsExecutorPoolRoleUnbind}}) {
-		t.Fatal("pool discovery expanded its workload or permission ceiling", err)
-	}
-}
-
-func TestDevOpsPoolHeartbeatIsSinglePurpose(t *testing.T) {
-	templates, err := BuiltInServiceRoleTemplates()
-	if err != nil {
-		t.Fatal(err)
-	}
-	index := slices.IndexFunc(templates, func(item iamv1.ServiceRoleTemplate) bool { return item.ID == devOpsPoolHeartbeatTemplateID })
-	if index < 0 {
-		t.Fatal("missing pool heartbeat")
-	}
-	template := templates[index]
-	ceiling, err := SystemPolicyVersion(template.Spec.PolicyVersion.PolicyID)
-	if err != nil || template.Version != 1 || template.Spec.Product != iamv1.ProductDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps ||
-		template.Spec.MaxSessionDurationSeconds != 60 || template.Spec.PolicyVersion.VersionID != ceiling.ID ||
-		template.Spec.PolicyVersion.ContentDigest != ceiling.ContentDigest || len(ceiling.Document.Statements) != 1 ||
-		!slices.Equal(ceiling.Document.Statements[0].Actions, []iamv1.Action{iamv1.ActionDevOpsExecutorPoolHeartbeat}) ||
-		!slices.Equal(template.Spec.Workloads, []iamv1.ServiceRoleWorkloadSpec{{ResourceKind: iamv1.ResourceDevOpsExecutorPool,
-			BindAction: iamv1.ActionDevOpsExecutorPoolHeartbeatBind, UnbindAction: iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind}}) {
-		t.Fatal("pool heartbeat expanded its workload or permission ceiling", err)
+	for _, want := range []struct {
+		id                   iamv1.ServiceRoleTemplateID
+		version              uint64
+		action, bind, unbind iamv1.Action
+	}{
+		{devOpsPoolObserverTemplateID, 3, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind},
+		{devOpsPoolHeartbeatTemplateID, 2, iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind},
+		{devOpsPoolClaimTemplateID, 1, iamv1.ActionDevOpsExecutorPoolClaim, iamv1.ActionDevOpsExecutorPoolClaimBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind},
+		{devOpsPoolReceiptTemplateID, 1, iamv1.ActionDevOpsExecutorPoolReceipt, iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind},
+	} {
+		index := slices.IndexFunc(templates, func(item iamv1.ServiceRoleTemplate) bool { return item.ID == want.id })
+		if index < 0 {
+			t.Fatal("missing pool consent", want.id)
+		}
+		template := templates[index]
+		ceiling, err := SystemPolicyVersion(template.Spec.PolicyVersion.PolicyID)
+		if err != nil || template.Version != want.version || template.Spec.Product != iamv1.ProductDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps ||
+			template.Spec.MaxSessionDurationSeconds != 60 || template.Spec.PolicyVersion.VersionID != ceiling.ID ||
+			template.Spec.PolicyVersion.ContentDigest != ceiling.ContentDigest || len(ceiling.Document.Statements) != 1 ||
+			!slices.Equal(ceiling.Document.Statements[0].Actions, []iamv1.Action{want.action}) ||
+			!slices.Equal(template.Spec.Workloads, []iamv1.ServiceRoleWorkloadSpec{{ResourceKind: iamv1.ResourceDevOpsExecutorPool, BindAction: want.bind, UnbindAction: want.unbind}}) {
+			t.Fatal("expanded pool delegation", want.id, err)
+		}
 	}
 }
 

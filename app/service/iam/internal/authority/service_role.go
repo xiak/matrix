@@ -8,6 +8,8 @@ import (
 )
 
 const managedServiceInstallationReaderTemplateID iamv1.ServiceRoleTemplateID = "managedservice.installation-reader"
+const devOpsPoolClaimTemplateID iamv1.ServiceRoleTemplateID = "devops.executor-pool-claim"
+const devOpsPoolReceiptTemplateID iamv1.ServiceRoleTemplateID = "devops.executor-pool-receipt"
 const devOpsPoolHeartbeatTemplateID iamv1.ServiceRoleTemplateID = "devops.executor-pool-heartbeat"
 const devOpsPoolObserverTemplateID iamv1.ServiceRoleTemplateID = "devops.executor-pool-observer"
 
@@ -26,15 +28,19 @@ func BuiltInServiceRoleTemplates() ([]iamv1.ServiceRoleTemplate, error) {
 	if err != nil {
 		return nil, err
 	}
-	var result []iamv1.ServiceRoleTemplate
+	// Only the newest version of each immutable family is offered for consent.
+	heads := make(map[iamv1.ServiceRoleTemplateID]iamv1.ServiceRoleTemplate)
 	for _, template := range archive {
-		if template.ID == managedServiceInstallationReaderTemplateID && template.Version == 3 ||
-			template.ID == devOpsPoolObserverTemplateID && template.Version == 2 || template.ID == devOpsPoolHeartbeatTemplateID && template.Version == 1 {
-			result = append(result, template)
+		if template.Version > heads[template.ID].Version {
+			heads[template.ID] = template
 		}
 	}
+	result := make([]iamv1.ServiceRoleTemplate, 0, len(heads))
+	for _, head := range heads {
+		result = append(result, head)
+	}
 	slices.SortFunc(result, func(a, b iamv1.ServiceRoleTemplate) int { return cmp.Compare(a.ID, b.ID) })
-	if len(result) != 3 || iamv1.ValidateServiceRoleTemplateList(iamv1.ServiceRoleTemplateList{
+	if len(result) != iamv1.MaxServiceRoleTemplateListItems-iamv1.MaxProductServiceRoleTemplates || iamv1.ValidateServiceRoleTemplateList(iamv1.ServiceRoleTemplateList{
 		APIVersion: iamv1.APIVersion, Kind: "ServiceRoleTemplateList", Items: result,
 	}) != nil {
 		return nil, ErrInvalidPolicyState
@@ -81,22 +87,34 @@ func BuiltInServiceRoleTemplateArchive() ([]iamv1.ServiceRoleTemplate, error) {
 		}
 		result = append(result, template)
 	}
-	for version, revision := range []uint64{3, 4} {
-		observer, err := devOpsPoolRole(devOpsPoolObserverTemplateID, iamv1.SystemPolicyDevOpsPoolObserver, uint64(version+1), revision,
+	for _, family := range []struct {
+		id                iamv1.ServiceRoleTemplateID
+		policy            iamv1.PolicyID
+		name, description string
+		bind, unbind      iamv1.Action
+		revisions         []uint64
+	}{
+		{devOpsPoolObserverTemplateID, iamv1.SystemPolicyDevOpsPoolObserver,
 			"DevOpsPoolObserver", "Reads capacity and status of one explicitly delegated DevOps executor pool.",
-			iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind)
-		if err != nil {
-			return nil, err
+			iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind, []uint64{3, 4, 5}},
+		{devOpsPoolHeartbeatTemplateID, iamv1.SystemPolicyDevOpsPoolHeartbeat,
+			"DevOpsPoolHeartbeat", "Renews signed capacity for one explicitly delegated DevOps executor pool.",
+			iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind, []uint64{4, 5}},
+		{devOpsPoolClaimTemplateID, iamv1.SystemPolicyDevOpsPoolClaim,
+			"DevOpsPoolClaim", "Claims MR verification work in one explicitly delegated DevOps executor pool.",
+			iamv1.ActionDevOpsExecutorPoolClaimBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind, []uint64{5}},
+		{devOpsPoolReceiptTemplateID, iamv1.SystemPolicyDevOpsPoolReceipt,
+			"DevOpsPoolReceipt", "Submits signed MR verification receipts in one explicitly delegated DevOps executor pool.",
+			iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind, []uint64{5}},
+	} {
+		for index, revision := range family.revisions {
+			item, err := devOpsPoolRole(family.id, family.policy, uint64(index+1), revision, family.name, family.description, family.bind, family.unbind)
+			if err != nil {
+				return nil, err
+			}
+			result = append(result, item)
 		}
-		result = append(result, observer)
 	}
-	heartbeat, err := devOpsPoolRole(devOpsPoolHeartbeatTemplateID, iamv1.SystemPolicyDevOpsPoolHeartbeat, 1, 4,
-		"DevOpsPoolHeartbeat", "Renews signed capacity for one explicitly delegated DevOps executor pool.",
-		iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind)
-	if err != nil {
-		return nil, err
-	}
-	result = append(result, heartbeat)
 	return cloneServiceRoleTemplates(result), nil
 }
 

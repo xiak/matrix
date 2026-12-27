@@ -29762,8 +29762,14 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &directory) != nil || iamv1.ValidateServiceRoleTemplateList(directory) != nil {
 		t.Fatal("unavailable template directory", res.Code)
 	}
-	var template, renewal iamv1.ServiceRoleTemplate
+	var template, renewal, claim, receipt iamv1.ServiceRoleTemplate
 	for _, item := range directory.Items {
+		if item.ID == "devops.executor-pool-claim" {
+			claim = item
+		}
+		if item.ID == "devops.executor-pool-receipt" {
+			receipt = item
+		}
 		if item.ID == "devops.executor-pool-heartbeat" {
 			renewal = item
 		}
@@ -29771,7 +29777,7 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 			template = item
 		}
 	}
-	if template.Version != 2 || renewal.Version != 1 || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
+	if template.Version != 3 || renewal.Version != 2 || claim.Version != 1 || receipt.Version != 1 || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
 		t.Fatal("missing scoped DevOps template")
 	}
 	attach(template.Spec.PolicyVersion.PolicyID, 1, "pool-ceiling-direct", http.StatusForbidden)
@@ -29840,6 +29846,25 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 	if renewalAccess.Relation.Role.ID == access.Relation.Role.ID {
 		t.Fatal("independent grants shared one role")
 	}
+	delegate := func(label string, tpl iamv1.ServiceRoleTemplate) iamv1.WorkloadRoleBinding {
+		t.Helper()
+		command := serviceRoleBindingRequest(t, tpl, pool, "checkout-"+label)
+		bind(service, command, http.StatusForbidden)
+		workload := tpl.Spec.Workloads[0]
+		var grant iamv1.PolicyDetail
+		post("/v1/policies", iamv1.CreatePolicyRequest{DisplayName: "Delegate checkout " + label, RequestID: "checkout-permit-" + label,
+			Document: iamv1.PolicyDocument{LanguageVersion: iamv1.PolicyLanguageVersion, Scope: iamv1.AuthorityScopeTenant, Statements: []iamv1.PolicyStatement{{
+				SID: label, Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{workload.BindAction, workload.UnbindAction},
+				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsExecutorPool, Match: iamv1.PolicyResourceExact, ID: pool}},
+			}}}}, &grant, http.StatusCreated)
+		attach(grant.Policy.ID, grant.Policy.ResourceVersion, "delegate-checkout-"+label, http.StatusOK)
+		bind(service, serviceRoleBindingRequest(t, tpl, "different-pool", "wrong-pool-"+label), http.StatusForbidden)
+		return bind(service, command, http.StatusOK).Bindings[0]
+	}
+	claimGrant, receiptGrant := delegate("claim", claim), delegate("receipt", receipt)
+	if claimGrant.RoleID == receiptGrant.RoleID || claimGrant.ID == receiptGrant.ID {
+		t.Fatal("task grants shared role or binding")
+	}
 	resolve(service, root, query, 200, binding.ID)
 	other := query
 	other.Workload.ID = "different-pool"
@@ -29897,6 +29922,35 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 	if renewalResponse.Code != 200 || json.Unmarshal(renewalResponse.Body.Bytes(), &session) != nil || session.Credential == "" {
 		t.Fatal("no renewal credential", renewalResponse.Code)
 	}
+	issue := func(grant iamv1.WorkloadRoleBinding, label string) string {
+		t.Helper()
+		r := performIAMRequest(handler, http.MethodPost, "/v1/internal/service-role-sessions", service, mustIAMJSON(t, iamv1.AssumeServiceRoleRequest{BindingID: grant.ID, RequestID: "issue-" + label}))
+		var response struct {
+			Credential string            `json:"credential"`
+			Session    iamv1.RoleSession `json:"session"`
+		}
+		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &response) != nil || response.Credential == "" || response.Session.RoleID != grant.RoleID ||
+			response.Session.ExpiresAt.Sub(response.Session.IssuedAt) != time.Minute {
+			t.Fatal(label, "session", r.Code)
+		}
+		return response.Credential
+	}
+	claimToken, receiptToken := issue(claimGrant, "claim"), issue(receiptGrant, "receipt")
+	for _, purpose := range []struct {
+		token, label string
+		action       iamv1.Action
+	}{
+		{claimToken, "claim", iamv1.ActionDevOpsExecutorPoolClaim}, {receiptToken, "receipt", iamv1.ActionDevOpsExecutorPoolReceipt},
+	} {
+		for _, a := range []iamv1.Action{iamv1.ActionDevOpsExecutorPoolClaim, iamv1.ActionDevOpsExecutorPoolReceipt, iamv1.ActionDevOpsExecutorPoolHeartbeat,
+			iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind} {
+			check(purpose.token, a, iamv1.ResourceDevOpsExecutorPool, pool, purpose.label+"-"+string(a), a == purpose.action, 200)
+		}
+		check(purpose.token, purpose.action, iamv1.ResourceDevOpsExecutorPool, "different-pool", purpose.label+"-foreign", false, 200)
+		check(purpose.token, iamv1.ActionDevOpsReleaseExecute, iamv1.ResourceDevOpsProject, "checkout", purpose.label+"-release", false, 200)
+		check(session.Credential, purpose.action, iamv1.ResourceDevOpsExecutorPool, pool, "renew-"+purpose.label, false, 200)
+		check(observer.Credential, purpose.action, iamv1.ResourceDevOpsExecutorPool, pool, "observe-"+purpose.label, false, 200)
+	}
 	check(session.Credential, iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ResourceDevOpsExecutorPool, pool, "renew-same-pool", true, 200)
 	check(session.Credential, iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ResourceDevOpsExecutorPool, "another-pool", "renew-another-pool", false, 200)
 	check(session.Credential, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ResourceDevOpsExecutorPool, pool, "renew-observe", false, 200)
@@ -29907,6 +29961,8 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 	check(observer.Credential, iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, pool, "observer-activate", false, 200)
 	check(observer.Credential, iamv1.ActionDevOpsReleaseReview, iamv1.ResourceDevOpsProject, pool, "observer-review", false, 200)
 	root = localRecoveryLogin(t, handler, "admin", changedAdminPassword, false)
+	check(root, iamv1.ActionDevOpsExecutorPoolClaim, iamv1.ResourceDevOpsExecutorPool, pool, "person-claim", false, 200)
+	check(root, iamv1.ActionDevOpsExecutorPoolReceipt, iamv1.ResourceDevOpsExecutorPool, pool, "person-receipt", false, 200)
 	check(root, iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ResourceDevOpsExecutorPool, pool, "person-renew", false, 200)
 	check(root, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ResourceDevOpsExecutorPool, pool, "person-observe", false, 200)
 	check(root, iamv1.ActionDevOpsReleaseExecute, iamv1.ResourceDevOpsProject, "checkout", "no-implicit-execute", false, 200)
@@ -29934,6 +29990,21 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 	if r := performIAMWorkloadRoleRevocation(t, handler, service, foreign, binding.ID, revoke); r.Code != http.StatusForbidden {
 		t.Fatal("other tenant unbound a pool", r.Code)
 	}
+	stopClaims := serviceRoleRevocationRequestForProfile(t, claimGrant, profile, iamv1.ActionDevOpsExecutorPoolClaimUnbind, "end-claim")
+	if r := performIAMWorkloadRoleRevocation(t, handler, service, foreign, claimGrant.ID, stopClaims); r.Code != 403 {
+		t.Fatal("foreign claim revocation", r.Code)
+	}
+	check(claimToken, iamv1.ActionDevOpsExecutorPoolClaim, iamv1.ResourceDevOpsExecutorPool, pool, "claim-after-foreign", true, 200)
+	if r := performIAMWorkloadRoleRevocation(t, handler, service, root, claimGrant.ID, stopClaims); r.Code != 200 {
+		t.Fatal("revoke claim", r.Code)
+	}
+	check(claimToken, iamv1.ActionDevOpsExecutorPoolClaim, iamv1.ResourceDevOpsExecutorPool, pool, "claim-revoked", false, 401)
+	check(receiptToken, iamv1.ActionDevOpsExecutorPoolReceipt, iamv1.ResourceDevOpsExecutorPool, pool, "receipt-independent", true, 200)
+	stopReceipts := serviceRoleRevocationRequestForProfile(t, receiptGrant, profile, iamv1.ActionDevOpsExecutorPoolReceiptUnbind, "end-receipt")
+	if r := performIAMWorkloadRoleRevocation(t, handler, service, root, receiptGrant.ID, stopReceipts); r.Code != 200 {
+		t.Fatal("revoke receipt", r.Code)
+	}
+	check(receiptToken, iamv1.ActionDevOpsExecutorPoolReceipt, iamv1.ResourceDevOpsExecutorPool, pool, "receipt-revoked", false, 401)
 	check(observer.Credential, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ResourceDevOpsExecutorPool, pool, "observe-after-foreign", true, http.StatusOK)
 	response := performIAMWorkloadRoleRevocation(t, handler, service, root, binding.ID, revoke)
 	if response.Code != http.StatusOK {
