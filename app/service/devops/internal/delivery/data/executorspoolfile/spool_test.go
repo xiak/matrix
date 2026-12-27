@@ -851,3 +851,85 @@ func TestPooledClaimFailsClosedAcrossOutageAndConcurrentCancellation(t *testing.
 		t.Fatal(err)
 	}
 }
+
+func TestPooledCancellationWhileReceiptAuthorizationIsInFlight(t *testing.T) {
+	for _, cancelled := range []bool{false, true} {
+		name := "success"
+		if cancelled {
+			name = "cancellation"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			req, src := executionFixture(t, 'a', fixtureStart())
+			pub, priv, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, err := x509.MarshalPKIXPublicKey(pub)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.RunnerSet = devopsv1.PoolRunnerPrefix(req.TenantID) + strings.Repeat("a", 64)
+			peer := RunnerPeer{ID: req.RunnerSet, PublicKey: key}
+			root := spoolRoot(t)
+			var spool *Spool
+			seen := false
+			spool, err = NewWithVerification(root, func(ctx context.Context, v domain.VerificationAccess) error {
+				if v.Effect == "CLAIM" {
+					return nil
+				}
+				if (v.Effect == "CANCELLED") != cancelled || seen {
+					t.Fatal("unexpected receipt authorization", v.Effect)
+				}
+				seen = true
+				// The worker observes a cancellation while the independently signed
+				// answer is already on its way through the IAM round trip.
+				_, e := spool.Cancel(ctx, req)
+				return e
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := spool.Create(ctx, submissionFrame(t, req, src)); err != nil {
+				t.Fatal(err)
+			}
+			at := req.StartedAt.Add(time.Second)
+			a, body, ok, err := spool.Claim(ctx, peer, at)
+			if err != nil || !ok {
+				t.Fatal("claim", err)
+			}
+			body.Close()
+			r := receiptFixture(req, devopsbuildv1.ConclusionPassed, devopsbuildv1.StepConclusionPassed, devopsbuildv1.StepConclusionPassed)
+			if cancelled {
+				r = receiptFixture(req, devopsbuildv1.ConclusionCancelled, devopsbuildv1.StepConclusionCancelled, devopsbuildv1.StepConclusionNotRun)
+			}
+			r.ExecutorID = peer.ID
+			r.ContentDigest = devopsbuildv1.DigestReceipt(r)
+			msg, err := devopsbuildv1.CompletionSigningBytes(req, devopsbuildv1.Completion{APIVersion: devopsbuildv1.APIVersion, Kind: devopsbuildv1.CompletionKind, ExecutionID: a.ExecutionID, FencingToken: a.FencingToken, Receipt: r})
+			if err != nil {
+				t.Fatal(err)
+			}
+			peer.Signature = ed25519.Sign(priv, msg)
+			_, err = spool.Complete(ctx, peer, a.ExecutionID, a.FencingToken, r, at.Add(time.Second))
+			if !seen {
+				t.Fatal("receipt did not pass through the control plane")
+			}
+			if !cancelled {
+				if !errors.Is(err, ErrStaleAssignment) {
+					t.Fatal("success after concurrent cancellation", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal("lost valid signed cancellation", err)
+			}
+			reopened, err := New(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := reopened.Complete(ctx, peer, a.ExecutionID, a.FencingToken, r, at.Add(time.Minute)); err != nil {
+				t.Fatal("retry after restart", err)
+			}
+		})
+	}
+}

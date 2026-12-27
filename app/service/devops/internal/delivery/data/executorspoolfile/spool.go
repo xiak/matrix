@@ -258,7 +258,9 @@ func (spool *Spool) Cancel(
 
 // verifySlot is called with the spool lock. No network I/O holds that lock.
 // Reopen the authoritative record after the round trip. A concurrent renewal
-// can advance the expiry, but cannot change the runner, fence or cancellation.
+// can advance expiry but cannot change the runner or fence. A newly
+// recorded stop is compatible only with a stop notification or its signed
+// cancellation receipt, never with logs, success, or a lease extension.
 func (spool *Spool) verifySlot(ctx context.Context, root *os.Root, e *storedExecution, peer RunnerPeer, fence uint64, at time.Time, effect, evidence string) error {
 	q := e.request
 	if q.RunnerSet == "" {
@@ -312,7 +314,8 @@ func (spool *Spool) verifySlot(ctx context.Context, root *os.Root, e *storedExec
 		}
 	} else if current.state.Phase != phaseAssigned || !peer.matches(current.state) || current.state.FencingToken != fence ||
 		current.state.LeaseExpiresAt == nil || !now.Before(*current.state.LeaseExpiresAt) ||
-		(!stopping && current.state.CancellationRequested != e.state.CancellationRequested) {
+		current.state.CancellationRequested && (effect == "RECEIPT" ||
+			!e.state.CancellationRequested && !stopping && effect != "CANCELLED") {
 		return ErrStaleAssignment
 	}
 	*e = current
