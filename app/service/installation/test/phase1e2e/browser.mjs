@@ -421,6 +421,54 @@ async function jointRelease(action, phase) {
     report.execution.planStatus = status;
     report.execution.reviewedVersion = batch.plan.requirements[0].version;
   };
+  // A preview must reread the same batch and retrieve only the selected
+  // instance. A healthy-looking row cannot stand in for deployment evidence.
+  if (action === "compose-start" || action === "compose-verify") {
+    const deployed = action === "compose-verify";
+    const requests = [];
+    const observe = request => {
+      const url = new URL(request.url());
+      if (url.pathname.endsWith("/release-impact")) requests.push(request.method() + " " + url.pathname + url.search);
+    };
+    page.on("request", observe);
+    for (const candidate of view.candidates) {
+      const item = page.locator(`details[data-pipeline-id="${candidate.pipelineId}"]`);
+      const toggle = item.locator(":scope > summary");
+      await toggle.click();
+      const target = "/api/platform/paas/v1/deployments/" + candidate.deploymentId + "/release-impact";
+      const [flowReply, impactReply] = await Promise.all([
+        observed("GET"), page.waitForResponse(r => new URL(r.url()).pathname === target),
+        item.locator('button[data-action="release-impact"]').click()
+      ]);
+      const reread = await accept(flowReply, view.state);
+      assert.equal(reread.version, view.version);
+      assert.equal(reread.digest, view.digest);
+      assert.deepEqual(reread.candidates, view.candidates);
+      assert.equal(impactReply.status(), 200);
+      const evidence = await impactReply.json();
+      assert.equal(evidence.applicationId, candidate.applicationId);
+      assert.equal(evidence.deploymentId, candidate.deploymentId);
+      assert.equal(evidence.generation, deployed ? candidate.handoff.generation : candidate.generation);
+      assert.equal(evidence.resourceVersion, deployed ? candidate.handoff.observedResourceVersion : candidate.resourceVersion);
+      const component = evidence.components.find(c => c.name === candidate.component);
+      assert.ok(component);
+      if (deployed) {
+        assert.equal(evidence.revisionId, candidate.handoff.applicationRevisionId);
+        assert.equal(component.artifactDigest, candidate.manifestDigest);
+      }
+      const details = page.locator(`dialog[open] [data-release-impact="${candidate.pipelineId}"][data-impact-status="ready"]`);
+      await details.locator(`[data-impact-comparison="${deployed ? "deployed" : "original"}"]`).waitFor();
+      await details.locator('[data-impact-scope="unknown"]').waitFor();
+      await details.locator("details > summary").click();
+      await details.getByText(evidence.digest, { exact: true }).waitFor();
+      await page.keyboard.press("Escape");
+      await details.waitFor({state:"detached"});
+      await toggle.click();
+    }
+    page.off("request", observe);
+    assert.deepEqual(requests, view.candidates.map(c => "GET /api/platform/paas/v1/deployments/" + c.deploymentId + "/release-impact"));
+    report.execution.impactChecks = requests.length;
+  }
   if (action !== "compose-start") await checkPlan(view);
   if (action === "compose-start") {
     for (const id of ids) {
