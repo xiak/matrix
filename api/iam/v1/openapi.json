@@ -45354,6 +45354,53 @@
         ],
         "type": "object"
       },
+      "ProjectActor": {
+        "additionalProperties": false,
+        "properties": {
+          "decisionId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "decisionId",
+          "id",
+          "username"
+        ],
+        "type": "object"
+      },
+      "ProjectActors": {
+        "additionalProperties": false,
+        "properties": {
+          "actors": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectActor"
+            },
+            "type": "array"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "tenantId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "viewerDecisionId": {
+            "$ref": "#/components/schemas/ID"
+          }
+        },
+        "required": [
+          "actors",
+          "projectId",
+          "tenantId",
+          "viewerDecisionId"
+        ],
+        "type": "object"
+      },
       "Readiness": {
         "additionalProperties": false,
         "properties": {
@@ -45709,6 +45756,29 @@
         },
         "required": [
           "profile"
+        ],
+        "type": "object"
+      },
+      "ResolveProjectActorsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "decisionIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "viewerDecisionId": {
+            "$ref": "#/components/schemas/ID"
+          }
+        },
+        "required": [
+          "decisionIds",
+          "projectId",
+          "viewerDecisionId"
         ],
         "type": "object"
       },
@@ -56595,6 +56665,67 @@
           }
         ],
         "summary": "Authenticate one transient USER or ROLE bearer for the exact current calling-service Profile; returns identity context, never a permit"
+      }
+    },
+    "/v1/internal/project-actors:resolve": {
+      "post": {
+        "operationId": "resolveProjectActors",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveProjectActorsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectActors"
+                }
+              }
+            },
+            "description": "Command completed."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "security": [
+          {
+            "ServiceCredential": [],
+            "SubjectCredential": []
+          }
+        ],
+        "summary": "Resolve up to four historical project decisions for the authenticated DevOps viewer, without directory access"
       }
     },
     "/v1/internal/service-role-sessions": {

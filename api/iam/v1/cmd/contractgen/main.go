@@ -435,6 +435,10 @@ func buildPaths() object {
 			"diagnoseAuthorization", "Explain one current credential-bound authorization evaluation without issuing or recording a permit", "AuthorizationRequest", "CurrentAccessDiagnosis", "200",
 			[]any{object{"ServiceCredential": []string{}, "SubjectCredential": []string{}}}, nil,
 		)},
+		"/v1/internal/project-actors:resolve": object{"post": mutationOperation(
+			"resolveProjectActors", "Resolve up to four historical project decisions for the authenticated DevOps viewer, without directory access", "ResolveProjectActorsRequest", "ProjectActors", "200",
+			[]any{object{"ServiceCredential": []string{}, "SubjectCredential": []string{}}}, nil,
+		)},
 		"/v1/internal/authorization-subject:resolve": object{"post": mutationOperation(
 			"resolveAuthorizationSubject", "Authenticate one transient USER or ROLE bearer for the exact current calling-service Profile; returns identity context, never a permit", "ResolveAuthorizationSubjectRequest", "AuthorizationSubjectContext", "200",
 			[]any{object{"ServiceCredential": []string{}, "SubjectCredential": []string{}}}, nil,
@@ -1036,6 +1040,9 @@ func structContracts() map[string]reflect.Type {
 		"AccessDiagnosisSource":                         openapi31.StructType[iamv1.AccessDiagnosisSource](),
 		"AccessDiagnosisRestriction":                    openapi31.StructType[iamv1.AccessDiagnosisRestriction](),
 		"CurrentAccessDiagnosis":                        openapi31.StructType[iamv1.CurrentAccessDiagnosis](),
+		"ResolveProjectActorsRequest":                   openapi31.StructType[iamv1.ResolveProjectActorsRequest](),
+		"ProjectActor":                                  openapi31.StructType[iamv1.ProjectActor](),
+		"ProjectActors":                                 openapi31.StructType[iamv1.ProjectActors](),
 		"ResolveAuthorizationSubjectRequest":            openapi31.StructType[iamv1.ResolveAuthorizationSubjectRequest](),
 		"AuthorizationSubjectContext":                   openapi31.StructType[iamv1.AuthorizationSubjectContext](),
 		"AuthorizationBatchRequest":                     openapi31.StructType[iamv1.AuthorizationBatchRequest](),

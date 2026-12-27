@@ -713,6 +713,19 @@ func (value *transaction) LookupService(
 	}, true, nil
 }
 
+func (value *transaction) ReadProjectActors(ctx context.Context, caller iamv1.ServiceIdentity, viewer identityaccess.AccountRead, project string, decisions []string) ([]iamv1.ProjectActor, error) {
+	rows, err := value.tx.Query(ctx, `SELECT * FROM iam.read_project_actors($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		caller.AccountID, caller.PrincipalID, caller.InstallationID, viewer.AccountID, viewer.ActorPrincipalID, viewer.ActorSessionID, viewer.DecisionID, project, decisions)
+	if err != nil {
+		return nil, mapDatabaseError("read project actors", err)
+	}
+	actors, err := pgx.CollectRows(rows, pgx.RowToStructByPos[iamv1.ProjectActor])
+	if err != nil {
+		return nil, mapDatabaseError("read project actors", err)
+	}
+	return actors, nil
+}
+
 func (value *transaction) ReadAuditEvidence(
 	ctx context.Context,
 	identity iamv1.ServiceIdentity,

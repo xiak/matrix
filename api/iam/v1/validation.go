@@ -2392,6 +2392,39 @@ func ValidateAccountAccess(value AccountAccess) error {
 	return errors.Join(ValidateAccount(value.Account), validateCapabilities(value.Capabilities, expected))
 }
 
+func ValidateResolveProjectActorsRequest(q ResolveProjectActorsRequest) error {
+	if ValidateID("projectId", q.ProjectID) != nil || ValidateID("viewerDecisionId", q.ViewerDecisionID) != nil || len(q.DecisionIDs) == 0 || len(q.DecisionIDs) > 4 {
+		return errors.New("invalid project actor request")
+	}
+	seen := map[string]bool{}
+	for _, id := range q.DecisionIDs {
+		if ValidateID("decisionId", id) != nil || seen[id] {
+			return errors.New("invalid project actor decision")
+		}
+		seen[id] = true
+	}
+	return nil
+}
+
+func CheckProjectActors(q ResolveProjectActorsRequest, tenant AccountID, result ProjectActors) error {
+	if ValidateResolveProjectActorsRequest(q) != nil || ValidateID("tenantId", string(tenant)) != nil ||
+		result.TenantID != tenant || result.ProjectID != q.ProjectID || result.ViewerDecisionID != q.ViewerDecisionID ||
+		result.Actors == nil || len(result.Actors) > len(q.DecisionIDs) {
+		return errors.New("invalid project actor scope")
+	}
+	wanted := map[string]bool{}
+	for _, id := range q.DecisionIDs {
+		wanted[id] = true
+	}
+	for _, a := range result.Actors {
+		if !wanted[a.DecisionID] || ValidateID("actor", a.ID) != nil || validateLoginName(a.Username) != nil {
+			return errors.New("invalid project actor evidence")
+		}
+		delete(wanted, a.DecisionID)
+	}
+	return nil
+}
+
 func validateLoginName(value string) error {
 	if !loginPattern.MatchString(value) {
 		return errors.New("loginName is invalid")

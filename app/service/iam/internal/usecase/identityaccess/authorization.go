@@ -387,6 +387,49 @@ func (service *Authority) Authorize(
 	return decision, nil
 }
 
+// ResolveProjectActors enriches an already authorized project view. The
+// viewer comes from the live session; neither tenant nor actor IDs are input.
+func (service *Authority) ResolveProjectActors(ctx context.Context, serviceCredential, subjectCredential iamv1.Secret, q iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
+	var result iamv1.ProjectActors
+	if iamv1.ValidateResolveProjectActorsRequest(q) != nil {
+		return result, ErrInvalidArgument
+	}
+	err := service.withinTransaction(ctx, func(ctx context.Context, tx Transaction) error {
+		caller, err := service.authenticateService(ctx, tx, serviceCredential)
+		if err != nil {
+			return err
+		}
+		if caller.Identity.Purpose != iamv1.ServiceDevOps {
+			return ErrForbidden
+		}
+		now, err := transactionTime(ctx, tx)
+		if err != nil {
+			return err
+		}
+		viewer, err := service.authenticateSession(ctx, tx, subjectCredential, now)
+		if err != nil {
+			return err
+		}
+		if viewer.Subject.Principal.Type != iamv1.PrincipalUser || (viewer.Subject.InstallationID != "" && viewer.Subject.InstallationID != caller.Identity.InstallationID) {
+			return ErrForbidden
+		}
+		read := AccountRead{AccountID: viewer.Subject.Organization.ID, ActorPrincipalID: viewer.Subject.Principal.ID, ActorSessionID: viewer.Subject.Session.ID, DecisionID: iamv1.DecisionID(q.ViewerDecisionID)}
+		actors, err := tx.ReadProjectActors(ctx, caller.Identity, read, q.ProjectID, q.DecisionIDs)
+		if err != nil {
+			return err
+		}
+		result = iamv1.ProjectActors{TenantID: read.AccountID, ProjectID: q.ProjectID, ViewerDecisionID: q.ViewerDecisionID, Actors: actors}
+		if iamv1.CheckProjectActors(q, read.AccountID, result) != nil {
+			return ErrUnavailable
+		}
+		return nil
+	})
+	if err != nil {
+		return iamv1.ProjectActors{}, err
+	}
+	return result, nil
+}
+
 // ResolveAuthorizationSubject authenticates the exact calling service and one
 // transient USER/ROLE bearer for its current product Profile. The result is
 // lookup context only: it contains no action, resource, Policy or permit.

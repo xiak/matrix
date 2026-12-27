@@ -19,6 +19,25 @@ const (
 	testSubjectCredential = "mx1.DevOpsSubjectCredential0000000000000000001"
 )
 
+func TestProjectActorsForwardsOnlyReceiptsAndBothCredentials(t *testing.T) {
+	q := iamv1.ResolveProjectActorsRequest{ProjectID: "shop", ViewerDecisionID: "current", DecisionIDs: []string{"saved"}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var got iamv1.ResolveProjectActorsRequest
+		if r.URL.RequestURI() != "/v1/internal/project-actors:resolve" || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer "+testServiceCredential || r.Header.Get("Matrix-Subject-Credential") != testSubjectCredential || iamv1.DecodeRequest(r.Body, &got) != nil || got.ProjectID != q.ProjectID || got.ViewerDecisionID != "current" || len(got.DecisionIDs) != 1 || got.DecisionIDs[0] != "saved" {
+			t.Error("wrong scope")
+			w.WriteHeader(400)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(iamv1.ProjectActors{TenantID: "one", ProjectID: "shop", ViewerDecisionID: "current", Actors: []iamv1.ProjectActor{{ID: "user-authorized", Username: "operator", DecisionID: "saved"}}})
+	}))
+	defer server.Close()
+	result, err := newTestClient(t, server.URL).ResolveProjectActors(context.Background(), "Bearer "+testSubjectCredential, q)
+	if err != nil || iamv1.CheckProjectActors(q, "one", result) != nil || len(result.Actors) != 1 {
+		t.Fatal(err)
+	}
+}
+
 func TestClientMapsExactAllowedIAMDecision(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/v1/authorize" ||

@@ -41,6 +41,33 @@ func (t mainlineTx) ReleaseFlow(ctx context.Context, project devops.ResourceID, 
 	return f, prior, nil
 }
 
+// Every command stores its project-read decision first. Use only the
+// role-bearing command at or before the authorized version, even on retries.
+func (t mainlineTx) ReleaseActorDecisions(ctx context.Context, view mainline.ReleaseView) (map[string]string, error) {
+	rows, err := t.tx.Query(ctx, `
+ SELECT DISTINCT ON (v.actor_id) v.actor_id,v.decision_ids[1]
+ FROM (VALUES ('SAVE',$4::text),('ACTIVATE',$5),('START',$6),('APPROVE',$7)) AS role(action,id)
+ JOIN LATERAL (
+  SELECT actor_id,decision_ids,version FROM delivery.release_flow_versions
+  WHERE tenant_id=$1 AND project_id=$2 AND version<=$3 AND actor_id=role.id AND action=role.action
+  ORDER BY version DESC LIMIT 1
+ ) v ON role.id<>''
+ ORDER BY v.actor_id,v.version DESC`, t.auth.TenantID, view.Project, view.Version, view.Author, view.ActivatedBy, view.StartedBy, view.ApprovedBy)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	evidence := map[string]string{}
+	for rows.Next() {
+		var id, decision string
+		if err := rows.Scan(&id, &decision); err != nil {
+			return nil, err
+		}
+		evidence[id] = decision
+	}
+	return evidence, rows.Err()
+}
+
 func (t mainlineTx) SaveRelease(ctx context.Context, f domain.ReleaseFlow, action, key, digest string, decisions []string) error {
 	_, err := t.tx.Exec(ctx, `INSERT INTO delivery.release_flow_versions
   (tenant_id,project_id,version,actor_id,action,key_digest,request_digest,request_id,decision_ids,document)
