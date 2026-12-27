@@ -1,14 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ArrowLeft, CheckCircle2, GitBranch, ListChecks, RefreshCw, Workflow } from "lucide-react";
-import { Alert, Badge, Button, Dialog, FormField, Input, Spinner, Typography, UserReference } from "@ui/xiak";
+import { ArrowLeft, CheckCircle2, GitBranch, ListChecks, LockKeyhole, RefreshCw, ShieldCheck, Workflow } from "lucide-react";
+import { Alert, Badge, Button, Dialog, FormField, Input, Skeleton, Spinner, Typography, UserReference } from "@ui/xiak";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, type Graph } from "../domain/releaseGraph";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
-import { participantRoles, releaseFlow, type Command, type ReleaseFlow } from "../repositories/releaseFlow";
+import {
+  participantRoles, releaseActions, releaseFlow, releasePermissions, type Command, type ReleaseFlow, type ReleasePermissions
+} from "../repositories/releaseFlow";
 import { ReleaseCanvas, template } from "./ReleaseCanvas";
 import styles from "./ReleaseComposer.module.css";
 
@@ -52,6 +54,13 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
   const [saved, setSaved] = useState(false);
   const request = useRef<AbortController | undefined>(undefined);
   const header = useRef<HTMLElement>(null);
+  const deny = useCallback((status: number) => {
+    setFlow(undefined);
+    setDraft(undefined);
+    setSaved(false);
+    setProblem("denied");
+    if (status === 401) onExpired(credential);
+  }, [credential, onExpired]);
   const sync = useCallback(async (change?: Command & { expectedVersion: number }) => {
     if (request.current) return;
     const controller = new AbortController();
@@ -74,10 +83,7 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
       if (controller.signal.aborted) return;
       const status = error instanceof HttpProblem ? error.status : 0;
       if (status === 401 || status === 403 || status === 404) {
-        setFlow(undefined);
-        setDraft(undefined);
-        if (status === 401) onExpired(credential);
-        setProblem("denied");
+        deny(status);
       } else {
         setProblem(status === 409 ? "changed" : status === 400 || status === 422 ? "invalid" : "unavailable");
       }
@@ -88,7 +94,7 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
         setPending(false);
       }
     }
-  }, [credential, onExpired, project.id, routes]);
+  }, [credential, deny, project.id, routes]);
 
   useEffect(() => {
     header.current?.focus();
@@ -153,6 +159,8 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
       <div className={styles.line}>
         {saved && <span role="status"><CheckCircle2 aria-hidden />{t("saved")}</span>}
         {draft && <span>{t("unsaved")}</span>}
+        {flow && <PermissionPreview key={flow.version} flow={flow} project={project} credential={credential}
+          routes={routes} pending={pending} header={header} onDenied={deny} onReload={() => replace("reload")} />}
         <Button variant="ghost" size="small" data-action="refresh" disabled={pending} onClick={() => replace("reload")}>
           {pending ? <Spinner /> : <RefreshCw aria-hidden />}{t("refresh")}</Button>
         {editable && <Button size="small" variant="secondary" data-action="SAVE"
@@ -197,6 +205,92 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
       </FormField>}
     </Dialog>}
   </section>;
+}
+
+function PermissionPreview({ flow, project, credential, routes, pending, header, onDenied, onReload }:
+  Pick<Props, "project" | "credential" | "routes"> & {
+    flow: ReleaseFlow; pending: boolean; header: RefObject<HTMLElement | null>; onDenied(status: number): void; onReload(): void;
+  }) {
+  const t = useTranslations("ReleaseFlow.preview");
+  const [preview, setPreview] = useState<ReleasePermissions | "loading" | "changed" | "unavailable">();
+  const request = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => request.current?.abort(), []);
+  function close() {
+    request.current?.abort();
+    request.current = undefined;
+    setPreview(undefined);
+  }
+  async function read() {
+    if (request.current || pending) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setPreview("loading");
+    const timeout = setTimeout(() => {
+      controller.abort();
+      request.current = undefined;
+      setPreview("unavailable");
+    }, 30000);
+    controller.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
+    try {
+      const result = await releasePermissions(routes, flow, credential, controller.signal);
+      if (!controller.signal.aborted) setPreview(result);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const status = error instanceof HttpProblem ? error.status : 0;
+      if (status === 401 || status === 403) onDenied(status);
+      else setPreview(status === 409 ? "changed" : "unavailable");
+    } finally {
+      clearTimeout(timeout);
+      if (request.current === controller) request.current = undefined;
+    }
+  }
+  const result = typeof preview === "object" ? preview : undefined;
+  const loading = preview === "loading";
+  const grant = (value?: boolean) => <dd>
+    {value === undefined ? <Skeleton /> : value ? <><CheckCircle2 aria-hidden />{t("granted")}</>
+      : <><LockKeyhole aria-hidden />{t("notGranted")}</>}
+  </dd>;
+  return <>
+    <Button variant="ghost" size="small" data-action="preview-permissions" aria-haspopup="dialog"
+      disabled={pending} onClick={read}><ShieldCheck aria-hidden />{t("title")}</Button>
+    {preview && <Dialog open title={t("title")} closeLabel={t("close")} onClose={close} fallbackFocusRef={header}>
+      <div className={styles.preview} data-release-permissions={typeof preview === "object" ? "ready" : preview} aria-busy={loading}>
+        <div className={styles.info}>
+          <div><strong>{project.name}</strong>
+            <p>{flow.version ? t("saved", { version: flow.version }) : t("empty")}</p>
+          </div>
+          {preview !== "changed" && <Button variant="ghost" size="small" data-action="refresh-permissions"
+            onClick={read} aria-disabled={loading} aria-label={t(loading ? "loading" : "refresh")} title={t("refresh")}>
+            {loading ? <Spinner /> : <RefreshCw aria-hidden />}<span>{t("refresh")}</span>
+          </Button>}
+        </div>
+        {preview === "changed" ? <>
+          <p role="alert">{t("changed")}</p>
+          <Button variant="secondary" size="small" data-action="reload-flow"
+            onClick={() => { close(); onReload(); }}>{t("reload")}</Button>
+        </> : preview === "unavailable" ? <p role="alert">{t("unavailable")}</p> : <>
+          <section>
+            <h3>{t("current")}</h3>
+            <dl><div data-current-action={result?.currentAction} data-granted={result?.currentGranted}>
+              <dt>{!result ? <Skeleton /> : result.currentAction === "devops.pipeline.activate"
+                ? t("pipelines", { count: result.pipelineCount }) : t("create")}</dt>
+              {grant(result?.currentGranted)}
+            </div></dl>
+          </section>
+          <section>
+            <h3>{t("mine")}</h3>
+            <p>{t("scope")}</p>
+            <dl>{releaseActions.map((action, index) => {
+              const entry = result?.permissions[index];
+              return <div key={action} data-permission={entry?.action} data-granted={entry?.granted}>
+                <dt>{t(action)}</dt>{grant(entry?.granted)}
+              </div>;
+            })}</dl>
+          </section>
+        </>}
+      </div>
+    </Dialog>}
+  </>;
 }
 
 function Impact({ flow }: { flow: ReleaseFlow }) {

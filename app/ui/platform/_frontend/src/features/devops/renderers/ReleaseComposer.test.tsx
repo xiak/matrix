@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { activationIssue, connect } from "../domain/releaseGraph";
 import { installedRoutes } from "../repositories/delivery";
-import { releaseFlow } from "../repositories/releaseFlow";
+import { releaseFlow, releasePermissions } from "../repositories/releaseFlow";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import { template } from "./ReleaseCanvas";
 import ReleaseComposer from "./ReleaseComposer";
@@ -22,6 +22,13 @@ const armed = { ...draft, state: "ARMED", version: 2, activatedBy: "operator", c
   ({ pipelineId: id, repository: "team/" + id, phase: "PUBLISHED", runId: "pipeline-run-" + String(i).repeat(48),
     manifestDigest: digest, mergeCommit: "b".repeat(40), attempt: 1 })) };
 const approval = { ...armed, version: 3, state: "WAITING_APPROVAL", startedBy: "requester", digest };
+const preview = {
+  projectId: project.id, version: 3, mode: "PREVIEW", pipelineCount: 2, currentAction: "devops.pipeline.activate",
+  currentGranted: false, permissions: ["edit", "activate", "start", "review", "execute", "cancel", "reset", "rollback"]
+    .map((key) => ({ action: "devops.release." + key, granted: key === "review" }))
+};
+const previewState = (state: string) => waitFor(() =>
+  expect(document.querySelector("[data-release-permissions]")?.getAttribute("data-release-permissions")).toBe(state));
 const view = (closed = false) => <LocaleProvider><ReleaseComposer project={project} pipelines={pipelines}
   routes={installedRoutes} credential="subject" onBack={() => {}} salesClosed={closed} onExpired={expire} /></LocaleProvider>;
 const action = (key: string) => document.querySelector<HTMLButtonElement>(`[data-action="${key}"]`)!;
@@ -59,7 +66,7 @@ it("requires a single join, distinct checks and an approval on every path to rel
 it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
   "reads only the chosen project on demand via $devops and clears it on identity change", async (routes) => {
     const page = (items: unknown[]) => ({ scope: { tenantId: "tenant" }, items });
-    const f = service(page([{ id: "other", name: "Other" }, project]), page([]), page(pipelines), approval, 403);
+    const f = service(page([{ id: "other", name: "Other" }, project]), page([]), page(pipelines), approval, preview, 403);
     const app = (token: string) => <LocaleProvider><DevOpsWorkspace tenant="tenant" credential={token}
       routes={routes} git zot hosting canProvision salesClosed={false} version="1" /></LocaleProvider>;
     const { rerender } = render(app("session"));
@@ -71,10 +78,143 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     expect(f.mock.calls[3]?.[0]).toBe(routes.devops + "projects/shop/release-flow");
     expect(f.mock.calls[3]?.[1].headers).toEqual(expect.objectContaining({ Authorization: "Bearer session" }));
     expect(screen.getByText("team/tax")).toBeTruthy();
+    fireEvent.click(action("preview-permissions"));
+    await previewState("ready");
     rerender(app("other"));
     expect(screen.queryByText("team/tax")).toBeNull();
-    await waitFor(() => expect(f).toHaveBeenCalledTimes(5));
+    expect(document.querySelector("[data-release-permissions]")).toBeNull();
+    await waitFor(() => expect(f).toHaveBeenCalledTimes(6));
   });
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "reads my grants only on demand via $devops without deciding the batch commands", async (routes) => {
+    const f = service(approval, preview, { ...preview, permissions: preview.permissions.map((entry) => ({ ...entry, granted: false })) });
+    render(<LocaleProvider><ReleaseComposer project={project} pipelines={pipelines} routes={routes}
+      credential="subject" onBack={() => {}} salesClosed={false} onExpired={expire} /></LocaleProvider>);
+    await stage("WAITING_APPROVAL");
+    expect(f).toHaveBeenCalledTimes(1);
+    const trigger = action("preview-permissions");
+    trigger.focus();
+    fireEvent.click(trigger);
+    await previewState("ready");
+    const dialog = screen.getByRole("dialog", { name: "权限预览" });
+    expect(f.mock.calls[1]?.[0]).toBe(routes.devops + "projects/shop/release-permissions");
+    expect(f.mock.calls[1]?.[1]).toMatchObject({ method: "GET", cache: "no-store", headers: { Authorization: "Bearer subject" } });
+    expect(f.mock.calls[1]?.[1].body).toBeUndefined();
+    expect(dialog.querySelector('[data-current-action="devops.pipeline.activate"]')?.textContent).toContain("2 条流水线");
+    expect(dialog.querySelectorAll("[data-permission]")).toHaveLength(8);
+    expect(dialog.querySelectorAll("[data-permission][data-granted=true]")).toHaveLength(1);
+    expect(dialog.querySelector('[data-permission="devops.release.review"]')?.textContent).toContain("已授权");
+    expect(dialog.textContent).toContain("职责分离");
+    expect(dialog.textContent).not.toContain("可上线");
+    expect(action("CANCEL").disabled).toBe(false);
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(document.activeElement).toBe(trigger);
+    expect(document.querySelector("[data-permission]")).toBeNull();
+    fireEvent.click(trigger);
+    await previewState("ready");
+    expect(document.querySelectorAll("[data-permission][data-granted=false]")).toHaveLength(8);
+    fireEvent.click(screen.getByLabelText("关闭权限预览"));
+    expect(action("APPROVE").disabled).toBe(false);
+    expect(f).toHaveBeenCalledTimes(3);
+  });
+
+it("checks the saved empty flow even with unsaved pipelines and keeps the reload confirmation", async () => {
+  const f = service(empty, { ...preview, currentAction: "devops.project.create", pipelineCount: 0, version: 0 }, 409, draft);
+  render(view());
+  await stage("EMPTY");
+  fireEvent.click(document.querySelector("[data-template=conditional]")!);
+  fireEvent.click(action("preview-permissions"));
+  await previewState("ready");
+  expect(document.querySelector('[data-current-action="devops.project.create"]')?.textContent).toContain("创建项目");
+  expect(action("SAVE").disabled).toBe(false);
+  fireEvent.click(action("refresh-permissions"));
+  await previewState("changed");
+  expect(document.querySelector("[data-permission]")).toBeNull();
+  fireEvent.click(action("reload-flow"));
+  expect(f).toHaveBeenCalledTimes(3);
+  fireEvent.click(document.querySelector("[data-confirm=reload]")!);
+  await stage("DRAFT");
+  expect(f.mock.calls[3]?.[0]).toBe(installedRoutes.devops + "projects/shop/release-flow");
+  expect(f.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("never turns failed reads or a new saved version into a grant or denial", async () => {
+  service(approval, preview, 503, { ...preview, version: 4 });
+  render(view(true));
+  await stage("WAITING_APPROVAL");
+  fireEvent.click(action("preview-permissions"));
+  await previewState("ready");
+  expect(action("APPROVE").disabled).toBe(true);
+  fireEvent.click(action("refresh-permissions"));
+  await previewState("unavailable");
+  expect(document.querySelector("[data-granted]")).toBeNull();
+  expect(screen.queryByText("private backend detail")).toBeNull();
+  fireEvent.click(action("refresh-permissions"));
+  await previewState("changed");
+  expect(document.querySelector("[data-granted]")).toBeNull();
+  fireEvent.click(screen.getByLabelText("关闭权限预览"));
+  expect(action("CANCEL").disabled).toBe(false);
+});
+
+it.each([401, 403])("clears the batch and all grants on a %i preview response", async (status) => {
+  service(approval, preview, status);
+  render(view());
+  await stage("WAITING_APPROVAL");
+  fireEvent.click(action("preview-permissions"));
+  await previewState("ready");
+  fireEvent.click(action("refresh-permissions"));
+  await waitFor(() => expect(screen.queryByText("team/tax")).toBeNull());
+  expect(document.querySelector("[data-release-permissions]")).toBeNull();
+  expect(action("preview-permissions")).toBeNull();
+  expect(action("APPROVE")).toBeNull();
+  expect(expire).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+});
+
+it("cancels a closed preview and ignores stale failures after reopening", async () => {
+  const f = service(approval);
+  let finish!: (response: Response) => void;
+  f.mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; })).mockResolvedValueOnce(Response.json(preview));
+  render(view());
+  await stage("WAITING_APPROVAL");
+  fireEvent.click(action("preview-permissions"));
+  await previewState("loading");
+  expect(document.querySelector("[data-granted]")).toBeNull();
+  fireEvent.click(screen.getByLabelText("关闭权限预览"));
+  expect(f.mock.calls[1]?.[1].signal.aborted).toBe(true);
+  fireEvent.click(action("preview-permissions"));
+  await previewState("ready");
+  await act(async () => finish(Response.json({}, { status: 401 })));
+  expect(expire).not.toHaveBeenCalled();
+  expect(document.querySelectorAll("[data-permission]")).toHaveLength(8);
+});
+
+it("counts each bound pipeline only once in a saved draft even with incomplete checks", async () => {
+  const duplicate = template([pipelines[0]!, pipelines[0]!], false);
+  service({ ...draft, graph: { ...duplicate, nodes: [...duplicate.nodes, { kind: "VERIFY", id: "free", x: 12, y: 400 }] } },
+    { ...preview, version: draft.version, pipelineCount: 1, currentGranted: true });
+  render(view());
+  await stage("DRAFT");
+  fireEvent.click(action("preview-permissions"));
+  await previewState("ready");
+  expect(document.querySelector("[data-current-action]")?.textContent).toContain("1 条流水线");
+  expect(action("ACTIVATE").disabled).toBe(true);
+});
+
+it("rejects a different project, unexpected mode, inconsistent counts and malformed grants", async () => {
+  const first = preview.permissions[0]!;
+  const rest = preview.permissions.slice(1);
+  const invalid = [{ projectId: "other" }, { mode: "ENFORCED" }, { currentGranted: "true" }, { version: -1 },
+    { pipelineCount: 1 }, { currentAction: "devops.project.create" }, { permissions: rest }, { unknown: true },
+    { permissions: preview.permissions.slice().reverse() }, { permissions: [rest[0], ...rest] },
+    { permissions: [{ ...first, granted: "false" }, ...rest] }, { permissions: [{ ...first, extra: true }, ...rest] }];
+  service({ ...approval, graph: template(pipelines, true) }, ...invalid.map((props) => ({ ...preview, ...props })));
+  const signal = new AbortController().signal;
+  const saved = await releaseFlow(installedRoutes, "shop", "subject", signal);
+  for (let i = 0; i < invalid.length; i++) {
+    await expect(releasePermissions(installedRoutes, saved, "subject", signal)).rejects.toThrow("INVALID_RELEASE_FLOW");
+  }
+});
 
 it("edits a conditional graph without a mouse and keeps disconnected drafts unarmed", async () => {
   const f = service(empty, draft);

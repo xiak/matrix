@@ -1,4 +1,4 @@
-import { requestJSON, requestToken } from "@/infrastructure/http/jsonRequest";
+import { requestJSON, requestJSONResponse, requestToken } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, coordinate, kinds, type Graph } from "../domain/releaseGraph";
 import { phases, pipelineID, type DeliveryRoutes } from "./delivery";
 
@@ -49,6 +49,10 @@ function checkGraph({ nodes, edges }: Graph) {
   }
 }
 
+function memberPipelines(graph?: Graph) {
+  return new Set(graph?.nodes.flatMap((node) => node.pipelineId ? [node.pipelineId] : []));
+}
+
 function validate(flow: ReleaseFlow, project: string) {
   const { graph, candidates, steps, version, state } = flow;
   if (flow.projectId !== project || !Number.isSafeInteger(version) || version < 0 || !states.includes(state) ||
@@ -73,7 +77,7 @@ function validate(flow: ReleaseFlow, project: string) {
   checkGraph(graph);
   const active = state !== "DRAFT";
   const frozen = active && state !== "ARMED";
-  const sources = new Set(graph.nodes.flatMap((n) => n.pipelineId ? [n.pipelineId] : []));
+  const sources = memberPipelines(graph);
   if (active && activationIssue(graph) || frozen !== !!flow.digest ||
       new Set(steps.map((s) => s.nodeId)).size !== steps.length ||
       steps.some((s) => !progress.includes(s.state) || !graph.nodes.some((n) => n.id === s.nodeId)) ||
@@ -101,4 +105,29 @@ export async function releaseFlow(routes: DeliveryRoutes, project: string, crede
     body: change ? JSON.stringify(change) : undefined
   });
   return validate(result, project);
+}
+
+export const releaseActions = ["edit", "activate", "start", "review", "execute", "cancel", "reset", "rollback"] as const;
+export type ReleasePermissions = {
+  projectId: string; version: number; mode: "PREVIEW"; pipelineCount: number;
+  currentAction: "devops.pipeline.activate" | "devops.project.create"; currentGranted: boolean;
+  permissions: { action: `devops.release.${typeof releaseActions[number]}`; granted: boolean }[];
+};
+
+export async function releasePermissions(routes: DeliveryRoutes, saved: ReleaseFlow, credential: string, signal: AbortSignal) {
+  if (!id(saved.projectId) || !credential) reject();
+  const { body, status } = await requestJSONResponse<ReleasePermissions>(
+    routes.devops + "projects/" + saved.projectId + "/release-permissions",
+    { signal, method: "GET", headers: { Authorization: "Bearer " + credential } }
+  );
+  if (status !== 200 || !body || Object.keys(body).length !== 7 || body.mode !== "PREVIEW" ||
+      body.projectId !== saved.projectId || !Number.isSafeInteger(body.version) || body.version < 0 ||
+      !Number.isSafeInteger(body.pipelineCount) || body.pipelineCount < 0 || typeof body.currentGranted !== "boolean" ||
+      body.currentAction !== (body.pipelineCount ? "devops.pipeline.activate" : "devops.project.create") ||
+      !Array.isArray(body.permissions) || body.permissions.length !== releaseActions.length ||
+      body.permissions.some((entry, index) => !entry || Object.keys(entry).length !== 2 ||
+        entry.action !== "devops.release." + releaseActions[index] || typeof entry.granted !== "boolean")) reject();
+  if (body.version !== saved.version) return "changed";
+  if (body.pipelineCount !== memberPipelines(saved.graph).size) reject();
+  return body;
 }

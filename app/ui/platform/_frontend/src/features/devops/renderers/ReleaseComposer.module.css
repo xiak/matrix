@@ -16,7 +16,7 @@
   min-width: 0;
 }
 .header, .templates, .palette, .info { justify-content: space-between; }
-.header { outline: none; gap: .75rem; }
+.header { outline: none; gap: .75rem; --xiak-dialog-width: 30rem; }
 .header svg, .batch svg, .templates svg, .palette svg, .remove svg { width: 1rem; height: 1rem; }
 .line > span, .header, .templates, .info { min-width: 0; }
 .header .line > span, .people, .templates, .composer p, .tip, .candidate, .batch details {
@@ -24,6 +24,34 @@
 }
 .composer p { margin: 0; line-height: 1.6; }
 .composer strong, .batch summary:hover { color: var(--xiak-color-text-strong); }
+.preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--xiak-spacing-default);
+  font-size: var(--xiak-font-size-body);
+}
+.preview .info { flex-wrap: nowrap; }
+.preview .info > div { min-width: 0; }
+.preview .info button { flex: none; }
+.preview > button { justify-self: start; }
+.preview section + section { border-top: var(--xiak-border-subtle); padding-top: var(--xiak-spacing-comfortable); }
+.preview h3 {
+  margin: 0 0 .25rem;
+  color: var(--xiak-color-text-strong);
+  font-size: var(--xiak-font-size-subtitle);
+  font-weight: var(--xiak-font-weight-semibold);
+}
+.preview dl { margin: 0; }
+.preview p { font-size: var(--xiak-font-size-small); }
+.preview p + dl { margin-top: .5rem; }
+.preview dl > div, .preview dd { display: flex; align-items: center; }
+.preview dl > div { justify-content: space-between; gap: .75rem; min-height: 2rem; padding-block: .25rem; }
+.preview dt { min-width: 0; }
+.preview dd { flex: none; gap: .375rem; margin: 0; color: var(--xiak-color-text-muted); }
+.preview [data-granted="true"] dd { color: var(--xiak-color-accent-text); }
+.preview dd svg { width: .875rem; height: .875rem; }
+.preview dd > div, .preview dt > div { width: 4rem; min-height: .625rem; }
+.preview dt > div { width: min(8rem, 35vw); }
 .templates { border-top: var(--xiak-border-subtle); padding-top: .75rem; }
 .templates > span { font-size: var(--xiak-font-size-caption); }
 .editor {
@@ -192,6 +220,8 @@
   .header > .line:first-child > button { padding-inline-start: 0; }
   .header > .line:first-child > span:not([data-status]) { margin-inline-start: auto; }
   .header .line button, .templates .line button { padding-inline: .375rem; }
+  .preview .info button { min-width: 2.25rem; }
+  .preview .info button > span { display: none; }
   .composer .templates .line { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .templates button svg { display: none; }
   .inspector, .batch dl > div { grid-template-columns: minmax(0, 1fr); }
