@@ -157,6 +157,113 @@
         ],
         "type": "object"
       },
+      "ChangeSupplyChain": {
+        "additionalProperties": false,
+        "else": {
+          "properties": {
+            "inventory": false,
+            "sbomDigest": false
+          }
+        },
+        "if": {
+          "properties": {
+            "inventoryStatus": {
+              "const": "VERIFIED"
+            }
+          }
+        },
+        "properties": {
+          "artifactId": {
+            "pattern": "^artifact-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "checkState": {
+            "const": "SUCCEEDED"
+          },
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/GoInventory"
+          },
+          "inventoryStatus": {
+            "enum": [
+              "MISSING",
+              "VERIFIED"
+            ],
+            "type": "string"
+          },
+          "manifestDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "mergeCommit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "recordedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "sbomDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "signerDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "sourceDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "toolchain": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifactId",
+          "checkState",
+          "inputDigest",
+          "inventoryStatus",
+          "manifestDigest",
+          "mergeCommit",
+          "pipelineId",
+          "projectId",
+          "recordedAt",
+          "revisionDigest",
+          "runId",
+          "scope",
+          "signerDigest",
+          "sourceDigest",
+          "toolchain"
+        ],
+        "then": {
+          "required": [
+            "inventory",
+            "sbomDigest"
+          ]
+        },
+        "type": "object"
+      },
       "CreateDevOpsProjectRequest": {
         "additionalProperties": false,
         "properties": {
@@ -778,6 +885,19 @@
       },
       "DeliveryTransition": {
         "additionalProperties": false,
+        "else": {
+          "properties": {
+            "artifact": false,
+            "inventory": false
+          }
+        },
+        "if": {
+          "properties": {
+            "phase": {
+              "const": "PUBLISHED"
+            }
+          }
+        },
         "properties": {
           "artifact": {
             "$ref": "#/components/schemas/ArtifactVersion"
@@ -789,6 +909,9 @@
           },
           "handoff": {
             "$ref": "#/components/schemas/ApplicationHandoff"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/GoInventory"
           },
           "mergeCommit": {
             "pattern": "^[a-f0-9]{40}$",
@@ -823,6 +946,11 @@
           "phase",
           "runId"
         ],
+        "then": {
+          "required": [
+            "artifact"
+          ]
+        },
         "type": "object"
       },
       "DeliveryWorkbench": {
@@ -991,6 +1119,92 @@
         "required": [
           "description",
           "field"
+        ],
+        "type": "object"
+      },
+      "GoInventory": {
+        "additionalProperties": false,
+        "description": "Sorted unique linked module paths. Local replacement paths are omitted. Canonical inventory is limited to 64 KiB.",
+        "properties": {
+          "binaryDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "goVersion": {
+            "pattern": "^go1[.]26[.](0|[1-9][0-9]{0,3})$",
+            "type": "string"
+          },
+          "module": {
+            "maxLength": 256,
+            "pattern": "^[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*(/[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*)*$",
+            "type": "string"
+          },
+          "modules": {
+            "items": {
+              "$ref": "#/components/schemas/GoLinkedModule"
+            },
+            "maxItems": 256,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "binaryDigest",
+          "goVersion",
+          "module",
+          "modules"
+        ],
+        "type": "object"
+      },
+      "GoLinkedModule": {
+        "additionalProperties": false,
+        "not": {
+          "required": [
+            "local",
+            "replacement"
+          ]
+        },
+        "properties": {
+          "local": {
+            "const": true
+          },
+          "path": {
+            "maxLength": 256,
+            "pattern": "^[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*(/[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*)*$",
+            "type": "string"
+          },
+          "replacement": {
+            "$ref": "#/components/schemas/GoModuleVersion"
+          },
+          "version": {
+            "maxLength": 96,
+            "pattern": "^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-[a-zA-Z0-9-]+([.][a-zA-Z0-9-]+)*)?([+]incompatible)?$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "version"
+        ],
+        "type": "object"
+      },
+      "GoModuleVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 256,
+            "pattern": "^[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*(/[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*)*$",
+            "type": "string"
+          },
+          "version": {
+            "maxLength": 96,
+            "pattern": "^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-[a-zA-Z0-9-]+([.][a-zA-Z0-9-]+)*)?([+]incompatible)?$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "version"
         ],
         "type": "object"
       },
@@ -5968,6 +6182,163 @@
           }
         },
         "summary": "Read the exact authorized run and its verified delivery receipts"
+      }
+    },
+    "/v1/projects/{projectId}/changes/{runId}/sbom": {
+      "get": {
+        "operationId": "getChangeSBOM",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceID"
+            }
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "pattern": "^pipeline-run-[0-9a-f]{48}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/vnd.cyclonedx+json": {
+                "schema": {
+                  "properties": {
+                    "bomFormat": {
+                      "const": "CycloneDX"
+                    },
+                    "specVersion": {
+                      "const": "1.6"
+                    },
+                    "version": {
+                      "const": 1
+                    }
+                  },
+                  "required": [
+                    "bomFormat",
+                    "specVersion",
+                    "version",
+                    "metadata",
+                    "components",
+                    "compositions"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "SHA-256 over these exact bytes matches sbomDigest. Uncollected inventory returns 409."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Reauthorize and export the exact linked Go inventory as CycloneDX 1.6 JSON"
+      }
+    },
+    "/v1/projects/{projectId}/changes/{runId}/supply-chain": {
+      "get": {
+        "operationId": "getChangeSupplyChain",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceID"
+            }
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "pattern": "^pipeline-run-[0-9a-f]{48}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSupplyChain"
+                }
+              }
+            },
+            "description": "Source, artifact and inventory of the verified receipt. A missing inventory cannot demonstrate dependency coverage."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Reverify the signed publication of one exact authorized change"
       }
     },
     "/v1/projects/{projectId}/release-flow": {

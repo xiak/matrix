@@ -137,6 +137,23 @@ func (l Ledger) Report(ctx context.Context, a port.Authorization, id devops.Reso
 			}
 			// A lost acknowledgement can only replay the same transition and result.
 			if d.Version == c.Expected+1 && d.Phase == c.Phase && d.Handoff == c.Handoff && ((c.Handoff != (domain.Handoff{}) && c.Artifact == nil) || (d.Artifact == nil && c.Artifact == nil) || (d.Artifact != nil && c.Artifact != nil && *d.Artifact == *c.Artifact)) {
+				// The timeline deliberately omits inventories. A replay must still
+				// match the original signed statement, including an absent SBOM.
+				if c.Phase == domain.Published {
+					rows, err := tx.FlowEvidence(ctx, nil, []devops.ResourceID{c.RunID})
+					if err != nil {
+						return err
+					}
+					if len(rows) != 1 || rows[0].Run.ID != c.RunID || len(rows[0].Records) == 0 {
+						return ErrStale
+					}
+					recorded := rows[0].Records[len(rows[0].Records)-1].Receipt
+					if recorded.Signature != signed.Signature || recorded.Verify(*state.Enrollment) != nil {
+						return ErrStale
+					}
+				} else if c.Inventory != nil {
+					return ErrStale
+				}
 				out = d
 				return nil
 			}

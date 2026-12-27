@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -951,8 +952,61 @@ func TestProjectChangeHTTPBindsFiltersAndRuntimeAuthority(t *testing.T) {
 	if a.request.Action != iamv1.ActionDevOpsPipelineRead {
 		t.Fatal("continued past pipeline refusal")
 	}
+	for _, suffix := range []string{"/supply-chain", "/sbom"} {
+		get(run+suffix, 400)
+		get(run+suffix+"?pipelineId=visible&tenantId=foreign", 400)
+		get(run+suffix+"?pipelineId=hidden", 403)
+		if a.request.Action != iamv1.ActionDevOpsPipelineRead {
+			t.Fatal("artifact lookup continued past pipeline refusal", suffix)
+		}
+		get(run+suffix+"?pipelineId=visible", 403)
+		if a.request.Action != iamv1.ActionDevOpsRunRead || a.request.Resource.ID != run[1:] || a.request.List {
+			t.Fatal("artifact lookup did not require the exact run", suffix)
+		}
+	}
 	a.mismatch = true
 	get("", 403)
+}
+
+func TestCycloneDXDownloadMatchesVerifiedReceiptAndRequiresAnInventory(t *testing.T) {
+	digest := domain.ContentDigest([]byte("manifest"))
+	proof := mainline.SupplyChain{InventoryStatus: "MISSING", ArtifactID: "artifact-" + digest[7:], ManifestDigest: digest,
+		RecordedAt: time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC), MergeCommit: strings.Repeat("1", 40)}
+	read := func(export bool) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		writeSupplyChain(w, httptest.NewRequest(http.MethodGet, "/", nil), proof, export)
+		return w
+	}
+	var summary struct{ InventoryStatus, SBOMDigest string }
+	w := read(false)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &summary) != nil || summary.InventoryStatus != "MISSING" || summary.SBOMDigest != "" || bytes.Contains(w.Body.Bytes(), []byte(`"inventory":`)) || read(true).Code != 409 {
+		t.Fatal("a missing inventory was exported or presented as empty")
+	}
+	proof.InventoryStatus = "VERIFIED"
+	proof.Inventory = &domain.GoInventory{BinaryDigest: domain.ContentDigest([]byte("binary")), GoVersion: "go1.26.12", Module: "example.org/freight", Modules: []domain.LinkedModule{
+		{Path: "example.org/lib", Version: "v1.0.0", Replacement: &domain.ModuleVersion{Path: "example.org/patch", Version: "v1.0.1"}},
+		{Path: "example.org/tariff", Version: "v1.2.0", Local: true},
+	}}
+	if json.Unmarshal(read(false).Body.Bytes(), &summary) != nil || summary.InventoryStatus != "VERIFIED" {
+		t.Fatal("inventory unavailable")
+	}
+	out := read(true)
+	if out.Code != 200 || out.Header().Get("Content-Type") != "application/vnd.cyclonedx+json" || out.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		!strings.Contains(out.Header().Get("Content-Disposition"), proof.ArtifactID+".cdx.json") || domain.ContentDigest(out.Body.Bytes()) != summary.SBOMDigest {
+		t.Fatal("unexpected bytes or download headers")
+	}
+	type component struct{ Name, Version string }
+	var doc struct {
+		BomFormat, SpecVersion string
+		Metadata               struct{ Component component }
+		Components             []component
+		Compositions           []struct{ Aggregate string }
+	}
+	if json.Unmarshal(out.Body.Bytes(), &doc) != nil || doc.BomFormat != "CycloneDX" || doc.SpecVersion != "1.6" || doc.Metadata.Component != (component{proof.ArtifactID, proof.ManifestDigest}) ||
+		len(doc.Compositions) != 1 || doc.Compositions[0].Aggregate != "incomplete" || !slices.Contains(doc.Components, component{"example.org/patch", "v1.0.1"}) ||
+		!slices.Contains(doc.Components, component{"example.org/tariff", ""}) || slices.Contains(doc.Components, component{"example.org/tariff", "v1.2.0"}) {
+		t.Fatal("incorrect coverage or effective versions", doc)
+	}
 }
 
 func TestWorkspaceSeparatesCollectionAndInstanceGrants(t *testing.T) {

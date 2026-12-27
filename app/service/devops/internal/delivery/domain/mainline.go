@@ -97,12 +97,13 @@ type Delivery struct {
 }
 
 type Transition struct {
-	Handoff  Handoff           `json:"handoff,omitzero"`
-	RunID    devops.ResourceID `json:"runId"`
-	Commit   string            `json:"mergeCommit"`
-	Expected uint64            `json:"expectedVersion"`
-	Phase    DeliveryPhase     `json:"phase"`
-	Artifact *ArtifactVersion  `json:"artifact,omitempty"`
+	Handoff   Handoff           `json:"handoff,omitzero"`
+	RunID     devops.ResourceID `json:"runId"`
+	Commit    string            `json:"mergeCommit"`
+	Inventory *GoInventory      `json:"inventory,omitempty"`
+	Expected  uint64            `json:"expectedVersion"`
+	Phase     DeliveryPhase     `json:"phase"`
+	Artifact  *ArtifactVersion  `json:"artifact,omitempty"`
 }
 
 type SignedTransition struct {
@@ -147,7 +148,8 @@ func (d Delivery) Advance(e Enrollment, change Transition, now time.Time) (Deliv
 	c := d.Candidate
 	if e.Validate() != nil || c.Revision != e.Destination.RevisionDigest || now.IsZero() || now.Before(d.ObservedAt) ||
 		change.RunID != c.RunID || change.Commit != c.Commit || change.Expected != d.Version ||
-		(change.Artifact != nil) != (change.Phase == Published) {
+		(change.Artifact != nil) != (change.Phase == Published) ||
+		change.Inventory != nil && (change.Phase != Published || change.Inventory.Validate() != nil) {
 		return Delivery{}, ErrPublicationDenied
 	}
 	next := d

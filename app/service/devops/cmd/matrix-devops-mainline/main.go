@@ -208,15 +208,16 @@ func (o operator) fetch(ctx context.Context, s mainline.Source, commit string) (
 	return archive.Bytes(), nil
 }
 
-func (o operator) run(ctx context.Context, grant request, approval mainline.Approval, beforePublish func() error) (domain.ArtifactVersion, error) {
+func (o operator) run(ctx context.Context, grant request, approval mainline.Approval, beforePublish func() error) (domain.ArtifactVersion, *domain.GoInventory, error) {
 	work := filepath.Join(o.root, "workspace")
 	if err := os.Mkdir(work, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return domain.ArtifactVersion{}, mainline.ErrBuild
+		return domain.ArtifactVersion{}, nil, mainline.ErrBuild
 	}
 	if i, err := os.Lstat(work); err != nil || !i.IsDir() || i.Mode().Perm() != 0700 {
-		return domain.ArtifactVersion{}, mainline.ErrBuild
+		return domain.ArtifactVersion{}, nil, mainline.ErrBuild
 	}
 	journal := mainlinefile.Journal{Root: o.root}
+	var inventory *domain.GoInventory
 	service := mainline.Service{
 		Current: func(ctx context.Context) (mainline.Approval, mainline.Source, error) {
 			return o.source(ctx, grant, approval)
@@ -236,6 +237,10 @@ func (o operator) run(ctx context.Context, grant request, approval mainline.Appr
 		},
 		Package: func(input domain.MainlineInput, raw []byte) (string, func(context.Context, bool) error, error) {
 			image, err := oci.Build(input, raw)
+			if err != nil {
+				return "", nil, err
+			}
+			inventory, err = oci.Inventory(raw)
 			if err != nil {
 				return "", nil, err
 			}
@@ -271,7 +276,11 @@ func (o operator) run(ctx context.Context, grant request, approval mainline.Appr
 			return journal.Record(v, confirmed)
 		},
 	}
-	return service.Deliver(ctx)
+	v, err := service.Deliver(ctx)
+	if err != nil {
+		return domain.ArtifactVersion{}, nil, err
+	}
+	return v, inventory, nil
 }
 
 func (o operator) reconcile(ctx context.Context, mode string) error {
@@ -324,8 +333,15 @@ func (o operator) reconcile(ctx context.Context, mode string) error {
 	}
 	c := current.Candidate
 	var handoff domain.Handoff
+	var inventory *domain.GoInventory
 	transition := func(phase domain.DeliveryPhase, v *domain.ArtifactVersion) error {
 		change := domain.Transition{RunID: c.RunID, Commit: c.Commit, Expected: current.Version, Phase: phase, Artifact: v, Handoff: handoff}
+		if phase == domain.Published {
+			if inventory == nil || inventory.Validate() != nil {
+				return mainline.ErrEvidence
+			}
+			change.Inventory = inventory
+		}
 		s := domain.SignedTransition{Change: change, Signature: hex.EncodeToString(ed25519.Sign(secret, change.SigningBytes(e)))}
 		var next domain.Delivery
 		reportCtx := ctx
@@ -373,7 +389,7 @@ func (o operator) reconcile(ctx context.Context, mode string) error {
 		return err
 	}
 	approval := mainline.Approval{RunID: c.RunID, MergeCommit: c.Commit, Destination: grant.Destination}
-	v, err := o.run(ctx, grant, approval, func() error { return transition(domain.Publishing, nil) })
+	v, inventory, err := o.run(ctx, grant, approval, func() error { return transition(domain.Publishing, nil) })
 	if err != nil {
 		phase := domain.BuildFailed
 		if current.Phase == domain.Publishing {

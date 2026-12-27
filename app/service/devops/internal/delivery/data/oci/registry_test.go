@@ -3,12 +3,14 @@ package oci
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -112,6 +114,40 @@ func TestConfirmRecoversLostResponseAndFailsClosedOnChangedContent(t *testing.T)
 	}
 	if _, err := NewRegistry(input.Destination, "https://127.0.0.1:21712", []byte("wrong"), bytes.Repeat([]byte("x"), 32), bytes.Repeat([]byte("y"), 32)); err == nil {
 		t.Fatal("wrong pin accepted")
+	}
+}
+
+func TestGoInventoryKeepsVersionsButNotPrivateBuildPaths(t *testing.T) {
+	raw := &debug.BuildInfo{GoVersion: "go1.26.8", Main: debug.Module{Path: "example.org/freight"},
+		Settings: []debug.BuildSetting{{Key: "GOOS", Value: "linux"}, {Key: "GOARCH", Value: "amd64"}, {Key: "CGO_ENABLED", Value: "0"}, {Key: "-trimpath", Value: "true"}, {Key: "secret", Value: "private-value"}},
+		Deps: []*debug.Module{
+			{Path: "example.org/tax", Version: "v0.0.0", Replace: &debug.Module{Path: "/tmp/private-build"}},
+			{Path: "example.org/rates", Version: "v1.1.0", Replace: &debug.Module{Path: "example.org/fork", Version: "v1.1.1"}},
+		}}
+	d := domain.ContentDigest([]byte("executable"))
+	out, err := linkedModules(raw, d)
+	if err != nil || out.BinaryDigest != d || len(out.Modules) != 2 || out.Modules[0].Replacement == nil || out.Modules[0].Replacement.Path != "example.org/fork" || !out.Modules[1].Local {
+		t.Fatal(out, err)
+	}
+	doc, _ := json.Marshal(out)
+	if bytes.Contains(doc, []byte("private")) {
+		t.Fatal("private path or environment in inventory")
+	}
+	raw.Deps[0].Replace.Version = "(devel)"
+	if got, err := linkedModules(raw, d); err != nil || !got.Modules[1].Local || got.Modules[1].Replacement != nil {
+		t.Fatal("Go local replacement marker")
+	}
+	raw.Settings = append(raw.Settings, raw.Settings[0])
+	if _, err := linkedModules(raw, d); err == nil {
+		t.Fatal("ambiguous build settings")
+	}
+	raw.Settings = raw.Settings[:len(raw.Settings)-1]
+	raw.Settings[2].Value = "1"
+	if _, err := linkedModules(raw, d); err == nil {
+		t.Fatal("different build profile")
+	}
+	if _, err := Inventory([]byte("not a Go executable")); err == nil {
+		t.Fatal("foreign executable")
 	}
 }
 

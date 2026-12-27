@@ -5,12 +5,82 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
 )
+
+func TestInventoryIsCanonicalAndBoundToPublishedTransition(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))
+	digest := ContentDigest([]byte("fixture"))
+	e := Enrollment{PublicKey: hex.EncodeToString(key.Public().(ed25519.PublicKey)), Destination: Destination{Scope: devops.ResourceScope{TenantID: "tenant-one"}, ProjectID: "checkout", PipelineID: "freight", Repository: "team/freight", RegistryPin: digest, RevisionDigest: digest}}
+	inv := GoInventory{GoVersion: "go1.26.8", Module: "checkout/freight", BinaryDigest: digest, Modules: []LinkedModule{{Path: "example.org/fee", Version: "v1.2.3"}}}
+	if err := inv.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	change := Transition{Phase: Published, Inventory: &inv}
+	signed := SignedTransition{Change: change, Signature: hex.EncodeToString(ed25519.Sign(key, change.SigningBytes(e)))}
+	if signed.Verify(e) != nil {
+		t.Fatal("signature")
+	}
+	wire, err := json.Marshal(signed)
+	var received SignedTransition
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = devops.Decode(bytes.NewReader(wire), &received); err != nil || received.Verify(e) != nil {
+		t.Fatal("signed publication cannot cross the strict machine API", err)
+	}
+	inv.Modules[0].Version = "v1.3.0"
+	if signed.Verify(e) == nil {
+		t.Fatal("changed inventory validated")
+	}
+	signed.Change.Inventory = nil
+	if signed.Verify(e) == nil {
+		t.Fatal("stripped inventory validated")
+	}
+	m := inv.Modules[0]
+	for _, invalid := range [][]LinkedModule{nil, {m, m},
+		{{Path: "../local", Version: m.Version}},
+		{{Path: m.Path, Version: "latest"}},
+		{{Path: m.Path, Version: m.Version, Local: true, Replacement: &ModuleVersion{Path: "new.example/a", Version: "v0.2.0"}}},
+		{{Path: m.Path, Version: m.Version, Replacement: &ModuleVersion{Path: "/tmp/private", Version: "v1.0.0"}}},
+		{{Path: "z", Version: "v0.1.0"}, m}} {
+		inv.Modules = invalid
+		if inv.Validate() == nil {
+			t.Fatal("invalid module list accepted", invalid)
+		}
+	}
+	inv.Modules = make([]LinkedModule, MaxLinkedModules)
+	for i := range inv.Modules {
+		inv.Modules[i] = LinkedModule{Path: fmt.Sprintf("test.example.org/m%03d", i), Version: "v1.0.0"}
+	}
+	if inv.Validate() != nil {
+		t.Fatal("full inventory should fit")
+	}
+	inv.Modules = append(inv.Modules, LinkedModule{Path: "z.example.org/lib", Version: "v1.0.0"})
+	if inv.Validate() == nil {
+		t.Fatal("oversized module count")
+	}
+	inv.Modules = inv.Modules[:MaxLinkedModules]
+	for i := range inv.Modules {
+		inv.Modules[i].Path += strings.Repeat("z", 215)
+	}
+	if inv.Validate() == nil {
+		t.Fatal("oversized receipt")
+	}
+	inv.Modules = []LinkedModule{}
+	if inv.Validate() != nil {
+		t.Fatal("a verified empty module set is valid")
+	}
+	d := Delivery{Phase: Pending, Candidate: Candidate{RunID: "run", Commit: "commit", Revision: digest}}
+	if _, err := d.Advance(e, Transition{Phase: Building, RunID: "run", Commit: "commit", Inventory: &inv}, domainTime()); err == nil {
+		t.Fatal("inventory attached to the wrong phase")
+	}
+}
 
 func TestMainlineReceiptFencesConcurrentWorkAndBindsPublishedBytes(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))

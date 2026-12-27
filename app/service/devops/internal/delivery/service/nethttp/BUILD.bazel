@@ -11,6 +11,7 @@ matrix_go_library(
         "release_flow.go",
         "requirement.go",
         "run_control.go",
+        "sbom.go",
         "source_ingress.go",
         "webhook_relay.go",
     ],

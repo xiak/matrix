@@ -2,6 +2,7 @@ package mainline
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"regexp"
 	"slices"
@@ -72,6 +73,27 @@ type ChangeDetail struct {
 	Flow        ChangeFlow             `json:"flow"`
 	Delivery    *domain.Delivery       `json:"delivery,omitempty"`
 	Target      *domain.DeliveryTarget `json:"target,omitempty"`
+}
+
+// SupplyChain exposes only the attested input and inventory of one
+// authorized publication. Other deployment history and secrets stay private.
+type SupplyChain struct {
+	Scope           devops.ResourceScope    `json:"scope"`
+	ProjectID       devops.ResourceID       `json:"projectId"`
+	PipelineID      devops.ResourceID       `json:"pipelineId"`
+	RunID           devops.ResourceID       `json:"runId"`
+	InputDigest     string                  `json:"inputDigest"`
+	ArtifactID      string                  `json:"artifactId"`
+	ManifestDigest  string                  `json:"manifestDigest"`
+	MergeCommit     string                  `json:"mergeCommit"`
+	SourceDigest    string                  `json:"sourceDigest"`
+	Toolchain       string                  `json:"toolchain"`
+	RevisionDigest  string                  `json:"revisionDigest"`
+	SignerDigest    string                  `json:"signerDigest"`
+	RecordedAt      time.Time               `json:"recordedAt"`
+	CheckState      devops.PipelineRunState `json:"checkState"`
+	InventoryStatus string                  `json:"inventoryStatus"`
+	Inventory       *domain.GoInventory     `json:"inventory,omitempty"`
 }
 
 func sameReader(a, b port.Authorization) bool {
@@ -175,6 +197,19 @@ func (l Ledger) Changes(ctx context.Context, project devops.ResourceID, a, colle
 // Change reads exactly one run. A revision switch or a newer deployment
 // cannot substitute a different enrollment or the latest rollback target.
 func (l Ledger) Change(ctx context.Context, project, pipeline, id devops.ResourceID, a, read, run port.Authorization) (ChangeDetail, error) {
+	return l.change(ctx, project, pipeline, id, a, read, run, nil)
+}
+
+func (l Ledger) SupplyChain(ctx context.Context, project, pipeline, id devops.ResourceID, a, read, run port.Authorization) (SupplyChain, error) {
+	var result SupplyChain
+	_, err := l.change(ctx, project, pipeline, id, a, read, run, &result)
+	if err != nil {
+		return SupplyChain{}, err
+	}
+	return result, nil
+}
+
+func (l Ledger) change(ctx context.Context, project, pipeline, id devops.ResourceID, a, read, run port.Authorization, report *SupplyChain) (ChangeDetail, error) {
 	if port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project) != nil ||
 		port.ValidateAuthorizationForRequest(read, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, pipeline) != nil ||
 		port.ValidateAuthorizationForRequest(run, iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, id) != nil ||
@@ -251,6 +286,31 @@ func (l Ledger) Change(ctx context.Context, project, pipeline, id devops.Resourc
 		detail.Delivery = &state.Deliveries[0]
 		if state.Enrollment.Target != (domain.DeliveryTarget{}) {
 			detail.Target = &state.Enrollment.Target
+		}
+	}
+	if report != nil {
+		if detail.Delivery == nil || detail.Delivery.Artifact == nil {
+			return ChangeDetail{}, ErrStale
+		}
+		// project verified all signed steps and compared the artifact ledger.
+		// Later deployment or rollback timestamps are not publication times.
+		key, err := hex.DecodeString(state.Enrollment.PublicKey)
+		if err != nil {
+			return ChangeDetail{}, errEvidence
+		}
+		index := slices.IndexFunc(evidence[0].Records, func(s RecordedTransition) bool { return s.Delivery.Phase == domain.Published })
+		if index < 0 {
+			return ChangeDetail{}, errEvidence
+		}
+		published := evidence[0].Records[index]
+		v := detail.Delivery.Artifact
+		*report = SupplyChain{Scope: r.Scope, ProjectID: project, PipelineID: pipeline, RunID: id, InputDigest: r.InputDigest,
+			ArtifactID: v.ID, ManifestDigest: v.ManifestDigest, MergeCommit: v.MergeCommit, SourceDigest: v.SourceDigest,
+			Toolchain: v.Toolchain, RevisionDigest: v.Destination.RevisionDigest, SignerDigest: domain.ContentDigest(key),
+			RecordedAt: published.Delivery.ObservedAt.UTC(), CheckState: r.Status.State, InventoryStatus: "MISSING",
+			Inventory: published.Receipt.Change.Inventory}
+		if report.Inventory != nil {
+			report.InventoryStatus = "VERIFIED"
 		}
 	}
 	return detail, nil

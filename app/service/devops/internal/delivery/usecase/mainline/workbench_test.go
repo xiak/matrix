@@ -71,6 +71,45 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 	v.ID = id
 	step(domain.Published, domain.Handoff{}, &v)
 	evidence.Artifact = &v
+	t.Run("publication retry must repeat the signed inventory", func(t *testing.T) {
+		archive := &changeArchive{now: state, evidence: evidence}
+		archive.evidence.Records = slices.Clone(evidence.Records)
+		ledger := Ledger{Store: archive}
+		auth := port.Authorization{TenantID: r.Scope.TenantID, Subject: devops.SubjectRef{Kind: devops.SubjectUser, ID: "writer"}, DecisionID: "write",
+			Action: iam.ActionDevOpsPipelineActivate, Resource: iam.ResourceReference{Kind: iam.ResourcePipeline, ID: string(r.PipelineID)}, RequestID: "request", CorrelationID: "correlation"}
+		last := &archive.evidence.Records[len(archive.evidence.Records)-1].Receipt
+		old := *last
+		sign := func(inventory *domain.GoInventory) domain.SignedTransition {
+			signed := old
+			signed.Change.Inventory = inventory
+			signed.Signature = hex.EncodeToString(ed25519.Sign(key, signed.Change.SigningBytes(enrollment)))
+			return signed
+		}
+		inventory := domain.GoInventory{GoVersion: "go1.26.8", Module: "example.org/freight", BinaryDigest: domain.ContentDigest([]byte("executable")), Modules: []domain.LinkedModule{}}
+		*last = sign(&inventory)
+		if saved, err := ledger.Report(t.Context(), auth, r.PipelineID, *last); err != nil || saved.Version != d.Version {
+			t.Fatal("lost acknowledgment", err)
+		}
+		other := inventory
+		other.BinaryDigest = domain.ContentDigest([]byte("different"))
+		for _, resigned := range []domain.SignedTransition{old, sign(&other)} {
+			if _, err := ledger.Report(t.Context(), auth, r.PipelineID, resigned); !errors.Is(err, ErrStale) {
+				t.Fatal("retry replaced evidence", err)
+			}
+		}
+		retry := *last
+		last.Change.Inventory = nil
+		if _, err := ledger.Report(t.Context(), auth, r.PipelineID, retry); !errors.Is(err, ErrStale) {
+			t.Fatal("acknowledged a corrupted stored statement", err)
+		}
+		archive.now.Deliveries = []domain.Delivery{archive.evidence.Records[len(archive.evidence.Records)-2].Delivery}
+		illegal := archive.evidence.Records[len(archive.evidence.Records)-2].Receipt
+		illegal.Change.Inventory = &inventory
+		illegal.Signature = hex.EncodeToString(ed25519.Sign(key, illegal.Change.SigningBytes(enrollment)))
+		if _, err := ledger.Report(t.Context(), auth, r.PipelineID, illegal); !errors.Is(err, ErrStale) {
+			t.Fatal("accepted inventory on a publishing retry", err)
+		}
+	})
 	state.DeploymentHeld = true
 	if f := project(); f.Reason != "JOINT_RELEASE_PENDING" || f.Stages[deployStage].State != "BLOCKED" {
 		t.Fatal(f)
@@ -205,6 +244,30 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 			detail.Flow.History[7].Handoff.Operation != "deploy" || detail.Flow.History[9].Handoff.Operation != "rollback" {
 			t.Fatalf("historical chain: %+v %v", detail, err)
 		}
+		loadProof := func() (SupplyChain, error) {
+			return ledger.SupplyChain(t.Context(), r.ProjectID, r.PipelineID, r.ID,
+				decision(iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, r.ProjectID),
+				decision(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, r.PipelineID),
+				decision(iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, r.ID))
+		}
+		historical, err := loadProof()
+		if err != nil || historical.Inventory != nil || historical.InventoryStatus != "MISSING" || historical.ManifestDigest != v.ManifestDigest {
+			t.Fatal("invented legacy evidence", err)
+		}
+		repo.evidence.Records = slices.Clone(repo.evidence.Records)
+		i := slices.IndexFunc(repo.evidence.Records, func(x RecordedTransition) bool { return x.Delivery.Phase == domain.Published })
+		row := &repo.evidence.Records[i]
+		row.Receipt.Change.Inventory = &domain.GoInventory{Module: "shop", GoVersion: "go1.26.8", BinaryDigest: domain.ContentDigest([]byte("binary")), Modules: []domain.LinkedModule{}}
+		if got, err := loadProof(); !errors.Is(err, errEvidence) || got.ArtifactID != "" {
+			t.Fatal("unsigned inventory disclosed", err)
+		}
+		row.Receipt.Signature = hex.EncodeToString(ed25519.Sign(key, row.Receipt.Change.SigningBytes(enrollment)))
+		proof, err := loadProof()
+		if err != nil || proof.InventoryStatus != "VERIFIED" || proof.Inventory == nil || !proof.RecordedAt.Equal(row.Delivery.ObservedAt) ||
+			proof.SignerDigest != domain.ContentDigest(key.Public().(ed25519.PublicKey)) || proof.MergeCommit != candidate.Commit || proof.SourceDigest != v.SourceDigest || proof.RevisionDigest != candidate.Revision {
+			t.Fatal("unverified proof", err)
+		}
+		repo.evidence.Records = evidence.Records
 		repo.enrollment.Target.Generation++
 		if got, e := load(); !errors.Is(e, errEvidence) || got.Delivery != nil || got.Target != nil {
 			t.Fatal("accepted target substituted after delivery", e)
@@ -300,6 +363,7 @@ type changeArchive struct {
 func (r *changeArchive) WithinMainline(_ context.Context, _ port.Authorization, fn func(Transaction, time.Time) error) error {
 	return fn(r, time.Now().UTC())
 }
+func (r *changeArchive) Snapshot(context.Context) (Timeline, error) { return r.now, nil }
 func (r *changeArchive) ChangeSnapshot(context.Context, devops.ResourceID) (Timeline, error) {
 	return r.now, nil
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"strings"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
 )
@@ -76,6 +77,66 @@ type ArtifactVersion struct {
 	ID             string `json:"id"`
 	MainlineInput  `json:"input"`
 	ManifestDigest string `json:"manifestDigest"`
+}
+
+// GoInventory is evidence from the packaged executable, not a claim about
+// every module in the source tree. A local replacement must never disclose
+// the builder's path or present the requested version as the one shipped.
+type GoInventory struct {
+	BinaryDigest string         `json:"binaryDigest"`
+	GoVersion    string         `json:"goVersion"`
+	Module       string         `json:"module"`
+	Modules      []LinkedModule `json:"modules"`
+}
+
+type ModuleVersion struct {
+	Path    string `json:"path"`
+	Version string `json:"version"`
+}
+
+type LinkedModule struct {
+	Path        string         `json:"path"`
+	Version     string         `json:"version"`
+	Replacement *ModuleVersion `json:"replacement,omitempty"`
+	Local       bool           `json:"local,omitempty"`
+}
+
+const MaxLinkedModules = 256
+
+var (
+	goCompiler    = regexp.MustCompile(`^go1[.]26[.](0|[1-9][0-9]{0,3})$`)
+	moduleName    = regexp.MustCompile(`^[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*(/[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*)*$`)
+	moduleVersion = regexp.MustCompile(`^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-[a-zA-Z0-9-]+([.][a-zA-Z0-9-]+)*)?([+]incompatible)?$`)
+)
+
+func validModulePath(path string) bool {
+	return len(path) <= 256 && moduleName.MatchString(path) && !strings.Contains(path, "..") &&
+		!strings.Contains(path, "./") && !strings.HasSuffix(path, ".")
+}
+
+func (m ModuleVersion) valid() bool {
+	return validModulePath(m.Path) && len(m.Version) <= 96 && moduleVersion.MatchString(m.Version)
+}
+
+func (v GoInventory) Validate() error {
+	if devops.ValidateDigest("binary", v.BinaryDigest) != nil || !goCompiler.MatchString(v.GoVersion) ||
+		!validModulePath(v.Module) || v.Modules == nil || len(v.Modules) > MaxLinkedModules {
+		return ErrPublicationDenied
+	}
+	last := ""
+	for _, m := range v.Modules {
+		requested := ModuleVersion{Path: m.Path, Version: m.Version}
+		if !requested.valid() || m.Path <= last || m.Path == v.Module ||
+			m.Replacement != nil && (m.Local || !m.Replacement.valid() || *m.Replacement == requested) {
+			return ErrPublicationDenied
+		}
+		last = m.Path
+	}
+	// Keep the signed receipt below the request limit even for long paths.
+	if raw, err := json.Marshal(v); err != nil || len(raw) > 64<<10 {
+		return ErrPublicationDenied
+	}
+	return nil
 }
 
 func AuthorizeMainline(

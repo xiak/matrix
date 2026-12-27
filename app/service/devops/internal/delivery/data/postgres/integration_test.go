@@ -2022,7 +2022,14 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				h := domain.Handoff{SourceGeneration: target.Generation, Previous: "old", Expected: target.Version, Generation: target.Generation + 1}
 				deployed := h
 				deployed.Operation, deployed.Revision, deployed.Observed = "deploy-cart", "new", target.Version+1
-				for _, change := range []domain.Transition{{Phase: domain.Publishing}, {Phase: domain.Published, Artifact: &artifact}, {Phase: domain.Deploying, Handoff: h}, {Phase: domain.Deployed, Handoff: deployed}} {
+				inventory := &domain.GoInventory{
+					Module: "shop/cart", GoVersion: "go1.26.8", BinaryDigest: domain.ContentDigest([]byte("cart")),
+					Modules: []domain.LinkedModule{{Path: "example.org/tax", Version: "v1.2.0", Local: true}},
+				}
+				for _, change := range []domain.Transition{
+					{Phase: domain.Publishing}, {Phase: domain.Published, Artifact: &artifact, Inventory: inventory},
+					{Phase: domain.Deploying, Handoff: h}, {Phase: domain.Deployed, Handoff: deployed},
+				} {
 					change.RunID, change.Commit, change.Expected = r.ID, candidate.Commit, stage.Version
 					stage, err = stage.Advance(enrollment, change, now)
 					if err != nil {
@@ -2036,6 +2043,10 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				return nil
 			}); err != nil {
 				t.Fatal("stage signed deployment", err)
+			}
+			proof, err := ledger.SupplyChain(ctx, projectID, r.PipelineID, r.ID, auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID), view, auth(iamv1.ActionDevOpsRunRead, iamv1.ResourcePipelineRun, r.ID))
+			if err != nil || proof.ArtifactID != stage.Artifact.ID || proof.InventoryStatus != "VERIFIED" || proof.Inventory == nil || len(proof.Inventory.Modules) != 1 || !proof.Inventory.Modules[0].Local || proof.Inventory.Modules[0].Path != "example.org/tax" {
+				t.Fatal("lost signed inventory", err)
 			}
 			editor := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
 			reviewer := editor

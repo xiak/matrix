@@ -160,6 +160,8 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/requirements":                 object{"get": requirementOperation(false, false)},
 		"/v1/projects/{projectId}/requirements/{requirementId}": object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
 		"/v1/projects/{projectId}/changes":                      object{"get": projectChangesOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/supply-chain": object{"get": supplyOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/sbom":         object{"get": supplyOperation(true)},
 		"/v1/projects/{projectId}/changes/{runId}":              object{"get": projectChangesOperation(true)},
 		"/v1/source-connections/{sourceConnectionId}/pool-claim": object{
 			"get":  deliveryOperation("planPoolClaim", "Read IAM delegation for claiming MR verification tasks in this pool", "", "PoolClaimPlan"),
@@ -689,6 +691,22 @@ func projectChangesOperation(detail bool) object {
 	return object{"operationId": id, "summary": summary, "parameters": params, "responses": responses}
 }
 
+func supplyOperation(download bool) object {
+	op := projectChangesOperation(true)
+	responses := op["responses"].(object)
+	op["operationId"] = "getChangeSupplyChain"
+	op["summary"] = "Reverify the signed publication of one exact authorized change"
+	responses["200"] = response("Source, artifact and inventory of the verified receipt. A missing inventory cannot demonstrate dependency coverage.", "ChangeSupplyChain", nil)
+	if download {
+		op["operationId"] = "getChangeSBOM"
+		op["summary"] = "Reauthorize and export the exact linked Go inventory as CycloneDX 1.6 JSON"
+		responses["200"] = object{"description": "SHA-256 over these exact bytes matches sbomDigest. Uncollected inventory returns 409.", "content": object{
+			"application/vnd.cyclonedx+json": object{"schema": object{"type": "object", "required": []string{"bomFormat", "specVersion", "version", "metadata", "components", "compositions"},
+				"properties": object{"bomFormat": object{"const": "CycloneDX"}, "specVersion": object{"const": "1.6"}, "version": object{"const": 1}}}}}}
+	}
+	return op
+}
+
 func projectCursor() object {
 	return object{"type": "string", "pattern": "^pipeline-run-[0-9a-f]{48}[.][0-9a-f]{64}$"}
 }
@@ -757,7 +775,11 @@ func deliverySchemas(s object) {
 	closed("MainlineInput", object{"destination": ref("DeliveryDestination"), "runId": run, "inputDigest": digest, "bindingDigest": digest, "mergeCommit": commit, "sourceDigest": digest, "toolchain": digest}, "")
 	closed("ArtifactVersion", object{"id": pattern("^artifact-[a-f0-9]{64}$"), "input": ref("MainlineInput"), "manifestDigest": digest}, "")
 	closed("MainlineCandidate", object{"runId": run, "changeNumber": n, "mergeCommit": commit, "headCommit": commit, "baseCommit": commit, "revisionDigest": digest, "inputDigest": digest, "bindingDigest": digest, "pushId": id, "mergeId": id}, "")
-	closed("DeliveryTransition", object{"runId": run, "mergeCommit": commit, "expectedVersion": n, "phase": phase, "artifact": ref("ArtifactVersion"), "handoff": ref("ApplicationHandoff")}, "artifact", "handoff")
+	closed("DeliveryTransition", object{"runId": run, "mergeCommit": commit, "expectedVersion": n, "phase": phase, "artifact": ref("ArtifactVersion"), "inventory": ref("GoInventory"), "handoff": ref("ApplicationHandoff")}, "artifact", "handoff", "inventory")
+	transition := s["DeliveryTransition"].(object)
+	transition["if"] = object{"properties": object{"phase": object{"const": "PUBLISHED"}}}
+	transition["then"] = object{"required": []string{"artifact"}}
+	transition["else"] = object{"properties": object{"artifact": false, "inventory": false}}
 	closed("SignedTransition", object{"change": ref("DeliveryTransition"), "signature": pattern("^[0-9a-f]{128}$")}, "")
 	closed("MainlineDelivery", object{"candidate": ref("MainlineCandidate"), "phase": phase, "version": n, "attempt": n, "observedAt": stamp, "leaseUntil": stamp, "artifact": ref("ArtifactVersion"), "handoff": ref("ApplicationHandoff")}, "artifact", "handoff")
 	closed("DeliveryCheck", object{"runId": run, "changeNumber": n, "headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "state": ref("PipelineRunState"), "updatedAt": stamp}, "")
@@ -888,6 +910,20 @@ func deliverySchemas(s object) {
 		"headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "revisionDigest": digest, "checkState": ref("PipelineRunState"), "startedAt": stamp, "updatedAt": stamp, "replayOfRunId": run,
 	}, "replayOfRunId")
 	closed("ProjectChangePage", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("ProjectChange", 0, 20), "nextAfter": projectCursor()}, "nextAfter")
+	modulePath := object{"type": "string", "maxLength": 256, "pattern": "^[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*(/[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*)*$"}
+	versionText := object{"type": "string", "maxLength": 96, "pattern": "^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-[a-zA-Z0-9-]+([.][a-zA-Z0-9-]+)*)?([+]incompatible)?$"}
+	closed("GoModuleVersion", object{"path": modulePath, "version": versionText})
+	closed("GoLinkedModule", object{"path": modulePath, "version": versionText, "local": object{"const": true}, "replacement": ref("GoModuleVersion")}, "local", "replacement")
+	s["GoLinkedModule"].(object)["not"] = object{"required": []string{"local", "replacement"}}
+	closed("GoInventory", object{"module": modulePath, "goVersion": pattern("^go1[.]26[.](0|[1-9][0-9]{0,3})$"), "binaryDigest": digest, "modules": list("GoLinkedModule", 0, 256)})
+	s["GoInventory"].(object)["description"] = "Sorted unique linked module paths. Local replacement paths are omitted. Canonical inventory is limited to 64 KiB."
+	closed("ChangeSupplyChain", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "runId": run, "inputDigest": digest,
+		"artifactId": pattern("^artifact-[a-f0-9]{64}$"), "manifestDigest": digest, "mergeCommit": commit, "sourceDigest": digest, "toolchain": digest, "revisionDigest": digest,
+		"signerDigest": digest, "recordedAt": stamp, "checkState": object{"const": "SUCCEEDED"}, "inventoryStatus": enum("MISSING", "VERIFIED"),
+		"inventory": ref("GoInventory"), "sbomDigest": digest}, "inventory", "sbomDigest")
+	s["ChangeSupplyChain"].(object)["if"] = object{"properties": object{"inventoryStatus": object{"const": "VERIFIED"}}}
+	s["ChangeSupplyChain"].(object)["then"] = object{"required": []string{"inventory", "sbomDigest"}}
+	s["ChangeSupplyChain"].(object)["else"] = object{"properties": object{"inventory": false, "sbomDigest": false}}
 	closed("ProjectChangeDetail", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "flow": ref("DeliveryFlow"), "delivery": ref("MainlineDelivery"), "target": ref("DeliveryTarget")}, "delivery", "target")
 	closed("DeliveryFlowStage", object{"key": enum("CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"), "state": enum("WAITING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED", "SKIPPED")})
 	closed("DeliveryFlowStep", object{"version": object{"type": "integer", "minimum": 1, "maximum": 13}, "phase": object{"allOf": []any{phase, object{"not": object{"const": "PENDING"}}}}, "attempt": object{"type": "integer", "minimum": 1, "maximum": 3}, "observedAt": stamp, "handoff": ref("ApplicationHandoff")}, "handoff")
