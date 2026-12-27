@@ -1,4 +1,13 @@
 {
+  "UserReference": {
+    "view": "View user ID · {name}",
+    "viewId": "View user ID",
+    "unknown": "Username unavailable",
+    "userId": "User ID",
+    "copy": "Copy ID",
+    "copied": "Copied",
+    "failed": "Couldn’t copy automatically. Copy the ID above manually."
+  },
   "Collection": {
     "pageSize": "Page size",
     "noMatchingItems": "No records match this filter",

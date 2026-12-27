@@ -104,7 +104,8 @@ it("edits a conditional graph without a mouse and keeps disconnected drafts unar
 });
 
 it("pins the batch to exact runs and a reviewed digest, with distinct write keys and minimal bodies", async () => {
-  const f = service(draft, armed, approval, { ...approval, version: 4, state: "APPROVED", approvedBy: "reviewer" },
+  const f = service(draft, armed, approval, { ...approval, version: 4, state: "APPROVED", approvedBy: "reviewer",
+    actors: [{ id: "reviewer", username: "alice" }] },
     { ...approval, version: 5, state: "RELEASING", approvedBy: "reviewer" });
   render(view());
   await stage("DRAFT");
@@ -115,8 +116,10 @@ it("pins the batch to exact runs and a reviewed digest, with distinct write keys
   await stage("WAITING_APPROVAL");
   confirm("APPROVE", "  Verified  ");
   await stage("APPROVED");
+  expect(screen.getByText("alice")).toBeTruthy();
   confirm("RELEASE");
   await stage("RELEASING");
+  expect(screen.queryByText("alice")).toBeNull();
   const writes = f.mock.calls.slice(1).map(([, init]) => init);
   const keys = writes.map((init) => init.headers["Idempotency-Key"]);
   expect(new Set(keys).size).toBe(4);
@@ -127,6 +130,41 @@ it("pins the batch to exact runs and a reviewed digest, with distinct write keys
     { action: "APPROVE", expectedVersion: 3, digest, reason: "Verified" },
     { action: "RELEASE", expectedVersion: 4, digest }
   ]);
+});
+
+it("matches the four roles by ID, reuses a name and drops stale people on refresh and denial", async () => {
+  const completed = { ...approval, version: 7, state: "SUCCEEDED", author: "principal-one",
+    activatedBy: "principal-one", startedBy: "principal-two", approvedBy: "principal-three", reason: "Checked all three targets" };
+  const f = service({ ...completed, actors: [
+    { id: "principal-three", username: "alice" }, { id: "principal-one", username: "oliver" }
+  ] }, { ...completed, actors: [{ id: "principal-one", username: "renamed" }] }, 403);
+  render(view());
+  await stage("SUCCEEDED");
+  expect(screen.getAllByText("oliver")).toHaveLength(2);
+  expect(screen.getByText("Checked all three targets")).toBeTruthy();
+  expect(document.body.textContent).not.toContain("principal-");
+  fireEvent.click(screen.getByRole("button", { name: /审批人.*alice/ }));
+  expect(screen.getByRole("dialog").textContent).toContain("principal-three");
+  fireEvent.click(screen.getByRole("button", { name: /发起人.*用户名不可用/ }));
+  expect(screen.getByRole("dialog").textContent).toContain("principal-two");
+  fireEvent.click(action("refresh"));
+  await waitFor(() => expect(screen.queryByText("alice")).toBeNull());
+  expect(screen.queryByText("oliver")).toBeNull();
+  expect(screen.getAllByText("renamed")).toHaveLength(2);
+  fireEvent.click(action("refresh"));
+  await waitFor(() => expect(screen.queryByText("renamed")).toBeNull());
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(f.mock.calls.map(([path]) => path)).toEqual(Array(3).fill(installedRoutes.devops + "projects/shop/release-flow"));
+});
+
+it("rejects unrelated, duplicate or malformed actor data without resolving a directory", async () => {
+  const actor = { id: "builder", username: "oliver" };
+  const invalid = [null, [], [null], [{ ...actor, id: "outsider" }], [actor, actor],
+    [{ ...actor, username: "other@org" }], [{ ...actor, username: "unsafe\u202ename" }]];
+  service(...invalid.map((actors) => ({ ...approval, actors })));
+  for (let i = 0; i < invalid.length; i++) {
+    await expect(releaseFlow(installedRoutes, "shop", "session", new AbortController().signal)).rejects.toThrow("INVALID_RELEASE_FLOW");
+  }
 });
 
 it("shows a review gate without a failed deployment and exposes the exact release scope before submitting", async () => {

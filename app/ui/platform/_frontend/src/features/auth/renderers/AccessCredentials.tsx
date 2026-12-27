@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type SyntheticEvent } from "react";
 import { useTranslations } from "next-intl";
 import { KeyRound, RotateCw } from "lucide-react";
-import { Alert, HelpDisclosure, Badge, Button, Card, Checkbox, ContentPage, FormField, Select, Table, TablePagination, Typography } from "@ui/xiak";
+import { Alert, HelpDisclosure, Badge, Button, Card, Checkbox, ContentPage, FormField, Select, Table, TablePagination, Typography, UserReference } from "@ui/xiak";
 import { requestToken } from "@/infrastructure/http/jsonRequest";
 import { useAccountAccess, type AuthorizationProfileClient } from "../application/AccountAccessProvider";
 import { admittedAuthorizationUserAuthenticationMethods, type AuthorizationProfileDirectory } from "../domain/accounts";
@@ -32,7 +32,7 @@ export function AccessKeyFacts({ keyValue, owner }: {
   const fenced = keyValue.credentialState === "RECOVERY_FENCED";
   return <Card.Facts>
     <div><dt>{t("keyId")}</dt><dd><AccountIdentifier label={t("keyId")} value={keyValue.id} /></dd></div>
-    <div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><small>{owner.loginName}</small><Table.Identifier value={owner.id} /></dd></div>
+    <div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><UserReference label={t("owner")} userId={owner.id} username={owner.loginName} /></dd></div>
     <div><dt>{t("keyCredentialState")}</dt><dd><AccessKeyCredentialStateBadge value={keyValue.credentialState} /><small>{t(fenced ? "keyCredentialFencedHint" : "keyCredentialCurrentHint")}</small></dd></div>
     <div><dt>{t("keyManagementState")}</dt><dd><Badge status={!fenced && keyValue.status === "ENABLED" ? "success" : "neutral"}>{t(keyValue.status === "ENABLED" ? "enabled" : "disabled")}</Badge></dd></div>
     <div><dt>{t("created")}</dt><dd><WorkspaceTime value={keyValue.createdAt} /></dd></div>
@@ -177,7 +177,7 @@ function InlineFlow({ flow, owner, accountNetwork, keyValue, onChange, onClose, 
     <Card.Body className={styles.flowBody}>
       {flow.kind === "create" ? <>
         <dl className={styles.reviewFacts}>
-          <div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><span>{owner.loginName} · {owner.id}</span></dd></div>
+          <div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><UserReference label={t("owner")} userId={owner.id} username={owner.loginName} /></dd></div>
           <div><dt>{t("state")}</dt><dd>{t(owner.enabled ? "enabled" : "disabled")}</dd></div>
         </dl>
         <section aria-labelledby={`${networkId}-title`} className={styles.createNetwork}>
@@ -232,14 +232,14 @@ function InlineFlow({ flow, owner, accountNetwork, keyValue, onChange, onClose, 
 
       {flow.kind === "status" && keyValue ? <>
         <Alert status={flow.status === "DISABLED" ? "warning" : "info"}>{t(flow.status === "DISABLED" ? "keyDisableImpact" : "keyEnableImpact")}</Alert>
-        <dl className={styles.reviewFacts}><div><dt>{t("keyId")}</dt><dd><code>{keyValue.id}</code></dd></div><div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><span>{owner.loginName} · {owner.id}</span></dd></div><div><dt>{t("state")}</dt><dd>{t(keyValue.status === "ENABLED" ? "enabled" : "disabled")} → {t(flow.status === "ENABLED" ? "enabled" : "disabled")}</dd></div></dl>
+        <dl className={styles.reviewFacts}><div><dt>{t("keyId")}</dt><dd><code>{keyValue.id}</code></dd></div><div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><UserReference label={t("owner")} userId={owner.id} username={owner.loginName} /></dd></div><div><dt>{t("state")}</dt><dd>{t(keyValue.status === "ENABLED" ? "enabled" : "disabled")} → {t(flow.status === "ENABLED" ? "enabled" : "disabled")}</dd></div></dl>
         {flow.status === "ENABLED" && owner.state !== "active" ? <Alert status="warning">{t(owner.state === "passwordChangeRequired" ? "keyOwnerPasswordChangeRequired" : "keyOwnerDisabled")}</Alert> : null}
         <div className={styles.actions}><Button disabled={access.busy || (flow.status === "ENABLED" && owner.state !== "active")} onClick={() => void applyStatus()}>{t(flow.status === "ENABLED" ? "enable" : "disable")}</Button><Button disabled={access.busy} onClick={onClose} variant="ghost">{t("cancel")}</Button></div>
       </> : null}
 
       {flow.kind === "delete" && keyValue ? <>
         <Alert status="danger">{t("keyDeleteImpact")}</Alert>
-        <dl className={styles.reviewFacts}><div><dt>{t("keyId")}</dt><dd><code>{keyValue.id}</code></dd></div><div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><span>{owner.loginName} · {owner.id}</span></dd></div><div><dt>{t("state")}</dt><dd>{t("disabled")}</dd></div></dl>
+        <dl className={styles.reviewFacts}><div><dt>{t("keyId")}</dt><dd><code>{keyValue.id}</code></dd></div><div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><UserReference label={t("owner")} userId={owner.id} username={owner.loginName} /></dd></div><div><dt>{t("state")}</dt><dd>{t("disabled")}</dd></div></dl>
         <Checkbox checked={deleteConfirmed} onChange={(event) => setDeleteConfirmed(event.target.checked)}>{t("keyDeleteAcknowledge")}</Checkbox>
         <div className={styles.actions}><Button disabled={access.busy || !deleteConfirmed} onClick={() => void remove()} variant="danger">{t("deleteConfirm")}</Button><Button disabled={access.busy} onClick={onClose} variant="ghost">{t("cancel")}</Button></div>
       </> : null}

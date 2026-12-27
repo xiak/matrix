@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ActionMenu, Alert, HelpDisclosure, Badge, Button, EmptyState, LoadingNotice, Table, TablePagination, TableToolbar } from "@ui/xiak";
+import { ActionMenu, Alert, HelpDisclosure, Badge, Button, EmptyState, LoadingNotice, Table, TablePagination, TableToolbar, UserReference } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { accountError, type RoleAccessClient, type RoleSessionRevokeIntent } from "../application/AccountAccessProvider";
 import type { RoleCapability, RoleSessionDirectory, RoleSessionFilter, RoleSessionFilterLifecycle, RoleSessionListing, RoleSessionSource } from "../domain/roles";
@@ -23,8 +23,8 @@ function replaceSession(directory: RoleSessionDirectory | null, item: RoleSessio
 function SessionSourceSummary({ source, sessionId }: { source: RoleSessionSource; sessionId?: string }) {
   const t = useTranslations("RoleWorkspace");
   return source.type === "USER" ? <>
-    <strong>{source.user.loginName}</strong>
-    <small><Badge status="neutral">{t("sourceTypes.USER")}</Badge> {source.user.displayName} · <code>{source.user.id}</code></small>
+    <UserReference userId={source.user.id} username={source.user.loginName} label={t("caller")} />
+    <small><Badge status="neutral">{t("sourceTypes.USER")}</Badge> {source.user.displayName}</small>
     {sessionId ? <small><code>{sessionId}</code></small> : null}
   </> : <>
     <strong><code>{source.servicePrincipal.principalId}</code></strong>

@@ -116,7 +116,6 @@
   .relationshipTable td:has(details[open]) { grid-column: 1 / -1; }
 }
 .associationWorkflow { min-width: 0; }
-.associationTargetId { display: block; margin-top: var(--xiak-spacing-narrow); color: var(--xiak-color-text-muted); font: var(--xiak-font-size-small)/1.5 var(--xiak-font-mono); }
 .bindingList li.associationChangeItem { display: grid; justify-content: stretch; gap: var(--xiak-spacing-micro); }
 .associationChangeItem strong { min-width: 0; color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-medium); overflow-wrap: anywhere; }
 .detailWorkspace > .facts { padding-block: var(--xiak-spacing-tight); }

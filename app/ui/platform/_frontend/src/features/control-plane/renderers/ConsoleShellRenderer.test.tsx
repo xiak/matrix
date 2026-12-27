@@ -546,7 +546,11 @@ describe("ConsoleShellRenderer", () => {
 
     const menu = screen.getByRole("dialog", { name: "账号菜单" });
     expect(menu.textContent).toContain("admin");
-    expect(menu.textContent).toContain("principal-test");
+    expect(menu.textContent).not.toContain("principal-test");
+    await user.click(screen.getByRole("button", { name: "查看用户 ID · admin" }));
+    expect(screen.getByRole("dialog", { name: "admin" }).textContent).toContain("principal-test");
+    await user.keyboard("{Escape}");
+    expect(menu.textContent).not.toContain("principal-test");
     expect(menu.textContent).toContain("organization-test");
     expect(screen.getAllByRole("menuitem", { name: "注销并撤销 IAM 会话" })).toHaveLength(1);
     expect(screen.getByRole("menuitem", { name: /账号与权限/ }).getAttribute("href")).toBe("/console/access/");

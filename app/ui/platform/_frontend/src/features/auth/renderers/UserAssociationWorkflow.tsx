@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight, ShieldCheck } from "lucide-react";
-import { Alert, Button, ContentPage, Wizard } from "@ui/xiak";
+import { Alert, Button, ContentPage, Wizard, UserReference } from "@ui/xiak";
 import { useAccountAccess } from "../application/AccountAccessProvider";
 import type { AccessWorkspace } from "../domain/accessWorkspace";
 import type { AccountUserScene } from "../scenes/accountAccessScene";
@@ -127,7 +127,7 @@ export function UserAssociationWorkflow({ user, workspace, kind, onBack }: {
     >
       {complete ? <Alert status="success">{savedHint}</Alert> : <div className={styles.stack}>
         <dl className={styles.facts}>
-          <div><dt>{t("userAssociationTarget")}</dt><dd>{user.loginName}<small className={styles.associationTargetId}>{user.id}</small></dd></div>
+          <div><dt>{t("userAssociationTarget")}</dt><dd><UserReference userId={user.id} username={user.loginName} label={t("userAssociationTarget")} /></dd></div>
           <div><dt>{t("userAssociationAccount")}</dt><dd>{workspace.accountId}</dd></div>
           <div><dt>{t("type")}</dt><dd>{t(kind === "groups" ? "userGroups" : "directPolicies")}</dd></div>
         </dl>

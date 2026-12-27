@@ -2049,7 +2049,12 @@ describe("CAM-style access workspace", () => {
     await user.click(within(workflow).getByRole("checkbox", { name: option }));
     await user.click(within(workflow).getByRole("button", { name: "下一步：审阅" }));
     expect(within(workflow).getByRole("region", { name: `${change} · 1` }).textContent).toContain(option);
-    expect(within(workflow).getByText("principal-lin")).toBeTruthy();
+    expect(within(workflow).queryByText("principal-lin")).toBeNull();
+    const target = within(workflow).getByRole("button", { name: /查看用户 ID.*lin/ });
+    await user.click(target);
+    expect(within(screen.getByRole("dialog")).getByText("principal-lin")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(target);
     expect(within(workflow).getByText("org-xiak")).toBeTruthy();
     if (kind === "policies") {
       expect(within(workflow).getByRole("region", { name: `${change} · 1` }).textContent).toContain("policy-read · 预设策略 · 默认版本 v1");

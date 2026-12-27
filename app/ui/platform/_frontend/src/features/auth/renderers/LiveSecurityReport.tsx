@@ -3,7 +3,7 @@
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Download, FilePlus2 } from "lucide-react";
-import { Alert, HelpDisclosure, Badge, Button, Card, ContentPage, FormField, Input, Table, TableSkeleton, Tabs, Typography } from "@ui/xiak";
+import { Alert, HelpDisclosure, Badge, Button, Card, ContentPage, FormField, Input, Table, TableSkeleton, Tabs, Typography, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { SecurityReportClient } from "../application/AccountAccessProvider";
 import { accountSecurityReportLimits, type AccountSecurityReport, type AccountSecurityReportAccess, type AccountSecurityReportCreation } from "../domain/securityReports";
@@ -62,6 +62,7 @@ function SecurityReportDocument({ report, actions }: { report: AccountSecurityRe
     requestAnimationFrame(() => tabs.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
   }
   const users = report.users.map((user) => ({ ...user, name: user.displayName }));
+  const usernames = new Map(users.map((user) => [user.id, user.loginName]));
   const accessKeys = report.accessKeys.map((key) => ({ ...key, name: key.id }));
   return <Tabs.Root value={section} onValueChange={setSection}>
     <Card><Tabs.Bar actions={actions}><Tabs.List variant="underline" ref={tabs} aria-label={t("reportSections")}>
@@ -98,15 +99,15 @@ function SecurityReportDocument({ report, actions }: { report: AccountSecurityRe
     <Tabs.Content value="users">
       <WorkspaceCollection embedded title={t("userEvidenceTitle")} description={t("userEvidenceHint")} items={users}
         columns={[t("user"), t("status"), t("rootIdentity"), t("mfa"), t("passwordLogin")]}
-        keywords={(user) => `${user.loginName} ${user.displayName} ${user.status} ${user.mfa.enrollmentState} ${user.lastPasswordLogin.state}`}
-        row={(user) => <><td><strong>{user.displayName}</strong><small><code>{user.loginName}</code> · {user.id}</small></td><td><Badge status={user.status === "ACTIVE" ? "success" : "neutral"}>{t(`states.${user.status}`)}</Badge>{user.mustChangePassword ? <small>{t("mustChangePassword")}</small> : null}</td><td>{user.root ? <Badge status="info">{t("root")}</Badge> : t("member")}</td><td><span>{t(`mfaStates.${user.mfa.enrollmentState}`)}</span><small>{t("resourceVersion", { version: user.resourceVersion })}</small></td><td><Badge status={user.lastPasswordLogin.state === "OBSERVED" ? "success" : user.lastPasswordLogin.state === "UNKNOWN" ? "warning" : "neutral"}>{t(`observations.${user.lastPasswordLogin.state}`)}</Badge>{user.lastPasswordLogin.observedAt ? <small><WorkspaceTime value={user.lastPasswordLogin.observedAt} /></small> : null}</td></>}
+        keywords={(user) => `${user.id} ${user.loginName} ${user.displayName} ${user.status} ${user.mfa.enrollmentState} ${user.lastPasswordLogin.state}`}
+        row={(user) => <><td><strong>{user.displayName}</strong><small><UserReference userId={user.id} username={user.loginName} /></small></td><td><Badge status={user.status === "ACTIVE" ? "success" : "neutral"}>{t(`states.${user.status}`)}</Badge>{user.mustChangePassword ? <small>{t("mustChangePassword")}</small> : null}</td><td>{user.root ? <Badge status="info">{t("root")}</Badge> : t("member")}</td><td><span>{t(`mfaStates.${user.mfa.enrollmentState}`)}</span><small>{t("resourceVersion", { version: user.resourceVersion })}</small></td><td><Badge status={user.lastPasswordLogin.state === "OBSERVED" ? "success" : user.lastPasswordLogin.state === "UNKNOWN" ? "warning" : "neutral"}>{t(`observations.${user.lastPasswordLogin.state}`)}</Badge>{user.lastPasswordLogin.observedAt ? <small><WorkspaceTime value={user.lastPasswordLogin.observedAt} /></small> : null}</td></>}
         footerNote={t("userEvidenceHint")} />
     </Tabs.Content>
     <Tabs.Content value="accessKeys">
       <WorkspaceCollection embedded title={t("keyEvidenceTitle")} description={t("keyEvidenceHint")} items={accessKeys}
         columns={[t("accessKey"), t("owner"), workspace("keyCredentialState"), workspace("keyManagementState"), t("network"), t("authorizationObservation")]}
-        keywords={(key) => `${key.id} ${key.userId} ${key.credentialState ?? "LEGACY_UNRECORDED"} ${key.status} ${key.networkRestrictions.allowedSourceCidrs.join(" ")} ${key.lastAuthorization?.product ?? ""} ${key.lastAuthorization?.action ?? ""}`}
-        row={(key) => <><td><code>{key.id}</code><small>{t("resourceVersion", { version: key.resourceVersion })} · <WorkspaceTime value={key.createdAt} /></small></td><td><code>{key.userId}</code></td><td><AccessKeyCredentialStateBadge value={key.credentialState} /></td><td><Badge status={key.credentialState === "CURRENT" && key.status === "ENABLED" ? "success" : "neutral"}>{t(`keyStates.${key.status}`)}</Badge></td><td>{key.networkRestrictions.allowedSourceCidrs.length ? key.networkRestrictions.allowedSourceCidrs.map((cidr) => <code key={cidr}>{cidr}</code>) : t("allNetworks")}</td><td><Badge status={key.lastAuthorization ? key.lastAuthorization.allowed ? "success" : "warning" : "neutral"}>{key.lastAuthorization ? t(key.lastAuthorization.allowed ? "allowed" : "denied") : t("observations.NOT_OBSERVED_IN_RETAINED_IAM_STATE")}</Badge>{key.lastAuthorization ? <><small>{key.lastAuthorization.product} · <code>{key.lastAuthorization.action}</code></small><small>{t("sourceIp")} · <code>{key.lastAuthorization.sourceIp}</code></small><small><WorkspaceTime value={key.lastAuthorization.evaluatedAt} /></small></> : null}</td></>}
+        keywords={(key) => `${key.id} ${key.userId} ${usernames.get(key.userId) ?? ""} ${key.credentialState ?? "LEGACY_UNRECORDED"} ${key.status} ${key.networkRestrictions.allowedSourceCidrs.join(" ")} ${key.lastAuthorization?.product ?? ""} ${key.lastAuthorization?.action ?? ""}`}
+        row={(key) => <><td><code>{key.id}</code><small>{t("resourceVersion", { version: key.resourceVersion })} · <WorkspaceTime value={key.createdAt} /></small></td><td><UserReference userId={key.userId} username={usernames.get(key.userId)} label={t("owner")} /></td><td><AccessKeyCredentialStateBadge value={key.credentialState} /></td><td><Badge status={key.credentialState === "CURRENT" && key.status === "ENABLED" ? "success" : "neutral"}>{t(`keyStates.${key.status}`)}</Badge></td><td>{key.networkRestrictions.allowedSourceCidrs.length ? key.networkRestrictions.allowedSourceCidrs.map((cidr) => <code key={cidr}>{cidr}</code>) : t("allNetworks")}</td><td><Badge status={key.lastAuthorization ? key.lastAuthorization.allowed ? "success" : "warning" : "neutral"}>{key.lastAuthorization ? t(key.lastAuthorization.allowed ? "allowed" : "denied") : t("observations.NOT_OBSERVED_IN_RETAINED_IAM_STATE")}</Badge>{key.lastAuthorization ? <><small>{key.lastAuthorization.product} · <code>{key.lastAuthorization.action}</code></small><small>{t("sourceIp")} · <code>{key.lastAuthorization.sourceIp}</code></small><small><WorkspaceTime value={key.lastAuthorization.evaluatedAt} /></small></> : null}</td></>}
         footerNote={t("keyEvidenceHint")} />
     </Tabs.Content>
   </Tabs.Root>;

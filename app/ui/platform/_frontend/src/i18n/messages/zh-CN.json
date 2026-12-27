@@ -1,4 +1,13 @@
 {
+  "UserReference": {
+    "view": "查看用户 ID · {name}",
+    "viewId": "查看用户 ID",
+    "unknown": "用户名不可用",
+    "userId": "用户 ID",
+    "copy": "复制 ID",
+    "copied": "已复制",
+    "failed": "无法自动复制，请手动复制上方 ID。"
+  },
   "Collection": {
     "pageSize": "每页条数",
     "noMatchingItems": "没有符合当前条件的记录",

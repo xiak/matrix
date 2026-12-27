@@ -8,7 +8,7 @@
   font-size: var(--xiak-font-size-small);
   overflow-wrap: anywhere;
 }
-.header, .line, .line > span, .templates, .palette, .kinds, .zoom, .people, .info, .tip {
+.header, .line, .line > span, .templates, .palette, .kinds, .zoom, .info, .tip {
   display: flex;
   align-items: center;
   gap: .5rem;
@@ -143,7 +143,15 @@
 .inspector .remove { justify-self: start; padding-inline: .125rem; }
 .batch { display: grid; gap: .6rem; min-width: 0; }
 .batch .line span { margin-inline-start: auto; color: var(--xiak-color-text-muted); }
-.people { gap: .375rem 1.25rem; }
+.people {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .25rem 1rem;
+  max-width: 60rem;
+}
+.people > div, .reason { display: flex; align-items: center; gap: .5rem; min-width: 0; }
+.people > div > span, .reason > span { flex: none; color: var(--xiak-color-text-muted); }
+.composer .reason { align-items: baseline; color: var(--xiak-color-text-base); }
 .batch details { border-top: var(--xiak-border-subtle); padding-top: .6rem; min-width: 0; }
 .batch summary, .impact summary { cursor: pointer; padding-block: .375rem; }
 .batch summary:focus-visible, .impact summary:focus-visible { outline: 2px solid var(--xiak-color-border-focus); }
@@ -166,6 +174,7 @@
   align-items: center;
 }
 @container (max-width: 49rem) {
+  .people { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .editor { grid-template-columns: minmax(0, 1fr); }
   .viewport { height: 16rem; min-height: 0; }
   .inspector { grid-template-columns: repeat(2, minmax(0, 1fr)); border-inline-start: none; border-top: var(--xiak-border-subtle); }
@@ -175,6 +184,10 @@
   .candidate > span:nth-child(2), .candidate > span:nth-child(3) { grid-column: 1 / -1; }
 }
 @container (max-width: 30rem) {
+  .people { gap: .25rem .75rem; }
+  .people > div { flex-direction: column; align-items: flex-start; gap: 0; }
+  .reason { flex-direction: column; gap: .25rem; }
+  .people > div > span, .reason > span { font-size: var(--xiak-font-size-caption); }
   .header, .line { gap: .375rem; }
   .header > .line:first-child > button { padding-inline-start: 0; }
   .header > .line:first-child > span:not([data-status]) { margin-inline-start: auto; }

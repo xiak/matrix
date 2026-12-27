@@ -3,7 +3,7 @@
 import { ConsoleLink as Link } from "../routes/ConsoleNavigation";
 import { useTranslations } from "next-intl";
 import { AppearanceControls } from "@/preferences/AppearanceControls";
-import { PanelSections } from "@ui/xiak";
+import { PanelSections, UserReference } from "@ui/xiak";
 import {
   useEffect,
   useRef,
@@ -136,8 +136,12 @@ export function AccountMenu({ identity, showIdentity, platform, administration =
               <header className={styles.header}>
                 <span aria-hidden="true" className={styles.panelAvatar}>{initial}</span>
                 <div className={styles.identity}>
-                  <strong title={identity.loginName}>{identity.loginName}</strong>
-                  <span title={identity.principalId}>{identity.principalId}</span>
+                  {!roleSessionActive && identity.principalId ?
+                    <UserReference userId={identity.principalId} username={identity.loginName} /> :
+                    <>
+                      <strong title={identity.loginName}>{identity.loginName}</strong>
+                      {identity.principalId && <span title={identity.principalId}>{identity.principalId}</span>}
+                    </>}
                 </div>
               </header>
             </PanelSections.Section>
