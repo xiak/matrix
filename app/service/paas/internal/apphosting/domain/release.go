@@ -98,11 +98,12 @@ func ReleaseImpact(d paas.Deployment, revision paas.ApplicationRevision, runtime
 		})
 	}
 	slices.SortFunc(out.Components, func(a, b paas.ReleaseImpactComponent) int { return strings.Compare(a.Name, b.Name) })
-	health, observedAt := runtime.HealthFor(d, at)
+	health, observedAt, verified := runtime.EvidenceFor(d, at)
 	if observedAt.IsZero() {
 		observedAt = d.Status.ObservedAt
 	}
 	out.Health = health
+	out.RuntimeVerified = verified
 	// Bind the decision fields, not the clock of each new observation.
 	evidence, err := json.Marshal(out)
 	if err != nil {

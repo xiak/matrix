@@ -103,7 +103,7 @@ func assertDeploymentRuntimeProjection(
 
 	revisionRead := integrationAuthorization(fixture.tenantA, authorization.Subject, "revision-read")
 	stale, err := applicationUsecase.GetDeploymentReleaseImpact(ctx, authorization, revisionRead, deployment)
-	if err != nil || stale.Health != "UNKNOWN" || stale.TenantID != fixture.tenantA || stale.DeploymentID != deployment.Metadata.ID ||
+	if err != nil || stale.RuntimeVerified || stale.Health != "UNKNOWN" || stale.TenantID != fixture.tenantA || stale.DeploymentID != deployment.Metadata.ID ||
 		stale.RevisionID != candidate.ApplicationRevisionID || stale.Generation != candidate.Generation ||
 		len(stale.Components) != 1 || stale.Components[0].Name != "web" || len(stale.Components[0].ConfigurationRevisionIDs) != 1 ||
 		stale.Components[0].ConfigurationRevisionIDs[0] != fixture.configurationRevisionIDs[0] ||
@@ -174,7 +174,7 @@ func assertDeploymentRuntimeProjection(
 		t.Fatalf("available Deployment runtime snapshot=%#v err=%v", snapshot, err)
 	}
 	live, err := applicationUsecase.GetDeploymentReleaseImpact(ctx, authorization, revisionRead, deployment)
-	if err != nil || live.Health != "HEALTHY" || !live.ObservedAt.Equal(databaseNow) || live.Digest == stale.Digest {
+	if err != nil || !live.RuntimeVerified || live.Health != "HEALTHY" || !live.ObservedAt.Equal(databaseNow) || live.Digest == stale.Digest {
 		t.Fatalf("current release impact=%#v err=%v", live, err)
 	}
 	drift := deployment

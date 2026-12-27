@@ -2049,6 +2049,10 @@
           "revisionId": {
             "$ref": "#/components/schemas/ID"
           },
+          "runtimeVerified": {
+            "description": "Fresh, complete running replica evidence for the observed deployment generation and application revision. Health is evaluated separately.",
+            "type": "boolean"
+          },
           "tenantId": {
             "$ref": "#/components/schemas/ID"
           }
@@ -2064,6 +2068,7 @@
           "desiredState",
           "phase",
           "observedGeneration",
+          "runtimeVerified",
           "health",
           "observedAt",
           "components",

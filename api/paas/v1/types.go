@@ -668,6 +668,7 @@ type DeploymentReleaseImpact struct {
 	Phase              DeploymentPhase          `json:"phase"`
 	ObservedGeneration uint64                   `json:"observedGeneration"`
 	ObservedRevisionID ResourceID               `json:"observedRevisionId,omitempty"`
+	RuntimeVerified    bool                     `json:"runtimeVerified"`
 	Health             string                   `json:"health"`
 	ObservedAt         time.Time                `json:"observedAt"`
 	Components         []ReleaseImpactComponent `json:"components"`
@@ -904,34 +905,38 @@ func (snapshot DeploymentRuntimeSnapshot) Snapshot(now time.Time) DeploymentRunt
 	return snapshot
 }
 
-// HealthFor projects the current replica evidence for this exact deployment.
-// A zero observation time means no matching, current runtime sample exists.
-// Callers must not infer health from the deployment phase or a partial report.
-func (snapshot DeploymentRuntimeSnapshot) HealthFor(d Deployment, at time.Time) (string, time.Time) {
+// EvidenceFor evaluates a single snapshot against the current desired revision.
+// Runtime verification requires a fresh, complete set of running replicas.
+// A running replica without a probe supplies no positive health evidence.
+func (snapshot DeploymentRuntimeSnapshot) EvidenceFor(d Deployment, at time.Time) (health string, observedAt time.Time, runtimeVerified bool) {
 	if snapshot.Scope != d.Metadata.Scope || snapshot.Scope.Kind != AuthorityTenant || snapshot.Scope.TenantID == "" ||
 		snapshot.State != MeasurementAvailable || snapshot.Value == nil || !at.Before(snapshot.Value.ValidUntil) ||
 		d.Spec.DesiredState != DeploymentDesiredRunning || d.Status.ObservedGeneration != d.Generation ||
 		d.Status.ObservedApplicationRevisionID != d.Spec.ApplicationRevisionID {
-		return "UNKNOWN", time.Time{}
+		return "UNKNOWN", time.Time{}, false
 	}
 	o := snapshot.Value.Observation
 	if o.DeploymentID != d.Metadata.ID || o.Generation != d.Generation || o.ApplicationRevisionID != d.Spec.ApplicationRevisionID ||
 		o.ObservedAt.After(at) || ValidateDeploymentRuntimeObservation(o) != nil {
-		return "UNKNOWN", time.Time{}
+		return "UNKNOWN", time.Time{}, false
 	}
 	missing := make(map[string]uint32, len(d.Spec.Components))
 	for _, c := range d.Spec.Components {
 		if _, duplicate := missing[c.Name]; duplicate || c.Replicas == 0 {
-			return "UNKNOWN", o.ObservedAt
+			return "UNKNOWN", o.ObservedAt, false
 		}
 		missing[c.Name] = c.Replicas
 	}
-	health := "HEALTHY"
+	health = "HEALTHY"
+	runtimeVerified = len(o.Instances) > 0 && (d.Status.Phase == DeploymentReady || d.Status.Phase == DeploymentDegraded)
 	for _, i := range o.Instances {
 		if missing[i.ComponentName] == 0 {
-			return "UNKNOWN", o.ObservedAt
+			return "UNKNOWN", o.ObservedAt, false
 		}
 		missing[i.ComponentName]--
+		if i.State != DeploymentInstanceRunning {
+			runtimeVerified = false
+		}
 		if i.Health == DeploymentInstanceHealthUnhealthy {
 			health = "UNHEALTHY"
 		} else if health != "UNHEALTHY" &&
@@ -941,13 +946,13 @@ func (snapshot DeploymentRuntimeSnapshot) HealthFor(d Deployment, at time.Time) 
 	}
 	for _, n := range missing {
 		if n != 0 {
-			return "UNKNOWN", o.ObservedAt
+			return "UNKNOWN", o.ObservedAt, false
 		}
 	}
 	if health == "HEALTHY" && (len(o.Instances) == 0 || d.Status.Phase != DeploymentReady) {
-		return "UNKNOWN", o.ObservedAt
+		health = "UNKNOWN"
 	}
-	return health, o.ObservedAt
+	return health, o.ObservedAt, runtimeVerified
 }
 
 const (

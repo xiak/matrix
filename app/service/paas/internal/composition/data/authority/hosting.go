@@ -112,7 +112,7 @@ func (c *Current) deployment(ctx context.Context, n domain.Node) (domain.Deploym
 	if !c.get(ctx, "deployments/"+h.Deployment+"/runtime", &rt) || rt.Scope.TenantID != account {
 		return fail, domain.Unavailable
 	}
-	health, observedAt := rt.HealthFor(d, time.Now())
+	health, observedAt, _ := rt.EvidenceFor(d, time.Now())
 	actual.Health = health
 	if !observedAt.IsZero() {
 		actual.ObservedAt = &observedAt

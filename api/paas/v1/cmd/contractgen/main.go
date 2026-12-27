@@ -1188,7 +1188,11 @@ func applySemanticOverlays(schemas map[string]any) {
 	for _, name := range []string{"DeploymentRuntimeObservation", "DeploymentResourceObservation", "ObserveDeploymentRuntimeRequest"} {
 		object(schemas[name])["properties"].(schema)["generation"].(schema)["minimum"] = 1
 	}
-	object(schemas["DeploymentReleaseImpact"])["properties"].(schema)["health"] = schema{
+	impact := object(schemas["DeploymentReleaseImpact"])["properties"].(schema)
+	impact["runtimeVerified"] = schema{
+		"type": "boolean", "description": "Fresh, complete running replica evidence for the observed deployment generation and application revision. Health is evaluated separately.",
+	}
+	impact["health"] = schema{
 		"type": "string", "enum": []string{"HEALTHY", "UNHEALTHY", "UNKNOWN"},
 	}
 	object(schemas["DeploymentRuntimeSnapshot"])["properties"].(schema)["state"] = schema{
