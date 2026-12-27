@@ -34,6 +34,7 @@ import (
 )
 
 type operator struct {
+	access  *gatewayAccess
 	workers *mainline.Fleet
 	root    string // Per-route journal and immutable approval.
 	account string // Installation-owned secrets, outside every build root.
@@ -105,9 +106,14 @@ func (o operator) send(ctx context.Context, origin, path string, cmd, dst any, h
 	if hosting {
 		product, file = "paas", "hosting-token"
 	}
-	token, err := o.read(file)
-	if err != nil || len(token) == 0 {
-		return domain.ErrPublicationDenied
+	method := http.MethodGet
+	if cmd != nil {
+		method = http.MethodPost
+	}
+	access, operation := o.access.product(hosting), method+" "+origin+"/"+path
+	token, fingerprint, err := access.load(o, file, operation)
+	if err != nil {
+		return err
 	}
 	defer clear(token)
 	var roots *x509.CertPool
@@ -122,9 +128,7 @@ func (o operator) send(ctx context.Context, origin, path string, cmd, dst any, h
 	c := client(roots)
 	defer c.CloseIdleConnections()
 	var raw []byte
-	method := http.MethodGet
 	if cmd != nil {
-		method = http.MethodPost
 		if raw, err = json.Marshal(cmd); err != nil {
 			return domain.ErrPublicationDenied
 		}
@@ -152,6 +156,9 @@ func (o operator) send(ctx context.Context, origin, path string, cmd, dst any, h
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && !(hosting && cmd != nil && resp.StatusCode == http.StatusAccepted) {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return access.reject(fingerprint, operation, resp.StatusCode)
+		}
 		if resp.StatusCode == http.StatusConflict {
 			return mainline.ErrStale
 		}
@@ -393,15 +400,16 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	op := operator{root: root, access: &gatewayAccess{}}
 	if os.Args[1] == "serve" {
-		if err := (operator{root: root}).serve(ctx); err != nil {
+		if err := op.serve(ctx); err != nil {
 			fmt.Fprintln(os.Stderr, "executor configuration rejected")
 			os.Exit(1)
 		}
 		return
 	}
 	for ctx.Err() == nil {
-		err := (operator{root: root}).reconcile(ctx, os.Args[1])
+		err := op.reconcile(ctx, os.Args[1])
 		delay := 4 * time.Second
 		if err != nil {
 			// Never include source, filesystem, transport or registry errors.

@@ -8,13 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/kvm"
 	"os"
 	"path/filepath"
 	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/kvm"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/oci"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/runnersandboxdocker"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
@@ -175,17 +175,25 @@ type routeState struct {
 
 type poolAgent struct {
 	operator
-	key      ed25519.PrivateKey
-	env      environment
-	routes   []*routeState
-	machines mainline.Machines
-	policy   domain.PoolPolicy
-	cursor   int
+	key       ed25519.PrivateKey
+	env       environment
+	routes    []*routeState
+	machines  mainline.Machines
+	policy    domain.PoolPolicy
+	verifying int
+	cursor    int
 }
 
 func (a *poolAgent) discover(ctx context.Context) error {
 	if a.env.Connection == "" {
 		return nil
+	}
+	// Never query Gitea while the gateway rejects this pool's proof.
+	endpoint := "POST " + a.env.Gateway + "/source-connections/" + string(a.env.Connection) + "/"
+	token, _, err := a.access.product(false).load(a.operator, "gateway-token", endpoint+"capacity", endpoint+"executors")
+	clear(token)
+	if err != nil {
+		return err
 	}
 	cat, err := a.offer(ctx, a.env, a.key)
 	if err != nil {
@@ -194,15 +202,7 @@ func (a *poolAgent) discover(ctx context.Context) error {
 	if cat.Policy.Nodes != "" && (a.workers == nil || !cat.Capacity.Supports(cat.Policy)) {
 		return domain.ErrPublicationDenied
 	}
-	if a.workers != nil {
-		a.workers.Configure(cat.Policy, cat.Verifying)
-		if a.machines != nil {
-			if e := a.workers.Reconcile(ctx, a.machines); e != nil {
-				fmt.Fprintln(os.Stderr, "machine reconciliation pending")
-			}
-		}
-	}
-	a.policy = cat.Policy
+	a.policy, a.verifying = cat.Policy, cat.Verifying
 	next := make([]*routeState, 0, len(cat.Members))
 	var pending error
 	for i, member := range cat.Members {
@@ -238,6 +238,61 @@ func (a *poolAgent) discover(ctx context.Context) error {
 		fmt.Fprintln(os.Stderr, "one or more pool routes unavailable")
 	}
 	return nil
+}
+
+// Apply a fresh policy only after checking this poll's authority. Pausing
+// drains outstanding tickets and prevents a stale roster granting new ones.
+func (a *poolAgent) observe(ctx context.Context) (map[*routeState]string, error) {
+	err := a.discover(ctx)
+	if err != nil {
+		a.suspend()
+		if errors.Is(err, domain.ErrPublicationDenied) {
+			return nil, err
+		}
+	}
+	modes := map[*routeState]string{}
+	var observationErr error
+	for _, r := range a.routes {
+		if err != nil && r.ready == "" {
+			continue
+		}
+		next, mode, e := r.synchronize(ctx, a.key, r.capacity, r.hook, r.ready)
+		r.ready = next
+		if gatewayRefused(e) {
+			a.suspend()
+			return nil, e
+		}
+		if e != nil {
+			observationErr = e
+			fmt.Fprintln(os.Stderr, "executor observation pending")
+			continue
+		}
+		if err != nil && mode != "" {
+			mode = "recovery"
+		}
+		modes[r] = mode
+	}
+	if observationErr != nil && len(modes) == 0 {
+		a.suspend()
+		return nil, observationErr
+	}
+	if err == nil && a.workers != nil {
+		a.workers.Configure(a.policy, a.verifying)
+		if a.machines != nil {
+			if e := a.workers.Reconcile(ctx, a.machines); e != nil {
+				fmt.Fprintln(os.Stderr, "machine reconciliation pending")
+			}
+		}
+	}
+	return modes, err
+}
+
+func (a *poolAgent) suspend() {
+	if a.workers != nil {
+		policy := a.policy
+		policy.Paused = true
+		a.workers.Configure(policy, 0)
+	}
 }
 
 // Rotate the first opportunity on every poll. The database admission check
@@ -334,6 +389,7 @@ func (o operator) serve(ctx context.Context) error {
 		}
 	}()
 	var lastProbe time.Time
+	var lastDenial error
 	for ctx.Err() == nil {
 		poll, cancel := context.WithTimeout(ctx, 20*time.Second)
 		if a.workers != nil {
@@ -343,24 +399,16 @@ func (o operator) serve(ctx context.Context) error {
 				lastProbe = time.Now()
 			}
 		}
-		modes := map[*routeState]string{}
+		var modes map[*routeState]string
 		if time.Since(lastProbe) < time.Minute {
-			err = a.discover(poll)
-			if err != nil {
+			modes, err = a.observe(poll)
+			if err != nil && !gatewayRefused(err) {
 				fmt.Fprintln(os.Stderr, "pool discovery pending")
 			}
-			for _, r := range a.routes {
-				next, mode, e := r.synchronize(poll, key, r.capacity, r.hook, r.ready)
-				r.ready = next
-				if e != nil {
-					fmt.Fprintln(os.Stderr, "executor observation pending")
-					continue
-				}
-				if err != nil && mode != "" {
-					mode = "recovery"
-				}
-				modes[r] = mode
+			if gatewayRefused(err) && !errors.Is(lastDenial, err) {
+				fmt.Fprintln(os.Stderr, err)
 			}
+			lastDenial = err
 		}
 		cancel()
 		for len(done) > 0 {

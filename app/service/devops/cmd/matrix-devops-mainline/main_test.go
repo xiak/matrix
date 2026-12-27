@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,185 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
+
+func TestGatewayRefusalScopeAndReplacement(t *testing.T) {
+	root := t.TempDir()
+	o := operator{root: root, access: &gatewayAccess{}}
+	for _, file := range []string{"gateway-token", "hosting-token"} {
+		if err := os.WriteFile(filepath.Join(root, file), []byte("first-proof"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var calls atomic.Int32
+	oldStarted, releaseOld := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") == "Bearer first-proof" {
+			switch r.URL.Path {
+			case "/api/platform/devops/v1/pipelines/denied":
+				if r.Method == http.MethodPost {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+			case "/api/platform/devops/v1/pipelines/slow":
+				close(oldStarted)
+				<-releaseOld
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			case "/api/platform/devops/v1/pipelines/expired":
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+		}
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer server.Close()
+	defer func() {
+		select {
+		case <-releaseOld:
+		default:
+			close(releaseOld)
+		}
+	}()
+	send := func(path string, body any, hosting bool) error {
+		var result struct{}
+		return o.send(t.Context(), server.URL, path, body, &result, hosting, 0, "")
+	}
+	for range 3 {
+		if err := send("pipelines/denied", struct{}{}, false); !errors.Is(err, errPermission) || strings.Contains(err.Error(), "first-proof") {
+			t.Fatalf("forbidden write: %v", err)
+		}
+	}
+	if calls.Load() != 1 || send("pipelines/denied", nil, false) != nil || send("pipelines/allowed", struct{}{}, false) != nil {
+		t.Fatal("forbidden operation retried or blocked another operation")
+	}
+	done := make(chan error, 1)
+	go func() { done <- send("pipelines/slow", nil, false) }()
+	select {
+	case <-oldStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("in-flight call did not start")
+	}
+	if !errors.Is(send("pipelines/expired", nil, false), errAuthentication) {
+		t.Fatal("401 not recognized")
+	}
+	before := calls.Load()
+	route := operator{root: t.TempDir(), account: root, access: o.access}
+	if err := route.send(t.Context(), server.URL, "pipelines/allowed", nil, &struct{}{}, false, 0, ""); !errors.Is(err, errAuthentication) || calls.Load() != before {
+		t.Fatal("another route retried the same unauthorized credential")
+	}
+	if send("deployments/orders", nil, true) != nil || calls.Load() != before+1 {
+		t.Fatal("DevOps denial leaked to application hosting")
+	}
+	if err := os.WriteFile(filepath.Join(root, "gateway-token"), []byte("new-proof"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := send("pipelines/denied", struct{}{}, false); err != nil {
+		t.Fatal(err)
+	}
+	close(releaseOld)
+	if !errors.Is(<-done, errAuthentication) || send("pipelines/allowed", nil, false) != nil || calls.Load() != before+3 {
+		t.Fatal("late rejection disrupted the replacement credential")
+	}
+}
+
+func TestPoolRefusesStaleCapacityAndDrainsTicketsUntilFreshAuthority(t *testing.T) {
+	root := t.TempDir()
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := domain.ExecutorProfile{Scope: devops.ResourceScope{TenantID: "orders"}, ID: "node", PublicKey: fmt.Sprintf("%x", pub),
+		Source:      devops.SourceConnectionSpec{AdapterID: "source-adapter-gitea-v1", EndpointOrigin: "https://git-23000-" + strings.Repeat("a", 48) + ".managed.matrix.invalid:13306", FetchCredentialRef: "read", ReportCredentialRef: "write", WebhookSecretRef: "hook"},
+		Binding:     devops.RepositoryBindingSpec{SourceConnectionID: "source", ExternalRepositoryID: "1", RepositoryPath: "team/orders", TrustedDefaultBranch: "main"},
+		RegistryPin: domain.ContentDigest([]byte("cert")), Repository: "team/orders"}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if strings.HasSuffix(r.URL.Path, "/capacity") {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var h domain.ExecutorHeartbeat
+		if r.Method != http.MethodPost || r.URL.Path != "/api/platform/devops/v1/source-connections/source/executors" ||
+			devops.Decode(r.Body, &h) != nil || h.Profile != p || h.Verify(time.Now().UTC()) != nil {
+			t.Error("invalid signed heartbeat")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch r.Header.Get("Authorization") {
+		case "Bearer expired":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "Bearer offline":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "Bearer renewed":
+			_ = json.NewEncoder(w).Encode(mainline.Executor{Profile: p, Digest: p.Digest(), Online: true})
+		default:
+			t.Error("unexpected proof")
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer server.Close()
+	rotate := func(raw string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, "gateway-token"), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := devops.PoolRunnerPrefix("orders") + strings.Repeat("a", 64)
+	fleet := mainline.NewFleet([]domain.PoolNode{{ID: id, Name: "one"}})
+	policy := domain.PoolPolicy{ID: "checkout", Version: 1, Nodes: id, Parallelism: 1, RecycleSeconds: 30}
+	fleet.Configure(policy, 1)
+	o := operator{root: root, workers: fleet, access: &gatewayAccess{}}
+	r := &routeState{operator: o, capacity: capacity{Profile: p, Gateway: server.URL}}
+	a := poolAgent{operator: o, key: key, routes: []*routeState{r}, policy: policy, verifying: 1}
+	busy, err := fleet.Poll(id)
+	if err != nil || busy.Ticket == "" {
+		t.Fatalf("first ticket: %v", err)
+	}
+	rotate("expired")
+	for range 3 {
+		modes, err := a.observe(t.Context())
+		if !errors.Is(err, errAuthentication) || len(modes) != 0 {
+			t.Fatalf("invalid authentication: %v", err)
+		}
+	}
+	if calls.Load() != 1 || fleet.Touch(id, busy.Ticket, true, nil) != nil {
+		t.Fatal("denial retried or lost the in-flight ticket")
+	}
+	assertPaused := func() {
+		t.Helper()
+		if work, e := fleet.Poll(id); e != nil || work.Ticket != "" {
+			t.Fatalf("new work without authority: %v", e)
+		}
+	}
+	assertPaused()
+	rotate("blocked")
+	if err := o.send(t.Context(), server.URL, "source-connections/source/capacity", struct{}{}, &struct{}{}, false, 0, ""); !errors.Is(err, errPermission) {
+		t.Fatal(err)
+	}
+	a.env = environment{Connection: "source", Gateway: server.URL}
+	r.ready = domain.ContentDigest([]byte("previous-grant"))
+	for range 3 {
+		if modes, e := a.observe(t.Context()); !errors.Is(e, errPermission) || len(modes) != 0 || calls.Load() != 2 {
+			t.Fatalf("stale route contacted after discovery denial: %v calls=%d", e, calls.Load())
+		}
+	}
+	assertPaused()
+	a.env = environment{}
+	rotate("offline")
+	if modes, e := a.observe(t.Context()); !errors.Is(e, mainline.ErrSource) || len(modes) != 0 {
+		t.Fatalf("gateway unavailable: %v", e)
+	}
+	assertPaused()
+	rotate("renewed")
+	if _, e := a.observe(t.Context()); e != nil || calls.Load() != 4 {
+		t.Fatalf("new observation: %v calls=%d", e, calls.Load())
+	}
+	if work, e := fleet.Poll(id); e != nil || work.Ticket == "" || work.Ticket == busy.Ticket {
+		t.Fatalf("new ticket missing after recovery: %v", e)
+	}
+}
 
 func TestResumedHandoffUsesTheOriginalOperationAndPrecondition(t *testing.T) {
 	type received struct{ method, path, token, version, key, body string }

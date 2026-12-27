@@ -179,7 +179,7 @@ func (o operator) route(p domain.ExecutorProfile, first bool) (operator, error) 
 	if first {
 		return o, nil
 	}
-	child := operator{account: o.root, root: filepath.Join(o.root, "route-"+p.Digest()[7:])}
+	child := operator{access: o.access, account: o.root, root: filepath.Join(o.root, "route-"+p.Digest()[7:])}
 	if err := os.Mkdir(child.root, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return operator{}, err
 	}

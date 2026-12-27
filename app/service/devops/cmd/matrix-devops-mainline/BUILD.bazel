@@ -4,6 +4,7 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "matrix-devops-mainline_lib",
     srcs = [
+        "access.go",
         "executor.go",
         "main.go",
         "registration.go",
