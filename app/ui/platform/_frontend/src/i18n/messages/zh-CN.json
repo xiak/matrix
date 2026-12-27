@@ -433,6 +433,55 @@
     "read": "正在读取项目变更…"
   },
   "PipelineConsole": {
+    "poolHeartbeat": {
+      "title": "容量续报",
+      "close": "关闭容量续报",
+      "refresh": "重新查询续报状态",
+      "scope": "容量续报权限",
+      "hint": "仅允许 DevOps 使用有效期为 {seconds} 秒的 IAM 角色会话，为此已登记的执行器池续报容量。",
+      "limits": "续报与只读委托分别授权，不能领取任务或发布应用。",
+      "BIND": "启用续报",
+      "REVOKE": "撤销续报",
+      "RESUME": "恢复续报",
+      "confirm": {
+        "BIND": "确认启用",
+        "REVOKE": "确认撤销",
+        "RESUME": "确认恢复"
+      },
+      "impact": {
+        "BIND": "允许 DevOps 在你退出后继续为执行器池「{name}」续报容量？",
+        "REVOKE": "撤销执行器池「{name}」的容量续报授权？此操作不影响只读委托。",
+        "RESUME": "使用现有 IAM 授权恢复执行器池「{name}」的后台续报？"
+      },
+      "revoked": "已撤销容量续报授权。",
+      "loading": "正在查询容量续报状态",
+      "unknown": "尚未确认操作结果，请先重新查询续报状态。",
+      "changed": "续报授权已变更，请重新查询后核对。",
+      "denied": "当前身份无法访问或操作此续报授权。",
+      "unavailable": "暂时无法查询续报状态，请稍后重试。",
+      "closed": "产品已停售，无法启用或恢复续报。",
+      "details": "续报授权详情",
+      "state": "续报状态",
+      "observedAt": "最近上报",
+      "states": {
+        "UNCONFIGURED": "未配置",
+        "INACTIVE": "未启用",
+        "PENDING": "等待上报",
+        "CURRENT": "近期有上报",
+        "STALE": "上报已过期",
+        "PAUSED": "已暂停",
+        "BLOCKED": "续报已停止"
+      },
+      "explain": {
+        "UNCONFIGURED": "请联系平台管理员配置容量续报服务。",
+        "INACTIVE": "启用后可在此查看上报状态。",
+        "PENDING": "尚未收到容量上报，请稍后刷新查看。",
+        "CURRENT": "查询时，近 45 秒内收到过签名容量上报。节点连接情况需单独核验。",
+        "STALE": "查询时，近 45 秒内未收到签名容量上报。",
+        "PAUSED": "执行器池已暂停，暂停期间不续报容量。",
+        "BLOCKED": "IAM 授权仍有效。恢复后，DevOps 将使用原授权重新登记续报。"
+      }
+    },
     "delegation": {
       "title": "只读委托",
       "close": "关闭只读委托",

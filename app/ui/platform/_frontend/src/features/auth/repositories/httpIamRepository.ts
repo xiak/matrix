@@ -2256,8 +2256,8 @@ function parseServiceRoleTemplateDirectory(value: unknown): ServiceRoleTemplateD
   const wire = accountRecord(value);
   exactKeys(wire, ["apiVersion", "kind", "items"]);
   requireAccountKind(wire, "ServiceRoleTemplateList");
-  // Two built-in templates plus the 99 product slots. Account directories retain their own page limits.
-  if (!Array.isArray(wire.items) || wire.items.length > 101 ||
+  // Three built-in templates plus the 99 product slots. Account directories retain their own page limits.
+  if (!Array.isArray(wire.items) || wire.items.length > 102 ||
       new TextEncoder().encode(JSON.stringify(value)).byteLength > 256 * 1024) throw new Error("INVALID_IAM_RESPONSE");
   const items = wire.items.map(parseServiceRoleTemplate);
   if (items.some((item, index) => index > 0 && items[index - 1]!.id >= item.id)) throw new Error("INVALID_IAM_RESPONSE");

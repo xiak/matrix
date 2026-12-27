@@ -476,10 +476,187 @@ it("offers no delegation on a new pool and keeps the release workflow separate",
   render(view());
   const f = await managePool({ ...shared, policy: { version: 0 } }, { ...shared.policy, version: 1 });
   expect(document.querySelector("[data-action=pool-delegation]")).toBeNull();
+  expect(document.querySelector("[data-action=pool-heartbeat]")).toBeNull();
   fireEvent.change(document.querySelector('[name="poolId"]')!, { target: { value: shared.policy.id } });
   fireEvent.click(screen.getByRole("button", { name: /保存执行器池|Save pool/ }));
   await waitFor(() => expect(document.querySelector("[data-action=pool-delegation]")).toBeTruthy());
+  expect(document.querySelector("[data-action=pool-heartbeat]")).toBeTruthy();
   expect(f).toHaveBeenCalledTimes(3);
+});
+
+const heartbeatDigest = "sha256:" + "e".repeat(64);
+const inactive = { ...unbound, state: "INACTIVE", permission: "devops.executor-pool.heartbeat",
+  template: { id: "devops.executor-pool-heartbeat", version: 1, contentDigest: heartbeatDigest } };
+const heartbeatGrant = { status: "ACTIVE", workloadId, bindingId: "wrb-" + "4".repeat(64) };
+const pending = { ...inactive, ...heartbeatGrant, state: "PENDING" };
+const blocked = { ...pending, state: "BLOCKED" };
+const recent = { ...pending, state: "CURRENT", observedAt };
+const heartbeatRevoked = { ...heartbeatGrant, status: "REVOKED" };
+const openHeartbeat = () => fireEvent.click(document.querySelector("[data-action=pool-heartbeat]")!);
+const heartbeatButton = (key: string, kind = "action") => document.querySelector<HTMLButtonElement>(`[data-heartbeat-${kind}="${key}"]`)!;
+const waitHeartbeat = (value: string) => waitFor(() => expect(document.querySelector("[data-heartbeat-state]")?.getAttribute("data-heartbeat-state")).toBe(value));
+const waitHeartbeatError = (error: string) => waitFor(() => expect(document.querySelector("[data-pool-heartbeat]")?.getAttribute("data-pool-heartbeat")).toBe(error));
+function changeHeartbeat(action: "BIND" | "RESUME" | "REVOKE") {
+  fireEvent.click(heartbeatButton(action));
+  fireEvent.click(heartbeatButton(action, "confirm"));
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "keeps renewal separate through $devops, confirms mutations and re-reads the actual state", async (routes) => {
+    render(view("tenant", false, routes));
+    const f = await managePool(shared, inactive, heartbeatGrant, pending, recent, { ...recent, state: "STALE" },
+      { ...pending, state: "PAUSED" }, blocked, heartbeatGrant, pending, heartbeatRevoked, inactive, bound);
+    openHeartbeat();
+    await waitHeartbeat("INACTIVE");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("不能领取任务或发布应用");
+    expect(dialog.querySelector("[data-pool-action]")).toBeNull();
+    expect(heartbeatButton("RESUME")).toBeNull();
+    fireEvent.click(heartbeatButton("BIND"));
+    expect(f).toHaveBeenCalledTimes(3);
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(document.activeElement).toBe(heartbeatButton("BIND"));
+    changeHeartbeat("BIND");
+    await waitHeartbeat("PENDING");
+    expect(heartbeatButton("BIND")).toBeNull();
+    expect(heartbeatButton("REVOKE")).toBeTruthy();
+    expect(dialog.querySelector("time")).toBeNull();
+    for (const next of ["CURRENT", "STALE", "PAUSED", "BLOCKED"]) {
+      fireEvent.click(heartbeatButton("REFRESH"));
+      await waitHeartbeat(next);
+      expect(dialog.querySelector("time")?.getAttribute("datetime")).toBe(["CURRENT", "STALE"].includes(next) ? observedAt : undefined);
+      expect(!!heartbeatButton("RESUME")).toBe(next === "BLOCKED");
+      expect(heartbeatButton("REVOKE")).toBeTruthy();
+      expect(dialog.querySelector("[data-capacity]")).toBeNull();
+    }
+    fireEvent.click(heartbeatButton("RESUME"));
+    expect(f).toHaveBeenCalledTimes(9);
+    expect(fireEvent.keyDown(screen.getByRole("button", { name: "取消" }), { key: "Escape" })).toBe(false);
+    expect(document.activeElement).toBe(heartbeatButton("RESUME"));
+    changeHeartbeat("RESUME");
+    await waitHeartbeat("PENDING");
+    fireEvent.click(heartbeatButton("REVOKE"));
+    expect(f).toHaveBeenCalledTimes(11);
+    fireEvent.click(heartbeatButton("REVOKE", "confirm"));
+    await waitHeartbeat("INACTIVE");
+    expect(dialog.textContent).not.toContain(heartbeatGrant.bindingId);
+    const calls = f.mock.calls.slice(2);
+    expect(calls.map(([path]) => path)).toEqual(Array(11).fill(routes.devops + "source-connections/source/pool-heartbeat"));
+    const writes = calls.filter(([, init]) => init.method === "POST").map(([, init]) => init);
+    expect(writes.map((init) => JSON.parse(init.body))).toEqual([
+      { action: "BIND", workloadId, templateDigest: heartbeatDigest },
+      { action: "RESUME", workloadId, bindingId: heartbeatGrant.bindingId },
+      { action: "REVOKE", workloadId, bindingId: heartbeatGrant.bindingId }
+    ]);
+    expect(new Set(writes.map((init) => init.headers["Idempotency-Key"])).size).toBe(3);
+    for (const [, init] of calls) {
+      expect(init.headers.Authorization).toBe("Bearer browser");
+      if (init.method === "POST") expect(init.headers["Idempotency-Key"]).toBeTruthy();
+      else { expect(init.body).toBeUndefined(); expect(init.headers["Idempotency-Key"]).toBeUndefined(); }
+    }
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    openDelegation();
+    await waitPool("ACTIVE");
+    expect(poolButton("CHECK")).toBeTruthy();
+    expect(document.querySelector("[data-pool-heartbeat]")).toBeNull();
+  });
+
+it("only offers renewal for configured pools and keeps revocation available when sales close", async () => {
+  render(view("tenant", true));
+  await managePool(shared, { ...inactive, state: "UNCONFIGURED" }, inactive, blocked, { ...pending, state: "UNCONFIGURED" },
+    heartbeatRevoked, { ...inactive, state: "UNCONFIGURED" });
+  openHeartbeat();
+  await waitHeartbeat("UNCONFIGURED");
+  expect(heartbeatButton("BIND")).toBeNull();
+  expect(heartbeatButton("REVOKE")).toBeNull();
+  fireEvent.click(heartbeatButton("REFRESH"));
+  await waitHeartbeat("INACTIVE");
+  expect(heartbeatButton("BIND").disabled).toBe(true);
+  fireEvent.click(heartbeatButton("REFRESH"));
+  await waitHeartbeat("BLOCKED");
+  expect(heartbeatButton("RESUME").disabled).toBe(true);
+  fireEvent.click(heartbeatButton("REFRESH"));
+  await waitHeartbeat("UNCONFIGURED");
+  expect(heartbeatButton("RESUME")).toBeNull();
+  changeHeartbeat("REVOKE");
+  await waitFor(() => expect(document.querySelector("[data-pool-heartbeat=UNBOUND]")).toBeTruthy());
+  expect(heartbeatButton("REVOKE")).toBeNull();
+});
+
+it("keeps renewal intent on an uncertain resume, and clears the old report on conflict, loss of access and failed confirmation", async () => {
+  render(view());
+  const f = await managePool(shared, blocked, 503, blocked, heartbeatGrant, recent, 409, recent, 403, recent, heartbeatRevoked, 503);
+  openHeartbeat();
+  await waitHeartbeat("BLOCKED");
+  changeHeartbeat("RESUME");
+  await waitHeartbeatError("unknown");
+  expect(f).toHaveBeenCalledTimes(4);
+  expect(heartbeatButton("RESUME")).toBeNull();
+  fireEvent.click(heartbeatButton("REFRESH"));
+  await waitHeartbeat("BLOCKED");
+  changeHeartbeat("RESUME");
+  await waitHeartbeat("CURRENT");
+  expect(f.mock.calls[5]![1].headers["Idempotency-Key"]).toBe(f.mock.calls[3]![1].headers["Idempotency-Key"]);
+  for (const error of ["changed", "denied", "unavailable"]) {
+    expect(screen.getByRole("dialog").querySelector("time")).toBeTruthy();
+    changeHeartbeat("REVOKE");
+    await waitHeartbeatError(error);
+    expect(heartbeatButton("REVOKE")).toBeNull();
+    expect(document.querySelector("[data-heartbeat-state]")).toBeNull();
+    expect(screen.getByRole("dialog").querySelector("time")).toBeNull();
+    expect(document.body.textContent).not.toContain(heartbeatGrant.bindingId);
+    if (error !== "unavailable") {
+      fireEvent.click(heartbeatButton("REFRESH"));
+      await waitHeartbeat("CURRENT");
+    }
+  }
+});
+
+it("does not attribute a concurrent replacement grant's fresh report to the confirmed renewal", async () => {
+  render(view());
+  const replacement = { ...recent, bindingId: "wrb-" + "5".repeat(64) };
+  await managePool(shared, inactive, heartbeatGrant, replacement, replacement);
+  openHeartbeat();
+  await waitHeartbeat("INACTIVE");
+  changeHeartbeat("BIND");
+  await waitHeartbeatError("changed");
+  expect(document.querySelector("[data-heartbeat-state]")).toBeNull();
+  expect(heartbeatButton("REVOKE")).toBeNull();
+  fireEvent.click(heartbeatButton("REFRESH"));
+  await waitHeartbeat("CURRENT");
+  expect(screen.getByRole("dialog").textContent).toContain(replacement.bindingId);
+});
+
+it("rejects cross-purpose grants, invalid renewal state combinations, timestamps and mismatched receipts", async () => {
+  render(view());
+  const invalid = [bound, { ...pending, template: bound.template }, { ...inactive, permission: bound.permission },
+    { ...inactive, state: "BLOCKED" }, { ...inactive, bindingId }, { ...pending, bindingId: undefined },
+    { ...pending, state: "INACTIVE" }, { ...recent, state: "PAUSED" }, { ...pending, state: "OTHER" },
+    { ...recent, observedAt: undefined }, { ...recent, observedAt: "2026-02-30T00:00:00Z" },
+    { ...recent, observedAt: "2026-12-20T00:00:00+01:00" }, { ...recent, credential: "private-token" }];
+  const f = await managePool(shared, ...invalid, blocked, { ...heartbeatGrant, bindingId }, inactive, verified, recent);
+  openHeartbeat();
+  for (const [index] of invalid.entries()) {
+    if (index) fireEvent.click(heartbeatButton("REFRESH"));
+    await waitHeartbeatError("unavailable");
+    expect(document.querySelector("[data-heartbeat-state]")).toBeNull();
+    expect(heartbeatButton("BIND")).toBeNull();
+    expect(heartbeatButton("REVOKE")).toBeNull();
+    expect(document.body.textContent).not.toContain("private-token");
+  }
+  fireEvent.click(heartbeatButton("REFRESH"));
+  await waitHeartbeat("BLOCKED");
+  changeHeartbeat("RESUME");
+  await waitHeartbeatError("unknown");
+  fireEvent.click(heartbeatButton("REFRESH"));
+  await waitHeartbeat("INACTIVE");
+  changeHeartbeat("BIND");
+  await waitHeartbeatError("unknown");
+  expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(2);
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  openDelegation();
+  await waitPool("unavailable");
+  expect(poolButton("CHECK")).toBeNull();
 });
 
 it("discards an in-flight delegation read when the tenant changes", async () => {
@@ -680,6 +857,7 @@ it("opens a second authorization without reusing the first pipeline's consent or
   fireEvent.click(screen.getByRole("button", { name: /查找仓库|Find repositories/ }));
   fireEvent.click(await screen.findByRole("button", { name: /向池中添加流水线|Add pipeline to pool/ }));
   expect(document.querySelector("[data-action=pool-delegation]")).toBeNull();
+  expect(document.querySelector("[data-action=pool-heartbeat]")).toBeNull();
   expect((await screen.findByRole("checkbox") as HTMLInputElement).checked).toBe(false);
   expect((document.querySelector('input[name="repository"]') as HTMLInputElement).value).toBe("");
   expect((screen.getByRole("button", { name: /授权并注册|Authorize and register/ }) as HTMLButtonElement).disabled).toBe(true);

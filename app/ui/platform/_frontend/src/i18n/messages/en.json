@@ -433,6 +433,55 @@
     "read": "Loading project changes…"
   },
   "PipelineConsole": {
+    "poolHeartbeat": {
+      "title": "Capacity renewal",
+      "close": "Close capacity renewal",
+      "refresh": "Refresh renewal status",
+      "scope": "Renewal access",
+      "hint": "DevOps uses a {seconds}-second IAM role session only to renew capacity reports for this registered pool.",
+      "limits": "This grant is separate from read access. It cannot claim tasks or release applications.",
+      "BIND": "Enable renewal",
+      "REVOKE": "Revoke",
+      "RESUME": "Resume",
+      "confirm": {
+        "BIND": "Enable renewal",
+        "REVOKE": "Revoke access",
+        "RESUME": "Resume renewal"
+      },
+      "impact": {
+        "BIND": "Allow DevOps to keep renewing capacity for pool “{name}” after you sign out?",
+        "REVOKE": "Revoke capacity renewal for pool “{name}”? Read-only access will stay unchanged.",
+        "RESUME": "Resume background renewal for pool “{name}” using the existing IAM grant?"
+      },
+      "revoked": "Capacity renewal access has been revoked.",
+      "loading": "Checking capacity renewal status",
+      "unknown": "The result is unknown. Refresh the renewal status before retrying.",
+      "changed": "Renewal access has changed. Refresh and review it before continuing.",
+      "denied": "Your current identity cannot access or change this renewal grant.",
+      "unavailable": "Renewal status is temporarily unavailable. Try again later.",
+      "closed": "Renewal cannot be enabled or resumed while sales are closed.",
+      "details": "Renewal grant details",
+      "state": "Reporting",
+      "observedAt": "Last report",
+      "states": {
+        "UNCONFIGURED": "Not configured",
+        "INACTIVE": "Inactive",
+        "PENDING": "Pending",
+        "CURRENT": "Recent report",
+        "STALE": "Stale report",
+        "PAUSED": "Paused",
+        "BLOCKED": "Stopped"
+      },
+      "explain": {
+        "UNCONFIGURED": "Ask a platform administrator to configure capacity renewal.",
+        "INACTIVE": "Enable renewal to see the reporting status here.",
+        "PENDING": "No capacity report yet. Refresh later to check again.",
+        "CURRENT": "A signed report arrived in the 45 seconds before this check. Verify node connections separately.",
+        "STALE": "No signed report arrived in the 45 seconds before this check.",
+        "PAUSED": "Capacity renewal stops while this pool is paused.",
+        "BLOCKED": "The IAM grant is still active. Resume to register renewal again using the same grant."
+      }
+    },
     "delegation": {
       "title": "Read-only delegation",
       "close": "Close read-only delegation",

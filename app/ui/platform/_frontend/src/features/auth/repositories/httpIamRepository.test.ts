@@ -3019,11 +3019,23 @@ describe("IAM HTTP account boundary", () => {
     }
   };
 
-  it("admits two built-ins plus 99 templates without raising the byte or account page bounds", async () => {
-    const items = [observer, serviceRoleTemplate(), ...Array.from({ length: 99 }, (_, i) => serviceRoleTemplate("product." + String(i).padStart(2, "0")))];
+  it("admits three built-ins plus 99 templates without raising the byte or account page bounds", async () => {
+    const heartbeat = {
+      ...serviceRoleTemplate("devops.executor-pool-heartbeat"),
+      spec: {
+        product: "devops", servicePurpose: "DEVOPS", roleName: "DevOpsPoolHeartbeat", maxSessionDurationSeconds: 60,
+        roleDescription: "Renews capacity for a single registered pool.",
+        policyVersion: { policyId: "system.devops-pool-heartbeat", versionId: "version-heartbeat-v1", contentDigest: `sha256:${"d".repeat(64)}` },
+        workloads: [{ resourceKind: "DEVOPS_EXECUTOR_POOL", bindAction: "devops.executor-pool.heartbeat.bind",
+          unbindAction: "devops.executor-pool.heartbeat.unbind" }]
+      }
+    };
+    const items = [heartbeat, observer, serviceRoleTemplate(), ...Array.from({ length: 99 }, (_, i) => serviceRoleTemplate("product." + String(i).padStart(2, "0")))];
     const list = { apiVersion, kind: "ServiceRoleTemplateList", items };
     reply(list);
-    expect((await httpAccountRepository.listServiceRoleTemplates!("bearer")).items).toHaveLength(101);
+    const templates = await httpAccountRepository.listServiceRoleTemplates!("bearer");
+    expect(templates.items).toHaveLength(102);
+    expect(templates.items[0]?.spec.workloads).toEqual(heartbeat.spec.workloads);
     reply({ ...list, items: [...items, serviceRoleTemplate("product.99")] });
     await expect(httpAccountRepository.listServiceRoleTemplates!("bearer")).rejects.toThrow("INVALID_IAM_RESPONSE");
     const workloads = ["ACCOUNT", "USER", "POLICY", "ROLE", "SESSION", "APPLICATION", "DEPLOYMENT"].map((resourceKind) =>

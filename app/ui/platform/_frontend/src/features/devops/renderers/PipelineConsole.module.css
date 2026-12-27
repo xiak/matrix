@@ -110,9 +110,10 @@
 .consent { font-size: var(--xiak-font-size-body); }
 .choices > * { min-width: 0; }
 .choices code, .setup code { overflow-wrap: anywhere; white-space: normal; }
-.delegation { --xiak-dialog-width: 28rem; }
-.delegation > button { min-height: 2rem; }
-.delegationBody, .delegationScope, .delegationDetails dl {
+.grantActions { display: flex; flex-wrap: wrap; gap: .35rem; }
+.delegation { --xiak-dialog-width: 28rem; display: flex; min-width: 0; }
+.delegation > button { min-height: 2rem; text-align: start; }
+.delegationBody, .delegationScope, .heartbeat, .delegationDetails dl {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: .75rem;
@@ -125,7 +126,8 @@
 .poolHeading > :first-child { min-width: 0; }
 .poolHeading strong { color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-semibold); }
 .poolHeading button, .delegationNotice svg { flex: none; }
-.delegationScope { gap: .35rem; border-top: var(--xiak-border-subtle); padding-top: .75rem; }
+.delegationScope, .heartbeat { gap: .35rem; border-top: var(--xiak-border-subtle); padding-top: .75rem; }
+.heartbeat .poolHeading { flex-wrap: wrap; }
 .delegationBody p, .delegationBody dt { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
 .delegationNotice { align-items: flex-start; }
 .delegationNotice svg { margin-top: .15rem; width: 1rem; height: 1rem; color: var(--xiak-color-status-warning); }
@@ -147,6 +149,8 @@
 .delegationDetails summary:hover { color: var(--xiak-color-accent-text); }
 .delegationDetails code { user-select: all; font-size: var(--xiak-font-size-small); }
 @media (max-width: 32rem) {
+  .delegation > button { justify-content: flex-start; padding-inline: 0; gap: .2rem; }
+  .delegation > button > svg { width: 1rem; height: 1rem; }
   .observation { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .delegation footer button { min-height: 2.25rem; padding-inline: .65rem; }
   .delegation > button, .delegationDetails summary { min-height: 2.25rem; }
