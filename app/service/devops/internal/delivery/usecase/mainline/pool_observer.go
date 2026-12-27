@@ -26,6 +26,8 @@ type PoolObservation struct {
 }
 
 type PoolDelegationPlan struct {
+	Status     string                           `json:"status"`
+	Binding    iam.WorkloadRoleBindingID        `json:"bindingId,omitempty"`
 	Pool       devops.ResourceID                `json:"poolId"`
 	Workload   string                           `json:"workloadId"`
 	Template   iam.ServiceRoleTemplateReference `json:"template"`
@@ -84,7 +86,27 @@ func (l Ledger) PlanObserver(ctx context.Context, a port.Authorization, connecti
 	if err != nil {
 		return plan, err
 	}
-	return PoolDelegationPlan{Pool: pool.Pool, Workload: workload, Template: template.Reference(), Seconds: template.Spec.MaxSessionDurationSeconds, Permission: iam.ActionDevOpsExecutorPoolDiscover}, nil
+	r, err := l.resolveObserver(ctx, credential, pool, workload, template.Reference())
+	if err != nil {
+		return plan, err
+	}
+	plan = PoolDelegationPlan{Pool: pool.Pool, Workload: workload, Template: template.Reference(), Seconds: template.Spec.MaxSessionDurationSeconds, Permission: iam.ActionDevOpsExecutorPoolDiscover, Status: r.Status}
+	if r.Binding != nil {
+		plan.Binding = r.Binding.ID
+	}
+	return plan, nil
+}
+
+func (l Ledger) resolveObserver(ctx context.Context, credential string, pool domain.PoolWorkload, id string, template iam.ServiceRoleTemplateReference) (iam.WorkloadRoleBindingResolution, error) {
+	q := iam.ResolveWorkloadRoleBindingRequest{Template: template, Workload: iam.ResourceReference{Kind: iam.ResourceDevOpsExecutorPool, ID: id}}
+	r, err := l.PoolGrants.ResolveObserver(ctx, credential, q)
+	if err != nil {
+		return iam.WorkloadRoleBindingResolution{}, err
+	}
+	if iam.ValidateWorkloadRoleBindingResolution(r) != nil || r.AccountID != iam.AccountID(pool.Tenant) || r.Workload != q.Workload || r.Template != template || (r.Binding != nil && !poolReference(string(r.Binding.ID), "wrb-")) {
+		return iam.WorkloadRoleBindingResolution{}, port.ErrAuthorizationUnavailable
+	}
+	return r, nil
 }
 
 func poolReference(value, prefix string) bool {
@@ -98,7 +120,7 @@ func (l Ledger) DelegateObserver(ctx context.Context, a port.Authorization, conn
 	var out PoolDelegationReceipt
 	bind := cmd.Action == "BIND"
 	if (bind && (cmd.Binding != "" || iam.ValidateDigest("templateDigest", cmd.TemplateDigest) != nil)) ||
-		(!bind && (cmd.Action != "REVOKE" || !poolReference(string(cmd.Binding), "wrb-") || cmd.TemplateDigest != "")) ||
+		(!bind && (cmd.Action != "REVOKE" && cmd.Action != "CHECK" || !poolReference(string(cmd.Binding), "wrb-") || cmd.TemplateDigest != "")) ||
 		!poolReference(cmd.Workload, "pool-") || key == "" {
 		return out, domain.ErrInvalidFlow
 	}
@@ -112,6 +134,20 @@ func (l Ledger) DelegateObserver(ctx context.Context, a port.Authorization, conn
 	id, err := pool.ID()
 	if err != nil || id != cmd.Workload {
 		return out, ErrStale
+	}
+	if cmd.Action == "CHECK" {
+		template, err := l.PoolGrants.ObserverTemplate(ctx, credential)
+		if err != nil {
+			return out, err
+		}
+		r, err := l.resolveObserver(ctx, credential, pool, id, template.Reference())
+		if err != nil {
+			return out, err
+		}
+		if r.Binding == nil || r.Binding.ID != cmd.Binding {
+			return out, ErrStale
+		}
+		return l.poolReceipt(ctx, pool, *r.Binding), nil
 	}
 	kind, action := iam.WorkloadRoleCommandUnbind, iam.ActionDevOpsExecutorPoolRoleUnbind
 	if bind {
@@ -153,7 +189,11 @@ func (l Ledger) DelegateObserver(ctx context.Context, a port.Authorization, conn
 		(!bind && (binding.ID != cmd.Binding || binding.Status != iam.WorkloadRoleBindingRevoked)) {
 		return out, port.ErrAuthorizationUnavailable
 	}
-	out = PoolDelegationReceipt{Workload: id, Binding: binding.ID, Status: binding.Status, Verification: "NOT_APPLICABLE"}
+	return l.poolReceipt(ctx, pool, binding), nil
+}
+
+func (l Ledger) poolReceipt(ctx context.Context, pool domain.PoolWorkload, binding iam.WorkloadRoleBinding) PoolDelegationReceipt {
+	out := PoolDelegationReceipt{Workload: binding.Workload.ID, Binding: binding.ID, Status: binding.Status, Verification: "NOT_APPLICABLE"}
 	if binding.Status == iam.WorkloadRoleBindingActive {
 		// A failed probe must never hide an already committed binding.
 		out.Verification = "UNAVAILABLE"
@@ -165,7 +205,7 @@ func (l Ledger) DelegateObserver(ctx context.Context, a port.Authorization, conn
 			out.Verification = "DENIED"
 		}
 	}
-	return out, nil
+	return out
 }
 
 // DiscoverPool is service-side only. It consumes no human credential and

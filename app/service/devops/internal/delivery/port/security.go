@@ -58,6 +58,7 @@ type Authorizer interface {
 // the IAM adapter. A role decision is never promoted to a user Authorization.
 type PoolDelegations interface {
 	ObserverTemplate(context.Context, string) (iamv1.ServiceRoleTemplate, error)
+	ResolveObserver(context.Context, string, iamv1.ResolveWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBindingResolution, error)
 	BindObserver(context.Context, string, iamv1.CreateWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBinding, error)
 	RevokeObserver(context.Context, string, iamv1.WorkloadRoleBindingID, iamv1.RevokeWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBinding, error)
 	ObservePool(context.Context, iamv1.WorkloadRoleBinding) (iamv1.AuthorizationDecision, error)

@@ -874,7 +874,7 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, roo
 	pool := domain.PoolWorkload{Tenant: sourceProcessTenantID, Connection: sourceProcessConnectionID, Owner: devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: string(owner)}, Pool: policy.ID, Signer: observation.Capacity.PublicKey}
 	id, err := pool.ID()
 	if err != nil || json.Unmarshal(call(http.MethodGet, delegation, root, nil, 200), &plan) != nil || plan.Pool != pool.Pool || plan.Workload != id ||
-		plan.Seconds != 60 || plan.Permission != iamv1.ActionDevOpsExecutorPoolDiscover {
+		plan.Status != "UNBOUND" || plan.Binding != "" || plan.Seconds != 60 || plan.Permission != iamv1.ActionDevOpsExecutorPoolDiscover {
 		t.Fatal("mismatched consent plan", err)
 	}
 	bind := mainline.PoolDelegationCommand{Action: "BIND", Workload: id, TemplateDigest: plan.Template.ContentDigest}
@@ -912,6 +912,21 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, roo
 		}
 		receipt = result
 	}
+	var saved mainline.PoolDelegationPlan
+	rawPlan := call(http.MethodGet, delegation, root, nil, 200)
+	if json.Unmarshal(rawPlan, &saved) != nil || saved.Status != "ACTIVE" || saved.Binding != receipt.Binding || saved.Workload != id || saved.Template != plan.Template ||
+		bytes.Contains(rawPlan, []byte("credential")) || bytes.Contains(rawPlan, []byte("accountId")) || bytes.Contains(rawPlan, []byte("roleId")) {
+		t.Fatal("lost binding could not be recovered narrowly")
+	}
+	probe := mainline.PoolDelegationCommand{Action: "CHECK", Workload: id, Binding: saved.Binding}
+	var checked mainline.PoolDelegationReceipt
+	if json.Unmarshal(call(http.MethodPost, delegation, root, probe, 200), &checked) != nil || checked.Verification != "VERIFIED" || checked.Binding != saved.Binding || checked.Observation == nil || checked.Observation.Pool != saved.Pool {
+		t.Fatal("wrong verification")
+	}
+	staleProbe := probe
+	staleProbe.Binding = "wrb-" + iamv1.WorkloadRoleBindingID(strings.Repeat("a", 64))
+	call(http.MethodPost, delegation, root, staleProbe, 409)
+	call(http.MethodPost, delegation, foreign, probe, 409)
 	// Recover the non-secret handle from IAM, even if the bind response was lost.
 	var roles iamv1.ServiceLinkedRoleList
 	if json.Unmarshal(call(http.MethodGet, iamAPI+"/v1/service-linked-roles", root, nil, 200), &roles) != nil || len(roles.Items) != 1 || roles.Items[0].ActiveBindingCount != 1 {
@@ -1025,6 +1040,11 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, roo
 			revoked.Observation != nil || revoked.Binding != receipt.Binding {
 			t.Fatal("revoke was not terminal")
 		}
+	}
+	call(http.MethodPost, delegation, root, probe, 409)
+	var cleared mainline.PoolDelegationPlan
+	if json.Unmarshal(call(http.MethodGet, delegation, root, nil, 200), &cleared) != nil || cleared.Status != "UNBOUND" || cleared.Binding != "" || cleared.Workload != id {
+		t.Fatal("revoked binding visible as active")
 	}
 	if _, err := ledger.DiscoverPool(ctx, pool, binding); !errors.Is(err, port.ErrPermissionDenied) {
 		t.Fatal("discovery after revoke", err)

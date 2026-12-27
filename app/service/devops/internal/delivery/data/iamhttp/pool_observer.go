@@ -78,6 +78,20 @@ func (client *Client) poolCommand(ctx context.Context, method, route, credential
 	return nil
 }
 
+func (client *Client) ResolveObserver(ctx context.Context, credential string, q iam.ResolveWorkloadRoleBindingRequest) (iam.WorkloadRoleBindingResolution, error) {
+	var empty, result iam.WorkloadRoleBindingResolution
+	if credential == "" || iam.ValidateResolveWorkloadRoleBindingRequest(q) != nil || q.Template.ID != "devops.executor-pool-observer" || q.Template.Version != 1 || q.Workload.Kind != iam.ResourceDevOpsExecutorPool {
+		return empty, port.ErrPermissionDenied
+	}
+	if err := client.poolCommand(ctx, http.MethodPost, "/v1/internal/workload-role-bindings:resolve", credential, q, &result); err != nil {
+		return empty, err
+	}
+	if iam.ValidateWorkloadRoleBindingResolution(result) != nil || result.Template != q.Template || result.Workload != q.Workload {
+		return empty, port.ErrAuthorizationUnavailable
+	}
+	return result, nil
+}
+
 func (client *Client) BindObserver(ctx context.Context, credential string, command iam.CreateWorkloadRoleBindingRequest) (iam.WorkloadRoleBinding, error) {
 	var empty iam.WorkloadRoleBinding
 	if credential == "" || command.Authorization.Action != iam.ActionDevOpsExecutorPoolRoleBind || iam.ValidateCreateWorkloadRoleBindingRequest(command) != nil {
@@ -122,8 +136,13 @@ type observerSessions struct {
 	perTenant map[iam.AccountID]int
 }
 
-// An entry is immutable after ready closes, except for its eviction timer.
+// ready closes once the credential is published. At refreshAt no new reads
+// start on this session. Readers already at IAM may finish until expiresAt,
+// unless an explicit invalidation removes the entry first.
 type observerSession struct {
+	drained   chan struct{}
+	readers   int
+	expiresAt time.Time
 	ready     chan struct{}
 	issued    iam.AssumeRoleResponse
 	err       error
@@ -144,6 +163,7 @@ func (c *observerSessions) dropLocked(b iam.WorkloadRoleBinding, entry *observer
 		return
 	}
 	delete(c.active, b)
+	close(entry.drained)
 	if entry.eviction != nil {
 		entry.eviction.Stop()
 	}
@@ -153,10 +173,26 @@ func (c *observerSessions) dropLocked(b iam.WorkloadRoleBinding, entry *observer
 	}
 }
 
-func (c *observerSessions) drop(b iam.WorkloadRoleBinding, entry *observerSession) {
+func (c *observerSessions) expireIdle(b iam.WorkloadRoleBinding, entry *observerSession) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.dropLocked(b, entry)
+	if entry.readers == 0 {
+		c.dropLocked(b, entry)
+	}
+}
+
+// A rotation drains the readers of this binding only. Authorization errors,
+// expiry and revocation always win, even if a late response says allowed.
+func (c *observerSessions) finish(b iam.WorkloadRoleBinding, entry *observerSession, invalidate bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry.readers--
+	now := time.Now()
+	valid := c.active[b] == entry && now.Before(entry.expiresAt)
+	if invalidate || entry.readers == 0 && !entry.refreshAt.IsZero() && !now.Before(entry.refreshAt) {
+		c.dropLocked(b, entry)
+	}
+	return valid
 }
 
 func (c *observerSessions) revoke(b iam.WorkloadRoleBinding) {
@@ -169,27 +205,36 @@ func (c *observerSessions) revoke(b iam.WorkloadRoleBinding) {
 	}
 }
 
-func (c *observerSessions) current(b iam.WorkloadRoleBinding, entry *observerSession) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.active[b] == entry && time.Now().Before(entry.refreshAt)
-}
-
 func (client *Client) observationSession(ctx context.Context, b iam.WorkloadRoleBinding) (*observerSession, bool, error) {
 	c := &client.observers
-	c.mu.Lock()
-	if entry := c.active[b]; entry != nil {
+	for {
+		c.mu.Lock()
+		entry := c.active[b]
+		if entry == nil {
+			break
+		}
 		cached := !entry.refreshAt.IsZero()
 		if !cached || time.Now().Before(entry.refreshAt) {
+			entry.readers++
 			c.mu.Unlock()
 			select {
 			case <-ctx.Done():
+				c.finish(b, entry, false)
 				return nil, false, port.ErrAuthorizationUnavailable
 			case <-entry.ready:
 				return entry, cached, entry.err
 			}
 		}
-		c.dropLocked(b, entry)
+		if entry.readers == 0 {
+			c.dropLocked(b, entry)
+			break
+		}
+		c.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, false, port.ErrAuthorizationUnavailable
+		case <-entry.drained:
+		}
 	}
 	if len(c.active) >= maxObserverSessions || c.perTenant[b.AccountID] >= maxObserverSessionsPerTenant {
 		c.mu.Unlock()
@@ -199,7 +244,7 @@ func (client *Client) observationSession(ctx context.Context, b iam.WorkloadRole
 		c.active = make(map[iam.WorkloadRoleBinding]*observerSession)
 		c.perTenant = make(map[iam.AccountID]int)
 	}
-	entry := &observerSession{ready: make(chan struct{})}
+	entry := &observerSession{ready: make(chan struct{}), drained: make(chan struct{}), readers: 1}
 	c.active[b] = entry
 	c.perTenant[b.AccountID]++
 	c.mu.Unlock()
@@ -230,7 +275,8 @@ func (client *Client) observationSession(ctx context.Context, b iam.WorkloadRole
 	} else {
 		entry.issued = issued
 		entry.refreshAt = now.Add(ttl)
-		entry.eviction = time.AfterFunc(ttl, func() { c.drop(b, entry) })
+		entry.expiresAt = now.Add(ttl + margin)
+		entry.eviction = time.AfterFunc(ttl, func() { c.expireIdle(b, entry) })
 	}
 	close(entry.ready)
 	return entry, false, err
@@ -250,21 +296,17 @@ func (client *Client) ObservePool(ctx context.Context, binding iam.WorkloadRoleB
 		if err != nil {
 			return empty, err
 		}
-		if !client.observers.current(binding, entry) {
+		d, err := client.authorizeObservation(ctx, binding, entry.issued)
+		valid := client.observers.finish(binding, entry, err != nil && ctx.Err() == nil)
+		if ctx.Err() != nil {
 			return empty, port.ErrAuthorizationUnavailable
 		}
-		d, err := client.authorizeObservation(ctx, binding, entry.issued)
 		if err == nil {
-			// A local unbind or rotation may have overtaken a slow IAM response.
-			if !client.observers.current(binding, entry) {
+			if !valid {
 				return empty, port.ErrAuthorizationUnavailable
 			}
 			return d, nil
 		}
-		if ctx.Err() != nil {
-			return empty, port.ErrAuthorizationUnavailable
-		}
-		client.observers.drop(binding, entry)
 		// One new assumption may recover a stale cached credential. Newly
 		// issued credentials, explicit denials and outages never cause a loop.
 		if !cached || attempt != 0 || !errors.Is(err, port.ErrUnauthenticated) {

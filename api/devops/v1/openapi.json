@@ -1972,7 +1972,11 @@
             },
             "properties": {
               "action": {
-                "const": "REVOKE"
+                "enum": [
+                  "CHECK",
+                  "REVOKE"
+                ],
+                "type": "string"
               }
             },
             "required": [
@@ -1984,6 +1988,7 @@
           "action": {
             "enum": [
               "BIND",
+              "CHECK",
               "REVOKE"
             ],
             "type": "string"
@@ -2009,7 +2014,35 @@
       },
       "PoolDelegationPlan": {
         "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "bindingId": false,
+              "status": {
+                "const": "UNBOUND"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "ACTIVE"
+              }
+            },
+            "required": [
+              "status",
+              "bindingId"
+            ]
+          }
+        ],
         "properties": {
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
           "permission": {
             "const": "devops.executor-pool.discover",
             "type": "string"
@@ -2020,6 +2053,13 @@
           "sessionSeconds": {
             "const": 60,
             "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "UNBOUND",
+              "ACTIVE"
+            ],
+            "type": "string"
           },
           "template": {
             "$ref": "#/components/schemas/PoolObserverTemplate"
@@ -5880,7 +5920,7 @@
             "$ref": "#/components/responses/ProblemResponse"
           }
         },
-        "summary": "Inspect the signed discovery template for the current user's configured executor pool"
+        "summary": "Inspect the signed template and current consent for the configured pool"
       },
       "post": {
         "description": "Use an Idempotency-Key per command. Confirm the exact workload and template digest for BIND. For REVOKE send the binding ID instead of the digest. A failed verification does not undo consent.",
@@ -5950,7 +5990,7 @@
             "$ref": "#/components/responses/ProblemResponse"
           }
         },
-        "summary": "Bind one read-only pool observer or revoke its exact binding"
+        "summary": "Bind, check or revoke one read-only pool observer"
       }
     },
     "/v1/source-connections/{sourceConnectionId}/recheck": {

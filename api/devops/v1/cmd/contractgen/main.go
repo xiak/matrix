@@ -160,8 +160,8 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/changes":         object{"get": projectChangesOperation(false)},
 		"/v1/projects/{projectId}/changes/{runId}": object{"get": projectChangesOperation(true)},
 		"/v1/source-connections/{sourceConnectionId}/pool-delegation": object{
-			"get":  deliveryOperation("planPoolObserver", "Inspect the signed discovery template for the current user's configured executor pool", "", "PoolDelegationPlan"),
-			"post": deliveryOperation("delegatePoolObserver", "Bind one read-only pool observer or revoke its exact binding", "PoolDelegationCommand", "PoolDelegationReceipt")},
+			"get":  deliveryOperation("planPoolObserver", "Inspect the signed template and current consent for the configured pool", "", "PoolDelegationPlan"),
+			"post": deliveryOperation("delegatePoolObserver", "Bind, check or revoke one read-only pool observer", "PoolDelegationCommand", "PoolDelegationReceipt")},
 		"/v1/projects/{projectId}/release-permissions":    object{"get": deliveryOperation("previewReleasePermissions", "Compare the current viewer's IAM grants on a saved flow. A preview cannot authorize any command.", "", "ReleasePermissionPreview")},
 		"/v1/projects/{projectId}/release-flow":           object{"get": deliveryOperation("getReleaseFlow", "Inspect a project release and its verified multi-repository candidates", "", "ReleaseView"), "post": deliveryOperation("executeReleaseCommand", "Edit or advance a versioned project release", "ReleaseCommand", "ReleaseView")},
 		"/v1/pipelines/{pipelineId}/delivery":             object{"get": deliveryOperation("getDeliveryTimeline", "Read recent verification, publication and artifact history", "", "DeliveryRead")},
@@ -730,10 +730,17 @@ func deliverySchemas(s object) {
 	bindingID := pattern("^wrb-[a-f0-9]{64}$")
 	closed("PoolObserverTemplate", object{"id": object{"const": "devops.executor-pool-observer", "type": "string"}, "version": object{"type": "integer", "const": 1}, "contentDigest": digest})
 	closed("PoolDelegationPlan", object{"poolId": id, "workloadId": workloadID, "template": ref("PoolObserverTemplate"), "sessionSeconds": object{"type": "integer", "const": 60}, "permission": object{"type": "string", "const": "devops.executor-pool.discover"}})
-	closed("PoolDelegationCommand", object{"action": enum("BIND", "REVOKE"), "workloadId": workloadID, "templateDigest": digest, "bindingId": bindingID}, "templateDigest", "bindingId")
+	plan := s["PoolDelegationPlan"].(object)
+	plan["properties"].(object)["status"] = enum("UNBOUND", "ACTIVE")
+	plan["properties"].(object)["bindingId"] = bindingID
+	plan["oneOf"] = []any{
+		object{"properties": object{"status": object{"const": "UNBOUND"}, "bindingId": false}, "required": []string{"status"}},
+		object{"properties": object{"status": object{"const": "ACTIVE"}}, "required": []string{"status", "bindingId"}},
+	}
+	closed("PoolDelegationCommand", object{"action": enum("BIND", "CHECK", "REVOKE"), "workloadId": workloadID, "templateDigest": digest, "bindingId": bindingID}, "templateDigest", "bindingId")
 	s["PoolDelegationCommand"].(object)["oneOf"] = []any{
 		object{"properties": object{"action": object{"const": "BIND"}}, "required": []string{"templateDigest"}, "not": object{"required": []string{"bindingId"}}},
-		object{"properties": object{"action": object{"const": "REVOKE"}}, "required": []string{"bindingId"}, "not": object{"required": []string{"templateDigest"}}},
+		object{"properties": object{"action": enum("CHECK", "REVOKE")}, "required": []string{"bindingId"}, "not": object{"required": []string{"templateDigest"}}},
 	}
 	closed("PoolObservation", object{"poolId": id, "version": n, "parallelism": n, "paused": object{"type": "boolean"}, "online": object{"type": "boolean"}})
 	closed("PoolDelegationReceipt", object{"bindingId": bindingID, "workloadId": workloadID, "status": enum("ACTIVE", "REVOKED"), "verification": enum("VERIFIED", "DENIED", "UNAVAILABLE", "NOT_APPLICABLE"), "observation": ref("PoolObservation")}, "observation")

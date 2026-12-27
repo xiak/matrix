@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
@@ -180,6 +182,56 @@ func poolObserverBinding(at time.Time) iamv1.WorkloadRoleBinding {
 		Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsExecutorPool, ID: "pool-" + strings.Repeat("2", 64)},
 		Template: iamv1.ServiceRoleTemplateReference{ID: "devops.executor-pool-observer", Version: 1, ContentDigest: "sha256:" + strings.Repeat("3", 64)},
 		Status:   iamv1.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: at, UpdatedAt: at,
+	}
+}
+
+func TestPoolResolutionRequiresBoundedConsistentReply(t *testing.T) {
+	b := poolObserverBinding(time.Now().UTC().Truncate(time.Microsecond))
+	q := iamv1.ResolveWorkloadRoleBindingRequest{Template: b.Template, Workload: b.Workload}
+	for _, scenario := range []string{"unbound", "active", "missing status", "missing binding", "unexpected binding", "tenant mismatch", "another workload", "another template", "wrong binding"} {
+		t.Run(scenario, func(t *testing.T) {
+			binding := b
+			reply := iamv1.WorkloadRoleBindingResolution{Template: q.Template, Workload: q.Workload, AccountID: b.AccountID, Status: "ACTIVE", Binding: &binding}
+			switch scenario {
+			case "unbound":
+				reply.Status, reply.Binding = "UNBOUND", nil
+			case "missing status":
+				reply.Status, reply.Binding = "", nil
+			case "missing binding":
+				reply.Binding = nil
+			case "unexpected binding":
+				reply.Status = "UNBOUND"
+			case "tenant mismatch":
+				reply.AccountID = "other"
+			case "another workload":
+				reply.Workload.ID = "other-pool"
+				binding.Workload = reply.Workload
+			case "another template":
+				reply.Template.Version++
+				binding.Template = reply.Template
+			case "wrong binding":
+				binding.Workload.ID = "other-pool"
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var got iamv1.ResolveWorkloadRoleBindingRequest
+				if r.Method != "POST" || r.URL.RequestURI() != "/v1/internal/workload-role-bindings:resolve" || r.Header.Get("Authorization") != "Bearer "+testServiceCredential || r.Header.Get("Matrix-Subject-Credential") != testSubjectCredential || iamv1.DecodeRequest(r.Body, &got) != nil || got != q {
+					t.Error("resolution lost the exact workload or either credential")
+					w.WriteHeader(400)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(reply)
+			}))
+			defer server.Close()
+			got, err := newTestClient(t, server.URL).ResolveObserver(t.Context(), "Bearer "+testSubjectCredential, q)
+			if scenario == "unbound" || scenario == "active" {
+				if err != nil || got.Status != reply.Status || got.AccountID != b.AccountID || got.Template != b.Template || got.Workload != b.Workload || (got.Binding != nil) != (scenario == "active") || got.Binding != nil && *got.Binding != b {
+					t.Fatalf("invalid resolution %v, %v", got, err)
+				}
+			} else if !errors.Is(err, port.ErrAuthorizationUnavailable) || got != (iamv1.WorkloadRoleBindingResolution{}) {
+				t.Fatalf("accepted inconsistent response %v, %v", got, err)
+			}
+		})
 	}
 }
 
@@ -367,6 +419,85 @@ func TestPoolSessionSharingNeverSharesDecisions(t *testing.T) {
 	response.Store(401)
 	if d, err = client.ObservePool(t.Context(), b); !errors.Is(err, port.ErrUnauthenticated) || d.Allowed || exchanges.Load() != 3 || decisions.Load() != 20 {
 		t.Fatal("retried a rejected fresh credential", err)
+	}
+}
+
+type poolTransport func(*http.Request) (*http.Response, error)
+
+func (f poolTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// The request begins before the earliest renewal and the response arrives
+// after the latest. A local unbind and a hard expiry must still fence it out.
+func TestPoolObservationSpansRefresh(t *testing.T) {
+	for _, scenario := range []string{"refresh", "revoke", "expires"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := poolObserverBinding(time.Now().UTC())
+				var issued, reads atomic.Int32
+				transport := poolTransport(func(r *http.Request) (*http.Response, error) {
+					defer r.Body.Close()
+					var result any
+					switch r.URL.Path {
+					case "/v1/internal/service-role-sessions":
+						id := strconv.Itoa(int(issued.Add(1)))
+						now := time.Now().UTC()
+						result = map[string]any{"outcome": "APPLIED", "credential": testSubjectCredential + id,
+							"session": iamv1.RoleSession{APIVersion: iamv1.APIVersion, Kind: "RoleSession", ID: iamv1.RoleSessionID("session-" + id), RoleID: b.RoleID, AccountID: b.AccountID, SourceServicePrincipalID: "service-devops", Status: iamv1.SessionActive, IssuedAt: now, ExpiresAt: now.Add(time.Minute)}}
+					case "/v1/authorize":
+						var q iamv1.AuthorizationRequest
+						if err := iamv1.DecodeRequest(r.Body, &q); err != nil {
+							return nil, err
+						}
+						id := strings.TrimPrefix(r.Header.Get("Matrix-Subject-Credential"), testSubjectCredential)
+						result = iamv1.AuthorizationDecision{APIVersion: iamv1.APIVersion, Kind: "AuthorizationDecision", ID: iamv1.DecisionID(q.RequestID), Allowed: true, Reason: iamv1.DecisionAllowed, TenantID: b.AccountID,
+							Subject: &iamv1.Subject{Type: iamv1.SubjectRole, ID: string(b.RoleID), RoleSession: &iamv1.RoleSessionReference{SessionID: iamv1.RoleSessionID("session-" + id), SourceServicePrincipalID: "service-devops"}},
+							Action:  q.Action, Resource: q.Resource, Profile: &q.Profile, RequestID: q.RequestID, CorrelationID: q.CorrelationID, ResourceMode: q.ResourceMode, DecidedAt: time.Now().UTC()}
+						if reads.Add(1) == 2 {
+							if scenario == "expires" {
+								time.Sleep(12 * time.Second)
+							} else {
+								time.Sleep(8 * time.Second)
+							}
+						}
+					default:
+						return nil, errors.New("unexpected path")
+					}
+					raw, err := json.Marshal(result)
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(raw)))}, err
+				})
+				service, _ := iamv1.NewSecret(testServiceCredential)
+				client, err := NewClient(Config{Endpoint: "http://127.0.0.1:1234", ServiceCredential: service, HTTPClient: &http.Client{Transport: transport, Timeout: 20 * time.Second}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = client.ObservePool(t.Context(), b); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(49 * time.Second)
+				late := make(chan error, 1)
+				go func() { _, err := client.ObservePool(t.Context(), b); late <- err }()
+				synctest.Wait()
+				time.Sleep(7 * time.Second)
+				switch scenario {
+				case "refresh":
+					// New readers wait until the in-flight IAM call drains.
+					fresh, err := client.ObservePool(t.Context(), b)
+					if err != nil || fresh.Subject.RoleSession.SessionID != "session-2" || <-late != nil || issued.Load() != 2 || reads.Load() != 3 {
+						t.Fatal("renewal rejected a valid observation or duplicated its decision", err)
+					}
+				case "revoke":
+					client.observers.revoke(b)
+					if <-late == nil {
+						t.Fatal("late consent accepted after revoke")
+					}
+				case "expires":
+					if <-late == nil {
+						t.Fatal("late consent accepted after expiry")
+					}
+				}
+				client.observers.revoke(b)
+			})
+		})
 	}
 }
 
