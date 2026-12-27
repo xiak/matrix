@@ -1112,6 +1112,8 @@ verify_shared_pool() {
       crash_busy_node builds
     fi
     if [[ "$phases" == $'freight-pipeline|PUBLISHED\npacking-pipeline|PUBLISHED\ntax-pipeline|PUBLISHED' && "$released" == 0 ]]; then
+      MATRIX_CONSOLE_ACTION=compose-prepare selection_browser compose-prepare dynamic-reopened
+      MATRIX_CONSOLE_ACTION=compose-plan selection_browser compose-plan dynamic-reopened
       MATRIX_CONSOLE_ACTION=compose-start selection_browser compose-start dynamic-reopened
       MATRIX_CONSOLE_ACTION=compose-approve selection_browser compose-approve dynamic-reopened
       [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase IN ('DEPLOYING','DEPLOYED') AND pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")" == 0 ]]
@@ -1150,9 +1152,12 @@ verify_shared_pool() {
   echo 'PASS deployed OCI receipts match the reviewed multi-repository batch'
   MATRIX_CONSOLE_ACTION=compose-accept selection_browser compose-accept dynamic-reopened
   jq -es '([.[].execution.batch] | unique | length)==1 and
-    .[0].execution.requirement=={state:"DRAFT", version:1, changes:3} and
+    ([.[].execution.reviewedVersion] | unique)==[2] and
+    [.[].execution.planStatus]==["OPEN","OPEN","OPEN","COMPLETED","COMPLETED"]' \
+    "$work/evidence/"compose-{start,approve,release,verify,accept}/report.json >/dev/null
+  jq -es '.[0].execution.requirement=={state:"DRAFT", version:1, changes:3} and
     .[1].execution.requirement=={state:"REVIEWED", version:2, changes:3} and .[1].execution.earlyAcceptance==409 and
-    .[2].execution.requirement=={state:"ACCEPTED", version:3, changes:3}' "$work/evidence/"compose-{start,approve,accept}/report.json >/dev/null
+    .[2].execution.requirement=={state:"ACCEPTED", version:3, changes:3}' "$work/evidence/"compose-{prepare,plan,accept}/report.json >/dev/null
   [[ "$(delivery_sql "SELECT string_agg(action,',' ORDER BY version) FROM delivery.requirement_revisions
     WHERE tenant_id='organization-default' AND project_id='phase1-project' AND requirement_id='checkout-pricing'")" == SAVE,APPROVE,ACCEPT ]]
   delivery_sql "SELECT acceptance FROM delivery.requirement_revisions WHERE tenant_id='organization-default'

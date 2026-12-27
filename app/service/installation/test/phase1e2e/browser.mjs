@@ -131,9 +131,9 @@ async function inspectProjectReceipt(target, timeline) {
 // in the private retention directory across detach, restart and reattachment.
 async function enterDelivery(phase) {
   phase("tenant-identity");
-  const reviewer = ["compose-approve", "compose-accept"].includes(process.env.MATRIX_CONSOLE_ACTION);
+  const reviewer = ["compose-plan", "compose-approve", "compose-accept"].includes(process.env.MATRIX_CONSOLE_ACTION);
   const file = path.join(path.dirname(retentionPath), reviewer ? "delivery-reviewer.json" : "delivery-user.json");
-  if (["enroll", "compose-approve"].includes(process.env.MATRIX_CONSOLE_ACTION)) {
+  if (["enroll", "compose-plan"].includes(process.env.MATRIX_CONSOLE_ACTION)) {
     const identity = await page.evaluate(async (user) => {
       const transport = { "Matrix-Browser-Transport": "cookie" };
       const session = await (await fetch("/api/iam/v1/auth/browser-session", { headers: transport })).json();
@@ -264,6 +264,18 @@ async function checkoutRequirement(action, candidates, phase) {
     await expectRecord("POST", () => press("SAVE"), "DRAFT", 1);
     return;
   }
+  await page.locator('[name="requirement-release"]').fill("checkout-1");
+  const [calendar] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === path.slice(0, path.lastIndexOf("/")) &&
+      new URL(r.url()).searchParams.get("release") === "checkout-1"),
+    press("filter-release")
+  ]);
+  assert.equal(calendar.status(), 200);
+  const { items } = await calendar.json();
+  assert.deepEqual(items.map((item) => item.id), [id]);
+  await press("version-calendar");
+  await page.locator('[data-calendar-month="' + items[0].plannedAt.slice(0, 7) + '"]').waitFor();
+  await page.locator('[data-calendar-month] [data-requirement-id="' + id + '"]').waitFor();
   const open = () => page.locator('[data-requirement-id="' + id + '"] button[data-action="open-requirement"]').click();
   if (action === "APPROVE") {
     await expectRecord("GET", open, "DRAFT", 1);
@@ -299,6 +311,16 @@ async function jointRelease(action, phase) {
     const send = async () => {
       await press(name);
       if (name === "SAVE") return;
+      if (name === "START") {
+        const now = Date.now();
+        const utc = (delta) => new Date(now + delta).toISOString().slice(0, 16);
+        await page.locator('[name="plan-release"]').fill("checkout-1");
+        await page.locator('[name="plan-opens-at"]').fill(utc(-300000));
+        await page.locator('[name="plan-closes-at"]').fill(utc(7200000));
+        await press("load-plan");
+        await page.locator('[data-plan-check="ready"]').waitFor();
+        assert.equal(await page.locator('[data-plan-requirement]').count(), 1);
+      }
       if (reason) await page.locator('input[name="release-reason"]').fill(reason);
       await page.locator('[data-confirm="' + name + '"]').click();
     };
@@ -324,7 +346,7 @@ async function jointRelease(action, phase) {
     assert.equal(await page.locator("details[data-pipeline-id]").count(), task.flow.candidates.length);
   }
   const [response] = await Promise.all([observed("GET"), press(task ? "review-compose" : "compose")]);
-  const states = { "compose-arm":"EMPTY", "compose-start":"ARMED", "compose-approve":"WAITING_APPROVAL",
+  const states = { "compose-arm":"EMPTY", "compose-prepare":"ARMED", "compose-plan":"ARMED", "compose-start":"ARMED", "compose-approve":"WAITING_APPROVAL",
     "compose-release":"APPROVED", "compose-verify":"SUCCEEDED", "compose-accept":"SUCCEEDED" };
   const view = await accept(response, states[action]);
   if (task) {
@@ -332,6 +354,8 @@ async function jointRelease(action, phase) {
     assert.equal(view.digest, task.flow.digest);
     assert.equal(view.expiresAt, task.flow.expiresAt);
     assert.deepEqual(view.candidates, task.flow.candidates);
+    assert.deepEqual(view.plan, task.flow.plan);
+    assert.equal(task.flow.planStatus, "OPEN");
   }
   const ids = ["freight-pipeline", "packing-pipeline", "tax-pipeline"];
   if (action === "compose-arm") {
@@ -362,9 +386,11 @@ async function jointRelease(action, phase) {
     await page.mouse.up();
     const moved = await node.boundingBox();
     assert.ok(Math.abs(moved.x - box.x) > 5 || Math.abs(moved.y - box.y) > 5);
+    await page.locator('[name="plan-required"]').check();
     const draft = await command("SAVE", "DRAFT");
     const active = await command("ACTIVATE", "ARMED");
     assert.deepEqual(active.graph, draft.graph);
+    assert.equal(active.graph.planRequired, true);
     assert.deepEqual(active.candidates.map((r) => r.pipelineId).sort(), ids);
     assert.ok(active.candidates.every((r) => r.phase === "NONE"));
     phase("release-armed");
@@ -378,6 +404,24 @@ async function jointRelease(action, phase) {
     assert.match(c.manifestDigest, /^sha256:[a-f0-9]{64}$/);
     assert.equal(c.deploymentId, c.pipelineId.replace("-pipeline", "-deploy"));
   }
+  assert.equal(view.graph.planRequired, true);
+  if (action === "compose-prepare" || action === "compose-plan") {
+    await press("back");
+    await checkoutRequirement(action === "compose-prepare" ? "SAVE" : "APPROVE", view.candidates, phase);
+    phase(action);
+    return;
+  }
+  const checkPlan = async (batch) => {
+    assert.equal(batch.plan.release, "checkout-1");
+    assert.deepEqual(batch.plan.requirements, [{id:"checkout-pricing", version:2}]);
+    assert.equal(batch.expiresAt, batch.plan.closesAt);
+    const status = batch.state === "SUCCEEDED" ? "COMPLETED" : "OPEN";
+    assert.equal(batch.planStatus, status);
+    await page.locator('[data-plan-status="' + status + '"]').first().waitFor();
+    report.execution.planStatus = status;
+    report.execution.reviewedVersion = batch.plan.requirements[0].version;
+  };
+  if (action !== "compose-start") await checkPlan(view);
   if (action === "compose-start") {
     for (const id of ids) {
       const held = await page.evaluate(async (id) => {
@@ -392,6 +436,7 @@ async function jointRelease(action, phase) {
       assert.ok(held);
     }
     const pending = await command("START", "WAITING_APPROVAL");
+    await checkPlan(pending);
     assert.deepEqual(pending.candidates, view.candidates);
     assert.equal(pending.steps.filter((s) => s.state === "SUCCEEDED").length, 4);
     assert.equal(pending.steps.find((s) => s.nodeId === "stop").state, "SKIPPED");
@@ -425,14 +470,18 @@ async function jointRelease(action, phase) {
     report.execution.members = view.candidates.length;
     report.execution.manifests = view.candidates.map((c) => c.manifestDigest).sort();
   }
-  const decision = { "compose-start": "SAVE", "compose-approve": "APPROVE", "compose-accept": "ACCEPT" }[action];
-  if (decision) {
+  if (action === "compose-accept") {
     await press("back");
-    if (task) {
-      await page.locator("[data-review-status]").waitFor();
+    await checkoutRequirement("ACCEPT", view.candidates, phase);
+    const [current] = await Promise.all([observed("GET"), (async () => {
       await press("back");
-    }
-    await checkoutRequirement(decision, view.candidates, phase);
+      await press("back");
+      await press("compose");
+    })()]);
+    const completed = await accept(current, "SUCCEEDED");
+    assert.equal(completed.digest, view.digest);
+    assert.deepEqual(completed.plan, view.plan);
+    await checkPlan(completed);
   }
   phase(action);
 }
