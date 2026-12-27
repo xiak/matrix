@@ -1,0 +1,319 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { LocaleProvider } from "@/i18n/LocaleProvider";
+import { planTime, validRequirementId, validText } from "../domain/requirement";
+import { installedRoutes } from "../repositories/delivery";
+import { requirementsClient } from "../repositories/requirements";
+import DevOpsWorkspace from "./DevOpsWorkspace";
+import ProjectRequirements from "./ProjectRequirements";
+
+const expire = vi.fn();
+vi.mock("@/features/auth/application/RoleSessionProvider", () => ({ useExpireEffectiveCredential: () => expire }));
+afterEach(() => { cleanup(); window.history.replaceState(null, ""); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+
+const scope = { tenantId: "store" };
+const project = { id: "sales", name: "Sales" };
+const root = "projects/sales/requirements";
+const base = { scope, projectId: project.id };
+const row = { id: "freight", version: 1, state: "DRAFT", title: "Free shipping", release: "2027.2",
+  updatedAt: "2026-12-27T11:15:23.976545Z", plannedAt: "2027-02-12T11:00:00Z" };
+const list = { ...base, items: [row] };
+const change = { pipelineId: "shipping", runId: "pipeline-run-" + "a".repeat(48), inputDigest: "sha256:" + "b".repeat(64) };
+const changeRow = { ...change, changeNumber: 23, repositoryBindingId: "binding", headCommit: "c".repeat(40),
+  revisionDigest: "sha256:" + "a".repeat(64), checkState: "SUCCEEDED", updatedAt: row.updatedAt, startedAt: row.updatedAt };
+const catalog = { ...base, items: [changeRow, { ...changeRow, runId: "pipeline-run-" + "d".repeat(48) }] };
+const stages = ["CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"].map((key) => ({ key, state: "WAITING" }));
+const evidence = { ...base, ...change, repositoryBindingId: "binding", flow: { ...changeRow, history: [], stages } };
+const draft = { ...base, ...row, action: "SAVE", actor: "operator", owner: "operator",
+  actors: [{ id: "operator", username: "lucy" }], design: "Change shipping rule", criteria: "Test thresholds",
+  risk: "MEDIUM", changes: [change] };
+const reviewed = { ...draft, version: 2, action: "APPROVE", state: "REVIEWED", reason: "Verified", actor: "reviewer",
+  actors: [...draft.actors, { id: "reviewer", username: "anna" }] };
+const accepted = { ...reviewed, version: 3, action: "ACCEPT", state: "ACCEPTED" };
+const defect = { ...reviewed, version: 4, action: "REPORT_DEFECT", state: "DEFECT" };
+function service(...items: (number | object)[]) {
+  const f = vi.fn();
+  for (const item of items) f.mockResolvedValueOnce(typeof item === "number" ?
+    Response.json({ code: "DENIED", detail: "internal details" }, { status: item }) : Response.json(item));
+  vi.stubGlobal("fetch", f);
+  return f;
+}
+const entry = (subjectId = "reviewer", salesClosed = false) => <LocaleProvider><ProjectRequirements project={project}
+  tenant="store" routes={installedRoutes} subjectId={subjectId} credential="session" onBack={() => {}} onExpired={expire}
+  salesClosed={salesClosed} /></LocaleProvider>;
+const btn = (key: string) => document.querySelector<HTMLButtonElement>(`button[data-action="${key}"]`)!;
+const click = (key: string) => fireEvent.click(btn(key));
+const fill = (key: string, value: string) => fireEvent.change(document.querySelector(`[name="${key}"]`)!, { target: { value } });
+const state = (value: string) => waitFor(() => expect(document.querySelector("[data-requirement-state]")?.getAttribute("data-requirement-state")).toBe(value));
+async function select() {
+  fireEvent.click(await screen.findByRole("button", { name: row.title }));
+}
+function decide(action: string) {
+  click(action);
+  const confirm = document.querySelector<HTMLButtonElement>(`button[data-confirm="${action}"]`)!;
+  expect(confirm.disabled).toBe(true);
+  fill("requirement-reason", "Verified");
+  fireEvent.click(confirm);
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "reads only the chosen project and exact run on demand via $devops and clears on identity change", async (routes) => {
+    const cursor = row.id + "." + "e".repeat(64);
+    const f = service({ scope, items: [{ id: "other", name: "Other" }, project] }, { scope, items: [] }, { scope, items: [] },
+      { ...list, nextAfter: cursor }, list, list, draft, evidence, 403);
+    const view = (credential: string) => <LocaleProvider><DevOpsWorkspace routes={routes} tenant="store" credential={credential}
+      sessionId="session" version="1" git zot hosting canProvision salesClosed={false} /></LocaleProvider>;
+    const page = render(view("token"));
+    await screen.findByRole("option", { name: /Sales/ });
+    fill("project", "sales");
+    expect(f).toHaveBeenCalledTimes(3);
+    click("requirements");
+    await screen.findByText(row.title);
+    expect(f).toHaveBeenCalledTimes(4);
+    expect(f.mock.calls[3]?.[0]).toBe(routes.devops + root);
+    expect(f.mock.calls[3]?.[1]).toMatchObject({ method: "GET", cache: "no-store", headers: { Authorization: "Bearer token" } });
+    fireEvent.click(screen.getByRole("button", { name: /下一页|Next page/ }));
+    await screen.findByText(row.title);
+    expect(f.mock.calls[4]?.[0]).toBe(routes.devops + root + "?after=" + cursor);
+    fireEvent.click(screen.getByRole("button", { name: /上一页|Previous page/ }));
+    await select();
+    await state("DRAFT");
+    expect(f.mock.calls[6]?.[0]).toBe(routes.devops + root + "/freight");
+    expect(f).toHaveBeenCalledTimes(7);
+    click("change-evidence");
+    await waitFor(() => expect(document.querySelector("[data-flow-id]")?.getAttribute("data-flow-id")).toBe(change.runId));
+    expect(f.mock.calls[7]?.[0]).toBe(routes.devops + "projects/sales/changes/" + change.runId + "?pipelineId=shipping");
+    click("back-evidence");
+    click("APPROVE");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    page.rerender(view("another"));
+    expect(document.querySelector("dialog[open], [data-project-requirements]")).toBeNull();
+    expect(screen.queryByText(draft.design)).toBeNull();
+  });
+
+it("asks for linked requirements only on demand and returns to the same project change", async () => {
+  const page = { ...catalog, items: [changeRow] };
+  const f = service({ scope, items: [project] }, { scope, items: [] }, { scope, items: [] }, page, evidence, list, page, evidence);
+  render(<LocaleProvider><DevOpsWorkspace tenant="store" credential="session" sessionId="session"
+    version="1" git zot hosting canProvision salesClosed={false} /></LocaleProvider>);
+  await screen.findByRole("option", { name: /Sales/ });
+  click("project-changes");
+  await waitFor(() => expect(btn("related-requirements")).toBeTruthy());
+  expect(f).toHaveBeenCalledTimes(5);
+  click("related-requirements");
+  await screen.findByText(row.title);
+  expect(btn("new-requirement")).toBeNull();
+  expect(f.mock.calls[5]?.[0]).toBe(installedRoutes.devops + root + "?pipelineId=shipping&runId=" + change.runId);
+  click("back");
+  await waitFor(() => expect(document.querySelector("[data-flow-id]")?.getAttribute("data-flow-id")).toBe(change.runId));
+  expect(f.mock.calls.filter(([url]) => url.includes("/requirements"))).toHaveLength(1);
+});
+
+it("does not display evidence with a mismatched input digest", async () => {
+  const f = service(list, draft, { ...evidence, inputDigest: "sha256:" + "8".repeat(64) });
+  render(entry());
+  await select();
+  await state("DRAFT");
+  click("change-evidence");
+  await screen.findByText(/暂时无法读取内容/);
+  expect(document.querySelector("[data-flow-id]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(3);
+  click("back-evidence");
+  await state("DRAFT");
+});
+
+it("selects exact change references, excludes other runs of the same pipeline and saves only the chosen input", async () => {
+  const f = service({ ...base, items: [] }, catalog, draft);
+  render(entry("operator"));
+  await screen.findByText(/项目暂无需求/);
+  click("new-requirement");
+  click("SAVE");
+  expect(f).toHaveBeenCalledTimes(1);
+  for (const [name, value] of Object.entries({
+    "requirement-id": row.id, title: row.title, release: row.release, plannedAt: row.plannedAt.slice(0, 16),
+    design: draft.design, criteria: draft.criteria, risk: draft.risk
+  })) fill(name, value);
+  click("choose-changes");
+  const [first, second] = await screen.findAllByRole("checkbox") as HTMLInputElement[];
+  fireEvent.click(first!);
+  expect(second!.disabled).toBe(true);
+  click("apply-changes");
+  click("SAVE");
+  await state("DRAFT");
+  expect(JSON.parse(f.mock.calls[2]?.[1].body)).toEqual({ action: "SAVE", expectedVersion: 0, title: row.title,
+    release: row.release, plannedAt: row.plannedAt, design: draft.design, criteria: draft.criteria, risk: draft.risk, changes: [change] });
+  expect(btn("APPROVE").disabled).toBe(true);
+  expect(btn("RETURN").disabled).toBe(true);
+  expect(btn("DEFER").disabled).toBe(false);
+  expect(f.mock.calls[2]?.[1].headers["Idempotency-Key"]).toMatch(/^console-[a-f0-9]{32}$/);
+});
+
+it("keeps the draft after a duplicate ID and requires a new explicit submission", async () => {
+  const f = service(list, 409, { ...draft, id: "free", changes: [] });
+  render(entry("operator"));
+  await screen.findByText(row.title);
+  click("new-requirement");
+  for (const [name, value] of Object.entries({
+    "requirement-id": row.id, title: row.title, release: row.release, plannedAt: row.plannedAt.slice(0, 16),
+    design: draft.design, criteria: draft.criteria, risk: draft.risk
+  })) fill(name, value);
+  click("SAVE");
+  await screen.findByText(/已保留填写内容/);
+  expect(screen.getByDisplayValue(row.title)).toBeTruthy();
+  expect(document.querySelector("fieldset:disabled")).toBeNull();
+  fill("requirement-id", "free");
+  expect(f).toHaveBeenCalledTimes(2);
+  click("SAVE");
+  await state("DRAFT");
+  expect(f.mock.calls[2]?.[0]).toBe(installedRoutes.devops + root + "/free");
+  expect(f.mock.calls[1]?.[1].headers["Idempotency-Key"]).not.toBe(f.mock.calls[2]?.[1].headers["Idempotency-Key"]);
+});
+
+it.each([["RETURN", "RETURNED"], ["DEFER", "DEFERRED"]])("requires another draft after %s", async (action, next) => {
+  const f = service(list, draft, { ...reviewed, action, state: next }, { ...draft, version: 3 });
+  render(entry());
+  await select();
+  await state("DRAFT");
+  decide(action!);
+  await state(next!);
+  expect(btn("APPROVE")).toBeNull();
+  click("edit-requirement");
+  click("SAVE");
+  await state("DRAFT");
+  await waitFor(() => expect(document.querySelector("[data-requirement-version='3']")).toBeTruthy());
+  expect(JSON.parse(f.mock.calls[3]?.[1].body)).toMatchObject({ action: "SAVE", expectedVersion: 2 });
+});
+
+it("records review, acceptance and a defect on exact versions, with owner and actor names and read-only history", async () => {
+  const f = service(list, draft, reviewed, accepted, defect, accepted, defect, defect);
+  render(entry());
+  await select();
+  await state("DRAFT");
+  expect(btn("ACCEPT")).toBeNull();
+  decide("APPROVE");
+  await state("REVIEWED");
+  expect(screen.getByText("anna")).toBeTruthy();
+  expect(screen.getByText("lucy")).toBeTruthy();
+  decide("ACCEPT");
+  await state("ACCEPTED");
+  expect(btn("edit-requirement")).toBeNull();
+  decide("REPORT_DEFECT");
+  await state("DEFECT");
+  const writes = f.mock.calls.slice(2, 5).map(([, init]) => init);
+  expect(writes.map((init) => JSON.parse(init.body))).toEqual(["APPROVE", "ACCEPT", "REPORT_DEFECT"].map((action, i) =>
+    ({ action, expectedVersion: i + 1, reason: "Verified" })));
+  expect(new Set(writes.map((init) => init.headers["Idempotency-Key"])).size).toBe(3);
+  click("previous-version");
+  await state("ACCEPTED");
+  expect(btn("REPORT_DEFECT")).toBeNull();
+  expect(f.mock.calls[5]?.[0]).toMatch(/freight\?version=3$/);
+  click("next-version");
+  await state("DEFECT");
+  expect(btn("edit-requirement")).toBeNull();
+  expect(f.mock.calls[6]?.[0]).toMatch(/freight\?version=4$/);
+  click("refresh-requirement");
+  await state("DEFECT");
+  expect(btn("edit-requirement")).toBeTruthy();
+});
+
+it("keeps an outdated edit available to inspect without overwriting the next revision", async () => {
+  const f = service(list, draft, 409, reviewed);
+  render(entry());
+  await select();
+  await state("DRAFT");
+  click("edit-requirement");
+  fill("title", "Local draft");
+  click("SAVE");
+  await screen.findByText(/版本冲突/);
+  expect(screen.getByDisplayValue("Local draft")).toBeTruthy();
+  expect(btn("SAVE").disabled).toBe(true);
+  click("cancel-edit");
+  expect(btn("APPROVE").disabled).toBe(true);
+  expect(btn("edit-requirement")).toBeNull();
+  click("refresh-requirement");
+  await state("REVIEWED");
+  expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+it("blocks stale acceptance without advancing versions or claiming a deployment", async () => {
+  const f = service(list, reviewed, 409, { ...reviewed, changes: [] });
+  render(entry());
+  await select();
+  await state("REVIEWED");
+  decide("ACCEPT");
+  await screen.findByText(/版本冲突/);
+  expect(btn("ACCEPT").disabled).toBe(true);
+  expect(f).toHaveBeenCalledTimes(3);
+  click("refresh-requirement");
+  await state("REVIEWED");
+  expect(btn("ACCEPT").disabled).toBe(true);
+  expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+it.each([401, 403])("hides project records and decisions immediately after %i", async (code) => {
+  const f = service(list, draft, code);
+  render(entry());
+  await select();
+  await state("DRAFT");
+  decide("RETURN");
+  await screen.findByText(/无法访问此项目/);
+  expect(screen.queryByText("internal details")).toBeNull();
+  expect(document.querySelector("dialog[open], [data-requirement-state]")).toBeNull();
+  expect(screen.queryByText(draft.design)).toBeNull();
+  expect(f).toHaveBeenCalledTimes(3);
+  expect(expire).toHaveBeenCalledTimes(code === 401 ? 1 : 0);
+});
+
+it("prevents writes after sales close, including a dialog opened before the change", async () => {
+  const f = service(list, draft);
+  const page = render(entry());
+  await select();
+  await state("DRAFT");
+  click("DEFER");
+  page.rerender(entry("reviewer", true));
+  expect(document.querySelector("dialog[open]")).toBeNull();
+  expect(btn("edit-requirement")).toBeNull();
+  expect(btn("DEFER")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(2);
+});
+
+it("reuses one intent key only for a retry of the same draft", async () => {
+  const f = service(list, draft, 503, { ...draft, version: 2, title: "Changed" });
+  render(entry("operator"));
+  await select();
+  await state("DRAFT");
+  click("edit-requirement");
+  fill("title", "Changed");
+  click("SAVE");
+  await screen.findByText(/提交结果暂时/);
+  click("SAVE");
+  await waitFor(() => expect(document.querySelector("[data-requirement-version='2']")).toBeTruthy());
+  expect(f.mock.calls[2]?.[1].headers["Idempotency-Key"]).toBe(f.mock.calls[3]?.[1].headers["Idempotency-Key"]);
+  expect(JSON.parse(f.mock.calls[3]?.[1].body)).toMatchObject({ title: "Changed", changes: [change], expectedVersion: 1 });
+});
+
+it("validates UTC, Unicode, IDs, unique pipelines, evidence scope and response state", async () => {
+  expect(validText("title", "𠮷".repeat(120))).toBe(true);
+  expect(validText("title", "𠮷".repeat(121))).toBe(false);
+  expect(validText("design", "x\ny")).toBe(true);
+  expect(validText("release", "x\ny")).toBe(false);
+  expect(validText("criteria", "x\t")).toBe(false);
+  expect(validRequirementId("-x")).toBe(false);
+  expect(validRequirementId("a".repeat(49))).toBe(false);
+  expect(planTime("2026-02-29T01:00")).toBeUndefined();
+  expect(planTime("2000-02-29T01:00")).toBe("2000-02-29T01:00:00Z");
+  const client = requirementsClient("store", "sales", "subject", installedRoutes);
+  const signal = new AbortController().signal;
+  const bad = [{ scope: { tenantId: "foreign" } }, { projectId: "other" }, { id: "other" }, { owner: "someone" },
+    { state: "ACCEPTED" }, { risk: "low" }, { changes: [change, change] }, { reason: "unexpected" }, { version: 0 },
+    { actors: [{ id: "elsewhere", username: "alice" }] }, { changes: [{ ...change, inputDigest: "" }] },
+    { changes: Array.from({ length: 9 }, (_, i) => ({ ...change, pipelineId: "shipping-" + i })) },
+    { ...accepted, changes: [] }, { ...reviewed, actor: draft.owner, actors: draft.actors }];
+  const f = service(...bad.map((patch) => ({ ...draft, ...patch })), draft, { ...list, items: [row, row] });
+  await expect(client.list("abc", undefined, signal)).rejects.toThrow();
+  await expect(client.get("../x", undefined, signal)).rejects.toThrow();
+  for (let i = 0; i < bad.length; i++) await expect(client.get("freight", undefined, signal)).rejects.toThrow();
+  await expect(client.get("freight", 2, signal)).rejects.toThrow();
+  await expect(client.list(undefined, undefined, signal)).rejects.toThrow();
+  expect(f).toHaveBeenCalledTimes(bad.length + 2);
+});

@@ -147,6 +147,10 @@ function checkDelivery(item: Delivery, tenant: string, project: string, pipeline
 
 export type ProjectChange = Pick<ChangeFlow, "runId" | "changeNumber" | "headCommit" | "revisionDigest" | "checkState" |
   "startedAt" | "updatedAt" | "replayOfRunId"> & { pipelineId: string; repositoryBindingId: string; inputDigest: string };
+export type ChangeReference = Pick<ProjectChange, "pipelineId" | "runId" | "inputDigest">;
+export function validReference(ref: ChangeReference) {
+  return !!ref && valid(pipelineID, ref.pipelineId) && valid(run, ref.runId) && valid(digest, ref.inputDigest);
+}
 export type ChangeFilters = { q: string; status: ChangeFlow["checkState"] | ""; pipelineId: string };
 type ChangeScope = { scope: { tenantId: string }; projectId: string };
 export type ChangePage = ChangeScope & { items: ProjectChange[]; nextAfter?: string };
@@ -163,9 +167,9 @@ function instant(value: string) {
 }
 
 function checkChange(row: ProjectChange) {
-  if (!valid(pipelineID, row.pipelineId) || !valid(pipelineID, row.repositoryBindingId) || !valid(run, row.runId) ||
+  if (!validReference(row) || !valid(pipelineID, row.repositoryBindingId) ||
       !positive(row.changeNumber) || !valid(commit, row.headCommit) || !valid(digest, row.revisionDigest) ||
-      !valid(digest, row.inputDigest) || !states.includes(row.checkState) || !timestamp(row.startedAt) || !timestamp(row.updatedAt) ||
+      !states.includes(row.checkState) || !timestamp(row.startedAt) || !timestamp(row.updatedAt) ||
       (row.replayOfRunId !== undefined && (!valid(run, row.replayOfRunId) || row.replayOfRunId === row.runId))) reject();
 }
 
@@ -249,21 +253,23 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
       }
       return page;
     },
-    async change(project: string, row: ProjectChange, signal: AbortSignal) {
-      if (!tenant || !valid(pipelineID, project)) reject();
-      checkChange(row);
+    async change(project: string, row: ProjectChange | ChangeReference, signal: AbortSignal) {
+      if (!tenant || !valid(pipelineID, project) || !validReference(row)) reject();
+      if ("repositoryBindingId" in row) checkChange(row);
       const detail = await read<ChangeEvidence>("projects/" + project + "/changes/" + row.runId +
         "?pipelineId=" + encodeURIComponent(row.pipelineId), signal);
       const { flow, delivery, target } = detail;
       // A check can progress after the list was read. Only immutable source evidence joins the two reads.
       if (detail.scope.tenantId !== tenant || detail.projectId !== project || detail.pipelineId !== row.pipelineId ||
-          detail.repositoryBindingId !== row.repositoryBindingId || detail.inputDigest !== row.inputDigest ||
-          flow.runId !== row.runId || flow.headCommit !== row.headCommit || flow.changeNumber !== row.changeNumber ||
+          detail.inputDigest !== row.inputDigest || flow.runId !== row.runId) reject();
+      checkChange({ ...flow, pipelineId: detail.pipelineId, repositoryBindingId: detail.repositoryBindingId, inputDigest: detail.inputDigest });
+      if ("repositoryBindingId" in row && (detail.repositoryBindingId !== row.repositoryBindingId ||
+          flow.headCommit !== row.headCommit || flow.changeNumber !== row.changeNumber ||
           flow.revisionDigest !== row.revisionDigest || flow.replayOfRunId !== row.replayOfRunId ||
-          instant(row.startedAt) !== instant(flow.startedAt)) reject();
+          instant(row.startedAt) !== instant(flow.startedAt))) reject();
       checkTarget(target);
       if (delivery !== undefined) {
-        checkDelivery(delivery, tenant, project, row.pipelineId, row.revisionDigest, target);
+        checkDelivery(delivery, tenant, project, row.pipelineId, flow.revisionDigest, target);
         if (delivery.candidate.runId !== row.runId || delivery.candidate.inputDigest !== row.inputDigest ||
             (delivery.artifact && delivery.artifact.input.inputDigest !== row.inputDigest)) reject();
       }

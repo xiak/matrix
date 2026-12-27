@@ -296,20 +296,23 @@
   .workspace .lookup > :first-child { flex-basis: 9rem; }
   .workspace .resources { gap: .5rem 1rem; }
 }
-@container (max-width: 38rem) {
+@container (max-width: 51rem) {
   .masthead > button { margin-inline-start: auto; }
   .projectActions {
     order: 3;
     width: 100%;
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: .375rem;
   }
   .projectActions button { padding-inline: .25rem; min-height: 2.5rem; line-height: 1.25; text-wrap: balance; }
 }
-@container (max-width: 30rem) {
+@container (max-width: 36rem) {
   .projectActions button svg { display: none; }
   .projectActions button { font-size: var(--xiak-font-size-small); }
+}
+@container (max-width: 26rem) {
+  .projectActions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container (max-width: 25rem) {
   .panel > .header .lookup button span, .full { display: none; }

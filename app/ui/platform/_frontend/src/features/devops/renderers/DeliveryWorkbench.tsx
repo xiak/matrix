@@ -146,8 +146,9 @@ function focusStage(flow: ChangeFlow) {
 
 type ProjectReview = {
   evidence: ChangeEvidence; stage?: Stage["key"];
-  choose: (stage: Stage["key"]) => void;
-  openPipeline: () => void;
+  choose?: (stage: Stage["key"]) => void;
+  openPipeline?: () => void;
+  related?: () => void;
 };
 type DetailProps = Pick<Props, "readLog" | "onExpired" | "pending"> & (
   | (Pick<Props, "timeline" | "entry" | "onRollback"> & { flow: ChangeFlow; item?: Delivery; review?: never })
@@ -249,7 +250,7 @@ export function RunDetails(props: DetailProps) {
       </details>
       {!pending && <RunLog runId={flow.runId} readLog={readLog} onExpired={onExpired} />}
     </div>
-    {review && <Button data-action="open-pipeline" size="small" variant="secondary"
+    {review?.openPipeline && <Button data-action="open-pipeline" size="small" variant="secondary"
       onClick={review.openPipeline}>{changes("openPipeline")}</Button>}
   </>;
   return <section ref={detail} className={styles.detail} data-flow-id={flow.runId} aria-label={t("runDetails")}
@@ -260,6 +261,8 @@ export function RunDetails(props: DetailProps) {
       <Outcome value={status} />
       <code title={flow.headCommit}><GitCommitHorizontal aria-hidden />{flow.headCommit.slice(0, 12)}</code>
       <time dateTime={flow.updatedAt}>{t("updated")} {date(flow.updatedAt)}</time>
+      {review?.related && <Button data-action="related-requirements" size="small" variant="secondary"
+        onClick={review.related}>{changes("related")}</Button>}
     </div>
     {flow.reason && <p className={styles.reason} role="status">{t(`reasons.${flow.reason}`)}</p>}
     {review && !item && flow.checkState === "SUCCEEDED" && !flow.reason &&

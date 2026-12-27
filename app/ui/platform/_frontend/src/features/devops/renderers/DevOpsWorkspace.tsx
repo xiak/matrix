@@ -2,12 +2,12 @@
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Boxes, ClipboardCheck, GitBranch, GitPullRequest, Layers3, Plus, RefreshCw, Server, Workflow } from "lucide-react";
+import { Boxes, ClipboardCheck, FileText, GitBranch, GitPullRequest, Layers3, Plus, RefreshCw, Server, Workflow } from "lucide-react";
 import { NativeSelect, Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { namePattern, setupClient, type Directory } from "../repositories/provisioning";
-import { type DeliveryRoutes, installedRoutes } from "../repositories/delivery";
+import { type ChangeReference, type DeliveryRoutes, installedRoutes } from "../repositories/delivery";
 import type { ReviewLink } from "../repositories/releaseFlow";
 import PipelineConsole from "./PipelineConsole";
 import { projectChanges, useChangeNavigation } from "./changeNavigation";
@@ -16,9 +16,10 @@ import styles from "./PipelineConsole.module.css";
 const ReleaseComposer = lazy(() => import("./ReleaseComposer"));
 const ProjectReview = lazy(() => import("./ReleaseComposer").then((module) => ({ default: module.ProjectReview })));
 const ProjectChanges = lazy(() => import("./ProjectChanges"));
+const ProjectRequirements = lazy(() => import("./ProjectRequirements"));
 type View = "overview" | "pipelines" | "environments";
 type WorkspaceProps = {
-  sessionId?: string;
+  sessionId?: string; subjectId?: string;
   view?: View; changeView?: (view: View) => void;
   routes?: DeliveryRoutes; tenant: string; credential: string; version: string; salesClosed: boolean;
   git: boolean; zot: boolean; hosting: boolean; canProvision: boolean;
@@ -30,12 +31,14 @@ const failure = (error: unknown): Failure => error instanceof HttpProblem
   : "unavailable";
 
 export default function DevOpsWorkspace(props: WorkspaceProps) {
-  return <Workspace key={JSON.stringify([props.tenant, props.credential, props.sessionId, props.routes?.devops])} {...props} />;
+  return <Workspace key={JSON.stringify([props.tenant, props.credential, props.sessionId, props.subjectId, props.routes?.devops])} {...props} />;
 }
 
-function Workspace({ view = "overview", changeView, routes = installedRoutes, tenant, credential, version, salesClosed, git, zot, hosting, canProvision, sessionId }: WorkspaceProps) {
+function Workspace({ view = "overview", changeView, routes = installedRoutes, tenant, credential, version, salesClosed, git, zot, hosting, canProvision, sessionId, subjectId }: WorkspaceProps) {
   const t = useTranslations("PipelineConsole");
   const changes = useTranslations("ProjectChanges");
+  const requirements = useTranslations("Requirements");
+  const [planning, setPlanning] = useState<{ project: string; linked?: ChangeReference }>();
   const { location, visit } = useChangeNavigation(sessionId && JSON.stringify([tenant, sessionId, routes.devops]));
   const composer = useTranslations("ReleaseFlow");
   const [releasePage, setReleasePage] = useState<"compose" | "review" | ReviewLink>();
@@ -119,11 +122,19 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   };
   const active = Boolean(directory?.projects.length);
   const selected = directory?.projects.find((p) => p.id === project);
+  if (planning?.project === project && selected && view !== "environments") {
+    return <Suspense fallback={<p role="status">{t("loadingWorkspace")}</p>}>
+      <ProjectRequirements key={project} project={selected} routes={routes} tenant={tenant} credential={credential}
+        subjectId={subjectId} salesClosed={salesClosed} linked={planning.linked}
+        onBack={() => setPlanning(undefined)} onExpired={() => expire(credential)} />
+    </Suspense>;
+  }
   if (location && directory && view !== "environments" && (!selected || location.mode === "changes")) {
     const back = () => { if (selected) setProject(selected.id); visit(undefined, true); };
     if (!selected) return <><Button onClick={back}>{changes("back")}</Button><Alert status="warning">{t("denied")}</Alert></>;
     return <Suspense fallback={<p role="status">{t("loadingWorkspace")}</p>}>
       <ProjectChanges key={project} routes={routes} tenant={tenant} credential={credential} directory={directory}
+        onRelated={({ pipelineId, runId, inputDigest }) => setPlanning({ project, linked: { pipelineId, runId, inputDigest } })}
         location={location} visit={visit} onBack={back} onExpired={() => expire(credential)} />
     </Suspense>;
   }
@@ -173,6 +184,9 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           onClick={() => { if (location) { setProject(project); visit(undefined); } changeView(tab); }}>{t(`views.${tab}`)}</Button>)}
       </nav>}
       {selected && view !== "environments" && <div className={styles.projectActions}>
+        <Button data-action="requirements" size="small" variant="secondary"
+          disabled={opening} onClick={() => setPlanning({ project })}>
+          <FileText aria-hidden />{requirements("title")}</Button>
         <Button data-action="project-changes" size="small" variant="secondary" disabled={opening}
           onClick={() => visit(location ? { ...location, mode: "changes" } : projectChanges(project), true)}>
           <GitPullRequest aria-hidden />{changes("title")}</Button>

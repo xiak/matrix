@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ArrowLeft, GitPullRequest, ListRestart, RefreshCw } from "lucide-react";
 import { Alert, Button, EmptyState, NativeSelect, SearchInput, Spinner, TablePagination } from "@ui/xiak";
-import { HttpProblem } from "@/infrastructure/http/jsonRequest";
+import { useProjectRead } from "./useProjectRead";
 import {
   deliveryClient, states, validSearch, type ChangeEvidence, type ChangeFilters, type ChangePage,
   type DeliveryRoutes, type ProjectChange
@@ -16,50 +16,10 @@ import styles from "./DeliveryWorkbench.module.css";
 
 type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; directory: Directory;
-  location: ChangeLocation; visit: Visit; onBack(): void; onExpired(): void;
+  location: ChangeLocation; visit: Visit; onBack(): void; onExpired(): void; onRelated(row: ProjectChange): void;
 };
 type Client = ReturnType<typeof deliveryClient>;
-type Failure = "denied" | "missing" | "changed" | "unavailable";
-type Result<T> = { data: T; error?: never } | { data?: never; error: Failure };
-
-// A result belongs to exactly one request. The render that changes selection
-// hides the old evidence immediately, even before effect cleanup cancels I/O.
-function useChangeRead<T>(request: (signal: AbortSignal) => Promise<T>, onExpired: () => void,
-  accept?: (result: Result<T>) => void, delay = 0, revision = 0) {
-  const [response, setResponse] = useState<{ request: typeof request; result: Result<T>; revision: number }>();
-  const finish = useEffectEvent((result: Result<T>, source: typeof request, version: number) => {
-    if (request !== source || revision !== version) return;
-    setResponse({ request, result, revision });
-    accept?.(result);
-  });
-  const expire = useEffectEvent(onExpired);
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    let deadline: ReturnType<typeof setTimeout> | undefined;
-    async function read() {
-      deadline = setTimeout(() => {
-        controller.abort();
-        finish({ error: "unavailable" }, request, revision);
-      }, 15000);
-      try {
-        const data = await request(signal);
-        if (!signal.aborted) finish({ data }, request, revision);
-      } catch (error) {
-        if (signal.aborted) return;
-        const status = error instanceof HttpProblem ? error.status : 0;
-        finish({ error: status === 401 || status === 403 ? "denied" :
-          status === 404 ? "missing" : status === 409 ? "changed" : "unavailable" }, request, revision);
-        if (status === 401) expire();
-      } finally { clearTimeout(deadline); }
-    }
-    const timer = setTimeout(read, delay);
-    return () => { clearTimeout(timer); clearTimeout(deadline); controller.abort(); };
-  }, [request, delay, revision]);
-  return response?.request === request && response.revision === revision ? response.result : undefined;
-}
-
-export default function ProjectChanges({ routes, tenant, credential, directory, location, visit, onBack, onExpired }: Props) {
+export default function ProjectChanges({ routes, tenant, credential, directory, location, visit, onBack, onExpired, onRelated }: Props) {
   const t = useTranslations("ProjectChanges");
   const labels = useTranslations("PipelineConsole");
   const locale = useLocale();
@@ -72,7 +32,7 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
   const request = useMemo(() => (signal: AbortSignal) =>
     client.changes(project, { q, pipelineId, status }, after, signal),
   [client, project, q, pipelineId, status, after]);
-  const result = useChangeRead<ChangePage>(request, onExpired, ({ data, error }) => {
+  const result = useProjectRead<ChangePage>(request, onExpired, ({ data, error }) => {
     if (error === "changed" && after) {
       setCursorReset(true);
       visit({ ...location, cursors: [] });
@@ -187,24 +147,24 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
                 onClick: () => { if (page.nextAfter) browse([...cursors, page.nextAfter]); } }} />
           </div>
           {selected ? <Evidence key={selected.runId} row={selected} location={location} visit={visit}
-            onExpired={onExpired} client={client} /> :
+            onExpired={onExpired} client={client} onRelated={onRelated} /> :
             <EmptyState compact title={t("unselected")} description={t("choose")} />}
         </div>}
     </div>
   </section>;
 }
 
-function Evidence({ row, location, visit, client, onExpired }: Pick<Props, "location" | "visit" | "onExpired"> &
+function Evidence({ row, location, visit, client, onExpired, onRelated }: Pick<Props, "location" | "visit" | "onExpired" | "onRelated"> &
   { row: ProjectChange; client: Client }) {
   const t = useTranslations("PipelineConsole");
   const changes = useTranslations("ProjectChanges");
   const { project, selection } = location;
   const request = useMemo(() => (signal: AbortSignal) => client.change(project, row, signal), [client, project, row]);
-  const result = useChangeRead<ChangeEvidence>(request, onExpired);
+  const result = useProjectRead<ChangeEvidence>(request, onExpired);
   if (!result) return <div className={styles.wait} role="status"><Spinner />{t("loading")}</div>;
   if (!result.data) return <Alert status="warning">{result.error === "changed" ? changes("changed") : t(result.error)}</Alert>;
   return <RunDetails pending={false} readLog={client.log} onExpired={onExpired}
-    review={{ evidence: result.data, stage: selection?.stage,
+    review={{ evidence: result.data, stage: selection?.stage, related: () => onRelated(row),
       choose: (stage) => visit({ ...location, selection: { pipelineId: row.pipelineId, runId: row.runId, stage } }),
       openPipeline: () => visit({ ...location, mode: "pipeline" }, true) }} />;
 }
