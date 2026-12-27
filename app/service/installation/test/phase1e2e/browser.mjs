@@ -66,6 +66,68 @@ async function inspectDelivery(region, response, expected) {
   return timeline;
 }
 
+// The installation administrator can inspect the installed package, but
+// only a tenant principal may enter the product. Keep the disposable account
+// in the private retention directory across detach, restart and reattachment.
+async function enterDelivery(phase) {
+  phase("tenant-identity");
+  const file = path.join(path.dirname(retentionPath), "delivery-user.json");
+  if (process.env.MATRIX_CONSOLE_ACTION === "create") {
+    const identity = await page.evaluate(async () => {
+      const transport = { "Matrix-Browser-Transport": "cookie" };
+      const session = await (await fetch("/api/iam/v1/auth/browser-session", { headers: transport })).json();
+      const admin = { ...transport, Authorization: "MatrixSession " + session.browserCredential };
+      const request = async (route, payload, status, headers = admin) => {
+        const response = await fetch("/api/iam/v1/" + route, {
+          method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+          credentials: headers === admin ? "same-origin" : "omit", body: JSON.stringify(payload)
+        });
+        if (response.status !== status) throw new Error("tenant enrollment failed");
+        return response.json();
+      };
+      const random = () => "Mx1!" + crypto.randomUUID() + "-z9Q";
+      const initial = random(), password = random();
+      const account = await request("users", { loginName: "delivery", displayName: "Delivery operator",
+        initialPassword: initial, permissionBoundary: null, requestId: "delivery-create-user" }, 201);
+      const loginName = account.loginName + "@" + account.accountId;
+      const first = await request("auth/login", { loginName, password: initial, requestId: "delivery-user-first" }, 200, {});
+      await request("auth/password", { currentPassword: initial, newPassword: password, requestId: "delivery-user-change" },
+        200, { Authorization: "Bearer " + first.credential });
+      const grant = await request("policy-attachments", { target: { kind: "USER", id: account.id },
+        policyId: "system.account-administrator", policyResourceVersion: 1, requestId: "delivery-account-grant" }, 200);
+      if (grant.accountId !== account.accountId || grant.target.id !== account.id) throw new Error("invalid tenant grant");
+      return { loginName, password, id: account.id };
+    });
+    await writeFile(file, JSON.stringify(identity), { flag: "wx", mode: 0o600 });
+  }
+  const source = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  let identity;
+  try {
+    const info = await source.stat();
+    assert.ok(info.isFile() && info.uid === process.getuid() && (info.mode & 0o777) === 0o600 && info.size < 4096);
+    identity = JSON.parse(await source.readFile("utf8"));
+  } finally { await source.close(); }
+  phase("tenant-login");
+  await page.context().clearCookies();
+  await page.goto(origin + "/console/");
+  await page.locator("#login-name").fill(identity.loginName);
+  await page.locator("#login-password").fill(identity.password);
+  await page.getByRole("button", { name: "登录控制台", exact: true }).click();
+  await page.locator("#login-form").waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(async () => {
+    const response = await fetch("/api/iam/v1/auth/browser-session", { headers: { "Matrix-Browser-Transport": "cookie" } });
+    return (await response.json()).session.principalId;
+  }), identity.id);
+  phase("tenant-directory");
+  await openDeliveryProduct(page);
+}
+
+async function openDeliveryProduct(target) {
+  await target.locator('a[href="/console/?view=products"]:visible').first().click();
+  await target.waitForURL(origin + "/console/?view=products");
+  await target.locator('main a[href="/console/?service=devops"]:visible').first().click();
+  await target.waitForURL((url) => url.searchParams.get("service") === "devops");
+}
 async function openInstalledProducts() {
   await page.locator('a[href="/console/?view=products"]:visible').first().click();
   await page.waitForURL(origin + "/console/?view=products");
@@ -640,9 +702,8 @@ try {
         };
         report.execution.consoleRequests = calls;
         page.on("response", observe);
+        await enterDelivery(phase);
         phase("open");
-        await page.getByRole("button", { name: title }).click();
-        await page.waitForURL((url) => url.searchParams.get("service") === "devops");
         if (process.env.MATRIX_CONSOLE_ACTION === "create") {
           phase("enable-product");
           await page.locator('input[name="project-name"]').fill("phase1-project");
@@ -867,8 +928,7 @@ try {
           const second = await page.context().newPage();
           try {
             await second.goto(origin+"/console/");
-            await signedIn(second).waitFor();
-            await second.getByRole("button",{name:title}).click();
+            await openDeliveryProduct(second);
             const prepare = async (p) => {
               const region = p.getByRole("region",{name:title});
               await region.locator('select[name="pipeline"]').selectOption("phase1-pipeline");
@@ -930,8 +990,8 @@ try {
         const digest = process.env.MATRIX_VERIFY_LEDGER;
         assert.match(digest, /^sha256:[a-f0-9]{64}$/);
         const title = /流水线控制台|Pipeline console/;
+        await enterDelivery((value) => { report.execution.ledgerStage = value; });
         report.execution.ledgerStage = "open";
-        await page.getByRole("button", { name: title }).click();
         const workspace = page.getByRole("region", { name: title });
         report.execution.ledgerStage = "select-pipeline";
         assert.equal(await page.locator('input[name="project-name"]').count(),0);
