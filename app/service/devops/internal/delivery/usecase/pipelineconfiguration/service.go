@@ -171,6 +171,15 @@ func (usecase *Usecase) CreateProject(
 			if found {
 				return devopsv1.DevOpsProject{}, ErrAlreadyExists
 			}
+			if limit := usecase.config.ProjectLimitPerTenant; limit != 0 {
+				full, err := tx.ProjectCapacityReached(ctx, limit)
+				if err != nil {
+					return devopsv1.DevOpsProject{}, err
+				}
+				if full {
+					return devopsv1.DevOpsProject{}, ErrProjectCapacityExceeded
+				}
+			}
 			return domain.NewDevOpsProject(command.Request, tenantScope(command.Authorization), now)
 		},
 		result: projectResult,

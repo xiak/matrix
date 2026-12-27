@@ -4147,6 +4147,16 @@
           "422": {
             "$ref": "#/components/responses/ProblemResponse"
           },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Tenant project capacity is exhausted. A quota change is required before retrying."
+          },
           "500": {
             "$ref": "#/components/responses/ProblemResponse"
           },

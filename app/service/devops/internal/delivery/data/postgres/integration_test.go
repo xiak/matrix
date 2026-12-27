@@ -1488,6 +1488,77 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		WHERE tenant_id = 'tenant-one' AND id = $1`, connectionID); err != nil {
 		t.Fatalf("restore exact source endpoint after negative gate: %v", err)
 	}
+	assertConcurrentProjectAdmission(t, ctx, admin, repository)
+}
+
+func assertConcurrentProjectAdmission(t *testing.T, ctx context.Context, admin *pgx.Conn, repository *devopspostgres.ControlPlaneRepository) {
+	t.Helper()
+	service, err := pipelineconfiguration.NewUsecase(repository, pipelineconfiguration.Config{
+		ProjectLimitPerTenant: 1, MaxTransactionAttempts: 5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		command pipelineconfiguration.CreateProjectCommand
+		project pipelineconfiguration.Result[devopsv1.DevOpsProject]
+		err     error
+	}
+	tenants := []devopsv1.TenantID{"store-alpha", "store-beta"}
+	const candidates = 4
+	start := make(chan struct{})
+	results := make(chan result, len(tenants)*candidates)
+	for _, tenant := range tenants {
+		for i := range candidates {
+			id := devopsv1.ResourceID(fmt.Sprintf("checkout-%d", i))
+			command := pipelineconfiguration.CreateProjectCommand{
+				Authorization:  authForTenant(tenant, iamv1.ActionDevOpsProjectCreate, iamv1.ResourceDevOpsProject, id),
+				Request:        devopsv1.CreateDevOpsProjectRequest{ID: id, Name: string(id)},
+				IdempotencyKey: "open-" + string(id),
+			}
+			go func() {
+				<-start
+				project, err := service.CreateProject(ctx, command)
+				results <- result{command, project, err}
+			}()
+		}
+	}
+	close(start)
+	winners := map[devopsv1.TenantID]result{}
+	for range cap(results) {
+		r := <-results
+		tenant := r.command.Authorization.TenantID
+		if errors.Is(r.err, pipelineconfiguration.ErrProjectCapacityExceeded) {
+			continue
+		}
+		if r.err != nil || r.project.Replayed || r.project.Value.Metadata.Scope.TenantID != tenant ||
+			r.project.Value.Metadata.ID != r.command.Request.ID {
+			t.Fatalf("unexpected project admission for %s: %+v", tenant, r)
+		}
+		if _, duplicate := winners[tenant]; duplicate {
+			t.Fatalf("tenant %s obtained a second project", tenant)
+		}
+		winners[tenant] = r
+	}
+	for _, tenant := range tenants {
+		win, ok := winners[tenant]
+		if !ok {
+			t.Fatalf("no project admitted for %s", tenant)
+		}
+		replay, err := service.CreateProject(ctx, win.command)
+		if err != nil || !replay.Replayed || replay.Value != win.project.Value {
+			t.Fatalf("replay at capacity for %s: %#v %v", tenant, replay, err)
+		}
+		var projects, receipts, events int
+		err = admin.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM delivery.projects WHERE tenant_id=$1),
+			(SELECT count(*) FROM delivery.mutations WHERE tenant_id=$1),
+			(SELECT count(*) FROM delivery.audit_outbox WHERE tenant_id=$1)`, tenant).Scan(&projects, &receipts, &events)
+		if err != nil || projects != 1 || receipts != 1 || events != 1 {
+			t.Fatalf("%s at capacity projects=%d receipts=%d events=%d: %v", tenant, projects, receipts, events, err)
+		}
+	}
+	t.Logf("tenant admission: %d attempts, %d projects, one receipt and one audit event per tenant", cap(results), len(winners))
 }
 
 func assertSourceFetcherAuthorityAndHeartbeat(
@@ -2683,8 +2754,8 @@ func claimExpectedCheckReport(
 		command.BuildReceipt.RunID != command.Lease.Run.ID ||
 		command.BuildReceipt.InputDigest != command.Lease.Run.InputDigest {
 		t.Fatalf(
-			"claim REPORT run=%s returned %#v found=%t err=%v",
-			expectedRunID, command, found, err,
+			"claim REPORT run=%s mode=%s returned run=%s mode=%s found=%t err=%v",
+			expectedRunID, expectedMode, command.Lease.Run.ID, command.Lease.Mode, found, err,
 		)
 	}
 	return command

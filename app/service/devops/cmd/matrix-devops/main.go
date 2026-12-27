@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,6 +29,7 @@ import (
 )
 
 const (
+	projectLimitEnvironment          = "MATRIX_DEVOPS_PROJECT_LIMIT_PER_TENANT"
 	databaseDSNFileEnvironment       = "MATRIX_DEVOPS_DATABASE_DSN_FILE"
 	iamEndpointEnvironment           = "MATRIX_DEVOPS_IAM_ENDPOINT"
 	serviceCredentialFileEnvironment = "MATRIX_DEVOPS_SERVICE_CREDENTIAL_FILE"
@@ -36,6 +38,7 @@ const (
 )
 
 type configuration struct {
+	projectLimitPerTenant uint32
 	databaseDSNFile       string
 	iamEndpoint           string
 	serviceCredentialFile string
@@ -102,7 +105,9 @@ func run(ctx context.Context) error {
 	}
 	closed := os.Getenv("MATRIX_PRODUCT_SALES_CLOSED") != ""
 	workflow, err := pipelineconfiguration.NewUsecase(
-		repository, pipelineconfiguration.Config{SalesClosed: closed, MaxTransactionAttempts: 5},
+		repository, pipelineconfiguration.Config{
+			SalesClosed: closed, MaxTransactionAttempts: 5, ProjectLimitPerTenant: config.projectLimitPerTenant,
+		},
 	)
 	if err != nil {
 		return err
@@ -168,6 +173,13 @@ func loadConfiguration() (configuration, error) {
 		config.serviceCredentialFile == "" || config.webhookSecretRoot == "" ||
 		config.listenAddress == "" {
 		return configuration{}, errors.New("DevOps process configuration is incomplete")
+	}
+	if raw, configured := os.LookupEnv(projectLimitEnvironment); configured {
+		limit, err := strconv.ParseUint(raw, 10, 32)
+		if err != nil || limit == 0 || strconv.FormatUint(limit, 10) != raw {
+			return configuration{}, errors.New("DevOps tenant project limit is invalid")
+		}
+		config.projectLimitPerTenant = uint32(limit)
 	}
 	return config, nil
 }

@@ -95,6 +95,24 @@ func TestHandlerCreatesProjectWithExactIAMAuthorityAndNoCallerTenant(t *testing.
 	}
 }
 
+func TestProjectQuotaIsNotATransientQueueFailure(t *testing.T) {
+	workflow := newFakeWorkflow(t)
+	workflow.err = pipelineconfiguration.ErrProjectCapacityExceeded
+	handler := mustHandler(t, &fakeAuthorizer{}, workflow)
+	request := jsonRequest(t, http.MethodPost, "/v1/projects", devopsv1.CreateDevOpsProjectRequest{
+		ID: "project-two", Name: "project-two",
+	})
+	request.Header.Set("Authorization", "Bearer caller-credential")
+	request.Header.Set("Idempotency-Key", "create-project-two")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	assertProblem(t, response, http.StatusTooManyRequests, devopsv1.ErrorResourceExhausted)
+	var problem devopsv1.Problem
+	if err := json.Unmarshal(response.Body.Bytes(), &problem); err != nil || problem.Retryable || response.Header().Get("Retry-After") != "" {
+		t.Fatalf("quota failure must not cause automatic retries: %s", response.Body)
+	}
+}
+
 func TestHandlerRequiresMissingIfMatchAs428AndBindsUpdateVersion(t *testing.T) {
 	authorizer := &fakeAuthorizer{}
 	workflow := newFakeWorkflow(t)

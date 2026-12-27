@@ -31,6 +31,14 @@ func TestPipelineConfigurationJourneyIsAtomicIdempotentAndSnapshotBound(t *testi
 	if err != nil || project.Replayed {
 		t.Fatalf("create project=%#v err=%v", project, err)
 	}
+	usecase.config.ProjectLimitPerTenant = 1
+	another := CreateProjectCommand{
+		Authorization: authorization(iamv1.ActionDevOpsProjectCreate, iamv1.ResourceDevOpsProject, "project-two"),
+		Request:       devopsv1.CreateDevOpsProjectRequest{ID: "project-two", Name: "project-two"}, IdempotencyKey: "create-project-two",
+	}
+	if _, err := usecase.CreateProject(ctx, another); !errors.Is(err, ErrProjectCapacityExceeded) {
+		t.Fatalf("new project above tenant limit: %v", err)
+	}
 	usecase.config.SalesClosed = true
 	if _, err := usecase.CreateProject(ctx, CreateProjectCommand{
 		Authorization: authorization(iamv1.ActionDevOpsProjectCreate, iamv1.ResourceDevOpsProject, projectRequest.ID),
@@ -412,6 +420,9 @@ func (tx *memoryTransaction) TransactionTime(context.Context) (time.Time, error)
 func (tx *memoryTransaction) FindMutation(_ context.Context, fingerprint string) (StoredMutation, bool, error) {
 	v, ok := tx.repository.state.mutations[fingerprint]
 	return v, ok, nil
+}
+func (tx *memoryTransaction) ProjectCapacityReached(_ context.Context, limit uint32) (bool, error) {
+	return limit != 0 && uint64(len(tx.repository.state.projects)) >= uint64(limit), nil
 }
 func (tx *memoryTransaction) LoadProject(_ context.Context, id devopsv1.ResourceID) (devopsv1.DevOpsProject, bool, error) {
 	v, ok := tx.repository.state.projects[id]

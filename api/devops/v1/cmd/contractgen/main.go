@@ -267,6 +267,12 @@ func buildPaths() object {
 
 func createOperation(operationID, summary, requestSchema, responseSchema string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "412", "413", "415", "422", "500", "503")
+	if operationID == "createDevOpsProject" {
+		responses["429"] = object{
+			"description": "Tenant project capacity is exhausted. A quota change is required before retrying.",
+			"content":     object{"application/problem+json": object{"schema": openapi31.Ref("Problem")}},
+		}
+	}
 	responses["201"] = response(
 		"Created resource.", responseSchema,
 		object{"ETag": openapi31.ComponentRef("#/components/headers/ETag"), "Location": openapi31.ComponentRef("#/components/headers/Location")},

@@ -68,6 +68,24 @@ func (transaction *configurationTransaction) FindMutation(
 	return stored, true, nil
 }
 
+// Read the tenant range in the same SERIALIZABLE transaction as the
+// project, mutation receipt and audit event. A competing last-slot insert
+// forces a serialization retry, including a fresh idempotency check.
+func (transaction *configurationTransaction) ProjectCapacityReached(ctx context.Context, limit uint32) (bool, error) {
+	if limit == 0 {
+		return false, nil
+	}
+	var full bool
+	err := transaction.tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM delivery.projects WHERE tenant_id = $1
+		ORDER BY id LIMIT 1 OFFSET $2
+	)`, transaction.tenantID, int64(limit)-1).Scan(&full)
+	if err != nil {
+		return false, fmt.Errorf("check tenant project capacity: %w", err)
+	}
+	return full, nil
+}
+
 func (transaction *configurationTransaction) LoadProject(
 	ctx context.Context,
 	id devopsv1.ResourceID,

@@ -372,6 +372,10 @@ MR 和主干均通过 32 个 Bazel 测试目标、1,118 个前端用例与两套
 
 同一基线复跑架构、安装清单与拓扑、产品发现与服务目录、IAM 迁移、项目配置、DevOps HTTP、运行准入与控制、主干和两套 UI 服务 Go 测试通过。临时签名的三仓场景在升级前出现执行器进程存活而容量和心跳返回 401 的现象，首次拒绝距测试登录约 30 分钟。该场景使用普通用户会话，只证明长期执行身份存在缺口。D29 须独立复验过期、撤销与认证服务不可用，不能把短时发布成功视为长时在线证明。
 
+**项目名额（D28，部分验证）**　[项目创建用例](../../../app/service/devops/internal/delivery/usecase/pipelineconfiguration/service.go)在鉴权、幂等回读和停售检查后，按 IAM 返回的租户核对名额。DevOps API 进程的 `MATRIX_DEVOPS_PROJECT_LIMIT_PER_TENANT` 可设置统一的每租户正整数上限，未配置时保留原行为，显式空值、零和越界值拒绝启动。所有写副本需使用同一上限。该设置尚未接入签名安装的运营配置，不代表按租户购买的权益。超额请求返回 `429 RESOURCE_EXHAUSTED` 和 `retryable=false`，不自动重试。降低名额不改写存量项目。项目、回执和审计事件共用一个可串行化事务。
+
+[PostgreSQL 验收](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go)在两个租户分别并发提交相同的四个项目标识，名额各为一。连续五个独立 PostgreSQL 18 库均仅写入两个项目，每租户各一个幂等回执和一个审计事件。相同请求重放返回原项目。对应完整数据库场景耗时 4.14–4.43 秒，含迁移和其他交付用例。此前一次检查回报未领到任务，未进入名额场景，原因未确认。验收仍需覆盖正式安装、升级、销售状态变化、租户差异化权益及退出保护。
+
 两个独立 PostgreSQL 18 测试库分别执行 `TestIAMSessionIdlePostgres`（70.33 秒）和 `TestIAMOwnSessionExpiryPostgres`（62.33 秒）。两项均通过。前者验证只有显式的前台活动才刷新空闲时间，后者验证自然到期的会话不再获准。两项覆盖用户会话行为，不能替代服务委托及续期验收。
 
 同一基线在另一个 PostgreSQL 18 实例通过 `TestIAMRegisteredProductProfilePostgresHTTP`（5.51 秒）。现有动态产品用例验证了角色模板、绑定、会话签发、操作鉴权、进程间读取与撤销，未知产品、错误摘要和错误资源均被拒绝。该场景使用测试产品和 PaaS 调用身份，证明可以复用发行机制，没有验证 DevOps 服务身份和实际执行器接管。
