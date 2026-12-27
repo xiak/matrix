@@ -3,14 +3,21 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "mainlinefile",
-    srcs = ["journal.go"],
+    srcs = [
+        "directory_other.go",
+        "directory_windows.go",
+        "journal.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/data/mainlinefile",
     visibility = ["//app/service/devops:__subpackages__"],
     deps = [
         "//api/devops/v1:devops",
         "//app/service/devops/internal/delivery/domain",
         "//app/service/internal/processconfig",
-    ],
+    ] + select({
+        "@rules_go//go/platform:windows": ["@org_golang_x_sys//windows"],
+        "//conditions:default": [],
+    }),
 )
 
 go_test(

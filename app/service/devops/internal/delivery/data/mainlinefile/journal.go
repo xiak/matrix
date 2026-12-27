@@ -25,9 +25,19 @@ func (j Journal) Record(v domain.ArtifactVersion, confirm bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	dir, err := openPublicationDirectory(j.Root)
+	if err != nil {
+		return false, err
+	}
+	defer dir.Close()
 	pending := filepath.Join(j.Root, id+".intent")
 	accepted := filepath.Join(j.Root, id+".json")
 	if err := writeOnce(j.Root, pending, raw); err != nil {
+		return false, err
+	}
+	// A concurrent writer may have linked the intent without completing
+	// its flush. Publish only after we have a durable intent ourselves.
+	if err := dir.Sync(); err != nil {
 		return false, err
 	}
 	if confirm {
@@ -40,6 +50,9 @@ func (j Journal) Record(v domain.ArtifactVersion, confirm bool) (bool, error) {
 	stored, err := processconfig.ReadFile(accepted, 16384, true)
 	if err != nil || !bytes.Equal(stored, raw) {
 		return false, domain.ErrPublicationDenied
+	}
+	if err := dir.Sync(); err != nil {
+		return false, err
 	}
 	return true, nil
 }
@@ -58,14 +71,6 @@ func writeOnce(root, target string, data []byte) error {
 			return domain.ErrPublicationDenied
 		}
 		if err := os.Link(f.Name(), target); err != nil && !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		dir, err := os.Open(root)
-		if err != nil {
-			return err
-		}
-		defer dir.Close()
-		if err := dir.Sync(); err != nil {
 			return err
 		}
 	}
