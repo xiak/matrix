@@ -29723,6 +29723,87 @@ func TestIAMControlPlaneBootstrapPostgres(t *testing.T) {
 	if err := admin.QueryRow(ctx, "SELECT count(*) FROM iam.audit_outbox WHERE event_document->>'requestId' LIKE 'migration-paas-%'").Scan(&count); err != nil || count != 1 {
 		t.Fatal("enrollment audit duplicated or missing", err)
 	}
+	t.Run("project receipts without directory access", func(t *testing.T) {
+		const credential = "mx1.DevOpsHTTPIntegrationCredential0000000000001"
+		if err := iammigration.EnrollDevOpsRuntime(ctx, os.Getenv("MATRIX_IAM_CONTROL_PLANE_POSTGRES_TEST_DSN"), document.InstallationID, platform, iamHTTPSecret(t, credential)); err != nil {
+			t.Fatal(err)
+		}
+		handler, err := iamhttp.NewHandler(workflow, iamhttp.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		proveProjectActorScope(t, handler, credential)
+	})
+}
+
+func proveProjectActorScope(t *testing.T, handler http.Handler, credential string) {
+	t.Helper()
+	root := localRecoveryLogin(t, handler, "admin", adminPassword, true)
+	root = localRecoveryChangePassword(t, handler, root, adminPassword, changedAdminPassword)
+	post := func(path string, input, output any, expected int) {
+		t.Helper()
+		res := performIAMRequest(handler, http.MethodPost, path, root, mustIAMJSON(t, input))
+		if res.Code != expected || output != nil && json.Unmarshal(res.Body.Bytes(), output) != nil {
+			t.Fatalf("%s status %d", path, res.Code)
+		}
+	}
+	const password = "Review-Project-Member-71!"
+	var user iamv1.User
+	post("/v1/users", map[string]any{"loginName": "reviewer", "displayName": "Project reviewer", "initialPassword": password, "permissionBoundary": nil, "requestId": "create-viewer"}, &user, http.StatusCreated)
+	var policy iamv1.PolicyDetail
+	post("/v1/policies", iamv1.CreatePolicyRequest{DisplayName: "Project only", RequestID: "policy-viewer", Document: iamv1.PolicyDocument{LanguageVersion: iamv1.PolicyLanguageVersion, Scope: iamv1.AuthorityScopeTenant,
+		Statements: []iamv1.PolicyStatement{{SID: "project-read", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsProjectRead}, Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsProject, Match: iamv1.PolicyResourceAnyInAuthority}}}}}}, &policy, http.StatusCreated)
+	post("/v1/policy-attachments", iamv1.CreatePolicyAttachmentRequest{Target: iamv1.PolicyAttachmentTarget{Kind: iamv1.PolicyTargetUser, ID: string(user.ID)}, PolicyID: policy.Policy.ID, PolicyResourceVersion: policy.Policy.ResourceVersion, RequestID: "attach-viewer"}, nil, http.StatusOK)
+	viewer := localRecoveryLogin(t, handler, user.LoginName+"@"+string(user.AccountID), password, true)
+	viewer = localRecoveryChangePassword(t, handler, viewer, password, "Project-Review-Ready-52!")
+	if res := performIAMRequest(handler, http.MethodGet, "/v1/users/principal-admin", viewer, nil); res.Code != http.StatusForbidden {
+		t.Fatalf("directory access status=%d", res.Code)
+	}
+	read := func(subject, project, request string) string {
+		t.Helper()
+		q, err := iamv1.NewAuthorizationRequest(iamv1.ActionDevOpsProjectRead, iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsProject, ID: project}, iamv1.AuthorizationResourceInstance, "", request, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := performIAMRequestWithSubject(handler, mustIAMJSON(t, q), credential, subject)
+		var d iamv1.AuthorizationDecision
+		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &d) != nil || !d.Allowed {
+			t.Fatalf("project read %s status=%d reason=%s", request, res.Code, d.Reason)
+		}
+		return string(d.ID)
+	}
+	resolve := func(caller, subject string, input any, status int) iamv1.ProjectActors {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/v1/internal/project-actors:resolve", bytes.NewReader(mustIAMJSON(t, input)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+caller)
+		req.Header.Set("Matrix-Subject-Credential", subject)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		var out iamv1.ProjectActors
+		if res.Code != status || status == 200 && json.Unmarshal(res.Body.Bytes(), &out) != nil {
+			t.Fatalf("resolve status %d, want %d", res.Code, status)
+		}
+		return out
+	}
+	author := read(root, "checkout", "author-saved")
+	current := read(viewer, "checkout", "reviewer-query")
+	other := read(root, "other", "other-saved")
+	post("/v1/accounts", map[string]any{"id": "other-commerce", "displayName": "Other account", "rootLoginName": "other.root", "rootDisplayName": "Other root", "initialPassword": password, "requestId": "other-account"}, nil, http.StatusCreated)
+	outside := localRecoveryLogin(t, handler, "other.root", password, true)
+	outside = localRecoveryChangePassword(t, handler, outside, password, "Other-Company-Active-71!")
+	q := iamv1.ResolveProjectActorsRequest{ProjectID: "checkout", ViewerDecisionID: current, DecisionIDs: []string{author, other, read(outside, "checkout", "outside-saved")}}
+	result := resolve(credential, viewer, q, 200)
+	if iamv1.CheckProjectActors(q, user.AccountID, result) != nil || len(result.Actors) != 1 || result.Actors[0] != (iamv1.ProjectActor{ID: "principal-admin", Username: "admin", DecisionID: author}) {
+		t.Fatal("wrong or missing scoped actor")
+	}
+	if len(resolve(credential, root, q, 200).Actors) != 0 || len(resolve(credential, outside, q, 200).Actors) != 0 {
+		t.Fatal("reused viewer decision across callers")
+	}
+	resolve(paasCredential, viewer, q, 403)
+	resolve(credential, viewer, map[string]any{"projectId": "checkout", "viewerDecisionId": current, "ids": []string{"principal-admin"}}, 400)
+	q.DecisionIDs = []string{author, author}
+	resolve(credential, viewer, q, http.StatusUnprocessableEntity)
 }
 
 func TestIAMHTTPPostgresVerticalSlice(t *testing.T) {

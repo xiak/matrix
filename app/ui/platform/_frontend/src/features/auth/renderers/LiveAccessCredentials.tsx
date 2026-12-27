@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { useTranslations } from "next-intl";
 import { KeyRound } from "lucide-react";
-import { Alert, HelpDisclosure, Badge, Button, Card, Checkbox, ContentPage, LoadingNotice, Table, Typography, useUnsavedChanges } from "@ui/xiak";
+import { Alert, HelpDisclosure, Badge, Button, Card, Checkbox, ContentPage, LoadingNotice, Table, Typography, useUnsavedChanges, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { AccessKeyAccess, AccessKeyDirectory, AccessKeyStatus } from "../domain/accessKeys";
 import type { IamAction } from "../domain/accounts";
@@ -188,7 +188,7 @@ function LiveKeyWorkflow({ flow, owner, directory, client, retryingOriginal, onC
       {error ? <Alert status="danger"><span>{t(`keyLiveErrors.${error}`)}</span>{error === "unavailable" && (active.kind === "create" || active.kind === "recover-mutation") ? <span className={styles.operationReference}><strong>{t("keyOperationReference")}</strong><code>{active.kind === "create" ? active.requestId : active.intent.requestId}</code></span> : null}</Alert> : null}
       {active.kind === "create" ? <>
         <dl className={styles.reviewFacts}>
-          <div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><span>{owner.loginName} · {owner.id}</span></dd></div>
+          <div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><UserReference label={t("owner")} userId={owner.id} username={owner.loginName} /></dd></div>
           <div><dt>{t("state")}</dt><dd>{t(owner.enabled ? "enabled" : "disabled")}</dd></div>
         </dl>
         {retryingOriginal ? <div className={styles.operationReference}><strong>{t("keyOperationReference")}</strong><code>{active.requestId}</code></div> : null}
@@ -211,12 +211,12 @@ function LiveKeyWorkflow({ flow, owner, directory, client, retryingOriginal, onC
       </> : null}
       {active.kind === "status" ? <>
         <Alert status={active.status === "DISABLED" ? "warning" : "info"}>{t(active.status === "DISABLED" ? "keyDisableImpact" : "keyEnableImpact")}</Alert>
-        <dl className={styles.reviewFacts}><div><dt>{t("keyId")}</dt><dd><code>{active.access.key.id}</code></dd></div><div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><span>{owner.loginName} · {owner.id}</span></dd></div><div><dt>{t("state")}</dt><dd>{t(active.access.key.status === "ENABLED" ? "enabled" : "disabled")} → {t(active.status === "ENABLED" ? "enabled" : "disabled")}</dd></div></dl>
+        <dl className={styles.reviewFacts}><div><dt>{t("keyId")}</dt><dd><code>{active.access.key.id}</code></dd></div><div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><UserReference label={t("owner")} userId={owner.id} username={owner.loginName} /></dd></div><div><dt>{t("state")}</dt><dd>{t(active.access.key.status === "ENABLED" ? "enabled" : "disabled")} → {t(active.status === "ENABLED" ? "enabled" : "disabled")}</dd></div></dl>
         {!actionCapability?.available && actionCapability?.restrictionReason ? <Alert status="warning">{restrictions(actionCapability.restrictionReason)}</Alert> : null}
         <div className={styles.actions}><Button disabled={busy || !actionCapability?.available} onClick={() => void run()}>{busy ? t("keyLiveSaving") : t(active.status === "ENABLED" ? "enable" : "disable")}</Button><Button disabled={busy} onClick={onClose} variant="ghost">{t("cancel")}</Button></div>
       </> : null}
       {active.kind === "network" ? <>
-        <dl className={styles.reviewFacts}><div><dt>{t("keyId")}</dt><dd><code>{active.access.key.id}</code></dd></div><div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><span>{owner.loginName} · {owner.id}</span></dd></div></dl>
+        <dl className={styles.reviewFacts}><div><dt>{t("keyId")}</dt><dd><code>{active.access.key.id}</code></dd></div><div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><UserReference label={t("owner")} userId={owner.id} username={owner.loginName} /></dd></div></dl>
         <AccessKeyNetworkDraftField id={networkFieldId} issue={networkIssue} value={networkDraft} onChange={(value) => { setNetworkDraft(value); setNetworkIssue(null); }} />
         <Alert status="info">{network("liveKeyReviewBoundary")}</Alert>
         {!actionCapability?.available && actionCapability?.restrictionReason ? <Alert status="warning">{restrictions(actionCapability.restrictionReason)}</Alert> : null}
@@ -224,7 +224,7 @@ function LiveKeyWorkflow({ flow, owner, directory, client, retryingOriginal, onC
       </> : null}
       {active.kind === "delete" ? <>
         <Alert status="danger">{t("keyDeleteImpact")}</Alert>
-        <dl className={styles.reviewFacts}><div><dt>{t("keyId")}</dt><dd><code>{active.access.key.id}</code></dd></div><div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><span>{owner.loginName} · {owner.id}</span></dd></div><div><dt>{t("state")}</dt><dd>{t("disabled")}</dd></div></dl>
+        <dl className={styles.reviewFacts}><div><dt>{t("keyId")}</dt><dd><code>{active.access.key.id}</code></dd></div><div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><UserReference label={t("owner")} userId={owner.id} username={owner.loginName} /></dd></div><div><dt>{t("state")}</dt><dd>{t("disabled")}</dd></div></dl>
         {!actionCapability?.available && actionCapability?.restrictionReason ? <Alert status="warning">{restrictions(actionCapability.restrictionReason)}</Alert> : null}
         <Checkbox checked={deleteConfirmed} onChange={(event) => setDeleteConfirmed(event.target.checked)}>{t("keyDeleteAcknowledge")}</Checkbox>
         <div className={styles.actions}><Button disabled={busy || !deleteConfirmed || active.access.key.status !== "DISABLED" || !actionCapability?.available} onClick={() => void run()} variant="danger">{busy ? t("keyLiveSaving") : t("deleteConfirm")}</Button><Button disabled={busy} onClick={onClose} variant="ghost">{t("cancel")}</Button></div>
@@ -233,7 +233,7 @@ function LiveKeyWorkflow({ flow, owner, directory, client, retryingOriginal, onC
         <Alert status={active.intent.phase === "unknown" ? "warning" : "info"}>{t(active.intent.phase === "unknown" ? "keyMutationUnknown" : "keyMutationCompleted")}</Alert>
         <dl className={styles.reviewFacts}>
           <div><dt>{t("keyId")}</dt><dd><code>{active.intent.accessKeyId}</code></dd></div>
-          <div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><span>{owner.loginName} · {owner.id}</span></dd></div>
+          <div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><UserReference label={t("owner")} userId={owner.id} username={owner.loginName} /></dd></div>
           <div><dt>{t("keyOperationReference")}</dt><dd><code>{active.intent.requestId}</code></dd></div>
           <div><dt>{t("keyResourceVersion")}</dt><dd>{active.intent.accessKeyResourceVersion}</dd></div>
           {active.intent.operation === "set-status" ? <div><dt>{t("state")}</dt><dd>{t(active.intent.status === "ENABLED" ? "enabled" : "disabled")}</dd></div> : null}

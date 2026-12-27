@@ -4,7 +4,7 @@ import { memo, startTransition, useCallback, useDeferredValue, useEffect, useLay
 import { createPortal, flushSync } from "react-dom";
 import { useTranslations } from "next-intl";
 import { Plus } from "lucide-react";
-import { Alert, HelpDisclosure, Table, TableSelectionCell, TableToolbar, TablePagination, defaultTablePageSize, ContentPage, EmptyState, Badge, Button, Card, type PageCommandsHandle } from "@ui/xiak";
+import { Alert, HelpDisclosure, Table, TableSelectionCell, TableToolbar, TablePagination, defaultTablePageSize, ContentPage, EmptyState, Badge, Button, Card, type PageCommandsHandle, UserReference } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { replaceDirectoryQuery, useDirectoryQuery } from "@/features/control-plane/routes/ConsoleNavigation";
 import { useAccountAccess } from "../application/AccountAccessProvider";
@@ -32,7 +32,8 @@ const DirectoryCells = memo(function DirectoryCells({ cells, user, principalId, 
     <td><div className={styles.userIdentity}>
       {user.canRead ? <Table.PrimaryAction aria-label={t("viewUser", { name: user.loginName })} onClick={() => onOpen("users", user.id)}>{user.loginName}</Table.PrimaryAction> : <strong>{user.loginName}</strong>}
       {user.name && user.name !== user.loginName ? <span className={styles.userDisplayName}>{user.name}</span> : null}
-    </div><Table.Identifier value={user.id} /></td>
+      <UserReference iconOnly username={user.loginName} userId={user.id} />
+    </div></td>
     <td>{cells.child}{user.id === principalId ? <small>{t("signedIn")}</small> : null}</td>
     <td data-label={cells.methods}>{workspace ? <AccountUserAccessMethods user={user} workspace={workspace} directory /> : cells.unreported}</td>
     <td data-label={workspace ? w("policyAssociations") : cells.direct}>{workspace ? <div className={styles.permissionSources}>
@@ -66,6 +67,7 @@ const AccountOwnerSummary = memo(function AccountOwnerSummary({ scene, onOpen }:
       <span className={styles.accountOwnerLabel}>{t("resourceOwner")}</span>
       <div className={styles.userIdentity}>
         <Table.PrimaryAction aria-label={t("viewUser", { name: owner.loginName })} onClick={onOpen}>{owner.loginName}</Table.PrimaryAction>
+        <UserReference iconOnly username={owner.loginName} userId={owner.id} />
         {owner.name && owner.name !== owner.loginName ? <span className={styles.userDisplayName}>{owner.name}</span> : null}
       </div>
       <small className={styles.userIdentifier}>{scene.accountName} · {scene.accountId}</small>

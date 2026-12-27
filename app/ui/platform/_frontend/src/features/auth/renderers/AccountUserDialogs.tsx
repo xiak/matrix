@@ -3,7 +3,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type Ref } from "react";
 import { useTranslations } from "next-intl";
 import { Plus } from "lucide-react";
-import { Alert, HelpDisclosure, FormField, Button, Input, PasswordInput, Select, Table, Typography } from "@ui/xiak";
+import { Alert, HelpDisclosure, FormField, Button, Input, PasswordInput, Select, Table, Typography, UserReference } from "@ui/xiak";
 import { useAccountAccess } from "../application/AccountAccessProvider";
 import { withinNewPasswordProductBounds } from "../domain/passwordEntry";
 import { useAccessDraft } from "./useAccessDraft";
@@ -141,7 +141,7 @@ export function UserDirectPolicies({ user }: { user: AccountUserScene }) {
     {reviewingPolicy && relationIntent ? <section aria-label={t(relationIntent.kind === "attach" ? "attachmentReviewTitle" : "revocationReviewTitle")} className={styles.policyAttachmentReview}>
       <h3 ref={reviewHeading} tabIndex={-1} className={styles.stepTitle}>{t(relationIntent.kind === "attach" ? "attachmentReviewTitle" : "revocationReviewTitle")}</h3>
       <dl className={styles.facts}>
-        <div><dt>{t("attachmentTarget")}</dt><dd>{relationIntent.userQualifiedName}<small>{relationIntent.userId}</small></dd></div>
+        <div><dt>{t("attachmentTarget")}</dt><dd><UserReference label={t("attachmentTarget")} userId={relationIntent.userId} username={relationIntent.userQualifiedName} /></dd></div>
         <div><dt>{t("attachmentPolicy")}</dt><dd>{relationIntent.policyDisplayName}<small>{relationIntent.policyId}</small></dd></div>
         <div><dt>{t("attachmentScope")}</dt><dd>{t(relationIntent.policyScope === "INSTALLATION" ? "installationScope" : "tenantScope")}</dd></div>
         {relationIntent.kind === "attach" ? <div><dt>{t("attachmentVersion")}</dt><dd>{relationIntent.defaultVersionId} · {t("attachmentRevision", { revision: relationIntent.policyResourceVersion })}</dd></div>

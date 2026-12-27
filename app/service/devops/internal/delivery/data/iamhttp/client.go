@@ -117,6 +117,31 @@ func (client *Client) Authorize(
 	return authorizationFromDecision(request, decision)
 }
 
+func (client *Client) ResolveProjectActors(ctx context.Context, credential string, q iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
+	var result iamv1.ProjectActors
+	subject, err := parseBearer(credential)
+	if err != nil || iamv1.ValidateResolveProjectActorsRequest(q) != nil {
+		return result, port.ErrUnauthenticated
+	}
+	body, err := json.Marshal(q)
+	if err != nil {
+		return result, port.ErrAuthorizationUnavailable
+	}
+	defer clear(body)
+	response, err := client.http.Do(ctx, http.MethodPost, "/v1/internal/project-actors:resolve", bytes.NewReader(body), "application/json", client.serviceCredential, subject)
+	if err != nil {
+		return result, port.ErrAuthorizationUnavailable
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return result, authorizationStatusError(response.StatusCode)
+	}
+	if !authorityhttp.ResponseIsJSON(response) || iamv1.DecodeRequest(response.Body, &result) != nil {
+		return iamv1.ProjectActors{}, port.ErrAuthorizationUnavailable
+	}
+	return result, nil
+}
+
 func authorizationFromDecision(
 	request port.AuthorizationRequest,
 	decision iamv1.AuthorizationDecision,

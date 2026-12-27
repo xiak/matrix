@@ -51,6 +51,11 @@ type Authorizer interface {
 	Authorize(context.Context, AuthorizationRequest) (Authorization, error)
 }
 
+// ProjectActors resolves decision evidence, never arbitrary principal IDs.
+type ProjectActors interface {
+	ResolveProjectActors(context.Context, string, iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error)
+}
+
 func ValidateAuthorizationRequest(value AuthorizationRequest) error {
 	var problems []error
 	if value.Credential == "" || strings.TrimSpace(value.Credential) != value.Credential ||

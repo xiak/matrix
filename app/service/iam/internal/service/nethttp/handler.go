@@ -177,6 +177,7 @@ type Workflow interface {
 		iamv1.AuthorizationRequest,
 	) (iamv1.AuthorizationDecision, error)
 	DiagnoseAuthorization(context.Context, iamv1.Secret, iamv1.Secret, iamv1.AuthorizationRequest) (iamv1.CurrentAccessDiagnosis, error)
+	ResolveProjectActors(context.Context, iamv1.Secret, iamv1.Secret, iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error)
 	ResolveAuthorizationSubject(context.Context, iamv1.Secret, iamv1.Secret, iamv1.ResolveAuthorizationSubjectRequest) (iamv1.AuthorizationSubjectContext, error)
 	ResolveAccessKeySubject(context.Context, iamv1.Secret, iamv1.ResolveAccessKeySubjectRequest) (iamv1.AccessKeySubjectContext, error)
 	AuthorizeBatch(context.Context, iamv1.Secret, iamv1.Secret, iamv1.AuthorizationBatchRequest) (iamv1.AuthorizationBatchDecision, error)
@@ -275,6 +276,7 @@ func NewHandler(workflow Workflow, config Config) (http.Handler, error) {
 	routes.HandleFunc("/v1/auth/notification-contact/verifications/", value.notificationVerification)
 	routes.HandleFunc("/v1/authorize", value.authorize)
 	routes.HandleFunc("/v1/authorize:diagnose", value.diagnoseAuthorization)
+	routes.HandleFunc("/v1/internal/project-actors:resolve", value.resolveProjectActors)
 	routes.HandleFunc("/v1/internal/authorization-subject:resolve", value.resolveAuthorizationSubject)
 	routes.HandleFunc("/v1/internal/access-key-subject:resolve", value.resolveAccessKeySubject)
 	routes.HandleFunc("/v1/authorize:batch", value.authorizeBatch)
@@ -1255,6 +1257,30 @@ func (value *handler) diagnoseAuthorization(response http.ResponseWriter, reques
 		return
 	}
 	result, err := value.workflow.DiagnoseAuthorization(request.Context(), serviceCredential, subjectCredential, body)
+	if err != nil {
+		value.writeError(response, request, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, result)
+}
+
+func (value *handler) resolveProjectActors(response http.ResponseWriter, request *http.Request) {
+	if !value.requireMethod(response, request, http.MethodPost) || !rejectQuery(response, request) {
+		return
+	}
+	serviceCredential, ok := bearerCredential(response, request)
+	if !ok {
+		return
+	}
+	subjectCredential, ok := subjectBearer(response, request)
+	if !ok {
+		return
+	}
+	body, ok := decodeJSON[iamv1.ResolveProjectActorsRequest](value, response, request)
+	if !ok {
+		return
+	}
+	result, err := value.workflow.ResolveProjectActors(request.Context(), serviceCredential, subjectCredential, body)
 	if err != nil {
 		value.writeError(response, request, err)
 		return

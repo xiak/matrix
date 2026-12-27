@@ -984,9 +984,43 @@ func (workspaceRows) SaveRelease(_ context.Context, f domain.ReleaseFlow, action
 	return nil
 }
 
+type releaseHistory struct {
+	workspaceRows
+	flow   domain.ReleaseFlow
+	lookup func(iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error)
+}
+
+func (r *releaseHistory) WithinMainline(_ context.Context, _ port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
+	return fn(r, time.Time{})
+}
+func (r *releaseHistory) ReleaseFlow(_ context.Context, id devopsv1.ResourceID, _ string) (domain.ReleaseFlow, string, error) {
+	if r.flow.Version == 0 {
+		return domain.ReleaseFlow{Project: id, State: "EMPTY"}, "", nil
+	}
+	return r.flow, "", nil
+}
+func (r *releaseHistory) ReleaseActorDecisions(_ context.Context, _ mainline.ReleaseView) (map[string]string, error) {
+	return map[string]string{"user-authorized": "saved", "user-two": "approved", "unrelated": "other"}, nil
+}
+func (r *releaseHistory) ResolveProjectActors(ctx context.Context, token string, q iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
+	if _, ok := ctx.Deadline(); !ok || token != "Bearer console" {
+		return iamv1.ProjectActors{}, errors.New("missing deadline or viewer")
+	}
+	return r.lookup(q)
+}
+
 func TestProjectReleaseUsesOnlyIAMTenantAndRequiresCanonicalCommands(t *testing.T) {
 	a := &fakeAuthorizer{}
-	h, err := NewHandler(a, newFakeWorkflow(t), Config{Readiness: func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil }, SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: workspaceRows{}}})
+	history := &releaseHistory{}
+	calls := 0
+	history.lookup = func(q iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
+		calls++
+		if q.ProjectID != "shop" || q.ViewerDecisionID != "decision-authorized" || len(q.DecisionIDs) != 1 || q.DecisionIDs[0] != "saved" {
+			t.Fatal("wrong receipt scope", q)
+		}
+		return iamv1.ProjectActors{TenantID: "tenant-authorized", ProjectID: "shop", ViewerDecisionID: q.ViewerDecisionID, Actors: []iamv1.ProjectActor{{ID: "user-authorized", DecisionID: "saved", Username: "operator"}}}, nil
+	}
+	h, err := NewHandler(a, newFakeWorkflow(t), Config{Readiness: func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil }, SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: history, Actors: history}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1016,6 +1050,8 @@ func TestProjectReleaseUsesOnlyIAMTenantAndRequiresCanonicalCommands(t *testing.
 	}
 	const draft = `{"action":"SAVE","expectedVersion":0,"graph":{"nodes":[{"id":"a","kind":"VERIFY","pipelineId":"tax","x":0,"y":1},{"id":"b","kind":"VERIFY","pipelineId":"freight","x":30,"y":20}],"edges":[]}}`
 	check("", "?projectId=shop", false, false, 400)
+	check("", "?actors=user-two", false, false, 400)
+	check(strings.Replace(draft, `"action":`, `"actors":[{"id":"user-two"}],"action":`, 1), "", true, false, 400)
 	check("", "", false, true, 400)
 	check(draft, "", false, false, 400)
 	check(strings.Replace(draft, `"x":0`, `"x":0,"shell":"other"`, 1), "", true, false, 400)
@@ -1025,11 +1061,52 @@ func TestProjectReleaseUsesOnlyIAMTenantAndRequiresCanonicalCommands(t *testing.
 	if got := check("", "", false, false, 200); !strings.Contains(got, `"candidates":[],"steps":[]`) || a.calls != 1 || a.request.Action != iamv1.ActionDevOpsProjectRead {
 		t.Fatal("unbound empty graph", got)
 	}
-	if got := check(draft, "", true, false, 200); !strings.Contains(got, `"state":"DRAFT"`) || a.calls != 6 || a.request.Action != iamv1.ActionDevOpsPipelineActivate {
+	if got := check(draft, "", true, false, 200); !strings.Contains(got, `"state":"DRAFT"`) || calls != 1 || !strings.Contains(got, `"actors":[{"id":"user-authorized","username":"operator"}]`) || a.calls != 6 || a.request.Action != iamv1.ActionDevOpsPipelineActivate {
 		t.Fatal("missing per-pipeline checks", got)
 	}
 	check(`{"action":"ACTIVATE","expectedVersion":2}`, "", true, false, 409)
 	check(`{"action":"APPROVE","expectedVersion":0}`, "", true, false, 400)
 	check(`{"action":"ACTIVATE"}`, "", true, false, 400)
 	check(`{"action":"START","expectedVersion":1,"inputs":[]}`, "", true, false, 400)
+	if calls != 1 {
+		t.Fatal("invalid command attempted actor lookup")
+	}
+	// A pre-projection version carries only IDs, including three roles held by the same user.
+	history.flow = domain.ReleaseFlow{Project: "shop", Version: 7, State: "APPROVED", Graph: &domain.ReleaseGraph{Nodes: []domain.ReleaseNode{{ID: "a", Kind: "VERIFY", Pipeline: "freight"}, {ID: "b", Kind: "VERIFY", Pipeline: "tax"}}},
+		Author: "user-authorized", ActivatedBy: "user-authorized", StartedBy: "user-authorized", ApprovedBy: "user-two"}
+	result := iamv1.ProjectActors{TenantID: "tenant-authorized", ProjectID: "shop", ViewerDecisionID: "decision-authorized", Actors: []iamv1.ProjectActor{{ID: "user-two", DecisionID: "approved", Username: "reviewer"}, {ID: "user-authorized", DecisionID: "saved", Username: "operator"}}}
+	history.lookup = func(q iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
+		calls++
+		if len(q.DecisionIDs) != 2 || q.DecisionIDs[0] != "saved" || q.DecisionIDs[1] != "approved" {
+			t.Fatal("expected only the two recorded actors", q)
+		}
+		return result, nil
+	}
+	got := check("", "", false, false, 200)
+	if calls != 2 || !strings.Contains(got, `"actors":[{"id":"user-authorized","username":"operator"},{"id":"user-two","username":"reviewer"}]`) || strings.Contains(got, "decisionId") || !strings.Contains(got, `"approvedBy":"user-two"`) {
+		t.Fatal("old receipt actors", got)
+	}
+	a.err = port.ErrPermissionDenied
+	check("", "", false, false, 403)
+	if calls != 2 {
+		t.Fatal("lookup after denied read")
+	}
+	a.err = nil
+	result.TenantID = "tenant-other"
+	if got := check("", "", false, false, 200); strings.Contains(got, `"actors"`) {
+		t.Fatal("cross tenant response", got)
+	}
+	result.TenantID = "tenant-authorized"
+	result.Actors = result.Actors[:1]
+	result.Actors[0].ID = "unrelated"
+	if got := check("", "", false, false, 200); strings.Contains(got, `"actors"`) {
+		t.Fatal("substituted subject", got)
+	}
+	history.lookup = func(iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
+		return iamv1.ProjectActors{}, context.DeadlineExceeded
+	}
+	history.flow = domain.ReleaseFlow{}
+	if got := check(draft, "", true, false, 200); strings.Contains(got, `"actors"`) || !strings.Contains(got, `"author":"user-authorized"`) {
+		t.Fatal("lost write receipt", got)
+	}
 }

@@ -138,7 +138,7 @@ func run(ctx context.Context) error {
 	}
 	ingress.SalesClosed = closed
 	handler, err := devopshttp.NewHandler(authorizer, workflow, devopshttp.Config{
-		Mainline:      &mainline.Ledger{Store: repository, SalesClosed: closed},
+		Mainline:      &mainline.Ledger{Store: repository, Actors: authorizer, SalesClosed: closed},
 		SourceIngress: ingress, RunControl: runController,
 		Readiness: func(readinessContext context.Context) (devopsv1.Readiness, error) {
 			readiness, checkErr := repository.Readiness(readinessContext)

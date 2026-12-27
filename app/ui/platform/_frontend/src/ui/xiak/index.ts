@@ -19,6 +19,7 @@ export { Sider } from "./sider/Sider";
 export { Skeleton } from "./skeleton/Skeleton";
 export { CardGridSkeleton, LoadingFeedback, LoadingNotice, PageSkeleton, TableSkeleton, type PageSkeletonLayout } from "./skeleton/PageSkeleton";
 export { Typography } from "./typography/Typography";
+export { UserReference, type UserReferenceProps } from "./user-reference/UserReference";
 export { Table, TableSelectionCell } from "./table/Table";
 export { TablePagination, defaultTablePageSize, type TablePaginationProps } from "./table/TablePagination";
 export { TableActions } from "./table/TableActions";

@@ -3,12 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ArrowLeft, CheckCircle2, GitBranch, ListChecks, RefreshCw, Workflow } from "lucide-react";
-import { Alert, Badge, Button, Dialog, FormField, Input, Spinner, Typography } from "@ui/xiak";
+import { Alert, Badge, Button, Dialog, FormField, Input, Spinner, Typography, UserReference } from "@ui/xiak";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, type Graph } from "../domain/releaseGraph";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
-import { releaseFlow, type Command, type ReleaseFlow } from "../repositories/releaseFlow";
+import { participantRoles, releaseFlow, type Command, type ReleaseFlow } from "../repositories/releaseFlow";
 import { ReleaseCanvas, template } from "./ReleaseCanvas";
 import styles from "./ReleaseComposer.module.css";
 
@@ -225,10 +225,17 @@ function Batch({ flow }: { flow: ReleaseFlow }) {
       {flow.expiresAt && ["WAITING_APPROVAL", "APPROVED"].includes(flow.state) &&
         <span>{t("expires")} <time dateTime={flow.expiresAt}>{new Date(flow.expiresAt).toLocaleString(locale)}</time></span>}
     </div>
-    <div className={styles.people}>
-      {(["author", "activatedBy", "startedBy", "approvedBy", "reason"] as const).map((key) =>
-        flow[key] && <span key={key}>{t(key)} <strong>{flow[key]}</strong></span>)}
-    </div>
+    {participantRoles.some((role) => flow[role]) && <div className={styles.people}>
+      {participantRoles.map((role) => {
+        const userId = flow[role];
+        if (!userId) return null;
+        const username = flow.actors?.find((actor) => actor.id === userId)?.username;
+        return <div key={role}><span>{t(role)}</span>
+          <UserReference label={t(role)} username={username} userId={userId} />
+        </div>;
+      })}
+    </div>}
+    {flow.reason && <p className={styles.reason}><span>{t("reason")}</span><bdi>{flow.reason}</bdi></p>}
     {flow.digest && <details><summary>{t("digest")} · {flow.digest.slice(0, 19)}…</summary><code>{flow.digest}</code></details>}
     {!flow.candidates.length && <p>{t("waiting")}</p>}
     {flow.candidates.map((c) => <details key={c.pipelineId} data-pipeline-id={c.pipelineId}>

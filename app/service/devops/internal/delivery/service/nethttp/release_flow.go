@@ -52,6 +52,9 @@ func (v *handler) releaseFlow(w http.ResponseWriter, r *http.Request) {
 		return decision, nil
 	})
 	if ok {
+		if err == nil {
+			result.Actors = v.config.Mainline.ReleaseActors(r.Context(), r.Header.Get("Authorization"), project, result)
+		}
 		writeDelivery(w, r, result, err)
 	}
 }

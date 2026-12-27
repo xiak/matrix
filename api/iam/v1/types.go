@@ -1154,6 +1154,27 @@ type AuthorizationDecision struct {
 	CorrelationID   string                         `json:"correlationId,omitempty"`
 }
 
+// ResolveProjectActorsRequest contains only decision references. A product
+// cannot nominate an account, login or arbitrary principal to look up.
+type ResolveProjectActorsRequest struct {
+	ProjectID        string   `json:"projectId"`
+	ViewerDecisionID string   `json:"viewerDecisionId"`
+	DecisionIDs      []string `json:"decisionIds"`
+}
+
+type ProjectActor struct {
+	DecisionID string `json:"decisionId"`
+	ID         string `json:"id"`
+	Username   string `json:"username"`
+}
+
+type ProjectActors struct {
+	TenantID         AccountID      `json:"tenantId"`
+	ProjectID        string         `json:"projectId"`
+	ViewerDecisionID string         `json:"viewerDecisionId"`
+	Actors           []ProjectActor `json:"actors"`
+}
+
 // ResolveAuthorizationSubjectRequest asks IAM to authenticate the service and
 // one transient USER/ROLE bearer for an exact current product Profile. It has
 // deliberately no Account, Subject, Action, resource or tag selector.

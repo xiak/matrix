@@ -32,7 +32,14 @@ type ReleaseCandidate struct {
 	Deployment  devops.ResourceID `json:"deploymentId,omitempty"`
 	Generation  uint64            `json:"generation,omitempty"`
 }
+
+type ReleaseActor struct {
+	ID       string `json:"id"`
+	Username string `json:"username"`
+}
+
 type ReleaseView struct {
+	Actors      []ReleaseActor       `json:"actors,omitempty"`
 	Project     devops.ResourceID    `json:"projectId"`
 	Version     uint64               `json:"version"`
 	State       string               `json:"state"`
@@ -241,6 +248,52 @@ func (l Ledger) Release(ctx context.Context, project devops.ResourceID, a port.A
 		return nil
 	})
 	return out, err
+}
+
+// ReleaseActors is an optional read projection after the release transaction.
+// Missing names must not turn a committed approval into a failed command. No
+// credential or name is written into the graph, request digest or audit facts.
+func (l Ledger) ReleaseActors(ctx context.Context, credential string, a port.Authorization, view ReleaseView) []ReleaseActor {
+	if l.Actors == nil || view.Version == 0 || a.Subject.Kind != devops.SubjectUser ||
+		port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, view.Project) != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	var evidence map[string]string
+	err := l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
+		var err error
+		evidence, err = tx.ReleaseActorDecisions(ctx, view)
+		return err
+	})
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	q := iam.ResolveProjectActorsRequest{ProjectID: string(view.Project), ViewerDecisionID: a.DecisionID}
+	for _, id := range []string{view.Author, view.ActivatedBy, view.StartedBy, view.ApprovedBy} {
+		if id != "" && evidence[id] != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+			q.DecisionIDs = append(q.DecisionIDs, evidence[id])
+		}
+	}
+	if iam.ValidateResolveProjectActorsRequest(q) != nil {
+		return nil
+	}
+	result, err := l.Actors.ResolveProjectActors(ctx, credential, q)
+	if err != nil || iam.CheckProjectActors(q, iam.AccountID(a.TenantID), result) != nil {
+		return nil
+	}
+	var actors []ReleaseActor
+	for _, id := range ids {
+		for _, actor := range result.Actors {
+			if actor.ID == id && actor.DecisionID == evidence[id] {
+				actors = append(actors, ReleaseActor{ID: id, Username: actor.Username})
+				break
+			}
+		}
+	}
+	return actors
 }
 
 func timelineWithGate(ctx context.Context, tx Transaction, now time.Time) (Timeline, error) {

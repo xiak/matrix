@@ -825,6 +825,20 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		if err != nil || latest.Version != 1 || latest.Graph.Nodes[0].X != 0 {
 			t.Fatal("stale edit was visible", err)
 		}
+		for _, scope := range []port.Authorization{project, cross} {
+			if err := ledger.Store.WithinMainline(ctx, scope, func(tx mainline.Transaction, _ time.Time) error {
+				refs, err := tx.ReleaseActorDecisions(ctx, latest)
+				if err != nil {
+					return err
+				}
+				if scope == project && (len(refs) != 1 || refs[latest.Author] != project.DecisionID) || scope == cross && len(refs) != 0 {
+					t.Fatal("release actor escaped the authorized tenant or lost the original save decision")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if _, err := ledger.Release(ctx, projectID, project, &domain.ReleaseCommand{Action: "ACTIVATE", Expected: &latest.Version}, "activate", permit); !errors.Is(err, domain.ErrInvalidFlow) {
 			t.Fatal("armed a duplicate source or an unbound target", err)
 		}

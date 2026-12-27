@@ -2319,6 +2319,23 @@
         ],
         "type": "string"
       },
+      "ReleaseActor": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "username": {
+            "pattern": "^[a-z][a-z0-9._-]{2,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "username"
+        ],
+        "type": "object"
+      },
       "ReleaseCandidate": {
         "additionalProperties": false,
         "properties": {
@@ -2584,6 +2601,14 @@
         "properties": {
           "activatedBy": {
             "$ref": "#/components/schemas/ResourceID"
+          },
+          "actors": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseActor"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array"
           },
           "approvedBy": {
             "$ref": "#/components/schemas/ResourceID"

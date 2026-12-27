@@ -33,6 +33,7 @@ type Timeline struct {
 }
 
 type Transaction interface {
+	ReleaseActorDecisions(context.Context, ReleaseView) (map[string]string, error)
 	ReleaseFlow(context.Context, devops.ResourceID, string) (domain.ReleaseFlow, string, error)
 	ReleaseSource(context.Context, devops.ResourceID, port.Authorization, devops.ResourceID) (ReleaseSource, error)
 	SaveRelease(context.Context, domain.ReleaseFlow, string, string, string, []string) error
@@ -54,6 +55,7 @@ type Repository interface {
 }
 
 type Ledger struct {
+	Actors      port.ProjectActors
 	Store       Repository
 	SalesClosed bool
 }

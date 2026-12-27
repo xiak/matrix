@@ -3,7 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useFormatter, useTranslations } from "next-intl";
 import { Clock3, LogOut, ShieldCheck, UserRound } from "lucide-react";
-import { LoadingNotice, Alert, HelpDisclosure, Badge, Button, Card, ContentPage, FormField, PageSkeleton, Select, Typography } from "@ui/xiak";
+import { LoadingNotice, Alert, HelpDisclosure, Badge, Button, Card, ContentPage, FormField, PageSkeleton, Select, Typography, UserReference } from "@ui/xiak";
 import { useRoleSession } from "../application/RoleSessionProvider";
 import { useSession } from "../application/SessionProvider";
 import type { AssumableRole } from "../domain/roles";
@@ -50,7 +50,8 @@ export function LiveRoleSelfService() {
   const options = useMemo(() => selected ? durationOptions(selected.maxSessionDurationSeconds) : [], [selected]);
   const locked = Boolean(roleSession.intent) || roleSession.busy !== null;
   const sourceAccount = roleSession.directory?.accountId ?? current?.session.organizationId ?? "—";
-  const sourceUserId = roleSession.directory?.sourceUserId ?? current?.session.principalId ?? "—";
+  const sourceUserId = roleSession.directory?.sourceUserId ?? current?.session.principalId;
+  const sourceName = sourceUserId === current?.session.principalId ? current?.loginName : undefined;
   const actionSession = roleSession.identity?.session ?? roleSession.observedSession;
   const discoveryVisible = !selected && roleSession.stage !== "role-active" &&
     !["exit-unknown", "source-validation-unknown", "role-expired"].includes(roleSession.stage);
@@ -106,7 +107,7 @@ export function LiveRoleSelfService() {
     {roleSession.stage !== "role-active" && !["exit-unknown", "source-validation-unknown", "role-expired"].includes(roleSession.stage) ? <Card>
       <Card.Header className={styles.actorHeader}><div><Typography.Title as="h2" level={3}>{t("sourceTitle")}</Typography.Title><Typography.Text tone="muted">{t("sourceHint")}</Typography.Text></div><Badge status="neutral">{t("member")}</Badge></Card.Header>
       <Card.Body><dl className={styles.actorFacts}>
-        <div><dt>{t("sourceUser")}</dt><dd><strong>{current?.loginName ?? "—"}</strong><span>{sourceUserId}</span></dd></div>
+        <div><dt>{t("sourceUser")}</dt><dd>{sourceUserId ? <UserReference userId={sourceUserId} username={sourceName} label={t("sourceUser")} /> : "—"}</dd></div>
         <div><dt>{t("account")}</dt><dd><strong>{sourceAccount}</strong><span>{t("accountSelectedByCredential")}</span></dd></div>
         <div><dt>{t("managementAuthority")}</dt><dd><strong>{t("none")}</strong><span>{t("assumeOnly")}</span></dd></div>
       </dl></Card.Body>
@@ -132,7 +133,7 @@ export function LiveRoleSelfService() {
         <dl className={styles.reviewFacts}>
           <div><dt>{t("role")}</dt><dd><strong>{selected.name}</strong><span>{selected.roleId} · {t("resourceVersion", { version: selected.resourceVersion })}</span></dd></div>
           <div><dt>{t("account")}</dt><dd><strong>{selected.accountId}</strong><span>{t("accountSelectedByCredential")}</span></dd></div>
-          <div><dt>{t("sourceUser")}</dt><dd><strong>{current?.loginName ?? "—"}</strong><span>{sourceUserId}</span></dd></div>
+          <div><dt>{t("sourceUser")}</dt><dd>{sourceUserId ? <UserReference userId={sourceUserId} username={sourceName} label={t("sourceUser")} /> : "—"}</dd></div>
         </dl>
         <FormField id={durationId} label={t("duration")} hint={t("durationHint", { max: Math.floor(selected.maxSessionDurationSeconds / 60) })}><Select disabled={locked} id={durationId} value={String(duration)} options={options.map((seconds) => ({ value: String(seconds), label: t("minutes", { max: Math.ceil(seconds / 60) }) }))} onValueChange={(value) => setDuration(Number(value))} /></FormField>
         <Alert status="warning">{t("intentBoundary", { id: roleSession.intent?.requestId ?? t("assignedOnSubmit") })}</Alert>

@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Plus, RefreshCw } from "lucide-react";
-import { Alert, Badge, Button, LoadingFeedback, Checkbox, ContentPage, Dialog, EmptyState, FormField, Input, NativeSelect, Table, Tabs } from "@ui/xiak";
+import { Alert, Badge, Button, LoadingFeedback, Checkbox, ContentPage, Dialog, EmptyState, FormField, Input, NativeSelect, Table, Tabs, UserReference } from "@ui/xiak";
 import { useTenantFederation } from "../application/useTenantFederation";
 import { validFederationSubject, type AccountIdentity, type FederationBinding, type FederationProvider } from "../domain/accounts";
 import type { AccessWorkspace } from "../domain/accessWorkspace";
@@ -132,8 +132,8 @@ function UserFederation({ provider, directory, settings, accountId, choose }: {
       <thead><tr><th scope="col">{t("subject")}</th><th scope="col">{t("member")}</th><th scope="col">{t("actions")}</th></tr></thead>
       <tbody>{bindings.map(binding => <tr key={binding.subject}>
         <td data-label={t("subject")}><code>{binding.subject}</code></td>
-        <td data-label={t("member")}>{memberNames.get(binding.userId) ?? <Badge status="warning">{t("inactive")}</Badge>}
-          <div className={styles.note}>{binding.userId}</div></td>
+        <td data-label={t("member")}>{!memberNames.has(binding.userId) && <Badge status="warning">{t("inactive")}</Badge>}
+          <UserReference userId={binding.userId} username={memberNames.get(binding.userId)} label={t("member")} /></td>
         <td><Button variant="ghost" size="small" disabled={saving} aria-label={t("removeName", { name: memberNames.get(binding.userId) ?? binding.userId })}
           onClick={() => setBindings(bindings.filter(item => item !== binding))}>{t("remove")}</Button></td>
       </tr>)}

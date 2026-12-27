@@ -10,9 +10,11 @@ export type Candidate = {
   pipelineId: string; repository: string; runId?: string; mergeCommit?: string; manifestDigest?: string;
   phase: typeof candidatePhases[number]; attempt?: number; applicationId?: string; deploymentId?: string; generation?: number;
 };
+export const participantRoles = ["author", "activatedBy", "startedBy", "approvedBy"] as const;
 export type ReleaseFlow = {
   projectId: string; version: number; state: typeof states[number]; graph?: Graph;
   author?: string; activatedBy?: string; startedBy?: string; approvedBy?: string;
+  actors?: { id: string; username: string }[];
   reason?: string; digest?: string; expiresAt?: string;
   candidates: Candidate[]; steps: { nodeId: string; state: typeof progress[number] }[];
 };
@@ -51,11 +53,20 @@ function validate(flow: ReleaseFlow, project: string) {
   const { graph, candidates, steps, version, state } = flow;
   if (flow.projectId !== project || !Number.isSafeInteger(version) || version < 0 || !states.includes(state) ||
       (state === "EMPTY") !== (version === 0) || !Array.isArray(candidates) || !Array.isArray(steps) ||
-      [flow.author, flow.activatedBy, flow.startedBy, flow.approvedBy, flow.reason].some((v) => v !== undefined && !line(v)) ||
+      participantRoles.some((role) => flow[role] !== undefined && !id(flow[role])) ||
+      (flow.reason !== undefined && !line(flow.reason)) ||
       (flow.expiresAt !== undefined && (!line(flow.expiresAt) || !Number.isFinite(Date.parse(flow.expiresAt)))) ||
       (flow.digest !== undefined && !digest(flow.digest))) reject();
+  if (flow.actors !== undefined) {
+    const remaining = new Set(participantRoles.map((role) => flow[role]));
+    if (!Array.isArray(flow.actors) || !flow.actors.length || flow.actors.length > participantRoles.length) reject();
+    for (const actor of flow.actors) {
+      if (!actor || !id(actor.id) || !remaining.delete(actor.id) ||
+          typeof actor.username !== "string" || !/^[a-z][a-z0-9._-]{2,63}$/.test(actor.username)) reject();
+    }
+  }
   if (state === "EMPTY") {
-    if (graph !== undefined || candidates.length || steps.length || flow.digest) reject();
+    if (graph !== undefined || candidates.length || steps.length || flow.digest || participantRoles.some((role) => flow[role])) reject();
     return flow;
   }
   if (!graph) reject();
