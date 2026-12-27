@@ -2,7 +2,8 @@
 
 import { useId, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { useTranslations } from "next-intl";
-import { CircleStop, GitBranch, GitPullRequest, LayoutGrid, Minus, Plus, Rocket, Trash2, UserCheck } from "lucide-react";
+import { Ban, CheckCircle2, ChevronRight, CircleDashed, CircleStop, CircleX, GitBranch, GitPullRequest,
+  LayoutGrid, LoaderCircle, Minus, Plus, Rocket, SkipForward, Trash2, UserCheck } from "lucide-react";
 import { Button, FormField, NativeSelect } from "@ui/xiak";
 import { connect, coordinate, kinds, outputs, targets, type Branch, type Graph, type Kind, type ReleaseNode } from "../domain/releaseGraph";
 import type { ResourceChoice } from "../repositories/provisioning";
@@ -10,6 +11,8 @@ import type { ReleaseFlow } from "../repositories/releaseFlow";
 import styles from "./ReleaseComposer.module.css";
 
 const icons = { VERIFY: GitPullRequest, CONDITION: GitBranch, APPROVAL: UserCheck, STOP: CircleStop, RELEASE: Rocket };
+const statusIcons = { WAITING: CircleDashed, SUCCEEDED: CheckCircle2, SKIPPED: SkipForward,
+  RUNNING: LoaderCircle, REJECTED: Ban, FAILED: CircleX, BLOCKED: CircleStop };
 const width = 166, height = 58;
 const nodeFormat = "application/x-matrix-flow-node";
 type Link = { from: string; on?: Branch };
@@ -81,15 +84,21 @@ function freePosition(graph: Graph): Point {
 }
 
 type CanvasProps = {
-  graph: Graph; steps: ReleaseFlow["steps"]; pipelines: ResourceChoice[];
+  graph: Graph; steps: ReleaseFlow["steps"]; state: ReleaseFlow["state"]; pipelines: ResourceChoice[];
   editable: boolean; onChange: (next: Graph) => void;
 };
 
-export function ReleaseCanvas({ graph, steps, pipelines, editable, onChange }: CanvasProps) {
+export function ReleaseCanvas({ graph, steps, state: batchState, pipelines, editable, onChange }: CanvasProps) {
   const t = useTranslations("ReleaseFlow");
   const kindName = (kind: Kind) => t(kind === "RELEASE" ? "RELEASE_NODE" : kind);
   const id = useId();
-  const [selected, select] = useState(graph.nodes[0]?.id);
+  const [selected, select] = useState(() => {
+    const relevant = graph.nodes.find((n) =>
+      (batchState === "WAITING_APPROVAL" && n.kind === "APPROVAL" &&
+        steps.some((step) => step.nodeId === n.id && step.state === "WAITING")) ||
+      (["APPROVED", "RELEASING", "FAILED", "SUCCEEDED"].includes(batchState) && n.kind === "RELEASE"));
+    return relevant?.id ?? graph.nodes[0]?.id;
+  });
   const [wire, setWire] = useState<Link>();
   const [preview, setPreview] = useState<Point>();
   const [zoom, setZoom] = useState<number>();
@@ -108,15 +117,31 @@ export function ReleaseCanvas({ graph, steps, pipelines, editable, onChange }: C
   const narrow = available > 0 && available < 695;
   const column = narrow && !free;
   const display = column ? vertical(graph) : graph;
-  const scale = column ? available / 370 : zoom ?? (available && !narrow ? Math.min(1, available / 910) : 1);
+  const scale = column ? Math.min(1.15, available / 370) : zoom ?? (available && !narrow ? Math.min(1, available / 910) : 1);
   const node = graph.nodes.find((n) => n.id === selected) ?? graph.nodes[0];
   const source = graph.nodes.find((n) => n.id === wire?.from);
   const options = source ? targets(graph, source, wire?.on) : [];
   const sizeX = column ? 370 : Math.max(710, ...display.nodes.map((n) => n.x + width + 44));
   const sizeY = Math.max(280, ...display.nodes.map((n) => n.y + height + 42));
-  const label = (n: ReleaseNode) => n.pipelineId
-    ? pipelines.find((p) => p.id === n.pipelineId)?.name ?? n.pipelineId
-    : n.condition ? t(n.condition) : n.id;
+  const titleOf = (n: ReleaseNode) => {
+    const peers = graph.nodes.filter((other) => other.kind === n.kind);
+    const index = peers.findIndex((other) => other.id === n.id);
+    return kindName(n.kind) + (peers.length > 1 ? " " + (index + 1) : "");
+  };
+  const detailOf = (n: ReleaseNode) => {
+    if (n.kind === "VERIFY") return n.pipelineId
+      ? pipelines.find((p) => p.id === n.pipelineId)?.name ?? n.pipelineId : t("choose");
+    return n.condition ? t(n.condition) : "";
+  };
+  const label = (n: ReleaseNode) => [titleOf(n), detailOf(n)].filter(Boolean).join(" · ");
+  function progress(n: ReleaseNode) {
+    const status = steps.find((s) => s.nodeId === n.id)?.state;
+    // A release gated by an outstanding review is expected to be blocked.
+    if (n.kind === "RELEASE" && batchState === "WAITING_APPROVAL" && status === "BLOCKED") {
+      return { tone: "WAITING" as const, text: t("awaitReview") };
+    }
+    return status && { tone: status, text: t(`step.${status}`) };
+  }
   const point = (event: { clientX: number; clientY: number }) => {
     const matrix = surface.current!.getScreenCTM()!.inverse();
     return new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix);
@@ -125,7 +150,7 @@ export function ReleaseCanvas({ graph, steps, pipelines, editable, onChange }: C
     select(next);
     requestAnimationFrame(() => {
       const buttons = viewport.current?.querySelectorAll<HTMLButtonElement>("[data-node-id]");
-      Array.from(buttons ?? []).find((el) => el.dataset.nodeId === next)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      Array.from(buttons ?? []).find((el) => el.dataset.nodeId === next)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     });
   }
   function add(kind: Kind, position = freePosition(graph)) {
@@ -155,7 +180,7 @@ export function ReleaseCanvas({ graph, steps, pipelines, editable, onChange }: C
     if (!moving || e.pointerId !== moving.pointer) return;
     const at = point(e);
     const dx = at.x - moving.start.x, dy = at.y - moving.start.y;
-    if (!dx && !dy) return;
+    if (Math.abs(dx) + Math.abs(dy) < 3) return;
     update(moving.id, { x: coordinate(moving.origin.x + dx), y: coordinate(moving.origin.y + dy) });
   }
   function finish(e: PointerEvent<SVGSVGElement>) {
@@ -172,7 +197,7 @@ export function ReleaseCanvas({ graph, steps, pipelines, editable, onChange }: C
     setPreview(undefined);
     setWire(undefined);
   }
-  const selectedState = steps.find((s) => s.nodeId === node?.id)?.state;
+  const selectedState = node && progress(node);
   return <div className={styles.editor} onKeyDown={(e) => { if (e.key === "Escape") cancel(); }}>
     <div className={styles.canvasColumn}>
       <div className={styles.palette}>
@@ -218,7 +243,7 @@ export function ReleaseCanvas({ graph, steps, pipelines, editable, onChange }: C
               <path d="M0,0 L6,3 L0,6Z" fill="context-stroke" />
             </marker>
           </defs>
-          <g ref={surface} transform={`scale(${scale})`}>
+          <g ref={surface} transform={`translate(${!column && editable ? 0 : Math.max(0, (available - sizeX * scale) / 2)},0) scale(${scale})`}>
             {graph.edges.map((edge) => {
               const to = display.nodes.find((n) => n.id === edge.to)!;
               return <path key={edge.from + ":" + edge.on} className={styles.edge} data-from={edge.from} data-to={edge.to} data-on={edge.on}
@@ -227,9 +252,11 @@ export function ReleaseCanvas({ graph, steps, pipelines, editable, onChange }: C
             })}
             {preview && source && wire && <path className={styles.edge} data-highlight="true" strokeDasharray="5 4" d={route(display, wire, preview, column)} />}
             {display.nodes.map((n) => {
-              const Icon = icons[n.kind];
-              const state = steps.find((s) => s.nodeId === n.id)?.state;
-              const name = kindName(n.kind) + " · " + label(n) + (state && !editable ? " · " + t(`step.${state}`) : "");
+              const state = !editable && progress(n);
+              const Icon = state ? statusIcons[state.tone] : icons[n.kind];
+              const name = label(n) + (state ? " · " + state.text : "");
+              const detail = n.kind === "VERIFY" || n.kind === "CONDITION" ? detailOf(n) :
+                state ? state.text : t(`description.${n.kind}`);
               return <g key={n.id} transform={`translate(${n.x},${n.y})`}>
                 <foreignObject width={width} height={height}>
                   <Button variant="ghost" className={styles.node} data-node-id={n.id} data-kind={n.kind}
@@ -250,16 +277,15 @@ export function ReleaseCanvas({ graph, steps, pipelines, editable, onChange }: C
                         y: coordinate(n.y + (e.key === "ArrowUp" ? -delta : e.key === "ArrowDown" ? delta : 0))
                       });
                     }}>
-                    <Icon aria-hidden />
-                    <span><strong>{kindName(n.kind)}</strong><span>{label(n)}</span></span>
-                    {!editable && state && <i data-progress={state} aria-label={t(`step.${state}`)} />}
+                    <Icon aria-hidden data-progress={state ? state.tone : undefined} />
+                    <span><strong>{titleOf(n)}</strong><span>{detail}</span></span>
                   </Button>
                 </foreignObject>
                 {outputs(n).map((on) => {
                   const active = n.id === wire?.from && wire?.on === on;
-                  const title = t("connect") + " · " + n.id + (on ? " · " + t(on) : "");
-                  return <foreignObject key={on ?? "port"} x={column ? width / 2 - (on ? on === "TRUE" ? 53 : -23 : 11) : width - 9}
-                    y={column ? height - 10 : height / 2 - 13 + (on ? on === "TRUE" ? -14 : 14 : 0)} width={42} height={26}>
+                  const title = t("connect") + " · " + label(n) + (on ? " · " + t(on) : "");
+                  return <foreignObject key={on ?? "port"} x={column ? width / 2 - (on ? on === "TRUE" ? 54 : -22 : 14) : width - 11}
+                    y={column ? height - 12 : height / 2 - 14 + (on ? on === "TRUE" ? -15 : 15 : 0)} width={36} height={28}>
                     {editable ? <Button variant="ghost" className={styles.port} data-port={n.id} data-on={on}
                       aria-pressed={active} aria-label={title} title={title}
                       onPointerDown={(e) => {
@@ -289,7 +315,7 @@ export function ReleaseCanvas({ graph, steps, pipelines, editable, onChange }: C
       {node ? <>
         <FormField label={t("selected")}><NativeSelect name="selected-node" value={node.id}
           onChange={(e) => { cancel(); reveal(e.currentTarget.value); }}>
-          {graph.nodes.map((n) => <option key={n.id} value={n.id}>{kindName(n.kind)} · {n.id}</option>)}
+          {graph.nodes.map((n) => <option key={n.id} value={n.id}>{label(n)}</option>)}
         </NativeSelect></FormField>
         {editable && node.kind === "VERIFY" && <FormField label={t("pipeline")}>
           <NativeSelect name="node-pipeline" value={node.pipelineId ?? ""} onChange={(e) =>
@@ -308,13 +334,14 @@ export function ReleaseCanvas({ graph, steps, pipelines, editable, onChange }: C
             <option value="ALL_FIRST_PASS">{t("ALL_FIRST_PASS")}</option>
           </NativeSelect></FormField>}
         {!editable && <div className={styles.info}>
-          <strong>{label(node)}</strong>
-          {selectedState && <span data-progress={selectedState}>{t(`step.${selectedState}`)}</span>}
+          <strong>{detailOf(node) || titleOf(node)}</strong>
+          {selectedState && <span data-progress={selectedState.tone}>{selectedState.text}</span>}
         </div>}
         <p>{t(`hint.${node.kind}`)}</p>
         {outputs(node).map((on) => {
           const next = graph.edges.find((edge) => edge.from === node.id && edge.on === on)?.to;
           const candidates = targets(graph, node, on);
+          const target = graph.nodes.find((n) => n.id === next);
           const title = t(on === "TRUE" ? "yesPath" : on === "FALSE" ? "noPath" : "next");
           return editable ? <FormField key={title} label={title}>
             <NativeSelect name={on ? "next-" + on : "next-node"} value={next ?? ""} onChange={(e) => {
@@ -322,9 +349,14 @@ export function ReleaseCanvas({ graph, steps, pipelines, editable, onChange }: C
               onChange(connect(graph, node.id, e.currentTarget.value, on));
             }}>
               <option value="">{t("notLinked")}</option>
-              {next && !candidates.some((n) => n.id === next) && <option value={next} disabled>{next}</option>}
-              {candidates.map((other) => <option key={other.id} value={other.id}>{kindName(other.kind)} · {other.id}</option>)}
-            </NativeSelect></FormField> : <span key={title}>{title} · {next}</span>;
+              {target && !candidates.some((n) => n.id === next) && <option value={next} disabled>{label(target)}</option>}
+              {candidates.map((other) => <option key={other.id} value={other.id}>{label(other)}</option>)}
+            </NativeSelect></FormField> : <div key={title} className={styles.destination}>
+              <span>{title}</span>
+              {target ? <Button variant="ghost" onClick={() => reveal(target.id)}>
+                <span>{label(target)}</span><ChevronRight aria-hidden />
+              </Button> : t("notLinked")}
+            </div>;
         })}
         {editable && <Button size="small" variant="ghost" className={styles.remove} data-action="remove-node" onClick={() => {
           cancel();

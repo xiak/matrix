@@ -137,6 +137,7 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
   const replace = (action: "back" | "reload" | "parallel" | "conditional") =>
     draft || (flow?.graph && (action === "parallel" || action === "conditional")) ? setIntent(action) : run(action);
   const note = intent === "APPROVE" || intent === "REJECT" || intent === "CANCEL";
+  const showImpact = note || intent === "START" || intent === "RELEASE";
   const invalidNote = !reason.trim() || Array.from(reason.trim()).length > 240 || /\p{Cc}/u.test(reason.trim());
   const tone = flow?.state === "SUCCEEDED" || flow?.state === "APPROVED" ? "success" :
     flow && ["BLOCKED", "FAILED", "REJECTED", "EXPIRED"].includes(flow.state) ? "danger" : editing ? "neutral" : "info";
@@ -175,24 +176,42 @@ export default function ReleaseComposer({ project, pipelines, credential, routes
         <span role="status">{t(issue ?? (flow.state === "EMPTY" || draft ? "saveFirst" : "ready"))}</span>
       </div> : <p role="status">{t(flow.state === "ARMED" && ready ? "readyBatch" : `guidance.${flow.state}`)}</p>}
       <div inert={locked || undefined}>
-        <ReleaseCanvas key={flow.version} graph={graph} editable={editable} onChange={edit}
+        <ReleaseCanvas key={flow.version} graph={graph} state={flow.state} editable={editable} onChange={edit}
           pipelines={pipelines} steps={flow.steps} />
       </div>
       {!editing && <Batch flow={flow} />}
     </>}
     {intent && <Dialog open title={t(intent)} closeLabel={t("dismiss")} onClose={() => { setIntent(undefined); setReason(""); }}
-      fallbackFocusRef={header}
+      fallbackFocusRef={header} size={showImpact ? "wide" : "default"}
       footer={<>
         <Button variant="secondary" onClick={() => { setIntent(undefined); setReason(""); }}>{t("dismiss")}</Button>
         <Button variant={intent === "CANCEL" || intent === "REJECT" ? "danger" : "primary"}
-          data-confirm={intent} disabled={note && invalidNote} onClick={() => run(intent)}>{t("confirm")}</Button>
+          data-confirm={intent} disabled={note && invalidNote} onClick={() => run(intent)}>
+          {intent === "parallel" || intent === "conditional" ? t("useTemplate") : intent === "back" ? t("discard") : t(intent)}
+        </Button>
       </>}>
-      <p>{t(`confirmHint.${intent}`)}</p>
-      {flow?.digest && (note || intent === "RELEASE") && <p className={styles.digest}>{t("digest")} · <code>{flow.digest}</code></p>}
+      <p className={styles.explanation}>{t(`confirmHint.${intent}`)}</p>
+      {flow && showImpact && <Impact flow={flow} />}
       {note && <FormField label={t("reason")} hint={t("reasonHint")}>
         <Input name="release-reason" autoComplete="off" value={reason} required onChange={(e) => setReason(e.currentTarget.value)} />
       </FormField>}
     </Dialog>}
+  </section>;
+}
+
+function Impact({ flow }: { flow: ReleaseFlow }) {
+  const t = useTranslations("ReleaseFlow");
+  return <section className={styles.impact} aria-label={t("scope")}>
+    <strong>{t("scope")} · {flow.candidates.length}</strong>
+    {flow.candidates.map((item) => <div key={item.pipelineId} className={styles.impactRow}>
+      <strong>{item.repository}</strong>
+      <span>{t("target")} · {[item.applicationId, item.deploymentId].filter(Boolean).join(" / ") || t("unspecified")}</span>
+      {item.manifestDigest && <details>
+        <summary>{t("manifestDigest")} · {item.manifestDigest.slice(0, 19)}…{item.manifestDigest.slice(-6)}</summary>
+        <code>{item.manifestDigest}</code>
+      </details>}
+    </div>)}
+    {flow.digest && <div className={styles.digest}>{t("digest")} · <code>{flow.digest}</code></div>}
   </section>;
 }
 
@@ -203,7 +222,8 @@ function Batch({ flow }: { flow: ReleaseFlow }) {
   return <section className={styles.batch} aria-label={t("batch")}>
     <div className={styles.line}>
       <ListChecks aria-hidden /><strong>{t(flow.digest ? "frozen" : "batch")}</strong>
-      {flow.expiresAt && <span>{t("expires")} <time dateTime={flow.expiresAt}>{new Date(flow.expiresAt).toLocaleString(locale)}</time></span>}
+      {flow.expiresAt && ["WAITING_APPROVAL", "APPROVED"].includes(flow.state) &&
+        <span>{t("expires")} <time dateTime={flow.expiresAt}>{new Date(flow.expiresAt).toLocaleString(locale)}</time></span>}
     </div>
     <div className={styles.people}>
       {(["author", "activatedBy", "startedBy", "approvedBy", "reason"] as const).map((key) =>

@@ -129,6 +129,26 @@ it("pins the batch to exact runs and a reviewed digest, with distinct write keys
   ]);
 });
 
+it("shows a review gate without a failed deployment and exposes the exact release scope before submitting", async () => {
+  service({ ...approval, steps: graph.nodes.map((node) => ({ nodeId: node.id,
+    state: node.kind === "RELEASE" ? "BLOCKED" : node.kind === "STOP" ? "SKIPPED" : "WAITING" })),
+    candidates: approval.candidates.map((item) => ({ ...item, applicationId: item.pipelineId + "-app",
+      deploymentId: item.pipelineId + "-deploy" })) });
+  render(view());
+  await stage("WAITING_APPROVAL");
+  const release = document.querySelector<HTMLButtonElement>("[data-node-id=release]")!;
+  expect(release.getAttribute("aria-label")).toMatch(/等待审批|Awaiting review/);
+  expect(release.textContent).not.toMatch(/\brelease\b$/);
+  expect(document.querySelector("[data-node-id=stop]")?.getAttribute("aria-label")).toMatch(/已跳过|Skipped/);
+  expect(document.querySelector("[name=selected-node]")?.textContent).not.toMatch(/verify1|\bretry\b|\breview\b/);
+  fireEvent.click(action("APPROVE"));
+  const dialog = document.querySelector("[data-confirm=APPROVE]")!.closest("dialog")!;
+  expect(dialog.textContent).toContain("team/orders");
+  expect(dialog.textContent).toContain("tax-app / tax-deploy");
+  expect(dialog.querySelector("details code")?.textContent).toBe(digest);
+  expect(dialog.textContent).not.toContain("warehouse");
+});
+
 it("requires reload after conflict and removes evidence after forbidden approval or expired access", async () => {
   const f = service(approval, 409, { ...approval, version: 7 }, 403, 401);
   render(view());
