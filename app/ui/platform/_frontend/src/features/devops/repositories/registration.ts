@@ -9,7 +9,7 @@ type Starter = {
 export type PoolPolicy = { id: string; parallelism: number; paused: boolean; version: number; nodeIds?: string; minNodes?: number; recycleSeconds?: number };
 export type PoolDelegationPlan = {
   poolId: string; workloadId: string; sessionSeconds: 60; permission: "devops.executor-pool.discover";
-  template: { id: "devops.executor-pool-observer"; version: 1; contentDigest: string };
+  template: { id: "devops.executor-pool-observer"; version: 1 | 2; contentDigest: string };
 } & ({ status: "UNBOUND"; bindingId?: never } | { status: "ACTIVE"; bindingId: string });
 export type PoolDelegationAction = "BIND" | "REVOKE" | "CHECK";
 export type PoolHeartbeatPlan = {
@@ -77,7 +77,7 @@ function conflict(): never { throw new HttpProblem(409, "SETUP_CHANGED"); }
 const bindingID = /^wrb-[a-f0-9]{64}$/;
 function checkGrant(plan: PoolDelegationPlan | PoolHeartbeatPlan, poolId: string) {
   if (!plan || plan.poolId !== poolId || typeof plan.workloadId !== "string" || !/^pool-[a-f0-9]{64}$/.test(plan.workloadId) ||
-      plan.sessionSeconds !== 60 || plan.template?.version !== 1 ||
+      plan.sessionSeconds !== 60 || !plan.template ||
       typeof plan.template.contentDigest !== "string" || !digest.test(plan.template.contentDigest) ||
       Object.keys(plan.template).length !== 3 || (plan.status === "ACTIVE"
         ? typeof plan.bindingId !== "string" || !bindingID.test(plan.bindingId)
@@ -87,6 +87,7 @@ function checkGrant(plan: PoolDelegationPlan | PoolHeartbeatPlan, poolId: string
 function checkPlan(plan: PoolDelegationPlan, poolId: string) {
   checkGrant(plan, poolId);
   if (plan.permission !== "devops.executor-pool.discover" || plan.template.id !== "devops.executor-pool-observer" ||
+      (plan.template.version !== 1 && plan.template.version !== 2) ||
       Object.keys(plan).length !== (plan.status === "ACTIVE" ? 7 : 6)) throw new Error("INVALID_POOL_DELEGATION");
 }
 
@@ -94,6 +95,7 @@ function checkHeartbeat(plan: PoolHeartbeatPlan, poolId: string) {
   checkGrant(plan, poolId);
   const timed = plan.state === "CURRENT" || plan.state === "STALE";
   if (plan.permission !== "devops.executor-pool.heartbeat" || plan.template.id !== "devops.executor-pool-heartbeat" ||
+      plan.template.version !== 1 ||
       (plan.status === "UNBOUND" ? !["UNCONFIGURED", "INACTIVE"].includes(plan.state) :
         !["UNCONFIGURED", "PENDING", "CURRENT", "STALE", "PAUSED", "BLOCKED"].includes(plan.state)) ||
       (timed && !validObservationTime(plan.observedAt)) ||

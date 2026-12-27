@@ -472,6 +472,22 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     expect(screen.getByRole("button", { name: /2 个名额|2 concurrent/ }).getAttribute("aria-pressed")).toBe("true");
   });
 
+it("binds the current v2 observer with its exact template digest and recognizes the saved grant", async () => {
+  render(view());
+  const template = { ...unbound.template, version: 2, contentDigest: "sha256:" + "7".repeat(64) };
+  const f = await managePool(shared, { ...unbound, template }, verified, { ...bound, template });
+  openDelegation();
+  await waitPool("UNBOUND");
+  changeDelegation("BIND");
+  await waitPool("ACTIVE");
+  const bind = f.mock.calls.find(([, init]) => init.method === "POST")![1];
+  expect(JSON.parse(bind.body)).toEqual({ action: "BIND", workloadId, templateDigest: template.contentDigest });
+  fireEvent.click(poolButton("REFRESH"));
+  await waitPool("ACTIVE");
+  expect(screen.getByRole("dialog").textContent).toContain(template.contentDigest);
+  expect(poolButton("CHECK")).toBeTruthy();
+});
+
 it("offers no delegation on a new pool and keeps the release workflow separate", async () => {
   render(view());
   const f = await managePool({ ...shared, policy: { version: 0 } }, { ...shared.policy, version: 1 });
@@ -630,6 +646,7 @@ it("does not attribute a concurrent replacement grant's fresh report to the conf
 it("rejects cross-purpose grants, invalid renewal state combinations, timestamps and mismatched receipts", async () => {
   render(view());
   const invalid = [bound, { ...pending, template: bound.template }, { ...inactive, permission: bound.permission },
+    { ...inactive, template: { ...inactive.template, version: 2 } },
     { ...inactive, state: "BLOCKED" }, { ...inactive, bindingId }, { ...pending, bindingId: undefined },
     { ...pending, state: "INACTIVE" }, { ...recent, state: "PAUSED" }, { ...pending, state: "OTHER" },
     { ...recent, observedAt: undefined }, { ...recent, observedAt: "2026-02-30T00:00:00Z" },
@@ -801,7 +818,9 @@ it.each([[401, "denied"], [403, "denied"], [409, "changed"], [503, "unavailable"
 it("rejects unexpected templates, binding identities and observations, and prevents new consent while sales are closed", async () => {
   render(view("tenant", true));
   const invalid = [{ ...bound, poolId: "wrong" }, { ...bound, permission: "devops.release.execute" },
-    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 2 } },
+    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 3 } },
+    { ...bound, template: { ...bound.template, version: "2" } },
+    { ...bound, template: { ...bound.template, version: 2, contentDigest: "invalid" } },
     { ...bound, bindingId: undefined }, { ...unbound, bindingId }, { ...bound, token: "sensitive" }];
   const f = await managePool(shared, ...invalid, bound, { ...verified, bindingId: "wrb-" + "c".repeat(64) },
     bound, { ...verified, observation: { ...verified.observation, poolId: "another" } },
