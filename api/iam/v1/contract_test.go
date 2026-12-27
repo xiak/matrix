@@ -7348,6 +7348,9 @@ func TestPolicyCompilationRequestCompatibilityAcrossDeclaredTargets(t *testing.T
 					if action.Scope == AuthorityScopeInstallationProbe {
 						subject = SubjectServiceAccount
 					}
+					if action.SubjectTypes != nil && !slices.Contains(action.SubjectTypes, subject) {
+						subject = action.SubjectTypes[0]
+					}
 					if err := CheckPolicyCompilationRequest(document, compilation, digest, []AuthorizationProfile{frozen}, current, request, subject); err != nil {
 						t.Fatalf("same explicit meaning rejected: %s/%s/%s: %v", action.Action, effect, shape.Mode, err)
 					}

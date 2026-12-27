@@ -1,12 +1,14 @@
 package authority
 
 import (
+	"cmp"
 	"slices"
 
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 )
 
 const managedServiceInstallationReaderTemplateID iamv1.ServiceRoleTemplateID = "managedservice.installation-reader"
+const devOpsPoolObserverTemplateID iamv1.ServiceRoleTemplateID = "devops.executor-pool-observer"
 
 // Advancing this Profile requires a new immutable template version.
 const managedServiceInstallationReaderCurrentProfileRevision uint64 = 8
@@ -23,8 +25,15 @@ func BuiltInServiceRoleTemplates() ([]iamv1.ServiceRoleTemplate, error) {
 	if err != nil {
 		return nil, err
 	}
-	result := []iamv1.ServiceRoleTemplate{archive[len(archive)-1]}
-	if iamv1.ValidateServiceRoleTemplateList(iamv1.ServiceRoleTemplateList{
+	var result []iamv1.ServiceRoleTemplate
+	for _, template := range archive {
+		if template.ID == managedServiceInstallationReaderTemplateID && template.Version == 3 ||
+			template.ID == devOpsPoolObserverTemplateID && template.Version == 1 {
+			result = append(result, template)
+		}
+	}
+	slices.SortFunc(result, func(a, b iamv1.ServiceRoleTemplate) int { return cmp.Compare(a.ID, b.ID) })
+	if len(result) != 2 || iamv1.ValidateServiceRoleTemplateList(iamv1.ServiceRoleTemplateList{
 		APIVersion: iamv1.APIVersion, Kind: "ServiceRoleTemplateList", Items: result,
 	}) != nil {
 		return nil, ErrInvalidPolicyState
@@ -71,7 +80,37 @@ func BuiltInServiceRoleTemplateArchive() ([]iamv1.ServiceRoleTemplate, error) {
 		}
 		result = append(result, template)
 	}
+	observer, err := devOpsPoolObserver()
+	if err != nil {
+		return nil, err
+	}
+	result = append(result, observer)
 	return cloneServiceRoleTemplates(result), nil
+}
+
+// Version 1 is pinned to the first role-capable profile. A profile advance
+// must preserve the original ceiling for existing consent.
+func devOpsPoolObserver() (iamv1.ServiceRoleTemplate, error) {
+	ceiling, err := SystemPolicyVersion(iamv1.SystemPolicyDevOpsPoolObserver)
+	if err != nil || ceiling.Compilation == nil || len(ceiling.Compilation.Profiles) != 1 ||
+		ceiling.Compilation.Profiles[0].Product != iamv1.ProductDevOps || ceiling.Compilation.Profiles[0].Revision != 3 {
+		return iamv1.ServiceRoleTemplate{}, ErrInvalidPolicyState
+	}
+	spec := iamv1.ServiceRoleTemplateSpec{
+		Product: iamv1.ProductDevOps, ServicePurpose: iamv1.ServiceDevOps,
+		RoleName: "DevOpsPoolObserver", RoleDescription: "Reads capacity and status of one explicitly delegated DevOps executor pool.",
+		PolicyVersion: iamv1.PolicyVersionReference{PolicyID: ceiling.PolicyID, VersionID: ceiling.ID, ContentDigest: ceiling.ContentDigest},
+		Workloads: []iamv1.ServiceRoleWorkloadSpec{{ResourceKind: iamv1.ResourceDevOpsExecutorPool,
+			BindAction: iamv1.ActionDevOpsExecutorPoolRoleBind, UnbindAction: iamv1.ActionDevOpsExecutorPoolRoleUnbind}},
+		MaxSessionDurationSeconds: iamv1.MinRoleSessionDurationSeconds,
+	}
+	_, digest, err := iamv1.CanonicalizeServiceRoleTemplateSpec(spec)
+	template := iamv1.ServiceRoleTemplate{APIVersion: iamv1.APIVersion, Kind: "ServiceRoleTemplate", ID: devOpsPoolObserverTemplateID,
+		Version: 1, Spec: spec, ContentDigest: digest, Status: iamv1.ServiceRoleTemplateActive}
+	if err != nil || iamv1.CheckServiceRoleTemplate(template, iamv1.AllAuthorizationProfiles()) != nil {
+		return iamv1.ServiceRoleTemplate{}, ErrInvalidPolicyState
+	}
+	return template, nil
 }
 
 func builtInServiceRolePolicyVersions() ([]iamv1.PolicyVersion, []iamv1.AuthorizationProfile, error) {

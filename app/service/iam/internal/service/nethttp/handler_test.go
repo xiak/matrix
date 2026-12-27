@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -719,7 +720,8 @@ func TestIAMHTTPWorkloadRoleBindingRequiresExactlyTwoCredentialsAndNoSelectors(t
 	workflow := newHTTPWorkflow(t)
 	handler := newTestHandler(t, workflow)
 	templates, err := authority.BuiltInServiceRoleTemplates()
-	if err != nil || len(templates) != 1 {
+	index := slices.IndexFunc(templates, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product == iamv1.ProductManagedService })
+	if err != nil || index < 0 {
 		t.Fatal(err)
 	}
 	const idempotencyKey = "binding-command"
@@ -734,7 +736,7 @@ func TestIAMHTTPWorkloadRoleBindingRequiresExactlyTwoCredentialsAndNoSelectors(t
 		t.Fatal(err)
 	}
 	command := iamv1.CreateWorkloadRoleBindingRequest{
-		IdempotencyKey: idempotencyKey, Template: templates[0].Reference(), Authorization: authorization,
+		IdempotencyKey: idempotencyKey, Template: templates[index].Reference(), Authorization: authorization,
 	}
 	body, err := json.Marshal(command)
 	if err != nil {
@@ -3114,7 +3116,8 @@ func (value *httpWorkflow) GetServiceRoleSessionByRequest(_ context.Context, cre
 func serviceLinkedRoleAccessForHTTPTest() iamv1.ServiceLinkedRoleAccess {
 	createdAt := time.Date(2026, 9, 30, 3, 0, 0, 0, time.UTC)
 	templates, _ := authority.BuiltInServiceRoleTemplates()
-	template := templates[0]
+	index := slices.IndexFunc(templates, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product == iamv1.ProductManagedService })
+	template := templates[index]
 	role := iamv1.Role{APIVersion: iamv1.APIVersion, Kind: "Role", ID: "role-service-linked", AccountID: "account-a",
 		Name: template.Spec.RoleName, Description: template.Spec.RoleDescription, Tags: []iamv1.RoleTag{}, Management: iamv1.RoleServiceLinked,
 		Status: iamv1.RoleActive, MaxSessionDurationSeconds: template.Spec.MaxSessionDurationSeconds, ResourceVersion: 1,

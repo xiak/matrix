@@ -10,10 +10,11 @@ import (
 
 func TestServiceRoleTemplateCatalogBindsAnExactLeastPrivilegePolicyVersion(t *testing.T) {
 	templates, err := BuiltInServiceRoleTemplates()
-	if err != nil || len(templates) != 1 {
+	index := slices.IndexFunc(templates, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product == iamv1.ProductManagedService })
+	if err != nil || index < 0 {
 		t.Fatal("release-owned service role template catalog is invalid", err)
 	}
-	template := templates[0]
+	template := templates[index]
 	ceiling, err := SystemPolicyVersion(iamv1.SystemPolicyManagedServiceInstallationReader)
 	if err != nil || iamv1.CheckServiceRoleTemplate(template, iamv1.AllAuthorizationProfiles()) != nil || template.Status != iamv1.ServiceRoleTemplateActive ||
 		template.Version != 3 ||
@@ -41,8 +42,13 @@ func TestServiceRoleTemplateArchivePreservesPublishedConsentWithoutPublishingItA
 	directory, err := BuiltInServiceRoleTemplates()
 	archive, archiveErr := BuiltInServiceRoleTemplateArchive()
 	policies, profiles, policyErr := builtInServiceRolePolicyVersions()
-	if err != nil || archiveErr != nil || policyErr != nil || len(directory) != 1 || len(archive) != 3 || len(policies) != 3 {
+	if err != nil || archiveErr != nil || policyErr != nil || len(directory) != 2 || len(archive) != 4 || len(policies) != 3 {
 		t.Fatal("service role template archive is unavailable", err, archiveErr, policyErr)
+	}
+	archive = slices.DeleteFunc(archive, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product != iamv1.ProductManagedService })
+	directory = slices.DeleteFunc(directory, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product != iamv1.ProductManagedService })
+	if len(archive) != 3 || len(directory) != 1 {
+		t.Fatal("lost managed service archive")
 	}
 	if !reflect.DeepEqual(archive[2], directory[0]) {
 		t.Fatal("directory did not select the current immutable template")
@@ -68,6 +74,27 @@ func TestServiceRoleTemplateArchivePreservesPublishedConsentWithoutPublishingItA
 	}
 }
 
+func TestDevOpsPoolObserverIsSinglePurpose(t *testing.T) {
+	templates, err := BuiltInServiceRoleTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(templates, func(item iamv1.ServiceRoleTemplate) bool { return item.ID == devOpsPoolObserverTemplateID })
+	if index < 0 {
+		t.Fatal("missing pool observer")
+	}
+	template := templates[index]
+	ceiling, err := SystemPolicyVersion(template.Spec.PolicyVersion.PolicyID)
+	if err != nil || template.Version != 1 || template.Spec.Product != iamv1.ProductDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps ||
+		template.Spec.MaxSessionDurationSeconds != 60 || template.Spec.PolicyVersion.VersionID != ceiling.ID ||
+		template.Spec.PolicyVersion.ContentDigest != ceiling.ContentDigest || len(ceiling.Document.Statements) != 1 ||
+		!slices.Equal(ceiling.Document.Statements[0].Actions, []iamv1.Action{iamv1.ActionDevOpsExecutorPoolDiscover}) ||
+		!slices.Equal(template.Spec.Workloads, []iamv1.ServiceRoleWorkloadSpec{{ResourceKind: iamv1.ResourceDevOpsExecutorPool,
+			BindAction: iamv1.ActionDevOpsExecutorPoolRoleBind, UnbindAction: iamv1.ActionDevOpsExecutorPoolRoleUnbind}}) {
+		t.Fatal("pool discovery expanded its workload or permission ceiling", err)
+	}
+}
+
 func TestServiceRoleTemplateCatalogReturnsIsolatedCopies(t *testing.T) {
 	first, err := BuiltInServiceRoleTemplates()
 	if err != nil {
@@ -75,7 +102,7 @@ func TestServiceRoleTemplateCatalogReturnsIsolatedCopies(t *testing.T) {
 	}
 	first[0].Spec.Workloads[0].ResourceKind = iamv1.ResourceApplication
 	second, err := BuiltInServiceRoleTemplates()
-	if err != nil || second[0].Spec.Workloads[0].ResourceKind != iamv1.ResourceServiceInstallation {
+	if err != nil || second[0].Spec.Workloads[0].ResourceKind != iamv1.ResourceDevOpsExecutorPool {
 		t.Fatal("caller mutation changed the release-owned service role template")
 	}
 }

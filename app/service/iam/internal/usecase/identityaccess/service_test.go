@@ -2529,7 +2529,8 @@ func TestWorkloadRoleBindingRequiresProductAdmissionPassRoleAndDelegatedCurrentA
 		t.Fatal(err)
 	}
 	templates, err := authority.BuiltInServiceRoleTemplates()
-	if err != nil || len(templates) != 1 {
+	index := slices.IndexFunc(templates, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product == iamv1.ProductManagedService })
+	if err != nil || index < 0 {
 		t.Fatal("service role template fixture unavailable", err)
 	}
 	const bindingIdempotencyKey = "binding-create"
@@ -2544,7 +2545,7 @@ func TestWorkloadRoleBindingRequiresProductAdmissionPassRoleAndDelegatedCurrentA
 		t.Fatal(err)
 	}
 	request := iamv1.CreateWorkloadRoleBindingRequest{
-		IdempotencyKey: bindingIdempotencyKey, Template: templates[0].Reference(), Authorization: authorization,
+		IdempotencyKey: bindingIdempotencyKey, Template: templates[index].Reference(), Authorization: authorization,
 	}
 	paasCredential := coreServiceCredential(t, bootstrap, iamv1.ServicePaaS)
 	if _, err := service.CreateWorkloadRoleBinding(t.Context(), paasCredential, login.Credential, request); !errors.Is(err, ErrForbidden) || tx.workloadRoleBindingCreation != nil {
@@ -2779,7 +2780,7 @@ func TestWorkloadRoleBindingRequiresProductAdmissionPassRoleAndDelegatedCurrentA
 	}
 	tx.workloadRoleBindingCreation = nil
 	tx.workloadRoleBindingRevocation = nil
-	retiredTemplate := templates[0]
+	retiredTemplate := templates[index]
 	retiredTemplate.Status = iamv1.ServiceRoleTemplateRetired
 	tx.serviceRoleTemplates = []iamv1.ServiceRoleTemplate{retiredTemplate}
 	if _, err := service.CreateWorkloadRoleBinding(t.Context(), paasCredential, login.Credential, request); !errors.Is(err, ErrForbidden) || tx.workloadRoleBindingCreation != nil {

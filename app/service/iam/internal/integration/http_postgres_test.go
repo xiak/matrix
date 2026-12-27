@@ -29723,23 +29723,163 @@ func TestIAMControlPlaneBootstrapPostgres(t *testing.T) {
 	if err := admin.QueryRow(ctx, "SELECT count(*) FROM iam.audit_outbox WHERE event_document->>'requestId' LIKE 'migration-paas-%'").Scan(&count); err != nil || count != 1 {
 		t.Fatal("enrollment audit duplicated or missing", err)
 	}
+	const credential = "mx1.DevOpsHTTPIntegrationCredential0000000000001"
+	if err := iammigration.EnrollDevOpsRuntime(ctx, os.Getenv("MATRIX_IAM_CONTROL_PLANE_POSTGRES_TEST_DSN"), document.InstallationID, platform, iamHTTPSecret(t, credential)); err != nil {
+		t.Fatal(err)
+	}
+	handler, err := iamhttp.NewHandler(workflow, iamhttp.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := localRecoveryLogin(t, handler, "admin", adminPassword, true)
+	root = localRecoveryChangePassword(t, handler, root, adminPassword, changedAdminPassword)
 	t.Run("project receipts without directory access", func(t *testing.T) {
-		const credential = "mx1.DevOpsHTTPIntegrationCredential0000000000001"
-		if err := iammigration.EnrollDevOpsRuntime(ctx, os.Getenv("MATRIX_IAM_CONTROL_PLANE_POSTGRES_TEST_DSN"), document.InstallationID, platform, iamHTTPSecret(t, credential)); err != nil {
-			t.Fatal(err)
-		}
-		handler, err := iamhttp.NewHandler(workflow, iamhttp.Config{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		proveProjectActorScope(t, handler, credential)
+		proveProjectActorScope(t, handler, credential, root)
+	})
+	t.Run("pool delegation survives logout and stops on revocation", func(t *testing.T) {
+		proveDevOpsPoolConsent(t, handler, credential, root, document)
 	})
 }
 
-func proveProjectActorScope(t *testing.T, handler http.Handler, credential string) {
+func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root string, document iamv1.BootstrapDocument) {
 	t.Helper()
-	root := localRecoveryLogin(t, handler, "admin", adminPassword, true)
-	root = localRecoveryChangePassword(t, handler, root, adminPassword, changedAdminPassword)
+	const pool = "pool-checkout-primary"
+	post := func(path string, command, result any, want int) {
+		t.Helper()
+		response := performIAMRequest(handler, http.MethodPost, path, root, mustIAMJSON(t, command))
+		if response.Code != want || result != nil && json.Unmarshal(response.Body.Bytes(), result) != nil {
+			t.Fatalf("%s status=%d want=%d", path, response.Code, want)
+		}
+	}
+	attach := func(id iamv1.PolicyID, version uint64, request string, want int) {
+		t.Helper()
+		post("/v1/policy-attachments", iamv1.CreatePolicyAttachmentRequest{Target: iamv1.PolicyAttachmentTarget{
+			Kind: iamv1.PolicyTargetUser, ID: string(document.Administrator.ID)}, PolicyID: id, PolicyResourceVersion: version, RequestID: request}, nil, want)
+	}
+	attach(iamv1.SystemPolicyServiceRoleAdministrator, 1, "pool-consent-admin", http.StatusOK)
+	res := performIAMRequest(handler, http.MethodGet, "/v1/service-role-templates", root, nil)
+	var directory iamv1.ServiceRoleTemplateList
+	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &directory) != nil || iamv1.ValidateServiceRoleTemplateList(directory) != nil {
+		t.Fatal("unavailable template directory", res.Code)
+	}
+	var template iamv1.ServiceRoleTemplate
+	for _, item := range directory.Items {
+		if item.ID == "devops.executor-pool-observer" {
+			template = item
+		}
+	}
+	if template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
+		t.Fatal("missing scoped DevOps template")
+	}
+	attach(template.Spec.PolicyVersion.PolicyID, 1, "pool-ceiling-direct", http.StatusForbidden)
+	cmd := serviceRoleBindingRequest(t, template, pool, "checkout-consent")
+	bind := func(caller string, command iamv1.CreateWorkloadRoleBindingRequest, want int) iamv1.ServiceLinkedRoleAccess {
+		t.Helper()
+		r := performIAMWorkloadRoleBinding(t, handler, caller, root, command)
+		var access iamv1.ServiceLinkedRoleAccess
+		if r.Code != want || want == 200 && (json.Unmarshal(r.Body.Bytes(), &access) != nil || iamv1.ValidateServiceLinkedRoleAccess(access) != nil ||
+			len(access.Bindings) != 1 || access.Bindings[0].Workload != cmd.Authorization.Resource || access.Relation.Template != template.Reference()) {
+			t.Fatalf("pool consent %d want %d", r.Code, want)
+		}
+		return access
+	}
+	bind(service, cmd, http.StatusForbidden)
+	var detail iamv1.PolicyDetail
+	post("/v1/policies", iamv1.CreatePolicyRequest{DisplayName: "Delegate checkout pool", RequestID: "delegate-checkout-pool",
+		Document: iamv1.PolicyDocument{LanguageVersion: iamv1.PolicyLanguageVersion, Scope: iamv1.AuthorityScopeTenant, Statements: []iamv1.PolicyStatement{{
+			SID: "checkout", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsExecutorPool, Match: iamv1.PolicyResourceExact, ID: pool}}}}}}, &detail, http.StatusCreated)
+	attach(detail.Policy.ID, detail.Policy.ResourceVersion, "pool-consent-authority", http.StatusOK)
+	bind(paasCredential, cmd, http.StatusForbidden)
+	bind(service, serviceRoleBindingRequest(t, template, "another-pool", "foreign-consent"), http.StatusForbidden)
+	access := bind(service, cmd, http.StatusOK)
+	binding := access.Bindings[0]
+	if replay := bind(service, cmd, http.StatusOK); !reflect.DeepEqual(replay, access) {
+		t.Fatal("consent replay drift")
+	}
+	post("/v1/auth/logout", map[string]string{"requestId": "pool-operator-logout"}, nil, http.StatusOK)
+	if r := performIAMWorkloadRoleBinding(t, handler, service, root, cmd); r.Code != http.StatusUnauthorized {
+		t.Fatal("logged-out credential retained consent", r.Code)
+	}
+	assume := func(caller, id string) *httptest.ResponseRecorder {
+		return performIAMRequest(handler, http.MethodPost, "/v1/internal/service-role-sessions", caller, mustIAMJSON(t, iamv1.AssumeServiceRoleRequest{BindingID: binding.ID, RequestID: id}))
+	}
+	if wrong := assume(paasCredential, "another-observer"); wrong.Code != http.StatusForbidden {
+		t.Fatal("another service could assume pool", wrong.Code)
+	}
+	started := time.Now()
+	issued := assume(service, "checkout-pool-observe")
+	var observer struct {
+		Outcome    string            `json:"outcome"`
+		Session    iamv1.RoleSession `json:"session"`
+		Credential string            `json:"credential"`
+	}
+	if issued.Code != http.StatusOK || json.Unmarshal(issued.Body.Bytes(), &observer) != nil || observer.Outcome != "APPLIED" ||
+		observer.Credential == "" || iamv1.ValidateRoleSession(observer.Session) != nil || observer.Session.SourceServicePrincipalID != "service-devops" ||
+		observer.Session.AccountID != document.Organization.ID || observer.Session.RoleID != access.Relation.Role.ID ||
+		observer.Session.ExpiresAt.Sub(observer.Session.IssuedAt) != time.Minute {
+		t.Fatal("invalid pool session after logout", issued.Code)
+	}
+	if replay := assume(service, "checkout-pool-observe"); replay.Code != 200 || bytes.Contains(replay.Body.Bytes(), []byte(observer.Credential)) {
+		t.Fatal("replayed session disclosed a credential", replay.Code)
+	}
+	check := func(bearer string, action iamv1.Action, kind iamv1.ResourceKind, id, key string, allowed bool, want int) {
+		t.Helper()
+		request, err := iamv1.NewAuthorizationRequest(action, iamv1.ResourceReference{Kind: kind, ID: id}, iamv1.AuthorizationResourceInstance, "", key, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := performIAMRequestWithSubject(handler, mustIAMJSON(t, request), service, bearer)
+		var decision iamv1.AuthorizationDecision
+		if r.Code != want || want == 200 && (json.Unmarshal(r.Body.Bytes(), &decision) != nil || iamv1.CheckAuthorizationDecisionForRequest(decision, request) != nil ||
+			decision.Allowed != allowed || allowed && (decision.TenantID != document.Organization.ID || (bearer == observer.Credential && decision.Subject.Type != iamv1.SubjectRole || bearer == root && decision.Subject.Type != iamv1.SubjectUser))) {
+			t.Fatalf("%s status=%d want=%d permit=%v", key, r.Code, want, decision.Allowed)
+		}
+	}
+	check(observer.Credential, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ResourceDevOpsExecutorPool, pool, "observe-assigned", true, 200)
+	t.Logf("pool session and first decision after logout %s", time.Since(started))
+	check(observer.Credential, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ResourceDevOpsExecutorPool, "another-pool", "observe-foreign", false, 200)
+	check(observer.Credential, iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, pool, "observer-activate", false, 200)
+	check(observer.Credential, iamv1.ActionDevOpsReleaseReview, iamv1.ResourceDevOpsProject, pool, "observer-review", false, 200)
+	root = localRecoveryLogin(t, handler, "admin", changedAdminPassword, false)
+	check(root, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ResourceDevOpsExecutorPool, pool, "person-observe", false, 200)
+	check(root, iamv1.ActionDevOpsReleaseExecute, iamv1.ResourceDevOpsProject, "checkout", "no-implicit-execute", false, 200)
+	// A single explicit review grant must not imply another command or project.
+	post("/v1/policies", iamv1.CreatePolicyRequest{DisplayName: "Checkout review", RequestID: "review-checkout-policy",
+		Document: iamv1.PolicyDocument{LanguageVersion: iamv1.PolicyLanguageVersion, Scope: iamv1.AuthorityScopeTenant, Statements: []iamv1.PolicyStatement{{
+			SID: "checkout-review", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsReleaseReview},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsProject, Match: iamv1.PolicyResourceExact, ID: "checkout"}}}}}}, &detail, http.StatusCreated)
+	attach(detail.Policy.ID, detail.Policy.ResourceVersion, "review-checkout", http.StatusOK)
+	for _, action := range []iamv1.Action{
+		iamv1.ActionDevOpsReleaseEdit, iamv1.ActionDevOpsReleaseActivate, iamv1.ActionDevOpsReleaseStart, iamv1.ActionDevOpsReleaseReview,
+		iamv1.ActionDevOpsReleaseExecute, iamv1.ActionDevOpsReleaseCancel, iamv1.ActionDevOpsReleaseReset, iamv1.ActionDevOpsReleaseRollback,
+	} {
+		check(root, action, iamv1.ResourceDevOpsProject, "checkout", "project-"+string(action), action == iamv1.ActionDevOpsReleaseReview, http.StatusOK)
+	}
+	check(root, iamv1.ActionDevOpsReleaseReview, iamv1.ResourceDevOpsProject, "another", "foreign-review", false, http.StatusOK)
+	profile, _ := iamv1.LookupAuthorizationProfile(iamv1.ProductDevOps)
+	revoke := serviceRoleRevocationRequestForProfile(t, binding, profile, iamv1.ActionDevOpsExecutorPoolRoleUnbind, "checkout-unbind")
+	const password = "Other-Pool-Active-32!"
+	post("/v1/accounts", map[string]any{"id": "another-pool-tenant", "displayName": "Other pool tenant", "rootLoginName": "pool.root", "rootDisplayName": "Pool root", "initialPassword": password, "requestId": "pool-tenant"}, nil, http.StatusCreated)
+	foreign := localRecoveryLogin(t, handler, "pool.root", password, true)
+	foreign = localRecoveryChangePassword(t, handler, foreign, password, "Other-Company-Pool-83!")
+	check(foreign, iamv1.ActionDevOpsReleaseReview, iamv1.ResourceDevOpsProject, "checkout", "same-name-foreign", false, http.StatusOK)
+	if r := performIAMWorkloadRoleRevocation(t, handler, service, foreign, binding.ID, revoke); r.Code != http.StatusForbidden {
+		t.Fatal("other tenant unbound a pool", r.Code)
+	}
+	check(observer.Credential, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ResourceDevOpsExecutorPool, pool, "observe-after-foreign", true, http.StatusOK)
+	response := performIAMWorkloadRoleRevocation(t, handler, service, root, binding.ID, revoke)
+	if response.Code != http.StatusOK {
+		t.Fatal("revoke delegated pool", response.Code)
+	}
+	check(observer.Credential, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ResourceDevOpsExecutorPool, pool, "observe-revoked", false, http.StatusUnauthorized)
+	if after := assume(service, "checkout-pool-after-unbind"); after.Code != http.StatusForbidden {
+		t.Fatal("assume after revocation", after.Code)
+	}
+}
+
+func proveProjectActorScope(t *testing.T, handler http.Handler, credential, root string) {
+	t.Helper()
 	post := func(path string, input, output any, expected int) {
 		t.Helper()
 		res := performIAMRequest(handler, http.MethodPost, path, root, mustIAMJSON(t, input))
@@ -30352,10 +30492,11 @@ func proveServiceRoleTemplateDirectory(t *testing.T, ctx context.Context, handle
 		t.Fatal("read service template actor")
 	}
 	wanted, err := authority.BuiltInServiceRoleTemplates()
-	if err != nil || len(wanted) != 1 {
+	index := slices.IndexFunc(wanted, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product == iamv1.ProductManagedService })
+	if err != nil || index < 0 {
 		t.Fatal("read release service role templates", err)
 	}
-	bindingRequest := serviceRoleBindingRequest(t, wanted[0], "service-installation-shared", "service-role-bind")
+	bindingRequest := serviceRoleBindingRequest(t, wanted[index], "service-installation-shared", "service-role-bind")
 	if response := performIAMWorkloadRoleBinding(t, handler, paasCredential, root, bindingRequest); response.Code != http.StatusForbidden {
 		t.Fatalf("account administrator silently inherited service role consent: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -30377,11 +30518,11 @@ func proveServiceRoleTemplateDirectory(t *testing.T, ctx context.Context, handle
 	decoder := json.NewDecoder(response.Body)
 	decoder.DisallowUnknownFields()
 	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" || decoder.Decode(&result) != nil ||
-		iamv1.ValidateServiceRoleTemplateList(result) != nil || !reflect.DeepEqual(result.Items, wanted) || len(result.Items) != 1 ||
-		result.Items[0].Status != iamv1.ServiceRoleTemplateActive {
+		iamv1.ValidateServiceRoleTemplateList(result) != nil || !reflect.DeepEqual(result.Items, wanted) ||
+		result.Items[index].Status != iamv1.ServiceRoleTemplateActive {
 		t.Fatalf("service template directory differs from release authority: status=%d body=%s err=%v", response.Code, response.Body.String(), err)
 	}
-	serviceLinkedRoleID := proveWorkloadServiceRoleConsent(t, ctx, handler, database, root, actor, result.Items[0], bindingRequest)
+	serviceLinkedRoleID := proveWorkloadServiceRoleConsent(t, ctx, handler, database, root, actor, result.Items[index], bindingRequest)
 	response = request(http.MethodPost, "/v1/policy-attachments/"+string(attachment.ID)+":revoke", root,
 		iamv1.RevokePolicyAttachmentRequest{ResourceVersion: attachment.ResourceVersion, RequestID: "service-template-revoke-delegation"})
 	if response.Code != http.StatusOK {

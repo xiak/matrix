@@ -557,7 +557,7 @@ func (value ServiceRoleTemplate) Reference() ServiceRoleTemplateReference {
 
 func ValidateServiceRoleTemplateList(value ServiceRoleTemplateList) error {
 	if value.APIVersion != APIVersion || value.Kind != "ServiceRoleTemplateList" || value.Items == nil ||
-		len(value.Items) > DirectoryPageSize {
+		len(value.Items) > MaxServiceRoleTemplateListItems {
 		return errors.New("service role template list is invalid")
 	}
 	var previous ServiceRoleTemplateID

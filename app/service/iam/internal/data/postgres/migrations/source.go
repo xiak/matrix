@@ -18,10 +18,8 @@ import (
 // a release with a larger catalog needs a non-embedded installation protocol.
 const maxAuthorizationProfileSeedBytes = iamv1.MaxProductAuthorizationReleaseCatalogBytes
 
-// The public directory remains capped at 100 current template heads. IAM also
-// retains two published built-in predecessor versions so existing consent can
-// keep issuing sessions without reducing the signed product catalog budget.
-const maxServiceRoleTemplateSeedItems = iamv1.DirectoryPageSize + 2
+// Two historical managed service versions remain valid for existing consent.
+const maxServiceRoleTemplateSeedItems = iamv1.MaxServiceRoleTemplateListItems + 2
 
 var (
 	//go:embed 000001_authority/bootstrap.sql
@@ -263,16 +261,23 @@ func serviceRoleTemplateSeeds(additional []iamv1.ServiceRoleTemplate) (string, e
 		RetainedOnly  bool                            `json:"retainedOnly"`
 	}
 	templates, err := authority.BuiltInServiceRoleTemplateArchive()
-	if err != nil || len(templates) != 3 {
+	if err != nil {
 		return "", errors.New("invalid service role template registration set")
 	}
 	type templateKey struct {
 		id      iamv1.ServiceRoleTemplateID
 		version uint64
 	}
-	retained := make(map[templateKey]bool, len(templates)-1)
-	for _, template := range templates[:len(templates)-1] {
+	heads, err := authority.BuiltInServiceRoleTemplates()
+	if err != nil {
+		return "", err
+	}
+	retained := make(map[templateKey]bool, len(templates))
+	for _, template := range templates {
 		retained[templateKey{template.ID, template.Version}] = true
+	}
+	for _, head := range heads {
+		delete(retained, templateKey{head.ID, head.Version})
 	}
 	for _, template := range additional {
 		if iamv1.ValidateServiceRoleTemplate(template) != nil {
@@ -435,6 +440,7 @@ func systemPolicySQL(additional []iamv1.ProductServiceRolePolicy) (string, error
 		{LegacyRole: "PAAS_VIEWER", PolicyID: iamv1.SystemPolicyPaaSViewer, DisplayName: "PaaSViewer"},
 		{LegacyRole: "AUDIT_READER", PolicyID: iamv1.SystemPolicyAuditReader, DisplayName: "AuditReader"},
 		{LegacyRole: "INSTALLATION_VERIFIER", PolicyID: iamv1.SystemPolicyInstallationVerifier, DisplayName: "InstallationVerifier"},
+		{PolicyID: iamv1.SystemPolicyDevOpsPoolObserver, DisplayName: "DevOpsPoolObserver"},
 		{PolicyID: iamv1.SystemPolicyManagedServiceInstallationReader, DisplayName: "ManagedServiceInstallationReader"},
 		{PolicyID: iamv1.SystemPolicyGroupReader, DisplayName: "GroupReader"},
 		{PolicyID: iamv1.SystemPolicyEnterpriseAdministrator, DisplayName: "EnterpriseAdministrator"},

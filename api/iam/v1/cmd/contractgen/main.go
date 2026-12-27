@@ -1864,7 +1864,7 @@ func applySemanticOverlays(schemas object) {
 		schemas[name].(object)["properties"].(object)["version"].(object)["minimum"] = 1
 		schemas[name].(object)["properties"].(object)["version"].(object)["maximum"] = uint64(9007199254740991)
 	}
-	schemas["ServiceRoleTemplateList"].(object)["properties"].(object)["items"].(object)["maxItems"] = iamv1.DirectoryPageSize
+	schemas["ServiceRoleTemplateList"].(object)["properties"].(object)["items"].(object)["maxItems"] = iamv1.MaxServiceRoleTemplateListItems
 	schemas["ServiceLinkedRole"].(object)["description"] = "Target-Account consent relation between a SERVICE_LINKED Role, an exact release template and one registered installation service principal. It is not a service credential or generic platform grant."
 	schemas["ServiceLinkedRole"].(object)["allOf"] = []any{object{"properties": object{"role": object{"properties": object{"management": object{"const": string(iamv1.RoleServiceLinked)}}}}}}
 	schemas["WorkloadRoleBinding"].(object)["description"] = "Immutable workload consent followed by one terminal revocation. The target Account, Role, template and resource are authority, not caller selectors."

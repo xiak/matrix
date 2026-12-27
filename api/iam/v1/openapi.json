@@ -2600,6 +2600,17 @@
           "devops.run.replay",
           "devops.run.cancel",
           "devops.log.read",
+          "devops.executor-pool.service-role.bind",
+          "devops.executor-pool.service-role.unbind",
+          "devops.executor-pool.discover",
+          "devops.release.edit",
+          "devops.release.activate",
+          "devops.release.start",
+          "devops.release.review",
+          "devops.release.execute",
+          "devops.release.cancel",
+          "devops.release.reset",
+          "devops.release.rollback",
           "managedservice.offering.read",
           "managedservice.region.read",
           "managedservice.quota-entitlement.activate",
@@ -10247,9 +10258,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -10324,9 +10335,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -10380,9 +10391,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -10457,9 +10468,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -10513,9 +10524,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -10569,9 +10580,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -10625,9 +10636,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -10681,9 +10692,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -10737,9 +10748,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -10793,9 +10804,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -10849,9 +10860,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -10926,9 +10937,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -10982,9 +10993,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -11038,9 +11049,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -11094,9 +11105,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -11150,9 +11161,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -11206,9 +11217,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -11262,9 +11273,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -11272,6 +11283,622 @@
                   "properties": {
                     "kind": {
                       "const": "PIPELINE_RUN"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.executor-pool.service-role.bind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_EXECUTOR_POOL"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.executor-pool.service-role.unbind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_EXECUTOR_POOL"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.executor-pool.discover"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_EXECUTOR_POOL"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "ROLE"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.edit"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.activate"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.start"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.review"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.execute"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.cancel"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.reset"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.rollback"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
                     }
                   }
                 },
@@ -18719,9 +19346,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -18786,9 +19413,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -18832,9 +19459,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -18899,9 +19526,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -18945,9 +19572,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -18991,9 +19618,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -19037,9 +19664,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -19083,9 +19710,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -19129,9 +19756,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -19175,9 +19802,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -19221,9 +19848,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -19288,9 +19915,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -19334,9 +19961,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -19380,9 +20007,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -19426,9 +20053,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -19472,9 +20099,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -19518,9 +20145,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -19564,9 +20191,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -19574,6 +20201,512 @@
                   "properties": {
                     "kind": {
                       "const": "PIPELINE_RUN"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.executor-pool.service-role.bind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_EXECUTOR_POOL"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.executor-pool.service-role.unbind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_EXECUTOR_POOL"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.executor-pool.discover"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_EXECUTOR_POOL"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.edit"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.activate"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.start"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.review"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.execute"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.cancel"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.reset"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.rollback"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
                     }
                   }
                 },
@@ -27621,9 +28754,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -27688,9 +28821,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -27734,9 +28867,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -27801,9 +28934,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -27847,9 +28980,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -27893,9 +29026,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -27939,9 +29072,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -27985,9 +29118,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -28031,9 +29164,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -28077,9 +29210,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -28123,9 +29256,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -28190,9 +29323,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -28236,9 +29369,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -28282,9 +29415,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -28328,9 +29461,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -28374,9 +29507,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -28420,9 +29553,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -28466,9 +29599,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:54fdca46d3967e8a992c7d8bc874a3d15f27226fe528688494c5af8dce011367",
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
                     "product": "devops",
-                    "revision": 2
+                    "revision": 3
                   }
                 },
                 "requestTags": false,
@@ -28476,6 +29609,512 @@
                   "properties": {
                     "kind": {
                       "const": "PIPELINE_RUN"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.executor-pool.service-role.bind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_EXECUTOR_POOL"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.executor-pool.service-role.unbind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_EXECUTOR_POOL"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.executor-pool.discover"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_EXECUTOR_POOL"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.edit"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.activate"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.start"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.review"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.execute"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.cancel"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.reset"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.rollback"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "networkContext": false,
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:5f96fd95284cbe4a319a7940ed430adb99df87962a2653a4f9868271728ebf8d",
+                    "product": "devops",
+                    "revision": 3
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEVOPS_PROJECT"
                     }
                   }
                 },
@@ -32196,6 +33835,226 @@
               "properties": {
                 "action": {
                   "const": "devops.log.read"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.executor-pool.service-role.bind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.executor-pool.service-role.unbind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.executor-pool.discover"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.edit"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.activate"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.start"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.review"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.execute"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.cancel"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.reset"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "devops.release.rollback"
                 }
               },
               "required": [
@@ -36293,6 +38152,10 @@
                             "audit.integrity.verify",
                             "audit.record.*",
                             "audit.record.read",
+                            "devops.executor-pool.*",
+                            "devops.executor-pool.discover",
+                            "devops.executor-pool.service-role.bind",
+                            "devops.executor-pool.service-role.unbind",
                             "devops.log.*",
                             "devops.log.read",
                             "devops.pipeline.*",
@@ -36303,6 +38166,15 @@
                             "devops.project.*",
                             "devops.project.create",
                             "devops.project.read",
+                            "devops.release.*",
+                            "devops.release.activate",
+                            "devops.release.cancel",
+                            "devops.release.edit",
+                            "devops.release.execute",
+                            "devops.release.reset",
+                            "devops.release.review",
+                            "devops.release.rollback",
+                            "devops.release.start",
                             "devops.repository-binding.*",
                             "devops.repository-binding.create",
                             "devops.repository-binding.read",
@@ -36865,6 +38737,7 @@
               "REPOSITORY_BINDING",
               "PIPELINE",
               "PIPELINE_RUN",
+              "DEVOPS_EXECUTOR_POOL",
               "SERVICE_OFFERING",
               "REGION",
               "QUOTA_ENTITLEMENT",
@@ -36917,6 +38790,10 @@
                       "audit.integrity.verify",
                       "audit.record.*",
                       "audit.record.read",
+                      "devops.executor-pool.*",
+                      "devops.executor-pool.discover",
+                      "devops.executor-pool.service-role.bind",
+                      "devops.executor-pool.service-role.unbind",
                       "devops.log.*",
                       "devops.log.read",
                       "devops.pipeline.*",
@@ -36927,6 +38804,15 @@
                       "devops.project.*",
                       "devops.project.create",
                       "devops.project.read",
+                      "devops.release.*",
+                      "devops.release.activate",
+                      "devops.release.cancel",
+                      "devops.release.edit",
+                      "devops.release.execute",
+                      "devops.release.reset",
+                      "devops.release.review",
+                      "devops.release.rollback",
+                      "devops.release.start",
                       "devops.repository-binding.*",
                       "devops.repository-binding.create",
                       "devops.repository-binding.read",
@@ -37121,6 +39007,10 @@
                       "audit.integrity.verify",
                       "audit.record.*",
                       "audit.record.read",
+                      "devops.executor-pool.*",
+                      "devops.executor-pool.discover",
+                      "devops.executor-pool.service-role.bind",
+                      "devops.executor-pool.service-role.unbind",
                       "devops.log.*",
                       "devops.log.read",
                       "devops.pipeline.*",
@@ -37131,6 +39021,15 @@
                       "devops.project.*",
                       "devops.project.create",
                       "devops.project.read",
+                      "devops.release.*",
+                      "devops.release.activate",
+                      "devops.release.cancel",
+                      "devops.release.edit",
+                      "devops.release.execute",
+                      "devops.release.reset",
+                      "devops.release.review",
+                      "devops.release.rollback",
+                      "devops.release.start",
                       "devops.repository-binding.*",
                       "devops.repository-binding.create",
                       "devops.repository-binding.read",
@@ -37325,6 +39224,10 @@
                       "audit.integrity.verify",
                       "audit.record.*",
                       "audit.record.read",
+                      "devops.executor-pool.*",
+                      "devops.executor-pool.discover",
+                      "devops.executor-pool.service-role.bind",
+                      "devops.executor-pool.service-role.unbind",
                       "devops.log.*",
                       "devops.log.read",
                       "devops.pipeline.*",
@@ -37335,6 +39238,15 @@
                       "devops.project.*",
                       "devops.project.create",
                       "devops.project.read",
+                      "devops.release.*",
+                      "devops.release.activate",
+                      "devops.release.cancel",
+                      "devops.release.edit",
+                      "devops.release.execute",
+                      "devops.release.reset",
+                      "devops.release.review",
+                      "devops.release.rollback",
+                      "devops.release.start",
                       "devops.repository-binding.*",
                       "devops.repository-binding.create",
                       "devops.repository-binding.read",
@@ -42457,7 +44369,16 @@
                       "enum": [
                         "devops.project.*",
                         "devops.project.create",
-                        "devops.project.read"
+                        "devops.project.read",
+                        "devops.release.*",
+                        "devops.release.activate",
+                        "devops.release.cancel",
+                        "devops.release.edit",
+                        "devops.release.execute",
+                        "devops.release.reset",
+                        "devops.release.review",
+                        "devops.release.rollback",
+                        "devops.release.start"
                       ]
                     }
                   }
@@ -42486,7 +44407,16 @@
                     "enum": [
                       "devops.project.*",
                       "devops.project.create",
-                      "devops.project.read"
+                      "devops.project.read",
+                      "devops.release.*",
+                      "devops.release.activate",
+                      "devops.release.cancel",
+                      "devops.release.edit",
+                      "devops.release.execute",
+                      "devops.release.reset",
+                      "devops.release.review",
+                      "devops.release.rollback",
+                      "devops.release.start"
                     ]
                   }
                 }
@@ -43207,6 +45137,364 @@
                     "properties": {
                       "kind": {
                         "const": "PIPELINE_RUN"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.executor-pool.service-role.bind"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_EXECUTOR_POOL"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_EXECUTOR_POOL"
+                      },
+                      "match": {
+                        "const": "PREFIX_IN_AUTHORITY"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "actions": {
+                  "not": {
+                    "contains": {
+                      "enum": [
+                        "devops.executor-pool.*",
+                        "devops.executor-pool.discover",
+                        "devops.executor-pool.service-role.bind",
+                        "devops.executor-pool.service-role.unbind"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_EXECUTOR_POOL"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.executor-pool.*",
+                      "devops.executor-pool.discover",
+                      "devops.executor-pool.service-role.bind",
+                      "devops.executor-pool.service-role.unbind"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.executor-pool.service-role.unbind"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_EXECUTOR_POOL"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.executor-pool.discover",
+                      "devops.executor-pool.*"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_EXECUTOR_POOL"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.release.edit",
+                      "devops.release.*"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_PROJECT"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.release.activate",
+                      "devops.release.*"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_PROJECT"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.release.start",
+                      "devops.release.*"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_PROJECT"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.release.review",
+                      "devops.release.*"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_PROJECT"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.release.execute",
+                      "devops.release.*"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_PROJECT"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.release.cancel",
+                      "devops.release.*"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_PROJECT"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.release.reset",
+                      "devops.release.*"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_PROJECT"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "devops.release.rollback",
+                      "devops.release.*"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEVOPS_PROJECT"
                       }
                     }
                   }
@@ -44350,6 +46638,17 @@
                 "devops.run.replay",
                 "devops.run.cancel",
                 "devops.log.read",
+                "devops.executor-pool.service-role.bind",
+                "devops.executor-pool.service-role.unbind",
+                "devops.executor-pool.discover",
+                "devops.release.edit",
+                "devops.release.activate",
+                "devops.release.start",
+                "devops.release.review",
+                "devops.release.execute",
+                "devops.release.cancel",
+                "devops.release.reset",
+                "devops.release.rollback",
                 "managedservice.offering.read",
                 "managedservice.region.read",
                 "managedservice.quota-entitlement.activate",
@@ -44371,9 +46670,11 @@
                 "installation.verify",
                 "audit.integrity.*",
                 "audit.record.*",
+                "devops.executor-pool.*",
                 "devops.log.*",
                 "devops.pipeline.*",
                 "devops.project.*",
+                "devops.release.*",
                 "devops.repository-binding.*",
                 "devops.run.*",
                 "devops.source-connection.*",
@@ -47383,7 +49684,7 @@
             "items": {
               "$ref": "#/components/schemas/ServiceRoleTemplate"
             },
-            "maxItems": 100,
+            "maxItems": 101,
             "type": "array"
           },
           "kind": {
