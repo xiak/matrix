@@ -10,6 +10,11 @@ import (
 	"unicode/utf8"
 )
 
+// ErrFileReplaced indicates that two individually acceptable files were
+// observed across a single open. Only readers of atomically published
+// data may retry. Credentials and other immutable inputs remain fail-closed.
+var ErrFileReplaced = errors.New("process input file replaced while opening")
+
 func ReadFile(path string, maximumBytes int64, secret bool) ([]byte, error) {
 	if !filepath.IsAbs(path) || maximumBytes < 1 || maximumBytes > 16*1024*1024 {
 		return nil, errors.New("process input file configuration is invalid")
@@ -73,9 +78,11 @@ func readExactFile(
 	}
 	defer file.Close()
 	opened, err := file.Stat()
-	if err != nil || !os.SameFile(before, opened) ||
-		!acceptable(opened) {
+	if err != nil || !acceptable(opened) {
 		return nil, errors.New("process input file changed while opening")
+	}
+	if !os.SameFile(before, opened) {
+		return nil, ErrFileReplaced
 	}
 	value, err := io.ReadAll(io.LimitReader(file, maximumBytes+1))
 	if err != nil || int64(len(value)) > maximumBytes || int64(len(value)) != opened.Size() {

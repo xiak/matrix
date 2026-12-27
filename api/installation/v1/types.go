@@ -19,7 +19,10 @@ type InstalledService struct {
 }
 
 type InstalledProductList struct {
-	Services       []InstalledService `json:"services,omitempty"`
+	Services []InstalledService `json:"services,omitempty"`
+	// Only present during a transition. An empty array means no previous
+	// admission in that runtime, including the first installation.
+	PausedServices []InstalledService `json:"pausedServices,omitzero"`
 	APIVersion     string             `json:"apiVersion"`
 	Kind           string             `json:"kind"`
 	ReleaseID      string             `json:"releaseId"`

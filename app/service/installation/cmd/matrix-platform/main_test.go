@@ -12,6 +12,7 @@ import (
 
 	"github.com/xiak/matrix/app/service/installation/internal/releasetest"
 	"github.com/xiak/matrix/app/service/installation/release"
+	"github.com/xiak/matrix/app/service/internal/processconfig"
 )
 
 func TestControlPlaneNeedsNoProductEndpoint(t *testing.T) {
@@ -167,11 +168,43 @@ func TestBuildHandlerRejectsTamperedManifestAndInvalidConfiguration(t *testing.T
 	}
 }
 
+func TestDirectoryReadRecoversOnlyFromFileReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		failure      error
+		replacements int
+		success      bool
+	}{
+		{"publication", processconfig.ErrFileReplaced, 1, true},
+		{"persistent churn", processconfig.ErrFileReplaced, 3, false},
+		{"denied", os.ErrPermission, 1, false},
+		{"missing", os.ErrNotExist, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempts := 0
+			raw, err := readPublishedDirectory(func() ([]byte, error) {
+				attempts++
+				if attempts <= tc.replacements {
+					return nil, tc.failure
+				}
+				return []byte("committed"), nil
+			})
+			if tc.success {
+				if err != nil || string(raw) != "committed" {
+					t.Fatal("publication not observed", err)
+				}
+			} else if err != tc.failure || raw != nil {
+				t.Fatal("file access failure ignored", err)
+			}
+		})
+	}
+}
+
 func TestServiceDirectoryReflectsAtomicAdmissionsWithoutRebuildingHandler(t *testing.T) {
 	root := t.TempDir()
 	key := []byte(strings.Repeat("a", 64))
 	list := serviceDirectory(root, "installation-a", key)
-	if services, err := list(); err != nil || len(services) != 0 {
+	if snapshot, err := list(); err != nil || len(snapshot.Services) != 0 || snapshot.PausedServices != nil {
 		t.Fatal("cold directory", err)
 	}
 	current := productdiscovery.Directory{Generation: 1, Services: []installationv1.InstalledService{{ID: "redis", Version: "v1.3.0"}}}
@@ -188,7 +221,7 @@ func TestServiceDirectoryReflectsAtomicAdmissionsWithoutRebuildingHandler(t *tes
 		}
 	}
 	publish("installation-a", false)
-	if items, err := list(); err != nil || len(items) != 1 || items[0] != current.Services[0] {
+	if items, err := list(); err != nil || len(items.Services) != 1 || items.Services[0] != current.Services[0] {
 		t.Fatal("live directory", err)
 	}
 	publish("installation-b", false)
@@ -200,14 +233,30 @@ func TestServiceDirectoryReflectsAtomicAdmissionsWithoutRebuildingHandler(t *tes
 		t.Fatal("corrupt admission accepted")
 	}
 	current.Fenced = true
+	current.Services = []installationv1.InstalledService{}
 	publish("installation-a", false)
 	if _, err := list(); err == nil {
-		t.Fatal("traffic allowed while pending")
+		t.Fatal("legacy fence cannot establish last committed membership")
 	}
+	current.PausedServices = []installationv1.InstalledService{}
+	publish("installation-a", false)
+	if s, err := list(); err != nil || s.PausedServices == nil || len(s.PausedServices)+len(s.Services) != 0 {
+		t.Fatal("first admission indistinguishable from empty host", err)
+	}
+	current.PausedServices = []installationv1.InstalledService{{ID: "redis", Version: "v1.3.0"}}
+	publish("installation-a", false)
+	if s, err := list(); err != nil || len(s.Services) != 0 || len(s.PausedServices) != 1 || s.PausedServices[0] != current.PausedServices[0] {
+		t.Fatal("fenced product must remain read-only", err)
+	}
+	publish("installation-a", true)
+	if _, err := list(); err == nil {
+		t.Fatal("tampered transition used prior good inventory")
+	}
+	current.Services, current.PausedServices = current.PausedServices, nil
 	current.Fenced = false
 	current.Services[0].SalesClosed = true
 	publish("installation-a", false)
-	if items, err := list(); err != nil || !items[0].SalesClosed {
+	if items, err := list(); err != nil || !items.Services[0].SalesClosed || items.PausedServices != nil {
 		t.Fatal("sales closure not discovered")
 	}
 }

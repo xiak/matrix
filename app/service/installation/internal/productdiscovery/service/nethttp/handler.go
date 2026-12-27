@@ -25,7 +25,7 @@ type Workflow interface {
 type Config struct {
 	EnableApplications bool
 	EnableServices     bool
-	Directory          func() ([]installationv1.InstalledService, error)
+	Directory          func() (productdiscovery.Directory, error)
 	NewRequestID       func() (string, error)
 }
 
@@ -229,13 +229,13 @@ func serviceRoute(path string) (id, prefix, upstream string) {
 	return "", "", ""
 }
 
-func admitted(services []installationv1.InstalledService, path string) bool {
+func coversRuntime(services []installationv1.InstalledService, path string) bool {
 	id, _, host := serviceRoute(path)
 	if host == "" {
 		return false
 	}
 	for _, s := range services {
-		if s.ID == id || id == "" && s.ID != "application-paas" && s.ID != "devops" {
+		if s.RuntimeID() == id {
 			return true
 		}
 	}
@@ -297,16 +297,12 @@ func (value *handler) serviceGateway(transport http.RoundTripper) http.Handler {
 				value.writeWorkflowError(w, requestID, productdiscovery.ErrInvalidArgument)
 				return
 			}
-			services, err := value.config.Directory()
-			if err != nil || installationv1.ValidateInstalledServices(services) != nil {
+			snapshot, err := value.config.Directory()
+			if err != nil || installationv1.ValidateServiceDirectory(snapshot.Services, snapshot.PausedServices) != nil {
 				value.writeWorkflowError(w, requestID, productdiscovery.ErrUnavailable)
 				return
 			}
-			if !admitted(services, r.URL.Path) {
-				value.serveUnknown(w, r)
-				return
-			}
-			proxy.ServeHTTP(w, r)
+			value.forwardAdmitted(w, r, requestID, proxy, snapshot.Services, snapshot.PausedServices)
 			return
 		}
 		if len(r.Header.Values("Authorization")) != 1 || r.Header.Get("Authorization") == "" {
@@ -322,14 +318,23 @@ func (value *handler) serviceGateway(transport http.RoundTripper) http.Handler {
 			value.writeWorkflowError(w, requestID, err)
 			return
 		}
-		if !admitted(inventory.Services, r.URL.Path) {
-			value.serveUnknown(w, r)
-			return
-		}
 		if installationv1.ValidateInstalledProductList(inventory) != nil {
 			value.writeWorkflowError(w, requestID, productdiscovery.ErrUnavailable)
 			return
 		}
-		proxy.ServeHTTP(w, r)
+		value.forwardAdmitted(w, r, requestID, proxy, inventory.Services, inventory.PausedServices)
 	})
+}
+
+// Both user requests and provider callbacks must use the same authenticated
+// projection. Paused entries identify a maintenance window, never a route.
+func (value *handler) forwardAdmitted(w http.ResponseWriter, r *http.Request, requestID string, proxy http.Handler, active, paused []installationv1.InstalledService) {
+	switch {
+	case paused != nil && len(active) == 0 || coversRuntime(paused, r.URL.Path):
+		value.writeWorkflowError(w, requestID, productdiscovery.ErrUnavailable)
+	case coversRuntime(active, r.URL.Path):
+		proxy.ServeHTTP(w, r)
+	default:
+		value.serveUnknown(w, r)
+	}
 }

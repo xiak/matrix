@@ -131,9 +131,11 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
   const loading = !inventory.state || definitions.loading || (section === "regions" && regions.loading);
   const inventoryError = inventory.state === "unavailable" || definitions.error === "unavailable";
   const inventoryMessage = loading ? p("loading") : inventoryError ? p("unavailable") : inventory.state === "denied"
-    ? p("denied") : t(platform ? "noneInstalled" : owner ? "noProducts" : "noResources");
-  const products: ConsoleProduct[] = services.map((service) => {
+    ? p("denied") : inventory.paused ? p("changing") : t(platform ? "noneInstalled" : owner ? "noProducts" : "noResources");
+  const catalog = inventory.paused ? [...services, ...inventory.paused].sort((a, b) => a.id.localeCompare(b.id)) : services;
+  const products: ConsoleProduct[] = catalog.map((service) => {
     const id = service.id;
+    const paused = inventory.paused?.includes(service);
     const known = id === "application-paas" || id === "devops" || id === "gitea" || id === "zot";
     const registration = managedServiceProducts.find((entry) => entry.id === id);
     const label = known ? p(`products.${id}`) : registration ? directory(`services.${registration.id}.name`) : id;
@@ -141,8 +143,8 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
     const destination = id === "devops" ? combined?.href({ section: "devops" }) ?? "/console/?service=devops"
       : id === "application-paas" && combined ? combined.href({ section: "applications" }) : details;
     return { id, label, icon: id === "devops" ? GitBranch : Boxes, hint: service.version, version: service.version,
-      status: service.health === "UNAVAILABLE" || service.health === "DEGRADED" ? service.health : service.salesClosed ? "CLOSED" : undefined,
-      href: platform || service.health === "UNAVAILABLE" ? details : destination,
+      status: paused ? "CHANGING" : service.health === "UNAVAILABLE" || service.health === "DEGRADED" ? service.health : service.salesClosed ? "CLOSED" : undefined,
+      href: platform || paused || service.health === "UNAVAILABLE" ? details : destination,
       selected: requestedService === id || detailId === id || section === id || section === "applications" && id === "application-paas" };
   });
   if (combined) for (const service of managed) {
@@ -278,13 +280,15 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
         active={directoryActive} takeInitialIdentity={takeInitialIdentity} usersFirst={iamView === "users"}>
         <DirectoryQueryProvider><AccessContent view={iamView} /></DirectoryQueryProvider>
       </AccountAccessProvider> : blocked :
-      requestedService ? loading ? waiting : !platform && currentProduct?.id === "devops" && !combined ?
+      requestedService ? loading ? waiting : currentProduct?.status === "CHANGING" ?
+        <Alert status="warning">{p("changing")} <Button onClick={inventory.reload}>{t("refresh")}</Button></Alert> :
+        !platform && currentProduct?.id === "devops" && !combined ?
         <InstalledServices tenant={tenant} view={view ?? requested ?? undefined} /> : blocked :
       requested === "enterprises" && platform ? <Enterprises id={query.get("id")} action={query.get("action")} canCreate={!!access?.provision} /> :
       requested && page === "home" ? blocked :
       detailId && !detail ? loading ? waiting : blocked :
       <ConsoleOverview page={page} platform={platform} detail={detail} products={products} inventoryMessage={inventoryMessage}
-        pending={loading} inventoryError={inventoryError} retry={retry} accountName={accountName} identity={identity}
+        pending={loading} changing={inventory.paused !== undefined} inventoryError={inventoryError} retry={retry} accountName={accountName} identity={identity}
         actions={actions} listHref={listHref} auditHref={auditHref} audit={audit.value} health={health.value}
         instances={instanceRows} instancesHref={business.find(item => item.id === "installations")?.href} />);
 }

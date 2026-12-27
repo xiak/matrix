@@ -129,17 +129,28 @@ ID to reviewed topology and UI code.
 `GET /v1/installed-products` requires IAM product-read authority. The
 `products` array lists routed applications in the authenticated release,
 with exact version, readiness, bounded reason and observation time. The
-optional `services` array lists independently admitted services in ID order.
-Each carries only `id`, `version` and `salesClosed`. Membership or an open
-sale says nothing about a tenant's rights, quota or resource health.
+optional `services` array lists independently admitted services eligible
+for routing. During an independent product change, `pausedServices` lists
+the last committed bindings of the affected runtime. An empty array marks
+a transition with no prior binding in that runtime. The field is absent at
+rest. Both arrays are ordered by ID and carry only `id`, `version` and
+`salesClosed`. Membership or an open sale says nothing about a tenant's
+rights, quota or resource health.
 
 The API checks the mounted release against the running release identity.
 For an eligible standalone host, it also validates the installation-bound
-MAC on a read-only projection of the committed product journal. A pending
-change fences discovery and forwarding. The operator publishes the new
-projection only after the journal commit. Caller headers, UI configuration
-and service self-registration cannot add a service. An application becomes
-`READY` only after each required component satisfies its readiness contract.
+MAC on a read-only projection of the committed product journal. Every
+directory read requires fresh IAM authorization and returns `no-store`.
+A verified pending change keeps the committed directory readable. The
+operator publishes a candidate version only after the journal commits it.
+A corrupt projection or a legacy fence without committed membership
+returns an error. The console discards untrusted data, shows a changing
+service as read-only, and rechecks an observed transition every three
+seconds for about one minute. Completion, denial or failure stops automatic
+refresh. Manual refresh remains available for a prolonged transition.
+Caller headers, UI configuration and service self-registration cannot add
+a service. An application becomes `READY` only after each required component
+satisfies its readiness contract.
 
 The standalone edge exposes managed operations under
 `/api/platform/managed-services/v1/`. The sole upstream is the installation's
@@ -298,9 +309,15 @@ database logins. DevOps enrolls its own principal. Only the API and audit
 dispatcher of each group also join the control network. Tenant instances,
 the external Git provider and build sandboxes have separate lifetimes.
 
-Each publication is an authenticated projection of the installation
-journal. Only the affected execution group disappears during a pending
-change. The gateway resolves committed bindings to fixed routes under
+Each publication authenticates the active and paused bindings together
+and replaces both atomically. If a directory file changes identity between
+the metadata check and open, discovery can start a fresh secure read up to
+twice. File policy, integrity and IAM failures cannot trigger this retry.
+Credential reads retain their original behavior. During a change, the gateway returns 503 for
+operations and provider callbacks targeting the paused runtime. Managed
+engines share one runtime. Unaffected runtimes keep serving requests.
+Successful compensation restores the prior bindings and sales policy.
+The gateway resolves active bindings to fixed routes under
 `/api/platform/managed-services/v1/`, `/api/platform/paas/v1/` and
 `/api/platform/devops/v1/`. No package supplies a proxy target or client
 code. Only the fixed DevOps source-ingress endpoint accepts provider
@@ -448,6 +465,16 @@ sanitized Audit facts without recursively logging every component probe.
 3. Restart, verify, status, and sanitized support evidence correlate the exact
    release and product readiness without secret, native payload, internal URL,
    or absolute path leakage.
+4. Repeatedly read the authenticated directory during first installation,
+   failed cutover, compensation, upgrade and rollback. Require successful
+   reads of committed versions only, protected operations throughout the
+   affected runtime, continued access to unrelated services, and automatic
+   console recovery. Denial and a bad MAC must still prevent disclosure.
+   The dynamic offline gate starts an authenticated Chromium reader before
+   each fault, upgrade and rollback command. Require at least one successful
+   observation before, during and after each change. Check the whole inventory
+   and sales policy on every sample, including unaffected runtimes. Export
+   only the sample counts alongside the existing browser health report.
 
 Common generation-drift, schema, architecture, unit, vet, race, repeated,
 cross-platform build, Markdown-link, accessibility, security-header,
@@ -455,6 +482,24 @@ tenant-authority, offline, upgrade/rollback/recovery, and
 `git diff --check` gates pass on the same committed worktree.
 
 ## Current implementation evidence
+
+A local Chromium comparison used the same IAM service, PostgreSQL 18 and
+HTTPS gateway configuration for three rounds per build. Each round replayed
+94 directory reads across a failed change, compensation, upgrade and rollback,
+including 43 reads during pending changes. The installation adapter published
+authenticated projections from controlled journal states. At `c0ce175eb`,
+153 of 282 reads succeeded and 129 returned 503. With the directory change,
+all 282 succeeded, including the 129 reads during transitions. Both builds
+rejected all 45 operation probes during transitions. A separate browser run
+verified first admission, the committed version after each transition and
+the end of automatic refresh. This comparison covers publication and routing.
+The product runtime was outside the local replay.
+
+A separate Linux test ran four concurrent readers across 2,000 atomic
+replacements per round, three rounds per variant. With the committed
+directory visible but without the open retry, 1,044 of 199,074 reads
+failed. With bounded retry all 208,948 reads returned a complete active
+or paused snapshot. Neither variant exposed a partial or candidate binding.
 
 On isolated host 188, `TestKeycloakRuntime` completed in 180.46 seconds.
 Two tenants provisioned instances with the same installation ID. Each

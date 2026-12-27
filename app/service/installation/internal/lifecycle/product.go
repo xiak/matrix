@@ -127,17 +127,22 @@ func checkBindings(bindings []ProductBinding) error {
 	return managed.ValidateBindings(selection)
 }
 
-// PublishedBindings leaves unrelated services available during a product
-// change. Engines move together because they share one execution adapter.
-func (inventory ProductInventory) PublishedBindings() []ProductBinding {
-	out := make([]ProductBinding, 0, len(inventory.Bindings))
+// PublishedBindings partitions only committed bindings. Paused bindings
+// remain discoverable but cannot authorize execution. Engines move together
+// because they share one execution adapter.
+func (inventory ProductInventory) PublishedBindings() (active, paused []ProductBinding) {
+	active = make([]ProductBinding, 0, len(inventory.Bindings))
+	if inventory.Pending != nil {
+		paused = []ProductBinding{}
+	}
 	for _, b := range inventory.Bindings {
 		if c := inventory.Pending; c != nil && (b.ID == c.ProductID || (!OwnsRuntime(c.ProductID) && !OwnsRuntime(b.ID))) {
+			paused = append(paused, b)
 			continue
 		}
-		out = append(out, b)
+		active = append(active, b)
 	}
-	return out
+	return active, paused
 }
 
 func (inventory ProductInventory) Binding(id string) (ProductBinding, bool) {

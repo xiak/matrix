@@ -257,6 +257,28 @@ if [[ "$MATRIX_ACCEPTANCE_PROFILE" == dynamic ]]; then
   fi
   probe_product initial
   capture_instances > "$work/evidence/instances-before.json"
+  # Start the change only after a real browser has read the previous
+  # admission. Keep sampling until mx verifies the final product receipt.
+  observe_product_change() (
+    local mode="directory-$1" observer
+    shift
+    local signal="$work/private/$mode"
+    [[ ! -e "$signal.ready" && ! -e "$signal.done" ]]
+    selection_browser "$mode" "$mode" &
+    observer=$!
+    trap ': > "$signal.done"; wait "$observer" || true' EXIT
+    for ((tick=0; tick<600; tick++)); do
+      [[ -f "$signal.ready" ]] && break
+      kill -0 "$observer"
+      sleep 0.2
+    done
+    [[ -f "$signal.ready" ]]
+    product "$@"
+    : > "$signal.done"
+    wait "$observer"
+    trap - EXIT
+    jq -c '.directoryReads' "$work/evidence/$mode/report.json"
+  )
   next_phase dynamic-compensation
   # Drop the new API once after a real Compose cutover. Only this isolated
   # test client receives the fault injector. Restoration must use A again.
@@ -278,15 +300,15 @@ fi
 exec "$MATRIX_REAL_DOCKER" "$@"
 FAULT
   chmod 700 "$work/private/inject/docker"
-  PATH="$work/private/inject:$PATH" product upgrade 1 PRODUCT_CHANGE_ROLLED_BACK "${candidate[@]}"
+  PATH="$work/private/inject:$PATH" observe_product_change compensation upgrade 1 PRODUCT_CHANGE_ROLLED_BACK "${candidate[@]}"
   [[ -s "$MATRIX_FAULT_FLAG" ]]
   selection_browser dynamic-compensated dynamic-retained
   probe_product compensation
   next_phase dynamic-upgrade
-  product upgrade 2 success "${candidate[@]}"
+  observe_product_change upgrade upgrade 2 success "${candidate[@]}"
   selection_browser dynamic-upgrade dynamic-upgrade
   probe_product upgrade
-  product rollback 3 success
+  observe_product_change rollback rollback 3 success
   selection_browser dynamic-rollback dynamic-retained
   probe_product rollback
   if [[ "$service" == DEVOPS ]]; then submit_change; fi

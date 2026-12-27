@@ -195,6 +195,10 @@ func applySemanticOverlays(schemas object) {
 
 	listProperties := schemas["InstalledProductList"].(object)["properties"].(object)
 	listProperties["services"] = object{"type": "array", "items": openapi31.Ref("InstalledService"), "maxItems": installationv1.MaxServices, "uniqueItems": true}
+	listProperties["pausedServices"] = object{
+		"type": "array", "items": openapi31.Ref("InstalledService"), "maxItems": installationv1.MaxServices, "uniqueItems": true,
+		"description": "Present only during service reconciliation. Last committed versions for display only. An empty array indicates a change with no previous entries. Never grants routing or sales.",
+	}
 	listProperties["products"] = object{
 		"type":        "array",
 		"items":       openapi31.Ref("InstalledProduct"),

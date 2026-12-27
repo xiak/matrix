@@ -136,6 +136,15 @@
           "observedAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
+          "pausedServices": {
+            "description": "Present only during service reconciliation. Last committed versions for display only. An empty array indicates a change with no previous entries. Never grants routing or sales.",
+            "items": {
+              "$ref": "#/components/schemas/InstalledService"
+            },
+            "maxItems": 128,
+            "type": "array",
+            "uniqueItems": true
+          },
           "products": {
             "items": {
               "$ref": "#/components/schemas/InstalledProduct"

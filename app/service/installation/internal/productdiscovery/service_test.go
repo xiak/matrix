@@ -11,6 +11,38 @@ import (
 	"github.com/xiak/matrix/app/service/installation/internal/releasetest"
 )
 
+func TestChangeKeepsOnlyCommittedEntriesReadableAndReauthorizesEachRequest(t *testing.T) {
+	auth := &recordingAuthorizer{}
+	original := installationv1.InstalledService{ID: "keycloak", Version: "v1.3.0"}
+	directory := Directory{Services: []installationv1.InstalledService{}, PausedServices: []installationv1.InstalledService{original}, Fenced: true}
+	reads := 0
+	service, err := NewService(releasetest.ControlPlaneManifest(), auth, nil, Config{
+		InstallationID: "installation-example",
+		Directory: func() (Directory, error) {
+			reads++
+			return directory, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := func() (installationv1.InstalledProductList, error) {
+		return service.List(t.Context(), "Bearer session", "request-catalog")
+	}
+	if result, err := list(); err != nil || !slices.Equal(result.PausedServices, directory.PausedServices) || len(result.Services) != 0 {
+		t.Fatalf("committed view during handoff: %#v / %v", result, err)
+	}
+	auth.err = ErrPermissionDenied
+	if result, err := list(); !errors.Is(err, ErrPermissionDenied) || reads != 1 || result.PausedServices != nil {
+		t.Fatal("revoked reader obtained inventory")
+	}
+	auth.err = nil
+	directory = Directory{Services: []installationv1.InstalledService{original}}
+	if result, err := list(); err != nil || result.PausedServices != nil || !slices.Equal(result.Services, directory.Services) {
+		t.Fatal("restored admission not visible")
+	}
+}
+
 func TestControlPlaneRequiresIAMWithNoTenantProducts(t *testing.T) {
 	manifest := releasetest.ControlPlaneManifest()
 	authorizer := &recordingAuthorizer{}

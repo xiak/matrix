@@ -111,7 +111,10 @@ func TestHandlerNormalizesWorkflowErrorsWithoutNativeText(t *testing.T) {
 
 func TestSourceIngressPassesOnlyProviderAuthenticationToInstalledDevOps(t *testing.T) {
 	var services []installationv1.InstalledService
-	gate := &handler{config: Config{NewRequestID: randomRequestID, Directory: func() ([]installationv1.InstalledService, error) { return services, nil }}}
+	var paused []installationv1.InstalledService
+	gate := &handler{config: Config{NewRequestID: randomRequestID, Directory: func() (productdiscovery.Directory, error) {
+		return productdiscovery.Directory{Services: services, PausedServices: paused}, nil
+	}}}
 	calls := 0
 	api := gate.serviceGateway(executionTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
@@ -138,6 +141,9 @@ func TestSourceIngressPassesOnlyProviderAuthenticationToInstalledDevOps(t *testi
 	}
 	services = []installationv1.InstalledService{{ID: "redis", Version: "v1.3.0"}}
 	send("", 404)
+	paused = []installationv1.InstalledService{{ID: "devops", Version: "v1.2.0"}}
+	send("", 503)
+	paused = nil
 	services[0].ID = "devops"
 	send("Bearer user", 400)
 	send("", 204)
@@ -230,6 +236,59 @@ func testTime() time.Time {
 type executionTransport func(*http.Request) (*http.Response, error)
 
 func (fn executionTransport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+func TestMaintenanceAllowsReadsButNoForwardingToPausedRuntime(t *testing.T) {
+	workflow := &fakeWorkflow{list: validList()}
+	workflow.list.Products = []installationv1.InstalledProduct{}
+	handlerHTTP := newTestHandler(t, workflow)
+	calls := 0
+	gate := &handler{workflow: workflow, config: Config{NewRequestID: randomRequestID}}
+	gateway := gate.serviceGateway(executionTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Host != "paas-api:8080" {
+			t.Fatal("paused runtime received traffic")
+		}
+		return &http.Response{StatusCode: 204, Header: http.Header{}, Body: http.NoBody}, nil
+	}))
+	request := func(h http.Handler, method, path string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, nil)
+		r.Header.Set("Authorization", "Bearer reader")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s %s status %d, want %d", method, path, w.Code, want)
+		}
+		return w
+	}
+	workflow.list.PausedServices = []installationv1.InstalledService{}
+	const catalog = "/v1/installed-products"
+	w := request(handlerHTTP, "GET", catalog, 200)
+	var first installationv1.InstalledProductList
+	if err := installationv1.Decode(w.Body, &first); err != nil || w.Header().Get("Cache-Control") != "no-store" ||
+		first.PausedServices == nil || len(first.PausedServices) != 0 || len(first.Services) != 0 {
+		t.Fatal("first install cannot be cached or mistaken for a stable empty host")
+	}
+	request(gateway, "POST", "/managed-services/v1/quota-entitlements", 503)
+	workflow.list.PausedServices = []installationv1.InstalledService{{ID: "keycloak", Version: "v1.3.0"}}
+	w = request(handlerHTTP, "GET", catalog, 200)
+	var list installationv1.InstalledProductList
+	if err := installationv1.Decode(w.Body, &list); err != nil || len(list.Services) != 0 ||
+		len(list.PausedServices) != 1 || list.PausedServices[0] != workflow.list.PausedServices[0] {
+		t.Fatal("old admission missing or routable during maintenance", err)
+	}
+	workflow.list.Services = []installationv1.InstalledService{{ID: "application-paas", Version: "v1.1.0"}}
+	request(gateway, "GET", "/paas/v1/services", 204)
+	for _, method := range []string{"GET", "POST", "PUT", "DELETE", "PATCH"} {
+		request(gateway, method, "/managed-services/v1/services", 503)
+	}
+	workflow.err = productdiscovery.ErrPermissionDenied
+	request(handlerHTTP, "GET", catalog, 403)
+	request(gateway, "GET", "/paas/v1/services", 403)
+	if calls != 1 {
+		t.Fatal("incorrect forwarding decision")
+	}
+}
 
 func TestExecutionRequiresDirectoryAuthorityAndStripsPlatformHeaders(t *testing.T) {
 	workflow := &fakeWorkflow{list: validList()}

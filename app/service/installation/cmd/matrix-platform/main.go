@@ -14,7 +14,6 @@ import (
 	"syscall"
 
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
-	installationv1 "github.com/xiak/matrix/api/installation/v1"
 	"github.com/xiak/matrix/app/service/installation/internal/lifecycle"
 	"github.com/xiak/matrix/app/service/installation/internal/productdiscovery"
 	"github.com/xiak/matrix/app/service/installation/internal/productdiscovery/data/iamhttp"
@@ -207,23 +206,37 @@ func buildHandler(config configuration) (http.Handler, error) {
 	return processhttp.BrowserSessionHandler(handler, config.browserOrigin)
 }
 
-func serviceDirectory(root, installation string, key []byte) func() ([]installationv1.InstalledService, error) {
-	return func() ([]installationv1.InstalledService, error) {
+func serviceDirectory(root, installation string, key []byte) func() (productdiscovery.Directory, error) {
+	return func() (productdiscovery.Directory, error) {
 		file := filepath.Join(root, "current.json")
 		if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
 			if info, err := os.Lstat(root); err == nil && info.IsDir() {
-				return nil, nil
+				return productdiscovery.Directory{}, nil
 			}
-			return nil, productdiscovery.ErrUnavailable
+			return productdiscovery.Directory{}, productdiscovery.ErrUnavailable
 		}
-		raw, err := processconfig.ReadFile(file, 65536, true)
+		raw, err := readPublishedDirectory(func() ([]byte, error) {
+			return processconfig.ReadFile(file, 65536, true)
+		})
 		if err != nil {
-			return nil, productdiscovery.ErrUnavailable
+			return productdiscovery.Directory{}, productdiscovery.ErrUnavailable
 		}
 		snapshot, err := productdiscovery.OpenDirectory(raw, installation, key)
-		if err != nil || snapshot.Fenced {
-			return nil, productdiscovery.ErrUnavailable
+		// Older operators did not include a committed view while fenced.
+		// Keep that fail-closed behavior instead of reporting an empty host.
+		if err != nil || snapshot.Fenced && snapshot.PausedServices == nil {
+			return productdiscovery.Directory{}, productdiscovery.ErrUnavailable
 		}
-		return snapshot.Services, nil
+		return snapshot, nil
 	}
+}
+
+// Retry only a replacement between lstat and open. Each attempt rechecks
+// file permissions and size. An invalid MAC never reaches this retry loop.
+func readPublishedDirectory(read func() ([]byte, error)) ([]byte, error) {
+	raw, err := read()
+	for retry := 0; err == processconfig.ErrFileReplaced && retry < 2; retry++ {
+		raw, err = read()
+	}
+	return raw, err
 }
