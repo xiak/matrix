@@ -288,6 +288,11 @@ func buildPaths() schema {
 			"getDeploymentRuntime", "Get current Deployment runtime", "deploymentId", "DeploymentRuntimeSnapshot",
 		),
 	}
+	impact := readOperation("getDeploymentReleaseImpact", "Inspect authorized Deployment and ApplicationRevision release impact", "deploymentId", "DeploymentReleaseImpact")
+	impactResponses := object(impact["responses"])
+	delete(object(impactResponses["200"]), "headers")
+	impactResponses["409"] = componentRef("#/components/responses/ProblemResponse")
+	paths["/v1/deployments/{deploymentId}/release-impact"] = schema{"get": impact}
 	paths["/v1/deployments/{deploymentId}/terminal-sessions"] = schema{
 		"post": createTerminalSessionOperation(),
 	}
@@ -840,6 +845,7 @@ func structContracts() map[string]reflect.Type {
 		paasv1.DeploymentInstanceBlockIOUsage{}, paasv1.DeploymentInstanceBlockIOUsageValue{},
 		paasv1.DeploymentInstanceVolumeUsage{}, paasv1.DeploymentInstanceStorageUsage{}, paasv1.DeploymentInstanceStorageUsageValue{},
 		paasv1.DeploymentResourceInstance{}, paasv1.DeploymentResourceObservation{}, paasv1.DeploymentResourceValue{}, paasv1.DeploymentResourceSnapshot{},
+		paasv1.DeploymentReleaseImpact{}, paasv1.ReleaseImpactComponent{},
 		paasv1.DeploymentRuntimeValue{}, paasv1.DeploymentRuntimeSnapshot{},
 		paasv1.TerminalSize{}, paasv1.CreateTerminalSessionRequest{}, paasv1.TerminalSession{},
 		paasv1.DeploymentGeneration{}, paasv1.SubjectRef{}, paasv1.RoleSessionReference{}, paasv1.ResourceRef{}, paasv1.FieldViolation{}, paasv1.Readiness{},
@@ -1181,6 +1187,9 @@ func applySemanticOverlays(schemas map[string]any) {
 	object(schemas["DeploymentResourceObservation"])["properties"].(schema)["instances"].(schema)["maxItems"] = paasv1.MaximumDeploymentRuntimeInstances
 	for _, name := range []string{"DeploymentRuntimeObservation", "DeploymentResourceObservation", "ObserveDeploymentRuntimeRequest"} {
 		object(schemas[name])["properties"].(schema)["generation"].(schema)["minimum"] = 1
+	}
+	object(schemas["DeploymentReleaseImpact"])["properties"].(schema)["health"] = schema{
+		"type": "string", "enum": []string{"HEALTHY", "UNHEALTHY", "UNKNOWN"},
 	}
 	object(schemas["DeploymentRuntimeSnapshot"])["properties"].(schema)["state"] = schema{
 		"type": "string",

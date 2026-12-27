@@ -39,6 +39,7 @@ type Store interface {
 	Release(context.Context, Command, domain.Release) (domain.Binding, error)
 }
 type Authority interface {
+	InspectTarget(context.Context, domain.Node) (domain.ImpactTarget, error)
 	Candidate(context.Context, domain.Node, domain.Step) error
 	Fence(context.Context, domain.Node, domain.Step, bool) (uint64, error)
 	Submit(context.Context, domain.Step, bool, string) (string, error)

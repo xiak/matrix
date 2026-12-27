@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
+	"github.com/xiak/matrix/app/service/paas/internal/apphosting/port"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/applicationlifecycle"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/refreshdeploymentruntime"
 )
@@ -100,6 +101,15 @@ func assertDeploymentRuntimeProjection(
 		t.Fatalf("stale Deployment runtime snapshot=%#v err=%v", snapshot, err)
 	}
 
+	revisionRead := integrationAuthorization(fixture.tenantA, authorization.Subject, "revision-read")
+	stale, err := applicationUsecase.GetDeploymentReleaseImpact(ctx, authorization, revisionRead, deployment)
+	if err != nil || stale.Health != "UNKNOWN" || stale.TenantID != fixture.tenantA || stale.DeploymentID != deployment.Metadata.ID ||
+		stale.RevisionID != candidate.ApplicationRevisionID || stale.Generation != candidate.Generation ||
+		len(stale.Components) != 1 || stale.Components[0].Name != "web" || len(stale.Components[0].ConfigurationRevisionIDs) != 1 ||
+		stale.Components[0].ConfigurationRevisionIDs[0] != fixture.configurationRevisionIDs[0] ||
+		paasv1.ValidateDigest("impact", stale.Digest) != nil {
+		t.Fatalf("stale release impact=%#v err=%v", stale, err)
+	}
 	observation.ObservedAt = databaseNow
 	stored, err = repository.Store(
 		ctx,
@@ -163,8 +173,28 @@ func assertDeploymentRuntimeProjection(
 			snapshot.Value.Observation.Instances[0].ID {
 		t.Fatalf("available Deployment runtime snapshot=%#v err=%v", snapshot, err)
 	}
+	live, err := applicationUsecase.GetDeploymentReleaseImpact(ctx, authorization, revisionRead, deployment)
+	if err != nil || live.Health != "HEALTHY" || !live.ObservedAt.Equal(databaseNow) || live.Digest == stale.Digest {
+		t.Fatalf("current release impact=%#v err=%v", live, err)
+	}
+	drift := deployment
+	drift.Metadata.ResourceVersion++
+	if _, err := applicationUsecase.GetDeploymentReleaseImpact(ctx, authorization, revisionRead, drift); !errors.Is(err, applicationlifecycle.ErrResourceVersionConflict) {
+		t.Fatalf("version drift: %v", err)
+	}
+	otherReader := revisionRead
+	otherReader.Subject.ID = "other-reader"
+	if _, err := applicationUsecase.GetDeploymentReleaseImpact(ctx, authorization, otherReader, deployment); !errors.Is(err, port.ErrPermissionDenied) {
+		t.Fatalf("different actor: %v", err)
+	}
 	otherTenant := authorization
 	otherTenant.TenantID = fixture.tenantB
+	if _, err := applicationUsecase.GetDeploymentReleaseImpact(ctx, authorization, otherTenant, deployment); !errors.Is(err, port.ErrPermissionDenied) {
+		t.Fatalf("different tenant: %v", err)
+	}
+	if _, err := applicationUsecase.GetDeploymentReleaseImpact(ctx, otherTenant, otherTenant, deployment); !errors.Is(err, port.ErrPermissionDenied) {
+		t.Fatalf("other tenant snapshot: %v", err)
+	}
 	if _, err := applicationUsecase.GetDeploymentRuntime(
 		ctx,
 		otherTenant,

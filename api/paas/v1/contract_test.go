@@ -121,6 +121,7 @@ func TestOpenAPINorthboundSurfaceUsesMatrixIAM(t *testing.T) {
 		"/v1/deployments/{deploymentId}/release-artifact":            {"post"},
 		"/v1/deployments/{deploymentId}/rollback":                    {"post"},
 		"/v1/deployments/{deploymentId}/generations/{generation}":    {"get"},
+		"/v1/deployments/{deploymentId}/release-impact":              {"get"},
 		"/v1/deployments/{deploymentId}/runtime":                     {"get"},
 		"/v1/deployments/{deploymentId}/terminal-sessions":           {"post"},
 		"/v1/terminal-sessions/{terminalSessionId}":                  {"delete"},

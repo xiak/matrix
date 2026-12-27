@@ -654,6 +654,33 @@ type Deployment struct {
 	Status     DeploymentStatus `json:"status"`
 }
 
+// DeploymentReleaseImpact is an authorized view of the current target. The
+// requested revision and the observed revision may differ during convergence.
+type DeploymentReleaseImpact struct {
+	TenantID           TenantID                 `json:"tenantId"`
+	ApplicationID      ResourceID               `json:"applicationId"`
+	DeploymentID       ResourceID               `json:"deploymentId"`
+	ResourceVersion    uint64                   `json:"resourceVersion"`
+	Generation         uint64                   `json:"generation"`
+	RevisionID         ResourceID               `json:"revisionId"`
+	PlacementPolicyID  ResourceID               `json:"placementPolicyId"`
+	DesiredState       DeploymentDesiredState   `json:"desiredState"`
+	Phase              DeploymentPhase          `json:"phase"`
+	ObservedGeneration uint64                   `json:"observedGeneration"`
+	ObservedRevisionID ResourceID               `json:"observedRevisionId,omitempty"`
+	Health             string                   `json:"health"`
+	ObservedAt         time.Time                `json:"observedAt"`
+	Components         []ReleaseImpactComponent `json:"components"`
+	Digest             string                   `json:"digest"`
+}
+
+type ReleaseImpactComponent struct {
+	Name                     string       `json:"name"`
+	Replicas                 uint32       `json:"replicas"`
+	ArtifactDigest           string       `json:"artifactDigest"`
+	ConfigurationRevisionIDs []ResourceID `json:"configurationRevisionIds"`
+}
+
 // DeploymentList is one bounded tenant-scoped page ordered by stable resource
 // identity. When present, NextAfter is exactly the final returned identity;
 // callers cannot select a target, binding or host.

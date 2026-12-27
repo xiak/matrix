@@ -3,6 +3,9 @@ package usecase
 import (
 	"context"
 	"errors"
+	"reflect"
+	"sync"
+	"time"
 
 	"github.com/xiak/matrix/app/service/paas/internal/composition/domain"
 )
@@ -69,11 +72,7 @@ func (c Center) verifyInputs(ctx context.Context, e Environment, r domain.Rollou
 	}
 	return nil
 }
-func (c Center) Preview(ctx context.Context, p domain.Proposal) (domain.Rollout, error) {
-	e, err := c.environment(ctx, p.Project, p.System, p.Environment)
-	if err != nil {
-		return domain.Rollout{}, err
-	}
+func (c Center) proposal(e Environment, p domain.Proposal) (domain.Rollout, error) {
 	if e.Rollout != nil && !e.Rollout.Terminal() {
 		return domain.Rollout{}, domain.Conflict
 	}
@@ -81,17 +80,109 @@ func (c Center) Preview(ctx context.Context, p domain.Proposal) (domain.Rollout,
 	if err != nil {
 		return domain.Rollout{}, err
 	}
-	if err = c.verifyInputs(ctx, e, r); err != nil {
-		return domain.Rollout{}, err
-	}
-	for _, s := range r.Steps {
-		if err = c.Authority.Candidate(ctx, e.Design.Node(s.Unit), s); err != nil {
-			return domain.Rollout{}, err
-		}
-	}
 	r.Digest = domain.Digest([]string{c.Scope.Account, c.Scope.Principal, r.Digest})
 	return r, nil
 }
+
+func (c Center) candidates(ctx context.Context, d domain.Design, r domain.Rollout) error {
+	for _, s := range r.Steps {
+		if err := c.Authority.Candidate(ctx, d.Node(s.Unit), s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c Center) Preview(ctx context.Context, p domain.Proposal) (domain.Rollout, error) {
+	e, err := c.environment(ctx, p.Project, p.System, p.Environment)
+	if err != nil {
+		return domain.Rollout{}, err
+	}
+	r, err := c.proposal(e, p)
+	if err != nil {
+		return domain.Rollout{}, err
+	}
+	if err = c.verifyInputs(ctx, e, r); err != nil {
+		return domain.Rollout{}, err
+	}
+	if err = c.candidates(ctx, e.Design, r); err != nil {
+		return domain.Rollout{}, err
+	}
+	return r, nil
+}
+
+// InspectImpact replays an authorized proposal against the same environment.
+// It has no journal or deployment side effects. Sample external products
+// without holding database locks, then check for concurrent edits or rebinding.
+func (c Center) InspectImpact(ctx context.Context, a Approval) (domain.Impact, error) {
+	var fail domain.Impact
+	p := a.Proposal
+	read := func() (domain.Design, domain.Rollout, domain.Impact, error) {
+		var d domain.Design
+		var r domain.Rollout
+		e, err := c.environment(ctx, p.Project, p.System, p.Environment)
+		if err != nil {
+			return d, r, fail, err
+		}
+		d = e.Design
+		r, err = c.proposal(e, p)
+		if err != nil {
+			return d, r, fail, err
+		}
+		if a.Digest != r.Digest {
+			return d, r, fail, domain.Replan
+		}
+		scope, err := d.ImpactScope(c.Scope.Account, r, e.Bindings)
+		return d, r, scope, err
+	}
+	d, r, scope, err := read()
+	if err != nil {
+		return fail, err
+	}
+	if err = c.candidates(ctx, d, r); err != nil {
+		return fail, err
+	}
+	// Reused dependencies can feed many inputs. Read each exact resource once.
+	resources := make(map[string]domain.Instance)
+	for _, b := range scope.Bindings {
+		if _, ok := resources[b.Resource]; ok {
+			continue
+		}
+		v, err := c.Authority.Resource(ctx, b.Resource)
+		if err != nil {
+			return fail, err
+		}
+		resources[b.Resource] = v
+	}
+	targets := make([]domain.ImpactTarget, len(scope.Targets))
+	failures := make([]error, len(targets))
+	var group sync.WaitGroup
+	for worker := range min(4, len(targets)) {
+		group.Go(func() {
+			for i := worker; i < len(targets); i += 4 {
+				targets[i], failures[i] = c.Authority.InspectTarget(ctx, d.Node(scope.Targets[i].Unit))
+				if failures[i] != nil {
+					return
+				}
+			}
+		})
+	}
+	group.Wait()
+	for _, failure := range failures {
+		if failure != nil {
+			return fail, failure
+		}
+	}
+	_, _, current, err := read()
+	if err != nil {
+		return fail, err
+	}
+	if !reflect.DeepEqual(scope, current) {
+		return fail, domain.Replan
+	}
+	return d.VerifyImpact(scope, targets, resources, time.Now())
+}
+
 func (c Center) Approve(ctx context.Context, key string, a Approval) (domain.Rollout, error) {
 	e, err := c.environment(ctx, a.Proposal.Project, a.Proposal.System, a.Proposal.Environment)
 	if err != nil {

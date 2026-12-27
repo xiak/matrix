@@ -1990,6 +1990,87 @@
         ],
         "type": "string"
       },
+      "DeploymentReleaseImpact": {
+        "additionalProperties": false,
+        "properties": {
+          "applicationId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "components": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseImpactComponent"
+            },
+            "type": "array"
+          },
+          "deploymentId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "desiredState": {
+            "$ref": "#/components/schemas/DeploymentDesiredState"
+          },
+          "digest": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "generation": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "health": {
+            "enum": [
+              "HEALTHY",
+              "UNHEALTHY",
+              "UNKNOWN"
+            ],
+            "type": "string"
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "observedGeneration": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "observedRevisionId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/DeploymentPhase"
+          },
+          "placementPolicyId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "resourceVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "revisionId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "tenantId": {
+            "$ref": "#/components/schemas/ID"
+          }
+        },
+        "required": [
+          "tenantId",
+          "applicationId",
+          "deploymentId",
+          "resourceVersion",
+          "generation",
+          "revisionId",
+          "placementPolicyId",
+          "desiredState",
+          "phase",
+          "observedGeneration",
+          "health",
+          "observedAt",
+          "components",
+          "digest"
+        ],
+        "type": "object"
+      },
       "DeploymentResourceInstance": {
         "additionalProperties": false,
         "properties": {
@@ -4727,6 +4808,35 @@
         ],
         "type": "object"
       },
+      "ReleaseImpactComponent": {
+        "additionalProperties": false,
+        "properties": {
+          "artifactDigest": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "configurationRevisionIds": {
+            "items": {
+              "$ref": "#/components/schemas/ID"
+            },
+            "type": "array"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "replicas": {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "replicas",
+          "artifactDigest",
+          "configurationRevisionIds"
+        ],
+        "type": "object"
+      },
       "ResourceMetadata": {
         "additionalProperties": false,
         "properties": {
@@ -6598,6 +6708,58 @@
           }
         },
         "summary": "Release a verified artifact into one component"
+      }
+    },
+    "/v1/deployments/{deploymentId}/release-impact": {
+      "get": {
+        "operationId": "getDeploymentReleaseImpact",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "deploymentId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentReleaseImpact"
+                }
+              }
+            },
+            "description": "Current tenant-scoped resource."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "504": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect authorized Deployment and ApplicationRevision release impact"
       }
     },
     "/v1/deployments/{deploymentId}/rollback": {

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strings"
+	"time"
 
 	paas "github.com/xiak/matrix/api/paas/v1"
 )
@@ -61,4 +63,88 @@ func DeriveRelease(d paas.Deployment, prev paas.ApplicationRevision, r paas.Rele
 	}
 	spec.ContentDigest = DigestPayload(data)
 	return paas.CreateApplicationRevisionRequest{ID: paas.ResourceID(key), Name: key, Spec: spec}, nil
+}
+
+// ReleaseImpact describes an authorized, current target. Neither the artifact
+// locator nor any secret binding or instance identifier leaves the aggregate.
+func ReleaseImpact(d paas.Deployment, revision paas.ApplicationRevision, runtime paas.DeploymentRuntimeSnapshot, at time.Time) (paas.DeploymentReleaseImpact, error) {
+	var out paas.DeploymentReleaseImpact
+	if d.Metadata.Scope != revision.Metadata.Scope || d.Metadata.Scope != runtime.Scope ||
+		paas.ValidateDeploymentAgainstRevision(d, revision) != nil {
+		return out, errRelease
+	}
+	out = paas.DeploymentReleaseImpact{
+		TenantID: d.Metadata.Scope.TenantID, ApplicationID: revision.Spec.ApplicationID,
+		DeploymentID: d.Metadata.ID, ResourceVersion: d.Metadata.ResourceVersion, Generation: d.Generation,
+		RevisionID: revision.Metadata.ID, PlacementPolicyID: d.Spec.PlacementPolicyID, DesiredState: d.Spec.DesiredState,
+		Phase: d.Status.Phase, ObservedGeneration: d.Status.ObservedGeneration,
+		ObservedRevisionID: d.Status.ObservedApplicationRevisionID,
+	}
+	artifacts := make(map[string]string, len(revision.Spec.Components))
+	for _, component := range revision.Spec.Components {
+		artifacts[component.Name] = component.Artifact.Digest
+	}
+	for _, component := range d.Spec.Components {
+		ids := make([]paas.ResourceID, 0, len(component.Bindings))
+		for _, binding := range component.Bindings {
+			if binding.ConfigurationRevisionID != "" {
+				ids = append(ids, binding.ConfigurationRevisionID)
+			}
+		}
+		slices.Sort(ids)
+		out.Components = append(out.Components, paas.ReleaseImpactComponent{
+			Name: component.Name, Replicas: component.Replicas, ArtifactDigest: artifacts[component.Name],
+			ConfigurationRevisionIDs: slices.Compact(ids),
+		})
+	}
+	slices.SortFunc(out.Components, func(a, b paas.ReleaseImpactComponent) int { return strings.Compare(a.Name, b.Name) })
+	health, observedAt := impactHealth(d, runtime, at)
+	out.Health = health
+	// Bind the decision fields, not the clock of each new observation.
+	evidence, err := json.Marshal(out)
+	if err != nil {
+		return paas.DeploymentReleaseImpact{}, err
+	}
+	out.Digest = DigestPayload(evidence)
+	out.ObservedAt = observedAt.UTC()
+	return out, nil
+}
+
+func impactHealth(d paas.Deployment, runtime paas.DeploymentRuntimeSnapshot, at time.Time) (string, time.Time) {
+	if runtime.State != paas.MeasurementAvailable || runtime.Value == nil || !at.Before(runtime.Value.ValidUntil) ||
+		d.Spec.DesiredState != paas.DeploymentDesiredRunning || d.Status.ObservedGeneration != d.Generation ||
+		d.Status.ObservedApplicationRevisionID != d.Spec.ApplicationRevisionID {
+		return "UNKNOWN", d.Status.ObservedAt
+	}
+	o := runtime.Value.Observation
+	if o.DeploymentID != d.Metadata.ID || o.Generation != d.Generation || o.ApplicationRevisionID != d.Spec.ApplicationRevisionID ||
+		o.ObservedAt.After(at) || paas.ValidateDeploymentRuntimeObservation(o) != nil {
+		return "UNKNOWN", d.Status.ObservedAt
+	}
+	missing := make(map[string]uint32, len(d.Spec.Components))
+	for _, c := range d.Spec.Components {
+		missing[c.Name] = c.Replicas
+	}
+	health := "HEALTHY"
+	for _, i := range o.Instances {
+		if missing[i.ComponentName] == 0 {
+			return "UNKNOWN", o.ObservedAt
+		}
+		missing[i.ComponentName]--
+		if i.Health == paas.DeploymentInstanceHealthUnhealthy {
+			health = "UNHEALTHY"
+		} else if health != "UNHEALTHY" &&
+			(i.State != paas.DeploymentInstanceRunning || i.Health != paas.DeploymentInstanceHealthHealthy) {
+			health = "UNKNOWN"
+		}
+	}
+	for _, n := range missing {
+		if n != 0 {
+			return "UNKNOWN", o.ObservedAt
+		}
+	}
+	if health == "HEALTHY" && (len(o.Instances) == 0 || d.Status.Phase != paas.DeploymentReady) {
+		return "UNKNOWN", o.ObservedAt
+	}
+	return health, o.ObservedAt
 }

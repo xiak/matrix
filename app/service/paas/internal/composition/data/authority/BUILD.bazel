@@ -28,6 +28,7 @@ go_test(
     deps = [
         "//api/paas/v1:paas",
         "//app/service/paas/internal/composition/domain",
+        "//app/service/paas/internal/composition/usecase",
         "//app/service/paas/internal/managedservice/port",
     ],
 )

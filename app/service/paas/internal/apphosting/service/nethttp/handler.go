@@ -73,6 +73,7 @@ type Workflow interface {
 	ListDeployments(context.Context, port.Authorization, paasv1.ResourceID) (paasv1.DeploymentList, error)
 	GetDeployment(context.Context, port.Authorization, paasv1.ResourceID) (paasv1.Deployment, error)
 	GetDeploymentRuntime(context.Context, port.Authorization, paasv1.ResourceID) (paasv1.DeploymentRuntimeSnapshot, error)
+	GetDeploymentReleaseImpact(context.Context, port.Authorization, port.Authorization, paasv1.Deployment) (paasv1.DeploymentReleaseImpact, error)
 	GetDeploymentGeneration(context.Context, port.Authorization, paasv1.ResourceID, uint64) (paasv1.DeploymentGeneration, error)
 	GetOperation(context.Context, port.Authorization, paasv1.OperationID) (paasv1.Operation, error)
 }
@@ -220,6 +221,7 @@ func NewHandler(
 	routes.HandleFunc("POST /v1/deployments", value.createDeployment)
 	routes.HandleFunc("GET /v1/deployments", value.listDeployments)
 	routes.HandleFunc("GET /v1/deployments/{deploymentId}", value.getDeployment)
+	routes.HandleFunc("GET /v1/deployments/{deploymentId}/release-impact", value.getDeploymentReleaseImpact)
 	routes.HandleFunc("GET /v1/deployments/{deploymentId}/runtime", value.getDeploymentRuntime)
 	routes.HandleFunc("GET /v1/deployments/{deploymentId}/binding-access", value.bindingAccess)
 	routes.HandleFunc("POST /v1/deployments/{deploymentId}/terminal-sessions", value.createTerminalSession)
@@ -364,6 +366,9 @@ func accessKeyActionsForRoute(method, path string) ([]iamv1.Action, bool) {
 		}
 		const deploymentPrefix = "/v1/deployments/"
 		parts := strings.Split(strings.TrimPrefix(path, deploymentPrefix), "/")
+		if strings.HasPrefix(path, deploymentPrefix) && len(parts) == 2 && parts[1] == "release-impact" && paasv1.ValidateID("deploymentId", parts[0]) == nil {
+			return []iamv1.Action{port.AuthorizeDeploymentRead, port.AuthorizeApplicationRevisionRead}, true
+		}
 		if len(parts) == 2 && parts[1] == "runtime" &&
 			paasv1.ValidateID("deploymentId", parts[0]) == nil {
 			return []iamv1.Action{port.AuthorizeDeploymentRead}, true
@@ -1197,6 +1202,45 @@ func (value *handler) bindingAccess(response http.ResponseWriter, request *http.
 	if ok {
 		writeJSON(response, http.StatusOK, map[string]string{"account": string(auth.TenantID), "subject": auth.Subject.ID, "type": string(auth.Subject.Type)})
 	}
+}
+
+func (value *handler) getDeploymentReleaseImpact(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	requestID, ok := value.beginRequest(response)
+	if !ok {
+		return
+	}
+	if request.URL.RawQuery != "" || request.URL.ForceQuery || request.ContentLength != 0 || len(request.TransferEncoding) > 0 {
+		writeProblem(response, requestID, http.StatusBadRequest, paasv1.ErrorInvalidArgument, "Invalid argument", "Release impact accepts no selector or body", false)
+		return
+	}
+	id, ok := pathResourceID(response, request, "deploymentId")
+	if !ok {
+		return
+	}
+	target, ok := value.authorizeRequest(response, request, requestID, port.AuthorizeDeploymentRead, port.ResourceDeployment, id, iamv1.AuthorizationResourceInstance, "")
+	if !ok {
+		return
+	}
+	d, err := value.workflow.GetDeployment(request.Context(), target, id)
+	if err != nil {
+		writeWorkflowError(response, requestID, err)
+		return
+	}
+	if d.Metadata.ID != id || d.Metadata.Scope.TenantID != target.TenantID {
+		writeAuthorizationError(response, requestID, port.ErrPermissionDenied)
+		return
+	}
+	revision, ok := value.authorizeRequest(response, request, requestID, port.AuthorizeApplicationRevisionRead, port.ResourceApplicationRevision, d.Spec.ApplicationRevisionID, iamv1.AuthorizationResourceInstance, "")
+	if !ok {
+		return
+	}
+	impact, err := value.workflow.GetDeploymentReleaseImpact(request.Context(), target, revision, d)
+	if errors.Is(err, applicationlifecycle.ErrResourceVersionConflict) {
+		writeProblem(response, requestID, http.StatusConflict, paasv1.ErrorResourceVersionConflict, "Target changed", "Inspect the current Deployment again", false)
+		return
+	}
+	writeResource(response, requestID, impact, "", err)
 }
 
 func (value *handler) getDeploymentRuntime(response http.ResponseWriter, request *http.Request) {

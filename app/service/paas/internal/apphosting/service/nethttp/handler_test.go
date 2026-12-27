@@ -131,6 +131,72 @@ func TestHandlerUsesOnlyVerifierCredentialForFixedInstallationProbe(t *testing.T
 	}
 }
 
+type impactReader struct {
+	fakeWorkflow
+	impactCalls int
+}
+
+func (f *impactReader) GetDeployment(_ context.Context, a port.Authorization, id paasv1.ResourceID) (paasv1.Deployment, error) {
+	return paasv1.Deployment{Metadata: paasv1.ResourceMetadata{ID: id, Scope: paasv1.ResourceScope{Kind: paasv1.AuthorityTenant, TenantID: a.TenantID}}, Spec: paasv1.DeploymentSpec{ApplicationRevisionID: "server-revision"}}, nil
+}
+func (f *impactReader) GetDeploymentReleaseImpact(_ context.Context, a, b port.Authorization, d paasv1.Deployment) (paasv1.DeploymentReleaseImpact, error) {
+	f.impactCalls++
+	return paasv1.DeploymentReleaseImpact{DeploymentID: d.Metadata.ID, RevisionID: d.Spec.ApplicationRevisionID, TenantID: a.TenantID}, nil
+}
+
+type impactAuthorizer struct {
+	fakeAuthorizer
+	denyRevision bool
+	reads        []port.AuthorizationRequest
+}
+
+func (f *impactAuthorizer) Authorize(ctx context.Context, r port.AuthorizationRequest) (port.Authorization, error) {
+	f.reads = append(f.reads, r)
+	if r.Action == port.AuthorizeApplicationRevisionRead && f.denyRevision {
+		return port.Authorization{}, port.ErrPermissionDenied
+	}
+	return f.fakeAuthorizer.Authorize(ctx, r)
+}
+
+func TestReleaseImpactUsesBothExactReadDecisions(t *testing.T) {
+	for _, tc := range []struct {
+		query, body string
+		deny        bool
+		status      int
+	}{
+		{"", "", false, 200}, {"", "", true, 403}, {"?revision=attacker", "", false, 400}, {"", "{}", false, 400},
+	} {
+		a := &impactAuthorizer{denyRevision: tc.deny}
+		w := &impactReader{}
+		handler := mustHandler(t, a, w)
+		req := httptest.NewRequest("GET", "/v1/deployments/shop/release-impact"+tc.query, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer opaque-credential")
+		req.Header.Set("X-Tenant-ID", "other")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		if response.Code != tc.status || response.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("impact: %d %s", response.Code, response.Body.String())
+		}
+		if tc.status == 400 {
+			if len(a.reads) != 0 {
+				t.Fatal("accepted client selector")
+			}
+			continue
+		}
+		if len(a.reads) != 2 || a.reads[0].Action != port.AuthorizeDeploymentRead || a.reads[0].Resource.ID != "shop" ||
+			a.reads[1].Action != port.AuthorizeApplicationRevisionRead || a.reads[1].Resource.ID != "server-revision" {
+			t.Fatal("wrong deployment or revision")
+		}
+		if tc.deny {
+			if w.impactCalls != 0 || strings.Contains(response.Body.String(), "server-revision") {
+				t.Fatal("revision disclosed")
+			}
+		} else if w.impactCalls != 1 || !strings.Contains(response.Body.String(), `"tenantId":"tenant-authorized"`) {
+			t.Fatal("wrong tenant", response.Body.String())
+		}
+	}
+}
+
 func TestHandlerUsesAuthorizedTenantAndSubjectInsteadOfClientHeaders(t *testing.T) {
 	authorizer := &fakeAuthorizer{}
 	workflow := &fakeWorkflow{}
@@ -447,6 +513,7 @@ func TestAccessKeyRouteAdmissionIsAnExactClosedMap(t *testing.T) {
 		{http.MethodGet, "/v1/configuration-revisions/configuration-revision-a", []iamv1.Action{port.AuthorizeConfigurationRevisionRead}},
 		{http.MethodGet, "/v1/application-revisions/application-revision-a", []iamv1.Action{port.AuthorizeApplicationRevisionRead}},
 		{http.MethodGet, "/v1/deployments/deployment-a", []iamv1.Action{port.AuthorizeDeploymentRead}},
+		{http.MethodGet, "/v1/deployments/deployment-a/release-impact", []iamv1.Action{port.AuthorizeDeploymentRead, port.AuthorizeApplicationRevisionRead}},
 		{http.MethodGet, "/v1/deployments/deployment-a/generations/1", []iamv1.Action{port.AuthorizeDeploymentRead}},
 		{http.MethodGet, "/v1/deployments/deployment-a/generations/9007199254740991", []iamv1.Action{port.AuthorizeDeploymentRead}},
 		{http.MethodGet, "/v1/operations/operation-a", []iamv1.Action{port.AuthorizeOperationRead}},
@@ -1809,6 +1876,10 @@ func (workflow *fakeWorkflow) GetDeployment(context.Context, port.Authorization,
 
 func (workflow *fakeWorkflow) ListDeployments(context.Context, port.Authorization, paasv1.ResourceID) (paasv1.DeploymentList, error) {
 	return paasv1.DeploymentList{}, errors.New("unexpected ListDeployments")
+}
+
+func (workflow *fakeWorkflow) GetDeploymentReleaseImpact(context.Context, port.Authorization, port.Authorization, paasv1.Deployment) (paasv1.DeploymentReleaseImpact, error) {
+	return paasv1.DeploymentReleaseImpact{}, errors.New("unexpected GetDeploymentReleaseImpact")
 }
 
 func (workflow *fakeWorkflow) GetDeploymentRuntime(context.Context, port.Authorization, paasv1.ResourceID) (paasv1.DeploymentRuntimeSnapshot, error) {
