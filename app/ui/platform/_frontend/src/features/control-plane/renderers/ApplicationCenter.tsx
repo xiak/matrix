@@ -230,7 +230,7 @@ function Releases({ environment, pending, run, refresh }: {
 function ImpactDialog({ snapshot, close }: { snapshot: RolloutImpact; close(): void }) {
   const t = useTranslations("ApplicationCenter.impact");
   const labels = useTranslations("ReleaseImpact");
-  const deployment = useTranslations("ApplicationDeploymentManagement");
+  const deploymentPhase = useTranslations("DeploymentPhase");
   const stamp = (time: string) => <time dateTime={time}>{time.slice(0, 19).replace("T", " ")} UTC</time>;
   return <Dialog open title={t("title")} closeLabel={t("close")} onClose={close}>
     <div className={styles.impact} data-rollout-impact="ready">
@@ -250,7 +250,7 @@ function ImpactDialog({ snapshot, close }: { snapshot: RolloutImpact; close(): v
             return <div key={unit} data-impact-unit={unit} className={styles.unit}>
               <div>
                 <strong>{unit}</strong>
-                {target && <span>{deployment(`phases.${target.phase}`)}</span>}
+                {target && <span>{deploymentPhase(target.phase)}</span>}
                 {target && <Badge status={target.health === "UNHEALTHY" ? "danger" : "neutral"}>{labels(target.health)}</Badge>}
               </div>
               {target && <p>{target.application} / {target.deployment} · {target.revision} · #{target.generation}</p>}

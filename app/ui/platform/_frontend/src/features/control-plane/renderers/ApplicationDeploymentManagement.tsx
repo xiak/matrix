@@ -42,6 +42,7 @@ export function ApplicationDeploymentManagement({ resource, initialSnapshot }: {
   initialSnapshot: ExperienceApplicationDeploymentSnapshot | undefined;
 }) {
   const t = useTranslations("ApplicationDeploymentManagement");
+  const deploymentPhase = useTranslations("DeploymentPhase");
   const format = useConsoleFormat();
   const scenarioId = useId();
   const [snapshot, setSnapshot] = useState(initialSnapshot);
@@ -207,7 +208,7 @@ export function ApplicationDeploymentManagement({ resource, initialSnapshot }: {
       {action === null ? <>
         <dl className={styles.facts}>
           <div><dt>{t("deployment")}</dt><dd><code>{deployment.id}</code></dd></div>
-          <div><dt>{t("phase")}</dt><dd><Badge status={phaseStatus(deployment.phase)}>{t(`phases.${deployment.phase}`)}</Badge></dd></div>
+          <div><dt>{t("phase")}</dt><dd><Badge status={phaseStatus(deployment.phase)}>{deploymentPhase(deployment.phase)}</Badge></dd></div>
           <div><dt>{t("desiredState")}</dt><dd>{t(`desired.${deployment.desiredState}`)}</dd></div>
           <div><dt>{t("generationLabel")}</dt><dd>{t("generationProgress", { current: deployment.generation, observed: deployment.observedGeneration })}</dd></div>
           <div><dt>{t("revision")}</dt><dd><code>{deployment.applicationRevisionId}</code><span>/</span><code>{deployment.observedApplicationRevisionId}</code></dd></div>

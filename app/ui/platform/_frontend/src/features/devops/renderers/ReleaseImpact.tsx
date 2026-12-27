@@ -44,7 +44,7 @@ export function ReleaseImpact({ flow, candidate, tenant, routes, credential, clo
 function ImpactDetails({ snapshot, candidate }: { snapshot: Snapshot; candidate: Candidate }) {
   const { target, component, comparison, health } = snapshot;
   const t = useTranslations("ReleaseImpact");
-  const deployment = useTranslations("ApplicationDeploymentManagement");
+  const deploymentPhase = useTranslations("DeploymentPhase");
   const receipt = candidate.phase === "DEPLOYED" || candidate.phase === "ROLLED_BACK" ? candidate.handoff : undefined;
   const baseline = receipt?.generation ?? candidate.generation;
   const resource = receipt?.observedResourceVersion ?? candidate.resourceVersion;
@@ -57,7 +57,7 @@ function ImpactDetails({ snapshot, candidate }: { snapshot: Snapshot; candidate:
     <section className={styles.check} data-impact-comparison={comparison}>
       <div className={styles.line} role="status">
         <Badge status={comparison === "different" || comparison === "unverified" ? "warning" : "info"}>{t(comparison)}</Badge>
-        <span>{deployment(`phases.${target.phase}`)}</span>
+        <span>{deploymentPhase(target.phase)}</span>
         <Badge data-impact-health={health} status={health === "HEALTHY" ? "success" : health === "UNHEALTHY" ? "danger" : "neutral"}>
           {t(health)}
         </Badge>

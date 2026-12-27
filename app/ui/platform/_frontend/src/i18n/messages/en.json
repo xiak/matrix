@@ -224,6 +224,10 @@
     "title": "Dashboard",
     "navigationHint": "Platform overview"
   },
+  "DeploymentPhase": {
+    "PENDING": "Pending", "PLACING": "Placing", "APPLYING": "Applying", "READY": "Ready",
+    "DEGRADED": "Needs attention", "FAILED": "Failed", "STOPPING": "Stopping", "STOPPED": "Stopped"
+  },
   "ReleaseImpact": {
     "title": "Release impact",
     "open": "View release impact for {name}",
@@ -2529,10 +2533,6 @@
       "resourceVersion": "Resource ETag",
       "currentOperation": "Current operation",
       "none": "None",
-      "phases": {
-        "PENDING": "Pending", "PLACING": "Placing", "APPLYING": "Applying", "READY": "Ready",
-        "DEGRADED": "Needs attention", "FAILED": "Failed", "STOPPING": "Stopping", "STOPPED": "Stopped"
-      },
       "desired": { "RUNNING": "Running", "STOPPED": "Stopped" },
       "componentsTable": "Deployment component status",
       "component": "Component",
