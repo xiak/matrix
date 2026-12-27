@@ -71,6 +71,28 @@
 .preview dd svg { width: .875rem; height: .875rem; }
 .preview dd > div, .preview dt > div { width: 4rem; min-height: .625rem; }
 .preview dt > div { width: min(8rem, 35vw); }
+.inspect { margin: .375rem 0 .25rem 1rem; }
+.impactDialog { display: contents; --xiak-dialog-width: 35rem; }
+.check { display: grid; gap: .625rem; min-width: 0; font-variant-numeric: tabular-nums; }
+.check .versions {
+  --xiak-table-min-width: 0;
+  --xiak-table-cell-min-width: 0;
+  --xiak-table-cell-padding-inline: .5rem;
+  table-layout: fixed;
+}
+.versions th:first-child { width: 40%; }
+.versions tbody th { background: transparent; font-size: inherit; }
+.versions tbody tr:last-child th { border-bottom: none; }
+.versions :is(th, td):not(:first-child) { text-align: end; }
+.check time { display: inline-block; }
+.bounds p + p { margin-top: .375rem; }
+.preview .proof { border-top: var(--xiak-border-subtle); padding-top: .5rem; }
+.proof summary { color: var(--xiak-color-accent-text); cursor: pointer; padding-block: .5rem; }
+.proof summary:focus-visible { outline: .125rem solid var(--xiak-color-border-focus); }
+.proof dl > div { display: grid; gap: .25rem; }
+.proof dd, .proof code { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.proof code { user-select: all; font-size: var(--xiak-font-size-small); }
+.proof dl { display: grid; gap: .375rem; }
 .templates { border-top: var(--xiak-border-subtle); padding-top: .75rem; }
 .templates > span { font-size: var(--xiak-font-size-caption); }
 .editor {

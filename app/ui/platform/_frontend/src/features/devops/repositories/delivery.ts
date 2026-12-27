@@ -65,7 +65,7 @@ function reject(): never { throw new Error("INVALID_DELIVERY_TIMELINE"); }
 const timestamp = (value: string) => valid(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/, value) &&
   Number.isFinite(Date.parse(value));
 
-function checkHandoff(phase: DeliveryPhase, h: ApplicationDelivery | undefined, target?: Target) {
+export function checkHandoff(phase: DeliveryPhase, h: ApplicationDelivery | undefined, target?: Target) {
   const hosting = ["DEPLOYING", "DEPLOYED", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK", "ROLLBACK_FAILED"].includes(phase);
   const rollback = ["ROLLING_BACK", "ROLLED_BACK", "ROLLBACK_FAILED"].includes(phase);
   if (hosting !== Boolean(h)) reject();
@@ -82,7 +82,7 @@ function checkHandoff(phase: DeliveryPhase, h: ApplicationDelivery | undefined, 
   return hosting;
 }
 
-function sameHandoff(a?: ApplicationDelivery, b?: ApplicationDelivery) {
+export function sameHandoff(a?: ApplicationDelivery, b?: ApplicationDelivery) {
   return a === b || Boolean(a && b && a.sourceGeneration === b.sourceGeneration && a.generation === b.generation &&
     a.expectedResourceVersion === b.expectedResourceVersion && a.previousRevisionId === b.previousRevisionId &&
     a.operationId === b.operationId && a.applicationRevisionId === b.applicationRevisionId &&
@@ -289,7 +289,7 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
     }
   };
 }
-type ApplicationDelivery = {
+export type ApplicationDelivery = {
   generation: number; sourceGeneration: number; previousRevisionId: string; expectedResourceVersion: number;
   operationId?: string; applicationRevisionId?: string; observedResourceVersion?: number;
 };

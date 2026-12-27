@@ -14,6 +14,7 @@ import {
   type Command, type ReleaseFlow, type ReleasePermissions, type ReleaseReview, type ReviewBatch, type ReviewLink
 } from "../repositories/releaseFlow";
 import { ReleaseCanvas, template } from "./ReleaseCanvas";
+import { ReleaseImpact } from "./ReleaseImpact";
 import { FrozenPlan, PlanStart, usePlanStatus } from "./ReleasePlan";
 import styles from "./ReleaseComposer.module.css";
 
@@ -94,6 +95,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   const [problem, setProblem] = useState<Failure>();
   const [saved, setSaved] = useState(false);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
+  const [impactPipeline, setImpactPipeline] = useState<string>();
   const [enforcement, setEnforcement] = useState<EnforcementIntent>();
   const request = useRef<AbortController | undefined>(undefined);
   const header = useRef<HTMLElement>(null);
@@ -103,6 +105,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   }, []);
   useApprovalDeadline(!pending && flow?.state === "WAITING_APPROVAL" ? flow.expiresAt : undefined, expireApproval);
   const deny = useCallback((status: number) => {
+    setImpactPipeline(undefined);
     setEnforcement(undefined);
     setPermissionsOpen(false);
     setFlow(undefined);
@@ -113,6 +116,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   }, [credential, onExpired]);
   const sync = useCallback(async (change?: Command & { expectedVersion: number }) => {
     if (request.current) return;
+    setImpactPipeline(undefined);
     const controller = new AbortController();
     request.current = controller;
     const timeout = setTimeout(() => {
@@ -164,6 +168,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   useReleaseEntry(sync, request, header);
 
   const editing = flow?.state === "EMPTY" || flow?.state === "DRAFT";
+  const impact = flow?.candidates.find(c => c.pipelineId === impactPipeline);
   const graph = draft ?? flow?.graph ?? template(pipelines, false);
   const locked = pending || problem === "changed" || problem === "unavailable";
   const editable = editing && !salesClosed;
@@ -267,7 +272,9 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
         <ReleaseCanvas key={flow.version} graph={graph} state={flow.state} editable={editable} onChange={edit}
           pipelines={pipelines} steps={flow.steps} />
       </div>
-      {!editing && <Batch flow={flow} />}
+      {!editing && <Batch flow={flow} onInspect={locked ? undefined : setImpactPipeline} />}
+      {impact && !locked && <ReleaseImpact flow={flow} candidate={impact} tenant={tenant} routes={routes}
+        credential={credential} onDenied={deny} close={() => setImpactPipeline(undefined)} />}
     </>}
     {intent === "START" && flow?.graph?.planRequired ?
       allowed("START") && <PlanStart project={project.id} tenant={tenant} routes={routes} credential={credential}
@@ -617,8 +624,11 @@ function Impact({ flow }: { flow: ReleaseFlow }) {
   </section>;
 }
 
-function Batch({ flow, reviewMode }: { flow: ReleaseFlow; reviewMode?: ReleaseReview["mode"] }) {
+function Batch({ flow, reviewMode, onInspect }: {
+  flow: ReleaseFlow; reviewMode?: ReleaseReview["mode"]; onInspect?(pipeline: string): void;
+}) {
   const t = useTranslations("ReleaseFlow");
+  const impact = useTranslations("ReleaseImpact");
   const phase = useTranslations("PipelineConsole");
   const locale = useLocale();
   return <section className={styles.batch} aria-label={t("batch")}>
@@ -658,6 +668,10 @@ function Batch({ flow, reviewMode }: { flow: ReleaseFlow; reviewMode?: ReleaseRe
       <dl>{reviewMode && <div className={styles.reviewPipeline}><dt>{phase("pipeline")}</dt><dd>{c.pipelineId}</dd></div>}
         {(["runId", "mergeCommit", "manifestDigest", "attempt", "generation"] as const).map((key) =>
         c[key] !== undefined && <div key={key}><dt>{t(key)}</dt><dd>{c[key]}</dd></div>)}</dl>
+      {onInspect && c.applicationId && c.deploymentId && c.generation && c.component && c.resourceVersion &&
+        <Button className={styles.inspect} size="small" variant="secondary" data-action="release-impact"
+          aria-haspopup="dialog" aria-label={impact("open", { name: c.repository })}
+          onClick={() => onInspect(c.pipelineId)}>{impact("title")}</Button>}
     </details>)}
   </section>;
 }

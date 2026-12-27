@@ -1,7 +1,7 @@
 import { requestJSON, requestJSONResponse, requestToken } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, coordinate, kinds, type Graph } from "../domain/releaseGraph";
 import { planStatuses, validPlan, type PlanStatus, type ReleasePlan } from "../domain/releasePlan";
-import { phases, pipelineID, type DeliveryRoutes } from "./delivery";
+import { checkHandoff, phases, pipelineID, type ApplicationDelivery, type DeliveryRoutes } from "./delivery";
 
 const states = ["EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED",
   "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"] as const;
@@ -10,6 +10,7 @@ const candidatePhases = ["NONE", ...phases] as const;
 export type Candidate = {
   pipelineId: string; repository: string; runId?: string; mergeCommit?: string; manifestDigest?: string;
   phase: typeof candidatePhases[number]; attempt?: number; applicationId?: string; deploymentId?: string; generation?: number;
+  component?: string; resourceVersion?: number; handoff?: ApplicationDelivery;
 };
 export const participantRoles = ["author", "activatedBy", "startedBy", "approvedBy"] as const;
 export type ReleaseFlow = {
@@ -91,11 +92,17 @@ function validate(flow: ReleaseFlow, project: string) {
       (frozen && candidates.length !== sources.size)) reject();
   for (const c of candidates) {
     if (!sources.has(c.pipelineId) || !candidatePhases.includes(c.phase) || !line(c.repository) ||
-        [c.applicationId, c.deploymentId, c.runId].some((v) => v !== undefined && !id(v)) ||
-        [c.attempt, c.generation].some((v) => v !== undefined && (!Number.isSafeInteger(v) || v < 1)) ||
+        [c.applicationId, c.deploymentId, c.runId, c.component].some((v) => v !== undefined && !id(v)) ||
+        [c.attempt, c.generation, c.resourceVersion].some((v) => v !== undefined && (!Number.isSafeInteger(v) || v < 1)) ||
         (c.mergeCommit !== undefined && (!line(c.mergeCommit) || !/^[a-f0-9]{40}([a-f0-9]{24})?$/.test(c.mergeCommit))) ||
         (c.manifestDigest !== undefined && !digest(c.manifestDigest)) ||
         ((frozen || c.phase === "PUBLISHED") && (!c.runId || !c.manifestDigest || !c.mergeCommit || !c.attempt))) reject();
+    if (c.handoff !== undefined) {
+      const { applicationId, deploymentId, component, generation, resourceVersion } = c;
+      if (!c.handoff || c.phase === "NONE" || !applicationId || !deploymentId || !component ||
+          !generation || !resourceVersion || !c.manifestDigest || !c.runId || !c.mergeCommit) reject();
+      checkHandoff(c.phase, c.handoff, { applicationId, deploymentId, component, generation, resourceVersion });
+    }
   }
   return flow;
 }

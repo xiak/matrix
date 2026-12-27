@@ -949,3 +949,129 @@ it("rejects mismatched projects, malformed graphs, missing frozen runs and unbou
   for (let i = 0; i < 5; i++) await expect(read()).rejects.toThrow("INVALID_RELEASE_FLOW");
   expect(f).toHaveBeenCalledTimes(5);
 });
+
+const impactFlow = { ...batch, candidates: batch.candidates.map(c => ({
+  ...c, component: "server", deploymentId: c.pipelineId + "-prod", resourceVersion: 8
+})) };
+const live = {
+  tenantId: "store", applicationId: "shop-orders", deploymentId: "orders-prod", resourceVersion: 8, generation: 4,
+  placementPolicyId: "placement-private", revisionId: "base", phase: "READY", health: "HEALTHY", desiredState: "RUNNING",
+  observedAt: "2026-12-24T15:20:00.120Z", observedGeneration: 4, observedRevisionId: "base",
+  components: [{ name: "server", replicas: 3, artifactDigest: "sha256:" + "c".repeat(64), configurationRevisionIds: ["limit-1"] }],
+  digest: "sha256:" + "d".repeat(64)
+};
+const impactStatus = (status: string) => waitFor(() =>
+  expect(document.querySelector("[data-release-impact]")?.getAttribute("data-impact-status")).toBe(status));
+const readImpact = () => {
+  fireEvent.click(document.querySelector("[data-pipeline-id=orders] summary")!);
+  fireEvent.click(action("release-impact"));
+};
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "rechecks a single exact target on demand through $hosting, drops old evidence on retry and never writes", async routes => {
+    const f = service(impactFlow, impactFlow, live, impactFlow, 403, impactFlow, 503, 409, 403);
+    render(<LocaleProvider><ReleaseComposer tenant="store" project={project} pipelines={pipelines}
+      routes={routes} credential="subject" onBack={() => {}} salesClosed onExpired={expire} /></LocaleProvider>);
+    await stage("WAITING_APPROVAL");
+    expect(f).toHaveBeenCalledTimes(1);
+    readImpact();
+    await impactStatus("ready");
+    const read = routes.devops + "projects/shop/release-flow";
+    expect(f.mock.calls.map(c => c[0])).toEqual([read, read, routes.hosting + "deployments/orders-prod/release-impact"]);
+    expect(document.querySelector('[data-impact-comparison="original"] [data-impact-health="HEALTHY"]')).toBeTruthy();
+    expect(document.querySelector('[data-impact-scope="unknown"]')).toBeTruthy();
+    expect(screen.getByRole("dialog").textContent).toContain("limit-1");
+    expect(action("APPROVE").disabled).toBe(true);
+    for (const status of ["denied", "unavailable", "changed"]) {
+      fireEvent.click(action("refresh-impact"));
+      expect(screen.getByRole("dialog").textContent).not.toContain("limit-1");
+      await impactStatus(status);
+      expect(document.querySelector("[data-impact-health]")).toBeNull();
+      expect(screen.getByRole("dialog").textContent).not.toContain("private backend detail");
+    }
+    fireEvent.click(action("refresh-impact"));
+    await waitFor(() => expect(document.querySelector("[data-release-impact], [data-pipeline-id]")).toBeNull());
+    for (const [, init] of f.mock.calls) {
+      expect(init).toMatchObject({ method: "GET", cache: "no-store", headers: { Authorization: "Bearer subject" } });
+      expect(init.body).toBeUndefined();
+    }
+  });
+
+it("never follows a substituted batch, a changed source or a different deployment", async () => {
+  const other = { ...impactFlow, projectId: "foreign" };
+  const f = service(impactFlow, { ...impactFlow, version: 4 }, { ...impactFlow, digest: live.digest },
+    ...[{ repository: "team/other" }, { runId: "replacement" }, { deploymentId: "other" },
+      { component: "db" }, { resourceVersion: 10 }].map(fields =>
+      ({ ...impactFlow, candidates: [{ ...impactFlow.candidates[0], ...fields }, impactFlow.candidates[1]] })), other);
+  render(view());
+  await stage("WAITING_APPROVAL");
+  readImpact();
+  for (let i = 0; i < 7; i++) {
+    await impactStatus("changed");
+    fireEvent.click(action("refresh-impact"));
+  }
+  await impactStatus("unavailable");
+  expect(f.mock.calls.every(([url]) => url.endsWith("/projects/shop/release-flow"))).toBe(true);
+});
+
+it("checks scope and evidence before displaying an observation and clears the dialog on session expiry", async () => {
+  const bad = [{ tenantId: "other" }, { applicationId: "wrong" }, { deploymentId: "other" },
+    { digest: "short" }, { observedAt: "2026-02-31T00:00:00Z" }, { components: [...live.components, ...live.components] },
+    { components: [{ ...live.components[0], configurationRevisionIds: null }] }];
+  service(impactFlow, ...bad.flatMap(fields => [impactFlow, { ...live, ...fields }]), impactFlow, 401);
+  render(view());
+  await stage("WAITING_APPROVAL");
+  readImpact();
+  for (let i = 0; i < bad.length; i++) {
+    await impactStatus("unavailable");
+    expect(screen.getByRole("dialog").textContent).not.toContain("limit-1");
+    fireEvent.click(action("refresh-impact"));
+  }
+  await waitFor(() => expect(expire).toHaveBeenCalledWith("subject"));
+  expect(document.querySelector("[data-impact-health], [data-pipeline-id]")).toBeNull();
+});
+
+const handoff = {
+  sourceGeneration: 4, generation: 5, expectedResourceVersion: 8, observedResourceVersion: 11,
+  previousRevisionId: "base", applicationRevisionId: "released", operationId: "operation-1"
+};
+const deployed = { ...live, generation: 5, resourceVersion: 11, revisionId: "released", observedGeneration: 5,
+  observedRevisionId: "released", components: [{ ...live.components[0], artifactDigest: digest }] };
+const reverted = { ...handoff, generation: 6, expectedResourceVersion: 11, observedResourceVersion: 15, applicationRevisionId: "base" };
+it.each([
+  ["DEPLOYED", handoff, deployed, "deployed", "HEALTHY"],
+  ["DEPLOYED", handoff, { ...deployed, components: live.components }, "different", "HEALTHY"],
+  ["DEPLOYED", handoff, { ...deployed, resourceVersion: 12 }, "different", "HEALTHY"],
+  ["DEPLOYED", handoff, { ...deployed, observedGeneration: 0 }, "deployed", "UNKNOWN"],
+  ["DEPLOYED", handoff, { ...deployed, observedRevisionId: "base" }, "deployed", "UNKNOWN"],
+  ["DEPLOYED", undefined, { ...deployed, phase: "APPLYING" }, "unverified", "UNKNOWN"],
+  ["DEPLOYING", undefined, live, "unverified", "HEALTHY"],
+  ["DEPLOY_FAILED", handoff, { ...deployed, health: "UNHEALTHY" }, "unverified", "UNHEALTHY"],
+  ["ROLLED_BACK", reverted, { ...live, generation: 6, resourceVersion: 15, observedGeneration: 6 }, "rolledBack", "HEALTHY"],
+  ["ROLLED_BACK", reverted, { ...deployed, generation: 6, resourceVersion: 15 }, "different", "UNKNOWN"]
+] as const)("compares %s with its own receipt independently of runtime health (%#)", async (phase, receipt, target, comparison, health) => {
+  const state = { ...impactFlow, state: "SUCCEEDED", candidates: impactFlow.candidates.map(c =>
+    c.pipelineId === "orders" ? { ...c, phase, handoff: receipt } : c) };
+  service(state, state, target);
+  render(view());
+  await stage("SUCCEEDED");
+  readImpact();
+  await impactStatus("ready");
+  expect(document.querySelector("[data-impact-comparison]")?.getAttribute("data-impact-comparison")).toBe(comparison);
+  expect(document.querySelector("[data-impact-health]")?.getAttribute("data-impact-health")).toBe(health);
+});
+
+it("aborts confirmation on dismiss even if the old flow response arrives late", async () => {
+  const f = service(impactFlow);
+  let finish!: (response: Response) => void;
+  f.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(view());
+  await stage("WAITING_APPROVAL");
+  readImpact();
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(2));
+  fireEvent.click(screen.getByRole("dialog").querySelector("header button")!);
+  expect(f.mock.calls[1]?.[1].signal.aborted).toBe(true);
+  await act(async () => finish(Response.json(impactFlow)));
+  expect(f).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
